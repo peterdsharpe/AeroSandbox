@@ -76,9 +76,13 @@ def wagners_function(reduced_time: Vectorizable):
     reduced_time : Vectorizable
         Equal to the number of semichords travelled. See function calculate_reduced_time.
     """
-    wagner = (
-        1 - 0.165 * np.exp(-0.0455 * reduced_time) - 0.335 * np.exp(-0.3 * reduced_time)
-    ) * np.where(reduced_time >= 0, 1, 0)
+    ### Clamp the exponent argument to >= 0. For reduced_time < 0 the result is
+    ### masked to 0 below, but exp() of a large-magnitude negative reduced_time
+    ### overflows to inf, and inf * 0 evaluates to NaN.
+    s = np.maximum(reduced_time, 0)
+    wagner = (1 - 0.165 * np.exp(-0.0455 * s) - 0.335 * np.exp(-0.3 * s)) * np.where(
+        reduced_time >= 0, 1, 0
+    )
     return wagner
 
 
@@ -92,9 +96,12 @@ def kussners_function(reduced_time: Vectorizable):
         This is equal to the number of semichords travelled. See function
         calculate_reduced_time.
     """
-    kussner = (
-        1 - 0.5 * np.exp(-0.13 * reduced_time) - 0.5 * np.exp(-reduced_time)
-    ) * np.where(reduced_time >= 0, 1, 0)
+    ### Clamp the exponent argument to >= 0 (see wagners_function): exp() of a
+    ### large-magnitude negative reduced_time overflows to inf, and inf * 0 -> NaN.
+    s = np.maximum(reduced_time, 0)
+    kussner = (1 - 0.5 * np.exp(-0.13 * s) - 0.5 * np.exp(-s)) * np.where(
+        reduced_time >= 0, 1, 0
+    )
     return kussner
 
 
