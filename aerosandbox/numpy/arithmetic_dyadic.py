@@ -32,8 +32,16 @@ def _make_casadi_types_broadcastable(
         Both arrays tiled to have the same (broadcast) shape.
     """
 
+    x1_is_1D = not is_casadi_type(x1) and _onp.ndim(x1) == 1
+    x2_is_1D = not is_casadi_type(x2) and _onp.ndim(x2) == 1
     x1 = _to_casadi(x1)
     x2 = _to_casadi(x2)
+
+    # As in NumPy, a 1D array is a row if it meets a matrix. (Otherwise, vectors are N x 1.)
+    if x1_is_1D and x2.shape[1] > 1:
+        x1 = x1.T
+    elif x2_is_1D and x1.shape[1] > 1:
+        x2 = x2.T
 
     x1_shape = x1.shape
     x2_shape = x2.shape
