@@ -7,6 +7,7 @@ from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.weights.mass_properties import MassProperties
 import copy
 from pathlib import Path
@@ -929,6 +930,60 @@ class Airplane(AeroSandboxObject):
         aerodynamic_center = sum(wing_AC_area_products) / sum(wing_areas)
 
         return aerodynamic_center
+
+    def mass_properties(
+        self,
+        density: Scalar = 0.0,
+        areal_density: Scalar = 0.0,
+        linear_density: Scalar = 0.0,
+    ) -> MassProperties:
+        """
+        Compute the mass, center of gravity, and inertia of an airplane made of one material.
+
+        This is the sum of `mass_properties()` of all wings and fuselages, with the same densities
+        for each. Where they overlap (e.g., a wing that passes through a fuselage), both count.
+        Propulsors are not included. If the parts have different densities, add them up instead,
+        as in the example.
+
+        Parameters
+        ----------
+        density : Scalar
+            Mass per volume of the inside of all wings and fuselages [kg/m^3], e.g., of solid foam.
+        areal_density : Scalar
+            Mass per area of their skin [kg/m^2].
+        linear_density : Scalar
+            Mass per length along the quarter-chord line of each wing, and along the center line of
+            each fuselage [kg/m].
+
+        Returns
+        -------
+        MassProperties
+            The mass properties, in geometry axes. To add other parts, use `+`.
+
+        Examples
+        --------
+        >>> airplane.mass_properties(density=20)  # An airplane of solid foam
+        >>>
+        >>> # Different densities for different parts, with a point mass for the battery
+        >>> mass_props = (
+        >>>     sum(wing.mass_properties(density=20) for wing in airplane.wings)
+        >>>     + sum(fuse.mass_properties(areal_density=0.4) for fuse in airplane.fuselages)
+        >>>     + asb.MassProperties(mass=0.3, x_cg=0.15)
+        >>> )
+        """
+        components = [*self.wings, *self.fuselages]
+        if not components:
+            raise ValueError(
+                f"Airplane '{self.name}' has no wings or fuselages to compute the mass of."
+            )
+        return sum(
+            component.mass_properties(
+                density=density,
+                areal_density=areal_density,
+                linear_density=linear_density,
+            )
+            for component in components
+        )
 
     def with_control_deflections(
         self, control_surface_deflection_mappings: dict[str, float]

@@ -1,12 +1,14 @@
 from aerosandbox.common import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
-from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
 import aerosandbox.numpy as np
 from aerosandbox.numpy.determine_type import is_casadi_type
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.weights.mass_properties import MassProperties
+from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
 
 class Wing(AeroSandboxObject):
@@ -806,6 +808,100 @@ class Wing(AeroSandboxObject):
             return sectional_volumes
         else:
             return volume
+
+    def mass_properties(
+        self,
+        density: Scalar = 0.0,
+        areal_density: Scalar = 0.0,
+        linear_density: Scalar = 0.0,
+    ) -> MassProperties:
+        """
+        Compute the mass, center of gravity, and inertia of the wing from its shape.
+
+        The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
+        skin, and a line along the span (e.g., a spar). The shape is that of the airfoils with their
+        chord and twist, with straight lines between the cross-sections, and without deflections of
+        the control surfaces. If the wing is symmetric, both sides are included.
+
+        If the geometry contains optimization variables, two neighboring cross-sections with the same
+        y and z (a step in chord) give NaN. Compute the parts on both sides of the step as separate
+        wings instead.
+
+        For typical densities, see `material_densities` and `material_areal_densities` in
+        `aerosandbox.library.mass_structural`.
+
+        Parameters
+        ----------
+        density : Scalar
+            Mass per volume of the inside [kg/m^3], e.g., of a foam core.
+        areal_density : Scalar
+            Mass per area of the skin [kg/m^2]. The skin covers the upper and the lower surface
+            (and the trailing edge, if it is blunt), but not the flat ends at the root and the tip.
+        linear_density : Scalar
+            Mass per length along the quarter-chord line [kg/m], e.g., of a spar.
+
+        Returns
+        -------
+        MassProperties
+            The mass properties, in geometry axes. To add other parts, use `+`.
+
+        Examples
+        --------
+        >>> airfoil = asb.Airfoil("sd7037")
+        >>> wing = asb.Wing(
+        >>>     symmetric=True,
+        >>>     xsecs=[
+        >>>         asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=airfoil),
+        >>>         asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.12, airfoil=airfoil),
+        >>>     ],
+        >>> )
+        >>> # A core of foam, covered with glass and epoxy, with a carbon tube as the spar
+        >>> wing.mass_properties(density=30, areal_density=0.1, linear_density=0.05)
+        """
+        airfoils = [xsec.airfoil for xsec in self.xsecs]
+        coordinates = [airfoil.coordinates for airfoil in airfoils]
+        if not (
+            all(airfoil is airfoils[0] for airfoil in airfoils)
+            or (
+                not is_casadi_type(coordinates, recursive=True)
+                and all(np.array_equal(c, coordinates[0]) for c in coordinates)
+            )
+        ):
+            # The points of different airfoils must correspond to each other
+            airfoils = [_resample_airfoil(airfoil) for airfoil in airfoils]
+
+        outlines = []
+        for i, (xsec, airfoil) in enumerate(zip(self.xsecs, airfoils)):
+            xg_local, _, zg_local = self._compute_frame_of_WingXSec(i)
+            x = xsec.chord * airfoil.x()
+            z = xsec.chord * airfoil.y()
+            outlines.append(
+                np.stack(
+                    [
+                        xsec.xyz_le[j] + x * xg_local[j] + z * zg_local[j]
+                        for j in range(3)
+                    ],
+                    axis=1,
+                )
+            )
+
+        mass_props = _mass_properties_of_loft(
+            outlines=outlines,
+            center_line=self.mesh_line(x_nondim=0.25, add_camber=False),
+            density=density,
+            areal_density=areal_density,
+            linear_density=linear_density,
+            name=f"Wing '{self.name}'",
+        )
+
+        if self.symmetric:
+            mirrored = mass_props.copy()
+            mirrored.y_cg = -mirrored.y_cg
+            mirrored.Ixy = -mirrored.Ixy
+            mirrored.Iyz = -mirrored.Iyz
+            mass_props = mass_props + mirrored
+
+        return mass_props
 
     def get_control_surface_names(self) -> list[str]:
         """
@@ -1689,6 +1785,45 @@ class Wing(AeroSandboxObject):
         xg_local = np.cross(yg_local, zg_local)
 
         return xg_local, yg_local, zg_local
+
+
+def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:
+    """
+    Return an airfoil with a given number of points, cosine-spaced along each side.
+
+    Unlike `Airfoil.repanel()`, whose splines overshoot at corners, this keeps the edges between the
+    points straight. So it also works for airfoils with few points, such as a flat plate.
+
+    Parameters
+    ----------
+    airfoil : Airfoil
+        The airfoil to resample.
+    n_points_per_side : int
+        Number of points on each of the upper and lower surfaces.
+
+    Returns
+    -------
+    Airfoil
+        The resampled airfoil.
+    """
+    if isinstance(airfoil, KulfanAirfoil):  # Has no points, and may be symbolic
+        return airfoil.repanel(n_points_per_side=n_points_per_side)
+
+    sides = []
+    for side in [airfoil.upper_coordinates(), airfoil.lower_coordinates()]:
+        lengths = np.linalg.norm(np.diff(side, axis=0), axis=1)
+        distances = np.concatenate([[0], np.cumsum(lengths)])
+        new_distances = np.cosspace(0, distances[-1], n_points_per_side)
+        sides.append(
+            np.stack(
+                [np.interp(new_distances, distances, side[:, i]) for i in range(2)],
+                axis=1,
+            )
+        )
+    # Both sides contain the leading edge
+    return Airfoil(
+        name=airfoil.name, coordinates=np.concatenate([sides[0], sides[1][1:]])
+    )
 
 
 class WingXSec(AeroSandboxObject):
