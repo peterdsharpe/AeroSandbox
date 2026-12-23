@@ -1,0 +1,40 @@
+"""Run every example script, and compare its key results with known values."""
+
+import runpy
+from pathlib import Path
+
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+
+matplotlib.use("Agg")
+
+# For each script: names of variables, and the values they should have at the end.
+EXPECTED = {
+    "glide_into_headwind.py": {"speed_wind": 32.7, "distance_wind": 23880},
+    "hand_launched_glider.py": {"wing_area": 0.273, "sink_rate": 0.306},
+    "minimum_time_climb.py": {"climb_time": 541.7, "simulated_altitude": 10000},
+    "size_electric_uav.py": {"span": 2.33, "total_mass": 4.05, "check_drag": 2.46},
+}
+
+SCRIPTS = sorted(
+    path for path in Path(__file__).parent.glob("*.py") if path != Path(__file__)
+)
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
+def test_example(script, monkeypatch):
+    monkeypatch.setattr(plt, "show", lambda: None)
+    variables = runpy.run_path(str(script), run_name="__main__")
+    plt.close("all")
+
+    # `sol` gives optimization variables their values, and leaves numbers as they are.
+    sol = variables.get("sol", lambda x: x)
+    for name, expected in EXPECTED[script.name].items():
+        # `np.sum` turns an array of length 1 into a number.
+        assert np.sum(sol(variables[name])) == pytest.approx(expected, rel=0.03), name
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])
