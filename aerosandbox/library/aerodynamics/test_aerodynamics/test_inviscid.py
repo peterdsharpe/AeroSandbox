@@ -1,6 +1,6 @@
-import aerosandbox.numpy as np
 import pytest
 
+import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.inviscid import (
     _relative_aspect_ratios_of_a_vee,
     oswalds_efficiency,
