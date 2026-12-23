@@ -5,6 +5,7 @@ from aerosandbox.numpy.integrate_discrete import (
 )
 import casadi as cas
 import pytest
+from scipy.integrate import quad
 
 
 def test_forward_euler_uniform_spacing():
@@ -320,13 +321,69 @@ def test_invalid_method_endpoints_raises_error():
         )
 
 
-def test_periodic_endpoints_not_implemented():
-    """Test that periodic endpoints raise NotImplementedError."""
-    x = np.linspace(0, 10, 50)
-    f = np.sin(x)
+@pytest.mark.parametrize(
+    "method, order", [("simpson", 3), ("backward_simpson", 3), ("cubic", 4)]
+)
+def test_periodic_endpoints(method, order):
+    """
+    The result should not depend on where the period starts, and the end intervals should be as accurate as the others.
+    """
 
-    with pytest.raises(NotImplementedError):
-        integrate_discrete_intervals(f, x, method="cubic", method_endpoints="periodic")
+    def f(x):
+        return np.exp(np.sin(x))
+
+    def integrate(n_intervals, start, method_endpoints="periodic"):
+        x = start + np.linspace(0, 2 * np.pi, n_intervals + 1)
+        return integrate_discrete_intervals(
+            f(x), x, method=method, method_endpoints=method_endpoints
+        )
+
+    ### Move the start by 5 intervals
+    result = integrate(20, start=0)
+    assert np.length(result) == 20
+    assert integrate(20, start=2 * np.pi * 5 / 20) == pytest.approx(np.roll(result, -5))
+    assert integrate(20, start=0, method_endpoints="ignore") == pytest.approx(
+        result[method != "simpson" : -1 if method != "backward_simpson" else None]
+    )
+
+    ### Check the first and last interval with accurate integrals
+    def max_error(n_intervals):
+        x = np.linspace(0, 2 * np.pi, n_intervals + 1)
+        result = integrate(n_intervals, start=0)
+        return max(
+            abs(result[i] - quad(f, x[i], x[i + 1], epsabs=1e-14)[0])
+            for i in (0, n_intervals - 1)
+        )
+
+    # The error of one interval is one order smaller than that of the whole integral.
+    assert np.log2(max_error(40) / max_error(80)) > order + 0.7
+
+
+def test_periodic_endpoints_need_periodic_data():
+    x = np.linspace(0, 2 * np.pi, 21)[:-1]  # Lacks the last point
+    with pytest.raises(ValueError, match="next period"):
+        integrate_discrete_intervals(
+            np.sin(x), x, method="cubic", method_endpoints="periodic"
+        )
+
+
+def test_periodic_endpoints_symbolic():
+    x = np.linspace(0, 2, 6) ** 1.1
+    f = np.cos(np.pi * x / x[-1]) ** 2
+    f_sym = cas.MX.sym("f", 6)
+    result = cas.Function(
+        "integrals",
+        [f_sym],
+        [
+            integrate_discrete_intervals(
+                f_sym, x, method="cubic", method_endpoints="periodic"
+            )
+        ],
+    )(f)
+    expected = integrate_discrete_intervals(
+        f, x, method="cubic", method_endpoints="periodic"
+    )
+    assert np.allclose(result.full().flatten(), expected)
 
 
 def test_invalid_squared_curvature_method():

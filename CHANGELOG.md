@@ -48,6 +48,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - `opti.set_initial_from_sol()` now makes the next solves start from the dual variables, too, as documented; the solver used to ignore them. The same holds for `opti.solve_sweep(update_initial_guesses_between_solves=True)`. In our tests, this saves up to a third of the iterations of a sweep. For the old behavior, pass `initialize_duals=False`.
 
+- `np.integrate_discrete_intervals()` now supports `method_endpoints="periodic"`, which was documented, but raised an error.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
