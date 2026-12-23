@@ -276,6 +276,29 @@ def test_neuralfoil_coefficients_do_not_depend_on_how_the_airfoil_is_drawn():
     )
 
 
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_neuralfoil_results_have_the_shape_of_the_inputs(AirfoilClass):
+    airfoil = AirfoilClass("naca4412")
+    flap = asb.ControlSurface(deflection=5)
+
+    aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6, control_surfaces=[flap])
+    assert all(np.ndim(value) == 0 for value in aero.values())
+    assert f"{aero['CL']:.3f}" == f"{float(aero['CL']):.3f}"
+
+    for alpha in (np.array([5.0]), np.linspace(0, 5, 3)):
+        aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
+        assert all(np.shape(value) == np.shape(alpha) for value in aero.values())
+
+
+def test_indexing_a_scalar_result_is_deprecated():
+    """Before version 4.3.0, such results were arrays of length 1."""
+    CL = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha=5, Re=1e6)["CL"]
+
+    with pytest.warns(DeprecationWarning, match="needs no index"):
+        assert CL[0] == CL
+    assert not np.iterable(CL)
+
+
 if __name__ == "__main__":
     test_optimize_through_control_surface_deflections()
     # pytest.main()
