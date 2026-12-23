@@ -56,8 +56,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         * Stalled sections use the 2D post-stall model of `Airfoil.get_aero_from_neuralfoil()`,
           which covers 360 degrees. Stall delay due to rotation is not modeled.
 
-        * If a stalled and an unstalled solution exist at a station, the one with the lowest angle
-          of attack is given.
+        * Near stall, a station can have several solutions. With numbers, this gives the one with the
+          smallest angle of attack. Inside an optimization problem, the optimizer starts from that one,
+          but it can end at another.
 
         * Most of the error comes from the blade's geometry and the section data. For blades with a
           measured geometry and Reynolds numbers above 50,000, thrust and power are mostly within 10%
@@ -403,7 +404,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             self.opti.subject_to(np.reshape(flow["residual"], -1) == 0)
         else:
             phi = self._solve_for_inflow_angles(
-                lambda phi: get_flow(phi)["residual"], shape=Vx.shape
+                lambda phi: get_flow(phi)["residual"], twist=as_matrix(twist)
             )
             flow = get_flow(phi)
 
@@ -475,23 +476,28 @@ class BladeElementMomentum(ImplicitAnalysis):
         }
 
     @staticmethod
-    def _solve_for_inflow_angles(get_residual, shape: tuple[int, int]) -> np.ndarray:
+    def _solve_for_inflow_angles(get_residual, twist: np.ndarray) -> np.ndarray:
         """
         Solve the governing equations of all stations and points at once, with a bracketing method.
 
         The residual is negative at -90 degrees (backwards flow), positive at +90 degrees, and
         continuous between them, so there is always a solution. If there are several, which happens
-        near stall, this takes the one with the largest inflow angle, and hence the lowest angle of
-        attack.
+        near stall, this takes the one with the smallest angle of attack (twist - phi), where the flow
+        is attached.
         """
         from scipy.optimize import elementwise
 
         grid = np.concatenate(
             [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
         )  # Fine where solutions usually are
-        is_positive = np.stack([get_residual(np.full(shape, phi)) >= 0 for phi in grid])
+        is_positive = np.stack(
+            [get_residual(np.full(twist.shape, phi)) >= 0 for phi in grid]
+        )
         is_bracket = ~is_positive[:-1] & is_positive[1:]
-        index = len(grid) - 2 - np.argmax(is_bracket[::-1], axis=0)
+        abs_alpha = np.stack(
+            [np.abs(twist - phi) for phi in (grid[:-1] + grid[1:]) / 2]
+        )
+        index = np.argmin(np.where(is_bracket, abs_alpha, np.inf), axis=0)
 
         def get_residual_of_subset(phi_subset, subset):
             # The solver drops elements as they converge, but the residual needs all of them.
@@ -502,7 +508,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         solution = elementwise.find_root(
             get_residual_of_subset,
             (grid[index], grid[index + 1]),
-            args=(np.arange(index.size).reshape(shape),),
+            args=(np.arange(index.size).reshape(twist.shape),),
         )
         if not np.all(solution.success):
             raise RuntimeError(

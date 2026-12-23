@@ -59,7 +59,7 @@ Before continuing, I'd recommend practicing a bit using the `Opti()` stack and `
 We also have a collections of aircraft analysis tools categorized by discipline:
 
 * `/aerodynamics/`: Contains analysis tools related to aerodynamics both in 2D and 3D.
-* `/propulsion/`: Contains analysis tools related to propulsion. Work in progress.
+* `/propulsion/`: Contains the `Propeller` class, and blade element momentum analysis for propellers and rotors.
 * `/structures/`: Contains analysis tools related to structures, like beam models.
 * `/atmosphere/`: Contains a few models of standard atmospheres, so that you can get atmospheric properties at different altitudes.
 * `/performance/`: Contains the `OperatingPoint` class, which describes the flight condition (atmosphere, velocity, alpha, beta, rotation rates) that an airplane is analyzed at.
