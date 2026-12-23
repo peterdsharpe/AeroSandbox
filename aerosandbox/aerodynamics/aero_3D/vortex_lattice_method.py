@@ -75,6 +75,9 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        ground_effect: bool = False,
+        ground_effect_height: float | None = None,
+        free_surface_height: float | None = None,
     ):
         """
         Initialize a VortexLatticeMethod analysis.
@@ -108,6 +111,21 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
+        ground_effect : bool
+            If True, models ground effect, as `asb.AVL` does: with a mirror image of the airplane
+            below the ground.
+        ground_effect_height : float | None
+            The z-location of the ground, in geometry axes [m]. For example, use -3 if the origin of
+            the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True.
+            The ground is parallel to the x-y plane of the geometry axes at any angle of
+            attack. So if the tail of a pitched airplane comes much closer to the ground, pitch the
+            geometry instead of changing `alpha`.
+        free_surface_height : float | None
+            The z-location of the water surface above a hydrofoil, in geometry axes [m]. (Give the
+            `op_point` an atmosphere with the properties of water.) The surface is modeled as a
+            plane of constant pressure, with the opposite image of that of the ground. This holds
+            for fast hydrofoils: the Froude number `velocity / (9.81 * depth) ** 0.5` should be
+            above about 3 to 4. By default, there is no surface.
         """
         super().__init__()
 
@@ -126,6 +144,19 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         self.chordwise_spacing_function = chordwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.ground_effect = ground_effect
+        self.ground_effect_height = ground_effect_height
+        self.free_surface_height = free_surface_height
+
+        if ground_effect and ground_effect_height is None:
+            raise ValueError(
+                "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
+                "`ground_effect_height`."
+            )
+        if ground_effect and free_surface_height is not None:
+            raise ValueError(
+                "`ground_effect` and `free_surface_height` can't be used together."
+            )
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -312,6 +343,26 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         self.vortex_bound_leg = vortex_bound_leg
         self.collocation_points = collocation_points
 
+        ### Check that the wings are on the right side of the ground or the water surface
+        def is_any_above(z1, z2):
+            difference = z1 - z2
+            return not np.is_casadi_type(difference) and np.any(difference >= 0)
+
+        if self.ground_effect and is_any_above(
+            self.ground_effect_height, collocation_points[:, 2]
+        ):
+            raise ValueError(
+                f"Part of a wing is on or below the ground, which is at z = {self.ground_effect_height}. Set "
+                "`ground_effect_height` to the z-location of the ground, in geometry axes."
+            )
+        if self.free_surface_height is not None and is_any_above(
+            collocation_points[:, 2], self.free_surface_height
+        ):
+            raise ValueError(
+                f"Part of a wing is on or above the water surface, which is at z = {self.free_surface_height}. Set "
+                "`free_surface_height` to the z-location of the surface, in geometry axes."
+            )
+
     def _solve(
         self, op_points: list[OperatingPoint]
     ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]:
@@ -464,11 +515,12 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             The components of the velocity, in geometry axes [m/s per m^2/s]. Each is an M x N array,
             for N vortices.
         """
-        return list(
-            calculate_induced_velocity_horseshoe(
+
+        def compute(z):
+            return calculate_induced_velocity_horseshoe(
                 x_field=tall(points[:, 0]),
                 y_field=tall(points[:, 1]),
-                z_field=tall(points[:, 2]),
+                z_field=tall(z),
                 x_left=wide(self.left_vortex_vertices[:, 0]),
                 y_left=wide(self.left_vortex_vertices[:, 1]),
                 z_left=wide(self.left_vortex_vertices[:, 2]),
@@ -483,7 +535,25 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
                 gamma=1.0,
                 vortex_core_radius=self.vortex_core_radius,
             )
-        )
+
+        u, v, w = compute(points[:, 2])
+
+        ### Add the image of the airplane on the other side of the ground or the water surface
+        # The image induces the mirrored velocity of what the airplane induces at the mirrored point.
+        if self.ground_effect:  # On the plane, w cancels: no flow through the ground
+            u_image, v_image, w_image = compute(
+                2 * self.ground_effect_height - points[:, 2]
+            )
+            return [u + u_image, v + v_image, w - w_image]
+        if self.free_surface_height is not None:
+            # On the plane, u cancels: by Bernoulli's equation for small disturbances, the pressure
+            # is constant. (The image has the opposite sign of that of the ground.)
+            u_image, v_image, w_image = compute(
+                2 * self.free_surface_height - points[:, 2]
+            )
+            return [u - u_image, v - v_image, w + w_image]
+
+        return [u, v, w]
 
     def _save_solution(
         self, solution: tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]

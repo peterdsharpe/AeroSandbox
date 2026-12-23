@@ -354,6 +354,167 @@ def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
     assert len(calls) == 2
 
 
+def _airplane_above_ground():
+    """A tapered wing, a tail and a fin, all without twist."""
+    airfoil = asb.Airfoil("naca2412")
+
+    def make_wing(root, tip, symmetric=True):
+        return asb.Wing(
+            symmetric=symmetric,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                for xyz_le, chord in (root, tip)
+            ],
+        )
+
+    return asb.Airplane(
+        xyz_ref=[0.5, 0, 0],
+        s_ref=7.2,
+        c_ref=0.9,
+        b_ref=8,
+        wings=[
+            make_wing(([0, 0, 0], 1.2), ([0.6, 4, 0.2], 0.6)),
+            make_wing(([4, 0, 0.5], 0.6), ([4.2, 1.2, 0.5], 0.4)),
+            make_wing(([4, 0, 0.5], 0.6), ([4.3, 0, 1.4], 0.4), symmetric=False),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "options, avl",
+    [
+        ({}, {"CL": 0.6743, "CD": 0.01664, "Cm": -0.2898}),
+        (
+            dict(ground_effect=True, ground_effect_height=-0.5),
+            {"CL": 0.7897, "CD": 0.00926, "Cm": -0.3684},
+        ),
+        (
+            dict(ground_effect=True, ground_effect_height=-1.5),
+            {"CL": 0.7145, "CD": 0.01341, "Cm": -0.3249},
+        ),
+        (
+            dict(free_surface_height=1.8),
+            {"CL": 0.6206, "CD": 0.01777, "Cm": -0.2417},
+        ),
+        (
+            dict(free_surface_height=3.0),
+            {"CL": 0.6471, "CD": 0.01749, "Cm": -0.2675},
+        ),
+    ],
+)
+def test_ground_effect_and_free_surface_match_avl(options, avl):
+    """
+    From AVL 3.40 runs with a uniform lattice of 6 x 12 panels on each section (CLAF = 1), with
+    iZsym = 1 (ground) or -1 (free surface).
+    """
+    aero = asb.VortexLatticeMethod(
+        _airplane_above_ground(),
+        asb.OperatingPoint(velocity=10, alpha=5),
+        spanwise_resolution=12,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=6,
+        chordwise_spacing_function=np.linspace,
+        **options,
+    ).run()
+    assert aero["CL"] == pytest.approx(avl["CL"], rel=0.007)
+    assert aero["CD"] == pytest.approx(avl["CD"], rel=0.01)
+    assert aero["Cm"] == pytest.approx(avl["Cm"], abs=0.011)
+
+
+def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
+    """At zero angle of attack, a second airplane, mirrored about the ground, acts like the ground."""
+    airplane = _airplane_above_ground()
+    height = -1.0
+    mirrored_airfoil = asb.Airfoil(
+        name="Mirrored airfoil",
+        coordinates=asb.Airfoil("naca2412").coordinates[::-1] * [1, -1],
+    )
+    mirrored_wings = [
+        asb.Wing(
+            symmetric=wing.symmetric,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=xsec.xyz_le * [1, 1, -1] + [0, 0, 2 * height],
+                    chord=xsec.chord,
+                    airfoil=mirrored_airfoil,
+                )
+                for xsec in wing.xsecs
+            ],
+        )
+        for wing in airplane.wings
+    ]
+    options = dict(
+        op_point=asb.OperatingPoint(velocity=10),
+        spanwise_resolution=3,
+        chordwise_resolution=3,
+    )
+    alone = asb.VortexLatticeMethod(
+        airplane, ground_effect=True, ground_effect_height=height, **options
+    )
+    pair = asb.VortexLatticeMethod(
+        asb.Airplane(wings=airplane.wings + mirrored_wings, xyz_ref=airplane.xyz_ref),
+        **options,
+    )
+    alone.run()
+    pair.run()
+    n = len(alone.forces_geometry)
+    assert pair.forces_geometry[:n] == pytest.approx(alone.forces_geometry, abs=1e-9)
+    assert pair.forces_geometry[n:] * [1, 1, -1] == pytest.approx(
+        alone.forces_geometry, abs=1e-9
+    )
+
+    # There is no flow through the ground.
+    points = onp.array([[0, 0, height], [1, 2, height], [5, -1, height]])
+    assert alone.get_induced_velocity_at_points(points)[:, 2] == pytest.approx(0)
+
+
+def test_height_above_ground_as_a_variable():
+    """
+    Find the height at which the ground halves the drag due to lift, relative to free flight.
+
+    In Prandtl's formula for biplanes, a second wing with the opposite lift, at a gap of g spans,
+    reduces it by a factor of 1 - (1 - 0.66 g) / (1.05 + 3.7 g). (L. Prandtl, "Induced Drag of
+    Multiplanes", NACA TN 182, 1924.) This is 0.5 at g = 0.19, so at a height of 0.095 spans.
+    """
+    options = dict(
+        airplane=_airplane_above_ground(),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+        spanwise_resolution=3,
+        chordwise_resolution=2,
+    )
+    free = asb.VortexLatticeMethod(**options).run()
+    opti = asb.Opti()
+    height = opti.variable(init_guess=1, lower_bound=0.05)
+    aero = asb.VortexLatticeMethod(
+        ground_effect=True, ground_effect_height=-height, **options
+    ).run()
+    opti.subject_to(aero["CD"] / aero["CL"] ** 2 == 0.5 * free["CD"] / free["CL"] ** 2)
+    sol = opti.solve(verbose=False)
+    mean_height = sol(height) + 0.1  # With dihedral, the wing is 0 to 0.2 m above z = 0
+    assert mean_height / 8 == pytest.approx(0.095, abs=0.015)
+
+
+def test_ground_and_free_surface_errors():
+    options = dict(
+        airplane=_airplane_above_ground(), op_point=asb.OperatingPoint(velocity=10)
+    )
+    with pytest.raises(ValueError, match="`ground_effect_height`"):
+        asb.VortexLatticeMethod(ground_effect=True, **options)
+    with pytest.raises(ValueError, match="below the ground"):
+        asb.VortexLatticeMethod(
+            ground_effect=True, ground_effect_height=0.1, **options
+        ).run()
+    with pytest.raises(ValueError, match="`free_surface_height`"):
+        asb.VortexLatticeMethod(free_surface_height=1, **options).run()
+    with pytest.raises(ValueError, match="together"):
+        asb.VortexLatticeMethod(
+            ground_effect=True,
+            ground_effect_height=-1,
+            free_surface_height=2,
+            **options,
+        )
+
+
 def test_run_with_stability_derivatives_zero_division_guard():
     """
     If a (degenerate) configuration produces exactly-zero CLa or CYb, the neutral-point computations in
