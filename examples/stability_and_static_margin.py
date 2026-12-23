@@ -75,9 +75,8 @@ derivatives = {}
 print("Stability derivatives (angles in radians; rates as pb/2V, qc/2V, rb/2V)")
 print(f"{'':6}{'wing + tails':>14}{'fuselage':>12}{'airplane':>12}")
 for name in ["CLa", "Cma", "Cmq", "CYb", "Clb", "Cnb", "Clp", "Cnr"]:
-    # np.sum() turns an array of length 1 into a plain number.
-    lifting_surfaces = np.sum(vlm[name])
-    body = np.sum(buildup[name]) - np.sum(buildup_without_fuselage[name])
+    lifting_surfaces = vlm[name]
+    body = buildup[name] - buildup_without_fuselage[name]
     derivatives[name] = lifting_surfaces + body
     print(f"{name:6}{lifting_surfaces:14.3f}{body:12.3f}{derivatives[name]:12.3f}")
 
@@ -86,12 +85,12 @@ for name in ["CLa", "Cma", "Cmq", "CYb", "Clb", "Cnb", "Clp", "Cnr"]:
 chord = airplane.c_ref
 x_np = x_cg - derivatives["Cma"] / derivatives["CLa"] * chord
 static_margin = (x_np - x_cg) / chord
-x_np_without_fuselage = np.sum(vlm["x_np"])
+x_np_without_fuselage = vlm["x_np"]
 
 # Do not take the static margin from AeroBuildup alone. It analyzes each surface by itself,
 # so it misses that the wing's downwash cancels part of any change in the tail's angle of
 # attack. Its tail is then too effective, and its static margin too high.
-static_margin_buildup = (np.sum(buildup["x_np"]) - x_cg) / chord
+static_margin_buildup = (buildup["x_np"] - x_cg) / chord
 
 ### Check: the classic tail-volume formula, for the wing and the horizontal tail. It assumes
 ### an aft tail, in the downwash of the wing. It does not hold for a canard, whose own
@@ -123,7 +122,10 @@ print(f"\nMean aerodynamic chord            {chord:7.3f} m")
 print(f"Center of gravity                 {x_cg:7.3f} m behind the root leading edge")
 print(f"Neutral point                     {x_np:7.3f} m")
 print(f"Static margin                     {static_margin:7.1%} of the mean chord")
+if static_margin < 0:
+    print("  UNSTABLE: the center of gravity is behind the neutral point")
 print(f"  from AeroBuildup alone          {static_margin_buildup:7.1%} (too high)")
+print(f"Center of gravity for a 10% margin{x_np - 0.10 * chord:7.3f} m")
 print(
     f"\nCheck of the neutral point without the fuselage (tail volume {tail_volume:.2f})"
 )

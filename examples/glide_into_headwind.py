@@ -4,9 +4,9 @@ Finds the speed that gives the longest distance over the ground, with and withou
 The drag comes from `asb.AeroBuildup` on a simple geometry of a 15 m sailplane, inside
 an `asb.Opti` optimization. Assumptions: a steady, straight glide; the same wind at
 every height; a landing place at sea level; and the air density at the middle height,
-500 m, for the whole glide. Not covered:
-rising and sinking air, the height needed for a circuit and landing, and the small drag
-of the elevator deflection that trims the airplane.
+500 m, for the whole glide. Not covered: rising and sinking air, the height needed for a
+circuit and landing, and the small drag of the elevator deflection that trims the
+airplane.
 """
 
 import aerosandbox as asb
@@ -95,9 +95,9 @@ distance = (speed * cos_glide_angle - wind) * glide_time  # m, over the ground
 opti.maximize(distance / start_height)
 
 sol = opti.solve(parameter_mapping={wind: 0}, verbose=False)
-speed_still, distance_still = sol(speed), np.sum(sol(distance))
+speed_still, distance_still = sol(speed), sol(distance)
 sol = opti.solve(parameter_mapping={wind: headwind}, verbose=False)
-speed_wind, distance_wind = sol(speed), np.sum(sol(distance))
+speed_wind, distance_wind = sol(speed), sol(distance)
 
 ##### Check: the graph that glider pilots use, computed without an optimizer. Plot the
 # sink rate against airspeed, and draw a line from the headwind on the speed axis. The

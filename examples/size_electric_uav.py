@@ -131,11 +131,11 @@ print(f"Wing span:     {sol(span):6.2f} m")
 print(f"Wing chord:    {sol(chord):6.3f} m  (aspect ratio {sol(span / chord):.1f})")
 print(f"Cruise speed:  {sol(speed):6.2f} m/s  (stalls at {sol(stall_speed):.2f} m/s)")
 print(f"Battery mass:  {sol(battery_mass):6.3f} kg  ({sol(battery_energy):.0f} Wh)")
-print(f"Cruise power:  {np.sum(sol(cruise_power)):6.1f} W")
+print(f"Cruise power:  {sol(cruise_power):6.1f} W")
 print(f"Total mass:    {sol(total_mass):6.3f} kg")
 print("\nMass breakdown [kg]")
 for name, value in mass.items():
-    print(f"  {name:<20}{np.sum(sol(value)):7.3f}")
+    print(f"  {name:<20}{sol(value):7.3f}")
 
 ##### Check: give the finished airplane a real geometry, and analyze it in AeroBuildup.
 # Most of the difference is induced drag: AeroBuildup assumes a lower span efficiency.
@@ -176,6 +176,6 @@ op_point = asb.OperatingPoint(atmo, velocity=sol(speed), alpha=np.linspace(-3, 5
 aero = asb.AeroBuildup(airplane, op_point).run()
 drag_curve = aero["D_induced"] + friction_drag_margin * aero["D_profile"]
 check_drag = np.interp(sol(weight), aero["L"], drag_curve)  # where lift = weight
-design_drag = np.sum(sol(drag))
+design_drag = sol(drag)
 print(f"\nCheck: drag in cruise is {design_drag:.2f} N here and {check_drag:.2f} N")
 print(f"from AeroBuildup on the full geometry ({check_drag / design_drag - 1:+.1%}).")

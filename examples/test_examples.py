@@ -5,7 +5,6 @@ from pathlib import Path
 
 import matplotlib
 import matplotlib.pyplot as plt
-import numpy as np
 import pytest
 
 matplotlib.use("Agg")
@@ -36,8 +35,7 @@ def test_example(script, monkeypatch):
     # `sol` gives optimization variables their values, and leaves numbers as they are.
     sol = variables.get("sol", lambda x: x)
     for name, expected in EXPECTED[script.name].items():
-        # `np.sum` turns an array of length 1 into a number.
-        assert np.sum(sol(variables[name])) == pytest.approx(expected, rel=0.03), name
+        assert sol(variables[name]) == pytest.approx(expected, rel=0.03), name
 
 
 if __name__ == "__main__":
