@@ -84,6 +84,13 @@ def _describe_declaration(
     description = code_context
     source = "".join(linecache.getlines(str(filename)))
     calls = _find_calls(source).get(lineno, [])
+    declaring_calls = [
+        node
+        for node in calls
+        if getattr(node.value.func, "attr", None)
+        in ("variable", "parameter", "derivative_of", "subject_to")
+    ]
+    calls = declaring_calls or calls
 
     # If there are several calls on this line, this cannot know which one it is.
     if len(calls) == 1:
@@ -111,6 +118,29 @@ def _describe_declaration(
         description = description[:57] + "..."
 
     return description, f"{filename.name}:{lineno}"
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _describe_elements(
+    declaration: tuple, elements: Sequence[int], list_index: int | None = None
+) -> str:
+    """
+    Describe some elements of a variable or constraint, such as "`speed` (element 0 of 100, flip.py:14)".
+    """
+    description, location = _describe_declaration(declaration, list_index)
+    size = declaration[3]
+    if size == 1:
+        which = ""
+    elif len(elements) == size:
+        which = f"all {size} elements, "
+    elif len(elements) == 1:
+        which = f"element {elements[0]} of {size}, "
+    else:
+        which = f"{len(elements)} of {size} elements, the first is {elements[0]}, "
+    return f"`{description}` ({which}{location})"
 
 
 class Opti(cas.Opti):
@@ -1053,15 +1083,20 @@ class Opti(cas.Opti):
             self.callback(callback)
 
         # Do the actual solve
+        advice = "To look for mistakes in the model, run `print(opti.check())`."
         if behavior_on_failure == "raise":
-            sol = OptiSol(opti=self, cas_optisol=super().solve())
+            try:
+                sol = OptiSol(opti=self, cas_optisol=super().solve())
+            except RuntimeError as e:
+                e.add_note(advice)
+                raise
         elif behavior_on_failure == "return_last":
             try:
                 sol = OptiSol(opti=self, cas_optisol=super().solve())
             except RuntimeError:
                 import warnings
 
-                warnings.warn("Optimization failed. Returning last solution.")
+                warnings.warn(f"Optimization failed. Returning last solution. {advice}")
 
                 sol = OptiSol(opti=self, cas_optisol=self.debug)
         else:
@@ -1225,6 +1260,259 @@ class Opti(cas.Opti):
             return sols
 
     ### Debugging Methods
+    def _describe_variables(self, indices: Sequence[int]) -> list[str]:
+        """
+        Describe the variables that some elements of `opti.x` belong to, in a few words each.
+        """
+        # `opti.x` holds only the variables that the problem depends on, so its indices are not those of
+        # `_variable_declarations`.
+        problem = self.advanced.baked_copy()
+        symbols = problem.active_symvar(cas.OPTI_VAR)
+        declarations = self._variable_declarations.values()
+        ends = np.cumsum(np.array([symbol.numel() for symbol in symbols]))
+
+        elements = {}  # index of the variable : its elements
+        for index in np.unique(indices):
+            i = int(np.searchsorted(ends, index, side="right"))
+            start = ends[i] - symbols[i].numel()
+            elements.setdefault(i, []).append(int(index - start))
+
+        return [
+            _describe_elements(
+                declarations[problem.get_meta(symbols[i]).i], elements[i]
+            )
+            for i in elements
+        ]
+
+    def _describe_constraints(self, indices: Sequence[int]) -> list[str]:
+        """
+        Describe the constraints that some elements of `opti.g` belong to, in a few words each.
+        """
+        starts = np.array(list(self._constraint_declarations.keys()), dtype=int)
+
+        elements = {}  # index of the first element of the constraint : its elements
+        for index in np.unique(indices):
+            start = int(starts[np.searchsorted(starts, index, side="right") - 1])
+            elements.setdefault(start, []).append(int(index - start))
+
+        return [
+            _describe_elements(
+                self._constraint_declarations[start],
+                elements[start],
+                list_index=self._constraint_list_indices.get(start),
+            )
+            for start in elements
+        ]
+
+    def check(self) -> _Report:
+        """
+        Look for mistakes in the model that keep it from being solved, without solving it.
+
+        Use this when a solve fails, or before the first one. It finds:
+
+        * Values and derivatives that are NaN or infinite at the initial guess, with the
+          constraint and the variables that they come from. It also looks for NaN and infinite
+          values where the solver has to go: where all equality constraints on a single
+          variable hold, such as `opti.subject_to(speed[0] == 0)`.
+
+        * Variables that affect neither the objective nor any other variable, so that their
+          optimal value is arbitrary.
+
+        * Equality constraints that have more equations than variables.
+
+        All of these are certain. If it finds none, the model can still be infeasible,
+        unbounded, or badly scaled.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as readable text, i.e., `print(opti.check())`. For use in
+            scripts, its key "problems" contains a list with one dictionary per problem, each
+            with the keys "kind" ("not finite", "no effect", or "overdetermined") and
+            "message".
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=-1)
+        >>> opti.minimize(np.sqrt(x))
+        >>> print(opti.check())  # Names x, and the line where it is declared.
+        >>> assert not opti.check()["problems"]  # In a script
+        """
+        problems = []
+
+        def add_problem(kind: str, message: str, items: Sequence[str] = ()) -> None:
+            max_items = 10
+            items = list(dict.fromkeys(items))  # Removes duplicates
+            lines = [message, *items[:max_items]]
+            if len(items) > max_items:
+                lines.append(f"... and {len(items) - max_items} more")
+            problems.append({"kind": kind, "message": "\n    ".join(lines)})
+
+        ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
+        x = self.x
+        rows = cas.densify(cas.vertcat(self.f, self.g))
+        jacobian = cas.jacobian(rows, x)
+        entry_rows, entry_columns = (
+            np.array(indices, dtype=int)
+            for indices in jacobian.sparsity().get_triplet()
+        )
+
+        initial_x = np.atleast_1d(self.debug.value(cas.densify(x), self.initial()))
+        parameters = self.debug.value(self.p, self.initial())
+
+        def evaluate(expressions: list[cas.MX], x_value: np.ndarray) -> list:
+            outputs = cas.Function("evaluate", [x, self.p], expressions).call(
+                [x_value, parameters]
+            )
+            return [output.full().flatten() for output in outputs]
+
+        def evaluate_model(x_value: np.ndarray) -> list:
+            return evaluate(
+                [
+                    rows,
+                    cas.vertcat(0, self.lbg),
+                    cas.vertcat(0, self.ubg),
+                    jacobian.nz[:],
+                ],
+                x_value,
+            )
+
+        def add_not_finite(bad_rows, bad_entries, what: str) -> None:
+            """
+            Adds a problem for the objective and for each constraint in these rows, with the variables of these entries.
+            """
+            starts = [0, *(1 + start for start in self._constraint_declarations)]
+            row_groups = np.searchsorted(starts, bad_rows, side="right")
+
+            # If the derivatives do not tell where it comes from, it can be any variable in the row.
+            is_unexplained = np.isin(
+                entry_rows, np.setdiff1d(bad_rows, entry_rows[bad_entries])
+            )
+            bad_entries = bad_entries | is_unexplained
+
+            for group in np.unique(row_groups):
+                group_rows = bad_rows[row_groups == group]
+                columns = entry_columns[bad_entries & np.isin(entry_rows, group_rows)]
+                if group_rows[0] == 0:
+                    name = "The objective"
+                else:
+                    name = self._describe_constraints(group_rows - 1)[0]
+                message = f"{name} {what}"
+                if len(columns) > 0:
+                    message += ". It comes from one of:"
+                add_problem("not finite", message, self._describe_variables(columns))
+
+        ### Look for NaN and infinite numbers at the initial guess.
+        values, lbg, ubg, derivatives = evaluate_model(initial_x)
+        # Second derivatives: the derivative of each entry of the Jacobian, summed over all elements of x.
+        (second_derivatives,) = evaluate(
+            [cas.densify(cas.jtimes(jacobian.nz[:], x, cas.DM.ones(x.shape)))],
+            initial_x,
+        )
+
+        is_reported = ~np.isfinite(values) | np.isnan(lbg) | np.isnan(ubg)
+        add_not_finite(
+            np.flatnonzero(is_reported),
+            ~np.isfinite(derivatives),
+            "is NaN or infinite at the initial guess",
+        )
+        for entries, name in (
+            (derivatives, "derivative"),
+            (second_derivatives, "second derivative"),
+        ):
+            is_bad = np.isin(np.arange(len(values)), entry_rows[~np.isfinite(entries)])
+            add_not_finite(
+                np.flatnonzero(is_bad & ~is_reported),
+                ~np.isfinite(entries),
+                f"has a {name} that is NaN or infinite at the initial guess",
+            )
+            is_reported |= is_bad
+
+        ### Move the variables to the values that equality constraints set directly, and look again.
+        is_equality = lbg == ubg
+        is_equality[0] = False
+        is_lone = np.bincount(entry_rows, minlength=len(values)) == 1
+
+        setting_rows = []
+        set_x = initial_x.copy()
+        for row, column, derivative in zip(entry_rows, entry_columns, derivatives):
+            if is_equality[row] and is_lone[row] and derivative != 0:
+                set_x[column] = (
+                    initial_x[column] + (lbg[row] - values[row]) / derivative
+                )
+                setting_rows.append(row)
+
+        if setting_rows and np.all(np.isfinite(set_x)):
+            values, _, _, derivatives = evaluate_model(set_x)
+            # This Newton step is exact only for linear constraints.
+            tolerance = 1e-9 * (1 + np.abs(lbg[setting_rows]))
+            if np.all(np.abs(values - lbg)[setting_rows] <= tolerance):
+                bad_rows = np.flatnonzero(~np.isfinite(values) & ~is_reported)
+                add_not_finite(
+                    bad_rows,
+                    ~np.isfinite(derivatives)
+                    & np.isin(entry_columns, np.flatnonzero(set_x != initial_x)),
+                    "is NaN or infinite once the equality constraints on single variables hold",
+                )
+
+        ### Look for variables without any effect.
+        # If there is an objective, an inequality with only one variable (i.e., a bound) is not an effect.
+        is_bound = is_lone & ~is_equality & (0 in entry_rows)
+        is_bound[0] = False
+        has_effect = np.isin(np.arange(x.numel()), entry_columns[~is_bound[entry_rows]])
+
+        problem = self.advanced.baked_copy()
+        variables_with_effect = set()
+        end = 0
+        for symbol in problem.active_symvar(cas.OPTI_VAR):
+            start, end = end, end + symbol.numel()
+            if np.any(has_effect[start:end]):
+                variables_with_effect.add(problem.get_meta(symbol).i)
+
+        without_effect = [
+            _describe_elements(declaration, range(declaration[3]))
+            for i, declaration in enumerate(self._variable_declarations.values())
+            if i not in variables_with_effect
+        ]
+        if without_effect:
+            add_problem(
+                "no effect",
+                "These variables affect neither the objective nor any other variable, so their value is arbitrary:",
+                without_effect,
+            )
+
+        ### Look for more equations than variables, in any subset of the equations.
+        equality_rows = np.flatnonzero(is_equality)
+        sparsity, _ = jacobian.sparsity().sub(
+            equality_rows.tolist(), list(range(x.numel()))
+        )
+        # This is the Dulmage-Mendelsohn decomposition. Its first block has the equations that are too many for their
+        # variables.
+        _, row_order, _, _, _, coarse_rows, coarse_columns = sparsity.btf()
+        n_equations, n_variables = coarse_rows[2], coarse_columns[1]
+        if n_equations > n_variables:
+            add_problem(
+                "overdetermined",
+                f"There are more equations than variables: {_count(n_equations, 'equation')} for "
+                f"{_count(n_variables, 'variable')}. Unless some repeat others, they conflict:",
+                self._describe_constraints(equality_rows[row_order[:n_equations]] - 1),
+            )
+
+        ### Write the text.
+        size = f"{_count(x.numel(), 'variable')} and {_count(self.ng, 'constraint')}"
+        if problems:
+            lines = [f"Problems found: {len(problems)} (in a model of {size})"]
+            for i, problem in enumerate(problems):
+                lines += ["", f"{i + 1}. {problem['message']}"]
+        else:
+            lines = [
+                f"No problems found (in a model of {size}).",
+                "The model can still be infeasible, unbounded, or badly scaled.",
+            ]
+
+        return _Report("\n".join(lines), problems=problems)
+
     def find_variable_declaration(
         self,
         index: int,
