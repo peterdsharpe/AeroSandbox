@@ -122,6 +122,8 @@ def contour(
         X = args[0]
         Y = args[1]
         Z = args[2]
+    elif len(args) == 4:
+        X, Y, Z, levels = args
     else:
         raise bad_signature_error
     if X is None:

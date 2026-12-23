@@ -142,7 +142,8 @@ class FittedModel(SurrogateModel):
             Whether to optimize using the logarithmic error as opposed to the absolute error
             (useful for minimizing percent error).
 
-            Note: If any model outputs or data are negative, this will raise an error!
+            Note: If any data, or any outputs of the fitted model, are zero or negative, this will
+            raise an error!
         verbose : bool, optional
             Should the progress of the optimization solve that is part of the fitting be
             displayed? See `aerosandbox.Opti.solve(verbose=)` syntax for more details.
@@ -165,11 +166,9 @@ class FittedModel(SurrogateModel):
         def flatten(input):
             return np.array(input).flatten()
 
-        try:
+        if hasattr(x_data, "items") and np.ndim(x_data) != 1:
             x_data: dict = {k: flatten(v) for k, v in x_data.items()}
-        except (
-            AttributeError
-        ):  # If it's not a dict or dict-like, assume it's a 1D ndarray dataset
+        else:  # If it's not dict-like, assume it's a 1D dataset. (A pandas Series has `items`, too.)
             x_data: np.ndarray = flatten(x_data)
         y_data = flatten(y_data)
         n_datapoints = np.length(y_data)
@@ -225,6 +224,10 @@ class FittedModel(SurrogateModel):
             if not series_length == n_datapoints:
                 raise ValueError(
                     f'The supplied data series "{key}" has length {series_length}, but y_data has length {n_datapoints}.'
+                )
+            if np.any(np.isnan(value)):
+                raise ValueError(
+                    f'The supplied data series "{key}" contains NaN. Remove these data points first.'
                 )
 
         ##### Formulate and solve the fitting optimization problem
@@ -299,10 +302,8 @@ class FittedModel(SurrogateModel):
         if not put_residuals_in_logspace:
             error = y_model - y_data
         else:
-            y_model = np.fmax(
-                y_model, 1e-300
-            )  # Keep y_model very slightly always positive, so that log() doesn't NaN.
-            error = np.log(y_model) - np.log(y_data)
+            # Keep the model very slightly always positive during the solve, so that log() doesn't NaN.
+            error = np.log(np.fmax(y_model, 1e-300)) - np.log(y_data)
 
         ### Set up the optimization problem to minimize some norm(error), which looks different depending on the norm used:
         if residual_norm_type.lower() == "l1":  # Minimize the L1 norm
@@ -324,8 +325,12 @@ class FittedModel(SurrogateModel):
             linf_value = opti.variable(
                 init_guess=0
             )  # Make the value of the L-infinity norm an optimization variable
+            linf_weights = weights / np.max(weights)
             opti.subject_to(
-                [linf_value >= weights * error, linf_value >= -weights * error]
+                [
+                    linf_value >= linf_weights * error,
+                    linf_value >= -linf_weights * error,
+                ]
             )
             opti.minimize(linf_value)
 
@@ -344,6 +349,14 @@ class FittedModel(SurrogateModel):
 
         ### Solve
         sol = opti.solve(verbose=verbose)
+
+        if put_residuals_in_logspace and np.any(
+            np.logical_and(weights > 0, sol(y_model) <= 0)
+        ):
+            raise ValueError(
+                "You can't fit a model with residuals in logspace if its outputs are not entirely positive! "
+                "Supply `parameter_guesses` for which the model is positive at all points of `x_data`."
+            )
 
         ##### Construct a FittedModel
 

@@ -117,50 +117,44 @@ def test_black_box_fd_method_central():
     assert np.isfinite(sol(x))
 
 
-def test_black_box_fd_method_forward():
-    """Test black box with forward finite differencing."""
-
-    def my_func(x):
-        return x**2 + 2 * x
-
-    wrapped = black_box(my_func, n_in=1, n_out=1, fd_method="forward")
+@pytest.mark.parametrize("fd_method", ["forward", "backward", "central", "smoothing"])
+def test_black_box_fd_methods(fd_method):
+    """Without second derivatives, all finite-difference methods find the optimum."""
+    wrapped = black_box(lambda x: (x - 2) ** 2, fd_method=fd_method)
 
     opti = asb.Opti()
-    x = opti.variable(
-        init_guess=-2, lower_bound=-5, upper_bound=5
-    )  ### Better init guess near minimum
+    x = opti.variable(init_guess=1, lower_bound=-5, upper_bound=5)
     opti.minimize(wrapped(x))
 
-    try:
-        sol = opti.solve(verbose=False)
-        ### Minimum of x^2 + 2x is at x = -1
-        assert np.isclose(sol(x), -1, atol=0.3)
-    except RuntimeError:
-        ### If solver fails (which can happen with FD methods), just check it doesn't crash
-        pass
+    sol = opti.solve(
+        verbose=False, options={"ipopt.hessian_approximation": "limited-memory"}
+    )
+    assert sol(x) == pytest.approx(2, abs=1e-4)
 
 
-def test_black_box_fd_method_backward():
-    """Test black box with backward finite differencing."""
+@pytest.mark.parametrize("fd_method", ["central", "smoothing", "smoothed"])
+def test_black_box_second_derivatives(fd_method):
+    import casadi as cas
 
-    def my_func(x):
-        return (x - 2) ** 2
+    x = cas.MX.sym("x")
+    y = black_box(lambda x: math.exp(-x) + (x - 2) ** 2, fd_method=fd_method)(x)
+    hessian = cas.Function("hessian", [x], [cas.hessian(y, x)[0]])
+    assert float(hessian(1.0)) == pytest.approx(2 + math.exp(-1), rel=1e-3)
 
-    wrapped = black_box(my_func, n_in=1, n_out=1, fd_method="backward")
+
+def test_black_box_without_reference_to_wrapper():
+    """
+    The wrapped function used to be deleted while the optimization problem still needed it, with
+    the error "Callback object has been deleted".
+    """
+
+    def model(x):
+        return black_box(lambda x: (x - 3) ** 2)(x)  # Returns only an expression
 
     opti = asb.Opti()
-    x = opti.variable(
-        init_guess=1, lower_bound=-5, upper_bound=5
-    )  ### Better init guess
-    opti.minimize(wrapped(x))
-
-    try:
-        sol = opti.solve(verbose=False)
-        ### Minimum should be at x = 2
-        assert np.isclose(sol(x), 2, atol=0.3)
-    except RuntimeError:
-        ### If solver fails (which can happen with FD methods), just check it doesn't crash
-        pass
+    x = opti.variable(init_guess=0)
+    opti.minimize(model(x))
+    assert opti.solve(verbose=False)(x) == pytest.approx(3, abs=1e-4)
 
 
 def test_black_box_multiple_optimization_calls():

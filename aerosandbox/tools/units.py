@@ -20,8 +20,8 @@ naut_mile = 1852
 # Masses (equivalents in kilograms)
 kg = 1
 gram = 0.001
-slug = 14.59390
 lbm = 0.45359237
+slug = lbm * 9.80665 / foot
 pound = lbm
 short_ton = 2000 * lbm
 long_ton = 2240 * lbm
@@ -38,7 +38,7 @@ month = year / 12
 
 # Force (equivalents in Newtons)
 newton = 1
-lbf = slug * foot
+lbf = lbm * 9.80665
 pound_force = lbf
 
 # Speed (equivalents in m/s)

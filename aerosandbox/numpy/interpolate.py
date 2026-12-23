@@ -408,6 +408,12 @@ def interpn(
 
         return fi
 
+    elif method == "nearest":
+        raise TypeError(
+            "The 'nearest' method is not differentiable, so it does not support CasADi types. "
+            "Use 'bspline' or 'linear' instead."
+        )
+
     else:
         raise ValueError(
             f"{method=!r} is not a valid option. "
