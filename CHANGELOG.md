@@ -52,7 +52,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - For NumPy inputs, functions in `aerosandbox.numpy` now accept all arguments that NumPy accepts, like `np.sum(x, keepdims=True)`, `np.any(x, axis=1)`, and `np.linspace(0, 1, 10, endpoint=False)`.
 - These no longer fail for CasADi types: `np.add`, `np.multiply`, and `np.hypot` with a 1D NumPy array; `np.prod` in an optimization where an element is 0; `np.linalg.det` in an optimization; `np.gradient` of a matrix; `np.geomspace`; `np.outer`; `np.trapezoid`; `np.cosspace` and `np.sinspace` between vectors; `axis=-1` in many functions; and `solve_ivp` with a free final time.
 - New for CasADi types: `np.cumsum`, and `np.cumulative_trapezoid`, for example to get the shear and the bending moment along a wing from its lift distribution.
-- `InterpolatedModel` and `np.interpn` with `method="bspline"` are much faster: the spline of a table is fitted only once, and by SciPy. For example, `library.winds.wind_speed_world_95` took about 10 seconds per call, and now takes milliseconds. Results are the same, to within round-off.
+- `InterpolatedModel` and `np.interpn` with `method="bspline"` are much faster: the spline of a table is fitted only once, and by SciPy. For example, `library.winds.wind_speed_world_95` took about 10 seconds per call, and now takes milliseconds. Results are the same to within round-off, except for tables with three or more very unevenly spaced axes, where CasADi's spline could miss the data points.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
