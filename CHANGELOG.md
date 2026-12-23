@@ -35,6 +35,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 # In-progress (develop) version
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
+- Added propeller analysis. `asb.Propeller` describes a propeller by its blade's cross-sections (`asb.PropellerXSec`: radius, chord, twist, airfoil), or by its size with `asb.Propeller.from_diameter_and_pitch()`. It is a `Propulsor`, so it can be part of an `Airplane`. `asb.BladeElementMomentum` gives its thrust, torque, power, efficiency, and the loads along the blade, from hover to windmilling, for arrays of airspeed and rpm, or as part of an optimization problem.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
