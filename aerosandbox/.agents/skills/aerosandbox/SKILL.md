@@ -19,14 +19,14 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 | Task | Use | Know this |
 |---|---|---|
 | Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. Other keys: `Cpmin`, `Top_Xtr`, `Bot_Xtr`, `analysis_confidence`. |
-| Wing lift, induced drag, spanwise loading, static margin | `asb.VortexLatticeMethod(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Inviscid: no profile drag. After `run()`, `forces_geometry` and `vortex_centers` hold each panel's force and position. |
+| Wing lift, induced drag, spanwise loading, static margin | `asb.VortexLatticeMethod(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Inviscid: no profile drag. Leaves out fuselages, which usually makes the static margin too high. After `run()`, `forces_geometry` and `vortex_centers` hold each panel's force and position. |
 | Whole-airplane lift and drag, fast | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous. Leaves out the wing's downwash on the tail, so its static margin is too high. |
-| Both effects, slower | `asb.LiftingLine(airplane, op_point, align_trailing_vortices_with_wind=True).run()` | Viscous, with downwash. At low Reynolds number its static margin can differ a lot from the inviscid VLM's; report both. |
+| Both effects, slower | `asb.LiftingLine(airplane, op_point, align_trailing_vortices_with_wind=True).run()` or `.run_with_stability_derivatives()` | Viscous, with downwash and fuselages. At low Reynolds number its static margin can differ a lot from the inviscid VLM's; report both. |
 | Sizing, trajectories, any optimization | `asb.Opti` | Below. |
-| Equations of motion | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force`, `add_gravity_force`, then `constrain_derivatives(opti, time)`. |
+| Equations of motion | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force(Fx, Fy, Fz, axes="wind")` (always name the axes: the default differs between classes) and `add_gravity_force()`, then call `constrain_derivatives(opti, time)`. Earth axes are z-down: altitude is `-z_e`. |
 | Atmosphere, weights, motors, batteries, propellers | `asb.Atmosphere(altitude=)`, `aerosandbox.library.*` | Differentiable. |
 
-Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`, and derivatives such as `CLa`, `Cma`, `x_np`. `AeroBuildup` and NeuralFoil return arrays of length 1 even for scalar inputs, so write `aero["CL"].item()`, not `float(aero["CL"])`.
+Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). Only `AeroBuildup` and NeuralFoil take an array of `alpha`; loop over it for the others. `AeroBuildup` and NeuralFoil return arrays of length 1 even for scalar inputs, so write `aero["CL"].item()`, not `float(aero["CL"])`.
 
 ## Geometry
 
