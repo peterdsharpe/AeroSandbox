@@ -1418,7 +1418,8 @@ class Airfoil(Polygon):
             Whether to modify the airfoil coordinates to reflect the control surface deflection.
         modify_polars : bool
             Whether to modify the airfoil's polar functions (if they exist) to reflect the
-            control surface deflection. The changes come from NeuralFoil.
+            control surface deflection. The changes come from NeuralFoil, for this airfoil (or for a
+            NACA 0012, if this airfoil has no coordinates).
 
         Returns
         -------
@@ -1492,21 +1493,35 @@ class Airfoil(Polygon):
             if modify_polars:
                 from aerosandbox.geometry.wing import ControlSurface
 
+                # Polar functions can exist without coordinates; then, use the changes of a typical airfoil.
+                section = self if self.coordinates is not None else Airfoil("naca0012")
+                surface = ControlSurface(
+                    deflection=deflection, hinge_point=hinge_point_x
+                )
+
                 def aero_with_and_without_deflection(alpha, Re, mach):
                     """The aerodynamics with and without the deflection, from NeuralFoil."""
-                    return [
-                        self.get_aero_from_neuralfoil(
-                            alpha=alpha, Re=Re, mach=mach, control_surfaces=surfaces
+                    inputs = [alpha, Re, mach]
+                    is_grid = any(
+                        isinstance(x, np.ndarray) and np.ndim(x) > 1 for x in inputs
+                    )
+                    if is_grid:  # NeuralFoil takes 1D arrays only
+                        inputs = np.broadcast_arrays(*inputs)
+                        shape = inputs[0].shape
+                        inputs = [np.reshape(x, -1) for x in inputs]
+
+                    aeros = [
+                        section.get_aero_from_neuralfoil(
+                            *inputs, control_surfaces=surfaces
                         )
-                        for surfaces in (
-                            [
-                                ControlSurface(
-                                    deflection=deflection, hinge_point=hinge_point_x
-                                )
-                            ],
-                            [],
-                        )
+                        for surfaces in ([surface], [])
                     ]
+                    if is_grid:
+                        aeros = [
+                            {k: np.reshape(aero[k], shape) for k in ("CL", "CD", "CM")}
+                            for aero in aeros
+                        ]
+                    return aeros
 
                 def CL_function(alpha: float, Re: float, mach: float) -> float:
                     deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)

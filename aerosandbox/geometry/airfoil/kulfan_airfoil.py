@@ -390,7 +390,8 @@ class KulfanAirfoil(Airfoil):
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
             all inputs are scalars, and arrays otherwise. "CD" includes the wave drag, "CD_wave".
             "mach_crit" is the Mach number where the flow first becomes sonic, and "mach_dd" is the
-            one where drag diverges (dCD/dM = 0.1).
+            one where drag diverges (dCD/dM = 0.1). At lift coefficients above about 0.5, "mach_dd"
+            can be too high by almost 0.1 (measured on the SC1095 airfoil).
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):
