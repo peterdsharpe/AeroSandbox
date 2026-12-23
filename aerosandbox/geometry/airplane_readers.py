@@ -18,6 +18,11 @@ from xml.parsers import expat
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.geometry.airfoil.airfoil_families import (
+    _simplify_name,
+    get_NACA_coordinates,
+    get_UIUC_coordinates,
+)
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.wing import ControlSurface, Wing, WingXSec
@@ -56,11 +61,6 @@ class _Notes:
             )
 
 
-def _simplify(name: str) -> str:
-    """Reduce the name of an airfoil to its letters and digits: 'Clark Y' becomes 'clarky'."""
-    return re.sub(r"[^a-z0-9]", "", name.lower())
-
-
 def _title(path: Path) -> str:
     """Return the first line of an airfoil file, which usually is the name of the airfoil."""
     with open(path, errors="replace") as f:
@@ -70,8 +70,8 @@ def _title(path: Path) -> str:
 def _airfoil_files(folder: Path) -> dict[str, Path]:
     """Map the simplified file names and titles of all airfoil files in a folder to their paths."""
     paths = sorted(folder.glob("*.dat"))
-    files = {_simplify(_title(path)): path for path in reversed(paths)}
-    files.update({_simplify(path.stem): path for path in reversed(paths)})
+    files = {_simplify_name(_title(path)): path for path in reversed(paths)}
+    files.update({_simplify_name(path.stem): path for path in reversed(paths)})
     return files
 
 
@@ -86,23 +86,27 @@ def _find_airfoil(
     name: str, folder: Path, airfoils: Mapping[str, Airfoil] | None
 ) -> Airfoil | None:
     """
-    Look up an airfoil by its name, ignoring case, spaces and punctuation.
+    Look up an airfoil by its name, ignoring case, spaces, hyphens and underscores.
 
     Looks in `airfoils`, then for a file in `folder`, and then in AeroSandbox's own airfoils (the
     4-digit NACA airfoils and the UIUC database). Returns None if the airfoil is in none of these.
     """
-    key = _simplify(name)
+    key = _simplify_name(name)
     for given_name, airfoil in (airfoils or {}).items():
-        if _simplify(given_name) == key:
+        if _simplify_name(given_name) == key:
             return airfoil
 
     files = _airfoil_files(folder)
     if key in files:
-        return Airfoil(name=name, coordinates=files[key])
-    if re.fullmatch(r"naca\d{4}", key):
-        return Airfoil(name=key)
+        return Airfoil(name, coordinates=files[key])
+    for get_coordinates in (get_NACA_coordinates, get_UIUC_coordinates):
+        try:
+            return Airfoil(name, coordinates=get_coordinates(name))
+        except (ValueError, NotImplementedError, FileNotFoundError):
+            pass
+    # XFLR5 names an airfoil by the title in its file: "GOE 383 AIRFOIL" is in goe383.dat
     if key in _database_airfoil_files():
-        return Airfoil(name=name, coordinates=_database_airfoil_files()[key])
+        return Airfoil(name, coordinates=_database_airfoil_files()[key])
     return None
 
 
@@ -385,7 +389,7 @@ def read_AVL(
             airfoil = Airfoil(f"Airfoil of line {first_line}", np.array(coordinates))
         else:
             file = next_file()
-            is_given = _simplify(file.stem) in map(_simplify, airfoils or {})
+            is_given = _simplify_name(file.stem) in map(_simplify_name, airfoils or {})
             if file.is_file() and not is_given:
                 title = _title(file)
                 has_title = title and not _read_numbers(title, 1)

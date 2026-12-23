@@ -1164,8 +1164,8 @@ class Airplane(AeroSandboxObject):
         airfoils : Mapping[str, Airfoil] | None
             The airfoils, by their names in XFLR5, as the file has only their names. Those that are not
             given here are looked up in the `*.dat` files in the folder of the `.xml` file (by the name
-            of the file, or by the title in its first line), and then in AeroSandbox's database. Upper
-            and lower case, spaces, and punctuation make no difference.
+            of the file, or by the title in its first line), and then in AeroSandbox's database. Case,
+            spaces, hyphens and underscores make no difference.
 
         Returns
         -------

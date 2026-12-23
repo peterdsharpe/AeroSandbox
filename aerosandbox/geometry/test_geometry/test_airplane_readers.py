@@ -542,6 +542,16 @@ def test_XFLR5_missing_airfoil(tmp_path):
         )
     assert airplane.wings[0].xsecs[0].airfoil is foil
 
+    path.write_text(
+        text.replace("My Foil", "GOE 383 AIRFOIL")
+    )  # The title in goe383.dat
+    with pytest.warns(UserWarning, match="frames of the body"):
+        airplane = asb.Airplane.from_XFLR5(path, airfoils={"Trainer Foil 10%": foil})
+    assert np.array_equal(
+        airplane.wings[0].xsecs[0].airfoil.coordinates,
+        asb.Airfoil("goe383").coordinates,
+    )
+
 
 def test_XFLR5_bad_files(tmp_path):
     path = tmp_path / "file.xml"
