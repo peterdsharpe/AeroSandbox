@@ -1391,7 +1391,7 @@ class Airfoil(Polygon):
             Whether to modify the airfoil coordinates to reflect the control surface deflection.
         modify_polars : bool
             Whether to modify the airfoil's polar functions (if they exist) to reflect the
-            control surface deflection.
+            control surface deflection. The changes come from NeuralFoil.
 
         Returns
         -------
@@ -1463,30 +1463,46 @@ class Airfoil(Polygon):
 
         if has_polar_functions:
             if modify_polars:
-                effectiveness = (
-                    1 - np.maximum(0, hinge_point_x + 1e-16) ** 2.751428551177291
-                )
-                dalpha = deflection * effectiveness
+                from aerosandbox.geometry.wing import ControlSurface
+
+                def aero_with_and_without_deflection(alpha, Re, mach):
+                    """The aerodynamics with and without the deflection, from NeuralFoil."""
+                    return [
+                        self.get_aero_from_neuralfoil(
+                            alpha=alpha, Re=Re, mach=mach, control_surfaces=surfaces
+                        )
+                        for surfaces in (
+                            [
+                                ControlSurface(
+                                    deflection=deflection, hinge_point=hinge_point_x
+                                )
+                            ],
+                            [],
+                        )
+                    ]
 
                 def CL_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CL_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CL_function(alpha=alpha, Re=Re, mach=mach)
+                        + deflected["CL"]
+                        - clean["CL"]
                     )
 
                 def CD_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CD_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CD_function(alpha=alpha, Re=Re, mach=mach)
+                        * deflected["CD"]
+                        / clean["CD"]
                     )
 
                 def CM_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CM_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CM_function(alpha=alpha, Re=Re, mach=mach)
+                        + deflected["CM"]
+                        - clean["CM"]
                     )
 
             else:

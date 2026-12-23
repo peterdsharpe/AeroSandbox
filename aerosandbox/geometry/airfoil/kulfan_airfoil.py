@@ -1,3 +1,4 @@
+import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
 from aerosandbox.geometry.airfoil.airfoil import Airfoil
@@ -11,6 +12,65 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
+
+
+def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
+    """
+    Compute the change in Kulfan parameters that bends an airfoil's camber line at a hinge.
+
+    A deflected control surface adds a triangle to the camber line, with its apex at the hinge.
+    This is a least-squares fit of the Kulfan mode shapes to that triangle. As these mode shapes
+    are smooth, the fit rounds off the corner, much as the boundary layer does.
+
+    Parameters
+    ----------
+    surf : ControlSurface
+        The control surface. If its deflection or its hinge point is a vector of length N, then the
+        result is given for each of these.
+
+    Returns
+    -------
+    np.ndarray
+        A 9xN array: 8 weights to add to both the `lower_weights` and the `upper_weights`, and 1 to
+        add to the `leading_edge_weight`.
+    """
+    d = np.reshape(surf.deflection, (1, -1))
+    h = np.reshape(surf.hinge_point, (1, -1))
+    moving_length = 1 - h if surf.trailing_edge else h
+
+    ### Angles of the fixed part and of the moving part of the airfoil to the new chord line
+    dx = 1 - moving_length * (1 - np.cosd(d))
+    dy = moving_length * np.sind(d)
+    fixed_angle = np.arctan2(dy, dx)
+    moving_angle = np.radians(d) - fixed_angle
+    front_angle, rear_angle = (
+        (fixed_angle, moving_angle)
+        if surf.trailing_edge
+        else (-moving_angle, -fixed_angle)
+    )
+    x_apex = h * np.cos(front_angle) / (dx**2 + dy**2) ** 0.5
+
+    ### Sample the triangle. (Matrix products, as CasADi does not broadcast a column with a row.)
+    x, fitting_matrix = _camber_fit()
+    camber = np.where(
+        x @ np.ones((1, np.length(x_apex))) < np.ones_like(x) @ x_apex,
+        x @ np.tan(front_angle),
+        (1 - x) @ np.tan(rear_angle),
+    )
+    return fitting_matrix @ camber
+
+
+@functools.cache
+def _camber_fit() -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return x/c locations, and the matrix that fits Kulfan parameters to a camber line given there.
+    """
+    from scipy.special import comb
+
+    x = np.reshape(np.cosspace(0, 1, 201)[1:-1], (-1, 1))
+    modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
+    modes.append(x * (1 - x) ** 8.5)  # Kulfan's leading-edge modification
+    return x, np.linalg.pinv(np.concatenate(modes, axis=1))
 
 
 class KulfanAirfoil(Airfoil):
@@ -309,7 +369,10 @@ class KulfanAirfoil(Airfoil):
             The size of the NeuralFoil model to use (e.g., "xxsmall", "small", "large",
             "xxxlarge").
         control_surfaces : list["ControlSurface"] | None
-            Control surfaces to apply to the airfoil before analysis.
+            Control surfaces to apply to the airfoil before analysis. They bend the camber line of
+            the airfoil at the hinge, without a gap. All coefficients still refer to the chord
+            length and the quarter-chord point of the undeflected airfoil. Results are good up to
+            about 30 degrees of deflection; beyond, look at "analysis_confidence".
         include_360_deg_effects : bool
             Whether to blend in post-stall (360-degree) aerodynamic effects.
 
@@ -334,39 +397,58 @@ class KulfanAirfoil(Airfoil):
         if control_surfaces is None:
             control_surfaces = []
 
-        alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
+        ##### Deflect the control surfaces, by bending the camber line of the airfoil
+        # The deflected airfoil has a new chord line, from its new leading edge to its new trailing edge. The analysis
+        # is done relative to that, and the results are converted back at the end.
+        geometric_alpha = alpha
 
-        ##### Evaluate the control surfaces of the airfoil
-        effective_d_alpha = 0.0
-        effective_CD_multiplier_from_control_surfaces = 1.0
+        # Vector from the new LE to the new TE (y is downwards-positive):
+        dx_chord, dy_chord = 1.0, 0.0
+        # Vector from the old LE to the new LE (y is upwards-positive):
+        dx_LE, dy_LE = 0.0, 0.0
+        camber_weights = np.zeros((9, 1))
 
         for surf in control_surfaces:
-            effectiveness = (
-                1 - np.maximum(0, surf.hinge_point + 1e-16) ** 2.751428551177291
+            sin_d, cos_d = np.sind(surf.deflection), np.cosd(surf.deflection)
+            moving_length = (
+                1 - surf.hinge_point if surf.trailing_edge else surf.hinge_point
             )
-            # From XFoil-based study at `/AeroSandbox/studies/ControlSurfaceEffectiveness/`
 
-            effective_d_alpha += surf.deflection * effectiveness
+            dx_chord = dx_chord - moving_length * (1 - cos_d)
+            dy_chord = dy_chord + moving_length * sin_d
 
-            effective_CD_multiplier_from_control_surfaces *= (
-                2
-                + (surf.deflection / 11.5) ** 2
-                - (1 + (surf.deflection / 11.5) ** 2) ** 0.5
+            if not surf.trailing_edge:
+                dx_LE = dx_LE + moving_length * (1 - cos_d)
+                dy_LE = dy_LE + moving_length * sin_d
+
+            camber_weights = camber_weights + _hinged_camber_weights(surf)
+
+        chord = (dx_chord**2 + dy_chord**2) ** 0.5
+        alpha = alpha + np.arctan2d(dy_chord, dx_chord)
+        alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
+        Re = Re * chord
+
+        if len(control_surfaces) == 0:
+            kulfan_parameters = self.kulfan_parameters
+        else:  # Each weight may be a vector here, if the deflections are
+            camber_weights = [np.reshape(camber_weights[i, :], -1) for i in range(9)]
+            kulfan_parameters = dict(
+                lower_weights=[
+                    self.lower_weights[i] + camber_weights[i] for i in range(8)
+                ],
+                upper_weights=[
+                    self.upper_weights[i] + camber_weights[i] for i in range(8)
+                ],
+                leading_edge_weight=self.leading_edge_weight + camber_weights[8],
+                TE_thickness=self.TE_thickness,
             )
-            # From fit to wind tunnel data from Hoerner, "Fluid Dynamic Drag", 1965. Page 13-13, Figure 32,
-            # "Variation of section drag coefficient of a horizontal tail surface at constant C_L"
 
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         import neuralfoil as nf
 
         nf_aero = nf.get_aero_from_kulfan_parameters(
-            kulfan_parameters=dict(
-                lower_weights=self.lower_weights,
-                upper_weights=self.upper_weights,
-                leading_edge_weight=self.leading_edge_weight,
-                TE_thickness=self.TE_thickness,
-            ),
-            alpha=alpha + effective_d_alpha,
+            kulfan_parameters=kulfan_parameters,
+            alpha=alpha,
             Re=Re,
             n_crit=n_crit,
             xtr_upper=xtr_upper,
@@ -377,8 +459,6 @@ class KulfanAirfoil(Airfoil):
         ### For scalar inputs, NeuralFoil gives arrays of length 1; turn these into scalars
         inputs = [
             alpha,
-            effective_d_alpha,
-            effective_CD_multiplier_from_control_surfaces,
             Re,
             mach,
             n_crit,
@@ -391,7 +471,7 @@ class KulfanAirfoil(Airfoil):
             nf_aero = {k: np.reshape(v, -1)[0] for k, v in nf_aero.items()}
 
         CL = nf_aero["CL"]
-        CD = nf_aero["CD"] * effective_CD_multiplier_from_control_surfaces
+        CD = nf_aero["CD"]
         CM = nf_aero["CM"]
         # Cpmin_0 = nf_aero["Cpmin"]
         Cpmin_0 = np.softmin(
@@ -577,6 +657,16 @@ class KulfanAirfoil(Airfoil):
             -0.25 * np.cosd(alpha) * CL - 0.25 * np.sind(alpha) * CD,
             0,
         )
+
+        ##### Convert to the chord length and the moment reference point (0.25, 0) of the undeflected airfoil
+        if len(control_surfaces) > 0:
+            x = dx_LE + 0.25 * dx_chord - 0.25
+            y = dy_LE - 0.25 * dy_chord
+            CN = CL * np.cosd(geometric_alpha) + CD * np.sind(geometric_alpha)
+            CA = CD * np.cosd(geometric_alpha) - CL * np.sind(geometric_alpha)
+            CM = CM * chord**2 + (CA * y - CN * x) * chord
+            CL = CL * chord
+            CD = CD * chord
 
         N = len(nf.bl_x_points)
 
