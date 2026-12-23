@@ -150,6 +150,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `codegen()` reproduces NumPy scalars, NaN, infinity, `float32` arrays, and long arrays, all with full precision. `np.int64(3)` used to become 0.
 - **Bugfix:** `read_webplotdigitizer_csv()` accepts blank lines, such as at the end of the file.
 - **Changes numeric output:** `slug`, `lbf`, `psi`, `psf` and `horsepower` in `aerosandbox.tools.units` have their exact values. They were off by a factor of 2e-7.
+- New `asb.UniformFluid`: any fluid, given by its density, viscosity, speed of sound and pressure, for use wherever an `Atmosphere` is. With it, you can analyze hydrofoils in water, airplanes on Mars, and models in a wind tunnel. Its docs show how to check for cavitation.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

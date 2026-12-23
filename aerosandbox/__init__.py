@@ -26,7 +26,7 @@ from aerosandbox.geometry import (
     Airplane,
     Propulsor,
 )
-from aerosandbox.atmosphere import Atmosphere
+from aerosandbox.atmosphere import Atmosphere, UniformFluid
 from aerosandbox.weights import (
     MassProperties,
     mass_properties_from_radius_of_gyration,
