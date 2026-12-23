@@ -117,5 +117,102 @@ def test_ND_point_cloud_still_works():
     assert model_linear.fill_value is None
 
 
+def test_x_data_resample_in_another_order():
+    """The axes used to be mixed up if `x_data_resample` listed them in another order than `x_data`."""
+    np.random.seed(0)
+    x_data = {"x": np.random.rand(200), "y": np.random.rand(200) * 10}
+    y_data = x_data["x"] + x_data["y"] ** 2 / 10
+
+    model = UnstructuredInterpolatedModel(
+        x_data=x_data,
+        y_data=y_data,
+        x_data_resample={"y": 12, "x": 10},
+    )
+
+    assert model({"x": 0.5, "y": 5.0}) == pytest.approx(3, abs=0.02)
+
+
+def test_axes_of_very_different_sizes():
+    """
+    The error should not depend on the units of the axes. The largest error was 1.3 for this
+    function, whose range is 2, and is 0.001 if the Reynolds number is given in millions.
+    """
+    np.random.seed(0)
+    n = 300
+    mach = np.random.rand(n)
+    Re = 1e5 + 9.9e6 * np.random.rand(n)
+
+    def f(mach, Re):
+        return np.sin(3 * mach) + (Re / 1e7) ** 2
+
+    model = UnstructuredInterpolatedModel(
+        x_data={"mach": mach, "Re": Re}, y_data=f(mach, Re)
+    )
+    model_millions = UnstructuredInterpolatedModel(
+        x_data={"mach": mach, "Re": Re / 1e6}, y_data=f(mach, Re)
+    )
+
+    mach_test = 0.1 + 0.8 * np.random.rand(n)
+    Re_test = 1e6 + 8e6 * np.random.rand(n)
+    result = model({"mach": mach_test, "Re": Re_test})
+
+    assert result == pytest.approx(f(mach_test, Re_test), abs=0.02)
+    assert result == pytest.approx(
+        model_millions({"mach": mach_test, "Re": Re_test / 1e6}), abs=1e-6
+    )
+
+
+def test_epsilon_keeps_its_units():
+    """An `epsilon` that suits the units of the data must keep working, whatever their size."""
+    np.random.seed(0)
+    x = np.random.rand(300) * 1e-3
+    y = np.random.rand(300) * 1e-3
+
+    def f(x, y):
+        return np.sin(5e3 * x) * np.cos(4e3 * y)
+
+    model = UnstructuredInterpolatedModel(
+        x_data={"x": x, "y": y},
+        y_data=f(x, y),
+        x_data_resample=30,
+        resampling_interpolator_kwargs={"kernel": "gaussian", "epsilon": 5e3},
+    )
+    assert model({"x": 0.4e-3, "y": 0.6e-3}) == pytest.approx(
+        f(0.4e-3, 0.6e-3), abs=1e-3
+    )
+
+
+@pytest.mark.parametrize("constant", [1e6, 0.1, 1 / 3, np.log(2e5)])
+def test_axis_with_constant_data(constant):
+    """
+    Such as airfoil polars at a single Reynolds number. Due to rounding, the standard deviation of
+    most constants is not exactly zero. The constant axis must not change the scale of the other one,
+    so the result is that of the RBF on the data as they are.
+    """
+    from scipy.interpolate import RBFInterpolator
+
+    np.random.seed(0)
+    x = np.random.rand(60) * 10
+    points = np.stack([x, constant * np.ones(60)], axis=1)
+    kwargs = {"kernel": "multiquadric", "epsilon": 1, "degree": 0}
+    grid = np.linspace(1, 9, 15)
+    y_resample = constant * np.array([0.5, 1, 2, 3])
+
+    model = UnstructuredInterpolatedModel(
+        x_data={"x": x, "y": points[:, 1]},
+        y_data=np.sin(x / 3),
+        x_data_resample={"x": grid, "y": y_resample},
+        resampling_interpolator_kwargs=kwargs,
+    )
+
+    assert model({"x": grid, "y": constant}) == pytest.approx(
+        np.sin(grid / 3), abs=1e-3
+    )
+    query = np.stack([grid, y_resample[2] * np.ones(15)], axis=1)
+    assert model({"x": grid, "y": y_resample[2]}) == pytest.approx(
+        RBFInterpolator(points, np.sin(x / 3), **kwargs)(query), abs=1e-4
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

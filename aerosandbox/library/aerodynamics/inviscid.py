@@ -29,12 +29,46 @@ def induced_drag(
     return lift**2 / (dynamic_pressure * np.pi * span**2 * oswalds_efficiency)
 
 
+def _inviscid_span_efficiency(
+    taper_ratio: float,
+    aspect_ratio: float,
+    sweep: float = 0.0,
+) -> float:
+    """
+    Compute the inviscid span efficiency of a planar, tapered, swept, untwisted wing [-].
+
+    This is `e_theo` of Nita and Scholz (Eq. 36 and 37; see `oswalds_efficiency()`): the span efficiency from
+    lifting-line theory. It leaves out their factor `k_e_D0`, which accounts for the growth of the viscous drag with
+    lift. Use it when the profile drag is computed at the actual lift coefficient, as with NeuralFoil or XFoil.
+    """
+    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
+
+    def f(
+        taper,
+    ):  # f(lambda), given as Eq. 36 in the Nita and Scholz paper.
+        return (
+            0.0524 * taper**4
+            - 0.15 * taper**3
+            + 0.1659 * taper**2
+            - 0.0706 * taper
+            + 0.0119
+        )
+
+    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep)
+    # Eq. 37 in Nita & Scholz.
+    # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
+    # A bit of thinking about this reveals that this omission must be erroneous.
+
+    return 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
+
+
 def oswalds_efficiency(
     taper_ratio: float,
     aspect_ratio: float,
     sweep: float = 0.0,
     fuselage_diameter_to_span_ratio: float = 0.0,
     method: Literal["nita_scholz", "kroo"] = "nita_scholz",
+    CD0: float = 0.02,
 ) -> float:
     """
     Compute the Oswald's efficiency factor for a planar, tapered, swept wing.
@@ -60,31 +94,17 @@ def oswalds_efficiency(
         correction factor [-]
     method : Literal["nita_scholz", "kroo"]
         The estimation method to use. One of "nita_scholz" (default) or "kroo".
+    CD0 : float
+        Zero-lift drag coefficient of the airplane [-]. Only the "kroo" method uses this, to
+        estimate the viscous part of the lift-dependent drag. The default of 0.02 is typical of
+        jet transports.
 
     Returns
     -------
     float
         Oswald's efficiency factor [-]
     """
-    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
-
-    def f(
-        taper,
-    ):  # f(lambda), given as Eq. 36 in the Nita and Scholz paper (see parent docstring).
-        return (
-            0.0524 * taper**4
-            - 0.15 * taper**3
-            + 0.1659 * taper**2
-            - 0.0706 * taper
-            + 0.0119
-        )
-
-    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep)
-    # Eq. 37 in Nita & Scholz.
-    # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
-    # A bit of thinking about this reveals that this omission must be erroneous.
-
-    e_theo = 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
+    e_theo = _inviscid_span_efficiency(taper_ratio, aspect_ratio, sweep)
 
     ### Correction factors, with nomenclature from Nita & Scholz
     k_e_F = 1 - 2 * (fuselage_diameter_to_span_ratio) ** 2
@@ -106,9 +126,7 @@ def oswalds_efficiency(
     elif method == "kroo":
         mach_correction_factor = 1
         Q = 1 / (e_theo * k_e_F)
-        from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
-
-        P = 0.38 * Cf_flat_plate(Re_L=1e6)
+        P = 0.38 * CD0  # Eq. 7 in Nita & Scholz
 
         e = mach_correction_factor / (Q + P * np.pi * aspect_ratio)
 

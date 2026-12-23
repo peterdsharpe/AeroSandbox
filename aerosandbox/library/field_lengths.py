@@ -3,6 +3,19 @@ import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 
 
+def _where(condition, value_if_true, value_if_false):
+    """Like `np.where`, but gives a plain number instead of a 0-dimensional array."""
+    result = np.where(condition, value_if_true, value_if_false)
+    return result[()] if isinstance(result, np.ndarray) else result
+
+
+def _check_n_engines(n_engines) -> None:
+    if not np.is_casadi_type(n_engines, recursive=False):
+        n_engines = np.array(n_engines)
+        if np.any(n_engines < 1) or np.any(n_engines != np.round(n_engines)):
+            raise ValueError("`n_engines` must be an integer >= 1")
+
+
 def field_length_analysis_torenbeek(
     design_mass_TOGW: float,
     thrust_at_liftoff: float,
@@ -25,6 +38,10 @@ def field_length_analysis_torenbeek(
     Perform a field length analysis on an aircraft.
 
     Returns a dictionary of field length parameters.
+
+    All numeric inputs can be arrays, for example to compare designs. Where an airplane cannot climb
+    after liftoff, because its thrust-to-weight ratio is too low, the results that depend on the climb
+    are NaN. If none of the airplanes can climb, this raises a ValueError.
 
     Parameters
     ----------
@@ -161,7 +178,8 @@ def field_length_analysis_torenbeek(
     flight_path_angle_climb = thrust_over_weight_takeoff - 1 / lift_over_drag_climb
 
     if not np.is_casadi_type(flight_path_angle_climb, recursive=False):
-        if np.any(flight_path_angle_climb <= 0):
+        can_climb = flight_path_angle_climb > 0
+        if not np.any(can_climb):
             raise ValueError(
                 "The computed climb flight path angle is non-positive "
                 f"(flight_path_angle_climb = {flight_path_angle_climb}), meaning the aircraft cannot "
@@ -169,6 +187,8 @@ def field_length_analysis_torenbeek(
                 "ratio is not greater than 1 / lift_over_drag_climb; the takeoff airborne distance "
                 "would be undefined. Increase `thrust_at_liftoff` or `lift_over_drag_climb`."
             )
+        if not np.all(can_climb):
+            flight_path_angle_climb = _where(can_climb, flight_path_angle_climb, np.nan)
 
     ### V_stall is the stall speed of the airplane.
     V_stall = np.sqrt(
@@ -207,44 +227,43 @@ def field_length_analysis_torenbeek(
 
     ##### Balanced field length analysis #####
 
-    if n_engines == 1:
-        # If there is only one engine, the worst time *during the ground roll* for the engine to fail is right at liftoff.
-        balanced_field_length = takeoff_ground_roll_distance + (
-            V_liftoff**2 / (2 * g * maximum_braking_deceleration_g)
+    _check_n_engines(n_engines)
+
+    # If there is only one engine, the worst time *during the ground roll* for the engine to fail is right at liftoff.
+    balanced_field_length_single_engine = takeoff_ground_roll_distance + (
+        V_liftoff**2 / (2 * g * maximum_braking_deceleration_g)
+    )
+
+    ### The flight path angle during a climb with one engine inoperative.
+    flight_path_angle_climb_one_engine_out = (
+        thrust_over_weight_takeoff * (n_engines - 1) / n_engines
+        - 1 / lift_over_drag_climb
+    )
+
+    minimum_allowable_flight_path_angle = _where(
+        n_engines <= 2, 0.024, _where(n_engines == 3, 0.027, 0.030)
+    )
+
+    # This is an approximation made by Torenbeek (Eq. 5-90, see citation in docstring)
+    gamma_bar_takeoff = 0.06 + (
+        flight_path_angle_climb_one_engine_out - minimum_allowable_flight_path_angle
+    )
+
+    balanced_field_length_multi_engine = (  # From Torenbeek, Eq. 5-89, modified to have inertia distance scale with V_liftoff
+        (
+            V_liftoff**2
+            / (2 * g * (1 + gamma_bar_takeoff / maximum_braking_deceleration_g))
         )
+        * (1 / takeoff_acceleration_g + 1 / maximum_braking_deceleration_g)
+        * (1 + (2 * g * obstacle_height) / V_liftoff**2)
+        + inertia_time * V_liftoff
+    )
 
-        flight_path_angle_climb_one_engine_out = -1 / lift_over_drag_climb
-
-    else:
-        ### The flight path angle during a climb with one engine inoperative.
-        flight_path_angle_climb_one_engine_out = (
-            thrust_over_weight_takeoff * (n_engines - 1) / n_engines
-            - 1 / lift_over_drag_climb
-        )
-
-        if n_engines == 2:
-            minimum_allowable_flight_path_angle = 0.024
-        elif n_engines == 3:
-            minimum_allowable_flight_path_angle = 0.027
-        elif n_engines >= 4:
-            minimum_allowable_flight_path_angle = 0.030
-        else:
-            raise ValueError("`n_engines` must be an integer >= 1")
-
-        # This is an approximation made by Torenbeek (Eq. 5-90, see citation in docstring)
-        gamma_bar_takeoff = 0.06 + (
-            flight_path_angle_climb_one_engine_out - minimum_allowable_flight_path_angle
-        )
-
-        balanced_field_length = (  # From Torenbeek, Eq. 5-89, modified to have inertia distance scale with V_liftoff
-            (
-                V_liftoff**2
-                / (2 * g * (1 + gamma_bar_takeoff / maximum_braking_deceleration_g))
-            )
-            * (1 / takeoff_acceleration_g + 1 / maximum_braking_deceleration_g)
-            * (1 + (2 * g * obstacle_height) / V_liftoff**2)
-            + inertia_time * V_liftoff
-        )
+    balanced_field_length = _where(
+        n_engines == 1,
+        balanced_field_length_single_engine,
+        balanced_field_length_multi_engine,
+    )
 
     # Do a softmax to make sure that the BFL is never shorter than the normal takeoff distance.
     balanced_field_length = np.softmax(
@@ -472,54 +491,55 @@ def field_length_analysis(
 
     ##### Balanced field length analysis #####
 
-    if n_engines == 1:
-        # If there is only one engine, the worst time *during the ground roll* for the engine to fail is right at liftoff.
-        balanced_field_length = takeoff_ground_roll_distance + (
-            V_liftoff**2 / (2 * -acceleration_landing)
-        )
+    _check_n_engines(n_engines)
 
-        balanced_field_length_accept = balanced_field_length
-        balanced_field_length_reject = balanced_field_length
+    # If there is only one engine, the worst time *during the ground roll* for the engine to fail is right at liftoff.
+    balanced_field_length_single_engine = takeoff_ground_roll_distance + (
+        V_liftoff**2 / (2 * -acceleration_landing)
+    )
 
-        flight_path_angle_climb_one_engine_out = -1 / lift_over_drag_climb
+    acceleration_takeoff_one_engine_out = (
+        acceleration_engines * (n_engines - 1) / n_engines
+        + acceleration_friction_and_drag
+    )
 
-    else:
-        acceleration_takeoff_one_engine_out = (
-            acceleration_engines * (n_engines - 1) / n_engines
-            + acceleration_friction_and_drag
-        )
+    ### The flight path angle during a climb with one engine inoperative.
+    flight_path_angle_climb_one_engine_out = (
+        thrust_over_weight_takeoff * (n_engines - 1) / n_engines
+        - 1 / lift_over_drag_climb
+    )
+    flight_path_angle_climb_one_engine_out = _where(
+        n_engines == 1,
+        flight_path_angle_climb_one_engine_out,
+        np.softmax(flight_path_angle_climb_one_engine_out, 0, softness=0.001),
+    )
 
-        ### The flight path angle during a climb with one engine inoperative.
-        flight_path_angle_climb_one_engine_out = (
-            thrust_over_weight_takeoff * (n_engines - 1) / n_engines
-            - 1 / lift_over_drag_climb
+    balanced_field_length_accept = _where(
+        n_engines == 1,
+        balanced_field_length_single_engine,
+        (
+            V_engine_failure_balanced_field_length**2 / (2 * acceleration_takeoff)
+        )  # Both engines working
+        + (
+            (V_liftoff**2 - V_engine_failure_balanced_field_length**2)
+            / (2 * acceleration_takeoff_one_engine_out)
         )
-        flight_path_angle_climb_one_engine_out = np.softmax(
-            flight_path_angle_climb_one_engine_out, 0, softness=0.001
-        )
+        + (obstacle_height / flight_path_angle_climb_one_engine_out),
+    )
 
-        balanced_field_length_accept = (
-            (
-                V_engine_failure_balanced_field_length**2 / (2 * acceleration_takeoff)
-            )  # Both engines working
-            + (
-                (V_liftoff**2 - V_engine_failure_balanced_field_length**2)
-                / (2 * acceleration_takeoff_one_engine_out)
-            )
-            + (obstacle_height / flight_path_angle_climb_one_engine_out)
-        )
-
-        balanced_field_length_reject = (
-            (
-                V_engine_failure_balanced_field_length**2 / (2 * acceleration_takeoff)
-            )  # Both engines working
-            + (
-                inertia_time * V_engine_failure_balanced_field_length
-            )  # Reaction time for pilot / engines
-            + (
-                V_engine_failure_balanced_field_length**2 / (2 * -acceleration_landing)
-            )  # Braking time
-        )
+    balanced_field_length_reject = _where(
+        n_engines == 1,
+        balanced_field_length_single_engine,
+        (
+            V_engine_failure_balanced_field_length**2 / (2 * acceleration_takeoff)
+        )  # Both engines working
+        + (
+            inertia_time * V_engine_failure_balanced_field_length
+        )  # Reaction time for pilot / engines
+        + (
+            V_engine_failure_balanced_field_length**2 / (2 * -acceleration_landing)
+        ),  # Braking time
+    )
 
     return {
         "takeoff_ground_roll_distance": takeoff_ground_roll_distance,

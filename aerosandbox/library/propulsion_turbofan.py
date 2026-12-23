@@ -13,7 +13,7 @@ def thrust_turbofan(
     Applicable to both turbojets and turbofans, and with sizes ranging from micro-turbines
     (<1 kg) to large transport aircraft turbofans.
 
-    See studies in `/AeroSandbox/studies/TurbofanStudies/make_fit_thrust.py` for model details.
+    See studies in `/AeroSandbox/studies/TurbojetStudies/make_fit_thrust.py` for model details.
 
     Parameters
     ----------
@@ -25,7 +25,7 @@ def thrust_turbofan(
     float
         The maximum (rated takeoff) dry thrust of the turbofan engine [N].
     """
-    p = {"a": 12050.719283568596, "w": 0.9353861810025565}
+    p = {"a": 71.88451016206513, "w": 0.9353861810025565}
 
     return p["a"] * mass_turbofan ** p["w"]
 
@@ -44,7 +44,7 @@ def thrust_specific_fuel_consumption_turbofan(
     Applicable to both turbojets and turbofans, and with sizes ranging from micro-turbines
     (<1 kg) to large transport aircraft turbofans.
 
-    See studies in `/AeroSandbox/studies/TurbofanStudies/make_fit_tsfc.py` for model details.
+    See studies in `/AeroSandbox/studies/TurbojetStudies/make_fit_tsfc.py` for model details.
 
     Parameters
     ----------
