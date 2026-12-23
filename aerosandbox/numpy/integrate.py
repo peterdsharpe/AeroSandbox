@@ -75,6 +75,10 @@ def quad(
         absolute error. If ``full_output`` is True, additional integrator output
         is returned as a third element.
 
+        For CasADi types, the error is only what the integrator's tolerances allow for
+        each of its steps. It is not a bound: the actual error can be much larger, for
+        example if ``func`` oscillates.
+
     See Also
     --------
     scipy.integrate.quad : The underlying NumPy implementation.
@@ -120,8 +124,7 @@ def quad(
             x0=0,
             p=_cas.vertcat(*parameters),
         )
-        # The tolerances above are for each step; the total error can be several times larger.
-        tol = 10 * (1e-8 + 1e-6 * _cas.fabs(res["xf"]))
+        tol = 1e-8 + 1e-6 * _cas.fabs(res["xf"])  # From the tolerances given above
 
         if full_output:
             return res["xf"], tol, res
@@ -250,6 +253,15 @@ def cumulative_trapezoid(
     if not (initial is None or initial == 0):
         raise ValueError("`initial` must be 0 or None.")
 
+    y = _to_casadi(y)
+    if x is not None:
+        x = _to_casadi(x)
+        n = y.shape[_casadi_axis(y.shape, axis)]
+        if x.shape not in (y.shape, (n, 1)):
+            raise ValueError(
+                f"`x` must be 1D with {n} elements, or have the same shape as `y`, {y.shape}; got {x.shape}."
+            )
+
     pieces, axis = _trapezoid_pieces(y, x, dx, axis)
     result = np.cumsum(pieces, axis=0)
     if initial is not None:
@@ -330,7 +342,8 @@ def solve_ivp(
         you must specify which variable represents time.
     y_variables : casadi.MX | tuple[casadi.MX], optional
         [CasADi backend only] The state variables, in the same order as ``y0``. Can
-        be left out if ``fun`` contains only one variable besides ``t_variable``.
+        be left out if there is only one, and ``fun`` contains no other variables
+        besides ``t_variable``.
         All other variables in ``fun`` are parameters.
     **options
         Additional options to pass to the solver.
@@ -418,10 +431,10 @@ def solve_ivp(
             y_variables = [
                 var for var in all_vars if not _cas.is_equal(var, t_variable)
             ]
-            if len(y_variables) != 1:
+            if len(y_variables) != 1 or y_variables[0].numel() != np.length(y0):
                 raise ValueError(
-                    f"Can't tell which variables are states, and in which order: `fun` contains {y_variables} "
-                    f"besides `t_variable`.\n"
+                    f"Can't tell which variables are the {np.length(y0)} states of `y0`, and in which order: "
+                    f"`fun` contains {y_variables} besides `t_variable`.\n"
                     f"Pass `y_variables` in the same order as `y0`, e.g. `y_variables=np.array([x, v])`."
                 )
         if not np.is_casadi_type(y_variables, recursive=False):

@@ -275,9 +275,9 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
     trapezoidal method with unit spacing. Can be viewed as the opposite of
     ``diff()``.
 
-    This differs from ``numpy.trapz``, which gives the total integral. Calls that give
-    the x-coordinates or their spacing, like ``trapz(y, x)`` or ``trapz(y, dx=0.1)``,
-    mean the NumPy function, and give the total integral, too.
+    This differs from ``numpy.trapz``, which gives the total integral. To get that, call
+    ``trapezoid``. For compatibility with NumPy, ``trapz(y, x)`` gives the total integral,
+    too, and so do calls with the keywords ``x``, ``dx``, or ``axis`` for NumPy inputs.
 
     .. deprecated::
         Use ``integrate_discrete_intervals(f, method="trapz")`` instead, or

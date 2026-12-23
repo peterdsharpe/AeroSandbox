@@ -130,6 +130,22 @@ def test_solve_ivp_casadi_expression_needs_the_order_of_the_states():
     assert float(cas.evalf(sol.y[-1])) == pytest.approx(np.exp(-1), abs=1e-4)
 
 
+def test_solve_ivp_casadi_expression_with_a_state_that_is_not_in_it():
+    """x' = v, v' = 1: only `v` can be inferred, but `y0` has two states."""
+    t, x, v = cas.MX.sym("t"), cas.MX.sym("x"), cas.MX.sym("v")
+    kwargs = {
+        "fun": np.array([v, 1]),
+        "t_span": (0, 2),
+        "y0": [0, 0],
+        "t_variable": t,
+    }
+    with pytest.raises(ValueError, match="y_variables"):
+        np.integrate.solve_ivp(**kwargs)
+
+    sol = np.integrate.solve_ivp(**kwargs, y_variables=(x, v))
+    assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx([2, 2], abs=1e-4)
+
+
 def test_solve_ivp_free_final_time():
     """A symbolic `t_span` with a numeric `y0` used to raise an error."""
     import aerosandbox as asb
@@ -142,9 +158,18 @@ def test_solve_ivp_free_final_time():
 
 
 def test_quad_casadi_error_estimate():
+    """The estimate must follow the integrator's tolerances; it used to be 1e-8 always."""
     x = cas.MX.sym("x")
     value, error = np.integrate.quad(np.exp(x), 0, 5)
-    assert abs(float(value) - (np.exp(5) - 1)) < float(error) < 1e-2
+    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-5)
+    assert float(error) == pytest.approx(1e-6 * np.exp(5), rel=0.01)
+
+
+def test_cumulative_trapezoid_checks_the_length_of_x():
+    """CasADi would broadcast the one interval between two points, without an error."""
+    for y in (np.arange(1.0, 6.0), cas.DM(np.arange(1.0, 6.0))):
+        with pytest.raises(ValueError):
+            np.cumulative_trapezoid(y, [0, 1])
 
 
 if __name__ == "__main__":
