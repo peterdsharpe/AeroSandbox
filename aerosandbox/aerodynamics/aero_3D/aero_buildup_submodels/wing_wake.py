@@ -24,8 +24,8 @@ class WingWake:
 
     AeroBuildup computes only one lift for each section, so the wake needs an assumption about the distribution of lift
     over the span. As in Schrenk's method, this is the mean of the distribution over the sections and an ellipse, with
-    the same total lift. Any difference between the left and the right side of a symmetric wing is spread smoothly
-    over the span instead, as the second mode of lifting-line theory, with the same rolling moment.
+    the same total lift. Any difference between the left and the right side of a symmetric wing (e.g., when it rolls) is
+    left out: with one lift for each section, its position is too uncertain to improve the agreement with AVL.
 
     Reference: Schrenk, O. "A Simple Approximation Method for Obtaining the Spanwise Lift Distribution". NACA TM 948.
     1940.
@@ -90,7 +90,7 @@ class WingWake:
 
         # The section that each vortex belongs to
         sections = np.kron(np.eye(n_sections * len(sides)), np.ones((n, 1)))
-        # The same, with the mean of the left and the right side
+        # The same, but giving the mean of the left and the right side
         sections_mean = np.kron(
             np.eye(n_sections), np.ones((len(sides) * n, len(sides))) / len(sides)
         )
@@ -102,15 +102,6 @@ class WingWake:
             + tall(ellipse / np.sum(ellipse * width)) @ (wide(width) @ sections_mean)
         ) / 2
         if wing.symmetric:
-            # AeroBuildup gives the left-right difference the lift slope of the whole wing. In lifting-line theory, the
-            # slope of the n-th mode of an elliptical wing is proportional to 1 / (1 + 2 * n / AR), so it is smaller.
-            aspect_ratio = wing.aspect_ratio()
-            slope_ratio = (aspect_ratio + 2) / (aspect_ratio + 4)
-
-            self.distribution = self.distribution + slope_ratio * tall(
-                position * ellipse / np.sum(position**2 * ellipse * width)
-            ) @ (wide(position * width) @ sections)
-
             # The bridging vortex has half the circulation at the roots, since AeroBuildup counts half of the gap as a
             # part of the span. As there, this fades out if the wing is vertical, as with twin fins.
             roots = np.zeros((1, len(sections)))
