@@ -1,4 +1,5 @@
 from aerosandbox import AeroSandboxObject
+from aerosandbox.geometry.fuselage import _compute_frame_from_normal
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
@@ -142,7 +143,8 @@ class Propulsor(AeroSandboxObject):
         xg_local is aligned with the propulsor's normal vector.
 
         zg_local is roughly aligned with the z-axis of the aircraft geometry axes, but
-        projected onto the propulsor's plane.
+        projected onto the propulsor's plane. (If the normal vector is vertical, yg_local is
+        aligned with the y-axis of the aircraft geometry axes instead.)
 
         yg_local is the cross product of zg_local and xg_local.
 
@@ -155,16 +157,7 @@ class Propulsor(AeroSandboxObject):
         zg_local : np.ndarray
             The z-axis of the local coordinate frame, in aircraft geometry axes.
         """
-        xyz_normal = self.xyz_normal / np.linalg.norm(self.xyz_normal)
-
-        xg_local = xyz_normal
-
-        zg_local = np.array([0, 0, 1])
-        zg_local = zg_local - np.dot(zg_local, xg_local) * xg_local
-
-        yg_local = np.cross(zg_local, xg_local)
-
-        return xg_local, yg_local, zg_local
+        return _compute_frame_from_normal(self.xyz_normal)
 
     def get_disk_3D_coordinates(
         self,

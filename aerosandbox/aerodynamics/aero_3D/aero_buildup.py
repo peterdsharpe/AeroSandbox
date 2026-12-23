@@ -1,4 +1,5 @@
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import _float_results
 from aerosandbox.geometry import Airplane, Wing, Fuselage
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
@@ -408,7 +409,7 @@ class AeroBuildup(ExplicitAnalysis):
         output["D_profile"] = sum([comp.D for comp in aero_components])
         output["D_induced"] = D_induced
 
-        return output
+        return _float_results(output)
 
     def run_with_stability_derivatives(
         self,
@@ -545,19 +546,13 @@ class AeroBuildup(ExplicitAnalysis):
 
             # These lines make a copy of the original operating point, incremented by the finite difference amount
             # along the variable defined by derivative_denominator.
+            # The addition is not done in-place, since `copy()` is shallow, so this would change the user's arrays.
             incremented_op_point = self.op_point.copy()
-            if d == "alpha":
-                incremented_op_point.alpha += finite_difference_amounts["alpha"]
-            elif d == "beta":
-                incremented_op_point.beta += finite_difference_amounts["beta"]
-            elif d == "p":
-                incremented_op_point.p += finite_difference_amounts["p"]
-            elif d == "q":
-                incremented_op_point.q += finite_difference_amounts["q"]
-            elif d == "r":
-                incremented_op_point.r += finite_difference_amounts["r"]
-            else:
-                raise ValueError(f"Invalid value of d: {d}!")
+            setattr(
+                incremented_op_point,
+                d,
+                getattr(self.op_point, d) + finite_difference_amounts[d],
+            )
 
             aerobuildup_incremented = self.copy()
             aerobuildup_incremented.op_point = incremented_op_point
@@ -604,7 +599,7 @@ class AeroBuildup(ExplicitAnalysis):
                     Cnb / CYb * self.airplane.b_ref
                 )
 
-        return run_base
+        return _float_results(run_base)
 
     def wing_aerodynamics(
         self,
@@ -969,6 +964,9 @@ class AeroBuildup(ExplicitAnalysis):
         M_g = [0.0, 0.0, 0.0]
 
         for sect_id in range(len(wing.xsecs) - 1):
+            if not wing._section_has_span(sect_id):
+                continue
+
             sect_F_g, sect_M_g = compute_section_aerodynamics(sect_id=sect_id)
 
             for i in range(3):

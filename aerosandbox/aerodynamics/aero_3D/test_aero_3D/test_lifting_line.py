@@ -90,6 +90,19 @@ def test_nonlinear_lifting_line_rectangular_wing():
     assert aero["CDi"] == pytest.approx(CDi_expected, rel=0.3)
 
 
+def test_nonlinear_lifting_line_can_be_saved_after_solving(tmp_path):
+    analysis = asb.NonlinearLiftingLine(
+        airplane=make_rectangular_wing_airplane(),
+        op_point=make_op_point(),
+        spanwise_resolution=2,
+    )
+    analysis.run()
+    analysis.save(tmp_path / "analysis.asb", verbose=False)
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert np.all(loaded.vortex_strengths == analysis.vortex_strengths)
+    assert np.all(loaded.CLs == analysis.CLs)
+
+
 def make_aileron_airplane(deflection: float) -> asb.Airplane:
     return asb.Airplane(
         wings=[

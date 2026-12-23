@@ -71,6 +71,7 @@ from aerosandbox.numpy.integrate_discrete import (
 from aerosandbox.numpy.interpolate import *
 from aerosandbox.numpy.linalg_top_level import *
 import aerosandbox.numpy.linalg as linalg
+from aerosandbox.numpy.linalg import outer
 from aerosandbox.numpy.logicals import *
 from aerosandbox.numpy.rotations import *
 from aerosandbox.numpy.spacing import *

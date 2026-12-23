@@ -34,9 +34,9 @@ def test_mod_matches_numpy_for_casadi_types():
 
         # Scalar CasADi inputs
         for dividend, expect in zip(dividends, expected):
-            assert float(np.mod(cas.DM(dividend), divisor)) == pytest.approx(
-                expect
-            ), f"mod({dividend}, {divisor})"
+            assert float(np.mod(cas.DM(dividend), divisor)) == pytest.approx(expect), (
+                f"mod({dividend}, {divisor})"
+            )
 
         # Vector CasADi inputs
         result = cas.DM(np.mod(cas.DM(dividends), divisor)).full().flatten()
@@ -85,6 +85,34 @@ def test_cumsum():
     # assert np.all( # TODO add casadi testing here
     #     np.cumsum(c) == np.array([0, 1, 3, 6, 10, 15])
     # )
+
+
+def test_remainder_has_the_sign_of_the_divisor():
+    """np.remainder() used to return a remainder centered on zero for CasADi types."""
+    x = np.array([190.0, -190.0, 350.0, 360.0])
+    assert np.remainder(cas.DM(x), 360).full().flatten() == pytest.approx(
+        np.remainder(x, 360)
+    )
+
+
+@pytest.mark.parametrize("period", [360, -360])
+def test_centered_mod_at_ties(period):
+    """Half a period is positive in both backends, and the sign of the period has no effect."""
+    x = np.array([-180.0, 180.0, 190.0, -190.0, 540.0, 0.0])
+    expected = [180, 180, -170, 170, 180, 0]
+    assert np.centered_mod(x, period) == pytest.approx(expected)
+    assert np.centered_mod(cas.DM(x), period).full().flatten() == pytest.approx(
+        expected
+    )
+
+
+def test_prod_gradient_with_zeros():
+    """The gradient of np.prod() used to be NaN if any element was zero."""
+    x = cas.MX.sym("x", 3)
+    gradient = cas.Function("gradient", [x], [cas.gradient(np.prod(x), x)])
+    assert gradient([0, 2, 3]).full().flatten() == pytest.approx([6, 0, 0])
+    assert gradient([0, 0, 3]).full().flatten() == pytest.approx([0, 0, 0])
+    assert gradient([-1, 2, 3]).full().flatten() == pytest.approx([6, -3, -2])
 
 
 if __name__ == "__main__":

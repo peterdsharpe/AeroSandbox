@@ -1,5 +1,4 @@
 from aerosandbox.common import ImplicitAnalysis
-from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization import Opti, OptiSol
 from aerosandbox.performance import OperatingPoint
@@ -334,30 +333,14 @@ class BladeElementMomentum(ImplicitAnalysis):
             else:
                 airfoils.append((xsec.airfoil, interpolate[:, i]))
 
-        # `Airfoil.get_aero_from_neuralfoil()` normalizes the airfoil and fits a `KulfanAirfoil` to it in each
-        # call, which takes most of its time. Do this only once.
-        sections = []  # An airfoil, its angle of attack at alpha = 0, its scale, and its share
-        for airfoil, share in airfoils:
-            alpha_0, scale = 0, 1
-            if type(airfoil) is Airfoil:
-                normalized = airfoil.normalize(return_dict=True)
-                alpha_0, scale = (
-                    normalized["rotation_angle"],
-                    normalized["scale_factor"],
-                )
-                airfoil = normalized["airfoil"].to_kulfan_airfoil(
-                    n_weights_per_side=8, normalize_coordinates=False
-                )
-            sections.append((airfoil, alpha_0, scale, share))
-
         def get_section_coefficients(alpha):
             CL, CD = 0, 0
-            for airfoil, alpha_0, scale, share in sections:
+            for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
 
                 aero = airfoil.get_aero_from_neuralfoil(
-                    alpha=np.reshape(alpha[rows, :], -1) + alpha_0,
-                    Re=np.reshape(Re[rows, :], -1) / scale,
+                    alpha=np.reshape(alpha[rows, :], -1),
+                    Re=np.reshape(Re[rows, :], -1),
                     mach=np.reshape(mach[rows, :], -1),
                     n_crit=self.n_crit,
                     model_size=self.model_size,

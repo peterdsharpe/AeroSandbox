@@ -235,9 +235,12 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             wing_airfoils = []
             wing_control_surfaces = []
 
-            for xsec_a, xsec_b in zip(
-                wing.xsecs[:-1], wing.xsecs[1:]
+            for j, (xsec_a, xsec_b) in enumerate(
+                zip(wing.xsecs[:-1], wing.xsecs[1:])
             ):  # Do the right side
+                if not wing._section_has_span(j):
+                    continue  # As in `Wing.mesh_thin_surface()`
+
                 wing_airfoils.append(
                     xsec_a.airfoil.blend_with_another_airfoil(
                         airfoil=xsec_b.airfoil,
@@ -448,6 +451,10 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
             self.sol = self.opti.solve(verbose=False)
             self.vortex_strengths = self.sol(vortex_strengths)
+            self.CLs = self.sol(CLs)
+            self.CDs = self.sol(CDs)
+            self.CMs = self.sol(CMs)
+            self.alphas = self.sol(alphas)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments

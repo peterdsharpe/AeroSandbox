@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.common import _float_results
 from aerosandbox.geometry.airfoil.airfoil import Airfoil
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
@@ -315,7 +316,8 @@ class KulfanAirfoil(Airfoil):
         Returns
         -------
         dict[str, Vectorizable]
-            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...).
+            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
+            all inputs are scalars, and arrays otherwise.
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):
@@ -371,6 +373,22 @@ class KulfanAirfoil(Airfoil):
             xtr_lower=xtr_lower,
             model_size=model_size,
         )
+
+        ### For scalar inputs, NeuralFoil gives arrays of length 1; turn these into scalars
+        inputs = [
+            alpha,
+            effective_d_alpha,
+            effective_CD_multiplier_from_control_surfaces,
+            Re,
+            mach,
+            n_crit,
+            xtr_upper,
+            xtr_lower,
+        ]
+        if not np.is_casadi_type([inputs, self.kulfan_parameters]) and all(
+            np.ndim(x) == 0 for x in inputs
+        ):
+            nf_aero = {k: np.reshape(v, -1)[0] for k, v in nf_aero.items()}
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"] * effective_CD_multiplier_from_control_surfaces
@@ -562,7 +580,7 @@ class KulfanAirfoil(Airfoil):
 
         N = len(nf.bl_x_points)
 
-        return {
+        aero = {
             "analysis_confidence": nf_aero["analysis_confidence"],
             "CL": CL,
             "CD": CD,
@@ -586,6 +604,7 @@ class KulfanAirfoil(Airfoil):
                 for i in range(N)
             },
         }
+        return _float_results(aero)
 
     def upper_coordinates(
         self,

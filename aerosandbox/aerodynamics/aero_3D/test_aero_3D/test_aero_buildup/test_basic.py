@@ -1,4 +1,5 @@
 import aerosandbox as asb
+import aerosandbox.numpy as np
 import pytest
 from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.conventional import (
     airplane,
@@ -41,6 +42,58 @@ def test_symmetric_wing_lateral_quantities_are_zero():
     assert aero["l_b"] == pytest.approx(0, abs=1e-8)  # Rolling moment
     assert aero["n_b"] == pytest.approx(0, abs=1e-8)  # Yawing moment
     assert aero["L"] > 0  # Sanity check: the wing is lifting
+
+
+def test_results_have_the_shape_of_the_operating_point():
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca4412"))
+            for y in (0, 5)
+        ],
+    )
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[-2, 0, 0], radius=0),
+            asb.FuselageXSec(xyz_c=[4, 0, 0], radius=0.5),
+        ]
+    )
+    airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
+
+    for alpha in (5, np.array([5.0]), np.linspace(0, 5, 3)):
+        aero = asb.AeroBuildup(
+            airplane=airplane, op_point=asb.OperatingPoint(velocity=20, alpha=alpha)
+        ).run_with_stability_derivatives()
+
+        for key in ("L", "CL", "CD", "Cm", "CLa", "x_np"):
+            assert np.shape(aero[key]) == np.shape(alpha)
+        assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
+
+
+def test_stability_derivatives_of_array_operating_points():
+    """
+    The derivatives of an array of operating points must equal those of one point at a time, and the analysis must not
+    change the arrays that the user passed.
+    """
+    alpha = np.array([0, 3, 6])  # Integers, on purpose
+    beta = np.array([0.0, 2.0, -1.0])
+
+    def derivatives(alpha, beta):
+        return asb.AeroBuildup(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=20, alpha=alpha, beta=beta),
+        ).run_with_stability_derivatives()
+
+    together = derivatives(alpha, beta)
+    one_by_one = [derivatives(a, b) for a, b in zip([0, 3, 6], [0.0, 2.0, -1.0])]
+
+    for key in ("CLa", "Cma", "Cnb", "CLb", "Clp", "Cmq", "Cnr", "x_np_lateral"):
+        assert together[key] == pytest.approx(
+            np.array([float(aero[key]) for aero in one_by_one]), rel=1e-6, abs=1e-6
+        )
+
+    assert list(alpha) == [0, 3, 6]
+    assert list(beta) == [0.0, 2.0, -1.0]
 
 
 if __name__ == "__main__":

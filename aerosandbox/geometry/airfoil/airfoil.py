@@ -1,5 +1,6 @@
 import matplotlib.figure
 import aerosandbox.numpy as np
+from aerosandbox.common import _float_results
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -73,9 +74,9 @@ class Airfoil(Polygon):
                   created based on the analytical equation.
 
                 * If `name` is the name of an airfoil in the UIUC airfoil database (e.g., "s1223",
-                  "e216", "dae11"), coordinates will be loaded from that. Note that the string you
-                  provide must be exactly the name of the associated *.dat file in the UIUC
-                  database.
+                  "e216", "dae11"), coordinates will be loaded from that. The name of the *.dat
+                  file is matched without regard to case, spaces, hyphens and underscores, so
+                  "SD7037" and "Clark Y" work too.
         """
         ### Handle the airfoil name
         self.name = name
@@ -758,7 +759,8 @@ class Airfoil(Polygon):
         Returns
         -------
         dict[str, Vectorizable]
-            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...).
+            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
+            all inputs are scalars, and arrays otherwise.
         """
         ### Normalize the inputs and evaluate
         normalization_outputs = self.normalize(return_dict=True)
@@ -798,7 +800,7 @@ class Airfoil(Polygon):
             CA * y_translation_qc - CN * x_translation_qc
         )
 
-        return raw_aero
+        return _float_results(raw_aero)
 
     def plot_polars(
         self,
@@ -1076,6 +1078,20 @@ class Airfoil(Polygon):
                 fig.show()
             else:
                 return fig
+
+    def x(self) -> np.ndarray:
+        """
+        Return the x coordinates of the airfoil.
+
+        Equivalent to Airfoil.coordinates[:,0].
+        """
+        coordinates = self.coordinates
+        if coordinates is None:
+            raise ValueError(
+                f"Airfoil '{self.name}' has no coordinates: its name is neither a 4-digit NACA airfoil nor in the "
+                "UIUC airfoil database. Pass its coordinates, or the path of its *.dat file, as `coordinates`."
+            )
+        return coordinates[:, 0]
 
     def LE_index(self) -> int:
         """

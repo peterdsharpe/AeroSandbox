@@ -4,16 +4,33 @@ This module provides 1D and multidimensional interpolation functions that
 work with both NumPy arrays and CasADi symbolic arrays.
 """
 
+from functools import lru_cache
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.determine_type import is_casadi_type
-from aerosandbox.numpy.array import array, zeros_like
+from aerosandbox.numpy.arithmetic_monadic import abs
+from aerosandbox.numpy.array import (
+    _to_casadi,
+    array,
+    asarray,
+    concatenate,
+    length,
+    ravel,
+    reshape,
+    zeros_like,
+)
 from aerosandbox.numpy.arithmetic_dyadic import mod as _mod
 from aerosandbox.numpy.conditionals import where
-from aerosandbox.numpy.logicals import all, any, logical_or
-from aerosandbox.numpy.typing import Vectorizable, ArrayLike, ConcreteVector, ConcreteArray
+from aerosandbox.numpy.logicals import all, any, clip, logical_or
+from aerosandbox.numpy.typing import (
+    Vectorizable,
+    ArrayLike,
+    ConcreteVector,
+    ConcreteArray,
+)
 from typing import Literal, Sequence
 from scipy import interpolate as _interpolate
+from scipy import sparse as _sparse
 
 
 def interp(
@@ -29,14 +46,16 @@ def interp(
     Returns the one-dimensional piecewise linear interpolant to a function with
     given discrete data points (xp, fp), evaluated at x.
 
-    Specific notes: ``xp`` is assumed to be sorted.
+    Outside the table, the first and last values are held, as in NumPy. There, the
+    derivative with respect to ``x`` is zero, so give ``x`` bounds if you optimize it.
 
     Parameters
     ----------
     x : Vectorizable
         The x-coordinates at which to evaluate the interpolated values.
     xp : Vectorizable
-        The x-coordinates of the data points; assumed to be sorted.
+        The x-coordinates of the data points; assumed to be sorted. If ``period``
+        is given and these are symbolic, they must also be within one period.
     fp : Vectorizable
         The y-coordinates of the data points, same length as ``xp``.
     left : float, optional
@@ -44,8 +63,8 @@ def interp(
     right : float, optional
         Value to return for ``x > xp[-1]``. Default is ``fp[-1]``.
     period : float, optional
-        A period for the x-coordinates. If given, values of ``x`` are wrapped
-        into the periodic domain before interpolating.
+        A period for the x-coordinates. If given, the last data point connects to
+        the first one, and ``left`` and ``right`` are ignored.
 
     Returns
     -------
@@ -60,54 +79,104 @@ def interp(
         return _onp.interp(x=x, xp=xp, fp=fp, left=left, right=right, period=period)
 
     else:
-        ### Handle period argument
-        if period is not None:
-            if any(logical_or(xp < 0, xp > period)):
-                raise NotImplementedError(
-                    "Haven't yet implemented handling for if xp is outside the period."
-                )  # Not easy to implement because casadi doesn't have a sort feature.
-
-            # Wrap x into [0, period). (Note: _cas.fmod() alone would return
-            # negative values for negative x, which would then be wrongly
-            # extrapolated rather than wrapped.)
-            x = _mod(x, period)
-            if not is_casadi_type(x, recursive=False):
-                # Match the type that _cas.fmod() would have returned here.
-                x = _cas.DM(x)
-
-        ### Make sure x isn't an int
-        if isinstance(x, int):
-            x = float(x)
-
-        ### Make sure that x is an iterable
-        try:
-            x[0]
-        except TypeError:
-            x = array([x], dtype=float)
-
-        ### Make sure xp is an iterable
         xp = array(xp, dtype=float)
+        if isinstance(xp, _cas.DM):
+            xp = _onp.array(xp).reshape(-1)
+        fp = ravel(_to_casadi(fp))
+        x = asarray(x)
+        if not is_casadi_type(x):
+            x = _onp.asarray(x, dtype=float)
 
-        ### Do the interpolation
-        if is_casadi_type([x, xp], recursive=True):
-            grid = [
-                xp.shape[0]
-            ]  # size of grid, list is used since can be multi-dimensional
-            cas_interp = _cas.interpolant(
-                "cs_interp", "linear", grid, 1, {"inline": True}
+        shape = _onp.shape(x)
+
+        ### Wrap everything into the period, and close the loop with one more point at each end.
+        if period is not None:
+            period = abs(period)
+            x = _mod(x, period)
+            if not is_casadi_type(xp):  # Symbolic `xp` can't be sorted.
+                xp = _onp.mod(xp, period)
+                order = [int(i) for i in _onp.argsort(xp)]
+                xp = xp[order]
+                fp = fp[order]
+            xp = concatenate([xp[-1:] - period, xp, xp[:1] + period])
+            fp = concatenate([fp[-1:], fp, fp[:1]])
+
+        ### Do the interpolation.
+        if not is_casadi_type([x, xp], recursive=True):
+            # The result is linear in `fp`, with weights for the two data points around each `x`.
+            # NumPy finds these: it interpolates the index of the data points.
+            index = _onp.interp(x.reshape(-1), xp, _onp.arange(len(xp)))
+            weight = index - _onp.floor(index)  # Stays NaN if `x` is NaN
+            index = _onp.nan_to_num(index)
+            weights = _sparse.csc_matrix(
+                (
+                    _onp.concatenate([1 - weight, weight]),
+                    (
+                        _onp.tile(_onp.arange(len(index)), 2),
+                        _onp.concatenate([_onp.floor(index), _onp.ceil(index)]).astype(
+                            int
+                        ),
+                    ),
+                ),
+                shape=(len(index), len(xp)),
             )
-            f = cas_interp(x, xp, fp)
+            f = _cas.DM(weights) @ fp
+
         else:
-            f = _cas.interp1d(xp, fp, x)
+            cas_interp = _cas.interpolant(
+                "cs_interp", "linear", [length(xp)], 1, {"inline": True}
+            )
+            f = cas_interp(  # Reads each column as one point to interpolate at.
+                reshape(
+                    clip(x, xp[0], xp[-1]),  # CasADi extrapolates, but NumPy does not.
+                    (1, -1),
+                ),
+                xp,
+                fp,
+            )
+
+        f = reshape(f, shape)
 
         ### Handle left/right
-        if left is not None:
+        if left is not None and period is None:
             f = where(x < xp[0], left, f)
-        if right is not None:
+        if right is not None and period is None:
             f = where(x > xp[-1], right, f)
 
         ### Return
         return f
+
+
+@lru_cache(maxsize=16)
+def _get_interpolator(
+    method: str, points: tuple[bytes, ...], values: bytes
+) -> _cas.Function:
+    """Build a CasADi interpolant, or return the one that was built before for the same data.
+
+    The data (float64, with the values in Fortran order) are given as bytes, since those
+    can be compared.
+    """
+    points = [_onp.frombuffer(axis) for axis in points]
+    values = _onp.frombuffer(values)
+
+    if method == "linear":
+        return _cas.interpolant("Interpolator", method, points, values)
+
+    if _onp.min([len(axis) for axis in points]) < 4:
+        raise ValueError("A B-spline needs at least 4 points along each axis.")
+
+    ### CasADi can fit B-splines, too, but it takes seconds for a table where SciPy takes
+    ### milliseconds. The splines are the same: cubic, with not-a-knot end conditions.
+    coefficients = values.reshape([len(axis) for axis in points], order="F")
+    knots = []
+    for i, axis in enumerate(points):
+        spline = _interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
+        knots.append(spline.t)
+        coefficients = _onp.moveaxis(spline.c, 0, i)
+
+    return _cas.Function.bspline(
+        "Interpolator", knots, coefficients.ravel(order="F"), [3] * len(points), 1
+    )
 
 
 def is_data_structured(
@@ -186,7 +255,8 @@ def interpn(
         used.
     fill_value : float, optional
         If provided, the value to use for points outside of the interpolation
-        domain. If None, values outside the domain are extrapolated.
+        domain. If None, "linear" and "nearest" extrapolate, and "bspline" returns
+        the value at the nearest point of the domain.
 
     Returns
     -------
@@ -223,15 +293,16 @@ def interpn(
     if (  ### NumPy implementation
         not is_casadi_type([points, values, xi], recursive=True)
     ) and ((method == "linear") or (method == "nearest")):
-        xi = _onp.array(xi).reshape((-1, len(implied_values_shape)))
-        return _interpolate.interpn(
+        xi = _onp.array(xi)
+        result = _interpolate.interpn(
             points=points,
             values=values,
-            xi=xi,
+            xi=xi.reshape((-1, len(implied_values_shape))),
             method=method,
             bounds_error=bounds_error,
             fill_value=fill_value,
         )
+        return result.reshape(xi.shape[:-1]) if xi.ndim > 2 else result
 
     elif (method == "linear") or (method == "bspline"):  ### CasADi implementation
         ### If xi is an int or float, promote it to an array
@@ -271,8 +342,9 @@ def interpn(
         axis_values_min = [_onp.min(axis_values) for axis_values in points]
         axis_values_max = [_onp.max(axis_values) for axis_values in points]
 
-        ### If fill_value is None, project the xi back onto the nearest point in the domain.
-        if fill_value is None:
+        ### If fill_value is None, project the xi back onto the nearest point in the domain,
+        ### since CasADi's B-splines are zero outside of it. (Its linear interpolants extrapolate.)
+        if fill_value is None and method == "bspline":
             ### Build a clamped copy of xi, rather than assigning into it, so
             ### that the caller's array is not mutated in-place.
             clamped_columns = []
@@ -313,9 +385,10 @@ def interpn(
                     )
 
         ### Do the interpolation
-        values_flattened = _onp.ravel(values, order="F")
-        interpolator = _cas.interpolant(
-            "Interpolator", method, points, values_flattened
+        interpolator = _get_interpolator(
+            method,
+            points=tuple(_onp.asarray(axis, dtype=float).tobytes() for axis in points),
+            values=_onp.asarray(values, dtype=float).tobytes(order="F"),
         )
 
         fi = interpolator(xi.T).T

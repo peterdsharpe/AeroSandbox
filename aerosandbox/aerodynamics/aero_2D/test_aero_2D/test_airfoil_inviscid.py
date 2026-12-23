@@ -31,6 +31,20 @@ def test_airfoil_with_TE_gap():
     assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
 
 
+def test_airfoil_is_not_modified():
+    """
+    The analysis leaves the airfoil of the caller as it is. (Before, it attached its unknowns to
+    it, so that the airfoil could no longer be saved.)
+    """
+    airfoil = asb.Airfoil("naca4408").repanel(30)
+    original = airfoil.deepcopy()
+    analysis = asb.AirfoilInviscid(
+        airfoil=airfoil, op_point=asb.OperatingPoint(velocity=1, alpha=5)
+    )
+    assert airfoil == original
+    assert analysis.airfoils[0].Cl == pytest.approx(analysis.Cl)
+
+
 def test_airfoil_symmetric_NACA():
     a = asb.AirfoilInviscid(
         airfoil=[asb.Airfoil("naca0012").repanel(50)],
