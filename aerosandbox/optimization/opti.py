@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import Callable, Any, Literal, Sequence
+from typing import Callable, Any, Iterator, Literal, Sequence
 import ast
 import functools
 import json
@@ -642,7 +642,8 @@ class Opti(cas.Opti):
         self,
         constraint: Vectorizable
         | bool
-        | Sequence["Vectorizable | bool"],  # TODO add scale
+        | Sequence["Vectorizable | bool"]
+        | Iterator["Vectorizable | bool"],  # TODO add scale
         _stacklevel: int = 1,
     ) -> cas.MX | None | list[cas.MX | None]:
         """
@@ -650,7 +651,7 @@ class Opti(cas.Opti):
 
         Parameters
         ----------
-        constraint : Vectorizable | bool | Sequence["Vectorizable | bool"]
+        constraint : Vectorizable | bool | Sequence["Vectorizable | bool"] | Iterator["Vectorizable | bool"]
             A constraint that you want to hold true at the optimum.
 
             Inequality example:
@@ -665,7 +666,8 @@ class Opti(cas.Opti):
             >>> f = np.sin(x)
             >>> opti.subject_to(f == 0.5)
 
-            You can also pass in multiple constraints as a sequence (list, tuple, etc.):
+            You can also pass in multiple constraints as a sequence (list, tuple, etc.) or a
+            generator:
 
             >>> x = opti.variable()
             >>> opti.subject_to([
@@ -685,6 +687,8 @@ class Opti(cas.Opti):
             is a list, returns a list of dual variables.
         """
         ### Handle sequences of constraints by recursively applying each one
+        if isinstance(constraint, Iterator):  # For example, a generator expression
+            constraint = list(constraint)
         # Exclude str (iterable but not a constraint list) and array-like types
         # (np.ndarray, cas.MX, etc.) which represent single vectorized constraints.
         is_constraint_sequence = isinstance(constraint, Sequence) and not isinstance(
@@ -2310,26 +2314,25 @@ class Opti(cas.Opti):
                 _stacklevel=_stacklevel + 1,
             )
 
+            if derivative_scale is None:
+                constraint_scale = 1
+            elif np.length(derivative_scale) == 1:
+                constraint_scale = derivative_scale
+            else:  # There is one constraint per interval between two points.
+                scales = np.array(derivative_scale)
+                constraint_scale = (scales[1:] + scales[:-1]) / 2
+
             first_index = self._constraint_index_counter
             self.constrain_derivative(
-                derivative=(
-                    derivative / derivative_scale
-                    if derivative_scale is not None
-                    else derivative
-                ),
-                variable=(
-                    variable / derivative_scale
-                    if derivative_scale is not None
-                    else variable
-                ),
+                derivative=derivative,
+                variable=variable,
                 with_respect_to=with_respect_to,
                 method=method,
+                _scale=constraint_scale,
                 _stacklevel=_stacklevel + 1,
             )
             self._constraint_roles[first_index] = "definition as a derivative"
-            self._constraint_units[first_index] = (
-                derivative_scale if derivative_scale is not None else 1
-            )
+            self._constraint_units[first_index] = constraint_scale
 
         else:
             raise NotImplementedError(
@@ -2344,6 +2347,7 @@ class Opti(cas.Opti):
         variable: ArrayLike,
         with_respect_to: ArrayLike,
         method: str = "trapezoidal",
+        _scale: Vectorizable = 1,
         _stacklevel: int = 1,
     ) -> cas.MX | None | list[cas.MX]:
         """
@@ -2355,10 +2359,12 @@ class Opti(cas.Opti):
         Parameters
         ----------
         derivative : ArrayLike
-            The derivative that is to be constrained here.
+            The derivative that is to be constrained here. If this is a scalar, the derivative
+            is the same at all points.
         variable : ArrayLike
             The variable or quantity that you are taking the derivative of. The "numerator"
-            of the derivative, in colloquial parlance.
+            of the derivative, in colloquial parlance. If this is a scalar, the variable is the
+            same at all points, so its derivative is constrained to be zero.
         with_respect_to : ArrayLike
             The variable or quantity that you are taking the derivative with respect to. The
             "denominator" of the derivative, in colloquial parlance.
@@ -2406,6 +2412,9 @@ class Opti(cas.Opti):
             this prevents singularities from forming in the limit of timestep approaching
             zero. (For those coming from the PDE world, this is analogous to using finite
             volume methods rather than finite difference methods to allow shock capturing.)
+        _scale : Vectorizable
+            Optional and advanced. Both sides of the constraint are divided by this. Either a
+            scalar, or one value per interval between two points.
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing
@@ -2419,10 +2428,14 @@ class Opti(cas.Opti):
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
-        try:
-            derivative[0]
-        except (TypeError, IndexError):
-            derivative = np.ones_like(with_respect_to) * derivative
+        if np.length(derivative) == 1 and np.length(variable) == 1:
+            # Both are the same at all points, so one constraint says it all.
+            return self.subject_to(
+                derivative / _scale == 0, _stacklevel=_stacklevel + 1
+            )
+
+        if np.length(derivative) == 1:
+            derivative = np.ones(np.length(with_respect_to)) * derivative
 
         # TODO scale constraints by variable scale?
         # TODO make
@@ -2431,8 +2444,9 @@ class Opti(cas.Opti):
         integrals = integrate_discrete_intervals(
             f=derivative, x=with_respect_to, multiply_by_dx=True, method=method
         )
+        change = np.diff(variable) if np.length(variable) > 1 else 0
         duals = self.subject_to(
-            np.diff(variable) == integrals, _stacklevel=_stacklevel + 1
+            change / _scale == integrals / _scale, _stacklevel=_stacklevel + 1
         )
 
         return duals
@@ -2578,91 +2592,91 @@ class OptiSol:
         if not recursive:
             return self._value_scalar(x)
 
-        # If it's a CasADi type, do the conversion, and call it a day.
-        if np.is_casadi_type(x, recursive=False):
-            return self._value_scalar(x)
+        converted = {}  # id of an object : its copy, for objects that refer to each other
 
-        t = type(x)
+        def convert(x):
+            # If it's a CasADi type, do the conversion, and call it a day.
+            if np.is_casadi_type(x, recursive=False):
+                return self._value_scalar(x)
 
-        # Shorthand for recursive calls, propagating the keyword arguments given to this call.
-        def _value(item):
-            return self.value(
-                item,
-                recursive=recursive,
-                warn_on_unknown_types=warn_on_unknown_types,
-            )
+            t = type(x)
 
-        # If it's a Python iterable, recursively convert it, and preserve the type as best as possible.
-        if issubclass(t, list):
-            return [_value(i) for i in x]
-        if issubclass(t, tuple):
-            return tuple([_value(i) for i in x])
-        if issubclass(t, frozenset):
-            return frozenset(_value(i) for i in x)
-        if issubclass(t, set):
-            return {_value(i) for i in x}
-        if issubclass(t, dict):
-            return {_value(k): _value(v) for k, v in x.items()}
+            # If it's a Python iterable, recursively convert it, and preserve the type as best as possible.
+            if issubclass(t, (list, Iterator)):
+                return [convert(i) for i in x]
+            if issubclass(t, tuple):
+                items = [convert(i) for i in x]
+                return t(*items) if hasattr(t, "_fields") else tuple(items)
+            if issubclass(t, frozenset):
+                return frozenset(convert(i) for i in x)
+            if issubclass(t, set):
+                return {convert(i) for i in x}
+            if issubclass(t, dict):
+                return {convert(k): convert(v) for k, v in x.items()}
 
-        # Skip certain Python types
-        if issubclass(
-            t,
-            (
-                bool,
-                str,
-                int,
-                float,
-                complex,
-                range,
-                type(None),
-                bytes,
-                bytearray,
-                memoryview,
-                type,
-            ),
-        ):
+            # Only NumPy arrays of objects can contain optimization variables.
+            if issubclass(t, np.ndarray):
+                new_x = x.copy()
+                if x.dtype == object:
+                    for index, item in np.ndenumerate(x):
+                        new_x[index] = convert(item)
+                return new_x
+
+            # Skip certain types: Python's, NumPy's, and CasADi's
+            if issubclass(
+                t,
+                (
+                    bool,
+                    str,
+                    int,
+                    float,
+                    complex,
+                    range,
+                    type(None),
+                    bytes,
+                    bytearray,
+                    memoryview,
+                    type,
+                    np.generic,
+                    cas.Opti,
+                    cas.OptiSol,
+                ),
+            ):
+                return x
+
+            # If it's any other type, try converting its attribute dictionary, if it has one:
+            if id(x) in converted:
+                return converted[id(x)]
+            try:
+                new_x = copy.copy(x)
+                converted[id(x)] = new_x
+                # This does not use `setattr()`, since that fails for frozen dataclasses.
+                new_x.__dict__.update({k: convert(v) for k, v in x.__dict__.items()})
+                return new_x
+
+            except (AttributeError, TypeError):
+                converted.pop(id(x), None)
+
+            # Try converting it blindly. This will catch most NumPy-array-like types.
+            try:
+                return self._value_scalar(x)
+            except (NotImplementedError, TypeError, ValueError):
+                pass
+
+            # At this point, we're not really sure what type the object is. Raise a warning if directed and return the
+            # item, then hope for the best.
+            if warn_on_unknown_types:
+                import warnings
+
+                warnings.warn(
+                    f"In solution substitution, could not convert an object of type {t}.\n"
+                    f"Returning it and hoping for the best.",
+                    UserWarning,
+                )
+
             return x
 
-        # Skip certain CasADi types
-        if issubclass(
-            t,
-            (
-                cas.Opti,
-                cas.OptiSol,
-            ),
-        ):
-            return x
-
-        # If it's any other type, try converting its attribute dictionary, if it has one:
-        try:
-            new_x = copy.copy(x)
-
-            for k, v in x.__dict__.items():
-                setattr(new_x, k, _value(v))
-
-            return new_x
-
-        except (AttributeError, TypeError):
-            pass
-
-        # Try converting it blindly. This will catch most NumPy-array-like types.
-        try:
-            return self._value_scalar(x)
-        except (NotImplementedError, TypeError, ValueError):
-            pass
-
-        # At this point, we're not really sure what type the object is. Raise a warning if directed and return the
-        # item, then hope for the best.
-        if warn_on_unknown_types:
-            import warnings
-
-            warnings.warn(
-                f"In solution substitution, could not convert an object of type {t}.\n"
-                f"Returning it and hoping for the best.",
-                UserWarning,
-            )
-
-        return x
+        return convert(x)
 
     def stats(self) -> dict[str, Any]:
         """

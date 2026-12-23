@@ -1,6 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
+    _one_at_rest,
 )
 from abc import ABC, abstractmethod
 from aerosandbox import OperatingPoint, Atmosphere
@@ -64,12 +65,20 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
     @property
     def alpha(self):
         """Return the angle of attack, in degrees."""
-        return np.arctan2d(self.w_b, self.u_b)
+        return np.arctan2d(
+            self.w_b,
+            self.u_b + _one_at_rest(self.u_b**2 + self.w_b**2),
+        )
 
     @property
     def beta(self):
         """Return the sideslip angle, in degrees."""
-        return np.arctan2d(self.v_b, (self.u_b**2 + self.w_b**2) ** 0.5)
+        return np.arctan2d(
+            self.v_b,
+            (self.u_b**2 + self.w_b**2 + 1e-200)  # To avoid gradient singularities
+            ** 0.5
+            + _one_at_rest(self.u_b**2 + self.v_b**2 + self.w_b**2),
+        )
 
     @property
     def rotational_kinetic_energy(self):

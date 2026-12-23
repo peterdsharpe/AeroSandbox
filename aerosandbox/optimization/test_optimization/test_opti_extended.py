@@ -1,3 +1,8 @@
+import subprocess
+import sys
+from collections import namedtuple
+from dataclasses import dataclass
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
@@ -524,6 +529,117 @@ def test_solve_sweep():
         {p: np.linspace(1, 3, 3)}, verbose=False, return_callable=True
     )
     assert get_vals(x) == pytest.approx([1, 2, 3])
+
+
+@pytest.fixture
+def solved():
+    """A solution, and its variable x, which is 3."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize((x - 3) ** 2)
+    return opti.solve(verbose=False), x
+
+
+def test_optisol_value_of_arrays_that_are_not_numbers():
+    """CasADi kills Python (segmentation fault) if you give it an array of strings, so this runs in a subprocess."""
+    code = """
+import aerosandbox as asb, numpy as np
+opti = asb.Opti()
+x = opti.variable(init_guess=1)
+opti.minimize((x - 3) ** 2)
+sol = opti.solve(verbose=False)
+for array in [np.array(["a", "b"]), np.array([b"a"]), np.array([1 + 2j]), np.array(["2020-01-01"], dtype="M8[D]")]:
+    result = sol({"x": x, "array": array})
+    assert abs(result["x"] - 3) < 1e-6
+    assert result["array"].dtype == array.dtype and np.all(result["array"] == array)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_optisol_value_keeps_integers_and_masks(solved):
+    sol, _ = solved
+    data = np.arange(3.0)
+    assert np.all(data[sol(np.array([2, 0]))] == [2, 0])
+    assert np.all(data[sol(np.array([True, False, True]))] == [0, 2])
+
+
+def test_optisol_value_of_containers(solved):
+    """These used to come back with the symbolic variable still inside (or, for the last one, as a plain tuple)."""
+
+    @dataclass(frozen=True)
+    class Frozen:
+        value: object
+
+    Pair = namedtuple("Pair", "a b")
+
+    sol, x = solved
+    assert sol(Frozen(x)).value == pytest.approx(3)
+    assert sol(np.array([x, None], dtype=object))[0] == pytest.approx(3)
+    assert sol(i * x for i in range(3)) == pytest.approx([0, 3, 6])
+    assert sol(Pair(a=x, b=1)).a == pytest.approx(3)
+
+
+def test_optisol_value_of_objects_that_refer_to_each_other(solved):
+    class Node:
+        pass
+
+    sol, x = solved
+    parent, child = Node(), Node()
+    parent.child, child.parent = child, parent
+    child.x = x
+
+    result = sol(parent)  # Used to recurse until it crashed.
+    assert result.child.x == pytest.approx(3)
+    assert result.child.parent is result
+
+
+def test_constraints_from_a_generator():
+    """These used to be dropped without a message."""
+    opti = asb.Opti()
+    x = [opti.variable(init_guess=5) for _ in range(3)]
+    opti.subject_to(x_i >= i for i, x_i in enumerate(x))
+    opti.minimize(sum(x_i**2 for x_i in x))
+    assert opti.solve(verbose=False)(x) == pytest.approx([0, 1, 2], abs=1e-3)
+
+
+def test_derivative_with_a_scale_for_each_point():
+    """The derivative of exp(t) is exp(t). This used to be off by up to 200%, since it differentiated exp(t) / scale."""
+    t = np.linspace(0, 1, 41)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.exp(t))
+    opti.subject_to(x == np.exp(t))
+    derivative = opti.derivative_of(
+        x, t, derivative_init_guess=1, derivative_scale=np.exp(t)
+    )
+    opti.subject_to(derivative[0] == 1)
+    assert opti.solve(verbose=False)(derivative) == pytest.approx(np.exp(t), rel=1e-3)
+
+
+@pytest.mark.parametrize("kind", ["float", "array", "variable"])
+def test_constrain_derivative_that_is_constant(kind):
+    t = np.linspace(0, 1, 11)
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0, n_vars=11)
+    slope = opti.variable(init_guess=1)
+    opti.subject_to([x[0] == 0, slope == 2])
+    opti.constrain_derivative(
+        derivative={"float": 2.0, "array": np.array([2.0]), "variable": slope}[kind],
+        variable=x,
+        with_respect_to=t,
+    )
+    assert opti.solve(verbose=False)(x) == pytest.approx(2 * t)
+
+
+def test_constrain_derivative_of_a_constant():
+    """If a variable is the same at all points, its derivative is zero."""
+    opti = asb.Opti()
+    speed = opti.variable(init_guess=1)
+    acceleration = opti.variable(init_guess=1)
+    opti.constrain_derivative(acceleration, speed, with_respect_to=np.linspace(0, 1, 5))
+    opti.minimize((speed - 3) ** 2 + (acceleration - 1) ** 2)
+    assert opti.solve(verbose=False)([speed, acceleration]) == pytest.approx([3, 0])
 
 
 if __name__ == "__main__":

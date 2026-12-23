@@ -18,6 +18,17 @@ if TYPE_CHECKING:
     from pyvista import PolyData
 
 
+def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
+    """
+    Return 1 where the speed is zero, and 0 elsewhere.
+
+    The direction of motion is undefined at rest, and its derivatives are 0 / 0. If you add this to the denominator,
+    the direction is that of the x-axis, and its derivatives are finite, so that an optimization can start from rest.
+    Nothing changes at any other speed.
+    """
+    return np.where(speed_squared < 1e-180, 1.0, 0.0)
+
+
 class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
     @abstractmethod
     def __init__(
@@ -265,8 +276,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         new_instance = self.get_new_instance_with_state()
 
-        for k, v in new_instance.__dict__.items():
-            setattr(new_instance, k, get_item_of_attribute(v))
+        # Use the attributes of `self`, since the new instance has no forces and moments yet.
+        for k in new_instance.__dict__:
+            setattr(new_instance, k, get_item_of_attribute(getattr(self, k)))
 
         return new_instance
 

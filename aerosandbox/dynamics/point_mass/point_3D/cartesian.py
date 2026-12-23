@@ -1,5 +1,6 @@
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
+    _one_at_rest,
 )
 from aerosandbox.weights.mass_properties import MassProperties
 import aerosandbox.numpy as np
@@ -122,7 +123,8 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         return np.arctan2(
             -self.w_e,
             (self.u_e**2 + self.v_e**2 + 1e-200)  # To avoid gradient singularities
-            ** 0.5,
+            ** 0.5
+            + _one_at_rest(self.u_e**2 + self.v_e**2 + self.w_e**2),
         )
 
     @property
@@ -135,7 +137,7 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         """
         return np.arctan2(
             self.v_e,
-            self.u_e + 1e-200,  # To avoid gradient singularities,
+            self.u_e + _one_at_rest(self.u_e**2 + self.v_e**2),
         )
 
     def convert_axes(
