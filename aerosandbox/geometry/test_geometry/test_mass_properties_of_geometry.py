@@ -1,0 +1,539 @@
+"""
+Tests of `mass_properties()` of wings, fuselages, and airplanes.
+"""
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import pytest
+
+attributes = [
+    *("mass", "x_cg", "y_cg", "z_cg"),
+    *("Ixx", "Iyy", "Izz", "Ixy", "Iyz", "Ixz"),
+]
+
+
+def to_array(mass_props: asb.MassProperties) -> np.ndarray:
+    return np.array([float(getattr(mass_props, a)) for a in attributes])
+
+
+def from_second_moments(mass, center, second_moments) -> asb.MassProperties:
+    """
+    Converts the central second moments of mass (S = integral of r * r^T dm) to MassProperties.
+    """
+    inertia = np.trace(second_moments) * np.eye(3) - second_moments
+    return asb.MassProperties(
+        mass,
+        *center,
+        *(inertia[i, i] for i in range(3)),
+        *(inertia[i, j] for i, j in [(0, 1), (1, 2), (0, 2)]),
+    )
+
+
+def from_samples(points, masses) -> asb.MassProperties:
+    """
+    Computes the mass properties of a set of point masses.
+    """
+    mass = np.sum(masses)
+    center = masses @ points / mass
+    r = points - center
+    return from_second_moments(mass, center, (r * masses.reshape(-1, 1)).T @ r)
+
+
+def assert_close(actual, expected, rel) -> None:
+    """
+    Compares mass properties. Tolerances are relative to the mass, to the size of the body (as given
+    by its inertia), and to its largest moment of inertia.
+    """
+    actual, expected = to_array(actual), to_array(expected)
+    inertia = np.max(expected[4:7])
+    scale = np.array(
+        [expected[0], *[(inertia / expected[0]) ** 0.5] * 3, *[inertia] * 6]
+    )
+    assert np.max(np.abs(actual - expected) / scale) < rel
+
+
+def make_body(*xsecs, **kwargs) -> asb.Fuselage:
+    """
+    Makes a body along the x-axis, from (x, width, height) tuples.
+    """
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], width=width, height=height, **kwargs)
+            for x, width, height in xsecs
+        ]
+    )
+
+
+def make_wing(*xsecs, **kwargs) -> asb.Wing:
+    """
+    Makes a wing from (xyz_le, chord, twist, airfoil) tuples.
+    """
+    return asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            for xyz_le, chord, twist, airfoil in xsecs
+        ],
+        **kwargs,
+    )
+
+
+naca0012 = asb.Airfoil("naca0012")
+naca4412 = asb.Airfoil("naca4412")
+sd7037 = asb.Airfoil("sd7037")
+box = asb.Airfoil("box", np.array([[1, 0.1], [0, 0.1], [0, -0.1], [1, -0.1]]))
+
+wings = {
+    "twist_taper_sweep": make_wing(
+        ([1, 0, 0], 1, 3, naca4412), ([1.3, 2, 0], 0.5, -5, naca4412)
+    ),
+    "glider": make_wing(
+        ([0, 0, 0], 0.2, 2, sd7037),
+        ([0.02, 1, 0.1], 0.15, 0, sd7037),
+        ([0.05, 1.4, 0.4], 0.08, -5, naca0012),
+        symmetric=True,
+    ),
+    "winglet": make_wing(
+        ([0, 0, 0], 1, 0, naca4412),
+        ([0, 2, 0], 1, 0, naca4412),
+        ([0.5, 2.2, 1.5], 0.5, 0, naca4412),
+    ),
+    "fin": make_wing(([5, 0, 0], 1, 0, naca0012), ([6, 0, 1.5], 0.5, 0, naca0012)),
+}
+
+
+### Closed forms
+
+
+def test_solid_bodies_match_closed_forms():
+    """
+    Compares solids with their closed forms, from
+    https://en.wikipedia.org/wiki/List_of_moments_of_inertia. Round outlines have 360 straight
+    edges, so their area is 0.005% low, and their inertia up to 0.01%.
+    """
+    ### A box of 3 x 0.8 x 0.5 m
+    solid = make_body((0, 0.8, 0.5), (3, 0.8, 0.5), shape=1e4)
+    expected = asb.mass_properties_of_rectangular_prism(20 * 1.2, 3, 0.8, 0.5)
+    expected.x_cg = 1.5
+    assert_close(solid.mass_properties(density=20), expected, rel=1e-3)
+
+    ### A cylinder with a radius of 0.5 m, and a length of 3 m
+    solid = make_body((0, 1, 1), (3, 1, 1))
+    mass = 20 * np.pi / 4 * 3
+    I_transverse = mass * (3 * 0.5**2 + 3**2) / 12
+    expected = asb.MassProperties(
+        mass, 1.5, 0, 0, mass * 0.5**2 / 2, I_transverse, I_transverse
+    )
+    assert_close(solid.mass_properties(density=20), expected, rel=1.1e-4)
+
+    ### A cone with a radius of 0.5 m, and a length of 3 m, in both directions
+    mass = 20 * np.pi / 4 * 3 / 3
+    I_transverse = mass * (3 / 20 * 0.5**2 + 3 / 80 * 3**2)
+    expected = asb.MassProperties(
+        mass, 2.25, 0, 0, 0.3 * mass * 0.5**2, I_transverse, I_transverse
+    )
+    solid = make_body((0, 0, 0), (3, 1, 1))
+    assert_close(solid.mass_properties(density=20), expected, rel=1.1e-4)
+    solid = make_body((3, 1, 1), (0, 0, 0))
+    assert_close(solid.mass_properties(density=20), expected, rel=1.1e-4)
+
+    ### An ellipsoid with semi-axes of 1, 0.5, and 0.3 m, from 60 sections
+    theta = np.linspace(0, np.pi, 61)
+    solid = make_body(*[(-np.cos(t), np.sin(t), 0.6 * np.sin(t)) for t in theta])
+    expected = asb.mass_properties_of_ellipsoid(
+        20 * 4 / 3 * np.pi * 0.15, radius_x=1, radius_y=0.5, radius_z=0.3
+    )
+    assert_close(solid.mass_properties(density=20), expected, rel=3e-3)
+
+
+def test_skins_match_closed_forms():
+    """
+    Compares skins with their closed forms: open tubes, cones, spheres, and a box of six plates.
+    """
+    ### A tube with a radius of 0.5 m, and a length of 3 m
+    mass = 0.4 * np.pi * 3
+    I_transverse = mass * (6 * 0.5**2 + 3**2) / 12
+    expected = asb.MassProperties(
+        mass, 1.5, 0, 0, mass * 0.5**2, I_transverse, I_transverse
+    )
+    skin = make_body((0, 1, 1), (3, 1, 1)).mass_properties(areal_density=0.4)
+    assert_close(skin, expected, rel=1.1e-4)
+
+    ### A cone without its base. (The mass is distributed like that of a flat triangle.)
+    mass = 0.4 * np.pi * 0.5 * (3**2 + 0.5**2) ** 0.5
+    I_transverse = mass * (0.5**2 / 4 + 3**2 / 18)
+    expected = asb.MassProperties(
+        mass, 2, 0, 0, mass * 0.5**2 / 2, I_transverse, I_transverse
+    )
+    skin = make_body((0, 0, 0), (3, 1, 1)).mass_properties(areal_density=0.4)
+    assert_close(skin, expected, rel=1.1e-4)
+
+    ### A sphere with a radius of 0.5 m
+    theta = np.linspace(0, np.pi, 61)
+    sphere = make_body(*[(-np.cos(t) / 2, np.sin(t), np.sin(t)) for t in theta])
+    mass = 0.4 * np.pi
+    expected = asb.MassProperties(mass, 0, 0, 0, *[2 / 3 * mass * 0.5**2] * 3)
+    assert_close(sphere.mass_properties(areal_density=0.4), expected, rel=2e-3)
+
+    ### A box of 3 x 0.8 x 0.5 m, with flat ends
+    skin = make_body(
+        *[(0, 0, 0), (0, 0.8, 0.5), (3, 0.8, 0.5), (3, 0, 0)], shape=1e4
+    ).mass_properties(areal_density=0.4)
+    size = np.array([3, 0.8, 0.5])
+    mass, second_moments = 0, np.zeros(3)
+    for normal in range(3):
+        mass_of_pair = 0.4 * 2 * np.prod(size) / size[normal]
+        mass += mass_of_pair
+        second_moments += (
+            mass_of_pair * size**2 * np.where(np.arange(3) == normal, 1 / 4, 1 / 12)
+        )
+    expected = from_second_moments(mass, [1.5, 0, 0], np.diag(second_moments))
+    assert_close(skin, expected, rel=2e-3)
+
+
+def test_swept_wing_with_dihedral_matches_closed_form():
+    """
+    A wing with a rectangular airfoil, sweep and dihedral is a parallelepiped with the edges e_i
+    (along the chord, the span, and the thickness). Its second moments are m / 12 * sum(e_i * e_i^T).
+    """
+    span_vector = np.array([0.5, 2, 1.5])
+    wing = make_wing(([4, 1, 2], 1, 0, box), ([4.5, 3, 3.5], 1, 0, box))
+    edges = np.array([[1, 0, 0], span_vector, [0, -0.2 * 0.6, 0.2 * 0.8]])
+    mass = 20 * 1 * 0.2 * 2.5
+    solid = from_second_moments(
+        mass, [4, 1, 2] + (edges[0] + edges[1]) / 2, mass / 12 * edges.T @ edges
+    )
+    assert_close(wing.mass_properties(density=20), solid, rel=1e-12)
+
+    ### The spar is a rod through the quarter chord
+    mass = 0.3 * np.linalg.norm(span_vector)
+    spar = from_second_moments(
+        mass,
+        np.array([4.25, 1, 2]) + span_vector / 2,
+        mass / 12 * np.outer(span_vector, span_vector),
+    )
+    assert_close(wing.mass_properties(linear_density=0.3), spar, rel=1e-12)
+
+    ### All parts at once
+    assert_close(
+        wing.mass_properties(density=20, areal_density=0.4, linear_density=0.3),
+        solid + wing.mass_properties(areal_density=0.4) + spar,
+        rel=1e-12,
+    )
+
+    ### Both sides
+    wing.symmetric = True
+    both = wing.mass_properties(density=20)
+    assert both.mass == pytest.approx(2 * solid.mass)
+    assert both.y_cg == both.Ixy == both.Iyz == 0
+    assert both.Ixz == pytest.approx(
+        2 * solid.Ixz
+    )  # As x_cg and z_cg are the same on both sides
+    assert both.Ixx == pytest.approx(2 * (solid.Ixx + solid.mass * solid.y_cg**2))
+
+
+def test_mass_agrees_with_volumes_and_areas():
+    """
+    `volume()` and `area()` are exact for wings without twist and with one airfoil, except for the
+    slope of the skin.
+    """
+    wing = make_wing(([0, 0, 0], 1, 0, sd7037), ([0.2, 3, 0], 0.5, 0, sd7037))
+    assert wing.mass_properties(density=1).mass == pytest.approx(wing.volume())
+    assert wing.mass_properties(areal_density=1).mass == pytest.approx(
+        wing.area("wetted"), rel=2e-3
+    )
+    body = make_body((0, 0.5, 0.3), (2, 0.1, 0.9))
+    assert body.mass_properties(density=1).mass == pytest.approx(
+        body.volume(), rel=6e-5
+    )
+
+
+### Independent numerical integration
+
+
+def test_fuselage_matches_random_points():
+    """
+    Integrates a body with changing width, height, and center (but upright cross-sections) with
+    random points. With 1 million points, the standard deviation of the mass is 0.1%.
+    """
+    ### At x = 0 and x = 2: [center y, center z, width, height]
+    start, stop = np.array([0.1, 0.2, 1.0, 0.4]), np.array([-0.2, 0.5, 0.3, 0.8])
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, y_c, z_c], width=width, height=height, shape=3.5)
+            for x, (y_c, z_c, width, height) in [(0, start), (2, stop)]
+        ]
+    )
+    low, high = np.array([0, -0.4, 0]), np.array([2, 0.6, 0.9])
+    n = 1_000_000
+    points = np.random.default_rng(0).uniform(low, high, size=(n, 3))
+    x, y, z = points.T
+    y_c, z_c, width, height = [
+        a + (b - a) * x / 2 for a, b in zip(start, stop, strict=True)
+    ]
+    is_inside = (
+        np.abs((y - y_c) / (width / 2)) ** 3.5 + np.abs((z - z_c) / (height / 2)) ** 3.5
+        < 1
+    )
+    expected = from_samples(
+        points[is_inside], np.full(is_inside.sum(), 20 * np.prod(high - low) / n)
+    )
+    assert_close(fuselage.mass_properties(density=20), expected, rel=5e-3)
+
+
+def test_wing_matches_random_points():
+    """
+    Integrates a wing with twist, taper, sweep, and two airfoils with random points: at 400 random
+    stations, the outline is the average of those of the cross-sections, and matplotlib determines
+    which of 5,000 points are inside.
+    """
+    from matplotlib.path import Path
+
+    wing = make_wing(([0, 0, 0], 1, 8, naca4412), ([0.4, 2, 0], 0.5, -4, naca0012))
+
+    def outline(x_le, chord, twist, airfoil):
+        x, z = airfoil.repanel().coordinates.T * chord
+        c, s = np.cosd(twist), np.sind(twist)
+        return np.stack([x_le + c * x + s * z, c * z - s * x], axis=1)
+
+    root = outline(0, 1, 8, naca4412)
+    tip = outline(0.4, 0.5, -4, naca0012)
+
+    rng = np.random.default_rng(0)
+    n_y, n_xz = 400, 5000
+    low, high = np.array([-0.05, -0.2]), np.array([1.05, 0.15])
+    points = []
+    for i in range(n_y):
+        eta = (i + rng.uniform()) / n_y
+        xz = rng.uniform(low, high, size=(n_xz, 2))
+        xz = xz[Path((1 - eta) * root + eta * tip).contains_points(xz)]
+        points.append(np.stack([xz[:, 0], np.full(len(xz), 2 * eta), xz[:, 1]], axis=1))
+    points = np.concatenate(points)
+    dV = 2 * np.prod(high - low) / (n_y * n_xz)
+    expected = from_samples(points, np.full(len(points), 20 * dV))
+    assert_close(wing.mass_properties(density=20), expected, rel=5e-3)
+
+
+@pytest.mark.parametrize("name", wings.keys())
+def test_wings_match_mesh(name):
+    """
+    Compares wings with a fine surface mesh, for the solid (by trimesh) and the skin (by placing a
+    third of the mass of each triangle at the middle of each edge, which is exact).
+    """
+    trimesh = pytest.importorskip("trimesh")
+    wing = wings[name]
+
+    mesh = trimesh.Trimesh(*wing.mesh_body(method="tri", chordwise_resolution=200))
+    inertia = mesh.moment_inertia
+    expected = from_second_moments(
+        mesh.volume, mesh.center_mass, np.trace(inertia) / 2 * np.eye(3) - inertia
+    )
+    assert_close(wing.mass_properties(density=1), expected, rel=3e-3)
+
+    points, faces = wing.mesh_body(
+        method="tri", chordwise_resolution=200, mesh_tips=False
+    )
+    a, b, c = [points[faces[:, i]] for i in range(3)]
+    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+    expected = from_samples(
+        np.concatenate([(a + b) / 2, (b + c) / 2, (c + a) / 2]), np.tile(areas / 3, 3)
+    )
+    assert_close(wing.mass_properties(areal_density=1), expected, rel=3e-3)
+
+
+@pytest.mark.parametrize("name", wings.keys())
+def test_wings_match_CAD(name):
+    """
+    Compares wings with the solids that CadQuery makes of them, with the mass properties that
+    OpenCASCADE computes. (Those solids have splines as airfoils, with a trailing edge of at least
+    0.01% of the chord.)
+    """
+    pytest.importorskip("cadquery")
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    expected = []
+    for part in (
+        asb.Airplane(wings=[wings[name]])
+        .generate_cadquery_geometry(minimum_airfoil_TE_thickness=1e-4)
+        .children
+    ):
+        properties = GProp_GProps()
+        BRepGProp.VolumeProperties_s(part.obj.wrapped, properties)
+        center = properties.CentreOfMass()
+        inertia = properties.MatrixOfInertia()  # Lengths are in millimeters
+        expected.append(
+            asb.MassProperties(
+                properties.Mass() / 1e9,
+                *(x / 1e3 for x in (center.X(), center.Y(), center.Z())),
+                *(
+                    inertia.Value(i, j) / 1e15
+                    for i, j in [(1, 1), (2, 2), (3, 3), (1, 2), (2, 3), (1, 3)]
+                ),
+            )
+        )
+    assert_close(wings[name].mass_properties(density=1), sum(expected), rel=0.01)
+
+
+### Invariance, sums, and errors
+
+
+def test_position_does_not_matter():
+    """
+    Moving a body moves its center of gravity, and nothing else.
+    """
+    fuselage = make_body((0, 0, 0), (1, 0.4, 0.3), (3, 0.1, 0.2), shape=3)
+    for body in [*wings.values(), fuselage]:
+        densities = {"density": 20, "areal_density": 0.4, "linear_density": 0.3}
+        mass_props = body.mass_properties(**densities)
+        moved = body.translate([100, 0, -50]).mass_properties(**densities)
+        moved.x_cg -= 100
+        moved.z_cg += 50
+        assert_close(moved, mass_props, rel=1e-9)
+        assert mass_props.is_physically_possible()
+
+
+def test_airplane_is_the_sum_of_its_parts():
+    fuselage = make_body((0, 0, 0), (1, 0.4, 0.3), (5, 0.1, 0.2))
+    airplane = asb.Airplane(wings=[wings["glider"], wings["fin"]], fuselages=[fuselage])
+    densities = {"density": 20, "areal_density": 0.4, "linear_density": 0.3}
+    assert_close(
+        airplane.mass_properties(**densities),
+        wings["glider"].mass_properties(**densities)
+        + wings["fin"].mass_properties(**densities)
+        + fuselage.mass_properties(**densities),
+        rel=1e-12,
+    )
+
+
+def test_step_in_chord():
+    """
+    A wing with a step in chord is the sum of its two parts.
+    """
+    inner = [([0, 0, 0], 1, 0, naca0012), ([0, 2, 0], 1, 0, naca0012)]
+    outer = [([0.25, 2, 0], 0.5, 0, naca0012), ([0.25, 4, 0], 0.5, 0, naca0012)]
+    assert_close(
+        make_wing(*inner, *outer).mass_properties(density=20),
+        make_wing(*inner).mass_properties(density=20)
+        + make_wing(*outer).mass_properties(density=20),
+        rel=1e-12,
+    )
+
+
+def test_errors():
+    with pytest.raises(ValueError, match="Wing 'Untitled' has a mass of zero"):
+        wings["fin"].mass_properties()
+
+    plate = asb.Airfoil("plate", np.array([[1, 0], [0.5, 0.05], [0, 0], [0.5, 0.05]]))
+    wing = make_wing(([1, 0, 0], 1, 3, plate), ([1, 1, 0], 1, 3, plate))
+    with pytest.raises(ValueError, match="areal_density"):
+        wing.mass_properties(density=20)
+    assert wing.mass_properties(density=20, areal_density=0.4).mass == pytest.approx(
+        0.4 * plate.perimeter()  # Both sides of the plate
+    )
+
+    with pytest.raises(ValueError, match="at least 2 cross-sections"):
+        asb.Fuselage(name="Pod").mass_properties(density=20)
+    with pytest.raises(ValueError, match="no wings or fuselages"):
+        asb.Airplane(s_ref=1, c_ref=1, b_ref=1).mass_properties(density=20)
+
+
+### Derivatives
+
+
+def make_airplane(x) -> asb.Airplane:
+    """
+    An airplane that depends on 9 numbers.
+    """
+    kulfan_airfoil = asb.KulfanAirfoil("naca2412")
+    kulfan_airfoil.upper_weights = kulfan_airfoil.upper_weights * x[7]
+    return asb.Airplane(
+        wings=[
+            make_wing(
+                ([0, 0.05, 0], x[0], x[1], naca4412),
+                ([x[2], x[3], x[4]], x[5], 2, naca4412),
+                ([0.4, 2 * x[3], 3 * x[4]], 0, 2, naca4412),  # A pointed tip
+                symmetric=True,
+            ),
+            make_wing(
+                ([3, 0, 0], x[0], 0, kulfan_airfoil), ([3, 0, x[3]], x[5], 0, naca0012)
+            ),
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0),  # A pointed nose
+                    asb.FuselageXSec(
+                        xyz_c=[x[2], 0, x[4]], width=x[5], height=0.2, shape=x[6]
+                    ),
+                    asb.FuselageXSec(xyz_c=[2, 0, 0], radius=x[8]),
+                    asb.FuselageXSec(xyz_c=[2, 0, 0], radius=0),  # A flat tail
+                ]
+            )
+        ],
+        s_ref=1,
+        c_ref=1,
+        b_ref=1,
+    )
+
+
+def test_derivatives():
+    """
+    With CasADi types, the results are the same as with NumPy, the gradients match finite
+    differences, and the second derivatives (which IPOPT uses) are finite.
+    """
+    import casadi as cas
+
+    def get_results(x):
+        """The first 9 are for the geometry, and the last 3 are the densities."""
+        return make_airplane(x).mass_properties(x[9], x[10], x[11])
+
+    x = cas.MX.sym("x", 12)
+    x0 = np.array([0.3, 3, 0.2, 1, 0.1, 0.2, 3, 1, 0.15, 20, 0.4, 0.1])
+    mass_props = get_results(x)
+    outputs = cas.vertcat(*[getattr(mass_props, a) for a in attributes])
+    function = cas.Function("f", [x], [outputs, cas.jacobian(outputs, x)])
+    values, jacobian = [output.full() for output in function(x0)]
+    assert np.allclose(values.flatten(), to_array(get_results(x0)), atol=1e-12)
+
+    step = 1e-5
+    finite_differences = np.stack(
+        [
+            (to_array(get_results(x0 + dx)) - to_array(get_results(x0 - dx)))
+            / (2 * step)
+            for dx in step * np.eye(12)
+        ],
+        axis=1,
+    )
+    assert np.allclose(jacobian, finite_differences, rtol=1e-6, atol=1e-7)
+
+    hessian = cas.Function("H", [x], [cas.hessian(mass_props.Iyy, x)[0]])
+    assert np.all(np.isfinite(hessian(x0).full()))
+
+
+def test_optimization():
+    """
+    Finds the taper of a foam wing with a given area and span that has the lowest Ixx for its mass
+    (a tip chord at its lower limit), and where a battery has to be for a given center of gravity.
+    """
+    opti = asb.Opti()
+    tip_chord = opti.variable(init_guess=0.2, lower_bound=0.1, upper_bound=0.3)
+    x_battery = opti.variable(init_guess=0)
+    wing = make_wing(
+        ([0, 0, 0], 0.4 - tip_chord, 0, sd7037),
+        ([0, 1, 0], tip_chord, 0, sd7037),
+        symmetric=True,
+    )
+    wing_mass_props = wing.mass_properties(density=30, areal_density=0.1)
+    total = wing_mass_props + asb.MassProperties(mass=0.2, x_cg=x_battery)
+    opti.subject_to(total.x_cg == 0.06)
+    opti.minimize(wing_mass_props.Ixx / wing_mass_props.mass)
+    sol = opti.solve(verbose=False)
+
+    assert sol(tip_chord) == pytest.approx(0.1, abs=1e-4)
+    wing_mass_props = sol(wing).mass_properties(density=30, areal_density=0.1)
+    total = wing_mass_props + asb.MassProperties(mass=0.2, x_cg=sol(x_battery))
+    assert total.x_cg == pytest.approx(0.06)
+
+
+if __name__ == "__main__":
+    pytest.main()
