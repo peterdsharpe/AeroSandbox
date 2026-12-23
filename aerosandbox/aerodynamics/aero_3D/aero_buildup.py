@@ -48,8 +48,8 @@ class AeroBuildup(ExplicitAnalysis):
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
     - The influence of fuselages on symmetric wings, of wings on fuselages, and of the tailplane as an end plate for the
-      fin. For airplanes with a fuselage, `Cnb` is therefore too low, by half or more of the measured value for the four
-      airplanes that we checked.
+      fin. For airplanes with a fuselage, `Cnb` is therefore too low, by 45% to 77% for the four airplanes that we
+      checked.
     - A good estimate for V-tails, and for wings that leave a gap at the fuselage. Their static margins can be off by 10% of
       the chord or more. Draw wings through the fuselage, to the plane of symmetry.
     - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
@@ -818,8 +818,8 @@ class AeroBuildup(ExplicitAnalysis):
                 + (height / 2 * (tip[2] - z)) ** 2
                 + 1e-100
             ) ** 0.5 / tip_distance
-            # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
 
+            # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
             root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-100) ** 0.5
             gap_squared = (
                 np.maximum(root_distance - radius, 0) ** 2

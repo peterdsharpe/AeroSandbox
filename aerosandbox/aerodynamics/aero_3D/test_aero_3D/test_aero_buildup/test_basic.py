@@ -463,38 +463,6 @@ def test_gradients_with_flow_along_the_normal_of_a_wing():
         assert np.all(np.isfinite(jacobian([alpha, beta]).full()))
 
 
-def test_optimization_of_a_fuselage_that_does_not_contract():
-    """
-    Minimizes the drag of a fuselage, with a least volume and a largest pitching moment. The optimizer must converge to
-    the same shape from a cylinder and from a nose with a cylinder, which both do not contract, as from a closed body.
-    """
-
-    def optimize(init_guess):
-        opti = asb.Opti()
-        radii = opti.variable(
-            init_guess=np.array(init_guess), lower_bound=0.05, upper_bound=1
-        )
-        fuselage = asb.Fuselage(
-            xsecs=[
-                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radii[i])
-                for i, x in enumerate((0, 1, 3, 4))
-            ]
-        )
-        aero = asb.AeroBuildup(
-            asb.Airplane(
-                fuselages=[fuselage], s_ref=1, c_ref=1, b_ref=1, xyz_ref=[2, 0, 0]
-            ),
-            asb.OperatingPoint(velocity=30, alpha=5),
-        ).run()
-        opti.subject_to([fuselage.volume() >= 2, aero["m_b"] <= 60])
-        opti.minimize(aero["D"])
-        return opti.solve(verbose=False, max_iter=100)(radii)
-
-    closed = optimize([0.1, 0.5, 0.5, 0.1])
-    assert optimize([0.5, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
-    assert optimize([0.1, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
-
-
 def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     """The end-plate effect must fade out behind the end of the fuselage, within one radius."""
     op_point = asb.OperatingPoint(velocity=50, beta=3)
@@ -529,6 +497,38 @@ def test_sweep_in_sideslip_with_flow_from_behind():
         assert aero["F_b"][2] < 0
     assert from_front["Cl"] < -0.005
     assert from_behind["Cl"] > 0.001
+
+
+def test_optimization_of_a_fuselage_that_does_not_contract():
+    """
+    Minimizes the drag of a fuselage, with a least volume and a largest pitching moment. The optimizer must converge to
+    the same shape from a cylinder and from a nose with a cylinder, which both do not contract, as from a closed body.
+    """
+
+    def optimize(init_guess):
+        opti = asb.Opti()
+        radii = opti.variable(
+            init_guess=np.array(init_guess), lower_bound=0.05, upper_bound=1
+        )
+        fuselage = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radii[i])
+                for i, x in enumerate((0, 1, 3, 4))
+            ]
+        )
+        aero = asb.AeroBuildup(
+            asb.Airplane(
+                fuselages=[fuselage], s_ref=1, c_ref=1, b_ref=1, xyz_ref=[2, 0, 0]
+            ),
+            asb.OperatingPoint(velocity=30, alpha=5),
+        ).run()
+        opti.subject_to([fuselage.volume() >= 2, aero["m_b"] <= 60])
+        opti.minimize(aero["D"])
+        return opti.solve(verbose=False, max_iter=100)(radii)
+
+    closed = optimize([0.1, 0.5, 0.5, 0.1])
+    assert optimize([0.5, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
+    assert optimize([0.1, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
 
 
 if __name__ == "__main__":
