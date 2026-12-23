@@ -125,6 +125,7 @@ opti.minimize(total_mass)
 # such airplane exists: a longer flight needs more battery, whose weight needs more
 # power, and so on without end. Ask for less endurance, or assume a higher
 # battery_specific_energy or propulsion_efficiency. A lighter payload helps much less.
+# `opti.explain_infeasibility()` tells which constraints conflict.
 sol = opti.solve(verbose=False)
 
 print(f"Wing span:     {sol(span):6.2f} m")
