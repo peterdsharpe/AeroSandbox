@@ -143,6 +143,21 @@ def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
     assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
 
 
+def test_moment_does_not_depend_on_the_reference_point():
+    """The moments about two points must differ by the cross product of their distance with the force."""
+    op_point = asb.OperatingPoint(velocity=20, alpha=6, beta=5)
+    shift = np.array([1, 0.5, 2])
+
+    aero, aero_shifted = [
+        asb.AeroBuildup(airplane, op_point, xyz_ref=xyz_ref).run()
+        for xyz_ref in ([0, 0, 0], shift)
+    ]
+
+    assert np.array(aero_shifted["M_g"]) == pytest.approx(
+        np.array(aero["M_g"]) - np.cross(shift, np.array(aero["F_g"])), rel=1e-6
+    )
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

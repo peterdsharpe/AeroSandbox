@@ -139,6 +139,8 @@ class AeroBuildup(ExplicitAnalysis):
         span_effective: float
         # The effective span of the component's Trefftz-plane wake, used for induced drag calculations. [m]
         oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
+        sectional_loads: list[tuple[list, list]]
+        # The force of each section [N], and its point of application relative to `xyz_ref` [m], in geometry axes
 
         def __repr__(self):
             F_w = self.F_w
@@ -329,22 +331,28 @@ class AeroBuildup(ExplicitAnalysis):
             ]
         )
 
-        _, sideforce, lift = self.op_point.convert_axes(
-            F_g_total[0],
-            F_g_total[1],
-            F_g_total[2],
-            from_axes="geometry",
-            to_axes="wind",
+        drag_direction_g = self.op_point.convert_axes(
+            -1, 0, 0, from_axes="wind", to_axes="geometry"
         )
-
-        D_induced = (lift**2 + sideforce**2) / (Q * np.pi * span_effective_squared)
-
-        D_induced_g = self.op_point.convert_axes(
-            -D_induced, 0, 0, from_axes="wind", to_axes="geometry"
-        )
+        drag_total = np.dot(F_g_total, drag_direction_g, manual=True)
+        lift_total_g = [  # The part of the force that is normal to the freestream
+            F_g_total[i] - drag_total * drag_direction_g[i] for i in range(3)
+        ]
+        induced_angle_g = [
+            lift_total_g[i] / (Q * np.pi * span_effective_squared) for i in range(3)
+        ]
+        D_induced = np.dot(lift_total_g, induced_angle_g, manual=True)
 
         for i in range(3):
-            F_g_total[i] += D_induced_g[i]
+            F_g_total[i] = F_g_total[i] + D_induced * drag_direction_g[i]
+
+        # The induced drag acts on each section in proportion to the section's lift.
+        for component in aero_components:
+            for sect_F_g, sect_xyz in component.sectional_loads:
+                sect_D_induced = np.dot(sect_F_g, induced_angle_g, manual=True)
+                sect_M_g = np.cross(sect_xyz, drag_direction_g, manual=True)
+                for i in range(3):
+                    M_g_total[i] = M_g_total[i] + sect_D_induced * sect_M_g[i]
 
         ##### Start to assemble the output
         output = {
@@ -754,13 +762,15 @@ class AeroBuildup(ExplicitAnalysis):
             Returns
             -------
             tuple
-                Forces and moments, in a `(F_g, M_g)` tuple, where `F_g` and `M_g` have the
-                following formats:
+                Forces, moments, and point of application, in a `(F_g, M_g, xyz)` tuple, where
+                these have the following formats:
 
                 F_g: a [Fx, Fy, Fz] list, given in geometry (`_g`) axes.
 
                 M_g: a [Mx, My, Mz] list, given in geometry (`_g`) axes. Moment reference is
                 `AeroBuildup.xyz_ref`.
+
+                xyz: a [x, y, z] list, given in geometry axes, relative to `AeroBuildup.xyz_ref`.
             """
 
             ##### Identify the wing cross sections adjacent to this wing section.
@@ -958,23 +968,20 @@ class AeroBuildup(ExplicitAnalysis):
             M_g_pitching_moment = [M_direction_g[i] * sect_M for i in range(3)]
             sect_M_g = [M_g_lift[i] + M_g_pitching_moment[i] for i in range(3)]
 
-            return sect_F_g, sect_M_g
+            return sect_F_g, sect_M_g, sect_AC
 
         ##### Iterate through all sections and add up all forces/moments.
         F_g = [0.0, 0.0, 0.0]
         M_g = [0.0, 0.0, 0.0]
 
+        sectional_loads = []
+
         for sect_id in range(len(wing.xsecs) - 1):
-            sect_F_g, sect_M_g = compute_section_aerodynamics(sect_id=sect_id)
-
-            for i in range(3):
-                F_g[i] += sect_F_g[i]
-                M_g[i] += sect_M_g[i]
-
-            if wing.symmetric:
-                sect_F_g, sect_M_g = compute_section_aerodynamics(
-                    sect_id=sect_id, mirror_across_XZ=True
+            for mirror_across_XZ in [False, True] if wing.symmetric else [False]:
+                sect_F_g, sect_M_g, sect_AC = compute_section_aerodynamics(
+                    sect_id=sect_id, mirror_across_XZ=mirror_across_XZ
                 )
+                sectional_loads.append((sect_F_g, sect_AC))
 
                 for i in range(3):
                     F_g[i] += sect_F_g[i]
@@ -989,6 +996,7 @@ class AeroBuildup(ExplicitAnalysis):
             M_g=M_g,
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
+            sectional_loads=sectional_loads,
         )
 
     def fuselage_aerodynamics(
@@ -1317,6 +1325,7 @@ class AeroBuildup(ExplicitAnalysis):
             M_g=M_g,
             span_effective=span_effective,
             oswalds_efficiency=0.95,
+            sectional_loads=[(F_g, drag_moment_arm)],
         )
 
 
