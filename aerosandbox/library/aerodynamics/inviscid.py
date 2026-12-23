@@ -62,6 +62,70 @@ def _inviscid_span_efficiency(
     return 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
 
 
+def _relative_aspect_ratios_of_a_vee(
+    cos_squared_dihedral: float,
+    gap: float = 0.0,
+) -> tuple[float, float]:
+    """
+    Compute the effective aspect ratio of a symmetric wing with dihedral, relative to its geometric aspect ratio.
+
+    The effective aspect ratio is that of the flat wing, without a gap, that has the same lift slope and induced drag for
+    the loads normal to its surface. It differs between loads that are equal on both halves of the wing, such as lift, and
+    loads that are opposite, such as those due to sideslip or roll rate. The geometric aspect ratio is span^2 / area, both
+    measured along the surface.
+
+    If the halves touch, this follows from the exact flow in the Trefftz plane. The function::
+
+        f(z) = C * (z - 1)^(1 - g) * (z + 1)^(1 + g) / z,   with g = dihedral / 90 deg
+
+    maps the outside of the unit circle to the outside of a V, whose halves have the length `2 * C * h`, with
+    `h^2 = (1 - g)^(1 - g) * (1 + g)^(1 + g)`. At large z, `f(z) = C * (z + 2 * g + (2 * g^2 - 1) / z + ...)`, so that the
+    apparent masses for vertical and for sideways motion of a V with halves of length `s` are::
+
+        pi * density * s^2 * (1 - g^2) / h^2   and   pi * density * s^2 * g^2 / h^2
+
+    That of a flat wing is `pi * density * s^2`. For slender wings, these give the lift (R. T. Jones, "Properties of
+    Low-Aspect-Ratio Pointed Wings at Speeds Below and Above the Speed of Sound", NACA Report 835, 1946), and for all wings
+    the smallest induced drag. For the relation between apparent mass and mapping function, see Nielsen, "Missile
+    Aerodynamics", 1960, Ch. 10.
+
+    If the halves are far apart, each is a wing by itself, with half the aspect ratio. In between, the influence between
+    the halves fades as that between the wings of a biplane (Prandtl, "Induced Drag of Multiplanes", NACA TN 182, 1924).
+    The gap of a flat wing has no effect here, since usually a fuselage fills it.
+
+    Parameters
+    ----------
+    cos_squared_dihedral : float
+        The square of the cosine of the dihedral angle [-]. For a wing with a dihedral that varies over the span, the mean.
+    gap : float
+        The distance between the roots of the two halves, divided by the length of a half [-].
+
+    Returns
+    -------
+    tuple[float, float]
+        The relative aspect ratios for equal loads (1 for a flat wing, infinite for two fins that coincide), and for
+        opposite loads (4 / pi^2 for a flat wing, 1/4 for two fins that coincide).
+    """
+    # The added number avoids 0 / 0 at 0 and 90 degrees of dihedral, and smooths a cusp at 90 degrees.
+    cos = (cos_squared_dihedral + 1e-6) ** 0.5
+    sin = (1 - cos_squared_dihedral + 1e-6) ** 0.5
+    g = np.arctan2(sin, cos) / (np.pi / 2)
+    h_squared = (1 - g) ** (1 - g) * (1 + g) ** (1 + g)
+
+    # The influence between the wings of a biplane with this gap, as a fraction of that without a gap. This agrees with
+    # Prandtl's result for elliptic loads within 0.04, and tends to 1 / (8 * G^2) for large gaps G, as it does.
+    G = gap * sin**2
+    influence = 1 / (1 + 4 * G + 8 * G**2)
+
+    return tuple(
+        1 / (influence * inverse_if_touching + (1 - influence) * 2)
+        for inverse_if_touching in (
+            h_squared * cos**2 / (1 - g**2),
+            h_squared * sin**2 / g**2,
+        )
+    )
+
+
 def oswalds_efficiency(
     taper_ratio: float,
     aspect_ratio: float,

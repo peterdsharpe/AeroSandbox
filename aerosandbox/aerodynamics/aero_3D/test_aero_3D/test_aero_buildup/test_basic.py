@@ -369,6 +369,271 @@ def test_trim_in_optimization():
     assert -5 < sol(elevator) < 0
 
 
+def make_vee(
+    aspect_ratio, dihedral, airfoil="naca0010", taper=1, sweep=0, n_sections=1
+):
+    """
+    Make an airplane that is a wing of two straight halves that meet at an angle. Each has a length of 1 m.
+
+    The aspect ratio and the reference area are measured along the surface.
+    """
+    root_chord = 4 / aspect_ratio / (1 + taper)
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[
+                            s * np.tand(sweep) + 0.25 * root_chord * (1 - taper) * s,
+                            s * np.cosd(dihedral),
+                            s * np.sind(dihedral),
+                        ],
+                        chord=root_chord * (1 + (taper - 1) * s),
+                        airfoil=asb.Airfoil(airfoil),
+                    )
+                    for s in np.linspace(0, 1, n_sections + 1)
+                ],
+            )
+        ],
+        xyz_ref=[0, 0, 0],
+        s_ref=4 / aspect_ratio,
+        c_ref=2 / aspect_ratio,
+        b_ref=2,
+    )
+
+
+@pytest.mark.parametrize(
+    "wing, avl",
+    [
+        (dict(aspect_ratio=3, dihedral=60), (1.066, -1.167, -0.357)),
+        (dict(aspect_ratio=6, dihedral=35), (3.003, -0.913, -0.415)),
+        (dict(aspect_ratio=12, dihedral=5), (5.049, -0.0300, -0.0888)),
+        (
+            dict(aspect_ratio=4, dihedral=35, taper=0.5, sweep=25),
+            (2.595, -0.675, -0.308),
+        ),
+    ],
+)
+def test_wing_with_dihedral(wing, avl):
+    """
+    Compares CLa, CYb and Clb with AVL 3.40, at alpha = 0. It is within 10% here. With one effective aspect ratio for
+    all loads, CYb and Clb were 28% to 70% too strong, and CLa at 60 degrees of dihedral was 39% too low.
+    """
+    aero = asb.AeroBuildup(
+        make_vee(**wing), asb.OperatingPoint(velocity=60)
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
+    assert [aero[key] for key in ("CLa", "CYb", "Clb")] == pytest.approx(avl, rel=0.12)
+
+
+@pytest.mark.parametrize(
+    "airfoil, wing, measured",
+    [
+        ("clarky", dict(aspect_ratio=6), 0.000215),
+        ("naca23012", dict(aspect_ratio=6.383), 0.00021),
+        ("naca23012", dict(aspect_ratio=6.097, taper=1 / 3, sweep=14), 0.00021),
+    ],
+)
+def test_measured_roll_due_to_dihedral(airfoil, wing, measured):
+    """
+    Compares the change of Clb due to 5 degrees of dihedral with wind tunnel tests. The measured values are per degree of
+    sideslip and of dihedral.
+
+    From: Shortal, "Effect of Tip Shape and Dihedral on Lateral-Stability Characteristics", NACA Report 548, 1935; and
+    Bamber and House, "Wind-Tunnel Investigation of Effect of Yaw on Lateral-Stability Characteristics. I - Four N.A.C.A.
+    23012 Wings of Various Plan Forms with and without Dihedral", NACA TN 703, 1939. It is 6% too low to 17% too high here
+    (the wings in the tests had rounded tips), and was 40% to 74% too high.
+    """
+    Clb, Clb_flat = [
+        asb.AeroBuildup(
+            make_vee(dihedral=dihedral, airfoil=airfoil, n_sections=2, **wing),
+            asb.OperatingPoint(velocity=36, alpha=2),
+        ).run_with_stability_derivatives(alpha=False, p=False, q=False, r=False)["Clb"]
+        for dihedral in (5, 0)
+    ]
+    assert Clb - Clb_flat == pytest.approx(-measured * 5 * 180 / np.pi, rel=0.22)
+
+
+def test_measured_vee_tail():
+    """
+    Compares the side force of an isolated V-tail with wind tunnel tests, relative to the lift of the same tail without
+    dihedral. (NeuralFoil's lift slope is much higher than the measured one at this Reynolds number, 200,000.)
+
+    From: Purser and Campbell, "Experimental Verification of a Simplified Vee-Tail Theory and Analysis of Available Data on
+    Complete Models with Vee Tails", NACA Report 823, 1945, Fig. 5. It is 16% too high here, and was 70% too high.
+    """
+
+    def run(dihedral, **kwargs):
+        return asb.AeroBuildup(
+            make_vee(
+                aspect_ratio=5.55, taper=0.39, dihedral=dihedral, airfoil="naca0012"
+            ),
+            asb.OperatingPoint(velocity=8, **kwargs),
+        ).run()
+
+    ratio = run(38.8, beta=4)["CY"] / run(0, alpha=4)["CL"]
+    assert ratio == pytest.approx(-0.0149 / 0.0675, rel=0.25)
+
+
+def test_vee_tail_behind_a_wing():
+    """
+    Compares the static margin and the directional stability with AVL 3.40, for a wing with a V-tail at 35 degrees of
+    dihedral. With one effective aspect ratio for all loads, they were 0.157 and 0.079.
+    """
+
+    def make_wing(xyz_les, chords, airfoil):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil(airfoil))
+                for xyz_le, chord in zip(xyz_les, chords)
+            ],
+        )
+
+    wing = make_wing([[0, 0, 0], [0.1, 4, 0.1]], [1, 0.7], "naca2412")
+    tail = make_wing([[4, 0, 0], [4, np.cosd(35), np.sind(35)]], [0.5, 0.5], "naca0010")
+    aero = asb.AeroBuildup(
+        asb.Airplane(wings=[wing, tail], xyz_ref=[0.3, 0, 0]),
+        asb.OperatingPoint(velocity=60, alpha=3),
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
+    assert -aero["Cma"] / aero["CLa"] == pytest.approx(0.188, abs=0.015)
+    assert aero["Cnb"] == pytest.approx(0.0416, rel=0.25)
+
+
+@pytest.mark.parametrize("aspect_ratio, lifting_line", [(4, -0.441), (12, -0.718)])
+def test_roll_damping(aspect_ratio, lifting_line):
+    """
+    Compares Clp with lifting-line theory (Glauert's series with 80 terms, and a lift slope of 1.08 * 2 pi), for flat
+    wings in 8 sections. With one effective aspect ratio for all loads, it was 52% and 20% too strong.
+    """
+    aero = asb.AeroBuildup(
+        make_vee(aspect_ratio, dihedral=0, n_sections=8),
+        asb.OperatingPoint(velocity=60),
+    ).run_with_stability_derivatives(alpha=False, beta=False, q=False, r=False)
+    assert aero["Clp"] == pytest.approx(lifting_line, rel=0.15)
+
+
+@pytest.mark.parametrize(
+    "aspect_ratio, dihedral, op_point, avl",
+    [
+        (8, 35, dict(alpha=5), 0.0552),
+        (4, 60, dict(beta=5), 0.1176),
+        (4, 45, dict(alpha=3, beta=5), 0.1289),
+        (4, 45, dict(p=3.6), 0.1231),
+        (8, 0, dict(alpha=5), 0.0410),
+    ],
+)
+def test_induced_drag_of_equal_and_opposite_loads(
+    aspect_ratio, dihedral, op_point, avl
+):
+    """
+    Compares CDi / (CL^2 + CY^2 + (4 Cl)^2) with the Trefftz-plane result of AVL 3.40. It is 3% to 15% higher here. With
+    one effective aspect ratio for all loads, it was 24% to 61% lower in the three cases with sideslip or roll rate.
+    """
+    airplane = make_vee(aspect_ratio, dihedral)
+    op_point = asb.OperatingPoint(velocity=60, **op_point)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
+    loads_squared = aero["CL"] ** 2 + aero["CY"] ** 2 + (4 * aero["Cl"]) ** 2
+    assert CDi / loads_squared == pytest.approx(avl, rel=0.18)
+
+
+def test_induced_drag_with_winglets():
+    """
+    Compares the reduction of CDi / CL^2 due to vertical winglets with the Trefftz-plane result of AVL 3.40. The winglets
+    have the chord of the wing, and a height of 10% of the half span.
+    """
+
+    def run(height):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz_le, chord=1, airfoil=asb.Airfoil("naca0010"))
+                for xyz_le in ([0, 0, 0], [0, 4, 0], [0, 4, height])
+            ],
+        )
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=[wing], s_ref=8),
+            asb.OperatingPoint(velocity=60, alpha=4),
+        ).run()
+        return aero["D_induced"] / aero["CL"] ** 2
+
+    assert run(0.4) / run(0) == pytest.approx(0.0367 / 0.0411, abs=0.03)
+
+
+def test_wing_alone_has_the_drag_of_the_airplane():
+    """The two ways to include the induced drag of a wing must agree."""
+    airplane = make_vee(aspect_ratio=6, dihedral=20)
+    analysis = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=50, alpha=4, beta=5, p=0.5)
+    )
+    aero = analysis.run()
+    wing_aero = analysis.wing_aerodynamics(airplane.wings[0])
+    assert wing_aero.D == pytest.approx(aero["D"], rel=1e-9)
+    assert wing_aero.n_b == pytest.approx(aero["n_b"], rel=1e-9)
+
+
+@pytest.mark.parametrize("dihedral", [0, 35, 90])
+def test_gradient_with_respect_to_dihedral(dihedral):
+    """The gradients must equal finite differences, also at the limits of the flow around a V."""
+
+    def run(x):
+        aero = asb.AeroBuildup(
+            make_vee(4, x), asb.OperatingPoint(velocity=50, alpha=4, beta=3)
+        ).run()
+        return [aero[key] for key in ("L", "D", "Y", "l_b", "n_b")]
+
+    x = cas.MX.sym("x")
+    y = cas.vertcat(*run(x))
+    gradient = cas.Function("gradient", [x], [cas.jacobian(y, x)])(dihedral).full()
+    finite_difference = [
+        (after - before) / 2e-3
+        for after, before in zip(run(dihedral + 1e-3), run(dihedral - 1e-3))
+    ]
+    assert gradient[:, 0] == pytest.approx(finite_difference, rel=1e-4, abs=1e-3)
+
+
+def test_dihedral_in_optimization():
+    """Finds the V-tail with the smallest area that has a given lift slope and side force slope."""
+    opti = asb.Opti()
+    dihedral = opti.variable(init_guess=20, lower_bound=0, upper_bound=90)
+    span = opti.variable(init_guess=1, lower_bound=0.1)
+
+    def make_tail(dihedral, span):
+        return asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[0, s * np.cosd(dihedral), s * np.sind(dihedral)],
+                            chord=0.5,
+                            airfoil=asb.Airfoil("naca0010"),
+                        )
+                        for s in (0, span)
+                    ],
+                )
+            ],
+            s_ref=1,
+            c_ref=1,
+            b_ref=1,
+        )
+
+    def run(dihedral, span):
+        aero = asb.AeroBuildup(
+            make_tail(dihedral, span), asb.OperatingPoint(velocity=50, alpha=2, beta=2)
+        ).run()
+        return aero["CL"], aero["CY"]
+
+    CL, CY = run(dihedral, span)
+    opti.minimize(span)
+    opti.subject_to([CL >= 0.08, CY <= -0.05])
+    sol = opti.solve(verbose=False)
+
+    assert 30 < sol(dihedral) < 60
+    assert run(sol(dihedral), sol(span)) == pytest.approx((0.08, -0.05), rel=1e-4)
+
+
 def test_wave_drag_and_analysis_confidence():
     """The wave drag must be what `include_wave_drag=False` removes, for a fuselage, which is not lifting here."""
     fuselage = asb.Fuselage(
