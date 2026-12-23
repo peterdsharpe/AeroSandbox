@@ -7,8 +7,15 @@ import casadi as cas
 import numpy as onp
 import pytest
 
+import aerosandbox as asb
+import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
 from aerosandbox.library.power_solar import airmass, solar_flux
+from aerosandbox.library.propulsion_electric import (
+    mass_motor_electric,
+    motor_electric_constants,
+    motor_electric_performance,
+)
 from aerosandbox.library.propulsion_propeller import propeller_shaft_power_from_thrust
 
 cases = {
@@ -30,6 +37,14 @@ cases = {
     "Cd_cylinder, supersonic": (Cd_cylinder, (6e5, 2.0)),
     "Cf_flat_plate, transitional": (Cf_flat_plate, (5e4,)),
     "Cf_flat_plate, turbulent": (Cf_flat_plate, (1e9,)),
+    "mass_motor_electric": (
+        lambda P, kv: mass_motor_electric(P, kv, 24, method="ndarc"),
+        (600.0, 200.0),
+    ),
+    "motor_electric_constants": (
+        lambda kv, Q: motor_electric_constants(kv, Q)["resistance"],
+        (200.0, 2.0),
+    ),
     "propeller_shaft_power_from_thrust, hover": (
         lambda T, V: propeller_shaft_power_from_thrust(T, 0.5, V, 1.2),
         (30.0, 0.0),
@@ -56,6 +71,34 @@ def test_gradient(name):
         assert float(gradient[i]) == pytest.approx(
             float(finite_difference), rel=1e-4, abs=1e-7 * onp.abs(float(value)) + 1e-9
         )
+
+
+def test_optimizer_does_not_get_slow_motors_for_free():
+    """
+    Choose the kv and the size of a motor that turns a propeller shaft at 100 W and 5000 rpm or
+    less, so that the battery for one hour and the motor weigh the least.
+    """
+    opti = asb.Opti()
+    rpm = opti.variable(init_guess=3000, lower_bound=300, upper_bound=5000)
+    kv = opti.variable(init_guess=300, log_transform=True)
+    max_torque = opti.variable(init_guess=0.5, log_transform=True)
+
+    torque = 100 / (rpm * np.pi / 30)
+    motor = motor_electric_performance(
+        rpm=rpm, torque=torque, kv=kv, **motor_electric_constants(kv, max_torque)
+    )
+    max_power = 24 * max_torque * kv * np.pi / 30
+    mass = (
+        mass_motor_electric(max_power, kv, 24, method="ndarc")
+        + motor["electrical power"] / 200
+    )
+    opti.subject_to([motor["voltage"] <= 24, max_torque >= 1.5 * torque])
+    opti.minimize(mass)
+    sol = opti.solve(verbose=False)
+
+    assert sol(rpm) == pytest.approx(5000, rel=1e-3)
+    assert 0.7 < sol(motor["efficiency"]) < 0.95
+    assert 0.03 < sol(mass) - sol(motor["electrical power"]) / 200 < 0.3
 
 
 if __name__ == "__main__":
