@@ -58,10 +58,15 @@ class LiftingLine(ExplicitAnalysis):
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
     high, most of all for thick airfoils. Past stall, the results are rough estimates.
 
-    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
-    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
-    then not that of attached flow over airfoils, and the drag can be far too high, even at small
-    angles of attack.
+    The sections of a swept wing follow simple sweep theory, and feel the sweep averaged over half a
+    chord. This also works for steps in chord and strakes. Limits:
+
+    * With up to 60 degrees of sweep, the lift is within 10% of that of `VortexLatticeMethod`. With
+      75 degrees, it is up to 25% too high.
+    * On strakes and delta wings, the lift is up to 10% too low, and gets lower with a finer mesh. The
+      lift of the vortices over a sharp, highly swept leading edge is not included.
+    * At a rounded wing tip, keep the quarter-chord line straight. If the tip curves back, such as with
+      a straight trailing edge, the solution there does not converge, and the drag is too high.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -921,8 +926,8 @@ class LiftingLine(ExplicitAnalysis):
             if CL_error > 0.02:
                 warnings.warn(
                     f"LiftingLine did not converge: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
-                    "This happens past stall, and where a wing is swept by more than about 60 degrees. There,\n"
-                    "lifting-line theory may have several solutions, or none.\n"
+                    "This happens past stall, and at rounded wing tips that curve back. There, lifting-line\n"
+                    "theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
                     stacklevel=2,
                 )

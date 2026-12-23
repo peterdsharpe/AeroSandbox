@@ -1,6 +1,10 @@
+import warnings
+
+import casadi as cas
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -457,6 +461,130 @@ def test_lifting_line_warns_if_it_did_not_converge():
             op_point=asb.OperatingPoint(velocity=50, alpha=30),
             spanwise_resolution=15,
         ).run()
+
+
+def make_wing_with_a_step_in_chord(width) -> asb.Airplane:
+    """The chord falls from 1 m to 0.7 m within `width` [m]."""
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=chord, airfoil=airfoil)
+                    for y, chord in [(0, 1), (2, 1), (2 + width, 0.7), (4, 0.5)]
+                ],
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("width", [0.0003, 0.01, 0.1])
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_step_in_chord(AnalysisClass, width):
+    """
+    The quarter-chord line is swept by 37 to 90 degrees at the step, but a wing does not feel this
+    if the step is much shorter than the chord. The lift is that of `VortexLatticeMethod`.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = AnalysisClass(
+            airplane=make_wing_with_a_step_in_chord(width),
+            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+            spanwise_resolution=4,
+        ).run()
+    assert aero["CL"] == pytest.approx(0.354, rel=0.03)
+    assert aero["CD"] == pytest.approx(0.0105, rel=0.04)  # As with a width of 0.1 m
+
+
+def test_gradient_with_respect_to_the_width_of_a_step():
+    def get_CL(width):
+        return asb.LiftingLine(
+            airplane=make_wing_with_a_step_in_chord(width),
+            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+        ).run()["CL"]
+
+    opti = asb.Opti()
+    width = opti.parameter(value=0.05)
+    CL = opti.variable(init_guess=0.3)
+    expression = get_CL(width)
+    opti.subject_to(CL == expression)
+    sol = opti.solve(verbose=False)
+
+    assert sol(CL) == pytest.approx(get_CL(0.05), rel=1e-6)
+    assert sol(cas.jacobian(expression, width)) == pytest.approx(
+        (get_CL(0.0501) - get_CL(0.0499)) / 0.0002, rel=1e-3
+    )
+
+
+def test_sweep_that_the_strips_feel():
+    """
+    On a long swept wing, all strips feel its sweep, except near the root. There, the smoothed lifting
+    line lies behind the quarter-chord line by tan(sweep) / (2 * pi) chords: see Eq. 61 in
+    Küchemann, ARC R&M 2935, 1952, with tan(sweep) instead of the sweep angle.
+    """
+    chord, tan_sweep = 2, 0.5
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[tan_sweep * y, y, 0], chord=chord, airfoil=airfoil
+                    )
+                    for y in (0, 4, 20)
+                ],
+            )
+        ]
+    )
+    analysis = asb.LiftingLine(
+        airplane=airplane, op_point=make_op_point(), spanwise_resolution=20
+    )
+    analysis.wing_aerodynamics()
+
+    x, y, _ = analysis.local_forward_direction.T
+    tan_sweeps = y / -x
+    y_strips = analysis.vortex_centers[:, 1]
+    assert tan_sweeps[y_strips > chord] == pytest.approx(tan_sweep, rel=1e-4)
+    assert tan_sweeps[y_strips < -chord] == pytest.approx(-tan_sweep, rel=1e-4)
+
+    is_right = y_strips > 0
+    shift = np.sum(
+        (tan_sweep - tan_sweeps) * analysis.vortex_bound_leg[:, 1] * is_right
+    )
+    assert shift == pytest.approx(chord * tan_sweep / (2 * np.pi), rel=0.02)
+
+
+def test_maximum_lift_of_a_swept_wing():
+    """
+    It falls with cos(sweep): D. Raymer, "Aircraft Design: A Conceptual Approach", 5th ed., 2012,
+    Eq. 12.15. Near the root, the wing feels less sweep, so it is a little higher.
+    """
+
+    def get_CL_max(sweep):
+        airplane = asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[y * np.tand(sweep), y, 0],
+                            chord=1,
+                            airfoil=asb.Airfoil("naca2412"),
+                        )
+                        for y in (0, 4)
+                    ],
+                )
+            ]
+        )
+        return max(
+            asb.LiftingLine(
+                airplane=airplane,
+                op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            ).run()["CL"]
+            for alpha in (14, 16, 18)
+        )
+
+    assert get_CL_max(45) / get_CL_max(0) == pytest.approx(np.cosd(45), rel=0.08)
 
 
 @pytest.mark.parametrize("alpha, beta", [(90, 0), (100, 0), (180, 0), (5, 90)])
