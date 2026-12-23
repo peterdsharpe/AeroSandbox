@@ -1,11 +1,16 @@
 from aerosandbox.common import AeroSandboxObject
 import aerosandbox.numpy as np
-from aerosandbox.atmosphere._isa_atmo_functions import pressure_isa, temperature_isa
+from aerosandbox.atmosphere._isa_atmo_functions import (
+    altitude_from_density_isa,
+    pressure_isa,
+    temperature_isa,
+)
 from aerosandbox.atmosphere._diff_atmo_functions import (
     pressure_differentiable,
     temperature_differentiable,
 )
 import aerosandbox.tools.units as u
+import warnings
 from typing import Literal
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -42,12 +47,18 @@ class Atmosphere(AeroSandboxObject):
         ----------
         altitude : Vectorizable
             Flight altitude, in meters. This is assumed to be a geopotential altitude above MSL.
+            Valid from -5 to 80 km; you get a warning outside of this range (except for
+            optimization variables, which have no value yet). Far above it, the results are useless:
+            at 150 km, the real density is more than 20 times higher.
         method : Literal["differentiable", "isa"]
             Method of atmosphere modeling to use. Either:
 
-            * "differentiable" - a C1-continuous fit to the International Standard Atmosphere;
-              useful for optimization. Mean absolute error of pressure relative to the ISA is
-              0.02% over the 0-100 km altitude range.
+            * "differentiable" - a C2-continuous fit to the International Standard Atmosphere;
+              useful for optimization. The error is largest around the altitudes where the slope
+              of the ISA's temperature jumps, such as at 11 km. Largest errors relative to the ISA:
+
+              * 0 to 18 km: 1.0 K in temperature, 0.5% in density, 0.01% in pressure
+              * 0 to 80 km: 1.7 K in temperature, 0.6% in density, 0.1% in pressure
             * "isa" - the International Standard Atmosphere, exactly reproduced.
         temperature_deviation : Vectorizable
             A deviation from the temperature model, in Kelvin (or equivalently, Celsius). This
@@ -61,7 +72,18 @@ class Atmosphere(AeroSandboxObject):
         self.altitude = altitude
         self.method = method
         self.temperature_deviation = temperature_deviation
-        self._valid_altitude_range = (0, 80000)
+        self._valid_altitude_range = (-5000, 80000)
+
+        if not np.is_casadi_type(altitude):
+            lower, upper = self._valid_altitude_range
+            values = np.array(altitude)
+            if np.any(np.logical_or(values < lower, values > upper)):
+                warnings.warn(
+                    f"The atmosphere model is only valid from {lower / 1e3:g} to {upper / 1e3:g} km, but got "
+                    f"altitudes from {np.min(values) / 1e3:g} to {np.max(values) / 1e3:g} km. "
+                    "Outside of this range, the results are extrapolated.",
+                    stacklevel=2,
+                )
 
     def __repr__(self) -> str:
         try:
@@ -213,36 +235,22 @@ class Atmosphere(AeroSandboxObject):
         method : Literal["approximate", "exact"]
             Method to use for the calculation. One of:
 
-            * "approximate" (default): Uses the National Weather Service approximation
-              formula (see the Wikipedia link above), which assumes ISA-troposphere
-              conditions.
-            * "exact": Not yet implemented; raises NotImplementedError.
+            * "exact": The altitude at which the International Standard Atmosphere has the
+              density of this atmosphere.
+            * "approximate" (default): The same. The approximation that this used to be, from the
+              National Weather Service, is the exact solution for the troposphere (up to 11 km).
 
         Returns
         -------
         Vectorizable
             The density altitude [m].
         """
-        if method.lower() == "approximate":
-            temperature_sea_level = 288.15
-            pressure_sea_level = 101325
-
-            temperature_ratio = self.temperature() / temperature_sea_level
-            pressure_ratio = self.pressure() / pressure_sea_level
-
-            lapse_rate = 0.0065  # K/m, ISA temperature lapse rate in troposphere
-
-            return (temperature_sea_level / lapse_rate) * (
-                1
-                - (pressure_ratio / temperature_ratio)
-                ** ((9.80665 / (gas_constant_air * lapse_rate) - 1) ** -1)
+        if method.lower() not in ("approximate", "exact"):
+            raise ValueError(
+                f"Bad value of `method`: {method!r}. Valid options are 'approximate' or 'exact'."
             )
-        elif method.lower() == "exact":
-            raise NotImplementedError(
-                "Exact density altitude calculation not yet implemented."
-            )
-        else:
-            raise ValueError("Bad value of 'method'!")
+
+        return altitude_from_density_isa(self.density())
 
     def speed_of_sound(self) -> Vectorizable:
         """

@@ -32,14 +32,12 @@ def spy(
         pass
     abs_m = np.abs(matrix)
     sparsity_pattern = abs_m >= 1e-16
-    matrix[sparsity_pattern] = np.log10(abs_m[sparsity_pattern] + 1e-16)
     j_index_map, i_index_map = np.meshgrid(
         np.arange(matrix.shape[1]), np.arange(matrix.shape[0])
     )
 
     i_index = i_index_map[sparsity_pattern]
     j_index = j_index_map[sparsity_pattern]
-    val = matrix[sparsity_pattern]
     val = np.ones_like(i_index)
     fig = go.Figure(
         data=go.Heatmap(

@@ -1,4 +1,5 @@
-from pathlib import PureWindowsPath
+import sys
+from pathlib import Path, PureWindowsPath
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -235,11 +236,12 @@ def test_control_surfaces_do_not_affect_each_other_in_avl_file():
         assert f"d{n} d{n} 1" in keystrokes
 
 
-def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
+def test_sidecar_files_are_given_by_bare_names(tmp_path, monkeypatch):
     """
-    The .avl file refers to its airfoil (AFIL) and fuselage (BFIL) files with forward
-    slashes on every OS. Windows paths are emulated here, so that this is checked on
-    any machine. See https://github.com/peterdsharpe/AeroSandbox/pull/174.
+    The .avl file refers to its airfoil (AFIL) and fuselage (BFIL) files by their names, without
+    a folder, on every OS (Windows paths are emulated here). AVL runs in the folder of these
+    files, so it would look for a relative path in the wrong place, and silently use flat
+    airfoils and no fuselages.
     """
     monkeypatch.setattr("aerosandbox.aerodynamics.aero_3D.avl.Path", PureWindowsPath)
     monkeypatch.chdir(tmp_path)
@@ -256,8 +258,75 @@ def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
 
     lines = analysis.write_avl("folder/airplane.avl").split("\n")
 
-    assert "folder/airplane.avl.af0" in lines
-    assert "folder/airplane.avl.fuse0" in lines
+    assert "airplane.avl.af0" in lines
+    assert "airplane.avl.fuse0" in lines
+
+
+@requires_avl
+def test_working_directory_does_not_change_results(tmp_path, monkeypatch):
+    """
+    AVL finds the airfoils and fuselages in every working directory: a temporary one, a relative
+    one, and one with a path of more than 256 characters (which AVL would cut off).
+    """
+    monkeypatch.chdir(tmp_path)
+    airplane = make_flapped_wing_airplane()
+    for xsec in airplane.wings[0].xsecs:
+        xsec.airfoil = asb.Airfoil("naca4412")
+
+    results = []
+    for directory in [None, "relative", tmp_path / ("a" * 130) / ("b" * 130)]:
+        if directory is not None:
+            Path(directory).mkdir(parents=True)
+        res = asb.AVL(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=10, alpha=0),
+            working_directory=directory,
+            timeout=60,
+        ).run()
+        results.append(res["CL"])
+
+    assert results[0] > 0.2  # From the camber
+    assert results == pytest.approx([results[0]] * 3)
+
+
+@requires_avl
+def test_long_non_ascii_names():
+    """
+    AVL cuts off the names of wings after 40 bytes, and of airplanes after 60, which splits the last
+    character of these names. The results can still be read.
+    """
+    airplane = make_flapped_wing_airplane()
+    airplane.name = "x" * 59 + "é"
+    airplane.wings[0].name = "x" * 39 + "é"
+    res = asb.AVL(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=10, alpha=3),
+        timeout=60,
+    ).run()
+    assert res["CL"] > 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses an executable script.")
+def test_missing_airfoil_file_raises(tmp_path):
+    """
+    If AVL reports that it could not open an airfoil file, an error is raised. (AVL itself goes on
+    with a flat airfoil.) AVL is emulated here by a script that prints its message.
+    """
+    fake_avl = tmp_path / "fake_avl"
+    fake_avl.write_text(
+        f"#!{sys.executable}\n"
+        "print(' **   Airfoil file not found  : airplane.avl.af0')\n"
+        "open('output.txt', 'w').close()\n"
+    )
+    fake_avl.chmod(0o755)
+    analysis = asb.AVL(
+        airplane=make_flapped_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=10),
+        avl_command=str(fake_avl),
+        timeout=60,
+    )
+    with pytest.raises(FileNotFoundError, match="airplane.avl.af0"):
+        analysis.run()
 
 
 @requires_avl
@@ -356,6 +425,79 @@ def test_parse_unformatted_data_output_at_end_of_string():
     parsed_without_newline = asb.AVL.parse_unformatted_data_output(s.rstrip("\n"))
     assert parsed_with_newline == parsed_without_newline
     assert parsed_with_newline["CLtot"] == 1.01454
+
+
+def test_axes_of_results():
+    """
+    The coefficients and derivatives must be in the axes that the other analyses use: wind axes for
+    CL, CD and CY, and body axes for Cl, Cm and Cn.
+
+    The input is what AVL 3.40 gives for an airplane with a T-tail that climbs, slips and turns. The
+    expected derivatives are central differences of AVL's total coefficients, after the conversion
+    to these axes, over +-2 degrees or +-0.05 in the nondimensional rates.
+    """
+    body_axis_results = """
+  CXtot =   0.11556     Cltot =  -0.06509     Cl'tot =  -0.06640
+  CYtot =   0.00280     Cmtot =  -0.81971
+  CZtot =  -0.91622     Cntot =  -0.01401     Cn'tot =  -0.00482
+
+ Geometry-axis derivatives...
+
+                    axial   vel. u     sideslip vel. v      normal  vel. w
+                  ----------------    ----------------    ----------------
+ x force CX  |    CXu =   0.008508    CXv =   0.044636    CXw =   1.373418
+ y force CY  |    CYu =  -0.027683    CYv =  -0.254976    CYw =   0.199709
+ z force CZ  |    CZu =  -1.041729    CZv =  -0.061795    CZw =  -5.431584
+ x mom.  Cl  |    Clu =  -0.063019    Clv =  -0.226309    Clw =  -0.024257
+ y mom.  Cm  |    Cmu =  -0.907573    Cmv =  -0.129616    Cmw =  -3.945273
+ z mom.  Cn  |    Cnu =   0.006235    Cnv =   0.081119    Cnw =  -0.135028
+
+                      roll rate  p       pitch rate  q         yaw rate  r
+                  ----------------    ----------------    ----------------
+ x force CX  |    CXp =   0.179920    CXq =   2.546059    CXr =  -0.024527
+ y force CY  |    CYp =   0.129778    CYq =   0.537731    CYr =   0.274546
+ z force CZ  |    CZp =   0.007112    CZq = -12.725099    CZr =   0.138465
+ x mom.  Cl  |    Clp =  -0.530294    Clq =   0.074679    Clr =   0.193332
+ y mom.  Cm  |    Cmp =  -0.096771    Cmq = -41.268170    Cmr =   0.156684
+ z mom.  Cn  |    Cnp =  -0.163494    Cnq =  -0.325681    Cnr =  -0.102401
+
+                  deflections_ d01
+                  ----------------
+ x force CX  |   CXd01 =   0.002342
+ y force CY  |   CYd01 =   0.000331
+ z force CZ  |   CZd01 =  -0.044124
+ x mom.  Cl  |   Cld01 =  -0.000071
+ y mom.  Cm  |   Cmd01 =  -0.200687
+ z mom.  Cn  |   Cnd01 =  -0.000205
+"""
+    analysis = asb.AVL(
+        airplane=make_flapped_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=20, alpha=8, beta=6),
+    )
+    res = analysis._convert_axes_of_results(
+        analysis.parse_unformatted_data_output(body_axis_results, data_identifier=" =")
+    )
+
+    names = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
+    expected = {
+        "a": [5.3273, 0.2864, 0.2317, -0.0150, -3.7569, -0.1338],
+        "b": [-0.1207, -0.0181, -0.2436, -0.2180, 0.0225, 0.0819],
+        "p": [0.0180, -0.1917, 0.1104, -0.5303, -0.0967, -0.1635],
+        "q": [12.9556, -0.8024, 0.4563, 0.0747, -41.2681, -0.3257],
+        "r": [-0.1406, -0.0237, 0.2736, 0.1933, 0.1567, -0.1024],
+    }
+    for variable, derivatives in expected.items():
+        for name, derivative in zip(names, derivatives):
+            assert res[name + variable] == pytest.approx(derivative, rel=2e-3, abs=5e-4)
+
+    # The magnitude of the total force does not depend on the axes. The drag does: AVL gives
+    # 0.01308, along the stability axes.
+    assert res["CL"] == pytest.approx(0.92338, abs=2e-5)
+    assert res["CD"] == pytest.approx(0.01271, abs=2e-5)
+    assert res["CL"] ** 2 + res["CD"] ** 2 + res["CY"] ** 2 == pytest.approx(
+        0.11556**2 + 0.00280**2 + 0.91622**2, rel=1e-6
+    )
+    assert res["CLd01"] == pytest.approx(0.04402, abs=1e-5)
 
 
 @requires_avl

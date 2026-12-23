@@ -26,5 +26,20 @@ def test_geomspace_matches_numpy_for_casadi_types():
         np.geomspace(cas.DM(-1), cas.DM(100), 5)
 
 
+def test_geomspace_with_symbolic_ends():
+    x = cas.MX.sym("x")
+    result = cas.Function("f", [x], [np.geomspace(x, 1e4, 5)])(1)
+    assert result.full().flatten() == pytest.approx(np.geomspace(1, 1e4, 5))
+
+    with pytest.raises(ValueError):
+        np.geomspace(cas.DM(-1), 1e4, 5)
+
+
+def test_reversed_sinspace_casadi():
+    expected = np.sinspace(1, 3, 5, reverse_spacing=True)
+    result = np.sinspace(cas.DM(1), 3, 5, reverse_spacing=True)
+    assert result.full().flatten() == pytest.approx(expected)
+
+
 if __name__ == "__main__":
     pytest.main()

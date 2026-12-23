@@ -91,7 +91,7 @@ class InterpolatedModel(SurrogateModel):
             * "linear" (Note: differentiable, but not suitable for use in optimization w/o
               subgradient treatment due to C1-discontinuity)
 
-            * "nearest" (Note: NOT differentiable, don't use in optimization. Fast.)
+            * "nearest" (Note: NOT differentiable, so it raises an error in optimization. Fast.)
         fill_value : optional
             Gives the value that the interpolator should return for points outside of the
             interpolation domain. The interpolation domain is defined as the hypercube bounded
@@ -99,7 +99,7 @@ class InterpolatedModel(SurrogateModel):
             the interpolator will attempt to extrapolate if the interpolation method allows.
         """
         try:
-            x_data_coordinates_values = x_data_coordinates.values()
+            x_data_coordinates_values = tuple(x_data_coordinates.values())
         except AttributeError:  # If x_data_coordinates is not a dict
             x_data_coordinates_values = tuple([x_data_coordinates])
 
@@ -162,7 +162,7 @@ class InterpolatedModel(SurrogateModel):
             def reshape(value):
                 try:
                     return np.reshape(value, shape_for_reshaping)
-                except ValueError:
+                except (ValueError, RuntimeError):  # CasADi raises a RuntimeError
                     if (
                         isinstance(value, int)
                         or isinstance(value, float)

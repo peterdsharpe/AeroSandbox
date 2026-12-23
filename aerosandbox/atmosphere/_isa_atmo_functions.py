@@ -151,5 +151,47 @@ def temperature_isa(altitude):
     return temp
 
 
+def altitude_from_density_isa(density):
+    """
+    Compute the altitude at which the International Standard Atmosphere has a given density.
+
+    Inverts the barometric formula in each layer. With temperature T = T_b + L_b * (h - h_b) and
+    density rho = P / (R * T), it becomes rho / rho_b = (T / T_b) ** (-g / (R * L_b) - 1), or
+    rho / rho_b = exp(-g * (h - h_b) / (R * T_b)) in a layer of constant temperature.
+
+    Parameters
+    ----------
+    density
+        Density [kg/m^3].
+
+    Returns
+    -------
+    Geopotential altitude [m].
+    """
+    altitude = 0 * density  # Initialize the altitude to all zeros.
+
+    for i in range(len(isa_table)):
+        T_b = isa_base_temperature[i]
+        L_b = isa_lapse_rate[i]
+        density_b = isa_pressure[i] / (gas_constant_air * T_b)
+        density_ratio = density / density_b
+
+        if L_b != 0:
+            exponent = -1 / (g / (gas_constant_air * L_b) + 1)
+            height_in_layer = T_b / L_b * (density_ratio**exponent - 1)
+        else:
+            height_in_layer = -gas_constant_air * T_b / g * np.log(density_ratio)
+
+        altitude = np.where(
+            np.logical_or(
+                density < density_b, i == 0
+            ),  # The lowest layer has no lower bound.
+            isa_base_altitude[i] + height_in_layer,
+            altitude,
+        )
+
+    return 1.0 * altitude  # The factor turns the 0D array of a scalar into a float.
+
+
 if __name__ == "__main__":
     pressure_isa(-50e3)

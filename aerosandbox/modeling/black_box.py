@@ -1,12 +1,14 @@
 import inspect
 from typing import Callable, Literal
 
+_callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
+
 
 def black_box(
     function: Callable[..., float],
     n_in: int | None = None,
     n_out: int = 1,
-    fd_method: Literal["forward", "backward", "central", "smoothed"] = "central",
+    fd_method: Literal["forward", "backward", "central", "smoothing"] = "central",
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
 ) -> Callable[..., float]:
@@ -28,16 +30,22 @@ def black_box(
     n_out : int, optional
         The number of (scalar) outputs that the function returns. Currently, only single-output
         functions (`n_out=1`) are supported.
-    fd_method : Literal["forward", "backward", "central", "smoothed"], optional
+    fd_method : Literal["forward", "backward", "central", "smoothing"], optional
         The finite-differencing method used to compute gradients. One of:
 
+        - "central"
+        - "smoothing": central differences, averaged over several step sizes. For noisy
+          functions.
         - "forward"
         - "backward"
-        - "central"
-        - "smoothed"
+
+        `asb.Opti` also uses second derivatives by default, and those are only accurate with
+        "central" and "smoothing". Use "forward" and "backward" only together with
+        `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
-        if not specified, CasADi's default is used.
+        if not specified, CasADi's default is used. This is an absolute step, so the function
+        is also evaluated slightly outside of the bounds of its inputs.
     fd_step_iter : bool | None, optional
         Whether the finite-differencing step size should be iteratively refined. Maps to the
         CasADi `fd_options["h_iter"]` option; if not specified, CasADi's default is used.
@@ -66,6 +74,9 @@ def black_box(
         )
 
     ### Compute finite-differencing options
+    if fd_method == "smoothed":  # The name in the documentation of earlier versions
+        fd_method = "smoothing"
+
     fd_options = {}
 
     if fd_step is not None:
@@ -114,6 +125,7 @@ def black_box(
 
     # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.
     wrapped_function = BlackBox()
+    _callbacks.append(wrapped_function)
 
     def wrapped_function_with_kwargs_support(*args, **kwargs):
         """

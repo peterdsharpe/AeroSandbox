@@ -164,3 +164,28 @@ def fuselage_form_factor(
     form_factor = cs1 * fr**cs2 + cs3
 
     return form_factor
+
+
+def munk_apparent_mass_factor(fineness_ratio: float | np.ndarray) -> float | np.ndarray:
+    """
+    Compute the factor by which the inviscid loads on a body of finite length are smaller than in slender-body theory.
+
+    This is `k2 - k1`, the difference between the apparent mass coefficients in crossflow and in axial flow. The formula
+    is exact for the moment on an ellipsoid of revolution. See Munk, "The Aerodynamic Forces on Airship Hulls", NACA
+    Report 184, 1924; and Lamb, "Hydrodynamics", 6th Ed., 1932, Art. 114.
+
+    Parameters
+    ----------
+    fineness_ratio : float | np.ndarray
+        The length of the body divided by its maximum diameter [-]. It is clipped to a range of 1.01 to 1000.
+
+    Returns
+    -------
+    float | np.ndarray
+        The factor [-], from 0 for a sphere to 1 for an infinitely slender body.
+    """
+    e = (1 - 1 / np.clip(fineness_ratio, 1.01, 1000) ** 2) ** 0.5  # Eccentricity
+    log_term = np.log((1 + e) / (1 - e))
+    alpha_0 = 2 * (1 - e**2) / e**3 * (log_term / 2 - e)
+    beta_0 = 1 / e**2 - (1 - e**2) / (2 * e**3) * log_term
+    return beta_0 / (2 - beta_0) - alpha_0 / (2 - alpha_0)

@@ -6,13 +6,19 @@ that work with both NumPy arrays and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.determine_type import (
+    _accepts_numpy_arguments,
+    _casadi_axis,
+    is_casadi_type,
+)
 from aerosandbox.numpy.arithmetic_dyadic import centered_mod as _centered_mod
-from aerosandbox.numpy.array import array, asarray, concatenate, reshape
+from aerosandbox.numpy.array import _to_casadi, array, asarray, concatenate, reshape
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
+from scipy.integrate import trapezoid as _scipy_trapezoid
 from typing import Any
 
 
+@_accepts_numpy_arguments(_onp.diff)
 def diff(
     a: ArrayLike,
     n: int = 1,
@@ -55,17 +61,10 @@ def diff(
         return _onp.diff(a, n=n, axis=axis)
 
     else:
-        if axis != -1:
-            raise NotImplementedError(
-                "This could be implemented, but haven't had the need yet."
-            )
-
-        result = a
-        for i in range(n):
-            result = _cas.diff(result)
-        return result
+        return _cas.diff(a, n, _casadi_axis(a.shape, axis))
 
 
+@_accepts_numpy_arguments(_onp.gradient)
 def gradient(
     f: ArrayLike,
     *varargs: Scalar | ArrayLike,
@@ -119,7 +118,10 @@ def gradient(
     ):
         return _onp.gradient(f, *varargs, axis=axis, edge_order=edge_order)
     else:
-        f = array(f)
+        if is_casadi_type([f, varargs], recursive=True):
+            f = _to_casadi(f)
+        else:
+            f = array(f)
         shape = f.shape
 
         # Handle the varargs argument - use a separate list variable
@@ -179,16 +181,18 @@ def gradient(
             # axis_processed is an int
             axis_int: int = axis_processed
             # Check validity of axis
-            if axis_int < 0:
-                axis_int = len(shape) + axis_int
             if is_casadi_type(f, recursive=False):
-                if axis_int not in [0, 1]:
-                    raise ValueError("axis must be 0 or 1 for CasADi arrays.")
+                axis_int = _casadi_axis(shape, axis_int)
+            elif axis_int < 0:
+                axis_int = len(shape) + axis_int
 
             dx = dxes[axis_int]
             dx_shape: list[int] = [1] * len(shape)
             dx_shape[axis_int] = shape[axis_int] - 1
             dx = reshape(dx, tuple(dx_shape))
+            if is_casadi_type(f, recursive=False):  # CasADi can't broadcast matrices.
+                reps = (shape[0], 1) if axis_int == 1 else (1, shape[1])
+                dx = _cas.repmat(_to_casadi(dx), *reps)
 
             def get_slice(slice_obj: slice) -> tuple[slice, ...]:
                 slices: list[slice] = [slice(None)] * len(shape)
@@ -198,25 +202,25 @@ def gradient(
             hm = dx[get_slice(slice(None, -1))]
             hp = dx[get_slice(slice(1, None))]
 
-            dfp = f[get_slice(slice(2, None))] - f[get_slice(slice(1, -1))]
-            dfm = f[get_slice(slice(1, -1))] - f[get_slice(slice(None, -2))]
-
+            df = f[get_slice(slice(1, None))] - f[get_slice(slice(None, -1))]
             if period is not None:
-                dfp = _centered_mod(dfp, period)
-                dfm = _centered_mod(dfm, period)
+                df = _centered_mod(df, period)
+
+            dfm = df[get_slice(slice(None, -1))]
+            dfp = df[get_slice(slice(1, None))]
 
             if n == 1:
                 grad_f = (hm**2 * dfp + hp**2 * dfm) / (hm * hp * (hm + hp))
 
                 if edge_order == 1:
                     # First point
-                    df_f = dfm[get_slice(slice(0, 1))]
-                    h_f = hm[get_slice(slice(0, 1))]
+                    df_f = df[get_slice(slice(0, 1))]
+                    h_f = dx[get_slice(slice(0, 1))]
                     grad_f_first = df_f / h_f
 
                     # Last point
-                    df_l = dfp[get_slice(slice(-1, None))]
-                    h_l = hp[get_slice(slice(-1, None))]
+                    df_l = df[get_slice(slice(-1, None))]
+                    h_l = dx[get_slice(slice(-1, None))]
                     grad_f_last = df_l / h_l
 
                 elif edge_order == 2:
@@ -263,6 +267,7 @@ def gradient(
                 )
 
 
+@_accepts_numpy_arguments(_scipy_trapezoid)
 def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
     """Compute trapezoidal integration pieces with unit spacing.
 
@@ -270,8 +275,13 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
     trapezoidal method with unit spacing. Can be viewed as the opposite of
     ``diff()``.
 
+    This differs from ``numpy.trapz``, which gives the total integral. To get that, call
+    ``trapezoid``. For compatibility with NumPy, ``trapz(y, x)`` gives the total integral,
+    too, and so do calls with the keywords ``x``, ``dx``, or ``axis`` for NumPy inputs.
+
     .. deprecated::
-        Use ``integrate_discrete_intervals(f, method="trapz")`` instead.
+        Use ``integrate_discrete_intervals(f, method="trapz")`` instead, or
+        ``trapezoid(y, x)`` for the total integral.
         NumPy plans to remove ``trapz`` in NumPy 2.0.
 
     Parameters
@@ -301,6 +311,11 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
         'For discrete intervals, use asb.numpy.integrate_discrete_intervals(f, method="trapz") instead.',
         PendingDeprecationWarning,
     )
+
+    if len(_onp.shape(modify_endpoints)) > 0:  # The call is `trapz(y, x)`
+        from aerosandbox.numpy.integrate import trapezoid
+
+        return trapezoid(x, modify_endpoints)
 
     x = asarray(x)  # Convert to Array for subscripting
     integral = (x[1:] + x[:-1]) / 2

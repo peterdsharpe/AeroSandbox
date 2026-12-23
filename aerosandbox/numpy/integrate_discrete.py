@@ -135,6 +135,13 @@ def integrate_discrete_intervals(
 
     method = str(method).lower().replace(" ", "_")
 
+    if (
+        method in ["cubic", "cubic_spline"]
+        and method_endpoints == "lower_order"
+        and length(f) == 2  # Neither a cubic nor a parabola fits two points.
+    ):
+        method = "trapezoidal"
+
     # Implement integration methods
     if method in ["forward_euler", "forward", "euler_forward", "left", "left_riemann"]:
         avg_f = f[:-1]
@@ -493,6 +500,12 @@ def integrate_discrete_squared_curvature(
         x = _onp.arange(length(f))
     else:
         x = asarray(x)
+
+    if length(f) < 3:
+        raise ValueError("The curvature is only defined for 3 or more points.")
+
+    if method in ["cubic", "cubic_spline"] and length(f) == 3:
+        method = "simpson"  # The only parabola through three points
 
     if method in ["cubic", "cubic_spline"]:
         x1 = x[:-3]
