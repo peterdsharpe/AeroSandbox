@@ -3,6 +3,7 @@ from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil
 from numpy import pi
 import aerosandbox.numpy as np
+from aerosandbox.numpy.determine_type import is_casadi_type
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -181,16 +182,17 @@ class Wing(AeroSandboxObject):
               plane before adding up the lengths. Rarely needed.
 
             * "x": Same as "xyz", except it only counts the x-components of each line segment
-              when adding up the lengths.
+              (in absolute value) when adding up the lengths.
 
             * "y": Same as "xyz", except it only counts the y-components of each line segment
-              when adding up the lengths.
+              (in absolute value) when adding up the lengths.
 
             * "z": Same as "xyz", except it only counts the z-components of each line segment
-              when adding up the lengths.
+              (in absolute value) when adding up the lengths.
         include_centerline_distance : bool
-            A boolean flag that tells the function what to do if a wing's root is not
-            coincident with the centerline plane (i.e., XZ plane).
+            A boolean flag that tells the function what to do if the root of a symmetric wing
+            is not coincident with the centerline plane (i.e., XZ plane). Has no effect if the
+            wing is not symmetric, as it then has no fictitious center.
 
             * If True, we first figure out which WingXSec has its quarter-chord point closest
               to the centerline plane (i.e., XZ plane). Then, we compute the distance from that
@@ -274,13 +276,13 @@ class Wing(AeroSandboxObject):
                 ) ** 0.5
 
             elif type == "x":
-                section_span = quarter_chord_vector[0]
+                section_span = np.abs(quarter_chord_vector[0])
 
             elif type == "y":
-                section_span = quarter_chord_vector[1]
+                section_span = np.abs(quarter_chord_vector[1])
 
             elif type == "z":
-                section_span = quarter_chord_vector[2]
+                section_span = np.abs(quarter_chord_vector[2])
 
             else:
                 raise ValueError("Bad value of 'type'!")
@@ -292,7 +294,7 @@ class Wing(AeroSandboxObject):
 
         half_span = sum(sectional_spans)
 
-        if include_centerline_distance and len(self.xsecs) > 0:
+        if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
             half_span_to_XZ_plane = np.inf
 
             for i in i_range:
@@ -348,8 +350,9 @@ class Wing(AeroSandboxObject):
             * "xz" or "side": Same as "planform", but each sectional surface is projected onto
               the XZ plane before computing the areas.
         include_centerline_distance : bool
-            A boolean flag that tells the function what to do if a wing's root chord is not
-            coincident with the centerline plane (i.e., XZ plane).
+            A boolean flag that tells the function what to do if the root chord of a symmetric
+            wing is not coincident with the centerline plane (i.e., XZ plane). Has no effect if
+            the wing is not symmetric, as it then has no fictitious center.
 
             * If True, we first figure out which WingXSec is closest to the centerline plane
               (i.e., XZ plane). Then, we imagine that this WingXSec is extruded along the Y
@@ -423,7 +426,7 @@ class Wing(AeroSandboxObject):
 
         half_area = sum(sectional_areas)
 
-        if include_centerline_distance and len(self.xsecs) > 0:
+        if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
             half_span_to_centerline = np.inf
 
             for i in range(len(self.xsecs)):
@@ -541,15 +544,9 @@ class Wing(AeroSandboxObject):
         sectional_MAC_lengths = []
 
         for inner_xsec, outer_xsec in zip(self.xsecs[:-1], self.xsecs[1:]):
-            section_taper_ratio = outer_xsec.chord / inner_xsec.chord
-            section_MAC_length = (
-                (2 / 3)
-                * inner_xsec.chord
-                * (
-                    (1 + section_taper_ratio + section_taper_ratio**2)
-                    / (1 + section_taper_ratio)
-                )
-            )
+            a = inner_xsec.chord
+            b = outer_xsec.chord
+            section_MAC_length = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
 
             sectional_MAC_lengths.append(section_MAC_length)
 
@@ -705,18 +702,12 @@ class Wing(AeroSandboxObject):
         sectional_ACs = []
 
         for inner_xsec, outer_xsec in zip(self.xsecs[:-1], self.xsecs[1:]):
-            section_taper_ratio = outer_xsec.chord / inner_xsec.chord
-            section_MAC_length = (
-                (2 / 3)
-                * inner_xsec.chord
-                * (
-                    (1 + section_taper_ratio + section_taper_ratio**2)
-                    / (1 + section_taper_ratio)
-                )
-            )
+            a = inner_xsec.chord
+            b = outer_xsec.chord
+            section_MAC_length = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
             section_MAC_le = inner_xsec.xyz_le + (
                 outer_xsec.xyz_le - inner_xsec.xyz_le
-            ) * (1 + 2 * section_taper_ratio) / (3 + 3 * section_taper_ratio)
+            ) * (a + 2 * b) / (3 * (a + b))
 
             ### Compute the AC offset vector and rotate it by the local twist angle
             ac_offset_unrotated = np.array(
@@ -734,8 +725,6 @@ class Wing(AeroSandboxObject):
             span_vector = outer_xsec.xyz_le - inner_xsec.xyz_le
             span_yz = np.array([0, span_vector[1], span_vector[2]])
             span_yz_norm = np.linalg.norm(span_yz)
-
-            from aerosandbox.numpy.determine_type import is_casadi_type
 
             if is_casadi_type(span_yz_norm) or span_yz_norm > 1e-8:
                 # Rotate if there's a valid twist axis. (For symbolic geometry, we
@@ -1022,7 +1011,7 @@ class Wing(AeroSandboxObject):
               faces if `method` is "quad".
 
                 * Each row of `faces` is a list of indices into `points`, which specifies a
-                  face.
+                  face. The normal vectors of all faces point outward (by the right-hand rule).
         """
 
         airfoil_nondim_coordinates = np.array(
@@ -1088,18 +1077,18 @@ class Wing(AeroSandboxObject):
                     index_of(0, num_j - j - 1),
                 )
                 add_face(  # Mesh the tip face
-                    index_of(num_i, j),
-                    index_of(num_i, j + 1),
-                    index_of(num_i, num_j - j - 1),
                     index_of(num_i, num_j - j),
+                    index_of(num_i, num_j - j - 1),
+                    index_of(num_i, j + 1),
+                    index_of(num_i, j),
                 )
         if mesh_trailing_edge:
             for i in range(num_i):
                 add_face(
-                    index_of(i + 1, 0),
-                    index_of(i + 1, num_j),
-                    index_of(i, num_j),
                     index_of(i, 0),
+                    index_of(i, num_j),
+                    index_of(i + 1, num_j),
+                    index_of(i + 1, 0),
                 )
 
         faces = np.array(faces)
@@ -1107,8 +1096,9 @@ class Wing(AeroSandboxObject):
         if mesh_symmetric and self.symmetric:
             flipped_points = np.multiply(points, np.array([[1, -1, 1]]))
 
+            # Mirroring turns the faces inside out, so the order of their vertices is reversed.
             points, faces = mesh_utils.stack_meshes(
-                (points, faces), (flipped_points, faces)
+                (points, faces), (flipped_points, faces[:, ::-1])
             )
 
         return points, faces
@@ -1135,7 +1125,8 @@ class Wing(AeroSandboxObject):
             * First face is the face nearest the leading edge of the wing root.
             * Proceeds along a chordwise strip to the trailing edge.
             * Then, goes to the subsequent spanwise location and does another chordwise strip,
-              et cetera until we get to the wing tip.
+              et cetera until we get to the wing tip. Sections without a span (i.e., steps in
+              chord) have no faces.
 
         * On the left wing (applicable only if `Wing.symmetric` is `True`):
 
@@ -1223,7 +1214,9 @@ class Wing(AeroSandboxObject):
                 faces.append([entry[0], entry[1], entry[3]])
                 faces.append([entry[1], entry[2], entry[3]])
 
-        for i in range(num_i - 1):
+        sections = [i for i in range(num_i - 1) if self._section_has_span(i)]
+
+        for i in sections:
             for j in range(num_j - 1):
                 add_face(  # On right wing:
                     index_of(i, j),  # Front-left
@@ -1242,7 +1235,7 @@ class Wing(AeroSandboxObject):
             def index_of(iloc, jloc):
                 return index_offset + iloc + jloc * num_i
 
-            for i in range(num_i - 1):
+            for i in sections:
                 for j in range(num_j - 1):
                     add_face(  # On left wing:
                         index_of(i + 1, j),  # Front-left
@@ -1490,6 +1483,27 @@ class Wing(AeroSandboxObject):
             x_nondim * xsec.chord * xg_local + z_nondim * xsec.chord * zg_local
         )
 
+    def _section_has_span(self, index: int) -> bool:
+        """
+        Return whether a section has a span, i.e., whether its two xsecs differ in y or z.
+
+        A section without one is a step in the wing (e.g., in chord). It has no area, so analyses
+        skip it. For symbolic geometry, this returns True, since we can't branch on values.
+
+        Parameters
+        ----------
+        index : int
+            Which section to check. Section `i` lies between xsecs `i` and `i+1`.
+
+        Returns
+        -------
+        bool
+            Whether the section has a span.
+        """
+        vector = self.xsecs[index + 1].xyz_le - self.xsecs[index].xyz_le
+        span_squared = vector[1] ** 2 + vector[2] ** 2
+        return is_casadi_type(span_squared) or bool(span_squared > 1e-16)
+
     def _compute_frame_of_WingXSec(
         self, index: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1509,29 +1523,38 @@ class Wing(AeroSandboxObject):
             in geometry axes.
         """
 
-        def project_to_YZ_plane_and_normalize(vector):
-            YZ_magnitude = (vector[1] ** 2 + vector[2] ** 2) ** 0.5
-            return np.array([0, vector[1], vector[2]]) / YZ_magnitude
+        def first_span_direction(section_indices):
+            """
+            Return the YZ-projected, normalized span vector of the first section that has a span.
+            Returns None if there is no such section.
+            """
+            for i in section_indices:
+                if self._section_has_span(i):
+                    vector = self.xsecs[i + 1].xyz_le - self.xsecs[i].xyz_le
+                    YZ_magnitude = (vector[1] ** 2 + vector[2] ** 2) ** 0.5
+                    return np.array([0, vector[1], vector[2]]) / YZ_magnitude
+            return None
 
         ### Compute the untwisted reference frame
         xg_local = np.array([1, 0, 0])
-        if index == 0:
-            yg_local = project_to_YZ_plane_and_normalize(
-                self.xsecs[1].xyz_le - self.xsecs[0].xyz_le
+
+        n_sections = len(self.xsecs) - 1
+        if index < 0:
+            index = index + len(self.xsecs)
+        vector_before = first_span_direction(range(index - 1, -1, -1))
+        vector_after = first_span_direction(range(index, n_sections))
+
+        if vector_before is None and vector_after is None:
+            raise ValueError(
+                f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )
+        elif vector_before is None:
+            yg_local = vector_after
             z_scale = 1
-        elif index == len(self.xsecs) - 1 or index == -1:
-            yg_local = project_to_YZ_plane_and_normalize(
-                self.xsecs[-1].xyz_le - self.xsecs[-2].xyz_le
-            )
+        elif vector_after is None:
+            yg_local = vector_before
             z_scale = 1
         else:
-            vector_before = project_to_YZ_plane_and_normalize(
-                self.xsecs[index].xyz_le - self.xsecs[index - 1].xyz_le
-            )
-            vector_after = project_to_YZ_plane_and_normalize(
-                self.xsecs[index + 1].xyz_le - self.xsecs[index].xyz_le
-            )
             span_vector = (vector_before + vector_after) / 2
             yg_local = span_vector / np.linalg.norm(span_vector)
             cos_vectors = np.linalg.inner(vector_before, vector_after)

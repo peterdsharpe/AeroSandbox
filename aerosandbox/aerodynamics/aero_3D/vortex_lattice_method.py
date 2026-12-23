@@ -465,7 +465,9 @@ class VortexLatticeMethod(ExplicitAnalysis):
 
         deflections = []
         for side in [1, -1] if wing.symmetric else [1]:  # Right side, then left side
-            for xsec in wing.xsecs[:-1]:
+            for i, xsec in enumerate(wing.xsecs[:-1]):
+                if not wing._section_has_span(i):
+                    continue  # As in `Wing.mesh_thin_surface()`
                 strip_deflections = np.zeros(self.chordwise_resolution)
                 for surf in xsec.control_surfaces:
                     fraction_on_surface = np.clip(

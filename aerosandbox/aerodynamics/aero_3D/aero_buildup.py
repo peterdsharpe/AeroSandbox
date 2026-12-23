@@ -969,6 +969,9 @@ class AeroBuildup(ExplicitAnalysis):
         M_g = [0.0, 0.0, 0.0]
 
         for sect_id in range(len(wing.xsecs) - 1):
+            if not wing._section_has_span(sect_id):
+                continue
+
             sect_F_g, sect_M_g = compute_section_aerodynamics(sect_id=sect_id)
 
             for i in range(3):
