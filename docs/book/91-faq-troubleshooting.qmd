@@ -419,8 +419,8 @@ Almost certainly not a bug — a missing model. An optimizer is an adversary tha
 
 The essentials, most-common first:
 
-* **Install** with `pip install aerosandbox[full]` — the `[full]` extra adds interactive 3D visualization and geometry export (plotly, pyvista, trimesh, cadquery, ...). A bare `pip install aerosandbox` gives you the core numerics only.
-* **Python version**: 3.10 or newer is required (per the package metadata; older interpreters will fail at install-resolution time).
+* **Install** with `pip install "aerosandbox[full]"` — the `[full]` extra adds interactive 3D visualization and geometry export (plotly, pyvista, trimesh, cadquery, ...). A bare `pip install aerosandbox` gives you the core numerics only.
+* **Python version**: 3.11 or newer is required (per the package metadata; older interpreters will fail at install-resolution time).
 * **Check your version** when reporting anything — this document was executed against:
 
 ```{python}

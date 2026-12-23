@@ -171,10 +171,10 @@ And this example scales. The same `Opti` pattern — declare variables, write ph
 
 ## Installation {#sec-index-install}
 
-AeroSandbox requires Python 3.10 or newer, and installs from [PyPI](https://pypi.org/project/AeroSandbox/):
+AeroSandbox requires Python 3.11 or newer, and installs from [PyPI](https://pypi.org/project/AeroSandbox/):
 
 ```bash
-pip install aerosandbox[full]
+pip install "aerosandbox[full]"
 ```
 
 The `[full]` extra installs everything used in this book, including 3D visualization (`pyvista`), interactive plotting, and CAD-export dependencies. A plain `pip install aerosandbox` gives a lighter install with all of the optimization, numerics, and physics models but only 2D (matplotlib) plotting. Upgrade any time with `pip install --upgrade aerosandbox`.
