@@ -76,7 +76,7 @@ def mass_hpa_wing(
     W_wer = n_end_ribs * (chord**2 * t_over_c * 6.62e-1 + chord * 6.57e-3)
 
     # LE sheeting mass
-    W_wLE = 0.456 * (span**2 * ratio_of_rib_spacing_to_chord ** (4 / 3) / span)
+    W_wLE = 0.456 * (area**2 * ratio_of_rib_spacing_to_chord ** (4 / 3) / span)
 
     # TE mass
     W_wTE = span * 2.77e-2
