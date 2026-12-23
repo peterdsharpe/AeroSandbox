@@ -50,13 +50,10 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         def superpose(indicial_function, history):
             """Superpose the lift responses to the steps in `history` (Duhamel's integral)."""
             steps = history[1:] - history[:-1]
-            return np.array(
-                [
-                    history[0] * indicial_function(s[i])
-                    + sum(steps[j] * indicial_function(s[i] - s[j]) for j in range(i))
-                    for i in range(self.timesteps - 1)
-                ]
-            )
+            responses = np.tril(
+                indicial_function(s[:-1].reshape(-1, 1) - s[:-1].reshape(1, -1)), -1
+            )  # Response at time i to the step after time j; zero unless j < i.
+            return history[0] * indicial_function(s[:-1]) + responses @ steps
 
         # Calculate unsteady lift due to pitching
         self._pitching_lift = (
