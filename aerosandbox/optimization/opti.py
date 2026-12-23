@@ -1,12 +1,116 @@
 from pathlib import Path
 from typing import Callable, Any, Literal, Sequence
+import ast
+import functools
 import json
+import linecache
 import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.tools import inspect_tools
 from sortedcontainers import SortedDict
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+
+
+class _Report(dict):
+    """
+    A dictionary of results that is shown as readable text, both by `print()` and at an interactive prompt.
+    """
+
+    def __init__(self, text: str, **results):
+        super().__init__(**results)
+        self._text = text
+
+    def __repr__(self) -> str:
+        return self._text
+
+
+def _format_table(rows: list[Sequence[str]], align: str) -> list[str]:
+    """
+    Pads the cells of a table to columns. `align` has one character ("<" or ">") per column.
+    """
+    widths = [max(len(cell) for cell in column) for column in zip(*rows)]
+    return [
+        "  ".join(f"{cell:{a}{w}}" for cell, a, w in zip(row, align, widths)).rstrip()
+        for row in rows
+    ]
+
+
+@functools.lru_cache(maxsize=8)
+def _find_calls(source: str) -> dict[int, list[ast.AST]]:
+    """
+    Finds the function calls in some source code that are assigned to a name, or that are statements of their own.
+
+    Returns the syntax tree nodes that contain them, by the line number of the call.
+    """
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):  # For example, a notebook cell with `%magic`
+        return {}
+
+    calls = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.keyword, ast.Expr)) and isinstance(
+            node.value, ast.Call
+        ):
+            calls.setdefault(node.value.lineno, []).append(node)
+    return calls
+
+
+def _describe_declaration(
+    declaration: tuple, list_index: int | None = None
+) -> tuple[str, str]:
+    """
+    Describe something that was declared in the user's code, in a few words.
+
+    Parameters
+    ----------
+    declaration : tuple
+        A (filename, lineno, code_context, ...) tuple, as in `Opti._constraint_declarations`.
+    list_index : int | None
+        If this is a constraint that was given in a list, `opti.subject_to([...])`: its index
+        in this list.
+
+    Returns
+    -------
+    tuple[str, str]
+        The description and the location. The description is the name for a variable or
+        parameter that is assigned to one ("wing_area"), and the expression for a constraint
+        ("wing_area >= 10"); if these cannot be found, the source line. The location is, for
+        example, "wing.py:12".
+    """
+    filename, lineno, code_context = declaration[:3]
+
+    description = code_context
+    source = "".join(linecache.getlines(str(filename)))
+    calls = _find_calls(source).get(lineno, [])
+
+    # If there are several calls on this line, this cannot know which one it is.
+    if len(calls) == 1:
+        node = calls[0]
+        value = node.value
+
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            description = ast.unparse(node.targets[0])  # `S = opti.variable(...)`
+        elif isinstance(node, ast.keyword) and node.arg is not None:
+            description = node.arg  # `S=opti.variable(...)`, in a call
+        elif isinstance(node, ast.Expr):
+            description = ast.unparse(value)
+            if getattr(value.func, "attr", None) == "subject_to" and value.args:
+                constraint = value.args[0]
+                if (
+                    isinstance(constraint, (ast.List, ast.Tuple))
+                    and list_index is not None
+                    and list_index < len(constraint.elts)
+                ):
+                    constraint = constraint.elts[list_index]
+                description = ast.unparse(constraint)
+
+    description = " ".join(description.split())
+    if len(description) > 60:
+        description = description[:57] + "..."
+
+    return description, f"{filename.name}:{lineno}"
 
 
 class Opti(cas.Opti):
@@ -120,6 +224,12 @@ class Opti(cas.Opti):
         )  # first index in super().g : (filename, lineno, code_context, n_cons)
         self._variable_index_counter = 0
         self._constraint_index_counter = 0
+        self._constraint_list_indices = {}  # first index in super().g : index in the list given to `subject_to()`
+        self._log_bound_sizes = {}  # first index in super().g : size of a constraint that bounds a log-transformed variable
+        self._parameter_declarations = []  # (filename, lineno, code_context, name), one per parameter
+        self._maximize = (
+            False  # Was the objective given to `maximize()`, rather than `minimize()`?
+        )
 
     ### Primary Methods
 
@@ -376,7 +486,9 @@ class Opti(cas.Opti):
         # If the variable is to be frozen, return the initial guess. Otherwise, define the variable using CasADi symbolics.
         if freeze:
             if self.freeze_style == "parameter":
-                var = self.parameter(n_params=n_vars, value=init_guess)
+                var = self.parameter(
+                    n_params=n_vars, value=init_guess, _stacklevel=_stacklevel + 1
+                )
             elif self.freeze_style == "float":
                 if n_vars == 1:
                     var = init_guess
@@ -440,6 +552,9 @@ class Opti(cas.Opti):
                             "create an invalid constraint.)\n"
                             "Either remove the `lower_bound`, or don't log-transform this variable."
                         )
+                    self._log_bound_sizes[self._constraint_index_counter] = (
+                        1 / log_scale
+                    )
                     self.subject_to(
                         log_var / log_scale >= np.log(lower_bound) / log_scale,
                         _stacklevel=_stacklevel + 1,
@@ -454,6 +569,9 @@ class Opti(cas.Opti):
                             "satisfied.)\n"
                             "Either change the `upper_bound`, or don't log-transform this variable."
                         )
+                    self._log_bound_sizes[self._constraint_index_counter] = (
+                        1 / log_scale
+                    )
                     self.subject_to(
                         log_var / log_scale <= np.log(upper_bound) / log_scale,
                         _stacklevel=_stacklevel + 1,
@@ -518,10 +636,13 @@ class Opti(cas.Opti):
             # stack frames between this call and the recursive `subject_to` call is the same on all
             # Python versions. (PEP 709, in Python 3.12, inlined comprehensions, removing their stack frame.)
             duals = []
-            for each_constraint in constraint:
+            for i, each_constraint in enumerate(constraint):
+                first_index = self._constraint_index_counter
                 duals.append(  # return the dual of each constraint
                     self.subject_to(each_constraint, _stacklevel=_stacklevel + 1)
                 )
+                for index in self._constraint_declarations.irange(first_index):
+                    self._constraint_list_indices[index] = i
             return duals
 
         # If it's a proper constraint (MX-type and non-parametric),
@@ -613,6 +734,7 @@ class Opti(cas.Opti):
         """
         # f = cas.cse(f)
         super().minimize(f)
+        self._maximize = False
 
     def maximize(
         self,
@@ -636,11 +758,14 @@ class Opti(cas.Opti):
         """
         # f = cas.cse(f)
         super().minimize(-1 * f)
+        self._maximize = True
 
     def parameter(
         self,
         value: float | int | np.ndarray = 0.0,
         n_params: int | None = None,
+        name: str | None = None,
+        _stacklevel: int = 1,
     ) -> cas.MX:
         """
         Initialize a new parameter (or vector of parameters).
@@ -694,6 +819,14 @@ class Opti(cas.Opti):
             >>> vector_param = opti.parameter(value=5, n_params=10)
             >>> # Initializes a vector parameter of length 10, with all 10 elements set to a
             >>> # value of 5.
+        name : str | None
+            [Optional] A name for the parameter, such as "Landing speed [m/s]", which
+            `OptiSol.sensitivity_report()` then shows. By default, this is the name of the
+            Python variable that you assign the parameter to.
+        _stacklevel : int
+            Optional and advanced, purely used for debugging. Allows users to correctly track
+            where parameters are declared in the event that they are subclassing
+            `aerosandbox.Opti`.
 
         Returns
         -------
@@ -709,6 +842,17 @@ class Opti(cas.Opti):
 
         # Set the value of the parameter
         self.set_value(param, value)
+
+        # Track where this parameter was declared in code.
+        self._parameter_declarations.append(
+            (
+                *inspect_tools.get_caller_source_location(
+                    stacklevel=_stacklevel + 1,
+                    truncate_stacklevel=True,
+                ),
+                name,
+            )
+        )
 
         return param
 
@@ -1612,6 +1756,7 @@ class OptiSol:
         """
         self.opti = opti
         self._sol = cas_optisol
+        self._maximize = opti._maximize
 
     def __call__(
         self, x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any
@@ -1814,6 +1959,328 @@ class OptiSol:
         Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object.
         """
         return self._sol.value_parameters()
+
+    @property
+    def _solved_problem(self) -> cas.OptiAdvanced:
+        """
+        The problem as it was when it was solved, even if it has been modified since then.
+        """
+        if not self.stats()["success"]:
+            raise RuntimeError(
+                "Sensitivities exist only at an optimum, but this solve did not converge "
+                f"(its status is '{self.stats()['return_status']}')."
+            )
+        return self._sol.opti.advanced
+
+    @functools.cached_property
+    def _parameter_sensitivities(self) -> dict[int, np.ndarray]:
+        """
+        The derivatives of the optimal objective with respect to the parameters that the problem depends on.
+
+        The keys are the parameters' indices, in order of declaration.
+        """
+        opti = self._solved_problem
+
+        # This is the gradient of the Lagrangian, f + lam * (g - bound), where the bound is the one that is active: the
+        # upper one if lam > 0, and the lower one if lam < 0. As a vector-Jacobian product, it does not multiply
+        # infinite bounds with zeros.
+        lam_g = self._sol.value(cas.densify(opti.lam_g))
+        gradient = cas.jtimes(
+            cas.vertcat(opti.f, opti.g, opti.ubg, opti.lbg),
+            opti.p,
+            cas.vertcat(1, lam_g, -np.maximum(lam_g, 0), -np.minimum(lam_g, 0)),
+            True,
+        )
+        gradient = np.atleast_1d(self._sol.value(cas.densify(gradient)))
+        if self._maximize:
+            gradient = -gradient
+
+        # Split it up; `opti.p` holds the elements of these parameters, in this order.
+        parameters = opti.active_symvar(cas.OPTI_PAR)
+        splits = np.cumsum(np.array([p.numel() for p in parameters]))[:-1]
+        return {
+            opti.get_meta(p).i: sensitivity
+            for p, sensitivity in zip(parameters, np.split(gradient, splits))
+        }
+
+    @property
+    def _objective(self) -> float:
+        """
+        The value of the objective, as the user gave it to `Opti.minimize()` or `Opti.maximize()`.
+        """
+        f = self._sol.value(self._solved_problem.f)
+        return -f if self._maximize else f
+
+    def sensitivity(
+        self, parameter: cas.MX, normalized: bool = False
+    ) -> float | np.ndarray:
+        """
+        Return how much the optimal objective changes with a parameter: d(objective) / d(parameter).
+
+        This is the total derivative: it accounts for the optimizer re-optimizing the design
+        for the new parameter value. It takes no additional solves, since it follows from the
+        solution's dual variables (it is the gradient of the Lagrangian).
+
+        It is a local derivative. In particular, it cannot tell that a constraint that is
+        loose now would become active a little further on. If you double a parameter, solve
+        again.
+
+        Parameters
+        ----------
+        parameter : cas.MX
+            A parameter, as returned by `Opti.parameter()`, or a frozen variable (see
+            `Opti.variable()`). For a frozen variable, this says what it would be worth to
+            un-freeze it.
+        normalized : bool
+            If True, returns the percent change of the objective per percent change of the
+            parameter, d(objective) / |objective| / (d(parameter) / parameter). For a
+            positive objective, this is d(ln(objective)) / d(ln(parameter)).
+
+        Returns
+        -------
+        float | np.ndarray
+            The sensitivity, in units of the objective per unit of the parameter (or
+            dimensionless, if `normalized`). Has the same shape as the parameter. Positive if
+            an increase of the parameter increases the objective, both for `Opti.minimize()`
+            and `Opti.maximize()`.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=1)
+        >>> x_min = opti.parameter(3)
+        >>> opti.subject_to(x >= x_min)
+        >>> opti.minimize(x ** 2)
+        >>> sol = opti.solve()
+        >>> sol.sensitivity(x_min)  # The optimum is x_min ** 2, so this is 2 * x_min = 6.
+        >>> sol.sensitivity(x_min, normalized=True)  # 2, since the optimum scales with x_min ** 2.
+        """
+        problem = self._solved_problem
+        try:
+            meta = problem.get_meta(parameter)
+            if meta.type != cas.OPTI_PAR:
+                raise TypeError
+        except (NotImplementedError, TypeError, RuntimeError):
+            raise ValueError(
+                "`parameter` must be exactly what `Opti.parameter()` returned (or a variable that this problem "
+                "froze, with the default `freeze_style`), and not a variable, a number, or an expression of it.\n"
+                "For one element of a vector parameter `p`, use `sol.sensitivity(p)[i]`."
+            ) from None
+
+        sensitivity = self._parameter_sensitivities.get(
+            meta.i, np.zeros(parameter.numel())
+        )
+
+        if normalized:
+            if self._objective == 0:
+                raise ValueError(
+                    "The objective is zero at the optimum, so its relative change is undefined. Use "
+                    "`normalized=False`."
+                )
+            sensitivity = (
+                sensitivity
+                * np.atleast_1d(self._sol.value(parameter))
+                / abs(self._objective)
+            )
+
+        return float(sensitivity[0]) if len(sensitivity) == 1 else sensitivity
+
+    def sensitivity_report(self) -> _Report:
+        """
+        Summarize what drives the optimum: its sensitivity to every parameter, and its tight constraints.
+
+        This takes no additional solves. See `OptiSol.sensitivity()` for how to read the
+        sensitivities, and for their limits.
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as a readable table, i.e., `print(sol.sensitivity_report())`.
+            For use in scripts, it contains:
+
+            * "objective": The value of the objective.
+
+            * "parameters": A list with one dictionary per parameter, the most important ones
+              first, with the keys "parameter" (its name), "location" (where it was declared),
+              "frozen" (whether it is a frozen variable), "value", "sensitivity", and
+              "normalized" (see `OptiSol.sensitivity()`).
+
+            * "constraints": A list with one dictionary per constraint, as written in the
+              code, the most important ones first, with the keys "constraint", "location",
+              "tight", and "normalized". The latter is how many percent of the objective it is
+              worth to move the constraint's limit by 1% (as a magnitude, summed over the
+              elements of a vector constraint). It is NaN if this limit is zero, since 1% of
+              it is then meaningless.
+        """
+        problem = self._solved_problem
+        objective = self._objective
+
+        ### Parameters
+        frozen_variables = {
+            hash(variable)
+            for variables in self.opti.variables_categorized.values()
+            for variable in variables
+            if isinstance(variable, cas.MX)
+        }
+        parameters = []
+        for symbol in problem.symvar():
+            if problem.get_meta(symbol).type != cas.OPTI_PAR:
+                continue
+            declaration = self.opti._parameter_declarations[problem.get_meta(symbol).i]
+            description, location = _describe_declaration(declaration)
+            parameters.append(
+                {
+                    "parameter": declaration[3] or description,
+                    "location": location,
+                    "frozen": hash(symbol) in frozen_variables,
+                    "value": self._sol.value(symbol),
+                    "sensitivity": self.sensitivity(symbol),
+                    "normalized": (
+                        self.sensitivity(symbol, normalized=True)
+                        if objective != 0
+                        else np.nan * self.sensitivity(symbol)
+                    ),
+                }
+            )
+
+        ### Constraints
+        lam_g, g, lbg, ubg = (
+            np.atleast_1d(self._sol.value(cas.densify(expression)))
+            for expression in (problem.lam_g, problem.g, problem.lbg, problem.ubg)
+        )
+        variable_locations = {
+            declaration[:2] for declaration in self.opti._variable_declarations.values()
+        }
+        constraints = {}
+        for constraint, (start, declaration) in zip(
+            problem.constraints(), self.opti._constraint_declarations.items()
+        ):
+            meta = problem.get_meta_con(constraint)
+            elements = slice(start, start + declaration[3])
+
+            # Find the size of the limit, of which this takes 1%.
+            if start in self.opti._log_bound_sizes:
+                limit = self.opti._log_bound_sizes[start]
+            elif meta.type == cas.OPTI_DOUBLE_INEQUALITY:
+                limit = g[elements]
+            else:  # `constraint` is an MX of the form `a <= b` or `a == b`, so take b.
+                limit = self._sol.value(cas.densify(meta.original.dep(1)))
+            limit = np.abs(limit) * np.ones(declaration[3])
+            limit = np.where(limit == 0, np.nan, limit)
+
+            price = np.abs(lam_g[elements])
+            slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
+            is_equality = np.all(lbg[elements] == ubg[elements])
+
+            # IPOPT approaches a solution where, for each inequality, either the price or the slack is zero. To see
+            # which one it is, compare them in relative units.
+            size = np.where(np.isnan(limit), 1, limit)
+            is_tight = is_equality or np.any(
+                price * size / (abs(objective) or 1) > slack / size
+            )
+
+            description, location = _describe_declaration(
+                declaration, self.opti._constraint_list_indices.get(start)
+            )
+            if declaration[:2] in variable_locations:
+                if is_equality:
+                    description += " (as a derivative)"
+                elif np.all(np.isinf(ubg[elements])):
+                    description += " (lower bound)"
+                else:
+                    description += " (upper bound)"
+
+            # Merge constraints from the same place in the code, such as those declared in a loop.
+            entry = constraints.setdefault(
+                (description, location),
+                {
+                    "constraint": description,
+                    "location": location,
+                    "tight": False,
+                    "normalized": 0.0,
+                },
+            )
+            entry["tight"] = bool(entry["tight"] or is_tight)
+            entry["normalized"] += float(
+                np.sum(price * limit) / abs(objective) if objective != 0 else np.nan
+            )
+        constraints = list(constraints.values())
+
+        ### Put the most important ones first, and those whose importance is unknown (NaN) last.
+        def importance(entry: dict) -> float:
+            total = abs(np.sum(entry["normalized"]))
+            return -1 if np.isnan(total) else total
+
+        parameters.sort(key=importance, reverse=True)
+        constraints.sort(key=importance, reverse=True)
+
+        ### Write the text.
+        max_rows = 20
+
+        def percentage(entry: dict) -> str:
+            total = np.sum(entry["normalized"])
+            return "-" if np.isnan(total) else f"{total:+.3f}"
+
+        lines = [
+            f"Objective: {objective:.6g} ({'maximized' if self._maximize else 'minimized'})"
+        ]
+
+        if parameters:
+            rows = [("Parameters:", "% per %", "per unit", "value", "")]
+            for entry in parameters[:max_rows]:
+                is_scalar = np.length(entry["value"]) == 1
+                rows.append(
+                    (
+                        f"  {entry['parameter']}"
+                        + (" (frozen)" if entry["frozen"] else ""),
+                        percentage(entry),
+                        f"{entry['sensitivity']:+.3g}" if is_scalar else "",
+                        f"{entry['value']:.4g}"
+                        if is_scalar
+                        else f"[{np.length(entry['value'])} values]",
+                        entry["location"],
+                    )
+                )
+            lines += ["", *_format_table(rows, "<>>><")]
+            if len(parameters) > max_rows:
+                lines.append(f"  ... and {len(parameters) - max_rows} more")
+
+        tight = [entry for entry in constraints if entry["tight"]]
+        if tight:
+            rows = [("Tight constraints:", "% per %", "")]
+            for entry in tight[:max_rows]:
+                rows.append(
+                    (
+                        f"  {entry['constraint']}",
+                        percentage(entry).lstrip("+"),
+                        entry["location"],
+                    )
+                )
+            lines += ["", *_format_table(rows, "<><")]
+            if len(tight) > max_rows:
+                lines.append(f"  ... and {len(tight) - max_rows} more")
+
+        if constraints:
+            lines += [
+                "",
+                f"Loose constraints: {len(constraints) - len(tight)} of {len(constraints)}",
+            ]
+
+        if parameters or tight:
+            lines += [
+                "",
+                '"% per %": how many percent the objective changes if you change the parameter, or the',
+                "limit of the constraint, by 1% and optimize again. Valid for small changes only.",
+            ]
+            if any(np.isnan(entry["normalized"]) for entry in tight):
+                lines.append('"-": this is undefined, since the limit is zero.')
+
+        return _Report(
+            "\n".join(lines),
+            objective=objective,
+            parameters=parameters,
+            constraints=constraints,
+        )
 
     def show_infeasibilities(self, tol: float = 1e-3) -> None:
         """

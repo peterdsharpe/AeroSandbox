@@ -38,6 +38,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - New collocation method for trajectories, `method="hermite_simpson"`, in `Opti.constrain_derivative()`, `Opti.derivative_of()`, `dyn.constrain_derivatives()`, and `np.integrate_discrete_intervals()`. It is fourth-order accurate, so smooth trajectories need far fewer points: on a standard test problem with 161 points, its error in the objective is 1,600 times smaller than that of the default trapezoidal method. It needs an odd number of points.
 
+- New `sol.sensitivity(parameter)`: how much the optimum changes with a parameter (or a frozen variable), without solving again ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `print(sol.sensitivity_report())` shows a table of these for all parameters, and the constraints that drive the design. `Opti.parameter()` accepts a `name` for this table; by default, it shows the name of the Python variable.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
