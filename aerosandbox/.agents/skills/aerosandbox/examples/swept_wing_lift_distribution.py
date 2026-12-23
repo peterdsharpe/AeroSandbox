@@ -67,7 +67,11 @@ y_left = vlm.front_left_vertices[::chordwise_panels, 1]
 order = np.argsort(y_left)  # from the left tip to the right tip
 y = ((y_left + y_right) / 2)[order]
 lift_per_span = (strip_lift / (y_right - y_left))[order]
-local_chord = root_chord + (tip_chord - root_chord) * np.abs(y) / (span / 2)
+local_chord = np.interp(
+    np.abs(y),
+    [xsec.xyz_le[1] for xsec in wing.xsecs],
+    [xsec.chord for xsec in wing.xsecs],
+)
 local_CL = lift_per_span / (op_point.dynamic_pressure() * local_chord)
 
 # The elliptical loading with the same total lift
@@ -92,7 +96,8 @@ induced_drag = CD_induced * op_point.dynamic_pressure() * area
 lift_from_loading = np.pi / 4 * span * waves[0]
 span_efficiency_from_panels = CL**2 / (np.pi * aspect_ratio * aero["CD"])
 
-# 2. The lift slope from the DATCOM formula for swept wings (Polhamus), at low speed
+# 2. The lift slope from the DATCOM formula (Polhamus), for a wing with straight edges at low
+#    speed
 tan_sweep_half_chord = np.tand(sweep) - (root_chord - tip_chord) / (2 * span)
 lift_slope_formula = (2 * np.pi * aspect_ratio) / (
     2 + np.sqrt(4 + aspect_ratio**2 * (1 + tan_sweep_half_chord**2))
@@ -117,8 +122,8 @@ for y_station in np.linspace(0, 0.95, 6) * span / 2:
 y_peak = np.abs(y[np.argmax(local_CL)])
 print(
     f"The local lift coefficient peaks at {np.max(local_CL):.3f}, {y_peak:.1f} m from the "
-    "center.\nThe wing is likely to stall near there first; washout (a negative tip_twist) "
-    "moves\nthe peak inboard."
+    "center.\nThe wing is likely to stall near there first. Washout (a negative tip_twist) "
+    "moves\nthe peak inboard, but less so at the high angles of attack where a wing stalls."
 )
 
 print("\nChecks                                result   second method   difference")

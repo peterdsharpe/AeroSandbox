@@ -4,9 +4,10 @@ Finds the angle of attack over time that takes a light business jet from sea lev
 km in the least time. The whole flight is one optimization problem (direct collocation):
 the state at every time step is a variable, and `asb.DynamicsPointMass2DSpeedGamma` ties
 the steps together with the equations of motion. Assumptions: full thrust that falls with
-altitude but not with speed, a parabolic drag polar without the extra drag near the
-speed of sound (so results above about Mach 0.65 are too good), constant mass and no
-wind. Not covered: takeoff, fuel burn, and the rotation of the airplane.
+altitude but not with speed (real turbofans lose thrust as they speed up, and then climb
+more slowly), a parabolic drag polar without the extra drag near the speed of sound (so
+do not trust results above about Mach 0.65), constant mass and no wind. Not covered:
+takeoff, fuel burn, and the rotation of the airplane.
 """
 
 from scipy.integrate import solve_ivp
@@ -49,14 +50,14 @@ def aerodynamics_and_thrust(altitude, speed, alpha):
 def fastest_climb(N):
     """Solve the climb with N points in time; return time, trajectory and Mach."""
     opti = asb.Opti()
-    time_final = opti.variable(init_guess=600, lower_bound=60, upper_bound=3000)  # s
+    time_final = opti.variable(init_guess=600, lower_bound=10, upper_bound=7200)  # s
     time = np.linspace(0, time_final, N)
 
     dyn = asb.DynamicsPointMass2DSpeedGamma(
         mass_props=asb.MassProperties(mass=mass),
         x_e=opti.variable(init_guess=np.linspace(0, 80e3, N)),  # m, distance flown
         z_e=opti.variable(init_guess=np.linspace(0, -altitude_final, N)),  # m, down
-        speed=opti.variable(init_guess=150, n_vars=N, lower_bound=40, upper_bound=300),
+        speed=opti.variable(init_guess=150, n_vars=N, lower_bound=10, upper_bound=300),
         # Gamma, the climb angle, is in radians; alpha, the angle of attack, in degrees.
         gamma=opti.variable(init_guess=0.1, n_vars=N, lower_bound=-1, upper_bound=1),
         alpha=opti.variable(
@@ -82,8 +83,8 @@ def fastest_climb(N):
             dyn.speed[0] == speed_initial,
             dyn.gamma[0] == 0,
             dyn.altitude[-1] / altitude_final == 1,
-            dyn.gamma[-1] == 0,  # arrive in level flight
-            max_lift[-1] / (mass * g) >= 1,  # and fast enough to stay in it
+            dyn.gamma[-1] == 0,  # arrive in level flight ...
+            max_lift[-1] / (mass * g) >= 1,  # ... and fast enough to stay in it
             mach[-1] >= mach_final,
             dyn.altitude / altitude_final >= 0,
             mach <= mach_limit,

@@ -95,7 +95,7 @@ print(f"Lowest sink rate:{best_sink_rate:7.3f} m/s")
 # This tests the optimization, not the models, which both of them share.
 best_span = sol(span)
 alphas = np.linspace(2, 9, 36)
-aspect_ratios = np.arange(5, 15.01, 0.5)
+aspect_ratios = max(2, round(sol(span / chord)) - 4) + np.arange(0, 11.1, 0.5)
 grid_sink_rates = []
 print(f"\nThe trade at a span of {best_span:.2f} m, each row at its best speed:")
 print("Aspect   Mass  Speed  Reynolds  Section  Induced  Sink rate")
@@ -110,7 +110,7 @@ for aspect_ratio in aspect_ratios:
     sink = V * sum(parts.values()) / cl
     i = np.argmin(sink)
     grid_sink_rates.append(sink[i])
-    if aspect_ratio % 2 == 1:
+    if len(grid_sink_rates) % 4 == 1:
         print(
             f"{aspect_ratio:6.0f}{m:7.3f}{V[i]:7.2f}{rho * V[i] * c / mu:10.0f}"
             f"{parts['section'][i]:9.4f}{parts['induced'][i]:9.4f}{sink[i]:11.3f}"

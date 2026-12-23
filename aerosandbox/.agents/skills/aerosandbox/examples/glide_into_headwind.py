@@ -79,7 +79,7 @@ weight = mass * g
 ##### Optimize
 opti = asb.Opti()
 wind = opti.parameter()  # m/s, headwind: a fixed number in each solve
-speed = opti.variable(init_guess=35, lower_bound=20, upper_bound=80)  # m/s, airspeed
+speed = opti.variable(init_guess=35, lower_bound=3, upper_bound=100)  # m/s, airspeed
 alpha = opti.variable(init_guess=0, lower_bound=-6, upper_bound=8)  # deg
 op_point = asb.OperatingPoint(atmosphere=atmo, velocity=speed, alpha=alpha)
 aero = asb.AeroBuildup(airplane, op_point).run()
@@ -104,7 +104,7 @@ speed_wind, distance_wind = sol(speed), sol(distance)
 # line that just touches the curve has the least height lost per distance covered: it
 # touches at the best speed. This tests the optimization, not the drag model, which both
 # of them share.
-alphas = np.linspace(-3.5, 4, 76)
+alphas = np.linspace(-3.5, 8, 116)
 airspeed = 30 * np.ones_like(alphas)
 for _ in range(5):  # repeat, because the coefficients depend a little on the speed
     op_point = asb.OperatingPoint(atmosphere=atmo, velocity=airspeed, alpha=alphas)
@@ -125,12 +125,12 @@ def tangent(wind_speed):
 
 
 print(f"From {start_height:.0f} m             Still air   {headwind:.0f} m/s headwind")
-print(f"Best airspeed [km/h]    {speed_still * 3.6:9.1f}{speed_wind * 3.6:18.1f}")
+print(f"Best true airspeed [km/h]{speed_still * 3.6:8.1f}{speed_wind * 3.6:18.1f}")
 print(f"Distance [km]           {distance_still / 1e3:9.2f}{distance_wind / 1e3:18.2f}")
 
 print("\nCheck, from the graph:")
 graph = [tangent(0), tangent(headwind)]
-print(f"Best airspeed [km/h]    {graph[0][0] * 3.6:9.1f}{graph[1][0] * 3.6:18.1f}")
+print(f"Best true airspeed [km/h]{graph[0][0] * 3.6:8.1f}{graph[1][0] * 3.6:18.1f}")
 print(f"Distance [km]           {graph[0][1] / 1e3:9.2f}{graph[1][1] / 1e3:18.2f}")
 print(
     f"With wind, airspeed {graph[1][0] / speed_wind - 1:+.1%} and distance "

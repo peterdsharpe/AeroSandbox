@@ -39,7 +39,7 @@ max_CL = 0.9  # roughly where a small wing like this stalls (assumption)
 def make_airplane(x_cg, elevon):
     """The flying wing, with the elevon deflection in degrees (positive is down)."""
     xsecs = []
-    for fraction in [0, elevon_start, 1]:  # of the half-span
+    for fraction in sorted({0, elevon_start, 1}):  # of the half-span
         y = fraction * span / 2
         xsecs.append(
             asb.WingXSec(
@@ -50,7 +50,7 @@ def make_airplane(x_cg, elevon):
             )
         )
     # A control surface runs from its cross-section to the next one outboard.
-    xsecs[1].control_surfaces = [
+    xsecs[-2].control_surfaces = [
         asb.ControlSurface(
             name="Elevon", hinge_point=elevon_hinge, deflection=elevon, symmetric=True
         )
