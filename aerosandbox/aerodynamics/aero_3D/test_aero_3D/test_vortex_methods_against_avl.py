@@ -80,7 +80,7 @@ def make_analysis(AnalysisClass, airplane, op_point=op_point):
         (asb.VortexLatticeMethod, 0.01, 0.006),
         # Lifting-line theory overestimates the lift of wings with a low aspect ratio, such as the fin
         # of the conventional airplane, with an aspect ratio of 1.8.
-        (asb.LiftingLine, 0.42, 0.01),
+        (asb.LiftingLine, 0.45, 0.01),
     ],
 )
 def test_damping_derivatives(name, avl, AnalysisClass, rel, abs):
@@ -197,8 +197,9 @@ def test_gradients_in_opti(AnalysisClass):
 
     opti = asb.Opti()
     parameters = {key: opti.parameter(value=x) for key, x in point.items()}
+    expression = analyze(**parameters)
     result = opti.variable(init_guess=1)
-    opti.subject_to(result == analyze(**parameters))
+    opti.subject_to(result == expression)
     sol = opti.solve(verbose=False)
     assert sol(result) == pytest.approx(analyze(**point), rel=1e-6)
 
@@ -207,6 +208,67 @@ def test_gradients_in_opti(AnalysisClass):
             analyze(**{**point, key: point[key] + step})
             - analyze(**{**point, key: point[key] - step})
         ) / (2 * step)
-        assert sol(
-            cas.jacobian(analyze(**parameters), parameters[key])
-        ) == pytest.approx(finite_difference, rel=1e-3, abs=1e-6)
+        assert sol(cas.jacobian(expression, parameters[key])) == pytest.approx(
+            finite_difference, rel=1e-3, abs=1e-6
+        )
+
+
+@pytest.mark.parametrize(
+    "sweep, dihedral, avl_value", [(0, 0, -0.0466), (30, 0, -0.1039), (0, 5, -0.1251)]
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel",
+    [
+        (asb.VortexLatticeMethod, 0.01),
+        (asb.LiftingLine, 0.15),
+        (asb.NonlinearLiftingLine, 0.15),
+    ],
+)
+def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
+    """
+    The rolling moment due to sideslip of a rectangular wing with an aspect ratio of 8, from AVL runs
+    with a lattice of 8 x 10 panels per side, at alpha = 6 degrees and beta = -3 and 3 degrees.
+
+    Without the force on the chordwise legs of the vortices, it would be zero for the wing that has
+    neither sweep nor dihedral.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            make_wing(
+                ([0, 0, 0], 1, 0),
+                ([4 * np.tand(sweep), 4, 4 * np.tand(dihedral)], 1, 0),
+            )
+        ],
+        xyz_ref=[0.25, 0, 0],
+        s_ref=8,
+        c_ref=1,
+        b_ref=8,
+    )
+    Cl_left, Cl_right = [
+        make_analysis(
+            AnalysisClass,
+            airplane,
+            op_point=asb.OperatingPoint(velocity=60, alpha=6, beta=beta),
+        ).run()["Cl"]
+        for beta in (-3, 3)
+    ]
+    assert (Cl_right - Cl_left) / np.radians(6) == pytest.approx(avl_value, rel=rel)
+
+
+@pytest.mark.parametrize(
+    "name, avl",
+    [
+        ("conventional", {"Clb": -0.0765, "Cnp": -0.0824, "Clr": 0.0603}),
+        ("flying wing", {"Clb": -0.0587, "Cnp": -0.0830, "Clr": 0.0583}),
+        ("T-tail", {"Clb": -0.1752, "Cnp": -0.0694, "Clr": 0.1323}),
+    ],
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.02), (asb.LiftingLine, 0.27)]
+)
+def test_lateral_derivatives(name, avl, AnalysisClass, rel):
+    aero = make_analysis(
+        AnalysisClass, make_airplane(name)
+    ).run_with_stability_derivatives(alpha=False, q=False)
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=rel)

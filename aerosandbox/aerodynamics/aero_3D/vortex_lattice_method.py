@@ -5,6 +5,9 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    compute_chordwise_leg_loads,
+)
 from typing import Any, Callable
 import copy
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -358,6 +361,23 @@ class VortexLatticeMethod(ExplicitAnalysis):
         moments_geometry = np.cross(
             np.add(vortex_centers, -wide(np.array(self.xyz_ref))), forces_geometry
         )
+
+        # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
+        n_panels = len(is_trailing_edge)
+        trailing_edge_panels = (  # For each panel, the last one of its chordwise strip
+            np.arange(n_panels) // self.chordwise_resolution + 1
+        ) * self.chordwise_resolution - 1
+        leg_forces_geometry, leg_moments_geometry = compute_chordwise_leg_loads(
+            op_point=self.op_point,
+            xyz_ref=self.xyz_ref,
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            left_trailing_edge_vertices=back_left_vertices[trailing_edge_panels, :],
+            right_trailing_edge_vertices=back_right_vertices[trailing_edge_panels, :],
+            vortex_strengths=self.vortex_strengths,
+        )
+        forces_geometry = forces_geometry + leg_forces_geometry
+        moments_geometry = moments_geometry + leg_moments_geometry
 
         # Calculate total forces and moments
         force_geometry = np.sum(forces_geometry, axis=0)
