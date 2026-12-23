@@ -82,6 +82,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         ground_effect: bool = False,
         ground_effect_height: float | None = None,
         free_surface_height: float | None = None,
+        include_profile_drag: bool = False,
     ):
         """
         Initialize a VortexLatticeMethod analysis.
@@ -130,6 +131,10 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             plane of constant pressure, with the opposite image of that of the ground. This holds
             for fast hydrofoils: the Froude number `velocity / (9.81 * depth) ** 0.5` should be
             above about 3 to 4. By default, there is no surface.
+        include_profile_drag : bool
+            If True, adds the profile drag (friction and pressure drag) of the wings: that of the
+            airfoil of each strip, from NeuralFoil, at the strip's own angle of attack. Stall raises
+            this drag and gives a warning, but does not change the lift. By default, the drag is only the induced drag.
         """
         super().__init__()
 
@@ -151,6 +156,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         self.ground_effect = ground_effect
         self.ground_effect_height = ground_effect_height
         self.free_surface_height = free_surface_height
+        self.include_profile_drag = include_profile_drag
 
         if ground_effect and ground_effect_height is None:
             raise ValueError(
@@ -219,6 +225,11 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
+
+            With `include_profile_drag=True`, also:
+
+            - 'D_profile', the profile drag [N]
+            - 'D_induced', the rest of the drag [N]
 
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
@@ -610,6 +621,11 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         """
         vortex_strengths, forces, moments = solution
 
+        if self.include_profile_drag:
+            profile_forces, profile_moments = self._compute_profile_drag(forces)
+            forces = [a + b for a, b in zip(forces, profile_forces)]
+            moments = [a + b for a, b in zip(moments, profile_moments)]
+
         # Vectors are arrays of [x, y, z]. For a vectorized operating point, they are lists of the
         # three components, which are arrays.
         vectorized = _is_vectorized(self.op_point)
@@ -703,7 +719,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         Cm = m_b / q / s_ref / c_ref
         Cn = n_b / q / s_ref / b_ref
 
-        return {
+        results = {
             "F_g": force_geometry,
             "F_b": force_body,
             "F_w": force_wind,
@@ -723,6 +739,17 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             "Cm": Cm,
             "Cn": Cn,
         }
+        if self.include_profile_drag:
+            profile_force = total(pack(profile_forces))
+            results["D_profile"] = -self.op_point.convert_axes(
+                profile_force[0],
+                profile_force[1],
+                profile_force[2],
+                from_axes="geometry",
+                to_axes="wind",
+            )[0]
+            results["D_induced"] = D - results["D_profile"]
+        return results
 
     def _half_panel_spacing_function(self, start: float, stop: float, num: int):
         """

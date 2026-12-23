@@ -1,6 +1,13 @@
-from typing import Literal
+import functools
+import warnings
+from types import SimpleNamespace
+from typing import Callable, Literal
 
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    _AirfoilStack,
+    _stack_control_surfaces,
+)
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _components,
     _compute_freestream_velocities,
@@ -8,7 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
     _wide,
 )
-from aerosandbox.geometry import Wing
+from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -31,7 +38,7 @@ class _SpanwiseLoads:
     - `_strips`: the range of strips of each half of each wing, which `_add_strips()` makes.
     - `_panels_per_strip`: the number of panels in each strip.
     - `front_left_vertices`, `back_left_vertices`, `back_right_vertices`, `front_right_vertices`,
-      `forces_geometry` and `moments_geometry`, for all panels.
+      `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
     """
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:
@@ -55,6 +62,7 @@ class _SpanwiseLoads:
         wing: Wing | int = 0,
         side: Literal["right", "left"] = "right",
         axis_x_over_c: float = 0.25,
+        include_stall_margin: bool = False,
     ) -> dict[str, Vectorizable | list[Vectorizable]]:
         """
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
@@ -73,6 +81,12 @@ class _SpanwiseLoads:
             Where along the chord the reference axis is, as a fraction of the chord. The torque and the
             moment coefficient are about this axis. For a structure, use the location of its spar (more
             precisely, its elastic axis).
+        include_stall_margin : bool
+            If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
+            lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
+            is 'CL_max' minus 'CL'. The wing begins to stall where this margin first reaches zero.
+            NeuralFoil's maximum lift is often 10 to 30% too high, most of all for thick airfoils.
+            Only stall at positive lift is considered.
 
         Returns
         -------
@@ -143,65 +157,31 @@ class _SpanwiseLoads:
         strips = self._strips[wing, side]
         n = len(strips)
 
-        ### Compute the geometry of each strip. All vectors are lists of the [x, y, z] components.
-        first_panels = np.array(strips) * self._panels_per_strip
-        last_panels = first_panels + self._panels_per_strip - 1
-
-        def get_edge(front_vertices, back_vertices):
-            leading_edge = front_vertices[first_panels, :]
-            trailing_edge = back_vertices[last_panels, :]
-            axis = leading_edge + axis_x_over_c * (trailing_edge - leading_edge)
-            return _components(axis), _components(trailing_edge - leading_edge)
-
-        left, left_chord = get_edge(self.front_left_vertices, self.back_left_vertices)
-        right, right_chord = get_edge(
-            self.front_right_vertices, self.back_right_vertices
+        strip = self._describe_strips(strips, axis_x_over_c)
+        middle, width, chord = strip.middle, strip.width, strip.chord
+        inner, outer = (
+            (strip.left, strip.right) if side == "right" else (strip.right, strip.left)
         )
-        inner, outer = (left, right) if side == "right" else (right, left)
-        middle = [(a + b) / 2 for a, b in zip(left, right)]
-        chord = _norm([(a + b) / 2 for a, b in zip(left_chord, right_chord)])
-
-        # Directions along the span (to the right) and normal to the surface, both perpendicular to x
-        span_vector = [np.zeros((n, 1)), right[1] - left[1], right[2] - left[2]]
-        width = _norm(span_vector)
-        span_direction = [x / width for x in span_vector]
-        normal = [span_direction[0], -span_direction[2], span_direction[1]]
 
         ### Sum the loads of the panels in each strip
         def sum_over_strips(vectors):
             if not _is_vectorized(self.op_point):
                 vectors = _components(vectors)
-            is_in_strip = np.kron(np.eye(n), np.ones((1, self._panels_per_strip)))
-            start, stop = first_panels[0], last_panels[-1] + 1
-            return [is_in_strip @ component[start:stop, :] for component in vectors]
+            return self._sum_over_strips(vectors, strips)
 
         forces = sum_over_strips(self.forces_geometry)
         moments = sum_over_strips(self.moments_geometry)
 
         # Move the moments from the moment reference point to the middle of each strip
-        arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
-        moments = [m - dm for m, dm in zip(moments, _cross(arms, forces))]
-
-        ### Compute the coefficients
-        velocities = _compute_freestream_velocities(
-            self.op_point, np.concatenate(arms, axis=1)
-        )
-        speed = _norm(velocities)
-        drag_direction = [v / speed for v in velocities]
-        lift_vector = _cross(drag_direction, span_direction)
-        lift_direction = [x / _norm(lift_vector) for x in lift_vector]
-
-        density = _wide(self.op_point.atmosphere.density(), self.op_point)
-        viscosity = _wide(self.op_point.atmosphere.dynamic_viscosity(), self.op_point)
-        dynamic_pressure = 0.5 * np.multiply(density, speed**2)
+        moments = [m - dm for m, dm in zip(moments, _cross(strip.arms, forces))]
 
         def per_span(x):
             return np.multiply(x, 1 / width)
 
-        lift_per_span = per_span(_dot(forces, lift_direction))
-        drag_per_span = per_span(_dot(forces, drag_direction))
-        torque_per_span = per_span(_dot(moments, span_direction))
-        force_unit = np.multiply(dynamic_pressure, chord)  # Per unit of span
+        lift_per_span = per_span(_dot(forces, strip.lift_direction))
+        drag_per_span = per_span(_dot(forces, strip.drag_direction))
+        torque_per_span = per_span(_dot(moments, strip.span_direction))
+        force_unit = np.multiply(strip.dynamic_pressure, chord)  # Per unit of span
 
         ### Integrate from the tip to the root
         # A cut through the middle of a strip carries all strips outboard, and the outer half of its own.
@@ -252,25 +232,23 @@ class _SpanwiseLoads:
             return _dot(force, normal), sign * moment[0], _dot(moment, span_direction)
 
         shear, bending_moment, torque = get_components(
-            internal_force, internal_moment, normal, span_direction
+            internal_force, internal_moment, strip.normal, strip.span_direction
         )
         root_shear, root_bending_moment, root_torque = get_components(
             root_force,
             root_moment,
-            [x[:1, :] for x in normal],
-            [x[:1, :] for x in span_direction],
+            [x[:1, :] for x in strip.normal],
+            [x[:1, :] for x in strip.span_direction],
         )
 
-        return {
+        loads = {
             "x": np.reshape(middle[0], -1),
             "y": np.reshape(middle[1], -1),
             "z": np.reshape(middle[2], -1),
             "distance_from_root": np.reshape(outboard.T @ width, -1),
             "width": np.reshape(width, -1),
             "chord": np.reshape(chord, -1),
-            "Re": at_strips(
-                np.multiply(density / viscosity, np.multiply(speed, chord))
-            ),
+            "Re": at_strips(strip.Re),
             "CL": at_strips(lift_per_span / force_unit),
             "CD": at_strips(drag_per_span / force_unit),
             "CM": at_strips(torque_per_span / np.multiply(force_unit, chord)),
@@ -289,3 +267,276 @@ class _SpanwiseLoads:
             "root_force": [at_root(f) for f in root_force],
             "root_moment": [at_root(m) for m in root_moment],
         }
+
+        if include_stall_margin:
+            CL_max = self._compute_CL_max(strips)
+            loads["CL_max"] = at_strips(CL_max)
+            loads["stall_margin"] = at_strips(CL_max - lift_per_span / force_unit)
+
+        return loads
+
+    def _describe_strips(
+        self, strips: range, axis_x_over_c: float = 0.25
+    ) -> SimpleNamespace:
+        """
+        Compute the geometry of some strips, and the freestream that they see.
+
+        Vectors are lists of the [x, y, z] components, in geometry axes, each of which is an n x 1 or
+        n x K array, for n strips and an operating point of length K.
+        """
+        n = len(strips)
+        first_panels = np.array(strips) * self._panels_per_strip
+        last_panels = first_panels + self._panels_per_strip - 1
+
+        def get_edge(front_vertices, back_vertices):
+            leading_edge = front_vertices[first_panels, :]
+            trailing_edge = back_vertices[last_panels, :]
+            axis = leading_edge + axis_x_over_c * (trailing_edge - leading_edge)
+            return _components(axis), _components(trailing_edge - leading_edge)
+
+        left, left_chord = get_edge(self.front_left_vertices, self.back_left_vertices)
+        right, right_chord = get_edge(
+            self.front_right_vertices, self.back_right_vertices
+        )
+        middle = [(a + b) / 2 for a, b in zip(left, right)]
+        chord = _norm([(a + b) / 2 for a, b in zip(left_chord, right_chord)])
+
+        # Directions along the span (to the right) and normal to the surface, both perpendicular to x
+        span_vector = [np.zeros((n, 1)), right[1] - left[1], right[2] - left[2]]
+        width = _norm(span_vector)
+        span_direction = [x / width for x in span_vector]
+        normal = [span_direction[0], -span_direction[2], span_direction[1]]
+
+        arms = [middle[i] - self.xyz_ref[i] for i in range(3)]
+        velocities = _compute_freestream_velocities(
+            self.op_point, np.concatenate(arms, axis=1)
+        )
+        speed = _norm(velocities)
+        drag_direction = [v / speed for v in velocities]
+        lift_vector = _cross(drag_direction, span_direction)
+
+        atmosphere = self.op_point.atmosphere
+        density = _wide(atmosphere.density(), self.op_point)
+        viscosity = _wide(atmosphere.dynamic_viscosity(), self.op_point)
+        speed_of_sound = _wide(atmosphere.speed_of_sound(), self.op_point)
+
+        return SimpleNamespace(
+            left=left,  # The points on the reference axis at the left and right edges of each strip
+            right=right,
+            middle=middle,
+            arms=arms,  # The same, relative to `xyz_ref`
+            chord=chord,
+            width=width,
+            span_direction=span_direction,
+            normal=normal,
+            drag_direction=drag_direction,
+            lift_direction=[x / _norm(lift_vector) for x in lift_vector],
+            dynamic_pressure=0.5 * np.multiply(density, speed**2),
+            Re=np.multiply(density / viscosity, np.multiply(speed, chord)),
+            mach=np.multiply(1 / speed_of_sound, speed),
+        )
+
+    def _sum_over_strips(
+        self, vectors: list[np.ndarray], strips: range
+    ) -> list[np.ndarray]:
+        """Sum the panels in each strip. Takes and returns vectors as lists of their components."""
+        is_in_strip = np.kron(np.eye(len(strips)), np.ones((1, self._panels_per_strip)))
+        start, stop = [i * self._panels_per_strip for i in (strips.start, strips.stop)]
+        return [is_in_strip @ component[start:stop, :] for component in vectors]
+
+    def _get_section_aerodynamics(
+        self, strips: range, Re: np.ndarray, mach: np.ndarray
+    ) -> tuple[Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]], np.ndarray]:
+        """
+        Get a function that looks up the 2D aerodynamics of the airfoils of some strips.
+
+        By simple sweep theory, the lift of a swept wing's section is that of its airfoil times the
+        cosine of the sweep angle, at the same angle of attack along the chord. The Mach number that
+        matters is that perpendicular to the lifting line.
+
+        Parameters
+        ----------
+        strips : range
+            The n strips.
+        Re, mach : np.ndarray
+            The Reynolds number and the Mach number of the whole flow [-]. For M cases, each is an
+            M x n array.
+
+        Returns
+        -------
+        tuple[Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]], np.ndarray]
+            - A function that takes the angles of attack along the chord [degrees], as an M x n array.
+              It returns the lift and drag coefficients [-], based on the dynamic pressure of the
+              whole flow, in the same shape.
+            - The cosines of the sweep angles, also in this shape.
+        """
+        airfoils, control_surfaces, cos_sweeps = self._describe_sections()
+        n_cases, n = Re.shape
+        cos_sweeps = np.reshape(cos_sweeps[strips.start : strips.stop], (1, -1))
+        cos_sweeps = np.reshape(np.ones((n_cases, 1)) @ cos_sweeps, -1)
+
+        airfoil_stack = _AirfoilStack(airfoils[strips.start : strips.stop] * n_cases)
+        stacked_control_surfaces = _stack_control_surfaces(
+            control_surfaces[strips.start : strips.stop] * n_cases
+        )
+        for (
+            surf
+        ) in stacked_control_surfaces:  # Along the chord, a deflection is smaller
+            surf.deflection = surf.deflection * cos_sweeps
+
+        def look_up(alphas):
+            aero = airfoil_stack.get_aero_from_neuralfoil(
+                alpha=np.reshape(alphas, -1),
+                Re=np.reshape(Re, -1),
+                mach=np.reshape(mach, -1) * cos_sweeps,
+                control_surfaces=stacked_control_surfaces,
+                model_size="medium",
+            )
+            return (
+                np.reshape(aero["CL"] * cos_sweeps, (n_cases, n)),
+                np.reshape(aero["CD"], (n_cases, n)),
+            )
+
+        return look_up, np.reshape(cos_sweeps, (n_cases, n))
+
+    def _describe_sections(
+        self,
+    ) -> tuple[list[Airfoil], list[list[ControlSurface]], np.ndarray]:
+        """
+        Get the airfoil, the control surfaces, and the cosine of the sweep angle of each strip.
+        """
+        airfoils, control_surfaces, cos_sweeps = [], [], []
+
+        for i, wing in enumerate(self.airplane.wings):
+            if self.spanwise_resolution > 1:
+                wing = wing.subdivide_sections(
+                    ratio=self.spanwise_resolution,
+                    spacing_function=self.spanwise_spacing_function,
+                )
+            sections = [
+                (a, b)
+                for j, (a, b) in enumerate(zip(wing.xsecs[:-1], wing.xsecs[1:]))
+                if wing._section_has_span(j)
+            ]
+            strips = range(0)
+            for side in ["right", "left"] if wing.symmetric else ["right"]:
+                for a, b in sections:
+                    airfoils.append(
+                        a.airfoil
+                        if a.airfoil == b.airfoil
+                        else a.airfoil.blend_with_another_airfoil(b.airfoil, 0.5)
+                    )
+                    control_surfaces.append([])
+                    for surf in a.control_surfaces:
+                        if side == "left" and not surf.symmetric:
+                            surf = surf.copy()
+                            surf.deflection = -surf.deflection
+                        control_surfaces[-1].append(surf)
+                strips = range(
+                    self._strips[i, "right"].start, self._strips[i, side].stop
+                )
+
+            # The flow can't follow a bend of the quarter-chord line that is much shorter than the
+            # chord, such as at a step in chord. So average the slope over about half a chord.
+            strip = self._describe_strips(strips)
+            distances = [
+                np.multiply(np.add(x, -np.reshape(x, (1, -1))), 2 / strip.chord)
+                for x in strip.middle[1:]
+            ]
+            weights = np.exp(-(distances[0] ** 2) - distances[1] ** 2)
+            tan_sweeps = (weights @ (strip.right[0] - strip.left[0])) / (
+                weights @ strip.width
+            )
+            cos_sweeps.append(np.reshape(1 / np.sqrt(1 + tan_sweeps**2), -1))
+
+        return airfoils, control_surfaces, np.concatenate(cos_sweeps)
+
+    def _compute_CL_max(self, strips: range) -> np.ndarray:
+        """
+        Compute the maximum lift coefficient of the airfoil at each strip [-]: an n x K array.
+        """
+        strip = self._describe_strips(strips)
+        Re = np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T
+        mach = np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T
+        n_points = Re.shape[0]
+
+        alphas = np.arange(26)
+        look_up, _ = self._get_section_aerodynamics(
+            strips,
+            Re=np.concatenate([Re] * len(alphas)),
+            mach=np.concatenate([mach] * len(alphas)),
+        )
+        CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
+        return functools.reduce(
+            np.fmax,
+            [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+        ).T
+
+    def _compute_profile_drag(
+        self, forces: list[np.ndarray]
+    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """
+        Compute the profile drag of the airfoil at each strip, at the strip's own angle of attack.
+
+        In a vortex lattice, as in thin-airfoil theory, the lift coefficient of a strip is 2 pi times
+        its angle of attack relative to its zero-lift line, with the downwash included. So the angle
+        follows from the lift. This also holds past stall, where the airfoil has less lift than this.
+
+        The drag acts along the local freestream. It is spread evenly over the panels of each strip,
+        and applied at the middle of their bound vortices.
+
+        Parameters
+        ----------
+        forces : list[np.ndarray]
+            The inviscid force on each panel [N], as components in geometry axes.
+
+        Returns
+        -------
+        tuple[list[np.ndarray], list[np.ndarray]]
+            The force [N] on each panel and its moment about `xyz_ref` [Nm], in the same form.
+        """
+        n_strips = sum(len(strips) for strips in self._strips.values())
+        strips = range(n_strips)
+        strip = self._describe_strips(strips)
+        force_unit = np.multiply(strip.dynamic_pressure, strip.chord * strip.width)
+        CLs = _dot(self._sum_over_strips(forces, strips), strip.lift_direction)
+        CLs = (CLs / force_unit).T
+
+        look_up, cos_sweeps = self._get_section_aerodynamics(
+            strips,
+            Re=np.multiply(strip.Re, np.ones(CLs.T.shape)).T,
+            mach=np.multiply(strip.mach, np.ones(CLs.T.shape)).T,
+        )
+
+        # Find the angle of zero lift, with a fixed number of steps, which keeps the results smooth
+        alphas_zero_lift = np.zeros(CLs.shape)
+        for _ in range(5):
+            alphas_zero_lift = alphas_zero_lift - np.degrees(
+                look_up(alphas_zero_lift)[0] / cos_sweeps / (2 * np.pi)
+            )
+
+        machs = np.reshape(_wide(self.op_point.mach(), self.op_point), (-1, 1))
+        prandtl_glauert_factor = np.sqrt(1 - np.multiply(machs, cos_sweeps) ** 2)
+        section_CLs, CDs = look_up(
+            alphas_zero_lift
+            + np.degrees(CLs / cos_sweeps * prandtl_glauert_factor / (2 * np.pi))
+        )
+
+        if not np.is_casadi_type(CLs):
+            CL_excess = np.max(np.abs(CLs - section_CLs))
+            if CL_excess > 0.2:
+                warnings.warn(
+                    f"The lift coefficient of a wing section is off by {CL_excess:.2g} from that of its airfoil at the "
+                    "same angle of attack.\nSo part of the wing is probably stalled. This analysis can't model that: "
+                    "the lift is too high, and the profile drag is a rough estimate.\nTo see where the wing stalls, use "
+                    "`get_spanwise_loads(wing, include_stall_margin=True)`.",
+                    stacklevel=4,
+                )
+
+        drag = np.multiply(CDs.T, force_unit) / self._panels_per_strip
+        spread = np.kron(np.eye(n_strips), np.ones((self._panels_per_strip, 1)))
+        panel_forces = [
+            spread @ np.multiply(drag, direction) for direction in strip.drag_direction
+        ]
+        arms = np.add(self.vortex_centers, -np.reshape(np.array(self.xyz_ref), (1, -1)))
+        return panel_forces, _cross(_components(arms), panel_forces)

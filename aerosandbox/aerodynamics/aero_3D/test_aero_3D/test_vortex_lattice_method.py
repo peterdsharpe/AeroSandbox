@@ -591,6 +591,125 @@ def test_supersonic_flow_raises_an_error():
         ).run()
 
 
+def test_profile_drag_without_lift():
+    """A symmetric wing without lift has the drag of its airfoil at zero angle of attack."""
+    op_point = asb.OperatingPoint(velocity=30)
+    airplane = _control_surface_airplane([])
+    aero = asb.VortexLatticeMethod(airplane, op_point, include_profile_drag=True).run()
+    expected = asb.Airfoil("naca0008").get_aero_from_neuralfoil(
+        alpha=0, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="medium"
+    )["CD"]
+    assert aero["CD"] == pytest.approx(expected, rel=1e-6)
+    assert aero["D_profile"] == pytest.approx(aero["D"])
+    assert aero["D_induced"] == pytest.approx(0, abs=1e-9)
+
+
+@pytest.mark.parametrize("alpha", [0, 5])
+def test_profile_drag_matches_lifting_line(alpha):
+    """With ailerons and sweep. The induced drag and the lift must not change."""
+    airplane = _airplane_with_tail()
+    op_point = asb.OperatingPoint(velocity=40, alpha=alpha)
+    options = dict(airplane=airplane, op_point=op_point, spanwise_resolution=6)
+    inviscid = asb.VortexLatticeMethod(**options).run()
+    aero = asb.VortexLatticeMethod(include_profile_drag=True, **options).run()
+    lifting_line = asb.LiftingLine(**options).run()
+
+    assert aero["D_induced"] == pytest.approx(inviscid["D"])
+    assert aero["CL"] == pytest.approx(inviscid["CL"], rel=0.005)
+    assert aero["CD"] - inviscid["CD"] == pytest.approx(
+        lifting_line["CD"] - lifting_line["CL"] ** 2 * inviscid["CD"] / inviscid["CL"] ** 2,
+        rel=0.1,
+    )  # fmt: skip
+
+
+def test_profile_drag_against_measurements():
+    """
+    Wing "2.5-10-44,20" of NACA TN 1270 (R. H. Neely et al., 1947), Table II: a taper ratio of 2.5,
+    an aspect ratio of 10, 3.5 degrees of washout, and airfoils from NACA 4420 to 4412. It had a
+    minimum drag coefficient of 0.0083 and a maximum lift-to-drag ratio of 31.6.
+
+    NeuralFoil's 2D drag is somewhat low here.
+    """
+    chord = 1.0  # At the root; the Reynolds number is 3.49e6 at the mean chord of 0.743
+    velocity = 3.49e6 / 0.743 * asb.Atmosphere().kinematic_viscosity()
+    semispan = 10.05 * 0.7 / 2
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[-0.25, 0, 0], chord=chord, airfoil=asb.Airfoil("naca4420")
+                    ),
+                    asb.WingXSec(
+                        xyz_le=[-0.1, semispan, 0],
+                        chord=0.4 * chord,
+                        twist=-3.5,
+                        airfoil=asb.Airfoil("naca4412"),
+                    ),
+                ],
+            )
+        ]
+    )  # fmt: skip
+    aero = asb.VortexLatticeMethod(
+        airplane,
+        asb.OperatingPoint(velocity=velocity, alpha=onp.linspace(-4, 8, 25)),
+        spanwise_resolution=8,
+        chordwise_resolution=4,
+        include_profile_drag=True,
+    ).run()
+    assert onp.min(aero["CD"]) == pytest.approx(0.0083, rel=0.15)
+    assert onp.max(aero["CL"] / aero["CD"]) == pytest.approx(31.6, rel=0.1)
+
+
+def test_profile_drag_gradient_and_derivatives():
+    """Compare automatic differentiation, finite differences, and `CDa`."""
+
+    def analyze(alpha, chord=1.0):
+        airplane = _airplane_with_tail()
+        airplane.wings[0].xsecs[0].chord = chord
+        return asb.VortexLatticeMethod(
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha=alpha),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+            include_profile_drag=True,
+        )
+
+    opti = asb.Opti()
+    alpha, chord = opti.parameter(value=6), opti.parameter(value=1.0)
+    drag = analyze(alpha, chord).run()["D"]
+    by_alpha = opti.debug.value(cas.jacobian(drag, alpha))
+    by_chord = opti.debug.value(cas.jacobian(drag, chord))
+
+    def difference(f, x, step):
+        return (f(x + step) - f(x - step)) / (2 * step)
+
+    assert by_alpha == pytest.approx(
+        difference(lambda a: analyze(a).run()["D"], 6, 1e-3), rel=1e-5
+    )
+    assert by_chord == pytest.approx(
+        difference(lambda c: analyze(6, c).run()["D"], 1, 1e-4), rel=1e-5
+    )
+    aero = analyze(6).run_with_stability_derivatives(
+        beta=False, p=False, q=False, r=False
+    )
+    assert aero["CDa"] == pytest.approx(
+        difference(lambda a: analyze(a).run()["CD"], 6, 1e-3) * np.degrees(1), rel=1e-3
+    )
+
+
+def test_profile_drag_warns_at_stall():
+    with pytest.warns(UserWarning, match="stalled"):
+        asb.VortexLatticeMethod(
+            _control_surface_airplane([]),
+            asb.OperatingPoint(velocity=20, alpha=20),
+            spanwise_resolution=4,
+            chordwise_resolution=2,
+            include_profile_drag=True,
+        ).run()
+
+
 def test_run_with_stability_derivatives_zero_division_guard():
     """
     If a (degenerate) configuration produces exactly-zero CLa or CYb, the neutral-point computations in

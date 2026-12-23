@@ -192,8 +192,12 @@ def test_gradients_in_opti(AnalysisClass):
             ),
             op_point=asb.OperatingPoint(velocity=20, alpha=alpha),
             spanwise_resolution=3,
-        ).get_spanwise_loads(axis_x_over_c=0.4)
-        return loads["root_bending_moment"] + 100 * loads["CL"][1] + loads["torque"][0]
+        ).get_spanwise_loads(axis_x_over_c=0.4, include_stall_margin=True)
+        return (
+            loads["root_bending_moment"]
+            + 100 * loads["stall_margin"][1]
+            + loads["torque"][0]
+        )
 
     point = {"alpha": 4, "y_tip": 3}
     opti = asb.Opti()
@@ -225,3 +229,88 @@ def test_errors():
         analysis.get_spanwise_loads(0, side="port")
     with pytest.raises(IndexError):
         analysis.get_spanwise_loads(3)
+
+
+def test_measured_span_loading():
+    """
+    A wing with 45 degrees of sweep, an aspect ratio of 8.02 and a taper ratio of 0.45, at 4.7 degrees.
+
+    Pressure measurements from NACA Report 1208 (W. C. Schneider, 1954), read off Fig. 5(b): the
+    local lift coefficient times the chord, divided by those of the whole wing.
+    """
+    eta = [0.03, 0.10, 0.30, 0.55, 0.75, 0.90, 0.96]
+    measured = [1.075, 1.15, 1.145, 1.07, 0.915, 0.765, 0.58]
+
+    semispan = 8.02 / 2  # The mean chord is 1
+    wing = make_wing(
+        *[
+            ([y - chord / 4, y, 0], chord, 0)
+            for y, chord in [(0, 2 / 1.45), (semispan, 0.9 / 1.45)]
+        ],
+        airfoil=asb.Airfoil("naca0012"),
+    )
+    vlm = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(wings=[wing], s_ref=8.02, c_ref=1, b_ref=8.02),
+        op_point=asb.OperatingPoint(velocity=65, alpha=4.7),
+        spanwise_resolution=16,
+        chordwise_resolution=6,
+    )
+    CL = vlm.run()["CL"]
+    loads = vlm.get_spanwise_loads()
+    loading = np.interp(
+        np.array(eta) * semispan, loads["y"], loads["CL"] * loads["chord"] / CL
+    )
+    assert loading == pytest.approx(measured, rel=0.035)
+
+
+def test_stall_margin():
+    """
+    A rectangular wing stalls first at its root, and a strongly tapered one far outboard. A step in
+    chord, where the quarter-chord line is swept by 81 degrees over a few centimeters, is no exception.
+    """
+
+    def get_loads(*xsecs):
+        return asb.VortexLatticeMethod(
+            airplane=asb.Airplane(
+                wings=[make_wing(*xsecs, airfoil=asb.Airfoil("naca0012"))]
+            ),
+            op_point=asb.OperatingPoint(velocity=60, alpha=8),
+            spanwise_resolution=6,
+            chordwise_resolution=3,
+        ).get_spanwise_loads(include_stall_margin=True)
+
+    rectangular = get_loads(([0, 0, 0], 1, 0), ([0, 4, 0], 1, 0))
+    tapered = get_loads(([0, 0, 0], 1.6, 0), ([0.3, 4, 0], 0.4, 0))
+    stepped = get_loads(
+        ([0, 0, 0], 1, 0), ([0, 2, 0], 1, 0), ([0, 2.02, 0], 0.5, 0), ([0, 4, 0], 0.5, 0)
+    )  # fmt: skip
+
+    assert np.argmin(rectangular["stall_margin"]) == 0
+    assert 0.5 < tapered["y"][np.argmin(tapered["stall_margin"])] / 4 < 0.9
+    for loads in [rectangular, tapered, stepped]:
+        assert loads["stall_margin"] == pytest.approx(loads["CL_max"] - loads["CL"])
+        assert np.all(loads["CL_max"] > 1.1)
+
+    ### Compare with the maximum of a finely resolved polar
+    CLs = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
+        alpha=np.linspace(0, 25, 500),
+        Re=rectangular["Re"][0],
+        mach=60 / asb.Atmosphere().speed_of_sound(),
+        model_size="medium",
+    )["CL"]
+    assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
+
+
+def test_stall_margin_of_a_swept_wing():
+    """The maximum lift is proportional to the cosine of the sweep (Raymer, Eq. 12.15)."""
+    CL_max = [
+        asb.VortexLatticeMethod(
+            airplane=asb.Airplane(
+                wings=[make_wing(([0, 0, 0], 1, 0), ([4 * np.tand(sweep), 4, 0], 1, 0))]
+            ),
+            op_point=asb.OperatingPoint(velocity=20),
+            spanwise_resolution=6,
+        ).get_spanwise_loads(include_stall_margin=True)["CL_max"][3]
+        for sweep in (0, 40)
+    ]
+    assert CL_max[1] == pytest.approx(CL_max[0] * np.cosd(40), rel=0.01)
