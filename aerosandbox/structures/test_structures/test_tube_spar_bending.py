@@ -271,7 +271,8 @@ def test_elastic_modulus_as_optimization_variable():
 )
 def test_free_diameter_and_thickness(length, load, max_stress, min_thickness):
     """
-    The solver used to give up on most of these, unless one gave a good `EI_guess`.
+    The solver used to give up on the small UAV, unless one gave a good `EI_guess`, since the first
+    guess for the diameter was 1 m for a spar of any size.
 
     At the optimum, the wall is as thin as allowed. If the stress alone sizes the spar, its diameter
     follows from M = max_stress * I / ((D + t) / 2) at each point.

@@ -462,8 +462,11 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                     plt.axvline(y_point, color="k", linestyle="--")
                     plt.annotate(
                         eng_string(force, unit="N"),
-                        xy=(y_point, 0.95),
+                        xy=(y_point, 0.98),
                         xycoords=("data", "axes fraction"),
+                        rotation=90,
+                        ha="right",
+                        va="top",
                     )
             plt.ylabel(k)
             plt.xlim(
