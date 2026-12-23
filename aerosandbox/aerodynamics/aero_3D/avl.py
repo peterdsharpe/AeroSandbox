@@ -608,6 +608,14 @@ class AVL(ExplicitAnalysis):
             """
             return "\n".join([line.strip() for line in s.split("\n")])
 
+        def spacing(name: str | float) -> str | float:
+            """
+            Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
+            """
+            return (
+                name if isinstance(name, float) else self.AVL_spacing_parameters[name]
+            )
+
         airplane = self.airplane
 
         avl_file = ""
@@ -635,9 +643,9 @@ class AVL(ExplicitAnalysis):
         for wing in airplane.wings:
             wing_options = self.get_options(wing)
 
-            spacing_line = f"{wing_options['chordwise_resolution']}   {self.AVL_spacing_parameters[wing_options['chordwise_spacing']]}"
+            spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
             if wing_options["wing_level_spanwise_spacing"]:
-                spacing_line += f"   {wing_options['spanwise_resolution']}   {self.AVL_spacing_parameters[wing_options['spanwise_spacing']]}"
+                spacing_line += f"   {wing_options['spanwise_resolution']}   {spacing(wing_options['spanwise_spacing'])}"
 
             avl_file += clean(
                 f"""\
@@ -730,7 +738,7 @@ class AVL(ExplicitAnalysis):
 
                 xsec_def_line = f"{xsec.xyz_le[0]:.8g} {xsec.xyz_le[1]:.8g} {xsec.xyz_le[2]:.8g} {xsec.chord:.8g} {xsec.twist:.8g}"
                 if not wing_options["wing_level_spanwise_spacing"]:
-                    xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {self.AVL_spacing_parameters[xsec_options['spanwise_spacing']]}"
+                    xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {spacing(xsec_options['spanwise_spacing'])}"
 
                 if xsec_options["cl_alpha_factor"] is None:
                     claf_line = f"{1 + 0.77 * xsec.airfoil.max_thickness()}  # Computed using rule from avl_doc.txt"
@@ -784,7 +792,7 @@ class AVL(ExplicitAnalysis):
             #{"=" * 50}
             BODY
             {fuse.name}
-            {fuse_options["panel_resolution"]} {self.AVL_spacing_parameters[fuse_options["panel_spacing"]]}
+            {fuse_options["panel_resolution"]} {spacing(fuse_options["panel_spacing"])}
             
             BFIL
             {fuse_filepath.name}

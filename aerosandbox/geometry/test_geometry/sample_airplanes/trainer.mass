@@ -1,0 +1,14 @@
+# Mass breakdown of trainer.avl
+Lunit = 0.0254 m
+Munit = 0.001  kg
+Tunit = 1.0    s
+g   = 9.81
+rho = 1.225
+
+#  mass    x     y     z     Ixx   Iyy   Izz   Ixy
+*   1.0   1.0   1.0   1.0
+   400.0   4.0   0.0   2.0  6e4   2e3   6e4          ! wing
+    60.0  32.0   0.0   2.0  2e3   1e3   3e3          ! tail
+*   2.0
++   0.0   0.5
+   150.0  -5.5   0.0   0.0                           ! battery, twice
