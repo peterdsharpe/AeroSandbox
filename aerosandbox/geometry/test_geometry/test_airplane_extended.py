@@ -542,6 +542,31 @@ def test_draw_includes_propulsors_and_colors(pyplot):
     assert ax.get_xlim()[0] == pytest.approx(-0.8)
 
 
+@pytest.mark.parametrize(
+    "color", [np.array([1.0, 0, 0]), (1.0, 0, 0), (1.0, 0, 0, 0.5), "r", "#ff0000"]
+)
+def test_draw_with_every_kind_of_color(pyplot, color):
+    """
+    Colors may have any format that Matplotlib recognizes, including arrays, in all components.
+    """
+    airplane = make_airplane_with_rotors(color=color)
+    airplane.fuselages = [
+        Fuselage(
+            xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)],
+            color=color,
+        )
+    ]
+    for propulsor in airplane.propulsors:
+        propulsor.color = color
+
+    ax = airplane.draw(backend="matplotlib", show=False)
+    for collection in ax.collections:
+        colors = collection.get_facecolor()
+        assert np.all(colors[:, 0] > 0) and np.all(colors[:, 1:3] == 0)
+    airplane.draw_three_view(show=False)
+    airplane.draw_wireframe(show=False)
+
+
 def test_draw_airplane_without_wings_and_fuselages(pyplot):
     """
     Airplanes with only propulsors can be drawn.

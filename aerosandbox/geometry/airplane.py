@@ -337,10 +337,15 @@ class Airplane(AeroSandboxObject):
                 ax.yaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.zaxis.pane.set_alpha(set_background_pane_alpha)
 
+            def get_color(component, default: str):
+                # (Objects from old files may not have this attribute.)
+                color = getattr(component, "color", None)
+                return default if color is None else color
+
             points, faces = mesh_utils.stack_meshes(*meshes)
             if len(faces) > 0:
                 face_colors = [
-                    getattr(component, "color", None) or "lightgray"
+                    get_color(component, default="lightgray")
                     for component, (_, component_faces) in zip(
                         [*airplane.wings, *airplane.fuselages], meshes
                     )
@@ -372,7 +377,7 @@ class Airplane(AeroSandboxObject):
                 ax.add_collection(
                     Poly3DCollection(
                         polygons,
-                        facecolors=getattr(prop, "color", None) or "darkgray",
+                        facecolors=get_color(prop, default="darkgray"),
                         edgecolors=(0, 0, 0, 0.2),
                         linewidths=0.5,
                         alpha=0.35,
@@ -989,7 +994,8 @@ class Airplane(AeroSandboxObject):
             this value, to avoid degenerate (point-like) cross-sections.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines.
+            and lower splines. If False, the solids have the right shape, but the volume and
+            mass properties that OpenCASCADE computes for wings are 20% to 25% too low.
 
         Returns
         -------
@@ -1144,7 +1150,8 @@ class Airplane(AeroSandboxObject):
             software that can arise from extremely thin (i.e., <1e-6 meters) trailing edges.
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
-            and lower splines.
+            and lower splines. If False, the solids have the right shape, but the volume and
+            mass properties that OpenCASCADE computes for wings are 20% to 25% too low.
 
         Returns
         -------
