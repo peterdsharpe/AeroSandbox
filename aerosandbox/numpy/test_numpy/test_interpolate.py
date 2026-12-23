@@ -172,6 +172,24 @@ def test_interpn_bspline_casadi():
     assert value == pytest.approx(func(*point))
 
 
+def test_interpn_bspline_matches_casadi():
+    """The splines are fitted by SciPy, since CasADi needs minutes for a large table. Both
+    must give the same spline, on an uneven grid with a different length for each axis."""
+    x = np.array([0.0, 1.0, 1.5, 3.0])
+    y = np.array([-2.0, -1.0, 1.0, 1.5, 2.0])
+    z = np.linspace(0, 1, 6) ** 2
+    values = np.random.default_rng(0).normal(size=(4, 5, 6))
+    xi = np.random.default_rng(1).uniform(size=(20, 3)) * [3, 4, 1] - [0, 2, 0]
+    reference = cas.interpolant("f", "bspline", [x, y, z], values.ravel(order="F"))
+
+    assert np.interpn((x, y, z), values, xi, method="bspline") == pytest.approx(
+        reference(xi.T).full()[0], rel=1e-9, abs=1e-9
+    )
+
+    with pytest.raises(ValueError, match="4 points"):
+        np.interpn((x[:3], y, z), values[:3], xi, method="bspline", bounds_error=False)
+
+
 def test_interpn_bspline_all_zero_values_shape():
     """The all-zeros-`values` workaround for the CasADi bspline bug should
     return the same shape as a nonzero table would (regression test: it used

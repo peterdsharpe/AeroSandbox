@@ -138,14 +138,29 @@ def _get_interpolator(
 ) -> _cas.Function:
     """Build a CasADi interpolant, or return the one that was built before for the same data.
 
-    Fitting a B-spline takes seconds for a large table, but evaluating it takes microseconds.
-    The data (float64) are given as bytes, which can be compared.
+    The data (float64, with the values in Fortran order) are given as bytes, since those
+    can be compared.
     """
-    return _cas.interpolant(
-        "Interpolator",
-        method,
-        [_onp.frombuffer(axis) for axis in points],
-        _onp.frombuffer(values),
+    points = [_onp.frombuffer(axis) for axis in points]
+    values = _onp.frombuffer(values)
+
+    if method == "linear":
+        return _cas.interpolant("Interpolator", method, points, values)
+
+    if _onp.min([len(axis) for axis in points]) < 4:
+        raise ValueError("A B-spline needs at least 4 points along each axis.")
+
+    ### CasADi can fit B-splines, too, but it takes seconds for a table where SciPy takes
+    ### milliseconds. The splines are the same: cubic, with not-a-knot end conditions.
+    coefficients = values.reshape([len(axis) for axis in points], order="F")
+    knots = []
+    for i, axis in enumerate(points):
+        spline = _interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
+        knots.append(spline.t)
+        coefficients = _onp.moveaxis(spline.c, 0, i)
+
+    return _cas.Function.bspline(
+        "Interpolator", knots, coefficients.ravel(order="F"), [3] * len(points), 1
     )
 
 
