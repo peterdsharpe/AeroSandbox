@@ -730,6 +730,69 @@ class AeroBuildup(ExplicitAnalysis):
 
         return _float_results(run_base)
 
+    def _end_plate_factor_of_fuselages(self, wing: Wing) -> float | np.ndarray:
+        """
+        Compute the factor by which the fuselages raise the effective aspect ratio of a wing on one side, such as a fin.
+
+        A fuselage acts on a fin as an end plate, and speeds up the crossflow around the fin's root. A fin with a height
+        `s` above the axis of a cylinder with radius `R` lifts more than the same fin in isolation, by the factor::
+
+            1 + 6 * (R / s) + (R / s)^2
+
+        This is exact for slender shapes, where the lift is proportional to the aspect ratio. So, the factor is applied
+        to the aspect ratio here, which gives a smaller gain for fins with larger aspect ratios. It follows from the
+        apparent mass in crossflow of a circle (radius R) with a line that extends to s: the Joukowski transformation
+        turns this into a plate with a length of `(s + R)^2 / s`, and the apparent mass of the circle is subtracted, as
+        the lift of the fuselage itself is computed separately. For the method, see Bryson, "Stability Derivatives for a
+        Slender Missile with Application to a Wing-Body-Vertical-Tail Configuration", J. Aeronautical Sciences, 1953; and
+        Nielsen, "Missile Aerodynamics", 1960, Ch. 10.
+
+        The effect fades out for a root (the first cross-section) that does not touch the fuselage. At a gap of one
+        fuselage radius, it is gone.
+        """
+        root = wing._compute_xyz_of_WingXSec(0, x_nondim=0.5, z_nondim=0)
+        tip = wing._compute_xyz_of_WingXSec(-1, x_nondim=0.5, z_nondim=0)
+
+        factor = 1.0
+        for fuselage in self.airplane.fuselages:
+            # Interpolate the center (y, z) and the size of the fuselage at the root of the fin
+            sections = [
+                [xsec.xyz_c[1], xsec.xyz_c[2], xsec.width, xsec.height]
+                for xsec in fuselage.xsecs
+            ]
+            y, z, width, height = sections[0]
+            for i, (xsec_a, xsec_b) in enumerate(
+                zip(fuselage.xsecs[:-1], fuselage.xsecs[1:])
+            ):
+                fraction = np.clip(
+                    (root[0] - xsec_a.xyz_c[0])
+                    / (xsec_b.xyz_c[0] - xsec_a.xyz_c[0] + 1e-100),
+                    0,
+                    1,
+                )
+                y, z, width, height = [
+                    value + fraction * (b - a)
+                    for value, a, b in zip(
+                        (y, z, width, height), sections[i], sections[i + 1]
+                    )
+                ]
+
+            # The radius is the extent of the fuselage in the direction of the tip
+            tip_distance = ((tip[1] - y) ** 2 + (tip[2] - z) ** 2 + 1e-100) ** 0.5
+            radius = (
+                (width / 2 * (tip[1] - y)) ** 2
+                + (height / 2 * (tip[2] - z)) ** 2
+                + 1e-100
+            ) ** 0.5 / tip_distance
+
+            root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-100) ** 0.5
+            gap_ratio = np.clip((root_distance - radius) / (radius + 1e-100), 0, 1)
+            attachment = (1 - gap_ratio**2) ** 2
+            ratio = np.minimum(radius / tip_distance, 1)
+            factor = factor + attachment * (6 * ratio + ratio**2)
+
+        return factor
+
     def wing_aerodynamics(
         self,
         wing: Wing,
@@ -813,7 +876,9 @@ class AeroBuildup(ExplicitAnalysis):
             )
 
         else:
-            span_effective = half_span
+            span_effective = (
+                half_span * self._end_plate_factor_of_fuselages(wing) ** 0.5
+            )
             area_effective = half_area
 
         AR_effective = span_effective**2 / area_effective

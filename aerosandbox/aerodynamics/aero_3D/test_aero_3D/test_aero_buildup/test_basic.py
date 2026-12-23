@@ -369,6 +369,63 @@ def test_wave_drag_and_analysis_confidence():
         assert (aero["analysis_confidence"] > 0.9) == (alpha < 10)
 
 
+def make_fin_on_fuselage(gap=0, radius=0.5, x=9):
+    """Make a cylindrical fuselage, and a fin with a height of 2 m and a chord of 1 m on top of it."""
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[x, 0, radius + gap + z],
+                        chord=1,
+                        airfoil=asb.Airfoil("naca0012"),
+                    )
+                    for z in (0, 2)
+                ]
+            )
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius) for x in (0, 12)
+                ]
+            )
+        ],
+        s_ref=1,
+        b_ref=1,
+        c_ref=1,
+    )
+
+
+def get_side_force_of_fin(airplane):
+    op_point = asb.OperatingPoint(velocity=50, beta=3)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    return -aero["wing_aero_components"][0].Y
+
+
+def test_fuselage_as_end_plate_of_a_fin():
+    """
+    The end-plate factor is known exactly in three limits of slender-body theory: no fuselage (1); a wall (8 = 2 for
+    twice the span, * 2 for the reflected force, * 2 for the speed of the flow around the cylinder); and a cylinder
+    whose radius is 20% of the height of the fin's tip above its axis, for which a numerical solution of the flow around
+    the cross-section (by boundary elements) gives 2.241.
+    """
+
+    def factor(airplane):
+        return asb.AeroBuildup(
+            airplane, asb.OperatingPoint()
+        )._end_plate_factor_of_fuselages(airplane.wings[0])
+
+    assert factor(make_fin_on_fuselage(radius=1e-6)) == pytest.approx(1, abs=1e-4)
+    assert factor(make_fin_on_fuselage(radius=1e6)) == pytest.approx(8, rel=1e-4)
+    assert factor(make_fin_on_fuselage()) == pytest.approx(2.241, rel=1e-3)
+    assert factor(make_fin_on_fuselage(gap=0.5)) == pytest.approx(1)  # One radius away
+
+    on_fuselage = get_side_force_of_fin(make_fin_on_fuselage())
+    alone = get_side_force_of_fin(make_fin_on_fuselage(gap=10))
+    assert 1.3 < on_fuselage / alone < factor(make_fin_on_fuselage())
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
