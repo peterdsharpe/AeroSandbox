@@ -1,0 +1,496 @@
+import casadi as cas
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.tools import units as u
+
+
+def eigenvalue(mode):
+    return mode["eigenvalue_real"] + 1j * mode["eigenvalue_imag"]
+
+
+def make_random_airplanes(N, seed=0):
+    """
+    Make the arguments of `get_modes()` for N random airplanes, from model airplanes to airliners.
+
+    Many are unstable: some have too little tail volume, others an extreme dihedral effect.
+    """
+    rng = onp.random.default_rng(seed)
+
+    def uniform(low, high):
+        return rng.uniform(low, high, N)
+
+    b = np.exp(uniform(-0.7, 4))
+    AR = uniform(3, 25)
+    S = b**2 / AR
+    CL = uniform(0.1, 1.6)
+    CLa = 2 * np.pi * AR / (AR + 2.4)
+    op_point = asb.OperatingPoint(
+        velocity=np.exp(uniform(1.8, 5.5)), alpha=uniform(-3, 12)
+    )
+    mass = CL * op_point.dynamic_pressure() * S / 9.81
+    Ixx = mass * (uniform(0.08, 0.2) * b) ** 2
+    Iyy = mass * (uniform(0.2, 1) * b / AR**0.5) ** 2
+    Izz = 0.95 * (Ixx + Iyy)
+
+    return dict(
+        airplane=asb.Airplane(s_ref=S, c_ref=S / b, b_ref=b, wings=[]),
+        op_point=op_point,
+        mass_props=asb.MassProperties(
+            mass=mass,
+            Ixx=Ixx,
+            Iyy=Iyy,
+            Izz=Izz,
+            Ixz=uniform(-0.1, 0.1) * (Ixx * Izz) ** 0.5,
+        ),
+        aero=dict(
+            CL=CL,
+            CD=0.02 + CL**2 / (np.pi * AR) + uniform(0, 0.03),
+            CLa=CLa,
+            CDa=2 * CL * CLa / (np.pi * AR),
+            Cma=CLa * uniform(-0.6, 0.15),
+            CLq=uniform(0, 12),
+            Cmq=uniform(-30, -3),
+            CYb=uniform(-1, -0.1),
+            Clb=uniform(-0.25, 0.02),
+            Cnb=uniform(-0.1, 0.15),
+            CYp=uniform(-0.2, 0.2),
+            Clp=uniform(-0.65, -0.3),
+            Cnp=CL * uniform(-0.2, 0),
+            CYr=uniform(0, 0.5),
+            Clr=CL / 4 + uniform(0, 0.1),
+            Cnr=uniform(-0.3, -0.02),
+        ),
+    )
+
+
+def test_modes_are_the_eigenvalues_of_random_airplanes():
+    """
+    For 20,000 random airplanes, checks the modes against `np.linalg.eigvals()`, and checks that
+    each mode has the right name.
+    """
+    N = 20000
+    inputs = make_random_airplanes(N)
+    modes = {name: eigenvalue(m) for name, m in asb.get_modes(**inputs).items()}
+    dynamics = asb.get_linearized_dynamics(**inputs)
+
+    longitudinal = onp.linalg.eigvals(dynamics["A_longitudinal"])
+    lateral = onp.linalg.eigvals(dynamics["A_lateral"])
+
+    ### Each mode is an eigenvalue
+    for name, value in modes.items():
+        exact = longitudinal if name in ("phugoid", "short_period") else lateral
+        error = np.abs(value[:, None] - exact) / np.abs(exact)
+        assert error.min(axis=1).max() < 1e-6, name
+
+    ### Each mode has the right name
+    def is_same(x, y):
+        return np.abs(x - y) <= 1e-6 * np.abs(y)
+
+    # The other member of a mode's pair: the conjugate, or (if real) one of the others.
+    sizes = onp.sort(np.abs(longitudinal), axis=1)
+    oscillates = {name: value.imag > 0 for name, value in modes.items()}
+    assert np.all(
+        (is_same(np.abs(modes["short_period"]), sizes[:, 3]))
+        | ~oscillates["short_period"]
+    )
+    assert np.all(
+        np.abs(modes["phugoid"])[oscillates["phugoid"]]
+        <= sizes[:, 2][oscillates["phugoid"]] * (1 + 1e-6)
+    )
+
+    n_real = np.sum(onp.isreal(lateral), axis=1)
+    sizes = onp.sort(np.abs(lateral), axis=1)
+    real_sizes = onp.sort(
+        onp.where(onp.isreal(lateral), np.abs(lateral), onp.inf), axis=1
+    )
+    usual, merged, overdamped = n_real == 2, n_real == 0, n_real == 4
+    assert min(usual.sum(), merged.sum(), overdamped.sum()) > 100
+
+    assert np.all(oscillates["dutch_roll"][usual | merged])
+    assert np.all(is_same(np.abs(modes["spiral"]), real_sizes[:, 0])[usual])
+    assert np.all(is_same(np.abs(modes["roll_subsidence"]), real_sizes[:, 1])[usual])
+
+    assert np.all(is_same(np.abs(modes["dutch_roll"]), sizes[:, 3])[merged])
+    assert np.all(is_same(modes["roll_subsidence"], modes["spiral"])[merged])
+
+    assert np.all(is_same(np.abs(modes["spiral"]), sizes[:, 0])[overdamped])
+    assert not np.any(
+        is_same(modes["roll_subsidence"], modes["dutch_roll"])[overdamped]
+    )
+
+    ### A vectorized call gives the same as scalar ones
+    i = 7
+    scalar_inputs = dict(
+        airplane=asb.Airplane(
+            **{
+                k: getattr(inputs["airplane"], k)[i]
+                for k in ("s_ref", "c_ref", "b_ref")
+            },
+            wings=[],
+        ),
+        op_point=inputs["op_point"][i],
+        mass_props=inputs["mass_props"][i],
+        aero={k: v[i] for k, v in inputs["aero"].items()},
+    )
+    for name, mode in asb.get_modes(**scalar_inputs).items():
+        assert eigenvalue(mode) == pytest.approx(modes[name][i])
+    assert asb.get_linearized_dynamics(**scalar_inputs)["A_lateral"] == pytest.approx(
+        dynamics["A_lateral"][i]
+    )
+
+
+def test_equations_of_motion():
+    """
+    Checks the matrices, including their axes and signs, against finite differences of the
+    nonlinear equations of motion, for an aerodynamic model that has all of the derivatives.
+    """
+    alpha_trim = 10.0  # Large, so that body and stability axes differ
+    V = 40.0
+    airplane = asb.Airplane(s_ref=16.0, c_ref=1.5, b_ref=11.0, wings=[])
+    op_point = asb.OperatingPoint(velocity=V, alpha=alpha_trim)
+    aero = dict(CL=1.2, CD=0.12, CLa=4.8, CDa=0.7, CLq=5.0, CDq=0.3, CLu=0.2, CDu=0.05)
+    aero |= dict(Cma=-0.8, Cmq=-14.0, Cmu=0.06)
+    aero |= dict(CYb=-0.4, Clb=-0.12, Cnb=0.07, CYp=-0.15, Clp=-0.5, Cnp=-0.09)
+    aero |= dict(CYr=0.25, Clr=0.27, Cnr=-0.13)
+    QS = op_point.dynamic_pressure() * airplane.s_ref
+    mass_props = asb.MassProperties(
+        mass=aero["CL"] * QS / 9.81, Ixx=1300, Iyy=1900, Izz=2700, Ixz=-250
+    )
+    states = ["u_b", "w_b", "q", "theta", "v_b", "p", "r", "phi"]
+    trim = dict(u_b=V * np.cosd(alpha_trim), w_b=V * np.sind(alpha_trim))
+    trim |= dict(theta=np.radians(alpha_trim), v_b=0, p=0, q=0, r=0, phi=0)
+
+    def state_derivatives(**state):
+        dynamics = asb.DynamicsRigidBody3DBodyEuler(mass_props=mass_props, **state)
+        op = dynamics.op_point
+        x = dict(
+            a=np.radians(op.alpha - alpha_trim),
+            b=np.radians(op.beta),
+            p=op.p * airplane.b_ref / (2 * V),
+            q=op.q * airplane.c_ref / (2 * V),
+            r=op.r * airplane.b_ref / (2 * V),
+            u=op.velocity / V - 1,
+        )
+        CL, CD, CY, Cl, Cm, Cn = [
+            aero.get(c, 0) + sum(aero.get(c + k, 0) * x_k for k, x_k in x.items())
+            for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+        ]
+        QS = op.dynamic_pressure() * airplane.s_ref
+        dynamics.add_force(-CD * QS, CY * QS, -CL * QS, axes="wind")
+        thrust = aero["CD"] * 0.5 * 1.225 * V**2 * airplane.s_ref
+        dynamics.add_force(
+            thrust * np.cosd(alpha_trim), 0, thrust * np.sind(alpha_trim), axes="body"
+        )
+        b, c = airplane.b_ref, airplane.c_ref
+        dynamics.add_moment(Cl * QS * b, Cm * QS * c, Cn * QS * b, axes="body")
+        dynamics.add_gravity_force()
+        derivatives = dynamics.state_derivatives()
+        return np.array([derivatives[k] for k in states])
+
+    h = 1e-3  # The dynamics class rounds smaller angles to zero
+    A_body = np.stack(
+        [
+            (
+                state_derivatives(**(trim | {k: trim[k] + h}))
+                - state_derivatives(**(trim | {k: trim[k] - h}))
+            )
+            / (2 * h)
+            for k in states
+        ],
+        axis=1,
+    )
+
+    # Transform from body to stability axes: rotate (u, w) and (p, r). The bank angle about the
+    # flight path is cos(alpha) times the one about the body's x-axis.
+    c, s = np.cosd(alpha_trim), np.sind(alpha_trim)
+    T = np.eye(8)
+    T[0, 0], T[0, 1], T[1, 0], T[1, 1] = c, s, -s, c
+    T[5, 5], T[5, 6], T[6, 5], T[6, 6] = c, s, -s, c
+    T[7, 7] = c
+    A = T @ A_body @ np.linalg.inv(T)
+
+    dynamics = asb.get_linearized_dynamics(airplane, op_point, mass_props, aero)
+    assert dynamics["A_longitudinal"] == pytest.approx(A[:4, :4], abs=1e-4, rel=1e-4)
+    assert dynamics["A_lateral"] == pytest.approx(A[4:, 4:], abs=1e-4, rel=1e-4)
+    assert np.all(np.abs(A[:4, 4:]) < 1e-6) and np.all(np.abs(A[4:, :4]) < 1e-6)
+
+
+slug_ft2 = u.slug * u.foot**2
+
+
+@pytest.mark.parametrize(
+    "velocity, q, mach, alpha, aero, Cm, published",
+    [
+        (  # Table IX-1 (landing), and flight condition 1 of Tables IX-3, IX-5, IX-9
+            221 * u.foot,
+            58.1 * u.lbf / u.foot**2,
+            0.198,
+            8.5,
+            dict(CL=1.76, CD=0.263, CLa=5.67, CDa=1.13, Cma=-1.45, CLadot=-6.7)
+            | dict(Cmadot=-3.3, CLq=5.65, Cmq=-21.4, CLu=-1.1, Cmu=0.36)
+            | dict(CYb=-1.08, Clb=-0.281, Cnb=0.184, Clp=-0.502, Cnp=-0.222)
+            | dict(CYr=0, Clr=0.195, Cnr=-0.36),
+            -0.096,
+            dict(
+                phugoid=(0.152, 0.0417),
+                short_period=(0.771, 0.616),
+                dutch_roll=(0.735, 0.0878),
+                roll_subsidence=(1.11, 1),
+                spiral=(0.0427, 1),
+            ),
+        ),
+        (  # Table IX-2 (power approach), and flight condition 2 of the others
+            278 * u.foot,
+            92.2 * u.lbf / u.foot**2,
+            0.249,
+            5.7,
+            dict(CL=1.11, CD=0.102, CLa=5.70, CDa=0.66, Cma=-1.26, CLadot=-6.7)
+            | dict(Cmadot=-3.2, CLq=5.4, Cmq=-20.8, CLu=-0.81, Cmu=0.27)
+            | dict(CYb=-0.96, Clb=-0.221, Cnb=0.150, Clp=-0.45, Cnp=-0.121)
+            | dict(CYr=0, Clr=0.101, Cnr=-0.30),
+            -0.037,
+            dict(
+                phugoid=(0.127, 0.0228),
+                short_period=(0.910, 0.629),
+                dutch_roll=(0.746, 0.107),
+                roll_subsidence=(1.23, 1),
+                spiral=(0.0465, 1),
+            ),
+        ),
+    ],
+)
+def test_modes_of_boeing_747(velocity, q, mach, alpha, aero, Cm, published):
+    """
+    Checks natural frequencies and damping ratios against Heffley and Jewell, "Aircraft Handling
+    Qualities Data", NASA CR-2144, 1972, Section IX. All agree within 1%.
+
+    The report gives derivatives in stability axes, and inertias in body axes. The coefficient of
+    the thrust moment is not printed; it is the one that explains the report's dimensional M_u
+    (https://github.com/GMCavalheri/flight-dynamics-from-scratch, validation report, Section 2).
+    """
+    aero = dict(aero)
+    aero["CLu"] *= mach  # The report gives derivatives with respect to the Mach number
+    aero["Cmu"] = aero["Cmu"] * mach + 2 * Cm
+    aero["CYb"] += aero["CD"]  # From stability axes to wind axes
+
+    ca, sa = np.cosd(alpha), np.sind(alpha)
+    Ixx, Izz, Ixz = 1.42e7 * slug_ft2, 4.54e7 * slug_ft2, -870050 * slug_ft2
+    modes = asb.get_modes(
+        airplane=asb.Airplane(
+            s_ref=5500 * u.foot**2,
+            c_ref=27.31 * u.foot,
+            b_ref=195.68 * u.foot,
+            wings=[],
+        ),
+        op_point=asb.OperatingPoint(
+            atmosphere=ConstantDensity(2 * q / velocity**2), velocity=velocity
+        ),
+        mass_props=asb.MassProperties(
+            mass=564032 * u.lbm,
+            Ixx=Ixx * ca**2 + Izz * sa**2 + 2 * Ixz * ca * sa,
+            Iyy=3.23e7 * slug_ft2,
+            Izz=Ixx * sa**2 + Izz * ca**2 - 2 * Ixz * ca * sa,
+            Ixz=(Izz - Ixx) * ca * sa + Ixz * (ca**2 - sa**2),
+        ),
+        aero=aero,
+    )
+    for name, (frequency, damping_ratio) in published.items():
+        assert np.abs(eigenvalue(modes[name])) == pytest.approx(frequency, rel=0.01)
+        assert modes[name]["damping_ratio"] == pytest.approx(damping_ratio, rel=0.01)
+
+
+class ConstantDensity(asb.Atmosphere):
+    def __init__(self, density):
+        super().__init__(altitude=0)
+        self._density = density
+
+    def density(self):
+        return self._density
+
+
+def test_modes_of_navion():
+    """
+    Checks natural frequencies and damping ratios against Teper, "Aircraft Stability and Control
+    Data", STI TR-176-1, 1969 (NASA CR-96008), Section X, within 1%.
+
+    The report prints a wing area of 180 ft^2, but its dimensional derivatives and its modes
+    belong to an area of 184 ft^2. (With 180 ft^2, the errors are below 2.3%.)
+    """
+    modes = asb.get_modes(
+        airplane=asb.Airplane(
+            s_ref=184 * u.foot**2, c_ref=5.7 * u.foot, b_ref=33.4 * u.foot, wings=[]
+        ),
+        op_point=asb.OperatingPoint(
+            atmosphere=ConstantDensity(0.002378 * u.slug / u.foot**3),
+            velocity=176 * u.foot,
+        ),
+        mass_props=asb.MassProperties(
+            mass=2750 * u.lbm,
+            Ixx=1048 * slug_ft2,
+            Iyy=3000 * slug_ft2,
+            Izz=3530 * slug_ft2,
+        ),
+        aero=dict(CL=0.41, CD=0.05, CLa=4.44, CDa=0.33, Cma=-0.683)
+        | dict(Cmadot=-4.36, Cmq=-9.96, CYb=-0.564 + 0.05, Clb=-0.074, Cnb=0.0701)
+        | dict(Clp=-0.410, Cnp=-0.0575, CYr=0, Clr=0.107, Cnr=-0.125),
+    )
+    for name, frequency, damping_ratio in [
+        ("phugoid", 0.2137, 0.0801),
+        ("short_period", 3.6083, 0.6957),
+        ("dutch_roll", 2.385, 0.204),
+        ("roll_subsidence", 8.435, 1),
+        ("spiral", 0.00876, 1),
+    ]:
+        assert np.abs(eigenvalue(modes[name])) == pytest.approx(frequency, rel=0.01)
+        assert modes[name]["damping_ratio"] == pytest.approx(damping_ratio, rel=0.01)
+
+
+def test_modes_against_AVL():
+    """
+    Checks the modes of a glider with a span of 2 m against the eigenvalues from AVL 3.40, with
+    AVL's own derivatives. They agree within 1%.
+
+    The glider flies at 90 m/s with 100 times its real mass, since AVL adds the mass of the air
+    around the wings, which get_modes() does not. For the real glider (9 m/s, 0.84 kg), this
+    changes the roll subsidence from -23.2 to -20.0 1/s, and the short period from
+    -14.8 + 7.2j to -13.6 + 6.7j.
+    """
+    aero = {
+        "Cl'": 0
+    }  # Shows that the derivatives are from AVL, i.e., in stability axes
+    aero |= dict(CL=0.46919, CD=0.00691, CLa=5.772007, CDa=0.165585, CLq=8.594378)
+    aero |= dict(Cma=-0.667453, Cmq=-16.820555, CYb=-0.186489, Clb=-0.103873)
+    aero |= dict(Cnb=0.044066, CYp=-0.10718, Clp=-0.592047, Cnp=-0.039873)
+    aero |= dict(CYr=0.141222, Clr=0.123595, Cnr=-0.042814)
+    modes = asb.get_modes(
+        airplane=asb.Airplane(
+            s_ref=0.35300640, c_ref=0.18025361, b_ref=2.0066695, wings=[]
+        ),
+        op_point=asb.OperatingPoint(velocity=90, alpha=1.30639341),
+        mass_props=asb.MassProperties(
+            mass=83.762226, Ixx=9.766455, Iyy=3.1372352, Izz=12.727484, Ixz=-0.26821548
+        ),
+        aero=aero,
+    )
+    for name, value in dict(
+        phugoid=-0.00130588 + 0.151772j,
+        short_period=-1.51773 + 8.17781j,
+        roll_subsidence=-2.88403,
+        dutch_roll=0.168208 + 3.60375j,
+        spiral=0.00321013,
+    ).items():
+        assert abs(eigenvalue(modes[name]) - value) < 0.01 * abs(value), name
+
+
+required_keys = "CL CD Cma Cmq CYb CYr Clb Clp Clr Cnb Cnr".split()
+
+
+def test_modes_with_only_the_required_derivatives():
+    """
+    With only the keys that get_modes() needed before version 4.3, all modes still have the right
+    type, and the well-damped ones are close to those with all derivatives.
+    """
+    inputs = make_random_airplanes(1000, seed=1)
+    aero = inputs["aero"]
+    is_conventional = (aero["Cma"] < -0.05 * aero["CLa"]) & (aero["Cnb"] > 0.04)
+    exact = asb.get_modes(**inputs)
+    inputs["aero"] = {k: aero[k] for k in required_keys}
+    approximate = asb.get_modes(**inputs)
+
+    for name in ("short_period", "roll_subsidence", "dutch_roll"):
+        x, y = eigenvalue(approximate[name]), eigenvalue(exact[name])
+        error = (np.abs(x - y) / np.abs(y))[is_conventional]
+        assert onp.median(error) < 0.12, name
+
+
+def test_modes_are_differentiable():
+    """
+    Compares CasADi's gradients with finite differences, for 500 random airplanes.
+    """
+    inputs = make_random_airplanes(500, seed=2)
+    aero = inputs["aero"]
+    names = list(aero)
+    x = cas.MX.sym("x", len(names) + 1)
+    geometry = cas.MX.sym("geometry", 9)
+
+    def stack_modes(modes):
+        return [
+            mode[k]
+            for mode in modes.values()
+            for k in ("eigenvalue_real", "eigenvalue_imag", "damping_ratio")
+        ]
+
+    f = cas.Function(
+        "f",
+        [x, geometry],
+        [
+            cas.vertcat(
+                *stack_modes(
+                    asb.get_modes(
+                        airplane=asb.Airplane(
+                            s_ref=geometry[0],
+                            c_ref=geometry[1],
+                            b_ref=geometry[2],
+                            wings=[],
+                        ),
+                        op_point=asb.OperatingPoint(velocity=x[-1], alpha=geometry[3]),
+                        mass_props=asb.MassProperties(
+                            mass=geometry[4],
+                            Ixx=geometry[5],
+                            Iyy=geometry[6],
+                            Izz=geometry[7],
+                            Ixz=geometry[8],
+                        ),
+                        aero={k: x[i] for i, k in enumerate(names)},
+                    )
+                )
+            )
+        ],
+    )
+    airplane, op_point, mass = [
+        inputs[k] for k in ("airplane", "op_point", "mass_props")
+    ]
+    x_values = np.stack([*aero.values(), op_point.velocity])
+    geometry_values = np.stack(
+        [airplane.s_ref, airplane.c_ref, airplane.b_ref, op_point.alpha]
+        + [getattr(mass, k) for k in ("mass", "Ixx", "Iyy", "Izz", "Ixz")]
+    )
+    values = onp.array(f(x_values, geometry_values))
+    assert values == pytest.approx(np.stack(stack_modes(asb.get_modes(**inputs))))
+
+    direction = cas.MX.sym("direction", x.shape[0])
+    derivative = cas.Function(
+        "df", [x, geometry, direction], [cas.jtimes(f(x, geometry), x, direction)]
+    )
+    rng = onp.random.default_rng(0)
+    directions = rng.normal(size=x_values.shape) * (np.abs(x_values) + 0.01)
+    h = 1e-6
+    finite_difference = (
+        onp.array(f(x_values + h * directions, geometry_values))
+        - onp.array(f(x_values - h * directions, geometry_values))
+    ) / (2 * h)
+    exact = onp.array(derivative(x_values, geometry_values, directions))
+    assert np.all(np.isfinite(exact))
+    scale = np.abs(finite_difference) + np.abs(values) + 1e-3
+    assert np.max(np.abs(exact - finite_difference) / scale) < 1e-3
+
+
+def test_modes_in_an_optimization_problem():
+    """
+    Finds the static stability at which the short period has a damping ratio of 0.6.
+    """
+    inputs = make_random_airplanes(1, seed=3)
+    inputs["aero"]["Cma"] = -0.3
+    opti = asb.Opti()
+    Cma = opti.variable(init_guess=-0.5, upper_bound=0)
+    modes = asb.get_modes(**(inputs | dict(aero=inputs["aero"] | dict(Cma=Cma))))
+    opti.subject_to(modes["short_period"]["damping_ratio"] == 0.6)
+    sol = opti.solve(verbose=False)
+
+    inputs["aero"]["Cma"] = sol(Cma)
+    A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"]
+    fastest = max(onp.linalg.eigvals(A), key=abs)
+    assert -fastest.real / abs(fastest) == pytest.approx(0.6)

@@ -36,6 +36,9 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
 
+- **Changes numeric output:** `get_modes()` now returns the exact eigenvalues of the linearized equations of motion, instead of textbook approximations that were often off by a factor of 1.5 to 2 (and more for the short period of light aircraft, whose lift damping was left out). It agrees with AVL and with published data for the Boeing 747 and the Navion within 1%. The call and the returned keys are the same. The modes are more accurate if `aero` has all derivatives (as from `run_with_stability_derivatives()`), but the previously required ones are still enough. It is now also available as `asb.get_modes()`.
+- Added `asb.get_linearized_dynamics()`, which gives the system matrices of the longitudinal and lateral dynamics, e.g. for control design.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

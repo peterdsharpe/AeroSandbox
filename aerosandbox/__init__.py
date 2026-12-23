@@ -45,6 +45,8 @@ from aerosandbox.dynamics import (
     DynamicsPointMass3DSpeedGammaTrack,
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
+    get_linearized_dynamics,
+    get_modes,
 )
 from aerosandbox.aerodynamics import (
     AirfoilInviscid,

@@ -10,3 +10,7 @@ from aerosandbox.dynamics.rigid_body import (
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
 )
+from aerosandbox.dynamics.flight_dynamics import (
+    get_linearized_dynamics,
+    get_modes,
+)
