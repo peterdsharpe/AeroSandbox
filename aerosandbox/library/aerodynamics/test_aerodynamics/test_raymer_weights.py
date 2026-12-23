@@ -16,9 +16,14 @@ lb) and give weights in lb; the AeroSandbox functions take and return SI units.
 import pytest
 
 import aerosandbox as asb
+import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
+from aerosandbox.library.weights import (
+    nicolai_weights_light_metal_utility as nicolai,
+)
 from aerosandbox.library.weights import raymer_cargo_transport_weights as raymer_ct
 from aerosandbox.library.weights import raymer_general_aviation_weights as raymer_ga
+from aerosandbox.library.weights import raymer_miscellaneous
 
 
 def make_transport_geometry():
@@ -79,16 +84,15 @@ def test_cargo_transport_mass_nacelles_returns_kg():
     ### Hand computation, in Raymer's units (lb, ft):
     # W_ec = 2.331 * W_en^0.901 * K_p * K_tr = 2.331 * 4301^0.901 * 1 * 1.18
     #      = 5167.4 lb
-    # S_n (per the code's wetted-area model) = 2 * (15 * 7) + 2 * (7 * 7)
-    #      = 308 ft^2
+    # S_n (sides, top and bottom of a box) = 2 * 15 * (7 + 7) = 420 ft^2
     # W_nacelle_group = 0.6724 * 1.017 * 15^0.10 * 7^0.294 * 3.75^0.119
-    #                   * 5167.4^0.611 * 2^0.984 * 308^0.224
-    #                 = 2464.8 lb = 1118.0 kg
+    #                   * 5167.4^0.611 * 2^0.984 * 420^0.224
+    #                 = 2642.3 lb = 1198.5 kg
     #
     # Loose relative tolerance since the code (intentionally) smooths W_ec
     # with a softmax against the bare engine mass; this tolerance is far
     # smaller than the 2.205x error from a missing lb -> kg conversion.
-    assert mass == pytest.approx(2464.8 * u.lbm, rel=0.02)
+    assert mass == pytest.approx(2642.3 * u.lbm, rel=0.02)
 
 
 def test_cargo_transport_mass_instruments():
@@ -206,6 +210,380 @@ def test_general_aviation_landing_gear_casadi():
 
     assert sol(mass_main) == pytest.approx(121.443 * u.lbm, rel=1e-3)
     assert sol(mass_nose) == pytest.approx(20.059 * u.lbm, rel=1e-3)
+
+
+def make_wing(area_sqft, aspect_ratio, control_surfaces=(), t_over_c=("15", "10")):
+    """
+    An unswept, untapered wing with an airfoil of the first thickness at the root, and of the
+    second at the tip. Thicknesses are in percent of the chord.
+    """
+    span = (area_sqft * aspect_ratio) ** 0.5
+    return asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0, y, 0],
+                chord=span / aspect_ratio * u.foot,
+                airfoil=asb.Airfoil(f"naca00{thickness}"),
+                control_surfaces=list(control_surfaces),
+            )
+            for y, thickness in zip([0, span / 2 * u.foot], t_over_c)
+        ],
+    )
+
+
+def test_cargo_transport_wing_and_controls_without_control_surfaces():
+    """
+    The equations contain powers of the control surface area and of the number of functions, so
+    that an airplane without `ControlSurface` objects used to get masses of 0 kg.
+    """
+    kwargs = dict(design_mass_TOGW=100e3 * u.lbm, ultimate_load_factor=3.75)
+    plain = make_wing(1000, 9)
+    flapped = make_wing(1000, 9, [asb.ControlSurface("flap", hinge_point=0.9)])
+
+    # Eq. 15.25, with (t/c) = 0.10 at the tip, and S_cs = 100 ft^2
+    expected = (
+        0.0051
+        * (100e3 * 3.75) ** 0.557
+        * 1000**0.649
+        * 9**0.5
+        * 0.10**-0.4
+        * 2**0.1
+        * 100**0.1
+    ) * u.lbm
+    assert raymer_ct.mass_wing(plain, **kwargs) == pytest.approx(expected, rel=5e-3)
+    assert raymer_ct.mass_wing(flapped, **kwargs) == pytest.approx(expected, rel=5e-3)
+    assert raymer_ct.mass_wing(
+        plain, **kwargs, control_surface_area=200 * u.foot**2
+    ) == pytest.approx(expected * 2**0.1, rel=5e-3)
+
+    fuselage, _ = make_transport_geometry()
+    airplane = asb.Airplane(wings=[plain], fuselages=[fuselage])
+    I_yy = 2e6 * u.lbm * u.foot**2
+    # Eqs. 15.34 and 15.38, with 4 functions
+    assert raymer_ct.mass_flight_controls(airplane, I_yy) == pytest.approx(
+        145.9 * 4**0.554 * 100**0.20 * 2**0.07 * u.lbm, rel=1e-3
+    )
+    assert raymer_ct.mass_hydraulics(airplane, fuselage, plain) == pytest.approx(
+        0.2673 * 4 * (129.5 + 9000**0.5) ** 0.937 * u.lbm, rel=1e-3
+    )
+
+
+def test_thickness_to_chord():
+    """Lift surfaces are sized by their thinnest section, unless a thickness is given."""
+    wing = make_wing(200, 7)
+    op_point = asb.OperatingPoint(velocity=60)
+    kwargs = dict(design_mass_TOGW=1000, ultimate_load_factor=5.7)
+    ga_kwargs = dict(cruise_op_point=op_point, **kwargs)
+    for function, function_kwargs, exponent in [
+        (raymer_ct.mass_wing, kwargs, -0.4),
+        (raymer_ct.mass_vstab, dict(wing_to_vstab_distance=5, **kwargs), -0.5),
+        (raymer_ga.mass_wing, dict(mass_fuel_in_wing=0, **ga_kwargs), -0.3),
+        (raymer_ga.mass_hstab, ga_kwargs, -0.12),
+        (raymer_ga.mass_vstab, ga_kwargs, -0.49),
+    ]:
+        default = function(wing, **function_kwargs)
+        thinnest = function(wing, **function_kwargs, thickness_to_chord=0.10)
+        root = function(wing, **function_kwargs, thickness_to_chord=0.15)
+        assert default == pytest.approx(thinnest, rel=5e-3)
+        assert root / thinnest == pytest.approx(1.5**exponent)
+
+
+def test_cargo_transport_wing_against_weight_statement():
+    """
+    The DC-9-30: 108,000 lb, 1,001 ft^2, 93.4 ft, 24.5 deg of sweep; its wing weighs 11,391 lb
+    (Stanford AA241, "Sample Aircraft Weight Statements"). The equation is about 25% too light for
+    this airplane; see the module docstring.
+    """
+    span, area = 93.4 * u.foot, 1001 * u.foot**2
+    root_chord = 2 * area / span / 1.25
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[
+                    y * np.tand(24.5) - chord / 4,
+                    y,
+                    0,
+                ],
+                chord=chord,
+                airfoil=asb.Airfoil(airfoil),
+                control_surfaces=[asb.ControlSurface("flap", hinge_point=0.75)],
+            )
+            for y, chord, airfoil in [
+                (0, root_chord, "naca0012"),
+                (span / 2, 0.25 * root_chord, "naca0010"),
+            ]
+        ],
+    )
+    mass = raymer_ct.mass_wing(wing, 108e3 * u.lbm, ultimate_load_factor=3.75)
+    assert mass / (11391 * u.lbm) == pytest.approx(0.77, abs=0.05)
+
+
+def test_gear_load_factor():
+    """
+    Raymer: the ultimate landing load factor is 1.5 times the gear load factor, which is about 3.
+    SUAVE uses the same: with 95,000 lb, 100 in, 8 main wheels, 2 struts, and 110 knots,
+    0.0106 * 95000^0.888 * 4.5^0.25 * 100^0.4 * 8^0.321 * 2^-0.5 * 110^0.1 lb.
+    """
+    kwargs = dict(
+        main_gear_length=100 * u.inch,
+        landing_speed=110 * u.knot,
+        design_mass_TOGW=95e3 * u.lbm,
+        n_wheels=8,
+        n_shock_struts=2,
+    )
+    expected = (
+        0.0106
+        * 95e3**0.888
+        * 4.5**0.25
+        * 100**0.4
+        * 8**0.321
+        * 2**-0.5
+        * 110**0.1
+        * u.lbm
+    )
+    assert raymer_ct.mass_main_landing_gear(
+        **kwargs, gear_load_factor=3
+    ) == pytest.approx(expected)
+    assert raymer_ct.mass_main_landing_gear(**kwargs) == pytest.approx(
+        expected * (2 / 3) ** 0.25
+    )
+
+    for function, exponent, n_gear in [
+        (raymer_ct.mass_nose_landing_gear, 0.2, 1),
+        (raymer_ga.mass_nose_landing_gear, 0.566, 1),
+        (raymer_ga.mass_main_landing_gear, 0.768, 2),
+    ]:
+        assert function(1.0, 1000, gear_load_factor=3) / function(
+            1.0, 1000
+        ) == pytest.approx((3 / n_gear) ** exponent)
+
+
+def test_fixed_gear_is_lighter_by_1_4_percent_of_takeoff_mass():
+    """
+    Raymer, Section 15.2: the landing gear of a light airplane is about 5.7% of its takeoff mass,
+    and 1.4% of the takeoff mass lighter if it is fixed. The saving used to be half of that.
+    """
+    for function in [
+        raymer_ga.mass_main_landing_gear,
+        raymer_ga.mass_nose_landing_gear,
+    ]:
+        assert function(0.6, 1111, is_retractable=False) / function(
+            0.6, 1111
+        ) == pytest.approx((5.7 - 1.4) / 5.7)
+
+
+def test_general_aviation_hydraulics():
+    """
+    Raymer Eq. 15.55: W = K_h W_dg^0.8 M^0.5. A light airplane with hydraulic brakes only, of
+    2450 lb (K_h = 0.013, M = 0.1): 0.013 * 2450^0.8 * 0.1^0.5 = 2.1 lb.
+    """
+    atmosphere = asb.Atmosphere()
+    op_point = asb.OperatingPoint(atmosphere, 0.1 * atmosphere.speed_of_sound())
+    assert raymer_ga.mass_hydraulics(
+        fuselage_width=1.07,
+        cruise_op_point=op_point,
+        design_mass_TOGW=2450 * u.lbm,
+        K_h=0.013,
+    ) == pytest.approx(2.11 * u.lbm, rel=0.01)
+
+    # The default K_h is a fit to Raymer's values.
+    for mach, K_h in [(0.25, 0.05), (0.5, 0.11), (0.75, 0.12)]:
+        op_point = asb.OperatingPoint(atmosphere, mach * atmosphere.speed_of_sound())
+        assert raymer_ga.mass_hydraulics(1.07, op_point) == pytest.approx(
+            raymer_ga.mass_hydraulics(1.07, op_point, K_h=K_h), rel=0.2
+        )
+
+
+def test_general_aviation_lifting_surfaces():
+    """
+    Raymer Eqs. 15.46 to 15.48, for unswept, untapered surfaces of 12% thickness, 2500 lb, an
+    ultimate load factor of 5.7, and a dynamic pressure of 30 psf.
+    """
+    op_point = asb.OperatingPoint(velocity=(2 * 30 * u.psf / 1.225) ** 0.5)
+    kwargs = dict(
+        design_mass_TOGW=2500 * u.lbm,
+        ultimate_load_factor=5.7,
+        cruise_op_point=op_point,
+        thickness_to_chord=0.12,
+    )
+    WN = 2500 * 5.7
+    wing = make_wing(174, 7)
+    assert raymer_ga.mass_wing(
+        wing, mass_fuel_in_wing=300 * u.lbm, **kwargs
+    ) / u.lbm == pytest.approx(
+        0.036 * 174**0.758 * 300**0.0035 * 7**0.6 * 30**0.006 * 12**-0.3 * WN**0.49,
+        rel=2e-3,
+    )
+    tail = make_wing(36, 4)
+    assert raymer_ga.mass_hstab(tail, **kwargs) / u.lbm == pytest.approx(
+        0.016 * WN**0.414 * 30**0.168 * 36**0.896 * 12**-0.12 * 4**0.043, rel=2e-3
+    )
+    assert raymer_ga.mass_vstab(tail, **kwargs) / u.lbm == pytest.approx(
+        0.073 * WN**0.376 * 30**0.122 * 36**0.873 * 12**-0.49 * 4**0.357, rel=2e-3
+    )
+
+
+def test_general_aviation_fuselage():
+    """Raymer Eq. 15.49, with a wetted area of about 300 ft^2, and no pressurization."""
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x * u.foot, 0, 0], radius=2 * u.foot)
+            for x in [0, 24]
+        ]
+    )
+    S_f = fuselage.area_wetted() / u.foot**2
+    assert S_f == pytest.approx(2 * 3.1416 * 2 * 24, rel=0.1)
+    kwargs = dict(
+        fuselage=fuselage,
+        design_mass_TOGW=2500 * u.lbm,
+        ultimate_load_factor=5.7,
+        L_over_D=9,
+        cruise_op_point=asb.OperatingPoint(velocity=(2 * 30 * u.psf / 1.225) ** 0.5),
+        wing_to_tail_distance=15 * u.foot,
+    )
+    expected = (
+        0.052 * S_f**1.086 * (2500 * 5.7) ** 0.177 * 15**-0.051 * 9**-0.072 * 30**0.241
+    )
+    assert raymer_ga.mass_fuselage(**kwargs) / u.lbm == pytest.approx(
+        expected, rel=2e-3
+    )
+    volume = fuselage.volume() / u.foot**3
+    assert raymer_ga.mass_fuselage(
+        **kwargs, pressure_differential=5 * u.psi
+    ) / u.lbm == pytest.approx(expected + 11.9 * (volume * 5) ** 0.271, rel=2e-3)
+
+
+def test_general_aviation_systems():
+    """
+    Raymer Eqs. 15.52 to 15.59: engine, fuel system, flight controls, avionics, electrical, air
+    conditioning, and furnishings, evaluated by hand in Raymer's units.
+    """
+    lb = u.lbm
+    assert raymer_ga.mass_engines_installed(1, 258 * lb) / lb == pytest.approx(
+        2.575 * 258**0.922
+    )
+    assert raymer_ga.mass_fuel_system(
+        fuel_volume=56 * u.gallon, n_tanks=2, n_engines=1, fraction_in_integral_tanks=1
+    ) / lb == pytest.approx(2.49 * 56**0.726 * 0.5**0.363 * 2**0.242)
+    fuselage, _ = make_transport_geometry()
+    wing = make_wing(174, 7)
+    airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
+    assert raymer_ga.mass_flight_controls(
+        airplane, 2500 * lb, ultimate_load_factor=5.7
+    ) / lb == pytest.approx(
+        0.053 * 129.5**1.536 * (174 * 7) ** (0.371 / 2) * 1.425**0.80, rel=1e-3
+    )
+    assert raymer_ga.mass_avionics(40 * lb) / lb == pytest.approx(2.117 * 40**0.933)
+    assert raymer_ga.mass_electrical(40 * lb, 60 * lb) / lb == pytest.approx(
+        12.57 * 100**0.51
+    )
+    atmosphere = asb.Atmosphere()
+    op_point = asb.OperatingPoint(atmosphere, 0.2 * atmosphere.speed_of_sound())
+    assert raymer_ga.mass_air_conditioning_and_anti_ice(
+        2500 * lb, 1, 3, 60 * lb, op_point
+    ) / lb == pytest.approx(0.265 * 2500**0.52 * 4**0.68 * 60**0.17 * 0.2**0.08)
+    assert raymer_ga.mass_furnishings(5000 * lb) / lb == pytest.approx(
+        0.0582 * 5000 - 65, rel=1e-3
+    )
+
+
+def test_cargo_transport_tails_and_fuselage():
+    """Raymer Eqs. 15.26 to 15.28, for unswept, untapered tails, evaluated by hand."""
+    lb = u.lbm
+    W, N = 150e3, 3.75
+    kwargs = dict(design_mass_TOGW=W * lb, ultimate_load_factor=N)
+    elevator = asb.ControlSurface("elevator", hinge_point=0.75)
+    hstab = make_wing(350, 6, [elevator])
+    assert raymer_ct.mass_hstab(
+        hstab,
+        wing_to_hstab_distance=55 * u.foot,
+        fuselage_width_at_hstab_intersection=6 * u.foot,
+        **kwargs,
+    ) / lb == pytest.approx(
+        0.0379
+        * (1 + 6 / 2100**0.5) ** -0.25
+        * W**0.639
+        * N**0.10
+        * 350**0.75
+        * 55**-1
+        * (0.3 * 55) ** 0.704
+        * 6**0.166
+        * 1.25**0.1,
+        rel=2e-3,
+    )
+    vstab = make_wing(280, 2)
+    assert raymer_ct.mass_vstab(
+        vstab,
+        wing_to_vstab_distance=55 * u.foot,
+        is_t_tail=True,
+        thickness_to_chord=0.12,
+        **kwargs,
+    ) / lb == pytest.approx(
+        0.0026
+        * 2**0.225
+        * W**0.556
+        * N**0.536
+        * 55**-0.5
+        * 280**0.5
+        * 55**0.875
+        * 2**0.35
+        * 0.12**-0.5,
+        rel=2e-3,
+    )
+    fuselage, _ = make_transport_geometry()
+    S_f = fuselage.area_wetted() / u.foot**2
+    assert raymer_ct.mass_fuselage(
+        fuselage, L_over_D=17, main_wing=None, n_cargo_doors=1, **kwargs
+    ) / lb == pytest.approx(
+        0.3280 * 1.06 * (W * N) ** 0.5 * 129.5**0.25 * S_f**0.302 * 17**0.10
+    )
+
+
+def test_cargo_transport_systems():
+    """Raymer Eqs. 15.32 to 15.45, and the text around them, evaluated by hand."""
+    lb = u.lbm
+    fuselage, _ = make_transport_geometry()
+    S_f = fuselage.area_wetted() / u.foot**2
+    for actual, expected in [
+        (raymer_ct.mass_engine_controls(2, 50 * u.foot), 5 * 2 + 0.80 * 100),
+        (raymer_ct.mass_starter(2, 5000 * lb), 49.19 * 10**0.541),
+        (
+            raymer_ct.mass_fuel_system(6875 * u.gallon, 3, 1.0),
+            2.405 * 6875**0.606 * 0.5 * 3**0.5,
+        ),
+        (raymer_ct.mass_APU(200 * lb), 440),
+        (
+            raymer_ct.mass_electrical(60e3, 100 * u.foot, 2),
+            7.291 * 60**0.782 * 100**0.346 * 2**0.10,
+        ),
+        (raymer_ct.mass_avionics(1400 * lb), 1.73 * 1400**0.983),
+        (
+            raymer_ct.mass_furnishings(6, 6000 * lb, fuselage),
+            0.0577 * 6**0.1 * 6000**0.393 * S_f**0.75,
+        ),
+        (
+            raymer_ct.mass_air_conditioning(6, 160, 9000 * u.foot**3, 1400 * lb),
+            62.36 * 166**0.25 * 9**0.604 * 1400**0.10,
+        ),
+        (raymer_ct.mass_anti_ice(150e3 * lb), 300),
+        (raymer_ct.mass_handling_gear(150e3 * lb), 45),
+        (raymer_ct.mass_military_cargo_handling_system(500 * u.foot**2), 1200),
+        # Raymer, Table 15.3
+        (raymer_miscellaneous.mass_seat("passenger"), 32),
+        (raymer_miscellaneous.mass_seat("flight_deck"), 60),
+        (raymer_miscellaneous.mass_seat("troop"), 11),
+        (raymer_miscellaneous.mass_lavatories(160, "short-haul"), 0.31 * 160**1.33),
+        (raymer_miscellaneous.mass_lavatories(300, "long-haul"), 1.11 * 300**1.33),
+        (raymer_miscellaneous.mass_lavatories(8, "business-jet"), 3.90 * 8**1.33),
+        # Nicolai, "Fundamentals of Aircraft and Airship Design", Vol. I, Chapter 20
+        (
+            nicolai.mass_landing_gear(26 * u.inch, 2450 * lb, 5.7),
+            0.054 * 26**0.501 * (2450 * 5.7) ** 0.684,
+        ),
+    ]:
+        assert actual / lb == pytest.approx(expected, rel=1e-3)
 
 
 if __name__ == "__main__":

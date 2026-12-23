@@ -47,6 +47,10 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Changes numeric output:** in `Cd_cylinder`, and so in the crossflow drag of fuselages in `AeroBuildup`, the drag crisis now fades out between Mach 0.4 and 0.8. At supersonic crossflow and Reynolds numbers above 300,000, the drag was about 4 times too low.
 - **Changes numeric output:** `oswalds_efficiency(method="kroo")` has a new input `CD0` (default: 0.02) in place of a friction coefficient of 0.004. With the default, the efficiency of a jet transport is about 0.13 lower. The default method does not change.
 - **Changes numeric output:** `Cf_flat_plate` is now more accurate at high Reynolds numbers: by default, the friction drops by 2% at Re = 1e6, by 6% at 1e8, and by 12% at 1e9.
+- **Changes numeric output:** Raymer's cargo/transport `mass_wing`, `mass_flight_controls` and `mass_hydraulics` no longer return 0 kg for airplanes without `ControlSurface` objects: they then assume a typical control surface area and number of functions. `mass_wing` also has a new input `control_surface_area`.
+- **Changes numeric output:** in Raymer's general aviation weights, fixed landing gear now saves 1.4% of the takeoff mass in comparison to retractable gear, as in the source, instead of 0.7%. Also, `mass_vstab` changes by about 1%, because of a mistyped exponent.
+- **Changes numeric output:** Raymer's cargo/transport `mass_nacelles` now uses the sides, top and bottom of the nacelle as its wetted area, instead of the sides and the end faces. (737-class nacelles get 7% heavier.)
+- New optional inputs for the weight models; the defaults keep the earlier results: `thickness_to_chord` for Raymer's wings and tails, `gear_load_factor` for his landing gears, `design_mass_TOGW` and `K_h` for the general aviation `mass_hydraulics` (which returns almost nothing without them), and `k_e` for Torenbeek's `mass_wing`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
