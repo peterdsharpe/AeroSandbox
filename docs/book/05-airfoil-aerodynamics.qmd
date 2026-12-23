@@ -43,15 +43,15 @@ aero = af.get_aero_from_neuralfoil(
 )
 
 for key in ["analysis_confidence", "CL", "CD", "CM", "Cpmin", "Top_Xtr", "Bot_Xtr", "mach_crit"]:
-    print(f"{key:20s} = {float(aero[key][0]):8.4f}")
+    print(f"{key:20s} = {aero[key]:8.4f}")
 ```
 
 ```{python}
 #| echo: false
-CL5 = float(aero["CL"][0])
-CD5 = float(aero["CD"][0])
+CL5 = aero["CL"]
+CD5 = aero["CD"]
 LD5 = CL5 / CD5
-conf5 = float(aero["analysis_confidence"][0])
+conf5 = aero["analysis_confidence"]
 n_outputs = len(aero)
 ```
 
@@ -84,7 +84,7 @@ aero_flap = af.get_aero_from_neuralfoil(
 
 ```{python}
 #| echo: false
-dCL_flap = float(aero_flap["CL"][0]) - CL5
+dCL_flap = aero_flap["CL"] - CL5
 ```
 
 Deflecting that plain flap adds $\Delta C_L$ = `{python} f"{dCL_flap:+.2f}"` at fixed $\alpha$ — computed in another fraction of a millisecond.

@@ -483,7 +483,7 @@ print(f"1/4-chord sweep: {wing.mean_sweep_angle():.1f} deg")
 ```{python}
 #| label: fig-threeview
 #| fig-cap: "Three-view of the 737-class geometry used for the weight buildup."
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 ```{python}
@@ -492,7 +492,7 @@ airplane.draw_three_view()
 # global matplotlib style; reload _common to restore the book's house style.
 import importlib
 import _common
-importlib.reload(_common)
+_ = importlib.reload(_common)
 ```
 
 Next, the top-level design assumptions. These are the quantities Raymer's equations key on but that don't live in the geometry:

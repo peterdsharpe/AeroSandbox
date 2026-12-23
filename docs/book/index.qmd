@@ -164,7 +164,7 @@ airplane = asb.Airplane(
     ],
 )
 
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 And this example scales. The same `Opti` pattern — declare variables, write physics, add constraints, solve — carries unchanged from five variables to tens of thousands, from a wing sizing study to a full aircraft-plus-trajectory optimization. The rest of this book builds that ladder one rung at a time. (This particular problem gets a much closer look in [Wing Design](09-wing-design.qmd), including the cautionary tale of what happens when you *omit* the wing weight model.)
@@ -207,9 +207,10 @@ The book is a ladder from optimization fundamentals to complete aircraft design 
 * **Trajectory Optimization** ([11](11-optimal-control.qmd)–[12](12-dynamics-stack.qmd)) — optimal control by direct collocation, and the flight dynamics class family.
 * **Complete Design Studies** ([13](13-aerostructural-wing.qmd)–[15](15-solar-uav-sizing.qmd)) — three worked designs: an aeroelastic wing, a transport aircraft, and a solar-electric UAV. Multidisciplinary optimization without an MDO framework.
 * **Advanced Topics** ([16](16-surrogate-modeling.qmd)–[17](17-external-tools.qmd)) — bringing your own models into the optimizer, and interfacing with external analysis tools.
+* **[Worked Examples](examples.qmd)** — eight complete scripts that each answer one question, from sizing an electric UAV to the best glide speed in a headwind.
 * **Appendices** — a [map of the API](90-api-reference.qmd) and a [troubleshooting FAQ](91-faq-troubleshooting.qmd) for when a solve goes sideways.
 
-If you are new to optimization-first design, read Parts I–III in order — the foundations chapters are short and everything downstream leans on them. If you already know a CasADi- or GPkit-style workflow, skim [Optimization Basics](01-optimization-basics.qmd) for syntax and jump to whatever discipline or design study interests you; chapters are written to be readable independently, with cross-references where they lean on earlier material.
+If you came with one specific question, look for it in the [Worked Examples](examples.qmd) first. If you are new to optimization-first design, read Parts I–III in order — the foundations chapters are short and everything downstream leans on them. If you already know a CasADi- or GPkit-style workflow, skim [Optimization Basics](01-optimization-basics.qmd) for syntax and jump to whatever discipline or design study interests you; chapters are written to be readable independently, with cross-references where they lean on earlier material.
 
 ## Documentation, source, and community {#sec-index-community}
 

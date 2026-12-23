@@ -621,7 +621,7 @@ airplane = asb.Airplane(
 ```
 
 ```{python}
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 ```{python}
@@ -631,7 +631,7 @@ airplane.draw_three_view()
 import importlib
 import _common
 
-importlib.reload(_common)
+_ = importlib.reload(_common)
 ```
 
 ### How well does it glide?

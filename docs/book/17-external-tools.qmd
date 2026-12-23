@@ -305,7 +305,7 @@ airplane = asb.Airplane(
 ```{python}
 #| label: fig-glider-three-view-avl
 #| fig-cap: "The glider that AVL will analyze — identical to the running example of the aircraft-aerodynamics chapter."
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 ```{python}
@@ -314,7 +314,7 @@ airplane.draw_three_view()
 # global matplotlib style; restore the book's house style.
 import importlib
 import _common
-importlib.reload(_common)
+_ = importlib.reload(_common)
 ```
 
 ### What gets sent to AVL

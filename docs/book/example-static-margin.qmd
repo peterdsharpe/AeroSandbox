@@ -1,0 +1,85 @@
+---
+description-meta: "Compute the neutral point, static margin and stability derivatives of an airplane in Python with AeroSandbox: a complete, tested script, and how to use it for your own airplane."
+execute:
+  warning: false
+---
+
+# Static Margin and Stability Derivatives {#sec-example-static-margin}
+
+```{python}
+#| echo: false
+import _common
+from _common import plt
+
+ex, printed = _common.run_example("stability_and_static_margin.py")
+chord = ex.chord
+```
+
+An airplane returns to its angle of attack by itself only if its center of gravity is ahead of its **neutral point**, the point where a change of angle of attack adds lift but no pitching moment. The distance between the two, as a fraction of the mean chord, is the **static margin**. For the four-seat light airplane in @fig-example-static-margin it is `{python} f"{ex.static_margin:.0%}"`: the center of gravity could move `{python} f"{100 * (ex.x_np - ex.x_cg):.0f}"` cm aft before the airplane became unstable.
+
+A usual choice is 5 to 15%. A smaller margin makes the airplane sensitive in pitch. A larger one makes it sluggish, and the tail must push down harder, which costs drag. The script also prints where the center of gravity belongs for a margin of 10%.
+
+```{python}
+#| echo: false
+#| label: fig-example-static-margin
+#| fig-cap: "The right half of the airplane, from above. The static margin is the distance between the two points, divided by the mean aerodynamic chord of the wing."
+fig, ax = plt.subplots(figsize=(8, 5.2))
+_common.draw_half_airplane(ax, ex.airplane)
+_common.mark_point(ax, ex.x_cg, f"Center of gravity\n{ex.x_cg:.2f} m", _common.SERIES[3], "left")
+_common.mark_point(ax, ex.x_np, f"Neutral point\n{ex.x_np:.2f} m", _common.SERIES[0], "right")
+plt.show()
+```
+
+## The script
+
+Copy it from here, or download [`stability_and_static_margin.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="stability_and_static_margin.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py >}}
+```
+
+It prints these numbers. (It does not draw the figure above.)
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+The script combines two of AeroSandbox's methods, because each of them leaves something out:
+
+| Method | Downwash of the wing on the tail | Fuselage |
+|---|---|---|
+| `VortexLatticeMethod` | included | left out |
+| `AeroBuildup` | left out | included |
+
+Both matter. Behind a lifting wing the air flows downward, and more so at a higher angle of attack, so the tail feels only part of any change of angle of attack. `AeroBuildup` alone misses this, and would report a static margin of `{python} f"{ex.static_margin_buildup:.0%}"`. The fuselage, in turn, moves the neutral point forward by `{python} f"{100 * (ex.x_np_without_fuselage - ex.x_np):.0f}"` cm. So the script takes the wing and the tails from the vortex lattice, and adds the fuselage's share: the difference between two runs of `AeroBuildup`, with and without the fuselage.
+
+The neutral point then follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
+
+$$
+x_\text{np} = x_\text{cg} - \frac{C_{m\alpha}}{C_{L\alpha}}\, \bar c
+$$
+
+As a check, the script also computes the neutral point of the wing and the tail with the tail-volume formula from textbooks. The two differ by `{python} f"{abs(ex.difference):.1%}"` of the mean chord.
+
+## What the derivatives tell you
+
+Each derivative says how much a force or moment coefficient changes per radian of an angle, or per unit of a dimensionless rate of rotation. Its sign tells you whether the airplane resists a disturbance:
+
+| Derivative | Its effect | Stable if | This airplane |
+|---|---|---|---|
+| `Cma` | A higher angle of attack pitches the nose down | negative | `{python} f"{ex.derivatives['Cma']:.2f}"` |
+| `Cnb` | Air from the right yaws the nose to the right, into it | positive | `{python} f"{ex.derivatives['Cnb']:.3f}"` |
+| `Clb` | Air from the right rolls the airplane to the left, away from it | negative | `{python} f"{ex.derivatives['Clb']:.3f}"` |
+| `Cmq`, `Clp`, `Cnr` | Pitching, rolling and yawing slow down by themselves | negative | `{python} f"{ex.derivatives['Cmq']:.1f}"`, `{python} f"{ex.derivatives['Clp']:.2f}"`, `{python} f"{ex.derivatives['Cnr']:.3f}"` |
+
+## Use it for your own airplane
+
+1. **Enter the shape.** Put the origin at the leading edge of the wing root, with $x$ pointing aft. A wing or tail is a list of cross-sections from the root to the tip, each with the position of its leading edge (`xyz_le`), its chord, its airfoil, and if needed its `twist` in degrees (positive is nose-up). Enter only the right half, and set `symmetric=True` to add the left half; leave that out for a single vertical tail. A fuselage is a list of circles, each with its center (`xyz_c`) and radius. Keep the main wing first in the list: it sets the reference chord, span and area.
+2. **Choose the airfoils.** `asb.Airfoil("naca2412")` works for every 4-digit NACA airfoil, and for the names in the airfoil database of the University of Illinois. For any other airfoil, give its coordinates: `asb.Airfoil(name="My airfoil", coordinates="my_airfoil.dat")`.
+3. **Set `x_cg`.** If you do not know the center of gravity yet, work backward. The neutral point does not depend on it, so choose a static margin and subtract. For a margin of 10%, the center of gravity of this airplane belongs at $x$ = `{python} f"{ex.x_np - 0.1 * chord:.2f}"` m.
+4. **Leave a reserve for what the model leaves out.** A propeller ahead of the center of gravity makes an airplane less stable, and so does letting go of the controls. The numbers also hold only for small angles, before any part of the wing stalls.
+
+For more on the two methods, see @sec-aircraft-aerodynamics. For an airplane without a tail, see @sec-example-flying-wing.

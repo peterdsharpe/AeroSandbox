@@ -1,5 +1,9 @@
 # Quarto book config for the AeroSandbox documentation book.
-# Render with `quarto render` from this directory (or `quarto preview` while writing).
+# Render from the repository's root (or use `quarto preview` while writing) with:
+#   uv run --extra full --with nbformat --with nbclient --with pyyaml quarto render docs/book
+# This runs only the pages whose .qmd changed, and saves the results in _freeze/. The pages
+# example-*.qmd run the scripts in aerosandbox/.agents/skills/aerosandbox/examples/: after
+# changing a script, render its page by name.
 
 project:
   type: book
@@ -43,6 +47,16 @@ book:
       chapters:
         - 16-surrogate-modeling.qmd
         - 17-external-tools.qmd
+    - part: examples.qmd
+      chapters:
+        - example-uav-sizing.qmd
+        - example-motor-propeller-battery.qmd
+        - example-wing-lift-distribution.qmd
+        - example-static-margin.qmd
+        - example-flying-wing.qmd
+        - example-minimum-time-climb.qmd
+        - example-hand-launched-glider.qmd
+        - example-glide-into-headwind.qmd
   appendices:
     - 90-api-reference.qmd
     - 91-faq-troubleshooting.qmd
@@ -54,6 +68,11 @@ execute:
 format:
   html:
     theme: cosmo
+    css: book.css             # scales figures to the width of the text
+    lightbox: true            # click a figure to see it in full size
+    grid:
+      body-width: 1000px      # wide enough for a full line of code
+      margin-width: 200px
     toc: true
     toc-depth: 3
     number-sections: true

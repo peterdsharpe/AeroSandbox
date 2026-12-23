@@ -1,0 +1,86 @@
+---
+description-meta: "Find the minimum-time climb of an airplane in Python with AeroSandbox: trajectory optimization by direct collocation, checked by simulation. A complete, tested script for a light business jet."
+execute:
+  warning: false
+---
+
+# Minimum-Time Climb {#sec-example-minimum-time-climb}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+import aerosandbox as asb
+
+ex, printed = _common.run_example("minimum_time_climb.py")
+speed, altitude = ex.dyn.speed, ex.dyn.altitude
+```
+
+The fastest way up is not the steepest. The rate of climb depends on **excess power**: the thrust that is left after drag, times the speed. Just after takeoff a jet is slow, so its excess power is low. The quickest climb therefore starts by speeding up near the ground, and only then goes up. The light business jet on this page speeds up from `{python} f"{speed[0]:.0f}"` to `{python} f"{np.interp(500, altitude, speed):.0f}"` m/s close to the ground, then climbs while its speed slowly rises to about `{python} f"{np.interp(9000, altitude, speed):.0f}"` m/s. It reaches `{python} f"{ex.altitude_final / 1000:.0f}"` km in `{python} f"{ex.climb_time / 60:.1f}"` minutes.
+
+```{python}
+#| echo: false
+#| label: fig-example-minimum-time-climb
+#| fig-cap: "The fastest climb, on a map of excess power divided by weight: the rate of climb that the jet could hold there at a constant speed. The dots are one minute apart. White: too slow to fly."
+speeds, altitudes = np.linspace(70, 230, 120), np.linspace(0, 11000, 100)
+V, H = [x.ravel() for x in np.meshgrid(speeds, altitudes)]
+rho = asb.Atmosphere(altitude=H).density()
+# Angle of attack for level flight, then the excess power
+alpha = ex.mass * ex.g / (0.5 * rho * V**2 * ex.wing_area) / ex.CL_per_degree + ex.alpha_zero_lift
+lift, drag, thrust = ex.aerodynamics_and_thrust(H, V, alpha)
+climb_rate = np.where(alpha <= ex.alpha_max, (thrust - drag) * V / (ex.mass * ex.g), np.nan)
+climb_rate = climb_rate.reshape(len(altitudes), len(speeds))
+
+fig, ax = plt.subplots(figsize=(8, 5.2))
+levels = np.arange(0, 32, 4)
+fill = ax.contourf(speeds, altitudes / 1000, climb_rate, levels=levels, cmap="Blues", alpha=0.75, extend="max")
+lines = ax.contour(speeds, altitudes / 1000, climb_rate, levels=levels, colors=_common.TEXT_SECONDARY, linewidths=0.6)
+for label in ax.clabel(lines, fmt="%g m/s", fontsize=8, colors=_common.TEXT_PRIMARY):
+    label.set_path_effects([_common.withStroke(linewidth=2.5, foreground="white")])
+ax.plot(speed, altitude / 1000, color=_common.SERIES[3], linewidth=2.5)
+minutes = np.arange(0, ex.climb_time, 60)
+ax.plot(np.interp(minutes, ex.time, speed), np.interp(minutes, ex.time, altitude) / 1000,
+        "o", color=_common.SERIES[3], markersize=5)
+ax.set_xlabel("Speed [m/s]")
+ax.set_ylabel("Altitude [km]")
+ax.set_title("First gain speed, then climb close to the highest excess power")
+ax.grid(False)
+plt.show()
+```
+
+At each altitude, the jet flies a little faster than the speed with the highest excess power. The extra speed is not lost: it is stored energy, which the jet turns into height later.
+
+## The script
+
+Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="minimum_time_climb.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py >}}
+```
+
+It prints these numbers. (It does not draw the figure above.)
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**The whole flight is one optimization problem.** The script cuts the climb into 120 points in time. The position, the speed, the climb angle and the angle of attack at every point are unknowns, and so is the time that the climb takes. This is called direct collocation. No simulation runs inside the optimizer.
+
+**The equations of motion are constraints.** `DynamicsPointMass2DSpeedGamma` treats the airplane as a point with a speed and a climb angle. You give it the lift, the drag, the thrust and the weight, and `constrain_derivatives` makes sure that each point follows from the one before it. More constraints set the start, the end, and limits such as the largest load factor.
+
+**The end needs a condition too.** Without `mach_final`, the jet would trade its speed for height in the last seconds, and arrive at the slowest speed at which it can still hold its altitude.
+
+**The check is a simulation.** The script flies the angle of attack that it found with an ordinary integrator from SciPy, which knows nothing of the optimization. The simulated flight ends `{python} f"{abs(ex.simulated_altitude - ex.altitude_final):.0f}"` m from the target altitude. A finer division of the time makes this smaller.
+
+## Use it for your own airplane
+
+1. **Change the inputs:** mass, wing, drag and thrust, and the altitude and Mach number to reach. The climb ends when the airplane is level at `altitude_final`, with at least `mach_final`. With little thrust, it may climb a bit higher first, and dive back to gain speed.
+2. **Compare the two rows of the first table.** If the climb time still changes from 60 to 120 points, or the simulation misses the target by much, use more points.
+3. **If the solver stops with "Infeasible_Problem_Detected",** the airplane most likely has too little thrust to get there. Raise the thrust, or lower `altitude_final` or `mach_final`.
+4. **Put in better thrust data if you have them.** The thrust here falls with altitude, but not with speed. A real turbofan also loses thrust as it speeds up, which makes the climb slower and lowers the best speed for it. For a propeller airplane, replace the line `thrust = ...` with `thrust = 0.8 * shaft_power / speed * (density / density_sea_level) ** thrust_exponent`, where 0.8 is the efficiency of the propeller, and add `shaft_power` in watts to the inputs.
+5. **Know the other limits.** The drag does not rise near the speed of sound, so do not trust results above about Mach 0.65. The mass is constant, because the script leaves out the fuel that the climb burns.
+
+The method is explained step by step in @sec-optimal-control, and the classes for the equations of motion in @sec-dynamics-stack.

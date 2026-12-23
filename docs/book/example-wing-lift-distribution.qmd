@@ -1,0 +1,103 @@
+---
+description-meta: "Compute the lift, induced drag, span efficiency and spanwise lift distribution of a swept, tapered wing in Python with a vortex lattice (AeroSandbox): a complete, tested script."
+execute:
+  warning: false
+---
+
+# Lift Distribution of a Swept Wing {#sec-example-wing-lift-distribution}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+ex, printed = _common.run_example("swept_wing_lift_distribution.py")
+washout = -4
+twisted, twisted_near_stall = [
+    _common.run_example("swept_wing_lift_distribution.py", tip_twist=washout, alpha=a)[0]
+    for a in (ex.alpha, 14)
+]
+half = ex.y > 0
+y = ex.y[half]
+```
+
+A wing pays for its lift with **induced drag**, and the price depends on how the lift is spread over the span. For a given span and lift, a flat wing pays least when the lift follows half an ellipse. The swept, tapered wing on this page comes close: its induced drag is `{python} f"{1 / ex.span_efficiency - 1:.0%}"` above that minimum. But its outer half works harder than its root, and that is where it is likely to stall first.
+
+```{python}
+#| echo: false
+#| label: fig-example-wing-lift-distribution
+#| fig-cap: "The right half of the wing. The local lift coefficient is the lift of a strip of the wing for its size: where it is highest, the wing is likely to stall first."
+fig, (ax_loading, ax_cl) = plt.subplots(2, 1, sharex=True, figsize=(8, 6), layout="constrained")
+blue, orange = _common.SERIES[0], _common.SERIES[3]
+
+ax_loading.plot(y, ex.elliptical[half], "--", color=_common.TEXT_SECONDARY, linewidth=1.5)
+ax_loading.plot(y, ex.lift_per_span[half], color=blue)
+i = len(y) // 6
+ax_loading.annotate(
+    "Elliptical, same lift", (y[-i], ex.elliptical[half][-i]), xytext=(-8, -4),
+    textcoords="offset points", ha="right", color=_common.TEXT_SECONDARY,
+)
+ax_loading.annotate(
+    "This wing", (y[i], ex.lift_per_span[half][i]), xytext=(0, -18),
+    textcoords="offset points", color=blue, fontweight="bold",
+)
+ax_loading.set_ylim(0, 2500)
+ax_loading.set_ylabel("Lift per unit span [N/m]")
+ax_loading.set_title("The lift is close to elliptical ...")
+
+ax_cl.plot(y, ex.local_CL[half], color=blue)
+peak = np.argmax(ex.local_CL[half])
+ax_cl.plot(y[peak], ex.local_CL[half][peak], "o", color=orange, markersize=8)
+ax_cl.annotate(
+    f"Stalls first near here, {ex.y_peak:.1f} m from the center", (y[peak], ex.local_CL[half][peak]),
+    xytext=(0, 10), textcoords="offset points", ha="center", color=orange, fontweight="bold",
+)
+ax_cl.set_ylim(0, 0.75)
+ax_cl.set_ylabel("Local lift coefficient")
+ax_cl.set_xlabel("Distance from the centerline [m]")
+ax_cl.set_title("... but the narrow outer wing works hardest")
+plt.show()
+```
+
+## The script
+
+Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="swept_wing_lift_distribution.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py >}}
+```
+
+It prints these numbers, and draws a simple version of the figure above:
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**The lift.** `VortexLatticeMethod` covers the wing with flat panels, each with a vortex just strong enough that the air flows along the panel instead of through it. Every vortex feels a force. The script adds up these forces from the leading to the trailing edge, which gives the lift of each strip of the wing. Divided by the width of the strip, that is the lift per unit span; divided by the local chord and the dynamic pressure as well, it is the local lift coefficient.
+
+**The induced drag.** Adding up the drag of the panels looks like the obvious way, but it is delicate: the result is a small remainder of large forces that nearly cancel, and it drifts with the number of panels. The spread of the lift $L'$ over the span is a much steadier source. Written as a sum of sine waves in an angle $\theta$ that runs from tip to tip,
+
+$$
+L'(\theta) = \sum_{n} a_n \sin n\theta,
+\qquad y = \frac{b}{2} \cos\theta,
+$$
+
+only the first wave, the elliptical one, carries lift. All the others just add drag, which gives the span efficiency $e$ and the induced drag coefficient, for a wing of span $b$ and aspect ratio $A\!R$:
+
+$$
+e = \frac{a_1^2}{\sum_n n\, a_n^2},
+\qquad C_{D,i} = \frac{C_L^2}{\pi\, A\!R\, e}
+$$
+
+The script prints the value from the panels too, as a check. Here the two differ by `{python} f"{abs(ex.span_efficiency_from_panels / ex.span_efficiency - 1):.1%}"`.
+
+## Use it for your own wing
+
+1. **Change the inputs** at the top. If your wing needs more than a root and a tip, for example because its sweep changes along the span, add cross-sections to `wing`. The check of the lift slope then no longer applies, because its formula is for straight edges.
+2. **Look at the peak of the local lift coefficient.** The wing is likely to stall near there first, if it has the same airfoil everywhere. If the peak is close to the ailerons, turn the tips nose-down with a negative `tip_twist`. Judge the result at an angle of attack near the stall, not in cruise, because the effect of the twist fades as the angle grows. Here, `{python} f"{-washout}"` degrees move the peak from `{python} f"{ex.y_peak:.1f}"` to `{python} f"{twisted.y_peak:.1f}"` m at `{python} f"{ex.alpha:.0f}"` degrees, but only to `{python} f"{twisted_near_stall.y_peak:.1f}"` m at `{python} f"{twisted_near_stall.alpha:.0f}"` degrees. You may also need less taper or sweep, or another airfoil at the tip.
+3. **Add what the method leaves out.** The flow has no friction, so there is no profile drag and no stall, and it has no compressibility, so stay below about Mach 0.3. For the profile drag of the airfoil, see @sec-airfoil-aerodynamics.
+
+For the other methods for whole wings and airplanes, and when to use which, see @sec-aircraft-aerodynamics.

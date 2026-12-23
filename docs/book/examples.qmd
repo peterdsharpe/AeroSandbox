@@ -1,0 +1,31 @@
+---
+description-meta: "Eight complete, tested AeroSandbox scripts: size an electric UAV, choose a motor and propeller, compute a wing's lift distribution, static margin, flying-wing center of gravity, fastest climb, glider design and glide range."
+execute:
+  warning: false
+---
+
+# Worked Examples {#sec-examples}
+
+Each page in this part answers one question that comes up when you design an airplane. It gives the answer, a figure that explains it, a complete script, and what to change for your own airplane. The pages do not build on one another, so go straight to the one closest to your question.
+
+| Your question | Page |
+|---|---|
+| How do I size a small electric airplane for a payload and a flight time? | @sec-example-uav-sizing |
+| Which motor, propeller and battery does my electric airplane need? | @sec-example-motor-propeller-battery |
+| How is the lift spread over my wing, and how much induced drag does that cost? | @sec-example-wing-lift-distribution |
+| Is my airplane stable? What is its static margin? | @sec-example-static-margin |
+| Where do I put the center of gravity of a flying wing? | @sec-example-flying-wing |
+| What is the fastest way to climb to a given altitude? | @sec-example-minimum-time-climb |
+| Which wing gives a small glider the lowest sink rate? | @sec-example-hand-launched-glider |
+| How far can I glide into a headwind, and how fast should I fly? | @sec-example-glide-into-headwind |
+
+## How to use a script {#sec-examples-use}
+
+1. **Get it.** Copy it from its page, or use the download link above it. All eight are also [in one folder on GitHub](https://github.com/peterdsharpe/AeroSandbox/tree/master/aerosandbox/.agents/skills/aerosandbox/examples). They need AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
+2. **Read its first lines.** They say what the script assumes and what it leaves out.
+3. **Change the inputs at the top.** All units are SI unless a comment says otherwise.
+4. **Look at the check at the end.** Every script compares its result with a second calculation. If the two no longer agree after your changes, find out why before you trust the result. If they do agree, your inputs and assumptions can still be wrong: some checks test only the optimization, and use the same drag model as the script.
+
+## With an AI coding agent {#sec-examples-agents}
+
+AeroSandbox comes with a skill: a short guide that tells coding agents such as Claude Code or Codex when and how to use it, together with these eight scripts. Install it for all your projects with `npx skills add peterdsharpe/AeroSandbox -g`, or for one project with `uvx library-skills`. Then describe your airplane and ask your question. The four steps above still apply to a script that an agent writes for you.

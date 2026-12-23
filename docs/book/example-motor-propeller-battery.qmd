@@ -1,0 +1,92 @@
+---
+description-meta: "Choose a motor, propeller and battery for an electric airplane in Python with AeroSandbox: a complete, tested script that matches propeller thrust, motor voltage and current, and battery size."
+execute:
+  warning: false
+---
+
+# Choosing a Motor, Propeller and Battery {#sec-example-motor-propeller-battery}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+ex, printed = _common.run_example("motor_propeller_battery.py")
+best = ex.best
+```
+
+Work from the air inward. The airplane's drag and rate of climb set the **thrust**. The propeller turns the thrust into a **torque and a rotation speed**, and the motor turns those into a **current and a voltage**. The voltage sets the number of battery cells, and the power times the endurance sets the capacity.
+
+The script on this page does this for `{python} f"{len(ex.diameters) * len(ex.pitches)}"` propellers with each of `{python} f"{len(ex.motors)}"` motors, and keeps the lightest combination that works. A 2 kg airplane that cruises at `{python} f"{ex.cruise_speed:.0f}"` m/s for `{python} f"{ex.endurance:.0f}"` minutes gets a `{python} f"{best['diameter']} x {best['pitch']}"` inch propeller (its diameter, and its pitch: the distance that it would screw itself forward per turn), a motor of `{python} f"{ex.motors[best['name']][0]}"` rpm/V (its speed per volt without load), and a battery of `{python} f"{ex.cells}"` cells and `{python} f"{ex.capacity:.1f}"` Ah.
+
+```{python}
+#| echo: false
+#| label: fig-example-motor-propeller-battery
+#| fig-cap: "Mass of motor and battery for each propeller, in kg, with the best motor for it (A to E). Crosses: the blades would come too close to the stall in the climb."
+diameters, pitches = list(ex.diameters), list(ex.pitches)
+mass = np.full((len(pitches), len(diameters)), np.nan)
+name = {}
+for pair in ex.pairs:
+    i, j = pitches.index(pair["pitch"]), diameters.index(pair["diameter"])
+    if not mass[i, j] <= pair["mass"]:
+        mass[i, j], name[i, j] = pair["mass"], pair["name"]
+
+fig, ax = plt.subplots(figsize=(7, 4.8))
+image = ax.imshow(mass, origin="lower", cmap="Blues", aspect="auto",
+                  vmin=0.9 * np.nanmin(mass), vmax=1.5 * np.nanmax(mass))
+for i in range(len(pitches)):
+    for j in range(len(diameters)):
+        chosen = (diameters[j], pitches[i]) == (best["diameter"], best["pitch"])
+        ax.text(
+            j, i, f"{mass[i, j]:.2f}\n{name[i, j]}" if (i, j) in name else "×",
+            ha="center", va="center", fontsize=9,
+            color=_common.TEXT_PRIMARY if (i, j) in name else _common.TEXT_SECONDARY,
+            fontweight="bold" if chosen else "normal",
+        )
+        if chosen:
+            ax.add_patch(plt.Rectangle((j - 0.5, i - 0.5), 1, 1, fill=False, linewidth=2.5,
+                                       edgecolor=_common.SERIES[3]))
+ax.set_xticks(range(len(diameters)), diameters)
+ax.set_yticks(range(len(pitches)), pitches)
+ax.set_xlabel("Propeller diameter [in]")
+ax.set_ylabel("Propeller pitch [in per turn]")
+ax.set_title("The lightest combination is outlined")
+ax.grid(False)
+plt.show()
+```
+
+## The script
+
+Copy it from here, or download [`motor_propeller_battery.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/motor_propeller_battery.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="motor_propeller_battery.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/motor_propeller_battery.py >}}
+```
+
+It prints these numbers. (It does not draw the figure above.)
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**Thrust.** In cruise, thrust equals drag, which comes from a drag coefficient at zero lift plus the induced drag. In a climb, the propeller also lifts the airplane, which adds the weight times the rate of climb divided by the speed. Here the climb needs `{python} f"{ex.thrust_climb / ex.thrust_cruise:.1f}"` times the thrust of cruise.
+
+**Propeller.** The script cuts the blade into 15 pieces, treats each as a small wing in the air that it meets, and adds up their thrust and torque. It then looks for the rotation speed that gives the thrust needed.
+
+**Motor.** Three numbers describe an electric motor well: `Kv`, its speed per volt; the resistance of its windings; and the current that it draws without load. AeroSandbox's `motor_electric_performance` turns the speed and the torque into a voltage and a current.
+
+**The choice** is a compromise. A small propeller speeds up little air by a lot, which wastes power; a large one loses power to the friction of its long blades. A motor with a lower `Kv` needs less current but more voltage, and so more cells in series. A heavier motor usually wastes less power. The limits matter too: neither in cruise nor in the climb may the blades stall or the motor draw too much current. Here, blade stall rules out the small, steep propellers at the top left of @fig-example-motor-propeller-battery.
+
+Of the battery's power, `{python} f"{ex.useful_power / ex.battery_power:.0%}"` ends up moving the airplane.
+
+## Use it for your own airplane
+
+1. **Describe your airplane:** weight, wing area, span, `CD0`, and the cruise and climb that you want. The weight includes the motor and the battery. If the result needs more than you allowed for them, raise the weight and run the script again.
+2. **Replace the motors.** The five in the script are made up. Data sheets give `Kv`, the resistance, the current without load, the largest current and the mass.
+3. **Set the propeller sizes** that fit your airplane. Ground clearance often sets the largest diameter.
+4. **Check what the script does not:** whether the motor stays cool, and the thrust at takeoff.
+
+To let the optimizer size the wing and the battery together with the rest of the airplane, see @sec-example-uav-sizing. For AeroSandbox's propulsion models, see @sec-apw-propulsion.

@@ -128,7 +128,7 @@ airplane = asb.Airplane(
 ```{python}
 #| label: fig-glider-three-view
 #| fig-cap: "Three-view (plus isometric) of the example glider, drawn with `airplane.draw_three_view()`."
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 ```{python}
@@ -137,7 +137,7 @@ airplane.draw_three_view()
 # global matplotlib style; restore the book's house style.
 import importlib
 import _common
-importlib.reload(_common)
+_ = importlib.reload(_common)
 ```
 
 ## AeroBuildup: the workhorse {#sec-aircraft-aero-aerobuildup}
@@ -162,17 +162,11 @@ aero = asb.AeroBuildup(
     op_point=op_point,
 ).run()
 
-
-def scalar(x):
-    """Collapse a size-1 array to a plain float, for printing."""
-    return float(np.ravel(x)[0])
-
-
 for key in ["L", "D", "CL", "CD", "Cm"]:
-    print(f"{key:>2} = {scalar(aero[key]):8.4f}")
+    print(f"{key:>2} = {aero[key]:8.4f}")
 ```
 
-At 10 m/s and $\alpha = 5°$, the glider makes `{python} f"{scalar(aero['L']):.1f}"` N of lift against `{python} f"{scalar(aero['D']):.2f}"` N of drag — a lift-to-drag ratio of `{python} f"{scalar(aero['L']) / scalar(aero['D']):.1f}"`.
+At 10 m/s and $\alpha = 5°$, the glider makes `{python} f"{aero['L']:.1f}"` N of lift against `{python} f"{aero['D']:.2f}"` N of drag — a lift-to-drag ratio of `{python} f"{aero['L'] / aero['D']:.1f}"`.
 
 The returned dictionary contains much more than these five entries. Forces `F` and moments `M` come as $[x, y, z]$ vectors in three frames, distinguished by suffix:
 
@@ -350,30 +344,30 @@ derivs = asb.AeroBuildup(
 ).run_with_stability_derivatives()  # computes d/d{alpha, beta, p, q, r}
 
 for key in ["CLa", "Cma", "Cmq", "Clb", "Clp", "Cnb", "Cnr", "x_np"]:
-    print(f"{key:>4} = {scalar(derivs[key]):+8.4f}")
+    print(f"{key:>4} = {derivs[key]:+8.4f}")
 ```
 
 The key entries, and how to read their signs:
 
 | Derivative | Value | Meaning | Stable sign |
 |---|---|---|---|
-| $C_{L_\alpha}$ | `{python} f"{scalar(derivs['CLa']):+.2f}"` /rad | Lift-curve slope | — |
-| $C_{m_\alpha}$ | `{python} f"{scalar(derivs['Cma']):+.2f}"` /rad | Pitch stiffness | negative |
-| $C_{m_q}$ | `{python} f"{scalar(derivs['Cmq']):+.2f}"` /rad | Pitch damping | negative |
-| $C_{l_\beta}$ | `{python} f"{scalar(derivs['Clb']):+.3f}"` /rad | Dihedral effect (roll due to sideslip) | negative |
-| $C_{l_p}$ | `{python} f"{scalar(derivs['Clp']):+.2f}"` /rad | Roll damping | negative |
-| $C_{n_\beta}$ | `{python} f"{scalar(derivs['Cnb']):+.3f}"` /rad | Weathercock (yaw) stability | positive |
-| $C_{n_r}$ | `{python} f"{scalar(derivs['Cnr']):+.3f}"` /rad | Yaw damping | negative |
+| $C_{L_\alpha}$ | `{python} f"{derivs['CLa']:+.2f}"` /rad | Lift-curve slope | — |
+| $C_{m_\alpha}$ | `{python} f"{derivs['Cma']:+.2f}"` /rad | Pitch stiffness | negative |
+| $C_{m_q}$ | `{python} f"{derivs['Cmq']:+.2f}"` /rad | Pitch damping | negative |
+| $C_{l_\beta}$ | `{python} f"{derivs['Clb']:+.3f}"` /rad | Dihedral effect (roll due to sideslip) | negative |
+| $C_{l_p}$ | `{python} f"{derivs['Clp']:+.2f}"` /rad | Roll damping | negative |
+| $C_{n_\beta}$ | `{python} f"{derivs['Cnb']:+.3f}"` /rad | Weathercock (yaw) stability | positive |
+| $C_{n_r}$ | `{python} f"{derivs['Cnr']:+.3f}"` /rad | Yaw damping | negative |
 
 : Stability derivatives for the glider at $\alpha = 5°$, from `AeroBuildup`. {#tbl-stability-derivs}
 
 ```{python}
 #| echo: false
-x_np = scalar(derivs["x_np"])
+x_np = derivs["x_np"]
 static_margin = (x_np - airplane.xyz_ref[0]) / airplane.c_ref
 ```
 
-Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm — behind the CG at $x = 0$, for a static margin of `{python} f"{static_margin * 100:.0f}"`% of the reference chord. Directionally, though, AeroBuildup flags a problem: $C_{n_\beta}$ = `{python} f"{scalar(derivs['Cnb']):+.3f}"` /rad is slightly *negative*, meaning the destabilizing fuselage side-force slightly overpowers the small vertical tail. This is exactly the kind of cheap, early red flag you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built.
+Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm — behind the CG at $x = 0$, for a static margin of `{python} f"{static_margin * 100:.0f}"`% of the reference chord. Do not design with that margin, though: AeroBuildup analyzes each surface by itself, so it misses that the wing's downwash makes the tail less effective, and its static margin comes out too high (@sec-example-static-margin shows how to correct for this). Directionally, though, AeroBuildup flags a problem: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is slightly *negative*, meaning the destabilizing fuselage side-force slightly overpowers the small vertical tail. This is exactly the kind of cheap, early red flag you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built.
 
 ::: {.callout-tip}
 ## Derivatives of derivatives
@@ -399,7 +393,7 @@ for key in ["CL", "CD", "Cm"]:
     print(f"{key:>2} = {vlm_aero[key]:8.4f}")
 ```
 
-At the same condition, the VLM gives $C_L$ = `{python} f"{vlm_aero['CL']:.3f}"` versus AeroBuildup's `{python} f"{scalar(aero['CL'][np.argmin(np.abs(alpha - 5))]):.3f}"` — agreement to within about `{python} f"{abs(vlm_aero['CL'] / scalar(aero['CL'][np.argmin(np.abs(alpha - 5))]) - 1) * 100:.0f}"`% in the linear regime, which is typical. The VLM's $C_D$ = `{python} f"{vlm_aero['CD']:.4f}"` is *induced drag only* and should never be compared directly against a viscous drag number.
+At the same condition, the VLM gives $C_L$ = `{python} f"{vlm_aero['CL']:.3f}"` versus AeroBuildup's `{python} f"{aero['CL'][np.argmin(np.abs(alpha - 5))]:.3f}"` — agreement to within about `{python} f"{abs(vlm_aero['CL'] / aero['CL'][np.argmin(np.abs(alpha - 5))] - 1) * 100:.0f}"`% in the linear regime, which is typical. The VLM's $C_D$ = `{python} f"{vlm_aero['CD']:.4f}"` is *induced drag only* and should never be compared directly against a viscous drag number.
 
 A solved VLM object can draw its own paneling, colored by vortex strength, with streamlines traced through the computed flowfield:
 
@@ -539,14 +533,14 @@ print(f"Re (c_ref)   : {op_point.reynolds(reference_length=flying_wing.c_ref):.2
 ```{python}
 #| label: fig-flying-wing
 #| fig-cap: "The NACA RM A50K27 test article: a high-aspect-ratio swept, tapered flying wing — no fuselage, no tail."
-flying_wing.draw_three_view()
+flying_wing.draw_three_view();
 ```
 
 ```{python}
 #| echo: false
 import importlib
 import _common
-importlib.reload(_common)  # restore house style after draw_three_view
+_ = importlib.reload(_common)  # restore house style after draw_three_view
 ```
 
 ### `asb.LiftingLine`: quasi-linear
