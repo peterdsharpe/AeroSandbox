@@ -422,6 +422,8 @@ class Airfoil(Polygon):
                 keys_swapped_across_alpha = {
                     "Top_Xtr": "Bot_Xtr",
                     "Bot_Xtr": "Top_Xtr",
+                    "Top_Itr": "Bot_Itr",
+                    "Bot_Itr": "Top_Itr",
                 }
 
                 def mirrored(k):
