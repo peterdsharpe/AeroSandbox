@@ -54,5 +54,19 @@ def test_dyn_indexing_keeps_forces():
     assert dyn[2].hz_b == 5
 
 
+def test_new_state_with_a_typo():
+    """Unknown names used to be ignored."""
+    dyn = asb.DynamicsPointMass2DCartesian(u_e=1)
+    assert dyn.get_new_instance_with_state({"u_e": 2, "alpha": 3}).alpha == 3
+    assert dyn.get_new_instance_with_state([1, 2, 3, 4]).w_e == 4
+    with pytest.raises(ValueError, match="no state variable 'ue'"):
+        dyn.get_new_instance_with_state({"ue": 2})
+
+    op_point = asb.OperatingPoint(velocity=10)
+    assert op_point.get_new_instance_with_state({"alpha": 3}).alpha == 3
+    with pytest.raises(ValueError, match="no state variable 'alhpa'"):
+        op_point.get_new_instance_with_state({"alhpa": 3})
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

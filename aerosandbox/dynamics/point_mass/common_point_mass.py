@@ -131,16 +131,16 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         if new_state is None:
             new_state = {}
 
-        try:  # Assume `value` is a dict-like, with keys
-            for (
-                key
-            ) in new_state.keys():  # Overwrite each of the specified state variables
-                setattr(self, key, new_state[key])
+        if not hasattr(new_state, "keys"):
+            # Assume it's an iterable that has been sorted, and pack it into a dict-like.
+            new_state = self.pack_state(new_state)
 
-        except AttributeError:  # Assume it's an iterable that has been sorted.
-            self._set_state(
-                self.pack_state(new_state)
-            )  # Pack the iterable into a dict-like, then do the same thing as above.
+        for key in new_state.keys():  # Overwrite each of the specified state variables
+            if key not in self.__dict__:
+                raise ValueError(
+                    f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
+                )
+            setattr(self, key, new_state[key])
 
     def unpack_state(
         self, dict_like_state: dict[str, Vectorizable] | None = None

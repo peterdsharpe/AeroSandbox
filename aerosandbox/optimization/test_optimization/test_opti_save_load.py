@@ -350,6 +350,49 @@ def test_bounds_of_variables_from_cache(tmp_path):
         solve(cache_filename, 1, upper_bound=1.5, **load)
 
 
+def test_cache_only_has_solutions(tmp_path):
+    """The last point of a failed solve should not overwrite the cache."""
+    opti = asb.Opti(cache_filename=tmp_path / "cache.json", save_to_cache_on_solve=True)
+    x = opti.variable(init_guess=1)
+    x_min = opti.parameter(2)
+    opti.subject_to([x >= x_min, x <= 3])
+    opti.minimize(x)
+    opti.solve(verbose=False)
+    with pytest.warns(UserWarning, match="Optimization failed"):
+        opti.solve({x_min: 4}, verbose=False, behavior_on_failure="return_last")
+    ((cached_x,),) = opti.get_solution_dict_from_cache().values()
+    assert cached_x == pytest.approx(2)
+
+
+def test_cache_with_unused_variable(tmp_path):
+    """This used to raise an error after the solve, so that the solution was lost."""
+    opti = asb.Opti(cache_filename=tmp_path / "cache.json", save_to_cache_on_solve=True)
+    x = opti.variable(init_guess=1)
+    opti.variable(init_guess=7)
+    opti.minimize((x - 3) ** 2)
+    assert opti.solve(verbose=False)(x) == pytest.approx(3)
+    assert opti.get_solution_dict_from_cache()["Uncategorized"] == pytest.approx([3, 7])
+
+
+def test_cache_without_the_category_to_freeze(tmp_path):
+    cache_filename = tmp_path / "cache.json"
+    opti = asb.Opti(cache_filename=cache_filename, save_to_cache_on_solve=True)
+    x = opti.variable(init_guess=1, category="Wing")
+    opti.minimize((x - 3) ** 2)
+    opti.solve(verbose=False)
+
+    opti = asb.Opti(
+        cache_filename=cache_filename,
+        variable_categories_to_freeze=["Tail"],
+        load_frozen_variables_from_cache=True,
+    )
+    x = opti.variable(init_guess=1, category="Tail")
+    y = opti.variable(init_guess=1)
+    opti.minimize((y - x) ** 2)
+    with pytest.raises(RuntimeError, match='no variables of the category "Tail"'):
+        opti.solve(verbose=False)
+
+
 if __name__ == "__main__":
     # from pathlib import Path
     # tmp_path = Path.home() / "Downloads" / "test"

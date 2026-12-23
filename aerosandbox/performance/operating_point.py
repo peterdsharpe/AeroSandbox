@@ -129,16 +129,16 @@ class OperatingPoint(AeroSandboxObject):
         if new_state is None:
             new_state = {}
 
-        try:  # Assume `value` is a dict-like, with keys
-            for (
-                key
-            ) in new_state.keys():  # Overwrite each of the specified state variables
-                setattr(self, key, new_state[key])
+        if not hasattr(new_state, "keys"):
+            # Assume it's an iterable that has been sorted, and pack it into a dict-like.
+            new_state = self.pack_state(new_state)
 
-        except AttributeError:  # Assume it's an iterable that has been sorted.
-            self._set_state(
-                self.pack_state(new_state)
-            )  # Pack the iterable into a dict-like, then do the same thing as above.
+        for key in new_state.keys():  # Overwrite each of the specified state variables
+            if key not in self.__dict__:
+                raise ValueError(
+                    f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
+                )
+            setattr(self, key, new_state[key])
 
     def unpack_state(
         self, dict_like_state: dict[str, Atmosphere | Vectorizable] | None = None
@@ -269,9 +269,11 @@ class OperatingPoint(AeroSandboxObject):
                     )
         return length
 
-    def __array__(self, dtype="O"):
+    def __array__(self, dtype="O", copy=None):
         """
         Allow NumPy array creation without infinite recursion in __len__ and __getitem__.
+
+        This always creates a new array, whatever the argument `copy` (of NumPy 2) is.
         """
         return np.fromiter([self], dtype=dtype).reshape(())
 
@@ -351,11 +353,29 @@ class OperatingPoint(AeroSandboxObject):
     def indicated_airspeed(self):
         """
         Return the indicated airspeed of the current flight condition, in meters per second.
+
+        This is what an airspeed indicator without instrument and position errors shows, i.e., the
+        calibrated airspeed. At sea level in the standard atmosphere, it is the true airspeed. It
+        accounts for compressibility, and is valid for subsonic flight. (In supersonic flight, a
+        pitot tube measures the total pressure behind a shock, which is lower.)
+
+        Source: W. Gracey, "Measurement of Aircraft Speed and Altitude", NASA Reference
+        Publication 1046, 1980.
         """
-        return np.sqrt(
+        sea_level = Atmosphere(altitude=0, method="isa")
+        gamma = sea_level.ratio_of_specific_heats()
+
+        impact_pressure = self.total_pressure() - self.atmosphere.pressure()
+        mach_squared_at_sea_level = (
             2
-            * (self.total_pressure() - self.atmosphere.pressure())
-            / Atmosphere(altitude=0, method="isa").density()
+            / (gamma - 1)
+            * (
+                (impact_pressure / sea_level.pressure() + 1) ** ((gamma - 1) / gamma)
+                - 1
+            )
+        )
+        return sea_level.speed_of_sound() * np.sqrt(
+            mach_squared_at_sea_level + 1e-200  # To avoid gradient singularities
         )
 
     def equivalent_airspeed(self):

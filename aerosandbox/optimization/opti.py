@@ -1017,7 +1017,8 @@ class Opti(cas.Opti):
         ----------
         parameter_mapping : dict[cas.MX, float] | None
             [Optional] Allows you to specify values for parameters. Dictionary where the key
-            is the parameter and the value is the value to be set to.
+            is the parameter and the value is the value to be set to. (For a vector parameter,
+            this is an array, or a scalar for all elements.)
 
             Example: # TODO update syntax for required init_guess
 
@@ -1098,6 +1099,15 @@ class Opti(cas.Opti):
                 categories_to_freeze = self.variable_categories_to_freeze
 
             for category in categories_to_freeze:
+                if category not in self.variables_categorized:
+                    continue  # There is nothing to freeze.
+                if category not in solution_dict:
+                    raise RuntimeError(
+                        f'Cannot load frozen variables from the cache "{self.cache_filename}", since it has no '
+                        f'variables of the category "{category}". It has: {list(solution_dict)}.\n'
+                        f"Re-run the original optimization study to regenerate the cached solution."
+                    )
+
                 category_variables = self.variables_categorized[category]
                 category_values = solution_dict[category]
 
@@ -1133,11 +1143,10 @@ class Opti(cas.Opti):
                 )
 
             size_k = np.prod(k.shape)
-            try:
-                size_v = np.prod(v.shape)
-            except AttributeError:
-                size_v = 1
-            if size_k != size_v:
+            size_v = np.prod(v.shape) if hasattr(v, "shape") else np.length(v)
+            # As in `Opti.parameter()`, a scalar sets all elements. (But a cached value should have the same length.)
+            is_scalar = size_v == 1 and not self.load_frozen_variables_from_cache
+            if size_k != size_v and not is_scalar:
                 message = (
                     f"Problem with a parameter mapping: a parameter has {size_k} element(s), "
                     f"but the value given for it has {size_v} element(s)."
@@ -1198,32 +1207,34 @@ class Opti(cas.Opti):
             self.callback(callback)
 
         # Do the actual solve
-        advice = (
-            "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints conflict, "
-            "run `print(opti.explain_infeasibility())`."
-        )
-        if behavior_on_failure == "raise":
-            try:
-                sol = OptiSol(opti=self, cas_optisol=super().solve())
-            except RuntimeError as e:
-                e.add_note(advice)
-                raise
-        elif behavior_on_failure == "return_last":
-            try:
-                sol = OptiSol(opti=self, cas_optisol=super().solve())
-            except RuntimeError:
-                import warnings
-
-                warnings.warn(f"Optimization failed. Returning last solution. {advice}")
-
-                sol = OptiSol(opti=self, cas_optisol=self.debug)
-        else:
+        if behavior_on_failure not in ("raise", "return_last"):
             raise ValueError(
                 f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
                 f'but it must be one of "raise" or "return_last".'
             )
+        try:
+            sol = OptiSol(opti=self, cas_optisol=super().solve())
+        except RuntimeError as e:
+            if not self.debug.solved():
+                raise  # The solver did not even start, since the problem is invalid.
 
-        if self.save_to_cache_on_solve:
+            advice = (
+                "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
+                "conflict, run `print(opti.explain_infeasibility())`."
+            )
+            if behavior_on_failure == "raise":
+                e.add_note(advice)
+                raise
+
+            import warnings
+
+            warnings.warn(f"Optimization failed. Returning last solution. {advice}")
+            sol = OptiSol(opti=self, cas_optisol=self.debug)
+        finally:
+            if callback is not None:
+                self.callback()  # Otherwise, later solves would call it, too.
+
+        if self.save_to_cache_on_solve and sol.stats()["success"]:
             self.save_solution()
 
         return sol
@@ -1279,7 +1290,8 @@ class Opti(cas.Opti):
             If `return_callable` is True: a function which, given any expression `x` (e.g.,
             a variable or a function of variables), returns an array of that expression's
             value in each solution (i.e., elementwise `sol.value(x)`), with NaN entries for
-            runs where the solver failed.
+            runs where the solver failed. If `x` is a vector, its elements are along the last
+            axis of this array.
         """
         # Handle defaults
         if solve_kwargs is None:
@@ -1351,10 +1363,17 @@ class Opti(cas.Opti):
 
                 return sol
 
-            except RuntimeError:
+            except _ViolatedParametricConstraint:
                 if verbose:
-                    sol = OptiSol(opti=self, cas_optisol=self.debug)
-                    stats = sol.stats()
+                    print(" Infeasible for these parameter values.")
+
+                return None
+
+            except RuntimeError:
+                if not self.debug.solved():
+                    raise  # This is a mistake in the problem, and not a solve that failed.
+                if verbose:
+                    stats = self.debug.stats()
                     print(
                         f" Failed in {stats['iter_count']} iterations, {time.time() - start_time:.2f} sec."
                     )
@@ -1368,9 +1387,15 @@ class Opti(cas.Opti):
         if return_callable:
 
             def get_vals(x: cas.MX) -> np.ndarray:
-                return np.vectorize(
-                    lambda sol: sol.value(x) if sol is not None else np.nan
-                )(sols)
+                values = [None if sol is None else sol.value(x) for sol in sols.flat]
+                shape = next(
+                    (np.shape(value) for value in values if value is not None),
+                    np.shape(self.debug.value(x, self.initial())),
+                )
+                return np.array(
+                    [np.full(shape, np.nan) if v is None else v for v in values],
+                    dtype=float,
+                ).reshape(sols.shape + shape)
 
             return get_vals
 
@@ -1436,6 +1461,11 @@ class Opti(cas.Opti):
         from scipy.stats import qmc
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
+        # Starts from random points often leave the domain of the model for a moment.
+        solve_kwargs["options"] = {
+            "show_eval_warnings": False,
+            **(solve_kwargs.get("options") or {}),
+        }
 
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
@@ -1707,6 +1737,7 @@ class Opti(cas.Opti):
                 },
                 {
                     "print_time": False,
+                    "show_eval_warnings": False,
                     "ipopt.print_level": 0,
                     "ipopt.sb": "yes",
                     "ipopt.max_iter": 1000,
@@ -1831,6 +1862,9 @@ class Opti(cas.Opti):
 
         * Equality constraints that have more equations than variables.
 
+        * As many equations as variables, where some equations repeat others. The solver then
+          ignores the objective, and reports success.
+
         All of these are certain. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled.
 
@@ -1839,8 +1873,8 @@ class Opti(cas.Opti):
         dict
             A dictionary that prints as readable text, i.e., `print(opti.check())`. For use in
             scripts, its key "problems" contains a list with one dictionary per problem, each
-            with the keys "kind" ("not finite", "no effect", or "overdetermined") and
-            "message".
+            with the keys "kind" ("not finite", "no effect", "overdetermined", or "repeated
+            equations") and "message".
 
         Examples
         --------
@@ -2015,6 +2049,35 @@ class Opti(cas.Opti):
                 self._describe_constraints(equality_rows[row_order[:n_equations]] - 1),
             )
 
+        ### Look for equations that repeat others, if this makes IPOPT ignore the objective.
+        # With as many equations as variables, IPOPT assumes that the equations alone determine the solution.
+        # This takes a singular value decomposition, so skip it for very large problems.
+        elif len(equality_rows) == x.numel() <= 1000 and 0 in entry_rows:
+            # Derivatives can be zero at the initial guess by coincidence, so look at a random point near it.
+            offsets = np.random.default_rng(0).uniform(-0.1, 0.1, len(initial_x))
+            _, _, _, derivatives = evaluate_model(
+                initial_x + offsets * (1 + np.abs(initial_x))
+            )
+            matrix = np.zeros((len(values), x.numel()))
+            matrix[entry_rows, entry_columns] = derivatives
+            matrix = matrix[equality_rows]
+            if np.all(np.isfinite(matrix)):
+                for _ in range(
+                    2
+                ):  # Scale the rows, and then the columns, to remove the effect of units.
+                    sizes = np.max(np.abs(matrix), axis=1)
+                    matrix = (matrix / np.where(sizes == 0, 1, sizes)[:, None]).T
+                left_vectors, singular_values, _ = np.linalg.svd(matrix)
+                is_zero = singular_values < 1e-13 * len(matrix) * singular_values[0]
+                is_repeated = np.sum(left_vectors[:, is_zero] ** 2, axis=1) > 1e-12
+                if np.any(is_repeated):
+                    add_problem(
+                        "repeated equations",
+                        "There are as many equations as variables, but some equations repeat others. The solver then "
+                        "ignores the objective, and reports success. Remove one of these:",
+                        self._describe_constraints(equality_rows[is_repeated] - 1),
+                    )
+
         ### Write the text.
         size = f"{_count(x.numel(), 'variable')} and {_count(self.ng, 'constraint')}"
         if problems:
@@ -2041,8 +2104,9 @@ class Opti(cas.Opti):
         Parameters
         ----------
         index : int
-            The index of the variable (i.e., its position within the vector of all declared
-            decision variables) to look up.
+            The index of the variable to look up, i.e., its position in the vector `opti.x`.
+            Variables that neither the objective nor any constraint uses are not in `opti.x`;
+            these come after the others, in the order of their declaration.
         use_full_filename : bool
             If True, shows the full path of the file containing the declaration; otherwise,
             shows only its filename.
@@ -2063,13 +2127,17 @@ class Opti(cas.Opti):
                 f"The variable index exceeds the number of declared variables ({self._variable_index_counter})!"
             )
 
-        index_of_first_element = self._variable_declarations.iloc[
-            self._variable_declarations.bisect_right(index) - 1
+        problem = self.advanced.baked_copy()
+        used = [
+            problem.get_meta(symbol).i for symbol in problem.active_symvar(cas.OPTI_VAR)
         ]
-
-        filename, lineno, code_context, n_vars = self._variable_declarations[
-            index_of_first_element
-        ]
+        declarations = self._variable_declarations.values()
+        unused = [i for i in range(len(declarations)) if i not in used]
+        for i in used + unused:
+            filename, lineno, code_context, n_vars = declarations[i]
+            if index < n_vars:
+                break
+            index -= n_vars
         source = inspect_tools.get_source_code_from_location(
             filename=filename,
             lineno=lineno,
@@ -2078,7 +2146,7 @@ class Opti(cas.Opti):
         is_scalar = n_vars == 1
         title = f"{'Scalar' if is_scalar else 'Vector'} variable"
         if not is_scalar:
-            title += f" (index {index - index_of_first_element} of {n_vars})"
+            title += f" (index {index} of {n_vars})"
         string = "\n".join(
             [
                 "",
@@ -2220,11 +2288,20 @@ class Opti(cas.Opti):
             except TypeError:
                 return iterable
 
+        def get_value(variable):
+            try:
+                return self.value(variable)
+            except RuntimeError:
+                if not self.debug.solved():
+                    raise
+                # The problem does not depend on this variable, so it stays at its initial guess.
+                return self.debug.value(variable, self.initial())
+
         # Build up a dictionary of all the variables
         solution_dict = {}
         for category, category_variables in self.variables_categorized.items():
             category_values = [
-                try_to_put_in_list(self.value(variable))
+                try_to_put_in_list(get_value(variable))
                 for variable in category_variables
             ]
 

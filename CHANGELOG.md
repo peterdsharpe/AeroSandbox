@@ -58,11 +58,21 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `opti.variable()` without an initial guess now starts within the `lower_bound` and `upper_bound`, instead of at 0 (or 1) in any case.
 - `opti.subject_to()` is much faster for problems with many separate constraints: 1,600 of them now take 1 s to declare, instead of 11 s. One constraint on a vector is still faster than many constraints on its elements.
 
+- **Changes numeric output:** `OperatingPoint.indicated_airspeed()` now accounts for compressibility, as airspeed indicators do. It used to be too high: by 0.5% at Mach 0.2, and by 2% at Mach 0.78 at 35,000 ft (264 knots, not 270). Its derivative at zero speed is now finite, too.
+- `opti.explain_infeasibility()` and `opti.solve_multistart()` no longer print the warnings of CasADi about NaN at points that the solver tries, which could bury their answers under thousands of lines.
+- **Bugfix:** smaller problems with `Opti`:
+  - `opti.solve_sweep()` raises an error if the problem is invalid, instead of returning `None` for each run. With `return_callable=True`, it also works for vectors.
+  - `parameter_mapping` accepts what `opti.parameter()` does: lists, and scalars for vector parameters.
+  - `save_to_cache_on_solve=True` saves only solutions, and no longer the last point of a failed solve. It works if the problem has unused variables.
+  - A `callback` is called only in the solve that you give it to, not in later ones.
+  - `opti.find_variable_declaration(index)` counts variables as `opti.x` does, so it finds the right one if the problem has unused variables.
+- **Bugfix:** `get_new_instance_with_state()` of `Dynamics` objects and `OperatingPoint` raises an error if a state variable does not exist (e.g., because of a typo), instead of ignoring it.
+
 - New collocation method for trajectories, `method="hermite_simpson"`, in `Opti.constrain_derivative()`, `Opti.derivative_of()`, `dyn.constrain_derivatives()`, and `np.integrate_discrete_intervals()`. It is fourth-order accurate, so smooth trajectories need far fewer points: on a standard test problem with 161 points, its error in the objective is 1,600 times smaller than that of the default trapezoidal method. It needs an odd number of points.
 
 - New `sol.sensitivity(parameter)`: how much the optimum changes with a parameter (or a frozen variable), without solving again ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `print(sol.sensitivity_report())` shows a table of these for all parameters, and the constraints that drive the design. `Opti.parameter()` accepts a `name` for this table; by default, it shows the name of the Python variable.
 
-- New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives, variables without any effect, and sets of equations with more equations than variables (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)). When `opti.solve()` fails, its error now points to this.
+- New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives, variables without any effect, and sets of equations with more equations than variables (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)). It also finds equations that repeat others, if this makes the solver ignore the objective. When `opti.solve()` fails, its error now points to this.
 
 - New `opti.solve_multistart()`: solves from several initial guesses, and returns the distinct local optima, with the best one first.
 

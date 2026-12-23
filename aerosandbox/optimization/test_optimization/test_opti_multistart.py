@@ -107,5 +107,15 @@ def test_multistart_raises_if_all_solves_fail():
     assert opti.debug.value(x, opti.initial()) == 1
 
 
+def test_multistart_prints_nothing(capfd):
+    """CasADi used to print a warning each time that the solver tried a point where the model is NaN."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    opti.subject_to(np.sqrt(x - 1) >= 0.1)
+    opti.minimize(x + np.log(x - 1) ** 2)
+    assert opti.solve_multistart(n_starts=5, spread=2, verbose=False)
+    assert capfd.readouterr() == ("", "")
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

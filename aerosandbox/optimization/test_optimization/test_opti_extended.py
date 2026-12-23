@@ -690,5 +690,58 @@ def test_declaring_many_constraints_does_not_copy_the_problem(monkeypatch):
     assert opti.solve(verbose=False)(x) == pytest.approx(np.arange(10), abs=1e-3)
 
 
+def test_parameter_mapping_with_lists_and_scalars():
+    """These are the same types of values that `Opti.parameter()` accepts."""
+    opti = asb.Opti()
+    p = opti.parameter([1, 1])
+    x = opti.variable(init_guess=1, n_vars=2)
+    opti.minimize(np.sum((x - p) ** 2))
+    assert opti.solve({p: [2, 3]}, verbose=False)(x) == pytest.approx([2, 3])
+    assert opti.solve({p: 4}, verbose=False)(x) == pytest.approx([4, 4])
+
+
+def test_solve_sweep_of_a_vector():
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1, n_vars=2)
+    opti.subject_to([x[0] >= p, x[1] == 2 * p, x <= 5])
+    opti.minimize(np.sum(x**2))
+    get_values = opti.solve_sweep(
+        {p: np.array([[7, 1, 2]])}, verbose=False, return_callable=True
+    )
+    assert get_values(x) == pytest.approx(
+        np.array([[[np.nan, np.nan], [1, 2], [2, 4]]]), nan_ok=True, abs=1e-3
+    )
+    assert get_values(x[0]).shape == (1, 3)
+    assert get_values(p) == pytest.approx(np.array([[np.nan, 1, 2]]), nan_ok=True)
+
+
+@pytest.mark.parametrize("verbose", [True, False])
+def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
+    """This used to return None for all runs, as if the solver had failed."""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1)
+    opti.subject_to(x)  # Not a constraint
+    opti.minimize((x - p) ** 2)
+    with pytest.raises(RuntimeError, match="Constraint type unknown"):
+        opti.solve_sweep({p: np.array([1, 2])}, verbose=verbose)
+
+
+def test_callback_is_only_for_one_solve():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    opti.minimize((x - 1) ** 4)
+
+    calls = []
+    sol = opti.solve(verbose=False, callback=calls.append)
+    n_calls = len(calls)
+    assert n_calls > 1
+    assert sol(x) == pytest.approx(1, abs=0.1)
+
+    opti.solve(verbose=False)
+    assert len(calls) == n_calls
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
