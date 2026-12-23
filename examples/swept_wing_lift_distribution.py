@@ -5,8 +5,8 @@ A vortex lattice covers the wing with flat panels and gives the force on each on
 script sums them over the chord into the lift per unit span and the local lift
 coefficient, and compares the loading with the elliptical one, which has the least
 induced drag for a given span and lift. The flow is inviscid and incompressible: there is
-no profile drag and no stall, and the result holds below about Mach 0.3. Its induced drag
-changes by a few percent with the number of panels.
+no profile drag and no stall, and the result holds below about Mach 0.3. The induced drag
+comes from the spanwise loading, and changes by a percent or two with the number of panels.
 """
 
 import aerosandbox as asb
@@ -52,8 +52,7 @@ vlm = asb.VortexLatticeMethod(
     chordwise_resolution=chordwise_panels,
 )
 aero = vlm.run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
-CL, CD_induced = aero["CL"], aero["CD"]
-span_efficiency = CL**2 / (np.pi * aspect_ratio * CD_induced)
+CL = aero["CL"]
 
 ### Spanwise loading
 # Lift is perpendicular to the airflow, not to the wing, so turn the forces to wind axes,
@@ -74,15 +73,24 @@ local_CL = lift_per_span / (op_point.dynamic_pressure() * local_chord)
 # The elliptical loading with the same total lift
 elliptical = 4 * aero["L"] / (np.pi * span) * np.sqrt(1 - (2 * y / span) ** 2)
 
-### Checks
-# 1. Prandtl's lifting-line theory writes the loading as a sum of sine waves in the angle
-#    theta, with y = span / 2 * cos(theta). The first wave is the elliptical loading and
-#    carries all of the lift; the others only add induced drag.
+### Induced drag
+# Prandtl's lifting-line theory writes the loading as a sum of sine waves in the angle theta,
+# with y = span / 2 * cos(theta). The first wave is the elliptical loading and carries all of
+# the lift; the others only add induced drag.
 theta = np.arccos(2 * y / span)
 n = np.arange(1, 16, 2)  # A symmetric loading has only the odd waves.
 waves = np.linalg.lstsq(np.sin(np.outer(theta, n)), lift_per_span, rcond=None)[0]
+span_efficiency = waves[0] ** 2 / np.sum(n * waves**2)
+CD_induced = CL**2 / (np.pi * aspect_ratio * span_efficiency)
+induced_drag = CD_induced * op_point.dynamic_pressure() * area
+
+### Checks
+# 1. The same two results from the other source: the lift from the first wave, and the span
+#    efficiency from the drag of the panels. The panel drag is only a check, because it is
+#    the small remainder of large forces that nearly cancel. It drifts with the number of
+#    panels, and can give a span efficiency above 1, which a flat wing cannot have.
 lift_from_loading = np.pi / 4 * span * waves[0]
-span_efficiency_from_loading = waves[0] ** 2 / np.sum(n * waves**2)
+span_efficiency_from_panels = CL**2 / (np.pi * aspect_ratio * aero["CD"])
 
 # 2. The lift slope from the DATCOM formula for swept wings (Polhamus), at low speed
 tan_sweep_half_chord = np.tand(sweep) - (root_chord - tip_chord) / (2 * span)
@@ -92,7 +100,7 @@ lift_slope_formula = (2 * np.pi * aspect_ratio) / (
 
 print(f"Wing area              {area:8.2f} m^2, aspect ratio {aspect_ratio:.2f}")
 print(f"Lift                   {aero['L']:8.0f} N,   CL  = {CL:.3f}")
-print(f"Induced drag           {aero['D']:8.1f} N,   CDi = {CD_induced:.5f}")
+print(f"Induced drag           {induced_drag:8.1f} N,   CDi = {CD_induced:.5f}")
 print(
     f"Span efficiency        {span_efficiency:8.3f}     (1 for the elliptical loading)"
 )
@@ -109,13 +117,14 @@ for y_station in np.linspace(0, 0.95, 6) * span / 2:
 y_peak = np.abs(y[np.argmax(local_CL)])
 print(
     f"The local lift coefficient peaks at {np.max(local_CL):.3f}, {y_peak:.1f} m from the "
-    "center.\nThe wing stalls there first; washout (a negative tip_twist) moves it inboard."
+    "center.\nThe wing is likely to stall near there first; washout (a negative tip_twist) "
+    "moves\nthe peak inboard."
 )
 
-print("\nChecks                        vortex lattice   second method   difference")
+print("\nChecks                                result   second method   difference")
 for label, value, check in [
     ("Lift [N], from loading", aero["L"], lift_from_loading),
-    ("Span eff., from loading", span_efficiency, span_efficiency_from_loading),
+    ("Span eff., from panel drag", span_efficiency, span_efficiency_from_panels),
     ("Lift slope, from formula", aero["CLa"], lift_slope_formula),
 ]:
     print(f"{label:28}{value:16.3f}{check:16.3f}{check / value - 1:13.1%}")
