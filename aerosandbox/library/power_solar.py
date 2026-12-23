@@ -208,7 +208,7 @@ def airmass(
     rays then pass through lower, denser air: they descend to a lowest point, and climb again to
     the observer. The airmass of such a ray is twice that of the horizontal ray through its lowest
     point, less that of a ray that leaves the observer at the opposite elevation angle. (This
-    neglects refraction. It is within 20% of an integral of density along the ray.)
+    neglects refraction. It is within 25% of an integral of density along the ray.)
 
     Refraction also keeps the sun visible for another 0.56 degrees below the horizon, at any
     altitude. Below that, the Earth blocks the sun, and the airmass is theoretically infinite. This
