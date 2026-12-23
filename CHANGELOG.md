@@ -49,6 +49,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - `get_aero_from_neuralfoil()` now includes the wave drag due to lift at supersonic speeds. For example, a NACA 0012 at Mach 1.5 and 2 degrees gets 0.0049 more drag than at 0 degrees (before: 0.0002; linear theory: 0.0044).
   - `get_aero_from_neuralfoil()` now gives 0.45% more lift and pitching moment at all subsonic speeds, as its compressibility correction was not exactly 1 at Mach 0.
   - `AirfoilInviscid.Cl` is now a coefficient at any airspeed and chord; before, it was right only at an airspeed of 1 m/s and a chord of 1 m. With several airfoils, the chord is that of the first one. The plots of Cp and of the airspeed ratio had the same fault.
+  - `AirfoilInviscid` now handles trailing edges as XFoil does. Before, the lift was up to 6% too low for airfoils whose open trailing edge is not perpendicular to its bisector (e.g., many supercritical airfoils), and 2 to 4% too low for cusped trailing edges.
   - The velocity due to a line source whose strength varies along the panel, in `calculate_induced_velocity_line_singularities()`, had a sign error. `AirfoilInviscid` was not affected.
   - `KulfanAirfoil.TE_angle()` was too large for thick trailing edges, and `KulfanAirfoil.LE_radius()` was too small, especially for cambered airfoils (e.g., 0.0019 instead of 0.016 for the NACA 23012).
 - The airfoils `naca23021` and `mh112` in the database were broken: the first had lost the end of its upper surface, and the second was a different, truncated airfoil.

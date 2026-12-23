@@ -59,6 +59,34 @@ def test_airfoil_without_TE_gap():
     assert a.Cl == pytest.approx(1.9304, abs=0.01)  # From XFoil
 
 
+@pytest.mark.parametrize(
+    "name, Cl_xfoil", [("ls417mod", 1.1405), ("sc20714", 1.1643), ("s1223", 2.174)]
+)
+def test_airfoils_with_thin_or_oblique_trailing_edges(name, Cl_xfoil):
+    """Compare with XFoil 6.99, inviscid, at the same coordinates."""
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil(name).normalize().repanel(100),
+        op_point=asb.OperatingPoint(velocity=1, alpha=5),
+    )
+    assert a.Cl == pytest.approx(Cl_xfoil, abs=0.01)
+
+
+def test_joukowski_airfoil():
+    """Compare with the exact solution, for an airfoil with a cusped trailing edge."""
+    center = -0.08 + 0.1j  # Of the circle, which passes through 1
+    radius, angle_TE = np.abs(1 - center), np.angle(1 - center)
+    z = center + radius * np.exp(1j * (angle_TE + np.linspace(0, 2 * np.pi, 101)))
+    z = z + 1 / z
+    chord = np.max(z.real) - np.min(z.real)
+
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("Joukowski", np.stack([z.real, z.imag], axis=1) / chord),
+        op_point=asb.OperatingPoint(velocity=1, alpha=5),
+    )
+    Cl_exact = 8 * np.pi * radius / chord * np.sin(np.radians(5) - angle_TE)
+    assert a.Cl == pytest.approx(Cl_exact, rel=0.002)
+
+
 def test_airfoil_multielement():
     asb.AirfoilInviscid(
         airfoil=[

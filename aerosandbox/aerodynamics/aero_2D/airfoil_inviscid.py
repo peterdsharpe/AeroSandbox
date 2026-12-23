@@ -73,6 +73,44 @@ class AirfoilInviscid(ImplicitAnalysis):
             )
             airfoil.sigma = np.zeros(airfoil.n_points())
 
+    @staticmethod
+    def _has_sharp_trailing_edge(airfoil: Airfoil) -> bool:
+        """Whether the trailing-edge gap is negligible. (The threshold is that of XFoil.)"""
+        # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
+        return Airfoil.TE_thickness(airfoil) < 1e-4 * AirfoilInviscid._get_chord(
+            airfoil
+        )
+
+    @staticmethod
+    def _get_chord(airfoil: Airfoil) -> float:
+        """The largest distance from the trailing edge, as in `Airfoil.normalize()`."""
+        x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
+        y_TE = (airfoil.y()[0] + airfoil.y()[-1]) / 2
+        return np.max((airfoil.x() - x_TE) ** 2 + (airfoil.y() - y_TE) ** 2) ** 0.5
+
+    @staticmethod
+    def _get_trailing_edge_bisector(airfoil: Airfoil) -> np.ndarray:
+        """The unit vector that points aft from the trailing edge, halfway between the surfaces."""
+        coordinates = airfoil.coordinates
+        upper = coordinates[0, :] - coordinates[1, :]
+        lower = coordinates[-1, :] - coordinates[-2, :]
+        bisector = upper / np.linalg.norm(upper) + lower / np.linalg.norm(lower)
+        return bisector / np.linalg.norm(bisector)
+
+    def _get_trailing_edge_strengths(self, airfoil: Airfoil) -> tuple:
+        """
+        The strengths of the vortex and the source on the panel across an open trailing edge.
+
+        These let the flow leave the trailing edge along its bisector. From: Mark Drela, "XFOIL: An
+        Analysis and Design System for Low Reynolds Number Airfoils", 1989.
+        """
+        s = self._get_trailing_edge_bisector(airfoil)
+        gap = airfoil.coordinates[0, :] - airfoil.coordinates[-1, :]
+        t = gap / np.linalg.norm(gap)
+        gamma_TE = -airfoil.gamma[0] * (s[0] * t[0] + s[1] * t[1])
+        sigma_TE = airfoil.gamma[0] * (s[0] * t[1] - s[1] * t[0])
+        return gamma_TE, sigma_TE
+
     def calculate_velocity(
         self,
         x_field,
@@ -119,17 +157,17 @@ class AirfoilInviscid(ImplicitAnalysis):
             u_field = u_field + u_field_induced
             v_field = v_field + v_field_induced
 
-            ### Add in the influence of a source across the open trailing-edge panel.
-            # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
-            if Airfoil.TE_thickness(airfoil) != 0:
+            ### Add in the influence of a source and a vortex across the open trailing-edge panel.
+            if not self._has_sharp_trailing_edge(airfoil):
+                gamma_TE, sigma_TE = self._get_trailing_edge_strengths(airfoil)
                 u_field_induced_TE, v_field_induced_TE = (
                     calculate_induced_velocity_line_singularities(
                         x_field=x_field,
                         y_field=y_field,
                         x_panels=[airfoil.x()[0], airfoil.x()[-1]],
                         y_panels=[airfoil.y()[0], airfoil.y()[-1]],
-                        gamma=[0, 0],
-                        sigma=[airfoil.gamma[0], airfoil.gamma[0]],
+                        gamma=[gamma_TE, gamma_TE],
+                        sigma=[sigma_TE, sigma_TE],
                     )
                 )
 
@@ -152,16 +190,16 @@ class AirfoilInviscid(ImplicitAnalysis):
                 u_field = u_field + u_field_induced
                 v_field = v_field + v_field_induced
 
-                ### Add in the influence of a source across the open trailing-edge panel.
-                if Airfoil.TE_thickness(airfoil) != 0:
+                ### Add in the influence of a source and a vortex across the open trailing-edge panel.
+                if not self._has_sharp_trailing_edge(airfoil):
                     u_field_induced_TE, v_field_induced_TE = (
                         calculate_induced_velocity_line_singularities(
                             x_field=x_field,
                             y_field=y_field,
                             x_panels=[airfoil.x()[0], airfoil.x()[-1]],
                             y_panels=-1 * np.array([airfoil.y()[0], airfoil.y()[-1]]),
-                            gamma=[0, 0],
-                            sigma=[airfoil.gamma[0], airfoil.gamma[0]],
+                            gamma=[-gamma_TE, -gamma_TE],
+                            sigma=[sigma_TE, sigma_TE],
                         )
                     )
 
@@ -176,11 +214,6 @@ class AirfoilInviscid(ImplicitAnalysis):
             x_midpoints = (airfoil.x()[1:] + airfoil.x()[:-1]) / 2
             y_midpoints = (airfoil.y()[1:] + airfoil.y()[:-1]) / 2
 
-            u_midpoints, v_midpoints = self.calculate_velocity(
-                x_field=x_midpoints,
-                y_field=y_midpoints,
-            )
-
             panel_dx = np.diff(airfoil.x())
             panel_dy = np.diff(airfoil.y())
             panel_length = (panel_dx**2 + panel_dy**2) ** 0.5
@@ -191,21 +224,35 @@ class AirfoilInviscid(ImplicitAnalysis):
             yp_hat_x = -xp_hat_y
             yp_hat_y = xp_hat_x
 
-            normal_velocities = u_midpoints * yp_hat_x + v_midpoints * yp_hat_y
+            ### Also compute the velocity at a point just inside the trailing edge
+            bisector = self._get_trailing_edge_bisector(airfoil)
+            inside = airfoil.coordinates[0, :] - 0.1 * panel_length[0] * bisector
+
+            u, v = self.calculate_velocity(
+                x_field=np.concatenate([x_midpoints, inside[[0]]]),
+                y_field=np.concatenate([y_midpoints, inside[[1]]]),
+            )
+
+            normal_velocities = u[:-1] * yp_hat_x + v[:-1] * yp_hat_y
 
             ### Add in flow tangency constraint
-            self.opti.subject_to(normal_velocities == 0)
+            if self._has_sharp_trailing_edge(airfoil):
+                # Here, the first and the last panel almost coincide, and so do their constraints. So, as in XFoil,
+                # replace one: the sum of the two, by zero velocity just inside the trailing edge.
+                self.opti.subject_to(
+                    [
+                        normal_velocities[1:-1] == 0,
+                        normal_velocities[0] - normal_velocities[-1] == 0,
+                        u[-1] * bisector[0] + v[-1] * bisector[1] == 0,
+                    ]
+                )
+            else:
+                self.opti.subject_to(normal_velocities == 0)
 
             ### Add in Kutta condition
             self.opti.subject_to(airfoil.gamma[0] + airfoil.gamma[-1] == 0)
 
     def _calculate_forces(self):
-        def get_chord(airfoil: Airfoil) -> float:
-            """The largest distance from the trailing edge, as in `Airfoil.normalize()`."""
-            x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
-            y_TE = (airfoil.y()[0] + airfoil.y()[-1]) / 2
-            return np.max((airfoil.x() - x_TE) ** 2 + (airfoil.y() - y_TE) ** 2) ** 0.5
-
         for airfoil in self.airfoils:
             panel_dx = np.diff(airfoil.x())
             panel_dy = np.diff(airfoil.y())
@@ -217,14 +264,16 @@ class AirfoilInviscid(ImplicitAnalysis):
             )
 
             airfoil.Cl = (
-                2 * airfoil.vorticity / (self.op_point.velocity * get_chord(airfoil))
+                2
+                * airfoil.vorticity
+                / (self.op_point.velocity * self._get_chord(airfoil))
             )
 
         self.total_vorticity = sum([airfoil.vorticity for airfoil in self.airfoils])
         self.Cl = (
             2
             * self.total_vorticity
-            / (self.op_point.velocity * get_chord(self.airfoils[0]))
+            / (self.op_point.velocity * self._get_chord(self.airfoils[0]))
         )
 
     def draw_streamlines(self, res=200, show=True):
