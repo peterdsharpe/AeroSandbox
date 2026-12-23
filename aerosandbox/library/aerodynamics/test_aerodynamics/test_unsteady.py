@@ -3,6 +3,7 @@ import pytest
 
 from aerosandbox.library.aerodynamics.unsteady import (
     calculate_reduced_time,
+    wagners_function,
     kussners_function,
     indicial_gust_response,
     calculate_lift_due_to_transverse_gust,
@@ -155,6 +156,45 @@ def test_pitching_profile_negative_reduced_time_raises():
         calculate_lift_due_to_pitching_profile(
             np.linspace(-5, 5, 11), angle_of_attack=5.0
         )
+
+
+def test_wagner_and_kussner_functions_are_finite_and_zero_for_negative_reduced_time():
+    """
+    Both Wagner's and Kussner's functions are defined to be 0 for reduced time
+    s < 0. Far in the past (large negative s) the exp() terms overflow, and the
+    common pattern ``expr * np.where(s >= 0, 1, 0)`` then produces NaN (inf * 0)
+    instead of 0, plus a RuntimeWarning.
+    """
+    large_negative = np.array([-1e4, -5e3, -500.0, -10.0, -1.0])
+
+    assert np.all(np.isfinite(wagners_function(large_negative)))
+    assert np.all(np.isfinite(kussners_function(large_negative)))
+
+    assert wagners_function(large_negative) == pytest.approx(
+        np.zeros_like(large_negative)
+    )
+    assert kussners_function(large_negative) == pytest.approx(
+        np.zeros_like(large_negative)
+    )
+
+    ### Scalars
+    assert wagners_function(-5000.0) == pytest.approx(0.0)
+    assert kussners_function(-5000.0) == pytest.approx(0.0)
+
+
+def test_wagner_and_kussner_functions_unchanged_for_nonnegative_reduced_time():
+    """
+    Guards that the overflow fix leaves the s >= 0 behavior (the Jones and
+    Sears-Sparks approximations) untouched.
+    """
+    reduced_time = np.linspace(0, 10, 51)
+
+    assert wagners_function(reduced_time) == pytest.approx(
+        1 - 0.165 * np.exp(-0.0455 * reduced_time) - 0.335 * np.exp(-0.3 * reduced_time)
+    )
+    assert kussners_function(reduced_time) == pytest.approx(
+        1 - 0.5 * np.exp(-0.13 * reduced_time) - 0.5 * np.exp(-reduced_time)
+    )
 
 
 if __name__ == "__main__":
