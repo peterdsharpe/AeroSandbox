@@ -405,6 +405,37 @@ def test_matches_numpy(module, function, shapes):
             )
 
 
+### Functions of a matrix and a 1D array, which is a row here, as in NumPy
+MATRIX_AND_ROW_CASES = {
+    **{
+        name: lambda np, x, y, name=name: getattr(np, name)(x, y)
+        for name in ["add", "multiply", "hypot", "maximum", "minimum", "mod"]
+    },
+    "where": lambda np, x, y: np.where(onp.arange(y.shape[-1]) % 2 == 0, x, y),
+    "clip": lambda np, x, y: np.clip(x, y, y + 0.1),
+    "centered_mod": lambda np, x, y: np.centered_mod(9 * x, y),
+    "softmax": lambda np, x, y: np.softmax(x, y),
+    "softmax_scalefree": lambda np, x, y: np.softmax_scalefree(x, y),
+}
+
+
+@pytest.mark.parametrize("matrix_first", [True, False])
+@pytest.mark.parametrize("shape", [M, SQ])
+@pytest.mark.parametrize("name", MATRIX_AND_ROW_CASES)
+def test_casadi_matrix_with_1D_array(name, shape, matrix_first):
+    """Only a square matrix shows the difference: CasADi would read the array as a column."""
+    function = MATRIX_AND_ROW_CASES[name]
+    matrix = _make_input(shape, seed=0)
+    row = _make_input(shape[1:], seed=1)
+    symbol = cas.MX.sym("matrix", *shape)
+
+    expected = function(np, *((matrix, row) if matrix_first else (row, matrix)))
+    result = function(np, *((symbol, row) if matrix_first else (row, symbol)))
+    value = cas.Function("f", [symbol], [result])(matrix)
+    assert value.shape == expected.shape
+    assert value.full() == pytest.approx(expected)
+
+
 ### Calls with arguments that only work for NumPy inputs
 NUMPY_ONLY_CALLS = {
     "sum": lambda np, x: np.sum(x, axis=1, keepdims=True),

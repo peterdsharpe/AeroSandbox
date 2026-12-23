@@ -6,7 +6,7 @@ and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.array import asarray
+from aerosandbox.numpy.array import _broadcast_casadi
 from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.typing import ArrayLike, Array, Vectorizable
@@ -48,11 +48,12 @@ def clip(
         return _onp.clip(x, min, max)
 
     else:
-        x = asarray(x)
         # Each comparison is False if `x` is NaN, so that a NaN stays a NaN.
         if min is not None:
+            x, min = _broadcast_casadi(x, min)
             x = where(x < min, min, x)
         if max is not None:
+            x, max = _broadcast_casadi(x, max)
             x = where(x > max, max, x)
         return x
 

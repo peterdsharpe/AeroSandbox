@@ -7,7 +7,7 @@ CasADi backends.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.arithmetic_dyadic import _make_casadi_types_broadcastable
+from aerosandbox.numpy.array import _to_casadi
 from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.logicals import any
 from aerosandbox.numpy.typing import Vectorizable, Array
@@ -21,7 +21,9 @@ def _spaced_between(
     As in NumPy, scalar ends give a vector, and vector ends give a matrix with one row
     for each fraction.
     """
-    start, stop = _make_casadi_types_broadcastable(start, stop)
+    start, stop = _to_casadi(start), _to_casadi(stop)
+    if start.shape != stop.shape:  # One of them is a scalar.
+        start, stop = start + 0 * stop, stop + 0 * start
     fractions = _cas.DM(fractions)
     return (1 - fractions) @ start.T + fractions @ stop.T
 
@@ -227,7 +229,7 @@ def geomspace(
         spaced_array = 10 ** linspace(_onp.log10(start), _onp.log10(stop), num)
 
         # Fix the endpoints, which might not be exactly right due to floating-point error.
-        start, stop = _make_casadi_types_broadcastable(start, stop)
+        start, stop = _to_casadi(start), _to_casadi(stop)
         spaced_array[0, :] = start.T
         spaced_array[-1, :] = stop.T
 

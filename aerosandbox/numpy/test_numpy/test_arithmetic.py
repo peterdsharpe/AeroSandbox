@@ -87,16 +87,6 @@ def test_cumsum():
     # )
 
 
-@pytest.mark.parametrize("function", [np.add, np.multiply, np.hypot])
-def test_casadi_matrix_with_numpy_vector(function):
-    """A 1D array counts as a row here, also if the matrix is square."""
-    matrix = np.arange(1.0, 10.0).reshape(3, 3)
-    vector = np.array([1.0, 2.0, 3.0])
-    expected = function(matrix, vector)
-    assert function(cas.DM(matrix), vector).full() == pytest.approx(expected)
-    assert function(vector, cas.DM(matrix)).full() == pytest.approx(expected)
-
-
 def test_remainder_has_the_sign_of_the_divisor():
     """np.remainder() used to return a remainder centered on zero for CasADi types."""
     x = np.array([190.0, -190.0, 350.0, 360.0])

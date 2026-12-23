@@ -7,58 +7,11 @@ with both NumPy arrays and CasADi symbolic arrays, with proper broadcasting.
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.arithmetic_monadic import abs
-from aerosandbox.numpy.array import _to_casadi
+from aerosandbox.numpy.array import _broadcast_casadi
 from aerosandbox.numpy.conditionals import where
 
 from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.typing import Vectorizable, Array
-
-
-def _make_casadi_types_broadcastable(
-    x1: Vectorizable, x2: Vectorizable
-) -> tuple[Array, Array]:
-    """Make two CasADi arrays broadcastable to a common shape.
-
-    Parameters
-    ----------
-    x1 : Vectorizable
-        First input array.
-    x2 : Vectorizable
-        Second input array.
-
-    Returns
-    -------
-    tuple[Array, Array]
-        Both arrays tiled to have the same (broadcast) shape.
-    """
-
-    x1_is_1D = not is_casadi_type(x1) and _onp.ndim(x1) == 1
-    x2_is_1D = not is_casadi_type(x2) and _onp.ndim(x2) == 1
-    x1 = _to_casadi(x1)
-    x2 = _to_casadi(x2)
-
-    # As in NumPy, a 1D array is a row if it meets a matrix. (Otherwise, vectors are N x 1.)
-    if x1_is_1D and x2.shape[1] > 1:
-        x1 = x1.T
-    elif x2_is_1D and x1.shape[1] > 1:
-        x2 = x2.T
-
-    x1_shape = x1.shape
-    x2_shape = x2.shape
-    shape = _onp.broadcast_shapes(x1_shape, x2_shape)
-
-    x1_tiled = _cas.repmat(
-        x1,
-        shape[0] // x1_shape[0],
-        shape[1] // x1_shape[1],
-    )
-    x2_tiled = _cas.repmat(
-        x2,
-        shape[0] // x2_shape[0],
-        shape[1] // x2_shape[1],
-    )
-
-    return x1_tiled, x2_tiled
 
 
 @_accepts_numpy_arguments(_onp.add)
@@ -82,7 +35,7 @@ def add(x1: Vectorizable, x2: Vectorizable) -> Array:
     if not is_casadi_type(x1) and not is_casadi_type(x2):
         return _onp.add(x1, x2)
     else:
-        x1, x2 = _make_casadi_types_broadcastable(x1, x2)
+        x1, x2 = _broadcast_casadi(x1, x2)
         return x1 + x2
 
 
@@ -107,7 +60,7 @@ def multiply(x1: Vectorizable, x2: Vectorizable) -> Array:
     if not is_casadi_type(x1) and not is_casadi_type(x2):
         return _onp.multiply(x1, x2)
     else:
-        x1, x2 = _make_casadi_types_broadcastable(x1, x2)
+        x1, x2 = _broadcast_casadi(x1, x2)
         return x1 * x2
 
 
@@ -132,7 +85,7 @@ def hypot(x1: Vectorizable, x2: Vectorizable) -> Array:
     if not is_casadi_type(x1) and not is_casadi_type(x2):
         return _onp.hypot(x1, x2)
     else:
-        return _cas.hypot(*_make_casadi_types_broadcastable(x1, x2))
+        return _cas.hypot(*_broadcast_casadi(x1, x2))
 
 
 @_accepts_numpy_arguments(_onp.mod)
@@ -166,6 +119,7 @@ def mod(x1: Vectorizable, x2: Vectorizable) -> Array:
         return _onp.mod(x1, x2)
 
     else:
+        x1, x2 = _broadcast_casadi(x1, x2)
         out = _cas.fmod(x1, x2)
         # `fmod` returns a remainder with the sign of x1; NumPy's `mod` returns a
         # remainder with the sign of x2. Correct nonzero remainders of the wrong
@@ -199,6 +153,8 @@ def centered_mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     --------
     mod : Standard modulo operation.
     """
+    if is_casadi_type(x1) or is_casadi_type(x2):
+        x1, x2 = _broadcast_casadi(x1, x2)
     x2 = abs(x2)
     result = mod(x1, x2)
     return where(result > x2 / 2, result - x2, result)

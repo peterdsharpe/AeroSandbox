@@ -122,6 +122,40 @@ def _to_casadi(a: ArrayLike) -> _CasADiType:
     return a if is_casadi_type(a, recursive=False) else _cas.DM(a)
 
 
+def _broadcast_casadi(*arrays: ArrayLike) -> list[_CasADiType]:
+    """Convert the inputs to CasADi arrays that work together in elementwise operations.
+
+    As in NumPy, a 1D array is a row if it meets a matrix. (CasADi would read it as a
+    column.) CasADi vectors are N x 1, so they stay columns.
+
+    Parameters
+    ----------
+    *arrays : ArrayLike
+        The arrays to broadcast.
+
+    Returns
+    -------
+    list[CasADi array]
+        The arrays, tiled to their common shape. Scalars are not tiled, since CasADi
+        broadcasts these itself, and more efficiently.
+    """
+    is_1D = [
+        not is_casadi_type(array, recursive=True) and _onp.ndim(array) == 1
+        for array in arrays
+    ]
+    arrays = [_to_casadi(array) for array in arrays]
+    if _onp.max([array.shape[1] for array in arrays]) > 1:
+        arrays = [a.T if is_row else a for a, is_row in zip(arrays, is_1D)]
+
+    shape = _onp.broadcast_shapes(*[array.shape for array in arrays])
+    return [
+        a
+        if a.shape in (shape, (1, 1))
+        else _cas.repmat(a, shape[0] // a.shape[0], shape[1] // a.shape[1])
+        for a in arrays
+    ]
+
+
 @_accepts_numpy_arguments(_onp.concatenate)
 def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
     """Join a sequence of arrays along an existing axis.

@@ -6,6 +6,7 @@ This module provides differentiable approximations to non-smooth functions
 
 import aerosandbox.numpy as _np
 import casadi as _cas
+from aerosandbox.numpy.array import _broadcast_casadi
 from typing import Literal
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -71,6 +72,9 @@ def softmax(
             "You must call softmax with the value of two or more arrays that you'd like to take the "
             "element-wise softmax of."
         )
+
+    if _np.is_casadi_type(args):
+        args = _broadcast_casadi(*args)
 
     ### Scale the args by softness
     args = [arg / softness for arg in args]
@@ -173,6 +177,9 @@ def softmax_scalefree(
 
     if relative_hardness is not None:
         relative_softness = 1 / relative_hardness
+
+    if _np.is_casadi_type(args):
+        args = _broadcast_casadi(*args)
 
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
     norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-200) ** 0.5
