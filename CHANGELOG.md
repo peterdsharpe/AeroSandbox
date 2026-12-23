@@ -34,6 +34,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- AeroSandbox now needs Python 3.11 or newer, since [Python 3.10 has reached its end of life](https://devguide.python.org/versions/). On Python 3.10, `pip` keeps installing AeroSandbox 4.2.11.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

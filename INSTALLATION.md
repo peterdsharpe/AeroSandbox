@@ -2,7 +2,7 @@
 
 In short:
 
-* `pip install aerosandbox[full]` for a complete install.
+* `pip install "aerosandbox[full]"` for a complete install.
 
 * `pip install aerosandbox` for a lighter-weight installation. All optimization, numerics, and physics models are included, along with 2D plotting via matplotlib; optional dependencies for 3D visualization, CAD export, and geometry manipulation (e.g., plotly, pyvista, trimesh, cadquery) are skipped.
 
@@ -10,7 +10,7 @@ More detail:
 
 1. First, install Python via the Anaconda distribution, [available here](https://www.anaconda.com/products/individual). During the installation, it is recommended that you add Python to your PATH ("[What does this mean?](https://janelbrandon.medium.com/understanding-the-path-variable-6eae0936e976)"), which can be conveniently done by checking a checkbox.
 
-   * The minimum-required Python version is given by the `requires-python` line in [`pyproject.toml`](./pyproject.toml). At the time of writing, the minimum required Python version is 3.10.
+   * The minimum-required Python version is given by the `requires-python` line in [`pyproject.toml`](./pyproject.toml). At the time of writing, the minimum required Python version is 3.11.
 
 2. Verify that your installation has completed correctly by opening up a Terminal (Command Prompt on Windows) and executing the following commands. You should see something similar to the below:
 	
