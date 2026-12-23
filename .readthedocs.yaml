@@ -5,7 +5,12 @@ build:
   tools:
     python: "3.12"
 
+sphinx:
+  configuration: docs/source/conf.py
+
 python:
   install:
     - method: pip
-      path: .[docs]
+      path: .
+      extra_requirements:
+        - docs
