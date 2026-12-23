@@ -9,6 +9,7 @@ behind a skipif and will skip cleanly if XFoil is not on PATH.
 import shutil
 import sys
 
+import pandas as pd
 import pytest
 
 import aerosandbox as asb
@@ -298,7 +299,7 @@ def test_polar_parsing_with_hinge_moment_disabled(tmp_path):
 
     assert result["alpha"] == pytest.approx([3])
     assert result["CL"] == pytest.approx([0.7010])
-    assert len(result["Chinge"]) == 0
+    assert "Chinge" not in result
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Uses a POSIX shell script.")
@@ -371,6 +372,7 @@ def test_polar_parsing_of_each_xfoil_version(tmp_path, polar, extra_results):
     }
     for key, value in expected.items():
         assert result[key] == pytest.approx([value], rel=5e-3), key
+    assert pd.DataFrame(result).shape == (1, len(polar.split("\n")[0].split()))
 
 
 def test_polar_columns_are_chosen_before_accumulation_starts():
