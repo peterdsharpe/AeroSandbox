@@ -204,15 +204,12 @@ class Fuselage(AeroSandboxObject):
             perimeter_a = xsec_a.xsec_perimeter()
             perimeter_b = xsec_b.xsec_perimeter()
 
-            # Split the vector between the centers into parts normal and tangential to the xsecs
+            # The vector between the centers, and its component normal to the xsecs
             separation = xsec_b.xyz_c - xsec_a.xyz_c
             normal = xsec_a.compute_frame()[0] + xsec_b.compute_frame()[0]
             separation_squared = np.dot(separation, separation)
             normal_separation_squared = np.dot(separation, normal) ** 2 / (
                 np.dot(normal, normal) + 1e-16
-            )
-            tangential_separation_squared = (
-                separation_squared - normal_separation_squared
             )
 
             # The distance that the skin moves inward from one xsec to the other. For a circle, this
@@ -222,10 +219,10 @@ class Fuselage(AeroSandboxObject):
                 - xsec_b.xsec_area() / (perimeter_b + 1e-16)
             )
 
-            # The length of the skin, as a root-mean-square around the perimeter
+            # The length of the skin, as a root-mean-square around the perimeter. (A tangential offset
+            # of the centers adds half of its square, the mean of cos^2.)
             slant_length = (
-                normal_separation_squared
-                + tangential_separation_squared / 2
+                (normal_separation_squared + separation_squared) / 2
                 + radius_change**2
                 + 1e-100
             ) ** 0.5
