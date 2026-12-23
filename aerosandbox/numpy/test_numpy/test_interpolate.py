@@ -350,5 +350,31 @@ def test_interpn_keeps_the_shape_of_xi():
     assert result == pytest.approx(1)
 
 
+def test_interp_numeric_x_symbolic_fp_is_sparse():
+    """Each result depends on two data points at most. (Resampling a trajectory must not
+    need a dense matrix.)"""
+    n = 500
+    xp = np.linspace(0, 1, n)
+    x = np.linspace(-0.1, 1.1, 2 * n)
+    fp = cas.MX.sym("fp", n)
+    for period in (None, 1.5):
+        result = np.interp(x, xp, fp, period=period)
+        assert cas.jacobian(result, fp).nnz() <= 2 * len(x)
+        value = cas.Function("f", [fp], [result])(np.sin(9 * xp))
+        assert value.full()[:, 0] == pytest.approx(
+            np.interp(x, xp, np.sin(9 * xp), period=period)
+        )
+
+
+def test_interp_numeric_x_symbolic_fp_special_points():
+    """NaN and infinite x, repeated xp, and a table with one point."""
+    x = np.array([np.nan, -np.inf, 0, 1, 2, np.inf])
+    for xp in ([0, 1, 1, 2], [0, 0, 2, 2], [1]):
+        fp = np.arange(len(xp)) ** 2 + 3.0
+        assert np.interp(x, xp, cas.DM(fp)).full()[:, 0] == pytest.approx(
+            np.interp(x, xp, fp), nan_ok=True
+        )
+
+
 if __name__ == "__main__":
     pytest.main()

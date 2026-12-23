@@ -30,6 +30,7 @@ from aerosandbox.numpy.typing import (
 )
 from typing import Literal, Sequence
 from scipy import interpolate as _interpolate
+from scipy import sparse as _sparse
 
 
 def interp(
@@ -86,28 +87,42 @@ def interp(
         if not is_casadi_type(x):
             x = _onp.asarray(x, dtype=float)
 
+        shape = _onp.shape(x)
+
+        ### Wrap everything into the period, and close the loop with one more point at each end.
+        if period is not None:
+            period = abs(period)
+            x = _mod(x, period)
+            if not is_casadi_type(xp):  # Symbolic `xp` can't be sorted.
+                xp = _onp.mod(xp, period)
+                order = [int(i) for i in _onp.argsort(xp)]
+                xp = xp[order]
+                fp = fp[order]
+            xp = concatenate([xp[-1:] - period, xp, xp[:1] + period])
+            fp = concatenate([fp[-1:], fp, fp[:1]])
+
+        ### Do the interpolation.
         if not is_casadi_type([x, xp], recursive=True):
-            ### The result is linear in `fp`, so NumPy can give the (sparse) weight of each data point.
-            weights = [
-                _onp.interp(x.reshape(-1), xp, unit_vector, period=period)
-                for unit_vector in _onp.eye(length(fp))
-            ]
-            f = _cas.sparsify(_cas.DM(_onp.stack(weights, axis=1))) @ fp
+            # The result is linear in `fp`, with weights for the two data points around each `x`.
+            # NumPy finds these: it interpolates the index of the data points.
+            index = _onp.interp(x.reshape(-1), xp, _onp.arange(len(xp)))
+            weight = index - _onp.floor(index)  # Stays NaN if `x` is NaN
+            index = _onp.nan_to_num(index)
+            weights = _sparse.csc_matrix(
+                (
+                    _onp.concatenate([1 - weight, weight]),
+                    (
+                        _onp.tile(_onp.arange(len(index)), 2),
+                        _onp.concatenate([_onp.floor(index), _onp.ceil(index)]).astype(
+                            int
+                        ),
+                    ),
+                ),
+                shape=(len(index), len(xp)),
+            )
+            f = _cas.DM(weights) @ fp
 
         else:
-            ### Wrap everything into the period, and close the loop with one more point at each end.
-            if period is not None:
-                period = abs(period)
-                x = _mod(x, period)
-                if not is_casadi_type(xp):  # Symbolic `xp` can't be sorted.
-                    xp = _onp.mod(xp, period)
-                    order = [int(i) for i in _onp.argsort(xp)]
-                    xp = xp[order]
-                    fp = fp[order]
-                xp = concatenate([xp[-1:] - period, xp, xp[:1] + period])
-                fp = concatenate([fp[-1:], fp, fp[:1]])
-
-            ### Do the interpolation.
             cas_interp = _cas.interpolant(
                 "cs_interp", "linear", [length(xp)], 1, {"inline": True}
             )
@@ -120,7 +135,7 @@ def interp(
                 fp,
             )
 
-        f = reshape(f, _onp.shape(x))
+        f = reshape(f, shape)
 
         ### Handle left/right
         if left is not None and period is None:
