@@ -8,6 +8,7 @@ correction turned off (`cl_alpha_factor=1`), and all surfaces in one component (
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import casadi as cas
 import pytest
 
 airfoil = asb.Airfoil("naca0006")
@@ -69,7 +70,7 @@ def make_analysis(AnalysisClass, airplane, op_point=op_point):
     "name, avl",
     [
         ("conventional", {"Clp": -0.5881, "Cmq": -35.41, "Cnr": -0.1170}),
-        ("flying wing", {"Clp": -0.5092, "Cnr": -0.0010}),
+        ("flying wing", {"Clp": -0.5092, "Cmq": -5.047, "Cnr": -0.0010}),
         ("T-tail", {"Clp": -0.5416, "Cmq": -42.52, "Cnr": -0.1237}),
     ],
 )
@@ -78,8 +79,8 @@ def make_analysis(AnalysisClass, airplane, op_point=op_point):
     [
         (asb.VortexLatticeMethod, 0.01, 0.006),
         # Lifting-line theory overestimates the lift of wings with a low aspect ratio, such as the fin
-        # of the conventional airplane.
-        (asb.LiftingLine, 0.35, 0.01),
+        # of the conventional airplane, with an aspect ratio of 1.8.
+        (asb.LiftingLine, 0.42, 0.01),
     ],
 )
 def test_damping_derivatives(name, avl, AnalysisClass, rel, abs):
@@ -151,3 +152,61 @@ def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisCla
     ).run()
     for key, value in avl.items():
         assert aero[key] == pytest.approx(value, rel=0.13)
+
+
+@pytest.mark.parametrize(
+    "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.01), (asb.LiftingLine, 0.2)]
+)
+def test_lift_due_to_pitch_rate(name, CLq, AnalysisClass, rel):
+    """A pitch rate changes the lift of a wing, even if the wing turns about its quarter chord."""
+    aero = make_analysis(
+        AnalysisClass, make_airplane(name)
+    ).run_with_stability_derivatives(alpha=False, beta=False, p=False, r=False)
+    assert aero["CLq"] == pytest.approx(CLq, rel=rel)
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_gradients_in_opti(AnalysisClass):
+    """Compare the gradients of CL and Cl, by automatic differentiation, with finite differences."""
+
+    def analyze(alpha, x_tip, p):
+        airplane = asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1, 0),
+                    ([x_tip, 3, 0.3], 0.6, 0),
+                    airfoil=asb.Airfoil("naca4412"),
+                )
+            ],
+            xyz_ref=[0.5, 0, 0],
+            s_ref=5,
+            c_ref=1,
+            b_ref=6,
+        )
+        aero = AnalysisClass(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=30, alpha=alpha, beta=5, p=p),
+            spanwise_resolution=3,
+        ).run()
+        return aero["CL"] + aero["Cl"]
+
+    point = {"alpha": 6, "x_tip": 1.5, "p": 0.5}
+
+    opti = asb.Opti()
+    parameters = {key: opti.parameter(value=x) for key, x in point.items()}
+    result = opti.variable(init_guess=1)
+    opti.subject_to(result == analyze(**parameters))
+    sol = opti.solve(verbose=False)
+    assert sol(result) == pytest.approx(analyze(**point), rel=1e-6)
+
+    for key, step in {"alpha": 1e-3, "x_tip": 1e-4, "p": 1e-3}.items():
+        finite_difference = (
+            analyze(**{**point, key: point[key] + step})
+            - analyze(**{**point, key: point[key] - step})
+        ) / (2 * step)
+        assert sol(
+            cas.jacobian(analyze(**parameters), parameters[key])
+        ) == pytest.approx(finite_difference, rel=1e-3, abs=1e-6)

@@ -773,8 +773,14 @@ class LiftingLine(ExplicitAnalysis):
         self.freestream_velocities = freestream_velocities
 
         ##### Compute the flow at each section, in the plane perpendicular to the bound leg
+        # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
+        # the angle of attack at 3/4 of the chord.
+        velocity_changes_along_half_chord = (
+            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
+        )
         V_normal = np.sum(
-            freestream_velocities * normal_directions,
+            (freestream_velocities + velocity_changes_along_half_chord)
+            * normal_directions,
             axis=1,
         )
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)

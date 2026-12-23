@@ -394,7 +394,14 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         velocities = get_control_point_velocities(vortex_strengths)
 
         ### Find the flow at each section, in the plane perpendicular to the bound leg
-        V_normal = np.sum(velocities * normal_directions, axis=1)
+        # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
+        # the angle of attack at 3/4 of the chord.
+        velocity_changes_along_half_chord = (
+            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
+        )
+        V_normal = np.sum(
+            (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
+        )
         V_aft = np.sum(velocities * -local_forward_direction, axis=1)
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
