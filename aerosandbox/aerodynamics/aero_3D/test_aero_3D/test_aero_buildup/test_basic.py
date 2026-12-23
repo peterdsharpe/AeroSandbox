@@ -439,6 +439,17 @@ def test_pointed_wing_tip():
         assert pointed[key] == pytest.approx(blunt[key], rel=1e-3)
 
 
+def test_zero_airspeed():
+    """At zero airspeed, such as at the start of a takeoff, the forces and moments are zero instead of NaN."""
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=np.array([0.0, 1e-3, 20.0]), alpha=3)
+    ).run()
+    for key in ("L", "D", "Y", "l_b", "m_b", "n_b"):
+        assert np.all(np.isfinite(aero[key]))
+        assert aero[key][0] == pytest.approx(0, abs=1e-12)
+    assert aero["L"][2] > 0
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

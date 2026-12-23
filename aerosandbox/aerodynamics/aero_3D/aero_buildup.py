@@ -360,7 +360,7 @@ class AeroBuildup(ExplicitAnalysis):
         M_g_total = [sum([comp.M_g[i] for comp in aero_components]) for i in range(3)]
 
         ##### Add in the induced drag
-        Q = self.op_point.dynamic_pressure()
+        Q = self.op_point.dynamic_pressure() + 1e-100  # Avoids 0 / 0 at zero airspeed
 
         drag_direction_g = self.op_point.convert_axes(
             -1, 0, 0, from_axes="wind", to_axes="geometry"
@@ -1027,7 +1027,7 @@ class AeroBuildup(ExplicitAnalysis):
                 vel_vector_g_from_freestream[i] + vel_vector_g_from_rotation[i]
                 for i in range(3)
             ]
-            vel_mag_g = np.sqrt(sum(comp**2 for comp in vel_vector_g))
+            vel_mag_g = np.sqrt(sum(comp**2 for comp in vel_vector_g) + 1e-100)
             vel_dir_g = [vel_vector_g[i] / vel_mag_g for i in range(3)]
             vel_dot_x = np.dot(vel_dir_g, xg_local, manual=True)
             vel_dot_z = np.dot(vel_dir_g, zg_local, manual=True)
@@ -1037,7 +1037,7 @@ class AeroBuildup(ExplicitAnalysis):
             alpha_vel_dir_g = vel_dir_g
             if induced_velocity is not None:
                 alpha_vel_g = [vel_vector_g[i] + induced_velocity[i] for i in range(3)]
-                alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g))
+                alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g) + 1e-100)
                 alpha_vel_dir_g = [comp / alpha_vel_mag for comp in alpha_vel_g]
 
             # alpha_generalized = 90 - np.arccosd(np.clip(vel_dot_z, -1, 1)) # In range (-90 to 90)
