@@ -36,9 +36,8 @@ def plot_smooth(
         >>> plt.show()
 
     * Note: if `function_of` is None, a true 2D interpolation is performed - it is not assumed
-    y is a function of x, or vice versa. This can, in rare cases, cause single-valuedness to
-    not be preserved in cases where it logically should. If this is the case, you need to
-    perform the interpolation yourself without `plot_smooth()`.
+    y is a function of x, or vice versa. So, with few points or steep slopes, the curve can double
+    back in x. If y is a function of x, use `function_of="x"`, which prevents this.
 
     Parameters
     ----------
@@ -140,7 +139,11 @@ def plot_smooth(
 
         s_norm = np.concatenate([[0], np.nancumsum(ds_norm) / np.nansum(ds_norm)])
 
-        bspline = interpolate.make_interp_spline(x=s_norm, y=np.stack((x, y), axis=1))
+        bspline = interpolate.make_interp_spline(
+            x=s_norm,
+            y=np.stack((x, y), axis=1),
+            k=min(3, len(x) - 1),  # A cubic spline needs at least 4 points.
+        )
         result = bspline(np.linspace(0, 1, resample_resolution))
         x_resample = result[:, 0]
         y_resample = result[:, 1]

@@ -2,6 +2,7 @@ from aerosandbox.tools.inspect_tools import (
     get_function_argument_names_from_source_code,
     codegen,
 )
+import numpy as np
 import pytest
 import inspect
 
@@ -86,6 +87,34 @@ def test_codegen_numpy():
         for import_str in imports:
             exec(import_str, namespace)
         assert (eval(code, namespace) == x).all()
+
+
+@pytest.mark.parametrize(
+    "x",
+    [
+        np.int64(3),
+        np.float64(0.1),
+        np.float32(0.1),
+        np.bool_(True),
+        float("nan"),
+        -float("inf"),
+        [np.float64(1.5), float("inf")],
+        np.array([0.1, 1 / 3, np.pi * 1e-10]),
+        np.array([1.0, np.nan, -np.inf]),
+        np.array([0.1, 0.2], dtype=np.float32),
+        np.array([True, False]),
+        np.array([], dtype=int),
+        np.random.default_rng(0).random((40, 60)),
+    ],
+    ids=lambda x: str(type(x).__name__),
+)
+def test_codegen_reproduces_numpy_values_exactly(x):
+    code, imports = codegen(x)
+    assert imports <= {"import numpy as np"}
+    result = eval(code, {"np": np} if imports else {})
+    np.testing.assert_array_equal(result, x)
+    if isinstance(x, np.ndarray):
+        assert result.dtype == x.dtype
 
 
 if __name__ == "__main__":

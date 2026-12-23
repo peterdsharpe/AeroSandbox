@@ -51,11 +51,18 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `TubeSparBendingStructure(bending_point_forces={1.5: -200})` adds point loads, such as rotor booms, engines and batteries (location [m]: force [N]). Both can be optimization variables.
 - `TubeSparBendingStructure` finds an optimum much more often if you leave both diameter and wall thickness free, and solves loads whose net force is zero. In the docstring example, the stress limit now also covers downward loads: `stress_axial <= 500e6` alone does nothing for them, so check your own code for that.
 - **Changes numeric output:** `plate_buckling_critical_load(side_boundary_condition_type="free-free")` now is for a plate with both sides free, which buckles as a wide column, and depends on `length`. It used to give the load for one pinned and one free side, which was too high, by a factor of 12 for a plate of 1 m x 0.2 m. For that case, use the new option "pin-free".
-- **Changes numeric output:** the default `Atmosphere` is closer to the International Standard Atmosphere where airplanes cruise. Its temperature was up to 3.2 K too high at 11 km, and 2 K too low at 8 km; now it is within 0.2 K below 18 km, except for up to 1 K between 10.5 and 11.5 km. The density error falls from 1.4% to 0.5%, and its average up to 20 km from 0.3% to 0.05%. It is as smooth as before.
+- **Changes numeric output:** the default `Atmosphere` is closer to the International Standard Atmosphere where airplanes cruise. Its temperature was up to 3.2 K too high at 11 km, and 2 K too low at 8 km; now it is within 0.2 K below 18 km, except for up to 1 K between 10.5 and 11.5 km. The density error falls from 1.4% to 0.5%, and its average up to 20 km from 0.3% to 0.05%. Its second derivatives are still continuous.
 - **Changes numeric output:** `Atmosphere.density_altitude()` is right above 11 km, too: on a standard day it gave 15,591 m at 15,000 m. `method="exact"` now works, and gives the same.
 - `Atmosphere` warns about altitudes above 80 km or below -5 km, where its results are extrapolated. Optimization variables give no warning.
 - **Bugfix:** the default `Atmosphere` takes 2D arrays of altitudes, as `method="isa"` does.
 - **Changes numeric output:** the default specific heats of `PerfectGas` now agree with its gas constant: 1004.685 and 717.632 J/(kg K), instead of 1006 and 717. Speeds of sound change by 0.1%, work and heat by up to 0.7%.
+- **Bugfix:** `patch_nans()`, for carpet plots, no longer fills gaps at the right edge with values from the left edge.
+- **Bugfix:** `show_plot()` puts the automatic legend on the axes that have labels, if the last axes have none. `contour(X, Y, Z, levels)` works, as documented, and `plot_smooth()` works with 2 or 3 points.
+- **Bugfix:** `spy()` no longer changes the matrix that you give it.
+- **Bugfix:** `eng_string(999.6, unit="N")` gives "1 kN" instead of "1e+03 N", and infinity no longer raises an error.
+- **Bugfix:** `codegen()` reproduces NumPy scalars, NaN, infinity, `float32` arrays, and long arrays, all with full precision. `np.int64(3)` used to become 0.
+- **Bugfix:** `read_webplotdigitizer_csv()` accepts blank lines, such as at the end of the file.
+- **Changes numeric output:** `slug`, `lbf`, `psi`, `psf` and `horsepower` in `aerosandbox.tools.units` have their exact values. They were off by a factor of 2e-7.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

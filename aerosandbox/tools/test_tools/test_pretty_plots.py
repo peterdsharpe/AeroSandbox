@@ -1,4 +1,3 @@
-
 import matplotlib
 
 matplotlib.use("Agg")
@@ -77,9 +76,7 @@ def test_plot_smooth_valid_function_of():
     for function_of in [None, "x", "y"]:
         fig, ax = plt.subplots()
         x = np.linspace(0, 1, 10)
-        x_resample, y_resample = p.plot_smooth(
-            x, x**2, function_of=function_of
-        )
+        x_resample, y_resample = p.plot_smooth(x, x**2, function_of=function_of)
         assert np.all(np.isfinite(x_resample))
         assert np.all(np.isfinite(y_resample))
         plt.close(fig)
@@ -142,6 +139,56 @@ def test_set_style_reapplies_defaults():
         assert matplotlib.rcParams["contour.negative_linestyle"] == "solid"
     finally:
         matplotlib.rcParams.update(original_rcparams)
+
+
+def test_show_plot_puts_legend_on_axes_with_labels():
+    """The legend used to go on the last axes, where it was empty if only the first had labels."""
+    fig, ax = plt.subplots(1, 3)
+    x = np.linspace(0, 1, 100)
+    for a in ax[:2]:
+        a.plot(x, x, label="a")
+        a.plot(x, x**2, label="b")
+    user_legend = ax[1].legend(title="mine")
+    ax[2].plot(x, x)
+    p.show_plot(show=False)
+
+    assert [text.get_text() for text in ax[0].get_legend().get_texts()] == ["a", "b"]
+    assert ax[1].get_legend() is user_legend
+    assert ax[2].get_legend() is None
+    plt.close(fig)
+
+
+def test_show_plot_prefers_current_axes_for_legend():
+    fig, ax = plt.subplots(1, 2)
+    x = np.linspace(0, 1, 100)
+    for a in ax:
+        a.plot(x, x, label="a")
+        a.plot(x, x**2, label="b")
+    p.show_plot(show=False)
+
+    assert ax[0].get_legend() is None
+    assert len(ax[1].get_legend().get_texts()) == 2
+    plt.close(fig)
+
+
+def test_contour_with_levels_as_positional_argument():
+    """This call signature is in the error message for bad signatures, but used to raise that error."""
+    fig = plt.figure()
+    X, Y = np.meshgrid(np.linspace(0, 1, 10), np.linspace(0, 1, 10))
+    cont = p.contour(X, Y, X + Y, [0.5, 1, 1.5])[0]
+    assert list(cont.levels) == [0.5, 1, 1.5]
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("n", [2, 3, 4, 5])
+def test_plot_smooth_with_few_points(n):
+    fig = plt.figure()
+    x = np.linspace(0, 1, n)
+    x_smooth, y_smooth = p.plot_smooth(x, x**2)
+    assert y_smooth[-1] == pytest.approx(1)
+    if n >= 3:  # The parabola goes through (0.5, 0.25)
+        assert np.interp(0.5, x_smooth, y_smooth) == pytest.approx(0.25, abs=0.02)
+    plt.close(fig)
 
 
 if __name__ == "__main__":
