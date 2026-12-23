@@ -173,16 +173,13 @@ def turboshaft_performance(
 
     Accuracy:
 
-        * Power of the Allison XT38, tested by NACA in an altitude wind tunnel, Mach 0.3 to 0.6: at
-          the rated speed and turbine temperature, within 13% from 5,000 to 45,000 ft. At Mach 0.3,
-          the model is 12% too low at 15,000 ft, but 13% too high at 35,000 ft and 11% at 45,000 ft:
-          the real engine lost power faster with altitude. (NACA RM E53L18a, 1954, Table I. The air
-          in the tunnel was up to 40 K warmer than standard, which is taken into account.)
-
-          The temperature of the air mattered more than here: at 5,000 ft, the engine had 40% more
-          power in air that was 50 K colder; the model gives 20% more. So on hot days, real engines
-          may lose up to twice as much power. The fuel consumption of the XT38 rose with altitude,
-          unlike here and unlike that of the modern engines below.
+        * Power of the Allison XT38 in NACA's altitude wind tunnel, at the rated speed and turbine
+          temperature, 5,000 to 45,000 ft, Mach 0.3 to 0.6: within 13%. The real engine lost power
+          faster with altitude (from 12% too low here at 15,000 ft to 13% too high at 35,000 ft, at
+          Mach 0.3), and with the temperature of the air: in air 50 K colder, it had 40% more power,
+          not 20%. So on hot days, real engines may lose up to twice as much power as here. Its fuel
+          consumption rose by 20 to 35% from 5,000 to 35,000 ft, unlike here and unlike that of the
+          modern engines below. (NACA RM E53L18a, 1954, Table I.)
 
         * Two engine decks from NASA's Aviary, above the altitude where their flat rating ends. An
           engine of 4,465 hp has 1.40 to 1.49 times the power given here: a constant ratio, as

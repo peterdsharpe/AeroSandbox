@@ -51,7 +51,8 @@ print(
 ### Allison XT38 in an altitude wind tunnel: NACA RM E53L18a, 1954, Table I. The two hottest runs at
 ### each condition give the power at the rated turbine inlet temperature of 2060 deg R, by linear
 ### interpolation or extrapolation. The rated speed is 14,300 rpm, and the static power at sea level
-### 2520 hp. The air in the tunnel was warmer than in the standard atmosphere, by up to 40 K.
+### 2520 hp. The air in the tunnel was between 33 K colder and 25 K warmer than in the standard atmosphere.
+### The turbine was replaced before the runs at 15,000 and 45,000 ft, which raised the power by about a tenth.
 xt38 = pd.DataFrame(
     [
         [14310, 5000, 0.30, 1871, 540, 1950, 1641, 2023, 1957],  # Runs 13, 8

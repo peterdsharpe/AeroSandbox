@@ -90,8 +90,8 @@ def test_turboshaft_performance_against_wind_tunnel(
     """
     Allison XT38 in NACA's altitude wind tunnel: NACA RM E53L18a, 1954, Table I, at about the rated
     turbine inlet temperature (2010 to 2083 deg R; rated: 2060) and 14,000 to 14,310 rpm [lb/ft^2,
-    deg R, hp]. The rated static power at sea level is 2520 hp. The air in the tunnel was warmer than
-    in the standard atmosphere.
+    deg R, hp]. The rated static power at sea level is 2520 hp. The temperature of the air in the
+    tunnel was not that of the standard atmosphere, which is taken into account.
     """
     ram = 1 + 0.2 * mach**2
     pressure = total_pressure * u.lbf / u.foot**2 / ram**3.5
