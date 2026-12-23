@@ -1,6 +1,6 @@
 ---
 name: aerosandbox
-description: Design, analyze and optimize aircraft in Python with AeroSandbox. Use for sizing an airplane or UAV, wing aerodynamics (lift, induced drag, spanwise loading, vortex lattice), airfoil polars and airfoil shape optimization, stability derivatives, static margin and trim, climb and other trajectory optimization, weight and propulsion models, and gradient-based design optimization in general, before writing these by hand with SciPy, CasADi or your own solver.
+description: Sizes, analyzes and optimizes airplanes in Python with AeroSandbox, a tested library of aerodynamics (vortex lattice, viscous drag, airfoil polars), stability, propulsion, weight and atmosphere models with a gradient-based optimizer. Use for any script about an airplane, UAV, RC plane, glider or wing, such as sizing, lift, drag and spanwise loading, static margin and center of gravity, stability derivatives, trim, motor, propeller and battery choice, endurance, range, glide and climb performance, or airfoil shape, instead of writing textbook formulas, a vortex lattice or a SciPy optimization by hand.
 ---
 
 # AeroSandbox
