@@ -1,35 +1,46 @@
 import inspect
-from typing import Callable, Literal
+from typing import Callable, Literal, Sequence
+
+import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
 
 
 def black_box(
-    function: Callable[..., float],
-    n_in: int | None = None,
+    function: Callable[..., Vectorizable],
+    n_in: int | Sequence[int] | None = None,
     n_out: int = 1,
     fd_method: Literal["forward", "backward", "central", "smoothing"] = "central",
     fd_step: float | None = None,
     fd_step_iter: bool | None = None,
-) -> Callable[..., float]:
+    jacobian: Callable | None = None,
+) -> Callable[..., Vectorizable]:
     """
     Wrap a function as a black box, allowing it to be used in AeroSandbox / CasADi optimization
     problems.
 
-    Obtains gradients via finite differences. Assumes that the function's Jacobian is fully dense,
-    always.
+    Inputs and outputs can be scalars, or vectors with the lengths `n_in` and `n_out`. Obtains
+    gradients via finite differences, or from `jacobian`, if the function has its own (such as a CFD
+    code with an adjoint solver).
+    Assumes that the function's Jacobian is fully dense, always.
 
     Parameters
     ----------
-    function : Callable[..., float]
-        The function to wrap as a black box. Should accept scalar inputs (one scalar per argument,
-        positional or keyword) and return a single scalar output.
-    n_in : int | None, optional
-        The number of (scalar) inputs that the function takes. If not specified, this is inferred
-        from the function's signature (i.e., its number of parameters).
+    function : Callable[..., Vectorizable]
+        The function to wrap as a black box. It gets each argument (positional or keyword) as a
+        float, or as a 1D NumPy array if `n_in` gives it a length of more than 1. Should return a
+        scalar, or `n_out` numbers as a 1D array, list or tuple.
+    n_in : int | Sequence[int] | None, optional
+        The length of each argument of the function: `n_in=[5, 1]` is for a vector of 5 numbers and
+        a scalar, and `n_in=[5]` for one vector of 5 numbers. If all arguments are scalars, this can
+        also be their number, or be left out.
+
+        If all arguments and the output are scalars, you can still call the wrapped function with
+        a vector: this calls the function for each element.
     n_out : int, optional
-        The number of (scalar) outputs that the function returns. Currently, only single-output
-        functions (`n_out=1`) are supported.
+        The number of (scalar) outputs that the function returns. If more than 1, the wrapped
+        function returns them as one vector.
     fd_method : Literal["forward", "backward", "central", "smoothing"], optional
         The finite-differencing method used to compute gradients. One of:
 
@@ -49,13 +60,48 @@ def black_box(
     fd_step_iter : bool | None, optional
         Whether the finite-differencing step size should be iteratively refined. Maps to the
         CasADi `fd_options["h_iter"]` option; if not specified, CasADi's default is used.
+    jacobian : Callable | None, optional
+        A function that takes the same arguments as `function`, and returns its derivatives: one
+        array for each argument (if there are several, as a list or tuple), of shape
+        `(n_out, length of the argument)`. Dimensions of length 1 can be left out: the derivative
+        of a scalar by a vector can be a 1D array, and by a scalar a float.
+
+        `asb.Opti` gets second derivatives from finite differences of this function, with the
+        settings above. If your derivatives are noisy or slow, avoid these with
+        `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
+
+        With wrong derivatives, an optimization fails, or converges to a wrong optimum. To compare
+        yours with finite differences, use `opti.solve(options={"ipopt.derivative_test":
+        "first-order", "ipopt.point_perturbation_radius": 1e-3})`. (By default, this test moves
+        each variable by up to 10, where your function may not work.)
 
     Returns
     -------
-    Callable[..., float]
+    Callable[..., Vectorizable]
         A wrapped version of the function with the same call signature (both positional and
         keyword arguments are supported), which can be used inside AeroSandbox / CasADi
         optimization problems.
+
+    Examples
+    --------
+    An external code computes the drag of a shape, given by five numbers, at an angle of attack. It
+    also computes the derivatives of the drag:
+
+    >>> import numpy
+    >>> import aerosandbox as asb
+    >>> def drag(shape, alpha):
+    ...     return numpy.sum((shape - 0.1 * alpha) ** 2) + 0.01 * (alpha - 3) ** 2
+    >>> def drag_jacobian(shape, alpha):
+    ...     d_shape = 2 * (shape - 0.1 * alpha)
+    ...     return d_shape, -0.1 * numpy.sum(d_shape) + 0.02 * (alpha - 3)
+    >>> wrapped_drag = asb.black_box(drag, n_in=[5, 1], jacobian=drag_jacobian)
+    >>> opti = asb.Opti()
+    >>> shape = opti.variable(init_guess=0, n_vars=5)
+    >>> alpha = opti.variable(init_guess=0)
+    >>> opti.minimize(wrapped_drag(shape, alpha))
+    >>> sol = opti.solve(verbose=False)
+    >>> print(sol(shape).round(3), round(sol(alpha), 3))
+    [0.3 0.3 0.3 0.3 0.3] 3.0
     """
     ### Grab the signature of the function to be wrapped - we'll need it.
     signature = inspect.signature(function)
@@ -64,14 +110,10 @@ def black_box(
     if n_in is None:
         n_in = len(signature.parameters)
 
+    lengths = [1] * n_in if np.ndim(n_in) == 0 else list(n_in)
+
     if n_out is None:
         n_out = 1
-
-    ### Add limitations
-    if n_out > 1:
-        raise NotImplementedError(
-            "Black boxes with multiple outputs are not yet supported."
-        )
 
     ### Compute finite-differencing options
     if fd_method == "smoothed":  # The name in the documentation of earlier versions
@@ -91,37 +133,100 @@ def black_box(
     # There is no backend-agnostic abstraction for this functionality.
     import casadi as cas
 
-    class BlackBox(cas.Callback):
-        def __init__(
-            self,
-        ):
+    options = {"enable_fd": True, "fd_method": fd_method, "fd_options": fd_options}
+
+    def to_numpy(args) -> list[float | np.ndarray]:
+        return [float(x) if x.numel() == 1 else x.full().flatten() for x in args]
+
+    def to_array(x, name: str) -> np.ndarray:
+        x = np.array(x)
+        if np.is_casadi_type(x, recursive=False):
+            x = x.full()
+        if x.dtype == object:  # Such as None
+            raise ValueError(f"`{name}` must return numbers, but returned {x}.")
+        return x.astype(float)
+
+    class _Jacobian(cas.Callback):
+        """The derivatives of a `BlackBox`, in the form that CasADi asks for."""
+
+        def __init__(self, name):
             cas.Callback.__init__(self)
-            self.construct(
-                self.__class__.__name__,
-                dict(
-                    enable_fd=True,
-                    fd_method=fd_method,
-                    fd_options=fd_options,
-                ),
-            )
+            self.construct(name, options)
+
+        def get_n_in(self):
+            return len(lengths) + 1  # CasADi also gives the output of the function
+
+        def get_n_out(self):
+            return len(lengths)
+
+        def get_sparsity_in(self, i):
+            if i < len(lengths):
+                return cas.Sparsity.dense(lengths[i], 1)
+            return cas.Sparsity(n_out, 1)  # Not used, so it is empty
+
+        def get_sparsity_out(self, i):
+            return cas.Sparsity.dense(n_out, lengths[i])
+
+        def eval(self, args):
+            derivatives = jacobian(*to_numpy(args[:-1]))
+            if len(lengths) == 1:
+                derivatives = [derivatives]
+            if len(derivatives) != len(lengths):
+                raise ValueError(
+                    f"`jacobian` must return one array for each of the {len(lengths)} arguments "
+                    f"of the function, but returned {len(derivatives)}."
+                )
+
+            results = []
+            for i, (derivative, length) in enumerate(zip(derivatives, lengths)):
+                derivative = to_array(derivative, "jacobian")
+                if (
+                    np.squeeze(derivative).shape
+                    != np.squeeze(np.ones((n_out, length))).shape
+                ):
+                    raise ValueError(
+                        f"`jacobian` must return an array of shape {(n_out, length)} for argument {i} "
+                        f"of the function, but returned one of shape {derivative.shape}."
+                    )
+                results.append(cas.DM(np.reshape(derivative, (n_out, length))))
+            return results
+
+    class BlackBox(cas.Callback):
+        def __init__(self):
+            cas.Callback.__init__(self)
+            self.construct(self.__class__.__name__, options if jacobian is None else {})
 
         # Number of inputs and outputs
         def get_n_in(self):
             """
-            Number of scalar inputs to the black-box function.
+            Number of inputs to the black-box function.
             """
-            return n_in
+            return len(lengths)
 
         def get_n_out(self):
-            return n_out
+            return 1
+
+        def get_sparsity_in(self, i):
+            return cas.Sparsity.dense(lengths[i], 1)
+
+        def get_sparsity_out(self, i):
+            return cas.Sparsity.dense(n_out, 1)
 
         # Evaluate numerically
         def eval(self, args):
-            f = function(*args)
-            if isinstance(f, tuple):
-                return f
-            else:
-                return [f]
+            f = np.reshape(to_array(function(*to_numpy(args)), "function"), -1)
+            if len(f) != n_out:
+                raise ValueError(
+                    f"The black-box function returned {len(f)} numbers, but `n_out` is {n_out}."
+                )
+            return [cas.DM(f)]
+
+        def has_jacobian(self):
+            return jacobian is not None
+
+        def get_jacobian(self, name, inames, onames, opts):
+            _callbacks.append(_Jacobian(name))
+            return _callbacks[-1]
 
     # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.
     wrapped_function = BlackBox()
@@ -172,9 +277,22 @@ def black_box(
                 else:
                     input = parameter.default
 
-            # print(input)
-
             inputs.append(input)
+
+        ### Check the length of each input
+        if len(inputs) != len(lengths):
+            raise ValueError(
+                f"The function takes {len(inputs)} argument(s), but `n_in` is for {len(lengths)}. "
+                "For vectors, give the length of each argument in a list, such as `n_in=[5, 1]`."
+            )
+        is_elementwise = n_out == 1 and all(length == 1 for length in lengths)
+        for name, input, length in zip(signature.parameters, inputs, lengths):
+            n_rows = (np.shape(input) or (1,))[0]
+            if n_rows not in (1, length) and not is_elementwise:
+                raise ValueError(
+                    f"Argument '{name}' has length {n_rows}, but `n_in` gives it a length of "
+                    f"{length}. Give the length of each argument in a list, such as `n_in=[5, 1]`."
+                )
 
         return wrapped_function(*inputs)
 

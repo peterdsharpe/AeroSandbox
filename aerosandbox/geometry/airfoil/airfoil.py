@@ -1,6 +1,6 @@
 import matplotlib.figure
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, _unexpected_arguments_error
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -151,6 +151,15 @@ class Airfoil(Polygon):
 
         ### Handle deprecated keyword arguments
         if len(deprecated_keyword_arguments) > 0:
+            unexpected = deprecated_keyword_arguments.keys() - {
+                "generate_polars",
+                "CL_function",
+                "CD_function",
+                "CM_function",
+            }
+            if unexpected:
+                raise _unexpected_arguments_error(Airfoil, sorted(unexpected))
+
             import warnings
 
             warnings.warn(

@@ -89,6 +89,8 @@ class KulfanAirfoil(Airfoil):
     on the Kulfan (CST) parameterization.
     """
 
+    TE_thickness: float = 0.0  # Kulfan parameter; replaces `Airfoil.TE_thickness()`
+
     def __init__(
         self,
         name: str = "Untitled",

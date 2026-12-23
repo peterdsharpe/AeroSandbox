@@ -1,3 +1,4 @@
+from aerosandbox.common import _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
@@ -118,9 +119,7 @@ class Fuselage(AeroSandboxObject):
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
 
         if kwargs:
-            raise TypeError(
-                f"Fuselage got unexpected keyword argument(s): {list(kwargs.keys())}"
-            )
+            raise _unexpected_arguments_error(Fuselage, kwargs)
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
