@@ -189,7 +189,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
     def encode_analysis(x, path: str):
         """Encode the attribute `Trim.analysis`."""
-        if type(x) is functools.partial:
+        if type(x) is functools.partial and isinstance(x.func, type):
             return {
                 "$partial": encode_analysis(x.func, f"{path}.func"),
                 "args": [encode(v, f"{path}.args[{i}]") for i, v in enumerate(x.args)],

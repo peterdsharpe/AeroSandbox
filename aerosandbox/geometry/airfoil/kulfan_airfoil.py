@@ -89,9 +89,7 @@ class KulfanAirfoil(Airfoil):
     on the Kulfan (CST) parameterization.
     """
 
-    TE_thickness: float = (
-        0.0  # A Kulfan parameter, which replaces `Airfoil.TE_thickness()`
-    )
+    TE_thickness: float = 0.0  # Kulfan parameter; replaces `Airfoil.TE_thickness()`
 
     def __init__(
         self,
@@ -132,9 +130,8 @@ class KulfanAirfoil(Airfoil):
         if (
             lower_weights is None and upper_weights is None
         ):  # Try to fall back on parameters from the coordinate airfoil, if it's something from the UIUC database
-            with (
-                warnings.catch_warnings()
-            ):  # Restores the caller's warning filters on exit.
+
+            with warnings.catch_warnings():  # Restores the caller's warning filters on exit.
                 warnings.simplefilter("ignore", category=UserWarning)
                 coordinate_airfoil = Airfoil(name)
 

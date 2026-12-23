@@ -555,6 +555,25 @@ def test_save_trim(analysis, tmp_path):
     assert loaded == trim
 
 
+def test_save_trim_with_other_analysis(tmp_path):
+    """
+    `Trim.analysis` can only be saved as data if a file with it can be loaded.
+    """
+    trim = _trim()
+    model = asb.InterpolatedModel(np.arange(3.0), np.arange(3.0))
+    for analysis in (
+        asb.AVL,
+        asb.Airfoil,
+        functools.partial(asb.AVL, avl_command="avl"),
+        functools.partial(model),
+        functools.partial(asb.LiftingLine, asb.AeroBuildup),
+        lambda **kwargs: None,
+    ):
+        trim.analysis = analysis
+        with pytest.raises(TypeError, match=r"`Trim\.analysis"):
+            trim.save(tmp_path / "trim.asb")
+
+
 def test_save_results_in_airplane(tmp_path):
     """
     An airplane can carry the results of several analyses, whose components keep their own class.
