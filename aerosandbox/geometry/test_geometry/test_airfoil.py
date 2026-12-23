@@ -176,7 +176,7 @@ def test_add_control_surface_with_polar_functions():
             CM_function=lambda alpha, Re, mach=0, deflection=0: 0.001 * alpha,
         )
 
-    kwargs = dict(alpha=2, Re=1e6, mach=0)
+    kwargs = {"alpha": 2, "Re": 1e6, "mach": 0}
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         afd = af.add_control_surface(deflection=10, hinge_point_x=0.7)
@@ -500,7 +500,7 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     import neuralfoil as nf
 
     airfoil = asb.KulfanAirfoil("naca4412")
-    kwargs = dict(alpha=3, Re=1e6, model_size="large")
+    kwargs = {"alpha": 3, "Re": 1e6, "model_size": "large"}
     aero = airfoil.get_aero_from_neuralfoil(**kwargs, mach=0)
     raw = nf.get_aero_from_kulfan_parameters(airfoil.kulfan_parameters, **kwargs)
     assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
