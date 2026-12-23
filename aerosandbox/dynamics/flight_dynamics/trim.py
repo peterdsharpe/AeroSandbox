@@ -27,6 +27,8 @@ class Trim(ImplicitAnalysis):
     * With two controls (e.g., "Elevator" and "Aileron"), the rolling and yawing moments are zero
       too, and the sideslip angle is an additional unknown. A small side force can remain.
     * With three controls (e.g., "Elevator", "Aileron", and "Rudder"), the side force is zero too.
+      If little but the fin makes a side force, many sideslip angles come close to this. The one
+      that is found can then be large, or jump between similar speeds. Two controls avoid this.
     * With no controls, only the lift and the drag are balanced. This gives the angle of attack
       for a given weight.
 
@@ -106,7 +108,8 @@ class Trim(ImplicitAnalysis):
         Trim an airplane.
 
         If no `opti` is given, this raises a RuntimeError if there is no trim, for example since
-        the airplane flies too slowly, or since a control surface is too small.
+        the airplane flies too slowly, or since a control surface is too small. A trim that only
+        exists beyond stall may not be found.
 
         Parameters
         ----------
@@ -132,7 +135,8 @@ class Trim(ImplicitAnalysis):
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
             `asb.AVL`. To set its options, use, e.g.,
             `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. Analyses
-            other than `asb.AeroBuildup` run once for each operating point.
+            other than `asb.AeroBuildup` run once for each operating point. `asb.AVL` and
+            `asb.NonlinearLiftingLine` do not work with `opti`.
         g : float
             Gravitational acceleration. [m/s^2]
         opti
@@ -168,6 +172,12 @@ class Trim(ImplicitAnalysis):
                 f"Give up to three different `controls`, since there is one equation for each: "
                 f"pitch, roll, and yaw. Got: {list(controls)}."
             )
+
+        for name, angle in dict(
+            bank_angle=bank_angle, flight_path_angle=flight_path_angle
+        ).items():
+            if not np.is_casadi_type(angle) and _onp.any(_onp.abs(angle) >= 90):
+                raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
         ##### Initialize
         self.mass_props = mass_props
@@ -238,12 +248,22 @@ class Trim(ImplicitAnalysis):
         errors = get_errors(x)
         jacobian = get_jacobian(x, errors)
         damping = _onp.full(n, 1e-6)
+        analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
+        tolerance = 3e-5 if isinstance(analysis, AVL) else 1e-6  # AVL rounds its output
+
+        if self.controls and _onp.all(
+            _onp.abs(jacobian[:, 1, 1 : len(self.controls) + 1]) < 1e-5
+        ):  # [1/deg]
+            raise ValueError(
+                f"The `controls` {self.controls} do not change the pitching moment, so they cannot "
+                f"trim the airplane. Include one that does, such as an elevator."
+            )
 
         def get_size(errors):
             return _onp.linalg.norm(errors, axis=1)
 
-        is_active = get_size(errors) > 1e-6
-        for _ in range(100):
+        for _ in range(50):
+            is_active = (get_size(errors) > tolerance) & (damping < 1e3)
             if not _onp.any(is_active):
                 break
             transposed = jacobian.transpose(0, 2, 1)
@@ -269,36 +289,43 @@ class Trim(ImplicitAnalysis):
             x = _onp.where(is_better[:, None], new_x, x)
             errors = _onp.where(is_better[:, None], new_errors, errors)
             damping = _onp.where(is_better, damping / 10, damping * 10)
-            # Without progress, stop if the errors are just the rounding of the analysis (AVL), or
-            # if even very short steps do not help.
-            is_stuck = ~is_better & ((get_size(errors) < 3e-5) | (damping > 1e3))
-            is_active = is_active & (get_size(errors) > 1e-6) & ~is_stuck
             if _onp.any(is_active & ~is_better):
                 jacobian = get_jacobian(x, errors)
 
         errors = get_errors(x)  # Also sets the state
 
         ##### Check the solution
-        is_trimmed = _onp.all(_onp.abs(errors) < 1e-4, axis=1)
+        is_trimmed = get_size(errors) <= tolerance
         if not _onp.all(is_trimmed):
             i = _onp.argmin(is_trimmed)
-
-            def get_value(value):
-                return float(_onp.broadcast_to(value, (n,))[i])
-
-            state = ", ".join(
-                f"{name} = {x[i, j]:.1f} deg" for j, name in enumerate(unknowns)
+            errors, x = errors[i], x[i]
+            velocity = float(_onp.broadcast_to(op_point.velocity, (n,))[i])
+            state = ", ".join(f"{k} = {v:.1f} deg" for k, v in zip(unknowns, x))
+            names = ["lift", "pitching moment", "rolling moment", "yawing moment"]
+            remaining = ", ".join(
+                f"{k}: {v:.2g}" for k, v in zip([*names, "side force"], errors)
             )
+
+            if any(_onp.abs(x[unknowns.index(name)]) > 29 for name in self.controls):
+                cause = (
+                    "A control deflection is at its limit (-30 or 30 degrees): the control surface "
+                    "is too small, or the center of gravity is too far from the neutral point."
+                )
+            elif errors[0] < -1e-3:
+                cause = "The lift is too low: the airplane flies too slowly for its weight (stall)."
+            elif len(self.controls) == 3 and _onp.all(_onp.abs(errors) < 1e-3):
+                cause = (
+                    "The side force hardly depends on the sideslip angle, so it cannot be removed. "
+                    "With two `controls` instead of three, it is allowed to remain."
+                )
+            else:
+                cause = "Check the control surfaces and the center of gravity."
+
             raise RuntimeError(
                 f"Found no trim for {n - is_trimmed.sum()} of {n} operating point(s), first at "
-                f"velocity = {get_value(op_point.velocity):.4g} m/s.\n"
-                f"The closest state is {state}. "
-                f"There, the lift is {1 + errors[i, 0]:.1%} of what is needed, "
-                f"and the coefficients of the other forces and moments that should be zero are "
-                f"{_onp.round(errors[i, 1:], 4).tolist()}.\n"
-                "If the lift is too low, the airplane flies too slowly for its weight (stall). "
-                "If a control deflection is at its limit (-30 or 30 degrees), the control surface "
-                "is too small, or the center of gravity is too far away from the neutral point."
+                f"velocity = {velocity:.4g} m/s.\n{cause}\n"
+                f"The closest state is {state}. There, the errors, as coefficients, are "
+                f"{remaining}."
             )
 
     def _set_state(
@@ -338,7 +365,7 @@ class Trim(ImplicitAnalysis):
 
     def _get_errors(self) -> list[Vectorizable]:
         """
-        Get the errors of the equations, nondimensionalized; zero in trim. The first is the lift.
+        Get the errors of the equations, as coefficients (e.g., of `CL`), which are zero in trim.
         """
         weight = self.mass_props.mass * self.g
         lift = weight * np.cosd(self.flight_path_angle) / np.cosd(self.bank_angle)
@@ -355,7 +382,7 @@ class Trim(ImplicitAnalysis):
         c = self.airplane.c_ref
 
         errors = [
-            self.aero["L"] / lift - 1,
+            (self.aero["L"] - lift) / qS,
             (self.aero["m_b"] - (r * H_x - p * H_z)) / (qS * c),
             (self.aero["l_b"] - (q * H_z - r * H_y)) / (qS * b),
             (self.aero["n_b"] - (p * H_y - q * H_x)) / (qS * b),

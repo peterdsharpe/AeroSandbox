@@ -351,20 +351,17 @@ def test_modes_of_navion():
 def test_modes_against_AVL():
     """
     Checks the modes of a glider with a span of 2 m against the eigenvalues from AVL 3.40, with
-    AVL's own derivatives. They agree within 1%.
+    AVL's own derivatives, converted to the axes of AeroSandbox's analyses. They agree within 1%.
 
     The glider flies at 90 m/s with 100 times its real mass, since AVL adds the mass of the air
     around the wings, which get_modes() does not. For the real glider (9 m/s, 0.84 kg), this
     changes the roll subsidence from -23.2 to -20.0 1/s, and the short period from
     -14.8 + 7.2j to -13.6 + 6.7j.
     """
-    aero = {
-        "Cl'": 0
-    }  # Shows that the derivatives are from AVL, i.e., in stability axes
-    aero |= dict(CL=0.46919, CD=0.00691, CLa=5.772007, CDa=0.165585, CLq=8.594378)
-    aero |= dict(Cma=-0.667453, Cmq=-16.820555, CYb=-0.186489, Clb=-0.103873)
-    aero |= dict(Cnb=0.044066, CYp=-0.10718, Clp=-0.592047, Cnp=-0.039873)
-    aero |= dict(CYr=0.141222, Clr=0.123595, Cnr=-0.042814)
+    aero = dict(CL=0.469184, CD=0.006909, CLa=5.772026, CDa=0.149993, CLq=8.594378)
+    aero |= dict(Cma=-0.667452, Cmq=-16.820555, CYb=-0.17958, Clb=-0.10485)
+    aero |= dict(Cnb=0.041686, CYp=-0.110372, Clp=-0.593669, Cnp=-0.052435)
+    aero |= dict(CYr=0.138742, Clr=0.111033, Cnr=-0.041191)
     modes = asb.get_modes(
         airplane=asb.Airplane(
             s_ref=0.35300640, c_ref=0.18025361, b_ref=2.0066695, wings=[]
@@ -386,6 +383,28 @@ def test_modes_against_AVL():
 
 
 required_keys = "CL CD Cma Cmq CYb CYr Clb Clp Clr Cnb Cnr".split()
+
+
+def test_output_types():
+    """
+    Scalar inputs give floats. Vectors of CasADi variables work in `get_modes()`, but raise a
+    clear error in `get_linearized_dynamics()`.
+    """
+    inputs = make_random_airplanes(1, seed=4)
+    inputs = dict(
+        airplane=asb.Airplane(s_ref=10, c_ref=1, b_ref=10, wings=[]),
+        op_point=asb.OperatingPoint(velocity=20),
+        mass_props=asb.MassProperties(mass=100, Ixx=100, Iyy=100, Izz=190),
+        aero={k: float(v[0]) for k, v in inputs["aero"].items()},
+    )
+    for mode in asb.get_modes(**inputs).values():
+        assert all(isinstance(value, float) for value in mode.values())
+
+    velocity = asb.Opti().variable(init_guess=np.array([10, 20]))
+    inputs["op_point"] = asb.OperatingPoint(velocity=velocity)
+    assert asb.get_modes(**inputs)["spiral"]["eigenvalue_real"].shape == (2, 1)
+    with pytest.raises(ValueError, match="must be scalars"):
+        asb.get_linearized_dynamics(**inputs)
 
 
 def test_modes_with_only_the_required_derivatives():

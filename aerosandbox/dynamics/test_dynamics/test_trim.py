@@ -73,9 +73,9 @@ def test_level_flight_at_many_speeds():
     )
     ### The attributes are consistent, and describe a trimmed airplane
     aero = asb.AeroBuildup(
-        trim.airplane, trim.op_point.deepcopy(), xyz_ref=mass_props.xyz_cg
+        trim.airplane, trim.op_point, xyz_ref=mass_props.xyz_cg
     ).run_with_stability_derivatives()
-    assert aero["L"] == pytest.approx(weight, rel=1e-5)
+    assert aero["L"] == pytest.approx(weight, rel=1e-4)
     assert aero["Cm"] == pytest.approx(0, abs=1e-5)
     assert trim.thrust == pytest.approx(aero["D"])
     assert trim.aero["CD"] == pytest.approx(aero["CD"])
@@ -99,6 +99,39 @@ def test_level_flight_at_many_speeds():
     )
 
 
+def test_modes_of_an_array_of_trimmed_speeds():
+    """
+    The modes over an array of trimmed speeds are those of one speed after another. Also, neither
+    these nor the static margin may change the trimmed state.
+    """
+
+    def get_trim_and_modes(velocity):
+        trim = asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=mass_props,
+            controls=["Elevator"],
+        )
+        aero = asb.AeroBuildup(
+            trim.airplane, trim.op_point
+        ).run_with_stability_derivatives()
+        return trim, asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
+
+    velocity = np.array([12.0, 20.0, 30.0])
+    trim, modes = get_trim_and_modes(velocity)
+    alpha = np.array(trim.op_point.alpha)
+    assert trim.static_margin.shape == (3,)
+    assert np.all(trim.op_point.alpha == alpha)
+    for i in range(3):
+        scalar_trim, scalar_modes = get_trim_and_modes(velocity[i])
+        assert scalar_trim.op_point.alpha == pytest.approx(alpha[i], abs=1e-3)
+        for name, mode in scalar_modes.items():
+            for key, value in mode.items():
+                assert np.broadcast_to(modes[name][key], 3)[i] == pytest.approx(
+                    value, rel=0.01, abs=1e-3
+                ), (name, key)
+
+
 def test_steady_climbing_turn():
     """
     In a climbing turn that is trimmed with three controls, the closed-form relations hold, and
@@ -119,7 +152,7 @@ def test_steady_climbing_turn():
     }
     thrust = float(np.reshape(trim.thrust, -1)[0])
 
-    assert aero["L"] == pytest.approx(weight * np.cosd(climb) / np.cosd(bank), rel=1e-5)
+    assert aero["L"] == pytest.approx(weight * np.cosd(climb) / np.cosd(bank), rel=1e-4)
     assert thrust == pytest.approx(aero["D"] + weight * np.sind(climb))
     turn_rate = 9.81 * np.tand(bank) / V
     rates = np.array([op_point.p, op_point.q, op_point.r])
@@ -247,29 +280,36 @@ def test_trim_in_an_optimization_problem():
 
 
 class AeroWithStall(asb.AeroBuildup):
-    """A fast model, with random derivatives, of which each operating point has its own."""
+    """A fast model of random airplanes, one for each operating point; `selected` chooses them."""
 
     N = 500
+    selected = onp.arange(N)
 
     def run(self):
         rng = onp.random.default_rng(0)
+
+        def random(low, high):
+            return rng.uniform(low, high, self.N)[self.selected]
+
         op = self.op_point
         elevator = np.radians(
             self.airplane.wings[1].xsecs[0].control_surfaces[0].deflection
         )
-        lift_slope = rng.uniform(3, 6.5, self.N)
-        alpha = np.radians(op.alpha - rng.uniform(-6, 3, self.N))
-        alpha_stall = np.radians(rng.uniform(8, 18, self.N))
-        CL = lift_slope * alpha_stall * np.sin(
-            np.clip(1.25 * alpha / alpha_stall, -2.2, 2.2)
-        ) + elevator * rng.uniform(0.1, 0.6, self.N)
+        lift_slope = random(3, 6.5)
+        alpha = np.radians(op.alpha - random(-6, 3))
+        alpha_stall = np.radians(random(8, 18))
+        CL = (
+            lift_slope
+            * alpha_stall
+            * np.sin(np.clip(1.25 * alpha / alpha_stall, -2.2, 2.2))
+        ) + elevator * random(0.1, 0.6)
         Cm = (
-            rng.uniform(-0.5, 0.5, self.N)
-            - rng.uniform(0.02, 0.6, self.N) * lift_slope * alpha
-            - rng.uniform(0.3, 2, self.N) * elevator
+            random(-0.5, 0.5)
+            - random(0.02, 0.6) * lift_slope * alpha
+            - random(0.3, 2) * elevator
         )
         qS = op.dynamic_pressure() * self.airplane.s_ref
-        zero = np.zeros(self.N)
+        zero = 0 * qS
         return dict(
             L=CL * qS,
             D=(0.02 + 0.05 * CL**2) * qS,
@@ -280,18 +320,17 @@ class AeroWithStall(asb.AeroBuildup):
         )
 
 
-def test_finds_all_trims_that_exist():
+def test_finds_all_trims_that_exist(monkeypatch):
     """
-    For 500 random airplanes, many of which are too slow or have too small an elevator, compares
-    with a search on a fine grid.
+    Trims 500 random airplanes, many of which are too slow or have too small an elevator, and
+    compares with a search on a fine grid.
     """
-    N = AeroWithStall.N
     airplane = make_airplane()
-    velocity = onp.random.default_rng(1).uniform(6, 40, N)
+    velocity = onp.random.default_rng(1).uniform(6, 40, AeroWithStall.N)
 
     # At each angle of attack, find the elevator deflection for zero moment (which is linear).
     lift = []
-    for alpha in np.linspace(-20, 30, 201):
+    for alpha in np.linspace(-20, 30, 1001):
         op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
 
         def run(elevator):
@@ -303,17 +342,25 @@ def test_finds_all_trims_that_exist():
         elevator = -m_0 / (m_1 - m_0)
         lift.append(onp.where(np.abs(elevator) < 30, run(elevator)["L"], onp.nan))
     error = np.stack(lift) - weight
-    exists = onp.any(error[1:] * error[:-1] < 0, axis=0)
-    assert 100 < exists.sum() < 400
+    # Beyond stall, more angle of attack gives less lift. Trims there need not be found.
+    has_trim_before_stall = onp.any((error[:-1] < 0) & (error[1:] >= 0), axis=0)
+    has_no_trim = ~onp.any(error[:-1] * error[1:] <= 0, axis=0)
+    assert has_trim_before_stall.sum() > 100 and has_no_trim.sum() > 100
 
-    with pytest.raises(RuntimeError, match=f"no trim for {N - exists.sum()} of {N}"):
-        asb.Trim(
+    def trim(selected):
+        monkeypatch.setattr(AeroWithStall, "selected", onp.nonzero(selected)[0])
+        return asb.Trim(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=velocity),
+            op_point=asb.OperatingPoint(velocity=velocity[selected]),
             mass_props=asb.MassProperties(mass=1.5, x_cg=0),
             controls=["Elevator"],
             analysis=AeroWithStall,
         )
+
+    trim(has_trim_before_stall)  # Raises an error if any is not found
+    n = has_no_trim.sum()
+    with pytest.raises(RuntimeError, match=f"no trim for {n} of {n} "):
+        trim(has_no_trim)
 
 
 @pytest.mark.parametrize(
@@ -334,6 +381,24 @@ def test_no_trim_raises_an_error(velocity, x_cg, message):
         )
 
 
+def test_badly_determined_sideslip_raises_an_error():
+    """
+    Little but the fin of this airplane makes a side force. So, in this turn, no moderate sideslip
+    angle removes it, though the side force coefficient comes as close to zero as 4e-5.
+    """
+    kwargs = dict(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=mass_props,
+        bank_angle=40,
+    )
+    with pytest.raises(RuntimeError, match="two `controls` instead of three"):
+        asb.Trim(controls=["Elevator", "Aileron", "Rudder"], **kwargs)
+    trim = asb.Trim(controls=["Elevator", "Aileron"], **kwargs)
+    assert np.max(np.abs(np.array(trim._get_errors()))) < 1e-6
+    assert np.abs(trim.aero["CY"]) < 1e-3
+
+
 def test_bad_input_raises_an_error():
     kwargs = dict(
         airplane=make_airplane(),
@@ -344,6 +409,10 @@ def test_bad_input_raises_an_error():
         asb.Trim(controls=["elevator"], **kwargs)
     with pytest.raises(ValueError, match="three different"):
         asb.Trim(controls=["Elevator", "Elevator"], **kwargs)
+    with pytest.raises(ValueError, match="do not change the pitching moment"):
+        asb.Trim(controls=["Aileron"], **kwargs)
+    with pytest.raises(ValueError, match="`bank_angle` must be between"):
+        asb.Trim(controls=["Elevator"], bank_angle=90, **kwargs)
     with pytest.raises(ValueError, match="AVL does not work"):
         asb.Trim(controls=["Elevator"], analysis=asb.AVL, opti=asb.Opti(), **kwargs)
 

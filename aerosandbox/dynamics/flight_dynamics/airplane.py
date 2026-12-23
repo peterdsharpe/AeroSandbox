@@ -74,12 +74,9 @@ def _linearized_dynamics(
     ##### Lateral
     force = QS / m
     b_hat = b / (2 * V)
-    CYb = aero["CYb"]
-    if "Cl'" in aero:  # From AVL: already in stability axes
-        ca, sa = 1, 0
-    else:
-        ca, sa = np.cosd(op_point.alpha), np.sind(op_point.alpha)
-        CYb = CYb - CD  # From wind axes to stability axes, where drag has a y-component
+    CYb = (
+        aero["CYb"] - CD
+    )  # From wind axes to stability axes, where drag has a y-component
 
     # Derivatives with respect to v, p, and r, still about body axes
     CY = [CYb / V, b_hat * aero.get("CYp", 0), b_hat * aero["CYr"]]
@@ -87,6 +84,7 @@ def _linearized_dynamics(
     Cn = [aero["Cnb"] / V, b_hat * aero.get("Cnp", 0), b_hat * aero["Cnr"]]
 
     # Rotate the rates, and then the moments, from body axes to stability axes
+    ca, sa = np.cosd(op_point.alpha), np.sind(op_point.alpha)
     CY, Cl, Cn = [
         [D_v, ca * D_p + sa * D_r, ca * D_r - sa * D_p]
         for D_v, D_p, D_r in (CY, Cl, Cn)
@@ -98,7 +96,6 @@ def _linearized_dynamics(
 
     # Rotate the inertia tensor in the same way. (It is the same in geometry axes as in body
     # axes, since these differ by a half turn about the y-axis.)
-    ca, sa = np.cosd(op_point.alpha), np.sind(op_point.alpha)
     Ixx = mass_props.Ixx * ca**2 + mass_props.Izz * sa**2 + 2 * mass_props.Ixz * ca * sa
     Izz = mass_props.Ixx * sa**2 + mass_props.Izz * ca**2 - 2 * mass_props.Ixz * ca * sa
     Ixz = (mass_props.Izz - mass_props.Ixx) * ca * sa + mass_props.Ixz * (ca**2 - sa**2)
@@ -133,6 +130,9 @@ def get_linearized_dynamics(
     x-axis points along the undisturbed flight path, the y-axis out the right wing, and the
     z-axis down). Thrust stays constant and passes through the center of gravity. Altitude
     (i.e., density) and heading are not states, since they hardly affect the other modes.
+
+    The mass of the air that moves with the airplane is left out. It matters only for very light
+    aircraft: AVL includes it, and gives a 14% slower roll subsidence for a glider of 0.84 kg.
 
     Parameters
     ----------
@@ -184,10 +184,9 @@ def get_linearized_dynamics(
           pass through the center of gravity, add 2 * Cm to "Cmu".
 
         As in AeroSandbox's analyses, "CL", "CD", and "CY" are in wind axes, and "Cl", "Cn",
-        p, and r are in body axes. The derivatives from `asb.AVL` are in stability axes
-        instead, which is recognized by its key "Cl'". To use other data in stability axes
-        (e.g., from a textbook), set the angle of attack of `op_point` to zero, give the
-        inertias in stability axes too, and add "CD" to "CYb".
+        p, and r are in body axes. To use data in stability axes (e.g., from a textbook), set the
+        angle of attack of `op_point` to zero, give the inertias in stability axes too, and add
+        "CD" to "CYb".
     g : float
         Gravitational acceleration. [m/s^2]
 
@@ -217,6 +216,10 @@ def get_linearized_dynamics(
     def to_matrix(rows):
         entries = [entry for row in rows for entry in row]
         if np.is_casadi_type(entries, recursive=True):
+            if any(np.length(entry) > 1 for entry in entries):
+                raise ValueError(
+                    "CasADi inputs must be scalars here. `get_modes()` also takes vectors."
+                )
             return np.array(rows)
         matrix = np.stack(np.broadcast_arrays(*entries), axis=-1)
         return np.reshape(matrix, (4, 4) if matrix.size == 16 else (-1, 4, 4))
@@ -499,10 +502,13 @@ def get_modes(
         slow_2,
     )
 
+    def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays
+        return x if np.is_casadi_type(x) else x[()]
+
     modes = {
         name: {
-            "eigenvalue_real": eigenvalue[0],
-            "eigenvalue_imag": eigenvalue[1],
+            "eigenvalue_real": to_float(eigenvalue[0]),
+            "eigenvalue_imag": to_float(eigenvalue[1]),
             "damping_ratio": -eigenvalue[0] / magnitude(eigenvalue),
         }
         for name, eigenvalue in modes.items()
