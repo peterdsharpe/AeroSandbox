@@ -564,6 +564,17 @@ def test_draw_with_mesh_backends_includes_propulsors(backend):
     assert (y_min, y_max) == pytest.approx((-1.9, 1.9))
 
 
+def test_propulsor_mesh_is_closed_and_points_outward():
+    trimesh = pytest.importorskip("trimesh")
+    from aerosandbox.geometry.airplane import _mesh_propulsor
+
+    propulsor = Propulsor(xyz_normal=[1, 2, 3], radius=0.5, length=2)
+    mesh = trimesh.Trimesh(*_mesh_propulsor(propulsor))
+    assert mesh.is_watertight
+    assert mesh.is_winding_consistent
+    assert mesh.volume == pytest.approx(propulsor.volume(), rel=0.01)
+
+
 def test_draw_three_view_on_larger_grid(pyplot):
     """
     `axs` may have more than 2 rows and columns; the others are left empty.

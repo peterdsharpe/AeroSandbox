@@ -1523,6 +1523,8 @@ def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
         for i in range(n // 2 - 1)
     ]
     if len(ends) == 2:
+        # Turn the first end face around, so that all faces point outward
+        faces = [f[::-1] for f in faces[: n // 2 - 1]] + faces[n // 2 - 1 :]
         faces += [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
     return points, np.array(faces)
 
