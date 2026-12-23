@@ -446,5 +446,25 @@ def test_lifting_line_warns_if_it_did_not_converge():
         ).run()
 
 
+@pytest.mark.parametrize("alpha, beta", [(90, 0), (100, 0), (180, 0), (5, 90)])
+def test_lifting_line_with_flow_from_any_direction(alpha, beta):
+    aero = asb.LiftingLine(
+        airplane=make_wing_and_tail_airplane(),
+        op_point=asb.OperatingPoint(velocity=15, alpha=alpha, beta=beta),
+    ).run()
+    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
+        assert np.isfinite(aero[key])
+    assert aero["CD"] > 0
+
+
+def test_lifting_line_without_airspeed():
+    """At the start of a takeoff run, the forces are zero."""
+    wing_aero = asb.LiftingLine(
+        airplane=make_wing_and_tail_airplane(),
+        op_point=asb.OperatingPoint(velocity=0, alpha=3),
+    ).wing_aerodynamics()
+    assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

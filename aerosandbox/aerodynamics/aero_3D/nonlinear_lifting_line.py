@@ -430,12 +430,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         self.CMs = CMs
         self.alphas = alphas
 
-        Vi_cross_li = np.cross(velocities, self.vortex_bound_leg, axis=1)
-        Vi_cross_li_magnitudes = np.linalg.norm(Vi_cross_li, axis=1)
-
         residuals = (
-            vortex_strengths * Vi_cross_li_magnitudes * 2 / V_perpendicular**2 / areas
-            - CLs
+            vortex_strengths * 2 * vortex_bound_leg_norm / V_perpendicular / areas - CLs
         )
 
         if self.solve:

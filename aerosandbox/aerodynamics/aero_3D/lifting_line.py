@@ -758,8 +758,8 @@ class LiftingLine(ExplicitAnalysis):
         steady_freestream_velocity = (
             self.op_point.compute_freestream_velocity_geometry_axes()
         )  # Direction the wind is GOING TO, in geometry axes coordinates
-        steady_freestream_direction = steady_freestream_velocity / np.linalg.norm(
-            steady_freestream_velocity
+        steady_freestream_direction = (
+            self.op_point.compute_freestream_direction_geometry_axes()
         )
 
         rotation_freestream_velocities = (
@@ -792,11 +792,13 @@ class LiftingLine(ExplicitAnalysis):
             axis=1,
         )
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
-        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
+        V_perpendicular = (V_normal**2 + V_aft**2 + 1e-100) ** 0.5  # Not 0 in still air
 
         alpha_geometrics = np.arctan2d(V_normal, V_aft)
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
-        Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+        Res = np.maximum(  # NeuralFoil takes the logarithm
+            V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
+        )
 
         # Perpendicular to the bound leg, the chord is shorter than along the stream, but the
         # thickness and the camber are the same.
@@ -855,12 +857,7 @@ class LiftingLine(ExplicitAnalysis):
             print("Calculating vortex center strengths...")
 
         CL_per_vortex_strength = (
-            2
-            * np.linalg.norm(
-                np.cross(freestream_velocities, vortex_bound_leg, axis=1), axis=1
-            )
-            / V_perpendicular**2
-            / areas
+            2 * vortex_bound_leg_norm / V_perpendicular / areas
         )  # From the Kutta-Joukowski theorem
 
         # Solve for the vortex strengths that give each section the lift coefficient of its airfoil
