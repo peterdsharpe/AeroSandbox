@@ -278,9 +278,7 @@ class VortexLatticeMethod(ExplicitAnalysis):
             steady_freestream_velocity
         )
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(
-                collocation_points - wide(np.array(self.xyz_ref))
-            )
+            self.op_point.compute_rotation_velocity_geometry_axes(collocation_points)
         )
 
         freestream_velocities = np.add(
@@ -735,9 +733,7 @@ class VortexLatticeMethod(ExplicitAnalysis):
         V_induced = self.get_induced_velocity_at_points(points)
 
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(
-                points - wide(np.array(self.xyz_ref))
-            )
+            self.op_point.compute_rotation_velocity_geometry_axes(points)
         )
 
         freestream_velocities = np.add(

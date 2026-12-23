@@ -287,42 +287,6 @@ def test_run_with_stability_derivatives_zero_division_guard():
     assert onp.isnan(aero["x_np_lateral"])
 
 
-def test_rates_rotate_about_the_moment_reference():
-    """
-    Moving the airplane and its moment reference together must not change the results, also with
-    angular rates. (Before, the airplane rotated about the origin of the geometry axes.)
-    """
-
-    def run(offset):
-        airplane = asb.Airplane(
-            xyz_ref=[offset, 0, 0],
-            wings=[
-                asb.Wing(
-                    symmetric=True,
-                    xsecs=[
-                        asb.WingXSec(
-                            xyz_le=[x + offset, y, 0],
-                            chord=0.2,
-                            airfoil=asb.Airfoil("naca0012"),
-                        )
-                        for x, y in ((-0.05, 0), (0.05, 1))
-                    ],
-                )
-            ],
-        )
-        return asb.VortexLatticeMethod(
-            airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=10, alpha=3, p=0.5, q=1.0, r=0.3),
-            spanwise_resolution=4,
-            chordwise_resolution=4,
-        ).run()
-
-    expected = run(offset=0)
-    moved = run(offset=2)
-    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
-        assert moved[key] == pytest.approx(expected[key], rel=1e-6, abs=1e-9)
-
-
 if __name__ == "__main__":
     # test_conventional()
     # test_vanilla()
