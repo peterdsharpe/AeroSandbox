@@ -13,9 +13,10 @@ Each script answers one design question with AeroSandbox, from the inputs at its
 | [`hand_launched_glider.py`](hand_launched_glider.py) | Which wing area and aspect ratio give a hand-launched glider the lowest sink rate? |
 | [`glide_into_headwind.py`](glide_into_headwind.py) | How far can a sailplane glide from 1000 m into a headwind, and how fast should it fly? |
 
-To run one:
+The `aerosandbox` package does not contain these scripts. Download the one you want from this folder on GitHub (open it, then "Download raw file"), or clone the repository:
 
 ```bash
 pip install aerosandbox
-python size_electric_uav.py
+git clone https://github.com/peterdsharpe/AeroSandbox.git
+python AeroSandbox/examples/size_electric_uav.py
 ```
