@@ -272,7 +272,7 @@ def test_short_gust_after_a_long_time(duration):
     longer one, and all of the shorter one.
     """
     reduced_time = np.linspace(95, 300, 42)
-    start, end, velocity_ratio = 103.3, 103.3 + duration, 0.1
+    start, end, velocity_ratio = 102.5, 102.5 + duration, 0.1
     cl = calculate_lift_due_to_transverse_gust(
         reduced_time,
         gust_velocity_profile=lambda s: 1.0 if start <= s <= end else 0.0,
