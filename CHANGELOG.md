@@ -71,6 +71,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - New collocation method for trajectories, `method="hermite_simpson"`, in `Opti.constrain_derivative()`, `Opti.derivative_of()`, `dyn.constrain_derivatives()`, and `np.integrate_discrete_intervals()`. It is fourth-order accurate, so smooth trajectories need far fewer points: on a standard test problem with 161 points, its error in the objective is 1,600 times smaller than that of the default trapezoidal method. It needs an odd number of points.
 
+- New `dyn.simulate(time, add_forces, controls)`, for all `Dynamics` classes: flies the controls of a trajectory through an accurate ODE solver, so that you can check whether an optimized trajectory really obeys the equations of motion ([#139](https://github.com/peterdsharpe/AeroSandbox/discussions/139)).
+
 - New `sol.sensitivity(parameter)`: how much the optimum changes with a parameter (or a frozen variable), without solving again ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `print(sol.sensitivity_report())` shows a table of these for all parameters, and the constraints that drive the design. `Opti.parameter()` accepts a `name` for this table; by default, it shows the name of the Python variable.
 
 - New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives, variables without any effect, and sets of equations with more equations than variables (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)). It also finds equations that repeat others, if this makes the solver ignore the objective. When `opti.solve()` fails, its error now points to this.

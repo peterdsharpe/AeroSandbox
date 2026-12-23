@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject
 from abc import ABC, abstractmethod
-from typing import Literal, Sequence, TYPE_CHECKING
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox import (
     MassProperties,
     Opti,
@@ -389,6 +389,123 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 raise ValueError(
                     f"Error while constraining state variable '{state_var_name}': \n{e}"
                 ) from e
+
+    def simulate(
+        self,
+        time: Vector,
+        add_forces: Callable[..., Any],
+        controls: dict[str, Vectorizable] | None = None,
+    ) -> "_DynamicsPointMassBaseClass":
+        """
+        Fly the controls of this trajectory through an accurate ODE solver, from its initial state.
+
+        Use this to check an optimized trajectory. There, the equations of motion hold only
+        between the discrete points of `time`, by the rule that `constrain_derivatives()` uses,
+        and an optimizer likes to exploit the error of this. If the simulated trajectory is far
+        from the optimized one, use more points, or a more accurate `method`.
+
+        This is an open-loop simulation: nothing steers the vehicle back to the optimized
+        trajectory. So, if the vehicle is unstable, the two move apart even if the optimized
+        trajectory is good.
+
+        Parameters
+        ----------
+        time : Vector
+            The time at each point of this trajectory. [s]
+        add_forces : Callable[..., Any]
+            A function that adds all forces and moments to a Dynamics instance, such as
+            `def add_forces(dyn, thrust)`. It is needed because the forces depend on the state,
+            and this instance has only their values. If you use the same function to set up the
+            optimization, the two cannot differ.
+        controls : dict[str, Vectorizable] | None
+            The values of the other arguments of `add_forces`, by name: one for each point in
+            `time`, or a scalar if it is constant.
+
+            Between the points, these are interpolated linearly. So are the attributes of this
+            instance that are not states, i.e., the mass properties and (for point masses) `alpha`,
+            `beta`, and `bank`.
+
+        Returns
+        -------
+        _DynamicsPointMassBaseClass
+            The simulated trajectory at the points of `time`, as an instance of the same class, with
+            the forces applied.
+
+        Examples
+        --------
+        >>> def add_forces(dyn, thrust):
+        >>>     dyn.add_gravity_force()
+        >>>     dyn.add_force(Fx=thrust, axes="earth")
+        >>>
+        >>> add_forces(dyn, thrust)
+        >>> dyn.constrain_derivatives(opti, time)
+        >>> sol = opti.solve()
+        >>>
+        >>> optimized = sol(dyn)
+        >>> simulated = optimized.simulate(sol(time), add_forces, {"thrust": sol(thrust)})
+        >>> print(simulated.x_e[-1] - optimized.x_e[-1])  # The error of the discretization
+        """
+        from scipy import integrate
+
+        if controls is None:
+            controls = {}
+        init_args = list(inspect.signature(self.__class__.__init__).parameters)[1:]
+        inputs = {k: getattr(self, k) for k in init_args if k not in self.state}
+
+        if np.is_casadi_type([time, self.state, inputs, controls]):
+            raise TypeError(
+                "To simulate a trajectory, its values must be numbers. If it is from an optimization problem, use "
+                "`sol(dyn).simulate(sol(time), ...)`, with the values of the controls from `sol()`, too."
+            )
+        time = np.array(time, dtype=float)
+        if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time) <= 0):
+            raise ValueError("`time` must be a vector of increasing values.")
+
+        def interpolate(value, t):
+            if isinstance(value, MassProperties):
+                return MassProperties(
+                    **{k: interpolate(v, t) for k, v in value.__dict__.items()}
+                )
+            if np.length(value) == 1:
+                return value
+            return np.interp(t, time, value)
+
+        def get_dyn(t, y):
+            dyn = self.__class__(
+                **self.pack_state(y),
+                **{k: interpolate(v, t) for k, v in inputs.items()},
+            )
+            add_forces(dyn, **{k: interpolate(v, t) for k, v in controls.items()})
+            return dyn
+
+        def get_derivatives(t, y):
+            dyn = get_dyn(t, y)
+            derivatives = np.concatenate(
+                [np.atleast_1d(v) for v in dyn.unpack_state(dyn.state_derivatives())]
+            )
+            if not np.all(np.isfinite(derivatives)):
+                raise ValueError(
+                    f"The equations of motion give NaN or infinite values at time {t:.6g}, where the state is:\n"
+                    f"{dyn.state}"
+                )
+            return derivatives
+
+        result = integrate.solve_ivp(
+            fun=get_derivatives,
+            t_span=(time[0], time[-1]),
+            t_eval=time,
+            y0=np.array(
+                [np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float
+            ),
+            method="LSODA",
+            rtol=1e-8,
+            atol=1e-8,
+            max_step=np.max(np.diff(time)),  # So that it cannot step over a short pulse
+        )
+        if not result.success:
+            raise RuntimeError(f"The simulation failed: {result.message}")
+
+        return get_dyn(time, result.y)
 
     @abstractmethod
     def convert_axes(

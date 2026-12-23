@@ -1,0 +1,122 @@
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def test_simulate_rocket():
+    """The rocket equation, with a mass that changes over time: dv = T / mdot * ln(m_0 / m_1)."""
+    time = np.linspace(0, 10, 6)
+    dyn = asb.DynamicsPointMass1DVertical(
+        mass_props=asb.MassProperties(mass=100 - 8 * time),
+        z_e=np.zeros(6),
+        w_e=-3 * np.ones(6),
+    )
+
+    def add_forces(dyn, thrust):
+        dyn.add_gravity_force(g=9.81)
+        dyn.add_force(Fz=-thrust, axes="earth")
+
+    simulated = dyn.simulate(time, add_forces, {"thrust": 2000})
+
+    climb_rate = 3 + 2000 / 8 * np.log(100 / (100 - 8 * time)) - 9.81 * time
+    assert -simulated.w_e == pytest.approx(climb_rate, rel=1e-6)
+    assert simulated.mass_props.mass == pytest.approx(100 - 8 * time)
+    assert simulated.Fz_e == pytest.approx((100 - 8 * time) * 9.81 - 2000)
+
+
+def test_simulate_does_not_step_over_a_pulse():
+    """A triangular pulse of 1 N for 2 * 0.1 s gives 1 kg a speed of 0.1 m/s, however late it comes."""
+    time = np.linspace(0, 100, 1001)
+    thrust = np.where(np.arange(1001) == 900, 1.0, 0.0)
+    dyn = asb.DynamicsPointMass1DHorizontal(mass_props=asb.MassProperties(mass=1))
+    simulated = dyn.simulate(
+        time, lambda dyn, thrust: dyn.add_force(Fx=thrust), {"thrust": thrust}
+    )
+    assert simulated.u_e[-1] == pytest.approx(0.1, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "dynamics_class",
+    [
+        asb.DynamicsPointMass2DCartesian,
+        asb.DynamicsPointMass2DSpeedGamma,
+        asb.DynamicsPointMass3DCartesian,
+        asb.DynamicsPointMass3DSpeedGammaTrack,
+        asb.DynamicsRigidBody2DBody,
+        asb.DynamicsRigidBody3DBodyEuler,
+    ],
+)
+def test_simulate_optimized_trajectory(dynamics_class):
+    """
+    Throw a ball as far as possible, with a wind-axis force and a control. The end of the simulated trajectory should
+    approach the end of the optimized one with the second order of the trapezoidal method.
+    """
+
+    def get_error(n_points):
+        opti = asb.Opti()
+        time = np.linspace(0, 1, n_points)
+        mass_props = asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1)
+        names = dynamics_class(mass_props=mass_props).state.keys()
+        forward = next(k for k in ("u_e", "u_b", "speed") if k in names)
+        dyn = dynamics_class(
+            mass_props=mass_props,
+            **{
+                k: opti.variable(init_guess=10 if k == forward else 0, n_vars=n_points)
+                for k in names
+            },
+        )
+        push = opti.variable(init_guess=0, n_vars=n_points)
+
+        def add_forces(dyn, push):
+            dyn.add_gravity_force()
+            dyn.add_force(Fx=-0.02 * dyn.speed**2, axes="wind")
+            dyn.add_force(Fz=push, axes="earth")
+
+        add_forces(dyn, push)
+        dyn.constrain_derivatives(opti, time)
+        opti.subject_to(
+            [getattr(dyn, k)[0] == (10 if k == forward else 0) for k in names]
+        )
+        opti.subject_to(dyn.z_e[-1] == 0)
+        opti.minimize(np.sum(np.integrate_discrete_intervals(push**2, time)))
+        sol = opti.solve(verbose=False)
+
+        simulated = sol(dyn).simulate(time, add_forces, {"push": sol(push)})
+        assert isinstance(simulated, dynamics_class)
+        assert len(simulated) == n_points
+        assert simulated.speed[0] == pytest.approx(10)
+        return np.hypot(
+            simulated.x_e[-1] - sol(dyn.x_e)[-1], simulated.z_e[-1] - sol(dyn.z_e)[-1]
+        )
+
+    coarse, fine = get_error(11), get_error(21)
+    assert fine < 0.02
+    assert 1.8 < np.log2(coarse / fine) < 2.2
+
+
+def test_simulate_errors():
+    def add_forces(dyn):
+        dyn.add_force(Fx=np.sqrt(1 - dyn.x_e))
+
+    opti = asb.Opti()
+    dyn = asb.DynamicsPointMass1DHorizontal(
+        mass_props=asb.MassProperties(mass=1), u_e=opti.variable(init_guess=1)
+    )
+    with pytest.raises(TypeError, match="must be numbers"):
+        dyn.simulate(np.linspace(0, 1, 5), add_forces)
+
+    dyn = asb.DynamicsPointMass1DHorizontal(
+        mass_props=asb.MassProperties(mass=1), u_e=1
+    )
+    with pytest.raises(ValueError, match="increasing"):
+        dyn.simulate([0, 1, 1], add_forces)
+    with (
+        pytest.warns(RuntimeWarning),
+        pytest.raises(ValueError, match="NaN or infinite values at time"),
+    ):
+        dyn.simulate(np.linspace(0, 5, 5), add_forces)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])
