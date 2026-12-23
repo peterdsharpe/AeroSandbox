@@ -1,4 +1,5 @@
-from pathlib import PureWindowsPath
+import sys
+from pathlib import Path, PureWindowsPath
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -235,11 +236,12 @@ def test_control_surfaces_do_not_affect_each_other_in_avl_file():
         assert f"d{n} d{n} 1" in keystrokes
 
 
-def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
+def test_sidecar_files_are_given_by_bare_names(tmp_path, monkeypatch):
     """
-    The .avl file refers to its airfoil (AFIL) and fuselage (BFIL) files with forward
-    slashes on every OS. Windows paths are emulated here, so that this is checked on
-    any machine. See https://github.com/peterdsharpe/AeroSandbox/pull/174.
+    The .avl file refers to its airfoil (AFIL) and fuselage (BFIL) files by their names, without
+    a folder, on every OS (Windows paths are emulated here). AVL runs in the folder of these
+    files, so it would look for a relative path in the wrong place, and silently use flat
+    airfoils and no fuselages.
     """
     monkeypatch.setattr("aerosandbox.aerodynamics.aero_3D.avl.Path", PureWindowsPath)
     monkeypatch.chdir(tmp_path)
@@ -256,8 +258,75 @@ def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
 
     lines = analysis.write_avl("folder/airplane.avl").split("\n")
 
-    assert "folder/airplane.avl.af0" in lines
-    assert "folder/airplane.avl.fuse0" in lines
+    assert "airplane.avl.af0" in lines
+    assert "airplane.avl.fuse0" in lines
+
+
+@requires_avl
+def test_working_directory_does_not_change_results(tmp_path, monkeypatch):
+    """
+    AVL finds the airfoils and fuselages in every working directory: a temporary one, a relative
+    one, and one with a path of more than 256 characters (which AVL would cut off).
+    """
+    monkeypatch.chdir(tmp_path)
+    airplane = make_flapped_wing_airplane()
+    for xsec in airplane.wings[0].xsecs:
+        xsec.airfoil = asb.Airfoil("naca4412")
+
+    results = []
+    for directory in [None, "relative", tmp_path / ("a" * 130) / ("b" * 130)]:
+        if directory is not None:
+            Path(directory).mkdir(parents=True)
+        res = asb.AVL(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=10, alpha=0),
+            working_directory=directory,
+            timeout=60,
+        ).run()
+        results.append(res["CL"])
+
+    assert results[0] > 0.2  # From the camber
+    assert results == pytest.approx([results[0]] * 3)
+
+
+@requires_avl
+def test_long_non_ascii_names():
+    """
+    AVL cuts off the names of wings after 40 bytes, and of airplanes after 60, which splits the last
+    character of these names. The results can still be read.
+    """
+    airplane = make_flapped_wing_airplane()
+    airplane.name = "x" * 59 + "é"
+    airplane.wings[0].name = "x" * 39 + "é"
+    res = asb.AVL(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=10, alpha=3),
+        timeout=60,
+    ).run()
+    assert res["CL"] > 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses an executable script.")
+def test_missing_airfoil_file_raises(tmp_path):
+    """
+    If AVL reports that it could not open an airfoil file, an error is raised. (AVL itself goes on
+    with a flat airfoil.) AVL is emulated here by a script that prints its message.
+    """
+    fake_avl = tmp_path / "fake_avl"
+    fake_avl.write_text(
+        f"#!{sys.executable}\n"
+        "print(' **   Airfoil file not found  : airplane.avl.af0')\n"
+        "open('output.txt', 'w').close()\n"
+    )
+    fake_avl.chmod(0o755)
+    analysis = asb.AVL(
+        airplane=make_flapped_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=10),
+        avl_command=str(fake_avl),
+        timeout=60,
+    )
+    with pytest.raises(FileNotFoundError, match="airplane.avl.af0"):
+        analysis.run()
 
 
 @requires_avl

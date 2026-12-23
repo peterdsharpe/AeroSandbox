@@ -7,9 +7,11 @@ CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.array import _to_casadi
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 
 
+@_accepts_numpy_arguments(_onp.dot)
 def dot(a, b, manual=False):
     """Compute the dot product of two arrays.
 
@@ -38,9 +40,18 @@ def dot(a, b, manual=False):
         return _onp.dot(a, b)
 
     else:
-        return _cas.dot(a, b)
+        a, b = _to_casadi(a), _to_casadi(b)
+        if a.shape == b.shape and 1 in a.shape:  # Two vectors
+            return _cas.dot(a, b)
+        elif a.shape == (1, 1) or b.shape == (1, 1):
+            return a * b
+        elif a.shape[1] == 1:  # A vector and a matrix
+            return (a.T @ b).T
+        else:
+            return a @ b
 
 
+@_accepts_numpy_arguments(_onp.cross)
 def cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None, manual=False):
     """Return the cross product of two (arrays of) vectors.
 
@@ -126,6 +137,7 @@ def cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None, manual=False):
         return c
 
 
+@_accepts_numpy_arguments(_onp.transpose)
 def transpose(a, axes=None):
     """Reverse or permute the axes of an array; return the modified array.
 

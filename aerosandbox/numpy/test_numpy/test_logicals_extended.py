@@ -285,5 +285,19 @@ def test_logical_or_broadcasting():
     assert np.all(result == expected)
 
 
+def test_clip_keeps_nan():
+    """clip() used to turn a NaN into the lower limit, which hid failures."""
+    assert np.isnan(clip(np.nan, 0, 1))
+    assert np.isnan(float(clip(cas.DM(np.nan), 0, 1)))
+
+
+def test_all_any_casadi_numbers():
+    """These used to be False for CasADi numbers other than 0 and 1."""
+    assert any(cas.DM([2, 0]))
+    assert not any(cas.DM([0, 0]))
+    assert all(cas.DM([2, 3]))
+    assert not all(cas.DM([2, 0]))
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

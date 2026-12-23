@@ -1,3 +1,4 @@
+import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
 
@@ -10,7 +11,9 @@ from aerosandbox.library.aerodynamics.unsteady import (
     calculate_lift_due_to_pitching_profile,
     pitching_through_transverse_gust,
     top_hat_gust,
+    airplane_response_to_gust,
 )
+from aerosandbox.library.regulations.far_part_23 import gust_load_factors
 
 
 def test_indicial_gust_response_is_chord_invariant():
@@ -137,7 +140,9 @@ def test_pitching_through_transverse_gust_accepts_float_angle_of_attack():
 
 def test_calculate_reduced_time_mismatched_lengths_raises():
     with pytest.raises(ValueError):
-        calculate_reduced_time(np.linspace(0, 10, 11), np.linspace(3, 10, 10), chord=2.0)
+        calculate_reduced_time(
+            np.linspace(0, 10, 11), np.linspace(3, 10, 10), chord=2.0
+        )
 
 
 def test_transverse_gust_ndarray_angle_of_attack_raises():
@@ -195,6 +200,102 @@ def test_wagner_and_kussner_functions_unchanged_for_nonnegative_reduced_time():
     assert kussners_function(reduced_time) == pytest.approx(
         1 - 0.5 * np.exp(-0.13 * reduced_time) - 0.5 * np.exp(-reduced_time)
     )
+
+
+### An arbitrary light airplane, with an airplane mass ratio of 14.1
+gust_test_airplane = dict(
+    mass=600, wing_area=12, mean_geometric_chord=1.05, CLa=5.5, velocity=55
+)
+
+
+@pytest.mark.parametrize("mass_ratio", [3, 10, 30, 100])
+def test_airplane_response_to_gust_agrees_with_Pratt(mass_ratio):
+    """
+    Pratt's formula (NACA TR 1206, Equations 9 and 11) is a fit to this equation of motion, for a
+    gust gradient distance of 12.5 chords. Pratt used other approximations of the lift functions.
+    """
+    mass = mass_ratio * 1.225 * 1.05 * 5.5 * 12 / 2
+    airplane = {**gust_test_airplane, "mass": mass}
+    response = airplane_response_to_gust(**airplane, gust_velocity=15)
+    n_pratt, _ = gust_load_factors(
+        airspeed_EAS=airplane.pop("velocity"), gust_velocity_EAS=15, **airplane
+    )
+    assert np.max(response["load_factor"]) - 1 == pytest.approx(n_pratt - 1, rel=0.03)
+
+
+@pytest.mark.parametrize("gust_gradient_distance", [3, 13, 50])
+def test_airplane_response_to_gust_satisfies_equation_of_motion(gust_gradient_distance):
+    """
+    Checks the response against the superposition integrals of NACA TR 1206, Equation 2: the lift
+    from the gust with `kussners_function()`, less that from heaving with `wagners_function()`.
+    """
+    g = 9.80665
+    response = airplane_response_to_gust(
+        **gust_test_airplane,
+        gust_velocity=15,
+        gust_gradient_distance=gust_gradient_distance,
+    )
+    s = 2 * 55 * response["time"] / 1.05  # Reduced time
+    heave_velocity_steps = g * np.diff(response["time"]) * (
+        np.diff(response["load_factor"]) / 2
+    ) + g * np.diff(response["time"]) * (response["load_factor"][:-1] - 1)
+    gust_steps = np.diff(response["gust_velocity"])
+
+    s_mid = (s[1:] + s[:-1]) / 2
+    effective_velocity = np.array(
+        [
+            np.sum(gust_steps * kussners_function(s_i - s_mid))
+            - np.sum(heave_velocity_steps * wagners_function(s_i - s_mid))
+            for s_i in s
+        ]
+    )
+    delta_n = 1.225 * 55 * effective_velocity * 5.5 * 12 / (2 * 600 * g)
+    assert response["load_factor"] - 1 == pytest.approx(delta_n, abs=0.01)
+
+
+@pytest.mark.parametrize("n", [1, 5, 301])  # 301 is the number of time steps inside
+@pytest.mark.parametrize(
+    "name", ["mass", "velocity", "gust_velocity", "gust_gradient_distance", "density"]
+)
+def test_airplane_response_to_gust_rejects_arrays(name, n):
+    inputs = {**gust_test_airplane, "gust_velocity": 15, name: np.linspace(9, 107, n)}
+    with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
+        airplane_response_to_gust(**inputs)
+
+
+def test_airplane_response_to_gust_gradient_matches_finite_differences():
+    import casadi as cas
+
+    x_0 = [600, 12, 1.05, 5.5, 55, 15, 20, 1.1]  # In the order of the arguments
+
+    def peak(x):
+        return np.max(airplane_response_to_gust(*x)["load_factor"])
+
+    x = cas.MX.sym("x", 8)
+    y = peak([x[i] for i in range(8)])
+    y_0, gradient = cas.Function("f", [x], [y, cas.gradient(y, x)])(x_0)
+    assert float(y_0) == pytest.approx(peak(x_0))
+    for i in range(8):
+        step = 1e-5 * x_0[i]
+        x_plus = [v + step * (i == j) for j, v in enumerate(x_0)]
+        x_minus = [v - step * (i == j) for j, v in enumerate(x_0)]
+        assert float(gradient[i]) == pytest.approx(
+            (peak(x_plus) - peak(x_minus)) / (2 * step), rel=1e-4
+        )
+
+
+def test_airplane_response_to_gust_in_optimization():
+    """Find the smallest mass at which the airplane is not thrown about too much."""
+    opti = asb.Opti()
+    mass = opti.variable(init_guess=600, lower_bound=100)
+    response = airplane_response_to_gust(
+        **{**gust_test_airplane, "mass": mass}, gust_velocity=15
+    )
+    opti.minimize(mass)
+    opti.subject_to(np.max(response["load_factor"]) < 4)
+    sol = opti.solve(verbose=False)
+    assert np.max(sol(response["load_factor"])) == pytest.approx(4)
+    assert sol(mass) > 600
 
 
 if __name__ == "__main__":

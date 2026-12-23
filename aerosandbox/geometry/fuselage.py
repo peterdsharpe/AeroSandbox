@@ -190,6 +190,9 @@ class Fuselage(AeroSandboxObject):
         """
         Return the wetted area of the fuselage.
 
+        This is the area of the skin between the cross-sections. It includes a flat nose or tail
+        only if that is modeled, with a cross-section of zero size at the same place.
+
         Returns
         -------
         float
@@ -197,11 +200,34 @@ class Fuselage(AeroSandboxObject):
         """
         area = 0
 
-        perimeters = [xsec.xsec_perimeter() for xsec in self.xsecs]
+        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
+            perimeter_a = xsec_a.xsec_perimeter()
+            perimeter_b = xsec_b.xsec_perimeter()
 
-        for i in range(len(self.xsecs) - 1):
-            x_separation = self.xsecs[i + 1].xyz_c[0] - self.xsecs[i].xyz_c[0]
-            area += (perimeters[i] + perimeters[i + 1]) / 2 * x_separation
+            # The vector between the centers, and its component normal to the xsecs
+            separation = xsec_b.xyz_c - xsec_a.xyz_c
+            normal = xsec_a.compute_frame()[0] + xsec_b.compute_frame()[0]
+            separation_squared = np.dot(separation, separation)
+            normal_separation_squared = np.dot(separation, normal) ** 2 / (
+                np.dot(normal, normal) + 1e-16
+            )
+
+            # The distance that the skin moves inward from one xsec to the other. For a circle, this
+            # radius is the radius. For any shape, it gives a flat end its exact area.
+            radius_change = 2 * (
+                xsec_a.xsec_area() / (perimeter_a + 1e-16)
+                - xsec_b.xsec_area() / (perimeter_b + 1e-16)
+            )
+
+            # The length of the skin, as a root-mean-square around the perimeter. (A tangential offset
+            # of the centers adds half of its square, the mean of cos^2.)
+            slant_length = (
+                (normal_separation_squared + separation_squared) / 2
+                + radius_change**2
+                + 1e-100
+            ) ** 0.5
+
+            area += (perimeter_a + perimeter_b) / 2 * slant_length
 
         return area
 
@@ -323,26 +349,46 @@ class Fuselage(AeroSandboxObject):
         float | list[float]
             The computed volume.
         """
-        xsec_areas = [xsec.xsec_area() for xsec in self.xsecs]
+        sectional_volumes = []
 
-        separations = [
-            xsec_b.xyz_c[0] - xsec_a.xyz_c[0]
-            for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:])
-        ]
+        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
+            xg_a, yg_a, zg_a = xsec_a.compute_frame()
+            xg_b, yg_b, zg_b = xsec_b.compute_frame()
 
-        sectional_volumes = [
-            separation / 3 * (area_a + area_b + (area_a * area_b + 1e-100) ** 0.5)
-            for area_a, area_b, separation in zip(
-                xsec_areas[1:], xsec_areas[:-1], separations
+            # The width and height vectors of the xsecs vary linearly along the section, so the
+            # area vector (their cross product, times a factor for the shape) is quadratic, and
+            # this integral of it is exact if both xsecs have the same shape.
+            area_vector_a = xsec_a.xsec_area() * xg_a
+            area_vector_b = xsec_b.xsec_area() * xg_b
+            mean_shape_factor = (
+                xsec_a._area_shape_factor() + xsec_b._area_shape_factor()
+            ) / 2
+            cross_term = (
+                mean_shape_factor
+                * (
+                    xsec_a.width * xsec_b.height * np.cross(yg_a, zg_b)
+                    + xsec_b.width * xsec_a.height * np.cross(yg_b, zg_a)
+                )
+                / 2
             )
-        ]
+            sectional_volumes.append(
+                np.dot(
+                    xsec_b.xyz_c - xsec_a.xyz_c,
+                    area_vector_a + area_vector_b + cross_term,
+                )
+                / 3
+            )
 
         volume = sum(sectional_volumes)
 
+        # The volume is positive in total, no matter whether the xsecs are given from nose to tail
+        # or from tail to nose, and whether their normal vectors point forward or backward.
+        sign = np.where(volume < 0, -1, 1)
+
         if _sectional:
-            return sectional_volumes
+            return [sign * v for v in sectional_volumes]
         else:
-            return volume
+            return sign * volume
 
     def x_centroid_projected(
         self,
@@ -636,6 +682,9 @@ class Fuselage(AeroSandboxObject):
         length_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
         for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
+            normal_a = xsec_a.compute_frame()[0]
+            normal_b = xsec_b.compute_frame()[0]
+
             for s in length_fractions_along_section:
                 a_weight = 1 - s
                 b_weight = s
@@ -643,6 +692,7 @@ class Fuselage(AeroSandboxObject):
                 new_xsecs.append(
                     FuselageXSec(
                         xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
+                        xyz_normal=normal_a * a_weight + normal_b * b_weight,
                         width=xsec_a.width * a_weight + xsec_b.width * b_weight,
                         height=xsec_a.height * a_weight + xsec_b.height * b_weight,
                         shape=xsec_a.shape * a_weight + xsec_b.shape * b_weight,
@@ -655,6 +705,7 @@ class Fuselage(AeroSandboxObject):
         return Fuselage(
             name=self.name,
             xsecs=new_xsecs,
+            color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         )
 
@@ -687,6 +738,44 @@ class Fuselage(AeroSandboxObject):
         )
 
         return self.xsecs[index].compute_frame()
+
+
+def _compute_frame_from_normal(
+    xyz_normal: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Compute a right-handed frame of unit vectors, whose x-axis points along a given vector.
+
+    The z-axis is as close as possible to the z-axis of the geometry axes, and the y-axis is
+    horizontal. If the given vector is vertical (so any perpendicular direction is horizontal),
+    the y-axis is that of the geometry axes.
+
+    Parameters
+    ----------
+    xyz_normal : np.ndarray
+        The direction of the x-axis, in geometry axes. Does not need to be a unit vector.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray, np.ndarray]
+        A tuple of (xg_local, yg_local, zg_local), in geometry axes.
+    """
+    xg_local = xyz_normal / np.linalg.norm(xyz_normal)
+
+    horizontal_norm_squared = xg_local[0] ** 2 + xg_local[1] ** 2
+    is_vertical = horizontal_norm_squared < 1e-20
+    horizontal_norm = np.where(is_vertical, 1, horizontal_norm_squared) ** 0.5
+    yg_local = np.array(
+        [
+            np.where(is_vertical, 0, -xg_local[1] / horizontal_norm),
+            np.where(is_vertical, 1, xg_local[0] / horizontal_norm),
+            0,
+        ]
+    )
+
+    zg_local = np.cross(xg_local, yg_local)
+
+    return xg_local, yg_local, zg_local
 
 
 class FuselageXSec(AeroSandboxObject):
@@ -872,9 +961,13 @@ class FuselageXSec(AeroSandboxObject):
         -------
         The cross-sectional area of the FuselageXSec.
         """
-        area = self.width * self.height / (self.shape**-1.8717618013591173 + 1)
+        return self.width * self.height * self._area_shape_factor()
 
-        return area
+    def _area_shape_factor(self):
+        """
+        Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`.
+        """
+        return 1 / (self.shape**-1.8717618013591173 + 1)
 
     def xsec_perimeter(self):
         """
@@ -951,7 +1044,8 @@ class FuselageXSec(AeroSandboxObject):
         xg_local is aligned with the FuselageXSec's normal vector.
 
         zg_local is roughly aligned with the z-axis of the aircraft geometry axes, but
-        projected onto the FuselageXSec's plane.
+        projected onto the FuselageXSec's plane. (If the normal vector is vertical, yg_local
+        is aligned with the y-axis of the aircraft geometry axes instead.)
 
         yg_local is the cross product of zg_local and xg_local.
 
@@ -964,16 +1058,7 @@ class FuselageXSec(AeroSandboxObject):
         zg_local : np.ndarray
             The z-axis of the local coordinate frame, in aircraft geometry axes.
         """
-        xyz_normal = self.xyz_normal / np.linalg.norm(self.xyz_normal)
-
-        xg_local = xyz_normal
-
-        zg_local = np.array([0, 0, 1])
-        zg_local = zg_local - np.dot(zg_local, xg_local) * xg_local
-
-        yg_local = np.cross(zg_local, xg_local)
-
-        return xg_local, yg_local, zg_local
+        return _compute_frame_from_normal(self.xyz_normal)
 
     def get_3D_coordinates(
         self, theta: Vectorizable | None = None
