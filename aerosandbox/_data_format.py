@@ -4,19 +4,24 @@ A file is JSON text (with Python's `NaN` and `Infinity`). Numbers, strings, list
 with strings as keys are stored as they are. Everything else is a JSON object whose first key
 starts with `$`:
 
-* `{"$object": "Wing", "name": ...}`: an AeroSandbox object, with its attributes. If it is used in
+* `{"$object": "Wing", "name": ...}`: an AeroSandbox object, with its attributes. A class within
+  another class has a name such as `AeroBuildup.AeroComponentResults`. If the object is used in
   several places, it also has a number, `"$id": 1`, and the other places have `{"$ref": 1}`.
 * `{"$array": [[...]], "dtype": "float64", "shape": [2, 3]}`: a NumPy array.
 * `{"$scalar": 1.5, "dtype": "float64"}`: a NumPy scalar.
 * `{"$tuple": [...]}`: a tuple.
-* `{"$dict": [[key, value], ...]}`: a dictionary with other keys. A key can be a class, such as
-  `{"$class": "AVL"}`.
+* `{"$dict": [[key, value], ...]}`: a dictionary with other keys.
+* `{"$class": "AeroBuildup"}`: a class of AeroSandbox objects. `AVL`, `MSES`, and `XFoil`, which run
+  another program, can only be keys of a dictionary (as in `analysis_specific_options`).
+* `{"$partial": {"$class": "LiftingLine"}, "args": [...], "keywords": {...}}`: an analysis with
+  options, from `functools.partial()`.
 * `{"$function": "cosspace"}`: one of the spacing functions in `aerosandbox.numpy`.
 
 Nothing in a file can run code. Reading one looks up names in fixed lists, creates objects without
 calling their `__init__()`, and imports nothing that the file names. Keep it like that.
 """
 
+import functools
 import importlib
 import json
 from typing import Any
@@ -53,6 +58,7 @@ _FUNCTIONS = {
 _OTHER_MODULES = [
     "aerosandbox.aerodynamics.aero_2D.IBL2",
     "aerosandbox.aerodynamics.aero_3D.linear_potential_flow",
+    "aerosandbox.atmosphere.thermodynamics.gas",
     "aerosandbox.library.gust_pitch_control",
     "aerosandbox.structures.tube_spar_bending",
 ]
@@ -63,7 +69,7 @@ _CLASSES_THAT_RUN_PROGRAMS = ("AVL", "MSES", "XFoil")
 
 
 def _get_classes() -> dict[str, type]:
-    """Return all classes of AeroSandbox objects that are part of AeroSandbox, by name."""
+    """Return all classes of AeroSandbox objects that are part of AeroSandbox, by qualified name."""
     from aerosandbox.common import AeroSandboxObject
 
     for module in _OTHER_MODULES:
@@ -73,12 +79,19 @@ def _get_classes() -> dict[str, type]:
 
     def add(cls):
         if cls.__module__.split(".")[0] == "aerosandbox":
-            classes[cls.__name__] = cls
+            classes[cls.__qualname__] = cls
         for subclass in cls.__subclasses__():
             add(subclass)
 
     add(AeroSandboxObject)
     return classes
+
+
+def _is_analysis(x) -> bool:
+    """Return whether `x` is a class of analyses, such as `AeroBuildup`."""
+    from aerosandbox.common import ExplicitAnalysis, ImplicitAnalysis
+
+    return isinstance(x, type) and issubclass(x, (ExplicitAnalysis, ImplicitAnalysis))
 
 
 def dumps(obj, metadata: dict[str, str]) -> str:
@@ -104,7 +117,8 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     ValueError
         If the object contains CasADi expressions, which have no value yet.
     """
-    from aerosandbox.common import AeroSandboxObject
+    from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis
+    from aerosandbox.optimization import Opti, OptiSol
 
     classes = _get_classes()
     encoded_objects = {}  # The dictionaries of the objects so far, by the `id()` of the object
@@ -116,9 +130,12 @@ def dumps(obj, metadata: dict[str, str]) -> str:
             raise TypeError(f"`{path}` has the NumPy data type `{x.dtype}`")
         return name
 
+    def is_own_class(x) -> bool:
+        return isinstance(x, type) and classes.get(x.__qualname__) is x
+
     def encode_key(key, path: str):
-        if isinstance(key, type) and classes.get(key.__name__) is key:
-            return {"$class": key.__name__}
+        if is_own_class(key):
+            return {"$class": key.__qualname__}
         return encode(key, f"{path} (a key)")
 
     def encode(x, path: str):
@@ -164,10 +181,10 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                     first["$id"] = n_shared
                 return {"$ref": first["$id"]}
 
-            name = type(x).__name__
-            if classes.get(name) is not type(x):
+            name = type(x).__qualname__
+            if not is_own_class(type(x)):
                 raise TypeError(
-                    f"`{path}` is a `{type(x).__qualname__}`, which is not one of AeroSandbox's own classes"
+                    f"`{path}` is a `{name}`, which is not one of AeroSandbox's own classes"
                 )
             if name in _CLASSES_THAT_RUN_PROGRAMS:
                 raise TypeError(
@@ -178,9 +195,26 @@ def dumps(obj, metadata: dict[str, str]) -> str:
             for k, v in x.__dict__.items():
                 if k.startswith("$"):
                     raise TypeError(f"`{path}` has an attribute named `{k}`")
+                if isinstance(x, ImplicitAnalysis) and isinstance(v, (Opti, OptiSol)):
+                    v = None  # As in `ImplicitAnalysis.save()`, for analyses within `obj`
                 if k != "_asb_metadata":
                     encoded[k] = encode(v, f"{path}.{k}")
             return encoded
+
+        if is_own_class(x):
+            name = x.__qualname__
+            if name in _CLASSES_THAT_RUN_PROGRAMS:
+                raise TypeError(
+                    f"`{path}` is the class of an analysis that runs another program (`{name}`)"
+                )
+            return {"$class": name}
+
+        if type(x) is functools.partial and _is_analysis(x.func):
+            return {
+                "$partial": encode(x.func, f"{path}.func"),
+                "args": encode(list(x.args), f"{path}.args"),
+                "keywords": encode(x.keywords, f"{path}.keywords"),
+            }
 
         for name, function in _FUNCTIONS.items():
             if x is function:
@@ -262,6 +296,12 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             raise ValueError(f"{name!r} is not a class of this version of AeroSandbox")
         return classes[name]
 
+    def check_runs_no_program(cls: type) -> None:
+        if cls.__qualname__ in _CLASSES_THAT_RUN_PROGRAMS:
+            raise ValueError(
+                f"it contains a `{cls.__qualname__}` analysis, which could run any program"
+            )
+
     def decode_key(key):
         if isinstance(key, dict) and key.keys() == {"$class"}:
             return get_class(key["$class"])
@@ -277,10 +317,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         if "$object" in x:
             attributes = dict(x)
             cls = get_class(attributes.pop("$object"))
-            if cls.__name__ in _CLASSES_THAT_RUN_PROGRAMS:
-                raise ValueError(
-                    f"it contains a `{cls.__name__}` analysis, which could run any program"
-                )
+            check_runs_no_program(cls)
             obj = cls.__new__(cls)
             if "$id" in attributes:
                 objects[attributes.pop("$id")] = obj
@@ -301,6 +338,15 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             return tuple(decode(v) for v in x["$tuple"])
         if keys == {"$dict"}:
             return {decode_key(k): decode(v) for k, v in x["$dict"]}
+        if keys == {"$class"}:
+            cls = get_class(x["$class"])
+            check_runs_no_program(cls)
+            return cls
+        if keys == {"$partial", "args", "keywords"}:
+            func = decode(x["$partial"])
+            if not _is_analysis(func):
+                raise ValueError("it has options for something that is not an analysis")
+            return functools.partial(func, *decode(x["args"]), **decode(x["keywords"]))
         if keys == {"$function"}:
             return _FUNCTIONS[x["$function"]]
         if keys == {"$array", "dtype", "shape"} and x["dtype"] in _DTYPES:

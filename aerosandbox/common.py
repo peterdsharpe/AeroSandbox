@@ -132,14 +132,17 @@ class AeroSandboxObject(ABC):
 
         The file is text (JSON) with the names and values of all attributes, so
         you can read it, compare two versions, and share it. Loading it gives an
-        equal object, also in another Python version or on another computer, and
-        never runs code from the file.
+        equal object (except for the ``opti`` of an analysis, which is not saved),
+        also in another Python version or on another computer, and never runs code
+        from the file.
 
         The file can store numbers, strings, booleans, None, NumPy arrays, lists,
-        tuples, dictionaries, AeroSandbox objects, and the spacing functions in
-        ``aerosandbox.numpy`` (such as ``np.cosspace``). It cannot store other
-        functions, objects of your own classes, or the analyses that run another
-        program (``AVL``, ``MSES``, and ``XFoil``). See ``allow_pickle`` for these.
+        tuples, dictionaries, AeroSandbox objects and classes, analyses with options
+        (such as ``functools.partial(asb.LiftingLine, spanwise_resolution=8)``), and
+        the spacing functions in ``aerosandbox.numpy`` (such as ``np.cosspace``). It
+        cannot store complex numbers, sets, other functions, objects of your own
+        classes, or the analyses that run another program (``AVL``, ``MSES``, and
+        ``XFoil``). See ``allow_pickle`` for these.
 
         Parameters
         ----------

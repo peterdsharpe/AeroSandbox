@@ -1,3 +1,4 @@
+from aerosandbox.common import AeroSandboxObject
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools.string_formatting import eng_string
 from typing import Literal
@@ -5,7 +6,7 @@ from typing import Literal
 universal_gas_constant = 8.31432  # J/(mol*K); universal gas constant
 
 
-class PerfectGas:
+class PerfectGas(AeroSandboxObject):
     """
     Provide a class for an ideal, calorically perfect gas.
 

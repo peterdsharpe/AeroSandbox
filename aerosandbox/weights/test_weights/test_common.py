@@ -8,6 +8,7 @@ concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 """
 
 import ast
+import functools
 import inspect
 import json
 import pickle
@@ -257,25 +258,293 @@ def test_load_in_new_session(tmp_path):
     assert output.strip() == f"TubeSparBendingStructure {spar.u.tolist()!r}"
 
 
-def test_all_classes_can_be_loaded():
-    """
-    `_data_format._OTHER_MODULES` is complete: the source code of AeroSandbox has no other classes of
-    AeroSandbox objects.
-    """
-    package = Path(asb.__file__).parent
-    bases = {}
-    for file in package.rglob("*.py"):
-        if not file.name.startswith("test_"):
-            for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.ClassDef):
-                    bases[node.name] = {
-                        ast.unparse(b).split(".")[-1] for b in node.bases
-                    }
+# Public classes that are not AeroSandbox objects, so an object that has one as an attribute cannot be
+# saved as data. Only list tools here. A class that holds a design or results, such as those of an
+# analysis, should inherit from `asb.AeroSandboxObject` instead.
+_NOT_OBJECTS = {
+    "BlackBox",
+    "Figure3D",
+    "GFG",
+    "ImplicitAnalysis.ImplicitAnalysisInitError",
+    "LogAutoMinorLocator",
+    "NaturalUnivariateSpline",
+    "Opti",
+    "OptiSol",
+    "OptimizationState",
+    "Timer",
+    "WingStructureGenerator",
+    "WingWake",
+    "XFoil.XFoilError",
+    # `LinearPotentialFlow` is not ready for use
+    "LinearPotentialFlow.Elements",
+    "LinearPotentialFlow.FuselagePrescribedSourceLineElements",
+    "LinearPotentialFlow.PanelElements",
+    "LinearPotentialFlow.WingHorseshoeVortexElements",
+    "LinearPotentialFlow.WingLiftingLineElements",
+}
 
-    names = {"AeroSandboxObject"}
-    while new := {k for k, v in bases.items() if v & names} - names:
-        names |= new
-    assert set(_data_format._get_classes()) == names
+
+def test_all_classes_are_known():
+    """
+    Each public class in the source code of AeroSandbox is either known to `_data_format`, or listed in
+    `_NOT_OBJECTS`. If this fails for a new class of AeroSandbox objects, `import aerosandbox` does not
+    import its module: add that to `_data_format._OTHER_MODULES`.
+    """
+    names = []
+
+    def find_classes(node, prefix=""):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                names.append(prefix + child.name)
+                find_classes(child, prefix=f"{prefix}{child.name}.")
+            else:
+                find_classes(child)
+
+    for file in Path(asb.__file__).parent.rglob("*.py"):
+        if not file.name.startswith("test_"):
+            find_classes(ast.parse(file.read_text(encoding="utf-8")))
+
+    assert len(names) == len(set(names)), "Files identify classes by these names."
+    known = set(_data_format._get_classes())
+    public = {name for name in names if not name.startswith("_")}
+    assert {name for name in known if not name.startswith("_")} == public - _NOT_OBJECTS
+
+
+def _make_airplane():
+    airfoil = asb.Airfoil("naca2412")
+    return asb.Airplane(
+        name="Plane",
+        wings=[
+            asb.Wing(
+                name="Wing",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=airfoil)
+                    for y in (0, 1)
+                ],
+            ),
+            asb.Wing(
+                name="Tail",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[0.9, y, 0.1],
+                        chord=0.15,
+                        airfoil=asb.KulfanAirfoil("naca0010"),
+                        control_surfaces=[asb.ControlSurface(name="Elevator")],
+                    )
+                    for y in (0, 0.3)
+                ],
+                analysis_specific_options={asb.AVL: {"component": 2}},
+            ),
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+                    for x, r in ((-0.3, 0), (0, 0.05), (0.9, 0.02))
+                ]
+            )
+        ],
+        propulsors=[asb.Propulsor(xyz_c=[-0.3, 0, 0], radius=0.1)],
+    )
+
+
+def _run(analysis_class, op_point=None, **kwargs):
+    """
+    Return an analysis that has its own results as an attribute.
+    """
+    if op_point is None:
+        op_point = asb.OperatingPoint(velocity=12, alpha=4)
+    analysis = analysis_class(_make_airplane(), op_point, **kwargs)
+    analysis.results = analysis.run()
+    return analysis
+
+
+def _trim(**kwargs):
+    return asb.Trim(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=12),
+        asb.MassProperties(mass=1, x_cg=0.06),
+        controls=["Elevator"],
+        **kwargs,
+    )
+
+
+def _solve_dynamics(cls):
+    """
+    Return the solution of an optimization problem that contains dynamics.
+    """
+    opti = asb.Opti()
+    state = {
+        k: opti.variable(init_guess=np.ones(3))
+        for k in cls(asb.MassProperties(mass=2)).state
+    }
+    dynamics = cls(mass_props=asb.MassProperties(mass=2), **state)
+    opti.minimize(sum(np.sum((x - np.arange(3)) ** 2) for x in state.values()))
+    return opti.solve(verbose=False)(dynamics)
+
+
+def _get_class(name):
+    return _data_format._get_classes()[name]
+
+
+# For each public class of AeroSandbox objects, a function that makes one: solved, if it is an analysis.
+_EXAMPLES = {
+    "AeroBuildup": lambda: _run(asb.AeroBuildup),
+    "AeroBuildup.AeroComponentResults": lambda: _run(
+        asb.AeroBuildup, asb.OperatingPoint(velocity=12, alpha=np.linspace(0, 5, 3))
+    ).results["wing_aero_components"][0],
+    "Airfoil": lambda: asb.Airfoil("sd7037"),
+    "AirfoilInviscid": lambda: asb.AirfoilInviscid(
+        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
+    ),
+    "Airplane": _make_airplane,
+    "Atmosphere": lambda: asb.Atmosphere(altitude=np.linspace(0, 1e4, 3)),
+    "ControlSurface": lambda: asb.ControlSurface(deflection=5),
+    **{
+        name: functools.partial(_solve_dynamics, getattr(asb, name))
+        for name in vars(asb)
+        if name.startswith("Dynamics")
+    },
+    "Fuselage": lambda: _make_airplane().fuselages[0],
+    "FuselageXSec": lambda: asb.FuselageXSec(width=1, height=2),
+    "IBL2": lambda: _get_class("IBL2")(np.ones(3), np.ones(3), 1e-5, 1e-3),
+    "InterpolatedModel": lambda: asb.InterpolatedModel(
+        {"a": np.linspace(0, 1, 4), "b": np.linspace(0, 1, 5)}, np.ones((4, 5))
+    ),
+    "KulfanAirfoil": lambda: asb.KulfanAirfoil("sd7037"),
+    "LiftingLine": lambda: _run(asb.LiftingLine),
+    "LiftingLine.AeroComponentResults": lambda: asb.LiftingLine(
+        _make_airplane(), asb.OperatingPoint(velocity=12, alpha=4)
+    ).wing_aerodynamics(),
+    "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
+    "NonlinearLiftingLine": lambda: _run(
+        asb.NonlinearLiftingLine, spanwise_resolution=2
+    ),
+    "OperatingPoint": lambda: asb.OperatingPoint(velocity=np.linspace(1, 2, 3)),
+    "PerfectGas": lambda: _get_class("PerfectGas")().process(
+        "isentropic", new_pressure=2e5
+    ),
+    "Polygon": lambda: _get_class("Polygon")([[0, 0], [1, 0], [0, 1]]),
+    "Propulsor": lambda: asb.Propulsor(radius=2),
+    "TransverseGustPitchControl": lambda: _get_class("TransverseGustPitchControl")(
+        reduced_time=np.linspace(0, 10, 20), gust_profile=np.ones(20), velocity=1
+    ),
+    "Trim": _trim,
+    "TubeSparBendingStructure": lambda: _get_class("TubeSparBendingStructure")(
+        length=1,
+        diameter_function=0.1,
+        wall_thickness_function=0.01,
+        bending_distributed_force_function=1.0,
+        points_per_point_load=5,
+    ),
+    "UnstructuredInterpolatedModel": lambda: asb.UnstructuredInterpolatedModel(
+        np.arange(5.0), np.arange(5.0) ** 2
+    ),
+    "VortexLatticeMethod": lambda: _run(
+        asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=2
+    ),
+    "Wing": lambda: _make_airplane().wings[1],
+    "WingXSec": lambda: asb.WingXSec(airfoil=asb.Airfoil("naca0012")),
+}
+
+# Classes whose objects cannot be saved as data, and why
+_NOT_DATA = {
+    "AVL": "runs another program",
+    "MSES": "runs another program",
+    "XFoil": "runs another program",
+    "FittedModel": "contains a function",
+    "LinearPotentialFlow": "is not ready for use",
+}
+
+
+def test_all_classes_have_an_example():
+    """
+    If this fails for a new class, add an example of it to `_EXAMPLES`, so that saving it is tested.
+    """
+    names = {
+        name
+        for name, cls in _data_format._get_classes().items()
+        if not name.startswith("_") and not inspect.isabstract(cls)
+    }
+    assert names == _EXAMPLES.keys() | _NOT_DATA.keys()
+
+
+@pytest.mark.parametrize("name", _EXAMPLES)
+def test_save_every_class(name, tmp_path):
+    """
+    An object of each class can be saved and loaded, and saving the loaded object gives the same
+    file. (This also compares NaN, which `==` does not.)
+    """
+    x = _EXAMPLES[name]()
+    assert type(x).__qualname__ == name
+    x.save(tmp_path / "x.asb", verbose=False)
+    y = asb.load(tmp_path / "x.asb", verbose=False)
+    assert type(y) is type(x)
+    y.save(tmp_path / "y.asb", verbose=False)
+    assert (tmp_path / "x.asb").read_text() == (tmp_path / "y.asb").read_text()
+
+    if isinstance(x, asb.ImplicitAnalysis):  # The optimization environment is not saved
+        for key in ("_opti", "sol"):
+            x.__dict__.pop(key, None)
+            y.__dict__.pop(key, None)
+    if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
+        assert x == y
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        asb.AeroBuildup,
+        asb.LiftingLine,
+        functools.partial(
+            asb.VortexLatticeMethod,
+            spanwise_resolution=2,
+            chordwise_spacing_function=np.linspace,
+        ),
+    ],
+    ids=["AeroBuildup", "LiftingLine", "VortexLatticeMethod with options"],
+)
+def test_save_trim(analysis, tmp_path):
+    """
+    A trim can be saved, also as an attribute of an airplane, and can still be used after loading.
+    """
+    airplane = _make_airplane()
+    airplane.trim = trim = _trim(analysis=analysis)
+    airplane.save(tmp_path / "airplane.asb", verbose=False)
+    loaded = asb.load(tmp_path / "airplane.asb", verbose=False).trim
+
+    assert loaded.static_margin == trim.static_margin
+    if isinstance(analysis, functools.partial):
+        assert loaded.analysis.func is analysis.func
+        assert loaded.analysis.args == analysis.args
+        assert loaded.analysis.keywords == analysis.keywords
+    else:
+        assert loaded.analysis is analysis
+
+    for x in (loaded, trim):  # Compare everything else
+        del x._opti, x.analysis
+    assert loaded == trim
+
+
+def test_save_results_in_airplane(tmp_path):
+    """
+    An airplane can carry the results of several analyses, whose components keep their own class.
+    """
+    airplane = _make_airplane()
+    op_point = asb.OperatingPoint(velocity=12, alpha=4)
+    airplane.buildup = asb.AeroBuildup(airplane, op_point).run()
+    airplane.lifting_line = asb.LiftingLine(airplane, op_point).run()
+    airplane.save(tmp_path / "airplane.asb", verbose=False)
+    loaded = asb.load(tmp_path / "airplane.asb", verbose=False)
+    assert loaded == airplane
+    for component, cls in [
+        (loaded.buildup["wing_aero_components"][0], asb.AeroBuildup),
+        (loaded.lifting_line["wing_aero"], asb.LiftingLine),
+    ]:
+        assert type(component) is cls.AeroComponentResults
+        assert component.L > 0
 
 
 def test_text_format(tmp_path):
@@ -391,11 +660,25 @@ def test_load_refuses_files_that_can_run_code(tmp_path, protocol):
         '{"$object": "AVL", "avl_command": "touch"}',
         '{"$object": "Airplane", "wings": [{"$object": "XFoil", "xfoil_command": "touch"}]}',
         '{"$object": "MSES", "mses_command": "touch"}',
-        # Only spacing functions, and classes only as keys
+        # Only spacing functions, and classes that run no program
         '{"$object": "FittedModel", "model": {"$function": "eval"}}',
         '{"$object": "FittedModel", "model": {"$function": "fromfile"}}',
         '{"$object": "FittedModel", "model": {"$class": "AVL"}}',
         '{"$object": "Wing", "x": {"$dict": [[{"$class": "Popen"}, 1]]}}',
+        '{"$object": "Trim", "analysis": {"$class": "subprocess.Popen"}}',
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$class": "AVL"}, "args": [], '
+            '"keywords": {"avl_command": "touch"}}}'
+        ),
+        # Options only for analyses. This airfoil would run XFoil
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$class": "Airfoil"}, "args": [], '
+            '"keywords": {"generate_polars": true}}}'
+        ),
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$function": "cosspace"}, "args": [], '
+            '"keywords": {}}}'
+        ),
         # Damaged files
         '{"$object": "Wing"}',
         '{"$object": "Wing", "x": {"$array": [0], "dtype": "object", "shape": [1]}}',

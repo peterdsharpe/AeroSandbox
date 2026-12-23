@@ -133,6 +133,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - Files from AeroSandbox 4.2 and earlier need `asb.load(filename, allow_pickle=True)`; without it, you get an error. Only do this for files that you made yourself, or got from someone you trust. To convert a file, save the loaded object again.
   - `.save()` raises an error that names the attribute if an object contains something that is not data: a function (e.g., in a `FittedModel`, or in an `Airfoil` after `generate_polars()`), an object of your own subclass, or an `AVL`, `MSES` or `XFoil` analysis. `.save(allow_pickle=True)` saves these in the old way.
   - AeroSandbox 4.2 and earlier cannot read the new files.
+  - The forces on single wings and fuselages, in the results of `AeroBuildup` and `LiftingLine`, and `PerfectGas` are now AeroSandbox objects, so that they can be saved too. `==` compares them by value, also if they contain arrays.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
