@@ -446,8 +446,8 @@ class AVL(ExplicitAnalysis):
         AVL applies a control variable between two neighboring sections if both of them have a
         CONTROL card for it, and reads only the last such card on each section. A control surface
         has a card on both of its ends, so surfaces that share an end, or that have one section
-        between them, need different variables. Cycling through three names does this on any wing.
-        (One name per surface would not: AVL has room for 30 variables.)
+        between them, need different variables. Cycling through three names does this for any
+        number of sections. (One name per surface would not: AVL has room for 30 variables.)
 
         Parameters
         ----------

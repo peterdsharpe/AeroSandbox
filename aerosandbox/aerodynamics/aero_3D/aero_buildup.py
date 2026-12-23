@@ -26,8 +26,8 @@ class AeroBuildup(ExplicitAnalysis):
     """
     A workbook-style aerodynamics buildup.
 
-    Each wing and fuselage is analyzed by itself, so the wing's downwash on the tail is left out. For an airplane
-    with a tail, this makes the static margin and `x_np` (the neutral point) too high. `VortexLatticeMethod`,
+    Except for the induced drag, each wing and fuselage is analyzed by itself, so the wing's downwash on the tail is
+    left out. For an airplane with a tail, this makes the static margin and `x_np` (the neutral point) too high. `VortexLatticeMethod`,
     `LiftingLine` and `AVL` include the downwash.
 
     Examples

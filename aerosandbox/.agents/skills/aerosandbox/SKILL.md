@@ -59,7 +59,7 @@ q = 0.5 * atmo.density() * speed**2
 CD = aero["CD"] + 0.015 + aero["CL"] ** 2 / (np.pi * 0.9 * span / chord)
 
 opti.subject_to([q * span * chord * aero["CL"] >= 40, span / chord <= 14])
-opti.minimize(q * span * chord * CD)
+opti.minimize(q * span * chord * CD * speed)  # Power to fly
 sol = opti.solve(verbose=False)
 print(sol(span), sol(chord), sol(speed))  # sol(x) works on numbers, lists, and whole Airplane objects
 ```
