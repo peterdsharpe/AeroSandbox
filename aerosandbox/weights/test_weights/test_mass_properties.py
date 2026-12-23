@@ -88,6 +88,26 @@ def test_generate_possible_set_of_point_masses_roundtrip():
     assert mp.allclose(sum(point_masses), rtol=1e-4, atol=1e-6)
 
 
+def test_AVL_mass_file(tmp_path):
+    """
+    All ten numbers are in the mass file, in the order and with the signs that AVL expects, on a
+    line that fits into the 128 characters that AVL 3.40 reads. (Before, AVL read Iyz as 0.)
+    """
+    x = 1.2345678e-5  # A number that takes many characters
+    mp = asb.MassProperties(
+        mass=x, x_cg=-x, y_cg=-x, z_cg=-x, Ixx=x, Iyy=2 * x, Izz=x, Ixy=x, Ixz=x, Iyz=x
+    )
+    mp.export_AVL_mass_file(tmp_path / "airplane.mass")
+    line = (tmp_path / "airplane.mass").read_text().rstrip().split("\n")[-1]
+
+    assert len(line) <= 128
+    # In AVL's order: mass, x, y, z, Ixx, Iyy, Izz, Ixy, Ixz, Iyz. AVL's products of inertia have
+    # the opposite sign.
+    assert [float(value) for value in line.split()] == pytest.approx(
+        [x, -x, -x, -x, x, 2 * x, x, -x, -x, -x], rel=1e-5
+    )
+
+
 def test_shape_mass_properties_helpers_are_exported():
     """
     The mass_properties_of_* helpers should be importable from

@@ -273,7 +273,7 @@ class AVL(ExplicitAnalysis):
                     command,
                     cwd=directory,
                     stdin=subprocess.PIPE,
-                    stdout=None if self.verbose else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
                     stderr=None if self.verbose else subprocess.DEVNULL,
                     text=True,
                     # shell=True,
@@ -292,6 +292,21 @@ class AVL(ExplicitAnalysis):
                     "If this was not expected, try increasing the `timeout` parameter\n"
                     "when you create this AeroSandbox AVL instance.",
                     stacklevel=2,
+                )
+
+            if self.verbose:
+                print(outs)
+
+            # If AVL can't open an airfoil or body file, it silently goes on without it.
+            missing_files = [
+                line.strip()
+                for line in outs.split("\n")
+                if "File OPEN error" in line or "file not found" in line
+            ]
+            if missing_files:
+                raise FileNotFoundError(
+                    "AVL could not open some of the airfoil or fuselage files that belong to the airplane:\n\t"
+                    + "\n\t".join(missing_files)
                 )
 
             ##### Parse the output file
@@ -482,6 +497,10 @@ class AVL(ExplicitAnalysis):
             files that would normally accompany the .avl file), and the would-be contents of the
             .avl file are only returned as a string.
 
+            The .avl file refers to the sidecar files by their bare names, so AVL finds them
+            only if it is started in the folder of the .avl file. (AVL looks up names relative
+            to the folder it is started in, and cuts off long paths.)
+
         Returns
         -------
         str
@@ -640,7 +659,7 @@ class AVL(ExplicitAnalysis):
                 {xsec_def_line}
                 
                 AFIL
-                {af_filepath.as_posix()}
+                {af_filepath.name}
                 
                 CLAF
                 {claf_line}
@@ -675,7 +694,7 @@ class AVL(ExplicitAnalysis):
             {fuse_options["panel_resolution"]} {self.AVL_spacing_parameters[fuse_options["panel_spacing"]]}
             
             BFIL
-            {fuse_filepath.as_posix()}
+            {fuse_filepath.name}
             
             TRANSLATE
             0 {np.mean([x.xyz_c[1] for x in fuse.xsecs]):.8g} 0

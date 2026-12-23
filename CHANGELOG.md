@@ -43,6 +43,9 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** Wings may start at a pointed tip (a chord of 0), and may have a step in chord (two cross-sections at the same place). Before, the first raised a ZeroDivisionError, and the second gave NaN for areas and forces.
 - **Bugfix:** All faces of `Wing.mesh_body()` now point outward. Before, the tip, the trailing edge, and the mirrored half were inside out.
 - **Bugfix:** `Airplane.export_cadquery_geometry()` (STEP files) now gives a valid, closed solid for every wing, also with pointed tips. Before, wings were open shells, and pointed tips raised an error. Wings with a sharp bend, such as a winglet, now have their full thickness at the bend, and fuselages with tilted cross-sections their right shape. Propulsors are now included, as disks or cylinders; before, they were left out.
+- **Bugfix:** AVL now finds the airfoil and fuselage files of an airplane in every `working_directory`, and after `Airplane.export_AVL()` into another folder. Before, with a relative or very long path, AVL silently used flat airfoils and no fuselages (e.g., a CL of 0.23 instead of 0.52). The `.avl` file now refers to these files by their bare names, so start AVL in the folder of the `.avl` file. `asb.AVL` raises an error if AVL could not open one of the files.
+- **Bugfix:** AVL now reads all numbers of `MassProperties.export_AVL_mass_file()`. Before, it read `Iyz` as 0, as the line was too long.
+- **Bugfix:** `AirfoilInviscid` no longer modifies the airfoil that it is given (after which that airfoil, and airplanes that used it, could not be saved).
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

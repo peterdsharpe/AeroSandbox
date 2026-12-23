@@ -667,28 +667,14 @@ class MassProperties(AeroSandboxObject):
             "",
         ]
 
+        # AVL ignores what comes after the 128th character of a line. These numbers have at most 12
+        # characters (11 if positive), so they fit if they are not padded.
         def fmt(x: float) -> str:
-            return f"{x:.8g}".ljust(14)
+            return f"{x:.6g}"
 
         lines.extend(
             [
-                " ".join(
-                    [
-                        s.ljust(14)
-                        for s in [
-                            "#  mass",
-                            "x_cg",
-                            "y_cg",
-                            "z_cg",
-                            "Ixx",
-                            "Iyy",
-                            "Izz",
-                            "Ixy",
-                            "Ixz",
-                            "Iyz",
-                        ]
-                    ]
-                ),
+                "#  mass x_cg y_cg z_cg Ixx Iyy Izz Ixy Ixz Iyz",
                 " ".join(
                     [
                         fmt(x)
