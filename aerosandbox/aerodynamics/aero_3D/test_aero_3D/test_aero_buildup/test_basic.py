@@ -497,7 +497,7 @@ def test_vee_tail_behind_a_wing():
         asb.OperatingPoint(velocity=60, alpha=3),
     ).run_with_stability_derivatives(p=False, q=False, r=False)
     assert -aero["Cma"] / aero["CLa"] == pytest.approx(0.188, abs=0.015)
-    assert aero["Cnb"] == pytest.approx(0.0416, rel=0.25)
+    assert aero["Cnb"] == pytest.approx(0.0447, rel=0.15)
 
 
 @pytest.mark.parametrize("aspect_ratio, lifting_line", [(4, -0.441), (12, -0.718)])
@@ -591,6 +591,86 @@ def test_gradient_with_respect_to_dihedral(dihedral):
         for after, before in zip(run(dihedral + 1e-3), run(dihedral - 1e-3))
     ]
     assert gradient[:, 0] == pytest.approx(finite_difference, rel=1e-4, abs=1e-3)
+
+
+def test_gradients_of_twin_fins_with_a_fuselage():
+    """The gradients with respect to the height, chord and position of vertical fins must equal finite differences."""
+
+    def make_wing(xyz_les, chord):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca0010")
+                )
+                for xyz_le in xyz_les
+            ],
+        )
+
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius)
+            for x, radius in [(-1, 0.05), (0, 0.3), (2, 0.3), (4, 0.05)]
+        ]
+    )
+
+    def run(x):
+        height, chord, y = x[0], x[1], x[2]
+        aero = asb.AeroBuildup(
+            asb.Airplane(
+                wings=[
+                    make_wing([[0, 0, 0], [0, 4, 0]], chord=1),
+                    make_wing([[4, y, 0], [4, y, height]], chord=chord),
+                ],
+                fuselages=[fuselage],
+                xyz_ref=[0.3, 0, 0],
+            ),
+            asb.OperatingPoint(velocity=50, alpha=4, beta=3),
+        ).run()
+        return [aero[key] for key in ("L", "D", "Y", "m_b", "n_b")]
+
+    x = cas.MX.sym("x", 3)
+    y = cas.vertcat(*run(x))
+    x0 = np.array([1.0, 0.5, 1.0])
+    jacobian = cas.Function("jacobian", [x], [cas.jacobian(y, x)])(x0).full()
+    for i, step in enumerate(1e-4 * np.eye(3)):
+        finite_difference = np.array(run(x0 + step)) - np.array(run(x0 - step))
+        assert jacobian[:, i] == pytest.approx(
+            finite_difference / 2e-4, rel=1e-4, abs=1e-3
+        )
+
+
+@pytest.mark.parametrize("bend", [0, 5])
+@pytest.mark.parametrize("dihedral", [88, 90, 92])
+def test_induced_drag_of_toed_twin_fins(dihedral, bend):
+    """
+    Compares CDi with AVL 3.40, for twin fins that are toed by 4 degrees, with a distance of twice their height. The fins
+    are straight, or have a small bend in the middle. Near 90 degrees of dihedral, nothing may jump. CDi is 16% higher
+    here.
+    """
+    lower, upper = np.radians(dihedral - bend), np.radians(dihedral + bend)
+    points = [
+        [0, 1, 0],
+        [0, 1 + 0.5 * np.cos(lower), 0.5 * np.sin(lower)],
+        [
+            0,
+            1 + 0.5 * (np.cos(lower) + np.cos(upper)),
+            0.5 * (np.sin(lower) + np.sin(upper)),
+        ],
+    ]
+    fins = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=xyz_le, chord=0.5, twist=4, airfoil=asb.Airfoil("naca0010")
+            )
+            for xyz_le in points
+        ],
+    )
+    op_point = asb.OperatingPoint(velocity=60)
+    aero = asb.AeroBuildup(asb.Airplane(wings=[fins], s_ref=1), op_point).run()
+    CDi = aero["D_induced"] / op_point.dynamic_pressure()
+    assert CDi == pytest.approx(0.00483, rel=0.2)
 
 
 def test_dihedral_in_optimization():

@@ -54,8 +54,8 @@ class AeroBuildup(ExplicitAnalysis):
       fin. For airplanes with a fuselage, `Cnb` is therefore too low, by 38% to 73% for the four airplanes that we
       checked.
     - The variation of the flow within each section due to roll and yaw rates. With one section from root to tip, the
-      moments that a wing makes due to these rates (`Clp`, `Clr`, `Cnp`) are 25% to 30% too small. Use
-      `Wing.subdivide_sections()` if you need them.
+      moments that a wing makes due to these rates (`Clp`, `Clr`, `Cnp`) are 25% to 30% smaller than with many sections.
+      Use `Wing.subdivide_sections()` if you need them.
     - A good estimate for wings that leave a gap at the fuselage. Their static margins can be off by 10% of the chord or
       more. Draw wings through the fuselage, to the plane of symmetry.
     - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
@@ -940,7 +940,10 @@ class AeroBuildup(ExplicitAnalysis):
             aspect_ratio = span**2 / area
             AR_equal = aspect_ratio * relative_AR_equal
             AR_opposite = aspect_ratio * relative_AR_opposite
-            span_effective = span * (relative_AR_equal * cos_squared_dihedral) ** 0.5
+            # The added number keeps the derivative finite if the wing is vertical.
+            span_effective = (
+                span * (relative_AR_equal * (cos_squared_dihedral + 1e-6)) ** 0.5
+            )
 
         else:
             span_effective = (
@@ -1383,9 +1386,29 @@ class AeroBuildup(ExplicitAnalysis):
 
         if wing.symmetric:
             # As for the self-downwash, there is no interaction between equal and opposite loads. In a nonplanar wing, such
-            # as one with winglets, the equal loads count by the part that is vertical.
+            # as one with winglets, the equal loads count by the part that is vertical. The small horizontal part replaces
+            # that in vertical wings, such as twin fins. For halves that are straight, all weights are 1.
+            sectional_sin_dihedral = [
+                (b[2] - a[2]) / (span + 1e-100)
+                for a, b, span in zip(
+                    xsec_quarter_chords[:-1], xsec_quarter_chords[1:], sectional_spans
+                )
+            ]
+            mean_cos, mean_sin = [
+                sum(s * value for s, value in zip(sectional_spans, values)) / half_span
+                for values in (sectional_cos_dihedral, sectional_sin_dihedral)
+            ]
+            projections = [
+                cos * mean_cos + 0.1 * sin * mean_sin
+                for cos, sin in zip(sectional_cos_dihedral, sectional_sin_dihedral)
+            ]
+            rms_projection = (
+                sum(s * value**2 for s, value in zip(sectional_spans, projections))
+                / half_span
+                + 1e-100
+            ) ** 0.5
             weights = [
-                sectional_cos_dihedral[i] / (cos_squared_dihedral + 1e-6) ** 0.5
+                projections[i] / rms_projection
                 for i in range(len(wing.xsecs) - 1)
                 if wing._section_has_span(i)
             ]
