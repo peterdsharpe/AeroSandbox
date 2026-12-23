@@ -191,6 +191,23 @@ def test_mirror_symmetry_in_sideslip():
         assert left[key] == pytest.approx(sign * right[key], rel=1e-6, abs=1e-9)
 
 
+@pytest.mark.parametrize("sweep, avl", [(15, -0.0193), (30, -0.0377), (45, -0.0545)])
+def test_roll_due_to_sideslip_from_sweep(sweep, avl):
+    """
+    Compares the part of Clb (in body axes) that sweep adds with AVL 3.40, for wings with an aspect ratio of 8 at
+    alpha = 4 deg. (32 spanwise by 8 chordwise panels, uniformly spaced.) It is 22% to 24% too strong here, since
+    AeroBuildup spreads the lift evenly to the wingtips. AVL's Clb of the wing without sweep, which AeroBuildup leaves
+    out, is -0.031.
+    """
+    Clb, Clb_unswept = [
+        asb.AeroBuildup(
+            make_wing_airplane(sweep=s), asb.OperatingPoint(velocity=50, alpha=4)
+        ).run_with_stability_derivatives(alpha=False, p=False, q=False, r=False)["Clb"]
+        for s in (sweep, 0)
+    ]
+    assert Clb - Clb_unswept == pytest.approx(avl, rel=0.25)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

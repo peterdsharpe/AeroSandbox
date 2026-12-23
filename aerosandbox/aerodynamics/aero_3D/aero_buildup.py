@@ -905,6 +905,18 @@ class AeroBuildup(ExplicitAnalysis):
 
             sweep_rad = np.arcsin(vel_dir_dot_quarter_chord_dir)
 
+            # The lift of a swept wing depends on the flow normal to its quarter-chord line. In sideslip, it is larger
+            # on the side with less effective sweep, by a factor cos(sweep - sideslip) / cos(sweep).
+            local_sideslip_rad = -np.arcsin(np.dot(vel_dir_g, yg_local, manual=True))
+            tan_geometric_sweep = np.dot(
+                quarter_chord_dir_g, xg_local, manual=True
+            ) / np.dot(quarter_chord_dir_g, yg_local, manual=True)
+            sideslip_lift_factor = np.maximum(
+                np.cos(local_sideslip_rad)
+                + np.sin(local_sideslip_rad) * tan_geometric_sweep,
+                0,
+            )
+
             ##### Compute Mach numbers
             mach_normal = mach * np.cos(sweep_rad)
 
@@ -926,8 +938,10 @@ class AeroBuildup(ExplicitAnalysis):
             xsec_a_Cl = xsec_a_airfoil_aero["CL"]
             xsec_b_Cl = xsec_b_airfoil_aero["CL"]
             sect_CL = (
-                xsec_a_Cl * a_weight + xsec_b_Cl * b_weight
-            ) * AR_3D_factor**0.2  # Models slight decrease in finite-wing CL_max.
+                (xsec_a_Cl * a_weight + xsec_b_Cl * b_weight)
+                * AR_3D_factor**0.2  # Models slight decrease in finite-wing CL_max.
+                * sideslip_lift_factor
+            )
 
             ##### Compute sectional drag at cross-sections using lookup functions. Merge them linearly to get section CD.
             xsec_a_Cdp = xsec_a_airfoil_aero["CD"]
