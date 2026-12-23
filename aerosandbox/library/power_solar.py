@@ -204,11 +204,15 @@ def airmass(
     Solar elevation angle is the angle between the Sun's position and the horizon.
     (Solar elevation angle) = 90 deg - (solar zenith angle)
 
-    Note that for small negative values of the solar elevation angle (e.g., -0.5 degree),
-    airmass remains finite, due to ray refraction (curving) through the atmosphere.
+    From high altitude, the sun can be seen below the horizontal (at 18 km, by 4.3 degrees). Its
+    rays then pass through lower, denser air: they descend to a lowest point, and climb again to
+    the observer. The airmass of such a ray is twice that of the horizontal ray through its lowest
+    point, less that of a ray that leaves the observer at the opposite elevation angle. (This
+    neglects refraction. It is within 25% of an integral of density along the ray.)
 
-    For significantly negative values of the solar elevation angle (e.g., -10 degrees),
-    the airmass is theoretically infinite. This function returns 1e100 in lieu of this here.
+    Refraction also keeps the sun visible for another 0.56 degrees below the horizon, at any
+    altitude. Below that, the Earth blocks the sun, and the airmass is theoretically infinite. This
+    function returns 1e100 in lieu of this here.
 
     Sources:
 
@@ -236,29 +240,55 @@ def airmass(
 
         * Always ranges from 0 to Infinity
     """
-    true_zenith_angle = 90 - solar_elevation_angle
-
     if method == "Young":
-        cos_zt = np.cosd(true_zenith_angle)
-        cos2_zt = cos_zt**2
-        cos3_zt = cos_zt**3
 
-        numerator = 1.002432 * cos2_zt + 0.148386 * cos_zt + 0.0096467
-        denominator = cos3_zt + 0.149864 * cos2_zt + 0.0102963 * cos_zt + 0.000303978
+        def sea_level_airmass(elevation_angle):
+            cos_zt = np.sind(elevation_angle)  # Cosine of the true zenith angle
 
-        sea_level_airmass = np.where(
-            denominator > 0,
-            numerator / denominator,
-            1e100,  # Essentially, infinity.
-        )
+            numerator = 1.002432 * cos_zt**2 + 0.148386 * cos_zt + 0.0096467
+            denominator = (
+                cos_zt**3 + 0.149864 * cos_zt**2 + 0.0102963 * cos_zt + 0.000303978
+            )
+            return numerator / denominator
+
     else:
         raise ValueError("Bad value of `method`!")
 
-    airmass_at_altitude = sea_level_airmass * (
-        Atmosphere(altitude=altitude).pressure() / 101325.0
+    def pressure_ratio(altitude):
+        return Atmosphere(altitude=altitude).pressure() / 101325.0
+
+    def lowest_altitude_of_ray(elevation_angle):
+        # For rays that arrive from below the horizontal
+        return (earth_radius + np.fmax(altitude, 0)) * np.cosd(
+            elevation_angle
+        ) - earth_radius
+
+    earth_radius = 6371e3  # [m]
+    refraction_at_horizon = 0.56  # [deg]
+
+    airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle)) * (
+        pressure_ratio(altitude)
+    )
+    airmass_downwards = (
+        2
+        * sea_level_airmass(0)
+        * pressure_ratio(np.fmax(lowest_altitude_of_ray(solar_elevation_angle), 0))
+        - airmass_upwards
+    )
+    sun_is_visible = (
+        lowest_altitude_of_ray(
+            np.fmin(solar_elevation_angle + refraction_at_horizon, 0)
+        )
+        >= 0
     )
 
-    return airmass_at_altitude
+    return np.where(
+        solar_elevation_angle >= 0, airmass_upwards, airmass_downwards
+    ) + np.where(
+        sun_is_visible,
+        0,
+        1e100,  # Essentially, infinity.
+    )
 
 
 def solar_flux(
@@ -417,16 +447,14 @@ def solar_flux(
             f"Valid options are: 'typical', 'clean', 'polluted'."
         )
 
-    direct_normal_irradiance = np.where(
-        solar_elevation > 0.0,
-        flux_outside_atmosphere * atmospheric_transmission_fraction,
-        0.0,
-    )
+    direct_normal_irradiance = (
+        flux_outside_atmosphere * atmospheric_transmission_fraction
+    )  # This is zero if the sun is below the horizon, since the airmass is then infinite.
 
     absorption_and_scattering_losses = (
-        flux_outside_atmosphere
-        - flux_outside_atmosphere * atmospheric_transmission_fraction
-    )
+        flux_outside_atmosphere - direct_normal_irradiance
+    ) * np.fmax(np.sind(solar_elevation), 0)
+    # Per unit of horizontal area, over which a beam from a low sun spreads out.
 
     scattering_losses = absorption_and_scattering_losses * (10.0 / 28.0)
     # Source: https://www.pveducation.org/pvcdrom/properties-of-sunlight/air-mass
@@ -440,15 +468,15 @@ def solar_flux(
         -1 + panel_tilt_angle / 180,
     )
 
-    diffuse_irradiance = (
-        scattering_losses
-        * atmospheric_transmission_fraction
-        * (fraction_of_panel_facing_sky + albedo * (1 - fraction_of_panel_facing_sky))
+    diffuse_irradiance = scattering_losses * (
+        fraction_of_panel_facing_sky + albedo * (1 - fraction_of_panel_facing_sky)
     )
-    # We assume that the in-scattering (i.e., diffuse irradiance) and the out-scattering (i.e., scattering losses in
-    # the direct irradiance calculation) are equal, by argument of approximately parallel incident rays.
-    # We further assume that any in-scattering must then once-again go through the absorption / re-scattering process,
-    # which is identical to the original atmospheric transmission fraction.
+    # We assume that all light that is scattered out of the direct beam arrives at the panel's altitude as diffuse
+    # irradiance. A horizontal panel thus never receives more than arrives at the top of the atmosphere, and the sum
+    # of direct and diffuse light is within 7% of the clear-sky model of Ineichen & Perez (2002) for solar elevations
+    # above 5 degrees (at sea level, with a Linke turbidity of 3; at 1600 m, with one of 2.5). This is with their
+    # enhancement term for a low sun, exp(0.01 * airmass^1.8). Without it, their model gives less light at low sun
+    # than this one: at sea level, by a factor of 1.1 at 15 degrees, 1.2 at 10, and 1.8 at 5.
 
     cosine_of_angle_between_panel_normal_and_sun = np.cosd(solar_elevation) * np.sind(
         panel_tilt_angle

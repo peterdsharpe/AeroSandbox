@@ -1,3 +1,5 @@
+import warnings
+
 import aerosandbox.numpy as np
 from scipy.optimize import elementwise
 from typing import Any
@@ -439,10 +441,11 @@ def electric_propeller_propulsion_analysis(
     battery_voltage : float
         Battery voltage [volts].
     propeller_tip_mach : float
-        Mach number at the propeller tip. Defaults to 0.50. From a propulsive efficiency
-        perspective, you want this to be as high as possible while still keeping the tip speed
-        (hypotenuse of the velocity triangle) below the critical Mach number of the propeller
-        blade airfoil. This is because motor efficiency and specific power tend to be better at
+        Rotational Mach number of the propeller tip, i.e., (angular speed * radius) / (speed of
+        sound); it sets the propeller's rpm. Defaults to 0.50. From a propulsive efficiency
+        perspective, you want this to be as high as possible while still keeping the helical tip
+        speed (hypotenuse of the velocity triangle of rotational speed and airspeed) below the
+        critical Mach number of the propeller blade airfoil. This is because motor efficiency and specific power tend to be better at
         high-speed low-torque conditions, and also the propeller aerodynamics tend to be better
         at low solidity. But there may be reasons to lower this, such as propeller structural
         considerations or noise considerations (with noise being a *strong* function of tip
@@ -535,7 +538,7 @@ def electric_propeller_propulsion_analysis(
     propeller_efficiency = air_power / shaft_power
 
     ### Motor Analysis
-    motor_rpm = propeller_rpm / gearbox_ratio
+    motor_rpm = propeller_rpm * gearbox_ratio
     motor_rads_per_sec = motor_rpm * 2 * np.pi / 60
 
     motor_torque_per_motor = (
@@ -577,7 +580,9 @@ def motor_resistance_from_no_load_current(no_load_current):
     """
     Estimate the internal resistance of a motor from its no-load current.
 
-    Gates quotes R^2=0.93 for this model.
+    Gates quotes R^2=0.93 for this model, on the motors of one maker. On 146 motors of other makers,
+    it is off by a factor of 2.4 (one standard deviation). `motor_electric_constants()`, which uses
+    the kv and the maximum torque, is off by a factor of 1.5 on these.
 
     Source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass Optimization for
     Solar-Regen..."
@@ -594,6 +599,51 @@ def motor_resistance_from_no_load_current(no_load_current):
         Motor internal resistance [ohms].
     """
     return 0.0467 * no_load_current**-1.892
+
+
+def motor_electric_constants(
+    kv_rpm_volt: Vectorizable,
+    max_torque: Vectorizable,
+) -> dict[str, Vectorizable]:
+    """
+    Estimate the resistance and the no-load current of a brushless electric motor from its size.
+
+    Use this to size a motor and its propeller together, with `motor_electric_performance()`:
+
+    >>> motor_electric_performance(
+    >>>     voltage=24, torque=1.0, kv=300, **motor_electric_constants(300, max_torque=1.5)
+    >>> )
+
+    These are fits to 146 brushless outrunners with maximum torques of 0.02 to 17 N m (see
+    `studies/MotorMassFits`). The resistance falls with the square of kv, as it does when a motor of
+    a given size gets another winding. One standard deviation of the data is a factor of 1.5 for the
+    resistance, and of 1.6 for the no-load current. Outside of the data, the resistance is within
+    -50% and +10% of that of EMRAX motors with 100 to 1000 N m.
+
+    Parameters
+    ----------
+    kv_rpm_volt : Vectorizable
+        Voltage constant of the motor [rpm/volt].
+    max_torque : Vectorizable
+        Maximum torque of the motor (i.e., at its short-term maximum current) [N m]. This stands for
+        the size of the motor.
+
+    Returns
+    -------
+    dict[str, Vectorizable]
+        A dictionary with these keys, which are also the names of the inputs of
+        `motor_electric_performance()`:
+
+        * "resistance": Resistance [ohms]
+
+        * "no_load_current": No-load current [amps]
+    """
+    max_current = max_torque * kv_rpm_volt * np.pi / 30
+
+    return {
+        "resistance": 8171 * kv_rpm_volt**-2 * max_torque**-1.467,
+        "no_load_current": 0.02444 * max_current,
+    }
 
 
 def mass_ESC(
@@ -651,33 +701,58 @@ def mass_battery_pack(
 
 def mass_motor_electric(
     max_power,
-    kv_rpm_volt=1000,  # This is in rpm/volt, not rads/sec/volt!
-    voltage=20,
+    kv_rpm_volt=None,  # This is in rpm/volt, not rads/sec/volt!
+    voltage=None,
     method="hobbyking",
 ):
     r"""
     Estimate the mass of a brushless DC electric motor.
 
-    Curve fit to scraped Hobbyking BLDC motor data as of 2/24/2020.
+    The mass of a motor follows from its torque, not from its power. So, if the speed of the motor
+    is a design choice (for example, if you size a propeller that the motor drives directly), use
+    `method="ndarc"`. The default, "hobbyking", only looks at the power: it assumes that the motor
+    turns as fast as hobby motors of that power usually do. It makes slow motors many times too
+    light, and an optimizer will find that out.
 
-    Estimated range of validity: 50 < max_power < 10000
+    Example
+    -------
+    A motor that gives 600 W at 25 rpm/V and 50 V, and so has a torque of 4.6 N m:
+
+    >>> mass_motor_electric(max_power=600, kv_rpm_volt=25, voltage=50, method="ndarc")  # 0.66 kg
 
     Parameters
     ----------
     max_power : float
-        Maximum power [W].
+        Maximum power [W]. This is the short-term maximum that makers quote, and not the power that
+        the motor can sustain.
     kv_rpm_volt : float
         Voltage constant of the motor, measured in rpm/volt, not rads/sec/volt! [rpm/volt]
+        Only the "ndarc" and "astroflight" methods use this. "ndarc" requires it; the default for
+        "astroflight" is 1000.
     voltage : float
-        Operating voltage of the motor [V].
+        Operating voltage of the motor [V]. Only the "ndarc" and "astroflight" methods use this.
+        "ndarc" requires it; the default for "astroflight" is 20.
     method : str
-        Method to use. "burton", "hobbyking", or "astroflight" (increasing level of detail).
+        Method to use. One of:
 
-        * Burton source: https://dspace.mit.edu/handle/1721.1/112414
+        * "ndarc": From the maximum torque. This is the law for motors with a high ratio of torque
+          to weight in Johnson, "NDARC: NASA Design and Analysis of Rotorcraft", NASA/TP-2015-218751,
+          Section 22-4, which was fitted to 64 motors (average error: 28%). On 146 hobby and drone
+          motors from 11 g to 2 kg, it is 17% too light in the median, with a scatter of 30%; on
+          EMRAX motors from 7 to 43 kg, it is 10% to 40% too heavy (see `studies/MotorMassFits`).
+          For motors with a low ratio of torque to weight, such as industrial ones, Johnson gives
+          2.6 times this mass. The torque is that at the maximum current, max_power / voltage.
 
-        * Hobbyking source: C:\Projects\GitHub\MotorScraper,
+        * "hobbyking" (default): From the power. Curve fit to scraped Hobbyking BLDC motor data as
+          of 2/24/2020, for 50 < max_power < 10000. Use this only for motors at the usual speeds of
+          model airplanes and multirotors.
 
-        * Astroflight source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass
+        * "burton": From the power, with a constant ratio of power to mass.
+          Source: https://dspace.mit.edu/handle/1721.1/112414
+
+        * "astroflight": From the maximum current and kv, which is a torque too, with a constant of
+          0.37 kg. So, it makes small motors too heavy.
+          Source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass
           Optimization for Solar-Regen..."
           https://scholarsarchive.byu.edu/cgi/viewcontent.cgi?article=3932&context=facpub
 
@@ -688,13 +763,33 @@ def mass_motor_electric(
     float
         Estimated motor mass [kg].
     """
+    if method in ("burton", "hobbyking") and not (
+        kv_rpm_volt is None and voltage is None
+    ):
+        warnings.warn(
+            f"`mass_motor_electric(method={method!r})` ignores `kv_rpm_volt` and `voltage`; it only "
+            "uses `max_power`. To size a motor by its torque, use `method='ndarc'`.",
+            stacklevel=2,
+        )
+
     if method == "burton":
         return (
             max_power / 4128
         )  # Less sophisticated model. 95% CI (3992, 4263), R^2 = 0.866
     elif method == "hobbyking":
         return 10 ** (0.8205 * np.log10(max_power) - 3.155)  # More sophisticated model
+    elif method == "ndarc":
+        if kv_rpm_volt is None or voltage is None:
+            raise ValueError(
+                "`method='ndarc'` needs both `kv_rpm_volt` and `voltage`, to compute the torque."
+            )
+        max_torque = max_power / voltage * (30 / np.pi / kv_rpm_volt)
+        return 0.5382 * (max_torque / (u.lbf * u.foot)) ** 0.8129 * u.lbm
     elif method == "astroflight":
+        if kv_rpm_volt is None:
+            kv_rpm_volt = 1000
+        if voltage is None:
+            voltage = 20
         max_current = max_power / voltage
         return (
             2.464 * max_current / kv_rpm_volt + 0.368

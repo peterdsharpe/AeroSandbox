@@ -12,6 +12,8 @@ def propeller_shaft_power_from_thrust(
     Give the shaft power required to generate a certain amount of thrust, using dynamic disc
     actuator theory.
 
+    Also valid in hover and for static thrust (`airspeed=0`).
+
     Source: https://web.mit.edu/16.unified/www/FALL/thermodynamics/notes/node86.html
 
     Parameters
@@ -32,13 +34,10 @@ def propeller_shaft_power_from_thrust(
     float
         Shaft power [W].
     """
-    return (
-        0.5
-        * thrust_force
-        * airspeed
-        * (np.sqrt(thrust_force / (area_propulsive * airspeed**2 * rho / 2) + 1) + 1)
-        / propeller_coefficient_of_performance
-    )
+    wake_velocity = (airspeed**2 + 2 * thrust_force / (area_propulsive * rho)) ** 0.5
+    velocity_at_disc = (airspeed + wake_velocity) / 2
+
+    return thrust_force * velocity_at_disc / propeller_coefficient_of_performance
 
 
 def mass_hpa_propeller(diameter, max_power, include_variable_pitch_mechanism=False):

@@ -1,7 +1,13 @@
 import numpy as np
 import pytest
 
-from aerosandbox.library.propulsion_turbofan import mass_turbofan
+import aerosandbox.tools.units as u
+from aerosandbox.library.propulsion_turbofan import (
+    m_dot_corrected_over_m_dot,
+    mass_turbofan,
+    thrust_specific_fuel_consumption_turbofan,
+    thrust_turbofan,
+)
 
 
 def mass_turbofan_reference(
@@ -108,6 +114,49 @@ def test_mass_turbofan_pinned_value_cfm56_2():
         diameter_fan=1.73,
     )
     assert mass == pytest.approx(3034.05742523422, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "weight_lb, thrust_lbf",
+    [
+        (670, 3621),  # Williams FJ44-4A
+        (3835, 11870),  # GE J79-GE-17
+        (4584, 18820),  # GE CF34-10E5
+        (5216, 26300),  # CFM56-7B26
+        (19316, 115540),  # GE90-115B
+    ],
+)
+def test_thrust_turbofan_against_real_engines(weight_lb, thrust_lbf):
+    """
+    Engines from the dataset of the regression, `library/datasets/turbine_engines/data.xlsx`.
+    Its residuals have a standard deviation of a factor of 1.4. The thrust used to be 168 times
+    too high, because the study took pounds of force for horsepower.
+    """
+    ratio = thrust_turbofan(weight_lb * u.lbm) / (thrust_lbf * u.lbf)
+    assert 1 / 1.5 < ratio < 1.5
+
+
+def test_thrust_specific_fuel_consumption_turbofan():
+    """
+    CFM56-7B26 at sea-level static: 0.38 lb/(lbf hr), at a bypass ratio of 5.1 (from the
+    dataset of the regression, as above). Units are kg/(N s).
+    """
+    assert thrust_specific_fuel_consumption_turbofan(
+        mass_turbofan=5216 * u.lbm, bypass_ratio=5.1
+    ) == pytest.approx(0.38 * u.lbm / u.lbf / u.hour, rel=0.1)
+
+
+def test_m_dot_corrected_over_m_dot():
+    """
+    Corrected mass flow is m_dot * sqrt(T / T_ref) / (p / p_ref). At reference conditions, the ratio
+    is 1; at 4 times the pressure and temperature, it is 1/2.
+    """
+    assert m_dot_corrected_over_m_dot(
+        temperature_total_2=273.15 + 15, pressure_total_2=101325
+    ) == pytest.approx(1)
+    assert m_dot_corrected_over_m_dot(
+        temperature_total_2=4 * (273.15 + 15), pressure_total_2=4 * 101325
+    ) == pytest.approx(0.5)
 
 
 if __name__ == "__main__":
