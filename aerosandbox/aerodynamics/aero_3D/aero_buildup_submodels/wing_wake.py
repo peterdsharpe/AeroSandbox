@@ -102,7 +102,12 @@ class WingWake:
             + tall(ellipse / np.sum(ellipse * width)) @ (wide(width) @ sections_mean)
         ) / 2
         if wing.symmetric:
-            self.distribution = self.distribution + tall(
+            # AeroBuildup gives the left-right difference the lift slope of the whole wing. In lifting-line theory, the
+            # slope of the n-th mode of an elliptical wing is proportional to 1 / (1 + 2 * n / AR), so it is smaller.
+            aspect_ratio = wing.aspect_ratio()
+            slope_ratio = (aspect_ratio + 2) / (aspect_ratio + 4)
+
+            self.distribution = self.distribution + slope_ratio * tall(
                 position * ellipse / np.sum(position**2 * ellipse * width)
             ) @ (wide(position * width) @ sections)
 
