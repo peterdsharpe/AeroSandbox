@@ -187,6 +187,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - New function `motor_electric_constants`, which estimates the resistance and the no-load current of a motor from its kv and its maximum torque, for use with `motor_electric_performance`.
 - `field_length_analysis_torenbeek` now accepts arrays of designs of which some cannot climb: their results are NaN. It raises an error only if none can climb. This function and `field_length_analysis` also accept arrays of `n_engines`.
 - `wind_speed_world_95` now raises an error if all altitudes are below 9,126 m, where its data start. It returned NaN there without a warning. In arrays that also have higher altitudes, the low ones still give NaN.
+- New: `mass_properties()` of wings, fuselages, and airplanes computes the mass, center of gravity, and inertia from their shape: `wing.mass_properties(density=30, areal_density=0.1, linear_density=0.05)` is a foam core [kg/m³], with a skin [kg/m²] and a spar along the quarter chord [kg/m]. The result is an `asb.MassProperties`, so you can add other parts with `+`, and optimize with it.
+- New: `aerosandbox.library.mass_structural` has tables of typical densities, with their sources: `material_densities` (foams, balsa, laminates, printed plastics) and `material_areal_densities` (covering films).
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

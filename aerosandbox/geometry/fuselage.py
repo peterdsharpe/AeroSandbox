@@ -3,6 +3,8 @@ from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
 import copy
 from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.weights.mass_properties import MassProperties
+from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
 
 class Fuselage(AeroSandboxObject):
@@ -389,6 +391,66 @@ class Fuselage(AeroSandboxObject):
             return [sign * v for v in sectional_volumes]
         else:
             return sign * volume
+
+    def mass_properties(
+        self,
+        density: Scalar = 0.0,
+        areal_density: Scalar = 0.0,
+        linear_density: Scalar = 0.0,
+    ) -> MassProperties:
+        """
+        Compute the mass, center of gravity, and inertia of the fuselage from its shape.
+
+        The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
+        skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
+        shape has straight lines between the cross-sections.
+
+        For cross-sections whose `shape` is not 1 or 2, the volume that this uses is more accurate than
+        that of `volume()`, which approximates the area of a superellipse. They differ by up to 0.6%.
+
+        For typical densities, see `material_densities` and `material_areal_densities` in
+        `aerosandbox.library.mass_structural`.
+
+        Parameters
+        ----------
+        density : Scalar
+            Mass per volume of the inside [kg/m^3], e.g., of solid foam.
+        areal_density : Scalar
+            Mass per area of the skin [kg/m^2]. As in `area_wetted()`, this includes a flat nose or
+            tail only if that is modeled, with a cross-section of zero size at the same place.
+        linear_density : Scalar
+            Mass per length along the center line [kg/m].
+
+        Returns
+        -------
+        MassProperties
+            The mass properties, in geometry axes. To add other parts, use `+`.
+
+        Examples
+        --------
+        >>> fuselage = asb.Fuselage(
+        >>>     xsecs=[
+        >>>         asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0),
+        >>>         asb.FuselageXSec(xyz_c=[0.2, 0, 0], width=0.1, height=0.14, shape=3),
+        >>>         asb.FuselageXSec(xyz_c=[1, 0, 0.05], radius=0.02),
+        >>>     ],
+        >>> )
+        >>> shell = fuselage.mass_properties(areal_density=0.4)
+        >>> battery = asb.MassProperties(mass=0.3, x_cg=0.15)
+        >>> shell + battery
+        """
+        # The small offset keeps the derivative with respect to the `shape` finite.
+        theta = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
+        return _mass_properties_of_loft(
+            outlines=[
+                np.stack(xsec.get_3D_coordinates(theta), axis=1) for xsec in self.xsecs
+            ],
+            center_line=[xsec.xyz_c for xsec in self.xsecs],
+            density=density,
+            areal_density=areal_density,
+            linear_density=linear_density,
+            name=f"Fuselage '{self.name}'",
+        )
 
     def x_centroid_projected(
         self,
