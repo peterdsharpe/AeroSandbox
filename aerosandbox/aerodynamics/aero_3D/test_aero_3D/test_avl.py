@@ -289,6 +289,23 @@ def test_working_directory_does_not_change_results(tmp_path, monkeypatch):
     assert results == pytest.approx([results[0]] * 3)
 
 
+@requires_avl
+def test_long_non_ascii_names():
+    """
+    AVL cuts off the names of wings after 40 bytes, and of airplanes after 60, which splits the last
+    character of these names. The results can still be read.
+    """
+    airplane = make_flapped_wing_airplane()
+    airplane.name = "x" * 59 + "é"
+    airplane.wings[0].name = "x" * 39 + "é"
+    res = asb.AVL(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=10, alpha=3),
+        timeout=60,
+    ).run()
+    assert res["CL"] > 0
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Uses an executable script.")
 def test_missing_airfoil_file_raises(tmp_path):
     """

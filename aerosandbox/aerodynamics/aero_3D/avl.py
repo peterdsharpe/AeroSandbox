@@ -276,6 +276,8 @@ class AVL(ExplicitAnalysis):
                     stdout=subprocess.PIPE,
                     stderr=None if self.verbose else subprocess.DEVNULL,
                     text=True,
+                    # AVL cuts off long names, which can split a non-ASCII character
+                    errors="replace",
                     # shell=True,
                     # timeout=self.timeout,
                     # check=True
@@ -312,7 +314,7 @@ class AVL(ExplicitAnalysis):
             ##### Parse the output file
             # Read the file
             try:
-                with open(directory / output_filename, "r") as f:
+                with open(directory / output_filename, "r", errors="replace") as f:
                     output_data = f.read()
             except FileNotFoundError:
                 raise FileNotFoundError(
