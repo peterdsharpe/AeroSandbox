@@ -393,27 +393,19 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
         velocities = get_control_point_velocities(vortex_strengths)
 
-        velocity_magnitudes = np.linalg.norm(velocities, axis=1)
-        velocity_directions = velocities / tall(velocity_magnitudes)
+        ### Find the flow at each section, in the plane perpendicular to the bound leg
+        V_normal = np.sum(velocities * normal_directions, axis=1)
+        V_aft = np.sum(velocities * -local_forward_direction, axis=1)
+        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        alphas = 90 - np.arccosd(
-            np.sum(velocity_directions * self.normal_directions, axis=1)
-        )
+        alphas = np.arctan2d(V_normal, V_aft)
+        machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
+        Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        # Get perpendicular parameters
-        cos_sweeps = np.sum(velocity_directions * -local_forward_direction, axis=1)
-
-        Res = (
-            velocity_magnitudes
-            * self.chords
-            / self.op_point.atmosphere.kinematic_viscosity()
-        ) * cos_sweeps
-
-        machs = (
-            velocity_magnitudes / self.op_point.atmosphere.speed_of_sound() * cos_sweeps
-        )
-
-        aero = AirfoilStack(airfoils).get_aero_from_neuralfoil(
+        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the
+        # thickness and the camber are the same.
+        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
+        aero = AirfoilStack(airfoils, y_scales=1 / cos_sweeps).get_aero_from_neuralfoil(
             alpha=alphas,
             Re=Res,
             mach=machs,
@@ -431,18 +423,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         Vi_cross_li = np.cross(velocities, self.vortex_bound_leg, axis=1)
         Vi_cross_li_magnitudes = np.linalg.norm(Vi_cross_li, axis=1)
 
-        # self.opti.subject_to([
-        #     vortex_strengths * Vi_cross_li_magnitudes ==
-        #     0.5 * velocity_magnitude_perpendiculars ** 2 * self.CLs * self.areas
-        # ])
-        velocity_magnitude_perpendiculars = velocity_magnitudes * cos_sweeps
-
         residuals = (
-            vortex_strengths
-            * Vi_cross_li_magnitudes
-            * 2
-            / velocity_magnitude_perpendiculars**2
-            / areas
+            vortex_strengths * Vi_cross_li_magnitudes * 2 / V_perpendicular**2 / areas
             - CLs
         )
 
@@ -491,6 +473,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         if self.solve:
             CDs = self.sol(CDs)
             CMs = self.sol(CMs)
+            V_perpendicular = self.sol(V_perpendicular)
             residuals = self.sol(residuals)
 
         if self.verbose:
@@ -561,7 +544,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             axis=1,
         )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
         moments_pitching_geometry = (
-            (0.5 * self.op_point.atmosphere.density() * tall(velocity_magnitudes**2))
+            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
             * tall(CMs)
             * tall(chords**2)
             * bound_leg_YZ

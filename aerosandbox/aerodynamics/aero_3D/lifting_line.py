@@ -772,61 +772,22 @@ class LiftingLine(ExplicitAnalysis):
         self.steady_freestream_direction = steady_freestream_direction
         self.freestream_velocities = freestream_velocities
 
-        ##### Compute the linearization quantities (CL0 and CLa) of each airfoil section
-        freestream_velocity_magnitudes = np.linalg.norm(freestream_velocities, axis=1)
-        freestream_directions = freestream_velocities / tall(
-            freestream_velocity_magnitudes
+        ##### Compute the flow at each section, in the plane perpendicular to the bound leg
+        V_normal = np.sum(
+            freestream_velocities * normal_directions,
+            axis=1,
         )
+        V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
+        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        alpha_geometrics = 90 - np.arccosd(
-            np.sum(freestream_directions * normal_directions, axis=1)
-        )
+        alpha_geometrics = np.arctan2d(V_normal, V_aft)
+        machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
+        Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        cos_sweeps = np.sum(freestream_directions * -local_forward_direction, axis=1)
-
-        velocity_magnitude_perpendiculars = freestream_velocity_magnitudes * cos_sweeps
-
-        machs = (
-            velocity_magnitude_perpendiculars
-            / self.op_point.atmosphere.speed_of_sound()
-        )
-
-        Res = (
-            velocity_magnitude_perpendiculars
-            * chords
-            / self.op_point.atmosphere.kinematic_viscosity()
-        )
-
-        # ### Do a central finite-difference in alpha to obtain CL0 and CLa quantities
-        # finite_difference_alpha_amount = 1  # degree
-        #
-        # aero_finite_differences = [
-        #     af.get_aero_from_neuralfoil(
-        #         alpha=alpha_geometrics[i] + finite_difference_alpha_amount * np.array([-1, 1]),
-        #         Re=Res[i],
-        #         mach=machs[i],
-        #         control_surfaces=control_surfaces[i]
-        #     )
-        #     for i, af in enumerate(airfoils)
-        # ]
-        #
-        # CLs_at_alpha_geometric = [
-        #     np.mean(aero["CL"])
-        #     for aero in aero_finite_differences
-        # ]
-        # CLas = [
-        #     np.diff(aero["CL"])[0] / (2 * np.radians(finite_difference_alpha_amount))
-        #     for aero in aero_finite_differences
-        # ]
-        #
-        # # Regularize CLas to always be positive and not-too-close-to-zero
-        # CLas = [
-        #     np.softmax(CLa, 1, softness=0.5)
-        #     for CLa in CLas
-        # ]
-
-        ### OVERWRITE CL pre-calculation with more theory-based CLa (improves Cma prediction accuracy due to FD error)
-        airfoil_stack = AirfoilStack(airfoils)
+        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the
+        # thickness and the camber are the same.
+        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
+        airfoil_stack = AirfoilStack(airfoils, y_scales=1 / cos_sweeps)
         stacked_control_surfaces = stack_control_surfaces(control_surfaces)
 
         def get_section_aerodynamics(alphas):
@@ -837,10 +798,6 @@ class LiftingLine(ExplicitAnalysis):
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
             )
-
-        CLs_at_alpha_geometric = get_section_aerodynamics(alpha_geometrics)["CL"]
-
-        CLas = 2 * np.pi * np.ones(self.n_panels)
 
         ##### Setup Geometry
         ### Calculate AIC matrix
@@ -876,36 +833,35 @@ class LiftingLine(ExplicitAnalysis):
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
-        alpha_influence_matrix = AIC / tall(freestream_velocity_magnitudes)
-        # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [radians]
+        alpha_influence_matrix = np.degrees(AIC / tall(V_perpendicular))
+        # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [degrees]
 
         ##### Calculate Vortex Strengths
         if self.verbose:
-            print(
-                "Calculating vortex center strengths (assembling and solving linear system)..."
-            )
+            print("Calculating vortex center strengths...")
 
-        V_freestream_cross_li = np.cross(
-            freestream_velocities, self.vortex_bound_leg, axis=1
-        )
-        V_freestream_cross_li_magnitudes = np.linalg.norm(V_freestream_cross_li, axis=1)
-
-        A = alpha_influence_matrix * np.tile(wide(CLas), (self.n_panels, 1)) - np.diag(
+        CL_per_vortex_strength = (
             2
-            * V_freestream_cross_li_magnitudes
-            / velocity_magnitude_perpendiculars**2
+            * np.linalg.norm(
+                np.cross(freestream_velocities, vortex_bound_leg, axis=1), axis=1
+            )
+            / V_perpendicular**2
             / areas
+        )  # From the Kutta-Joukowski theorem
+
+        # Take the lift slope of each section from thin-airfoil theory.
+        CLas = 2 * np.pi * np.radians(1)
+
+        vortex_strengths = np.linalg.solve(
+            np.diag(CL_per_vortex_strength) - CLas * alpha_influence_matrix,
+            get_section_aerodynamics(alpha_geometrics)["CL"],
         )
-
-        b = -1 * CLs_at_alpha_geometric
-
-        vortex_strengths = np.linalg.solve(A, b)
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        alpha_induced = np.degrees(alpha_influence_matrix @ vortex_strengths)
-
-        section_aero = get_section_aerodynamics(alpha_geometrics + alpha_induced)
+        section_aero = get_section_aerodynamics(
+            alpha_geometrics + alpha_influence_matrix @ vortex_strengths
+        )
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
@@ -975,7 +931,7 @@ class LiftingLine(ExplicitAnalysis):
             axis=1,
         )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
         moments_pitching_geometry = (
-            (0.5 * self.op_point.atmosphere.density() * tall(velocity_magnitudes**2))
+            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
             * tall(CMs)
             * tall(chords**2)
             * bound_leg_YZ

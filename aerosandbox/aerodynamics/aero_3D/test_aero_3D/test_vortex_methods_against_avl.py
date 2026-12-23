@@ -114,3 +114,40 @@ def test_moving_the_airplane_and_its_moment_reference(AnalysisClass):
     ]
     for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
         assert moved_aero[key] == pytest.approx(aero[key], abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "airfoil_name, alpha, sweep, avl",
+    [
+        ("naca0012", 4, 20, {"CL": 0.318, "Cm": -0.216}),
+        ("naca0012", 4, 40, {"CL": 0.272, "Cm": -0.444}),
+        ("naca0012", 4, 55, {"CL": 0.214, "Cm": -0.612}),
+        ("naca4412", 0, 40, {"CL": 0.289, "Cm": -0.563}),
+        ("naca4412", 4, 40, {"CL": 0.559, "Cm": -1.004}),
+    ],
+)
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisClass):
+    """
+    A wing with a constant chord and an aspect ratio of 8, from AVL runs with a lattice of 8 x 10
+    panels per side.
+    """
+    aero = make_analysis(
+        AnalysisClass,
+        airplane=asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1, 0),
+                    ([4 * np.tand(sweep), 4, 0], 1, 0),
+                    airfoil=asb.Airfoil(airfoil_name),
+                )
+            ],
+            xyz_ref=[0.25, 0, 0],
+            s_ref=8,
+            c_ref=1,
+            b_ref=8,
+        ),
+        op_point=asb.OperatingPoint(velocity=50, alpha=alpha),
+    ).run()
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=0.13)
