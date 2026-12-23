@@ -10,6 +10,7 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
+from aerosandbox.library.costs import jet_transport_direct_operating_cost_analysis
 from aerosandbox.library.power_gas import piston_engine_performance
 from aerosandbox.library.power_solar import airmass, solar_flux
 from aerosandbox.library.power_turboshaft import turboshaft_performance
@@ -90,6 +91,22 @@ cases = {
             op_point(h, 60.0), 1e5, critical_altitude=h_crit
         )["power"],
         (5.1e3, 5e3),
+    ),
+    "jet_transport_direct_operating_cost_analysis": (
+        lambda m, F, t, fuel: jet_transport_direct_operating_cost_analysis(
+            mass_takeoff_max=m,
+            mass_landing_max=0.85 * m,
+            mass_airframe=0.45 * m,
+            price_airframe=500 * m,
+            n_engines=2,
+            thrust_static_per_engine=F,
+            price_per_engine=70 * F,
+            n_seats=160,
+            flight_time=t,
+            fuel_mass=fuel,
+            flights_per_year=1e7 / t,
+        )["total"],
+        (79e3, 120e3, 9e3, 6e3),
     ),
 }
 
