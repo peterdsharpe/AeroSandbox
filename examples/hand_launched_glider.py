@@ -5,7 +5,9 @@ span, a narrower wing weighs less and has less surface to rub against the air, b
 flies at a lower Reynolds number (speed times chord, divided by the viscosity of air),
 where airfoils have more drag. So the section drag comes from NeuralFoil at the actual
 Reynolds number. Assumptions: a rectangular wing in steady, straight, still-air flight.
-Not covered: the launch height, turning flight, and stability.
+Not covered: turning flight, stability, and the launch height, which may favor a smaller
+wing. The optimum is flat: with these inputs, aspect ratios from 7 to 9 differ by about
+1% in sink rate.
 """
 
 import aerosandbox as asb
@@ -91,19 +93,20 @@ print(f"Lowest sink rate:{best_sink_rate:7.3f} m/s")
 
 ##### Check: try a grid of aspect ratios and angles of attack, without an optimizer.
 # This tests the optimization, not the models, which both of them share.
+best_span = sol(span)
 alphas = np.linspace(2, 9, 36)
 aspect_ratios = np.arange(5, 15.01, 0.5)
 grid_sink_rates = []
-print(f"\nThe trade at a span of {span_limit} m, each row at its best speed:")
+print(f"\nThe trade at a span of {best_span:.2f} m, each row at its best speed:")
 print("Aspect   Mass  Speed  Reynolds  Section  Induced  Sink rate")
 print(" ratio   [kg]  [m/s]    number       CD       CD      [m/s]")
 for aspect_ratio in aspect_ratios:
-    c = span_limit / aspect_ratio
-    m = total_mass(span_limit, c)
+    c = best_span / aspect_ratio
+    m = total_mass(best_span, c)
     V = 6 * np.ones_like(alphas)
     for _ in range(5):  # the lift coefficient depends a little on the speed, so repeat
-        cl, parts = drag_coefficients(span_limit, c, V, alphas)
-        V = np.sqrt(2 * m * g / (rho * span_limit * c * cl))
+        cl, parts = drag_coefficients(best_span, c, V, alphas)
+        V = np.sqrt(2 * m * g / (rho * best_span * c * cl))
     sink = V * sum(parts.values()) / cl
     i = np.argmin(sink)
     grid_sink_rates.append(sink[i])
