@@ -606,6 +606,10 @@ def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
     """
     Return an Nx2 ndarray of airfoil coordinates from the raw text of an airfoil *.dat file.
 
+    Reads both common formats: Selig's, with one list of points from the upper trailing edge
+    around the leading edge to the lower trailing edge; and Lednicer's, with the number of
+    points on each surface, and then each surface from its leading edge to its trailing edge.
+
     Parameters
     ----------
     raw_text : list[str]
@@ -616,7 +620,7 @@ def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
     Returns
     -------
     np.ndarray
-        An Nx2 ndarray of airfoil coordinates [x, y].
+        An Nx2 ndarray of airfoil coordinates [x, y], in the order of the Selig format.
     """
     raw_coordinates: list[list[float]] = []
 
@@ -639,7 +643,13 @@ def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
     if len(raw_coordinates) == 0:
         raise ValueError("Could not read any coordinates from the `raw_text` input!")
 
-    return np.array(raw_coordinates)
+    coordinates = np.array(raw_coordinates)
+
+    if coordinates[0].sum() == len(coordinates) - 1:  # Lednicer: starts with the point counts
+        upper, lower = np.split(coordinates[1:], [int(coordinates[0, 0])])
+        return np.concatenate([upper[::-1], lower[1:]])  # Both have the leading edge
+
+    return coordinates
 
 
 def get_file_coordinates(filepath: str | os.PathLike) -> np.ndarray:
