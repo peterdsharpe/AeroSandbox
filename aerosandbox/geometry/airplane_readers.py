@@ -72,6 +72,7 @@ def _airfoil_files(folder: Path) -> dict[str, Path]:
     paths = sorted(folder.glob("*.dat"))
     files = {_simplify_name(_title(path)): path for path in reversed(paths)}
     files.update({_simplify_name(path.stem): path for path in reversed(paths)})
+    files.pop("", None)  # From files without a title
     return files
 
 
@@ -436,8 +437,7 @@ def read_AVL(
             lower = np.stack([x, camber - half_thickness], axis=1)
             airfoil = Airfoil(
                 f"{airfoil.name}, x/c = {x_min:g} to {x_max:g}",
-                # With a point in front of the blunt nose, so that it is the leading edge
-                np.concatenate([upper[::-1], [[-1e-3, camber[0]]], lower]),
+                np.concatenate([upper[::-1], lower[1:]]),
             )
         return airfoil
 
@@ -1106,23 +1106,57 @@ def _build_XFLR5_wing(
     def get(tag: str, default: float = 0.0) -> np.ndarray:
         return np.concatenate([s.get_numbers(tag, [default], notes) for s in sections])
 
+    ### Leave out the sections that XFLR5 does not use, as it skips panels that are shorter than 0.1 mm. If the
+    ### sections on both sides of such a panel differ, the wing has a step there.
+    lengths = np.abs(np.diff(get("y_position") * unit))
+    is_panel = [False, *(lengths >= 1e-4), False]  # Before and after each section
+
+    def shape(section: _Element) -> list:
+        numbers = [section.get(tag) for tag in ("chord", "xoffset", "twist")]
+        return [_read_numbers(number, 1) for number in numbers] + [
+            section.get(f"{side}_side_foilname") for side in ("left", "right")
+        ]
+
+    used, is_step = [], []  # `is_step` tells whether there is one after each section
+    for i, section in enumerate(sections):
+        if not is_panel[i] and not is_panel[i + 1]:
+            notes.add(section.line, "like XFLR5, ignores this section without a span.")
+            continue
+        if used and is_step[-1] and shape(section) == shape(used[-1]):
+            used.pop()
+            is_step.pop()
+        used.append(section)
+        is_step.append(not is_panel[i + 1])
+    sections = used
+    if not sections:
+        raise notes.error(element.line, f"the wing '{name}' has no span.")
+
     ### Lay out the right half as if it was a wing: the sections are flat panels, turned by their dihedral
     y = get("y_position") * unit  # Along the wing, not along the y-axis
+    lengths = np.where(is_step[:-1], 0, np.diff(y))
     chords = get("chord", 1.0) * unit
     dihedrals = get("dihedral")[:-1]
     quarter_chords = np.stack(
         [
             get("xoffset") * unit + chords / 4,
-            y[0] + np.concatenate([[0], np.cumsum(np.diff(y) * np.cosd(dihedrals))]),
-            np.concatenate([[0], np.cumsum(np.diff(y) * np.sind(dihedrals))]),
+            y[0] + np.concatenate([[0], np.cumsum(lengths * np.cosd(dihedrals))]),
+            np.concatenate([[0], np.cumsum(lengths * np.sind(dihedrals))]),
         ],
         axis=1,
     )
 
     ### The directions of the chords: turned by the twist, about an axis that is perpendicular to the mean
-    ### normal vector of the neighboring sections
-    normals = np.stack([0 * dihedrals, -np.sind(dihedrals), np.cosd(dihedrals)], axis=1)
-    normals = np.concatenate([normals[:1], normals[:-1] + normals[1:], normals[-1:]])
+    ### normal vector of the neighboring panels. At the root, it always is the y-axis.
+    panel_normals = [
+        None if step else np.array([0, -np.sind(dihedral), np.cosd(dihedral)])
+        for step, dihedral in zip(is_step, dihedrals)
+    ]
+    normals = [np.array([0.0, 0.0, 1.0])]
+    for i in range(1, len(sections)):
+        before = [normal for normal in panel_normals[:i] if normal is not None][-1:]
+        after = [normal for normal in panel_normals[i:] if normal is not None][:1]
+        normals.append(sum(before + after))
+    normals = np.stack(normals)
     normals = normals / np.linalg.norm(normals, axis=1)[:, None]
     twists = get("twist")[:, None]
     chord_directions = (
@@ -1195,13 +1229,25 @@ def _build_XFLR5_wing(
             if abs(skew) > 0.1:
                 notes.add(
                     section.line,
-                    f"the tilt of the wing '{wing_name}' turns this chord line by {abs(skew):.1f} degrees "
-                    "towards its span, where it has dihedral. That is left out.",
+                    f"the twist and tilt of '{wing_name}' turn this chord line by {abs(skew):.1f} degrees "
+                    "towards the span, as the wing has dihedral here. That is left out.",
                 )
             xsec.xyz_le = xsec.xyz_le - xsec.chord / 4 * (
                 np.cosd(xsec.twist) * np.array([1, 0, 0])
                 - np.sind(xsec.twist) * z_local
             )
+
+        ### At a step, XFLR5 puts the leading edges at the same y and z
+        for i in range(1, len(xsecs)):
+            if is_step[i - 1]:
+                gap = (xsecs[i - 1].xyz_le - xsecs[i].xyz_le) * np.array([0, 1, 1])
+                for xsec in xsecs[i:]:
+                    xsec.xyz_le = xsec.xyz_le + gap
+                if tilt != 0:
+                    notes.add(
+                        sections[i].line,
+                        f"the tilt of '{wing_name}' is left out in the height of the step here.",
+                    )
         wings.append(wing)
     return wings
 

@@ -1514,31 +1514,50 @@ class Airplane(AeroSandboxObject):
 
             sections = ET.SubElement(wingxml, "Sections")
 
+            lengths, dihedrals = [], []
+            for i in range(len(wing.xsecs) - 1):
+                if wing._section_has_span(i):
+                    _, dy, dz = quarter_chords[i + 1] - quarter_chords[i]
+                else:  # A step; XFLR5 puts the leading edges on both sides at the same y and z
+                    dy, dz = 0.0, 0.0
+                lengths.append((dy**2 + dz**2) ** 0.5)
+                if is_double_fin:  # Positive dihedral leans the fins inboard
+                    dihedrals.append(np.arctan2d(-dy, dz))
+                elif is_fin:  # Positive dihedral leans the fin to the right
+                    dihedrals.append(np.arctan2d(dy, dz))
+                else:
+                    dihedrals.append(np.arctan2d(dz, dy))
+            lengths.append(0.0)
+            dihedrals.append(0.0)
+
+            # XFLR5 twists the root about the y-axis (about the z-axis for fins), also if there is dihedral.
+            # So, it needs more twist there for the same incidence of the first panel.
+            twists = [xsec.twist for xsec in wing.xsecs]
+            i_root = next(i for i in range(len(lengths)) if wing._section_has_span(i))
+            twists[i_root] = np.arctan2d(
+                np.tand(twists[i_root]) / np.cosd(dihedrals[i_root]), 1
+            )
+            sideways = abs(twists[i_root] * np.sind(dihedrals[i_root]))
+            if sideways > 1:
+                import warnings
+
+                warnings.warn(
+                    f"XFLR5 cannot twist the root of the wing '{wing.name}' about its span, as the wing has\n"
+                    "dihedral there. In XFLR5, the first panel has the same incidence, but the chord line of the\n"
+                    f"root also points {sideways:.1f} degrees sideways.",
+                    stacklevel=2,
+                )
+
             for i, xsec in enumerate(wing.xsecs):
                 sect = ET.SubElement(sections, "Section")
-
-                if i == len(wing.xsecs) - 1:
-                    length = 0.0
-                    dihedral = 0.0
-                else:
-                    _, dy, dz = quarter_chords[i + 1] - quarter_chords[i]
-                    length = (dy**2 + dz**2) ** 0.5
-                    if is_double_fin:  # Positive dihedral leans the fins inboard
-                        dihedral = np.arctan2d(-dy, dz)
-                    elif is_fin:  # Positive dihedral leans the fin to the right
-                        dihedral = np.arctan2d(dy, dz)
-                    else:
-                        dihedral = np.arctan2d(dz, dy)
 
                 for k, v in {
                     "y_position": y_position,
                     "Chord": xsec.chord,
                     "xOffset": x_offsets[i] - x_offsets[0],
-                    "Dihedral": dihedral,
+                    "Dihedral": dihedrals[i],
                     # The upper side of a single fin is on the right in XFLR5, and on the left here
-                    "Twist": -xsec.twist
-                    if is_fin and not is_double_fin
-                    else xsec.twist,
+                    "Twist": -twists[i] if is_fin and not is_double_fin else twists[i],
                     "Left_Side_FoilName": xsec.airfoil.name,
                     "Right_Side_FoilName": xsec.airfoil.name,
                     "x_number_of_panels": 8,
@@ -1548,7 +1567,7 @@ class Airplane(AeroSandboxObject):
                     subelement.text = str(v)
 
                 # XFLR5 measures y_position along the wing, not along the y-axis
-                y_position = y_position + length
+                y_position = y_position + lengths[i]
 
         ### Indents the XML file properly
         def indent(elem, level=0):

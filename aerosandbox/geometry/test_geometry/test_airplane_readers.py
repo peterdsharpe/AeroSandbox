@@ -68,7 +68,7 @@ def glider() -> asb.Airplane:
         airplane = asb.Airplane.from_XFLR5(samples / "glider.xml")
     (message,) = (str(warning.message) for warning in record)
     assert "Line 20: the frames of the body 'Pod'" in message
-    assert "Lines 138, 147: the tilt of the wing 'Fins'" in message
+    assert "Lines 138, 147: the twist and tilt of 'Fins' turn" in message
     return airplane
 
 
@@ -445,7 +445,9 @@ def test_XFLR5_wing(glider):
     ]  # The main wing comes first, though it is not the first in the file
     assert wing.name == "Wing" and wing.symmetric
     assert np.allclose([xsec.chord for xsec in wing.xsecs], [0.2, 0.18, 0.11])
-    assert np.allclose([xsec.twist for xsec in wing.xsecs], [2, 1, -1])
+    # At the root, the axis of the twist is the y-axis, whatever the dihedral
+    root_twist = np.arctan2d(np.sind(2) * np.cosd(3), np.cosd(2))
+    assert np.allclose([xsec.twist for xsec in wing.xsecs], [root_twist, 1, -1])
     # The names are not those of the files; the second one is the title in "trainer foil.dat"
     assert [x.airfoil.name for x in wing.xsecs] == ["Clark Y"] * 2 + [
         "Trainer Foil 10%"
@@ -595,26 +597,143 @@ def test_XFLR5_bad_files(tmp_path):
             asb.Airplane.from_XFLR5(path, airfoils={"": asb.Airfoil("naca0012")})
 
 
-@pytest.mark.filterwarnings("ignore:No wings were specified")
-def test_XFLR5_round_trip(tmp_path):
-    airfoil = asb.Airfoil("naca2412")
-    wing = asb.Wing(
-        name="Wing",
-        symmetric=True,
-        xsecs=[
-            asb.WingXSec([0.1, 0, 0.2], 1, airfoil=airfoil),
-            asb.WingXSec([0.3, 2, 0.2], 0.6, airfoil=airfoil),
-        ],
+def write_XFLR5_wing(path: Path, sections: list[tuple], tilt: float = 0) -> None:
+    """Write a main wing; `sections` has y_position, chord, xOffset, dihedral, and twist of each."""
+    tags = ("y_position", "Chord", "xOffset", "Dihedral", "Twist")
+    text = "\n".join(
+        "<Section>"
+        + "".join(f"<{tag}>{x}</{tag}>" for tag, x in zip(tags, section, strict=True))
+        + "<Left_Side_FoilName>naca0010</Left_Side_FoilName>"
+        + "<Right_Side_FoilName>naca0010</Right_Side_FoilName></Section>"
+        for section in sections
     )
+    path.write_text(
+        f"<explane><Plane><wing><Name>Wing</Name><Type>MAINWING</Type><Tilt_angle>{tilt}</Tilt_angle>"
+        f"<Sections>\n{text}</Sections></wing></Plane></explane>"
+    )
+
+
+def test_XFLR5_root_twist_with_dihedral(tmp_path):
+    """
+    XFLR5 twists the root about the y-axis, whatever the dihedral (`VNSide[0]` in
+    `Wing::createSurfaces()`). In a V-tail, this gives less incidence, and turns the root chord sideways.
+    """
+    path = tmp_path / "wing.xml"
+    write_XFLR5_wing(path, [(0, 0.2, 0, 37, -4), (0.4, 0.1, 0.02, 0, -4)])
+    with pytest.warns(
+        UserWarning, match=r"Line 2: the twist .* by 2\.4 degrees towards"
+    ):
+        wing = asb.Airplane.from_XFLR5(path).wings[0]
+    incidence = -np.arctan2d(np.sind(4) * np.cosd(37), np.cosd(4))
+    assert np.allclose([xsec.twist for xsec in wing.xsecs], [incidence, -4])
+
+
+def test_XFLR5_step(tmp_path):
+    """
+    XFLR5 skips panels that are shorter than 0.1 mm. Two different sections there are a step in the wing,
+    with the leading edges at the same y and z; two equal ones are the same as one.
+    """
+    path = tmp_path / "wing.xml"
+    root, inner, tip = (0, 0.2, 0, 3, 0), (0.5, 0.2, 0, 45, 0), (1, 0.1, 0.1, 0, 2)
+    outer = (0.50005, 0.15, 0.05, 30, 2)
+
+    write_XFLR5_wing(path, [root, inner, outer, tip])
+    airplane = asb.Airplane.from_XFLR5(path)
+    xsecs = airplane.wings[0].xsecs
+    assert np.allclose([xsec.chord for xsec in xsecs], [0.2, 0.2, 0.15, 0.1])
+    assert np.allclose([xsec.twist for xsec in xsecs], [0, 0, 2, 2], atol=1e-6)
+    y, z = 0.5 * np.cosd(3), 0.5 * np.sind(3)
+    assert np.allclose(xsecs[1].xyz_le, [0, y, z])
+    assert np.allclose(xsecs[2].xyz_le, [0.05, y, z], atol=1e-4)
+    assert np.allclose(xsecs[1].xyz_le[1:], xsecs[2].xyz_le[1:], rtol=0, atol=1e-12)
+
+    def CL(airplane, analysis):
+        op_point = asb.OperatingPoint(velocity=10, alpha=4)
+        return analysis(airplane, op_point).run()["CL"]
+
+    stepped = CL(airplane, asb.VortexLatticeMethod)
+    assert np.isclose(stepped, CL(airplane, asb.AeroBuildup), rtol=0.15)
+
+    # Without the step
+    write_XFLR5_wing(path, [root, outer, tip])
+    smooth = asb.Airplane.from_XFLR5(path)
+    assert np.isclose(stepped, CL(smooth, asb.VortexLatticeMethod), rtol=0.15)
+    write_XFLR5_wing(path, [root, (0.5, *outer[1:3], 45, 2), outer, tip])
+    same = asb.Airplane.from_XFLR5(path)
+    assert np.allclose(corners(same.wings[0]), corners(smooth.wings[0]), atol=1e-4)
+
+
+def test_XFLR5_unused_sections(tmp_path):
+    """A section at the tip without a span does nothing, and a wing without any span is an error."""
+    path = tmp_path / "wing.xml"
+    root, tip = (0, 0.2, 0, 3, 0), (0.5, 0.2, 0, 0, 0)
+    write_XFLR5_wing(path, [root, tip, (0.5, 0.1, 0, 0, 0)])
+    with pytest.warns(UserWarning, match="Line 4: like XFLR5, ignores this section"):
+        assert len(asb.Airplane.from_XFLR5(path).wings[0].xsecs) == 2
+
+    write_XFLR5_wing(path, [root, root])
+    with pytest.raises(ValueError, match="line 1: the wing 'Wing' has no span"):
+        asb.Airplane.from_XFLR5(path)
+
+
+def test_XFLR5_airfoil_without_a_name(tmp_path):
+    """It does not get the airfoil in a file without a title."""
+    path = tmp_path / "wing.xml"
+    write_XFLR5_wing(path, [(0, 1, 0, 0, 0), (1, 1, 0, 0, 0)])
+    path.write_text(path.read_text().replace("naca0010", ""))
+    (tmp_path / "foil.dat").write_text("\n1 0\n0.5 0.1\n0 0\n0.5 -0.1\n1 0\n")
+    with pytest.raises(ValueError, match=r"'' \(line 2\)"):
+        asb.Airplane.from_XFLR5(path)
+
+
+def test_XFLR5_round_trip(tmp_path):
+    """
+    A tapered wing with dihedral, twist, and a step, a V-tail, and a leaning fin come back as they were.
+    """
+    airfoil = asb.Airfoil("naca2412")
+
+    def make_wing(name, *xsecs, symmetric=True):
+        xsecs = [asb.WingXSec(*xsec, airfoil=airfoil) for xsec in xsecs]
+        return asb.Wing(name=name, xsecs=xsecs, symmetric=symmetric)
+
+    wings = [
+        make_wing(
+            "Wing",
+            ([0, 0.1, 0.2], 1, 3),
+            ([0.1, 2, 0.4], 0.8, 1),
+            ([0.2, 2, 0.4], 0.6, 0),
+            ([0.5, 3, 0.8], 0.4, -2),
+        ),
+        make_wing("V-tail", ([4, 0, 0.2], 0.5, -4), ([4.2, 0.8, 0.8], 0.3, -4)),
+        # XFLR5 puts the quarter-chord point of the root of a single fin at y = 0, so that has no twist
+        make_wing(
+            "Fin", ([3, 0, 0], 0.5, 0), ([3.1, 0.1, -0.5], 0.3, 2), symmetric=False
+        ),
+    ]
     mass_props = asb.MassProperties(3, 0.3, 0, 0.05, 2, 4, 5, Ixz=0.2)
     path = tmp_path / "airplane.xml"
-    asb.Airplane(name="Round trip", wings=[wing]).export_XFLR5_xml(
-        path, mass_props=mass_props
-    )
-    result = asb.Airplane.from_XFLR5(path)
-    assert (result.name, result.wings[0].name) == ("Round trip", "Wing")
-    assert np.allclose(corners(result.wings[0]), corners(wing))
+    with pytest.warns(UserWarning, match="cannot twist the root of the wing 'V-tail'"):
+        asb.Airplane(name="Round trip", wings=wings).export_XFLR5_xml(
+            path,
+            mass_props=mass_props,
+            mainwing=wings[0],
+            elevator=wings[1],
+            fin=wings[2],
+        )
+    with pytest.warns(UserWarning, match="turn this chord line"):
+        result = asb.Airplane.from_XFLR5(path)
+    assert result.name == "Round trip"
     assert np.allclose(result.xyz_ref, mass_props.xyz_cg, atol=1e-6)
+    for old, new in zip(wings, result.wings, strict=True):
+        assert (new.name, new.symmetric) == (old.name, old.symmetric)
+        # AeroSandbox twists about the leading edge and XFLR5 about the quarter chord, which changes the
+        # local dihedral slightly
+        assert np.allclose(corners(new), corners(old), atol=1e-3)
+        assert np.allclose(
+            [xsec.twist for xsec in new.xsecs],
+            [xsec.twist for xsec in old.xsecs],
+            atol=0.02,
+        )
     assert asb.MassProperties.from_XFLR5(path).allclose(mass_props, atol=1e-5)
 
 
