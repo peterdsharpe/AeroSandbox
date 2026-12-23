@@ -1376,6 +1376,12 @@ class Opti(cas.Opti):
             * "cubic" or "cubic spline" - a method based on a cubic fit over each interval
               plus its two neighboring points
 
+            * "hermite simpson" - fourth-order-accurate Hermite-Simpson collocation, which
+              gives smooth trajectories the same accuracy with far fewer points. Needs an
+              odd number of points, since each group of three points shares one parabola.
+              Integrate the objective with the same method, using
+              `np.integrate_discrete_intervals()`.
+
             See `aerosandbox.numpy.integrate_discrete_intervals()` for the authoritative
             list of supported methods.
         explicit : bool
@@ -1514,6 +1520,12 @@ class Opti(cas.Opti):
 
             * "cubic" or "cubic spline" - a method based on a cubic fit over each interval
               plus its two neighboring points
+
+            * "hermite simpson" - fourth-order-accurate Hermite-Simpson collocation, which
+              gives smooth trajectories the same accuracy with far fewer points. Needs an
+              odd number of points, since each group of three points shares one parabola.
+              Integrate the objective with the same method, using
+              `np.integrate_discrete_intervals()`.
 
             See `aerosandbox.numpy.integrate_discrete_intervals()` for the authoritative
             list of supported methods.

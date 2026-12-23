@@ -36,6 +36,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
 
+- New collocation method for trajectories, `method="hermite_simpson"`, in `Opti.constrain_derivative()`, `Opti.derivative_of()`, `dyn.constrain_derivatives()`, and `np.integrate_discrete_intervals()`. It is fourth-order accurate, so smooth trajectories need far fewer points: on a standard test problem with 161 points, its error in the objective is 1,600 times smaller than that of the default trapezoidal method. It needs an odd number of points.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

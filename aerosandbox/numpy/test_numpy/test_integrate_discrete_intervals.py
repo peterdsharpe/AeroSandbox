@@ -3,6 +3,7 @@ from aerosandbox.numpy.integrate_discrete import (
     integrate_discrete_intervals,
     integrate_discrete_squared_curvature,
 )
+import casadi as cas
 import pytest
 
 
@@ -94,6 +95,40 @@ def test_cubic_method_cubic_polynomial():
     ### Exact integral: [x^4/4 + 2x^3/3 + 3x^2/2 + x] from 0 to 5
     expected = 5**4 / 4 + 2 * 5**3 / 3 + 3 * 5**2 / 2 + 5
     assert np.isclose(integral, expected, rtol=1e-6)
+
+
+def test_hermite_simpson_exactness():
+    """Each interval should be exact for parabolas on any spacing, and each pair of
+    intervals (i.e., Simpson's rule) exact for cubics if its middle point is centered."""
+    x = np.array([0, 1, 3, 4, 4.5, 6, 7])
+    result = integrate_discrete_intervals(x**2, x, method="hermite_simpson")
+    assert np.allclose(result, np.diff(x**3 / 3))
+
+    x = np.array([0, 1, 2, 4, 6, 7, 8])
+    result = integrate_discrete_intervals(x**3, x, method="hermite_simpson")
+    assert np.allclose(result[::2] + result[1::2], np.diff(x[::2] ** 4 / 4))
+
+
+def test_hermite_simpson_symbolic_matches_numpy():
+    x = np.linspace(0, 3, 9) ** 1.2
+    f = np.exp(x)
+    x_sym, f_sym = cas.MX.sym("x", 9), cas.MX.sym("f", 9)
+
+    for f_in, x_in in [(f_sym, x_sym), (f_sym, x), (f, x_sym)]:
+        result = cas.Function(
+            "integrals",
+            [f_sym, x_sym],
+            [integrate_discrete_intervals(f_in, x_in, method="hermite_simpson")],
+        )(f, x)
+        expected = integrate_discrete_intervals(f, x, method="hermite_simpson")
+        assert np.allclose(result.full().flatten(), expected)
+
+
+@pytest.mark.parametrize("n_points", [1, 2, 10])
+def test_hermite_simpson_needs_odd_number_of_points(n_points):
+    x = np.linspace(0, 1, n_points)
+    with pytest.raises(ValueError, match="odd number of points"):
+        integrate_discrete_intervals(x, x, method="hermite_simpson")
 
 
 def test_nonuniform_spacing():
@@ -278,7 +313,10 @@ def test_invalid_method_endpoints_raises_error():
 
     with pytest.raises(ValueError):
         integrate_discrete_intervals(
-            f, x, method="cubic", method_endpoints="invalid_endpoint_method"  # type: ignore[arg-type]
+            f,
+            x,
+            method="cubic",
+            method_endpoints="invalid_endpoint_method",  # type: ignore[arg-type]
         )
 
 
