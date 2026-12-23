@@ -350,6 +350,27 @@ def _make_airplane():
     )
 
 
+def _make_propeller():
+    airfoil = asb.Airfoil("naca4412")
+    return asb.Propeller(
+        xsecs=[
+            asb.PropellerXSec(radius=r, chord=0.02, twist=t, airfoil=airfoil)
+            for r, t in ((0.02, 40), (0.12, 10))
+        ]
+    )
+
+
+def _run_propeller():
+    analysis = asb.BladeElementMomentum(
+        _make_propeller(),
+        asb.OperatingPoint(velocity=np.linspace(0, 12, 3)),
+        rpm=6000,
+        radial_resolution=5,
+    )
+    analysis.results = analysis.run()
+    return analysis
+
+
 def _run(analysis_class, op_point=None, **kwargs):
     """
     Return an analysis that has its own results as an attribute.
@@ -401,6 +422,7 @@ _EXAMPLES = {
     ),
     "Airplane": _make_airplane,
     "Atmosphere": lambda: asb.Atmosphere(altitude=np.linspace(0, 1e4, 3)),
+    "BladeElementMomentum": _run_propeller,
     "ControlSurface": lambda: asb.ControlSurface(deflection=5),
     **{
         name: functools.partial(_solve_dynamics, getattr(asb, name))
@@ -427,6 +449,8 @@ _EXAMPLES = {
         "isentropic", new_pressure=2e5
     ),
     "Polygon": lambda: _get_class("Polygon")([[0, 0], [1, 0], [0, 1]]),
+    "Propeller": _make_propeller,
+    "PropellerXSec": lambda: _make_propeller().xsecs[0],
     "Propulsor": lambda: asb.Propulsor(radius=2),
     "TransverseGustPitchControl": lambda: _get_class("TransverseGustPitchControl")(
         reduced_time=np.linspace(0, 10, 20), gust_profile=np.ones(20), velocity=1
@@ -437,6 +461,7 @@ _EXAMPLES = {
         diameter_function=0.1,
         wall_thickness_function=0.01,
         bending_distributed_force_function=1.0,
+        bending_point_forces={0.5: 1.0},
         points_per_point_load=5,
     ),
     "UnstructuredInterpolatedModel": lambda: asb.UnstructuredInterpolatedModel(
