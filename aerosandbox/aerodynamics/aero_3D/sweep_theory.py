@@ -11,6 +11,24 @@ def _wide(array):
     return np.reshape(array, (1, -1))
 
 
+def _get_offsets_and_squared_distances(
+    points: np.ndarray, vortex_centers: np.ndarray, chord_directions: np.ndarray
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """
+    Find where M points (columns) lie, seen from the centers of N bound vortices (rows).
+
+    Returns the x, y and z components of the offsets [m], and the squares of the distances
+    perpendicular to the chord at the vortex center [m^2]. All are NxM.
+    """
+    offsets = [
+        np.add(_wide(points[:, i]), -_tall(vortex_centers[:, i])) for i in range(3)
+    ]
+    offsets_along_chord = sum(
+        offsets[i] * _tall(chord_directions[:, i]) for i in range(3)
+    )
+    return offsets, sum(offset**2 for offset in offsets) - offsets_along_chord**2
+
+
 def _compute_forward_directions(
     normal_directions: np.ndarray,
     chord_vectors: np.ndarray,
@@ -60,12 +78,9 @@ def _compute_forward_directions(
     leg_y = np.sum(vortex_bound_leg * span_directions, axis=1)
 
     ### Find the distances between all strips (rows: where it is felt, columns: where it is swept)
-    offsets = [
-        np.add(_wide(vortex_centers[:, i]), -_tall(vortex_centers[:, i]))
-        for i in range(3)
-    ]
-    offset_x = sum(offsets[i] * _tall(chord_directions[:, i]) for i in range(3))
-    squared_distances = sum(offset**2 for offset in offsets) - offset_x**2
+    _, squared_distances = _get_offsets_and_squared_distances(
+        vortex_centers, vortex_centers, chord_directions
+    )
 
     ### Average the slope of the lifting line
     # A strip that is wide compared to the chord counts as a Gaussian with the same variance.
@@ -82,6 +97,64 @@ def _compute_forward_directions(
         span_directions * _tall(tan_sweeps) - chord_directions
     ) * _tall(cos_sweeps)
     return forward_directions, cos_sweeps
+
+
+def _straighten_lifting_line(
+    vortex_vertices: np.ndarray,
+    forward_directions: np.ndarray,
+    cos_sweeps: np.ndarray,
+    chord_vectors: np.ndarray,
+    vortex_centers: np.ndarray,
+    wing_indices: np.ndarray,
+) -> list[np.ndarray]:
+    """
+    Compute the shape of the lifting line, as each strip of a wing sees it.
+
+    The velocity that a bent vortex line induces on itself is infinite. On a mesh, it grows as the
+    strips near the bend get narrower, so that the lift of a swept wing would not converge. But a
+    real wing spreads its vorticity over the chord. So near each strip, within about half of its
+    chord, the lifting line is made straight here, along the direction that the strip feels (see
+    `_compute_forward_directions()`). For this, its vertices are shifted along the chord. A straight
+    lifting line does not change.
+
+    J. Reid and D. Hunsaker, "General Approach to Lifting-Line Theory, Applied to Wings with Sweep",
+    Journal of Aircraft, 2021, also remove the curvature of the lifting line at each control point,
+    but in addition they make the trailing vortices leave it at right angles, which is not done here.
+    So some dependence on the mesh remains where the lift changes along a swept span.
+
+    Parameters
+    ----------
+    vortex_vertices : np.ndarray
+        The ends of the N bound vortices on one side, in geometry axes [m]. Nx3.
+    forward_directions, cos_sweeps : np.ndarray
+        The results of `_compute_forward_directions()`.
+    chord_vectors, vortex_centers, wing_indices : np.ndarray
+        As in `_compute_forward_directions()`.
+
+    Returns
+    -------
+    list[np.ndarray]
+        The x, y and z coordinates of the vertices [m]. These are NxN: each row has the vertices as
+        the strip of this row sees them.
+    """
+    chords = np.linalg.norm(chord_vectors, axis=1)
+    chord_directions = chord_vectors / _tall(chords)
+    offsets, squared_distances = _get_offsets_and_squared_distances(
+        vortex_vertices, vortex_centers, chord_directions
+    )
+    weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
+        -np.pi * squared_distances / _tall(chords**2 / 4)
+    )
+    # The distances along the chord to the straight line
+    shifts = (
+        weights
+        * sum(offsets[i] * _tall(forward_directions[:, i]) for i in range(3))
+        / _tall(cos_sweeps)
+    )
+    return [
+        np.add(_wide(vortex_vertices[:, i]), shifts * _tall(chord_directions[:, i]))
+        for i in range(3)
+    ]
 
 
 def _get_swept_section_aerodynamics(

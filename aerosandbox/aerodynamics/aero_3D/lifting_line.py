@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_swept_section_aerodynamics,
+    _straighten_lifting_line,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -61,12 +62,15 @@ class LiftingLine(ExplicitAnalysis):
     The sections of a swept wing follow simple sweep theory, and feel the sweep averaged over half a
     chord. This also works for steps in chord and strakes. Limits:
 
-    * With up to 60 degrees of sweep, the lift is within 10% of that of `VortexLatticeMethod`. With
-      75 degrees, it is up to 25% too high.
-    * On strakes and delta wings, the lift is up to 10% too low, and gets lower with a finer mesh. The
-      lift of the vortices over a sharp, highly swept leading edge is not included.
+    * With up to 60 degrees of sweep, the lift is within 10% of that of `VortexLatticeMethod`, also for
+      strakes and delta wings. With 75 degrees, it is up to 25% too high. The lift of the vortices over
+      a sharp, highly swept leading edge is not included.
+    * With 16 instead of 4 strips per section, the lift of a wing that is swept back falls by 3 to 6%,
+      but that of a wing with 30 degrees of forward sweep by 7%, and it keeps falling. The lift of
+      delta wings rises by up to 12%.
     * At a rounded wing tip, keep the quarter-chord line straight. If the tip curves back, such as with
-      a straight trailing edge, the solution there does not converge, and the drag is too high.
+      a straight trailing edge, the solution there does not converge. The lift of the wing can then be
+      off by 50%, and its drag by a factor of 5.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -844,17 +848,28 @@ class LiftingLine(ExplicitAnalysis):
         if self.verbose:
             print("Calculating the collocation influence matrix...")
 
+        left_vertices_seen, right_vertices_seen = [
+            _straighten_lifting_line(
+                vortex_vertices=vertices,
+                forward_directions=local_forward_direction,
+                cos_sweeps=cos_sweeps,
+                chord_vectors=chord_vectors,
+                vortex_centers=vortex_centers,
+                wing_indices=wing_indices,
+            )
+            for vertices in (left_vortex_vertices, right_vortex_vertices)
+        ]
         u_centers_unit, v_centers_unit, w_centers_unit = (
             calculate_induced_velocity_horseshoe(
                 x_field=tall(vortex_centers[:, 0]),
                 y_field=tall(vortex_centers[:, 1]),
                 z_field=tall(vortex_centers[:, 2]),
-                x_left=wide(left_vortex_vertices[:, 0]),
-                y_left=wide(left_vortex_vertices[:, 1]),
-                z_left=wide(left_vortex_vertices[:, 2]),
-                x_right=wide(right_vortex_vertices[:, 0]),
-                y_right=wide(right_vortex_vertices[:, 1]),
-                z_right=wide(right_vortex_vertices[:, 2]),
+                x_left=left_vertices_seen[0],
+                y_left=left_vertices_seen[1],
+                z_left=left_vertices_seen[2],
+                x_right=right_vertices_seen[0],
+                y_right=right_vertices_seen[1],
+                z_right=right_vertices_seen[2],
                 trailing_vortex_direction=(
                     steady_freestream_direction
                     if self.align_trailing_vortices_with_wind

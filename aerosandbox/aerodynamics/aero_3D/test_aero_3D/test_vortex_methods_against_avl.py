@@ -154,6 +154,30 @@ def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisCla
         assert aero[key] == pytest.approx(value, rel=0.13)
 
 
+@pytest.mark.parametrize("spanwise_resolution", [4, 16])
+def test_swept_wing_in_lifting_line_on_any_mesh(spanwise_resolution):
+    """
+    A wing with a taper ratio of 0.4 and 35 degrees of sweep, from an AVL run with a lattice of 8 x 14
+    panels per side. With a lifting line that bends at the root, `CL` falls from 0.385 with 4
+    strips per side to 0.343 with 16. It is now 0.385 and 0.374.
+    """
+    aero = asb.LiftingLine(
+        airplane=asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1.5, 0),
+                    ([4 * np.tand(35) + 0.225, 4, 0], 0.6, 0),
+                    airfoil=asb.Airfoil("naca0012"),
+                )
+            ],
+            xyz_ref=[0.25, 0, 0],
+        ),
+        op_point=asb.OperatingPoint(velocity=60, alpha=5),
+        spanwise_resolution=spanwise_resolution,
+    ).run()
+    assert aero["CL"] == pytest.approx(0.370, rel=0.045)
+
+
 @pytest.mark.parametrize(
     "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
 )
