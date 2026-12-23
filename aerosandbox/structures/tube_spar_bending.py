@@ -100,7 +100,9 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             dictionary; syntax is {location: force}, with the location y in meters and the force in
             Newtons. Forces have the same direction as `bending_distributed_force_function`: if that
             is an upward lift, then a weight is a negative force. Both the locations and the forces
-            can be optimization variables. For example, two weights:
+            can be optimization variables. If a location or the length of the spar is one, constrain
+            the location to 0 to `length`: a load beyond the tip acts as if it were at the tip. For
+            example, two weights:
 
             >>> bending_point_forces={1.5: -20 * 9.81, 3: -5 * 9.81}
         bending_distributed_force_function : float | Callable[[np.ndarray], np.ndarray]
@@ -138,9 +140,9 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
               the length of the spar. This function should be vectorized (e.g., a vector input of
               y values produces a vector output).
         EI_guess : float | None
-            Provides an initial guess for the bending stiffness EI, which is used in problems
-            where spar diameter and thickness is not known at the outset. If not provided, a
-            heuristic will be used to calculate this.
+            Provides an initial guess for the bending stiffness EI [N*m^2], which is used to scale the
+            optimization variables. If not provided, this is the stiffness for which the load bends
+            the tip by about 10% of the length.
         assume_thin_tube : bool
             Makes assumptions that are applicable in the limit of a thin-walled
             (wall_thickness << diameter) tube. This greatly increases numerical stability.
@@ -205,35 +207,6 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             return float(self.opti.debug.value(x, self.opti.initial()))
 
         length_scale = initial_guess_of(length)
-
-        if EI_guess is None and diameter_function is not None:
-            try:
-                diameter_guess = float(diameter_function)
-            except (TypeError, RuntimeError):
-                diameter_guess = 1
-
-            try:
-                wall_thickness_guess = float(wall_thickness_function)
-            except (TypeError, RuntimeError):
-                wall_thickness_guess = 0.01
-
-            try:
-                E_guess = float(elastic_modulus_function)
-            except (TypeError, RuntimeError):
-                E_guess = 175e9
-
-            if assume_thin_tube:
-                I_guess = np.pi / 8 * diameter_guess**3 * wall_thickness_guess
-            else:
-                I_guess = (
-                    np.pi
-                    / 64
-                    * (
-                        (diameter_guess + wall_thickness_guess) ** 4
-                        - (diameter_guess - wall_thickness_guess) ** 4
-                    )
-                )
-            EI_guess = E_guess * I_guess
 
         self.assume_thin_tube = assume_thin_tube
 
@@ -313,7 +286,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         if force_scale == 0:  # E.g., the default no-load case
             force_scale = 1.0
 
-        if EI_guess is None:  # The diameter is unknown.
+        if EI_guess is None:
             # The stiffness for which a uniform load bends the tip by 10% of the length: F * L^3 / (8 * EI)
             EI_guess = force_scale * length_scale**2 / (8 * 0.1)
 

@@ -303,6 +303,39 @@ def test_free_diameter_and_thickness(length, load, max_stress, min_thickness):
     assert np.pi / 8 * D**3 * min_thickness == pytest.approx(I_required, rel=5e-3)
 
 
+@pytest.mark.parametrize("tapered", [False, True])
+def test_size_of_diameter_variable(tapered):
+    """
+    Spars of 0.3 to 30 m, sized by stress. Those under 1 m often failed to solve, since the scale of
+    the variables assumed a diameter of 1 m whenever the diameter was not a number.
+
+    At the root, stress = M * (D + t) / 2 / (pi / 8 * D^3 * t), with M = q * L^2 / 2 and t = D / 40.
+    """
+    for length, load in [(0.3, 5), (0.5, 100), (0.8, 2), (3, 50), (30, 300)]:
+        opti = asb.Opti()
+        D = opti.variable(init_guess=length / 30, lower_bound=length / 500)
+
+        def diameter(y, D=D, length=length):
+            return D * (1 - 0.3 * y / length)
+
+        beam = make_beam(
+            opti,
+            length=length,
+            diameter_function=diameter if tapered else D,
+            wall_thickness_function=(lambda y: diameter(y) / 40) if tapered else D / 40,
+            bending_distributed_force_function=load,
+            points_per_point_load=40,
+        )
+        opti.subject_to(beam.stress_axial / 300e6 <= 1)
+        opti.minimize(D / length * 30)
+        D = opti.solve(verbose=False)(D)
+
+        expected = (
+            load * length**2 / 2 * (1 + 1 / 40) / 2 / (np.pi / 8 / 40) / 300e6
+        ) ** (1 / 3)
+        assert D == pytest.approx(expected, rel=1e-3)
+
+
 def test_load_as_parameter():
     opti = asb.Opti()
     q = opti.parameter(100)

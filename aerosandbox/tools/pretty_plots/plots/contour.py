@@ -183,9 +183,9 @@ def contour(
             # default LogLocator in both cases.
             locator = mpl.ticker.LogLocator()
         else:
-            divisions_per_decade = np.ceil(default_levels / np.log10(Z_ratio)).astype(
-                int
-            )
+            divisions_per_decade = np.ceil(
+                default_levels / np.log10(Z_ratio)
+            ).astype(int)
             locator = mpl.ticker.LogLocator(
                 subs=np.geomspace(1, 10, divisions_per_decade + 1)[:-1]
             )

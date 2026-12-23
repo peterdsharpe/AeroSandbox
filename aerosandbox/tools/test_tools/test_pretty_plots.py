@@ -76,7 +76,9 @@ def test_plot_smooth_valid_function_of():
     for function_of in [None, "x", "y"]:
         fig, ax = plt.subplots()
         x = np.linspace(0, 1, 10)
-        x_resample, y_resample = p.plot_smooth(x, x**2, function_of=function_of)
+        x_resample, y_resample = p.plot_smooth(
+            x, x**2, function_of=function_of
+        )
         assert np.all(np.isfinite(x_resample))
         assert np.all(np.isfinite(y_resample))
         plt.close(fig)
