@@ -479,24 +479,23 @@ class Opti(cas.Opti):
                 )
         if n_vars is None:  # Infer dimensionality from init_guess if it is not provided
             n_vars = np.length(init_guess)
-        if scale is None:  # Infer a scale from init_guess if it is not provided
-            if log_transform:
+        if (
+            scale is None and not log_transform
+        ):  # Infer a scale from init_guess if it is not provided
+            scale = np.mean(
+                np.fabs(init_guess)
+            )  # Initialize the scale to a heuristic based on the init_guess
+            if (
+                isinstance(scale, cas.MX) or scale == 0
+            ):  # If that heuristic leads to a scale of 0, use a scale of 1 instead.
                 scale = 1
-            else:
-                scale = np.mean(
-                    np.fabs(init_guess)
-                )  # Initialize the scale to a heuristic based on the init_guess
-                if (
-                    isinstance(scale, cas.MX) or scale == 0
-                ):  # If that heuristic leads to a scale of 0, use a scale of 1 instead.
-                    scale = 1
 
-                # scale = np.fabs(
-                #     np.where(
-                #         init_guess != 0,
-                #         init_guess,
-                #         1
-                #     ))
+            # scale = np.fabs(
+            #     np.where(
+            #         init_guess != 0,
+            #         init_guess,
+            #         1
+            #     ))
 
         length_init_guess = np.length(init_guess)
 
@@ -520,6 +519,9 @@ class Opti(cas.Opti):
                 raise ValueError(
                     "If you are initializing a log-transformed variable, the initial guess(es) must all be positive."
                 )
+            if scale is None:
+                # The solver then sees the logarithm itself, which is of order 1 whatever the units are.
+                scale = init_guess
         if np.any(scale <= 0):
             raise ValueError("The 'scale' argument must be a positive number.")
 
