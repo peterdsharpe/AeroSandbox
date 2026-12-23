@@ -192,5 +192,150 @@ def test_run_does_not_mutate_vortex_bound_leg(AnalysisClass):
     assert np.allclose(analysis.vortex_bound_leg, expected_bound_legs)
 
 
+def make_wing_and_tail_airplane(wing_span=2.0, tail_span=0.6) -> asb.Airplane:
+    def make_wing(x, span, chord):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[x, 0, 0], chord=chord, airfoil=airfoil),
+                asb.WingXSec(xyz_le=[x, span / 2, 0], chord=chord, airfoil=airfoil),
+            ],
+        )
+
+    return asb.Airplane(
+        wings=[make_wing(0, wing_span, 0.25), make_wing(1, tail_span, 0.15)],
+        xyz_ref=[0.08, 0, 0],
+        s_ref=0.5,
+        c_ref=0.25,
+        b_ref=2,
+    )
+
+
+@pytest.mark.parametrize(
+    "AnalysisClass",
+    [asb.LiftingLine, asb.NonlinearLiftingLine],
+)
+def test_trailing_vortex_close_to_a_tail_control_point(AnalysisClass):
+    """
+    When a trailing vortex of the wing passes close to a control point of the tail, the lift
+    should not depend on which side of the control point it passes.
+    """
+
+    def analyze(AnalysisClass, tail_span):
+        analysis = AnalysisClass(
+            airplane=make_wing_and_tail_airplane(tail_span=tail_span),
+            op_point=asb.OperatingPoint(velocity=15, alpha=3),
+            spanwise_resolution=2,
+        )
+        return analysis, analysis.run()
+
+    ### Find a tail span that puts a control point of the tail right behind a wing vortex.
+    # Both classes place these points in the same way, and `LiftingLine` is much faster.
+    analysis, _ = analyze(asb.LiftingLine, tail_span=1)
+    on_tail = analysis.vortex_centers[:, 0] > 0.5
+    y_vortices = analysis.left_vortex_vertices[~on_tail, 1]
+    y_tail_tip_control_point = np.max(analysis.vortex_centers[on_tail, 1])
+    y_vortex = np.min(y_vortices[y_vortices > 0.3])
+    critical_tail_span = y_vortex / y_tail_tip_control_point
+
+    CL_inside, CL_outside = [
+        analyze(AnalysisClass, tail_span=f * critical_tail_span)[1]["CL"]
+        for f in (0.999, 1.001)
+    ]
+
+    assert CL_inside == pytest.approx(CL_outside, abs=0.01)
+
+
+def test_default_vortex_core_barely_affects_an_ordinary_airplane():
+    """
+    Where no trailing vortex passes close to a control point of the tail, the wider vortex core
+    should not matter. (It does if each vortex has its own core radius: then, the adjacent
+    trailing legs of neighboring vortices no longer cancel.)
+    """
+    default, tiny_core = [
+        asb.LiftingLine(
+            airplane=make_wing_and_tail_airplane(tail_span=0.64),
+            op_point=asb.OperatingPoint(velocity=15, alpha=3),
+            spanwise_resolution=8,
+            **kwargs,
+        ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+    ]
+
+    assert default["CL"] == pytest.approx(tiny_core["CL"], rel=0.01)
+    assert default["x_np"] == pytest.approx(tiny_core["x_np"], abs=0.02 * 0.25)
+
+
+@pytest.mark.parametrize("scale", [0.1, 10])
+def test_default_vortex_core_barely_affects_touching_wings(scale):
+    """Checks a small and a large wing with a kink, built from two `Wing` objects that touch."""
+    root, kink, tip = [
+        asb.WingXSec(
+            xyz_le=scale * np.array(xyz_le), chord=0.25 * scale, airfoil=airfoil
+        )
+        for xyz_le in ([0, 0, 0], [0, 0.5, 0], [0.3, 1, 0.2])
+    ]
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(symmetric=True, xsecs=[root, kink]),
+            asb.Wing(symmetric=True, xsecs=[kink, tip]),
+        ]
+    )
+    CL, CL_tiny_core = [
+        asb.LiftingLine(
+            airplane=airplane,
+            op_point=make_op_point(),
+            spanwise_resolution=8,
+            **kwargs,
+        ).run()["CL"]
+        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+    ]
+
+    assert CL == pytest.approx(CL_tiny_core, rel=0.01)
+
+
+def test_default_vortex_core_does_not_affect_a_single_wing():
+    """Checks a wing with narrow strips, where a wide vortex core would do the most harm."""
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[y, y, 0], chord=1, airfoil=airfoil)
+                    for y in (0, 2, 2.01, 5)
+                ],
+            )
+        ]
+    )
+    default, tiny_core = [
+        asb.LiftingLine(airplane=airplane, op_point=make_op_point(), **kwargs).run()
+        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+    ]
+
+    for key in ("CL", "CD", "Cm"):
+        assert default[key] == pytest.approx(tiny_core[key], rel=1e-9)
+
+
+def test_geometry_as_optimization_variable():
+    """The default vortex core depends on the geometry, which may be an optimization variable."""
+    opti = asb.Opti()
+    wing_span = opti.variable(init_guess=2, lower_bound=1, upper_bound=3)
+
+    opti.subject_to(
+        asb.LiftingLine(
+            airplane=make_wing_and_tail_airplane(wing_span=wing_span),
+            op_point=asb.OperatingPoint(velocity=15, alpha=3),
+        ).run()["CL"]
+        == 0.3
+    )
+    sol = opti.solve(verbose=False)
+
+    CL = asb.LiftingLine(
+        airplane=make_wing_and_tail_airplane(wing_span=sol(wing_span)),
+        op_point=asb.OperatingPoint(velocity=15, alpha=3),
+    ).run()["CL"]
+    assert CL == pytest.approx(0.3, abs=1e-4)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

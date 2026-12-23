@@ -34,11 +34,23 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
 
 # Latest (master / release), and previous versions
+
+#### 4.2.12
+
+**Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):
+
+- `Airfoil.get_aero_from_neuralfoil()` now gives the right `CM`, about the point (0.25, 0), for airfoils that are not drawn from (0, 0) to (1, 0). It used to ignore the angle of attack and the chord when it moved the moment to that point: for a NACA 4412 shifted by half a chord, at 8 degrees, `CM` was off by 0.09. For the airfoils in AeroSandbox's database, it changes by at most 0.004.
+
+**Dependencies:**
+
+- AeroSandbox now needs Python 3.11 or newer, since [Python 3.10 has reached its end of life](https://devguide.python.org/versions/). On Python 3.10, `pip` keeps installing AeroSandbox 4.2.11.
 
 #### 4.2.11
 

@@ -729,8 +729,9 @@ class Airfoil(Polygon):
         """
         Compute this airfoil's aerodynamics at given operating conditions using NeuralFoil.
 
-        The airfoil is normalized and converted to a KulfanAirfoil before analysis; the moment
-        coefficient is then corrected back to this airfoil's original (unnormalized) geometry.
+        The airfoil is normalized and converted to a KulfanAirfoil before analysis. The
+        coefficients are based on the airfoil's own chord, and "CM" is about the point (0.25, 0) in
+        this airfoil's original (unnormalized) coordinates.
 
         Parameters
         ----------
@@ -789,11 +790,13 @@ class Airfoil(Polygon):
             include_360_deg_effects=include_360_deg_effects,
         )
 
-        ### Correct the force vectors and lift-induced moment from translation
-        extra_CM = (
-            -raw_aero["CL"] * x_translation_qc + raw_aero["CD"] * y_translation_qc
+        ### Move the moment reference from the airfoil's quarter-chord point to (0.25, 0)
+        # Lift and drag act along the wind axes, so first convert them to this airfoil's axes
+        CN = raw_aero["CL"] * np.cosd(alpha) + raw_aero["CD"] * np.sind(alpha)
+        CA = raw_aero["CD"] * np.cosd(alpha) - raw_aero["CL"] * np.sind(alpha)
+        raw_aero["CM"] = raw_aero["CM"] + scale * (
+            CA * y_translation_qc - CN * x_translation_qc
         )
-        raw_aero["CM"] = raw_aero["CM"] + extra_CM
 
         return raw_aero
 
