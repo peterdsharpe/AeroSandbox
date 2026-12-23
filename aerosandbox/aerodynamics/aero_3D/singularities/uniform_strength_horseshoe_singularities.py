@@ -14,7 +14,7 @@ def calculate_induced_velocity_horseshoe(
     z_right: Vectorizable,
     gamma: Vectorizable = 1,
     trailing_vortex_direction: np.ndarray | None = None,
-    vortex_core_radius: float = 0,
+    vortex_core_radius: Vectorizable = 0,
 ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity due to a horseshoe vortex in a 3D potential-flow flowfield.
@@ -65,11 +65,13 @@ def calculate_induced_velocity_horseshoe(
         The direction that the trailing legs of the horseshoe vortex extend. Given as a single
         3-element vector, shared by all horseshoe vortices. Usually, this is modeled as the
         direction of the freestream.
-    vortex_core_radius : float
+    vortex_core_radius : Vectorizable
         To prevent a vortex singularity, here we use a Kaufmann vortex model. This parameter
         governs the radius of this vortex model. It should be significantly smaller (e.g., at
         least an order of magnitude smaller) than the smallest bound leg in the analysis in
-        question.
+        question. The core of a trailing leg widens downstream: at a distance x from the vertex,
+        its effective radius is about sqrt(2 * x * vortex_core_radius). To set this parameter
+        separately for each field point and vortex, pass an array with the shape of the outputs.
 
     Returns
     -------
@@ -112,7 +114,7 @@ def calculate_induced_velocity_horseshoe(
     # Handle the special case where the field point is on one of the legs (either bound or trailing)
     def smoothed_inv(x):
         """Approximate 1/x with a function that sharply goes to 0 in the x -> 0 limit."""
-        if not np.all(vortex_core_radius == 0):
+        if np.is_casadi_type(vortex_core_radius) or np.any(vortex_core_radius != 0):
             return x / (x**2 + vortex_core_radius**2)
         else:
             return 1 / x
