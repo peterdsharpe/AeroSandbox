@@ -1,12 +1,14 @@
 import numpy as np
 import pytest
 
+import aerosandbox as asb
 import aerosandbox.tools.units as u
 from aerosandbox.library.propulsion_turbofan import (
     m_dot_corrected_over_m_dot,
     mass_turbofan,
     thrust_specific_fuel_consumption_turbofan,
     thrust_turbofan,
+    turbofan_performance,
 )
 
 
@@ -157,6 +159,145 @@ def test_m_dot_corrected_over_m_dot():
     assert m_dot_corrected_over_m_dot(
         temperature_total_2=4 * (273.15 + 15), pressure_total_2=4 * 101325
     ) == pytest.approx(0.5)
+
+
+def op_point_at(mach, altitude_ft, temperature_deviation=0.0):
+    atmosphere = asb.Atmosphere(
+        altitude=altitude_ft * u.foot, temperature_deviation=temperature_deviation
+    )
+    return asb.OperatingPoint(atmosphere, velocity=mach * atmosphere.speed_of_sound())
+
+
+tsfc_unit = u.lbm / u.lbf / u.hour
+
+
+@pytest.mark.parametrize(
+    "thrust_static, bypass_ratio, tsfc_static, mach, altitude, thrust, tsfc",
+    [
+        (26300, 5.1, 0.38, 0.80, 35000, 5480, None),  # CFM56-7B26
+        (24200, 5.3, 0.37, 0.80, 35000, 5480, 0.627),  # CFM56-7B24
+        (34000, 6.4, 0.33, 0.80, 35000, 7100, 0.545),  # CFM56-5C4
+        (57860, 5.15, 0.334, 0.80, 35000, 11810, 0.576),  # CF6-80C2A1
+        (88870, 8.4, None, 0.83, 35000, 17500, None),  # GE90-85B
+        (20850, 1.72, 0.50, 0.80, 35000, 5240, 0.736),  # JT8D-217C
+        (15500, 1.04, 0.59, 0.80, 30000, 4920, 0.810),  # JT8D-15A
+        (54750, 4.8, 0.36, 0.85, 35000, 12250, 0.639),  # JT9D-7R4G2
+    ],
+)
+def test_turbofan_performance_in_cruise(
+    thrust_static, bypass_ratio, tsfc_static, mach, altitude, thrust, tsfc
+):
+    """
+    Published cruise ratings [lbf, lb/(lbf hr), ft], from the dataset
+    `library/datasets/turbine_engines/data.xlsx`. Engines whose takeoff rating is far from that of
+    their family are up to 50% off; see `studies/EngineLapseStudies`.
+    """
+    engine = turbofan_performance(
+        op_point_at(mach, altitude),
+        thrust_static=thrust_static * u.lbf,
+        bypass_ratio=bypass_ratio,
+        thrust_specific_fuel_consumption_static=(
+            tsfc_static * tsfc_unit if tsfc_static is not None else None
+        ),
+    )
+    assert engine["thrust"] / u.lbf == pytest.approx(thrust, rel=0.08)
+    if tsfc is not None:
+        assert engine["fuel_flow"] / engine["thrust"] / tsfc_unit == pytest.approx(
+            tsfc, rel=0.08
+        )
+
+
+@pytest.mark.parametrize(
+    "mach, altitude, thrust, fuel_flow_full, thrust_part, fuel_flow_part",
+    [
+        (0.0, 0, 28928.1, 8662.3, 13499.8, 3673.3),
+        (0.2, 0, 26469.0, 10231.7, 12352.2, 4564.4),
+        (0.4, 10000, 15976.3, 7221.2, 7455.7, 3391.4),
+        (0.8, 35000, 5409.2, 3020.9, 2524.3, 1549.7),
+    ],
+)
+def test_turbofan_performance_from_takeoff_to_cruise(
+    mach, altitude, thrust, fuel_flow_full, thrust_part, fuel_flow_part
+):
+    """
+    The engine deck `turbofan_28k.csv` of NASA's Aviary [lbf, lb/hr, ft]. Its bypass ratio is
+    estimated from its thrust per unit airflow.
+    """
+    op_point = op_point_at(mach, altitude)
+    inputs = {
+        "thrust_static": 28928.1 * u.lbf,
+        "bypass_ratio": 9.2,
+        "thrust_specific_fuel_consumption_static": 8662.3 / 28928.1 * tsfc_unit,
+    }
+    full = turbofan_performance(op_point, **inputs)
+    assert full["thrust"] == full["thrust_available"]
+    assert full["thrust"] / u.lbf == pytest.approx(thrust, rel=0.14)
+    assert full["fuel_flow"] / full["thrust"] / tsfc_unit == pytest.approx(
+        fuel_flow_full / thrust, rel=0.03
+    )
+
+    part = turbofan_performance(op_point, throttle=thrust_part / thrust, **inputs)
+    assert part["fuel_flow"] / full["fuel_flow"] == pytest.approx(
+        fuel_flow_part / fuel_flow_full, rel=0.05
+    )
+
+
+def test_turbofan_performance_static_and_on_hot_days():
+    """
+    Static at sea level, the rating is met exactly. It holds up to about ISA + 15 K, and then falls
+    by about 1% per Kelvin, also in cruise.
+    """
+    for mach, altitude in [(0.0, 0), (0.8, 35000)]:
+        warm, hot = [
+            turbofan_performance(op_point_at(mach, altitude, dT), 1e5, 5)["thrust"]
+            / turbofan_performance(op_point_at(mach, altitude), 1e5, 5)["thrust"]
+            for dT in (5, 35)
+        ]
+        assert warm == pytest.approx(1, abs=0.005)
+        assert 0.75 < hot < 0.87
+
+    static = turbofan_performance(op_point_at(0, 0), 1e5, 5)
+    assert static["thrust"] == pytest.approx(1e5, rel=1e-3)
+    assert static["fuel_flow"] / 1e5 / tsfc_unit == pytest.approx(0.36, abs=0.02)
+
+    idle = turbofan_performance(op_point_at(0, 0), 1e5, 5, throttle=0)
+    assert idle["thrust"] == 0
+    assert 0 < idle["fuel_flow"] < 0.1 * static["fuel_flow"]
+
+
+def test_turbofan_performance_in_optimization():
+    """
+    The best altitude and speed for the range of a small airliner, with a drag polar that rises
+    steeply above Mach 0.78. It must agree with a search over a grid.
+    """
+
+    def fuel_per_distance(altitude, mach, np):
+        atmosphere = asb.Atmosphere(altitude=altitude)
+        op_point = asb.OperatingPoint(
+            atmosphere, velocity=mach * atmosphere.speed_of_sound()
+        )
+        qS = op_point.dynamic_pressure() * 125
+        CD = 0.022 + 0.04 * (65e3 * 9.81 / qS) ** 2 + 0.002 * np.exp(40 * (mach - 0.8))
+        available = turbofan_performance(op_point, 121e3, 5.1)["thrust_available"]
+        throttle = qS * CD / 2 / available
+        engine = turbofan_performance(op_point, 121e3, 5.1, throttle=throttle)
+        return 2 * engine["fuel_flow"] / op_point.velocity, throttle
+
+    opti = asb.Opti()
+    altitude = opti.variable(init_guess=8000, lower_bound=0, upper_bound=14000)
+    mach = opti.variable(init_guess=0.6, lower_bound=0.3, upper_bound=0.9)
+    fuel, throttle = fuel_per_distance(altitude, mach, asb.numpy)
+    opti.subject_to(throttle < 0.95)
+    opti.minimize(fuel * 1e3)
+    sol = opti.solve(verbose=False)
+
+    fuel_grid, throttle_grid = fuel_per_distance(
+        *np.meshgrid(np.linspace(6000, 13000, 141), np.linspace(0.6, 0.85, 101)), np
+    )
+    best = np.min(fuel_grid[throttle_grid < 0.95])
+    assert sol(fuel) == pytest.approx(best, rel=1e-3)
+    assert 0.7 < sol(mach) < 0.8
+    assert 9000 < sol(altitude) < 13000
 
 
 if __name__ == "__main__":

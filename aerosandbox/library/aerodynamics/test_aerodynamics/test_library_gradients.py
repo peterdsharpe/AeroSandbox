@@ -10,13 +10,24 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
+from aerosandbox.library.costs import jet_transport_direct_operating_cost_analysis
+from aerosandbox.library.power_gas import piston_engine_performance
 from aerosandbox.library.power_solar import airmass, solar_flux
+from aerosandbox.library.power_turboshaft import turboshaft_performance
 from aerosandbox.library.propulsion_electric import (
     mass_motor_electric,
     motor_electric_constants,
     motor_electric_performance,
 )
 from aerosandbox.library.propulsion_propeller import propeller_shaft_power_from_thrust
+from aerosandbox.library.propulsion_turbofan import turbofan_performance
+
+
+def op_point(altitude, velocity, temperature_deviation=0):
+    return asb.OperatingPoint(
+        asb.Atmosphere(altitude, temperature_deviation=temperature_deviation), velocity
+    )
+
 
 cases = {
     "solar_flux, sun high": (
@@ -48,6 +59,54 @@ cases = {
     "propeller_shaft_power_from_thrust, hover": (
         lambda T, V: propeller_shaft_power_from_thrust(T, 0.5, V, 1.2),
         (30.0, 0.0),
+    ),
+    "turbofan_performance, cruise: thrust": (
+        lambda h, V, BPR: turbofan_performance(op_point(h, V), 1e5, BPR)["thrust"],
+        (11e3, 230.0, 5.0),
+    ),
+    "turbofan_performance, cruise: fuel flow": (
+        lambda h, V, F, throttle: turbofan_performance(op_point(h, V), F, 5, throttle)[
+            "fuel_flow"
+        ],
+        (11e3, 230.0, 1e5, 0.7),
+    ),
+    "turbofan_performance, static on a hot day": (
+        lambda h, V, dT: turbofan_performance(op_point(h, V, dT), 1e5, 5)["fuel_flow"],
+        (500.0, 0.0, 17.0),
+    ),
+    "turboshaft_performance": (
+        lambda h, V, P, throttle: turboshaft_performance(op_point(h, V), P, throttle)[
+            "fuel_flow"
+        ],
+        (7e3, 140.0, 2e6, 0.7),
+    ),
+    "piston_engine_performance": (
+        lambda h, V, P, throttle: piston_engine_performance(
+            op_point(h, V), P, throttle
+        )["fuel_flow"],
+        (3e3, 60.0, 1e5, 0.7),
+    ),
+    "piston_engine_performance, turbocharged": (
+        lambda h, h_crit: piston_engine_performance(
+            op_point(h, 60.0), 1e5, critical_altitude=h_crit
+        )["power"],
+        (5.1e3, 5e3),
+    ),
+    "jet_transport_direct_operating_cost_analysis": (
+        lambda m, F, t, fuel: jet_transport_direct_operating_cost_analysis(
+            mass_takeoff_max=m,
+            mass_landing_max=0.85 * m,
+            mass_airframe=0.45 * m,
+            price_airframe=500 * m,
+            n_engines=2,
+            thrust_static_per_engine=F,
+            price_per_engine=70 * F,
+            n_seats=160,
+            flight_time=t,
+            fuel_mass=fuel,
+            flights_per_year=1e7 / t,
+        )["total"],
+        (79e3, 120e3, 9e3, 6e3),
     ),
 }
 
