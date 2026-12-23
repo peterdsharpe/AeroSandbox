@@ -54,7 +54,7 @@ def test_demo_block_runs():
 def test_propeller_shaft_power_in_hover():
     """
     In hover, momentum theory gives P = T^1.5 / sqrt(2 rho A) (Leishman, "Principles of
-    Helicopter Aerodynamics", 2nd Ed., Eq. 2.14). Floats used to raise a ZeroDivisionError,
+    Helicopter Aerodynamics", Chapter 2). Floats used to raise a ZeroDivisionError,
     and arrays to give NaN.
     """
     thrust, area, rho = 100.0, 1.0, 1.225
@@ -69,7 +69,7 @@ def test_propeller_shaft_power_in_hover():
 def test_propeller_shaft_power_in_forward_flight():
     """
     Momentum theory: power is thrust times the velocity at the disc, V + v, where the induced
-    velocity v satisfies T = 2 rho A (V + v) v (Leishman, Sec. 2.13).
+    velocity v satisfies T = 2 rho A (V + v) v (same source).
     """
     V, v, area, rho = 30.0, 4.0, 2.0, 1.0
     thrust = 2 * rho * area * (V + v) * v

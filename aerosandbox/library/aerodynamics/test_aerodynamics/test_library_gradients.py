@@ -7,6 +7,7 @@ import casadi as cas
 import numpy as onp
 import pytest
 
+from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
 from aerosandbox.library.power_solar import airmass, solar_flux
 from aerosandbox.library.propulsion_propeller import propeller_shaft_power_from_thrust
 
@@ -25,6 +26,10 @@ cases = {
     ),
     "solar_flux, night": (lambda t, h: solar_flux(0, 100, t, h), (40e3, 18e3)),
     "airmass, sun below the horizontal": (airmass, (-2.0, 18e3)),
+    "Cd_cylinder, transonic": (Cd_cylinder, (6e5, 0.65)),
+    "Cd_cylinder, supersonic": (Cd_cylinder, (6e5, 2.0)),
+    "Cf_flat_plate, transitional": (Cf_flat_plate, (5e4,)),
+    "Cf_flat_plate, turbulent": (Cf_flat_plate, (1e9,)),
     "propeller_shaft_power_from_thrust, hover": (
         lambda T, V: propeller_shaft_power_from_thrust(T, 0.5, V, 1.2),
         (30.0, 0.0),

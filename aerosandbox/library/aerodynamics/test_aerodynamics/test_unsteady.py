@@ -5,7 +5,9 @@ from aerosandbox.library.aerodynamics.unsteady import (
     calculate_reduced_time,
     wagners_function,
     kussners_function,
+    added_mass_due_to_pitching,
     indicial_gust_response,
+    indicial_pitch_response,
     calculate_lift_due_to_transverse_gust,
     calculate_lift_due_to_pitching_profile,
     pitching_through_transverse_gust,
@@ -137,7 +139,9 @@ def test_pitching_through_transverse_gust_accepts_float_angle_of_attack():
 
 def test_calculate_reduced_time_mismatched_lengths_raises():
     with pytest.raises(ValueError):
-        calculate_reduced_time(np.linspace(0, 10, 11), np.linspace(3, 10, 10), chord=2.0)
+        calculate_reduced_time(
+            np.linspace(0, 10, 11), np.linspace(3, 10, 10), chord=2.0
+        )
 
 
 def test_transverse_gust_ndarray_angle_of_attack_raises():
@@ -195,6 +199,90 @@ def test_wagner_and_kussner_functions_unchanged_for_nonnegative_reduced_time():
     assert kussners_function(reduced_time) == pytest.approx(
         1 - 0.5 * np.exp(-0.13 * reduced_time) - 0.5 * np.exp(-reduced_time)
     )
+
+
+def test_added_mass_against_theodorsen():
+    """
+    Theodorsen (NACA TR-496, 1935): for small pitching oscillations about the midchord, the
+    noncirculatory lift coefficient is pi * (d alpha / ds). It used to be half of that.
+    """
+    reduced_time = np.linspace(0, 20, 2001)
+    k, amplitude = 0.3, 2.0  # Reduced frequency, and amplitude in degrees
+    cl = added_mass_due_to_pitching(reduced_time, lambda s: amplitude * np.sin(k * s))
+    cl_theodorsen = np.pi * k * np.deg2rad(amplitude) * np.cos(k * reduced_time)
+    assert cl[1:-1] == pytest.approx(cl_theodorsen[1:-1], rel=2e-3, abs=1e-5)
+
+
+def test_lift_due_to_harmonic_pitching_against_theodorsen():
+    """
+    The circulatory lift of an airfoil whose angle of attack at the three-quarter chord
+    oscillates is 2 pi C(k) alpha. Theodorsen's function at k = 0.2 is C = 0.7276 - 0.1886i
+    (from its definition with Hankel functions). R. T. Jones' approximation
+    of Wagner's function is accurate to about 1%.
+    """
+    k = 0.2
+    period = 2 * np.pi / k
+    reduced_time = 5 * period + np.linspace(0, period, 17)[:-1]
+    cl = calculate_lift_due_to_pitching_profile(
+        reduced_time, lambda s: np.rad2deg(0.01 * np.sin(k * s))
+    )
+    in_phase = 2 * np.mean(cl * np.sin(k * reduced_time)) / (2 * np.pi * 0.01)
+    out_of_phase = 2 * np.mean(cl * np.cos(k * reduced_time)) / (2 * np.pi * 0.01)
+    assert in_phase == pytest.approx(0.7276, abs=0.015)
+    assert out_of_phase == pytest.approx(-0.1886, abs=0.015)
+
+
+def test_wagner_and_kussner_known_values():
+    """Exact solutions: Wagner's function starts at 1/2, and Kussner's at 0. Both tend to 1."""
+    assert wagners_function(0.0) == pytest.approx(0.5)
+    assert kussners_function(0.0) == pytest.approx(0.0)
+    assert wagners_function(1e3) == pytest.approx(1)
+    assert kussners_function(1e3) == pytest.approx(1)
+    assert indicial_pitch_response(1e3, 5.0) == pytest.approx(2 * np.pi * np.deg2rad(5))
+
+
+def test_integer_reduced_time():
+    """Integer arrays of reduced time used to truncate the lift to whole numbers."""
+    for function, kwargs in [
+        (calculate_lift_due_to_pitching_profile, dict(angle_of_attack=5.0)),
+        (
+            calculate_lift_due_to_transverse_gust,
+            dict(gust_velocity_profile=lambda s: 1.0, plate_velocity=2.0),
+        ),
+    ]:
+        assert function(np.arange(0, 20, 5), **kwargs) == pytest.approx(
+            function(np.arange(0.0, 20.0, 5.0), **kwargs)
+        )
+
+
+def test_calculate_reduced_time_accepts_numpy_scalars():
+    time = np.linspace(0, 1, 3)
+    for velocity in [np.float32(3), np.int64(3), np.array(3.0)]:
+        assert calculate_reduced_time(time, velocity, 1.0) == pytest.approx(6 * time)
+
+
+def test_short_gust_after_a_long_time():
+    """
+    A gust that is short in comparison to the time before it, against the superposition of its
+    two edges. The integral used to step over such a gust, and lose up to 9% of the peak.
+    """
+    reduced_time = np.linspace(95, 300, 42)
+    start, end, velocity_ratio = 100.0, 103.0, 0.1
+    cl = calculate_lift_due_to_transverse_gust(
+        reduced_time,
+        gust_velocity_profile=lambda s: 1.0 if start <= s <= end else 0.0,
+        plate_velocity=1 / velocity_ratio,
+    )
+    cl_expected = (
+        2
+        * np.pi
+        * velocity_ratio
+        * (
+            kussners_function(reduced_time - start)
+            - kussners_function(reduced_time - end)
+        )
+    )
+    assert cl == pytest.approx(cl_expected, abs=1e-3 * np.max(cl_expected))
 
 
 if __name__ == "__main__":
