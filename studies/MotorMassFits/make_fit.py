@@ -5,9 +5,10 @@ no-load current in `motor_electric_constants()`.
 Data:
 
     motors.csv: 146 brushless outrunners by T-Motor and KDE Direct, from 11 g to 2.1 kg, with the
-    specifications of their makers. From the component library of AircraftVerse (MIT license):
-    Cobb et al., "AircraftVerse: A Large-Scale Multimodal Dataset of Aerial Vehicle Designs", 2023,
-    https://github.com/SRI-CSL/AircraftVerse
+    specifications of their makers. These are the motors of AircraftVerse (Cobb et al., "AircraftVerse:
+    A Large-Scale Multimodal Dataset of Aerial Vehicle Designs", 2023). Their values are from the
+    motor library of the same UAV design challenge, as copied in
+    https://github.com/Jack020945/personal-project (Motors.json, read on 2026-12-23).
 
     emrax: 5 axial-flux motors, from 7 to 43 kg, from the maker's datasheets v1.7 (2026,
     https://emrax.com/e-motors/). These are not in the fits. The resistance is twice the "internal
