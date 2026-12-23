@@ -136,7 +136,8 @@ class Trim(ImplicitAnalysis):
             `asb.AVL`. To set its options, use, e.g.,
             `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. Analyses
             other than `asb.AeroBuildup` run once for each operating point. `asb.AVL` and
-            `asb.NonlinearLiftingLine` do not work with `opti`.
+            `asb.NonlinearLiftingLine` do not work with `opti`, and are slow here: a trim can take
+            minutes.
         g : float
             Gravitational acceleration. [m/s^2]
         opti
@@ -248,6 +249,7 @@ class Trim(ImplicitAnalysis):
         errors = get_errors(x)
         jacobian = get_jacobian(x, errors)
         damping = _onp.full(n, 1e-6)
+        initial_lift_slope = jacobian[:, 0, 0]
         analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
         tolerance = 3e-5 if isinstance(analysis, AVL) else 1e-6  # AVL rounds its output
 
@@ -306,12 +308,7 @@ class Trim(ImplicitAnalysis):
                 f"{k}: {v:.2g}" for k, v in zip([*names, "side force"], errors)
             )
 
-            if any(_onp.abs(x[unknowns.index(name)]) > 29 for name in self.controls):
-                cause = (
-                    "A control deflection is at its limit (-30 or 30 degrees): the control surface "
-                    "is too small, or the center of gravity is too far from the neutral point."
-                )
-            elif errors[0] < -1e-3:
+            if errors[0] < -1e-3 and jacobian[i, 0, 0] < 0.5 * initial_lift_slope[i]:
                 cause = "The lift is too low: the airplane flies too slowly for its weight (stall)."
             elif len(self.controls) == 3 and _onp.all(_onp.abs(errors) < 1e-3):
                 cause = (
@@ -319,7 +316,10 @@ class Trim(ImplicitAnalysis):
                     "With two `controls` instead of three, it is allowed to remain."
                 )
             else:
-                cause = "Check the control surfaces and the center of gravity."
+                cause = (
+                    "Deflections of up to 30 degrees cannot balance the airplane: a control surface "
+                    "is too small, or the center of gravity is too far from the neutral point."
+                )
 
             raise RuntimeError(
                 f"Found no trim for {n - is_trimmed.sum()} of {n} operating point(s), first at "
@@ -442,14 +442,19 @@ class Trim(ImplicitAnalysis):
         """
         The static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
 
-        This runs the aerodynamics analysis again. Note that `asb.AeroBuildup` leaves out the
-        wing's downwash on the tail, so its static margins are too high.
+        This runs the aerodynamics analysis again. It does not work with
+        `asb.NonlinearLiftingLine`, which has no derivatives.
         """
-        aero = self.aero
-        if "Cma" not in aero:
-            aero = self._run_analysis(
-                lambda analysis: analysis.run_with_stability_derivatives(
-                    alpha=True, beta=False, p=False, q=False, r=False
+
+        def run(analysis):
+            if not hasattr(analysis, "run_with_stability_derivatives"):
+                raise NotImplementedError(
+                    f"{type(analysis).__name__} has no derivatives, so there is no static margin. "
+                    f"Use another analysis, such as `asb.LiftingLine`."
                 )
+            return analysis.run_with_stability_derivatives(
+                alpha=True, beta=False, p=False, q=False, r=False
             )
+
+        aero = self.aero if "Cma" in self.aero else self._run_analysis(run)
         return -aero["Cma"] / aero["CLa"]
