@@ -437,6 +437,24 @@ def test_errors():
         asb.Airplane(s_ref=1, c_ref=1, b_ref=1).mass_properties(density=20)
 
 
+def test_material_densities():
+    """
+    The tables are in SI units, and work as inputs: a foam wing with a covering film.
+    """
+    from aerosandbox.library import mass_structural as ms
+
+    assert all(10 < density < 2000 for density in ms.material_densities.values())
+    assert all(0.01 < density < 0.1 for density in ms.material_areal_densities.values())
+    wing = wings["glider"]
+    mass_props = wing.mass_properties(
+        density=ms.material_densities["EPS foam"],
+        areal_density=ms.material_areal_densities["MonoKote film"],
+    )
+    assert mass_props.mass == pytest.approx(
+        20 * wing.volume() + 0.061 * wing.area("wetted"), rel=0.01
+    )
+
+
 ### Derivatives
 
 
