@@ -3,9 +3,10 @@
 Finds the angle of attack over time that takes a light business jet from sea level to 10
 km in the least time. The whole flight is one optimization problem (direct collocation):
 the state at every time step is a variable, and `asb.DynamicsPointMass2DSpeedGamma` ties
-the steps together with the equations of motion. Assumptions: full thrust, constant
-mass, no wind, a parabolic drag polar and round numbers for the aircraft. Not covered:
-takeoff, fuel burn, and the rotation of the airplane.
+the steps together with the equations of motion. Assumptions: full thrust that falls with
+altitude but not with speed, a parabolic drag polar without the extra drag near the
+speed of sound (so results above about Mach 0.65 are too good), constant mass and no
+wind. Not covered: takeoff, fuel burn, and the rotation of the airplane.
 """
 
 from scipy.integrate import solve_ivp
@@ -66,6 +67,7 @@ def fastest_climb(N):
         ),
     )
     lift, drag, thrust = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha)
+    max_lift, _, _ = aerodynamics_and_thrust(dyn.altitude, dyn.speed, alpha_max)
     dyn.add_force(Fx=-drag, Fz=-lift, axes="wind")  # wind axes: x forward, z down
     dyn.add_force(Fx=thrust, axes="body")
     dyn.add_gravity_force(g=g)
@@ -81,6 +83,7 @@ def fastest_climb(N):
             dyn.gamma[0] == 0,
             dyn.altitude[-1] / altitude_final == 1,
             dyn.gamma[-1] == 0,  # arrive in level flight
+            max_lift[-1] / (mass * g) >= 1,  # and fast enough to stay in it
             mach[-1] >= mach_final,
             dyn.altitude / altitude_final >= 0,
             mach <= mach_limit,
@@ -89,6 +92,9 @@ def fastest_climb(N):
         ]
     )
     opti.minimize(time_final)
+    # "Infeasible_Problem_Detected" here means that no such climb exists within the bounds
+    # above, most often because the thrust is too low for this altitude and Mach number.
+    # Raise the thrust, or lower altitude_final or mach_final.
     sol = opti.solve(verbose=False)
     return sol(time), sol(dyn), sol(mach)
 
@@ -123,7 +129,7 @@ def fly(time, alpha_schedule, initial_state):
 # stops changing and the simulated altitude meets the target, the mesh is fine enough.
 print("        Climb time  Simulated final  Simulated final")
 print("Points         [s]     altitude [m]      speed [m/s]")
-for N in (30, 60, 120):
+for N in (60, 120):
     time, dyn, mach = fastest_climb(N)
     flight = fly(time, dyn.alpha, [0, 0, speed_initial, 0])
     print(f"{N:6d}{time[-1]:12.2f}{flight.y[1, -1]:17.1f}{flight.y[2, -1]:17.2f}")
@@ -147,19 +153,3 @@ print(
     f"({simulated_altitude - altitude_final:+.1f} m from the target)\nand at "
     f"{simulated_speed:.2f} m/s ({simulated_speed - dyn.speed[-1]:+.2f} m/s)."
 )
-
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
-
-    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(7, 7))
-    axes[0].plot(time, dyn.altitude / 1e3, label="Optimization")
-    axes[0].plot(flight.t, flight.y[1] / 1e3, "--", label="Simulation")
-    axes[0].set_ylabel("Altitude [km]")
-    axes[0].legend()
-    axes[1].plot(time, dyn.speed)
-    axes[1].set_ylabel("Speed [m/s]")
-    axes[2].plot(time, dyn.alpha)
-    axes[2].set_ylabel("Angle of attack [deg]")
-    axes[2].set_xlabel("Time [s]")
-    fig.tight_layout()
-    plt.show()
