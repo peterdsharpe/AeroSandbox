@@ -73,6 +73,19 @@ def test_airfoil_ground_effect():
     assert a.calculate_velocity(0, 0)[1] == pytest.approx(0)
 
 
+def test_kulfan_airfoil():
+    """
+    A KulfanAirfoil, whose `TE_thickness` is a number rather than a method, can be analyzed.
+    (Regression test for issue #192; only sets the problem up, as solving it is slow.)
+    """
+    asb.AirfoilInviscid(
+        airfoil=asb.KulfanAirfoil("naca4408"),
+        op_point=asb.OperatingPoint(velocity=1, alpha=5),
+        ground_effect=True,
+        opti=asb.Opti(),
+    )
+
+
 if __name__ == "__main__":
     # pass
     pytest.main()

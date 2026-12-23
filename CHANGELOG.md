@@ -36,6 +36,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - **Changes numeric output:** `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
 - `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
+- CAD export and `AirfoilInviscid` now work with a `KulfanAirfoil`; both raised a `TypeError` ([#192](https://github.com/peterdsharpe/AeroSandbox/issues/192)).
 - AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->

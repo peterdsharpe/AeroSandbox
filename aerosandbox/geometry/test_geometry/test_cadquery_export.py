@@ -86,5 +86,25 @@ def test_cadquery_export() -> None:
         assert "'Fuselage'" in step_file
 
 
+def test_cadquery_kulfan_airfoil() -> None:
+    """
+    A wing of KulfanAirfoils gives the same CAD solid as one of the equivalent coordinate
+    Airfoils. (Regression test for issue #192.)
+    """
+    pytest.importorskip("cadquery")
+
+    def volume(airfoil: asb.Airfoil) -> float:
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 1)
+            ]
+        )
+        assembly = asb.Airplane(wings=[wing]).generate_cadquery_geometry()
+        return assembly.children[0].obj.Volume()
+
+    sharp = asb.KulfanAirfoil("naca2412").set_TE_thickness(0)
+    assert volume(sharp) == pytest.approx(volume(sharp.to_airfoil()), rel=1e-6)
+
+
 if __name__ == "__main__":
     test_cadquery_export()
