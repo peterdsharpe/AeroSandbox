@@ -7,6 +7,7 @@ from aerosandbox.library.power_solar import (
     declination_angle,
     length_day,
     mass_MPPT,
+    peak_sun_hours_per_day_on_horizontal,
     solar_azimuth_angle,
     solar_elevation_angle,
     solar_flux,
@@ -189,6 +190,17 @@ def test_mass_MPPT(power, mass):
     scatter widely.
     """
     assert mass / 2.5 < mass_MPPT(power) < mass * 2.5
+
+
+def test_peak_sun_hours_per_day_on_horizontal():
+    """The energy of a day divided by the flux at noon, on a sunny summer day: 8 to 9 hours."""
+    with pytest.warns(DeprecationWarning):
+        hours = peak_sun_hours_per_day_on_horizontal(latitude=40, day_of_year=172)
+    time = np.linspace(-43200, 43200, 2001)
+    flux = solar_flux(40, 172, time)
+    expected = np.sum(np.trapz(flux) * np.diff(time)) / solar_flux(40, 172, 0) / 3600
+    assert hours == pytest.approx(expected, rel=1e-3)
+    assert 8 < hours < 9.5
 
 
 if __name__ == "__main__":

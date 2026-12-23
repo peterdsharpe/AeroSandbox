@@ -3,6 +3,7 @@ import pytest
 
 import aerosandbox.tools.units as u
 from aerosandbox.library.propulsion_turbofan import (
+    m_dot_corrected_over_m_dot,
     mass_turbofan,
     thrust_specific_fuel_consumption_turbofan,
     thrust_turbofan,
@@ -143,6 +144,19 @@ def test_thrust_specific_fuel_consumption_turbofan():
     assert thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=5216 * u.lbm, bypass_ratio=5.1
     ) == pytest.approx(0.38 * u.lbm / u.lbf / u.hour, rel=0.1)
+
+
+def test_m_dot_corrected_over_m_dot():
+    """
+    Corrected mass flow is m_dot * sqrt(T / T_ref) / (p / p_ref). At reference conditions, the ratio
+    is 1; at 4 times the pressure and temperature, it is 1/2.
+    """
+    assert m_dot_corrected_over_m_dot(
+        temperature_total_2=273.15 + 15, pressure_total_2=101325
+    ) == pytest.approx(1)
+    assert m_dot_corrected_over_m_dot(
+        temperature_total_2=4 * (273.15 + 15), pressure_total_2=4 * 101325
+    ) == pytest.approx(0.5)
 
 
 if __name__ == "__main__":

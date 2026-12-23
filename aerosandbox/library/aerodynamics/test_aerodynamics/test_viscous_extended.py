@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox.library.aerodynamics import viscous
 from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
 import pytest
 
@@ -316,6 +317,54 @@ def test_Cf_flat_plate_hybrids_tend_to_their_branches():
         assert Cf_flat_plate(1e9, method=method) == pytest.approx(
             Cf_flat_plate(1e9, method=turbulent), rel=3e-3
         )
+
+
+def test_flat_plate_forces():
+    """
+    Thin-airfoil theory: Cl = 2 pi alpha. Normal to the flow, an infinite plate has a drag
+    coefficient of about 2 (Hoerner, "Fluid Dynamic Drag": 1.98; the model uses 2.2, from LES).
+    """
+    assert viscous.Cl_flat_plate(5) == pytest.approx(2 * np.pi * np.radians(5))
+    assert viscous.Cd_flat_plate_normal() == pytest.approx(1.98, rel=0.12)
+
+
+def test_fuselage_upsweep_drag_area():
+    """Raymer, 5th Ed., Eq. 12.36: 3.83 u^2.5 A_max, e.g., with 0.2 radians and 10 m^2."""
+    assert viscous.fuselage_upsweep_drag_area(0.2, 10) == pytest.approx(0.685, abs=1e-3)
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+@pytest.mark.parametrize(
+    "airfoil, Cl, Cd",
+    [("2412", 0.717, 0.00702), ("e216", 1.221, 0.00877), ("rae2822", 0.617, 0.0100)],
+)
+def test_deprecated_airfoil_fits_against_xfoil(airfoil, Cl, Cd):
+    """XFoil 6.99, at 4 degrees, a Reynolds number of 1e6, Mach 0, and n_crit = 9."""
+    Cl_fit = getattr(viscous, f"Cl_{airfoil}")
+    Cd_fit = getattr(viscous, f"Cd_profile_{airfoil}")
+    assert Cl_fit(4.0, 1e6) == pytest.approx(Cl, rel=0.03)
+    assert Cd_fit(4.0, 1e6) == pytest.approx(Cd, rel=0.06)
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_deprecated_wave_drag_fits():
+    """
+    RAE 2822 in the wind tunnel (Cook et al., AGARD AR-138, 1979): at Mach 0.73 and Cl = 0.75, the
+    airfoil is just past the start of its drag rise, with some tens of counts of wave drag.
+    """
+    assert viscous.Cd_wave_rae2822(Cl=0.75, mach=0.6) == 0
+    assert 0.001 < viscous.Cd_wave_rae2822(Cl=0.75, mach=0.73) < 0.005
+    assert viscous.Cd_wave_rae2822(Cl=0.75, mach=0.80) > 0.02
+
+    # The thick, highly cambered Eppler 216 starts its drag rise earlier.
+    assert viscous.Cd_wave_e216(Cl=0.75, mach=0.6) == 0
+    assert viscous.Cd_wave_e216(Cl=0.75, mach=0.73) > 0.01
+
+    # Simple sweep theory: at 30 degrees, Mach and Cl normal to the wing count.
+    cos = np.cosd(30)
+    assert viscous.Cd_wave_rae2822(0.5, 0.9, sweep=30) == pytest.approx(
+        viscous.Cd_wave_rae2822(0.5 / cos**2, 0.9 * cos)
+    )
 
 
 if __name__ == "__main__":

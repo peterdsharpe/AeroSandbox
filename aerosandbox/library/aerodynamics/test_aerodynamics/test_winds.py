@@ -83,5 +83,23 @@ def test_wind_speed_world_95_below_the_data():
             winds.wind_speed_world_95(altitude, latitude=40, day_of_year=100)
 
 
+@pytest.mark.parametrize(
+    "altitude, latitude, wind_speed",
+    [(1036, 35, 15.9), (12345, 38, 46.5), (20907, 40, 12.7)],
+)
+def test_wind_speed_conus_summer_99_against_data(altitude, latitude, wind_speed):
+    """The data of the fit, `library/datasets/winds_conus_summer`."""
+    assert winds.wind_speed_conus_summer_99(altitude, latitude) == pytest.approx(
+        wind_speed, abs=3
+    )
+
+
+def test_wind_speed_world_95_against_data():
+    """A node of the data, `library/datasets/winds_and_tropopause_global`."""
+    assert winds.wind_speed_world_95(
+        altitude=11771.443, latitude=41.0, day_of_year=365 / 24
+    ) == pytest.approx(74.545, abs=0.01)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

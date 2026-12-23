@@ -46,5 +46,24 @@ def test_normal_shock_at_mach_2():
     )
 
 
+def test_wave_drag():
+    """
+    Lock's law, 20 (M - M_crit)^4, above the critical Mach number of Korn's equation, 0.672 for the
+    airfoil of the test above. `approximate_CD_wave` gives the supersonic value at Mach 1.05 and 1.2,
+    1.22 times this at Mach 1.1, and 0.8 times this at high Mach numbers (Raymer).
+    """
+    M_crit = 0.95 - 0.12 - 0.05 - (0.1 / 80) ** (1 / 3)
+    kwargs = dict(Cl=0.5, t_over_c=0.12, sweep=0, kappa_A=0.95)
+    assert transonic.Cd_wave_Korn(mach=0.6, **kwargs) == 0
+    assert transonic.Cd_wave_Korn(mach=0.8, **kwargs) == pytest.approx(
+        20 * (0.8 - M_crit) ** 4, rel=0.01
+    )
+
+    for mach, ratio in [(0.6, 0), (1.05, 1), (1.1, 1.22), (1.2, 1), (5, 0.8)]:
+        assert transonic.approximate_CD_wave(
+            mach, mach_crit=0.7, CD_wave_at_fully_supersonic=0.02
+        ) == pytest.approx(0.02 * ratio, rel=0.01, abs=1e-6)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

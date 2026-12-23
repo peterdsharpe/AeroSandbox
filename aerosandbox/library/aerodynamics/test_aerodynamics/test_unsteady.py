@@ -1,17 +1,20 @@
-import aerosandbox.numpy as np
 import pytest
 
+import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.unsteady import (
-    calculate_reduced_time,
-    wagners_function,
-    kussners_function,
     added_mass_due_to_pitching,
+    calculate_lift_due_to_pitching_profile,
+    calculate_lift_due_to_transverse_gust,
+    calculate_reduced_time,
+    gaussian_pitch,
     indicial_gust_response,
     indicial_pitch_response,
-    calculate_lift_due_to_transverse_gust,
-    calculate_lift_due_to_pitching_profile,
+    kussners_function,
+    linear_ramp_pitch,
     pitching_through_transverse_gust,
+    sine_squared_gust,
     top_hat_gust,
+    wagners_function,
 )
 
 
@@ -283,6 +286,19 @@ def test_short_gust_after_a_long_time():
         )
     )
     assert cl == pytest.approx(cl_expected, abs=1e-3 * np.max(cl_expected))
+
+
+def test_example_profiles():
+    """The gusts last from 5 to 10 semichords, and peak at 1. The pitching profiles are in degrees."""
+    assert [top_hat_gust(s) for s in [4, 5, 7.5, 10, 11]] == [0, 1, 1, 1, 0]
+    assert [sine_squared_gust(s) for s in [4, 5, 7.5, 10, 11]] == pytest.approx(
+        [0, 0, 1, 0, 0]
+    )
+    assert gaussian_pitch(7.5) == pytest.approx(-25)
+    assert gaussian_pitch(10.5) == pytest.approx(-25 / np.e)
+    assert [linear_ramp_pitch(s) for s in [0, 5, 7.5, 20]] == pytest.approx(
+        [0, -16.5, -25, 0]
+    )
 
 
 if __name__ == "__main__":
