@@ -20,8 +20,9 @@ def black_box(
     Wrap a function as a black box, allowing it to be used in AeroSandbox / CasADi optimization
     problems.
 
-    Inputs and outputs can be scalars, or vectors with the lengths `n_in` and `n_out`. Obtains gradients via finite differences, or
-    from `jacobian`, if the function has its own (such as a CFD code with an adjoint solver).
+    Inputs and outputs can be scalars, or vectors with the lengths `n_in` and `n_out`. Obtains
+    gradients via finite differences, or from `jacobian`, if the function has its own (such as a CFD
+    code with an adjoint solver).
     Assumes that the function's Jacobian is fully dense, always.
 
     Parameters
@@ -32,7 +33,8 @@ def black_box(
         scalar, or `n_out` numbers as a 1D array, list or tuple.
     n_in : int | Sequence[int] | None, optional
         The length of each argument of the function: `n_in=[5, 1]` is for a vector of 5 numbers and
-        a scalar. If all arguments are scalars, this can also be their number, or be left out.
+        a scalar, and `n_in=[5]` for one vector of 5 numbers. If all arguments are scalars, this can
+        also be their number, or be left out.
 
         If all arguments and the output are scalars, you can still call the wrapped function with
         a vector: this calls the function for each element.

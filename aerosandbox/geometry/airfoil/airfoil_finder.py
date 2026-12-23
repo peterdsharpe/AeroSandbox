@@ -148,7 +148,7 @@ def find_airfoils(
         high = np.stack([alpha_grid[row + 1], excess[row + 1, column]])
 
         # Narrow it down by regula falsi, with the Illinois rule: if the same end stays twice, halve
-        # its value. This leaves an error in CL below about 1e-3, also near stall.
+        # its value. This leaves an error in CL below about 2e-3, also near stall.
         was_low = None
         for _ in range(7):
             alpha = low[0] - low[1] * (high[0] - low[0]) / (high[1] - low[1])
