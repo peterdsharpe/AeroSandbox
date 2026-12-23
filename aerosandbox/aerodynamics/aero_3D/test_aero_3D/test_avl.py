@@ -148,16 +148,13 @@ def test_control_surface_deflections_written_to_avl_file():
     """
     Regression test for https://github.com/peterdsharpe/AeroSandbox/issues/134:
 
-    Control surface deflections are passed to AVL by attaching every control surface
-    to a single AVL control variable ("all_deflections"), with each surface's
-    user-specified deflection written as that surface's CONTROL-card gain
-    [deg deflection / unit control variable]. The run keystrokes then set that
-    control variable to 1 ('d1 d1 1'), deflecting each surface by its own amount.
+    Each control surface's user-specified deflection is written as the gain of its CONTROL
+    cards [deg deflection / unit control variable]. The run keystrokes then set all control
+    variables to 1 ('d1 d1 1', etc.), deflecting each surface by its own amount.
 
-    Commit 8704f5df accidentally changed the CONTROL cards to per-surface names with
-    gain = 1 (without updating the keystrokes), which made AVL silently ignore all
-    user-specified deflections and instead deflect the first control surface by
-    exactly 1 degree.
+    Commit 8704f5df accidentally wrote gain = 1 instead (without updating the keystrokes),
+    which made AVL silently ignore all user-specified deflections and instead deflect the
+    first control surface by exactly 1 degree.
     """
     analysis = asb.AVL(
         airplane=make_flapped_wing_airplane(
@@ -170,21 +167,72 @@ def test_control_surface_deflections_written_to_avl_file():
     avl_string = analysis.write_avl()  # String mode; no files written
 
     control_lines = [
-        line
-        for line in avl_string.split("\n")
-        if line.startswith("all_deflections")
+        line for line in avl_string.split("\n") if line.startswith("deflections_")
     ]
 
     # Each control surface writes its CONTROL card to both bounding sections.
     # Aileron: gain = 5, antisymmetric (SgnDup = -1)
-    assert control_lines.count("all_deflections 5 0.75 0 0 0 -1") == 2
+    assert control_lines.count("deflections_0_0 5 0.75 0 0 0 -1") == 2
     # Elevator: gain = -10.5, symmetric (SgnDup = +1)
-    assert control_lines.count("all_deflections -10.5 0.75 0 0 0 1") == 2
+    assert control_lines.count("deflections_0_0 -10.5 0.75 0 0 0 1") == 2
     assert len(control_lines) == 4
 
-    # The keystrokes must set the shared control variable to exactly 1, so that
-    # each surface deflects by (gain * 1) = its own user-specified deflection.
-    assert "d1 d1 1" in analysis._default_keystroke_file_contents()
+    # The keystrokes must set the control variable to exactly 1, so that each surface
+    # deflects by (gain * 1) = its own user-specified deflection.
+    keystrokes = analysis._default_keystroke_file_contents()
+    assert [k for k in keystrokes if k.startswith("d1 ")] == ["d1 d1 1"]
+
+
+def make_wing_airplane(*control_surfaces: list[asb.ControlSurface]) -> asb.Airplane:
+    """
+    A rectangular wing with 1-meter-wide sections, given the control surfaces of each section.
+    """
+    airfoil = asb.Airfoil("naca0012")
+    xsecs = [
+        asb.WingXSec(xyz_le=[0, i, 0], chord=1, airfoil=airfoil, control_surfaces=surfs)
+        for i, surfs in enumerate([*control_surfaces, []])
+    ]
+    return asb.Airplane(
+        wings=[asb.Wing(symmetric=True, xsecs=xsecs)],
+        s_ref=2 * len(control_surfaces),
+        c_ref=1,
+        b_ref=2 * len(control_surfaces),
+    )
+
+
+def test_control_surfaces_do_not_affect_each_other_in_avl_file():
+    """
+    AVL applies a control variable between two neighboring sections if both have a CONTROL card
+    for it, and reads only the last such card on each section. By that rule, each wing section
+    must get the deflections of its own control surfaces, and no others.
+    """
+    deflections = [[10], [2, -3], [], [7], [7], [-1], [], [], [4, 5]]
+    analysis = asb.AVL(
+        airplane=make_wing_airplane(
+            *[[asb.ControlSurface(deflection=d) for d in ds] for ds in deflections]
+        ),
+        op_point=asb.OperatingPoint(velocity=10),
+    )
+
+    cards = [  # For each cross-section, the last gain of each control variable
+        {
+            line.split()[0]: float(line.split()[1])
+            for line in section.split("\n")
+            if line.startswith("deflections_")
+        }
+        for section in analysis.write_avl().split("\nSECTION\n")[1:]
+    ]
+    applied = [
+        [(inboard[name], outboard[name]) for name in inboard if name in outboard]
+        for inboard, outboard in zip(cards[:-1], cards[1:])
+    ]
+    assert applied == [[(d, d) for d in ds] for ds in deflections]
+
+    # All of the control variables must be set to 1
+    n_variables = len({name for card in cards for name in card})
+    keystrokes = analysis._default_keystroke_file_contents()
+    for n in range(1, n_variables + 1):
+        assert f"d{n} d{n} 1" in keystrokes
 
 
 def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
@@ -308,6 +356,28 @@ def test_parse_unformatted_data_output_at_end_of_string():
     parsed_without_newline = asb.AVL.parse_unformatted_data_output(s.rstrip("\n"))
     assert parsed_with_newline == parsed_without_newline
     assert parsed_with_newline["CLtot"] == 1.01454
+
+
+@requires_avl
+def test_neighboring_control_surfaces_in_avl():
+    """
+    AVL is linear in the control deflections, so a wing with several control surfaces must give
+    the sum of the results that each of them gives alone.
+    """
+    flap = asb.ControlSurface(symmetric=True, deflection=10)
+    aileron = asb.ControlSurface(symmetric=False, deflection=2)
+
+    def run(*control_surfaces):
+        res = asb.AVL(
+            airplane=make_wing_airplane(*control_surfaces),
+            op_point=asb.OperatingPoint(velocity=10, alpha=0),
+        ).run()
+        return np.array([res["CL"], res["Cl"], res["Cm"]])
+
+    assert run([flap], [aileron], [], [flap]) == pytest.approx(
+        run([flap], [], [], []) + run([], [aileron], [], []) + run([], [], [], [flap]),
+        abs=1e-4,
+    )
 
 
 if __name__ == "__main__":

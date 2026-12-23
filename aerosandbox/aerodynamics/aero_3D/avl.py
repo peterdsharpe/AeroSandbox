@@ -423,13 +423,45 @@ class AVL(ExplicitAnalysis):
         ]
 
         # Set control surface deflections.
-        # All control surfaces are lumped into the single AVL control variable d1
-        # ("all_deflections"), with each surface's own deflection encoded as its
-        # CONTROL-card gain in the .avl file (see write_avl()); setting d1 = 1 here
-        # hence deflects every surface by its user-specified amount.
-        run_file_contents += ["d1 d1 1"]
+        # Each surface's own deflection is the gain of its CONTROL card in the .avl file (see
+        # write_avl()), so setting every AVL control variable (d1, d2, ...) to 1 deflects each
+        # surface by its user-specified amount.
+        control_variables = {
+            self._control_variable_name(section=i, surface=j)
+            for wing in self.airplane.wings
+            for i, xsec in enumerate(wing.xsecs[:-1])
+            for j in range(len(xsec.control_surfaces))
+        }
+        run_file_contents += [
+            f"d{n} d{n} 1" for n in range(1, len(control_variables) + 1)
+        ]
 
         return run_file_contents
+
+    @staticmethod
+    def _control_variable_name(section: int, surface: int) -> str:
+        """
+        Name the AVL control variable of a control surface.
+
+        AVL applies a control variable between two neighboring sections if both of them have a
+        CONTROL card for it, and reads only the last such card on each section. A control surface
+        has a card on both of its ends, so surfaces that share an end, or that have one section
+        between them, need different variables. Cycling through three names does this on any wing.
+        (One name per surface would not: AVL has room for 30 variables.)
+
+        Parameters
+        ----------
+        section : int
+            The index of the wing section (i.e., of its inboard WingXSec) with the control surface.
+        surface : int
+            The index of the control surface in that WingXSec's `control_surfaces`.
+
+        Returns
+        -------
+        str
+            The name of the control variable.
+        """
+        return f"deflections_{section % 3}_{surface}"
 
     def write_avl(
         self,
@@ -561,22 +593,19 @@ class AVL(ExplicitAnalysis):
             ### Build up a buffer of the control surface strings to write to each section
             control_surface_commands: list[list[str]] = [[] for _ in wing.xsecs]
             for i, xsec in enumerate(wing.xsecs[:-1]):
-                for surf in xsec.control_surfaces:
+                for j, surf in enumerate(xsec.control_surfaces):
                     xhinge = (
                         surf.hinge_point if surf.trailing_edge else -surf.hinge_point
                     )
                     sign_dup = 1 if surf.symmetric else -1
 
-                    # All control surfaces are attached to a single AVL control variable
-                    # ("all_deflections"), with each surface's deflection encoded as its
-                    # gain [deg deflection / unit control variable]. The run keystrokes
-                    # then set this control variable to 1, so that each surface deflects
-                    # by its own user-specified `deflection`.
+                    # The deflection is written as the gain [deg deflection / unit control
+                    # variable]. The run keystrokes then set all control variables to 1.
                     command = clean(
                         f"""\
                         CONTROL
                         #name, gain, Xhinge, XYZhvec, SgnDup
-                        all_deflections {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}
+                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}
                         """
                     )
 

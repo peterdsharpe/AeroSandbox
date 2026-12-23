@@ -35,6 +35,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 # In-progress (develop) version
 
 - **Changes numeric output:** `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
+- **Changes numeric output:** the AVL interface now gives each control surface of a wing its own deflection. Before, a deflection could also act on the neighboring sections, so that, for example, a flap next to an aileron gave the wrong lift. AVL's control derivatives (`CLd01`, `CLd02`, etc.) now also separate neighboring surfaces, and `deflections_0_0`, etc. replace `all_deflections` in the results.
 - `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
 - AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
 
