@@ -34,6 +34,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changes numeric output:** `Airfoil.get_aero_from_neuralfoil()` now gives the right `CM`, about the point (0.25, 0), for airfoils that are not drawn from (0, 0) to (1, 0). It used to ignore the angle of attack and the chord when it moved the moment to that point: for a NACA 4412 shifted by half a chord, at 8 degrees, `CM` was off by 0.09. For the airfoils in AeroSandbox's database, it changes by at most 0.004.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
