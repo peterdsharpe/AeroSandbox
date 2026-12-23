@@ -179,7 +179,9 @@ def motor_propeller_battery_performance(
     no_load_current : Vectorizable
         No-load current of the motor [amps].
     throttle : Vectorizable | None
-        Throttle, from 0 to 1. At a high throttle, thrust depends strongly on all resistances. With
+        Throttle, from 0 to 1. It must be enough to turn the propeller: in hover, the current through the
+        motor at standstill, (throttle * battery_voltage / resistance), must be more than its no-load
+        current. At a high throttle, thrust depends strongly on all resistances. With
         only the resistance from a motor's data sheet, it is typically 15 to 50% too high at full
         throttle: published tests of small motors suggest about 0.2 ohms more, for the ESC, the wires,
         and the battery or power supply.
@@ -211,7 +213,8 @@ def motor_propeller_battery_performance(
             - "shaft power" : from the motor to the propeller [W]
             - "battery power" : power that the battery's cells give, including the losses in the
               battery's own resistance [W]
-            - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover.
+            - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
+              efficiencies here, it means nothing if the propeller brakes or windmills.
             - "motor efficiency" : shaft power / electrical power of the motor
             - "battery efficiency" : voltage under load / voltage without load
             - "overall efficiency" : (thrust * airspeed) / battery power. Zero in hover.
@@ -238,6 +241,10 @@ def motor_propeller_battery_performance(
     """
     if (throttle is None) == (thrust is None):
         raise ValueError("You must give exactly one of `throttle` and `thrust`.")
+    if isinstance(throttle, (list, tuple)):
+        throttle = np.array(throttle)
+    if isinstance(thrust, (list, tuple)):
+        thrust = np.array(thrust)
 
     inputs = {
         "propeller": propeller,
@@ -309,13 +316,20 @@ def motor_propeller_battery_performance(
             args=(np.arange(np.size(max_rpm)).reshape(np.shape(max_rpm)),),
         )
         if not np.all(solution.success):
+            failed = ~np.atleast_1d(solution.success)
+            key, value = (
+                ("throttle", throttle) if thrust is None else ("thrust", thrust)
+            )
+            value = np.unique(np.broadcast_to(value, np.shape(max_rpm) or (1,))[failed])
             raise ValueError(
-                "Found no rpm (at least at one operating point) at which the motor and the propeller "
-                "match with the tips below the speed of sound. "
+                f"Found no rpm at which the motor and the propeller match, for {key} = "
+                f"{', '.join(f'{v:.4g}' for v in value)}. "
                 + (
-                    "The wanted thrust is out of this propeller's reach at this airspeed."
-                    if throttle is None
-                    else "At this throttle and airspeed, the motor can't turn the propeller, or turns it too fast."
+                    "Either the motor's current is too low to overcome its no-load current, so the "
+                    "propeller does not turn, or the blade tips would be faster than sound."
+                    if thrust is None
+                    else "This thrust is out of the propeller's reach at this airspeed, with blade tips "
+                    "slower than sound."
                 )
             )
         rpm = solution.x

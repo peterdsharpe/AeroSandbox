@@ -2,6 +2,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 import pytest
+import warnings
 
 ##### Reference data: wind tunnel tests and measured geometries of the UIUC Propeller Database.
 # J. B. Brandt, R. W. Deters, G. K. Ananda, O. D. Dantsker, and M. S. Selig, UIUC Propeller Database, Volumes 1
@@ -217,7 +218,8 @@ def test_against_wind_tunnel(name):
     """
     Compares CT and CP with wind tunnel data, from static thrust to near the best efficiency. The tolerance is the
     accuracy reached. Beyond that, thrust gets small, so its relative error gets large: near the best efficiency, 1
-    degree of twist changes it by about 20%, and the measured twist is not more accurate than that.
+    degree of twist changes it by about 20%, and the measured twist is not more accurate than that. So, the points of the DA4002 9x4.76 stop at J = 0.376, before
+    its best efficiency at J = 0.50, where the CT computed is 18% too high.
     """
     data = propellers[name]
     radius = data["diameter"] * u.inch / 2
@@ -409,6 +411,15 @@ def test_warns_in_hard_braking():
             rpm=10_000,
         ).run()
 
+    with warnings.catch_warnings():  # But not at rest, even if it blows air forwards
+        warnings.simplefilter("error")
+        aero = asb.BladeElementMomentum(
+            asb.Propeller.from_diameter_and_pitch(0.25, -0.15),
+            asb.OperatingPoint(velocity=0),
+            rpm=5000,
+        ).run()
+    assert aero["thrust"] < 0
+
 
 def test_gradients_in_opti():
     """
@@ -451,6 +462,23 @@ def test_gradients_in_opti():
             assert gradient[i] == pytest.approx(finite_difference, rel=1e-3)
 
 
+@pytest.mark.parametrize("pitch, rpm", [(4.5, 6332), (5, 5952)])
+@pytest.mark.parametrize("factor", [0.5, 0.7, 2])
+def test_opti_converges_from_bad_guess(pitch, rpm, factor):
+    """
+    Finds the rpm for a wanted thrust. At the lower guesses, the propeller windmills, with stalled blades.
+    """
+    propeller = asb.Propeller.from_diameter_and_pitch(10 * u.inch, pitch * u.inch)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=factor * rpm, lower_bound=100)
+    aero = asb.BladeElementMomentum(
+        propeller, asb.OperatingPoint(velocity=10), rpm=x, opti=opti
+    ).run()
+    opti.subject_to(aero["thrust"] == 2)
+    sol = opti.solve(verbose=False, max_iter=100)
+    assert sol(x) == pytest.approx(rpm, rel=1e-3)
+
+
 def test_design_optimization():
     """
     Designs the chord, the twist and the rpm for the least power at a given thrust, starting from a standard propeller.
@@ -491,6 +519,10 @@ def test_bad_inputs_fail_loudly():
 
     with pytest.raises(ValueError, match="rpm"):
         asb.BladeElementMomentum(propeller, op_point, rpm=-5000).run()
+    with pytest.raises(ValueError, match="finite"):
+        asb.BladeElementMomentum(
+            propeller, asb.OperatingPoint(velocity=np.nan), rpm=5000
+        ).run()
     with pytest.raises(ValueError, match="backwards"):
         asb.BladeElementMomentum(
             asb.Propeller.from_diameter_and_pitch(0.25, 0.15, xyz_normal=[1, 0, 0]),

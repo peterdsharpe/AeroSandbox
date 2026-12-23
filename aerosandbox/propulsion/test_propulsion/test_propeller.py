@@ -85,7 +85,6 @@ def test_from_diameter_and_pitch_against_wind_tunnel():
             np.concatenate([aero["CT"] / [CT_0, CT] - 1, aero["CP"] / [CP_0, CP] - 1])
         )
     errors = np.array(errors)
-    print(np.median(np.abs(errors), axis=0), np.median(errors, axis=0))
 
     assert np.all(np.median(np.abs(errors), axis=0) < 0.2)
     assert np.all(np.abs(np.median(errors, axis=0)) < 0.12)

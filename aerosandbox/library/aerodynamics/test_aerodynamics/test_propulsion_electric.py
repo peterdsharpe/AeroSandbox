@@ -193,8 +193,13 @@ def test_motor_propeller_battery_bad_inputs():
         analyze(throttle=0.5, thrust=1)
     with pytest.raises(ValueError, match="between 0 and 1"):
         analyze(throttle=50)
-    with pytest.raises(ValueError, match="out of this propeller's reach"):
+    with pytest.raises(
+        ValueError,
+        match="thrust = 1e\\+04. This thrust is out of the propeller's reach",
+    ):
         analyze(thrust=1e4)
+    with pytest.raises(ValueError, match="throttle = 0, 0.001. Either the motor's"):
+        analyze(throttle=[0, 0.001, 0.5])
     with pytest.raises(ValueError, match="battery can't give the power"):
         analyze(thrust=5, battery_resistance=1)
     with pytest.warns(UserWarning, match="throttle of more than 1"):

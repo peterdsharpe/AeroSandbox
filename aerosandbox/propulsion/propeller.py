@@ -132,10 +132,12 @@ class Propeller(Propulsor):
         "10x5" propeller has a diameter of 10 inches and a pitch of 5 inches.
 
         The chord and the twist along the blade are typical of those measured on 79 propellers in the
-        UIUC Propeller Database. Propellers of the same size differ: compared with wind tunnel data for
-        24 of them, static thrust and power are off by about 10% (median), and by up to 50% at worst.
-        Slow-flyer propellers, with their wide blades, give 30 to 40% more thrust than this. If you need
-        more accurate results, measure the blade, and use the normal constructor.
+        UIUC Propeller Database. Propellers of the same size differ, so this is right only on average.
+        Compared with wind tunnel data for 24 of them, the median error of thrust and power is about 10%
+        in static conditions, and 15 to 20% in forward flight, up to the best efficiency. The largest
+        errors are 50 to 60%. Real slow-flyer propellers, with their thin wide blades, give 40 to 70%
+        more static thrust than this. If you need more accurate results, measure the blade, and use the
+        normal constructor.
 
         Parameters
         ----------

@@ -1,4 +1,5 @@
 from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization import Opti, OptiSol
 from aerosandbox.performance import OperatingPoint
@@ -57,13 +58,23 @@ class BladeElementMomentum(ImplicitAnalysis):
           which covers 360 degrees. Stall delay due to rotation is not modeled.
 
         * Near stall, a station can have several solutions. With numbers, this gives the one with the
-          smallest angle of attack. Inside an optimization problem, the optimizer starts from that one,
-          but it can end at another.
+          smallest angle of attack. An optimizer can end at another one, mostly next to the hub, which
+          can change thrust by about 1%.
 
-        * Most of the error comes from the blade's geometry and the section data. For blades with a
-          measured geometry and Reynolds numbers above 50,000, thrust and power are mostly within 10%
-          of wind tunnel data, from static thrust to near the best efficiency. At a Reynolds number
-          of 25,000, thrust was 40% too low.
+        * In hover, a station without any lift has no torque either, since no air passes through the
+          disk to carry it away. In reality, there is still the torque of the profile drag.
+
+        * Most of the error comes from the blade's geometry and the section data. Compared with wind
+          tunnel data for blades with a measured geometry:
+
+            * For 8 propellers at Reynolds numbers of 50,000 to 80,000, thrust and power were mostly
+              within 10% (at worst, 17%) from static thrust to 3/4 of the advance ratio of the best
+              efficiency. At the best efficiency, half of them were 11 to 19% off.
+
+            * For thin, wide slow-flyer blades (3 propellers), both were 8 to 45% too low up to 3/4 of
+              that advance ratio, and up to 80% at it. For a 19x12 propeller, 10 to 30%.
+
+            * At a Reynolds number of 25,000, thrust was 35 to 55% too low.
 
     Examples
     --------
@@ -138,7 +149,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             An asb.Opti environment. Needed if any of the inputs is an optimization variable. Then,
             `run()` adds the inflow angles to it as variables, with their governing equations as
             constraints. Solve it with `sol = opti.solve()`. The inflow angles must then stay between 0
-            and 90 degrees, which excludes propellers that blow air forwards.
+            and 90 degrees, which excludes propellers that blow air forwards. Initial guesses for the
+            rpm that are within a factor of 2 of the solution usually work. If you don't have one,
+            `motor_propeller_battery_performance()` finds the rpm for a given thrust by itself.
         """
         super().__init__()
 
@@ -172,7 +185,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                 - "thrust" : thrust, positive forwards [N]
                 - "torque" : torque that the shaft must give [N m]
                 - "power" : shaft power [W]
-                - "efficiency" : thrust * airspeed / power [-]. Zero in hover.
+                - "efficiency" : thrust * airspeed / power [-]. Zero in hover. This assumes a propeller
+                  that gives thrust. It means nothing if thrust or power is negative (when the
+                  propeller brakes or windmills), and can then be more than 1.
                 - "figure_of_merit" : in hover, the ideal power for this thrust divided by the actual
                   power [-]
                 - "J" : advance ratio, V / (n * D), where n is in revolutions per second [-]
@@ -271,6 +286,10 @@ class BladeElementMomentum(ImplicitAnalysis):
         n_points = Vx.shape[1]
 
         if not is_symbolic:
+            if not np.all(np.isfinite(broadcaster)):
+                raise ValueError(
+                    "The airspeed, the rpm, and the atmosphere must be finite numbers."
+                )
             if not np.all(n > 0):
                 raise ValueError("`rpm` must be positive.")
             if not (np.all(difference @ radii > 0) and hub_radius > 0):
@@ -305,23 +324,41 @@ class BladeElementMomentum(ImplicitAnalysis):
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
                 if xsec.airfoil is airfoil or (
-                    not is_symbolic and xsec.airfoil == airfoil
+                    not np.is_casadi_type(
+                        [*xsec.airfoil.__dict__.values(), *airfoil.__dict__.values()]
+                    )
+                    and xsec.airfoil == airfoil
                 ):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:
                 airfoils.append((xsec.airfoil, interpolate[:, i]))
 
+        # `Airfoil.get_aero_from_neuralfoil()` normalizes the airfoil and fits a `KulfanAirfoil` to it in each
+        # call, which takes most of its time. Do this only once.
+        sections = []  # An airfoil, its angle of attack at alpha = 0, its scale, and its share
+        for airfoil, share in airfoils:
+            alpha_0, scale = 0, 1
+            if type(airfoil) is Airfoil:
+                normalized = airfoil.normalize(return_dict=True)
+                alpha_0, scale = (
+                    normalized["rotation_angle"],
+                    normalized["scale_factor"],
+                )
+                airfoil = normalized["airfoil"].to_kulfan_airfoil(
+                    n_weights_per_side=8, normalize_coordinates=False
+                )
+            sections.append((airfoil, alpha_0, scale, share))
+
         def get_section_coefficients(alpha):
             CL, CD = 0, 0
-            for airfoil, share in airfoils:
+            for airfoil, alpha_0, scale, share in sections:
                 rows = np.nonzero(share)[0]
 
                 aero = airfoil.get_aero_from_neuralfoil(
-                    **{
-                        k: np.reshape(v[rows, :], -1)
-                        for k, v in {"alpha": alpha, "Re": Re, "mach": mach}.items()
-                    },
+                    alpha=np.reshape(alpha[rows, :], -1) + alpha_0,
+                    Re=np.reshape(Re[rows, :], -1) / scale,
+                    mach=np.reshape(mach[rows, :], -1),
                     n_crit=self.n_crit,
                     model_size=self.model_size,
                 )
@@ -349,7 +386,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 b = 4 * F * cos(phi) * abs(sin(phi)) + s * ct
 
             these are W * (a, b) == 4 * F * abs(sin(phi)) * (Vx, Vy). So, the vectors (a, b) and (Vx,
-            Vy) are parallel, which is the residual, and the ratio of their lengths gives W.
+            Vy) are parallel, which gives the inflow angle, and the ratio of their lengths gives W.
             """
             sin, cos = np.sind(phi), np.cosd(phi)
             abs_sin = np.fabs(sin)
@@ -366,8 +403,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             a = 4 * F * sin * abs_sin - solidity * cn
             b = 4 * F * cos * abs_sin + solidity * ct
             return {
-                "residual": (Vy * a - Vx * b) / V,
-                "W": 4 * F * abs_sin * (Vx * a + Vy * b) / (a**2 + b**2),
+                "cross_product": Vy * a - Vx * b,
+                "dot_product": Vx * a + Vy * b,
+                "W": 4 * F * abs_sin * V / (a**2 + b**2) ** 0.5,
                 "sin": sin,
                 "cos": cos,
                 "cn": cn,
@@ -391,9 +429,16 @@ class BladeElementMomentum(ImplicitAnalysis):
                     opti=self.opti,
                 ),
             )
+            initial_flow = initial_analysis.run()
+            # Start from attached flow. If the initial guesses are far off, blades would be stalled in their
+            # solution, and the optimizer would hardly get out of there.
+            initial_alpha = np.reshape(initial_flow["alpha"], (-1, n_points))
+            initial_phi = np.reshape(initial_flow["twist"], (-1, 1)) - np.clip(
+                initial_alpha, 0, 8
+            )
             phi = np.reshape(
                 self.opti.variable(
-                    init_guess=np.reshape(initial_analysis.run()["phi"], -1),
+                    init_guess=np.reshape(np.clip(initial_phi, 1, 89), -1),
                     scale=10,
                     lower_bound=0,
                     upper_bound=90,
@@ -401,10 +446,15 @@ class BladeElementMomentum(ImplicitAnalysis):
                 (n_stations, n_points),
             )
             flow = get_flow(phi)
-            self.opti.subject_to(np.reshape(flow["residual"], -1) == 0)
+            # The angle between the two vectors is closer to linear in the unknowns than their cross
+            # product, so the optimizer converges from initial guesses that are much further away.
+            self.opti.subject_to(
+                np.reshape(np.arctan2(flow["cross_product"], flow["dot_product"]), -1)
+                == 0
+            )
         else:
             phi = self._solve_for_inflow_angles(
-                lambda phi: get_flow(phi)["residual"], twist=as_matrix(twist)
+                lambda phi: get_flow(phi)["cross_product"], twist=as_matrix(twist)
             )
             flow = get_flow(phi)
 
@@ -431,7 +481,8 @@ class BladeElementMomentum(ImplicitAnalysis):
             mean_induced_velocity = np.sum(
                 axial_induced_velocity * (r * dr), axis=0
             ) / np.sum(r * dr)
-            if np.any(mean_induced_velocity < -0.4 * Vx):  # See Ning 2021, Eq. 7
+            is_braking = (Vx > 0) & (mean_induced_velocity < -0.4 * Vx)
+            if np.any(is_braking):  # See Ning 2021, Eq. 7
                 import warnings
 
                 warnings.warn(
