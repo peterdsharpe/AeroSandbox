@@ -329,7 +329,8 @@ def flight_envelope(
 
         - "n_max", "n_min": the highest and the lowest load factor in the envelope. They are
           smooth, so that they can be used in an `asb.Opti` problem, and within 0.02 of the exact
-          envelope.
+          envelope. For commuters, they assume the lowest V_B allowed: a higher V_B raises the gust
+          loads, see `gust_load_factors()`.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
