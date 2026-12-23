@@ -101,7 +101,8 @@ def turbofan_performance(
         * Cruise thrust of 118 turbofans in `aerosandbox/library/datasets/turbine_engines/data.xlsx`
           (Mach 0.5 to 0.85, 20,000 to 40,000 ft): +3%, 14%. By family: CFM56 0%, 12%; CF6 -1%, 6%;
           GE90 +1%, 7%; JT8D +3%, 4%; JT9D -2%, 3%; RB211 and Tay +5%, 6%; Spey +13%, 7%; TFE731
-          -17%, 3%; PW2000 +32%, 7%; Trent +46%, 12%.
+          -17%, 3%; PW2000 +32%, 7%; Trent +46%, 12%; PW4098
+          (one engine) +53%.
 
           Most of this scatter comes from the ratings: members of a family often have the same
           thrust in cruise, but not at takeoff. If you know the available thrust in cruise, scale
@@ -109,16 +110,20 @@ def turbofan_performance(
 
         * Cruise fuel consumption of 83 of these engines, given the static one: +1%, 6%. Of two
           families that were not used to fit the constants: V2500 +5%, CF34-3 -10%.
+          With the static fuel consumption estimated from thrust and bypass ratio (the default), for
+          108 engines: 0%, 9%, at worst 28% too high.
 
         * Five engine decks from NASA's Aviary, from takeoff to cruise: the thrust of each has a mean
           error of -11% to +4%, and a standard deviation of 2 to 7%. Fuel consumption, given the
-          static one: -2% to +1%, and 1 to 4%.
+          static one: -2% to +1%, and 1 to 4%. The bypass ratios of these engines are not published;
+          they were estimated from the thrust per unit airflow with this model, as 7 to 16.
 
         * Fuel flow at part throttle, for these decks, and for the 322 turbofans of the ICAO engine
           emissions databank when static: 5% at 30% throttle and more. Below, up to about 15%.
 
     For comparison, Mattingly's thrust model for high bypass ratios, which does not depend on the
-    bypass ratio, has a mean error of -9% for the same cruise thrusts (JT8D: -19%).
+    bypass ratio, has a mean error of -9% and a standard deviation of 15% for the same cruise
+    thrusts (JT8D: -19%, 2%).
 
     Not included: bleed air, power for accessories, and the losses of an installed inlet and nozzle.
 

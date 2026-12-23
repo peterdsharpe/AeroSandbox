@@ -15,7 +15,7 @@ import aerosandbox as asb
 from aerosandbox.library.propulsion_turbofan import turbofan_performance
 
 
-def run(df, throttle=1.0):
+def run(df, throttle=1.0, tsfc_static="given"):
     atmosphere = asb.Atmosphere(df["altitude"].values, method="isa")
     op_point = asb.OperatingPoint(
         atmosphere, velocity=df["mach"].values * atmosphere.speed_of_sound()
@@ -25,7 +25,9 @@ def run(df, throttle=1.0):
         thrust_static=df["thrust_static"].values,
         bypass_ratio=df["bypass_ratio"].values,
         throttle=throttle,
-        thrust_specific_fuel_consumption_static=df["tsfc_static"].values,
+        thrust_specific_fuel_consumption_static=(
+            df["tsfc_static"].values if tsfc_static == "given" else tsfc_static
+        ),
     )
     M = df["mach"].values
     theta_0 = op_point.total_temperature() / 288.15
@@ -63,9 +65,7 @@ engine, mattingly = run(cruise)
 families = (
     cruise["engine"]
     .astype(str)
-    .str.extract("(CFM56|CF34|CF6|V2[0-9]|GE90|PW[24]|TFE731|Trent|JT8D|JT9D|RB|Spey)")[
-        0
-    ]
+    .str.extract("(CFM56|CF34|CF6|GE90|PW[24]|TFE731|Trent|JT8D|JT9D|RB|Spey)")[0]
 )
 tsfc = engine["fuel_flow"] / engine["thrust"]
 for title, ratio in {
@@ -75,6 +75,13 @@ for title, ratio in {
 }.items():
     summarize(f"All cruise points, {title}", ratio, np.full(len(cruise), "all"))
     summarize(f"Families, {title}", ratio, families)
+
+### With the built-in estimate of the static TSFC
+with_tsfc = cruise[cruise["tsfc"].notna()]
+engine, _ = run(with_tsfc, tsfc_static=None)
+ratio = engine["fuel_flow"] / engine["thrust"] / with_tsfc["tsfc"]
+summarize("TSFC from the estimated static TSFC", ratio, np.full(len(ratio), "all"))
+print(f"Lowest and highest: {ratio.min() - 1:+.3f}, {ratio.max() - 1:+.3f}")
 
 ### Families that are not among the data for the fit: static TSFC, bypass ratio, and cruise TSFC, from
 ### Wikipedia, "Thrust-specific fuel consumption" and "General Electric CF34". At Mach 0.8, 35,000 ft.

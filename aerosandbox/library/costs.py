@@ -485,12 +485,12 @@ def jet_transport_direct_operating_cost_analysis(
 
     It is for airplanes with 150 to 600 seats. All inputs can be optimization variables.
 
-    Accuracy: with the source's inputs for a 150-seat airplane, this gives its total within 1%. For a
-    Boeing 737-800 on flights of 2.4 hours, in dollars of 2023 and per block hour, it gives $1,120
-    for the cockpit crew, $1,050 for maintenance, and $1,630 for ownership. Airlines in the USA
-    reported $1,380, $950, and $650 for their large narrowbodies, many of which are old and paid
-    off. (FAA, "Economic Values for FAA Investment and Regulatory Decisions", Section 4, Table 4-7,
-    for the year that ended in June 2023.)
+    Accuracy: with the source's inputs for a 150-seat airplane, this gives its total within 1%. For
+    the Boeing 737-800 of the example below, per block hour, it gives $1,120 for the cockpit crew,
+    $1,020 for maintenance, and $980 for depreciation and insurance. Airlines in the USA reported
+    $1,380, $950, and $650 (with rentals) for their large narrowbodies. They do not list interest,
+    for which this gives $640. (FAA, "Economic Values for FAA Investment and Regulatory Decisions",
+    Section 4, Table 4-7, for the year that ended in June 2023.)
 
     Parameters
     ----------
@@ -499,15 +499,19 @@ def jet_transport_direct_operating_cost_analysis(
     mass_landing_max : float
         The maximum landing mass [kg]. Only used for domestic landing fees.
     mass_airframe : float
-        The empty mass of the airplane without its engines [kg].
+        The manufacturer's empty mass, minus the dry mass of the engines [kg]. Not the operating
+        empty mass: that also contains the operational items, such as the crew. For the source's
+        150-seat airplane, this is 34.7 t: an operating empty mass of 42.0 t, minus 2.3 t of
+        operational items and 5.0 t of engines.
     price_airframe : float
-        The price of the airplane without its engines, in present-day dollars.
+        The price of the airplane without its engines, but with nacelles and thrust reversers, in
+        present-day dollars.
     n_engines : int
         The number of engines.
     thrust_static_per_engine : float
         The rated takeoff thrust of each engine, static at sea level [N].
     price_per_engine : float
-        The price of each engine, in present-day dollars.
+        The price of each bare engine, in present-day dollars.
     n_seats : int
         The number of passenger seats.
     flight_time : float
@@ -548,6 +552,36 @@ def jet_transport_direct_operating_cost_analysis(
             * "interest"
             * "insurance"
             * "total", which is the sum of all of the above.
+
+    Examples
+    --------
+    A Boeing 737-800, on flights of 2.4 hours, at 10 block hours per day, in dollars of 2023:
+
+    >>> import aerosandbox.tools.units as u
+    >>> from aerosandbox.library.costs import jet_transport_direct_operating_cost_analysis
+    >>> block_hours = 2.4 + 0.22
+    >>> costs = jet_transport_direct_operating_cost_analysis(
+    ...     mass_takeoff_max=79016,
+    ...     mass_landing_max=66361,
+    ...     mass_airframe=34000,
+    ...     price_airframe=35e6,
+    ...     n_engines=2,
+    ...     thrust_static_per_engine=26300 * u.lbf,
+    ...     price_per_engine=8e6,
+    ...     n_seats=162,
+    ...     flight_time=2.4 * u.hour,
+    ...     fuel_mass=2400 * block_hours,
+    ...     flights_per_year=365 * 10 / block_hours,
+    ...     fuel_price=0.90,
+    ...     cpi_relative_to_1993_dollars=2.11,
+    ... )
+    >>> for name in ["cockpit_crew", "fuel", "depreciation", "interest", "insurance"]:
+    ...     print(f"{name}: ${costs[name] / block_hours:.0f} per block hour")
+    cockpit_crew: $1124 per block hour
+    fuel: $2160 per block hour
+    depreciation: $933 per block hour
+    interest: $643 per block hour
+    insurance: $49 per block hour
     """
     MTOW_klb = mass_takeoff_max / u.lbm / 1e3
     MLW_klb = mass_landing_max / u.lbm / 1e3
