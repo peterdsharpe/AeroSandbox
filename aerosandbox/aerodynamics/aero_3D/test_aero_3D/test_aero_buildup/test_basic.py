@@ -96,6 +96,53 @@ def test_stability_derivatives_of_array_operating_points():
     assert list(beta) == [0.0, 2.0, -1.0]
 
 
+def make_wing_airplane(
+    aspect_ratio=8, taper=1, sweep=0, dihedral=0, airfoil="naca0012", flap=0
+):
+    """Make an airplane that is a trapezoidal wing with a root chord of 1 m, about the root's quarter-chord point."""
+    half_span = aspect_ratio * (1 + taper) / 4
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[
+                            y * np.tand(sweep) - 0.25 * chord,
+                            y,
+                            y * np.tand(dihedral),
+                        ],
+                        chord=chord,
+                        airfoil=asb.Airfoil(airfoil),
+                        control_surfaces=[
+                            asb.ControlSurface(hinge_point=0.75, deflection=flap)
+                        ],
+                    )
+                    for y, chord in [(0, 1), (half_span, taper)]
+                ],
+            )
+        ],
+        xyz_ref=[0, 0, 0],
+    )
+
+
+@pytest.mark.parametrize(
+    "aspect_ratio, taper, sweep, avl",
+    [(6, 1, 0, 0.05306), (10, 0.6, 20, 0.03237), (16, 0.3, 35, 0.01998)],
+)
+def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
+    """
+    Compares CDi / CL^2 with the Trefftz-plane result of AVL 3.40, at alpha = 5 deg. (40 spanwise by 8 chordwise
+    panels, uniformly spaced.) It is 4% to 5% higher here.
+    """
+    airplane = make_wing_airplane(aspect_ratio, taper, sweep)
+    op_point = asb.OperatingPoint(velocity=30, alpha=5)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
+    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

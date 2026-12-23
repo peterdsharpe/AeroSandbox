@@ -13,6 +13,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynami
 )
 from aerosandbox.library.aerodynamics import transonic
 import aerosandbox.library.aerodynamics as aerolib
+from aerosandbox.library.aerodynamics.inviscid import _inviscid_span_efficiency
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
     softmax_scalefree,
 )
@@ -137,7 +138,7 @@ class AeroBuildup(ExplicitAnalysis):
         ]  # An [x, y, z] list of moments about geometry axes [Nm]
         span_effective: float
         # The effective span of the component's Trefftz-plane wake, used for induced drag calculations. [m]
-        oswalds_efficiency: float  # Oswald's efficiency factor [-]
+        oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
 
         def __repr__(self):
             F_w = self.F_w
@@ -696,11 +697,11 @@ class AeroBuildup(ExplicitAnalysis):
             sweep=wing_sweep,
             Cl_is_compressible=True,
         )
-        oswalds_efficiency = aerolib.oswalds_efficiency(
+        # The inviscid span efficiency, since the profile drag already includes the viscous drag due to lift.
+        oswalds_efficiency = _inviscid_span_efficiency(
             taper_ratio=wing_taper,
             aspect_ratio=AR_effective,
             sweep=wing_sweep,
-            fuselage_diameter_to_span_ratio=0,  # an assumption
         )
         areas = wing.area(_sectional=True)
 
