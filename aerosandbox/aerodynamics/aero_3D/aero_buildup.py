@@ -1157,14 +1157,17 @@ class AeroBuildup(ExplicitAnalysis):
                 quarter_chord_dir_g[1] *= -1
 
             # The lift of a swept wing depends on the flow normal to its quarter-chord line. In sideslip, it is larger
-            # on the side with less effective sweep, by a factor cos(sweep - sideslip) / cos(sweep).
+            # on the side with less effective sweep, by a factor cos(sweep - sideslip) / cos(sweep). If the flow comes
+            # from behind, the other side is the one with less effective sweep. In between, at an angle of attack of 90
+            # degrees, sweep has no such effect. So, it is proportional to the cosine of the angle of attack.
             sin_sideslip = -np.dot(vel_dir_g, yg_local, manual=True)
             cos_sideslip = magnitude_normal_to(vel_dir_g, yg_local)
             tan_geometric_sweep = np.dot(
                 quarter_chord_dir_g, xg_local, manual=True
             ) / np.dot(quarter_chord_dir_g, yg_local, manual=True)
             sideslip_lift_factor = np.maximum(
-                cos_sideslip + sin_sideslip * tan_geometric_sweep,
+                cos_sideslip
+                + sin_sideslip * tan_geometric_sweep * vel_dot_x / cos_sideslip,
                 0,
             )
 

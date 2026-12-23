@@ -512,6 +512,25 @@ def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     assert factors[3:] == [1, 1]
 
 
+def test_sweep_in_sideslip_with_flow_from_behind():
+    """
+    With the flow from behind, the right wing of a swept-back airplane has more effective sweep in positive sideslip, so
+    it must make less force than the left wing. In flow from the front, it must make more. (The normal force is upward at
+    both of these angles of attack, so a positive Cl means that the left wing makes more force.)
+    """
+    from_front, from_behind = [
+        asb.AeroBuildup(
+            make_wing_airplane(sweep=30),
+            asb.OperatingPoint(velocity=50, alpha=alpha, beta=10),
+        ).run()
+        for alpha in (5, 175)
+    ]
+    for aero in (from_front, from_behind):
+        assert aero["F_b"][2] < 0
+    assert from_front["Cl"] < -0.005
+    assert from_behind["Cl"] > 0.001
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
