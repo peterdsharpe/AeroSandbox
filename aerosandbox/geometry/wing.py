@@ -823,8 +823,9 @@ class Wing(AeroSandboxObject):
         chord and twist, with straight lines between the cross-sections, and without deflections of
         the control surfaces. If the wing is symmetric, both sides are included.
 
-        If the geometry contains optimization variables, two cross-sections at the same place (a step
-        in chord) give NaN. Compute the parts on both sides of the step as separate wings instead.
+        If the geometry contains optimization variables, two neighboring cross-sections with the same
+        y and z (a step in chord) give NaN. Compute the parts on both sides of the step as separate
+        wings instead.
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
