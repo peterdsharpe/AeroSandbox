@@ -70,6 +70,10 @@ class BladeElementMomentum(ImplicitAnalysis):
               within 10% (at worst, 17%) from static thrust to 3/4 of the advance ratio of the best
               efficiency. At the best efficiency, half of them were 11 to 19% off.
 
+            * For 10 others, taken as NACA 4412 blades because their airfoils are not known, the median
+              error up to 3/4 of that advance ratio was about 10%, but 4 of them were off by more than
+              17%. The worst thrust was 38% off there, and 58% at the best efficiency.
+
             * For thin, wide slow-flyer blades (3 propellers), both were 8 to 45% too low up to 3/4 of
               that advance ratio, and up to 80% at it. For a 19x12 propeller, 10 to 30%.
 
@@ -149,7 +153,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             `run()` adds the inflow angles to it as variables, with their governing equations as
             constraints. Solve it with `sol = opti.solve()`. The inflow angles must then stay between 0
             and 90 degrees, which excludes propellers that blow air forwards. Initial guesses for the
-            rpm that are within a factor of 2 of the solution usually work. If you don't have one,
+            rpm from 0.7 to 2 times the solution work well; lower ones usually do. If you don't have one,
             `motor_propeller_battery_performance()` finds the rpm for a given thrust by itself.
         """
         super().__init__()
@@ -399,10 +403,39 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         ##### Solve for the inflow angles
         if is_symbolic:
-            # Start with an angle of attack of 5 degrees: attached flow, with lift. Starting from the
-            # solution at the initial guesses is worse. If those are far off, sections are stalled in it,
-            # and the optimizer hardly gets out of there.
-            initial_phi = _get_initial_values(as_matrix(twist), opti=self.opti) - 5
+            # Start from the numeric solution at the initial guesses, but with an rpm that is at least high
+            # enough to give the station at 75% radius a typical angle of attack (6 degrees, without
+            # induced velocities). Otherwise, a guess for the rpm that is too low makes the propeller
+            # windmill, with stalled sections, and the optimizer hardly gets out of there: lift falls and
+            # rises again in negative stall, so the equations of these stations have local optima.
+            initial = _get_initial_values(
+                {
+                    "propeller": propeller,
+                    "op_point": self.op_point,
+                    "rpm": self.rpm,
+                    "Vx": Vx[0, :],
+                    "r": r,
+                    "twist": twist,
+                },
+                opti=self.opti,
+            )
+            initial_r = np.ravel(initial["r"])
+            initial_twist = np.ravel(initial["twist"])
+            i = np.argmin(np.abs(initial_r - 0.75 * initial["propeller"].radius))
+            typical_phi = np.maximum(
+                1, initial_twist[i] - np.minimum(6, initial_twist[i] / 2)
+            )
+            typical_speed = np.ravel(initial["Vx"]) / np.tand(typical_phi)
+            initial_phi = BladeElementMomentum(
+                propeller=initial["propeller"],
+                op_point=initial["op_point"],
+                rpm=np.maximum(
+                    initial["rpm"], typical_speed / initial_r[i] * 30 / np.pi
+                ),
+                radial_resolution=resolution,
+                n_crit=self.n_crit,
+                model_size=self.model_size,
+            ).run()["phi"]
             phi = np.reshape(
                 self.opti.variable(
                     init_guess=np.reshape(np.clip(initial_phi, 1, 89), -1),
@@ -424,6 +457,12 @@ class BladeElementMomentum(ImplicitAnalysis):
                 lambda phi: get_flow(phi)["cross_product"], twist=as_matrix(twist)
             )
             flow = get_flow(phi)
+            if np.any(flow["dot_product"] < 0):
+                raise ValueError(
+                    "Found no solution of the momentum equations at some stations (at least at one "
+                    "operating point). This can happen if the twist is negative, and the propeller "
+                    "moves forwards while it hardly turns."
+                )
 
         ##### Compute the outputs
         W = flow["W"]
@@ -499,9 +538,11 @@ class BladeElementMomentum(ImplicitAnalysis):
         Solve the governing equations of all stations and points at once, with a bracketing method.
 
         The residual is negative at -90 degrees (backwards flow), positive at +90 degrees, and
-        continuous between them, so there is always a solution. If there are several, which happens
-        near stall, this takes the one with the smallest angle of attack (twist - phi), where the flow
-        is attached.
+        continuous between them, so it always has a zero. If there are several, which happens near stall,
+        this takes the one with the smallest angle of attack (twist - phi), where the flow is attached.
+
+        The residual is also zero if the two vectors in `get_flow()` point in opposite directions, which
+        is not a solution. The caller has to check that.
         """
         from scipy.optimize import elementwise
 

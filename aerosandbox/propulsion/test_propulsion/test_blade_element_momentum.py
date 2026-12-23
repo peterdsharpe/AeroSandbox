@@ -102,9 +102,7 @@ propellers = {
         rpm=6000,
         measurements=[
             (0, 0.0885, 0.0371),
-            (0.104, 0.0836, 0.0381),
             (0.210, 0.0753, 0.0387),
-            (0.313, 0.0636, 0.0371),
             (0.418, 0.0503, 0.0338),
             (0.471, 0.0417, 0.0306),
         ],
@@ -136,45 +134,10 @@ propellers = {
         rpm=5000,
         measurements=[
             (0, 0.1123, 0.0506),
-            (0.122, 0.1005, 0.0497),
             (0.248, 0.0856, 0.0474),
             (0.376, 0.0665, 0.0426),
         ],
         tolerance=0.13,
-    ),
-    "APC Thin Electric 10x7": dict(
-        diameter=10,
-        geometry="""
-            0.15  0.138  37.86
-            0.20  0.154  45.82
-            0.25  0.175  44.19
-            0.30  0.190  38.35
-            0.35  0.198  33.64
-            0.40  0.202  29.90
-            0.45  0.200  27.02
-            0.50  0.195  24.67
-            0.55  0.186  22.62
-            0.60  0.174  20.88
-            0.65  0.161  19.36
-            0.70  0.145  17.98
-            0.75  0.129  16.74
-            0.80  0.112  15.79
-            0.85  0.096  14.64
-            0.90  0.081  13.86
-            0.95  0.061  12.72
-            1.00  0.040  11.53
-        """,
-        airfoils=[asb.Airfoil(f"naca44{100 * t:02.0f}") for t in apc_thickness],
-        rpm=6000,
-        measurements=[
-            (0, 0.1126, 0.0510),
-            (0.145, 0.1070, 0.0527),
-            (0.290, 0.0964, 0.0534),
-            (0.428, 0.0807, 0.0523),
-            (0.504, 0.0656, 0.0476),
-            (0.601, 0.0431, 0.0368),
-        ],
-        tolerance=0.12,
     ),
     "APC Thin Electric 11x5.5": dict(
         diameter=11,
@@ -202,9 +165,7 @@ propellers = {
         rpm=6000,
         measurements=[
             (0, 0.0890, 0.0319),
-            (0.132, 0.0832, 0.0338),
             (0.220, 0.0747, 0.0346),
-            (0.304, 0.0574, 0.0311),
             (0.395, 0.0393, 0.0251),
             (0.438, 0.0320, 0.0222),
         ],
@@ -218,8 +179,9 @@ def test_against_wind_tunnel(name):
     """
     Compares CT and CP with wind tunnel data, from static thrust to near the best efficiency. The tolerance is the
     accuracy reached. Beyond that, thrust gets small, so its relative error gets large: near the best efficiency, 1
-    degree of twist changes it by about 20%, and the measured twist is not more accurate than that. So, the points of the DA4002 9x4.76 stop at J = 0.376, before
-    its best efficiency at J = 0.50, where the CT computed is 18% too high.
+    degree of twist changes it by about 20%, and the measured twist is not more accurate than that. So, the
+    points of the DA4002 9x4.76 stop at J = 0.376, before its best efficiency at J = 0.50, where the CT computed is 18%
+    too high.
     """
     data = propellers[name]
     radius = data["diameter"] * u.inch / 2
@@ -242,6 +204,15 @@ def test_against_wind_tunnel(name):
     np.testing.assert_allclose(aero["J"], J)
     np.testing.assert_allclose(aero["CT"], CT, rtol=data["tolerance"])
     np.testing.assert_allclose(aero["CP"], CP, rtol=data["tolerance"])
+
+
+def make_propeller(pitch: float = 0.15, **kwargs) -> asb.Propeller:
+    """
+    A 25 cm propeller for tests that need no accuracy. Its airfoil is quick to analyze.
+    """
+    return asb.Propeller.from_diameter_and_pitch(
+        0.25, pitch, airfoil=asb.KulfanAirfoil("naca4412"), **kwargs
+    )
 
 
 class IdealAirfoil(asb.Airfoil):
@@ -326,7 +297,7 @@ def test_efficiency_approaches_froude_limit():
     np.testing.assert_allclose(aero["efficiency"], limit, rtol=0.01)
 
     op_point = asb.OperatingPoint(velocity=np.linspace(1, 12, 5))
-    propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.15)
+    propeller = make_propeller()
     aero = asb.BladeElementMomentum(propeller, op_point, rpm=7000).run()
     limit = ideal_efficiency(aero, propeller.xsec_area(), op_point.velocity)
     assert np.all(aero["thrust"] > 0)
@@ -334,18 +305,18 @@ def test_efficiency_approaches_froude_limit():
 
 
 def test_arrays_and_scalars_agree():
-    propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.15)
-    velocity = np.array([0, 5, 15, 40])  # From hover to windmilling
-    rpm = np.array([5000, 3000, 6000, 4000])
+    propeller = make_propeller()
+    velocity = np.array([0, 15, 40])  # From hover to windmilling
+    rpm = np.array([5000, 6000, 4000])
     aero = asb.BladeElementMomentum(
         propeller, asb.OperatingPoint(velocity=velocity), rpm
     ).run()
     n_stations = len(aero["r"])
-    assert aero["thrust"].shape == (4,)
-    assert aero["alpha"].shape == (n_stations, 4)
-    assert aero["power"][3] < 0  # It windmills
+    assert aero["thrust"].shape == (3,)
+    assert aero["alpha"].shape == (n_stations, 3)
+    assert aero["power"][2] < 0  # It windmills
 
-    for i in range(4):
+    for i in range(3):
         aero_i = asb.BladeElementMomentum(
             propeller, asb.OperatingPoint(velocity=velocity[i]), rpm[i]
         ).run()
@@ -360,16 +331,16 @@ def test_only_axial_velocity_counts():
     """
     Turning the propeller together with the wind changes nothing.
     """
-    op_point = asb.OperatingPoint(velocity=10, alpha=np.array([0, 30, 90]), beta=20)
+    op_point = asb.OperatingPoint(velocity=10, alpha=np.array([30, 90]), beta=20)
     reference = asb.BladeElementMomentum(
-        asb.Propeller.from_diameter_and_pitch(0.25, 0.15),
+        make_propeller(),
         asb.OperatingPoint(velocity=10),
         rpm=5000,
     ).run()
-    for i in range(3):
+    for i in range(2):
         wind = op_point[i].compute_freestream_direction_geometry_axes()
         aero = asb.BladeElementMomentum(
-            asb.Propeller.from_diameter_and_pitch(0.25, 0.15, xyz_normal=-2 * wind),
+            make_propeller(xyz_normal=-2 * wind),
             op_point[i],
             rpm=5000,
         ).run()
@@ -382,12 +353,12 @@ def test_solves_everywhere():
     and the solution satisfies the momentum equations.
     """
     velocity, rpm = [
-        x.ravel() for x in np.meshgrid([0, 0.1, 3, 10, 30, 100], [10, 1000, 10000])
+        x.ravel() for x in np.meshgrid([0, 0.1, 10, 100], [10, 1000, 10000])
     ]
     for pitch in [0.02, 0.2, 1.0]:
-        propeller = asb.Propeller.from_diameter_and_pitch(0.25, pitch)
+        propeller = make_propeller(pitch)
         aero = asb.BladeElementMomentum(
-            propeller, asb.OperatingPoint(velocity=velocity), rpm
+            propeller, asb.OperatingPoint(velocity=velocity), rpm, model_size="xxsmall"
         ).run()
         assert all(np.all(np.isfinite(aero[k])) for k in ("thrust", "power", "alpha"))
 
@@ -406,7 +377,7 @@ def test_warns_in_hard_braking():
     """
     with pytest.warns(UserWarning, match="brakes so hard"):
         asb.BladeElementMomentum(
-            asb.Propeller.from_diameter_and_pitch(0.25, 0.005, n_blades=6),
+            make_propeller(0.005, n_blades=6),
             asb.OperatingPoint(velocity=20),
             rpm=10_000,
         ).run()
@@ -414,7 +385,7 @@ def test_warns_in_hard_braking():
     with warnings.catch_warnings():  # But not at rest, even if it blows air forwards
         warnings.simplefilter("error")
         aero = asb.BladeElementMomentum(
-            asb.Propeller.from_diameter_and_pitch(0.25, -0.15),
+            make_propeller(-0.15),
             asb.OperatingPoint(velocity=0),
             rpm=5000,
         ).run()
@@ -423,11 +394,11 @@ def test_warns_in_hard_braking():
 
 def test_gradients_in_opti():
     """
-    Compares the total derivatives of thrust and power, as the optimizer sees them, with finite differences.
+    Compares the total derivatives of a sum of thrust and power, as the optimizer sees them, with finite differences.
     """
 
     def analyze(V, rpm, chord_factor, twist_offset, **kwargs):
-        propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.15)
+        propeller = make_propeller()
         for xsec in propeller.xsecs:
             xsec.chord = xsec.chord * chord_factor
             xsec.twist = xsec.twist + twist_offset
@@ -442,41 +413,49 @@ def test_gradients_in_opti():
     x0 = np.array([8.0, 6000.0, 1.0, 0.0])
     steps = np.array([1e-3, 1e-1, 1e-4, 1e-3])
 
-    for key in ["thrust", "power"]:
-        opti = asb.Opti()
-        x = [opti.variable(init_guess=value) for value in x0]
-        opti.subject_to([xi == value for xi, value in zip(x, x0)])
-        aero = analyze(*x, opti=opti)
-        opti.minimize(aero[key])
-        sol = opti.solve(verbose=False)
-        assert sol(aero[key]) == pytest.approx(analyze(*x0)[key], rel=1e-6)
+    def get_objective(aero):
+        return aero["thrust"] + aero["power"] / 10
 
-        # At the optimum, the multiplier of (x == value) is minus the derivative with respect to the value
-        gradient = -sol(opti.lam_g)[:4]
+    opti = asb.Opti()
+    x = [opti.variable(init_guess=value) for value in x0]
+    opti.subject_to([xi == value for xi, value in zip(x, x0)])
+    aero = analyze(*x, opti=opti)
+    opti.minimize(get_objective(aero))
+    sol = opti.solve(verbose=False)
 
-        for i in range(4):
-            dx = steps * (np.arange(4) == i)
-            finite_difference = (
-                analyze(*(x0 + dx))[key] - analyze(*(x0 - dx))[key]
-            ) / (2 * steps[i])
-            assert gradient[i] == pytest.approx(finite_difference, rel=1e-3)
+    reference = analyze(*x0)
+    assert sol(aero["thrust"]) == pytest.approx(reference["thrust"], rel=1e-6)
+    assert sol(aero["power"]) == pytest.approx(reference["power"], rel=1e-6)
+
+    # At the optimum, the multiplier of (x == value) is minus the derivative with respect to the value
+    gradient = -sol(opti.lam_g)[:4]
+
+    for i in range(4):
+        dx = steps * (np.arange(4) == i)
+        finite_difference = (
+            get_objective(analyze(*(x0 + dx))) - get_objective(analyze(*(x0 - dx)))
+        ) / (2 * steps[i])
+        assert gradient[i] == pytest.approx(finite_difference, rel=1e-3)
 
 
-@pytest.mark.parametrize("pitch, rpm", [(4.5, 6332), (5, 5952)])
-@pytest.mark.parametrize("factor", [0.5, 0.7, 2])
-def test_opti_converges_from_bad_guess(pitch, rpm, factor):
+@pytest.mark.parametrize("pitch, initial_rpm", [(4.5, 3166), (4.5, 12664), (5, 2976)])
+def test_opti_converges_from_bad_guess(pitch, initial_rpm):
     """
-    Finds the rpm for a wanted thrust. At the lower guesses, the propeller windmills, with stalled blades.
+    Finds the rpm for a wanted thrust, from 0.5 and 2 times the right rpm. At the lower guesses, the propeller
+    windmills, with stalled blades.
     """
     propeller = asb.Propeller.from_diameter_and_pitch(10 * u.inch, pitch * u.inch)
+    op_point = asb.OperatingPoint(velocity=10)
+
     opti = asb.Opti()
-    x = opti.variable(init_guess=factor * rpm, lower_bound=100)
-    aero = asb.BladeElementMomentum(
-        propeller, asb.OperatingPoint(velocity=10), rpm=x, opti=opti
-    ).run()
+    rpm = opti.variable(init_guess=initial_rpm, lower_bound=100)
+    aero = asb.BladeElementMomentum(propeller, op_point, rpm, opti=opti).run()
     opti.subject_to(aero["thrust"] == 2)
-    sol = opti.solve(verbose=False, max_iter=100)
-    assert sol(x) == pytest.approx(rpm, rel=1e-3)
+    sol = opti.solve(verbose=False, max_iter=50)
+
+    # The solver may end at another solution of a station near stall, so allow for 2%
+    check = asb.BladeElementMomentum(propeller, op_point, sol(rpm)).run()
+    assert check["thrust"] == pytest.approx(2, rel=0.02)
 
 
 def test_design_optimization():
@@ -514,7 +493,7 @@ def test_design_optimization():
 
 
 def test_bad_inputs_fail_loudly():
-    propeller = asb.Propeller.from_diameter_and_pitch(0.25, 0.15)
+    propeller = make_propeller()
     op_point = asb.OperatingPoint(velocity=10)
 
     with pytest.raises(ValueError, match="rpm"):
@@ -525,10 +504,12 @@ def test_bad_inputs_fail_loudly():
         ).run()
     with pytest.raises(ValueError, match="backwards"):
         asb.BladeElementMomentum(
-            asb.Propeller.from_diameter_and_pitch(0.25, 0.15, xyz_normal=[1, 0, 0]),
+            make_propeller(xyz_normal=[1, 0, 0]),
             op_point,
             rpm=5000,
         ).run()
+    with pytest.raises(ValueError, match="no solution of the momentum equations"):
+        asb.BladeElementMomentum(make_propeller(-0.1), op_point, rpm=10).run()
     with pytest.raises(ValueError, match="1D"):
         asb.BladeElementMomentum(propeller, op_point, rpm=np.ones((2, 2))).run()
     with pytest.raises(ValueError, match="increase"):

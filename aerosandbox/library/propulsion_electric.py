@@ -186,7 +186,7 @@ def motor_propeller_battery_performance(
         throttle: published tests of small motors suggest about 0.2 ohms more, for the ESC, the wires,
         and the battery or power supply.
     thrust : Vectorizable | None
-        Wanted thrust of the propeller [N].
+        Wanted thrust of the propeller [N]. In hover, this must be positive, also as an initial guess.
     battery_resistance : Vectorizable
         Resistance of the battery and its wires [ohms]. Defaults to zero.
     esc_efficiency : Vectorizable

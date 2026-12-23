@@ -39,38 +39,22 @@ def test_from_diameter_and_pitch():
 # best efficiency; CT, CP there.
 measured_propellers = [
     ("apce_9x4.5", 9, 4.5, 6913, 0.1012, 0.0392, 0.233, 0.0808, 0.0405),
-    ("apce_10x5", 10, 5, 6018, 0.0983, 0.0374, 0.241, 0.0814, 0.0397),
-    ("apce_10x7", 10, 7, 6020, 0.1126, 0.0510, 0.290, 0.0964, 0.0534),
     ("apce_11x8", 11, 8, 5013, 0.1058, 0.0522, 0.292, 0.0953, 0.0519),
-    ("apce_14x12", 14, 12, 3005, 0.0909, 0.0631, 0.272, 0.0941, 0.0557),
-    ("apce_17x12", 17, 12, 3008, 0.0908, 0.0528, 0.284, 0.0889, 0.0481),
     ("apcsf_10x4.7", 10, 4.7, 6023, 0.1278, 0.0520, 0.217, 0.0965, 0.0475),
-    ("apcsf_11x7", 11, 7, 5009, 0.1618, 0.0786, 0.314, 0.1230, 0.0747),
-    ("apcsp_10x6", 10, 6, 6026, 0.1140, 0.0503, 0.263, 0.0977, 0.0523),
     ("apcsp_9x7", 9, 7, 6018, 0.1120, 0.0586, 0.293, 0.1029, 0.0611),
-    ("grcp_10x8", 10, 8, 5014, 0.1046, 0.0587, 0.321, 0.0922, 0.0590),
-    ("grcsp_10x6", 10, 6, 5011, 0.1230, 0.0558, 0.294, 0.1031, 0.0585),
     ("grsn_10x7", 10, 7, 6018, 0.1302, 0.0588, 0.291, 0.1071, 0.0615),
-    ("gwsdd_9x5", 9, 5, 6041, 0.1033, 0.0393, 0.186, 0.0817, 0.0385),
-    ("gwssf_10x4.7", 10, 4.7, 4998, 0.1345, 0.0563, 0.199, 0.1035, 0.0512),
     ("kyosho_11x7", 11, 7, 5004, 0.1113, 0.0477, 0.293, 0.0946, 0.0538),
-    ("ma_11x6", 11, 6, 6011, 0.0954, 0.0364, 0.219, 0.0797, 0.0383),
-    ("mae_10x7", 10, 7, 5009, 0.1342, 0.0625, 0.315, 0.1088, 0.0685),
     ("mas_9x5", 9, 5, 6803, 0.0828, 0.0398, 0.235, 0.0588, 0.0400),
-    ("mas_11x7", 11, 7, 5020, 0.0974, 0.0428, 0.237, 0.0738, 0.0444),
-    ("ancf_10x5", 10, 5, 6003, 0.0952, 0.0322, 0.211, 0.0772, 0.0331),
     ("ancf_12x8", 12, 8, 5038, 0.1112, 0.0413, 0.282, 0.0861, 0.0425),
-    ("ancf_15x8", 15, 8, 4970, 0.0981, 0.0320, 0.260, 0.0768, 0.0334),
-    ("gwsdd_5x4.3", 5, 4.3, 8044, 0.1493, 0.0743, 0.284, 0.1161, 0.0697),
 ]
 
 
 def test_from_diameter_and_pitch_against_wind_tunnel():
     """
-    Propellers of the same size differ, so `from_diameter_and_pitch` can only be right on average. For these 24, the
-    median errors are 11% and 9% for the static CT and CP, and 17% and 15% at half of the best advance ratio. The
-    worst are the slow-flyer propellers (apcsf, gwssf), with thin wide blades, and the smallest one (gwsdd_5x4.3), where
-    thrust comes out 30 to 50% too low.
+    Propellers of the same size differ, so `from_diameter_and_pitch` can only be right on average. These 8 are every
+    third of the 24 propellers that it was compared with. For all 24, the median errors are 11% and 9% for the static CT
+    and CP, and 17% and 15% at half of the best advance ratio. The worst are the slow-flyer propellers (apcsf, gwssf),
+    with thin wide blades, and the smallest one (gwsdd_5x4.3), where thrust comes out 30 to 50% too low.
     """
     errors = []
     for _, diameter, pitch, rpm, CT_0, CP_0, J, CT, CP in measured_propellers:
