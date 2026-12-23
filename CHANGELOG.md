@@ -34,12 +34,13 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
-- **Changed output type:** for scalar inputs, `Airfoil.get_aero_from_neuralfoil()`, `KulfanAirfoil.get_aero_from_neuralfoil()` and `AeroBuildup` now give floats, instead of arrays of length 1. So `float(aero["CL"])`, which NumPy 2.5 made an error for such arrays, works again. Array inputs still give arrays. In existing code:
+- **Changed output type:** for scalar inputs, `Airfoil.get_aero_from_neuralfoil()`, `KulfanAirfoil.get_aero_from_neuralfoil()` and `AeroBuildup` now give floats, instead of arrays of length 1. So `float(aero["CL"])`, which NumPy 2.4 made an error for such arrays, works again. Array inputs still give arrays. In existing code:
   - `aero["CL"][0]` still works for now, with a `DeprecationWarning`. It does not work on values that you compute from the results, such as `(aero["CL"] / aero["CD"])[0]`.
   - Where you need an array, such as for `len()`, iteration or `np.concatenate()`, use `np.atleast_1d(aero["CL"])`. For a table, use `pd.DataFrame([aero])` instead of `pd.DataFrame(aero)`.
   - `np.array(aero["F_g"])`, and the same for the other forces and moments, now has shape `(3,)` instead of `(3, 1)`.
   - The components in `aero["wing_aero_components"]` and `aero["fuselage_aero_components"]`, and the results of `get_modes()`, are floats too, but indexing those with `[0]` is an error.
 - `LiftingLine.vortex_strengths` now has shape `(n,)`, as in `NonlinearLiftingLine`, instead of `(n, 1)`.
+- **Bugfix:** `Airfoil` now reads `*.dat` files in the Lednicer format, which lists the upper and the lower surface separately. Many airfoils on the UIUC website come in this format. Before, AeroSandbox read them in the wrong order, without an error, and the aerodynamics were nonsense.
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
