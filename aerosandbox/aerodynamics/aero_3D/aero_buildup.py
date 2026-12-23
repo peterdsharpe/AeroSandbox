@@ -1,4 +1,5 @@
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import _float_results
 from aerosandbox.geometry import Airplane, Wing, Fuselage
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
@@ -408,7 +409,7 @@ class AeroBuildup(ExplicitAnalysis):
         output["D_profile"] = sum([comp.D for comp in aero_components])
         output["D_induced"] = D_induced
 
-        return output
+        return _float_results(output)
 
     def run_with_stability_derivatives(
         self,
@@ -604,7 +605,7 @@ class AeroBuildup(ExplicitAnalysis):
                     Cnb / CYb * self.airplane.b_ref
                 )
 
-        return run_base
+        return _float_results(run_base)
 
     def wing_aerodynamics(
         self,

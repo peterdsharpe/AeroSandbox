@@ -25,7 +25,7 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 | Equations of motion | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force(Fx, Fy, Fz, axes="wind")` (always name the axes: the default differs between classes) and `add_gravity_force()`, then call `constrain_derivatives(opti, time)`. Earth axes are z-down: altitude is `-z_e`. |
 | Atmosphere, weights, motors, batteries, propellers | `asb.Atmosphere(altitude=)`, `aerosandbox.library.*` | Differentiable. |
 
-Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). Only `AeroBuildup` and NeuralFoil take an array of `alpha`; loop over it for the others. `AeroBuildup` and NeuralFoil return arrays of length 1 even for scalar inputs, so write `aero["CL"].item()`, not `float(aero["CL"])`.
+Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). Only `AeroBuildup` and NeuralFoil take an array of `alpha`; loop over it for the others. Before AeroSandbox 4.3.0, those two gave arrays of length 1 for scalar inputs; `aero["CL"].item()` works with every version.
 
 ## Geometry
 
