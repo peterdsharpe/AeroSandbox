@@ -252,14 +252,23 @@ class Opti(cas.Opti):
         )  # first index in super().g : (filename, lineno, code_context, n_cons)
         self._variable_index_counter = 0
         self._constraint_index_counter = 0
-        self._log_scales = {}  # first index in super().x : scale of the logarithm of a log-transformed variable
-        self._constraint_list_indices = {}  # first index in super().g : index in the list given to `subject_to()`
-        self._constraint_roles = {}  # first index in super().g : what a constraint that the user did not write is for
-        self._log_bound_sizes = {}  # first index in super().g : size of a constraint that bounds a log-transformed variable
-        self._parameter_declarations = []  # (filename, lineno, code_context, name), one per parameter
-        self._maximize = (
-            False  # Was the objective given to `maximize()`, rather than `minimize()`?
-        )
+
+        # One (filename, lineno, code_context, name) per parameter, in order of declaration
+        self._parameter_declarations = []
+
+        # For log-transformed variables, first index of all declared variables : scale of the logarithm
+        self._log_scales = {}
+
+        # For some constraints, first index in super().g : ...
+        self._constraint_list_indices = {}  # ... index in the list that was given to `subject_to()`
+        self._constraint_roles = {}  # ... what it does for a variable, such as "lower bound"
+        self._log_bound_sizes = {}  # ... size of a bound of a log-transformed variable
+
+        # Was the objective given to `maximize()`, rather than `minimize()`?
+        self._maximize = False
+
+        # Should the solver start from the initial values of the dual variables?
+        self._warm_start_duals = False
 
     ### Primary Methods
 
@@ -1054,6 +1063,8 @@ class Opti(cas.Opti):
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
         }
+        if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
+            default_options["ipopt.warm_start_init_point"] = "yes"
 
         if jit:
             default_options["jit"] = True
@@ -1336,7 +1347,9 @@ class Opti(cas.Opti):
         x = cas.densify(self.x)
         initial_x = np.atleast_1d(self.debug.value(x, self.initial()))
         save_to_cache_on_solve = self.save_to_cache_on_solve
+        warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
+        self._warm_start_duals = False
 
         sols = []
         try:
@@ -1352,6 +1365,7 @@ class Opti(cas.Opti):
         finally:
             self.set_initial(self.x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
+            self._warm_start_duals = warm_start_duals
 
         if len(sols) == 0:
             raise RuntimeError(
@@ -2024,7 +2038,8 @@ class Opti(cas.Opti):
         initialize_primals : bool
             If True, sets the initial values of the primal (decision) variables.
         initialize_duals : bool
-            If True, sets the initial values of the dual variables.
+            If True, sets the initial values of the dual variables, and makes the following
+            solves start from these. This saves iterations if the new solution is close to `sol`.
 
         Returns
         -------
@@ -2035,6 +2050,7 @@ class Opti(cas.Opti):
             self.set_initial(self.x, sol.value(self.x))
         if initialize_duals:
             self.set_initial(self.lam_g, sol.value(self.lam_g))
+        self._warm_start_duals = initialize_duals
 
     def save_solution(self):
         """
