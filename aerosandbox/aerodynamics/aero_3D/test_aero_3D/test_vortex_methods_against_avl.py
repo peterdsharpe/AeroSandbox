@@ -1,0 +1,360 @@
+"""
+Compares the vortex-lattice and lifting-line analyses with AVL 3.40.
+
+The AVL results are stored here, so these tests don't need AVL. They come from `asb.AVL` on the
+airplanes below, with a uniform lattice of 6 x 10 panels on each section of a wing, AVL's thickness
+correction turned off (`cl_alpha_factor=1`), and all surfaces in one component (`component=1`).
+"""
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import casadi as cas
+import pytest
+
+airfoil = asb.Airfoil("naca0006")
+op_point = asb.OperatingPoint(velocity=20, alpha=4)
+
+
+def make_wing(*xsecs, symmetric=True, airfoil=airfoil) -> asb.Wing:
+    """Make a wing from tuples of (xyz_le, chord, twist)."""
+    return asb.Wing(
+        symmetric=symmetric,
+        xsecs=[
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            for xyz_le, chord, twist in xsecs
+        ],
+    )
+
+
+def make_airplane(name: str) -> asb.Airplane:
+    """Make one of three airplanes. Their moment references are not at the origin."""
+    if name == "conventional":
+        wings = [
+            make_wing(([0, 0, 0], 1, 0), ([0.1, 4, 0.2], 0.6, 0)),
+            make_wing(([4, 0, 0.2], 0.6, -2), ([4.1, 1.2, 0.2], 0.4, -2)),
+            make_wing(([4, 0, 0.2], 0.6, 0), ([4.3, 0, 1.1], 0.4, 0), symmetric=False),
+        ]
+        return asb.Airplane(
+            wings=wings, xyz_ref=[0.4, 0, 0.1], s_ref=6.4, c_ref=0.8, b_ref=8
+        )
+    elif name == "flying wing":
+        wings = [make_wing(([1, 0, 0], 1.2, 0), ([3.31, 4, 0], 0.6, 0))]
+        return asb.Airplane(
+            wings=wings, xyz_ref=[2, 0, 0], s_ref=7.2, c_ref=0.93, b_ref=8
+        )
+    elif name == "T-tail":
+        wings = [
+            make_wing(([0, 0, 0], 1.2, 1), ([1.87, 4, 0.3], 0.5, 1)),
+            make_wing(([4, 0, 0.3], 0.9, 0), ([4.6, 0, 1.3], 0.7, 0), symmetric=False),
+            make_wing(([4.6, 0, 1.3], 0.7, -1), ([5.2, 1.4, 1.3], 0.4, -1)),
+        ]
+        return asb.Airplane(
+            wings=wings, xyz_ref=[1, 0, -0.1], s_ref=6.8, c_ref=0.9, b_ref=8
+        )
+
+
+def make_analysis(AnalysisClass, airplane, op_point=op_point):
+    """Set up an analysis, with the lattice of the AVL results if it is the VLM."""
+    options = {"spanwise_resolution": 8}
+    if AnalysisClass is asb.VortexLatticeMethod:
+        options = {
+            "spanwise_resolution": 10,
+            "spanwise_spacing_function": np.linspace,
+            "chordwise_resolution": 6,
+            "chordwise_spacing_function": np.linspace,
+        }
+    return AnalysisClass(airplane=airplane, op_point=op_point, **options)
+
+
+@pytest.mark.parametrize(
+    "name, avl",
+    [
+        ("conventional", {"Clp": -0.5881, "Cmq": -35.41, "Cnr": -0.1170}),
+        ("flying wing", {"Clp": -0.5092, "Cmq": -5.047, "Cnr": -0.0010}),
+        ("T-tail", {"Clp": -0.5416, "Cmq": -42.52, "Cnr": -0.1237}),
+    ],
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel, abs",
+    [
+        (asb.VortexLatticeMethod, 0.01, 0.006),
+        # Lifting-line theory overestimates the lift of wings with a low aspect ratio, such as the fin
+        # of the conventional airplane, with an aspect ratio of 1.8.
+        (asb.LiftingLine, 0.45, 0.01),
+    ],
+)
+def test_damping_derivatives(name, avl, AnalysisClass, rel, abs):
+    """The airplane turns about its moment reference point, and the rates change the lift."""
+    aero = make_analysis(
+        AnalysisClass, make_airplane(name)
+    ).run_with_stability_derivatives(alpha=False, beta=False)
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=rel, abs=abs)
+
+
+@pytest.mark.parametrize(
+    "AnalysisClass",
+    [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine],
+)
+def test_moving_the_airplane_and_its_moment_reference(AnalysisClass):
+    """Nothing changes if an airplane that turns moves together with its moment reference."""
+    airplane = make_airplane("flying wing")
+    offset = np.array([-7, 0, 3])
+    moved_airplane = asb.Airplane(
+        wings=[wing.translate(offset) for wing in airplane.wings],
+        xyz_ref=airplane.xyz_ref + offset,
+        s_ref=airplane.s_ref,
+        c_ref=airplane.c_ref,
+        b_ref=airplane.b_ref,
+    )
+    turning = asb.OperatingPoint(velocity=20, alpha=4, beta=3, p=0.5, q=0.3, r=0.2)
+
+    aero, moved_aero = [
+        AnalysisClass(airplane=ap, op_point=turning, spanwise_resolution=4).run()
+        for ap in (airplane, moved_airplane)
+    ]
+    for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
+        assert moved_aero[key] == pytest.approx(aero[key], abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "airfoil_name, alpha, sweep, avl",
+    [
+        ("naca0012", 4, 20, {"CL": 0.318, "Cm": -0.216}),
+        ("naca0012", 4, 40, {"CL": 0.272, "Cm": -0.444}),
+        ("naca0012", 4, 55, {"CL": 0.214, "Cm": -0.612}),
+        ("naca4412", 0, 40, {"CL": 0.289, "Cm": -0.563}),
+        ("naca4412", 4, 40, {"CL": 0.559, "Cm": -1.004}),
+    ],
+)
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisClass):
+    """
+    A wing with a constant chord and an aspect ratio of 8, from AVL runs with a lattice of 8 x 10
+    panels per side.
+    """
+    aero = make_analysis(
+        AnalysisClass,
+        airplane=asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1, 0),
+                    ([4 * np.tand(sweep), 4, 0], 1, 0),
+                    airfoil=asb.Airfoil(airfoil_name),
+                )
+            ],
+            xyz_ref=[0.25, 0, 0],
+            s_ref=8,
+            c_ref=1,
+            b_ref=8,
+        ),
+        op_point=asb.OperatingPoint(velocity=50, alpha=alpha),
+    ).run()
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=0.13)
+
+
+@pytest.mark.parametrize(
+    "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.01), (asb.LiftingLine, 0.2)]
+)
+def test_lift_due_to_pitch_rate(name, CLq, AnalysisClass, rel):
+    """A pitch rate changes the lift of a wing, even if the wing turns about its quarter chord."""
+    aero = make_analysis(
+        AnalysisClass, make_airplane(name)
+    ).run_with_stability_derivatives(alpha=False, beta=False, p=False, r=False)
+    assert aero["CLq"] == pytest.approx(CLq, rel=rel)
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_gradients_in_opti(AnalysisClass):
+    """Compare the gradients of CL and Cl, by automatic differentiation, with finite differences."""
+
+    def analyze(alpha, x_tip, p):
+        airplane = asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1, 0),
+                    ([x_tip, 3, 0.3], 0.6, 0),
+                    airfoil=asb.Airfoil("naca4412"),
+                )
+            ],
+            xyz_ref=[0.5, 0, 0],
+            s_ref=5,
+            c_ref=1,
+            b_ref=6,
+        )
+        aero = AnalysisClass(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=30, alpha=alpha, beta=5, p=p),
+            spanwise_resolution=3,
+        ).run()
+        return aero["CL"] + aero["Cl"]
+
+    point = {"alpha": 6, "x_tip": 1.5, "p": 0.5}
+
+    opti = asb.Opti()
+    parameters = {key: opti.parameter(value=x) for key, x in point.items()}
+    expression = analyze(**parameters)
+    result = opti.variable(init_guess=1)
+    opti.subject_to(result == expression)
+    sol = opti.solve(verbose=False)
+    assert sol(result) == pytest.approx(analyze(**point), rel=1e-6)
+
+    for key, step in {"alpha": 1e-3, "x_tip": 1e-4, "p": 1e-3}.items():
+        finite_difference = (
+            analyze(**{**point, key: point[key] + step})
+            - analyze(**{**point, key: point[key] - step})
+        ) / (2 * step)
+        assert sol(cas.jacobian(expression, parameters[key])) == pytest.approx(
+            finite_difference, rel=1e-3, abs=1e-6
+        )
+
+
+@pytest.mark.parametrize(
+    "sweep, dihedral, avl_value", [(0, 0, -0.0466), (30, 0, -0.1039), (0, 5, -0.1251)]
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel",
+    [
+        (asb.VortexLatticeMethod, 0.01),
+        (asb.LiftingLine, 0.15),
+        (asb.NonlinearLiftingLine, 0.15),
+    ],
+)
+def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
+    """
+    The rolling moment due to sideslip of a rectangular wing with an aspect ratio of 8, from AVL runs
+    with a lattice of 8 x 10 panels per side, at alpha = 6 degrees and beta = -3 and 3 degrees.
+
+    Without the force on the chordwise legs of the vortices, it would be zero for the wing that has
+    neither sweep nor dihedral.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            make_wing(
+                ([0, 0, 0], 1, 0),
+                ([4 * np.tand(sweep), 4, 4 * np.tand(dihedral)], 1, 0),
+            )
+        ],
+        xyz_ref=[0.25, 0, 0],
+        s_ref=8,
+        c_ref=1,
+        b_ref=8,
+    )
+    Cl_left, Cl_right = [
+        make_analysis(
+            AnalysisClass,
+            airplane,
+            op_point=asb.OperatingPoint(velocity=60, alpha=6, beta=beta),
+        ).run()["Cl"]
+        for beta in (-3, 3)
+    ]
+    assert (Cl_right - Cl_left) / np.radians(6) == pytest.approx(avl_value, rel=rel)
+
+
+@pytest.mark.parametrize(
+    "name, avl",
+    [
+        ("conventional", {"Clb": -0.0765, "Cnp": -0.0824, "Clr": 0.0603}),
+        ("flying wing", {"Clb": -0.0587, "Cnp": -0.0830, "Clr": 0.0583}),
+        ("T-tail", {"Clb": -0.1752, "Cnp": -0.0694, "Clr": 0.1323}),
+    ],
+)
+@pytest.mark.parametrize(
+    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.02), (asb.LiftingLine, 0.27)]
+)
+def test_lateral_derivatives(name, avl, AnalysisClass, rel):
+    aero = make_analysis(
+        AnalysisClass, make_airplane(name)
+    ).run_with_stability_derivatives(alpha=False, q=False)
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=rel)
+
+
+@pytest.mark.parametrize("chordwise_resolution", [1, 2, 4])
+def test_camber_lift_for_any_number_of_chordwise_panels(chordwise_resolution):
+    """
+    By thin-airfoil theory, a parabolic camber line with a height of 4% of the chord has a lift
+    coefficient of 4 * pi * 0.04 = 0.503 at zero angle of attack.
+    """
+    x = np.linspace(0, 1, 101)
+    camber = 0.16 * x * (1 - x)
+    parabola = asb.Airfoil(
+        name="Parabolic camber",
+        coordinates=np.concatenate(
+            [
+                np.stack([x[::-1], camber[::-1] + 1e-9], axis=1),
+                np.stack([x[1:], camber[1:] - 1e-9], axis=1),
+            ]
+        ),
+    )
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[make_wing(([0, 0, 0], 1, 0), ([0, 200, 0], 1, 0), airfoil=parabola)]
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        spanwise_resolution=20,
+        chordwise_resolution=chordwise_resolution,
+    ).run()
+    assert aero["CL"] == pytest.approx(4 * np.pi * 0.04, rel=0.015)
+
+
+@pytest.mark.parametrize(
+    "sweep, deflection, avl",
+    [
+        (0, 0, {"CL": 0.3574, "Cm": -0.1001}),
+        (30, 0, {"CL": 0.3184, "Cm": -0.4481}),
+        (30, 5, {"CL": 0.5159, "Cm": -0.7115}),
+    ],
+)
+def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
+    """
+    A rectangular wing with an aspect ratio of 8, a NACA 4412 airfoil and a full-span flap with its
+    hinge line inside a panel, from an AVL run with a lattice of 8 x 10 panels per side.
+    """
+    wing = make_wing(
+        ([0, 0, 0], 1, 0),
+        ([4 * np.tand(sweep), 4, 0], 1, 0),
+        airfoil=asb.Airfoil("naca4412"),
+    )
+    wing.xsecs[0].control_surfaces = [
+        asb.ControlSurface(hinge_point=0.72, deflection=deflection)
+    ]
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        spanwise_resolution=10,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=8,
+        chordwise_spacing_function=np.linspace,
+    ).run()
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=0.01)
+
+
+@pytest.mark.parametrize("sweep", [35, 60])
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_sweep_does_not_change_the_drag_at_zero_lift(sweep, AnalysisClass):
+    """At a constant streamwise section, this drag is mostly friction."""
+    CD_straight, CD_swept = [
+        make_analysis(
+            AnalysisClass,
+            airplane=asb.Airplane(
+                wings=[
+                    make_wing(
+                        ([0, 0, 0], 1, 0),
+                        ([4 * np.tand(angle), 4, 0], 1, 0),
+                        airfoil=asb.Airfoil("naca0012"),
+                    )
+                ],
+            ),
+            op_point=asb.OperatingPoint(velocity=60, alpha=0),
+        ).run()["CD"]
+        for angle in (0, sweep)
+    ]
+    assert CD_swept == pytest.approx(CD_straight, rel=0.03)
