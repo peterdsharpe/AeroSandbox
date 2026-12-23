@@ -106,5 +106,59 @@ def test_derivative_of_variable_declaration():
     assert lineno == expected_lineno
 
 
+def test_descriptions_of_declarations():
+    """
+    The reports (such as `OptiSol.sensitivity_report()`) should name things as in the code of the user, if that is
+    unambiguous. If not, they should show the line of code, not something wrong.
+    """
+
+    def declare_for_caller(opti, value):
+        return opti.parameter(value, _stacklevel=2)
+
+    opti = asb.Opti()
+    simple = opti.parameter(1)
+    named = opti.parameter(1, name="Payload [kg]")
+    split = opti.parameter(
+        value=1,
+    )
+    in_call = dict(keyword=opti.parameter(1))  # noqa: C408
+    in_list = [opti.parameter(1) for _ in range(1)]
+    first, second = opti.parameter(1), opti.parameter(1)
+    by_helper = declare_for_caller(opti, np.sqrt(1))
+    total = simple + named + split + in_call["keyword"] + in_list[0]
+
+    x = opti.variable(init_guess=1, lower_bound=0)
+    y = opti.variable(init_guess=1)
+    opti.subject_to(
+        [
+            x >= total + first + second,  # A comment
+            y >= by_helper,
+        ]
+    )
+    opti.minimize(x + y)
+    report = opti.solve(verbose=False).sensitivity_report()
+
+    assert sorted(entry["parameter"] for entry in report["parameters"]) == sorted(
+        [
+            "simple",
+            "Payload [kg]",
+            "split",
+            "keyword",
+            "in_list = [opti.parameter(1) for _ in range(1)]",
+            "first, second = opti.parameter(1), opti.parameter(1)",
+            "first, second = opti.parameter(1), opti.parameter(1)",
+            "by_helper",
+        ]
+    )
+    assert {entry["constraint"] for entry in report["constraints"]} == {
+        "x (lower bound)",
+        "x >= total + first + second",
+        "y >= by_helper",
+    }
+    assert all(
+        entry["location"].startswith(THIS_FILE + ":") for entry in report["parameters"]
+    )
+
+
 if __name__ == "__main__":
     pytest.main()
