@@ -1,0 +1,109 @@
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def test_explain_infeasibility_wing():
+    """
+    The infeasible wing of docs/book, chapter "FAQ and troubleshooting".
+
+    By hand: the stall speed needs a wing area of at least 10.25 m^2, so that an aspect ratio of 15 needs a span of
+    12.40 m. Relaxing the span limit (by 3.3%) is a smaller change than relaxing either of the others (by 6.3%).
+    """
+    opti = asb.Opti()
+    S = opti.variable(init_guess=12, scale=10)
+    b = opti.variable(init_guess=10, scale=10)
+    V_stall = opti.parameter(value=25)
+    not_involved = opti.variable(init_guess=1, lower_bound=0)
+    opti.subject_to(0.5 * 1.225 * V_stall**2 * S * 1.5 >= 600 * 9.81)
+    opti.subject_to([b <= 12, b**2 / S >= 15, not_involved <= S])
+    opti.minimize(S)
+    with pytest.raises(RuntimeError):
+        opti.solve(verbose=False)
+
+    report = opti.explain_infeasibility()
+    assert not report["feasible"]
+    assert len(report["conflict"]) == 3
+    assert "V_stall" in report["conflict"][0]
+    assert report["conflict"][1].startswith("`b <= 12` (")
+    assert report["conflict"][2].startswith("`b ** 2 / S >= 15` (")
+
+    S_min = 600 * 9.81 / (0.5 * 1.225 * 25**2 * 1.5)
+    span_change = np.sqrt(15 * S_min) - 12
+    (change,) = report["changes"]
+    assert change["constraint"].startswith("`b <= 12` (")
+    assert change["absolute"] == pytest.approx(span_change, abs=1e-4)
+    assert change["relative"] == pytest.approx(span_change / 12, abs=1e-5)
+    assert "`b <= 12`" in str(report)
+
+    ### The change should indeed make the problem feasible.
+    opti = asb.Opti()
+    S = opti.variable(init_guess=12, scale=10)
+    b = opti.variable(init_guess=10, scale=10)
+    opti.subject_to([S >= S_min, b <= 12 + 1.001 * span_change, b**2 / S >= 15])
+    opti.minimize(S)
+    opti.solve(verbose=False)
+
+
+def test_explain_infeasibility_block_move():
+    """
+    Moving a block by a distance of 1 in a time of 1, from rest to rest, needs an acceleration of 4, but only 3 is
+    allowed. The limit of a vector constraint should change for all elements together.
+    """
+    N = 101
+    time = np.linspace(0, 1, N)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=time)
+    v = opti.derivative_of(x, time, derivative_init_guess=1)
+    a = opti.variable(init_guess=0, n_vars=N, lower_bound=-3, upper_bound=3)
+    opti.constrain_derivative(a, v, with_respect_to=time)
+    opti.subject_to([x[0] == 0, x[-1] == 1, v[0] == 0, v[-1] == 0])
+    opti.minimize(np.sum(a**2))
+
+    report = opti.explain_infeasibility()
+    assert [
+        change["constraint"].split(" (test")[0] for change in report["changes"]
+    ] == [
+        "`a (lower bound)`",
+        "`a (upper bound)`",
+    ]
+    for change in report["changes"]:
+        assert change["relative"] == pytest.approx(1 / 3, abs=2e-3)
+        assert np.isnan(change["absolute"])
+    assert "`x[-1] == 1`" in str(report)
+    assert "`v (definition as a derivative)` (all 100 elements, " in str(report)
+
+
+def test_explain_infeasibility_of_equalities():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, log_transform=True, upper_bound=5)
+    opti.subject_to([x == 2, 2 * x == 6])
+    report = opti.explain_infeasibility()
+
+    assert len(report["conflict"]) == 2
+    (change,) = report["changes"]
+    assert change["constraint"].startswith("`2 * x == 6`")
+    assert change["absolute"] == pytest.approx(2, abs=1e-6)
+
+
+def test_explain_infeasibility_of_feasible_problem():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    opti.subject_to(x >= 1)
+    opti.minimize(x**3)
+    report = opti.explain_infeasibility()
+    assert report["feasible"]
+    assert report["conflict"] == report["changes"] == []
+
+
+def test_explain_infeasibility_fails_loudly():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1)
+    opti.subject_to(np.sqrt(x) >= 1)
+    with pytest.raises(RuntimeError, match="Could not explain this"):
+        opti.explain_infeasibility()
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

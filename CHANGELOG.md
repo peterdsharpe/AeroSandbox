@@ -44,6 +44,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - New `opti.solve_multistart()`: solves from several initial guesses, and returns the distinct local optima, with the best one first.
 
+- New `print(opti.explain_infeasibility())`: for a problem that the solver finds infeasible, this names the constraints that conflict with each other, and the smallest change that would resolve it.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

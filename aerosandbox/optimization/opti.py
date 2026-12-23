@@ -125,13 +125,11 @@ def _count(n: int, noun: str, plural: str | None = None) -> str:
 
 
 def _describe_elements(
-    declaration: tuple, elements: Sequence[int], list_index: int | None = None
+    description: str, location: str, elements: Sequence[int], size: int
 ) -> str:
     """
     Describe some elements of a variable or constraint, such as "`speed` (element 0 of 100, flip.py:14)".
     """
-    description, location = _describe_declaration(declaration, list_index)
-    size = declaration[3]
     if size == 1:
         which = ""
     elif len(elements) == size:
@@ -256,6 +254,7 @@ class Opti(cas.Opti):
         self._constraint_index_counter = 0
         self._log_scales = {}  # first index in super().x : scale of the logarithm of a log-transformed variable
         self._constraint_list_indices = {}  # first index in super().g : index in the list given to `subject_to()`
+        self._constraint_roles = {}  # first index in super().g : what a constraint that the user did not write is for
         self._log_bound_sizes = {}  # first index in super().g : size of a constraint that bounds a log-transformed variable
         self._parameter_declarations = []  # (filename, lineno, code_context, name), one per parameter
         self._maximize = (
@@ -563,16 +562,20 @@ class Opti(cas.Opti):
             pass
 
         # Apply bounds
+        def add_bound(constraint, role: str) -> None:
+            first_index = self._constraint_index_counter
+            self.subject_to(constraint, _stacklevel=_stacklevel + 2)
+            if first_index in self._constraint_declarations:
+                self._constraint_roles[first_index] = role
+                if log_transform:
+                    self._log_bound_sizes[first_index] = 1 / log_scale
+
         if not (freeze and self.ignore_violated_parametric_constraints):
             if (not log_transform) or (freeze):
                 if lower_bound is not None:
-                    self.subject_to(
-                        var / scale >= lower_bound / scale, _stacklevel=_stacklevel + 1
-                    )
+                    add_bound(var / scale >= lower_bound / scale, "lower bound")
                 if upper_bound is not None:
-                    self.subject_to(
-                        var / scale <= upper_bound / scale, _stacklevel=_stacklevel + 1
-                    )
+                    add_bound(var / scale <= upper_bound / scale, "upper bound")
             else:
                 if lower_bound is not None:
                     if not np.is_casadi_type(lower_bound, recursive=False) and np.any(
@@ -584,12 +587,9 @@ class Opti(cas.Opti):
                             "create an invalid constraint.)\n"
                             "Either remove the `lower_bound`, or don't log-transform this variable."
                         )
-                    self._log_bound_sizes[self._constraint_index_counter] = (
-                        1 / log_scale
-                    )
-                    self.subject_to(
+                    add_bound(
                         log_var / log_scale >= np.log(lower_bound) / log_scale,
-                        _stacklevel=_stacklevel + 1,
+                        "lower bound",
                     )
                 if upper_bound is not None:
                     if not np.is_casadi_type(upper_bound, recursive=False) and np.any(
@@ -601,12 +601,9 @@ class Opti(cas.Opti):
                             "satisfied.)\n"
                             "Either change the `upper_bound`, or don't log-transform this variable."
                         )
-                    self._log_bound_sizes[self._constraint_index_counter] = (
-                        1 / log_scale
-                    )
-                    self.subject_to(
+                    add_bound(
                         log_var / log_scale <= np.log(upper_bound) / log_scale,
-                        _stacklevel=_stacklevel + 1,
+                        "upper bound",
                     )
 
         return var
@@ -1402,7 +1399,9 @@ class Opti(cas.Opti):
 
         return [
             _describe_elements(
-                declarations[problem.get_meta(symbols[i]).i], elements[i]
+                *_describe_declaration(declarations[problem.get_meta(symbols[i]).i]),
+                elements[i],
+                symbols[i].numel(),
             )
             for i in elements
         ]
@@ -1420,12 +1419,246 @@ class Opti(cas.Opti):
 
         return [
             _describe_elements(
-                self._constraint_declarations[start],
+                *self._describe_constraint(start),
                 elements[start],
-                list_index=self._constraint_list_indices.get(start),
+                self._constraint_declarations[start][3],
             )
             for start in elements
         ]
+
+    def _describe_constraint(self, first_index: int) -> tuple[str, str]:
+        """
+        Describe a constraint in a few words, and give its location; see `_describe_declaration()`.
+        """
+        description, location = _describe_declaration(
+            self._constraint_declarations[first_index],
+            self._constraint_list_indices.get(first_index),
+        )
+        if first_index in self._constraint_roles:  # Then, this describes a variable.
+            description += f" ({self._constraint_roles[first_index]})"
+        return description, location
+
+    def _get_constraint_limits(
+        self, problem: cas.OptiAdvanced, value: Callable[[cas.MX], Any]
+    ) -> np.ndarray:
+        """
+        Get the size of the limit of each element of `opti.g`, so that changes of it can be given in percent.
+
+        For `x <= 10`, this is 10. For constraints with expressions on both sides, this is the
+        size of the larger one. If the limit is zero, then no change of it can be given in
+        percent, so this is NaN.
+
+        Here, `problem` is a version of this problem in which it is "baked" (a CasADi term), and `value` is a
+        function that evaluates expressions.
+        """
+        limits = []
+        for constraint, (start, declaration) in zip(
+            problem.constraints(), self._constraint_declarations.items()
+        ):
+            meta = problem.get_meta_con(constraint)
+            if start in self._log_bound_sizes:
+                limit = self._log_bound_sizes[start]
+            elif meta.type in (cas.OPTI_EQUALITY, cas.OPTI_INEQUALITY):
+                # One side has only parameters. CasADi keeps this as the bound(s) of the constraint.
+                bounds = [
+                    np.abs(value(cas.densify(bound))) for bound in (meta.lb, meta.ub)
+                ]
+                limit = np.where(np.isfinite(bounds[0]), *bounds)
+            elif meta.type == cas.OPTI_DOUBLE_INEQUALITY:
+                limit = np.abs(value(cas.densify(meta.canon)))
+            else:
+                sides = [
+                    np.abs(value(cas.densify(meta.original.dep(i)))) for i in (0, 1)
+                ]
+                limit = np.maximum(*sides)
+            limits.append(limit * np.ones(declaration[3]))
+        limits = np.concatenate(limits) if limits else np.zeros(0)
+        return np.where(limits == 0, np.nan, limits)
+
+    def explain_infeasibility(self) -> _Report:
+        """
+        Find out which constraints conflict with each other, and what the smallest change is that would resolve it.
+
+        Use this when `Opti.solve()` finds that a problem is infeasible.
+        (`OptiSol.show_infeasibilities()` shows only which constraints were violated where the
+        solver stopped, and these are often not the ones to blame.)
+
+        This solves another optimization problem: it finds the smallest changes of the limits of
+        the inequality constraints for which all constraints can hold. The size of a change is
+        relative to the limit itself, and for a vector constraint, the limits of all elements
+        change together. If the equality constraints alone conflict, it tries again with changes
+        of these, too. It starts from the initial guess. For nonconvex problems,
+        the answer can depend on this guess, and there may be another way to satisfy all
+        constraints.
+
+        Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
+        Computational Methods", Springer, 2008, Chapter 6 (on "elastic" constraints).
+
+        Returns
+        -------
+        dict
+            A dictionary that prints as readable text, i.e., `print(opti.explain_infeasibility())`.
+            For use in scripts, it contains:
+
+            * "feasible": True if this found a point where all constraints hold after all.
+
+            * "conflict": A list of descriptions of the constraints that conflict.
+
+            * "changes": A list with one dictionary for each constraint that has to give, with
+              the keys "constraint" (its description), "relative" (the change of the limit, as a
+              fraction of the limit, or NaN if that is zero), and "absolute" (the change in the
+              units of the constraint; if the limits of a vector constraint differ, the largest
+              change; NaN for the `lower_bound` or `upper_bound` of a variable).
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> S = opti.variable(init_guess=10)  # Wing area
+        >>> b = opti.variable(init_guess=10)  # Wing span
+        >>> opti.subject_to([S >= 10.25, b <= 12, b ** 2 / S >= 15])
+        >>> print(opti.explain_infeasibility())
+        """
+        problem = self.advanced.baked_copy()
+
+        initial_x = self.debug.value(self.x, self.initial())
+        parameters = self.debug.value(self.p, self.initial())
+
+        def evaluate(expression: cas.MX, x=initial_x) -> np.ndarray:
+            function = cas.Function("evaluate", [self.x, self.p], [expression])
+            return function(x, parameters).full().flatten()
+
+        ### Express all constraints relative to the sizes of their limits.
+        limits = self._get_constraint_limits(problem, evaluate)
+        sizes = np.where(np.isfinite(limits), limits, 1)
+        g = cas.densify(self.g) / sizes
+        lbg, ubg = evaluate(self.lbg) / sizes, evaluate(self.ubg) / sizes
+        is_equality = lbg == ubg
+
+        starts = np.array(list(self._constraint_declarations.keys()), dtype=int)
+        constraint_of_element = np.searchsorted(starts, np.arange(self.ng), "right") - 1
+
+        def take(expression: cas.MX, elements: np.ndarray) -> cas.MX:
+            return expression[elements.tolist()] if len(elements) > 0 else cas.MX(0, 1)
+
+        for relax_equalities in (False, True):
+            ### Solve the problem where each constraint has a change of its limit, which is an additional variable.
+            can_change = relax_equalities | ~is_equality
+            fixed = np.flatnonzero(~can_change)
+            below = np.flatnonzero(can_change & np.isfinite(lbg))
+            above = np.flatnonzero(can_change & np.isfinite(ubg))
+            elements = np.concatenate((fixed, below, above)).astype(int)
+
+            changes = cas.MX.sym("changes", len(starts))
+            changes_of_elements = take(changes, constraint_of_element)
+            relaxed_g = cas.vertcat(
+                take(g, fixed),
+                take(g + changes_of_elements, below),
+                take(g - changes_of_elements, above),
+            )
+            solver = cas.nlpsol(
+                "explain_infeasibility",
+                "ipopt",
+                {
+                    "x": cas.vertcat(self.x, changes),
+                    "p": self.p,
+                    "f": cas.sum1(changes),
+                    "g": relaxed_g,
+                },
+                {
+                    "print_time": False,
+                    "ipopt.print_level": 0,
+                    "ipopt.sb": "yes",
+                    "ipopt.max_iter": 1000,
+                    "ipopt.mu_strategy": "adaptive",
+                },
+            )
+            solution = solver(
+                x0=cas.vertcat(initial_x, cas.DM.ones(len(starts))),
+                p=parameters,
+                lbx=cas.vertcat(-cas.DM.inf(self.nx), cas.DM.zeros(len(starts))),
+                lbg=cas.vertcat(lbg[fixed], lbg[below], -cas.DM.inf(len(above))),
+                ubg=cas.vertcat(ubg[fixed], cas.DM.inf(len(below)), ubg[above]),
+            )
+            if solver.stats()["success"]:
+                break
+        else:
+            raise RuntimeError(
+                "Could not explain this: even the problem where all constraints can change could not be solved from "
+                f"this initial guess (status: '{solver.stats()['return_status']}').\n"
+                "To look for other mistakes in the model, run `print(opti.check())`."
+            )
+
+        ### Find out which constraints change, and which ones make them change.
+        # Both the changes and the multipliers are in units of the size of the limit, so that 1 is large for both.
+        tolerance = 1e-5
+        change_of_constraint = solution["x"][self.nx :].full().flatten()
+        multipliers = np.abs(solution["lam_g"].full().flatten())
+        in_conflict = np.isin(np.arange(self.ng), elements[multipliers > tolerance]) | (
+            change_of_constraint[constraint_of_element] > tolerance
+        )
+
+        # If the limit is an expression, its size has changed since the initial guess.
+        limits = self._get_constraint_limits(
+            problem, functools.partial(evaluate, x=solution["x"][: self.nx])
+        )
+        changes = []
+        for start, change in zip(starts, change_of_constraint):
+            if change > tolerance:
+                elements = slice(start, start + self._constraint_declarations[start][3])
+                absolute = change * sizes[elements]
+                description, location = self._describe_constraint(start)
+                changes.append(
+                    {
+                        "constraint": f"`{description}` ({location})",
+                        "relative": float(np.max(absolute / limits[elements])),
+                        "absolute": (
+                            float(np.max(absolute))
+                            if start not in self._constraint_roles
+                            else np.nan
+                        ),
+                    }
+                )
+
+        feasible = len(changes) == 0
+        conflict = []
+        if not feasible:
+            for is_in_group in (~is_equality, is_equality):
+                conflict += self._describe_constraints(
+                    np.flatnonzero(in_conflict & is_in_group)
+                )
+
+        ### Write the text.
+        max_rows = 20
+        if feasible:
+            lines = [
+                "All constraints can hold together: this found a point where they do. So, if the solve failed, this was",
+                "for another reason. Try other initial guesses, and look for mistakes with `print(opti.check())`.",
+            ]
+        else:
+            lines = ["These constraints conflict:"]
+            lines += [f"    {description}" for description in conflict[:max_rows]]
+            if len(conflict) > max_rows:
+                lines.append(f"    ... and {len(conflict) - max_rows} more")
+
+            lines += ["", "The smallest change that resolves this is to relax:"]
+            for change in changes[:max_rows]:
+                amounts = []
+                if np.isfinite(change["relative"]):
+                    amounts.append(f"{100 * change['relative']:.3g}%")
+                if np.isfinite(change["absolute"]):
+                    amounts.append(f"{change['absolute']:.4g}")
+                lines.append(f"    {change['constraint']} by {', or '.join(amounts)}")
+            if len(changes) > max_rows:
+                lines.append(f"    ... and {len(changes) - max_rows} more")
+
+            lines += [
+                "",
+                "This is the smallest sum of relative changes, near the initial guess. Other changes can work, too.",
+            ]
+
+        return _Report(
+            "\n".join(lines), feasible=feasible, conflict=conflict, changes=changes
+        )
 
     def check(self) -> _Report:
         """
@@ -1594,7 +1827,11 @@ class Opti(cas.Opti):
                 variables_with_effect.add(problem.get_meta(symbol).i)
 
         without_effect = [
-            _describe_elements(declaration, range(declaration[3]))
+            _describe_elements(
+                *_describe_declaration(declaration),
+                range(declaration[3]),
+                declaration[3],
+            )
             for i, declaration in enumerate(self._variable_declarations.values())
             if i not in variables_with_effect
         ]
@@ -1998,6 +2235,7 @@ class Opti(cas.Opti):
                 _stacklevel=_stacklevel + 1,
             )
 
+            first_index = self._constraint_index_counter
             self.constrain_derivative(
                 derivative=(
                     derivative / derivative_scale
@@ -2013,6 +2251,7 @@ class Opti(cas.Opti):
                 method=method,
                 _stacklevel=_stacklevel + 1,
             )
+            self._constraint_roles[first_index] = "definition as a derivative"
 
         else:
             raise NotImplementedError(
@@ -2559,26 +2798,14 @@ class OptiSol:
             np.atleast_1d(self._sol.value(cas.densify(expression)))
             for expression in (problem.lam_g, problem.g, problem.lbg, problem.ubg)
         )
-        variable_locations = {
-            declaration[:2] for declaration in self.opti._variable_declarations.values()
-        }
+        limits = self.opti._get_constraint_limits(problem, self._sol.value)
         constraints = {}
-        for constraint, (start, declaration) in zip(
-            problem.constraints(), self.opti._constraint_declarations.items()
-        ):
-            meta = problem.get_meta_con(constraint)
+        for start, declaration in self.opti._constraint_declarations.items():
+            if start >= len(g):  # This constraint was added after the solve.
+                break
             elements = slice(start, start + declaration[3])
 
-            # Find the size of the limit, of which this takes 1%.
-            if start in self.opti._log_bound_sizes:
-                limit = self.opti._log_bound_sizes[start]
-            elif meta.type == cas.OPTI_DOUBLE_INEQUALITY:
-                limit = g[elements]
-            else:  # `constraint` is an MX of the form `a <= b` or `a == b`, so take b.
-                limit = self._sol.value(cas.densify(meta.original.dep(1)))
-            limit = np.abs(limit) * np.ones(declaration[3])
-            limit = np.where(limit == 0, np.nan, limit)
-
+            limit = limits[elements]
             price = np.abs(lam_g[elements])
             slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
             is_equality = np.all(lbg[elements] == ubg[elements])
@@ -2590,16 +2817,7 @@ class OptiSol:
                 price * size / (abs(objective) or 1) > slack / size
             )
 
-            description, location = _describe_declaration(
-                declaration, self.opti._constraint_list_indices.get(start)
-            )
-            if declaration[:2] in variable_locations:
-                if is_equality:
-                    description += " (as a derivative)"
-                elif np.all(np.isinf(ubg[elements])):
-                    description += " (lower bound)"
-                else:
-                    description += " (upper bound)"
+            description, location = self.opti._describe_constraint(start)
 
             # Merge constraints from the same place in the code, such as those declared in a loop.
             entry = constraints.setdefault(
