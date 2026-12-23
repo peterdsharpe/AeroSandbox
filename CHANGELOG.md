@@ -34,21 +34,35 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
-- **Changes numeric output:** `VortexLatticeMethod` now models control surface deflections, which it used to ignore ([#134](https://github.com/peterdsharpe/AeroSandbox/issues/134)). They act as in AVL: a deflection tilts the normal vectors of the panels on the control surface about the hinge line.
-- **Changes numeric output:** `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
-- **Changes numeric output:** the AVL interface now gives each control surface of a wing its own deflection. Before, a deflection could also act on the neighboring sections, so that, for example, a flap next to an aileron gave the wrong lift. AVL's control derivatives (`CLd01`, `CLd02`, etc.) now also separate neighboring surfaces, and `deflections_0_0`, etc. replace `all_deflections` in the results.
-- `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
-- CAD export and `AirfoilInviscid` now work with a `KulfanAirfoil`; both raised a `TypeError` ([#192](https://github.com/peterdsharpe/AeroSandbox/issues/192)).
-- XFoil interface: the default settings now work with every official release of XFoil from 6.97 to 6.996. All but the Windows version of 6.99 used to fail with "XFoil output file is malformed" ([#183](https://github.com/peterdsharpe/AeroSandbox/issues/183)). Results also include `Top_Itr` and `Bot_Itr`, where XFoil reports them.
-- AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
-- With CasADi 3.8 and later, using `aerosandbox.numpy` functions on optimization variables no longer prints a CasADi `FutureWarning`: importing AeroSandbox now switches CasADi from its default NumPy mode, 0, to -1, which gives the same results without the warning. This applies to the whole Python process. To see the warning in your own CasADi code, call `casadi.GlobalOptions.setNumpyMode(0)` after you import AeroSandbox.
-- The package now includes a skill for AI coding agents; see "Installation" in the README.
-
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
 
 # Latest (master / release), and previous versions
+
+#### 4.2.11
+
+**Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):
+
+- `VortexLatticeMethod` now models control surface deflections, which it used to ignore ([#134](https://github.com/peterdsharpe/AeroSandbox/issues/134)). They act as in AVL: a deflection tilts the normal vectors of the panels on the control surface about the hinge line.
+- The AVL interface now gives each control surface of a wing its own deflection. Before, a deflection could also act on the neighboring sections, so that, for example, a flap next to an aileron gave the wrong lift. Neighboring surfaces now have control variables of their own: in the results, `deflections_0_0`, etc. replace `all_deflections`, and there are control derivatives for each (`CLd01`, `CLd02`, etc.). In a `run_command`, `d1` now sets only the first of these variables; the others are `d2`, `d3`, etc.
+- `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
+
+**Crash fixes:**
+
+- CAD export and `AirfoilInviscid` now work with a `KulfanAirfoil`; both raised a `TypeError` ([#192](https://github.com/peterdsharpe/AeroSandbox/issues/192)).
+- XFoil interface: the default settings now work with every official release of XFoil from 6.97 to 6.996. All but the Windows version of 6.99 used to fail with "XFoil output file is malformed" ([#183](https://github.com/peterdsharpe/AeroSandbox/issues/183)). The results have the columns that XFoil reports, which depend on its version: `Top_Itr` and `Bot_Itr` are new, and only 6.99 for Windows has `Xcpmin`.
+- `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
+- AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
+
+**New:**
+
+- `aerosandbox.tools.pretty_plots.set_style()` applies AeroSandbox's plot style again, for example after you have changed Matplotlib's settings ([#193](https://github.com/peterdsharpe/AeroSandbox/pull/193)).
+- The package now includes a skill for AI coding agents; see "Installation" in the README.
+
+**Dependencies:**
+
+- With CasADi 3.8 and later, using `aerosandbox.numpy` functions on optimization variables no longer prints a CasADi `FutureWarning`: importing AeroSandbox now switches CasADi from its default NumPy mode, 0, to -1, which gives the same results without the warning. This applies to the whole Python process. To see the warning in your own CasADi code, call `casadi.GlobalOptions.setNumpyMode(0)` after you import AeroSandbox.
 
 #### 4.2.10
 
