@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.geometry import (
+    Airfoil,
     Airplane,
     Wing,
     WingXSec,
@@ -336,3 +337,152 @@ def test_airplane_symmetric_wing():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def rebuild_wing_as_XFLR5_does(wing_xml) -> np.ndarray:
+    """
+    Computes the leading- and trailing-edge points of a wing in an XFLR5 file, by the rules in the
+    source code of XFLR5 v6 (`Wing::createSurfaces()` in wing.cpp, `Surface::setTwist()` in
+    surface.cpp, and `Plane::createSurfaces()` in plane.cpp).
+
+    Returns
+    -------
+    np.ndarray
+        For each cross-section of the right half (or of a single fin), the leading- and
+        trailing-edge points in geometry axes; shape (n, 2, 3).
+    """
+    tags = {element.tag: element.text for element in wing_xml}
+    position = np.array([float(x) for x in tags["Position"].split(",")])
+    is_fin = tags["isFin"] == "true"
+    is_double_fin = tags["isDoubleFin"] == "true"
+    assert tags["isSymFin"] == "false"
+
+    sections = [
+        {element.tag: element.text for element in section}
+        for section in wing_xml.find("Sections")
+    ]
+
+    def get(key):
+        return np.array([float(section[key]) for section in sections])
+
+    ### Chain the sections along the span; each one is a flat panel, rotated by its dihedral
+    side = -1 if is_fin and not is_double_fin else 1  # A single fin is a left surface
+    dihedrals = get("Dihedral")[:-1]
+    lengths = np.diff(get("y_position"))
+    y0 = 0 if is_fin else get("y_position")[0]
+    y = side * (y0 + np.concatenate([[0], np.cumsum(lengths * np.cosd(dihedrals))]))
+    z = np.concatenate([[0], np.cumsum(lengths * np.sind(dihedrals))])
+    quarter_chords = np.stack([get("xOffset") + get("Chord") / 4, y, z], axis=1)
+
+    ### Twist each cross-section about its quarter-chord point, and an axis that is perpendicular to
+    ### the mean normal vector of its neighboring sections
+    normals = np.stack(
+        [0 * dihedrals, -side * np.sind(dihedrals), np.cosd(dihedrals)], axis=1
+    )
+    points = []
+    for i, twist in enumerate(get("Twist")):
+        normal = np.sum(normals[max(i - 1, 0) : i + 1], axis=0)
+        normal = normal / np.linalg.norm(normal)
+        rotation = np.rotation_matrix_3D(
+            np.radians(twist), np.array([0, normal[2], -normal[1]])
+        )
+        chord = get("Chord")[i]
+        points.append(
+            [
+                quarter_chords[i] + rotation @ np.array([x * chord, 0, 0])
+                for x in (-0.25, 0.75)
+            ]
+        )
+    points = np.array(points)
+
+    ### Fins are turned upright
+    if is_double_fin:  # The right fin: +90 degrees about the x-axis
+        points = np.stack([points[..., 0], -points[..., 2], points[..., 1]], axis=-1)
+    elif is_fin:  # -90 degrees
+        points = np.stack([points[..., 0], points[..., 2], -points[..., 1]], axis=-1)
+
+    ### Only a double fin uses the y-coordinate of the position
+    if not is_double_fin:
+        position[1] = 0
+    return points + position
+
+
+@pytest.mark.parametrize("twin_fins", [False, True])
+def test_XFLR5_export_geometry(tmp_path, twin_fins):
+    """
+    XFLR5 rebuilds the same airplane, with dihedral, winglets, twist, and a gap between the wing halves.
+    (Before, dihedral made wings smaller, vertical winglets vanished, and twin fins became one fin that
+    was mirrored about its root.)
+    """
+    import xml.etree.ElementTree as ET
+
+    airfoil = Airfoil("naca0012")
+
+    def make_wing(*xsecs, **kwargs):
+        return Wing(
+            xsecs=[
+                WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+                for xyz_le, chord, twist in xsecs
+            ],
+            **kwargs,
+        )
+
+    mainwing = make_wing(
+        ([0.1, 0.2, 0.3], 1, 4),
+        ([0.2, 2, 0.6], 0.8, 1),
+        ([0.5, 3, 1.4], 0.5, -3),
+        ([0.8, 3, 2], 0.3, 0),  # Vertical winglet
+        symmetric=True,
+    )
+    elevator = make_wing(([4, 0, 0], 0.5, -2), ([4.1, 1, 0], 0.4, -2), symmetric=True)
+    if twin_fins:
+        fin = make_wing(
+            ([4, 1, 0.1], 0.5, 2), ([4.2, 1.2, 0.8], 0.3, 1), symmetric=True
+        )
+    else:
+        # The root has no twist, as XFLR5 always puts its quarter-chord point at y = 0.
+        fin = make_wing(([4, 0, 0.1], 0.5, 0), ([4.2, 0.2, 0.8], 0.3, 5))
+
+    xml = Airplane(wings=[mainwing, elevator, fin]).export_XFLR5_xml(
+        tmp_path / "airplane.xml", mainwing=mainwing, elevator=elevator, fin=fin
+    )
+    wing_xmls = ET.fromstring(xml).find("Plane").findall("wing")
+    assert (wing_xmls[2].find("isDoubleFin").text == "true") == twin_fins
+
+    for wing, wing_xml in zip([mainwing, elevator, fin], wing_xmls):
+        expected = [
+            [wing._compute_xyz_of_WingXSec(i, x_nondim=x, z_nondim=0) for x in (0, 1)]
+            for i in range(len(wing.xsecs))
+        ]
+        # The twist axes differ slightly: they are parallel to the leading edge here, and to the
+        # quarter-chord line in XFLR5 (as seen from the front).
+        assert np.allclose(rebuild_wing_as_XFLR5_does(wing_xml), expected, atol=1e-3)
+
+
+def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
+    wing = Wing(
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=Airfoil("naca0012"))
+            for y in (-3, 3)
+        ]
+    )
+    with pytest.warns(UserWarning, match="not symmetric"):
+        Airplane(wings=[wing]).export_XFLR5_xml(tmp_path / "airplane.xml")
+
+
+def test_airplane_aerodynamic_center_uses_chord_fraction():
+    """
+    Airplane.aerodynamic_center() passes its `chord_fraction` on to the wings.
+    """
+    wing = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=2, airfoil=Airfoil("naca0012"))
+            for y in (0, 3)
+        ],
+    )
+    airplane = Airplane(wings=[wing])
+    for chord_fraction in [0, 0.25, 1]:
+        assert airplane.aerodynamic_center(chord_fraction)[0] == pytest.approx(
+            2 * chord_fraction
+        )

@@ -853,7 +853,7 @@ class Airplane(AeroSandboxObject):
         The (x, y, z) coordinates of the aerodynamic center of the airplane.
         """
         wing_areas = [wing.area(type="projected") for wing in self.wings]
-        ACs = [wing.aerodynamic_center() for wing in self.wings]
+        ACs = [wing.aerodynamic_center(chord_fraction) for wing in self.wings]
 
         wing_AC_area_products = [AC * area for AC, area in zip(ACs, wing_areas)]
 
@@ -1268,49 +1268,88 @@ class Airplane(AeroSandboxObject):
                 subelement.text = str(v)
 
         ### Add the wings
-        if mainwing is not None:
-            wing = mainwing
-            wingxml = ET.SubElement(plane, "wing")
+        for wing, wing_type in [
+            (mainwing, "MAINWING"),
+            (elevator, "ELEVATOR"),
+            (fin, "FIN"),
+        ]:
+            if wing is None:
+                continue
 
-            xyz_le_root = wing._compute_xyz_of_WingXSec(index=0, x_nondim=0, z_nondim=0)
+            is_fin = wing_type == "FIN"
+            is_double_fin = is_fin and wing.symmetric
+
+            if not is_fin and not wing.symmetric:
+                import warnings
+
+                warnings.warn(
+                    f"XFLR5 mirrors every main wing and elevator, but the wing '{wing.name}' is not symmetric.\n"
+                    "In XFLR5, it will have a second half. (To export a wing that is given from tip to tip,\n"
+                    "give its right half instead, with `symmetric=True`.)",
+                    stacklevel=2,
+                )
+
+            # XFLR5 twists each cross-section about its quarter-chord point, so the untwisted wing that
+            # it starts from has its quarter-chord points where those of this (twisted) wing are.
+            # (See `Wing::createSurfaces()` and `Surface::setTwist()` in the source code of XFLR5 v6.)
+            quarter_chords = [
+                wing._compute_xyz_of_WingXSec(index=i, x_nondim=0.25, z_nondim=0)
+                for i in range(len(wing.xsecs))
+            ]
+            x_offsets = [
+                quarter_chord[0] - 0.25 * xsec.chord
+                for quarter_chord, xsec in zip(quarter_chords, wing.xsecs)
+            ]
+            position = [x_offsets[0], quarter_chords[0][1], quarter_chords[0][2]]
+
+            if is_fin:
+                y_position = 0.0
+            else:  # XFLR5 ignores the y-coordinate of the position of these wings
+                y_position = position[1]
+                position[1] = 0.0
+
+            wingxml = ET.SubElement(plane, "wing")
 
             for k, v in {
                 "Name": wing.name,
-                "Type": "MAINWING",
-                "Position": ",".join([str(x) for x in xyz_le_root]),
+                "Type": wing_type,
+                "Position": ",".join([str(x) for x in position]),
                 "Tilt_angle": 0.0,
-                "Symetric": wing.symmetric,  # This tag is a typo in XFLR...
-                "isFin": "false",
-                "isSymFin": "false",
+                "Symetric": is_fin or wing.symmetric,  # This tag is a typo in XFLR...
+                "isFin": is_fin,
+                "isDoubleFin": is_double_fin,
+                "isSymFin": False,  # This would be a fin that is mirrored about its root
             }.items():
                 subelement = ET.SubElement(wingxml, k)
-                subelement.text = str(v)
+                subelement.text = str(v).lower() if isinstance(v, bool) else str(v)
 
             sections = ET.SubElement(wingxml, "Sections")
-
-            xyz_le_sects_rel = [
-                wing._compute_xyz_of_WingXSec(index=i, x_nondim=0, z_nondim=0)
-                - xyz_le_root
-                for i in range(len(wing.xsecs))
-            ]
 
             for i, xsec in enumerate(wing.xsecs):
                 sect = ET.SubElement(sections, "Section")
 
                 if i == len(wing.xsecs) - 1:
-                    dihedral = 0
+                    length = 0.0
+                    dihedral = 0.0
                 else:
-                    dihedral = np.arctan2d(
-                        xyz_le_sects_rel[i + 1][2] - xyz_le_sects_rel[i][2],
-                        xyz_le_sects_rel[i + 1][1] - xyz_le_sects_rel[i][1],
-                    )
+                    _, dy, dz = quarter_chords[i + 1] - quarter_chords[i]
+                    length = (dy**2 + dz**2) ** 0.5
+                    if is_double_fin:  # Positive dihedral leans the fins inboard
+                        dihedral = np.arctan2d(-dy, dz)
+                    elif is_fin:  # Positive dihedral leans the fin to the right
+                        dihedral = np.arctan2d(dy, dz)
+                    else:
+                        dihedral = np.arctan2d(dz, dy)
 
                 for k, v in {
-                    "y_position": xyz_le_sects_rel[i][1],
+                    "y_position": y_position,
                     "Chord": xsec.chord,
-                    "xOffset": xyz_le_sects_rel[i][0],
+                    "xOffset": x_offsets[i] - x_offsets[0],
                     "Dihedral": dihedral,
-                    "Twist": xsec.twist,
+                    # The upper side of a single fin is on the right in XFLR5, and on the left here
+                    "Twist": -xsec.twist
+                    if is_fin and not is_double_fin
+                    else xsec.twist,
                     "Left_Side_FoilName": xsec.airfoil.name,
                     "Right_Side_FoilName": xsec.airfoil.name,
                     "x_number_of_panels": 8,
@@ -1319,107 +1358,8 @@ class Airplane(AeroSandboxObject):
                     subelement = ET.SubElement(sect, k)
                     subelement.text = str(v)
 
-        if elevator is not None:
-            wing = elevator
-            wingxml = ET.SubElement(plane, "wing")
-
-            xyz_le_root = wing._compute_xyz_of_WingXSec(index=0, x_nondim=0, z_nondim=0)
-
-            for k, v in {
-                "Name": wing.name,
-                "Type": "ELEVATOR",
-                "Position": ",".join([str(x) for x in xyz_le_root]),
-                "Tilt_angle": 0.0,
-                "Symetric": wing.symmetric,  # This tag is a typo in XFLR...
-                "isFin": "false",
-                "isSymFin": "false",
-            }.items():
-                subelement = ET.SubElement(wingxml, k)
-                subelement.text = str(v)
-
-            sections = ET.SubElement(wingxml, "Sections")
-
-            xyz_le_sects_rel = [
-                wing._compute_xyz_of_WingXSec(index=i, x_nondim=0, z_nondim=0)
-                - xyz_le_root
-                for i in range(len(wing.xsecs))
-            ]
-
-            for i, xsec in enumerate(wing.xsecs):
-                sect = ET.SubElement(sections, "Section")
-
-                if i == len(wing.xsecs) - 1:
-                    dihedral = 0
-                else:
-                    dihedral = np.arctan2d(
-                        xyz_le_sects_rel[i + 1][2] - xyz_le_sects_rel[i][2],
-                        xyz_le_sects_rel[i + 1][1] - xyz_le_sects_rel[i][1],
-                    )
-
-                for k, v in {
-                    "y_position": xyz_le_sects_rel[i][1],
-                    "Chord": xsec.chord,
-                    "xOffset": xyz_le_sects_rel[i][0],
-                    "Dihedral": dihedral,
-                    "Twist": xsec.twist,
-                    "Left_Side_FoilName": xsec.airfoil.name,
-                    "Right_Side_FoilName": xsec.airfoil.name,
-                    "x_number_of_panels": 8,
-                    "y_number_of_panels": 8,
-                }.items():
-                    subelement = ET.SubElement(sect, k)
-                    subelement.text = str(v)
-
-        if fin is not None:
-            wing = fin
-            wingxml = ET.SubElement(plane, "wing")
-
-            xyz_le_root = wing._compute_xyz_of_WingXSec(index=0, x_nondim=0, z_nondim=0)
-
-            for k, v in {
-                "Name": wing.name,
-                "Type": "FIN",
-                "Position": ",".join([str(x) for x in xyz_le_root]),
-                "Tilt_angle": 0.0,
-                "Symetric": "true",  # This tag is a typo in XFLR...
-                "isFin": "true",
-                "isSymFin": wing.symmetric,
-            }.items():
-                subelement = ET.SubElement(wingxml, k)
-                subelement.text = str(v)
-
-            sections = ET.SubElement(wingxml, "Sections")
-
-            xyz_le_sects_rel = [
-                wing._compute_xyz_of_WingXSec(index=i, x_nondim=0, z_nondim=0)
-                - xyz_le_root
-                for i in range(len(wing.xsecs))
-            ]
-
-            for i, xsec in enumerate(wing.xsecs):
-                sect = ET.SubElement(sections, "Section")
-
-                if i == len(wing.xsecs) - 1:
-                    dihedral = 0
-                else:
-                    dihedral = np.arctan2d(
-                        xyz_le_sects_rel[i + 1][1] - xyz_le_sects_rel[i][1],
-                        xyz_le_sects_rel[i + 1][2] - xyz_le_sects_rel[i][2],
-                    )
-
-                for k, v in {
-                    "y_position": xyz_le_sects_rel[i][2],
-                    "Chord": xsec.chord,
-                    "xOffset": xyz_le_sects_rel[i][0],
-                    "Dihedral": dihedral,
-                    "Twist": xsec.twist,
-                    "Left_Side_FoilName": xsec.airfoil.name,
-                    "Right_Side_FoilName": xsec.airfoil.name,
-                    "x_number_of_panels": 8,
-                    "y_number_of_panels": 8,
-                }.items():
-                    subelement = ET.SubElement(sect, k)
-                    subelement.text = str(v)
+                # XFLR5 measures y_position along the wing, not along the y-axis
+                y_position = y_position + length
 
         ### Indents the XML file properly
         def indent(elem, level=0):
