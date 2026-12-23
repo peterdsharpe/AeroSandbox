@@ -39,7 +39,10 @@ def analyze(AnalysisClass, airplane, op_point):
     return AnalysisClass(airplane=airplane, op_point=op_point, **options)
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod])
+@pytest.mark.parametrize(
+    "AnalysisClass",
+    [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine],
+)
 def test_loads_add_up_to_the_totals_of_the_airplane(AnalysisClass):
     """The loads at the roots of all wings are those that `run()` gives, moved to `xyz_ref`."""
     airplane = make_airplane()
@@ -137,6 +140,43 @@ def test_against_avl():
     assert loads["bending_moment"][4] / q == pytest.approx(0.0432751 * 7 * 8, rel=0.01)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_lifting_lines_against_vortex_lattice(AnalysisClass):
+    """All three analyses have the same keys, and similar loads."""
+    options = dict(
+        airplane=asb.Airplane(
+            wings=[make_wing(([0, 0, 0], 1.2, 1), ([0.5, 5, 0.2], 0.6, 0))]
+        ),
+        op_point=asb.OperatingPoint(velocity=40, alpha=4),
+        spanwise_resolution=8,
+    )
+    loads = AnalysisClass(**options).get_spanwise_loads(include_stall_margin=True)
+    expected = asb.VortexLatticeMethod(
+        include_profile_drag=True, **options
+    ).get_spanwise_loads(include_stall_margin=True)
+
+    assert list(loads) == list(expected)
+    for key in ["y", "width", "chord", "Re", "CL_max"]:
+        assert loads[key] == pytest.approx(expected[key], rel=1e-3)
+    # Lifting-line theory does not hold at the tip.
+    assert loads["CL"][:-1] == pytest.approx(expected["CL"][:-1], rel=0.08)
+    assert loads["CM"][:-1] == pytest.approx(expected["CM"][:-1], abs=0.015)
+    for key in ["root_shear", "root_bending_moment"]:
+        assert loads[key] == pytest.approx(expected[key], rel=0.05)
+    assert np.sum(loads["drag_per_span"] * loads["width"]) == pytest.approx(
+        np.sum(expected["drag_per_span"] * expected["width"]), rel=0.1
+    )
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_lifting_lines_name_the_cause_if_the_operating_point_has_arrays(AnalysisClass):
+    analysis = AnalysisClass(
+        make_airplane(), asb.OperatingPoint(velocity=20, alpha=np.array([0, 5]))
+    )
+    with pytest.raises(ValueError, match="single operating point"):
+        analysis.run()
+
+
 def test_signs_and_sides():
     """Lift bends both tips up. A fin bends towards the upper side of its airfoil."""
     airplane = make_airplane()
@@ -181,7 +221,7 @@ def test_vectorized_operating_point():
                 assert np.array(loads[key])[..., i] == pytest.approx(np.array(value))
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod])
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
 def test_gradients_in_opti(AnalysisClass):
     """Compare the gradient by automatic differentiation with finite differences."""
 

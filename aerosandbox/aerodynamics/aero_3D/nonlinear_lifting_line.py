@@ -9,8 +9,10 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _check_for_single_operating_point,
     _compute_chordwise_leg_loads,
 )
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -40,7 +42,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class NonlinearLiftingLine(ImplicitAnalysis):
+class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -210,6 +212,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             NonlinearLiftingLine.airplane object.
         """
 
+        _check_for_single_operating_point(self.op_point, "NonlinearLiftingLine")
+
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
 
@@ -224,6 +228,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
+        self._strips = {}
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -233,6 +238,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
                     ratio=self.spanwise_resolution,
                     spacing_function=self.spanwise_spacing_function,
                 )
+
+            self._add_strips(i, wing)
 
             points, faces = wing.mesh_thin_surface(
                 method="quad",
@@ -618,6 +625,14 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         moment_total_geometry = (
             np.add(moment_inviscid_geometry, moment_profile_geometry)
             + moment_pitching_geometry
+        )
+
+        # The whole load on each panel, for `get_spanwise_loads()`
+        self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
+        self.moments_geometry = (
+            moments_inviscid_geometry
+            + moments_profile_geometry
+            + moments_pitching_geometry
         )
 
         moment_total_body = np.array(

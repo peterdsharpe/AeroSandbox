@@ -36,10 +36,13 @@ class _SpanwiseLoads:
     The panels must be ordered as in `Wing.mesh_thin_surface()`. `run()` must set these attributes:
 
     - `_strips`: the range of strips of each half of each wing, which `_add_strips()` makes.
-    - `_panels_per_strip`: the number of panels in each strip.
+    - `_panels_per_strip`: the number of panels in each strip, if it is not 1.
     - `front_left_vertices`, `back_left_vertices`, `back_right_vertices`, `front_right_vertices`,
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
     """
+
+    model_size = "medium"  # Of NeuralFoil
+    _panels_per_strip = 1
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:
         """
@@ -105,6 +108,8 @@ class _SpanwiseLoads:
             - 'Re' : the Reynolds number, based on this chord and the local freestream velocity [-]
             - 'CL', 'CD' : the lift and drag coefficients of the strip [-], based on its area and the
               local freestream velocity. The lift is perpendicular to this velocity and to the span.
+              The drag is all that the analysis has: in `VortexLatticeMethod`, only the induced drag,
+              unless it has `include_profile_drag=True`.
             - 'CM' : the pitching moment coefficient about the reference axis [-]
             - 'lift_per_span', 'drag_per_span' : the same forces per span [N/m]
             - 'torque_per_span' : the pitching moment about the reference axis, per span [Nm/m].
@@ -390,7 +395,7 @@ class _SpanwiseLoads:
                 Re=np.reshape(Re, -1),
                 mach=np.reshape(mach, -1) * cos_sweeps,
                 control_surfaces=stacked_control_surfaces,
-                model_size="medium",
+                model_size=self.model_size,
             )
             return (
                 np.reshape(aero["CL"] * cos_sweeps, (n_cases, n)),

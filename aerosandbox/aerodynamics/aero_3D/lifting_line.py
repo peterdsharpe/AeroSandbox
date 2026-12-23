@@ -10,8 +10,10 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _check_for_single_operating_point,
     _compute_chordwise_leg_loads,
 )
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -42,7 +44,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class LiftingLine(ExplicitAnalysis):
+class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -329,21 +331,10 @@ class LiftingLine(ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            Data types:
-
-            - The "L", "Y", "D", "l_b", "m_b", "n_b", "CL", "CY", "CD", "Cl", "Cm", and "Cn"
-              keys are:
-
-                - floats if the OperatingPoint object is not vectorized (i.e., if all
-                  attributes of OperatingPoint are floats, not arrays).
-
-                - arrays if the OperatingPoint object is vectorized (i.e., if any attribute
-                  of OperatingPoint is an array).
-
-            - The "F_g", "F_b", "F_w", "M_g", "M_b", and "M_w" keys are always lists, which
-              will contain either floats or arrays, again depending on whether the
-              OperatingPoint object is vectorized or not.
+            The operating point must be a single one, without arrays. For many, make a loop.
         """
+        _check_for_single_operating_point(self.op_point, "LiftingLine")
+
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
@@ -488,20 +479,7 @@ class LiftingLine(ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            Data types:
-
-            - The "L", "Y", "D", "l_b", "m_b", "n_b", "CL", "CY", "CD", "Cl", "Cm", and "Cn"
-              keys are:
-
-                - floats if the OperatingPoint object is not vectorized (i.e., if all
-                  attributes of OperatingPoint are floats, not arrays).
-
-                - arrays if the OperatingPoint object is vectorized (i.e., if any attribute
-                  of OperatingPoint is an array).
-
-            - The "F_g", "F_b", "F_w", "M_g", "M_b", and "M_w" keys are always lists, which
-              will contain either floats or arrays, again depending on whether the
-              OperatingPoint object is vectorized or not.
+            The operating point must be a single one, without arrays. For many, make a loop.
         """
         do_analysis: dict[str, bool] = {
             "alpha": alpha,
@@ -645,6 +623,7 @@ class LiftingLine(ExplicitAnalysis):
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
+        self._strips = {}
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -654,6 +633,8 @@ class LiftingLine(ExplicitAnalysis):
                     ratio=self.spanwise_resolution,
                     spacing_function=self.spanwise_spacing_function,
                 )
+
+            self._add_strips(i, wing)
 
             points, faces = wing.mesh_thin_surface(
                 method="quad",
@@ -1017,6 +998,14 @@ class LiftingLine(ExplicitAnalysis):
         moment_total_geometry = (
             np.add(moment_inviscid_geometry, moment_profile_geometry)
             + moment_pitching_geometry
+        )
+
+        # The whole load on each panel, for `get_spanwise_loads()`
+        self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
+        self.moments_geometry = (
+            moments_inviscid_geometry
+            + moments_profile_geometry
+            + moments_pitching_geometry
         )
 
         return self.AeroComponentResults(

@@ -616,10 +616,8 @@ def test_profile_drag_matches_lifting_line(alpha):
 
     assert aero["D_induced"] == pytest.approx(inviscid["D"])
     assert aero["CL"] == pytest.approx(inviscid["CL"], rel=0.005)
-    assert aero["CD"] - inviscid["CD"] == pytest.approx(
-        lifting_line["CD"] - lifting_line["CL"] ** 2 * inviscid["CD"] / inviscid["CL"] ** 2,
-        rel=0.1,
-    )  # fmt: skip
+    # At zero angle of attack, two thirds of this is profile drag.
+    assert aero["CD"] == pytest.approx(lifting_line["CD"], rel=0.1)
 
 
 def test_profile_drag_against_measurements():

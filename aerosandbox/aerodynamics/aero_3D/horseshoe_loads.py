@@ -40,6 +40,15 @@ def _is_vectorized(op_point: OperatingPoint) -> bool:
     )
 
 
+def _check_for_single_operating_point(op_point: OperatingPoint, subject: str) -> None:
+    """Raise an error if an operating point has arrays. `subject` says what can't handle this."""
+    if _is_vectorized(op_point):
+        raise ValueError(
+            f"{subject} can't handle arrays in `op_point`, but only a single operating point. Take one of them, such "
+            "as `op_point[0]`, or make a loop over them."
+        )
+
+
 def _compute_freestream_velocities(
     op_point: OperatingPoint, arms: np.ndarray
 ) -> list[np.ndarray]:

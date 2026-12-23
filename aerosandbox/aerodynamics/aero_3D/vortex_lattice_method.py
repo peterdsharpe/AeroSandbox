@@ -6,6 +6,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _check_for_single_operating_point,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
@@ -1029,14 +1030,6 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
 
         return run_base
 
-    def _check_for_single_operating_point(self) -> None:
-        """Raise an error if the operating point is vectorized."""
-        if _is_vectorized(self.op_point):
-            raise ValueError(
-                "The flow field, streamlines and drawings need a single operating point, but the `op_point` of this "
-                "analysis has arrays. Run an analysis with one of them, such as `op_point[0]`."
-            )
-
     def get_induced_velocity_at_points(
         self,
         points: np.ndarray,
@@ -1055,7 +1048,9 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         np.ndarray
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
-        self._check_for_single_operating_point()
+        _check_for_single_operating_point(
+            self.op_point, "The velocity field of VortexLatticeMethod"
+        )
         return np.concatenate(
             [
                 influence @ tall(self.vortex_strengths)
@@ -1192,7 +1187,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
         """
-        self._check_for_single_operating_point()
+        _check_for_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
 
         if show_kwargs is None:
             show_kwargs = {}
