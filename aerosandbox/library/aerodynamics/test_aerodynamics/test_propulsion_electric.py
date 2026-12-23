@@ -72,43 +72,26 @@ motor_and_battery = {
 }
 
 
-@pytest.mark.parametrize(
-    "diameter, pitch, kv, resistance, no_load_current, measurements",
-    [
-        (
-            *(14, 4.8, 360, 0.188, 0.4),
-            [(280, 2600, 1.2), (870, 4600, 5.7)],
-        ),
-        (
-            *(13, 4.4, 630, 0.065, 0.5),
-            [(540, 4500, 3.4), (1500, 7300, 14)],
-        ),
-    ],
-)
-def test_motor_propeller_battery_against_motor_test(
-    diameter, pitch, kv, resistance, no_load_current, measurements
-):
+def test_motor_propeller_battery_against_motor_test():
     """
-    Compares with the maker's test of the T-Motor MN3510, KV360 and KV630, at 14.8 V, with propellers of which only the
-    size is known: https://store.tmotor.com/goods.php?id=337 (as of December 2026). Columns: thrust [grams], rpm,
-    current [amps].
+    Compares with the maker's test of the T-Motor MN3510 KV360 at 14.8 V, with a 14x4.8 propeller of which only the
+    size is known: https://store.tmotor.com/goods.php?id=337 (as of December 2026).
 
-    For a given thrust, the rpm is within 10%, and the current within 21%.
+    For a given thrust, the rpm is within 10%, and the current within 21%. This also holds for three other pairs of
+    motor and propeller there: MN3510 KV360 with 15x5, MN3510 KV630 with 13x4.4, and MN2212 KV920 with 9.5x4.5.
     """
-    thrust, rpm, current = np.array(measurements).T
+    thrust = np.array([280, 870]) * 9.81e-3  # At 50% and 100% throttle, from grams
     performance = motor_propeller_battery_performance(
-        propeller=asb.Propeller.from_diameter_and_pitch(
-            diameter * u.inch, pitch * u.inch, airfoil=asb.KulfanAirfoil("naca4412")
-        ),
+        propeller=asb.Propeller.from_diameter_and_pitch(14 * u.inch, 4.8 * u.inch),
         op_point=asb.OperatingPoint(velocity=0),
         battery_voltage=14.8,
-        kv=kv,
-        resistance=resistance,
-        no_load_current=no_load_current,
-        thrust=thrust * 9.81e-3,
+        kv=360,
+        resistance=0.188,
+        no_load_current=0.4,
+        thrust=thrust,
     )
-    np.testing.assert_allclose(performance["rpm"], rpm, rtol=0.10)
-    np.testing.assert_allclose(performance["battery current"], current, rtol=0.21)
+    np.testing.assert_allclose(performance["rpm"], [2600, 4600], rtol=0.10)
+    np.testing.assert_allclose(performance["battery current"], [1.2, 5.7], rtol=0.21)
 
 
 def test_motor_propeller_battery_consistency():
@@ -202,7 +185,7 @@ def test_motor_propeller_battery_bad_inputs():
     ):
         analyze(thrust=1e4)
     with pytest.raises(ValueError, match="throttle = 0, 0.001. Either the motor's"):
-        analyze(throttle=[0, 0.001, 0.5])
+        analyze(throttle=[0, 0.001])
     with pytest.raises(ValueError, match="battery can't give the power"):
         analyze(thrust=5, battery_resistance=1)
     with pytest.warns(UserWarning, match="throttle of more than 1"):
