@@ -48,6 +48,13 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** AVL now finds the airfoil and fuselage files of an airplane in every `working_directory`, and after `Airplane.export_AVL()` into another folder. Before, with a relative or very long path, AVL silently used flat airfoils and no fuselages (e.g., a CL of 0.23 instead of 0.52). The `.avl` file now refers to these files by their bare names, so start AVL in the folder of the `.avl` file. `asb.AVL` raises an error if AVL could not open one of the files.
 - **Bugfix:** AVL now reads all numbers of `MassProperties.export_AVL_mass_file()`. Before, it read `Iyz` as 0, as the line was too long.
 - **Bugfix:** `AirfoilInviscid` no longer modifies the airfoil that it is given (after which that airfoil, and airplanes that used it, could not be saved).
+- **Bugfix:** Solved `NonlinearLiftingLine` and `AirfoilInviscid` analyses can now be saved with `.save()`.
+- **Bugfix:** Saving an object no longer makes it unequal to its earlier copies, objects whose `analysis_specific_options` contain arrays can now be equal, and `asb.load()` can load files without metadata.
+- **Bugfix:** `Wing.translate()` and `WingXSec.translate()` now copy the control surfaces. Before, deflecting the control surfaces of the translated wing also deflected those of the original. If you keep your own reference to a `ControlSurface` and set its `deflection` later, this no longer affects translated wings; use `Wing.set_control_surface_deflections()` or `Airplane.with_control_deflections()`.
+- **Bugfix:** `Fuselage.subdivide_sections()` now keeps the normal vectors of tilted cross-sections. It and `Wing.subdivide_sections()` also keep the color.
+- **Bugfix:** `MassProperties.is_physically_possible()` now allows for round-off. Before, it was False for most rods and many flat plates.
+- **Bugfix:** `MassProperties.generate_possible_set_of_point_masses()`, which the XFLR5 export uses, now has a closed form that works for every real body. Before, its optimization sometimes failed. Its result is a different, but equivalent, set of masses.
+- **Bugfix:** Iterating over a scalar `MassProperties` object now ends.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

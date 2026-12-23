@@ -685,6 +685,9 @@ class Fuselage(AeroSandboxObject):
         length_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
         for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
+            normal_a = xsec_a.compute_frame()[0]
+            normal_b = xsec_b.compute_frame()[0]
+
             for s in length_fractions_along_section:
                 a_weight = 1 - s
                 b_weight = s
@@ -692,6 +695,7 @@ class Fuselage(AeroSandboxObject):
                 new_xsecs.append(
                     FuselageXSec(
                         xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
+                        xyz_normal=normal_a * a_weight + normal_b * b_weight,
                         width=xsec_a.width * a_weight + xsec_b.width * b_weight,
                         height=xsec_a.height * a_weight + xsec_b.height * b_weight,
                         shape=xsec_a.shape * a_weight + xsec_b.shape * b_weight,
@@ -704,6 +708,7 @@ class Fuselage(AeroSandboxObject):
         return Fuselage(
             name=self.name,
             xsecs=new_xsecs,
+            color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         )
 

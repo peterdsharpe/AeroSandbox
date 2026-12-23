@@ -451,6 +451,10 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
             self.sol = self.opti.solve(verbose=False)
             self.vortex_strengths = self.sol(vortex_strengths)
+            self.CLs = self.sol(CLs)
+            self.CDs = self.sol(CDs)
+            self.CMs = self.sol(CMs)
+            self.alphas = self.sol(alphas)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments

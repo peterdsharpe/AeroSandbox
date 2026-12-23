@@ -1457,6 +1457,7 @@ class Wing(AeroSandboxObject):
             name=self.name,
             xsecs=new_xsecs,
             symmetric=self.symmetric,
+            color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         )
 
@@ -1814,6 +1815,8 @@ class WingXSec(AeroSandboxObject):
         """
         new_xsec = copy.copy(self)
         new_xsec.xyz_le = new_xsec.xyz_le + np.array(xyz)
+        # Copies, so that deflecting the control surfaces of one wing leaves the other one as it is
+        new_xsec.control_surfaces = [surf.copy() for surf in self.control_surfaces]
         return new_xsec
 
     def xsec_area(self):

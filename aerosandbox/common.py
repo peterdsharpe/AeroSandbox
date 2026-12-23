@@ -70,22 +70,24 @@ class AeroSandboxObject(ABC):
         ):  # If they are of different types, they cannot be equal
             return False
 
-        if set(self.__dict__.keys()) != set(
-            other.__dict__.keys()
-        ):  # If they have differing dict keys, don't bother checking values
-            return False
-
-        for key in self.__dict__.keys():  # Check equality of all values
+        def are_equal(a, b) -> bool:
+            # Containers are compared item by item, since they may contain arrays.
+            if type(a) is type(b) and isinstance(a, dict):
+                return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
+            if type(a) is type(b) and isinstance(a, (list, tuple)):
+                return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))
             try:
-                values_equal = np.all(self.__dict__[key] == other.__dict__[key])
+                return bool(np.all(a == b))
             except (ValueError, TypeError):
                 # For example, NumPy raises a ValueError when comparing arrays
                 # with non-broadcastable shapes; such attributes are not equal.
                 return False
-            if not values_equal:
-                return False
 
-        return True
+        def get_attributes(obj) -> dict[str, Any]:
+            # The metadata is about the file that an object was saved to, not about the object.
+            return {k: v for k, v in obj.__dict__.items() if k != "_asb_metadata"}
+
+        return are_equal(get_attributes(self), get_attributes(other))
 
     def save(
         self,
@@ -314,9 +316,8 @@ def load(
         obj = dill.load(f)
 
     # At this point, the object is loaded
-    try:
-        metadata = obj._asb_metadata
-    except AttributeError:
+    metadata = getattr(obj, "_asb_metadata", None)
+    if metadata is None:
         warnings.warn(
             "This object was saved without metadata. This may cause compatibility issues.",
             stacklevel=2,
@@ -577,6 +578,19 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         return init_wrapped
 
+    def save(self, *args, **kwargs) -> None:
+        """Save the analysis to a file, without its optimization environment.
+
+        See `AeroSandboxObject.save()` for the arguments. The environment and its
+        solution are CasADi objects, which cannot be saved. All results of a solved
+        analysis are kept.
+        """
+        analysis = self.copy()
+        for key, value in self.__dict__.items():
+            if isinstance(value, (Opti, OptiSol)):
+                setattr(analysis, key, None)
+        super(ImplicitAnalysis, analysis).save(*args, **kwargs)
+
     class ImplicitAnalysisInitError(Exception):
         """Exception raised when an ImplicitAnalysis is not properly initialized.
 
@@ -611,6 +625,10 @@ class ImplicitAnalysis(AeroSandboxObject):
             ``@ImplicitAnalysis.initialize``.
         """
         try:
+            if (
+                self._opti is None
+            ):  # If this analysis was loaded from a file; see `save()`
+                self._opti = Opti()
             return self._opti
         except AttributeError:
             raise self.ImplicitAnalysisInitError()

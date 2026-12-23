@@ -251,6 +251,19 @@ def test_wing_with_a_step_in_chord():
         assert np.all(CL == pytest.approx(CL_smooth, rel=0.03))
 
 
+def test_translated_wing_has_its_own_control_surfaces():
+    """
+    Deflecting the control surfaces of a translated copy does not deflect those of the original.
+    """
+    wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1), color="red")
+    wing.xsecs[0].control_surfaces = [ControlSurface(name="flap")]
+    copy_of_wing = wing.translate([1, 0, 0])
+    copy_of_wing.set_control_surface_deflections({"flap": 10})
+    assert wing.xsecs[0].control_surfaces[0].deflection == 0
+    assert copy_of_wing.xsecs[0].control_surfaces[0].deflection == 10
+    assert wing.subdivide_sections(2).color == "red"
+
+
 def test_wing_without_span_raises():
     with pytest.raises(ValueError, match="no span"):
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()

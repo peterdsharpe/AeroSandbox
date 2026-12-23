@@ -181,6 +181,21 @@ def test_volume_with_changing_aspect_ratio():
     assert backward.volume() == pytest.approx(volume)
 
 
+def test_subdivide_sections_keeps_normals_and_color():
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, x], xyz_normal=[2, 0, 2], radius=1)
+            for x in (0, 1)
+        ],
+        color="red",
+    )
+    subdivided = fuselage.subdivide_sections(3)
+    assert subdivided.color == "red"
+    for xsec in subdivided.xsecs:
+        assert np.allclose(xsec.compute_frame(), fuselage.xsecs[0].compute_frame())
+    assert subdivided.volume() == pytest.approx(fuselage.volume())
+
+
 def test_wetted_area_of_closed_forms():
     """
     Compares the wetted area with exact values: a sphere, and a cylinder and a box with flat ends.

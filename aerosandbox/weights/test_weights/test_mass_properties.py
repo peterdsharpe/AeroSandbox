@@ -88,6 +88,55 @@ def test_generate_possible_set_of_point_masses_roundtrip():
     assert mp.allclose(sum(point_masses), rtol=1e-4, atol=1e-6)
 
 
+def random_point_masses(rng, kind: str) -> asb.MassProperties:
+    """
+    Creates the mass properties of 6 random point masses in space, in a plane, or on a line.
+    """
+    dimensions = {"space": 3, "plane": 2, "line": 1}[kind]
+    points = rng.normal(size=3) * 5 + rng.normal(size=(6, dimensions)) @ rng.normal(
+        size=(dimensions, 3)
+    )
+    return sum(
+        asb.MassProperties(mass=mass, x_cg=x, y_cg=y, z_cg=z)
+        for mass, (x, y, z) in zip(rng.uniform(0.1, 2, size=6), points)
+    )
+
+
+@pytest.mark.parametrize("kind", ["space", "plane", "line"])
+def test_real_bodies_are_physically_possible(kind):
+    """
+    Plates and rods are on the edge of what is possible (e.g., Ixx + Iyy = Izz for a plate), so
+    round-off must not matter. (Before, 24% of plates and 68% of rods were called impossible.)
+    Every such body can also be replaced by a set of point masses.
+    """
+    rng = onp.random.default_rng(0)
+    for _ in range(30):
+        mp = random_point_masses(rng, kind)
+        assert mp.is_physically_possible()
+
+        point_masses = mp.generate_possible_set_of_point_masses()
+        assert all(pm.is_point_mass() for pm in point_masses)
+        assert mp.allclose(sum(point_masses), rtol=1e-6, atol=1e-6)
+
+
+def test_impossible_bodies():
+    for inertias in [(1, 1, 2.01), (-0.01, 1, 1)]:
+        mp = asb.MassProperties(mass=1, **dict(zip(["Ixx", "Iyy", "Izz"], inertias)))
+        assert not mp.is_physically_possible()
+        with pytest.raises(ValueError, match="not physically possible"):
+            mp.generate_possible_set_of_point_masses()
+
+
+def test_iteration():
+    """
+    Iterating over a MassProperties object ends. (Before, it did not for a scalar one.)
+    """
+    assert [mp.mass for mp in asb.MassProperties(mass=3)] == [3]
+    assert [mp.mass for mp in asb.MassProperties(mass=onp.array([1, 2]))] == [1, 2]
+    with pytest.raises(IndexError):
+        asb.MassProperties(mass=3)[1]
+
+
 def test_AVL_mass_file(tmp_path):
     """
     All ten numbers are in the mass file, in the order and with the signs that AVL expects, on a
