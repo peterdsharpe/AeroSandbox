@@ -530,7 +530,7 @@ class MassProperties(AeroSandboxObject):
 
     def generate_possible_set_of_point_masses(
         self,
-        method: str = "tetrahedron",
+        method: str = "optimization",
         check_if_already_a_point_mass: bool = True,
     ) -> list["MassProperties"]:
         """
