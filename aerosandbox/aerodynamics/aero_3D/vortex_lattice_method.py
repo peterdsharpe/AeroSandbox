@@ -12,6 +12,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_freestream_velocities,
     _is_vectorized,
 )
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from typing import Any, Callable
 import copy
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -33,7 +34,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class VortexLatticeMethod(ExplicitAnalysis):
+class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     """
     An explicit (linear) vortex-lattice-method aerodynamics analysis.
 
@@ -217,13 +218,17 @@ class VortexLatticeMethod(ExplicitAnalysis):
         middle_right_vertices = []
         is_trailing_edge = []
         control_surface_deflections = []
+        self._strips = {}
+        self._panels_per_strip = self.chordwise_resolution
 
-        for wing in self.airplane.wings:
+        for i, wing in enumerate(self.airplane.wings):
             if self.spanwise_resolution > 1:
                 wing = wing.subdivide_sections(
                     ratio=self.spanwise_resolution,
                     spacing_function=self.spanwise_spacing_function,
                 )
+
+            self._add_strips(i, wing)
 
             # Mesh the front and rear halves of each panel as separate faces
             points, faces = wing.mesh_thin_surface(
