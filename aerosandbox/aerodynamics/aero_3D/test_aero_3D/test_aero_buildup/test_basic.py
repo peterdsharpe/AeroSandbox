@@ -70,6 +70,32 @@ def test_results_have_the_shape_of_the_operating_point():
         assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
 
 
+def test_stability_derivatives_of_array_operating_points():
+    """
+    The derivatives of an array of operating points must equal those of one point at a time, and the analysis must not
+    change the arrays that the user passed.
+    """
+    alpha = np.array([0, 3, 6])  # Integers, on purpose
+    beta = np.array([0.0, 2.0, -1.0])
+
+    def derivatives(alpha, beta):
+        return asb.AeroBuildup(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=20, alpha=alpha, beta=beta),
+        ).run_with_stability_derivatives()
+
+    together = derivatives(alpha, beta)
+    one_by_one = [derivatives(a, b) for a, b in zip([0, 3, 6], [0.0, 2.0, -1.0])]
+
+    for key in ("CLa", "Cma", "Cnb", "CLb", "Clp", "Cmq", "Cnr", "x_np_lateral"):
+        assert together[key] == pytest.approx(
+            np.array([float(aero[key]) for aero in one_by_one]), rel=1e-6, abs=1e-6
+        )
+
+    assert list(alpha) == [0, 3, 6]
+    assert list(beta) == [0.0, 2.0, -1.0]
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
