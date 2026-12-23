@@ -38,6 +38,10 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     """
     An explicit (linear) vortex-lattice-method aerodynamics analysis.
 
+    Compressibility is included with the Prandtl-Glauert equation, as in AVL. This holds for thin
+    wings without shock waves: above a Mach number of about 0.7 (more if the wing is swept), the
+    results are too optimistic. Supersonic flow raises an error.
+
     Control surface deflections tilt the normal vectors of the affected panels about the hinge
     line, as in AVL; the vortex lattice itself stays undeflected.
 
@@ -220,8 +224,8 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             VortexLatticeMethod.airplane object.
 
             If the operating point is vectorized (e.g., `alpha=np.linspace(-5, 10, 50)`), each
-            quantity is an array, with one value for each operating point. All of them share one
-            influence matrix, so this is much faster than a loop.
+            quantity is an array, with one value for each operating point. This is much faster than a
+            loop, since operating points with the same Mach number share one influence matrix.
         """
         if self.align_trailing_vortices_with_wind and _is_vectorized(self.op_point):
             raise ValueError(
@@ -367,7 +371,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         self, op_points: list[OperatingPoint]
     ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]:
         """
-        Solve for the flow at some operating points, which all share one influence matrix.
+        Solve for the flow at some operating points, with one influence matrix for each Mach number.
 
         Parameters
         ----------
@@ -382,24 +386,11 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             its moment about `xyz_ref` [Nm], both as a list of the components in geometry axes. Each
             is an N x K array, for N panels and an operating point of length K.
         """
-        ##### Setup Geometry
-        ### Calculate AIC matrix
-        if self.verbose:
-            print("Calculating the collocation influence matrix...")
-
-        normals = _components(self.normal_directions)
-
-        AIC = sum(
-            influence * normal
-            for influence, normal in zip(
-                self._compute_influences(self.collocation_points, op_points[0]),
-                normals,
-            )
-        )
-
         ##### Setup Operating Point
         if self.verbose:
             print("Calculating the freestream influence...")
+
+        normals = _components(self.normal_directions)
 
         # The normal velocity of the freestream at each collocation point (rows), for all operating points
         freestream_influences = np.concatenate(
@@ -422,10 +413,54 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         )
 
         ##### Calculate Vortex Strengths
-        if self.verbose:
-            print("Calculating vortex strengths...")
+        # Columns of `freestream_influences` with the same Mach number share one influence matrix.
+        n_columns = freestream_influences.shape[1]
+        n_points = n_columns // len(op_points)
+        machs = op_points[0].mach()
+        if np.length(machs) == 1:
+            groups = [(np.reshape(machs, -1)[0], np.arange(n_columns))]
+        elif np.is_casadi_type(machs):
+            groups = [
+                (machs[i], np.arange(i, n_columns, n_points)) for i in range(n_points)
+            ]
+        else:
+            groups = [
+                (mach, np.flatnonzero(np.tile(machs == mach, len(op_points))))
+                for mach in np.unique(machs)
+            ]
 
-        vortex_strengths = np.linalg.solve(AIC, -freestream_influences)
+        solutions = []
+        for mach, columns in groups:
+            if self.verbose:
+                print("Calculating the collocation influence matrix...")
+            AIC = sum(
+                influence * normal
+                for influence, normal in zip(
+                    self._compute_influences(
+                        self.collocation_points, op_points[0], mach
+                    ),
+                    normals,
+                )
+            )
+
+            if self.verbose:
+                print("Calculating vortex strengths...")
+            strengths = np.linalg.solve(AIC, -freestream_influences[:, columns])
+
+            # Calculate the induced velocity at the center of each bound leg
+            induced_velocities = [
+                influence @ strengths
+                for influence in self._compute_influences(
+                    self.vortex_centers, op_points[0], mach
+                )
+            ]
+            solutions.append([strengths, *induced_velocities])
+
+        # Put the columns back in order
+        order = np.argsort(np.concatenate([columns for _, columns in groups]))
+        vortex_strengths, *induced_velocities = [
+            np.concatenate(quantity, axis=1)[:, order] for quantity in zip(*solutions)
+        ]
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -435,12 +470,6 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
 
         if self.verbose:
             print("Calculating forces on each panel...")
-
-        # Calculate the induced velocity at the center of each bound leg
-        induced_velocities = [
-            influence @ vortex_strengths
-            for influence in self._compute_influences(self.vortex_centers, op_points[0])
-        ]
 
         n_panels = len(self.is_trailing_edge)
         trailing_edge_panels = (  # For each panel, the last one of its chordwise strip
@@ -497,7 +526,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         return solutions
 
     def _compute_influences(
-        self, points: np.ndarray, op_point: OperatingPoint
+        self, points: np.ndarray, op_point: OperatingPoint, mach: float
     ) -> list[np.ndarray]:
         """
         Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
@@ -507,7 +536,9 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         points : np.ndarray
             A Mx3 array of points, in geometry axes [m].
         op_point : OperatingPoint
-            The operating point.
+            The operating point. Only used if the trailing vortices are aligned with the wind.
+        mach : float
+            The Mach number of the freestream [-].
 
         Returns
         -------
@@ -515,26 +546,40 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             The components of the velocity, in geometry axes [m/s per m^2/s]. Each is an M x N array,
             for N vortices.
         """
+        # The disturbance potential phi follows the Prandtl-Glauert equation, B^2 phi_xx + phi_yy +
+        # phi_zz = 0, with B^2 = 1 - mach^2. In the coordinates (x / B, y, z), this is Laplace's
+        # equation, whose solutions we know. So stretch the flow field in x, and then divide
+        # u = phi_x by B. (See Drela, "Flight Vehicle Aerodynamics", 2014, Chapter 8. AVL does the
+        # same.)
+        if not np.is_casadi_type(mach) and mach >= 1:
+            raise ValueError(
+                f"VortexLatticeMethod can't analyze supersonic flow, but the Mach number is {mach:.3g}."
+            )
+        B = np.sqrt(1 - mach**2)
+
+        if self.align_trailing_vortices_with_wind:
+            wake = op_point.compute_freestream_direction_geometry_axes()
+            wake = np.array([wake[0] / B, wake[1], wake[2]])
+            wake = wake / np.linalg.norm(wake)
+        else:
+            wake = np.array([1, 0, 0])
 
         def compute(z):
-            return calculate_induced_velocity_horseshoe(
-                x_field=tall(points[:, 0]),
+            u, v, w = calculate_induced_velocity_horseshoe(
+                x_field=tall(points[:, 0]) / B,
                 y_field=tall(points[:, 1]),
                 z_field=tall(z),
-                x_left=wide(self.left_vortex_vertices[:, 0]),
+                x_left=wide(self.left_vortex_vertices[:, 0]) / B,
                 y_left=wide(self.left_vortex_vertices[:, 1]),
                 z_left=wide(self.left_vortex_vertices[:, 2]),
-                x_right=wide(self.right_vortex_vertices[:, 0]),
+                x_right=wide(self.right_vortex_vertices[:, 0]) / B,
                 y_right=wide(self.right_vortex_vertices[:, 1]),
                 z_right=wide(self.right_vortex_vertices[:, 2]),
-                trailing_vortex_direction=(
-                    op_point.compute_freestream_direction_geometry_axes()
-                    if self.align_trailing_vortices_with_wind
-                    else np.array([1, 0, 0])
-                ),
+                trailing_vortex_direction=wake,
                 gamma=1.0,
                 vortex_core_radius=self.vortex_core_radius,
             )
+            return u / B, v, w
 
         u, v, w = compute(points[:, 2])
 
@@ -955,7 +1000,9 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         return np.concatenate(
             [
                 influence @ tall(self.vortex_strengths)
-                for influence in self._compute_influences(points, self.op_point)
+                for influence in self._compute_influences(
+                    points, self.op_point, self.op_point.mach()
+                )
             ],
             axis=1,
         )

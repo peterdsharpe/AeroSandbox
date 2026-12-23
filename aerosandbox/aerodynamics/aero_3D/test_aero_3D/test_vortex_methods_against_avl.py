@@ -214,7 +214,7 @@ def test_gradients_in_opti(AnalysisClass):
 
 
 @pytest.mark.parametrize(
-    "sweep, dihedral, avl_value", [(0, 0, -0.0466), (30, 0, -0.1039), (0, 5, -0.1251)]
+    "sweep, dihedral, avl_value", [(0, 0, -0.0472), (30, 0, -0.1047), (0, 5, -0.1262)]
 )
 @pytest.mark.parametrize(
     "AnalysisClass, rel",
@@ -227,7 +227,8 @@ def test_gradients_in_opti(AnalysisClass):
 def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
     """
     The rolling moment due to sideslip of a rectangular wing with an aspect ratio of 8, from AVL runs
-    with a lattice of 8 x 10 panels per side, at alpha = 6 degrees and beta = -3 and 3 degrees.
+    with a lattice of 8 x 10 panels per side, at alpha = 6 degrees, beta = -3 and 3 degrees, and
+    a Mach number of 0.18.
 
     Without the force on the chordwise legs of the vortices, it would be zero for the wing that has
     neither sweep nor dihedral.

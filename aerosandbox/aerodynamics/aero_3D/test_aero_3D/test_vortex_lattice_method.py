@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import casadi as cas
 import numpy as onp
 import pytest
 
@@ -513,6 +514,81 @@ def test_ground_and_free_surface_errors():
             free_surface_height=2,
             **options,
         )
+
+
+@pytest.mark.parametrize(
+    "x_tip, mach, avl",
+    [
+        (0.15, 0.05, {"CL": 0.55083, "CD": 0.01061, "Cm": 0.26751}),
+        (0.15, 0.8, {"CL": 0.77989, "CD": 0.02104, "Cm": 0.44827}),
+        (2.95, 0.05, {"CL": 0.49050, "CD": 0.00843, "Cm": -0.47093}),
+        (2.95, 0.6, {"CL": 0.55120, "CD": 0.01064, "Cm": -0.53357}),
+        (2.95, 0.8, {"CL": 0.62286, "CD": 0.01360, "Cm": -0.61114}),
+    ],
+)
+def test_compressibility_matches_avl(x_tip, mach, avl):
+    """
+    A straight and a swept wing with a tail, from AVL 3.40 runs with a uniform lattice of 6 x 12
+    panels on each section (CLAF = 1).
+    """
+
+    def make_wing(root, tip, airfoil):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil(airfoil))
+                for xyz_le, chord in (root, tip)
+            ],
+        )
+
+    airplane = asb.Airplane(
+        xyz_ref=[1, 0, 0],
+        s_ref=7.2,
+        c_ref=0.9,
+        b_ref=8,
+        wings=[
+            make_wing(([0, 0, 0], 1.2), ([x_tip, 4, 0.2], 0.6), "naca2410"),
+            make_wing(([4.5, 0, 0.5], 0.6), ([5.3, 1.2, 0.5], 0.4), "naca0010"),
+        ],
+    )
+    aero = asb.VortexLatticeMethod(
+        airplane,
+        asb.OperatingPoint(velocity=mach * asb.Atmosphere().speed_of_sound(), alpha=4),
+        spanwise_resolution=12,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=6,
+        chordwise_spacing_function=np.linspace,
+    ).run()
+    assert aero["CL"] == pytest.approx(avl["CL"], rel=0.005)
+    assert aero["CD"] == pytest.approx(avl["CD"], rel=0.01)
+    assert aero["Cm"] == pytest.approx(avl["Cm"], abs=0.006)
+
+
+def test_velocity_gradient_with_compressibility():
+    """At high subsonic speed, more speed gives more lift than the dynamic pressure explains."""
+
+    def get_lift(velocity):
+        return asb.VortexLatticeMethod(
+            _airplane_with_tail(),
+            asb.OperatingPoint(velocity=velocity, alpha=2),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+        ).run()["L"]
+
+    opti = asb.Opti()
+    velocity = opti.parameter(value=200)
+    gradient = opti.debug.value(cas.jacobian(get_lift(velocity), velocity))
+    assert gradient == pytest.approx(
+        (get_lift(200.01) - get_lift(199.99)) / 0.02, rel=1e-5
+    )
+    assert gradient * 200 / get_lift(200.0) > 2.2  # It would be 2 without this effect
+
+
+def test_supersonic_flow_raises_an_error():
+    with pytest.raises(ValueError, match="supersonic"):
+        asb.VortexLatticeMethod(
+            _airplane_with_tail(), asb.OperatingPoint(velocity=400)
+        ).run()
 
 
 def test_run_with_stability_derivatives_zero_division_guard():
