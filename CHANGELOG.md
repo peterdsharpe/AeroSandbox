@@ -100,6 +100,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `MassProperties.is_physically_possible()` now allows for round-off. Before, it was False for most rods and many flat plates.
 - **Bugfix:** `MassProperties.generate_possible_set_of_point_masses()`, which the XFLR5 export uses, now has a closed form that works for every real body. Before, its optimization sometimes failed. Its result is a different, but equivalent, set of masses.
 - **Bugfix:** Iterating over a scalar `MassProperties` object now ends.
+- New: the load factors that size a wing. `aerosandbox.library.regulations.far_part_23.flight_envelope()` gives the flight envelope (V-n diagram) from maneuvers, gusts and stall, with the highest and lowest load factor, which you can also constrain in an optimization. `plot_flight_envelope()` draws it. `gust_load_factors()` gives the load factors in a gust (Pratt's formula), and `design_gust_velocity()` the gust that Part 23 prescribes. For transports, `far_part_25.limit_load_factors()` gives the maneuvering load factors.
+- New: `aerosandbox.library.aerodynamics.unsteady.airplane_response_to_gust()` gives the load factor of a rigid airplane over time, as it heaves in a one-minus-cosine gust of any length.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
