@@ -50,6 +50,8 @@ class AeroBuildup(ExplicitAnalysis):
     - The influence of fuselages on symmetric wings, of wings on fuselages, and of the tailplane as an end plate for the
       fin. For airplanes with a fuselage, `Cnb` is therefore too low, by half or more of the measured value for the four
       airplanes that we checked.
+    - A good estimate for V-tails, and for wings that leave a gap at the fuselage. Their static margins can be off by 10% of
+      the chord or more. Draw wings through the fuselage, to the plane of symmetry.
     - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
     - Propulsors, ground effect, and interference drag.
 
@@ -778,8 +780,10 @@ class AeroBuildup(ExplicitAnalysis):
         Slender Missile with Application to a Wing-Body-Vertical-Tail Configuration", J. Aeronautical Sciences, 1953; and
         Nielsen, "Missile Aerodynamics", 1960, Ch. 10.
 
-        The effect fades out for a root (the first cross-section) that does not touch the fuselage. At a gap of one
-        fuselage radius, it is gone.
+        The root (the first cross-section) belongs on the surface of the fuselage, since the factor applies to the part of
+        the fin that is outside of the fuselage. A root that is drawn inside of the fuselage gives too much lift, here as
+        in the rest of AeroBuildup. The effect fades out for a root that does not touch the fuselage, which includes one
+        behind its tail. At a gap of one fuselage radius, it is gone.
         """
         root = wing._compute_xyz_of_WingXSec(0, x_nondim=0.5, z_nondim=0)
         tip = wing._compute_xyz_of_WingXSec(-1, x_nondim=0.5, z_nondim=0)
@@ -815,10 +819,15 @@ class AeroBuildup(ExplicitAnalysis):
                 + (height / 2 * (tip[2] - z)) ** 2
                 + 1e-100
             ) ** 0.5 / tip_distance
+            # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
 
             root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-100) ** 0.5
-            gap_ratio = np.clip((root_distance - radius) / (radius + 1e-100), 0, 1)
-            attachment = (1 - gap_ratio**2) ** 2
+            gap_squared = (
+                np.maximum(root_distance - radius, 0) ** 2
+                + np.maximum(fuselage.xsecs[0].xyz_c[0] - root[0], 0) ** 2
+                + np.maximum(root[0] - fuselage.xsecs[-1].xyz_c[0], 0) ** 2
+            )
+            attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
             ratio = np.minimum(radius / tip_distance, 1)
             factor = factor + attachment * (6 * ratio + ratio**2)
 

@@ -495,6 +495,23 @@ def test_optimization_of_a_fuselage_that_does_not_contract():
     assert optimize([0.1, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
 
 
+def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
+    """The end-plate effect must fade out behind the end of the fuselage, within one radius."""
+    op_point = asb.OperatingPoint(velocity=50, beta=3)
+    factors = [
+        asb.AeroBuildup(airplane, op_point)._end_plate_factor_of_fuselages(
+            airplane.wings[0]
+        )
+        for airplane in (
+            make_fin_on_fuselage(x=x - 0.5)  # The middle of the root is at x
+            for x in (11, 12, 12.25, 12.5, 19)
+        )
+    ]
+    assert factors[0] == factors[1] == pytest.approx(2.24, rel=1e-2)
+    assert 1.5 < factors[2] < 2
+    assert factors[3:] == [1, 1]
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
