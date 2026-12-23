@@ -646,7 +646,7 @@ class AVL(ExplicitAnalysis):
             {fuse_options["panel_resolution"]} {self.AVL_spacing_parameters[fuse_options["panel_spacing"]]}
             
             BFIL
-            {fuse_filepath}
+            {fuse_filepath.as_posix()}
             
             TRANSLATE
             0 {np.mean([x.xyz_c[1] for x in fuse.xsecs]):.8g} 0

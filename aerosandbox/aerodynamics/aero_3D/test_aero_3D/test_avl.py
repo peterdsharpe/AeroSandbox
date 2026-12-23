@@ -1,3 +1,5 @@
+from pathlib import PureWindowsPath
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
@@ -183,6 +185,31 @@ def test_control_surface_deflections_written_to_avl_file():
     # The keystrokes must set the shared control variable to exactly 1, so that
     # each surface deflects by (gain * 1) = its own user-specified deflection.
     assert "d1 d1 1" in analysis._default_keystroke_file_contents()
+
+
+def test_sidecar_file_paths_use_forward_slashes(tmp_path, monkeypatch):
+    """
+    The .avl file refers to its airfoil (AFIL) and fuselage (BFIL) files with forward
+    slashes on every OS. Windows paths are emulated here, so that this is checked on
+    any machine. See https://github.com/peterdsharpe/AeroSandbox/pull/174.
+    """
+    monkeypatch.setattr("aerosandbox.aerodynamics.aero_3D.avl.Path", PureWindowsPath)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "folder").mkdir()
+
+    airplane = make_flapped_wing_airplane()
+    airplane.fuselages = [
+        asb.Fuselage(
+            name="Fuselage",
+            xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in [0, 1]],
+        )
+    ]
+    analysis = asb.AVL(airplane=airplane, op_point=asb.OperatingPoint(velocity=10))
+
+    lines = analysis.write_avl("folder/airplane.avl").split("\n")
+
+    assert "folder/airplane.avl.af0" in lines
+    assert "folder/airplane.avl.fuse0" in lines
 
 
 @requires_avl
