@@ -97,10 +97,10 @@ def integrate_discrete_intervals(
         accurate; "simpson" and "cubic" are not, because of their endpoints.
 
         The fourth order needs the middle point of each group to be at its center, or
-        nearly so, as on evenly spaced grids; otherwise, it drops to second order. Avoid grids where one half of a group is
-        more than twice as wide as the other, such as `np.cosspace()`: there, one of the
-        three points gets a negative weight, so that an optimizer can exploit an
-        objective that is integrated this way.
+        nearly so, as on evenly spaced grids; otherwise, it drops to second order.
+        Avoid grids where one half of a group is more than twice as wide as the other,
+        such as `np.cosspace()`: there, one of the three points gets a negative weight,
+        so that an optimizer can exploit an objective that is integrated this way.
 
         Citation: M. Kelly, "An Introduction to Trajectory Optimization: How to Do Your
         Own Direct Collocation", SIAM Review 59(4), 2017, Section 4.

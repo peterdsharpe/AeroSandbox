@@ -278,6 +278,22 @@ def test_sensitivity_simpleac():
     assert "V_min" in str(report)
 
 
+def test_coarse_sweep_with_warm_starts():
+    """
+    By default, a sweep should not start from the dual variables. Here, the parameter changes a lot between the solves,
+    and with the duals of the last solution, the second solve fails.
+    """
+    opti, W_f, parameters, _ = make_simpleac()
+    sols = opti.solve_sweep(
+        {parameters["W_0"]: np.linspace(1000, 20000, 6)},
+        update_initial_guesses_between_solves=True,
+        verbose=False,
+    )
+    assert [sol(W_f) for sol in sols] == pytest.approx(
+        [173, 736, 1262, 1765, 2243, 2735], abs=1
+    )
+
+
 def test_sensitivity_of_maximized_objective_to_frozen_variable():
     opti, W_f, parameters, AR = make_simpleac(
         maximize=True, variable_categories_to_freeze=["Aspect ratio"]
@@ -333,6 +349,34 @@ def test_sensitivity_errors():
         sol = opti.solve(verbose=False, behavior_on_failure="return_last")
     with pytest.raises(RuntimeError, match="did not converge"):
         sol.sensitivity(x_min)
+
+
+def test_sensitivity_report_with_zero_and_infinite_limits():
+    """
+    A limit of zero does not change if you change it by 1%, but should not hide the worth of the other limits.
+    """
+    terrain = np.array([0, 100, 200, 300])
+    opti = asb.Opti()
+    h = opti.variable(init_guess=100, n_vars=4)
+    opti.subject_to(h >= terrain)
+    w = opti.variable(init_guess=10, n_vars=4)
+    for i in range(4):
+        opti.subject_to(w[i] >= terrain[i])
+    only_zero = opti.variable(init_guess=1)
+    opti.subject_to(only_zero >= 0)
+    partly_bounded = opti.variable(
+        init_guess=np.ones(2), lower_bound=0.5, upper_bound=np.array([np.inf, 2])
+    )
+    opti.minimize(np.sum(h) + np.sum(w) + only_zero + np.sum(partly_bounded))
+    report = opti.solve(verbose=False).sensitivity_report()
+
+    worth = {e["constraint"]: e["normalized"] for e in report["constraints"]}
+    assert worth["h >= terrain"] == pytest.approx(600 / 1201, rel=1e-5)
+    assert worth["w[i] >= terrain[i]"] == pytest.approx(600 / 1201, rel=1e-5)
+    assert worth["partly_bounded (lower bound)"] == pytest.approx(1 / 1201, rel=1e-5)
+    assert worth["partly_bounded (upper bound)"] == pytest.approx(0, abs=1e-6)
+    assert np.isnan(worth["only_zero >= 0"])
+    assert report["constraints"][-1]["constraint"] == "only_zero >= 0"
 
 
 def test_sensitivity_report_of_minimal_problem():

@@ -77,12 +77,33 @@ def test_multistart_log_transform_maximize_and_failures(capsys, tmp_path):
     assert "Objective: 0.4" in output  # As the user gave it, i.e., not negated
 
 
+@pytest.mark.parametrize("log_transform", [False, True])
+@pytest.mark.parametrize("size", [1e-6, 5e-4, 1, 1e4])
+def test_multistart_separates_optima_of_any_size(size, log_transform):
+    """
+    The number of optima should not depend on the size of the variable, such as a thickness in meters.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=size, log_transform=log_transform)
+    z = x / size
+    opti.minimize(10 * (z - 0.4) ** 2 * (z - 2.5) ** 2 + 0.1 * z)
+    sols = opti.solve_multistart(spread=1.5, verbose=False)
+    assert [sol(x) / size for sol in sols] == pytest.approx([0.4, 2.5], abs=0.01)
+
+
 def test_multistart_raises_if_all_solves_fail():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)
     opti.subject_to([x >= 2, x <= 1])
     with pytest.raises(RuntimeError, match="failed from each of the 3"):
         opti.solve_multistart(n_starts=3)
+    with (
+        pytest.warns(UserWarning),
+        pytest.raises(RuntimeError, match="failed from each of the 3"),
+    ):
+        opti.solve_multistart(
+            n_starts=3, solve_kwargs={"behavior_on_failure": "return_last"}
+        )
     assert opti.debug.value(x, opti.initial()) == 1
 
 

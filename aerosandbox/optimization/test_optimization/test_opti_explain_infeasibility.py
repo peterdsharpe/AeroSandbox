@@ -70,9 +70,73 @@ def test_explain_infeasibility_block_move():
     ]
     for change in report["changes"]:
         assert change["relative"] == pytest.approx(1 / 3, abs=2e-3)
-        assert np.isnan(change["absolute"])
+        assert change["absolute"] == pytest.approx(1, abs=6e-3)
     assert "`x[-1] == 1`" in str(report)
     assert "`v (definition as a derivative)` (all 100 elements, " in str(report)
+
+
+@pytest.mark.parametrize("log_transform", [False, True])
+@pytest.mark.parametrize("scale", [None, 20])
+def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
+    """
+    The changes of the bounds of variables should be in the variables' own units, also if the variables are scaled or
+    log-transformed.
+    """
+
+    def get_change(constraint_value, **bounds):
+        opti = asb.Opti()
+        x = opti.variable(
+            init_guess=5, scale=scale, log_transform=log_transform, **bounds
+        )
+        opti.subject_to(x == constraint_value)
+        (change,) = opti.explain_infeasibility()["changes"]
+        return change["relative"], change["absolute"]
+
+    assert get_change(1, lower_bound=10) == pytest.approx((0.9, 9), rel=1e-5)
+    assert get_change(3, upper_bound=1) == pytest.approx((2, 2), rel=1e-5)
+
+    # Relaxing the other constraint is almost as good here if log-transformed, but should not be listed.
+    opti = asb.Opti()
+    x = opti.variable(
+        init_guess=5, scale=scale, log_transform=log_transform, lower_bound=10
+    )
+    opti.subject_to(x <= 1)
+    (change,) = opti.explain_infeasibility()["changes"]
+    assert change["relative"] == pytest.approx(0.9, rel=1e-3)
+    assert change["absolute"] == pytest.approx(9, rel=1e-3)
+
+    # An element without a bound has no change.
+    opti = asb.Opti()
+    x = opti.variable(
+        init_guess=np.array([5, 5]),
+        scale=scale,
+        log_transform=log_transform,
+        upper_bound=np.array([np.inf, 1]),
+    )
+    opti.subject_to(x == 3)
+    (change,) = opti.explain_infeasibility()["changes"]
+    assert change["relative"] == pytest.approx(2, rel=1e-5)
+    assert change["absolute"] == pytest.approx(2, rel=1e-5)
+
+
+def test_explain_infeasibility_changes_of_zero_limits():
+    opti = asb.Opti()
+    fuel = opti.variable(init_guess=5, scale=100, lower_bound=0)
+    opti.subject_to(fuel == -30)
+    report = opti.explain_infeasibility()
+    (change,) = report["changes"]
+    assert np.isnan(change["relative"])
+    assert change["absolute"] == pytest.approx(30, rel=1e-5)
+    assert ") by 30\n" in str(report)
+
+    # If only some elements have a limit of zero, the others still have a relative change.
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(3))
+    opti.subject_to(x >= np.array([0, 1, 100]))
+    opti.subject_to(x == np.array([0, 1, 50]))
+    (change,) = opti.explain_infeasibility()["changes"]
+    assert change["relative"] == pytest.approx(0.5, rel=1e-5)
+    assert change["absolute"] == pytest.approx(50, rel=1e-5)
 
 
 def test_explain_infeasibility_of_equalities():
@@ -102,6 +166,12 @@ def test_explain_infeasibility_fails_loudly():
     x = opti.variable(init_guess=-1)
     opti.subject_to(np.sqrt(x) >= 1)
     with pytest.raises(RuntimeError, match="Could not explain this"):
+        opti.explain_infeasibility()
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize(x**2)
+    with pytest.raises(ValueError, match="no constraints"):
         opti.explain_infeasibility()
 
 

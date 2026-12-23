@@ -270,7 +270,9 @@ class Opti(cas.Opti):
         # For some constraints, first index in super().g : ...
         self._constraint_list_indices = {}  # ... index in the list that was given to `subject_to()`
         self._constraint_roles = {}  # ... what it does for a variable, such as "lower bound"
-        self._log_bound_sizes = {}  # ... size of a bound of a log-transformed variable
+        # ... size of a change by 1, in units of that variable (or of its logarithm, if it is in `_log_bounds`)
+        self._constraint_units = {}
+        self._log_bounds = set()
 
         # Was the objective given to `maximize()`, rather than `minimize()`?
         self._maximize = False
@@ -585,7 +587,10 @@ class Opti(cas.Opti):
             if first_index in self._constraint_declarations:
                 self._constraint_roles[first_index] = role
                 if log_transform and not freeze:
-                    self._log_bound_sizes[first_index] = 1 / log_scale
+                    self._constraint_units[first_index] = log_scale
+                    self._log_bounds.add(first_index)
+                else:
+                    self._constraint_units[first_index] = scale
 
         if not (freeze and self.ignore_violated_parametric_constraints):
             if (not log_transform) or (freeze):
@@ -1320,7 +1325,9 @@ class Opti(cas.Opti):
         -------
         list[OptiSol]
             The distinct local optima, with the best one first. Solves that fail are left out;
-            if all of them fail, this raises a RuntimeError.
+            if all of them fail, this raises a RuntimeError. Two solutions count as the same
+            optimum if all variables agree within 0.1% of their `scale` or of their value (or for
+            log-transformed variables, within 0.001 or 0.1% of their logarithm).
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -1338,21 +1345,22 @@ class Opti(cas.Opti):
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
 
-        ### Find out how much to shift each element of `opti.x`.
+        ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
         symbols = problem.active_symvar(cas.OPTI_VAR)
-        shift_sizes = []
+        sizes = []
         for symbol in symbols:
             first_index = self._variable_declarations.keys()[problem.get_meta(symbol).i]
-            shift_sizes.append(
-                spread / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
+            sizes.append(
+                1 / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
             )
+        sizes = np.concatenate(sizes)
         variable_of_element = np.repeat(
             np.arange(len(symbols)), [symbol.numel() for symbol in symbols]
         )
         samples = 2 * qmc.LatinHypercube(d=len(symbols), seed=seed).random(n_starts) - 1
         samples[0, :] = 0
-        shifts = samples[:, variable_of_element] * np.concatenate(shift_sizes)
+        shifts = spread * samples[:, variable_of_element] * sizes
 
         ### Solve
         x = cas.densify(self.x)
@@ -1363,6 +1371,7 @@ class Opti(cas.Opti):
         self._warm_start_duals = False
 
         sols = []
+        error = None
         try:
             for shift in shifts:
                 self.set_initial(self.x, initial_x + shift)
@@ -1387,7 +1396,7 @@ class Opti(cas.Opti):
         sols.sort(key=lambda sol: sol._sol.value(self.f))
         optima = []  # Elements are [solution, value of x, number of starts that lead here]
         for sol in sols:
-            x_value = np.atleast_1d(sol._sol.value(x))
+            x_value = np.atleast_1d(sol._sol.value(x)) / sizes
             for optimum in optima:
                 if np.allclose(x_value, optimum[1], rtol=1e-3, atol=1e-3):
                     optimum[2] += 1
@@ -1470,8 +1479,8 @@ class Opti(cas.Opti):
         Get the size of the limit of each element of `opti.g`, so that changes of it can be given in percent.
 
         For `x <= 10`, this is 10. For constraints with expressions on both sides, this is the
-        size of the larger one. If the limit is zero, then no change of it can be given in
-        percent, so this is NaN.
+        size of the larger one. If the limit is zero (or if there is none, i.e., it is
+        infinite), then no change of it can be given in percent, so this is NaN.
 
         Here, `problem` is a version of this problem in which it is "baked" (a CasADi term), and `value` is a
         function that evaluates expressions.
@@ -1481,8 +1490,10 @@ class Opti(cas.Opti):
             problem.constraints(), self._constraint_declarations.items()
         ):
             meta = problem.get_meta_con(constraint)
-            if start in self._log_bound_sizes:
-                limit = self._log_bound_sizes[start]
+            if (
+                start in self._log_bounds
+            ):  # Then, a change of 1% is a shift of the logarithm by 0.01.
+                limit = 1 / self._constraint_units[start]
             elif meta.type in (cas.OPTI_EQUALITY, cas.OPTI_INEQUALITY):
                 # One side has only parameters. CasADi keeps this as the bound(s) of the constraint.
                 bounds = [
@@ -1498,22 +1509,31 @@ class Opti(cas.Opti):
                 limit = np.maximum(*sides)
             limits.append(limit * np.ones(declaration[3]))
         limits = np.concatenate(limits) if limits else np.zeros(0)
-        return np.where(limits == 0, np.nan, limits)
+        return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
     def explain_infeasibility(self) -> _Report:
         """
-        Find out which constraints conflict with each other, and what the smallest change is that would resolve it.
+        Find out which constraints conflict with each other, and a small change that would resolve it.
 
         Use this when `Opti.solve()` finds that a problem is infeasible.
         (`OptiSol.show_infeasibilities()` shows only which constraints were violated where the
         solver stopped, and these are often not the ones to blame.)
 
-        This solves another optimization problem: it finds the smallest changes of the limits of
-        the inequality constraints for which all constraints can hold. The size of a change is
-        relative to the limit itself, and for a vector constraint, the limits of all elements
-        change together. If the equality constraints alone conflict, it tries again with changes
-        of these, too. It starts from the initial guess, and for nonconvex problems, the answer
-        can depend on this guess.
+        This solves another optimization problem: it changes the limits of the inequality
+        constraints so that all constraints can hold, and minimizes the sum of these changes.
+        For a vector constraint, the limits of all elements change together. If the equality
+        constraints alone conflict, it tries again with changes of these, too.
+
+        Which constraints it changes depends on how it weighs them, and so on the initial guess:
+
+        * Changes count relative to the size of the limit. If the limit is not a number, but an
+          expression with variables, this is its size at the initial guess. For bounds of
+          log-transformed variables, changes of the logarithm count.
+
+        * Changes of a limit of zero have no relative size, so they count in the units of the
+          constraint (or for bounds, relative to the `scale` of the variable).
+
+        * For nonconvex problems, the solver finds a local optimum near the initial guess.
 
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
         Computational Methods", Springer, 2008 (on "elastic" constraints).
@@ -1531,8 +1551,8 @@ class Opti(cas.Opti):
             * "changes": A list with one dictionary for each constraint that has to give, with
               the keys "constraint" (its description), "relative" (the change of the limit, as a
               fraction of the limit, or NaN if that is zero), and "absolute" (the change in the
-              units of the constraint; if the limits of a vector constraint differ, the largest
-              change; NaN for the `lower_bound` or `upper_bound` of a variable).
+              units of the constraint or, for a `lower_bound` or `upper_bound`, of the variable).
+              If these differ between the elements of a vector constraint, they are the largest.
 
         Examples
         --------
@@ -1542,6 +1562,11 @@ class Opti(cas.Opti):
         >>> opti.subject_to([S >= 10.25, b <= 12, b ** 2 / S >= 15])
         >>> print(opti.explain_infeasibility())
         """
+        if self.ng == 0:
+            raise ValueError(
+                "This problem has no constraints, so it cannot be infeasible."
+            )
+
         problem = self.advanced.baked_copy()
 
         initial_x = self.debug.value(self.x, self.initial())
@@ -1625,21 +1650,40 @@ class Opti(cas.Opti):
         limits = self._get_constraint_limits(
             problem, functools.partial(evaluate, x=solution["x"][: self.nx])
         )
+        # The solver leaves tiny changes, compared with the largest one, where two ways to change are almost as good.
+        min_change = max([tolerance, *(1e-3 * change_of_constraint)])
         changes = []
         for start, change in zip(starts, change_of_constraint):
-            if change > tolerance:
-                elements = slice(start, start + self._constraint_declarations[start][3])
-                absolute = change * sizes[elements]
+            if change > min_change:
+                elements = np.arange(
+                    start, start + self._constraint_declarations[start][3]
+                )
+                unit = self._constraint_units.get(start, 1) * np.ones(len(elements))
+                absolute = change * sizes[elements] * unit
+                if (
+                    start in self._log_bounds
+                ):  # Convert it from a shift of the logarithm.
+                    if self._constraint_roles[start] == "lower bound":
+                        relative = 1 - np.exp(-absolute)
+                        absolute = relative * np.exp((lbg * sizes)[elements] * unit)
+                    else:
+                        relative = np.exp(absolute) - 1
+                        absolute = relative * np.exp((ubg * sizes)[elements] * unit)
+                else:
+                    relative = absolute / (limits[elements] * unit)
+
+                has_limit = np.isfinite(lbg[elements]) | np.isfinite(ubg[elements])
+                relative, absolute = relative[has_limit], absolute[has_limit]
                 description, location = self._describe_constraint(start)
                 changes.append(
                     {
                         "constraint": f"`{description}` ({location})",
-                        "relative": float(np.max(absolute / limits[elements])),
-                        "absolute": (
-                            float(np.max(absolute))
-                            if start not in self._constraint_roles
+                        "relative": (
+                            float(np.nanmax(relative))
+                            if np.any(np.isfinite(relative))
                             else np.nan
                         ),
+                        "absolute": float(np.max(absolute)),
                     }
                 )
 
@@ -1664,20 +1708,18 @@ class Opti(cas.Opti):
             if len(conflict) > max_rows:
                 lines.append(f"    ... and {len(conflict) - max_rows} more")
 
-            lines += ["", "The smallest change that resolves this is to relax:"]
+            lines += ["", "One way to resolve this with small changes is to relax:"]
             for change in changes[:max_rows]:
-                amounts = []
+                amount = f"{change['absolute']:.4g}"
                 if np.isfinite(change["relative"]):
-                    amounts.append(f"{100 * change['relative']:.3g}%")
-                if np.isfinite(change["absolute"]):
-                    amounts.append(f"{change['absolute']:.4g}")
-                lines.append(f"    {change['constraint']} by {', or '.join(amounts)}")
+                    amount = f"{100 * change['relative']:.3g}%, or {amount}"
+                lines.append(f"    {change['constraint']} by {amount}")
             if len(changes) > max_rows:
                 lines.append(f"    ... and {len(changes) - max_rows} more")
 
             lines += [
                 "",
-                "This is the smallest sum of relative changes, near the initial guess. Other changes can work, too.",
+                "These changes are small relative to the limits at the initial guess. Other changes can work, too.",
             ]
 
         return _Report(
@@ -2033,7 +2075,7 @@ class Opti(cas.Opti):
         self,
         sol: cas.OptiSol,
         initialize_primals=True,
-        initialize_duals=True,
+        initialize_duals=False,
     ) -> None:
         """
         Set the initial value of all variables to the solution of another Opti instance.
@@ -2049,8 +2091,9 @@ class Opti(cas.Opti):
         initialize_primals : bool
             If True, sets the initial values of the primal (decision) variables.
         initialize_duals : bool
-            If True, sets the initial values of the dual variables, and makes the following
-            solves start from these. This saves iterations if the new solution is close to `sol`.
+            If True, also sets the initial values of the dual variables, and makes the following
+            solves start from these. This saves iterations if the new solution is close to `sol`,
+            as in a fine sweep. If it is not, the solve can fail, or end in a worse optimum.
 
         Returns
         -------
@@ -2279,6 +2322,9 @@ class Opti(cas.Opti):
                 _stacklevel=_stacklevel + 1,
             )
             self._constraint_roles[first_index] = "definition as a derivative"
+            self._constraint_units[first_index] = (
+                derivative_scale if derivative_scale is not None else 1
+            )
 
         else:
             raise NotImplementedError(
@@ -2786,8 +2832,8 @@ class OptiSol:
               code, the most important ones first, with the keys "constraint", "location",
               "tight", and "normalized". The latter is how many percent of the objective it is
               worth to move the constraint's limit by 1% (as a magnitude, summed over the
-              elements of a vector constraint). It is NaN if this limit is zero, since 1% of
-              it is then meaningless.
+              elements of a vector constraint, and over constraints from the same line of code).
+              It is NaN if all these limits are zero, since 1% of them is then meaningless.
         """
         problem = self._solved_problem
         objective = self._objective
@@ -2853,13 +2899,14 @@ class OptiSol:
                     "constraint": description,
                     "location": location,
                     "tight": False,
-                    "normalized": 0.0,
+                    "normalized": np.nan,
                 },
             )
             entry["tight"] = bool(entry["tight"] or is_tight)
-            entry["normalized"] += float(
-                np.sum(price * limit) / abs(objective) if objective != 0 else np.nan
-            )
+            has_limit = np.isfinite(limit)
+            if objective != 0 and np.any(has_limit):
+                worth = np.sum((price * limit)[has_limit]) / abs(objective)
+                entry["normalized"] = float(np.nansum([entry["normalized"], worth]))
         constraints = list(constraints.values())
 
         ### Put the most important ones first, and those whose importance is unknown (NaN) last.
