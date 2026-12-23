@@ -4,10 +4,12 @@ Where should I put the center of gravity of a flying wing?
 Finds the neutral point of a swept, tapered, radio-controlled flying wing with a vortex
 lattice, places the center of gravity ahead of it by a chosen static margin, and finds the
 angle of attack and the elevon deflection that hold level flight at cruise. The flow is
-inviscid, and a body, a motor pod and the propeller are left out. The center of gravity is
-the reliable result. The elevon deflection is only good to about 2 degrees, because it
-depends on the small pitching moment of the airfoil, which friction and the number of panels
-both change.
+inviscid and stall is not modeled, so a trim at a high lift coefficient may not exist in
+flight. The wing is alone: a body or nose pod moves the neutral point forward, the unsafe
+direction, so with one, put the center of gravity farther forward too. The propeller is
+also left out. The center of gravity is the reliable result. The elevon deflection is only
+good to about 2 degrees, because it depends on the small pitching moment of the airfoil,
+which friction and the number of panels both change.
 """
 
 from scipy import optimize
@@ -29,6 +31,7 @@ elevon_hinge = 0.75  # hinge line, as a fraction of the chord
 # In mean aerodynamic chords. More is more stable, but takes more elevon and drag to trim;
 # 0.05 to 0.10 is a usual starting range (assumption).
 static_margin = 0.08
+max_CL = 0.9  # roughly where a small wing like this stalls (assumption)
 
 ### Geometry. The origin is the leading edge at the root; x points aft.
 
@@ -103,6 +106,8 @@ direction = "up" if elevon_trim < 0 else "down"
 print(
     f"  elevons, trailing edge {direction:4}        {abs(elevon_trim):6.1f} deg (within about 2)"
 )
+if CL > max_CL:
+    print(f"  WARNING: the wing probably stalls: lift coefficient above {max_CL}.")
 print("\nCheck of the neutral point")
 print(f"  vortex lattice                     {1000 * x_np:6.0f} mm")
 print(f"  quarter point of the mean chord    {1000 * x_quarter_chord:6.0f} mm")
