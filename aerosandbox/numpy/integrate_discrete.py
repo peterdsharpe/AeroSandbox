@@ -102,8 +102,8 @@ def integrate_discrete_intervals(
         three points gets a negative weight, so that an optimizer can exploit an
         objective that is integrated this way.
 
-        Citation: J. T. Betts, "Practical Methods for Optimal Control and Estimation
-        Using Nonlinear Programming", 2nd ed., SIAM, 2010, Section 4.6.6.
+        Citation: M. Kelly, "An Introduction to Trajectory Optimization: How to Do Your
+        Own Direct Collocation", SIAM Review 59(4), 2017, Section 4.
     method_endpoints : {"lower_order", "ignore", "periodic"}, optional
         The integration method to use at the endpoints, for those higher-order
         methods that require handling. Options are:

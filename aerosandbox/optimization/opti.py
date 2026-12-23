@@ -584,7 +584,7 @@ class Opti(cas.Opti):
             self.subject_to(constraint, _stacklevel=_stacklevel + 2)
             if first_index in self._constraint_declarations:
                 self._constraint_roles[first_index] = role
-                if log_transform:
+                if log_transform and not freeze:
                     self._log_bound_sizes[first_index] = 1 / log_scale
 
         if not (freeze and self.ignore_violated_parametric_constraints):
@@ -1101,7 +1101,10 @@ class Opti(cas.Opti):
             self.callback(callback)
 
         # Do the actual solve
-        advice = "To look for mistakes in the model, run `print(opti.check())`."
+        advice = (
+            "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints conflict, "
+            "run `print(opti.explain_infeasibility())`."
+        )
         if behavior_on_failure == "raise":
             try:
                 sol = OptiSol(opti=self, cas_optisol=super().solve())
@@ -1509,12 +1512,11 @@ class Opti(cas.Opti):
         the inequality constraints for which all constraints can hold. The size of a change is
         relative to the limit itself, and for a vector constraint, the limits of all elements
         change together. If the equality constraints alone conflict, it tries again with changes
-        of these, too. It starts from the initial guess. For nonconvex problems,
-        the answer can depend on this guess, and there may be another way to satisfy all
-        constraints.
+        of these, too. It starts from the initial guess, and for nonconvex problems, the answer
+        can depend on this guess.
 
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
-        Computational Methods", Springer, 2008, Chapter 6 (on "elastic" constraints).
+        Computational Methods", Springer, 2008 (on "elastic" constraints).
 
         Returns
         -------
@@ -1890,7 +1892,7 @@ class Opti(cas.Opti):
         else:
             lines = [
                 f"No problems found (in a model of {size}).",
-                "The model can still be infeasible, unbounded, or badly scaled.",
+                "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
 
         return _Report("\n".join(lines), problems=problems)
@@ -2697,7 +2699,7 @@ class OptiSol:
 
         It is a local derivative. In particular, it cannot tell that a constraint that is
         loose now would become active a little further on. If you double a parameter, solve
-        again.
+        again. It is also not unique if constraints that are tight repeat each other.
 
         Parameters
         ----------

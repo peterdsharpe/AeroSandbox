@@ -156,6 +156,22 @@ def test_check_variables_without_effect():
     assert "`set_directly`" not in message
 
 
+def test_bound_of_frozen_variable_by_other_variable():
+    """
+    This is a constraint on the other variable, and should not fail because the bounded one is frozen.
+    """
+    opti = asb.Opti()
+    other = opti.variable(init_guess=5)
+    frozen = opti.variable(
+        init_guess=3, log_transform=True, freeze=True, upper_bound=other
+    )
+    opti.minimize(other**2)
+    sol = opti.solve(verbose=False)
+    assert sol(other) == pytest.approx(3)
+    assert sol.sensitivity(frozen) == pytest.approx(6)
+    assert opti.check()["problems"] == []
+
+
 def test_check_finds_nothing_in_good_problems():
     ### With all types of constraints, and with parameters
     opti = asb.Opti()
