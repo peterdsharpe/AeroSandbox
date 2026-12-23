@@ -4,10 +4,19 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    _AirfoilStack,
+    _stack_control_surfaces,
+)
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _compute_chordwise_leg_loads,
+)
+from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import aerosandbox.numpy as np
+import warnings
 from typing import Any, Callable, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
@@ -38,6 +47,11 @@ class NonlinearLiftingLine(ImplicitAnalysis):
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
     Nonlinear, and includes viscous effects based on 2D data.
+
+    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
+    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
+    then not that of attached flow over airfoils, and the drag can be far too high, even at small
+    angles of attack.
 
     Examples
     --------
@@ -337,7 +351,9 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             steady_freestream_velocity
         )
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(vortex_centers)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
+            )
         )
 
         freestream_velocities = np.add(
@@ -357,7 +373,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         self.n_panels = areas.shape[0]
 
         # Set up implicit solve (explicit is not possible for general nonlinear problem)
-        vortex_strengths = self.opti.variable(init_guess=np.zeros(shape=self.n_panels))
+        vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
         # scale =self.op_point.velocity) )
         self.vortex_strengths = vortex_strengths
 
@@ -390,66 +406,56 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
         velocities = get_control_point_velocities(vortex_strengths)
 
-        velocity_magnitudes = np.linalg.norm(velocities, axis=1)
-        velocity_directions = velocities / tall(velocity_magnitudes)
-
-        alphas = 90 - np.arccosd(
-            np.sum(velocity_directions * self.normal_directions, axis=1)
+        ### Find the flow at each section, in the plane perpendicular to the bound leg
+        # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
+        # the angle of attack at 3/4 of the chord.
+        velocity_changes_along_half_chord = (
+            self.op_point.compute_rotation_velocity_geometry_axes(chord_vectors / 2)
         )
-
-        # Get perpendicular parameters
-        cos_sweeps = np.sum(velocity_directions * -local_forward_direction, axis=1)
-
-        Res = (
-            velocity_magnitudes
-            * self.chords
-            / self.op_point.atmosphere.kinematic_viscosity()
-        ) * cos_sweeps
-
-        machs = (
-            velocity_magnitudes / self.op_point.atmosphere.speed_of_sound() * cos_sweeps
+        V_normal = np.sum(
+            (velocities + velocity_changes_along_half_chord) * normal_directions, axis=1
         )
+        V_aft = np.sum(velocities * -local_forward_direction, axis=1)
+        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        aeros = [
-            af.get_aero_from_neuralfoil(
-                alpha=alphas[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=self.control_surfaces[i],
-            )
-            for i, af in enumerate(self.airfoils)
-        ]
-        CLs = np.array([aero["CL"] for aero in aeros])
-        CDs = np.array([aero["CD"] for aero in aeros])
-        CMs = np.array([aero["CM"] for aero in aeros])
+        alphas = np.arctan2d(V_normal, V_aft)
+        machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
+        Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
+
+        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
+        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
+        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
+        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
+        aero = _AirfoilStack(
+            airfoils, camber_scales=1 / cos_sweeps
+        ).get_aero_from_neuralfoil(
+            alpha=alphas,
+            Re=Res,
+            mach=machs,
+            control_surfaces=_stack_control_surfaces(control_surfaces),
+        )
+        CLs = aero["CL"]
+        CDs = aero["CD"]
+        CMs = aero["CM"]
 
         self.CLs = CLs
         self.CDs = CDs
         self.CMs = CMs
         self.alphas = alphas
 
-        Vi_cross_li = np.cross(velocities, self.vortex_bound_leg, axis=1)
-        Vi_cross_li_magnitudes = np.linalg.norm(Vi_cross_li, axis=1)
-
-        # self.opti.subject_to([
-        #     vortex_strengths * Vi_cross_li_magnitudes ==
-        #     0.5 * velocity_magnitude_perpendiculars ** 2 * self.CLs * self.areas
-        # ])
-        velocity_magnitude_perpendiculars = velocity_magnitudes * cos_sweeps
-
         residuals = (
-            vortex_strengths
-            * Vi_cross_li_magnitudes
-            * 2
-            / velocity_magnitude_perpendiculars**2
-            / areas
-            - CLs
+            vortex_strengths * 2 * vortex_bound_leg_norm / V_perpendicular / areas - CLs
         )
 
         if self.solve:
             self.opti.subject_to([residuals == 0])
 
-            self.sol = self.opti.solve(verbose=False)
+            self.sol = self.opti.solve(
+                verbose=False,
+                max_iter=100,  # Solutions take 3 to 20 steps
+                # Second derivatives don't help to solve equations, and take most of the run time.
+                options={"ipopt.hessian_approximation": "limited-memory"},
+            )
             self.vortex_strengths = self.sol(vortex_strengths)
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)
@@ -484,6 +490,19 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             forces_inviscid_geometry,
         )
 
+        # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
+        leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
+            op_point=self.op_point,
+            xyz_ref=self.xyz_ref,
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            left_trailing_edge_vertices=back_left_vertices,
+            right_trailing_edge_vertices=back_right_vertices,
+            vortex_strengths=self.vortex_strengths,
+        )
+        forces_inviscid_geometry = forces_inviscid_geometry + leg_forces_geometry
+        moments_inviscid_geometry = moments_inviscid_geometry + leg_moments_geometry
+
         # Calculate total forces and moments
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)
         moment_inviscid_geometry = np.sum(moments_inviscid_geometry, axis=0)
@@ -491,6 +510,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         if self.solve:
             CDs = self.sol(CDs)
             CMs = self.sol(CMs)
+            V_perpendicular = self.sol(V_perpendicular)
             residuals = self.sol(residuals)
 
         if self.verbose:
@@ -561,7 +581,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             axis=1,
         )  # Note: a copy, so that we don't modify `self.vortex_bound_leg` in-place.
         moments_pitching_geometry = (
-            (0.5 * self.op_point.atmosphere.density() * tall(velocity_magnitudes**2))
+            (0.5 * self.op_point.atmosphere.density() * tall(V_perpendicular**2))
             * tall(CMs)
             * tall(chords**2)
             * bound_leg_YZ
@@ -666,6 +686,32 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             "Cn": self.Cn,
         }
 
+    def _get_initial_guess(self) -> np.ndarray:
+        """
+        Get an initial guess for the vortex strengths.
+
+        If everything is numeric, this is the solution of `LiftingLine`. From there, the solver needs
+        few steps, and also finds solutions near stall. Otherwise, it is zero.
+        """
+        if self.solve:
+            lifting_line = LiftingLine(
+                airplane=self.airplane,
+                op_point=self.op_point,
+                xyz_ref=self.xyz_ref,
+                model_size="large",
+                spanwise_resolution=self.spanwise_resolution,
+                spanwise_spacing_function=self.spanwise_spacing_function,
+                vortex_core_radius=self.vortex_core_radius,
+                align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
+            )
+            with warnings.catch_warnings():  # It need not converge to be a good guess
+                warnings.simplefilter("ignore")
+                lifting_line.wing_aerodynamics()
+            if not np.is_casadi_type(lifting_line.vortex_strengths):
+                return lifting_line.vortex_strengths
+
+        return np.zeros(self.n_panels)
+
     def get_induced_velocity_at_points(
         self, points: np.ndarray, vortex_strengths: np.ndarray | None = None
     ) -> np.ndarray:
@@ -752,7 +798,9 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         )
 
         rotation_freestream_velocities = np.array(
-            self.op_point.compute_rotation_velocity_geometry_axes(points)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(points, -wide(np.array(self.xyz_ref)))
+            )
         )
 
         freestream_velocities = np.add(
