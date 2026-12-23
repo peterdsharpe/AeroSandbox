@@ -2,6 +2,7 @@ import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
+from itertools import pairwise
 from typing import Literal
 
 
@@ -138,7 +139,8 @@ def gust_load_factors(
 
     Uses Pratt's formula, which 14 CFR 23.341(c), "Gust loads factors" (2017) prescribes. It
     gives the peak load factor of a rigid airplane that heaves but does not pitch, in a gust
-    with a one-minus-cosine shape that is 25 chords long.
+    with a one-minus-cosine shape that is 25 chords long. For other lengths, see
+    `aerosandbox.library.aerodynamics.unsteady.airplane_response_to_gust()`.
 
     In SI units, with the airspeed V and gust velocity U as equivalent airspeeds:
 
@@ -246,7 +248,7 @@ def _stall_limited_peaks(
         return np.softmin(n, (V / V_stall) ** 2, softness=0.01)
 
     peaks = []
-    for (n_1, V_1), (n_2, V_2) in zip(corners[:-1], corners[1:]):
+    for (n_1, V_1), (n_2, V_2) in pairwise(corners):
         ### The peak is at a corner, or where the wing stops being limited by stall
         slope = (n_2 - n_1) / np.maximum(V_2 - V_1, 1e-6 * V_2)  # V_B can equal V_C
         V_unstall = _airspeed_at_stall(n_1 - slope * V_1, slope, V_stall)

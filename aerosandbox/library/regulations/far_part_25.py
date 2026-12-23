@@ -17,9 +17,10 @@ def limit_load_factors(
 
     These cover maneuvers only. Gusts can be more severe, and for transports there is no simple
     formula: Section 25.341 requires that gust loads "must be determined by dynamic analysis",
-    with unsteady aerodynamics and structural flexibility. Pratt's formula in
-    `aerosandbox.library.regulations.far_part_23.gust_load_factors()` can size a first concept,
-    but does not show compliance with Part 25.
+    with unsteady aerodynamics and structural flexibility. For a first concept, you can estimate
+    them for a rigid airplane with
+    `aerosandbox.library.aerodynamics.unsteady.airplane_response_to_gust()`, but that does not
+    show compliance.
 
     Parameters
     ----------
