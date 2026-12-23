@@ -804,8 +804,7 @@ class Opti(cas.Opti):
         Determine if a constraint without decision variables is true, for the current values of the parameters.
         """
         try:
-            if np.all(self.value(constraint)):
-                return True
+            is_satisfied = self.value(constraint)
         except Exception as e:
             raise TypeError(
                 f"""Opti.subject_to could not determine the truthiness of your constraint, and it
@@ -813,10 +812,11 @@ class Opti(cas.Opti):
                     {constraint}"""
             ) from e
 
-        if not isinstance(constraint, cas.MX):
-            return False
+        if np.all(is_satisfied) or not isinstance(constraint, cas.MX):
+            return bool(np.all(is_satisfied))
 
-        # Determine if the constraint is *almost* true
+        # Determine if each element of the constraint is *almost* true. This must be looser than the tolerances of the
+        # solver (1e-8), since frozen variables are often a solution, where constraints are at their limits.
         try:
             LHS_value = self.value(constraint.dep(0))
             RHS_value = self.value(constraint.dep(1))
@@ -824,7 +824,8 @@ class Opti(cas.Opti):
             raise ValueError(
                 """Could not evaluate the LHS and RHS of the constraint - are you sure you passed in a comparative expression?"""
             )
-        return np.allclose(LHS_value, RHS_value)
+        is_almost_satisfied = np.isclose(LHS_value, RHS_value, atol=1e-6)
+        return bool(np.all(np.logical_or(is_satisfied, is_almost_satisfied)))
 
     def _check_parametric_constraints(self) -> None:
         """
@@ -1291,7 +1292,8 @@ class Opti(cas.Opti):
             a variable or a function of variables), returns an array of that expression's
             value in each solution (i.e., elementwise `sol.value(x)`), with NaN entries for
             runs where the solver failed. If `x` is a vector, its elements are along the last
-            axis of this array.
+            axis of this array. If `x` is another object, such as an `Airplane`, this is an
+            array of solved objects.
         """
         # Handle defaults
         if solve_kwargs is None:
@@ -1388,9 +1390,18 @@ class Opti(cas.Opti):
 
             def get_vals(x: cas.MX) -> np.ndarray:
                 values = [None if sol is None else sol.value(x) for sol in sols.flat]
-                shape = next(
-                    (np.shape(value) for value in values if value is not None),
-                    np.shape(self.debug.value(x, self.initial())),
+
+                if not isinstance(x, (int, float, np.ndarray, cas.MX, cas.DM)):
+                    # Another type of object, such as an airplane
+                    result = np.full(sols.shape, np.nan, dtype=object)
+                    for index, value in zip(np.ndindex(sols.shape), values):
+                        if value is not None:
+                            result[index] = value
+                    return result
+
+                solved = [value for value in values if value is not None]
+                shape = np.shape(
+                    solved[0] if solved else self.debug.value(x, self.initial())
                 )
                 return np.array(
                     [np.full(shape, np.nan) if v is None else v for v in values],
@@ -1499,6 +1510,8 @@ class Opti(cas.Opti):
                 self.set_initial(self.x, initial_x + shift)
                 try:
                     sol = self.solve(**solve_kwargs)
+                except _ViolatedParametricConstraint:
+                    raise  # This does not depend on the initial guess.
                 except RuntimeError as e:
                     error = e
                     continue
@@ -1688,6 +1701,7 @@ class Opti(cas.Opti):
             raise ValueError(
                 "This problem has no constraints, so it cannot be infeasible."
             )
+        self._check_parametric_constraints()  # No change of the variables can satisfy these.
 
         problem = self.advanced.baked_copy()
 
@@ -1862,9 +1876,6 @@ class Opti(cas.Opti):
 
         * Equality constraints that have more equations than variables.
 
-        * As many equations as variables, where some equations repeat others. The solver then
-          ignores the objective, and reports success.
-
         All of these are certain. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled.
 
@@ -1873,8 +1884,8 @@ class Opti(cas.Opti):
         dict
             A dictionary that prints as readable text, i.e., `print(opti.check())`. For use in
             scripts, its key "problems" contains a list with one dictionary per problem, each
-            with the keys "kind" ("not finite", "no effect", "overdetermined", or "repeated
-            equations") and "message".
+            with the keys "kind" ("not finite", "no effect", or "overdetermined") and
+            "message".
 
         Examples
         --------
@@ -2048,35 +2059,6 @@ class Opti(cas.Opti):
                 f"{_count(n_variables, 'variable')}. Unless some repeat others, they conflict:",
                 self._describe_constraints(equality_rows[row_order[:n_equations]] - 1),
             )
-
-        ### Look for equations that repeat others, if this makes IPOPT ignore the objective.
-        # With as many equations as variables, IPOPT assumes that the equations alone determine the solution.
-        # This takes a singular value decomposition, so skip it for very large problems.
-        elif len(equality_rows) == x.numel() <= 1000 and 0 in entry_rows:
-            # Derivatives can be zero at the initial guess by coincidence, so look at a random point near it.
-            offsets = np.random.default_rng(0).uniform(-0.1, 0.1, len(initial_x))
-            _, _, _, derivatives = evaluate_model(
-                initial_x + offsets * (1 + np.abs(initial_x))
-            )
-            matrix = np.zeros((len(values), x.numel()))
-            matrix[entry_rows, entry_columns] = derivatives
-            matrix = matrix[equality_rows]
-            if np.all(np.isfinite(matrix)):
-                for _ in range(
-                    2
-                ):  # Scale the rows, and then the columns, to remove the effect of units.
-                    sizes = np.max(np.abs(matrix), axis=1)
-                    matrix = (matrix / np.where(sizes == 0, 1, sizes)[:, None]).T
-                left_vectors, singular_values, _ = np.linalg.svd(matrix)
-                is_zero = singular_values < 1e-13 * len(matrix) * singular_values[0]
-                is_repeated = np.sum(left_vectors[:, is_zero] ** 2, axis=1) > 1e-12
-                if np.any(is_repeated):
-                    add_problem(
-                        "repeated equations",
-                        "There are as many equations as variables, but some equations repeat others. The solver then "
-                        "ignores the objective, and reports success. Remove one of these:",
-                        self._describe_constraints(equality_rows[is_repeated] - 1),
-                    )
 
         ### Write the text.
         size = f"{_count(x.numel(), 'variable')} and {_count(self.ng, 'constraint')}"
@@ -2520,8 +2502,8 @@ class Opti(cas.Opti):
             is the same at all points.
         variable : ArrayLike
             The variable or quantity that you are taking the derivative of. The "numerator"
-            of the derivative, in colloquial parlance. If this is a scalar, the variable is the
-            same at all points, so its derivative is constrained to be zero.
+            of the derivative, in colloquial parlance. If this is a scalar optimization variable,
+            it is the same at all points, so its derivative is constrained to be zero.
         with_respect_to : ArrayLike
             The variable or quantity that you are taking the derivative with respect to. The
             "denominator" of the derivative, in colloquial parlance.
@@ -2585,6 +2567,17 @@ class Opti(cas.Opti):
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
+        if (
+            np.length(variable) == 1
+            and not np.is_casadi_type(variable)
+            and np.is_casadi_type(derivative)
+        ):
+            raise ValueError(
+                f"`variable` is the number {variable} at all points, but its derivative depends on the optimization. "
+                "If you forgot to pass a state to a `Dynamics` object, pass it. If it is constant on purpose, leave it "
+                "out with the argument `which` of `dyn.constrain_derivatives()`."
+            )
+
         if np.length(derivative) == 1 and np.length(variable) == 1:
             # Both are the same at all points, so one constraint says it all.
             return self.subject_to(
@@ -2749,7 +2742,9 @@ class OptiSol:
         if not recursive:
             return self._value_scalar(x)
 
-        converted = {}  # id of an object : its copy, for objects that refer to each other
+        # For objects that refer to each other, id of an object : (the object, its copy). This keeps the object alive,
+        # so that no other object can get the same id.
+        converted = {}
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
@@ -2759,7 +2754,7 @@ class OptiSol:
             t = type(x)
 
             # If it's a Python iterable, recursively convert it, and preserve the type as best as possible.
-            if issubclass(t, (list, Iterator)):
+            if issubclass(t, list):
                 return [convert(i) for i in x]
             if issubclass(t, tuple):
                 items = [convert(i) for i in x]
@@ -2771,8 +2766,9 @@ class OptiSol:
             if issubclass(t, dict):
                 return {convert(k): convert(v) for k, v in x.items()}
 
-            # Only NumPy arrays of objects can contain optimization variables.
-            if issubclass(t, np.ndarray):
+            # Only NumPy arrays of objects can contain optimization variables. CasADi turns integers and booleans into
+            # floats, and crashes Python if it gets strings, so it may only see arrays of floats (below).
+            if issubclass(t, np.ndarray) and x.dtype.kind != "f":
                 new_x = x.copy()
                 if x.dtype == object:
                     for index, item in np.ndenumerate(x):
@@ -2795,6 +2791,7 @@ class OptiSol:
                     memoryview,
                     type,
                     np.generic,
+                    Iterator,  # To convert it would use it up, for example an open file.
                     cas.Opti,
                     cas.OptiSol,
                 ),
@@ -2803,10 +2800,10 @@ class OptiSol:
 
             # If it's any other type, try converting its attribute dictionary, if it has one:
             if id(x) in converted:
-                return converted[id(x)]
+                return converted[id(x)][1]
             try:
                 new_x = copy.copy(x)
-                converted[id(x)] = new_x
+                converted[id(x)] = (x, new_x)
                 # This does not use `setattr()`, since that fails for frozen dataclasses.
                 new_x.__dict__.update({k: convert(v) for k, v in x.__dict__.items()})
                 return new_x

@@ -562,6 +562,9 @@ def test_optisol_value_keeps_integers_and_masks(solved):
     assert np.all(data[sol(np.array([2, 0]))] == [2, 0])
     assert np.all(data[sol(np.array([True, False, True]))] == [0, 2])
 
+    # Arrays with a single float still become a float.
+    assert isinstance(sol(np.array([3.0])), float)
+
 
 def test_optisol_value_of_containers(solved):
     """These used to come back with the symbolic variable still inside (or, for the last one, as a plain tuple)."""
@@ -575,7 +578,6 @@ def test_optisol_value_of_containers(solved):
     sol, x = solved
     assert sol(Frozen(x)).value == pytest.approx(3)
     assert sol(np.array([x, None], dtype=object))[0] == pytest.approx(3)
-    assert sol(i * x for i in range(3)) == pytest.approx([0, 3, 6])
     assert sol(Pair(a=x, b=1)).a == pytest.approx(3)
 
 
@@ -591,6 +593,36 @@ def test_optisol_value_of_objects_that_refer_to_each_other(solved):
     result = sol(parent)  # Used to recurse until it crashed.
     assert result.child.x == pytest.approx(3)
     assert result.child.parent is result
+
+
+def test_optisol_value_of_temporary_objects(solved):
+    """Objects that exist only during the conversion must not be confused with others that get the same address."""
+
+    class Node:
+        def __init__(self, value):
+            self.value = value
+
+    class LazyDict(dict):
+        def items(self):
+            return ((i, Node(Node(i * x))) for i in range(50))
+
+    sol, x = solved
+    assert [node.value.value for node in sol(LazyDict()).values()] == pytest.approx(
+        [3 * i for i in range(50)]
+    )
+
+
+def test_optisol_value_leaves_iterators_alone(solved, tmp_path):
+    class Log:
+        pass
+
+    sol, x = solved
+    (tmp_path / "log.txt").write_text("line 1")
+    log = Log()
+    log.x = x
+    with open(tmp_path / "log.txt") as log.file:
+        assert sol(log).file is log.file
+        assert log.file.read() == "line 1"
 
 
 def test_constraints_from_a_generator():
@@ -632,6 +664,18 @@ def test_constrain_derivative_that_is_constant(kind):
     assert opti.solve(verbose=False)(x) == pytest.approx(2 * t)
 
 
+def test_constrain_derivatives_with_a_forgotten_state():
+    """A state that was not passed is the number 0. That should not force its derivative to be zero."""
+    opti = asb.Opti()
+    dyn = asb.DynamicsPointMass1DHorizontal(
+        mass_props=asb.MassProperties(mass=1),
+        u_e=opti.variable(init_guess=1, n_vars=11),  # And no x_e
+    )
+    with pytest.raises(ValueError, match=r"'x_e'(.|\n)*forgot to pass a state"):
+        dyn.constrain_derivatives(opti, np.linspace(0, 1, 11))
+    dyn.constrain_derivatives(opti, np.linspace(0, 1, 11), which=["u_e"])
+
+
 def test_constrain_derivative_of_a_constant():
     """If a variable is the same at all points, its derivative is zero."""
     opti = asb.Opti()
@@ -662,6 +706,22 @@ def test_constraints_on_parameters_are_checked_when_solving():
         {p: np.array([3, 1, 2]), frozen: 1}, verbose=False, return_callable=True
     )
     assert get_values(x) == pytest.approx([np.nan, 1, 2], nan_ok=True)
+
+
+def test_violated_constraints_on_parameters_in_other_methods():
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1)
+    opti.subject_to([x >= 0, p <= 2])
+    opti.minimize((x - p) ** 2)
+    opti.set_value(p, 5)
+    for method in (opti.solve, opti.solve_multistart, opti.explain_infeasibility):
+        with pytest.raises(RuntimeError, match="p <= 2"):
+            method()
+    (sol,) = opti.solve_multistart(
+        n_starts=2, verbose=False, solve_kwargs={"parameter_mapping": {p: 2}}
+    )
+    assert sol(x) == pytest.approx(2)
 
 
 def test_ignored_constraints_on_parameters():
@@ -714,6 +774,22 @@ def test_solve_sweep_of_a_vector():
     )
     assert get_values(x[0]).shape == (1, 3)
     assert get_values(p) == pytest.approx(np.array([[np.nan, 1, 2]]), nan_ok=True)
+
+
+def test_solve_sweep_of_an_object():
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1)
+    opti.subject_to([x >= p, x <= 5])
+    opti.minimize(x**2)
+    get_values = opti.solve_sweep(
+        {p: np.array([7, 1, 2])}, verbose=False, return_callable=True
+    )
+    failed, first, second = get_values(asb.OperatingPoint(velocity=x))
+    assert np.isnan(failed)
+    assert [first.velocity, second.velocity] == pytest.approx([1, 2], abs=1e-3)
+    failed, first, second = get_values([x, "name"])
+    assert second == [pytest.approx(2, abs=1e-3), "name"]
 
 
 @pytest.mark.parametrize("verbose", [True, False])

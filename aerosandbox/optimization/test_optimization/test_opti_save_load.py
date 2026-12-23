@@ -393,6 +393,42 @@ def test_cache_without_the_category_to_freeze(tmp_path):
         opti.solve(verbose=False)
 
 
+@pytest.mark.parametrize("size", [1e-3, 1, 1e4])
+def test_active_constraints_of_vectors_from_cache(tmp_path, size):
+    """
+    The solver leaves constraints violated by about 1e-8 at their limits. A solution from the cache should pass, also if
+    only some elements of a constraint are at their limits.
+    """
+
+    def solve(**kwargs):
+        opti = asb.Opti(cache_filename=tmp_path / "cache.json", **kwargs)
+        chord = opti.variable(
+            init_guess=size * np.array([3, 2, 1]),
+            lower_bound=0.5 * size,
+            category="wing",
+        )
+        x = opti.variable(init_guess=1)
+        opti.subject_to(
+            [
+                np.diff(chord) <= 0,
+                (size / chord) ** 2 <= np.array([4, 2, 4]),
+                chord[0] <= 2 * size,
+            ]
+        )
+        opti.minimize(
+            np.sum((chord / size - np.array([1, 5, 0])) ** 2) + (x - chord[1]) ** 2
+        )
+        return opti.solve(verbose=False)([chord, x])
+
+    chord, x = solve(save_to_cache_on_solve=True)
+    assert chord / size == pytest.approx([2, 2, 0.5], abs=1e-3)
+    loaded_chord, loaded_x = solve(
+        variable_categories_to_freeze=["wing"], load_frozen_variables_from_cache=True
+    )
+    assert np.all(loaded_chord == chord)
+    assert loaded_x == pytest.approx(x)
+
+
 if __name__ == "__main__":
     # from pathlib import Path
     # tmp_path = Path.home() / "Downloads" / "test"

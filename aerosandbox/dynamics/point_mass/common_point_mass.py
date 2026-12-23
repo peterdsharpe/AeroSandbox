@@ -422,8 +422,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             `time`, or a scalar if it is constant.
 
             Between the points, these are interpolated linearly. So are the attributes of this
-            instance that are not states, i.e., the mass properties and (for point masses) `alpha`,
-            `beta`, and `bank`.
+            instance that are not states, i.e., the mass properties, `alpha`, `beta`, and `bank` of
+            point masses, and the angular momenta `hx_b`, `hy_b`, and `hz_b` of rigid bodies.
 
         Returns
         -------
@@ -451,8 +451,11 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             controls = {}
         init_args = list(inspect.signature(self.__class__.__init__).parameters)[1:]
         inputs = {k: getattr(self, k) for k in init_args if k not in self.state}
+        angular_momenta = {  # For rigid bodies, e.g., of propellers
+            k: getattr(self, k) for k in ("hx_b", "hy_b", "hz_b") if hasattr(self, k)
+        }
 
-        if np.is_casadi_type([time, self.state, inputs, controls]):
+        if np.is_casadi_type([time, self.state, inputs, angular_momenta, controls]):
             raise TypeError(
                 "To simulate a trajectory, its values must be numbers. If it is from an optimization problem, use "
                 "`sol(dyn).simulate(sol(time), ...)`, with the values of the controls from `sol()`, too."
@@ -460,6 +463,16 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         time = np.array(time, dtype=float)
         if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
+        for name, value in {
+            **self.state,
+            **inputs,
+            **angular_momenta,
+            **controls,
+        }.items():
+            if np.length(value) not in (1, len(time)):
+                raise ValueError(
+                    f"`{name}` has {np.length(value)} values, but `time` has {len(time)}."
+                )
 
         def interpolate(value, t):
             if isinstance(value, MassProperties):
@@ -475,7 +488,14 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 **self.pack_state(y),
                 **{k: interpolate(v, t) for k, v in inputs.items()},
             )
+            for k, v in angular_momenta.items():
+                setattr(dyn, k, interpolate(v, t))
             add_forces(dyn, **{k: interpolate(v, t) for k, v in controls.items()})
+            if np.is_casadi_type(dyn.control_variables):
+                raise TypeError(
+                    "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
+                    "and give its value from `sol()` in `controls`."
+                )
             return dyn
 
         def get_derivatives(t, y):

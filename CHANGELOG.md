@@ -117,7 +117,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - New `sol.sensitivity(parameter)`: how much the optimum changes with a parameter (or a frozen variable), without solving again ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `print(sol.sensitivity_report())` shows a table of these for all parameters, and the constraints that drive the design. `Opti.parameter()` accepts a `name` for this table; by default, it shows the name of the Python variable.
 
-- New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives, variables without any effect, and sets of equations with more equations than variables (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)). It also finds equations that repeat others, if this makes the solver ignore the objective. When `opti.solve()` fails, its error now points to this.
+- New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives, variables without any effect, and sets of equations with more equations than variables (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)). When `opti.solve()` fails, its error now points to this.
 
 - New `opti.solve_multistart()`: solves from several initial guesses, and returns the distinct local optima, with the best one first.
 

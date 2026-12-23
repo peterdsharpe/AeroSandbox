@@ -172,47 +172,6 @@ def test_bound_of_frozen_variable_by_other_variable():
     assert opti.check()["problems"] == []
 
 
-def test_check_repeated_equations():
-    """
-    Problem 55 of Hock and Schittkowski, "Test Examples for Nonlinear Programming Codes", 1981. It has 6 variables and
-    6 equations, but the sums of the first and last three are the same. The optimum is 19 / 3.
-    """
-    opti = asb.Opti()
-    x = opti.variable(init_guess=np.array([1, 2, 0, 0, 0, 2]), lower_bound=0)
-    opti.subject_to([x[0] <= 1, x[3] <= 1])
-    opti.subject_to(x[0] + 2 * x[1] + 5 * x[4] == 6)
-    opti.subject_to(
-        [
-            x[0] + x[1] + x[2] == 3,
-            x[3] + x[4] + x[5] == 2,
-            x[0] + x[3] == 1,
-            x[1] + x[4] == 2,
-            x[2] + x[5] == 2,
-        ]
-    )
-    opti.minimize(x[0] + 2 * x[1] + 4 * x[4] + np.exp(x[0] * x[3]))
-
-    # Success, but not at the optimum
-    assert opti.solve(verbose=False)(opti.f) > 19 / 3 + 0.1
-
-    ((kind, message),) = get_problems(opti)
-    assert kind == "repeated equations"
-    assert message.count(" == ") == 5
-    assert "5 * x[4] == 6" not in message
-
-
-def test_check_finds_no_repeated_equations_in_simulations():
-    """Problems with as many equations as variables are fine if no equation repeats another."""
-    opti = asb.Opti()
-    time = np.linspace(0, 10, 51)
-    x = opti.variable(init_guess=0, n_vars=51)
-    v = opti.derivative_of(x, time, derivative_init_guess=0)
-    opti.subject_to([x[0] == 1, v[0] == 0])
-    opti.constrain_derivative(-(x**3) * 1e6, v, time)
-    opti.minimize(x[-1] ** 2)
-    assert opti.check()["problems"] == []
-
-
 def test_check_finds_nothing_in_good_problems():
     ### With all types of constraints, and with parameters
     opti = asb.Opti()

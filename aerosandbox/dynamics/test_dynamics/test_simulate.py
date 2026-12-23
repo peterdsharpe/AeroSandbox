@@ -36,6 +36,21 @@ def test_simulate_does_not_step_over_a_pulse():
     assert simulated.u_e[-1] == pytest.approx(0.1, rel=1e-6)
 
 
+def test_simulate_angular_momentum():
+    """A spinning rotor makes a body precess: with unit inertias and rotor momentum h, q and r rotate at the rate h."""
+    time = np.linspace(0, 1, 11)
+    dyn = asb.DynamicsRigidBody3DBodyEuler(
+        mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1), q=0.1
+    )
+    dyn.hx_b = 5
+    simulated = dyn.simulate(time, lambda dyn: None)
+    assert simulated.hx_b == 5
+    assert simulated.q == pytest.approx(0.1 * np.cos(5 * time), abs=1e-6)
+    assert np.abs(simulated.r) == pytest.approx(
+        np.abs(0.1 * np.sin(5 * time)), abs=1e-6
+    )
+
+
 @pytest.mark.parametrize(
     "dynamics_class",
     [
@@ -111,6 +126,15 @@ def test_simulate_errors():
     )
     with pytest.raises(ValueError, match="increasing"):
         dyn.simulate([0, 1, 1], add_forces)
+    with pytest.raises(ValueError, match="`thrust` has 4 values, but `time` has 5"):
+        dyn.simulate(
+            np.linspace(0, 1, 5),
+            lambda dyn, thrust: dyn.add_force(Fx=thrust),
+            {"thrust": np.ones(4)},
+        )
+    thrust = opti.variable(init_guess=1)
+    with pytest.raises(TypeError, match="uses an optimization variable"):
+        dyn.simulate(np.linspace(0, 1, 5), lambda dyn: dyn.add_force(Fx=thrust))
     with (
         pytest.warns(RuntimeWarning),
         pytest.raises(ValueError, match="NaN or infinite values at time"),
