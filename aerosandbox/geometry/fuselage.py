@@ -405,6 +405,9 @@ class Fuselage(AeroSandboxObject):
         skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
         shape has straight lines between the cross-sections.
 
+        For cross-sections whose `shape` is not 1 or 2, the volume that this uses is more accurate than
+        that of `volume()`, which approximates the area of a superellipse. They differ by up to 0.6%.
+
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
 

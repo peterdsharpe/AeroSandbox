@@ -231,6 +231,66 @@ def test_swept_wing_with_dihedral_matches_closed_form():
     assert both.Ixx == pytest.approx(2 * (solid.Ixx + solid.mass * solid.y_cg**2))
 
 
+def test_tapered_wing_of_constant_thickness():
+    """
+    A tail cut from a 6 mm sheet, with a tapered chord, so that its airfoils differ. Its closed form is
+    that of a trapezoidal plate. (With splines through the 4 points of each airfoil, the mass was 7.4
+    times too high.) The corners of airfoils that differ in thickness do not connect exactly to each
+    other, so this is only accurate to 0.2%.
+    """
+
+    def sheet(thickness):
+        t = thickness / 2
+        return asb.Airfoil("sheet", np.array([[1, t], [0, t], [0, -t], [1, -t]]))
+
+    t, b, c0, c1 = 0.006, 0.3, 0.2, 0.1
+    wing = make_wing(
+        ([0, 0, 0], c0, 0, sheet(t / c0)), ([0, b, 0], c1, 0, sheet(t / c1))
+    )
+
+    ### Integrate over the span, by quadrature that is exact for polynomials (here, of degree 3)
+    eta, weights = np.polynomial.legendre.leggauss(4)
+    eta, weights = (eta + 1) / 2, weights / 2
+    chord, y = c0 + (c1 - c0) * eta, b * eta
+    dm = 30 * t * b * chord * weights
+    mass, x_cg, y_cg = sum(dm), sum(dm * chord / 2) / sum(dm), sum(dm * y) / sum(dm)
+    assert mass == pytest.approx(0.0081)
+    Sxx = sum(dm * chord**2 / 3) - mass * x_cg**2
+    Syy = sum(dm * y**2) - mass * y_cg**2
+    Sxy = sum(dm * y * chord / 2) - mass * x_cg * y_cg
+    expected = from_second_moments(
+        mass,
+        [x_cg, y_cg, 0],
+        np.array([[Sxx, Sxy, 0], [Sxy, Syy, 0], [0, 0, mass * t**2 / 12]]),
+    )
+    assert_close(wing.mass_properties(density=30), expected, rel=2e-3)
+
+    ### The skin: top and bottom, the front, and the back edge
+    area = 2 * b * (c0 + c1) / 2 + t * b + t * (b**2 + (c0 - c1) ** 2) ** 0.5
+    skin = wing.mass_properties(areal_density=1)
+    assert skin.mass == pytest.approx(area, rel=5e-3)
+
+
+@pytest.mark.parametrize("name", ["plate", "diamond", "stepped"])
+def test_airfoils_with_corners(name):
+    """
+    Lofts airfoils with corners to the same airfoil at half the thickness. The thickness is linear
+    along the span, so the volume is that at the mean thickness. (With splines, it was up to 18 times
+    too high.)
+    """
+    coordinates = {
+        "plate": [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01]],
+        "diamond": [[1, 0], [0.5, 0.03], [0, 0], [0.5, -0.03]],
+        "stepped": [[1, 0.01], [0.5, 0.01], [0.5, 0.06], [0.02, 0.06], [0, 0], [1, 0]],
+    }[name]
+    thick = asb.Airfoil(name, np.array(coordinates))
+    thin = asb.Airfoil(name, np.array(coordinates) * np.array([1, 0.5]))
+    wing = make_wing(([0, 0, 0], 1, 0, thick), ([0, 2, 0], 1, 0, thin))
+    assert wing.mass_properties(density=1).mass == pytest.approx(
+        2 * 0.75 * thick.area(), rel=2e-3
+    )
+
+
 def test_mass_agrees_with_volumes_and_areas():
     """
     `volume()` and `area()` are exact for wings without twist and with one airfoil, except for the
@@ -291,7 +351,7 @@ def test_wing_matches_random_points():
     wing = make_wing(([0, 0, 0], 1, 8, naca4412), ([0.4, 2, 0], 0.5, -4, naca0012))
 
     def outline(x_le, chord, twist, airfoil):
-        x, z = airfoil.repanel().coordinates.T * chord
+        x, z = airfoil.coordinates.T * chord
         c, s = np.cosd(twist), np.sind(twist)
         return np.stack([x_le + c * x + s * z, c * z - s * x], axis=1)
 

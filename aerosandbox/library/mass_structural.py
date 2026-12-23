@@ -24,7 +24,7 @@ material_densities = {  # [kg/m^3]
 
 # For a laminate, use its density times its thickness: 0.1 mm of glass laminate has 0.19 kg/m^2.
 material_areal_densities = {  # [kg/m^2], for one side
-    "Mylar film": 0.0154,  # The covering of human-powered aircraft [11]
+    "Mylar film": 0.0154,  # About 11 micrometers thick, on human-powered aircraft [11]
     "MonoKote film": 0.061,  # Heat-shrink covering film for model aircraft, 0.2 oz/ft^2 [12]
 }
 
@@ -42,6 +42,7 @@ Sources:
 [9] Wikipedia, "Acrylonitrile butadiene styrene".
 [10] Wikipedia, "Nylon 12".
 [11] Juan Cruz's correlation for the covering in `mass_hpa_wing()`, 0.0308 kg/m^2 for both sides.
+     The thickness is for a polyester film with 1390 kg/m^3.
 [12] The value that `mass_surface_balsa_monokote_cf()` uses. No data sheet was found for it.
 """
 

@@ -1,6 +1,6 @@
 from aerosandbox.common import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
-from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
 import aerosandbox.numpy as np
 from aerosandbox.numpy.determine_type import is_casadi_type
@@ -823,6 +823,9 @@ class Wing(AeroSandboxObject):
         chord and twist, with straight lines between the cross-sections, and without deflections of
         the control surfaces. If the wing is symmetric, both sides are included.
 
+        If the geometry contains optimization variables, two cross-sections at the same place (a step
+        in chord) give NaN. Compute the parts on both sides of the step as separate wings instead.
+
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
 
@@ -861,7 +864,7 @@ class Wing(AeroSandboxObject):
             for airfoil in airfoils
         ):
             # The points of different airfoils must correspond to each other
-            airfoils = [airfoil.repanel() for airfoil in airfoils]
+            airfoils = [_resample_airfoil(airfoil) for airfoil in airfoils]
 
         outlines = []
         for i, (xsec, airfoil) in enumerate(zip(self.xsecs, airfoils)):
@@ -1778,6 +1781,45 @@ class Wing(AeroSandboxObject):
         xg_local = np.cross(yg_local, zg_local)
 
         return xg_local, yg_local, zg_local
+
+
+def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:
+    """
+    Return an airfoil with a given number of points, cosine-spaced along each side.
+
+    Unlike `Airfoil.repanel()`, whose splines overshoot at corners, this keeps the edges between the
+    points straight. So it also works for airfoils with few points, such as a flat plate.
+
+    Parameters
+    ----------
+    airfoil : Airfoil
+        The airfoil to resample.
+    n_points_per_side : int
+        Number of points on each of the upper and lower surfaces.
+
+    Returns
+    -------
+    Airfoil
+        The resampled airfoil.
+    """
+    if isinstance(airfoil, KulfanAirfoil):  # Has no points, and may be symbolic
+        return airfoil.repanel(n_points_per_side=n_points_per_side)
+
+    sides = []
+    for side in [airfoil.upper_coordinates(), airfoil.lower_coordinates()]:
+        lengths = np.linalg.norm(np.diff(side, axis=0), axis=1)
+        distances = np.concatenate([[0], np.cumsum(lengths)])
+        new_distances = np.cosspace(0, distances[-1], n_points_per_side)
+        sides.append(
+            np.stack(
+                [np.interp(new_distances, distances, side[:, i]) for i in range(2)],
+                axis=1,
+            )
+        )
+    # Both sides contain the leading edge
+    return Airfoil(
+        name=airfoil.name, coordinates=np.concatenate([sides[0], sides[1][1:]])
+    )
 
 
 class WingXSec(AeroSandboxObject):
