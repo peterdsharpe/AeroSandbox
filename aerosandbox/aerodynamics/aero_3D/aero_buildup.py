@@ -10,6 +10,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynami
     jorgensen_eta,
     fuselage_base_drag_coefficient,
     fuselage_form_factor,
+    munk_apparent_mass_factor,
 )
 from aerosandbox.library.aerodynamics import transonic
 import aerosandbox.library.aerodynamics as aerolib
@@ -1296,6 +1297,9 @@ class AeroBuildup(ExplicitAnalysis):
         Moments are computed about `AeroBuildup.xyz_ref`, the moment reference point of this
         analysis.
 
+        The inviscid forces are from slender-body theory, corrected for the finite length of the
+        fuselage (Munk) and for the flow separation on its tail (Hopkins, NACA RM A51C14, 1951).
+
         Uses methods from Jorgensen, Leland Howard. "Prediction of Static Aerodynamic
         Characteristics for Slender Bodies Alone and with Lifting Surfaces to Very High Angles of
         Attack". NASA TR R-474. 1977.
@@ -1378,34 +1382,92 @@ class AeroBuildup(ExplicitAnalysis):
             for s in sect_directions
         ]
 
+        ### Find the part of the fuselage where the flow follows slender-body theory. Behind it, the flow separates from
+        # the contracting tail, so that the tail does not make the down-force that this theory predicts. From: Hopkins, "A
+        # Semiempirical Method for Calculating the Pitching Moment of Bodies of Revolution at Low Mach Numbers", NACA RM
+        # A51C14, 1951, Eq. 4. The station of the steepest contraction is replaced here by the mean station of the
+        # contraction, which is smooth. If the fuselage contracts only partly (an open base), the effect is in proportion.
+        contractions = [
+            np.maximum(area_a - area_b, 0)
+            for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
+        ]
+        expansions = [
+            np.maximum(area_b - area_a, 0)
+            for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
+        ]
+        sect_starts = [sum(sect_lengths[:i]) for i in range(len(sect_lengths))]
+        body_length = sum(sect_lengths)
+        contraction_station = sum(
+            contraction * (start + sect_length / 2)
+            for contraction, start, sect_length in zip(
+                contractions, sect_starts, sect_lengths
+            )
+        ) / (sum(contractions) + 1e-100)
+        attached_length = body_length - np.minimum(
+            sum(contractions) / (xsec_areas[0] + sum(expansions) + 1e-100), 1
+        ) * (body_length - (0.378 * body_length + 0.527 * contraction_station))
+        attached_fractions = [  # The part of each section that is ahead of this station
+            np.clip((attached_length - start) / (sect_length + 1e-100), 0, 1)
+            for start, sect_length in zip(sect_starts, sect_lengths)
+        ]
+
+        def value_at_end_of_attached_flow(xsec_values):
+            return xsec_values[0] + sum(
+                fraction * (b - a)
+                for fraction, a, b in zip(
+                    attached_fractions, xsec_values[:-1], xsec_values[1:]
+                )
+            )
+
+        ### Correction for the finite length of the fuselage
         rho_V_squared = op_point.atmosphere.density() * op_point.velocity**2
+        potential_flow_factor = rho_V_squared * munk_apparent_mass_factor(
+            # The fineness ratio of an ellipsoid of revolution with the same length and volume
+            (np.pi / 6 * length**3 / (fuselage.volume() + 1e-100)) ** 0.5
+        )
 
         sin_local_alpha_moment_direction = [
             np.cross(vel_direction_g, sect_direction, manual=True)
             for sect_direction in sect_directions
         ]
 
+        def area_times_direction(sect_directions, i):  # At each cross-section
+            neighbors = [sect_directions[0], *sect_directions, sect_directions[-1]]
+            return [
+                area * (before[i] + after[i]) / 2
+                for area, before, after in zip(
+                    xsec_areas, neighbors[:-1], neighbors[1:]
+                )
+            ]
+
         # Drela, Flight Vehicle Aerodynamics Eq. 6.77
         lift_force_at_nose = [
-            rho_V_squared * xsec_areas[-1] * sin_local_alpha_force_direction[-1][i]
+            potential_flow_factor
+            * value_at_end_of_attached_flow(
+                area_times_direction(sin_local_alpha_force_direction, i)
+            )
             for i in range(3)
         ]
 
         # Drela, Flight Vehicle Aerodynamics Eq. 6.78
         moment_at_nose_due_to_open_tail = [
             -1
-            * rho_V_squared
-            * sum(sect_lengths)
-            * xsec_areas[-1]
-            * sin_local_alpha_moment_direction[-1][i]
+            * potential_flow_factor
+            * attached_length
+            * value_at_end_of_attached_flow(
+                area_times_direction(sin_local_alpha_moment_direction, i)
+            )
             for i in range(3)
         ]
         moment_at_nose_due_to_shape = [
-            rho_V_squared
+            potential_flow_factor
             * sum(
-                area * moment_direction[i] * length
-                for area, moment_direction, length in zip(
-                    sect_areas, sin_local_alpha_moment_direction, sect_lengths
+                area * moment_direction[i] * sect_length * fraction
+                for area, moment_direction, sect_length, fraction in zip(
+                    sect_areas,
+                    sin_local_alpha_moment_direction,
+                    sect_lengths,
+                    attached_fractions,
                 )
             )
             for i in range(3)

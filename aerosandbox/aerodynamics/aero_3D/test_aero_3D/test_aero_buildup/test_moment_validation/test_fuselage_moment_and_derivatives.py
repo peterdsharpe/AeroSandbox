@@ -5,6 +5,13 @@ import pytest
 
 rtol = 0.10
 
+# The slope of the moment about the middle [m^3] of the fuselage from `make_fuselage()`, divided by the dynamic pressure, by
+# hand. The mean station of the contraction is at x = 0.8 + 0.2 / 3, so the flow separates at x_0 = 0.378 + 0.527 * 0.8667
+# = 0.8347 (Hopkins, NACA RM A51C14, Eq. 4). There, the area is 0.1341 m^2; the volume ahead of it is 0.1366 m^3. The
+# ellipsoid with the same length and volume has a fineness ratio of 1.91. Its apparent mass factor k2 - k1 is 0.46, from
+# the table in Munk, NACA Report 184 (0.316 at a fineness ratio of 1.5, and 0.493 at 2).
+moment_slope = 2 * 0.46 * (0.1366 - (0.8347 - 0.5) * 0.1341)
+
 
 def make_fuselage(alpha_geometric=0.0, beta_geometric=0.0) -> asb.Fuselage:
     x = [0, 0.2, 0.8, 1]
@@ -47,7 +54,7 @@ def test_derivatives_at_zero_geometric_angles(
             alpha=0,
             beta=0,
         ),
-        xyz_ref=np.array([0, 0, 0]),
+        xyz_ref=np.array([0.5, 0, 0]),
     )
 
     try:
@@ -63,10 +70,10 @@ def test_derivatives_at_zero_geometric_angles(
     assert aero["Cn"] == pytest.approx(0, abs=1e-3)
 
     assert aero["Cma"] == pytest.approx(
-        2 * fuselage.volume() / airplane.s_ref / airplane.c_ref, rel=rtol
+        moment_slope / airplane.s_ref / airplane.c_ref, rel=rtol
     )
     assert aero["Cnb"] == pytest.approx(
-        -2 * fuselage.volume() / airplane.s_ref / airplane.b_ref, rel=rtol
+        -moment_slope / airplane.s_ref / airplane.b_ref, rel=rtol
     )
 
 
@@ -89,7 +96,7 @@ def test_derivatives_at_constant_offset(
             alpha=-5.0,
             beta=-10.0,
         ),
-        xyz_ref=np.array([0, 0, 0]),
+        xyz_ref=0.5 * np.array(fuselage.xsecs[-1].xyz_c),
     )
 
     try:
@@ -105,10 +112,10 @@ def test_derivatives_at_constant_offset(
     # assert aero["Cn"] == pytest.approx(0, abs=1e-3)
 
     assert aero["Cma"] == pytest.approx(
-        2 * fuselage.volume() / airplane.s_ref / airplane.c_ref, rel=rtol
+        moment_slope / airplane.s_ref / airplane.c_ref, rel=rtol
     )
     assert aero["Cnb"] == pytest.approx(
-        -2 * fuselage.volume() / airplane.s_ref / airplane.b_ref, rel=rtol
+        -moment_slope / airplane.s_ref / airplane.b_ref, rel=rtol
     )
 
 
@@ -131,7 +138,7 @@ def test_derivatives_at_incidence(
             alpha=5.0,
             beta=5.0,
         ),
-        xyz_ref=np.array([0, 0, 0]),
+        xyz_ref=np.array([0.5, 0, 0]),
     )
 
     try:
@@ -144,19 +151,19 @@ def test_derivatives_at_incidence(
         print(f"{key.rjust(10)}: {aero[key]:20.4f}")
 
     assert aero["Cm"] == pytest.approx(
-        2 * fuselage.volume() / airplane.s_ref / airplane.c_ref * np.radians(5),
+        moment_slope / airplane.s_ref / airplane.c_ref * np.radians(5),
         rel=rtol,
     )
     assert aero["Cn"] == pytest.approx(
-        -2 * fuselage.volume() / airplane.s_ref / airplane.b_ref * np.radians(5),
+        -moment_slope / airplane.s_ref / airplane.b_ref * np.radians(5),
         rel=rtol,
     )
 
     assert aero["Cma"] == pytest.approx(
-        2 * fuselage.volume() / airplane.s_ref / airplane.c_ref, rel=rtol
+        moment_slope / airplane.s_ref / airplane.c_ref, rel=rtol
     )
     assert aero["Cnb"] == pytest.approx(
-        -2 * fuselage.volume() / airplane.s_ref / airplane.b_ref, rel=rtol
+        -moment_slope / airplane.s_ref / airplane.b_ref, rel=rtol
     )
 
 
@@ -304,6 +311,36 @@ def test_fuselage_with_base_drag(
     #     -2 * fuselage.volume() / airplane.s_ref / airplane.b_ref,
     #     rel=0.5 # this is not-strictly-speaking exact, hence the large tolerance
     # )
+
+
+def test_against_measured_body_of_revolution():
+    """
+    Compares the moment on a body of revolution with a fineness ratio of 12.5 with a measurement: model 1 in Hopkins,
+    NACA RM A51C14, 1951, Fig. 6(a). AeroBuildup is up to 17% low. With slender-body theory alone, it was 49% to 75% high.
+    """
+    length = 3.454
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(
+                xyz_c=[x * length, 0, 0],
+                radius=length / 25 * (4 * x * (1 - x)) ** 0.75,
+            )
+            for x in np.cosspace(0, 1, 41)
+        ]
+    )
+    volume = fuselage.volume()
+    airplane = asb.Airplane(
+        fuselages=[fuselage],
+        s_ref=volume ** (2 / 3),
+        c_ref=volume ** (1 / 3),
+        b_ref=1,
+        xyz_ref=[0.434 * length, 0, 0],
+    )
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=60, alpha=np.array([4, 8, 12]))
+    ).run()
+
+    assert aero["Cm"] == pytest.approx(np.array([0.09, 0.163, 0.21]), rel=0.2)
 
 
 if __name__ == "__main__":
