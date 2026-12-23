@@ -1,0 +1,168 @@
+"""What is the fastest way to climb to a given altitude?
+
+Finds the angle of attack over time that takes a light business jet from sea level to 10 km in the
+least time. The whole flight is one optimization problem (direct collocation): the state at every
+time step is a variable, and `asb.DynamicsPointMass2DSpeedGamma` ties the steps together with the
+equations of motion. Assumptions: full thrust, constant mass, no wind, a parabolic drag polar and
+round numbers for the aircraft. Not covered: takeoff, fuel burn, and the rotation of the airplane.
+"""
+
+from scipy.integrate import solve_ivp
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+##### Inputs: round numbers for a light business jet. Replace them with your own.
+mass = 6000.0  # kg
+g = 9.81  # m/s^2
+wing_area = 27.0  # m^2
+aspect_ratio = 9.5
+oswald_efficiency = 0.80
+CD0 = 0.022  # drag coefficient at zero lift
+CL_per_degree = 0.09  # lift slope of the whole airplane, 1/deg
+alpha_zero_lift = -2.0  # deg
+thrust_sea_level = 20e3  # N, both engines, in flight (less than the static rating)
+thrust_exponent = 0.7  # thrust falls as (air density / sea-level density) ** 0.7
+
+altitude_final = 10e3  # m
+speed_initial = 80.0  # m/s, just after takeoff
+mach_final = (
+    0.6  # at least; without it, the jet trades all its speed for height at the end
+)
+mach_limit = 0.72
+load_factor_limits = (0.0, 2.5)  # lift divided by weight
+alpha_limits = (-2.0, 10.0)  # deg, below stall
+
+density_sea_level = asb.Atmosphere(altitude=0).density()
+
+
+def aerodynamics_and_thrust(altitude, speed, alpha):
+    """Return lift, drag and thrust in newtons, for numbers and for optimization variables."""
+    density = asb.Atmosphere(altitude=altitude).density()
+    CL = CL_per_degree * (alpha - alpha_zero_lift)
+    CD = CD0 + CL**2 / (np.pi * oswald_efficiency * aspect_ratio)
+    qS = 0.5 * density * speed**2 * wing_area
+    thrust = thrust_sea_level * (density / density_sea_level) ** thrust_exponent
+    return qS * CL, qS * CD, thrust
+
+
+def fastest_climb(N):
+    """Solve the climb with N points in time. Return the time points, trajectory and Mach number."""
+    opti = asb.Opti()
+    time_final = opti.variable(init_guess=600, lower_bound=60, upper_bound=3000)  # s
+    time = np.linspace(0, time_final, N)
+
+    dyn = asb.DynamicsPointMass2DSpeedGamma(
+        mass_props=asb.MassProperties(mass=mass),
+        x_e=opti.variable(init_guess=np.linspace(0, 80e3, N)),  # m, distance flown
+        z_e=opti.variable(init_guess=np.linspace(0, -altitude_final, N)),  # m, down
+        speed=opti.variable(init_guess=150, n_vars=N, lower_bound=40, upper_bound=300),
+        gamma=opti.variable(
+            init_guess=0.1, n_vars=N, lower_bound=-1, upper_bound=1
+        ),  # rad
+        alpha=opti.variable(
+            init_guess=2,
+            n_vars=N,
+            lower_bound=alpha_limits[0],
+            upper_bound=alpha_limits[1],
+        ),
+    )
+    lift, drag, thrust = aerodynamics_and_thrust(dyn.altitude, dyn.speed, dyn.alpha)
+    dyn.add_force(Fx=-drag, Fz=-lift, axes="wind")  # wind axes: x forward, z down
+    dyn.add_force(Fx=thrust, axes="body")
+    dyn.add_gravity_force(g=g)
+    dyn.constrain_derivatives(opti, time)
+
+    mach = dyn.speed / asb.Atmosphere(altitude=dyn.altitude).speed_of_sound()
+    load_factor = lift / (mass * g)
+    opti.subject_to(
+        [
+            dyn.x_e[0] == 0,
+            dyn.altitude[0] == 0,
+            dyn.speed[0] == speed_initial,
+            dyn.gamma[0] == 0,
+            dyn.altitude[-1] / altitude_final == 1,
+            dyn.gamma[-1] == 0,  # arrive in level flight
+            mach[-1] >= mach_final,
+            dyn.altitude / altitude_final >= 0,
+            mach <= mach_limit,
+            load_factor >= load_factor_limits[0],
+            load_factor <= load_factor_limits[1],
+        ]
+    )
+    opti.minimize(time_final)
+    sol = opti.solve(verbose=False)
+    return sol(time), sol(dyn), sol(mach)
+
+
+##### Check: fly the optimal angle of attack with an independent, adaptive integrator (SciPy).
+# The equations of motion are written out here, so this also checks the setup of the problem.
+def fly(time, alpha_schedule, initial_state):
+    def state_derivatives(t, state):
+        _, altitude, speed, gamma = state
+        alpha = np.interp(t, time, alpha_schedule)
+        lift, drag, thrust = aerodynamics_and_thrust(altitude, speed, alpha)
+        a = np.radians(alpha)
+        return [
+            speed * np.cos(gamma),
+            speed * np.sin(gamma),
+            (thrust * np.cos(a) - drag) / mass - g * np.sin(gamma),
+            (thrust * np.sin(a) + lift) / (mass * speed) - g * np.cos(gamma) / speed,
+        ]
+
+    return solve_ivp(
+        state_derivatives,
+        (0, time[-1]),
+        initial_state,
+        rtol=1e-8,
+        atol=1e-8,
+        max_step=5,
+    )
+
+
+# A finer mesh costs more but follows the true motion more closely. When the climb time stops
+# changing and the simulated altitude meets the target, the mesh is fine enough.
+print(
+    "Points  Climb time [s]  Simulated final altitude [m]  Simulated final speed [m/s]"
+)
+for N in (30, 60, 120):
+    time, dyn, mach = fastest_climb(N)
+    flight = fly(time, dyn.alpha, [0, 0, speed_initial, 0])
+    print(f"{N:6d}{time[-1]:16.2f}{flight.y[1, -1]:30.1f}{flight.y[2, -1]:29.2f}")
+
+climb_time = time[-1]
+simulated_altitude, simulated_speed = flight.y[1, -1], flight.y[2, -1]
+print(f"\nFastest climb to {altitude_final / 1e3:.0f} km: {climb_time:.0f} s")
+print(
+    f"Ground distance: {dyn.x_e[-1] / 1e3:.0f} km; final speed {dyn.speed[-1]:.1f} m/s"
+)
+print(
+    "\nTime [s]  Altitude [m]  Speed [m/s]  Mach  Climb angle [deg]  Angle of attack [deg]"
+)
+for t in np.arange(60, climb_time, 60):
+    h, V, M, gamma, alpha = (
+        np.interp(t, time, x)
+        for x in (dyn.altitude, dyn.speed, mach, dyn.gamma, dyn.alpha)
+    )
+    print(f"{t:8.0f}{h:14.0f}{V:13.1f}{M:6.2f}{np.degrees(gamma):19.1f}{alpha:23.2f}")
+print(
+    f"\nCheck: the simulated flight ends at {simulated_altitude:.1f} m "
+    f"({simulated_altitude - altitude_final:+.1f} m from the target) and at "
+    f"{simulated_speed:.2f} m/s ({simulated_speed - dyn.speed[-1]:+.2f} m/s)."
+)
+
+if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(7, 7))
+    axes[0].plot(time, dyn.altitude / 1e3, label="Optimization")
+    axes[0].plot(flight.t, flight.y[1] / 1e3, "--", label="Simulation")
+    axes[0].set_ylabel("Altitude [km]")
+    axes[0].legend()
+    axes[1].plot(time, dyn.speed)
+    axes[1].set_ylabel("Speed [m/s]")
+    axes[2].plot(time, dyn.alpha)
+    axes[2].set_ylabel("Angle of attack [deg]")
+    axes[2].set_xlabel("Time [s]")
+    fig.tight_layout()
+    plt.show()
