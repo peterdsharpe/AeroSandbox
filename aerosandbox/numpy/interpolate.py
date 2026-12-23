@@ -11,7 +11,12 @@ from aerosandbox.numpy.array import array, zeros_like
 from aerosandbox.numpy.arithmetic_dyadic import mod as _mod
 from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.logicals import all, any, logical_or
-from aerosandbox.numpy.typing import Vectorizable, ArrayLike, ConcreteVector, ConcreteArray
+from aerosandbox.numpy.typing import (
+    Vectorizable,
+    ArrayLike,
+    ConcreteVector,
+    ConcreteArray,
+)
 from typing import Literal, Sequence
 from scipy import interpolate as _interpolate
 
@@ -334,6 +339,12 @@ def interpn(
                 return _onp.array(fi, dtype=float).reshape(-1)
 
         return fi
+
+    elif method == "nearest":
+        raise TypeError(
+            "The 'nearest' method is not differentiable, so it does not support CasADi types. "
+            "Use 'bspline' or 'linear' instead."
+        )
 
     else:
         raise ValueError(
