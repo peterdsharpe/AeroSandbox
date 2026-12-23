@@ -81,10 +81,52 @@ def test_control_surface_aileron_produces_roll():
         ],
         alpha=0,
     )
-    assert abs(aero["Cl"]) > 0.01  # Nonzero rolling moment.
+    # The right aileron deflects down and the left one up, which rolls the airplane to the left.
+    assert aero["Cl"] < -0.01
     assert aero["CL"] == pytest.approx(
         0, abs=1e-9
     )  # Net lift cancels between the two sides.
+
+
+@pytest.mark.parametrize(
+    "symmetric, section, key, avl_value",
+    [
+        (True, 0, "CL", 0.13826),  # Inboard flap
+        (True, 0, "Cm", -0.16529),
+        (False, 1, "Cl", -0.02753),  # Outboard aileron
+    ],
+)
+def test_control_surface_matches_avl(symmetric, section, key, avl_value):
+    """
+    Compare with AVL 3.40 on the same lattice (8 x 20 uniform panels per side, CLAF = 1), for a
+    tapered wing with 30 degrees of sweep, and a hinge line that falls inside a panel.
+    """
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=[y * onp.tan(onp.radians(30)) + (1 - chord) / 4, y, 0],
+            chord=chord,
+            airfoil=asb.Airfoil("naca0006"),
+        )
+        for y, chord in [(0, 1), (2, 0.75), (4, 0.5)]
+    ]
+    xsecs[section].control_surfaces = [
+        asb.ControlSurface(symmetric=symmetric, hinge_point=0.72, deflection=5)
+    ]
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            xyz_ref=[0.25, 0, 0],
+            wings=[asb.Wing(symmetric=True, xsecs=xsecs)],
+            s_ref=6,
+            c_ref=0.75,
+            b_ref=8,
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        spanwise_resolution=10,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=8,
+        chordwise_spacing_function=np.linspace,
+    ).run()
+    assert aero[key] == pytest.approx(avl_value, rel=0.02)
 
 
 def test_control_surface_deflection_is_differentiable():

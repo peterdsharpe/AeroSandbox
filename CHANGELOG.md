@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changes numeric output:** `VortexLatticeMethod` now models control surface deflections, which it used to ignore ([#134](https://github.com/peterdsharpe/AeroSandbox/issues/134)). They act as in AVL: a deflection tilts the normal vectors of the panels on the control surface about the hinge line.
 - **Changes numeric output:** `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
 - `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
 - AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
