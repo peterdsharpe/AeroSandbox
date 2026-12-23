@@ -338,7 +338,9 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             steady_freestream_velocity
         )
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(vortex_centers)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
+            )
         )
 
         freestream_velocities = np.add(
@@ -750,7 +752,9 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         )
 
         rotation_freestream_velocities = np.array(
-            self.op_point.compute_rotation_velocity_geometry_axes(points)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(points, -wide(np.array(self.xyz_ref)))
+            )
         )
 
         freestream_velocities = np.add(

@@ -743,19 +743,14 @@ class LiftingLine(ExplicitAnalysis):
             steady_freestream_velocity
         )
 
-        steady_freestream_velocities = np.tile(
-            wide(steady_freestream_velocity), reps=(self.n_panels, 1)
-        )
-        steady_freestream_directions = np.tile(
-            wide(steady_freestream_direction), reps=(self.n_panels, 1)
-        )
-
         rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(points=vortex_centers)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(vortex_centers, -wide(np.array(self.xyz_ref)))
+            )
         )
 
-        freestream_velocities = (
-            steady_freestream_velocities + rotation_freestream_velocities
+        freestream_velocities = np.add(
+            wide(steady_freestream_velocity), rotation_freestream_velocities
         )
         # Nx3, represents the freestream velocity at each panel collocation point (c)
 
@@ -767,21 +762,29 @@ class LiftingLine(ExplicitAnalysis):
         self.freestream_velocities = freestream_velocities
 
         ##### Compute the linearization quantities (CL0 and CLa) of each airfoil section
+        freestream_velocity_magnitudes = np.linalg.norm(freestream_velocities, axis=1)
+        freestream_directions = freestream_velocities / tall(
+            freestream_velocity_magnitudes
+        )
+
         alpha_geometrics = 90 - np.arccosd(
-            np.sum(steady_freestream_directions * normal_directions, axis=1)
+            np.sum(freestream_directions * normal_directions, axis=1)
         )
 
-        cos_sweeps = np.sum(
-            steady_freestream_directions * -local_forward_direction, axis=1
-        )
+        cos_sweeps = np.sum(freestream_directions * -local_forward_direction, axis=1)
 
-        machs = self.op_point.mach() * cos_sweeps
+        velocity_magnitude_perpendiculars = freestream_velocity_magnitudes * cos_sweeps
+
+        machs = (
+            velocity_magnitude_perpendiculars
+            / self.op_point.atmosphere.speed_of_sound()
+        )
 
         Res = (
-            self.op_point.velocity
+            velocity_magnitude_perpendiculars
             * chords
             / self.op_point.atmosphere.kinematic_viscosity()
-        ) * cos_sweeps
+        )
 
         # ### Do a central finite-difference in alpha to obtain CL0 and CLa quantities
         # finite_difference_alpha_amount = 1  # degree
@@ -862,7 +865,7 @@ class LiftingLine(ExplicitAnalysis):
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
-        alpha_influence_matrix = AIC / self.op_point.velocity
+        alpha_influence_matrix = AIC / tall(freestream_velocity_magnitudes)
         # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [radians]
 
         ##### Calculate Vortex Strengths
@@ -872,11 +875,9 @@ class LiftingLine(ExplicitAnalysis):
             )
 
         V_freestream_cross_li = np.cross(
-            steady_freestream_velocities, self.vortex_bound_leg, axis=1
+            freestream_velocities, self.vortex_bound_leg, axis=1
         )
         V_freestream_cross_li_magnitudes = np.linalg.norm(V_freestream_cross_li, axis=1)
-
-        velocity_magnitude_perpendiculars = self.op_point.velocity * cos_sweeps
 
         A = alpha_influence_matrix * np.tile(wide(CLas), (self.n_panels, 1)) - np.diag(
             2
@@ -1072,7 +1073,9 @@ class LiftingLine(ExplicitAnalysis):
         )
 
         rotation_freestream_velocities = np.array(
-            self.op_point.compute_rotation_velocity_geometry_axes(points)
+            self.op_point.compute_rotation_velocity_geometry_axes(
+                np.add(points, -wide(np.array(self.xyz_ref)))
+            )
         )
 
         freestream_velocities = np.add(
