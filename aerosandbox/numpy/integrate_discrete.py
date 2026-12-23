@@ -23,6 +23,7 @@ def integrate_discrete_intervals(
         "forward_simpson",
         "backward_simpson",
         "cubic",
+        "hermite_simpson",
         # Aliases for forward_euler
         "forward",
         "euler_forward",
@@ -82,10 +83,27 @@ def integrate_discrete_intervals(
         - "forward_simpson"
         - "backward_simpson"
         - "cubic"
+        - "hermite_simpson"
 
         Note that some methods, like "cubic", approximate each segment interval by
         looking beyond just the interval itself (i.e., f(a) and f(b)), and so are
         not possible near the endpoints of the array.
+
+        "hermite_simpson" takes the points in groups of three, (x[0], x[1], x[2]),
+        (x[2], x[3], x[4]), etc., and integrates the parabola through each group, so
+        it needs an odd number of points (at least 3) but no special treatment of the
+        endpoints. As a collocation method (see `Opti.constrain_derivative()`), it is
+        the separated form of Hermite-Simpson collocation, which is fourth-order
+        accurate; "simpson" and "cubic" are not, because of their endpoints.
+
+        The fourth order needs the middle point of each group to be at its center, or
+        nearly so, as on evenly spaced grids; otherwise, it drops to second order.
+        Avoid grids where one half of a group is more than twice as wide as the other,
+        such as `np.cosspace()`: there, one of the three points gets a negative weight,
+        so that an optimizer can exploit an objective that is integrated this way.
+
+        Citation: M. Kelly, "An Introduction to Trajectory Optimization: How to Do Your
+        Own Direct Collocation", SIAM Review 59(4), 2017, Section 4.
     method_endpoints : {"lower_order", "ignore", "periodic"}, optional
         The integration method to use at the endpoints, for those higher-order
         methods that require handling. Options are:
@@ -93,7 +111,9 @@ def integrate_discrete_intervals(
         - "lower_order" (default)
         - "ignore" (i.e., return the integral of the interior points only - note
           that this may result in a different number of integrals than segments!)
-        - "periodic"
+        - "periodic" (i.e., the function repeats itself, and the last point is the
+          first point of the next period: f[-1] == f[0], and the period is
+          x[-1] - x[0])
 
     Returns
     -------
@@ -114,6 +134,13 @@ def integrate_discrete_intervals(
     dx = x[1:] - x[:-1]
 
     method = str(method).lower().replace(" ", "_")
+
+    if (
+        method in ["cubic", "cubic_spline"]
+        and method_endpoints == "lower_order"
+        and length(f) == 2  # Neither a cubic nor a parabola fits two points.
+    ):
+        method = "trapezoidal"
 
     # Implement integration methods
     if method in ["forward_euler", "forward", "euler_forward", "left", "left_riemann"]:
@@ -231,6 +258,31 @@ def integrate_discrete_intervals(
         degree = 3
         remaining_endpoint_intervals = (1, 1)
 
+    elif method == "hermite_simpson":
+        N = length(f)
+        if N < 3 or N % 2 == 0:
+            raise ValueError(
+                f"The 'hermite_simpson' method takes the points in groups of three that share their end points, "
+                f"so it needs an odd number of points (at least 3); you gave {N}."
+            )
+
+        # The first half of each group is an interval of "forward_simpson"; the second half, of "backward_simpson".
+        first_halves, second_halves = (
+            integrate_discrete_intervals(
+                f=f,
+                x=x,
+                multiply_by_dx=False,
+                method=half_method,
+                method_endpoints="ignore",
+            )[::2]
+            for half_method in ("forward_simpson", "backward_simpson")
+        )
+        interleaved_order = _onp.arange(N - 1).reshape(2, -1).T.flatten()
+        avg_f = concatenate((first_halves, second_halves))[interleaved_order]
+
+        degree = 2
+        remaining_endpoint_intervals = (0, 0)
+
     else:
         raise ValueError(f"Invalid method '{method}'.")
 
@@ -306,7 +358,33 @@ def integrate_discrete_intervals(
             dx = dx[: -remaining_endpoint_intervals[1]]
 
     elif method_endpoints == "periodic":
-        raise NotImplementedError("Periodic integration is not yet implemented.")
+        if isinstance(f, _onp.ndarray) and not _onp.isclose(
+            f[0], f[-1], rtol=0, atol=1e-6 * _onp.max(_onp.abs(f))
+        ):
+            raise ValueError(
+                "With `method_endpoints='periodic'`, the last point must be the first point of the next period, so "
+                f"`f[-1]` must equal `f[0]`; you gave {f[-1]} and {f[0]}."
+            )
+
+        n_left, n_right = remaining_endpoint_intervals
+        if n_left != 0 or n_right != 0:
+            # Continue the data by one point from the neighboring periods, on each side that needs it.
+            period = x[-1:] - x[:1]
+            f_parts, x_parts = [f], [x]
+            if n_left != 0:
+                f_parts.insert(0, f[-2:-1])
+                x_parts.insert(0, x[-2:-1] - period)
+            if n_right != 0:
+                f_parts.append(f[1:2])
+                x_parts.append(x[1:2] + period)
+
+            avg_f = integrate_discrete_intervals(
+                f=concatenate(f_parts),
+                x=concatenate(x_parts),
+                multiply_by_dx=False,
+                method=method,
+                method_endpoints="ignore",
+            )
 
     else:
         raise ValueError(
@@ -422,6 +500,12 @@ def integrate_discrete_squared_curvature(
         x = _onp.arange(length(f))
     else:
         x = asarray(x)
+
+    if length(f) < 3:
+        raise ValueError("The curvature is only defined for 3 or more points.")
+
+    if method in ["cubic", "cubic_spline"] and length(f) == 3:
+        method = "simpson"  # The only parabola through three points
 
     if method in ["cubic", "cubic_spline"]:
         x1 = x[:-3]

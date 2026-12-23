@@ -21,5 +21,16 @@ def test_norm_2D():
     assert np.all(np.linalg.norm(cas_a, axis=1) == np.linalg.norm(a, axis=1))
 
 
+def test_det_in_optimization():
+    """The determinant of an optimization variable used to be impossible to evaluate."""
+    import aerosandbox as asb
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize((np.linalg.det(np.array([[x, 1], [1, x]])) - 3) ** 2)
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx(2)
+
+
 if __name__ == "__main__":
     pytest.main()

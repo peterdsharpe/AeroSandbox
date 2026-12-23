@@ -7,10 +7,28 @@ CasADi backends.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.array import _to_casadi
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
+from aerosandbox.numpy.logicals import any
 from aerosandbox.numpy.typing import Vectorizable, Array
 
 
+def _spaced_between(
+    start: Vectorizable, stop: Vectorizable, fractions: _onp.ndarray
+) -> _cas.MX | _cas.SX | _cas.DM:
+    """Return CasADi points between ``start`` and ``stop``, where the fractions are 0 and 1.
+
+    As in NumPy, scalar ends give a vector, and vector ends give a matrix with one row
+    for each fraction.
+    """
+    start, stop = _to_casadi(start), _to_casadi(stop)
+    if start.shape != stop.shape:  # One of them is a scalar.
+        start, stop = start + 0 * stop, stop + 0 * start
+    fractions = _cas.DM(fractions)
+    return (1 - fractions) @ start.T + fractions @ stop.T
+
+
+@_accepts_numpy_arguments(_onp.linspace)
 def linspace(
     start: Vectorizable = 0.0,
     stop: Vectorizable = 1.0,
@@ -39,7 +57,7 @@ def linspace(
     if not is_casadi_type([start, stop, num], recursive=True):
         return _onp.linspace(start, stop, num)
     else:
-        return _cas.linspace(start, stop, num)
+        return _spaced_between(start, stop, _onp.linspace(0, 1, num))
 
 
 def cosspace(
@@ -71,9 +89,12 @@ def cosspace(
     .. [1] Chebyshev nodes: https://en.wikipedia.org/wiki/Chebyshev_nodes
     .. [2] Explanation video: https://youtu.be/VSvsVgGbN7I
     """
+    if is_casadi_type([start, stop], recursive=True):
+        return _spaced_between(start, stop, cosspace(0, 1, num))
+
     mean = (stop + start) / 2
     amp = (stop - start) / 2
-    ones = 0 * start + 1
+    ones = 0 * mean + 1
     spaced_array = mean + amp * _onp.cos(linspace(_onp.pi * ones, 0 * ones, num))
 
     # Fix the endpoints, which might not be exactly right due to floating-point error.
@@ -115,9 +136,12 @@ def sinspace(
     ----------
     .. [1] Explanation video: https://youtu.be/VSvsVgGbN7I
     """
+    if is_casadi_type([start, stop], recursive=True):
+        return _spaced_between(start, stop, sinspace(0, 1, num, reverse_spacing))
+
     if reverse_spacing:
         return sinspace(stop, start, num)[::-1]
-    ones = 0 * start + 1
+    ones = 0 * (stop - start) + 1
     spaced_array = start + (stop - start) * (
         1 - _onp.cos(linspace(0 * ones, _onp.pi / 2 * ones, num))
     )
@@ -128,6 +152,7 @@ def sinspace(
     return spaced_array
 
 
+@_accepts_numpy_arguments(_onp.logspace)
 def logspace(
     start: Vectorizable = 0.0,
     stop: Vectorizable = 1.0,
@@ -162,6 +187,7 @@ def logspace(
         return 10 ** linspace(start, stop, num)
 
 
+@_accepts_numpy_arguments(_onp.geomspace)
 def geomspace(
     start: Vectorizable = 1.0,
     stop: Vectorizable = 10.0,
@@ -198,12 +224,13 @@ def geomspace(
     if not is_casadi_type([start, stop, num], recursive=True):
         return _onp.geomspace(start, stop, num)
     else:
-        if start <= 0 or stop <= 0:
+        if any(start <= 0) or any(stop <= 0):  # (Not known yet for symbolic values)
             raise ValueError("Both start and stop must be positive!")
+        start, stop = _to_casadi(start), _to_casadi(stop)
         spaced_array = 10 ** linspace(_cas.log10(start), _cas.log10(stop), num)
 
         # Fix the endpoints, which might not be exactly right due to floating-point error.
-        spaced_array[0] = start
-        spaced_array[-1] = stop
+        spaced_array[0, :] = start.T
+        spaced_array[-1, :] = stop.T
 
         return spaced_array

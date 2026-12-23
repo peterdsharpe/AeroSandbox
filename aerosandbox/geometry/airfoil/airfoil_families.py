@@ -7,6 +7,11 @@ from typing import Literal
 _default_n_points_per_side = 200
 
 
+def _simplify_name(name: str) -> str:
+    """Make "NACA 2412", "naca-2412" and "naca2412" the same name."""
+    return re.sub(r"[\s_-]", "", name.lower())
+
+
 def get_NACA_coordinates(
     name: str | None = None,
     n_points_per_side: int = _default_n_points_per_side,
@@ -54,7 +59,7 @@ def get_NACA_coordinates(
                 "Cannot specify both `name` and (`max_camber`, `camber_loc`, `thickness`) parameters - must be one or the other."
             )
 
-        name = name.lower().strip()
+        name = _simplify_name(name)
 
         if "naca" not in name:
             raise ValueError("Not a NACA airfoil - name must start with 'naca'!")
@@ -645,7 +650,8 @@ def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
 
     coordinates = np.array(raw_coordinates)
 
-    if coordinates[0].sum() == len(coordinates) - 1:  # Lednicer: starts with the point counts
+    # Lednicer's format starts with the number of points on each surface
+    if coordinates[0].sum() == len(coordinates) - 1:
         upper, lower = np.split(coordinates[1:], [int(coordinates[0, 0])])
         return np.concatenate([upper[::-1], lower[1:]])  # Both have the leading edge
 
@@ -704,7 +710,8 @@ def get_UIUC_coordinates(name: str = "dae11") -> np.ndarray:
     Parameters
     ----------
     name : str
-        Name of the airfoil to retrieve from the UIUC database.
+        Name of the airfoil to retrieve from the UIUC database. If there is no exact match,
+        this ignores case, spaces, hyphens and underscores: "Clark Y" gives "clarky".
 
     Returns
     -------
@@ -715,19 +722,24 @@ def get_UIUC_coordinates(name: str = "dae11") -> np.ndarray:
 
     airfoil_database_root = _asb_root / "geometry" / "airfoil" / "airfoil_database"
 
-    try:
-        with open(airfoil_database_root / name) as f:
-            raw_text = f.readlines()
-    except FileNotFoundError:
-        try:
-            with open(airfoil_database_root / f"{name}.dat") as f:
-                raw_text = f.readlines()
-        except FileNotFoundError as e:
-            raise FileNotFoundError(
-                f"Neither '{name}' nor '{name}.dat' were found in the UIUC airfoil database."
-            ) from e
+    paths = [airfoil_database_root / name, airfoil_database_root / f"{name}.dat"]
+    path = next((path for path in paths if path.is_file()), None)
 
-    return get_coordinates_from_raw_dat(raw_text)
+    if path is None:
+        similar = [
+            path
+            for path in sorted(airfoil_database_root.glob("*.dat"))
+            if _simplify_name(path.stem) == _simplify_name(name)
+        ]
+        if not similar:
+            raise FileNotFoundError(
+                f"No airfoil named '{name}' was found in the UIUC airfoil database."
+            )
+        # If several match, prefer the one that differs only in case.
+        path = min(similar, key=lambda path: path.stem.lower() != name.lower())
+
+    with open(path) as f:
+        return get_coordinates_from_raw_dat(f.readlines())
 
 
 if __name__ == "__main__":

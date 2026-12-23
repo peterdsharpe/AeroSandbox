@@ -49,6 +49,23 @@ def test_interpolated_model_at_vector():
 #     interpolated_model.plot()
 
 
+def test_spline_is_fitted_only_once():
+    """The spline of a table must not be fitted again at every call."""
+    from aerosandbox.numpy.interpolate import _get_interpolator
+
+    x = np.linspace(0, 1.2345, 6)
+    data = np.outer(x, np.cos(x))
+    model = InterpolatedModel({"a": x, "b": x}, data)
+    first = model({"a": 0.3, "b": 0.4})
+    n_fitted = _get_interpolator.cache_info().misses
+    assert model({"a": 0.3, "b": 0.4}) == first
+    assert _get_interpolator.cache_info().misses == n_fitted
+
+    ### Other data must not reuse it.
+    other = InterpolatedModel({"a": x, "b": x}, 2 * data)
+    assert other({"a": 0.3, "b": 0.4}) == pytest.approx(2 * first)
+
+
 if __name__ == "__main__":
     test_interpolated_model_at_scalar()
     test_interpolated_model_at_vector()
