@@ -31,7 +31,9 @@ reserve = 0.25  # part of the battery kept for climb, wind and landing
 ### Inputs: components
 diameters = range(9, 14)  # inches; ground clearance sets the largest
 pitches = range(5, 11)  # inches per turn; steeper blades stall at takeoff
-max_blade_cl = 1.2  # in climb, to stay clear of blade stall (assumption)
+# Largest lift coefficient on the blades, to stay clear of blade stall (assumption). This
+# limit decides the answer here: without it, a smaller and steeper 9 x 10 propeller wins.
+max_blade_cl = 1.2
 motors = {  # Kv [rpm/V], resistance [ohm], no-load current [A], max. current [A], mass [kg]
     "A": (1250, 0.070, 1.2, 30, 0.072),
     "B": (900, 0.050, 1.0, 35, 0.110),
@@ -40,12 +42,13 @@ motors = {  # Kv [rpm/V], resistance [ohm], no-load current [A], max. current [A
     "E": (380, 0.100, 0.6, 30, 0.200),
 }
 cell_voltage = 3.6  # lithium-polymer cell, average under load [V]
-cell_voltage_low = 3.4  # nearly empty, under climb load [V]
+cell_voltage_low = 3.4  # nearly empty, under load [V]
+battery_specific_energy = 168  # of the whole pack [Wh/kg] (assumption)
 esc_efficiency = 0.95  # electronic speed controller (assumption)
+max_mass_share = 0.5  # of motor and battery in the airplane's mass (assumption)
 
 ### Thrust
-op_cruise = asb.OperatingPoint(velocity=cruise_speed)
-rho = op_cruise.atmosphere.density()
+rho = asb.Atmosphere(altitude=0).density()  # kg/m^3
 
 
 def drag(speed):
@@ -60,12 +63,12 @@ thrust_climb = drag(climb_speed) + weight * climb_rate / climb_speed
 
 
 ### Propeller
-def propeller(rpm, thrust, speed, diameter, pitch):
-    """Thrust, torque and losses of a two-blade propeller, from 15 blade elements."""
-    # Momentum theory: thrust = 2 * density * disk area * axial speed * induced velocity
+def propeller(rpm, required_thrust, speed, diameter, pitch):
+    """Thrust and torque of a two-blade propeller, from 15 blade elements."""
+    # Momentum theory: the air gets half of its extra speed ahead of the propeller.
     disk_area = np.pi / 4 * diameter**2
-    induced_velocity = (np.sqrt(speed**2 + 2 * thrust / (rho * disk_area)) - speed) / 2
-    axial_speed = speed + induced_velocity
+    slipstream_speed = np.sqrt(speed**2 + 2 * required_thrust / (rho * disk_area))
+    axial_speed = (speed + slipstream_speed) / 2  # at the propeller
 
     edges = np.linspace(0.15, 0.97, 16) * diameter / 2  # from the hub to the tip
     r = (edges[1:] + edges[:-1]) / 2
@@ -82,8 +85,6 @@ def propeller(rpm, thrust, speed, diameter, pitch):
         "rpm": rpm,
         "thrust": np.sum(q_area * (cl * cos - cd * sin)),
         "torque": np.sum(q_area * (cl * sin + cd * cos) * r),
-        "slipstream loss": thrust * induced_velocity,
-        "friction loss": np.sum(q_area * cd * local_speed),
         "max cl": np.max(cl),
     }
 
@@ -98,6 +99,7 @@ def match_thrust(*args):
 
 ### Try every pair. A small propeller loses power by speeding up the air a lot, a large one
 ### by blade friction. A low Kv needs less current, but the motor is heavier.
+battery_hours = endurance / 60 / (1 - reserve)  # at cruise power, from full to empty
 pairs = []
 for diameter, pitch in product(diameters, pitches):
     size = (diameter * 0.0254, pitch * 0.0254)  # m
@@ -114,51 +116,52 @@ for diameter, pitch in product(diameters, pitches):
             )
             for state in [cruise, climb]
         ]
-        if climb["max cl"] > max_blade_cl or motor_climb["current"] > max_current:
+        # Either cruise or climb can be the harder case.
+        current = max(motor["current"], motor_climb["current"])
+        blade_cl = max(cruise["max cl"], climb["max cl"])
+        if current > max_current or blade_cl > max_blade_cl:
             continue
-        battery_power = motor["electrical power"] / esc_efficiency
-        energy = battery_power * endurance / 60 / (1 - reserve)  # Wh
-        total_mass = mass + electric.mass_battery_pack(energy)
+        energy = motor["electrical power"] / esc_efficiency * battery_hours  # Wh
         pairs.append(
-            (
-                total_mass,
-                name,
-                diameter,
-                pitch,
-                battery_power,
-                cruise,
-                motor,
-                motor_climb,
-            )
+            {
+                "name": name,
+                "diameter": diameter,
+                "pitch": pitch,
+                "cruise": cruise,
+                "motor": motor,
+                "motor climb": motor_climb,
+                "energy": energy,
+                "mass": mass + energy / battery_specific_energy,
+            }
         )
-
-print("Best propeller for each motor")
-for name in motors:
-    total_mass, _, diameter, pitch, battery_power, *_ = min(
-        (pair for pair in pairs if pair[1] == name), key=lambda pair: pair[0]
-    )
-    print(
-        f"  {name}, Kv {motors[name][0]:4}: {diameter:2} x {pitch:2} in, battery power "
-        f"{battery_power:.1f} W, motor and battery {total_mass:.3f} kg"
+if not pairs:
+    raise ValueError(
+        "No pair stays within the current and blade-stall limits: add larger motors or "
+        "propellers, or reduce the weight, climb rate or speed."
     )
 
 ### The choice
-_, name, diameter, pitch, battery_power, cruise, motor, motor_climb = min(
-    pairs, key=lambda pair: pair[0]
-)
-kv, resistance, no_load_current, _, _ = motors[name]
-# The speed controller can only lower the voltage, so the climb sets the number of cells.
-cells = int(np.ceil(motor_climb["voltage"] / cell_voltage_low))
-energy = battery_power * endurance / 60 / (1 - reserve)  # Wh
-capacity = np.ceil(energy / (cells * cell_voltage) / 0.5) * 0.5  # in steps of 0.5 Ah
-endurance_result = (
-    60 * capacity * cells * cell_voltage * (1 - reserve) / battery_power
-)  # min
+best = min(pairs, key=lambda pair: pair["mass"])
+cruise, motor, motor_climb = best["cruise"], best["motor"], best["motor climb"]
+mass_share = best["mass"] * 9.81 / weight
+if mass_share > max_mass_share:
+    raise ValueError(
+        f"Motor and battery take {best['mass']:.1f} kg, {mass_share:.0%} of the airplane "
+        f"(limit {max_mass_share:.0%}): reduce the speed, drag or endurance."
+    )
+# The speed controller can only lower the voltage, so a nearly empty battery must still give
+# the highest voltage that the motor needs.
+voltage = max(motor["voltage"], motor_climb["voltage"])
+cells = int(np.ceil(voltage / cell_voltage_low))
+capacity = best["energy"] / (cells * cell_voltage)  # Ah
+battery_power = motor["electrical power"] / esc_efficiency
 useful_power = thrust_cruise * cruise_speed
 
-print(f"\nChoice: motor {name}, Kv {kv} rpm/V; propeller {diameter} x {pitch} in")
-print(f"  battery: {cells} cells in series, {capacity:.1f} Ah")
-print(f"  endurance: {endurance_result:.0f} min in cruise, with {reserve:.0%} left")
+print(f"Motor {best['name']}, Kv {motors[best['name']][0]} rpm/V")
+print(f"Propeller {best['diameter']} x {best['pitch']} in")
+print(f"Battery of {cells} cells in series, {capacity:.1f} Ah")
+print(f"  for {endurance:.0f} min in cruise, with {reserve:.0%} left")
+print(f"Motor and battery: {best['mass']:.2f} kg, {mass_share:.0%} of the airplane")
 print(f"Cruise at {cruise_speed:.0f} m/s: thrust {thrust_cruise:.2f} N")
 print(f"  propeller {cruise['rpm']:.0f} rpm, {cruise['torque']:.3f} N m")
 print(f"  motor {motor['voltage']:.1f} V, {motor['current']:.1f} A")
@@ -170,36 +173,15 @@ print(
 print(f"Climb at {climb_rate:.0f} m/s: thrust {thrust_climb:.2f} N")
 print(f"  motor {motor_climb['voltage']:.1f} V, {motor_climb['current']:.1f} A")
 
-### Check 1: each loss follows from its own cause. Together with the useful power, they must
-### add up to the power from the battery, which was found from the torque and speed.
-powers = {
-    "useful, thrust x airspeed": useful_power,
-    "slipstream": cruise["slipstream loss"],
-    "blade friction": cruise["friction loss"],
-    "motor windings": motor["current"] ** 2 * resistance,
-    "motor at no load": no_load_current * cruise["rpm"] / kv,
-    "speed controller": battery_power * (1 - esc_efficiency),
-}
-balance_error = abs(sum(powers.values()) / battery_power - 1)
-print("\nCheck: power balance in cruise")
-for label, power in powers.items():
-    print(f"  {label:26}{power:6.1f} W")
-print(f"  {'sum':26}{sum(powers.values()):6.1f} W")
-print(
-    f"  {'from the battery':26}{battery_power:6.1f} W, difference {balance_error:.1%}"
-)
-
-### Check 2: a textbook estimate of the shaft power, 80% of the efficiency of an ideal propeller
+### Check: a textbook estimate of the shaft power, 80% of the efficiency of an ideal propeller
 shaft_power_estimate = propeller_shaft_power_from_thrust(
     thrust_force=thrust_cruise,
-    area_propulsive=np.pi / 4 * (diameter * 0.0254) ** 2,
+    area_propulsive=np.pi / 4 * (best["diameter"] * 0.0254) ** 2,
     airspeed=cruise_speed,
     rho=rho,
     propeller_coefficient_of_performance=0.8,
 )
 difference = shaft_power_estimate / motor["shaft power"] - 1
 print("\nCheck: shaft power in cruise")
-print(f"  {'blade elements':26}{motor['shaft power']:6.1f} W")
-print(
-    f"  {'80% of ideal':26}{shaft_power_estimate:6.1f} W, difference {difference:.1%}"
-)
+print(f"  blade elements {motor['shaft power']:.1f} W")
+print(f"  80% of ideal   {shaft_power_estimate:.1f} W, difference {difference:.1%}")
