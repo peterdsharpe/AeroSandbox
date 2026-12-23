@@ -145,6 +145,9 @@ class AeroBuildup(ExplicitAnalysis):
         # For wings, the bound circulation of each section [m^2/s], in the same order
         sectional_alphas_zero_lift: list = field(default_factory=list)
         # For wings, the zero-lift angle of attack of the airfoil of each section [deg], in the same order
+        D_wave: float | np.ndarray = 0.0  # The wave drag [N], which `D` includes
+        analysis_confidence: float | np.ndarray = 1.0
+        # For wings, the lowest confidence of NeuralFoil in any of the airfoil analyses [-]
 
         def __repr__(self):
             F_w = self.F_w
@@ -289,6 +292,14 @@ class AeroBuildup(ExplicitAnalysis):
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
+            - 'D_profile', the drag [N] except for the induced drag: friction, pressure and wave drag
+            - 'D_induced', the induced drag [N]
+            - 'D_wave', the wave drag of wings and fuselages [N], which 'D_profile' includes
+            - 'analysis_confidence', the lowest confidence [-] that NeuralFoil has in the analysis of any
+              airfoil on the airplane, from 0 to 1. If it is low, a part of the airplane is probably
+              stalled, or outside of the range that NeuralFoil was trained on.
+            - 'wing_aero_components' and 'fuselage_aero_components', lists with the forces and
+              moments on each wing and fuselage
 
             Nondimensional values are nondimensionalized using reference values in the
             AeroBuildup.airplane object.
@@ -491,6 +502,14 @@ class AeroBuildup(ExplicitAnalysis):
         ##### Add the drag breakdown
         output["D_profile"] = sum([comp.D for comp in aero_components])
         output["D_induced"] = D_induced
+        output["D_wave"] = sum([comp.D_wave for comp in aero_components])
+
+        ##### Add the lowest confidence of any of the airfoil analyses
+        output["analysis_confidence"] = 1.0
+        for comp in wing_aero_components:
+            output["analysis_confidence"] = np.minimum(
+                output["analysis_confidence"], comp.analysis_confidence
+            )
 
         return _float_results(output)
 
@@ -873,20 +892,16 @@ class AeroBuildup(ExplicitAnalysis):
 
             Returns
             -------
-            tuple
-                Forces, moments, point of application, circulation, and zero-lift angle of attack, in a
-                `(F_g, M_g, xyz, circulation, alpha_zero_lift)` tuple, where these have the following formats:
+            dict
+                With the following keys. All vectors are [x, y, z] lists in geometry axes (`_g`).
 
-                F_g: a [Fx, Fy, Fz] list, given in geometry (`_g`) axes.
-
-                M_g: a [Mx, My, Mz] list, given in geometry (`_g`) axes. Moment reference is
-                `AeroBuildup.xyz_ref`.
-
-                xyz: a [x, y, z] list, given in geometry axes, relative to `AeroBuildup.xyz_ref`.
-
-                circulation: the bound circulation [m^2/s].
-
-                alpha_zero_lift: the zero-lift angle of attack of the airfoil [deg].
+                - "F_g": the force [N].
+                - "M_g": the moment about `AeroBuildup.xyz_ref` [Nm].
+                - "xyz": the point where the force acts, relative to `AeroBuildup.xyz_ref` [m].
+                - "circulation": the bound circulation [m^2/s].
+                - "alpha_zero_lift": the zero-lift angle of attack of the airfoil [deg].
+                - "D_wave": the wave drag [N].
+                - "analysis_confidence": the lowest confidence of NeuralFoil [-].
             """
 
             ##### Identify the wing cross sections adjacent to this wing section.
@@ -1093,6 +1108,20 @@ class AeroBuildup(ExplicitAnalysis):
             sect_D = q_local * area * sect_CD
             sect_M = q_local * area * sect_CM * mean_chord
 
+            ##### Compute quantities that are only reported
+            sect_D_wave = (
+                q_local
+                * area
+                * (
+                    xsec_a_airfoil_aero["CD_wave"] * a_weight
+                    + xsec_b_airfoil_aero["CD_wave"] * b_weight
+                )
+            )
+            sect_confidence = np.minimum(
+                xsec_a_airfoil_aero["analysis_confidence"],
+                xsec_b_airfoil_aero["analysis_confidence"],
+            )
+
             ##### Compute the direction of the lift by projecting the section's normal vector into the plane orthogonal to the local freestream.
             L_direction_g_unnormalized = [
                 zg_local[i] - vel_dot_z * vel_dir_g[i] for i in range(3)
@@ -1128,7 +1157,15 @@ class AeroBuildup(ExplicitAnalysis):
 
             sect_circulation = 0.5 * vel_mag_g * area / span * sect_CL
 
-            return sect_F_g, sect_M_g, sect_AC, sect_circulation, alpha_zero_lift
+            return dict(
+                F_g=sect_F_g,
+                M_g=sect_M_g,
+                xyz=sect_AC,
+                circulation=sect_circulation,
+                alpha_zero_lift=alpha_zero_lift,
+                D_wave=sect_D_wave,
+                analysis_confidence=sect_confidence,
+            )
 
         ##### Iterate through all sections and add up all forces/moments.
         F_g = [0.0, 0.0, 0.0]
@@ -1137,27 +1174,31 @@ class AeroBuildup(ExplicitAnalysis):
         sectional_loads = []
         sectional_circulations = []
         sectional_alphas_zero_lift = []
+        D_wave = 0.0
+        analysis_confidence = 1.0
 
         for sect_id in range(len(wing.xsecs) - 1):
             for mirror_across_XZ in [False, True] if wing.symmetric else [False]:
-                sect_F_g, sect_M_g, sect_AC, sect_circulation, alpha_zero_lift = (
-                    compute_section_aerodynamics(
-                        sect_id=sect_id,
-                        mirror_across_XZ=mirror_across_XZ,
-                        **(
-                            {}
-                            if _section_kwargs is None
-                            else _section_kwargs[len(sectional_loads)]
-                        ),
-                    )
+                section = compute_section_aerodynamics(
+                    sect_id=sect_id,
+                    mirror_across_XZ=mirror_across_XZ,
+                    **(
+                        {}
+                        if _section_kwargs is None
+                        else _section_kwargs[len(sectional_loads)]
+                    ),
                 )
-                sectional_loads.append((sect_F_g, sect_AC))
-                sectional_circulations.append(sect_circulation)
-                sectional_alphas_zero_lift.append(alpha_zero_lift)
+                sectional_loads.append((section["F_g"], section["xyz"]))
+                sectional_circulations.append(section["circulation"])
+                sectional_alphas_zero_lift.append(section["alpha_zero_lift"])
+                D_wave = D_wave + section["D_wave"]
+                analysis_confidence = np.minimum(
+                    analysis_confidence, section["analysis_confidence"]
+                )
 
                 for i in range(3):
-                    F_g[i] += sect_F_g[i]
-                    M_g[i] += sect_M_g[i]
+                    F_g[i] += section["F_g"][i]
+                    M_g[i] += section["M_g"][i]
 
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
@@ -1171,6 +1212,8 @@ class AeroBuildup(ExplicitAnalysis):
             sectional_loads=sectional_loads,
             sectional_circulations=sectional_circulations,
             sectional_alphas_zero_lift=sectional_alphas_zero_lift,
+            D_wave=D_wave,
+            analysis_confidence=analysis_confidence,
         )
 
     def fuselage_aerodynamics(
@@ -1500,6 +1543,7 @@ class AeroBuildup(ExplicitAnalysis):
             span_effective=span_effective,
             oswalds_efficiency=0.95,
             sectional_loads=[(F_g, drag_moment_arm)],
+            D_wave=drag_wave,
         )
 
 

@@ -340,6 +340,35 @@ def test_trim_in_optimization():
     assert -5 < sol(elevator) < 0
 
 
+def test_wave_drag_and_analysis_confidence():
+    """The wave drag must be what `include_wave_drag=False` removes, for a fuselage, which is not lifting here."""
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+            for x, r in [(0, 0), (3, 0.5), (7, 0.5), (10, 0)]
+        ]
+    )
+    op_point = asb.OperatingPoint(velocity=0.95 * 340)
+    with_wave_drag, without = [
+        asb.AeroBuildup(
+            asb.Airplane(fuselages=[fuselage]), op_point, include_wave_drag=include
+        ).run()
+        for include in (True, False)
+    ]
+    assert with_wave_drag["D_wave"] > 0
+    assert with_wave_drag["D_wave"] == pytest.approx(with_wave_drag["D"] - without["D"])
+    assert without["D_wave"] == 0
+
+    wing_airplane = make_wing_airplane()
+    for mach, alpha in ((0.2, 4), (0.95, 4), (0.2, 40)):
+        aero = asb.AeroBuildup(
+            wing_airplane, asb.OperatingPoint(velocity=mach * 340, alpha=alpha)
+        ).run()
+        assert (aero["D_wave"] > 0) == (mach > 0.9)
+        assert aero["D_wave"] < aero["D_profile"]
+        assert (aero["analysis_confidence"] > 0.9) == (alpha < 10)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
