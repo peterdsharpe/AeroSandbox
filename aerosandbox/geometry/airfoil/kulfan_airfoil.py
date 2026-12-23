@@ -504,20 +504,21 @@ class KulfanAirfoil(Airfoil):
 
         ### Find the pressure at the crests: the points of each side that are farthest from the airfoil, perpendicular to
         # the freestream. (This is an average over the points that are almost as far.)
+        mode_shapes = _kulfan_mode_shapes(np.array(nf.bl_x_points)).tolist()
+        sin_alpha, cos_alpha = np.sind(alpha), np.cosd(alpha)
+
         def get_Cp_at_crest(side: str) -> Vectorizable:
             sign = 1 if side == "upper" else -1
             weights = [
                 *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
                 kulfan_parameters["leading_edge_weight"],
             ]
-            heights = [
-                sign * np.cosd(alpha) * sum(m * w for m, w in zip(modes, weights))
-                + np.cosd(alpha) * x * kulfan_parameters["TE_thickness"] / 2
-                - sign * np.sind(alpha) * x
-                for x, modes in zip(
-                    nf.bl_x_points, _kulfan_mode_shapes(np.array(nf.bl_x_points))
-                )
-            ]
+            heights = []
+            for x, modes in zip(nf.bl_x_points, mode_shapes):
+                y = sum(mode * weight for mode, weight in zip(modes, weights))
+                y = y + sign * x * kulfan_parameters["TE_thickness"] / 2
+                heights.append(sign * (y * cos_alpha - x * sin_alpha))
+
             crest_height = np.softmax(*heights, softness=0.0005)
             return sum(
                 np.exp((height - crest_height) / 0.0005) * Cp
