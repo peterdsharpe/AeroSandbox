@@ -102,6 +102,10 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** Iterating over a scalar `MassProperties` object now ends.
 - New: the load factors that size a wing. `aerosandbox.library.regulations.far_part_23.flight_envelope()` gives the flight envelope (V-n diagram) from maneuvers, gusts and stall, with the highest and lowest load factor, which you can also constrain in an optimization. `plot_flight_envelope()` draws it. `gust_load_factors()` gives the load factors in a gust (Pratt's formula), and `design_gust_velocity()` the gust that Part 23 prescribes. For transports, `far_part_25.limit_load_factors()` gives the maneuvering load factors.
 - New: `aerosandbox.library.aerodynamics.unsteady.airplane_response_to_gust()` gives the load factor of a rigid airplane over time, as it heaves in a one-minus-cosine gust of any length.
+- **Security:** `asb.load()` no longer runs code from a file ([#199](https://github.com/peterdsharpe/AeroSandbox/issues/199)). `.save()` now writes `.asb` files that contain only data, as text (JSON) that you can read and compare. In AeroSandbox 4.2 and earlier, a `.asb` file from someone else could run any code on your computer when you loaded it. In existing code:
+  - Files from AeroSandbox 4.2 and earlier need `asb.load(filename, allow_pickle=True)`; without it, you get an error. Only do this for files that you made yourself, or got from someone you trust. To convert a file, save the loaded object again.
+  - `.save()` raises an error that names the attribute if an object contains something that is not data: a function (e.g., in a `FittedModel`, or in an `Airfoil` after `generate_polars()`), an object of your own subclass, or an `AVL`, `MSES` or `XFoil` analysis. `.save(allow_pickle=True)` saves these in the old way.
+  - AeroSandbox 4.2 and earlier cannot read the new files.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

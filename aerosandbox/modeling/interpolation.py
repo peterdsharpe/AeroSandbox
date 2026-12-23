@@ -99,7 +99,7 @@ class InterpolatedModel(SurrogateModel):
             the interpolator will attempt to extrapolate if the interpolation method allows.
         """
         try:
-            x_data_coordinates_values = x_data_coordinates.values()
+            x_data_coordinates_values = tuple(x_data_coordinates.values())
         except AttributeError:  # If x_data_coordinates is not a dict
             x_data_coordinates_values = tuple([x_data_coordinates])
 

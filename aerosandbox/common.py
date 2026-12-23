@@ -14,7 +14,7 @@ import functools
 from typing import Any
 import dill
 from pathlib import Path
-import sys
+import platform
 import warnings
 
 
@@ -126,12 +126,20 @@ class AeroSandboxObject(ABC):
         filename: str | Path | None = None,
         verbose: bool = True,
         automatically_add_extension: bool = True,
+        allow_pickle: bool = False,
     ) -> None:
-        """Save the object to a binary file using the ``dill`` library.
+        """Save the object to a ``.asb`` file, which ``aerosandbox.load()`` can read.
 
-        Create a ``.asb`` file that can be loaded with ``aerosandbox.load()``.
-        The saved object can be loaded into memory in a different Python
-        session or on a different computer, preserving its exact state.
+        The file is text (JSON) with the names and values of all attributes, so
+        you can read it, compare two versions, and share it. Loading it gives an
+        equal object, also in another Python version or on another computer, and
+        never runs code from the file.
+
+        The file can store numbers, strings, booleans, None, NumPy arrays, lists,
+        tuples, dictionaries, AeroSandbox objects, and the spacing functions in
+        ``aerosandbox.numpy`` (such as ``np.cosspace``). It cannot store other
+        functions, objects of your own classes, or the analyses that run another
+        program (``AVL``, ``MSES``, and ``XFoil``). See ``allow_pickle`` for these.
 
         Parameters
         ----------
@@ -145,11 +153,34 @@ class AeroSandboxObject(ABC):
         automatically_add_extension : bool, optional
             If True, automatically add the ``.asb`` extension to the filename
             if it doesn't already have it. Default is True.
+        allow_pickle : bool, optional
+            What to do if the object contains something that is not data, such as
+            a function. If False (the default), raise an error. If True, save the
+            object with the ``dill`` library instead. Loading such a file can run
+            any code that its author put into it, so ``aerosandbox.load()`` also
+            needs ``allow_pickle=True`` to read it. It may not load in another
+            version of Python or AeroSandbox.
 
         Returns
         -------
         None
             Writes the object to disk.
+
+        Raises
+        ------
+        TypeError
+            If the object contains something that is not data, and ``allow_pickle``
+            is False. The message names the attribute.
+        ValueError
+            If the object contains CasADi expressions, such as optimization
+            variables. Save the solved object instead: ``sol(airplane).save()``.
+
+        Examples
+        --------
+        >>> wing = asb.Wing(name="Main Wing", symmetric=True)
+        >>> wing.save("wing.asb")
+        >>> asb.load("wing.asb") == wing
+        True
         """
         if filename is None:
             try:
@@ -162,26 +193,29 @@ class AeroSandboxObject(ABC):
         if filename.suffix == "" and automatically_add_extension:
             filename = filename.with_suffix(".asb")
 
+        import aerosandbox as asb
+        from aerosandbox import _data_format
+
+        metadata = {
+            "asb_version": asb.__version__,
+            "python_version": platform.python_version(),
+        }
+        try:
+            contents = _data_format.dumps(self, metadata).encode()
+        except TypeError as e:
+            if not allow_pickle:
+                raise TypeError(
+                    f"Cannot save this object as data, because {e}.\n"
+                    f"To save it anyway, use `save(allow_pickle=True)`. Only `asb.load(allow_pickle=True)` can load "
+                    f"such a file. That can run code, so others should only do it if they trust you."
+                ) from e
+            self._asb_metadata = metadata
+            contents = dill.dumps(self)
+
         if verbose:
             print(f"Saving {str(self)} to:\n\t{filename}...")
 
-        import aerosandbox as asb
-
-        self._asb_metadata = {
-            "python_version": ".".join(
-                [
-                    str(sys.version_info.major),
-                    str(sys.version_info.minor),
-                    str(sys.version_info.micro),
-                ]
-            ),
-            "asb_version": asb.__version__,
-        }
-        with open(filename, "wb") as f:
-            dill.dump(
-                obj=self,
-                file=f,
-            )
+        filename.write_bytes(contents)
 
     def copy(self):
         """Return a shallow copy of the object."""
@@ -315,11 +349,18 @@ class AeroSandboxObject(ABC):
 def load(
     filename: str | Path,
     verbose: bool = True,
+    allow_pickle: bool = False,
 ) -> AeroSandboxObject:
-    """Load an AeroSandboxObject from a file.
+    """Load an AeroSandbox object from a ``.asb`` file.
 
-    Upon loading, compare metadata from the file to the current Python version
-    and AeroSandbox version. If there are any discrepancies, raise a warning.
+    By default, this is safe for files that you do not trust: it only reads
+    data, creates only AeroSandbox objects, and never runs code from the file.
+    The values can still be wrong or senseless, as in any file from others.
+
+    Files from AeroSandbox 4.2 and earlier, and files saved with
+    ``save(allow_pickle=True)``, are different: loading one can run any code that
+    its author put into it. So these raise an error, unless you set
+    ``allow_pickle=True``.
 
     Parameters
     ----------
@@ -328,24 +369,74 @@ def load(
     verbose : bool, optional
         If True, print a message to the console on successful load.
         Default is True.
+    allow_pickle : bool, optional
+        If True, also load files that can run code (see above). Only use this for
+        files that you made yourself, or got from someone you trust.
+        Default is False.
 
     Returns
     -------
     AeroSandboxObject
-        The deserialized object loaded from the file.
+        The object from the file.
+
+    Raises
+    ------
+    ValueError
+        If the file is damaged, needs a newer version of AeroSandbox, or can run
+        code while ``allow_pickle`` is False.
 
     Warnings
     --------
     UserWarning
-        If the Python version or AeroSandbox version used to save the file
-        differs from the current versions, a warning is raised about potential
-        compatibility issues.
-    """
-    filename = Path(filename)
+        If the AeroSandbox version used to save the file (or, for files that can
+        run code, the Python version) differs from the current version, a warning
+        is raised about potential compatibility issues.
 
-    # Load the object from file
-    with open(filename, "rb") as f:
-        obj = dill.load(f)
+    Examples
+    --------
+    Load an airplane:
+
+    >>> airplane = asb.load("airplane.asb")
+
+    Convert all your files from AeroSandbox 4.2 and earlier in a folder:
+
+    >>> from pathlib import Path
+    >>> for file in Path("my_designs").glob("*.asb"):
+    ...     asb.load(file, allow_pickle=True).save(file)
+    """
+    import aerosandbox as asb
+    from aerosandbox import _data_format
+
+    filename = Path(filename)
+    contents = filename.read_bytes()
+
+    # No pickle starts with "{". (The first three bytes are a byte order mark, which some editors add.)
+    is_data = contents.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
+
+    if is_data:
+        try:
+            obj, metadata = _data_format.loads(contents)
+        except (
+            ArithmeticError,
+            AttributeError,
+            LookupError,
+            RecursionError,
+            TypeError,
+            ValueError,
+        ) as e:
+            reason = e if isinstance(e, ValueError) else f"it is damaged ({e!r})"
+            raise ValueError(f"Cannot load '{filename}': {reason}.") from e
+        obj._asb_metadata = metadata
+    elif allow_pickle:
+        obj = dill.loads(contents)
+    else:
+        raise ValueError(
+            f"'{filename}' was saved with AeroSandbox 4.2 or earlier, or with `save(allow_pickle=True)`, or it is "
+            f"not an AeroSandbox file.\n"
+            f"Loading such a file can run any code that its author put into it. If you made it yourself, or trust "
+            f"the person who did, use `asb.load(filename, allow_pickle=True)`.\n"
+            f"To convert it to the safe format, `save()` the loaded object again."
+        )
 
     # At this point, the object is loaded
     metadata = getattr(obj, "_asb_metadata", None)
@@ -357,40 +448,28 @@ def load(
         return obj
 
     # Check if the Python version is different
-    try:
-        saved_python_version = metadata["python_version"]
-        current_python_version = ".".join(
-            [
-                str(sys.version_info.major),
-                str(sys.version_info.minor),
-                str(sys.version_info.micro),
-            ]
-        )
+    if not is_data:
+        try:
+            saved_python_version = metadata["python_version"]
+            current_python_version = platform.python_version()
 
-        saved_python_version_split = saved_python_version.split(".")
-        current_python_version_split = current_python_version.split(".")
+            if (
+                saved_python_version.split(".")[:2]
+                != current_python_version.split(".")[:2]
+            ):
+                warnings.warn(
+                    f"This object was saved with Python {saved_python_version}, but you are currently using Python {current_python_version}.\n"
+                    f"This may cause compatibility issues.",
+                    stacklevel=2,
+                )
 
-        if any(
-            [
-                saved_python_version_split[0] != current_python_version_split[0],
-                saved_python_version_split[1] != current_python_version_split[1],
-            ]
-        ):
+        except KeyError:
             warnings.warn(
-                f"This object was saved with Python {saved_python_version}, but you are currently using Python {current_python_version}.\n"
-                f"This may cause compatibility issues.",
+                "This object was saved without Python version info metadata. This may cause compatibility issues.",
                 stacklevel=2,
             )
 
-    except KeyError:
-        warnings.warn(
-            "This object was saved without Python version info metadata. This may cause compatibility issues.",
-            stacklevel=2,
-        )
-
     # Check if the AeroSandbox version is different
-    import aerosandbox as asb
-
     try:
         saved_asb_version = metadata["asb_version"]
 
