@@ -264,6 +264,50 @@ def test_translated_wing_has_its_own_control_surfaces():
     assert wing.subdivide_sections(2).color == "red"
 
 
+def test_deflected_shape():
+    """
+    The shape for drawings and exports has its control surfaces deflected. Its trailing edge is
+    where a rotation of the undeflected one about the hinge puts it: down for a positive
+    deflection, and opposite on the left side for an aileron.
+    """
+    wing = make_simple_wing(
+        ([0, 0, 0], 2), ([0, 1, 0], 2), ([0, 2, 0], 2), symmetric=True
+    )
+    wing.xsecs[1].control_surfaces = [
+        ControlSurface(name="aileron", hinge_point=0.7, symmetric=False)
+    ]
+    assert wing._with_deflected_shape()[0] is wing  # Nothing is deflected
+
+    points, faces = wing.mesh_body()
+    thin_points, thin_faces = wing.mesh_thin_surface()
+    wing.set_control_surface_deflections({"aileron": 10})
+    right, left = wing._with_deflected_shape()
+
+    ### The meshes of the wing itself, which analyses use, do not change
+    assert np.all(wing.mesh_body()[0] == points)
+    assert np.all(wing.mesh_thin_surface()[0] == thin_points)
+
+    def get_trailing_edge(half: Wing) -> np.ndarray:
+        return np.array(half.mesh_line(x_nondim=1, z_nondim=0))
+
+    ### Rotate the trailing edge (x/c = 1) about the hinge, which is on the lower surface
+    half_thickness = Airfoil("naca0012").local_thickness(0.7) / 2
+    x = 2 * (0.7 + 0.3 * np.cosd(10) + half_thickness * np.sind(10))
+    z = 2 * (-0.3 * np.sind(10) + half_thickness * (np.cosd(10) - 1))
+
+    expected = np.array([[2, 0, 0], [2, 1, 0], [x, 1, z], [x, 2, z]])
+    assert np.allclose(get_trailing_edge(right), expected, atol=1e-3)
+    expected = expected[::-1] * np.array([1, -1, -1])
+    assert np.allclose(get_trailing_edge(left), expected, atol=1e-3)
+
+    ### The leading edge stays, and there is a flap instead if the deflection is symmetric
+    assert np.allclose([xsec.xyz_le[0] for xsec in right.xsecs], 0)
+    wing.xsecs[1].control_surfaces[0].symmetric = True
+    (flapped,) = wing._with_deflected_shape()
+    assert flapped.symmetric
+    assert np.allclose(get_trailing_edge(flapped), get_trailing_edge(right))
+
+
 def test_wing_without_span_raises():
     with pytest.raises(ValueError, match="no span"):
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()

@@ -486,3 +486,116 @@ def test_airplane_aerodynamic_center_uses_chord_fraction():
         assert airplane.aerodynamic_center(chord_fraction)[0] == pytest.approx(
             2 * chord_fraction
         )
+
+
+@pytest.fixture
+def pyplot():
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    yield plt
+    plt.close("all")
+
+
+def make_airplane_with_rotors(**kwargs) -> Airplane:
+    """
+    Creates a wing with a span of 2 m, a disk that points up on a boom beyond each wing tip, and a
+    cylinder in front.
+    """
+    return Airplane(
+        wings=[
+            Wing(
+                symmetric=True,
+                xsecs=[
+                    WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=Airfoil("naca0012"))
+                    for y in (0, 1)
+                ],
+                **kwargs,
+            )
+        ],
+        propulsors=[
+            Propulsor(xyz_c=[0.5, y, 0], xyz_normal=[0, 0, 1], radius=0.4)
+            for y in (-1.5, 1.5)
+        ]
+        + [Propulsor(xyz_c=[-0.5, 0, 0], radius=0.2, length=0.3)],
+    )
+
+
+def test_draw_includes_propulsors_and_colors(pyplot):
+    """
+    Drawings show disks and cylinders, fit them into the limits of the axes, and use the color of
+    the wing. `draw()` returns the Matplotlib axis.
+    """
+    airplane = make_airplane_with_rotors(color="red")
+
+    ax = airplane.draw(backend="matplotlib", show=False, set_equal=False)
+    assert ax.get_ylim() == pytest.approx((-1.9, 1.9))
+    assert ax.get_xlim()[0] == pytest.approx(-0.8)
+    assert len(ax.collections) == 1 + 3
+    r, g, b = ax.collections[0].get_facecolor()[0][:3]
+    assert r > 0 and g == b == 0  # Red, with shading
+
+    ax = airplane.draw_wireframe(show=False, set_equal=False)
+    assert ax.get_ylim() == pytest.approx((-1.9, 1.9))
+    assert ax.get_xlim()[0] == pytest.approx(-0.8)
+
+
+def test_draw_airplane_without_wings_and_fuselages(pyplot):
+    """
+    Airplanes with only propulsors can be drawn.
+    """
+    airplane = Airplane(
+        propulsors=make_airplane_with_rotors().propulsors, s_ref=1, c_ref=1, b_ref=1
+    )
+    airplane.draw(backend="matplotlib", show=False)
+    airplane.draw_three_view(show=False)
+    airplane.draw_three_view(style="wireframe", show=False)
+
+
+@pytest.mark.parametrize("backend", ["pyvista", "trimesh"])
+def test_draw_with_mesh_backends_includes_propulsors(backend):
+    pytest.importorskip(backend)
+    mesh = make_airplane_with_rotors().draw(backend=backend, show=False)
+    y_min, y_max = np.array(mesh.bounds).reshape(-1)[
+        [2, 3] if backend == "pyvista" else [1, 4]
+    ]
+    assert (y_min, y_max) == pytest.approx((-1.9, 1.9))
+
+
+def test_draw_three_view_on_larger_grid(pyplot):
+    """
+    `axs` may have more than 2 rows and columns; the others are left empty.
+    """
+    _, axs = pyplot.subplots(2, 3, subplot_kw=dict(projection="3d"))
+    make_airplane_with_rotors().draw_three_view(axs=axs, show=False)
+    assert len(axs[1, 1].collections) > 0
+    assert len(axs[0, 2].collections) == 0
+
+
+def test_draw_shows_control_surface_deflections(pyplot):
+    """
+    A flap that is deflected down is drawn below the wing, in all drawing styles.
+    """
+    airplane = make_airplane_with_rotors()
+    airplane.propulsors = []
+    wing = airplane.wings[0]
+    wing.xsecs[0].control_surfaces = [asb.ControlSurface(name="flap", hinge_point=0.7)]
+
+    def get_lowest_points(airplane: Airplane) -> list[float]:
+        return [
+            draw(show=False, set_equal=False, **kwargs).get_zlim()[0]
+            for draw, kwargs in [
+                (airplane.draw, dict(backend="matplotlib")),
+                (airplane.draw, dict(backend="matplotlib", thin_wings=True)),
+                (airplane.draw_wireframe, dict()),
+            ]
+        ]
+
+    assert min(get_lowest_points(airplane)) > -0.065  # Half the airfoil thickness
+
+    deflected_airplane = airplane.with_control_deflections({"flap": 30})
+    assert get_lowest_points(deflected_airplane) == pytest.approx(
+        [-0.3 * np.sind(30)] * 3, abs=0.01
+    )

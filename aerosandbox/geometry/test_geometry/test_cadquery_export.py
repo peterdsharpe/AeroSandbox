@@ -191,6 +191,38 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing) -> None:
         assert count_open_edges(part.obj) == 0
 
 
+def test_cadquery_deflected_control_surfaces() -> None:
+    """
+    The control surfaces of the exported wing have their deflections, opposite on the two sides for an
+    aileron. The parts of the wing with different deflections are separate, valid solids.
+    """
+    pytest.importorskip("cadquery")
+    wing = make_wing(
+        ([0, 0, 0], 1, 0, naca0018),
+        ([0, 1, 0], 1, 0, naca0018),
+        ([0, 2, 0], 1, 0, naca0018),
+        symmetric=True,
+    )
+    wing.xsecs[1].control_surfaces = [
+        asb.ControlSurface(name="aileron", symmetric=False, deflection=20)
+    ]
+    right, left = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
+
+    z_limits = []
+    for part, y in [(right, 1.5), (left, -1.5)]:
+        assert part.obj.isValid()
+        assert len(part.obj.Solids()) == 2
+        assert part.obj.Volume() / 1e9 == pytest.approx(wing.volume() / 2, rel=0.03)
+        for solid in part.obj.Solids():
+            assert solid.isValid()
+            if np.abs(solid.Center().y / 1000 - y) < 0.1:
+                trailing_edge = max(solid.Vertices(), key=lambda v: v.X)
+                z_limits.append(trailing_edge.Z / 1000)
+
+    ### The trailing edge moves by about 25% chord * sin(20 deg)
+    assert z_limits == pytest.approx([-0.0855, 0.0855], abs=0.01)
+
+
 def test_cadquery_step_file_contains_solids(tmp_path) -> None:
     """
     A wing is still a valid solid, with the same volume, after it is read back from a STEP file.

@@ -182,6 +182,18 @@ class Airplane(AeroSandboxObject):
 
     # TODO def add_wing(wing: 'Wing') -> None
 
+    def _with_deflected_shape(self) -> "Airplane":
+        """
+        Return this airplane with its control surface deflections as a part of its shape.
+
+        For drawings and exports only; see `Wing._with_deflected_shape()`.
+        """
+        airplane = self.copy()
+        airplane.wings = [
+            new_wing for wing in self.wings for new_wing in wing._with_deflected_shape()
+        ]
+        return airplane
+
     def mesh_body(
         self,
         method="quad",
@@ -259,6 +271,8 @@ class Airplane(AeroSandboxObject):
         """
         Produce an interactive 3D visualization of the airplane.
 
+        Control surfaces are shown with their deflections (except for leading-edge devices).
+
         Parameters
         ----------
         backend : Literal["matplotlib", "pyvista", "plotly", "trimesh"]
@@ -287,7 +301,11 @@ class Airplane(AeroSandboxObject):
         if show_kwargs is None:
             show_kwargs = {}
 
-        points, faces = self.mesh_body(method="quad", thin_wings=thin_wings)
+        airplane = self._with_deflected_shape()
+        meshes = airplane.mesh_body(
+            method="quad", thin_wings=thin_wings, stack_meshes=False
+        )
+        propulsor_meshes = [_mesh_propulsor(prop) for prop in airplane.propulsors]
 
         if backend == "matplotlib":
             import matplotlib.pyplot as plt
@@ -319,36 +337,52 @@ class Airplane(AeroSandboxObject):
                 ax.yaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.zaxis.pane.set_alpha(set_background_pane_alpha)
 
-            ax.add_collection(
-                Poly3DCollection(
-                    points[faces],
-                    facecolors="lightgray",
-                    edgecolors=(0, 0, 0, 0.1),
-                    linewidths=0.5,
-                    alpha=0.8,
-                    shade=True,
-                ),
-            )
-
-            for prop in self.propulsors:
-                ### Disk
-                if prop.length == 0:
-                    ax.add_collection(
-                        Poly3DCollection(
-                            np.stack(
-                                [np.stack(prop.get_disk_3D_coordinates(), axis=1)],
-                                axis=0,
-                            ),
-                            facecolors="darkgray",
-                            edgecolors=(0, 0, 0, 0.2),
-                            linewidths=0.5,
-                            alpha=0.35,
-                            shade=True,
-                            zorder=4,
-                        )
+            points, faces = mesh_utils.stack_meshes(*meshes)
+            if len(faces) > 0:
+                face_colors = [
+                    getattr(component, "color", None) or "lightgray"
+                    for component, (_, component_faces) in zip(
+                        [*airplane.wings, *airplane.fuselages], meshes
                     )
+                    for _ in component_faces
+                ]
+                ax.add_collection(
+                    Poly3DCollection(
+                        points[faces],
+                        facecolors=face_colors,
+                        edgecolors=(0, 0, 0, 0.1),
+                        linewidths=0.5,
+                        alpha=0.8,
+                        shade=True,
+                    ),
+                )
+
+            for prop in airplane.propulsors:
+                ### End faces, and the sides in between (if any)
+                theta = np.linspace(0, 2 * np.pi, 60 + 1)
+                ends = [
+                    np.stack(prop.get_disk_3D_coordinates(theta, l), axis=1)
+                    for l in ([0] if prop.length == 0 else [0, 1])
+                ]
+                polygons = [end[:-1] for end in ends]
+                if len(ends) == 2:
+                    a, b = ends
+                    polygons.extend(np.stack([a[:-1], a[1:], b[1:], b[:-1]], axis=1))
+
+                ax.add_collection(
+                    Poly3DCollection(
+                        polygons,
+                        facecolors=getattr(prop, "color", None) or "darkgray",
+                        edgecolors=(0, 0, 0, 0.2),
+                        linewidths=0.5,
+                        alpha=0.35,
+                        shade=True,
+                        zorder=4,
+                    )
+                )
 
             if set_lims:
+                points, _ = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
                 ax.set_xlim(points[:, 0].min(), points[:, 0].max())
                 ax.set_ylim(points[:, 1].min(), points[:, 1].max())
                 ax.set_zlim(points[:, 2].min(), points[:, 2].max())
@@ -365,7 +399,11 @@ class Airplane(AeroSandboxObject):
             if show:
                 p.show_plot()
 
-        elif backend == "plotly":
+            return ax
+
+        points, faces = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
+
+        if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
 
             fig = Figure3D()
@@ -427,6 +465,8 @@ class Airplane(AeroSandboxObject):
     ) -> "matplotlib.axes.Axes":
         """
         Draw a wireframe of the airplane on a Matplotlib 3D axis.
+
+        Control surfaces are shown with their deflections (except for leading-edge devices).
 
         Parameters
         ----------
@@ -504,8 +544,10 @@ class Airplane(AeroSandboxObject):
         def reshape(x):
             return np.reshape(np.array(x), (1, 3))
 
+        airplane = self._with_deflected_shape()
+
         ##### Wings
-        for wing in self.wings:
+        for wing in airplane.wings:
             try:
                 if wing.color is not None:
                     color_to_use = wing.color
@@ -667,9 +709,29 @@ class Airplane(AeroSandboxObject):
                 plot_line(
                     np.stack(prop.get_disk_3D_coordinates(), axis=1), color=color_to_use
                 )
+            ### Cylinder
+            else:
+                for l in [0, 1]:
+                    theta = np.linspace(0, 2 * np.pi, 60 + 1)
+                    plot_line(
+                        np.stack(prop.get_disk_3D_coordinates(theta, l), axis=1),
+                        color=color_to_use,
+                    )
+                for theta in np.linspace(0, 2 * np.pi, 8 + 1)[:-1]:
+                    plot_line(
+                        np.stack(
+                            prop.get_disk_3D_coordinates(theta, np.array([0, 1])),
+                            axis=1,
+                        ),
+                        linewidth=thin_linewidth,
+                        color=color_to_use,
+                    )
 
         if set_lims:
-            points, _ = self.mesh_body()
+            points, _ = mesh_utils.stack_meshes(
+                *airplane.mesh_body(stack_meshes=False),
+                *[_mesh_propulsor(prop) for prop in self.propulsors],
+            )
             ax.set_xlim(points[:, 0].min(), points[:, 0].max())
             ax.set_ylim(points[:, 1].min(), points[:, 1].max())
             ax.set_zlim(points[:, 2].min(), points[:, 2].max())
@@ -698,6 +760,8 @@ class Airplane(AeroSandboxObject):
         Draw a standard 4-panel three-view diagram of the airplane using Matplotlib backend.
 
         Creates a new figure.
+
+        Control surfaces are shown with their deflections (except for leading-edge devices).
 
         Parameters
         ----------
@@ -752,8 +816,8 @@ class Airplane(AeroSandboxObject):
                     f"`axs` must have at least as many columns as preset_view_angles ({preset_view_angles.shape[1]})."
                 )
 
-        for i in range(axs.shape[0]):
-            for j in range(axs.shape[1]):
+        for i in range(preset_view_angles.shape[0]):
+            for j in range(preset_view_angles.shape[1]):
                 ax = axs[i, j]
                 preset_view = preset_view_angles[i, j]
 
@@ -902,9 +966,13 @@ class Airplane(AeroSandboxObject):
         """
         Use the CADQuery library (OpenCASCADE backend) to generate a 3D CAD model of the airplane.
 
-        Each wing (or each half of a symmetric wing) and each fuselage becomes a solid. Each
-        propulsor becomes a solid cylinder, or a circular face if its length is 0. All
-        dimensions are in millimeters, the default unit of STEP files.
+        Each wing (or each half of a symmetric wing) and each fuselage becomes a solid. (A wing
+        with a step, e.g., in chord or at the end of a deflected control surface, becomes one
+        part with several solids that touch each other.) Each propulsor becomes a solid
+        cylinder, or a circular face if its length is 0. All dimensions are in millimeters, the
+        default unit of STEP files.
+
+        Control surfaces are shown with their deflections (except for leading-edge devices).
 
         Parameters
         ----------
@@ -938,13 +1006,13 @@ class Airplane(AeroSandboxObject):
 
         assembly = cq.Assembly()
 
-        def add_to_assembly(solid, name):
+        def add_to_assembly(part, name):
             unique_name = name
             for i in itertools.count(start=1):
                 if unique_name not in assembly:
                     break
                 unique_name = f"{name}_{i}"
-            assembly.add(solid, name=unique_name)
+            assembly.add(part, name=unique_name)
 
         # Default STEP units are mm. The scaling is done before any curve is built, as
         # OpenCASCADE's tolerances are absolute (1e-7), so it is more robust on larger numbers.
@@ -953,7 +1021,7 @@ class Airplane(AeroSandboxObject):
                 [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
             )
 
-        for wing in self.wings:
+        for wing in self._with_deflected_shape().wings:
             xsec_wires = []
 
             for i, xsec in enumerate(wing.xsecs):
@@ -986,13 +1054,27 @@ class Airplane(AeroSandboxObject):
 
                 xsec_wires.append(cq.Wire.assembleEdges(edges))
 
-            solid = cq.Solid.makeLoft(xsec_wires, ruled=True).clean()
+            # Where the wing has a step (e.g., in chord, or at the end of a deflected control
+            # surface), it is divided into solids that touch each other. (Fusing them into one is not
+            # robust, as their end faces almost coincide.)
+            groups = [[xsec_wires[0]]]
+            for i, wire in enumerate(xsec_wires[1:]):
+                if wing._section_has_span(i):
+                    groups[-1].append(wire)
+                else:
+                    groups.append([wire])
+            solids = [
+                cq.Solid.makeLoft(group, ruled=True).clean()
+                for group in groups
+                if len(group) > 1
+            ]
+            part = solids[0] if len(solids) == 1 else cq.Compound.makeCompound(solids)
 
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
             name = "wing" if wing.name == "Untitled" else wing.name
-            add_to_assembly(solid, name)
+            add_to_assembly(part, name)
             if wing.symmetric:
-                add_to_assembly(solid.mirror("XZ"), name)
+                add_to_assembly(part.mirror("XZ"), name)
 
         for fuse in self.fuselages:
             xsec_wires = []
@@ -1048,6 +1130,8 @@ class Airplane(AeroSandboxObject):
     ) -> None:
         """
         Export the airplane geometry to a STEP file.
+
+        Control surfaces are shown with their deflections (except for leading-edge devices).
 
         Parameters
         ----------
@@ -1418,6 +1502,29 @@ class Airplane(AeroSandboxObject):
             f.write(vspscript_code)
 
         return vspscript_code
+
+
+def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Mesh a propulsor with quadrilaterals, as a flat disk, or as a closed cylinder if it has a length.
+
+    Returns a (points, faces) tuple in standard mesh format; see `mesh_utilities`.
+    """
+    n = 60
+    theta = np.linspace(0, 2 * np.pi, n + 1)[:-1]
+    ends = [0] if propulsor.length == 0 else [0, 1]
+    points = np.concatenate(
+        [np.stack(propulsor.get_disk_3D_coordinates(theta, l), axis=1) for l in ends]
+    )
+    # Each end face is divided into parallel strips
+    faces = [
+        [n * end + i, n * end + i + 1, n * end + n - 2 - i, n * end + n - 1 - i]
+        for end in ends
+        for i in range(n // 2 - 1)
+    ]
+    if len(ends) == 2:
+        faces += [[i, (i + 1) % n, n + (i + 1) % n, n + i] for i in range(n)]
+    return points, np.array(faces)
 
 
 if __name__ == "__main__":

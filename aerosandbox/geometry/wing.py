@@ -1461,6 +1461,81 @@ class Wing(AeroSandboxObject):
             analysis_specific_options=self.analysis_specific_options,
         )
 
+    def _with_deflected_shape(self) -> list["Wing"]:
+        """
+        Return this wing with its control surface deflections as a part of its shape.
+
+        This is for drawings and exports only. (Analyses use the undeflected shape, and model the
+        effect of the deflections.)
+
+        As in the analyses, a control surface extends from its cross-section to the next one. Where
+        the deflection changes from one section to the next, there are two cross-sections at the same
+        place, i.e., a step. Leading-edge control surfaces are not deflected.
+
+        Returns
+        -------
+        list["Wing"]
+            Normally, a list of one wing (this wing itself, if nothing is deflected). If the left and
+            right sides of a symmetric wing differ, a list of its right half and its left half.
+        """
+
+        def get_deflections(section_index: int, side: int) -> dict[float, float]:
+            """Map hinge points to (nonzero) deflections, for a section on the right (1) or left (-1)."""
+            deflections: dict[float, float] = {}
+            for surf in self.xsecs[section_index].control_surfaces:
+                if surf.trailing_edge:
+                    sign = 1 if surf.symmetric else side
+                    deflections[surf.hinge_point] = (
+                        deflections.get(surf.hinge_point, 0) + sign * surf.deflection
+                    )
+            return {k: v for k, v in deflections.items() if v != 0}
+
+        def deflect(xsec: "WingXSec", deflections: dict[float, float]) -> "WingXSec":
+            if not deflections:
+                return xsec
+            airfoil = xsec.airfoil
+            for hinge_point in sorted(deflections, reverse=True):  # From back to front
+                airfoil = airfoil.add_control_surface(
+                    deflection=deflections[hinge_point], hinge_point_x=hinge_point
+                )
+            # Rescale, so that the trailing edge is at x/c = 1 again
+            x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
+            new_xsec = xsec.copy()
+            new_xsec.airfoil = airfoil.scale(1 / x_TE, 1 / x_TE)
+            new_xsec.chord = xsec.chord * x_TE
+            return new_xsec
+
+        n_sections = len(self.xsecs) - 1
+        sides = [1, -1] if self.symmetric else [1]
+        deflections = {
+            side: [get_deflections(i, side) for i in range(n_sections)]
+            for side in sides
+        }
+        if not any(any(d) for d in deflections.values()):
+            return [self]
+
+        def make_wing(side: int) -> "Wing":
+            new_wing = self.copy()
+            new_wing.xsecs = []
+            for i, xsec in enumerate(self.xsecs):
+                neighbors = deflections[side][max(i - 1, 0) : i + 1]
+                if len(neighbors) == 2 and neighbors[0] == neighbors[1]:
+                    neighbors = neighbors[:1]
+                new_wing.xsecs.extend(deflect(xsec, d) for d in neighbors)
+            return new_wing
+
+        right = make_wing(1)
+        if not self.symmetric or deflections[1] == deflections[-1]:
+            return [right]
+
+        left = make_wing(-1)
+        left.xsecs = [xsec.copy() for xsec in reversed(left.xsecs)]  # From tip to root
+        for xsec in left.xsecs:
+            xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
+        right.symmetric = False
+        left.symmetric = False
+        return [right, left]
+
     def _compute_xyz_le_of_WingXSec(self, index: int):
         return self.xsecs[index].xyz_le
 
