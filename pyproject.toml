@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "AeroSandbox"
-version = "4.2.11"
+version = "4.2.12"
 description = "AeroSandbox is a Python package that helps you design and optimize aircraft and other engineered systems."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [
     { name = "Peter Sharpe", email = "pds@mit.edu" }
@@ -103,6 +103,10 @@ dev = [
     "sympy>=1.14.0",
     "trimesh>=4.9.0",
 ]
+
+[tool.uv]
+# Older versions of soupsieve, which the docs need, have known vulnerabilities
+constraint-dependencies = ["soupsieve>=4"]
 
 [tool.ruff]
 

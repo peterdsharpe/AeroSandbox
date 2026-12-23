@@ -40,6 +40,16 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Latest (master / release), and previous versions
 
+#### 4.2.12
+
+**Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):
+
+- `Airfoil.get_aero_from_neuralfoil()` now gives the right `CM`, about the point (0.25, 0), for airfoils that are not drawn from (0, 0) to (1, 0). It used to ignore the angle of attack and the chord when it moved the moment to that point: for a NACA 4412 shifted by half a chord, at 8 degrees, `CM` was off by 0.09. For the airfoils in AeroSandbox's database, it changes by at most 0.004.
+
+**Dependencies:**
+
+- AeroSandbox now needs Python 3.11 or newer, since [Python 3.10 has reached its end of life](https://devguide.python.org/versions/). On Python 3.10, `pip` keeps installing AeroSandbox 4.2.11.
+
 #### 4.2.11
 
 **Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):

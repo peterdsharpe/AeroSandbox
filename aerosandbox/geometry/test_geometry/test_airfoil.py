@@ -235,6 +235,47 @@ def test_optimize_through_control_surface_deflections_for_CL():
     assert sol(d) == pytest.approx(8.34, abs=1)
 
 
+def neuralfoil_coefficients(airfoil, alpha, Re=1e6):
+    """NeuralFoil's CL, CD, and CM, where CM is about (0.25, 0) in the airfoil's coordinates."""
+    aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=Re)
+    return np.array([aero[key].item() for key in ["CL", "CD", "CM"]])
+
+
+@pytest.mark.parametrize(
+    "rotation, dx, dy, CM_xfoil",
+    [
+        (0, 0, 0, -0.0905),
+        (0, 0.25, 0, -0.4087),
+        (0, 0, -0.5, -0.0023),
+        (-5, 0, 0.5, -0.1526),
+    ],
+)
+def test_neuralfoil_moment_of_moved_airfoil_matches_xfoil(rotation, dx, dy, CM_xfoil):
+    """Compare with XFoil 6.99, given the same coordinates (Re = 1e6, alpha = 8 deg)."""
+    airfoil = asb.Airfoil("naca4412").rotate(np.radians(rotation)).translate(dx, dy)
+    CM = neuralfoil_coefficients(airfoil, alpha=8)[2]
+    assert CM == pytest.approx(CM_xfoil, abs=0.01)
+
+
+def test_neuralfoil_coefficients_do_not_depend_on_how_the_airfoil_is_drawn():
+    """
+    Turning the airfoil and the wind together about the moment reference point, (0.25, 0), or
+    enlarging the airfoil about it at the same chord Reynolds number, must change nothing.
+    """
+    airfoil = asb.Airfoil("naca4412").translate(0.3, -0.4)
+    expected = neuralfoil_coefficients(airfoil, alpha=8)
+
+    turned = airfoil.rotate(np.radians(-8), x_center=0.25)
+    assert neuralfoil_coefficients(turned, alpha=0) == pytest.approx(
+        expected, abs=1e-4
+    )
+
+    enlarged = airfoil.translate(-0.25, 0).scale(2, 2).translate(0.25, 0)
+    assert neuralfoil_coefficients(enlarged, alpha=8, Re=0.5e6) == (
+        pytest.approx(expected, abs=1e-4)
+    )
+
+
 if __name__ == "__main__":
     test_optimize_through_control_surface_deflections()
     # pytest.main()
