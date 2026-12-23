@@ -4,6 +4,10 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    AirfoilStack,
+    stack_control_surfaces,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -407,18 +411,15 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             velocity_magnitudes / self.op_point.atmosphere.speed_of_sound() * cos_sweeps
         )
 
-        aeros = [
-            af.get_aero_from_neuralfoil(
-                alpha=alphas[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=self.control_surfaces[i],
-            )
-            for i, af in enumerate(self.airfoils)
-        ]
-        CLs = np.array([aero["CL"] for aero in aeros])
-        CDs = np.array([aero["CD"] for aero in aeros])
-        CMs = np.array([aero["CM"] for aero in aeros])
+        aero = AirfoilStack(airfoils).get_aero_from_neuralfoil(
+            alpha=alphas,
+            Re=Res,
+            mach=machs,
+            control_surfaces=stack_control_surfaces(control_surfaces),
+        )
+        CLs = aero["CL"]
+        CDs = aero["CD"]
+        CMs = aero["CM"]
 
         self.CLs = CLs
         self.CDs = CDs
@@ -446,7 +447,11 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         if self.solve:
             self.opti.subject_to([residuals == 0])
 
-            self.sol = self.opti.solve(verbose=False)
+            self.sol = self.opti.solve(
+                verbose=False,
+                # Second derivatives don't help to solve equations, and take most of the run time.
+                options={"ipopt.hessian_approximation": "limited-memory"},
+            )
             self.vortex_strengths = self.sol(vortex_strengths)
 
         ##### Calculate forces

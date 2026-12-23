@@ -5,6 +5,10 @@ from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    AirfoilStack,
+    stack_control_surfaces,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -808,18 +812,21 @@ class LiftingLine(ExplicitAnalysis):
         # ]
 
         ### OVERWRITE CL pre-calculation with more theory-based CLa (improves Cma prediction accuracy due to FD error)
-        CLs_at_alpha_geometric = [
-            af.get_aero_from_neuralfoil(
-                alpha=alpha_geometrics[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=control_surfaces[i],
-                model_size=self.model_size,
-            )["CL"]
-            for i, af in enumerate(airfoils)
-        ]
+        airfoil_stack = AirfoilStack(airfoils)
+        stacked_control_surfaces = stack_control_surfaces(control_surfaces)
 
-        CLas = 2 * np.pi * np.ones(len(CLs_at_alpha_geometric))
+        def get_section_aerodynamics(alphas):
+            return airfoil_stack.get_aero_from_neuralfoil(
+                alpha=alphas,
+                Re=Res,
+                mach=machs,
+                control_surfaces=stacked_control_surfaces,
+                model_size=self.model_size,
+            )
+
+        CLs_at_alpha_geometric = get_section_aerodynamics(alpha_geometrics)["CL"]
+
+        CLas = 2 * np.pi * np.ones(self.n_panels)
 
         ##### Setup Geometry
         ### Calculate AIC matrix
@@ -878,7 +885,7 @@ class LiftingLine(ExplicitAnalysis):
             / areas
         )
 
-        b = -1 * np.array(CLs_at_alpha_geometric)
+        b = -1 * CLs_at_alpha_geometric
 
         vortex_strengths = np.linalg.solve(A, b)
         self.vortex_strengths = vortex_strengths
@@ -886,20 +893,9 @@ class LiftingLine(ExplicitAnalysis):
         ##### Evaluate the aerodynamics with induced effects
         alpha_induced = np.degrees(alpha_influence_matrix @ vortex_strengths)
 
-        alphas = tall(alpha_geometrics) + tall(alpha_induced)
-
-        aeros = [
-            af.get_aero_from_neuralfoil(
-                alpha=alphas[i],
-                Re=Res[i],
-                mach=machs[i],
-                control_surfaces=control_surfaces[i],
-                model_size=self.model_size,
-            )
-            for i, af in enumerate(airfoils)
-        ]
-        CDs = np.array([aero["CD"] for aero in aeros])
-        CMs = np.array([aero["CM"] for aero in aeros])
+        section_aero = get_section_aerodynamics(alpha_geometrics + alpha_induced)
+        CDs = section_aero["CD"]
+        CMs = section_aero["CM"]
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
