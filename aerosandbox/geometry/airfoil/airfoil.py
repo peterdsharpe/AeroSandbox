@@ -1,5 +1,6 @@
 import matplotlib.figure
 import aerosandbox.numpy as np
+from aerosandbox.common import _float_results
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -758,7 +759,8 @@ class Airfoil(Polygon):
         Returns
         -------
         dict[str, Vectorizable]
-            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...).
+            A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
+            all inputs are scalars, and arrays otherwise.
         """
         ### Normalize the inputs and evaluate
         normalization_outputs = self.normalize(return_dict=True)
@@ -798,7 +800,7 @@ class Airfoil(Polygon):
             CA * y_translation_qc - CN * x_translation_qc
         )
 
-        return raw_aero
+        return _float_results(raw_aero)
 
     def plot_polars(
         self,
