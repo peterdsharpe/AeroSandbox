@@ -336,6 +336,21 @@ def test_geometry_as_optimization_variable():
     ).run()["CL"]
     assert CL == pytest.approx(0.3, abs=1e-4)
 
+def test_stability_derivatives_do_not_change_the_operating_point():
+    """
+    The steps for the finite differences used to be added in place. If alpha was a NumPy array, this
+    changed the user's array, and also added the lift due to alpha to the derivatives by beta.
+    """
+    alpha = np.array(3.0)
+    aero = asb.LiftingLine(
+        airplane=make_rectangular_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=25, alpha=alpha),
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
+
+    assert alpha == 3.0
+    assert aero["CLa"] > 4
+    assert aero["CLb"] == pytest.approx(0, abs=1e-3)
+
 
 if __name__ == "__main__":
     pytest.main([__file__])
