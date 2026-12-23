@@ -36,6 +36,11 @@ from aerosandbox.weights import (
     mass_properties_of_cube,
 )
 from aerosandbox.performance import OperatingPoint
+from aerosandbox.propulsion import (
+    Propeller,
+    PropellerXSec,
+    BladeElementMomentum,
+)
 from aerosandbox.dynamics import (
     DynamicsPointMass1DHorizontal,
     DynamicsPointMass1DVertical,

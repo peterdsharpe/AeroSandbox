@@ -163,6 +163,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `codegen()` reproduces NumPy scalars, NaN, infinity, `float32` arrays, and long arrays, all with full precision. `np.int64(3)` used to become 0.
 - **Bugfix:** `read_webplotdigitizer_csv()` accepts blank lines, such as at the end of the file.
 - **Changes numeric output:** `slug`, `lbf`, `psi`, `psf` and `horsepower` in `aerosandbox.tools.units` have their exact values. They were off by a factor of 2e-7.
+- Added propeller analysis. `asb.Propeller` describes a propeller by its blade's cross-sections (`asb.PropellerXSec`: radius, chord, twist, airfoil), or by its size with `asb.Propeller.from_diameter_and_pitch()`. It is a `Propulsor`, so it can be part of an `Airplane`. `asb.BladeElementMomentum` gives its thrust, torque, power, efficiency, and the loads along the blade, from hover to windmilling, for arrays of airspeed and rpm, or as part of an optimization problem.
+- Added `motor_propeller_battery_performance()` to `aerosandbox.library.propulsion_electric`. For a given throttle, or a wanted thrust, it finds the rpm at which a motor and its propeller match, with the current, the voltage, the power from the battery, and the efficiency of each part.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

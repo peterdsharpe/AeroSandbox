@@ -1,9 +1,12 @@
 import pytest
 
 import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
 from aerosandbox.library.propulsion_electric import (
     electric_propeller_propulsion_analysis,
     mass_motor_electric,
+    motor_propeller_battery_performance,
 )
 
 
@@ -58,6 +61,135 @@ def test_electric_propeller_propulsion_analysis_documented_keys():
     ]:
         assert key in result
         assert result[key] > 0
+
+
+motor_and_battery = {
+    "battery_voltage": 11.1,
+    "kv": 920,
+    "resistance": 0.142,
+    "no_load_current": 0.5,
+    "battery_resistance": 0.05,
+}
+
+
+def test_motor_propeller_battery_against_motor_test():
+    """
+    Compares with the maker's test of the T-Motor MN3510 KV360 at 14.8 V, with a 14x4.8 propeller of which only the
+    size is known: https://store.tmotor.com/goods.php?id=337 (as of December 2026).
+
+    For a given thrust, the rpm is within 10%, and the current within 21%. This also holds for three other pairs of
+    motor and propeller there: MN3510 KV360 with 15x5, MN3510 KV630 with 13x4.4, and MN2212 KV920 with 9.5x4.5.
+    """
+    thrust = np.array([280, 870]) * 9.81e-3  # At 50% and 100% throttle, from grams
+    performance = motor_propeller_battery_performance(
+        propeller=asb.Propeller.from_diameter_and_pitch(14 * u.inch, 4.8 * u.inch),
+        op_point=asb.OperatingPoint(velocity=0),
+        battery_voltage=14.8,
+        kv=360,
+        resistance=0.188,
+        no_load_current=0.4,
+        thrust=thrust,
+    )
+    np.testing.assert_allclose(performance["rpm"], [2600, 4600], rtol=0.10)
+    np.testing.assert_allclose(performance["battery current"], [1.2, 5.7], rtol=0.21)
+
+
+def test_motor_propeller_battery_consistency():
+    """
+    Throttle and thrust give the same operating point, and the energy balance closes.
+    """
+    inputs = {
+        "propeller": asb.Propeller.from_diameter_and_pitch(
+            9 * u.inch, 6 * u.inch, airfoil=asb.KulfanAirfoil("naca4412")
+        ),
+        "op_point": asb.OperatingPoint(velocity=np.array([0, 15])),
+        **motor_and_battery,
+    }
+    a = motor_propeller_battery_performance(throttle=0.7, **inputs)
+    b = motor_propeller_battery_performance(thrust=a["thrust"], **inputs)
+    np.testing.assert_allclose(b["throttle"], 0.7, rtol=1e-6)
+    np.testing.assert_allclose(b["rpm"], a["rpm"], rtol=1e-6)
+    np.testing.assert_allclose(b["battery power"], a["battery power"], rtol=1e-6)
+
+    np.testing.assert_allclose(a["motor voltage"], 0.7 * a["battery voltage"])
+    np.testing.assert_allclose(
+        a["battery power"],
+        a["shaft power"] / a["motor efficiency"] / 0.98 / a["battery efficiency"],
+    )
+    np.testing.assert_allclose(
+        a["overall efficiency"][1:],
+        (a["thrust"] * np.array([0, 15]) / a["battery power"])[1:],
+    )
+
+
+def test_motor_propeller_battery_in_opti():
+    """
+    Finds the propeller for a drone's cruise that takes the least battery power.
+    """
+    op_point = asb.OperatingPoint(velocity=15)
+
+    opti = asb.Opti()
+    diameter = opti.variable(
+        init_guess=10 * u.inch, lower_bound=5 * u.inch, upper_bound=12 * u.inch
+    )
+    pitch = opti.variable(init_guess=6 * u.inch, lower_bound=2 * u.inch)
+    throttle = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=1)
+    propeller = asb.Propeller.from_diameter_and_pitch(
+        diameter, pitch, airfoil=asb.KulfanAirfoil("naca4412")
+    )
+    performance = motor_propeller_battery_performance(
+        propeller, op_point, throttle=throttle, opti=opti, **motor_and_battery
+    )
+    opti.subject_to([performance["thrust"] == 2, pitch < diameter])
+    opti.minimize(performance["battery power"] / 50)
+    sol = opti.solve(verbose=False)
+
+    def analyze(diameter, pitch):
+        return motor_propeller_battery_performance(
+            asb.Propeller.from_diameter_and_pitch(
+                diameter, pitch, airfoil=asb.KulfanAirfoil("naca4412")
+            ),
+            op_point,
+            thrust=2,
+            **motor_and_battery,
+        )
+
+    # The station next to the hub has two solutions here, with different stall, so the results differ by 0.1%
+    check = analyze(sol(diameter), sol(pitch))
+    assert check["throttle"] == pytest.approx(sol(throttle), rel=2e-3)
+    assert check["battery power"] == pytest.approx(
+        sol(performance["battery power"]), rel=2e-3
+    )
+
+
+def test_motor_propeller_battery_bad_inputs():
+    propeller = asb.Propeller.from_diameter_and_pitch(
+        9 * u.inch, 6 * u.inch, airfoil=asb.KulfanAirfoil("naca4412")
+    )
+    op_point = asb.OperatingPoint(velocity=0)
+
+    def analyze(**kwargs):
+        return motor_propeller_battery_performance(
+            propeller, op_point, **{**motor_and_battery, **kwargs}
+        )
+
+    with pytest.raises(ValueError, match="exactly one"):
+        analyze()
+    with pytest.raises(ValueError, match="exactly one"):
+        analyze(throttle=0.5, thrust=1)
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        analyze(throttle=50)
+    with pytest.raises(
+        ValueError,
+        match="thrust = 1e\\+04. This thrust is out of the propeller's reach",
+    ):
+        analyze(thrust=1e4)
+    with pytest.raises(ValueError, match="throttle = 0, 0.001. Either the motor's"):
+        analyze(throttle=[0, 0.001])
+    with pytest.raises(ValueError, match="battery can't give the power"):
+        analyze(thrust=5, battery_resistance=1)
+    with pytest.warns(UserWarning, match="throttle of more than 1"):
+        assert analyze(thrust=7, battery_voltage=7.4)["throttle"] > 1
 
 
 if __name__ == "__main__":
