@@ -79,7 +79,7 @@ class LiftingLine(ExplicitAnalysis):
         spanwise_spacing_function: Callable[
             [float, float, int], np.ndarray
         ] = np.cosspace,
-        vortex_core_radius: float = 1e-8,
+        vortex_core_radius: float | None = None,
         align_trailing_vortices_with_wind: bool = False,
     ):
         """
@@ -107,8 +107,12 @@ class LiftingLine(ExplicitAnalysis):
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
-        vortex_core_radius : float
-            The regularization radius of each vortex core [m].
+        vortex_core_radius : float | None
+            The regularization radius of each vortex core [m]. By default, 1e-8 m, except for the
+            influence of one wing's wake on another wing (e.g., on the tail), where it is 1% of
+            the mean length of the bound legs. Otherwise, the results can be badly wrong when a
+            trailing vortex of one wing passes close to a control point of another. The wider
+            core is used only to solve the governing equations, not in `get_velocity_at_points()`.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -609,8 +613,11 @@ class LiftingLine(ExplicitAnalysis):
         front_right_vertices = []
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
+        wing_indices = []  # For each panel, which wing it belongs to
 
-        for wing in self.airplane.wings:  # subdivide the wing in more spanwise sections
+        for i, wing in enumerate(
+            self.airplane.wings
+        ):  # subdivide the wing in more spanwise sections
             if self.spanwise_resolution > 1:
                 wing = wing.subdivide_sections(
                     ratio=self.spanwise_resolution,
@@ -627,6 +634,7 @@ class LiftingLine(ExplicitAnalysis):
             back_left_vertices.append(points[faces[:, 1], :])
             back_right_vertices.append(points[faces[:, 2], :])
             front_right_vertices.append(points[faces[:, 3], :])
+            wing_indices.append(np.full(len(faces), i))
 
             wing_airfoils = []
             wing_control_surfaces = []
@@ -667,6 +675,7 @@ class LiftingLine(ExplicitAnalysis):
         back_left_vertices = np.concatenate(back_left_vertices)
         back_right_vertices = np.concatenate(back_right_vertices)
         front_right_vertices = np.concatenate(front_right_vertices)
+        wing_indices = np.concatenate(wing_indices)
 
         ### Compute panel statistics
         diag1 = front_right_vertices - back_left_vertices
@@ -688,6 +697,19 @@ class LiftingLine(ExplicitAnalysis):
         chords = np.linalg.norm(chord_vectors, axis=1)
         wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
         local_forward_direction = np.cross(normal_directions, wing_directions)
+
+        ### Set the vortex core radii
+        if self.vortex_core_radius is None:
+            vortex_core_radius = 1e-8
+            # Widen the wake of each wing where it influences other wings. The radius is the same for
+            # all vortices, so that the adjacent trailing legs of neighboring vortices still cancel.
+            is_on_other_wing = tall(wing_indices) != wide(wing_indices)
+            trailing_vortex_core_radius = 1e-8 + is_on_other_wing * (
+                0.01 * np.mean(vortex_bound_leg_norm)
+            )  # Control points are rows, and vortices are columns
+        else:
+            vortex_core_radius = self.vortex_core_radius
+            trailing_vortex_core_radius = self.vortex_core_radius
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -821,7 +843,8 @@ class LiftingLine(ExplicitAnalysis):
                     else np.array([1, 0, 0])
                 ),
                 gamma=1.0,
-                vortex_core_radius=self.vortex_core_radius,
+                vortex_core_radius=vortex_core_radius,
+                trailing_vortex_core_radius=trailing_vortex_core_radius,
             )
         )
 
@@ -888,9 +911,13 @@ class LiftingLine(ExplicitAnalysis):
             print("Calculating induced forces on each panel...")
         # Calculate the induced velocity at the center of each bound leg
 
-        velocities = self.get_velocity_at_points(
-            points=vortex_centers, vortex_strengths=vortex_strengths
-        )  # fuse added here
+        velocities = freestream_velocities + np.concatenate(
+            [
+                influence @ tall(vortex_strengths)
+                for influence in (u_centers_unit, v_centers_unit, w_centers_unit)
+            ],
+            axis=1,
+        )
 
         velocity_magnitudes = np.linalg.norm(velocities, axis=1)
 
@@ -1009,7 +1036,9 @@ class LiftingLine(ExplicitAnalysis):
                 else np.array([1, 0, 0])
             ),
             gamma=wide(vortex_strengths),
-            vortex_core_radius=self.vortex_core_radius,
+            vortex_core_radius=(
+                1e-8 if self.vortex_core_radius is None else self.vortex_core_radius
+            ),
         )
         u_induced = np.sum(u_induced, axis=1)
         v_induced = np.sum(v_induced, axis=1)
