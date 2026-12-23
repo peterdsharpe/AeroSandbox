@@ -8,7 +8,7 @@ df = pd.DataFrame(
     {
         # "OPR"        : turbojets["OPR"],
         "Weight [kg]": turbojets["Dry Weight [lb]"] * u.lbm,
-        "Dry Thrust [N]": turbojets["Thrust (dry) [lbf]"] * u.hp,
+        "Dry Thrust [N]": turbojets["Thrust (dry) [lbf]"] * u.lbf,
         # "Thermal Efficiency [-]": 1 / (43.02e6 * turbojets["SFC (TO) [lb/shp hr]"] * (u.lbm / u.hp / u.hour)),
     }
 ).dropna()

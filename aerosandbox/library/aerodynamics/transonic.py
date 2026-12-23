@@ -18,17 +18,17 @@ def sears_haack_drag(radius_max: float, length: float) -> float:
     Parameters
     ----------
     radius_max : float
-        The maximum radius of the Sears-Haack body.
+        The maximum radius of the Sears-Haack body [m].
     length : float
-        The length of the Sears-Haack body.
+        The length of the Sears-Haack body [m].
 
     Returns
     -------
     float
-        The drag area (CDA, or D/q) of the body. To get the drag force, multiply by the
+        The drag area (CDA, or D/q) of the body [m^2]. To get the drag force, multiply by the
         dynamic pressure.
     """
-    CDA = 9 * np.pi**2 * radius_max**2 / (2 * length**2)
+    CDA = 9 * np.pi**3 * radius_max**4 / (2 * length**2)
     return CDA
 
 
