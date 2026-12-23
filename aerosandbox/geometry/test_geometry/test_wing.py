@@ -278,8 +278,8 @@ def test_deflected_shape():
     ]
     assert wing._with_deflected_shape()[0] is wing  # Nothing is deflected
 
-    points, faces = wing.mesh_body()
-    thin_points, thin_faces = wing.mesh_thin_surface()
+    points, _ = wing.mesh_body()
+    thin_points, _ = wing.mesh_thin_surface()
     wing.set_control_surface_deflections({"aileron": 10})
     right, left = wing._with_deflected_shape()
 
