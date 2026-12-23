@@ -1,11 +1,11 @@
 """How do I size a small electric fixed-wing UAV?
 
-Finds the wing span, chord, cruise speed and battery mass that carry a 2 kg payload for one hour
-at sea level with the lowest total mass. All of them are optimized together with `asb.Opti`,
-because each one changes the best value of the others. Wing section drag comes from NeuralFoil at
-the actual Reynolds number; the wing mass comes from a spar sized for bending, so long, thin wings
-are heavy. Tail size and efficiencies are assumptions. Not covered: stability, wing stiffness and
-flutter, takeoff and landing.
+Finds the wing span, chord, cruise speed and battery mass that carry a 2 kg payload for
+one hour at sea level with the lowest total mass. All of them are optimized together
+with `asb.Opti`, because each one changes the best value of the others. Wing section
+drag comes from NeuralFoil at the actual Reynolds number; the wing mass comes from a
+spar sized for bending, so long, thin wings are heavy. Tail size and efficiencies are
+assumptions. Not covered: stability, wing stiffness and flutter, takeoff and landing.
 """
 
 import aerosandbox as asb
@@ -17,6 +17,7 @@ from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
 payload_mass = 2.0  # kg
 endurance = 3600  # s, in level cruise
 stall_speed_limit = 10.0  # m/s, slow enough to launch by hand or bungee
+cruise_to_stall_speed = 1.2  # at least; a margin for gusts
 climb_rate = 3.0  # m/s, sets the size of the motor
 g = 9.81  # m/s^2
 
@@ -85,13 +86,13 @@ cruise_power = total_drag * speed / propulsion_efficiency + avionics_power
 climb_power = cruise_power + weight * climb_rate / propulsion_efficiency
 battery_energy = cruise_power * endurance / 3600 / usable_battery_fraction  # Wh
 
-##### Wing spar: a cap at the top and one at the bottom of the wing carry the root bending moment
-# as a pair of forces. Lift spread evenly over the span: slightly pessimistic.
+##### Wing spar: a cap at the top and one at the bottom of the wing carry the root
+# bending moment as a pair of forces. Lift spread evenly over the span: slightly
+# pessimistic.
 root_moment = ultimate_load_factor * weight * span / 8  # N*m
 spar_height = 0.85 * airfoil.max_thickness() * chord  # m, between the caps
-cap_area = root_moment / (
-    spar_height * spar_stress
-)  # m^2, kept constant along the span
+cap_force = root_moment / spar_height  # N
+cap_area = cap_force / spar_stress  # m^2, kept constant along the span
 
 mass = {
     "Payload": payload_mass,
@@ -106,15 +107,15 @@ mass = {
     "Avionics": avionics_mass,
 }
 
-##### Optimize. At the optimum the wing area and the cruise speed sit at the two speed limits below,
-# so change those limits first if you want a different airplane.
+##### Optimize. At the optimum the wing area and the cruise speed sit at the two speed
+# limits below, so change those limits first if you want a different airplane.
 opti.subject_to(
     [
         q * wing_area * CL == weight,
         total_mass == sum(mass.values()),
         battery_mass >= propulsion_electric.mass_battery_pack(battery_energy),
         stall_speed <= stall_speed_limit,
-        speed >= 1.2 * stall_speed,  # margin for gusts
+        speed >= cruise_to_stall_speed * stall_speed,
     ]
 )
 opti.minimize(total_mass)
@@ -134,7 +135,8 @@ for name, value in drag.items():
 print(f"  {'Avionics':<20}{avionics_power:7.1f}")
 print(f"  {'Total':<20}{np.sum(sol(cruise_power)):7.1f}")
 
-##### Check: give the finished airplane a real geometry, and find its drag with AeroBuildup
+##### Check: give the finished airplane a real geometry, and analyze it in AeroBuildup.
+# Most of the difference is induced drag: AeroBuildup assumes a lower span efficiency.
 
 
 def rectangular_wing(x, wing_span, wing_chord, twist, section_airfoil):
@@ -169,9 +171,7 @@ airplane = asb.Airplane(
 op_point = asb.OperatingPoint(velocity=sol(speed), alpha=np.linspace(-3, 5, 30))
 aero = asb.AeroBuildup(airplane, op_point).run()
 drag_curve = aero["D_induced"] + friction_drag_margin * aero["D_profile"]
-check_drag = np.interp(
-    sol(weight), aero["L"], drag_curve
-)  # N, where lift equals weight
+check_drag = np.interp(sol(weight), aero["L"], drag_curve)  # where lift = weight
 design_drag = np.sum(sol(total_drag))
 print(f"\nCheck: drag in cruise is {design_drag:.2f} N here and {check_drag:.2f} N")
 print(f"from AeroBuildup on the full geometry ({check_drag / design_drag - 1:+.1%}).")
