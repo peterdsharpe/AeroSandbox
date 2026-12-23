@@ -218,6 +218,8 @@ For more installation details (e.g., if you're new to Python), [see here](./INST
 
 To get started, [check out the tutorials folder here](./tutorial/)! All tutorials are viewable in-browser, or you can open them as Jupyter notebooks by cloning this repository.
 
+If you have a specific question, such as how to size an electric UAV or where to put the center of gravity of a flying wing, start from one of the [complete example scripts](./examples/). [The AeroSandbox Book](https://peterdsharpe.github.io/AeroSandbox/examples.html) explains each of them.
+
 For a more detailed and theory-heavy introduction to AeroSandbox, please see the [author's PhD thesis](./tutorial/sharpe-pds-phd-AeroAstro-2024-thesis.pdf) and [master's thesis](./tutorial/sharpe-pds-sm-AeroAstro-2021-thesis.pdf).
 
 For a developer-oriented description of AeroSandbox internal modules, [please see the developer README](aerosandbox/README.md).

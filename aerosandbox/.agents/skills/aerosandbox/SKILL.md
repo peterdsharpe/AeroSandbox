@@ -5,7 +5,7 @@ description: Sizes, analyzes and optimizes airplanes in Python with AeroSandbox,
 
 # AeroSandbox
 
-`pip install aerosandbox`. Add `[full]` only for 3D drawing or CAD export.
+`pip install "aerosandbox>=4.3"`. Add `[full]` only for 3D drawing or CAD export.
 
 ```python
 import aerosandbox as asb
@@ -19,13 +19,13 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 | Task | Use | Know this |
 |---|---|---|
 | Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. Other keys: `Cpmin`, `Top_Xtr`, `Bot_Xtr`, `analysis_confidence`. |
-| Wing lift, induced drag, spanwise loading, static margin | `asb.VortexLatticeMethod(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Inviscid: no profile drag. Leaves out fuselages, which usually makes the static margin too high. After `run()`, `forces_geometry` and `vortex_centers` hold each panel's force and position. |
+| Wing lift, induced drag, spanwise loading, static margin | `asb.VortexLatticeMethod(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Inviscid: its `CD` and `D` are the induced drag only. Leaves out fuselages, which usually makes the static margin too high. After `run()`, `forces_geometry` and `vortex_centers` hold each panel's force and position. |
 | Whole-airplane lift and drag, fast | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous. Leaves out the wing's downwash on the tail, so its static margin is too high. |
 | Sizing, trajectories, any optimization | `asb.Opti` | Below. |
 | Equations of motion | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force(Fx, Fy, Fz, axes="wind")` (always name the axes: the default differs between classes) and `add_gravity_force()`, then call `constrain_derivatives(opti, time)`. Earth axes are z-down: altitude is `-z_e`. |
 | Atmosphere, weights, motors, batteries, propellers | `asb.Atmosphere(altitude=)`, `aerosandbox.library.*` | Differentiable. |
 
-Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). Only `AeroBuildup` and NeuralFoil take an array of `alpha`; loop over it for the others. Before AeroSandbox 4.3.0, those two gave arrays of length 1 for scalar inputs; `aero["CL"].item()` works with every version.
+Results for airplanes are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. (For airfoils, the moment coefficient is `CM`.) `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). For an airplane with a fuselage, `examples/stability_and_static_margin.py` combines both methods. `s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, are attributes, not methods. Only `AeroBuildup` and NeuralFoil take an array of `alpha`; loop over it for the others.
 
 ## Geometry
 
@@ -52,6 +52,8 @@ airplane = asb.Airplane(  # xyz_ref: center of gravity
 aero = asb.VortexLatticeMethod(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
 ```
 
+An aileron, elevator or flap belongs to a cross-section and runs to the next one outboard: `asb.WingXSec(..., control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.75, deflection=-5, symmetric=True)])`. A positive deflection is trailing edge down, in degrees; ailerons have `symmetric=False`.
+
 ## Optimization
 
 ```python
@@ -73,6 +75,21 @@ sol = opti.solve(verbose=False)
 print(sol(span), sol(chord), sol(speed))  # sol(x) works on numbers, lists, and whole Airplane objects
 ```
 
-Any input above, geometry included, can be a variable. Make sure something bounds the design (without the span limit above, a bigger wing is always better). If a solve fails, look at `opti.debug.value(x)`, improve the guesses, and log-transform positive quantities.
+Any input above, geometry included, can be a variable. Variables have no value until the solve, so in the model, use `np.where`, `np.minimum` and `np.maximum` instead of `if`, `min` and `max`. Make sure something bounds the design (without the span limit above, a bigger wing is always better). If a solve fails, look at `opti.debug.value(x)`, improve the guesses, and log-transform positive quantities.
 
 For a trajectory, make each state a variable with `n_vars=N`, time a `np.linspace(0, t_final, N)` with `t_final` a variable, and check the result with a finer mesh.
+
+## Complete examples
+
+The folder `examples/`, next to this file, has tested scripts. If one answers the question at hand, read it first, then change its inputs:
+
+| Script | Question it answers |
+|---|---|
+| `size_electric_uav.py` | How do I size a small electric fixed-wing UAV? |
+| `motor_propeller_battery.py` | Which motor, propeller and battery does my electric airplane need? |
+| `swept_wing_lift_distribution.py` | What are the lift, induced drag and spanwise loading of a swept, tapered wing? |
+| `stability_and_static_margin.py` | What are my airplane's stability derivatives, neutral point and static margin? |
+| `flying_wing_center_of_gravity.py` | Where should I put the center of gravity of a flying wing? |
+| `minimum_time_climb.py` | What is the fastest way to climb to a given altitude? |
+| `hand_launched_glider.py` | Which wing area and aspect ratio give a hand-launched glider the lowest sink rate? |
+| `glide_into_headwind.py` | How far can a sailplane glide into a headwind, and how fast should it fly? |

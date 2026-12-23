@@ -21,20 +21,22 @@ EXPECTED = {
     "swept_wing_lift_distribution.py": {"CL": 0.554, "span_efficiency": 0.967},
 }
 
-SCRIPTS = sorted(
-    path for path in Path(__file__).parent.glob("*.py") if path != Path(__file__)
-)
+FOLDER = Path(__file__).parents[1] / "aerosandbox/.agents/skills/aerosandbox/examples"
 
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda path: path.name)
+def test_every_script_is_tested():
+    assert {path.name for path in FOLDER.glob("*.py")} == set(EXPECTED)
+
+
+@pytest.mark.parametrize("script", EXPECTED)
 def test_example(script, monkeypatch):
     monkeypatch.setattr(plt, "show", lambda: None)
-    variables = runpy.run_path(str(script), run_name="__main__")
+    variables = runpy.run_path(str(FOLDER / script), run_name="__main__")
     plt.close("all")
 
     # `sol` gives optimization variables their values, and leaves numbers as they are.
     sol = variables.get("sol", lambda x: x)
-    for name, expected in EXPECTED[script.name].items():
+    for name, expected in EXPECTED[script].items():
         assert sol(variables[name]) == pytest.approx(expected, rel=0.03), name
 
 
