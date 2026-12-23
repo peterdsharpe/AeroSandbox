@@ -1424,25 +1424,42 @@ class AeroBuildup(ExplicitAnalysis):
         # Semiempirical Method for Calculating the Pitching Moment of Bodies of Revolution at Low Mach Numbers", NACA RM
         # A51C14, 1951, Eq. 4. The station of the steepest contraction is replaced here by the mean station of the
         # contraction, which is smooth. If the fuselage contracts only partly (an open base), the effect is in proportion.
-        contractions = [
-            np.maximum(area_a - area_b, 0)
-            for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
-        ]
-        expansions = [
-            np.maximum(area_b - area_a, 0)
-            for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
-        ]
         sect_starts = [sum(sect_lengths[:i]) for i in range(len(sect_lengths))]
         body_length = sum(sect_lengths)
-        contraction_station = sum(
-            contraction * (start + sect_length / 2)
-            for contraction, start, sect_length in zip(
-                contractions, sect_starts, sect_lengths
+        area_changes = [
+            area_b - area_a for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
+        ]
+        # The absolute values are smooth, so that an optimizer can pass through and end at a cylinder.
+        absolute_area_changes = [
+            (
+                area_change**2
+                + (0.01 * (area_a + area_b) / 2 * sect_length / body_length) ** 2
+                + 1e-100
             )
-        ) / (sum(contractions) + 1e-100)
-        attached_length = body_length - np.minimum(
-            sum(contractions) / (xsec_areas[0] + sum(expansions) + 1e-100), 1
-        ) * (body_length - (0.378 * body_length + 0.527 * contraction_station))
+            ** 0.5
+            for area_change, area_a, area_b, sect_length in zip(
+                area_changes, xsec_areas[:-1], xsec_areas[1:], sect_lengths
+            )
+        ]
+        contractions = [
+            (absolute - change) / 2
+            for absolute, change in zip(absolute_area_changes, area_changes)
+        ]
+        expansions = [
+            (absolute + change) / 2
+            for absolute, change in zip(absolute_area_changes, area_changes)
+        ]
+        # This is written without a division by the contraction, which is zero for a cylinder.
+        attached_length = body_length - (
+            (1 - 0.378) * body_length * sum(contractions)
+            - 0.527
+            * sum(
+                contraction * (start + sect_length / 2)
+                for contraction, start, sect_length in zip(
+                    contractions, sect_starts, sect_lengths
+                )
+            )
+        ) / (xsec_areas[0] + sum(expansions) + 1e-100)
         attached_fractions = [  # The part of each section that is ahead of this station
             np.clip((attached_length - start) / (sect_length + 1e-100), 0, 1)
             for start, sect_length in zip(sect_starts, sect_lengths)
