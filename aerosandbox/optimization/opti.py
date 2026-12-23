@@ -1779,9 +1779,10 @@ class Opti(cas.Opti):
                 else:
                     name = self._describe_constraints(group_rows - 1)[0]
                 message = f"{name} {what}"
-                if len(columns) > 0:
-                    message += ". It comes from one of:"
-                add_problem("not finite", message, self._describe_variables(columns))
+                variables = self._describe_variables(columns)
+                if variables:
+                    message += f". It comes from{' one of' * (len(variables) > 1)}:"
+                add_problem("not finite", message, variables)
 
         ### Look for NaN and infinite numbers at the initial guess.
         values, lbg, ubg, derivatives = evaluate_model(initial_x)
