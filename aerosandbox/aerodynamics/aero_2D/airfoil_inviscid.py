@@ -116,7 +116,8 @@ class AirfoilInviscid(ImplicitAnalysis):
             v_field = v_field + v_field_induced
 
             ### Add in the influence of a source across the open trailing-edge panel.
-            if airfoil.TE_thickness() != 0:
+            # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
+            if Airfoil.TE_thickness(airfoil) != 0:
                 u_field_induced_TE, v_field_induced_TE = (
                     calculate_induced_velocity_line_singularities(
                         x_field=x_field,
@@ -148,7 +149,7 @@ class AirfoilInviscid(ImplicitAnalysis):
                 v_field = v_field + v_field_induced
 
                 ### Add in the influence of a source across the open trailing-edge panel.
-                if airfoil.TE_thickness() != 0:
+                if Airfoil.TE_thickness(airfoil) != 0:
                     u_field_induced_TE, v_field_induced_TE = (
                         calculate_induced_velocity_line_singularities(
                             x_field=x_field,

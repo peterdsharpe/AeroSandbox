@@ -3,6 +3,7 @@ from aerosandbox import AeroSandboxObject
 from typing import Any, Literal, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
@@ -948,7 +949,8 @@ class Airplane(AeroSandboxObject):
                 csys = wing._compute_frame_of_WingXSec(i)
 
                 af = xsec.airfoil
-                if af.TE_thickness() < minimum_airfoil_TE_thickness:
+                # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
+                if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
 
                 LE_index = af.LE_index()
