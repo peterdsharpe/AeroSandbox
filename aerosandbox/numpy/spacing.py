@@ -226,10 +226,10 @@ def geomspace(
     else:
         if any(start <= 0) or any(stop <= 0):  # (Not known yet for symbolic values)
             raise ValueError("Both start and stop must be positive!")
-        spaced_array = 10 ** linspace(_onp.log10(start), _onp.log10(stop), num)
+        start, stop = _to_casadi(start), _to_casadi(stop)
+        spaced_array = 10 ** linspace(_cas.log10(start), _cas.log10(stop), num)
 
         # Fix the endpoints, which might not be exactly right due to floating-point error.
-        start, stop = _to_casadi(start), _to_casadi(stop)
         spaced_array[0, :] = start.T
         spaced_array[-1, :] = stop.T
 
