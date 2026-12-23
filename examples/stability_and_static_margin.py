@@ -93,7 +93,9 @@ x_np_without_fuselage = np.sum(vlm["x_np"])
 # attack. Its tail is then too effective, and its static margin too high.
 static_margin_buildup = (np.sum(buildup["x_np"]) - x_cg) / chord
 
-### Check: the classic tail-volume formula, for the wing and the horizontal tail
+### Check: the classic tail-volume formula, for the wing and the horizontal tail. It assumes
+### an aft tail, in the downwash of the wing. It does not hold for a canard, whose own
+### downwash acts on the wing instead.
 
 
 def lift_slope(surface):
@@ -126,5 +128,5 @@ print(
     f"\nCheck of the neutral point without the fuselage (tail volume {tail_volume:.2f})"
 )
 print(f"  vortex lattice                  {x_np_without_fuselage:7.3f} m")
-print(f"  tail-volume formula             {x_np_formula:7.3f} m")
+print(f"  tail-volume formula             {x_np_formula:7.3f} m (assumes an aft tail)")
 print(f"  difference                      {difference:7.1%} of the mean chord")
