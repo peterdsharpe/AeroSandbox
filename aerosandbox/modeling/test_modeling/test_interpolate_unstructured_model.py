@@ -182,21 +182,36 @@ def test_epsilon_keeps_its_units():
     )
 
 
-def test_axis_with_constant_data():
-    """Such as airfoil polars at a single Reynolds number."""
+@pytest.mark.parametrize("constant", [1e6, 0.1, 1 / 3, np.log(2e5)])
+def test_axis_with_constant_data(constant):
+    """
+    Such as airfoil polars at a single Reynolds number. Due to rounding, the standard deviation of
+    most constants is not exactly zero. The constant axis must not change the scale of the other one,
+    so the result is that of the RBF on the data as they are.
+    """
+    from scipy.interpolate import RBFInterpolator
+
     np.random.seed(0)
-    alpha = np.random.rand(50) * 10
+    x = np.random.rand(60) * 10
+    points = np.stack([x, constant * np.ones(60)], axis=1)
+    kwargs = {"kernel": "multiquadric", "epsilon": 1, "degree": 0}
+    grid = np.linspace(1, 9, 15)
+    y_resample = constant * np.array([0.5, 1, 2, 3])
+
     model = UnstructuredInterpolatedModel(
-        x_data={"alpha": alpha, "Re": 1e6 * np.ones(50)},
-        y_data=0.1 * alpha,
-        x_data_resample={"alpha": 10, "Re": np.array([1e5, 1e6, 1e7, 1e8])},
-        resampling_interpolator_kwargs={
-            "kernel": "multiquadric",
-            "epsilon": 1,
-            "degree": 0,
-        },
+        x_data={"x": x, "y": points[:, 1]},
+        y_data=np.sin(x / 3),
+        x_data_resample={"x": grid, "y": y_resample},
+        resampling_interpolator_kwargs=kwargs,
     )
-    assert model({"alpha": 5.0, "Re": 1e6}) == pytest.approx(0.5, abs=0.02)
+
+    assert model({"x": grid, "y": constant}) == pytest.approx(
+        np.sin(grid / 3), abs=1e-3
+    )
+    query = np.stack([grid, y_resample[2] * np.ones(15)], axis=1)
+    assert model({"x": grid, "y": y_resample[2]}) == pytest.approx(
+        RBFInterpolator(points, np.sin(x / 3), **kwargs)(query), abs=1e-4
+    )
 
 
 if __name__ == "__main__":

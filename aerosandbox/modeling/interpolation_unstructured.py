@@ -106,10 +106,12 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         if interpolated_model_kwargs is None:
             interpolated_model_kwargs = {}
 
-        interpolated_model_kwargs = {  # Add in the fill_value, unless the user overrode it.
-            "fill_value": fill_value,
-            **interpolated_model_kwargs,
-        }
+        interpolated_model_kwargs = (
+            {  # Add in the fill_value, unless the user overrode it.
+                "fill_value": fill_value,
+                **interpolated_model_kwargs,
+            }
+        )
 
         ### If `x_data` describes a 1D dataset (either as a 1D array, or as a dict with a
         ### single 1D-array value), sort the data by x. (The underlying InterpolatedModel
@@ -178,10 +180,13 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
         # The interpolator works with distances between points, so give all axes the same spread.
         # The geometric mean keeps the overall size, and with it the meaning of an `epsilon` that the
-        # user gives.
+        # user gives. An axis with constant data stays as it is; due to rounding, its standard
+        # deviation is not always exactly zero.
         x_scale = np.array([np.std(xi) for xi in x_data.values()])
-        x_scale = np.where(x_scale == 0, 1, x_scale)  # An axis with constant data
-        x_scale = x_scale / np.exp(np.mean(np.log(x_scale)))
+        x_size = np.array([np.max(np.abs(xi)) for xi in x_data.values()])
+        varies = x_scale > 1e-9 * x_size
+        x_scale[~varies] = 1
+        x_scale[varies] /= np.exp(np.mean(np.log(x_scale[varies])))
 
         interpolator = resampling_interpolator(
             y=np.stack(tuple(x_data.values()), axis=1) / x_scale,
