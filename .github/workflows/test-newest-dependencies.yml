@@ -26,4 +26,4 @@ jobs:
           uv venv --python 3.14
           uv pip install ".[test]"
       - name: Test with pytest
-        run: .venv/bin/pytest --pyargs aerosandbox
+        run: .venv/bin/pytest --pyargs aerosandbox examples
