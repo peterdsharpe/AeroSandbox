@@ -40,7 +40,9 @@ def stack_meshes(
 
             * Each row of `faces` is a list of indices into `points`, which specifies a face.
     """
-    if len(meshes) == 1:
+    if len(meshes) == 0:
+        return np.zeros((0, 3)), np.zeros((0, 4), dtype=int)
+    elif len(meshes) == 1:
         return meshes[0]
     elif len(meshes) == 2:
         points1, faces1 = meshes[0]

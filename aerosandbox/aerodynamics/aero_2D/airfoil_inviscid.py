@@ -37,9 +37,10 @@ class AirfoilInviscid(ImplicitAnalysis):
             elements, mirrored about the y=0 line.
         """
         if isinstance(airfoil, Airfoil):
-            self.airfoils = [airfoil]
-        else:
-            self.airfoils = airfoil
+            airfoil = [airfoil]
+
+        # Copies, since this analysis stores its unknowns and results on the airfoils
+        self.airfoils = [a.copy() for a in airfoil]
 
         self.op_point = op_point
 
