@@ -192,6 +192,8 @@ class VortexLatticeMethod(ExplicitAnalysis):
         back_left_vertices = []
         back_right_vertices = []
         front_right_vertices = []
+        middle_left_vertices = []
+        middle_right_vertices = []
         is_trailing_edge = []
         control_surface_deflections = []
 
@@ -202,18 +204,22 @@ class VortexLatticeMethod(ExplicitAnalysis):
                     spacing_function=self.spanwise_spacing_function,
                 )
 
+            # Mesh the front and rear halves of each panel as separate faces
             points, faces = wing.mesh_thin_surface(
                 method="quad",
-                chordwise_resolution=self.chordwise_resolution,
-                chordwise_spacing_function=self.chordwise_spacing_function,
+                chordwise_resolution=2 * self.chordwise_resolution,
+                chordwise_spacing_function=self._half_panel_spacing_function,
                 add_camber=True,
             )
-            front_left_vertices.append(points[faces[:, 0], :])
-            back_left_vertices.append(points[faces[:, 1], :])
-            back_right_vertices.append(points[faces[:, 2], :])
-            front_right_vertices.append(points[faces[:, 3], :])
+            front_halves, rear_halves = faces[::2, :], faces[1::2, :]
+            front_left_vertices.append(points[front_halves[:, 0], :])
+            middle_left_vertices.append(points[front_halves[:, 1], :])
+            middle_right_vertices.append(points[front_halves[:, 2], :])
+            front_right_vertices.append(points[front_halves[:, 3], :])
+            back_left_vertices.append(points[rear_halves[:, 1], :])
+            back_right_vertices.append(points[rear_halves[:, 2], :])
             is_trailing_edge.append(
-                (np.arange(len(faces)) + 1) % self.chordwise_resolution == 0
+                (np.arange(len(front_halves)) + 1) % self.chordwise_resolution == 0
             )
             control_surface_deflections.append(
                 self._compute_control_surface_deflections(wing)
@@ -223,6 +229,8 @@ class VortexLatticeMethod(ExplicitAnalysis):
         back_left_vertices = np.concatenate(back_left_vertices)
         back_right_vertices = np.concatenate(back_right_vertices)
         front_right_vertices = np.concatenate(front_right_vertices)
+        middle_left_vertices = np.concatenate(middle_left_vertices)
+        middle_right_vertices = np.concatenate(middle_right_vertices)
         is_trailing_edge = np.concatenate(is_trailing_edge)
         control_surface_deflections = np.concatenate(control_surface_deflections)
 
@@ -230,9 +238,16 @@ class VortexLatticeMethod(ExplicitAnalysis):
         diag1 = front_right_vertices - back_left_vertices
         diag2 = front_left_vertices - back_right_vertices
         cross = np.cross(diag1, diag2)
-        cross_norm = np.linalg.norm(cross, axis=1)
-        normal_directions = cross / tall(cross_norm)
-        areas = cross_norm / 2
+        areas = np.linalg.norm(cross, axis=1) / 2
+
+        # The flow is tangent to the camber line at the collocation point, at 3/4 of the panel's
+        # chord. This is the middle of the rear half of the panel, so use the normal of that half.
+        # (With the normal of the whole panel, N chordwise panels would lose 1/N of the camber lift.)
+        cross = np.cross(
+            middle_right_vertices - back_left_vertices,
+            middle_left_vertices - back_right_vertices,
+        )
+        normal_directions = cross / tall(np.linalg.norm(cross, axis=1))
 
         ### Apply control surface deflections
         # As in AVL, a deflection rotates the normal vectors of the affected panels about the hinge
@@ -462,6 +477,14 @@ class VortexLatticeMethod(ExplicitAnalysis):
             "Cm": Cm,
             "Cn": Cn,
         }
+
+    def _half_panel_spacing_function(self, start: float, stop: float, num: int):
+        """
+        Space points as `chordwise_spacing_function` does, with one more in the middle of each panel.
+        """
+        x = self.chordwise_spacing_function(start, stop, (num + 1) // 2)
+        middles = (x[1:] + x[:-1]) / 2
+        return np.concatenate([np.stack([x[:-1], middles], axis=1).reshape(-1), x[-1:]])
 
     def _compute_control_surface_deflections(self, wing: Wing) -> np.ndarray:
         """

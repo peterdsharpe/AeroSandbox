@@ -272,3 +272,66 @@ def test_lateral_derivatives(name, avl, AnalysisClass, rel):
     ).run_with_stability_derivatives(alpha=False, q=False)
     for key, value in avl.items():
         assert aero[key] == pytest.approx(value, rel=rel)
+
+
+@pytest.mark.parametrize("chordwise_resolution", [1, 2, 4])
+def test_camber_lift_for_any_number_of_chordwise_panels(chordwise_resolution):
+    """
+    By thin-airfoil theory, a parabolic camber line with a height of 4% of the chord has a lift
+    coefficient of 4 * pi * 0.04 = 0.503 at zero angle of attack.
+    """
+    x = np.linspace(0, 1, 101)
+    camber = 0.16 * x * (1 - x)
+    parabola = asb.Airfoil(
+        name="Parabolic camber",
+        coordinates=np.concatenate(
+            [
+                np.stack([x[::-1], camber[::-1] + 1e-9], axis=1),
+                np.stack([x[1:], camber[1:] - 1e-9], axis=1),
+            ]
+        ),
+    )
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[make_wing(([0, 0, 0], 1, 0), ([0, 200, 0], 1, 0), airfoil=parabola)]
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        spanwise_resolution=20,
+        chordwise_resolution=chordwise_resolution,
+    ).run()
+    assert aero["CL"] == pytest.approx(4 * np.pi * 0.04, rel=0.015)
+
+
+@pytest.mark.parametrize(
+    "sweep, deflection, avl",
+    [
+        (0, 0, {"CL": 0.3574, "Cm": -0.1001}),
+        (30, 0, {"CL": 0.3184, "Cm": -0.4481}),
+        (30, 5, {"CL": 0.5159, "Cm": -0.7115}),
+    ],
+)
+def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
+    """
+    A rectangular wing with an aspect ratio of 8, a NACA 4412 airfoil and a full-span flap with its
+    hinge line inside a panel, from an AVL run with a lattice of 8 x 10 panels per side.
+    """
+    wing = make_wing(
+        ([0, 0, 0], 1, 0),
+        ([4 * np.tand(sweep), 4, 0], 1, 0),
+        airfoil=asb.Airfoil("naca4412"),
+    )
+    wing.xsecs[0].control_surfaces = [
+        asb.ControlSurface(hinge_point=0.72, deflection=deflection)
+    ]
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
+        ),
+        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        spanwise_resolution=10,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=8,
+        chordwise_spacing_function=np.linspace,
+    ).run()
+    for key, value in avl.items():
+        assert aero[key] == pytest.approx(value, rel=0.01)
