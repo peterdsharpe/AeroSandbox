@@ -171,10 +171,11 @@ def electric_propeller_propulsion_analysis(
     battery_voltage : float
         Battery voltage [volts].
     propeller_tip_mach : float
-        Mach number at the propeller tip. Defaults to 0.50. From a propulsive efficiency
-        perspective, you want this to be as high as possible while still keeping the tip speed
-        (hypotenuse of the velocity triangle) below the critical Mach number of the propeller
-        blade airfoil. This is because motor efficiency and specific power tend to be better at
+        Rotational Mach number of the propeller tip, i.e., (angular speed * radius) / (speed of
+        sound); it sets the propeller's rpm. Defaults to 0.50. From a propulsive efficiency
+        perspective, you want this to be as high as possible while still keeping the helical tip
+        speed (hypotenuse of the velocity triangle of rotational speed and airspeed) below the
+        critical Mach number of the propeller blade airfoil. This is because motor efficiency and specific power tend to be better at
         high-speed low-torque conditions, and also the propeller aerodynamics tend to be better
         at low solidity. But there may be reasons to lower this, such as propeller structural
         considerations or noise considerations (with noise being a *strong* function of tip
@@ -267,7 +268,7 @@ def electric_propeller_propulsion_analysis(
     propeller_efficiency = air_power / shaft_power
 
     ### Motor Analysis
-    motor_rpm = propeller_rpm / gearbox_ratio
+    motor_rpm = propeller_rpm * gearbox_ratio
     motor_rads_per_sec = motor_rpm * 2 * np.pi / 60
 
     motor_torque_per_motor = (

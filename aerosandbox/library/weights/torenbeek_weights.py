@@ -511,6 +511,10 @@ def mass_propeller(
     """
     return (
         0.108
-        * n_blades
-        * ((propeller_diameter / u.foot) * (propeller_power / u.horsepower)) ** 0.78174
+        * (
+            (propeller_diameter / u.foot)
+            * (propeller_power / u.horsepower)
+            * n_blades**0.5
+        )
+        ** 0.78174
     ) * u.lbm

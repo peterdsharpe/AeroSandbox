@@ -35,6 +35,10 @@ Also, for at least one version before a breaking change, AeroSandbox development
 # In-progress (develop) version
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
+- **Changes numeric output:** `electric_propeller_propulsion_analysis` applied `gearbox_ratio` the wrong way around. As documented, a ratio of 5 now means that the motor turns 5 times faster than the propeller.
+- **Changes numeric output:** `thrust_turbofan` returned a thrust that was 168 times too high (a unit error in the regression behind it).
+- **Changes numeric output:** Torenbeek's `mass_propeller` now takes the square root of the number of blades inside the power law, as the source does. Propellers get lighter: by 35% with 2 blades, and by 57% with 4.
+- `propeller_shaft_power_from_thrust` and `electric_propeller_propulsion_analysis` now work at zero airspeed (hover and static thrust), where they raised an error or returned NaN.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
