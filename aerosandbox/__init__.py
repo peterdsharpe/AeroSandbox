@@ -18,6 +18,8 @@ from aerosandbox.geometry import (
     reflect_over_XZ_plane,
     Airfoil,
     KulfanAirfoil,
+    airfoil_names,
+    find_airfoils,
     Wing,
     WingXSec,
     ControlSurface,
