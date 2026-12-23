@@ -30,20 +30,50 @@ class AeroBuildup(ExplicitAnalysis):
     """
     A workbook-style aerodynamics buildup.
 
-    Each wing and fuselage is analyzed by itself, and then once more with the flow that the wings induce on each other,
-    such as the downwash of the wing on the tail.
+    This is a fast estimate of the viscous forces and moments on a whole airplane. It works at any angle of attack and
+    sideslip, takes arrays of operating points, and can be used inside an optimization.
+
+    What it includes:
+
+    - Wings: lift, profile drag, wave drag and pitching moment of each section, from the airfoil's aerodynamics
+      (NeuralFoil) at the local flow angle, Reynolds number and Mach number, corrected for the finite span. Control
+      surfaces, sweep, dihedral, and roll, pitch and yaw rates.
+    - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
+    - The flow that wings induce on each other, such as the downwash of the wing on the tail.
+    - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
+      fuselage also acts as an end plate for a fin whose first cross-section touches it.
+
+    What it leaves out:
+
+    - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
+      sections if it has twist, taper or partial-span control surfaces.
+    - The influence of fuselages on symmetric wings, of wings on fuselages, and of the tailplane as an end plate for the
+      fin. For airplanes with a fuselage, `Cnb` is therefore too low, by half or more of the measured value for the four
+      airplanes that we checked.
+    - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
+    - Propulsors, ground effect, and interference drag.
+
+    `VortexLatticeMethod`, `LiftingLine` and `AVL` solve for the distribution of lift.
 
     Examples
     --------
     >>> import aerosandbox as asb
-    >>> ab = asb.AeroBuildup(  # This sets up the analysis, but doesn't execute calculation
-    >>>     airplane=my_airplane,  # asb.Airplane
-    >>>     op_point=my_operating_point,  # asb.OperatingPoint
-    >>>     xyz_ref=[0.1, 0.2, 0.3],  # Moment reference and center of rotation.
-    >>> )
-    >>> aero = ab.run()  # This executes the actual aero analysis.
+    >>> wing = asb.Wing(
+    ...     symmetric=True,
+    ...     xsecs=[
+    ...         asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")),
+    ...         asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, airfoil=asb.Airfoil("sd7037")),
+    ...     ],
+    ... )
+    >>> analysis = asb.AeroBuildup(  # This sets up the analysis, but doesn't execute calculation
+    ...     airplane=asb.Airplane(wings=[wing], xyz_ref=[0.05, 0, 0]),
+    ...     op_point=asb.OperatingPoint(velocity=10, alpha=5),
+    ... )
+    >>> aero = analysis.run()  # This executes the actual aero analysis.
+    >>> lift_to_drag = aero["L"] / aero["D"]
     >>> # Same, but also gets stability derivatives:
-    >>> aero_with_stability_derivs = ab.run_with_stability_derivatives()
+    >>> aero = analysis.run_with_stability_derivatives()
+    >>> neutral_point = aero["x_np"]  # [m]
     """
 
     default_analysis_specific_options = {
