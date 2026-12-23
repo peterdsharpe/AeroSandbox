@@ -276,15 +276,15 @@ class XFoil(ExplicitAnalysis):
                 "",
             ]
 
+        # Include minimum Cp in the polar. Must precede "pacc", which writes the file header.
+        run_file_contents += ["cinc"]
+
         # Set polar accumulation
         run_file_contents += [
             "pacc",
             f"{output_filename}",
             "",
         ]
-
-        # Include more data in polar
-        run_file_contents += ["cinc"]  # include minimum Cp
 
         return run_file_contents
 
@@ -424,7 +424,8 @@ class XFoil(ExplicitAnalysis):
                 )
 
             title_line = lines[separator_line - 1]
-            columns = title_line.split()
+            # XFoil 6.99 for Windows spells this column "XCpmin".
+            columns = title_line.replace("XCpmin", "Xcpmin").split()
 
             data_lines = lines[separator_line + 1 :]
 
@@ -447,6 +448,8 @@ class XFoil(ExplicitAnalysis):
                     "Chinge",
                     "Top_Xtr",
                     "Bot_Xtr",
+                    "Top_Itr",
+                    "Bot_Itr",
                 ]
             }
 
@@ -454,22 +457,6 @@ class XFoil(ExplicitAnalysis):
                 float_pattern = r"-?\d+\.\d+"
                 entries = re.findall(float_pattern, line)
                 data = [str_to_float(entry) for entry in entries]
-
-                if len(data) == 10 and len(columns) == 8:
-                    # This is a monkey-patch for a bug in XFoil v6.99, which causes polar output files to be malformed
-                    # when including both Cpmin ("cinc") and hinge moment ("hinc") in the same run.
-                    columns = [
-                        "alpha",
-                        "CL",
-                        "CD",
-                        "CDp",
-                        "CM",
-                        "Cpmin",
-                        "Xcpmin",
-                        "Chinge",
-                        "Top_Xtr",
-                        "Bot_Xtr",
-                    ]
 
                 if not len(data) == len(columns):
                     raise self.XFoilError(
@@ -490,6 +477,14 @@ class XFoil(ExplicitAnalysis):
                     output[columns[i]].append(data[i])
 
             output = {k: np.array(v, dtype=float) for k, v in output.items()}
+
+            # XFoil 6.996 labels these two columns in the opposite order to its data. Itr is a
+            # panel index and Xtr an x/c, so a correctly-labeled Itr is never the smaller one.
+            if len(output["Top_Itr"]) and np.any(output["Bot_Xtr"] > output["Top_Itr"]):
+                output["Bot_Xtr"], output["Top_Itr"] = (
+                    output["Top_Itr"],
+                    output["Bot_Xtr"],
+                )
 
             # Read the BL data
             if read_bl_data_from is not None:

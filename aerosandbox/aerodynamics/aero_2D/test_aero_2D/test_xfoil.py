@@ -301,6 +301,84 @@ def test_polar_parsing_with_hinge_moment_disabled(tmp_path):
     assert len(result["Chinge"]) == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses a POSIX shell script.")
+@pytest.mark.parametrize(
+    "polar, extra_results",
+    [
+        pytest.param(
+            """\
+   alpha    CL        CD       CDp       CM      Cpmin    Chinge   Top_Xtr  Bot_Xtr
+  ------ -------- --------- --------- -------- -------- --------- -------- --------
+   4.000   0.7167   0.00702   0.00235  -0.0566  -1.3900   0.00513   0.3864   0.9999
+""",
+            {},
+            id="6.97",
+        ),
+        pytest.param(
+            """\
+   alpha    CL        CD       CDp       CM      Cpmin    Chinge   Top_Xtr  Bot_Xtr  Top_Itr  Bot_Itr
+  ------ -------- --------- --------- -------- -------- --------- -------- -------- -------- --------
+   4.000   0.7168   0.00702   0.00117  -0.0566  -1.3904   0.00513   0.3866   0.9999  68.7118 279.0000
+""",
+            {"Top_Itr": 68.7118, "Bot_Itr": 279},
+            id="6.99 for Unix",
+        ),
+        pytest.param(
+            """\
+   alpha    CL        CD       CDp       CM      Cpmin   XCpmin   Chinge   Top_Xtr  Bot_Xtr
+  ------ -------- --------- --------- -------- -------- -------- -------- -------- --------
+   4.000   0.7169   0.00702   0.00235  -0.0567  -1.3896   0.0160  0.00511   0.3865   0.9999
+""",
+            {"Xcpmin": 0.0160},
+            id="6.99 for Windows",
+        ),
+        pytest.param(  # The labels Bot_Xtr and Top_Itr are the wrong way around here
+            """\
+   alpha    CL        CD       CDp       CM      Cpmin    Chinge    Top_Xtr  Bot_Xtr   Top_Itr  Bot_Itr
+  ------ -------- --------- --------- -------- -------- ---------  -------- --------  -------- --------
+   4.000   0.7170   0.00702   0.00117  -0.0567  -1.3905   0.00513    0.3862  69.7917   0.9999 279.0000
+""",
+            {"Top_Itr": 69.7917, "Bot_Itr": 279},
+            id="6.996",
+        ),
+    ],
+)
+def test_polar_parsing_of_each_xfoil_version(tmp_path, polar, extra_results):
+    """
+    Each release of XFoil writes different polar columns. These are the polars that real builds
+    write for a NACA 2412 at Re = 1e6 and alpha = 4 deg, so they must all give the same results.
+    """
+    (tmp_path / "polar.txt").write_text(polar)
+    xf = asb.XFoil(
+        airfoil=make_airfoil(),
+        Re=1e6,
+        xfoil_command=make_fake_xfoil_executable(
+            tmp_path, f"cp '{tmp_path / 'polar.txt'}' output.txt"
+        ),
+    )
+    result = xf.alpha(4)
+
+    expected = {
+        "alpha": 4,
+        "CL": 0.7168,
+        "CD": 0.00702,
+        "CM": -0.0566,
+        "Cpmin": -1.390,
+        "Chinge": 0.00512,
+        "Top_Xtr": 0.3864,
+        "Bot_Xtr": 0.9999,
+        **extra_results,
+    }
+    for key, value in expected.items():
+        assert result[key] == pytest.approx([value], rel=5e-3), key
+
+
+def test_polar_columns_are_chosen_before_accumulation_starts():
+    """XFoil writes the polar's header at "pacc", so a later "cinc" would be missing from it."""
+    keystrokes = asb.XFoil(airfoil=make_airfoil())._default_keystrokes("a.dat", "o.txt")
+    assert keystrokes.index("cinc") < keystrokes.index("pacc")
+
+
 ### Tests requiring the XFoil binary
 
 
@@ -316,8 +394,12 @@ def functional_xfoil():
         pytest.skip("XFoil is not on PATH.")
     try:
         result = asb.XFoil(airfoil=make_airfoil(), Re=1e6).alpha(3)
-    except Exception as e:
-        pytest.skip(f"The XFoil binary on PATH is not functional ({type(e).__name__}).")
+    except asb.XFoil.XFoilError as e:
+        if "malformed" in str(
+            e
+        ):  # XFoil ran; our own parsing of its output is what failed.
+            raise
+        pytest.skip(f"The XFoil binary on PATH is not functional ({e}).")
     if len(result["alpha"]) == 0:
         pytest.skip("The XFoil binary on PATH did not converge a trivial case.")
 
