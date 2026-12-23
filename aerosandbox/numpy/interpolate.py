@@ -10,10 +10,12 @@ import casadi as _cas
 from aerosandbox.numpy.determine_type import is_casadi_type
 from aerosandbox.numpy.arithmetic_monadic import abs
 from aerosandbox.numpy.array import (
+    _to_casadi,
     array,
     asarray,
     concatenate,
     length,
+    ravel,
     reshape,
     zeros_like,
 )
@@ -79,9 +81,7 @@ def interp(
         xp = array(xp, dtype=float)
         if isinstance(xp, _cas.DM):
             xp = _onp.array(xp).reshape(-1)
-        fp = array(fp)
-        if not is_casadi_type(fp):
-            fp = _cas.DM(fp)
+        fp = ravel(_to_casadi(fp))
         x = asarray(x)
         if not is_casadi_type(x):
             x = _onp.asarray(x, dtype=float)
