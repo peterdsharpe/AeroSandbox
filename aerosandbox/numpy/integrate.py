@@ -139,7 +139,7 @@ def quad(
 
 
 def _trapezoid_pieces(y, x, dx, axis: int):
-    """Integrate each interval of a CasADi array `y`, for `trapezoid`.
+    """Integrate each interval of a CasADi array `y`, for `trapezoid` and `cumulative_trapezoid`.
 
     Returns the integrals, where the intervals are always along axis 0, and the axis of
     `y` that they come from.
@@ -187,6 +187,7 @@ def trapezoid(
     See Also
     --------
     scipy.integrate.trapezoid : The underlying NumPy implementation.
+    cumulative_trapezoid : The integral up to each of the samples.
     integrate_discrete_intervals : The integral over each interval, by several methods.
     """
     if not np.is_casadi_type([y, x, dx]):
@@ -194,6 +195,66 @@ def trapezoid(
 
     pieces, _ = _trapezoid_pieces(y, x, dx, axis)
     return np.sum(pieces, axis=0)
+
+
+def cumulative_trapezoid(
+    y: ArrayLike,
+    x: ArrayLike | None = None,
+    dx: float = 1.0,
+    axis: int = -1,
+    initial: Literal[0] | None = None,
+) -> Array:
+    """Integrate a sampled function cumulatively with the trapezoidal rule.
+
+    Use this, for example, to get the shear force and the bending moment along a wing
+    from its lift distribution.
+
+    Parameters
+    ----------
+    y : ArrayLike
+        The function values, 1D or 2D.
+    x : ArrayLike, optional
+        The coordinates of the samples, either 1D or with the same shape as ``y``. If
+        not given, the samples are ``dx`` apart.
+    dx : float, optional
+        The spacing of the samples, if ``x`` is not given. Default is 1.0.
+    axis : int, optional
+        The axis along which to integrate. Default is -1, the last axis.
+    initial : 0 or None, optional
+        If 0, the result starts with a 0, so that it has as many points as ``y``. If
+        None (default), it starts with the integral over the first interval, and has one
+        point less.
+
+    Returns
+    -------
+    Array
+        The integral of ``y`` over ``x``, from the first sample up to each of the others.
+
+    See Also
+    --------
+    scipy.integrate.cumulative_trapezoid : The underlying NumPy implementation.
+
+    Examples
+    --------
+    >>> y = np.linspace(0, 10, 5)  # Spanwise coordinate, from root to tip [m]
+    >>> lift = 100 * np.ones(5)  # Lift per unit span [N/m]
+    >>> shear = np.trapezoid(lift, y) - np.cumulative_trapezoid(lift, y, initial=0)
+    >>> shear
+    array([1000.,  750.,  500.,  250.,    0.])
+    """
+    if not np.is_casadi_type([y, x, dx]):
+        return _scipy_integrate.cumulative_trapezoid(
+            y, x=x, dx=dx, axis=axis, initial=initial
+        )
+
+    if not (initial is None or initial == 0):
+        raise ValueError("`initial` must be 0 or None.")
+
+    pieces, axis = _trapezoid_pieces(y, x, dx, axis)
+    result = np.cumsum(pieces, axis=0)
+    if initial is not None:
+        result = _cas.vertcat(_cas.DM.zeros(1, result.shape[1]), result)
+    return result.T if axis == 1 else result
 
 
 def solve_ivp(

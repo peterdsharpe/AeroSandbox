@@ -11,7 +11,7 @@ from aerosandbox.numpy.determine_type import (
     _casadi_axis,
     is_casadi_type,
 )
-from aerosandbox.numpy.array import asarray
+from aerosandbox.numpy.array import asarray, ravel
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 
@@ -161,6 +161,39 @@ def round(a: ArrayLike, decimals: int = 0, out: _onp.ndarray | None = None) -> A
 
 
 # TODO trace()
+
+
+@_accepts_numpy_arguments(_onp.cumsum)
+def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
+    """Compute the cumulative sum of array elements over a given axis.
+
+    Parameters
+    ----------
+    x : ArrayLike
+        Input array.
+    axis : int, optional
+        Axis along which to sum. By default (None), sum over the flattened array.
+        For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
+
+    Returns
+    -------
+    Array
+        The cumulative sum, with the same shape as ``x``, or 1D if ``axis`` is None.
+
+    See Also
+    --------
+    numpy.cumsum : https://numpy.org/doc/stable/reference/generated/numpy.cumsum.html
+    cumulative_trapezoid : The cumulative integral of a sampled function.
+    """
+    if not is_casadi_type(x):
+        return _onp.cumsum(x, axis=axis)
+
+    else:
+        x = asarray(x)
+        if axis is None:
+            x = ravel(x)
+            axis = 0
+        return _cas.cumsum(x, _casadi_axis(x.shape, axis))
 
 
 @_accepts_numpy_arguments(_onp.prod)
