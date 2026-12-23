@@ -394,14 +394,14 @@ def pitching_through_transverse_gust(
 
 
 def airplane_response_to_gust(
-    mass: Vectorizable,
-    wing_area: Vectorizable,
-    mean_geometric_chord: Vectorizable,
-    CLa: Vectorizable,
-    velocity: Vectorizable,
-    gust_velocity: Vectorizable,
-    gust_gradient_distance: Vectorizable | None = None,
-    density: Vectorizable = 1.225,
+    mass: float,
+    wing_area: float,
+    mean_geometric_chord: float,
+    CLa: float,
+    velocity: float,
+    gust_velocity: float,
+    gust_gradient_distance: float | None = None,
+    density: float = 1.225,
 ) -> dict[str, np.ndarray]:
     """
     Compute the load factor of an airplane over time, as it flies through a vertical gust.
@@ -420,24 +420,27 @@ def airplane_response_to_gust(
     Wing bending and pitching are not modeled. They can raise or lower the loads, so this does
     not replace the dynamic analysis that 14 CFR 25.341 requires for transports.
 
+    Each input is a single number, or a scalar CasADi variable. To compare several gusts or
+    airplanes, call this function for each, as in the example.
+
     Parameters
     ----------
-    mass : Vectorizable
+    mass : float
         Mass of the airplane [kg].
-    wing_area : Vectorizable
+    wing_area : float
         Wing reference area [m^2].
-    mean_geometric_chord : Vectorizable
+    mean_geometric_chord : float
         Mean geometric chord of the wing (area over span) [m].
-    CLa : Vectorizable
+    CLa : float
         Slope of the airplane's lift curve in steady flow [1/rad].
-    velocity : Vectorizable
+    velocity : float
         True airspeed of the airplane [m/s].
-    gust_velocity : Vectorizable
+    gust_velocity : float
         Peak velocity of the gust [m/s], as a true airspeed. Positive upwards.
-    gust_gradient_distance : Vectorizable | None
+    gust_gradient_distance : float | None
         The distance H over which the gust rises to its peak [m]. Defaults to 12.5 chords. For
         transports, 14 CFR 25.341(a)(3) asks for the worst H between 9 and 107 meters.
-    density : Vectorizable
+    density : float
         Air density [kg/m^3].
 
     Returns
@@ -452,19 +455,42 @@ def airplane_response_to_gust(
 
     Examples
     --------
-    >>> response = airplane_response_to_gust(
-    ...     mass=600,
-    ...     wing_area=12,
-    ...     mean_geometric_chord=1.05,
-    ...     CLa=5.5,
-    ...     velocity=55,
-    ...     gust_velocity=15.24,
-    ... )
-    >>> print(f"{np.max(response['load_factor']):.2f}")
-    4.78
+    Find the worst gust gradient distance:
+
+    >>> for H in [9, 13, 30, 107]:
+    ...     response = airplane_response_to_gust(
+    ...         mass=600,
+    ...         wing_area=12,
+    ...         mean_geometric_chord=1.05,
+    ...         CLa=5.5,
+    ...         velocity=55,
+    ...         gust_velocity=15.24,
+    ...         gust_gradient_distance=H,
+    ...     )
+    ...     print(f"H = {H} m: {np.max(response['load_factor']):.2f} g")
+    H = 9 m: 4.92 g
+    H = 13 m: 4.78 g
+    H = 30 m: 3.91 g
+    H = 107 m: 2.19 g
     """
     if gust_gradient_distance is None:
         gust_gradient_distance = 12.5 * mean_geometric_chord
+
+    for name, value in {
+        "mass": mass,
+        "wing_area": wing_area,
+        "mean_geometric_chord": mean_geometric_chord,
+        "CLa": CLa,
+        "velocity": velocity,
+        "gust_velocity": gust_velocity,
+        "gust_gradient_distance": gust_gradient_distance,
+        "density": density,
+    }.items():
+        if np.shape(value) not in ((), (1, 1)):  # CasADi scalars have a shape of (1, 1)
+            raise ValueError(
+                f"`{name}` must be a single number, but has a shape of {np.shape(value)}. "
+                f"To compare several values, call this function for each."
+            )
 
     mass_ratio = 2 * mass / (density * mean_geometric_chord * CLa * wing_area)
     H = (

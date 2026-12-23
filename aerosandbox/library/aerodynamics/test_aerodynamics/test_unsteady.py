@@ -253,6 +253,16 @@ def test_airplane_response_to_gust_satisfies_equation_of_motion(gust_gradient_di
     assert response["load_factor"] - 1 == pytest.approx(delta_n, abs=0.01)
 
 
+@pytest.mark.parametrize("n", [1, 5, 301])  # 301 is the number of time steps inside
+@pytest.mark.parametrize(
+    "name", ["mass", "velocity", "gust_velocity", "gust_gradient_distance", "density"]
+)
+def test_airplane_response_to_gust_rejects_arrays(name, n):
+    inputs = {**gust_test_airplane, "gust_velocity": 15, name: np.linspace(9, 107, n)}
+    with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
+        airplane_response_to_gust(**inputs)
+
+
 def test_airplane_response_to_gust_gradient_matches_finite_differences():
     import casadi as cas
 

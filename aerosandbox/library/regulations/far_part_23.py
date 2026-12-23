@@ -88,7 +88,8 @@ def design_gust_velocity(
 
     From 14 CFR 23.333(c)(1), "Flight envelope" (2017). The gust is constant up to 20,000 feet,
     and weakens linearly from there to 50,000 feet. Above that, where the rule gives no values,
-    the value at 50,000 feet is kept.
+    the value at 50,000 feet is kept. The corners at these altitudes are rounded, for use in
+    optimization; this changes the gust by less than 0.1%.
 
     Parameters
     ----------
@@ -118,11 +119,17 @@ def design_gust_velocity(
             f"Valid options are: 'V_B', 'V_C', 'V_D'."
         )
 
-    return u.foot * np.interp(
-        altitude / u.foot,
-        np.array([20000, 50000]),
-        np.array(gust_velocities_fps[design_speed]),
+    U_low, U_high = gust_velocities_fps[design_speed]
+
+    ### Round the corners at 20,000 and 50,000 ft over about 10 m, since the worst altitude is
+    # often at a corner, where an optimizer would get stuck.
+    altitude_limited = np.softmax(
+        np.softmin(altitude, 50000 * u.foot, softness=10),
+        20000 * u.foot,
+        softness=10,
     )
+    fraction = (altitude_limited / u.foot - 20000) / (50000 - 20000)
+    return u.foot * (U_low + (U_high - U_low) * fraction)
 
 
 def gust_load_factors(
@@ -211,19 +218,6 @@ def gust_load_factors(
     return 1 + delta_n, 1 - delta_n
 
 
-def _airspeed_at_stall(
-    n_0: Vectorizable, slope: Vectorizable, V_stall: Vectorizable
-) -> Vectorizable:
-    """
-    Find the airspeed at which the line n = n_0 + slope * V crosses into the stall line.
-
-    This is the larger root of n_0 + slope * V = (V / V_stall) ** 2. If they never meet, stall
-    never limits the line, and the result is the airspeed at which they are closest.
-    """
-    b = slope * V_stall
-    return V_stall * (b + np.maximum(b**2 + 4 * n_0, 1e-6) ** 0.5) / 2
-
-
 def _stall_limited_peaks(
     corners: list[tuple[Vectorizable, Vectorizable]],
     V_stall: Vectorizable,
@@ -249,17 +243,19 @@ def _stall_limited_peaks(
 
     peaks = []
     for (n_1, V_1), (n_2, V_2) in pairwise(corners):
-        ### The peak is at a corner, or where the wing stops being limited by stall
-        slope = (n_2 - n_1) / np.maximum(V_2 - V_1, 1e-6 * V_2)  # V_B can equal V_C
-        V_unstall = _airspeed_at_stall(n_1 - slope * V_1, slope, V_stall)
-        V_unstall = np.minimum(np.maximum(V_unstall, V_1), V_2)
-        n_unstall = limit(n_1 + slope * (V_unstall - V_1), V_unstall)
-        n_corner = limit(n_1, V_1)
+        ### If the load factor falls along the line, its peak is where stall stops limiting it.
+        # Find how far along the line that is, from 0 to 1, as the root of
+        # n_1 + (n_2 - n_1) * x == ((V_1 + (V_2 - V_1) * x) / V_stall) ** 2.
+        # If the load factor rises, its peak is at the next corner, and any x is fine.
+        a = ((V_2 - V_1) / V_stall) ** 2
+        b = 2 * V_1 * (V_2 - V_1) / V_stall**2 + np.maximum(n_1 - n_2, 1e-6)
+        c = (V_1 / V_stall) ** 2 - n_1
+        fraction = -2 * c / (b + np.maximum(b**2 - 4 * a * c, 1e-12) ** 0.5)
+        fraction = np.softmax(
+            np.softmin(fraction, 1, softness=0.003), 0, softness=0.003
+        )
         peaks.append(
-            (
-                np.maximum(n_corner, n_unstall),
-                np.where(n_unstall > n_corner, V_unstall, V_1),
-            )
+            (limit(n_1 + (n_2 - n_1) * fraction, V_2), V_1 + (V_2 - V_1) * fraction)
         )
     n, V = corners[-1]
     peaks.append((limit(n, V), V))
@@ -332,7 +328,8 @@ def flight_envelope(
         A dictionary with:
 
         - "n_max", "n_min": the highest and the lowest load factor in the envelope. They are
-          smooth (to within 0.02), so that they can be used in an `asb.Opti` problem.
+          smooth, so that they can be used in an `asb.Opti` problem, and within 0.02 of the exact
+          envelope.
         - "V_n_max", "V_n_min": the lowest airspeed at which each of these occurs [m/s EAS].
           These jump when another case becomes critical, so don't constrain them in an
           optimization.
@@ -414,13 +411,12 @@ def flight_envelope(
     # line. It need not be higher than the speed at which the wing stalls at the load factor of
     # the cruise gust, or than V_C.
     strongest_gust = "V_B" if category == "commuter" else "V_C"
+    b = V_S * (gust(V_cruise_EAS, strongest_gust)[0] - 1) / V_cruise_EAS
+    V_intersection = (
+        V_S * (b + (b**2 + 4) ** 0.5) / 2
+    )  # Where 1 + b * V / V_S == (V / V_S)^2
     V_B = V_cruise_EAS * np.softmin(
-        _airspeed_at_stall(
-            n_0=1,
-            slope=(gust(V_cruise_EAS, strongest_gust)[0] - 1) / V_cruise_EAS,
-            V_stall=V_S,
-        )
-        / V_cruise_EAS,
+        V_intersection / V_cruise_EAS,
         V_S * n_gust["V_C"][0] ** 0.5 / V_cruise_EAS,
         1,
         softness=0.001,

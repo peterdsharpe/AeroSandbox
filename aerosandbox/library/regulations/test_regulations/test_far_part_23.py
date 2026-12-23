@@ -47,8 +47,52 @@ def test_design_gust_velocity_matches_regulation(design_speed, low, high):
     """The gust velocities at the altitudes that 14 CFR 23.333(c)(1) (2017) names."""
     altitudes = np.array([0, 20000, 35000, 50000, 60000]) * u.foot
     assert design_gust_velocity(altitudes, design_speed) / u.foot == pytest.approx(
-        [low, low, (low + high) / 2, high, high]
+        [low, low, (low + high) / 2, high, high], rel=1e-3
     )
+
+
+@pytest.mark.parametrize("altitude_ft", [0, 10000, 20000, 35000, 50000, 60000])
+@pytest.mark.parametrize("category", ["normal", "commuter"])
+def test_casadi_matches_numpy_at_all_altitudes(altitude_ft, category):
+    """The gusts are constant below 20,000 ft and above 50,000 ft, also in an optimization."""
+    import casadi as cas
+
+    def outputs(altitude):
+        envelope = flight_envelope(
+            **{**light_airplane, "category": category}, altitude=altitude
+        )
+        return [
+            design_gust_velocity(altitude, "V_B"),
+            design_gust_velocity(altitude, "V_C"),
+            design_gust_velocity(altitude, "V_D"),
+            envelope["n_max"],
+            envelope["n_min"],
+        ]
+
+    altitude = cas.MX.sym("altitude")
+    f = cas.Function("f", [altitude], [cas.vertcat(*outputs(altitude))])
+    assert f(altitude_ft * u.foot).full().flatten() == pytest.approx(
+        np.array(outputs(altitude_ft * u.foot))
+    )
+
+
+@pytest.mark.parametrize("init_guess", [0, 3000, 6096, 12000])
+def test_worst_altitude_in_optimization(init_guess):
+    """
+    The highest gust load is at the corner in the rule at 20,000 ft (6096 m). The optimizer finds
+    it from any initial guess.
+    """
+    opti = asb.Opti()
+    altitude = opti.variable(
+        init_guess=init_guess, scale=1000, lower_bound=0, upper_bound=15000
+    )
+    opti.maximize(flight_envelope(**light_airplane, altitude=altitude)["n_max"])
+    sol = opti.solve(verbose=False)
+
+    altitudes = np.linspace(0, 15000, 1501)
+    n_max = flight_envelope(**light_airplane, altitude=altitudes)["n_max"]
+    assert altitudes[np.argmax(n_max)] == pytest.approx(6096, abs=20)
+    assert sol(altitude) == pytest.approx(6096, abs=20)
 
 
 def test_design_gust_velocity_bad_speed_raises():
@@ -275,6 +319,29 @@ def test_flight_envelope_in_optimization():
     assert envelope["n_max"] == pytest.approx(4)
     assert envelope["gust_load_factors"]["V_C"][0] == pytest.approx(4, abs=0.01)
     assert sol(wing_area) < 12.1
+
+
+@pytest.mark.parametrize("init_guess", [1.12, 1.18, 1.23])
+def test_flight_envelope_is_smooth_where_stall_starts_to_limit_gusts(init_guess):
+    """
+    Above a CL_max of 1.24, stall does not limit the gust at V_C. The slope of `n_max` must not
+    jump there: that made this problem fail.
+    """
+    opti = asb.Opti()
+    CL_max = opti.variable(init_guess=init_guess, lower_bound=1.1, upper_bound=1.245)
+    envelope = flight_envelope(
+        mass=600,
+        wing_area=12,
+        mean_geometric_chord=1.05,
+        CL_max=CL_max,
+        CL_min=-1,
+        CLa=5.5,
+        V_cruise_EAS=55,
+        V_dive_EAS=90,
+    )
+    opti.minimize(envelope["n_max"] - 0.6 * CL_max)
+    sol = opti.solve(verbose=False)
+    assert sol(CL_max) == pytest.approx(1.245, abs=1e-4)
 
 
 def test_flight_envelope_bad_input_raises():
