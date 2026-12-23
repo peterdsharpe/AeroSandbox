@@ -137,12 +137,12 @@ class AeroSandboxObject(ABC):
         from the file.
 
         The file can store numbers, strings, booleans, None, NumPy arrays, lists,
-        tuples, dictionaries, AeroSandbox objects and classes, analyses with options
-        (such as ``functools.partial(asb.LiftingLine, spanwise_resolution=8)``), and
-        the spacing functions in ``aerosandbox.numpy`` (such as ``np.cosspace``). It
-        cannot store complex numbers, sets, other functions, objects of your own
-        classes, or the analyses that run another program (``AVL``, ``MSES``, and
-        ``XFoil``). See ``allow_pickle`` for these.
+        tuples, dictionaries, AeroSandbox objects, the ``analysis`` of a ``Trim``, and
+        the spacing functions in ``aerosandbox.numpy`` (such as ``np.cosspace``) in
+        attributes and options for these. It cannot store complex numbers, sets,
+        other functions, objects of your own classes, or the analyses that run
+        another program (``AVL``, ``MSES``, and ``XFoil``). See ``allow_pickle`` for
+        these.
 
         Parameters
         ----------
@@ -363,7 +363,10 @@ def load(
 
     By default, this is safe for files that you do not trust: it only reads
     data, creates only AeroSandbox objects, and never runs code from the file.
-    The values can still be wrong or senseless, as in any file from others.
+    But a hostile file can still have any values, also of a wrong type or size: it
+    can make loading it take all of your time or memory, and what you do with the
+    object afterwards can fail, give wrong results, or use a file path that it names
+    (as ``save()`` without a filename does with ``name``).
 
     Files from AeroSandbox 4.2 and earlier, and files saved with
     ``save(allow_pickle=True)``, are different: loading one can run any code that
@@ -423,8 +426,6 @@ def load(
     if is_data:
         try:
             obj, metadata = _data_format.loads(contents)
-            if verbose:
-                str(obj)  # For the message below. Fails if the file lacks attributes.
         except (
             ArithmeticError,
             AttributeError,
@@ -496,7 +497,8 @@ def load(
         )
 
     if verbose:
-        print(f"Loaded {str(obj)} from:\n\t{filename}")
+        # Not `str(obj)`, which would run code on values that may be hostile
+        print(f"Loaded {type(obj).__qualname__} from:\n\t{filename}")
 
     return obj
 

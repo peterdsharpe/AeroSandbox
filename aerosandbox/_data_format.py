@@ -10,19 +10,33 @@ starts with `$`:
 * `{"$array": [[...]], "dtype": "float64", "shape": [2, 3]}`: a NumPy array.
 * `{"$scalar": 1.5, "dtype": "float64"}`: a NumPy scalar.
 * `{"$tuple": [...]}`: a tuple.
-* `{"$dict": [[key, value], ...]}`: a dictionary with other keys.
-* `{"$class": "AeroBuildup"}`: a class of AeroSandbox objects. `AVL`, `MSES`, and `XFoil`, which run
-  another program, can only be keys of a dictionary (as in `analysis_specific_options`).
-* `{"$partial": {"$class": "LiftingLine"}, "args": [...], "keywords": {...}}`: an analysis with
-  options, from `functools.partial()`.
-* `{"$function": "cosspace"}`: one of the spacing functions in `aerosandbox.numpy`.
+* `{"$dict": [[key, value], ...]}`: a dictionary with other keys. A key can be a class, such as
+  `{"$class": "AVL"}` (as in `analysis_specific_options`).
 
-Nothing in a file can run code. Reading one looks up names in fixed lists, creates objects without
-calling their `__init__()`, and imports nothing that the file names. Keep it like that.
+Two kinds of entries are not data, so each is only valid in one place:
+
+* `{"$function": "cosspace"}`: a spacing function from `aerosandbox.numpy`. Only as an attribute or
+  option whose name ends with `_spacing_function`.
+* `{"$class": "LiftingLine"}`, or with options (from `functools.partial()`),
+  `{"$partial": {"$class": "LiftingLine"}, "args": [...], "keywords": {...}}`: an analysis. Only as
+  the attribute `analysis` of a `Trim`.
+
+Files can be hostile, so `loads()` keeps to these rules, and so must every change of it:
+
+* It calls nothing that the file provides, and no method of an object that it has created: not even
+  indirectly, by iterating, unpacking, comparing, hashing, or printing one.
+* It checks that the parts of an entry have exactly the plain type that it expects, before use.
+* An attribute cannot replace a method or a property of its object, or have a name like `__x__` or
+  `_x_`. (Python and libraries look for such names. NumPy reads any memory address that
+  `__array_interface__` gives.)
+* It imports nothing that the file names.
+
+`dumps()` keeps to the same rules, so that every file can be loaded.
 """
 
 import functools
 import importlib
+import inspect
 import json
 from typing import Any
 
@@ -87,11 +101,35 @@ def _get_classes() -> dict[str, type]:
     return classes
 
 
-def _is_analysis(x) -> bool:
-    """Return whether `x` is a class of analyses, such as `AeroBuildup`."""
+def _is_safe_analysis(cls: type) -> bool:
+    """Return whether this is a class of analyses that run no other program, such as `AeroBuildup`."""
     from aerosandbox.common import ExplicitAnalysis, ImplicitAnalysis
 
-    return isinstance(x, type) and issubclass(x, (ExplicitAnalysis, ImplicitAnalysis))
+    return (
+        issubclass(cls, (ExplicitAnalysis, ImplicitAnalysis))
+        and cls.__qualname__ not in _CLASSES_THAT_RUN_PROGRAMS
+    )
+
+
+def _is_attribute_name(name: str, cls: type) -> bool:
+    """Return whether the objects of a class can have an attribute with this name in a file."""
+    if name.startswith(("$", "__")) or (name.startswith("_") and name.endswith("_")):
+        return False
+    for c in cls.__mro__:
+        if name in vars(c):  # Only data, such as a default value, can be replaced
+            value = vars(c)[name]
+            return not (callable(value) or hasattr(type(value), "__get__"))
+    return True
+
+
+def _is_place_for_analysis(name: str, cls: type) -> bool:
+    """Return whether this attribute of a class holds a class of analyses."""
+    return cls.__qualname__ == "Trim" and name == "analysis"
+
+
+def _is_place_for_function(name) -> bool:
+    """Return whether an attribute or option with this name holds a spacing function."""
+    return type(name) is str and name.endswith("_spacing_function")
 
 
 def dumps(obj, metadata: dict[str, str]) -> str:
@@ -136,7 +174,37 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     def encode_key(key, path: str):
         if is_own_class(key):
             return {"$class": key.__qualname__}
-        return encode(key, f"{path} (a key)")
+        encoded = encode(key, f"{path} (a key)")
+        if not _is_key(key):
+            raise TypeError(f"`{path}` has a key of type `{type(key).__qualname__}`")
+        return encoded
+
+    def encode_named(name, x, path: str):
+        """Encode the value of an attribute or option, which may be a spacing function."""
+        if _is_place_for_function(name):
+            for function_name, function in _FUNCTIONS.items():
+                if x is function:
+                    return {"$function": function_name}
+        return encode(x, path)
+
+    def encode_analysis(x, path: str):
+        """Encode the attribute `Trim.analysis`."""
+        if type(x) is functools.partial:
+            return {
+                "$partial": encode_analysis(x.func, f"{path}.func"),
+                "args": [encode(v, f"{path}.args[{i}]") for i, v in enumerate(x.args)],
+                "keywords": {
+                    k: encode_named(k, v, f"{path}.keywords[{k!r}]")
+                    for k, v in x.keywords.items()
+                },
+            }
+        if is_own_class(x) and _is_safe_analysis(x):
+            return {"$class": x.__qualname__}
+        if is_own_class(x) and x.__qualname__ in _CLASSES_THAT_RUN_PROGRAMS:
+            raise TypeError(
+                f"`{path}` is an analysis that runs another program (`{x.__qualname__}`)"
+            )
+        return encode(x, path)
 
     def encode(x, path: str):
         nonlocal n_shared
@@ -152,12 +220,14 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
         if type(x) is dict:
             if all(type(k) is str and not k.startswith("$") for k in x):
-                return {k: encode(v, f"{path}[{k!r}]") for k, v in x.items()}
+                return {k: encode_named(k, v, f"{path}[{k!r}]") for k, v in x.items()}
             return {
                 "$dict": [
                     [
                         encode_key(k, path),
-                        encode(v, f"{path}[{getattr(k, '__name__', repr(k))}]"),
+                        encode_named(
+                            k, v, f"{path}[{getattr(k, '__name__', repr(k))}]"
+                        ),
                     ]
                     for k, v in x.items()
                 ]
@@ -193,32 +263,22 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
             encoded = encoded_objects[id(x)] = {"$object": name}
             for k, v in x.__dict__.items():
-                if k.startswith("$"):
-                    raise TypeError(f"`{path}` has an attribute named `{k}`")
+                if k == "_asb_metadata":
+                    continue
+                if not _is_attribute_name(k, type(x)):
+                    raise TypeError(
+                        f"`{path}.{k}` is not an attribute for data (it replaces a method or property of `{name}`, or "
+                        f"has a special name)"
+                    )
                 if isinstance(x, ImplicitAnalysis) and isinstance(v, (Opti, OptiSol)):
                     v = None  # As in `ImplicitAnalysis.save()`, for analyses within `obj`
-                if k != "_asb_metadata":
-                    encoded[k] = encode(v, f"{path}.{k}")
-            return encoded
-
-        if is_own_class(x):
-            name = x.__qualname__
-            if name in _CLASSES_THAT_RUN_PROGRAMS:
-                raise TypeError(
-                    f"`{path}` is the class of an analysis that runs another program (`{name}`)"
+                encoder = (
+                    encode_analysis
+                    if _is_place_for_analysis(k, type(x))
+                    else functools.partial(encode_named, k)
                 )
-            return {"$class": name}
-
-        if type(x) is functools.partial and _is_analysis(x.func):
-            return {
-                "$partial": encode(x.func, f"{path}.func"),
-                "args": encode(list(x.args), f"{path}.args"),
-                "keywords": encode(x.keywords, f"{path}.keywords"),
-            }
-
-        for name, function in _FUNCTIONS.items():
-            if x is function:
-                return {"$function": name}
+                encoded[k] = encoder(v, f"{path}.{k}")
+            return encoded
 
         if isinstance(x, (cas.MX, cas.SX)):
             raise ValueError(  # noqa: TRY004  (The type is right, but it has no value yet)
@@ -226,7 +286,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                 f"If it comes from an optimization problem, save the solved object: `sol(x).save()`."
             )
         if callable(x):
-            raise TypeError(f"`{path}` is a function or another callable")
+            raise TypeError(f"`{path}` is a function, a class, or another callable")
         raise TypeError(f"`{path}` is of type `{type(x).__qualname__}`")
 
     return (
@@ -240,6 +300,13 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         )
         + "\n"
     )
+
+
+def _is_key(x) -> bool:
+    """Return whether this can be a key of a dictionary in a file, besides classes."""
+    if type(x) is tuple:
+        return all(_is_key(v) for v in x)
+    return x is None or type(x) in (bool, int, float, str) or isinstance(x, np.generic)
 
 
 def _to_text(x, indent: int = 0) -> str:
@@ -286,85 +353,150 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
-    from aerosandbox.common import AeroSandboxObject
-
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
 
-    def get_class(name) -> type:
-        if name not in classes:
-            raise ValueError(f"{name!r} is not a class of this version of AeroSandbox")
+    def check(condition: bool, message: str) -> None:
+        if not condition:
+            raise ValueError(message)
+
+    def get_class(x) -> type:
+        """Get the class for `{"$class": name}`."""
+        check(type(x) is dict and x.keys() == {"$class"}, "a class is expected")
+        name = x["$class"]
+        check(
+            type(name) is str and name in classes,
+            f"{name!r} is not a class of this version of AeroSandbox",
+        )
         return classes[name]
 
-    def check_runs_no_program(cls: type) -> None:
-        if cls.__qualname__ in _CLASSES_THAT_RUN_PROGRAMS:
-            raise ValueError(
-                f"it contains a `{cls.__qualname__}` analysis, which could run any program"
-            )
+    def decode_list(x) -> list:
+        check(type(x) is list, "a list is expected")
+        return [decode(v) for v in x]
 
-    def decode_key(key):
-        if isinstance(key, dict) and key.keys() == {"$class"}:
-            return get_class(key["$class"])
-        return decode(key)
+    def decode_key(x):
+        if type(x) is dict and "$class" in x:
+            return get_class(x)
+        key = decode(x)
+        check(_is_key(key), "a dictionary has a key of a wrong type")
+        return key
+
+    def decode_named(name, x):
+        """Decode the value of an attribute or option, which may be a spacing function."""
+        if _is_place_for_function(name) and type(x) is dict and "$function" in x:
+            check(x.keys() == {"$function"}, "a function has unknown parts")
+            return _FUNCTIONS[x["$function"]]
+        return decode(x)
+
+    def decode_analysis(x):
+        """Decode the attribute `Trim.analysis`."""
+        if type(x) is dict and "$partial" in x:
+            check(
+                x.keys() == {"$partial", "args", "keywords"}
+                and type(x["keywords"]) is dict,
+                "an analysis has unknown or damaged options",
+            )
+            analysis = decode_analysis(x["$partial"])
+            args = decode_list(x["args"])
+            keywords = {k: decode_named(k, v) for k, v in x["keywords"].items()}
+            check(isinstance(analysis, type), "options need an analysis")
+            return functools.partial(analysis, *args, **keywords)
+        if type(x) is dict and "$class" in x:
+            cls = get_class(x)
+            check(
+                _is_safe_analysis(cls),
+                f"`{cls.__qualname__}` is not an analysis, or it could run any program",
+            )
+            return cls
+        return decode(x)
+
+    def decode_object(x: dict):
+        attributes = dict(x)
+        cls = get_class({"$class": attributes.pop("$object")})
+        name = cls.__qualname__
+        check(
+            name not in _CLASSES_THAT_RUN_PROGRAMS,
+            f"it contains a `{name}` analysis, which could run any program",
+        )
+        check(not inspect.isabstract(cls), f"`{name}` is an abstract class")
+        obj = object.__new__(cls)
+
+        if "$id" in attributes:
+            id_ = attributes.pop("$id")
+            check(type(id_) is int and id_ not in objects, "a `$id` is wrong")
+            objects[id_] = obj
+
+        for k, v in attributes.items():
+            check(
+                _is_attribute_name(k, cls),
+                f"{k!r} is not a valid attribute of `{name}`",
+            )
+            # Not `setattr()`, which would call the setters of properties
+            obj.__dict__[k] = (
+                decode_analysis(v)
+                if _is_place_for_analysis(k, cls)
+                else decode_named(k, v)
+            )
+        return obj
 
     def decode(x):
-        if isinstance(x, list):
-            return [decode(v) for v in x]
-
-        if not isinstance(x, dict):
+        """Decode any entry that is data."""
+        if type(x) is list:
+            return decode_list(x)
+        if type(x) is not dict:  # A string, a number, True, False, or None
             return x
-
         if "$object" in x:
-            attributes = dict(x)
-            cls = get_class(attributes.pop("$object"))
-            check_runs_no_program(cls)
-            obj = cls.__new__(cls)
-            if "$id" in attributes:
-                objects[attributes.pop("$id")] = obj
-            for k in attributes:
-                if k.startswith("$"):
-                    raise ValueError(f"{k!r} is not a valid attribute")
-            # Not `setattr()`, which would call the setters of properties
-            obj.__dict__.update({k: decode(v) for k, v in attributes.items()})
-            return obj
-
+            return decode_object(x)
         if not any(k.startswith("$") for k in x):
-            return {k: decode(v) for k, v in x.items()}
+            return {k: decode_named(k, v) for k, v in x.items()}
 
         keys = x.keys()
         if keys == {"$ref"}:
+            check(type(x["$ref"]) is int and x["$ref"] in objects, "a `$ref` is wrong")
             return objects[x["$ref"]]
         if keys == {"$tuple"}:
-            return tuple(decode(v) for v in x["$tuple"])
+            return tuple(decode_list(x["$tuple"]))
         if keys == {"$dict"}:
-            return {decode_key(k): decode(v) for k, v in x["$dict"]}
-        if keys == {"$class"}:
-            cls = get_class(x["$class"])
-            check_runs_no_program(cls)
-            return cls
-        if keys == {"$partial", "args", "keywords"}:
-            func = decode(x["$partial"])
-            if not _is_analysis(func):
-                raise ValueError("it has options for something that is not an analysis")
-            return functools.partial(func, *decode(x["args"]), **decode(x["keywords"]))
-        if keys == {"$function"}:
-            return _FUNCTIONS[x["$function"]]
+            items = x["$dict"]
+            check(
+                type(items) is list
+                and all(type(item) is list and len(item) == 2 for item in items),
+                "the items of a dictionary are damaged",
+            )
+            result = {}
+            for k, v in items:
+                key = decode_key(k)
+                result[key] = decode_named(key, v)
+            return result
         if keys == {"$array", "dtype", "shape"} and x["dtype"] in _DTYPES:
+            check(type(x["$array"]) is not dict, "an array is damaged")
+            check(type(x["shape"]) is list, "the shape of an array is damaged")
             return np.array(x["$array"], dtype=x["dtype"]).reshape(x["shape"])
         if keys == {"$scalar", "dtype"} and x["dtype"] in _DTYPES:
-            return np.dtype(x["dtype"]).type(x["$scalar"])
-        raise ValueError(f"it has an unknown kind of entry, with the keys {list(x)}")
+            value = x["$scalar"]
+            check(
+                type(value) is str
+                if x["dtype"] == "str"
+                else type(value) in (bool, int, float),
+                "a number is damaged",
+            )
+            return np.dtype(x["dtype"]).type(value)
+        raise ValueError(
+            f"it has an entry that is unknown, or in a wrong place, with the keys {list(x)}"
+        )
 
     contents = json.loads(text)
     if contents.get("format") != "AeroSandbox":
         raise ValueError("it is not an AeroSandbox file")
     metadata = {k: str(contents.get(k)) for k in ("asb_version", "python_version")}
+    check(type(contents["format_version"]) is int, "its format version is damaged")
     if contents["format_version"] > FORMAT_VERSION:
         raise ValueError(
             f"it was saved with AeroSandbox {metadata['asb_version']}, which has a newer file format. "
             f"Update AeroSandbox to read it"
         )
-    obj = decode(contents["object"])
-    if not isinstance(obj, AeroSandboxObject):
-        raise ValueError("it does not contain an AeroSandbox object")  # noqa: TRY004
-    return obj, metadata
+    x = contents["object"]
+    check(
+        type(x) is dict and "$object" in x, "it does not contain an AeroSandbox object"
+    )
+    return decode(x), metadata

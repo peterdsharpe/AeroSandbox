@@ -8,10 +8,12 @@ concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 """
 
 import ast
+import contextlib
 import functools
 import inspect
 import json
 import pickle
+import random
 import subprocess
 import sys
 import warnings
@@ -141,7 +143,7 @@ def _save_and_load(x, tmp_path):
         (),
         {"a": 1, "b": {}},
         {"$tuple": [1]},
-        {1: "a", (2, 3): "b", None: "c", asb.AVL: {"d": np.cosspace}},
+        {1: "a", (2, 3): "b", None: "c", asb.AVL: {"d_spacing_function": np.cosspace}},
         np.float64(1) / 3,
         np.float32(0.1),
         np.int64(3),
@@ -650,6 +652,51 @@ def test_format_version_1_can_be_read(tmp_path):
     }
 
 
+_audit_log = None  # A list, while `observe_loading()` is active
+
+
+def _audit_hook(event, args):
+    if _audit_log is not None and not event.startswith("object."):
+        _audit_log.append((event, str(args)))
+
+
+@contextlib.contextmanager
+def observe_loading(file):
+    """
+    List what happens within this context, except for opening `file` once: the constructors of
+    AeroSandbox classes that run, and Python's audit events (e.g., opening files, importing, `exec()`).
+    """
+    global _audit_log
+    if _audit_hook not in _installed_hooks:  # A hook cannot be removed
+        sys.addaudithook(_audit_hook)
+        _installed_hooks.append(_audit_hook)
+
+    actions = []
+
+    def observe(cls, init):
+        def observed(self, *args, **kwargs):
+            actions.append(("constructor", cls.__name__))
+            return init(self, *args, **kwargs)
+
+        return observed
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for cls in _data_format._get_classes().values():
+            if "__init__" in vars(cls):
+                monkeypatch.setattr(cls, "__init__", observe(cls, cls.__init__))
+        _audit_log = []
+        try:
+            yield actions
+        finally:
+            events, _audit_log = _audit_log, None
+            opened = [e for e in events if e[0] == "open" and str(file) in e[1]]
+            assert len(opened) == 1
+            actions.extend(e for e in events if e not in opened)
+
+
+_installed_hooks = []
+
+
 class _Gadget:
     """
     A pickle of this creates a file when it is loaded, as in https://github.com/peterdsharpe/AeroSandbox/issues/199
@@ -705,7 +752,6 @@ def test_load_refuses_files_that_can_run_code(tmp_path, protocol):
             '"keywords": {}}}'
         ),
         # Damaged files
-        '{"$object": "Wing"}',
         '{"$object": "Wing", "x": {"$array": [0], "dtype": "object", "shape": [1]}}',
         '{"$object": "Wing", "x": {"$array": [0], "dtype": "float64", "shape": [2]}}',
         '{"$object": "Wing", "x": {"$scalar": "abc", "dtype": "float64"}}',
@@ -725,17 +771,15 @@ def test_load_refuses_malicious_and_damaged_data(tmp_path, text):
     file.write_text(
         f'{{"format": "AeroSandbox", "format_version": 1, "object": {text}}}'
     )
-    _data_format._get_classes()  # Imports the modules in its own fixed list
-    modules = set(sys.modules)
-    with pytest.raises(ValueError, match="evil.asb"):
+    with observe_loading(file) as actions, pytest.raises(ValueError, match="evil.asb"):
         asb.load(file)
-    assert set(sys.modules) == modules
+    assert actions == []
 
 
 def test_load_does_not_run_methods(tmp_path, monkeypatch):
     """
-    Loading calls no constructor and no property setter, and attributes in a file cannot replace
-    special methods.
+    Loading calls no constructor, no `repr()`, and no property setter, and an attribute can't replace
+    a method or a property, neither when loading nor when saving.
     """
 
     def fail(*args, **kwargs):
@@ -744,15 +788,284 @@ def test_load_does_not_run_methods(tmp_path, monkeypatch):
     monkeypatch.setattr(asb.KulfanAirfoil, "__init__", fail)
     monkeypatch.setattr(asb.KulfanAirfoil, "coordinates", property(fail, fail))
     file = tmp_path / "airfoil.asb"
-    file.write_text(
+    text = (
         '{"format": "AeroSandbox", "format_version": 1, "object": '
-        '{"$object": "KulfanAirfoil", "name": "a", "coordinates": 1, "__class__": 2, "__dict__": 3, '
-        '"__eq__": 4}}'
+        '{"$object": "KulfanAirfoil", "name": "a"}}'
     )
+    file.write_text(text)
     with pytest.warns(UserWarning, match="AeroSandbox None"):
-        airfoil = asb.load(file, verbose=False)
-    assert type(airfoil) is asb.KulfanAirfoil
-    assert airfoil == airfoil.copy()
+        airfoil = asb.load(file)  # It has no weights, so `repr()` or `==` would fail
+    assert vars(airfoil).keys() == {"name", "_asb_metadata"}
+
+    for name in ("coordinates", "repanel", "__class__", "__eq__", "_repr_html_"):
+        file.write_text(text.replace('"name"', f'"{name}"'))
+        with pytest.raises(ValueError, match=f"{name}.* is not a valid attribute"):
+            asb.load(file)
+        airfoil.__dict__[name] = 1
+        with pytest.raises(TypeError, match=f"KulfanAirfoil.{name}` is not"):
+            airfoil.save(file)
+        del airfoil.__dict__[name]
+
+
+def _call(name, /, *args, **keywords):
+    """
+    Return the entry for a class with options in a file.
+    """
+    return {"$partial": {"$class": name}, "args": list(args), "keywords": keywords}
+
+
+def _open_file(path):
+    """
+    Return the entry for a function that opens a file if it is called, by way of two constructors.
+    """
+    model = {
+        "$object": "FittedModel",
+        "model": {"$class": "Airfoil"},
+        "parameters": path,
+    }
+    return _call("TubeSparBendingStructure", 1.0, model)
+
+
+def _memory(address):
+    """
+    Return the entry for an object that NumPy takes for an array at any address in memory.
+    """
+    return {
+        "$object": "Polygon",
+        "__array_interface__": {
+            "data": {"$tuple": [address, False]},
+            "shape": {"$tuple": [3]},
+            "typestr": "<f8",
+            "version": 3,
+        },
+    }
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize(
+    "attack",
+    [
+        # Python calls `keys()` of an object after `**`
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": [],
+                "keywords": {
+                    "$object": "OperatingPoint",
+                    "keys": {"$class": "Airplane"},
+                },
+            },
+        },
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": [],
+                "keywords": {"$object": "OperatingPoint", "keys": _open_file(path)},
+            },
+        },
+        # A class smuggled in as the key of a dictionary
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": {"$dict": [[{"$class": "AVL"}, 1]]},
+                "keywords": {},
+            },
+        },
+        # `repr()` calls `input_names()`
+        lambda path: {"$object": "InterpolatedModel", "input_names": _open_file(path)},
+        # Callables in the wrong place, or as part of the options of an analysis
+        lambda path: {"$object": "Wing", "x": _open_file(path)},
+        lambda path: {"$object": "Wing", "analysis": {"$class": "AeroBuildup"}},
+        lambda path: {
+            "$object": "Trim",
+            "aero": {"analysis": {"$class": "AeroBuildup"}},
+        },
+        lambda path: {"$object": "Trim", "analysis": {"$class": "Airfoil"}},
+        lambda path: {
+            "$object": "Trim",
+            "analysis": _call("LiftingLine", {"$class": "AVL"}),
+        },
+        lambda path: {
+            "$object": "Trim",
+            "analysis": _call("LiftingLine", xyz_ref={"$class": "AeroBuildup"}),
+        },
+        lambda path: {"$object": "Wing", "x": {"$function": "cosspace"}},
+        # Reading memory
+        lambda path: _memory(4096),
+        lambda path: {"$object": "OperatingPoint", "velocity": _memory(4096)},
+        lambda path: {
+            "$object": "Wing",
+            "xsecs": [{"$object": "WingXSec", "xyz_le": _memory(4096)}],
+        },
+        # Hashing and comparing
+        lambda path: {"$object": "Wing", "x": {"$dict": [[{"$object": "Wing"}, 1]]}},
+        lambda path: {"$object": "Wing", "x": {"$dict": [[[], 1]]}},
+    ],
+)
+def test_load_refuses_attacks(tmp_path, attack, verbose):
+    """
+    Attacks that a reviewer found on an earlier version of the format, and variants of them.
+    """
+    secret = tmp_path / "secret.dat"
+    asb.Airfoil("naca0012").write_dat(secret)
+    file = tmp_path / "evil.asb"
+    contents = {
+        "format": "AeroSandbox",
+        "format_version": 1,
+        "asb_version": asb.__version__,
+        "object": attack(str(secret)),
+    }
+    file.write_text(json.dumps(contents))
+    with observe_loading(file) as actions, pytest.raises(ValueError, match="evil.asb"):
+        asb.load(file, verbose=verbose)
+    assert actions == []
+
+
+def _random_entry(rng, path):
+    """
+    Return a random entry of a file, which often is hostile.
+    """
+    if rng.random() < 0.3:
+        return rng.choice([1, -0.5, None, True, "naca0012", path, [], {}, [[1, 2]]])
+
+    def entry():
+        return _random_entry(rng, path)
+
+    class_name = rng.choice(["Airplane", "AeroBuildup", "AVL", "Airfoil", "Wing"])
+    something_to_call = rng.choice(
+        [
+            {"$class": class_name},
+            _call(class_name),
+            _open_file(path),
+            {"$function": rng.choice(["cosspace", "eval"])},
+        ]
+    )
+    if rng.random() < 0.3:
+        return something_to_call
+    if (
+        rng.random() < 0.5
+    ):  # An object with an attribute that Python, NumPy, or a method may use
+        name = rng.choice(
+            ["keys"] * 4
+            + ["items", "name", "xsecs", "wings", "_opti", "analysis", "$id", "$ref"]
+            + ["x_spacing_function", "__array_interface__", "__class__"]
+        )
+        value = something_to_call if rng.random() < 0.5 else entry()
+        return {"$object": class_name, name: value}
+    return rng.choice(
+        [
+            lambda: _call(class_name, entry(), xyz_ref=entry()),
+            lambda: {"$partial": entry(), "args": entry(), "keywords": entry()},
+            lambda: {"$dict": [[entry(), entry()]]},
+            lambda: {"$dict": entry()},
+            lambda: {"$tuple": entry()},
+            lambda: {"$tuple": [entry(), entry()]},
+            lambda: {"$ref": rng.choice([1, 2, 99, [], "1"])},
+            lambda: {"$array": entry(), "dtype": "float64", "shape": entry()},
+            lambda: {"$scalar": entry(), "dtype": rng.choice(["str", "int8"])},
+        ]
+    )()
+
+
+def _find_callables(x, name="", seen=None):
+    """
+    Return the names of everything within `x` that could run code: functions and classes as values,
+    and attributes that replace a method or that Python or NumPy look for.
+    """
+    seen = {} if seen is None else seen
+    if id(x) in seen:
+        return []
+    seen[id(x)] = x
+    if isinstance(x, asb.AeroSandboxObject):
+        found = [
+            f"{name}.{k}"
+            for k in vars(x)
+            if k.startswith("__") or callable(getattr(type(x), k, None))
+        ]
+        return found + _find_callables(vars(x), name, seen)
+    if isinstance(x, dict):
+        return [
+            y for k, v in x.items() for y in _find_callables(v, f"{name}.{k}", seen)
+        ]
+    if isinstance(x, (list, tuple)):
+        return [y for v in x for y in _find_callables(v, name, seen)]
+    if isinstance(x, functools.partial):
+        inner = _find_callables([x.func, x.args, x.keywords], name, seen)
+        return inner or [name]
+    return [name] if callable(x) else []
+
+
+def test_load_altered_files(tmp_path):
+    """
+    Files with random entries that are replaced or added either raise a ValueError, or load as data that
+    can be saved again. Neither runs a constructor, opens another file, or imports anything.
+    """
+    airplane = _make_airplane()
+    airplane.wings[0].xsecs[0].airfoil = airplane.wings[1].xsecs[0].airfoil  # Smaller
+    airplane.wings[0].xsecs[1].airfoil = airplane.wings[1].xsecs[0].airfoil
+    airplane.trim = asb.Trim(
+        airplane,
+        asb.OperatingPoint(velocity=12),
+        asb.MassProperties(mass=1, x_cg=0.06),
+        controls=["Elevator"],
+        analysis=functools.partial(
+            asb.VortexLatticeMethod,
+            spanwise_resolution=2,
+            chordwise_spacing_function=np.linspace,
+        ),
+    )
+    file = tmp_path / "airplane.asb"
+    airplane.save(file, verbose=False)
+    original = file.read_text()
+
+    def find_places(x):
+        """Return all lists and dictionaries within `x`, with each of their keys."""
+        if not isinstance(x, (dict, list)):
+            return []
+        places = [(x, k) for k in (x if isinstance(x, dict) else range(len(x)))]
+        return places + [place for _, k in places for place in find_places(x[k])]
+
+    secret = tmp_path / "secret.dat"
+    asb.Airfoil("naca0012").write_dat(secret)
+
+    rng = random.Random(0)
+    n_loaded = 0
+    n_files = 500
+    for _ in range(n_files):
+        contents = json.loads(original)
+
+        places = find_places(contents["object"])
+        # Most often, change the entries that may be callables, and their options
+        analysis = contents["object"]["trim"]["analysis"]
+        likely_places = [(analysis, k) for k in analysis]
+        likely_places += [(contents["object"]["trim"], "analysis")]
+        for _ in range(rng.choice([1, 1, 1, 3])):
+            container, key = rng.choice(
+                rng.choice([places, likely_places, likely_places])
+            )
+            if isinstance(container, dict) and rng.random() < 0.3:
+                key = rng.choice(["keys", "analysis", "repr", "__len__", "__array__"])
+            container[key] = _random_entry(rng, str(secret))
+
+        file.write_text(json.dumps(contents))
+        loaded = None
+        with observe_loading(file) as actions:
+            try:
+                loaded = asb.load(file, verbose=True)
+            except ValueError as e:
+                assert str(file) in str(e)
+        assert actions == [], json.dumps(contents)
+        if loaded is not None:
+            n_loaded += 1
+            assert all(
+                name.endswith((".analysis", "_spacing_function"))
+                for name in _find_callables(loaded)
+            ), json.dumps(contents)
+            _data_format.dumps(loaded, {})
+    assert 0.05 * n_files < n_loaded < 0.95 * n_files  # Tests both outcomes
 
 
 def test_analyses_that_run_programs_are_not_data():
