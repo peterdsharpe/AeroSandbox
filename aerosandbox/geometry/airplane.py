@@ -1374,12 +1374,11 @@ class Airplane(AeroSandboxObject):
             elevator is not None,
             fin is not None,
         ]
-        if all(wings_specified):
-            pass
-        elif any(wings_specified):
-            raise ValueError(
-                "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
-            )
+        if any(wings_specified):
+            if sum(wings_specified) < min(3, len(self.wings)):
+                raise ValueError(
+                    "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
+                )
         else:
             n_wings = len(self.wings)
 
@@ -1534,6 +1533,13 @@ class Airplane(AeroSandboxObject):
             # So, it needs more twist there for the same incidence of the first panel.
             twists = [xsec.twist for xsec in wing.xsecs]
             i_root = next(i for i in range(len(lengths)) if wing._section_has_span(i))
+            if twists[i_root] != 0 and np.abs(np.cosd(dihedrals[i_root])) < 0.1:
+                raise ValueError(
+                    f"XFLR5 cannot twist the root of the wing '{wing.name}', as the wing is "
+                    f"{'horizontal' if is_fin else 'vertical'} there.\n"
+                    "Set its twist there to 0, or choose another role for it: see the arguments `mainwing`, "
+                    "`elevator`, and `fin`."
+                )
             twists[i_root] = np.arctan2d(
                 np.tand(twists[i_root]) / np.cosd(dihedrals[i_root]), 1
             )

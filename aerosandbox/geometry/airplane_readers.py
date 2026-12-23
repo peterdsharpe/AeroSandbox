@@ -377,6 +377,7 @@ def read_AVL(
     def read_airfoil(text: str, keyword: str) -> Airfoil:
         x_range = _read_numbers(text.partition(" ")[2], 2)
         x_min, x_max = x_range if len(x_range) == 2 else (0.0, 1.0)
+        x_min, x_max = max(x_min, 0.0), min(x_max, 1.0)  # As in AVL
 
         if keyword == "NACA":
             digits = f"{int(next_numbers(1)[0]):04d}"
@@ -424,7 +425,12 @@ def read_AVL(
         if abs(x_le) > 1e-3 or abs(chord - 1) > 1e-3:
             airfoil = Airfoil(airfoil.name, (coordinates - np.array([x_le, 0])) / chord)
         if x_min > 0.01 or x_max < 0.99:
-            x = np.cosspace(max(x_min, 0), min(x_max, 1), 50)
+            notes.add(
+                line,
+                "uses only a part of an airfoil. Analyze this wing with `asb.VortexLatticeMethod` or "
+                "`asb.AVL`; the other methods look up airfoils in NeuralFoil, which does not know such shapes.",
+            )
+            x = np.cosspace(x_min, x_max, 50)
             camber = airfoil.local_camber(x)
             half_thickness = airfoil.local_thickness(x) / 2
             x, camber, half_thickness = (

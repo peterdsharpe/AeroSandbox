@@ -467,6 +467,26 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
         assert np.allclose(error, 0, atol=1e-3)
 
 
+def test_XFLR5_export_of_a_vertical_wing_with_twist(tmp_path):
+    """XFLR5 cannot twist the root of a vertical wing about its span, except if the wing is the fin."""
+
+    def make_wing(name, *xyz_tip, **kwargs):
+        return asb.Wing(
+            name=name,
+            xsecs=[
+                asb.WingXSec([0, 0, 0], twist=1),
+                asb.WingXSec([0, *xyz_tip], twist=1),
+            ],
+            **kwargs,
+        )
+
+    main_wing, fin = make_wing("Wing", 2, 0, symmetric=True), make_wing("Fin", 0, 1)
+    airplane = asb.Airplane(wings=[main_wing, fin])
+    with pytest.raises(ValueError, match="'Fin', as the wing is vertical"):
+        airplane.export_XFLR5_xml(tmp_path / "airplane.xml")
+    airplane.export_XFLR5_xml(tmp_path / "airplane.xml", mainwing=main_wing, fin=fin)
+
+
 def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
     wing = Wing(
         xsecs=[

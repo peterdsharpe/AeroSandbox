@@ -234,16 +234,20 @@ def test_AVL_control_axis(tmp_path):
         read_AVL_text(tmp_path, text.replace("0 -1 0", "1 1 0"))
 
 
-def test_AVL_airfoil_range(tmp_path):
+@pytest.mark.parametrize("x_max", [1.0, 1.5])  # AVL limits the range to 0 to 1
+def test_AVL_airfoil_range(tmp_path, x_max):
     """
     An airfoil file with a range of x/c gives the surface that part of the airfoil, with its slope: here
     the rear 40% of a NACA 4412, where the camber line falls from 0.0356 to 0.
     """
     asb.Airfoil("naca4412").write_dat(tmp_path / "foil.dat")
-    airplane = read_AVL_text(
-        tmp_path,
-        MINIMAL_AVL.replace("0 0 0 1 0\n", "0 0 0 1 0\nAFIL 0.6 1.0\nfoil.dat\n"),
-    )
+    with pytest.warns(UserWarning, match="only a part of an airfoil"):
+        airplane = read_AVL_text(
+            tmp_path,
+            MINIMAL_AVL.replace(
+                "0 0 0 1 0\n", f"0 0 0 1 0\nAFIL 0.6 {x_max}\nfoil.dat\n"
+            ),
+        )
     camber = airplane.wings[0].xsecs[0].airfoil.local_camber(np.array([0, 0.5, 1]))
     x = np.array([0.6, 0.8, 1])
     exact = 0.04 / 0.36 * (0.2 + 0.8 * x - x**2)
