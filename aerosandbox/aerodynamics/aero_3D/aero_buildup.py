@@ -29,9 +29,8 @@ class AeroBuildup(ExplicitAnalysis):
     """
     A workbook-style aerodynamics buildup.
 
-    Except for the induced drag, each wing and fuselage is analyzed by itself, so the wing's downwash on the tail is
-    left out. For an airplane with a tail, this makes the static margin and `x_np` (the neutral point) too high.
-    `VortexLatticeMethod` and `AVL` include the downwash.
+    Each wing and fuselage is analyzed by itself, and then once more with the flow that the wings induce on each other,
+    such as the downwash of the wing on the tail.
 
     Examples
     --------
@@ -144,6 +143,8 @@ class AeroBuildup(ExplicitAnalysis):
         # The force of each section [N], and its point of application relative to `xyz_ref` [m], in geometry axes
         sectional_circulations: list = field(default_factory=list)
         # For wings, the bound circulation of each section [m^2/s], in the same order
+        sectional_alphas_zero_lift: list = field(default_factory=list)
+        # For wings, the zero-lift angle of attack of the airfoil of each section [deg], in the same order
 
         def __repr__(self):
             F_w = self.F_w
@@ -309,10 +310,32 @@ class AeroBuildup(ExplicitAnalysis):
         """
 
         ### Compute the forces on each component
+        wings = self.airplane.wings
+        wakes = [WingWake(wing) for wing in wings]
+
         wing_aero_components = [
             self.wing_aerodynamics(wing=wing, include_induced_drag=False)
-            for wing in self.airplane.wings
+            for wing in wings
         ]
+        if len(wings) > 1:
+            # Repeat this with the velocities that the wings induce on each other (e.g., the downwash on the tail),
+            # which follow from the lift found above.
+            wing_aero_components = [
+                self.wing_aerodynamics(
+                    wing=wing,
+                    include_induced_drag=False,
+                    _section_kwargs=[
+                        dict(induced_velocity=velocity, alpha_zero_lift=alpha)
+                        for velocity, alpha in zip(
+                            self._induced_velocities_on_wing(
+                                i, wakes, wing_aero_components
+                            ),
+                            wing_aero_components[i].sectional_alphas_zero_lift,
+                        )
+                    ],
+                )
+                for i, wing in enumerate(wings)
+            ]
         fuselage_aero_components = [
             self.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
@@ -349,7 +372,6 @@ class AeroBuildup(ExplicitAnalysis):
                 sectional_D_induced.append((sect_D, sect_xyz))
 
         # The induced drag that the wings cause on each other
-        wakes = [WingWake(wing) for wing in self.airplane.wings]
         density = self.op_point.atmosphere.density()
         for i, component in enumerate(wing_aero_components):
             for j, other in enumerate(wing_aero_components):
@@ -471,6 +493,33 @@ class AeroBuildup(ExplicitAnalysis):
         output["D_induced"] = D_induced
 
         return _float_results(output)
+
+    @staticmethod
+    def _induced_velocities_on_wing(
+        index: int,
+        wakes: list[WingWake],
+        wing_aero_components: list[AeroComponentResults],
+    ) -> list[list]:
+        """
+        Compute the velocities that all other wings induce on a wing.
+
+        Returns
+        -------
+        A list with an [x, y, z] velocity for each section of the wing [m/s], in geometry axes, in the order of
+        `AeroComponentResults.sectional_loads`.
+        """
+        velocities = [
+            [0.0, 0.0, 0.0] for _ in wing_aero_components[index].sectional_loads
+        ]
+        for j, other in enumerate(wing_aero_components):
+            if j == index:
+                continue
+            influences = wakes[index].velocity_influence(wakes[j])
+            for k, velocity in enumerate(velocities):
+                for i in range(3):
+                    for m, circulation in enumerate(other.sectional_circulations):
+                        velocity[i] = velocity[i] + influences[i][k, m] * circulation
+        return velocities
 
     def run_with_stability_derivatives(
         self,
@@ -666,6 +715,7 @@ class AeroBuildup(ExplicitAnalysis):
         self,
         wing: Wing,
         include_induced_drag: bool = True,
+        _section_kwargs: list[dict] | None = None,
     ) -> AeroComponentResults:
         """
         Estimate the aerodynamic forces, moments, and derivatives on a wing in isolation.
@@ -799,7 +849,12 @@ class AeroBuildup(ExplicitAnalysis):
             for i in range(len(wing.xsecs))
         ]
 
-        def compute_section_aerodynamics(sect_id: int, mirror_across_XZ: bool = False):
+        def compute_section_aerodynamics(
+            sect_id: int,
+            mirror_across_XZ: bool = False,
+            induced_velocity: list | None = None,
+            alpha_zero_lift: float | np.ndarray | None = None,
+        ):
             """
             Compute the forces and moments about self.xyz_ref on a given wing section.
 
@@ -810,12 +865,17 @@ class AeroBuildup(ExplicitAnalysis):
             mirror_across_XZ : bool
                 If true, computes the forces and moments for the section that is mirrored
                 across the XZ plane.
+            induced_velocity : list | None
+                The velocity that other wings induce on the section [m/s], as an [x, y, z] list
+                in geometry axes.
+            alpha_zero_lift : float | np.ndarray | None
+                The zero-lift angle of attack of the airfoil [deg], if it is already known.
 
             Returns
             -------
             tuple
-                Forces, moments, point of application, and circulation, in a
-                `(F_g, M_g, xyz, circulation)` tuple, where these have the following formats:
+                Forces, moments, point of application, circulation, and zero-lift angle of attack, in a
+                `(F_g, M_g, xyz, circulation, alpha_zero_lift)` tuple, where these have the following formats:
 
                 F_g: a [Fx, Fy, Fz] list, given in geometry (`_g`) axes.
 
@@ -825,6 +885,8 @@ class AeroBuildup(ExplicitAnalysis):
                 xyz: a [x, y, z] list, given in geometry axes, relative to `AeroBuildup.xyz_ref`.
 
                 circulation: the bound circulation [m^2/s].
+
+                alpha_zero_lift: the zero-lift angle of attack of the airfoil [deg].
             """
 
             ##### Identify the wing cross sections adjacent to this wing section.
@@ -889,11 +951,20 @@ class AeroBuildup(ExplicitAnalysis):
             vel_dot_x = np.dot(vel_dir_g, xg_local, manual=True)
             vel_dot_z = np.dot(vel_dir_g, zg_local, manual=True)
 
+            # The velocities induced by other wings change the angle of attack. The forces keep their direction relative
+            # to the freestream, since the induced drag is computed separately, from the flow in the Trefftz plane.
+            alpha_vel_dir_g = vel_dir_g
+            if induced_velocity is not None:
+                alpha_vel_g = [vel_vector_g[i] + induced_velocity[i] for i in range(3)]
+                alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g))
+                alpha_vel_dir_g = [comp / alpha_vel_mag for comp in alpha_vel_g]
+
             # alpha_generalized = 90 - np.arccosd(np.clip(vel_dot_z, -1, 1)) # In range (-90 to 90)
+            sin_alpha = np.dot(alpha_vel_dir_g, zg_local, manual=True)
             alpha_generalized = np.where(
                 vel_dot_x > 0,
-                90 - np.arccosd(np.clip(vel_dot_z, -1, 1)),  # In range (-90 to 90)
-                90 + np.arccosd(np.clip(vel_dot_z, -1, 1)),  # In range (90 to 270)
+                90 - np.arccosd(np.clip(sin_alpha, -1, 1)),  # In range (-90 to 90)
+                90 + np.arccosd(np.clip(sin_alpha, -1, 1)),  # In range (90 to 270)
             )
 
             ##### Compute Reynolds numbers
@@ -911,33 +982,32 @@ class AeroBuildup(ExplicitAnalysis):
 
             ##### Estimate the zero-lift angle of attack of this section, by extrapolation from alpha = 0 with the
             # lift slope of thin-airfoil theory.
-            alpha_zero_lift = -np.degrees(
-                sum(
-                    weight
-                    * xsec.airfoil.get_aero_from_neuralfoil(
-                        alpha=0,
-                        Re=Re,
-                        control_surfaces=symmetry_treated_control_surfaces,
-                        model_size=self.model_size,
-                    )["CL"]
-                    for xsec, Re, weight in (
-                        (xsec_a, Re_a, a_weight),
-                        (xsec_b, Re_b, b_weight),
+            if alpha_zero_lift is None:
+                alpha_zero_lift = -np.degrees(
+                    sum(
+                        weight
+                        * xsec.airfoil.get_aero_from_neuralfoil(
+                            alpha=0,
+                            Re=Re,
+                            control_surfaces=symmetry_treated_control_surfaces,
+                            model_size=self.model_size,
+                        )["CL"]
+                        for xsec, Re, weight in (
+                            (xsec_a, Re_a, a_weight),
+                            (xsec_b, Re_b, b_weight),
+                        )
                     )
+                    / (2 * np.pi)
                 )
-                / (2 * np.pi)
-            )
 
             ##### Compute the effective generalized angle of attack, which roughly accounts for self-downwash
             # effects (e.g., finite-wing effects on lift curve slope). Despite this being a tuned heuristic,
             # it is surprisingly accurate! (<20% lift coefficient error against wind tunnel experiment, even at as
             # low as AR = 0.5.)
-            alpha_generalized_effective = (
-                alpha_generalized
-                - (1 - AR_3D_factor**0.8)
-                * np.sind(2 * (alpha_generalized - alpha_zero_lift))
-                / 2
-                * (180 / np.pi)
+            alpha_generalized_effective = alpha_generalized - (
+                1 - AR_3D_factor**0.8
+            ) * np.sind(2 * (alpha_generalized - alpha_zero_lift)) / 2 * (
+                180 / np.pi
             )  # Models finite-wing increase in alpha_{CL_max}.
 
             ##### Compute sweep angle
@@ -1058,7 +1128,7 @@ class AeroBuildup(ExplicitAnalysis):
 
             sect_circulation = 0.5 * vel_mag_g * area / span * sect_CL
 
-            return sect_F_g, sect_M_g, sect_AC, sect_circulation
+            return sect_F_g, sect_M_g, sect_AC, sect_circulation, alpha_zero_lift
 
         ##### Iterate through all sections and add up all forces/moments.
         F_g = [0.0, 0.0, 0.0]
@@ -1066,16 +1136,24 @@ class AeroBuildup(ExplicitAnalysis):
 
         sectional_loads = []
         sectional_circulations = []
+        sectional_alphas_zero_lift = []
 
         for sect_id in range(len(wing.xsecs) - 1):
             for mirror_across_XZ in [False, True] if wing.symmetric else [False]:
-                sect_F_g, sect_M_g, sect_AC, sect_circulation = (
+                sect_F_g, sect_M_g, sect_AC, sect_circulation, alpha_zero_lift = (
                     compute_section_aerodynamics(
-                        sect_id=sect_id, mirror_across_XZ=mirror_across_XZ
+                        sect_id=sect_id,
+                        mirror_across_XZ=mirror_across_XZ,
+                        **(
+                            {}
+                            if _section_kwargs is None
+                            else _section_kwargs[len(sectional_loads)]
+                        ),
                     )
                 )
                 sectional_loads.append((sect_F_g, sect_AC))
                 sectional_circulations.append(sect_circulation)
+                sectional_alphas_zero_lift.append(alpha_zero_lift)
 
                 for i in range(3):
                     F_g[i] += sect_F_g[i]
@@ -1092,6 +1170,7 @@ class AeroBuildup(ExplicitAnalysis):
             oswalds_efficiency=oswalds_efficiency,
             sectional_loads=sectional_loads,
             sectional_circulations=sectional_circulations,
+            sectional_alphas_zero_lift=sectional_alphas_zero_lift,
         )
 
     def fuselage_aerodynamics(

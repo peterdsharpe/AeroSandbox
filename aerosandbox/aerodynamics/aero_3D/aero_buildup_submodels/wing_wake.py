@@ -1,5 +1,8 @@
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Wing
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    calculate_induced_velocity_horseshoe,
+)
 
 
 def tall(array):
@@ -64,6 +67,11 @@ class WingWake:
                 widths.append(span / n * np.ones(n))
             inner = inner + span
 
+        self.centers = [
+            np.concatenate([(a[i] + b[i]) / 2 for a, b in zip(lefts, rights)])
+            for i in range(3)
+        ]
+
         if wing.symmetric:
             # Another vortex bridges the gap between the left and the right root, if there is one
             root = [quarter_chords[0][i] * np.ones(1) for i in range(3)]
@@ -86,6 +94,9 @@ class WingWake:
         sections_mean = np.kron(
             np.eye(n_sections), np.ones((len(sides) * n, len(sides))) / len(sides)
         )
+        # The mean over the vortices of each section
+        self.averaging = sections.T / n
+
         self.distribution = (
             sections_mean
             + tall(ellipse / np.sum(ellipse * width)) @ (wide(width) @ sections_mean)
@@ -106,6 +117,31 @@ class WingWake:
                 * np.concatenate([0 * np.eye(len(sections)), roots])
                 @ self.distribution
             )
+
+    def velocity_influence(self, other: "WingWake"):
+        """
+        Compute the velocity that the other wing induces on this wing.
+
+        The trailing vortices extend in the +x direction (in geometry axes), as in the default of
+        `VortexLatticeMethod` and in AVL.
+
+        Returns
+        -------
+        A list with a matrix M [1/m] for each of the x, y, and z components (in geometry axes), with the sections of
+        this wing as rows, and those of the other wing as columns. The velocity, averaged over the quarter-chord line
+        of each section, is `M @ circulation_other`.
+        """
+        velocities = calculate_induced_velocity_horseshoe(
+            *[tall(x) for x in self.centers],
+            *[wide(x) for x in other.left],
+            *[wide(x) for x in other.right],
+            vortex_core_radius=1e-8,
+            # As in `LiftingLine`, for trailing vortices that pass close to another wing
+            trailing_vortex_core_radius=0.01 * other.mean_width,
+        )
+        return [
+            self.averaging @ velocity @ other.distribution for velocity in velocities
+        ]
 
     def drag_influence(self, other: "WingWake"):
         """
