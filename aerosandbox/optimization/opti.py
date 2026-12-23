@@ -37,23 +37,27 @@ def _format_table(rows: list[Sequence[str]], align: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=8)
-def _find_calls(source: str) -> dict[int, list[ast.AST]]:
+def _find_calls(source: str) -> dict[int, list[tuple[ast.Call, ast.AST | None]]]:
     """
-    Finds the function calls in some source code that are assigned to a name, or that are statements of their own.
+    Finds the function calls in some source code, by line number.
 
-    Returns the syntax tree nodes that contain them, by the line number of the call.
+    With each call, this gives the statement `name = call()`, the statement `call()`, or the keyword argument
+    `name=call()` that it is the whole value of, if there is one.
     """
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):  # For example, a notebook cell with `%magic`
         return {}
 
+    parents = {
+        node.value: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Assign, ast.Expr, ast.keyword))
+    }
     calls = {}
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.keyword, ast.Expr)) and isinstance(
-            node.value, ast.Call
-        ):
-            calls.setdefault(node.value.lineno, []).append(node)
+        if isinstance(node, ast.Call):
+            calls.setdefault(node.lineno, []).append((node, parents.get(node)))
     return calls
 
 
@@ -82,36 +86,40 @@ def _describe_declaration(
     filename, lineno, code_context = declaration[:3]
 
     description = code_context
-    source = "".join(linecache.getlines(str(filename)))
-    calls = _find_calls(source).get(lineno, [])
-    declaring_calls = [
-        node
-        for node in calls
-        if getattr(node.value.func, "attr", None)
-        in ("variable", "parameter", "derivative_of", "subject_to")
-    ]
-    calls = declaring_calls or calls
+    calls = _find_calls("".join(linecache.getlines(str(filename)))).get(lineno, [])
+    calls = (
+        # Calls of these methods, or else (in a function that calls them on behalf of its caller) the whole statement
+        [
+            (call, parent)
+            for call, parent in calls
+            if getattr(call.func, "attr", None)
+            in ("variable", "parameter", "derivative_of", "subject_to")
+        ]
+        or [
+            (call, parent)
+            for call, parent in calls
+            if isinstance(parent, (ast.Assign, ast.Expr))
+        ]
+    )
 
     # If there are several calls on this line, this cannot know which one it is.
     if len(calls) == 1:
-        node = calls[0]
-        value = node.value
-
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            description = ast.unparse(node.targets[0])  # `S = opti.variable(...)`
-        elif isinstance(node, ast.keyword) and node.arg is not None:
-            description = node.arg  # `S=opti.variable(...)`, in a call
-        elif isinstance(node, ast.Expr):
-            description = ast.unparse(value)
-            if getattr(value.func, "attr", None) == "subject_to" and value.args:
-                constraint = value.args[0]
-                if (
-                    isinstance(constraint, (ast.List, ast.Tuple))
-                    and list_index is not None
-                    and list_index < len(constraint.elts)
-                ):
-                    constraint = constraint.elts[list_index]
-                description = ast.unparse(constraint)
+        call, parent = calls[0]
+        if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
+            description = ast.unparse(parent.targets[0])  # `S = opti.variable(...)`
+        elif isinstance(parent, ast.keyword) and parent.arg is not None:
+            description = parent.arg  # `S=opti.variable(...)`, in a call
+        elif getattr(call.func, "attr", None) == "subject_to" and call.args:
+            constraint = call.args[0]
+            if (
+                isinstance(constraint, (ast.List, ast.Tuple))
+                and list_index is not None
+                and list_index < len(constraint.elts)
+            ):
+                constraint = constraint.elts[list_index]
+            description = ast.unparse(constraint)
+        elif isinstance(parent, ast.Expr):
+            description = ast.unparse(call)
 
     description = " ".join(description.split())
     if len(description) > 60:
@@ -2626,7 +2634,7 @@ class OptiSol:
         """
         return self._sol.value_parameters()
 
-    @property
+    @functools.cached_property
     def _solved_problem(self) -> cas.OptiAdvanced:
         """
         The problem as it was when it was solved, even if it has been modified since then.
@@ -2669,7 +2677,7 @@ class OptiSol:
             for p, sensitivity in zip(parameters, np.split(gradient, splits))
         }
 
-    @property
+    @functools.cached_property
     def _objective(self) -> float:
         """
         The value of the objective, as the user gave it to `Opti.minimize()` or `Opti.maximize()`.
