@@ -49,6 +49,28 @@ def test_interpolated_model_at_vector():
 #     interpolated_model.plot()
 
 
+def test_spline_is_built_only_once(monkeypatch):
+    """Fitting the spline of a large table takes seconds, so repeated calls must reuse it."""
+    import casadi as cas
+
+    built = []
+    real_interpolant = cas.interpolant
+    monkeypatch.setattr(
+        cas, "interpolant", lambda *args: built.append(1) or real_interpolant(*args)
+    )
+    x = np.linspace(0, 1.2345, 6)
+    data = np.outer(x, np.cos(x))
+    model = InterpolatedModel({"a": x, "b": x}, data)
+    first = model({"a": 0.3, "b": 0.4})
+    assert model({"a": 0.3, "b": 0.4}) == first
+    assert len(built) == 1
+
+    ### Other data must not reuse it.
+    other = InterpolatedModel({"a": x, "b": x}, 2 * data)
+    assert other({"a": 0.3, "b": 0.4}) == pytest.approx(2 * first)
+    assert len(built) == 2
+
+
 if __name__ == "__main__":
     test_interpolated_model_at_scalar()
     test_interpolated_model_at_vector()

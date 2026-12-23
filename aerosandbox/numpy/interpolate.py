@@ -4,6 +4,7 @@ This module provides 1D and multidimensional interpolation functions that
 work with both NumPy arrays and CasADi symbolic arrays.
 """
 
+from functools import lru_cache
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.determine_type import is_casadi_type
@@ -129,6 +130,23 @@ def interp(
 
         ### Return
         return f
+
+
+@lru_cache(maxsize=16)
+def _get_interpolator(
+    method: str, points: tuple[bytes, ...], values: bytes
+) -> _cas.Function:
+    """Build a CasADi interpolant, or return the one that was built before for the same data.
+
+    Fitting a B-spline takes seconds for a large table, but evaluating it takes microseconds.
+    The data (float64) are given as bytes, which can be compared.
+    """
+    return _cas.interpolant(
+        "Interpolator",
+        method,
+        [_onp.frombuffer(axis) for axis in points],
+        _onp.frombuffer(values),
+    )
 
 
 def is_data_structured(
@@ -337,9 +355,10 @@ def interpn(
                     )
 
         ### Do the interpolation
-        values_flattened = _onp.ravel(values, order="F")
-        interpolator = _cas.interpolant(
-            "Interpolator", method, points, values_flattened
+        interpolator = _get_interpolator(
+            method,
+            points=tuple(_onp.asarray(axis, dtype=float).tobytes() for axis in points),
+            values=_onp.asarray(values, dtype=float).tobytes(order="F"),
         )
 
         fi = interpolator(xi.T).T
