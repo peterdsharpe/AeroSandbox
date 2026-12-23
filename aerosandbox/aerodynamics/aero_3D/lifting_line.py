@@ -962,10 +962,14 @@ class LiftingLine(ExplicitAnalysis):
             right_vortex_vertices=right_vortex_vertices,
             left_trailing_edge_vertices=back_left_vertices,
             right_trailing_edge_vertices=back_right_vertices,
-            vortex_strengths=self.vortex_strengths,
+            vortex_strengths=tall(self.vortex_strengths),
         )
-        forces_inviscid_geometry = forces_inviscid_geometry + leg_forces_geometry
-        moments_inviscid_geometry = moments_inviscid_geometry + leg_moments_geometry
+        forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
+            leg_forces_geometry, axis=1
+        )
+        moments_inviscid_geometry = moments_inviscid_geometry + np.concatenate(
+            leg_moments_geometry, axis=1
+        )
 
         # Calculate total forces and moments
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)

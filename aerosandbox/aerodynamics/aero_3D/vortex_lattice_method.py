@@ -6,7 +6,11 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _components,
     _compute_chordwise_leg_loads,
+    _compute_filament_loads,
+    _compute_freestream_velocities,
+    _is_vectorized,
 )
 from typing import Any, Callable
 import copy
@@ -182,8 +186,25 @@ class VortexLatticeMethod(ExplicitAnalysis):
 
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
-        """
 
+            If the operating point is vectorized (e.g., `alpha=np.linspace(-5, 10, 50)`), each
+            quantity is an array, with one value for each operating point. All of them share one
+            influence matrix, so this is much faster than a loop.
+        """
+        if self.align_trailing_vortices_with_wind and _is_vectorized(self.op_point):
+            raise ValueError(
+                "With `align_trailing_vortices_with_wind=True`, `op_point` can't have arrays: each operating point has "
+                "its own influence matrix. Run them in a loop, or leave the trailing vortices along the x-axis."
+            )
+
+        self._make_lattice()
+        [solution] = self._solve([self.op_point])
+        return self._save_solution(solution)
+
+    def _make_lattice(self) -> None:
+        """
+        Make the vortex lattice, and save it to the instance.
+        """
         if self.verbose:
             print("Meshing...")
 
@@ -286,72 +307,69 @@ class VortexLatticeMethod(ExplicitAnalysis):
         self.vortex_bound_leg = vortex_bound_leg
         self.collocation_points = collocation_points
 
-        ##### Setup Operating Point
-        if self.verbose:
-            print("Calculating the freestream influence...")
-        steady_freestream_velocity = (
-            self.op_point.compute_freestream_velocity_geometry_axes()
-        )  # Direction the wind is GOING TO, in geometry axes coordinates
-        steady_freestream_direction = steady_freestream_velocity / np.linalg.norm(
-            steady_freestream_velocity
-        )
-        rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(collocation_points, -wide(np.array(self.xyz_ref)))
-            )
-        )
+    def _solve(
+        self, op_points: list[OperatingPoint]
+    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]:
+        """
+        Solve for the flow at some operating points, which all share one influence matrix.
 
-        freestream_velocities = np.add(
-            wide(steady_freestream_velocity), rotation_freestream_velocities
-        )
-        # Nx3, represents the freestream velocity at each panel collocation point (c)
+        Parameters
+        ----------
+        op_points : list[OperatingPoint]
+            Operating points, each of which may be vectorized. They may only differ in their angles
+            and rates, and if the trailing vortices are aligned with the wind, only in their rates.
 
-        freestream_influences = np.sum(
-            freestream_velocities * normal_directions, axis=1
-        )
-
-        ### Save things to the instance for later access
-        self.steady_freestream_velocity = steady_freestream_velocity
-        self.steady_freestream_direction = steady_freestream_direction
-        self.freestream_velocities = freestream_velocities
-
+        Returns
+        -------
+        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]]
+            For each of `op_points`, the vortex strengths [m^2/s], and the force [N] on each panel and
+            its moment about `xyz_ref` [Nm], both as a list of the components in geometry axes. Each
+            is an N x K array, for N panels and an operating point of length K.
+        """
         ##### Setup Geometry
         ### Calculate AIC matrix
         if self.verbose:
             print("Calculating the collocation influence matrix...")
 
-        u_collocations_unit, v_collocations_unit, w_collocations_unit = (
-            calculate_induced_velocity_horseshoe(
-                x_field=tall(collocation_points[:, 0]),
-                y_field=tall(collocation_points[:, 1]),
-                z_field=tall(collocation_points[:, 2]),
-                x_left=wide(left_vortex_vertices[:, 0]),
-                y_left=wide(left_vortex_vertices[:, 1]),
-                z_left=wide(left_vortex_vertices[:, 2]),
-                x_right=wide(right_vortex_vertices[:, 0]),
-                y_right=wide(right_vortex_vertices[:, 1]),
-                z_right=wide(right_vortex_vertices[:, 2]),
-                trailing_vortex_direction=(
-                    steady_freestream_direction
-                    if self.align_trailing_vortices_with_wind
-                    else np.array([1, 0, 0])
-                ),
-                gamma=1.0,
-                vortex_core_radius=self.vortex_core_radius,
+        normals = _components(self.normal_directions)
+
+        AIC = sum(
+            influence * normal
+            for influence, normal in zip(
+                self._compute_influences(self.collocation_points, op_points[0]),
+                normals,
             )
         )
 
-        AIC = (
-            u_collocations_unit * tall(normal_directions[:, 0])
-            + v_collocations_unit * tall(normal_directions[:, 1])
-            + w_collocations_unit * tall(normal_directions[:, 2])
+        ##### Setup Operating Point
+        if self.verbose:
+            print("Calculating the freestream influence...")
+
+        # The normal velocity of the freestream at each collocation point (rows), for all operating points
+        freestream_influences = np.concatenate(
+            [
+                sum(
+                    np.multiply(velocity, normal)
+                    for velocity, normal in zip(
+                        _compute_freestream_velocities(
+                            op_point,
+                            np.add(
+                                self.collocation_points, -wide(np.array(self.xyz_ref))
+                            ),
+                        ),
+                        normals,
+                    )
+                )
+                for op_point in op_points
+            ],
+            axis=1,
         )
 
         ##### Calculate Vortex Strengths
         if self.verbose:
             print("Calculating vortex strengths...")
 
-        self.vortex_strengths = np.linalg.solve(AIC, -freestream_influences)
+        vortex_strengths = np.linalg.solve(AIC, -freestream_influences)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -361,42 +379,152 @@ class VortexLatticeMethod(ExplicitAnalysis):
 
         if self.verbose:
             print("Calculating forces on each panel...")
+
         # Calculate the induced velocity at the center of each bound leg
-        V_centers = self.get_velocity_at_points(vortex_centers)
+        induced_velocities = [
+            influence @ vortex_strengths
+            for influence in self._compute_influences(self.vortex_centers, op_points[0])
+        ]
 
-        # Calculate forces_inviscid_geometry, the force on the ith panel. Note that this is in GEOMETRY AXES,
-        # not WIND AXES or BODY AXES.
-        Vi_cross_li = np.cross(V_centers, vortex_bound_leg, axis=1)
-
-        forces_geometry = (
-            self.op_point.atmosphere.density()
-            * Vi_cross_li
-            * tall(self.vortex_strengths)
-        )
-        moments_geometry = np.cross(
-            np.add(vortex_centers, -wide(np.array(self.xyz_ref))), forces_geometry
-        )
-
-        # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
-        n_panels = len(is_trailing_edge)
+        n_panels = len(self.is_trailing_edge)
         trailing_edge_panels = (  # For each panel, the last one of its chordwise strip
             np.arange(n_panels) // self.chordwise_resolution + 1
         ) * self.chordwise_resolution - 1
-        leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
-            op_point=self.op_point,
-            xyz_ref=self.xyz_ref,
-            left_vortex_vertices=left_vortex_vertices,
-            right_vortex_vertices=right_vortex_vertices,
-            left_trailing_edge_vertices=back_left_vertices[trailing_edge_panels, :],
-            right_trailing_edge_vertices=back_right_vertices[trailing_edge_panels, :],
-            vortex_strengths=self.vortex_strengths,
+
+        solutions = []
+        stop = 0
+        for op_point in op_points:
+            start, stop = stop, stop + len(op_point)
+            strengths = vortex_strengths[:, start:stop]
+
+            bound_forces, bound_moments = _compute_filament_loads(
+                op_point=op_point,
+                xyz_ref=self.xyz_ref,
+                start=self.left_vortex_vertices,
+                end=self.right_vortex_vertices,
+                vortex_strengths=strengths,
+                velocities=[
+                    freestream + induced[:, start:stop]
+                    for freestream, induced in zip(
+                        _compute_freestream_velocities(
+                            op_point,
+                            np.add(self.vortex_centers, -wide(np.array(self.xyz_ref))),
+                        ),
+                        induced_velocities,
+                    )
+                ],
+            )
+
+            # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
+            leg_forces, leg_moments = _compute_chordwise_leg_loads(
+                op_point=op_point,
+                xyz_ref=self.xyz_ref,
+                left_vortex_vertices=self.left_vortex_vertices,
+                right_vortex_vertices=self.right_vortex_vertices,
+                left_trailing_edge_vertices=self.back_left_vertices[
+                    trailing_edge_panels, :
+                ],
+                right_trailing_edge_vertices=self.back_right_vertices[
+                    trailing_edge_panels, :
+                ],
+                vortex_strengths=strengths,
+            )
+
+            solutions.append(
+                (
+                    strengths,
+                    [bound + leg for bound, leg in zip(bound_forces, leg_forces)],
+                    [bound + leg for bound, leg in zip(bound_moments, leg_moments)],
+                )
+            )
+
+        return solutions
+
+    def _compute_influences(
+        self, points: np.ndarray, op_point: OperatingPoint
+    ) -> list[np.ndarray]:
+        """
+        Compute the velocities that each horseshoe vortex induces at some points, per unit strength.
+
+        Parameters
+        ----------
+        points : np.ndarray
+            A Mx3 array of points, in geometry axes [m].
+        op_point : OperatingPoint
+            The operating point.
+
+        Returns
+        -------
+        list[np.ndarray]
+            The components of the velocity, in geometry axes [m/s per m^2/s]. Each is an M x N array,
+            for N vortices.
+        """
+        return list(
+            calculate_induced_velocity_horseshoe(
+                x_field=tall(points[:, 0]),
+                y_field=tall(points[:, 1]),
+                z_field=tall(points[:, 2]),
+                x_left=wide(self.left_vortex_vertices[:, 0]),
+                y_left=wide(self.left_vortex_vertices[:, 1]),
+                z_left=wide(self.left_vortex_vertices[:, 2]),
+                x_right=wide(self.right_vortex_vertices[:, 0]),
+                y_right=wide(self.right_vortex_vertices[:, 1]),
+                z_right=wide(self.right_vortex_vertices[:, 2]),
+                trailing_vortex_direction=(
+                    op_point.compute_freestream_direction_geometry_axes()
+                    if self.align_trailing_vortices_with_wind
+                    else np.array([1, 0, 0])
+                ),
+                gamma=1.0,
+                vortex_core_radius=self.vortex_core_radius,
+            )
         )
-        forces_geometry = forces_geometry + leg_forces_geometry
-        moments_geometry = moments_geometry + leg_moments_geometry
+
+    def _save_solution(
+        self, solution: tuple[np.ndarray, list[np.ndarray], list[np.ndarray]]
+    ) -> dict[str, Any]:
+        """
+        Save the solution at `op_point` to the instance, and compute the total loads.
+
+        Takes one element of the output of `_solve()`, and returns the output of `run()`.
+        """
+        vortex_strengths, forces, moments = solution
+
+        # Vectors are arrays of [x, y, z]. For a vectorized operating point, they are lists of the
+        # three components, which are arrays.
+        vectorized = _is_vectorized(self.op_point)
+
+        def pack(vectors):
+            return vectors if vectorized else np.concatenate(vectors, axis=1)
+
+        self.vortex_strengths = (
+            vortex_strengths if vectorized else vortex_strengths[:, 0]
+        )
+        self.steady_freestream_direction, self.steady_freestream_velocity = [
+            (list if vectorized else np.array)(
+                self.op_point.convert_axes(
+                    -speed, 0, 0, from_axes="wind", to_axes="geometry"
+                )
+            )
+            for speed in (1, self.op_point.velocity)
+        ]  # Direction the wind is GOING TO, in geometry axes coordinates
+        self.freestream_velocities = pack(
+            _compute_freestream_velocities(
+                self.op_point,
+                np.add(self.collocation_points, -wide(np.array(self.xyz_ref))),
+            )
+        )  # The freestream velocity at each panel's collocation point
+        self.forces_geometry = pack(forces)
+        self.moments_geometry = pack(moments)
 
         # Calculate total forces and moments
-        force_geometry = np.sum(forces_geometry, axis=0)
-        moment_geometry = np.sum(moments_geometry, axis=0)
+        def total(vectors):
+            if vectorized:
+                return [np.reshape(np.sum(x, axis=0), -1) for x in vectors]
+            return np.sum(vectors, axis=0)
+
+        force_geometry = total(self.forces_geometry)
+        moment_geometry = total(self.moments_geometry)
 
         force_body = self.op_point.convert_axes(
             force_geometry[0],
@@ -428,8 +556,6 @@ class VortexLatticeMethod(ExplicitAnalysis):
         )
 
         ### Save things to the instance for later access
-        self.forces_geometry = forces_geometry
-        self.moments_geometry = moments_geometry
         self.force_geometry = force_geometry
         self.force_body = force_body
         self.force_wind = force_wind
@@ -643,10 +769,30 @@ class VortexLatticeMethod(ExplicitAnalysis):
             "r": (2 * self.op_point.velocity) / self.airplane.b_ref,
         }
 
-        original_op_point = self.op_point
+        # Make a copy of the operating point for each derivative, incremented by the finite difference
+        # amount along the variable of differentiation.
+        incremented_op_points = {}
+        for name in abbreviations:
+            if do_analysis[name]:
+                op_point = copy.copy(self.op_point)
+                setattr(
+                    op_point,
+                    name,
+                    getattr(op_point, name) + finite_difference_amounts[name],
+                )
+                incremented_op_points[name] = op_point
+
+        # Solve for all operating points together, since they share one influence matrix. (If the
+        # trailing vortices follow the wind, they don't.)
+        self._make_lattice()
+        op_points = [self.op_point, *incremented_op_points.values()]
+        if self.align_trailing_vortices_with_wind:
+            solutions = [self._solve([op_point])[0] for op_point in op_points]
+        else:
+            solutions = self._solve(op_points)
 
         # Compute the point analysis, which returns a dictionary that we will later add key:value pairs to.
-        run_base = self.run()
+        run_base = self._save_solution(solutions[0])
 
         # Note for the loops below: here, "derivative numerator" and "... denominator" refer to the quantity being
         # differentiated and the variable of differentiation, respectively. In other words, in the expression df/dx,
@@ -655,26 +801,12 @@ class VortexLatticeMethod(ExplicitAnalysis):
         # for these terms. (Curiously, this contrasts with integration, where there is an "integrand" and a "variable
         # of integration".)
 
-        for derivative_denominator in abbreviations.keys():
-            if not do_analysis[
-                derivative_denominator
-            ]:  # Basically, if the parameter from the function input is not True,
-                continue  # Skip this run.
-                # This way, you can (optionally) speed up this routine if you only need static derivatives,
-                # or longitudinal derivatives, etc.
-
-            # These lines make a copy of the original operating point, incremented by the finite difference amount
-            # along the variable defined by derivative_denominator.
-            incremented_op_point = copy.copy(original_op_point)
-            incremented_op_point.__setattr__(
-                derivative_denominator,
-                original_op_point.__getattribute__(derivative_denominator)
-                + finite_difference_amounts[derivative_denominator],
-            )
-
+        for (derivative_denominator, incremented_op_point), solution in zip(
+            incremented_op_points.items(), solutions[1:]
+        ):
             vlm_incremented = copy.copy(self)
             vlm_incremented.op_point = incremented_op_point
-            run_incremented = vlm_incremented.run()
+            run_incremented = vlm_incremented._save_solution(solution)
 
             for derivative_numerator in [
                 "CL",
@@ -718,6 +850,14 @@ class VortexLatticeMethod(ExplicitAnalysis):
 
         return run_base
 
+    def _check_for_single_operating_point(self) -> None:
+        """Raise an error if the operating point is vectorized."""
+        if _is_vectorized(self.op_point):
+            raise ValueError(
+                "The flow field, streamlines and drawings need a single operating point, but the `op_point` of this "
+                "analysis has arrays. Run an analysis with one of them, such as `op_point[0]`."
+            )
+
     def get_induced_velocity_at_points(
         self,
         points: np.ndarray,
@@ -736,31 +876,14 @@ class VortexLatticeMethod(ExplicitAnalysis):
         np.ndarray
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
-        u_induced, v_induced, w_induced = calculate_induced_velocity_horseshoe(
-            x_field=tall(points[:, 0]),
-            y_field=tall(points[:, 1]),
-            z_field=tall(points[:, 2]),
-            x_left=wide(self.left_vortex_vertices[:, 0]),
-            y_left=wide(self.left_vortex_vertices[:, 1]),
-            z_left=wide(self.left_vortex_vertices[:, 2]),
-            x_right=wide(self.right_vortex_vertices[:, 0]),
-            y_right=wide(self.right_vortex_vertices[:, 1]),
-            z_right=wide(self.right_vortex_vertices[:, 2]),
-            trailing_vortex_direction=(
-                self.steady_freestream_direction
-                if self.align_trailing_vortices_with_wind
-                else np.array([1, 0, 0])
-            ),
-            gamma=wide(self.vortex_strengths),
-            vortex_core_radius=self.vortex_core_radius,
+        self._check_for_single_operating_point()
+        return np.concatenate(
+            [
+                influence @ tall(self.vortex_strengths)
+                for influence in self._compute_influences(points, self.op_point)
+            ],
+            axis=1,
         )
-        u_induced = np.sum(u_induced, axis=1)
-        v_induced = np.sum(v_induced, axis=1)
-        w_induced = np.sum(w_induced, axis=1)
-
-        V_induced = np.stack([u_induced, v_induced, w_induced], axis=1)
-
-        return V_induced
 
     def get_velocity_at_points(self, points: np.ndarray) -> np.ndarray:
         """
@@ -888,6 +1011,8 @@ class VortexLatticeMethod(ExplicitAnalysis):
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
         """
+        self._check_for_single_operating_point()
+
         if show_kwargs is None:
             show_kwargs = {}
 

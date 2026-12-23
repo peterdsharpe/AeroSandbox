@@ -1,6 +1,120 @@
 import aerosandbox.numpy as np
 from aerosandbox.performance import OperatingPoint
 
+# In this file, a vector quantity at N points and K operating points is a list of its [x, y, z]
+# components, where each component is an N x K array. (CasADi has no arrays with three dimensions.)
+
+
+def _cross(a: list[np.ndarray], b: list[np.ndarray]) -> list[np.ndarray]:
+    """Compute the cross product of two vectors, given as lists of components that broadcast."""
+    return [
+        np.multiply(a[1], b[2]) - np.multiply(a[2], b[1]),
+        np.multiply(a[2], b[0]) - np.multiply(a[0], b[2]),
+        np.multiply(a[0], b[1]) - np.multiply(a[1], b[0]),
+    ]
+
+
+def _components(vectors: np.ndarray) -> list[np.ndarray]:
+    """Turn an N x 3 array into a list of its three columns, each N x 1."""
+    return [np.reshape(vectors[:, i], (-1, 1)) for i in range(3)]
+
+
+def _wide(quantity, op_point: OperatingPoint) -> np.ndarray:
+    """Make a quantity of an operating point, which may be a scalar, a 1 x K array."""
+    return np.reshape(np.multiply(quantity, np.ones(len(op_point))), (1, -1))
+
+
+def _is_vectorized(op_point: OperatingPoint) -> bool:
+    """Return whether an operating point has arrays. For these, results are arrays, too."""
+    quantities = [
+        op_point.velocity,
+        op_point.alpha,
+        op_point.beta,
+        op_point.p,
+        op_point.q,
+        op_point.r,
+        op_point.atmosphere.density(),
+    ]
+    return len(op_point) > 1 or any(
+        isinstance(x, np.ndarray) and x.ndim > 0 for x in quantities
+    )
+
+
+def _compute_freestream_velocities(
+    op_point: OperatingPoint, arms: np.ndarray
+) -> list[np.ndarray]:
+    """
+    Compute the velocity of the undisturbed air at points that move with the airplane.
+
+    Parameters
+    ----------
+    op_point : OperatingPoint
+        The operating point, which may be vectorized (length K).
+    arms : np.ndarray
+        The N points, relative to the center of rotation, in geometry axes [m]. Nx3.
+
+    Returns
+    -------
+    list[np.ndarray]
+        The components of the freestream velocity plus that due to rotation, in geometry axes [m/s].
+    """
+    steady_velocity = op_point.convert_axes(
+        -op_point.velocity, 0, 0, from_axes="wind", to_axes="geometry"
+    )
+    # The air turns the other way than the airplane. The signs convert from body to geometry axes.
+    angular_velocity = [-op_point.p, op_point.q, -op_point.r]
+    rotation_velocities = _cross(
+        _components(arms), [_wide(x, op_point) for x in angular_velocity]
+    )
+    return [
+        np.add(_wide(steady, op_point), rotation)
+        for steady, rotation in zip(steady_velocity, rotation_velocities)
+    ]
+
+
+def _compute_filament_loads(
+    op_point: OperatingPoint,
+    xyz_ref: np.ndarray,
+    start: np.ndarray,
+    end: np.ndarray,
+    vortex_strengths: np.ndarray,
+    velocities: list[np.ndarray] | None = None,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """
+    Compute the loads on straight vortex filaments, by the Kutta-Joukowski theorem.
+
+    Parameters
+    ----------
+    op_point : OperatingPoint
+        The operating point, which may be vectorized (length K).
+    xyz_ref : np.ndarray
+        The moment reference point, which is also the center of rotation, in geometry axes [m].
+    start, end : np.ndarray
+        The ends of each of the N filaments, in geometry axes [m]. The circulation runs from `start`
+        to `end`. Nx3.
+    vortex_strengths : np.ndarray
+        The strength of each filament [m^2/s]. NxK.
+    velocities : list[np.ndarray] | None
+        The velocities at the middle of each filament, in geometry axes [m/s]. Defaults to those of
+        the freestream and the rotation, without any induced velocity.
+
+    Returns
+    -------
+    tuple[list[np.ndarray], list[np.ndarray]]
+        The force [N] on each filament and its moment about `xyz_ref` [Nm], in geometry axes.
+    """
+    arms = np.add((start + end) / 2, -np.reshape(np.array(xyz_ref), (1, -1)))
+    if velocities is None:
+        velocities = _compute_freestream_velocities(op_point, arms)
+    strengths = np.multiply(
+        _wide(op_point.atmosphere.density(), op_point), vortex_strengths
+    )
+    forces = [
+        component * strengths
+        for component in _cross(velocities, _components(end - start))
+    ]
+    return forces, _cross(_components(arms), forces)
+
 
 def _compute_chordwise_leg_loads(
     op_point: OperatingPoint,
@@ -10,7 +124,7 @@ def _compute_chordwise_leg_loads(
     left_trailing_edge_vertices: np.ndarray,
     right_trailing_edge_vertices: np.ndarray,
     vortex_strengths: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the loads on the parts of the trailing vortices that lie on the wing.
 
@@ -26,7 +140,7 @@ def _compute_chordwise_leg_loads(
     Parameters
     ----------
     op_point : OperatingPoint
-        The operating point.
+        The operating point, which may be vectorized (length K).
     xyz_ref : np.ndarray
         The moment reference point, which is also the center of rotation, in geometry axes [m].
     left_vortex_vertices, right_vortex_vertices : np.ndarray
@@ -34,36 +148,30 @@ def _compute_chordwise_leg_loads(
     left_trailing_edge_vertices, right_trailing_edge_vertices : np.ndarray
         The points on the trailing edge behind these vertices, in geometry axes [m]. Nx3.
     vortex_strengths : np.ndarray
-        The strength of each horseshoe vortex [m^2/s].
+        The strength of each horseshoe vortex [m^2/s]. NxK.
 
     Returns
     -------
-    tuple[np.ndarray, np.ndarray]
+    tuple[list[np.ndarray], list[np.ndarray]]
         The force [N] and the moment about `xyz_ref` [Nm] on both legs of each horseshoe vortex, in
-        geometry axes. Both are Nx3.
+        geometry axes.
     """
-    xyz_ref = np.reshape(np.array(xyz_ref), (1, -1))
-    freestream_velocity = np.reshape(
-        op_point.compute_freestream_velocity_geometry_axes(), (1, -1)
-    )
-
-    def leg_loads(start, end):
-        arm = np.add((start + end) / 2, -xyz_ref)
-        velocities = np.add(
-            freestream_velocity, op_point.compute_rotation_velocity_geometry_axes(arm)
-        )
-        forces = (
-            op_point.atmosphere.density()
-            * np.cross(velocities, end - start, axis=1)
-            * np.reshape(vortex_strengths, (-1, 1))
-        )
-        return forces, np.cross(arm, forces, axis=1)
-
     # The circulation runs from the left trailing edge to the bound leg, and back on the right.
-    left_forces, left_moments = leg_loads(
-        left_trailing_edge_vertices, left_vortex_vertices
+    left_forces, left_moments = _compute_filament_loads(
+        op_point,
+        xyz_ref,
+        start=left_trailing_edge_vertices,
+        end=left_vortex_vertices,
+        vortex_strengths=vortex_strengths,
     )
-    right_forces, right_moments = leg_loads(
-        right_vortex_vertices, right_trailing_edge_vertices
+    right_forces, right_moments = _compute_filament_loads(
+        op_point,
+        xyz_ref,
+        start=right_vortex_vertices,
+        end=right_trailing_edge_vertices,
+        vortex_strengths=vortex_strengths,
     )
-    return left_forces + right_forces, left_moments + right_moments
+    return (
+        [left + right for left, right in zip(left_forces, right_forces)],
+        [left + right for left, right in zip(left_moments, right_moments)],
+    )
