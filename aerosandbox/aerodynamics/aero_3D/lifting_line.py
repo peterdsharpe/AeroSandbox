@@ -12,6 +12,10 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
 )
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _compute_forward_directions,
+    _get_swept_section_aerodynamics,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -729,8 +733,13 @@ class LiftingLine(ExplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
-        local_forward_direction = np.cross(normal_directions, wing_directions)
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            vortex_bound_leg=vortex_bound_leg,
+            wing_indices=wing_indices,
+        )
 
         ### Set the vortex core radii
         if self.vortex_core_radius is None:
@@ -791,7 +800,7 @@ class LiftingLine(ExplicitAnalysis):
         self.steady_freestream_direction = steady_freestream_direction
         self.freestream_velocities = freestream_velocities
 
-        ##### Compute the flow at each section, in the plane perpendicular to the bound leg
+        ##### Compute the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord.
         velocity_changes_along_half_chord = (
@@ -805,22 +814,20 @@ class LiftingLine(ExplicitAnalysis):
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
         V_perpendicular = (V_normal**2 + V_aft**2 + 1e-100) ** 0.5  # Not 0 in still air
 
-        alpha_geometrics = np.arctan2d(V_normal, V_aft)
+        alpha_geometrics = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = np.maximum(  # NeuralFoil takes the logarithm
             V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
         )
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
-        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
-        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
-        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        airfoil_stack = _AirfoilStack(airfoils, camber_scales=1 / cos_sweeps)
+        airfoil_stack = _AirfoilStack(airfoils)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
 
         def get_section_aerodynamics(alphas):
-            return airfoil_stack.get_aero_from_neuralfoil(
-                alpha=alphas,
+            return _get_swept_section_aerodynamics(
+                airfoil_stack,
+                alphas=alphas,
+                cos_sweeps=cos_sweeps,
                 Re=Res,
                 mach=machs,
                 control_surfaces=stacked_control_surfaces,
@@ -861,15 +868,15 @@ class LiftingLine(ExplicitAnalysis):
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
-        alpha_influence_matrix = np.degrees(AIC / tall(V_perpendicular))
+        alpha_influence_matrix = np.degrees(AIC * tall(cos_sweeps / V_perpendicular))
         # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [degrees]
 
         ##### Calculate Vortex Strengths
         if self.verbose:
             print("Calculating vortex center strengths...")
 
-        CL_per_vortex_strength = (
-            2 * vortex_bound_leg_norm / V_perpendicular / areas
+        CL_per_vortex_strength = 2 / (
+            V_perpendicular * chords * cos_sweeps
         )  # From the Kutta-Joukowski theorem
 
         # Solve for the vortex strengths that give each section the lift coefficient of its airfoil

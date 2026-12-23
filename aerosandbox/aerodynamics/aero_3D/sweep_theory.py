@@ -1,0 +1,140 @@
+import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
+from aerosandbox.geometry import ControlSurface
+
+
+def _tall(array):
+    return np.reshape(array, (-1, 1))
+
+
+def _wide(array):
+    return np.reshape(array, (1, -1))
+
+
+def _compute_forward_directions(
+    normal_directions: np.ndarray,
+    chord_vectors: np.ndarray,
+    vortex_centers: np.ndarray,
+    vortex_bound_leg: np.ndarray,
+    wing_indices: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Compute the direction perpendicular to the lifting line, as each strip of a wing feels it.
+
+    By simple sweep theory, only the flow perpendicular to the lifting line gives lift. But this
+    holds for a long swept wing. The flow at a strip can't follow a bend of the lifting line that is
+    much shorter than the chord, such as at a step in chord or at the root of a swept wing. So the
+    slope of the lifting line is averaged along the span here, with Gaussian weights. Their total
+    width is half of the chord.
+
+    This width moves the smoothed lifting line at the root of a swept wing back by sweep / (2 pi)
+    chords, for small sweep angles in radians. That is how far the aerodynamic center there moves:
+    D. Küchemann, "A Simple Method for Calculating the Span and Chordwise Loading on Straight and
+    Swept Wings of any Given Aspect Ratio at Subsonic Speeds", ARC R&M 2935, 1952.
+
+    Parameters
+    ----------
+    normal_directions : np.ndarray
+        The unit normal vectors of the N strips, in geometry axes. Nx3, as are the next three.
+    chord_vectors : np.ndarray
+        The vectors from the leading edge to the trailing edge [m].
+    vortex_centers : np.ndarray
+        The centers of the bound vortices [m].
+    vortex_bound_leg : np.ndarray
+        The vectors along the bound vortices [m].
+    wing_indices : np.ndarray
+        For each strip, which wing it belongs to. A wing does not feel the sweep of another one.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        The unit vectors in the plane of each strip that point forward and perpendicular to the
+        lifting line (Nx3), and the cosines of the sweep angles that the strips feel.
+    """
+    chords = np.linalg.norm(chord_vectors, axis=1)
+    chord_directions = chord_vectors / _tall(chords)
+    span_directions = np.cross(normal_directions, chord_directions)
+
+    # Split each bound leg into its parts along the chord and along the span.
+    leg_x = np.sum(vortex_bound_leg * chord_directions, axis=1)
+    leg_y = np.sum(vortex_bound_leg * span_directions, axis=1)
+
+    ### Find the distances between all strips (rows: where it is felt, columns: where it is swept)
+    offsets = [
+        np.add(_wide(vortex_centers[:, i]), -_tall(vortex_centers[:, i]))
+        for i in range(3)
+    ]
+    offset_x = sum(offsets[i] * _tall(chord_directions[:, i]) for i in range(3))
+    squared_distances = sum(offset**2 for offset in offsets) - offset_x**2
+
+    ### Average the slope of the lifting line
+    # A strip that is wide compared to the chord counts as a Gaussian with the same variance.
+    squared_widths = np.add(_tall(chords**2 / 4), _wide(np.pi / 6 * leg_y**2))
+    weights = (
+        (_tall(wing_indices) == _wide(wing_indices))
+        * np.exp(-np.pi * squared_distances / squared_widths)
+        / squared_widths**0.5
+    )
+    tan_sweeps = (weights @ leg_x) / (weights @ leg_y)
+    cos_sweeps = 1 / (1 + tan_sweeps**2) ** 0.5
+
+    forward_directions = (
+        span_directions * _tall(tan_sweeps) - chord_directions
+    ) * _tall(cos_sweeps)
+    return forward_directions, cos_sweeps
+
+
+def _get_swept_section_aerodynamics(
+    airfoil_stack: _AirfoilStack,
+    alphas: np.ndarray,
+    cos_sweeps: np.ndarray,
+    control_surfaces: list[ControlSurface],
+    **kwargs,
+) -> dict[str, np.ndarray]:
+    """
+    Compute the aerodynamics of the sections of a swept wing, by simple sweep theory.
+
+    The airfoils are looked up as the flow along the chord sees them. In the plane perpendicular to
+    the lifting line, the chord is shorter, so the angle of attack and the slopes of the camber line
+    are larger by 1 / cos(sweep). So are the lift and moment coefficients, if they are based on the
+    dynamic pressure of the perpendicular flow. The deflection of a flap is given in that plane, and
+    is smaller along the chord. The drag is mostly friction, and stays the same.
+
+    The maximum lift of a wing is thus proportional to cos(sweep), as in D. Raymer, "Aircraft
+    Design: A Conceptual Approach", 5th ed., 2012, Eq. 12.15.
+
+    Parameters
+    ----------
+    airfoil_stack : _AirfoilStack
+        The airfoils of the N sections, along the chord.
+    alphas : np.ndarray
+        The angles of attack along the chord [degrees]. In terms of the flow in the plane
+        perpendicular to the lifting line, this is arctan2d(V_normal * cos_sweeps, V_aft).
+    cos_sweeps : np.ndarray
+        The cosines of the sweep angles.
+    control_surfaces : list[ControlSurface]
+        The control surfaces, from `_stack_control_surfaces()`.
+    **kwargs
+        Other arguments of `Airfoil.get_aero_from_neuralfoil()`.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        CL and CM are based on the dynamic pressure of the flow perpendicular to the lifting line,
+        and CD on that of the whole flow.
+    """
+    aero = airfoil_stack.get_aero_from_neuralfoil(
+        alpha=alphas,
+        control_surfaces=[
+            ControlSurface(
+                deflection=surf.deflection * cos_sweeps, hinge_point=surf.hinge_point
+            )
+            for surf in control_surfaces
+        ],
+        **kwargs,
+    )
+    return {
+        "CL": aero["CL"] / cos_sweeps,
+        "CD": aero["CD"],
+        "CM": aero["CM"] / cos_sweeps,
+    }

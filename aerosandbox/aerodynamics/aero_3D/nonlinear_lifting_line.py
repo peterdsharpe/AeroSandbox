@@ -12,6 +12,10 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
 )
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _compute_forward_directions,
+    _get_swept_section_aerodynamics,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -308,8 +312,13 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
-        local_forward_direction = np.cross(normal_directions, wing_directions)
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            vortex_bound_leg=vortex_bound_leg,
+            wing_indices=wing_indices,
+        )
 
         ### Set the vortex core radii
         if self.vortex_core_radius is None:
@@ -406,7 +415,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
         velocities = get_control_point_velocities(vortex_strengths)
 
-        ### Find the flow at each section, in the plane perpendicular to the bound leg
+        ### Find the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord.
         velocity_changes_along_half_chord = (
@@ -418,18 +427,14 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         V_aft = np.sum(velocities * -local_forward_direction, axis=1)
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        alphas = np.arctan2d(V_normal, V_aft)
+        alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
-        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
-        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
-        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        aero = _AirfoilStack(
-            airfoils, camber_scales=1 / cos_sweeps
-        ).get_aero_from_neuralfoil(
-            alpha=alphas,
+        aero = _get_swept_section_aerodynamics(
+            _AirfoilStack(airfoils),
+            alphas=alphas,
+            cos_sweeps=cos_sweeps,
             Re=Res,
             mach=machs,
             control_surfaces=_stack_control_surfaces(control_surfaces),
@@ -443,9 +448,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         self.CMs = CMs
         self.alphas = alphas
 
-        residuals = (
-            vortex_strengths * 2 * vortex_bound_leg_norm / V_perpendicular / areas - CLs
-        )
+        residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
         if self.solve:
             self.opti.subject_to([residuals == 0])
