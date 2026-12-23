@@ -429,6 +429,42 @@ def test_active_constraints_of_vectors_from_cache(tmp_path, size):
     assert loaded_x == pytest.approx(x)
 
 
+def test_active_constraints_of_large_numbers_from_cache(tmp_path):
+    """
+    A constraint between large numbers, such as weights in newtons, is violated by more than 1e-8 in a solution, since
+    the solver scales it down.
+    """
+
+    def solve(weight, **kwargs):
+        opti = asb.Opti(cache_filename=tmp_path / "cache.json", **kwargs)
+        eta = np.linspace(0, 1, 15)
+
+        def get_lift(radius):
+            return weight * (radius**2 + 0.1 * np.sin(6 * eta) * np.exp(radius))
+
+        radius = opti.variable(init_guess=np.ones(15), category="wing")
+        lift = opti.variable(init_guess=get_lift(np.ones(15)), category="wing")
+        x = opti.variable(init_guess=1)
+        opti.subject_to([lift - get_lift(radius) == 0, radius >= 0.2])
+        opti.minimize(
+            np.sum((lift / weight - np.linspace(3, 1, 15)) ** 2) + (x - radius[0]) ** 2
+        )
+        sol = opti.solve(verbose=False)
+        return sol(x), np.max(np.abs(sol(lift - get_lift(radius))))
+
+    violations = []
+    for weight in 10 ** np.linspace(6, 8, 9):
+        x, violation = solve(weight, save_to_cache_on_solve=True)
+        violations.append(violation)
+        x_loaded, _ = solve(
+            weight,
+            variable_categories_to_freeze=["wing"],
+            load_frozen_variables_from_cache=True,
+        )
+        assert x_loaded == pytest.approx(x)
+    assert np.max(violations) > 2e-6  # Otherwise, this tests nothing
+
+
 if __name__ == "__main__":
     # from pathlib import Path
     # tmp_path = Path.home() / "Downloads" / "test"

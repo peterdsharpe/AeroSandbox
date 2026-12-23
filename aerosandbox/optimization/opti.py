@@ -815,8 +815,9 @@ class Opti(cas.Opti):
         if np.all(is_satisfied) or not isinstance(constraint, cas.MX):
             return bool(np.all(is_satisfied))
 
-        # Determine if each element of the constraint is *almost* true. This must be looser than the tolerances of the
-        # solver (1e-8), since frozen variables are often a solution, where constraints are at their limits.
+        # Determine if each element of the constraint is *almost* true. Values from a cache are a solution, where some
+        # constraints are at their limits. IPOPT leaves these violated by up to 1e-4 (its default `constr_viol_tol`): its
+        # stricter tolerance applies to the problem after its internal scaling.
         try:
             LHS_value = self.value(constraint.dep(0))
             RHS_value = self.value(constraint.dep(1))
@@ -824,7 +825,11 @@ class Opti(cas.Opti):
             raise ValueError(
                 """Could not evaluate the LHS and RHS of the constraint - are you sure you passed in a comparative expression?"""
             )
-        is_almost_satisfied = np.isclose(LHS_value, RHS_value, atol=1e-6)
+        is_almost_satisfied = np.isclose(
+            LHS_value,
+            RHS_value,
+            atol=1e-4 if self.load_frozen_variables_from_cache else 1e-8,
+        )
         return bool(np.all(np.logical_or(is_satisfied, is_almost_satisfied)))
 
     def _check_parametric_constraints(self) -> None:
@@ -2791,7 +2796,6 @@ class OptiSol:
                     memoryview,
                     type,
                     np.generic,
-                    Iterator,  # To convert it would use it up, for example an open file.
                     cas.Opti,
                     cas.OptiSol,
                 ),
@@ -2810,6 +2814,10 @@ class OptiSol:
 
             except (AttributeError, TypeError):
                 converted.pop(id(x), None)
+
+            # To convert an iterator would use it up, for example an open file.
+            if issubclass(t, Iterator):
+                return x
 
             # Try converting it blindly. This will catch most NumPy-array-like types.
             try:
