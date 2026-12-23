@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+import casadi as cas
 import pytest
 
 
@@ -48,6 +49,34 @@ def test_sigmoid_types():
 
     with pytest.raises(ValueError):
         np.sigmoid(0, sigmoid_type="not_a_real_sigmoid")
+
+
+def test_softmax_scalefree_is_elementwise():
+    """The softness of an element used to depend on all the other elements."""
+    a = np.array([1.0, 100.0])
+    b = np.array([1.01, 100.0])
+    assert np.softmax_scalefree(a, b)[0] == pytest.approx(
+        np.softmax_scalefree(1.0, 1.01)
+    )
+    assert np.softmax_scalefree(a, 0.5)[0] == pytest.approx(
+        np.softmax_scalefree(1.0, 0.5)
+    )
+
+
+def test_softmax_scalefree_at_zero():
+    assert np.softmax_scalefree(0.0, 0.0) == pytest.approx(0, abs=1e-50)
+
+    x = cas.MX.sym("x")
+    gradient = cas.gradient(np.softmax_scalefree(x, 0.0), x)
+    assert float(cas.Function("f", [x], [gradient])(0)) == pytest.approx(0.5)
+
+
+def test_swish_gradient_far_from_zero():
+    """The gradient used to be NaN below about -709."""
+    x = cas.MX.sym("x")
+    gradient = cas.Function("f", [x], [cas.gradient(np.swish(x), x)])
+    assert float(gradient(-1000)) == pytest.approx(0)
+    assert float(gradient(1000)) == pytest.approx(1)
 
 
 if __name__ == "__main__":

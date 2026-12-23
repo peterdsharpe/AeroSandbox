@@ -11,9 +11,8 @@ def test_interp():
         assert np.interp(0, x, y) == pytest.approx(10)
         assert np.interp(4, x, y) == pytest.approx(14)
         assert np.interp(0.5, x, y) == pytest.approx(10.5)
-        # Extrapolation has different behaviours between casadi and numpy. TODO investigate why
-        # assert np.interp(-1, x, y) == pytest.approx(10)
-        # assert np.interp(5, x, y) == pytest.approx(14)
+        assert np.interp(-1, x, y) == pytest.approx(10)
+        assert np.interp(5, x, y) == pytest.approx(14)
         assert np.interp(-1, x, y, left=-10) == pytest.approx(-10)
         assert np.interp(5, x, y, right=-10) == pytest.approx(-10)
         assert np.interp(5, x, y, period=4) == pytest.approx(11)
@@ -36,6 +35,68 @@ def test_interp_period_negative_x():
         expected = np.interp(x, xp, fp, period=360)
         result = np.interp(x, cas.DM(xp), cas.DM(fp), period=360)
         assert float(result) == pytest.approx(expected, abs=1e-10), f"{x=}"
+
+
+def _evaluate(f, x):
+    """Evaluates f and its derivative (assumed elementwise) at x, through a CasADi symbol."""
+    sym = cas.MX.sym("x", *cas.DM(x).shape)
+    result = f(sym)
+    function = cas.Function(
+        "f", [sym], [result, cas.diag(cas.jacobian(cas.vec(result), cas.vec(sym)))]
+    )
+    return tuple(out.full() for out in function(x))
+
+
+def test_interp_casadi_vector_matches_numpy():
+    """A vector or matrix of symbolic x, inside and outside the table, at a knot, and with NaN."""
+    xp = np.array([0.0, 1.0, 2.5, 4.0])
+    fp = np.array([1.0, 3.0, 2.0, 5.0])
+    x = np.array([-1.0, 0.3, 1.0, 3.0, 4.0, 6.0, np.nan, np.inf])
+
+    value, derivative = _evaluate(lambda x: np.interp(x, xp, fp), x)
+    assert value.reshape(-1) == pytest.approx(np.interp(x, xp, fp), nan_ok=True)
+    assert derivative.reshape(-1)[:6] == pytest.approx([0, 2, -2 / 3, 2, 2, 0])
+
+    x = np.reshape(x[:6], (2, 3))
+    value, _ = _evaluate(lambda x: np.interp(x, xp, fp, left=-7, right=9), x)
+    assert value == pytest.approx(np.interp(x, xp, fp, left=-7, right=9))
+
+
+@pytest.mark.parametrize("x", [0.5, 2, np.float64(0.5), np.array([-1.0, 0.5, 9.0])])
+def test_interp_numeric_x_symbolic_table(x):
+    """np.float64 x with a symbolic fp used to raise an IndexError."""
+    xp = np.array([0.0, 1.0, 2.5, 4.0])
+    fp = np.array([1.0, 3.0, 2.0, 5.0])
+    for table in [
+        np.interp(x, xp, cas.MX(cas.DM(fp))),
+        np.interp(x, cas.MX(cas.DM(xp)), fp),
+    ]:
+        assert cas.evalf(table).full().reshape(-1) == pytest.approx(
+            np.interp(x, xp, fp)
+        )
+
+
+@pytest.mark.parametrize(
+    "xp", [[10.0, 180.0, 300.0], [0.0, 90.0, 360.0], [-20.0, 180.0, 340.0]]
+)
+def test_interp_period_closes_the_loop(xp):
+    """Between the last data point and the first one, `period` used to extrapolate."""
+    fp = np.array([1.0, 2.0, 3.0])
+    x = np.array([-370.0, 5.0, 100.0, 310.0, 350.0, 365.0])
+    value, _ = _evaluate(lambda x: np.interp(x, xp, fp, period=360), x)
+    assert value.reshape(-1) == pytest.approx(np.interp(x, xp, fp, period=360))
+
+
+def test_interp_in_optimization():
+    """The optimizer must not find values that the table does not have."""
+    import aerosandbox as asb
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=9)
+    y = np.interp(x, [0, 1, 2], [0, 1, 1.5])
+    opti.minimize((y - 5) ** 2)
+    sol = opti.solve(verbose=False)
+    assert sol(y) == pytest.approx(1.5, abs=1e-4)
 
 
 def test_interpn_linear():
@@ -109,6 +170,24 @@ def test_interpn_bspline_casadi():
     value = np.interpn(points, values, point, method="bspline")
 
     assert value == pytest.approx(func(*point))
+
+
+def test_interpn_bspline_matches_casadi():
+    """The splines are fitted by SciPy, since CasADi needs minutes for a large table. Both
+    must give the same spline, on an uneven grid with a different length for each axis."""
+    x = np.array([0.0, 1.0, 1.5, 3.0])
+    y = np.array([-2.0, -1.0, 1.0, 1.5, 2.0])
+    z = np.linspace(0, 1, 6) ** 2
+    values = np.random.default_rng(0).normal(size=(4, 5, 6))
+    xi = np.random.default_rng(1).uniform(size=(20, 3)) * [3, 4, 1] - [0, 2, 0]
+    reference = cas.interpolant("f", "bspline", [x, y, z], values.ravel(order="F"))
+
+    assert np.interpn((x, y, z), values, xi, method="bspline") == pytest.approx(
+        reference(xi.T).full()[0], rel=1e-9, abs=1e-9
+    )
+
+    with pytest.raises(ValueError, match="4 points"):
+        np.interpn((x[:3], y, z), values[:3], xi, method="bspline", bounds_error=False)
 
 
 def test_interpn_bspline_all_zero_values_shape():
@@ -250,6 +329,51 @@ def test_interpn_fill_value():
         points, values, point, method="bspline", bounds_error=None, fill_value=None
     )
     assert value == pytest.approx(value_func_3d(5, 3.12, 1.15))
+
+
+def test_interpn_linear_extrapolates_in_both_backends():
+    """With `fill_value=None`, CasADi used to hold the value at the edge, against the docs."""
+    x = np.linspace(0, 4, 5)
+    xi = np.array([5.0, -1.0, 2.5])
+    expected = [23, -1, 6.5]
+    for points in (xi, cas.DM(xi)):
+        assert np.interpn(
+            (x,), x**2, points, bounds_error=False, fill_value=None
+        ) == pytest.approx(expected)
+
+
+def test_interpn_keeps_the_shape_of_xi():
+    x = np.linspace(0, 4, 5)
+    xi = np.ones((3, 2, 2))
+    result = np.interpn((x, x), np.outer(x, x), xi)
+    assert result.shape == (3, 2)
+    assert result == pytest.approx(1)
+
+
+def test_interp_numeric_x_symbolic_fp_is_sparse():
+    """Each result depends on two data points at most. (Resampling a trajectory must not
+    need a dense matrix.)"""
+    n = 500
+    xp = np.linspace(0, 1, n)
+    x = np.linspace(-0.1, 1.1, 2 * n)
+    fp = cas.MX.sym("fp", n)
+    for period in (None, 1.5):
+        result = np.interp(x, xp, fp, period=period)
+        assert cas.jacobian(result, fp).nnz() <= 2 * len(x)
+        value = cas.Function("f", [fp], [result])(np.sin(9 * xp))
+        assert value.full()[:, 0] == pytest.approx(
+            np.interp(x, xp, np.sin(9 * xp), period=period)
+        )
+
+
+def test_interp_numeric_x_symbolic_fp_special_points():
+    """NaN and infinite x, repeated xp, and a table with one point."""
+    x = np.array([np.nan, -np.inf, 0, 1, 2, np.inf])
+    for xp in ([0, 1, 1, 2], [0, 0, 2, 2], [1]):
+        fp = np.arange(len(xp)) ** 2 + 3.0
+        assert np.interp(x, xp, cas.DM(fp)).full()[:, 0] == pytest.approx(
+            np.interp(x, xp, fp), nan_ok=True
+        )
 
 
 if __name__ == "__main__":

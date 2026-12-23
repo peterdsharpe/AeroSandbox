@@ -53,5 +53,19 @@ def test_invertability_of_diff_trapz():
     assert np.all(np.trapz(np.diff(a)) == pytest.approx(np.diff(np.trapz(a))))
 
 
+def test_trapz_with_coordinates_is_the_total_integral():
+    y = np.array([1.0, 2.0, 4.0])
+    x = np.array([0.0, 1.0, 3.0])
+    assert np.trapz(y, x) == pytest.approx(7.5)
+    assert np.trapz(y, x=x) == pytest.approx(7.5)
+    assert np.trapz(y, dx=2) == pytest.approx(9)
+    assert float(np.trapz(cas.DM(y), x)) == pytest.approx(7.5)
+
+
+def test_gradient_two_points():
+    for x in ([0.0, 2.0], cas.DM([0.0, 2.0])):
+        assert np.gradient(cas.DM([1.0, 5.0]), x).full().flatten() == pytest.approx(2)
+
+
 if __name__ == "__main__":
     pytest.main()
