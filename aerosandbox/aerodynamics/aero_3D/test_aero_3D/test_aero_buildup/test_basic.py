@@ -208,6 +208,45 @@ def test_roll_due_to_sideslip_from_sweep(sweep, avl):
     assert Clb - Clb_unswept == pytest.approx(avl, rel=0.25)
 
 
+@pytest.mark.parametrize("gap, avl", [(1, 0.0625), (4, 0.0486)])
+def test_induced_drag_of_a_biplane(gap, avl):
+    """
+    Compares CDi / CL^2 with the Trefftz-plane result of AVL 3.40, for two wings with an aspect ratio of 8 and a chord
+    of 1 m, one above the other. (32 spanwise by 6 chordwise panels each, uniformly spaced.) It is within 5% here.
+    """
+    wing = make_wing_airplane().wings[0]
+    biplane = asb.Airplane(wings=[wing, wing.translate([0, 0, gap])], s_ref=16)
+    op_point = asb.OperatingPoint(velocity=30, alpha=5)
+    aero = asb.AeroBuildup(biplane, op_point).run()
+
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / biplane.s_ref
+    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
+
+
+def test_induced_drag_of_a_wing_in_two_pieces():
+    """The inner and the outer half of a wing must have about the same induced drag together as the whole wing."""
+
+    def make_wing(ys):
+        return asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca0012"))
+                for y in ys
+            ],
+        )
+
+    whole, pieces = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=wings, s_ref=8),
+            asb.OperatingPoint(velocity=30, alpha=5),
+        ).run()
+        for wings in ([make_wing([0, 4])], [make_wing([0, 2]), make_wing([2, 4])])
+    ]
+    assert pieces["D_induced"] / pieces["CL"] ** 2 == pytest.approx(
+        whole["D_induced"] / whole["CL"] ** 2, rel=0.1
+    )
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

@@ -17,7 +17,8 @@ from aerosandbox.library.aerodynamics.inviscid import _inviscid_span_efficiency
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
     softmax_scalefree,
 )
-from dataclasses import dataclass
+from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import WingWake
+from dataclasses import dataclass, field
 from typing import Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -141,6 +142,8 @@ class AeroBuildup(ExplicitAnalysis):
         oswalds_efficiency: float  # The inviscid part of Oswald's efficiency factor [-]
         sectional_loads: list[tuple[list, list]]
         # The force of each section [N], and its point of application relative to `xyz_ref` [m], in geometry axes
+        sectional_circulations: list = field(default_factory=list)
+        # For wings, the bound circulation of each section [m^2/s], in the same order
 
         def __repr__(self):
             F_w = self.F_w
@@ -324,35 +327,84 @@ class AeroBuildup(ExplicitAnalysis):
         ##### Add in the induced drag
         Q = self.op_point.dynamic_pressure()
 
-        span_effective_squared = softmax_scalefree(
-            [
-                comp.span_effective**2 * comp.oswalds_efficiency
-                for comp in aero_components
-            ]
-        )
-
         drag_direction_g = self.op_point.convert_axes(
             -1, 0, 0, from_axes="wind", to_axes="geometry"
         )
-        drag_total = np.dot(F_g_total, drag_direction_g, manual=True)
-        lift_total_g = [  # The part of the force that is normal to the freestream
-            F_g_total[i] - drag_total * drag_direction_g[i] for i in range(3)
-        ]
-        induced_angle_g = [
-            lift_total_g[i] / (Q * np.pi * span_effective_squared) for i in range(3)
-        ]
-        D_induced = np.dot(lift_total_g, induced_angle_g, manual=True)
 
-        for i in range(3):
-            F_g_total[i] = F_g_total[i] + D_induced * drag_direction_g[i]
+        def get_lift(F_g):  # The part of a force that is normal to the freestream
+            drag = np.dot(F_g, drag_direction_g, manual=True)
+            return [F_g[i] - drag * drag_direction_g[i] for i in range(3)]
 
-        # The induced drag acts on each section in proportion to the section's lift.
-        for component in aero_components:
+        ### Find the induced drag of each section, and its point of application
+        sectional_D_induced = []
+
+        # The induced drag of each wing by itself
+        for component in wing_aero_components:
+            lift = get_lift(component.F_g)
+            D_per_lift_squared = 1 / (
+                Q * np.pi * component.span_effective**2 * component.oswalds_efficiency
+            )
             for sect_F_g, sect_xyz in component.sectional_loads:
-                sect_D_induced = np.dot(sect_F_g, induced_angle_g, manual=True)
-                sect_M_g = np.cross(sect_xyz, drag_direction_g, manual=True)
-                for i in range(3):
-                    M_g_total[i] = M_g_total[i] + sect_D_induced * sect_M_g[i]
+                sect_D = np.dot(sect_F_g, lift, manual=True) * D_per_lift_squared
+                sectional_D_induced.append((sect_D, sect_xyz))
+
+        # The induced drag that the wings cause on each other
+        wakes = [WingWake(wing) for wing in self.airplane.wings]
+        density = self.op_point.atmosphere.density()
+        for i, component in enumerate(wing_aero_components):
+            for j, other in enumerate(wing_aero_components):
+                if i == j:
+                    continue
+                influence = wakes[i].drag_influence(wakes[j])
+                for k, (_, sect_xyz) in enumerate(component.sectional_loads):
+                    sect_D = (
+                        density
+                        * component.sectional_circulations[k]
+                        * sum(
+                            influence[k, m] * circulation
+                            for m, circulation in enumerate(
+                                other.sectional_circulations
+                            )
+                        )
+                    )
+                    sectional_D_induced.append((sect_D, sect_xyz))
+
+        # The fuselages add their lift to the wake with the largest span
+        if len(fuselage_aero_components) > 0:
+            D_per_lift_squared = 1 / (
+                Q
+                * np.pi
+                * softmax_scalefree(
+                    [
+                        comp.span_effective**2 * comp.oswalds_efficiency
+                        for comp in aero_components
+                    ]
+                )
+            )
+            lift_total = get_lift(F_g_total)
+            lift_wings = [
+                sum(get_lift(comp.F_g)[i] for comp in wing_aero_components)
+                for i in range(3)
+            ]
+            for component in fuselage_aero_components:
+                for sect_F_g, sect_xyz in component.sectional_loads:
+                    sect_D = (
+                        np.dot(
+                            sect_F_g,
+                            [lift_total[i] + lift_wings[i] for i in range(3)],
+                            manual=True,
+                        )
+                        * D_per_lift_squared
+                    )
+                    sectional_D_induced.append((sect_D, sect_xyz))
+
+        ### Sum it up
+        D_induced = sum(sect_D for sect_D, _ in sectional_D_induced)
+        for sect_D, sect_xyz in sectional_D_induced:
+            sect_M_g = np.cross(sect_xyz, drag_direction_g, manual=True)
+            for i in range(3):
+                F_g_total[i] = F_g_total[i] + sect_D * drag_direction_g[i]
+                M_g_total[i] = M_g_total[i] + sect_D * sect_M_g[i]
 
         ##### Start to assemble the output
         output = {
@@ -762,8 +814,8 @@ class AeroBuildup(ExplicitAnalysis):
             Returns
             -------
             tuple
-                Forces, moments, and point of application, in a `(F_g, M_g, xyz)` tuple, where
-                these have the following formats:
+                Forces, moments, point of application, and circulation, in a
+                `(F_g, M_g, xyz, circulation)` tuple, where these have the following formats:
 
                 F_g: a [Fx, Fy, Fz] list, given in geometry (`_g`) axes.
 
@@ -771,6 +823,8 @@ class AeroBuildup(ExplicitAnalysis):
                 `AeroBuildup.xyz_ref`.
 
                 xyz: a [x, y, z] list, given in geometry axes, relative to `AeroBuildup.xyz_ref`.
+
+                circulation: the bound circulation [m^2/s].
             """
 
             ##### Identify the wing cross sections adjacent to this wing section.
@@ -963,6 +1017,7 @@ class AeroBuildup(ExplicitAnalysis):
 
             ##### Go to dimensional quantities using the area.
             area = areas[sect_id]
+            span = sectional_spans[sect_id]
             q_local = 0.5 * op_point.atmosphere.density() * vel_mag_g**2
             sect_L = q_local * area * sect_CL
             sect_D = q_local * area * sect_CD
@@ -1001,20 +1056,26 @@ class AeroBuildup(ExplicitAnalysis):
             M_g_pitching_moment = [M_direction_g[i] * sect_M for i in range(3)]
             sect_M_g = [M_g_lift[i] + M_g_pitching_moment[i] for i in range(3)]
 
-            return sect_F_g, sect_M_g, sect_AC
+            sect_circulation = 0.5 * vel_mag_g * area / span * sect_CL
+
+            return sect_F_g, sect_M_g, sect_AC, sect_circulation
 
         ##### Iterate through all sections and add up all forces/moments.
         F_g = [0.0, 0.0, 0.0]
         M_g = [0.0, 0.0, 0.0]
 
         sectional_loads = []
+        sectional_circulations = []
 
         for sect_id in range(len(wing.xsecs) - 1):
             for mirror_across_XZ in [False, True] if wing.symmetric else [False]:
-                sect_F_g, sect_M_g, sect_AC = compute_section_aerodynamics(
-                    sect_id=sect_id, mirror_across_XZ=mirror_across_XZ
+                sect_F_g, sect_M_g, sect_AC, sect_circulation = (
+                    compute_section_aerodynamics(
+                        sect_id=sect_id, mirror_across_XZ=mirror_across_XZ
+                    )
                 )
                 sectional_loads.append((sect_F_g, sect_AC))
+                sectional_circulations.append(sect_circulation)
 
                 for i in range(3):
                     F_g[i] += sect_F_g[i]
@@ -1030,6 +1091,7 @@ class AeroBuildup(ExplicitAnalysis):
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
             sectional_loads=sectional_loads,
+            sectional_circulations=sectional_circulations,
         )
 
     def fuselage_aerodynamics(
