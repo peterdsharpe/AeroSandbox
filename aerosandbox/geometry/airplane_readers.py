@@ -208,7 +208,10 @@ def _parse_AVL_mass(notes: _Notes) -> tuple[dict[str, float], np.ndarray]:
             if key in base_units:
                 unit = " ".join(value.split()[1:2])
                 if unit and unit.lower() not in _UNITS:
-                    raise notes.error(line, f"the unit '{unit}' is not known.")
+                    raise notes.error(
+                        line,
+                        f"the unit '{unit}' is not known. Use one of: {', '.join(_UNITS)}.",
+                    )
                 base_units[key] = _UNITS[unit.lower()] if unit else 1.0
                 parameters[key] *= base_units[key]
             continue
@@ -283,7 +286,9 @@ def read_AVL(
     mass_path = path.with_suffix(".mass")
     unit = 1.0  # [m]
     if mass_path.is_file():
-        unit = _parse_AVL_mass(_Notes(mass_path))[0]["Lunit"]
+        mass_notes = _Notes(mass_path)
+        unit = _parse_AVL_mass(mass_notes)[0]["Lunit"]
+        mass_notes.warn()
 
     def next_line() -> str:
         nonlocal index, line
@@ -424,6 +429,9 @@ def read_AVL(
             x, camber, half_thickness = (
                 array / (x_max - x_min) for array in (x - x_min, camber, half_thickness)
             )
+            if x_min > 0.01:  # Round the nose off, so that AVL finds the leading edge
+                fraction = np.minimum(x / 0.05, 1)
+                half_thickness = half_thickness * (fraction * (2 - fraction)) ** 0.5
             upper = np.stack([x, camber + half_thickness], axis=1)
             lower = np.stack([x, camber - half_thickness], axis=1)
             airfoil = Airfoil(

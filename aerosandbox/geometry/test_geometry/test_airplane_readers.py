@@ -335,6 +335,22 @@ def test_AVL_round_trip(tmp_path):
     assert np.allclose(new.xsecs[2].xyz_c, old.xsecs[2].xyz_c)
 
 
+def run_AVL(folder: Path, name: str) -> dict[str, float]:
+    """Run AVL on a file in `folder`, at an angle of attack, a sideslip angle, and a roll rate."""
+    keys = ["plop", "g", "", "oper", "a a 3", "b b 2", "r r 0.03", "x", "st"]
+    subprocess.run(
+        ["avl", name],
+        input="\n".join([*keys, f"{name}.txt", "", "", "quit", ""]),
+        text=True,
+        cwd=folder,
+        stdout=subprocess.DEVNULL,
+        timeout=120,
+    )
+    return asb.AVL.parse_unformatted_data_output(
+        (folder / f"{name}.txt").read_text(), data_identifier=" =", overwrite=False
+    )
+
+
 @requires_avl
 def test_AVL_results_agree_with_the_original_file(tmp_path, trainer):
     """
@@ -346,25 +362,27 @@ def test_AVL_results_agree_with_the_original_file(tmp_path, trainer):
             shutil.copy(file, tmp_path)
     trainer[0].export_AVL(tmp_path / "again.avl")
 
-    def run(name: str) -> dict[str, float]:
-        keys = ["plop", "g", "", "oper", "a a 3", "b b 2", "r r 0.03", "x", "st"]
-        subprocess.run(
-            ["avl", name],
-            input="\n".join([*keys, f"{name}.txt", "", "", "quit", ""]),
-            text=True,
-            cwd=tmp_path,
-            stdout=subprocess.DEVNULL,
-            timeout=120,
-        )
-        return asb.AVL.parse_unformatted_data_output(
-            (tmp_path / f"{name}.txt").read_text(),
-            data_identifier=" =",
-            overwrite=False,
-        )
-
-    original, again = run("trainer.avl"), run("again.avl")
+    original, again = run_AVL(tmp_path, "trainer.avl"), run_AVL(tmp_path, "again.avl")
     for key in ("CLtot", "Cmtot", "CYtot", "Cltot", "Cntot", "CDind", "CDvis"):
         assert again[key] == pytest.approx(original[key], rel=5e-3, abs=2e-5), key
+
+
+@requires_avl
+@pytest.mark.parametrize("name", ["naca0012", "naca4412"])
+@pytest.mark.parametrize("x_range", ["0.1 1.0", "0.3 1.0", "0.6 1.0", "0.3 0.7"])
+def test_AVL_results_agree_for_part_of_an_airfoil(tmp_path, name, x_range):
+    """
+    The same for surfaces that have only a part of an airfoil (such as a flap of its own). Its front is
+    blunt, and AVL needs a round one to find the leading edge. (Before, CL was wrong by up to 3 times.)
+    """
+    asb.Airfoil(name).repanel(80).write_dat(tmp_path / "foil.dat")
+    text = MINIMAL_AVL.replace("4 1.0 4 1.0", "8 1.0 12 1.0\nYDUPLICATE\n0")
+    text = text.replace(" 1 0\n", f" 1 0\nAFILE {x_range}\nfoil.dat\n")
+    read_AVL_text(tmp_path, text).export_AVL(tmp_path / "again.avl")
+
+    original, again = run_AVL(tmp_path, "airplane.avl"), run_AVL(tmp_path, "again.avl")
+    assert again["CLtot"] == pytest.approx(original["CLtot"], rel=1e-2)
+    assert again["Cmtot"] == pytest.approx(original["Cmtot"], rel=1e-2)
 
 
 def test_AVL_mass():
@@ -406,8 +424,14 @@ def test_AVL_mass_units(tmp_path):
     assert np.isclose(mass_props.x_cg, 3.048)
 
     path.write_text("Lunit = 1 furlong\n1 0 0 0")
-    with pytest.raises(ValueError, match="line 1: the unit 'furlong' is not known"):
+    error = r"line 1: the unit 'furlong' is not known\. Use one of: m, cm, mm, ft, in,"
+    with pytest.raises(ValueError, match=error):
         asb.MassProperties.from_AVL(path)
+
+    # The unit of length also matters for the airplane; like AVL, only "Lunit" is understood
+    path.write_text("LUNIT = 0.0254 m\n1 0 0 0")
+    with pytest.warns(UserWarning, match="Line 1: ignored, .* 'LUNIT = 0.0254 m'"):
+        assert read_AVL_text(tmp_path, MINIMAL_AVL).b_ref == 1
 
 
 def test_XFLR5_wing(glider):
