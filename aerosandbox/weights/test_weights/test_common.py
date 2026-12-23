@@ -708,7 +708,7 @@ def observe_loading(file):
             yield actions
         finally:
             events, _audit_log = _audit_log, None
-            opened = [e for e in events if e[0] == "open" and str(file) in e[1]]
+            opened = [e for e in events if e[0] == "open" and repr(str(file)) in e[1]]
             assert len(opened) == 1
             actions.extend(e for e in events if e not in opened)
 
