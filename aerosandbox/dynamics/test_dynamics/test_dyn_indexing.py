@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import pytest
 
 
 def test_dyn_indexing():
@@ -28,5 +29,44 @@ def test_dyn_indexing():
     assert all(dslice.u_e == [4, 6, 8])
 
 
+def test_dyn_indexing_keeps_forces():
+    """The forces used to be zero after indexing."""
+    dyn = asb.DynamicsPointMass1DHorizontal(
+        mass_props=asb.MassProperties(mass=2),
+        x_e=np.zeros(3),
+        u_e=np.ones(3),
+    )
+    dyn.add_force(Fx=np.array([2, 4, 6]))
+    assert [d.state_derivatives()["u_e"] for d in dyn] == [1, 2, 3]
+    assert all(dyn[1:].state_derivatives()["u_e"] == [2, 3])
+
+    dyn = asb.DynamicsRigidBody3DBodyEuler(
+        mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=2, Izz=3), q=np.ones(3)
+    )
+    dyn.add_moment(Mx=np.arange(3))
+    dyn.hz_b = 5
+    assert all(
+        dyn[2].state_derivatives()[k] == v[2]
+        for k, v in dyn.state_derivatives().items()
+        if np.length(v) == 3
+    )
+    assert dyn[2].Mx_b == 2
+    assert dyn[2].hz_b == 5
+
+
+def test_new_state_with_a_typo():
+    """Unknown names used to be ignored."""
+    dyn = asb.DynamicsPointMass2DCartesian(u_e=1)
+    assert dyn.get_new_instance_with_state({"u_e": 2, "alpha": 3}).alpha == 3
+    assert dyn.get_new_instance_with_state([1, 2, 3, 4]).w_e == 4
+    with pytest.raises(ValueError, match="no state variable 'ue'"):
+        dyn.get_new_instance_with_state({"ue": 2})
+
+    op_point = asb.OperatingPoint(velocity=10)
+    assert op_point.get_new_instance_with_state({"alpha": 3}).alpha == 3
+    with pytest.raises(ValueError, match="no state variable 'alhpa'"):
+        op_point.get_new_instance_with_state({"alhpa": 3})
+
+
 if __name__ == "__main__":
-    test_dyn_indexing()
+    pytest.main([__file__])

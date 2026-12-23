@@ -207,5 +207,16 @@ def test_explain_infeasibility_fails_loudly():
         opti.explain_infeasibility()
 
 
+def test_explain_infeasibility_prints_nothing(capfd):
+    """CasADi used to print a warning each time that the solver tried a point where the model is NaN."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    opti.subject_to([np.sqrt(x - 1) >= 0.1, np.log(x - 1) <= -5])
+    opti.minimize(x)
+    report = opti.explain_infeasibility()
+    assert not report["feasible"]
+    assert capfd.readouterr() == ("", "")
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

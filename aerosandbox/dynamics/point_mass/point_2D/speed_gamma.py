@@ -27,6 +27,10 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
     Control variables:
         Fx_w: Force along the wind-x axis. [N]
         Fz_w: Force along the wind-z axis. [N]
+
+    At zero speed, the direction of motion is undefined, and the equations of motion divide by zero. So, give
+    the speed an initial guess that is not zero. For trajectories that start or end at rest, use
+    `DynamicsPointMass2DCartesian`.
     """
 
     def __init__(
