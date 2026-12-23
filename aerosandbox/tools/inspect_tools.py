@@ -359,7 +359,9 @@ def get_function_argument_names_from_source_code(source_code: str) -> list[str]:
             current_arg = ""
             in_type_hinting_block = False
         elif (
-            char == ":" and at_top_level and not re.search(r"\blambda\b", current_arg)
+            char == ":"
+            and at_top_level
+            and not re.search(r"\blambda\b", current_arg)
             # A ':' after a `lambda` is its body separator, not a type hint.
         ):
             in_type_hinting_block = True

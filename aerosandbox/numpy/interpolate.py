@@ -11,12 +11,7 @@ from aerosandbox.numpy.array import array, zeros_like
 from aerosandbox.numpy.arithmetic_dyadic import mod as _mod
 from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.logicals import all, any, logical_or
-from aerosandbox.numpy.typing import (
-    Vectorizable,
-    ArrayLike,
-    ConcreteVector,
-    ConcreteArray,
-)
+from aerosandbox.numpy.typing import Vectorizable, ArrayLike, ConcreteVector, ConcreteArray
 from typing import Literal, Sequence
 from scipy import interpolate as _interpolate
 
