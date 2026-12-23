@@ -11,7 +11,8 @@ from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
 import copy
 import functools
-from typing import Any
+import inspect
+from typing import Any, Iterable
 import dill
 from pathlib import Path
 import sys
@@ -50,6 +51,27 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     return {k: convert(v) for k, v in results.items()}
 
 
+@functools.lru_cache
+def _get_argument_names(cls: type) -> tuple[list[str], bool]:
+    """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""
+    # Decorators such as `ImplicitAnalysis.initialize` can add arguments, so look at the outside.
+    signature = inspect.signature(cls.__init__, follow_wrapped=False)
+    parameters = list(signature.parameters.values())[1:]  # Without `self`
+    names = [
+        p.name for p in parameters if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
+    ]
+    return names, any(p.kind == p.VAR_KEYWORD for p in parameters)
+
+
+def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
+    """Make an error for unexpected keyword arguments, which names those that `cls` takes."""
+    names, _ = _get_argument_names(cls)
+    return TypeError(
+        f"{cls.__name__}() got unexpected keyword argument(s): "
+        f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
+    )
+
+
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 
@@ -69,6 +91,15 @@ class AeroSandboxObject(ABC):
     """
 
     _asb_metadata: dict[str, str] | None = None
+
+    def __new__(cls, *args, **kwargs):
+        """Create an object, but first check the names of the keyword arguments."""
+        if kwargs:
+            names, takes_others = _get_argument_names(cls)
+            unexpected = [name for name in kwargs if name not in names]
+            if unexpected and not takes_others:
+                raise _unexpected_arguments_error(cls, unexpected)
+        return super().__new__(cls)
 
     @abstractmethod
     def __init__(self):

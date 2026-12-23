@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 from aerosandbox.tools import inspect_tools
 import aerosandbox.numpy as np
 import warnings
@@ -99,7 +100,8 @@ def qp(
     ##### Do the plotting:
 
     if backend == "plotly":
-        import plotly.graph_objects as go
+        with optional_package():
+            import plotly.graph_objects as go
 
         mode = "markers+lines"
         marker_dict = dict(size=5 if n_dimensions != 3 else 2, line=dict(width=0))

@@ -151,6 +151,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `codegen()` reproduces NumPy scalars, NaN, infinity, `float32` arrays, and long arrays, all with full precision. `np.int64(3)` used to become 0.
 - **Bugfix:** `read_webplotdigitizer_csv()` accepts blank lines, such as at the end of the file.
 - **Changes numeric output:** `slug`, `lbf`, `psi`, `psf` and `horsepower` in `aerosandbox.tools.units` have their exact values. They were off by a factor of 2e-7.
+- If you misspell an argument, such as in `asb.Airplane(S_ref=1)`, the error now names the arguments that the class takes. `Wing` and `Airfoil` now raise this error, too. They used to ignore unknown arguments, so such code ran without doing what it says.
+- Drawings and CAD exports that need a package that is not installed now tell you to run `pip install "aerosandbox[full]"`.
 - New `asb.find_airfoils(CL=[0.9, 0.3], Re=[100e3, 200e3])`: a table of the airfoils in the database that have the least drag at the lift coefficients and Reynolds numbers that you want, within limits on the thickness, the moment coefficient, and NeuralFoil's confidence. `asb.airfoil_names()` lists all 2,174 airfoils.
 - New `asb.UniformFluid`: any fluid, given by its density, viscosity, speed of sound and pressure, for use wherever an `Atmosphere` is. With it, you can analyze hydrofoils in water, airplanes on Mars, and models in a wind tunnel. Its docs show how to check for cavitation.
 

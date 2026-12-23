@@ -1,5 +1,8 @@
-import plotly.graph_objects as go
 import aerosandbox.numpy as np
+from aerosandbox._optional_packages import optional_package
+
+with optional_package():
+    import plotly.graph_objects as go
 
 
 def reflect_over_XZ_plane(input_vector):

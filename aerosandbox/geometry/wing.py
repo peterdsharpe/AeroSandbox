@@ -1,4 +1,4 @@
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _unexpected_arguments_error
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil
 from numpy import pi
@@ -123,7 +123,11 @@ class Wing(AeroSandboxObject):
                 "The `xyz_le` input for Wing is pending deprecation and will be removed in a future version. Use Wing().translate(xyz) instead.",
                 stacklevel=2,
             )
-            self.xsecs = [xsec.translate(kwargs["xyz_le"]) for xsec in self.xsecs]
+            xyz_le = kwargs.pop("xyz_le")
+            self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
+
+        if kwargs:
+            raise _unexpected_arguments_error(Wing, kwargs)
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -1867,9 +1871,7 @@ class WingXSec(AeroSandboxObject):
             )
 
         if deprecated_kwargs:
-            raise TypeError(
-                f"WingXSec got unexpected keyword argument(s): {list(deprecated_kwargs.keys())}"
-            )
+            raise _unexpected_arguments_error(WingXSec, deprecated_kwargs)
 
     def __repr__(self) -> str:
         return f"WingXSec (Airfoil: {self.airfoil.name}, chord: {self.chord}, twist: {self.twist})"

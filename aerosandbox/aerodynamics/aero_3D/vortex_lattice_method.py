@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.geometry import Airplane, Wing
@@ -927,7 +928,8 @@ class VortexLatticeMethod(ExplicitAnalysis):
             )
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             plotter = pv.Plotter()
             plotter.title = "ASB VortexLatticeMethod"

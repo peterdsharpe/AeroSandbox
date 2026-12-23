@@ -150,5 +150,41 @@ def test_docs_opens_hosted_documentation(monkeypatch):
     assert opened_urls == ["https://peterdsharpe.github.io/AeroSandbox/"]
 
 
+@pytest.mark.parametrize(
+    "cls, options, valid",
+    [
+        (asb.Airplane, {"S_ref": 1.0}, "s_ref"),
+        (asb.Wing, {"chord": 1.0}, "xsecs"),
+        (asb.WingXSec, {"tw_dihedral": 1.0, "airfoil": asb.Airfoil("sd7037")}, "twist"),
+        (asb.ControlSurface, {"angle": 1.0}, "deflection"),
+        (asb.Fuselage, {"length": 1.0}, "xsecs"),
+        (asb.FuselageXSec, {"x_c": 1.0}, "xyz_c"),
+        (asb.Propulsor, {"diameter": 1.0}, "radius"),
+        (asb.Airfoil, {"name": "sd7037", "thickness": 0.1}, "coordinates"),
+        (asb.KulfanAirfoil, {"name": "sd7037", "thickness": 0.1}, "TE_thickness"),
+        (asb.OperatingPoint, {"airspeed": 1.0}, "velocity"),
+    ],
+)
+def test_unexpected_argument_names_the_valid_ones(cls, options, valid):
+    wrong = next(name for name in options if name not in ("name", "airfoil"))
+    with pytest.raises(
+        TypeError, match=rf"'{wrong}'.* Its arguments are: .*\b{valid}\b"
+    ):
+        cls(**options)
+
+
+def test_subclass_with_more_arguments():
+    """A subclass can pass arguments on, and unexpected ones still raise the error."""
+
+    class MyWing(asb.Wing):
+        def __init__(self, my_argument, **kwargs):
+            super().__init__(**kwargs)
+            self.my_argument = my_argument
+
+    assert MyWing(my_argument=1, name="My wing").copy().my_argument == 1
+    with pytest.raises(TypeError, match="Its arguments are: name, xsecs"):
+        MyWing(my_argument=1, nam="My wing")
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
