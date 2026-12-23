@@ -388,6 +388,121 @@ def test_control_surface_gradients(inputs, trailing_edge):
         assert gradient[:, i] == pytest.approx(finite_difference, rel=1e-4, abs=1e-6)
 
 
+@pytest.mark.parametrize(
+    "name, CL, mach_dd_reference",
+    [
+        # NACA 0012, measured: K. W. Noonan and G. J. Bingham, NASA TP-1701, 1980, Figure 11
+        ("naca0012", 0.0, 0.778),
+        ("naca0012", 0.4, 0.713),
+        ("naca0012", 0.7, 0.636),
+        # NASA supercritical airfoils: C. D. Harris, NASA TP-2969, 1990, Figure 29
+        ("sc20410", 0.4, 0.808),
+        ("sc20710", 0.7, 0.777),  # Measured
+        ("sc20714", 0.7, 0.740),  # Measured
+        ("sc21010", 1.0, 0.729),
+        # Airfoils that were not used to calibrate the model. SC1095: TP-1701 again. NACA 64A012: B. N.
+        # Daley and R. S. Dick, NACA TN 3607, 1956, Figure 17
+        ("sc1095", 0.0, 0.815),
+        ("sc1095", 0.4, 0.715),
+        ("n64012a", 0.0, 0.800),
+        ("n64012a", 0.4, 0.763),
+    ],
+)
+def test_drag_divergence_mach_number(name, CL, mach_dd_reference):
+    """
+    Compare with published drag-divergence Mach numbers, which were read off plots to about 0.01.
+    """
+    airfoil = asb.KulfanAirfoil(name)
+    alpha = np.linspace(-5, 8, 27)
+
+    def CD_at_this_CL(mach):
+        aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=5e6, mach=mach)
+        n = np.argmax(aero["CL"] > CL) + 1  # The first crossing, so before any loss of lift
+        return np.interp(CL, aero["CL"][:n], aero["CD"][:n])
+
+    machs = np.arange(0.55, 0.9, 0.01)
+    CDs = np.array([CD_at_this_CL(mach) for mach in machs])
+    mach_dd = machs[:-1][np.diff(CDs) / 0.01 > 0.1][0] + 0.005
+
+    assert mach_dd == pytest.approx(mach_dd_reference, abs=0.03)
+
+
+@pytest.mark.parametrize(
+    "name, mach, alpha, Re, CL_measured, CD_measured",
+    [
+        # C. D. Harris, NASA TM-81927, 1981, Figure 6, with his wall correction to alpha
+        ("naca0012", 0.60, 5.73, 9.0e6, 0.820, 0.0165),
+        ("naca0012", 0.70, 3.21, 9.0e6, 0.510, 0.0125),
+        ("naca0012", 0.74, 4.04, 9.0e6, 0.620, 0.0368),
+        ("naca0012", 0.78, 1.53, 9.0e6, 0.305, 0.0165),
+        # P. H. Cook et al., AGARD AR-138, 1979, cases 6 and 9, with the usual corrections to alpha
+        ("rae2822", 0.725, 2.44, 6.5e6, 0.743, 0.0127),
+        ("rae2822", 0.730, 2.79, 6.5e6, 0.803, 0.0168),
+    ],
+)
+def test_transonic_aerodynamics_match_wind_tunnel(
+    name, mach, alpha, Re, CL_measured, CD_measured
+):
+    """
+    Over all 38 points of the NACA 0012 at Mach 0.5 to 0.8, the RMS errors are 0.03 (CL) and 0.006
+    (CD).
+    """
+    aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
+        alpha=alpha, Re=Re, mach=mach, xtr_upper=0.05, xtr_lower=0.05
+    )
+    assert aero["CL"] == pytest.approx(CL_measured, abs=0.11)
+    assert aero["CD"] == pytest.approx(CD_measured, abs=0.0065)
+
+
+def test_lift_limit_at_high_subsonic_speed():
+    """Compare with the NACA 0012 at Mach 0.5: a CL of at most 1.02 (NASA TM-81927, Figure 6)."""
+    aero = asb.KulfanAirfoil("naca0012").get_aero_from_neuralfoil(
+        alpha=np.linspace(0, 16, 65), Re=9e6, mach=0.5, xtr_upper=0.05, xtr_lower=0.05
+    )
+    assert np.max(aero["CL"]) == pytest.approx(1.02, abs=0.1)
+
+
+def test_wave_drag():
+    airfoil = asb.KulfanAirfoil("rae2822")
+
+    def aero(mach):
+        return airfoil.get_aero_from_neuralfoil(alpha=1, Re=6.5e6, mach=mach)
+
+    ### There is no wave drag at low speed. "CD" includes the wave drag at high speed.
+    assert aero(0.5)["CD_wave"] == 0
+    assert aero(0.8)["CD_wave"] > 0.01
+    assert aero(0.8)["CD"] - aero(0.8)["CD_wave"] == pytest.approx(aero(0.5)["CD"])
+
+    ### CL, CD, and CM have no jumps along Mach number.
+    aero_sweep = aero(np.linspace(0, 2, 2001))
+    for key in ["CL", "CD", "CM"]:
+        assert np.max(np.abs(np.diff(aero_sweep[key]))) < 0.01
+
+
+@pytest.mark.parametrize("mach", [0.6, 0.74, 0.8, 1.05])
+def test_transonic_gradients(mach):
+    """CasADi's values and gradients match those from NumPy, by finite differences."""
+    airfoil = asb.KulfanAirfoil("rae2822")
+
+    def aero(alpha, mach):
+        result = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=6.5e6, mach=mach)
+        return [result[key] for key in ["CL", "CD", "CM", "CD_wave", "mach_dd"]]
+
+    inputs = np.array([2.0, mach])
+    x = cas.MX.sym("x", 2)
+    outputs = cas.vertcat(*aero(x[0], x[1]))
+    function = cas.Function("f", [x], [outputs, cas.jacobian(outputs, x)])
+    values, gradient = [result.full() for result in function(inputs)]
+
+    assert values[:, 0] == pytest.approx(np.array(aero(*inputs)), rel=1e-9)
+
+    for i, change in enumerate(1e-5 * np.eye(2)):
+        finite_difference = (
+            np.array(aero(*(inputs + change))) - np.array(aero(*(inputs - change)))
+        ) / 2e-5
+        assert gradient[:, i] == pytest.approx(finite_difference, rel=1e-4, abs=1e-6)
+
+
 def neuralfoil_coefficients(airfoil, alpha, Re=1e6):
     """NeuralFoil's CL, CD, and CM, where CM is about (0.25, 0) in the airfoil's coordinates."""
     aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=Re)

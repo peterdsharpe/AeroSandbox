@@ -65,12 +65,20 @@ def _camber_fit() -> tuple[np.ndarray, np.ndarray]:
     """
     Return x/c locations, and the matrix that fits Kulfan parameters to a camber line given there.
     """
+    x = np.cosspace(0, 1, 201)[1:-1]
+    return np.reshape(x, (-1, 1)), np.linalg.pinv(_kulfan_mode_shapes(x))
+
+
+def _kulfan_mode_shapes(x: np.ndarray) -> np.ndarray:
+    """
+    Return the height at each x/c (rows) due to a unit value of each Kulfan parameter: the 8 weights
+    of a side, and the leading-edge weight (columns).
+    """
     from scipy.special import comb
 
-    x = np.reshape(np.cosspace(0, 1, 201)[1:-1], (-1, 1))
     modes = [comb(7, i) * x ** (i + 0.5) * (1 - x) ** (8 - i) for i in range(8)]
-    modes.append(x * (1 - x) ** 8.5)  # Kulfan's leading-edge modification
-    return x, np.linalg.pinv(np.concatenate(modes, axis=1))
+    modes.append(x * (1 - x) ** 8.5)
+    return np.stack(modes, axis=1)
 
 
 class KulfanAirfoil(Airfoil):
@@ -380,7 +388,9 @@ class KulfanAirfoil(Airfoil):
         -------
         dict[str, Vectorizable]
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
-            all inputs are scalars, and arrays otherwise.
+            all inputs are scalars, and arrays otherwise. "CD" includes the wave drag, "CD_wave".
+            "mach_crit" is the Mach number where the flow first becomes sonic, and "mach_dd" is the
+            one where drag diverges (dCD/dM = 0.1).
         """
         ### Validate inputs
         if (np.length(self.lower_weights) != 8) or (np.length(self.upper_weights) != 8):
@@ -430,8 +440,13 @@ class KulfanAirfoil(Airfoil):
 
         if len(control_surfaces) == 0:
             kulfan_parameters = self.kulfan_parameters
-        else:  # Each weight may be a vector here, if the deflections are
-            camber_weights = [np.reshape(camber_weights[i, :], -1) for i in range(9)]
+        else:  # Each weight is a scalar here, or a vector if a deflection or hinge point is one
+            camber_weights = [
+                camber_weights[i, 0]
+                if camber_weights.shape[1] == 1
+                else np.reshape(camber_weights[i, :], -1)
+                for i in range(9)
+            ]
             kulfan_parameters = dict(
                 lower_weights=[
                     self.lower_weights[i] + camber_weights[i] for i in range(8)
@@ -473,17 +488,40 @@ class KulfanAirfoil(Airfoil):
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]
         CM = nf_aero["CM"]
+        Cp_0 = {  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
+            side: [
+                1 - nf_aero[f"{side}_bl_ue/vinf_{i}"] ** 2
+                for i in range(len(nf.bl_x_points))
+            ]
+            for side in ("upper", "lower")
+        }
         # Cpmin_0 = nf_aero["Cpmin"]
-        Cpmin_0 = np.softmin(
-            *[
-                1 - nf_aero[f"upper_bl_ue/vinf_{i}"] ** 2
-                for i in range(len(nf.bl_x_points))
-            ],
-            *[
-                1 - nf_aero[f"lower_bl_ue/vinf_{i}"] ** 2
-                for i in range(len(nf.bl_x_points))
-            ],
-            softness=0.01,
+        Cpmin_0 = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
+
+        ### Find the pressure at the crests: the points of each side that are farthest from the airfoil, perpendicular to
+        # the freestream. (This is an average over the points that are almost as far.)
+        def get_Cp_at_crest(side: str) -> Vectorizable:
+            sign = 1 if side == "upper" else -1
+            weights = [
+                *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
+                kulfan_parameters["leading_edge_weight"],
+            ]
+            heights = [
+                sign * np.cosd(alpha) * sum(m * w for m, w in zip(modes, weights))
+                + np.cosd(alpha) * x * kulfan_parameters["TE_thickness"] / 2
+                - sign * np.sind(alpha) * x
+                for x, modes in zip(
+                    nf.bl_x_points, _kulfan_mode_shapes(np.array(nf.bl_x_points))
+                )
+            ]
+            crest_height = np.softmax(*heights, softness=0.0005)
+            return sum(
+                np.exp((height - crest_height) / 0.0005) * Cp
+                for height, Cp in zip(heights, Cp_0[side])
+            )
+
+        Cp_crest_0 = np.softmin(
+            get_Cp_at_crest("upper"), get_Cp_at_crest("lower"), softness=0.01
         )
         Top_Xtr = nf_aero["Top_Xtr"]
         Bot_Xtr = nf_aero["Bot_Xtr"]
@@ -531,7 +569,9 @@ class KulfanAirfoil(Airfoil):
             https://www.researchgate.net/publication/342316140_Effects_of_aspect_ratio_and_inclination_angle_on_aerodynamic_loads_of_a_flat_plate
 
             """
-            Cpmin_0 = np.blend(is_separated, -1 - 0.5 * np.sind(alpha) ** 2, Cpmin_0)
+            Cp_if_separated = -1 - 0.5 * np.sind(alpha) ** 2
+            Cpmin_0 = np.blend(is_separated, Cp_if_separated, Cpmin_0)
+            Cp_crest_0 = np.blend(is_separated, Cp_if_separated, Cp_crest_0)
 
             Top_Xtr = np.blend(
                 is_separated, 0.5 - 0.5 * np.tanh(10 * np.sind(alpha)), Top_Xtr
@@ -542,29 +582,73 @@ class KulfanAirfoil(Airfoil):
 
         ###### Add compressibility effects
 
-        ### Step 1: compute mach_crit, the critical Mach number
+        ### Step 1: compute the critical Mach number and the drag-divergence Mach number
         """
-        Below is a function that computes the critical Mach number from the incompressible Cp_min.
+        Below is a function that computes the Mach number at which the flow becomes sonic at a point, from the
+        incompressible Cp there.
 
-        It's based on a Laitone-rule compressibility correction (similar to Prandtl-Glauert or Karman-Tsien, 
-        but higher order), together with the Cp_sonic relation. When the Laitone-rule Cp equals Cp_sonic, we have reached
-        the critical Mach number.
+        It combines a compressibility correction for Cp with the Cp_sonic relation. When the corrected Cp equals 
+        Cp_sonic, we have reached the critical Mach number. The correction was meant to be Laitone's rule, but has
+        1 + beta in place of 2 * beta in its denominator. This makes the result agree with the Karman-Tsien rule to within
+        0.002 in Mach number, which is closer to experiments than Laitone's rule.
 
         This approach does not admit explicit solution for the Cp0 -> M_crit relation, so we instead regress a 
         relationship out using symbolic regression. In effect, this is a curve fit to synthetic data.
 
         See fits at: /AeroSandbox/studies/MachFitting/CriticalMach/
         """
+
+        def get_sonic_mach(Cp_0: Vectorizable) -> Vectorizable:
+            return (
+                1.011571026701678
+                - Cp_0
+                + 0.6582431351007195 * (-Cp_0) ** 0.6724789439840343
+            ) ** -0.5504677038358711
+
         Cpmin_0 = np.softmin(Cpmin_0, 0, softness=0.001)
+        Cp_crest_0 = np.softmin(Cp_crest_0, 0, softness=0.001)
 
-        mach_crit = (
-            1.011571026701678
-            - Cpmin_0
-            + 0.6582431351007195 * (-Cpmin_0) ** 0.6724789439840343
-        ) ** -0.5504677038358711
+        mach_crit = get_sonic_mach(Cpmin_0)
 
-        mach_dd = mach_crit + (0.1 / 320) ** (1 / 3)  # drag divergence Mach number
-        # Relation taken from W.H. Mason's Korn Equation
+        """
+        Drag diverges when the flow at the crest becomes sonic, since only then does the supersonic region reach surfaces 
+        that face aft, where its suction is drag. A suction peak ahead of the crest can go supersonic long before that,
+        without much drag. See:
+
+            * Nitzberg & Crandall, "A Study of Flow Changes Associated with Airfoil Section Drag Rise at Supercritical 
+              Speeds", NACA TN 1813, 1949.
+
+        The increment of 0.05 is the mean for the NACA 0012 (Noonan & Bingham, NASA TP-1701, 1980, Figure 11) and the
+        NASA SC(2) supercritical airfoils (Harris, NASA TP-2969, 1990, Figure 29). Here, drag divergence means that 
+        dCD/dM = 0.1.
+        """
+        mach_dd_crest = get_sonic_mach(Cp_crest_0) + 0.05
+
+        """
+        Very strong suction peaks are limited by the vacuum instead: the pressure on an airfoil hardly falls below 
+        Cp * M^2 = -1, or 70% of a vacuum, at which point the flow separates. See:
+
+            * Mayer, "A Limit Pressure Coefficient and an Estimation of Limit Forces on Airfoils at Supersonic Speeds", 
+              NACA RM L8F23, 1948.
+            * Smith, "High-Lift Aerodynamics", Journal of Aircraft, Vol. 12, No. 6, 1975.
+
+        With the Prandtl-Glauert rule for Cp, the Mach number where this happens has the explicit solution here.
+        """
+        mach_vacuum = (2 / (1 + (1 + 4 * Cpmin_0**2) ** 0.5)) ** 0.5
+
+        mach_dd = np.softmin(mach_dd_crest, mach_vacuum, softness=0.02)
+
+        # The Mach number where wave drag begins, such that dCD/dM = 0.1 at `mach_dd` with Lock's fourth-power law. From
+        # W.H. Mason's Korn Equation.
+        mach_drag_rise = mach_dd - (0.1 / 320) ** (1 / 3)
+
+        # The Mach number where the flow separates and lift drops, either due to shocks (buffet), or due to a suction peak
+        # that reaches the vacuum limit (leading-edge stall). The latter matters below a Mach number of about 0.5; in
+        # transonic flow, a strong suction peak does not separate the flow by itself, so the factor raises that limit.
+        # Both are fitted to the lift of the NACA 0012 at Mach 0.35 to 0.8 (Harris, NASA TM-81927, 1981, Figure 6).
+        mach_buffet = np.softmin(
+            mach_dd + 0.10, mach_vacuum * (1 + mach_vacuum**4), softness=0.02
+        )
 
         ### Step 2: adjust CL, CD, CM, Cpmin by compressibility effects
         beta_squared_ideal = 1 - mach**2
@@ -599,7 +683,7 @@ class KulfanAirfoil(Airfoil):
         ### Step 3: modify CL based on buffet and supersonic considerations
         # Accounts approximately for the lift drop due to buffet.
         buffet_factor = np.blend(
-            50 * (mach - (mach_dd + 0.04)),  # Tuned to RANS CFD data empirically
+            50 * (mach - mach_buffet),
             np.blend((mach - 1) / 0.1, 1, 0.5),
             1,
         )
@@ -617,11 +701,11 @@ class KulfanAirfoil(Airfoil):
         t_over_c = self.max_thickness()
 
         CD_wave = np.where(
-            mach < mach_crit,
+            mach < mach_drag_rise,
             0,
             np.where(
                 mach < mach_dd,
-                80 * (mach - mach_crit) ** 4,
+                80 * (mach - mach_drag_rise) ** 4,
                 np.where(
                     mach < 1.1,
                     cosine_hermite_patch(
@@ -644,8 +728,8 @@ class KulfanAirfoil(Airfoil):
 
         CD = CD + CD_wave
 
-        # Step 5: If beyond M_crit or if separated, move the airfoil aerodynamic center back to x/c = 0.5 (Mach tuck)
-        has_aerodynamic_center_shift = (mach - (mach_dd + 0.06)) / 0.06
+        # Step 5: If beyond buffet or if separated, move the airfoil aerodynamic center back to x/c = 0.5 (Mach tuck)
+        has_aerodynamic_center_shift = (mach - (mach_buffet + 0.02)) / 0.06
 
         if include_360_deg_effects:
             has_aerodynamic_center_shift = np.softmax(
@@ -667,6 +751,7 @@ class KulfanAirfoil(Airfoil):
             CM = CM * chord**2 + (CA * y - CN * x) * chord
             CL = CL * chord
             CD = CD * chord
+            CD_wave = CD_wave * chord
 
         N = len(nf.bl_x_points)
 
@@ -674,6 +759,7 @@ class KulfanAirfoil(Airfoil):
             "analysis_confidence": nf_aero["analysis_confidence"],
             "CL": CL,
             "CD": CD,
+            "CD_wave": CD_wave,
             "CM": CM,
             "Cpmin": Cpmin,
             "Top_Xtr": Top_Xtr,
