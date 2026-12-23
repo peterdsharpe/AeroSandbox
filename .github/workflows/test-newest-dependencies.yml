@@ -1,0 +1,29 @@
+# `run-pytest.yml` tests the dependency versions in `uv.lock`. Users who install AeroSandbox get the newest versions
+# that PyPI has, so this tests those. It also runs weekly, since they change without any change to this repository.
+
+name: Tests (newest dependencies)
+
+on:
+  push:
+    branches:
+      - master
+      - develop
+  schedule:
+    - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
+  workflow_dispatch:
+
+jobs:
+  test:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Install as a user would
+        run: |
+          uv venv --python 3.14
+          uv pip install ".[test]"
+      - name: Test with pytest
+        run: .venv/bin/pytest --pyargs aerosandbox
