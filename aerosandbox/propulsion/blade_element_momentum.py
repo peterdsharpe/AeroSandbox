@@ -58,8 +58,8 @@ class BladeElementMomentum(ImplicitAnalysis):
           which covers 360 degrees. Stall delay due to rotation is not modeled.
 
         * Near stall, a station can have several solutions. With numbers, this gives the one with the
-          smallest angle of attack. An optimizer can end at another one, mostly next to the hub, which
-          can change thrust by about 1%.
+          smallest angle of attack. An optimizer can end at another one, which can change thrust by
+          about 2%. To check an optimum, analyze it once more with numbers.
 
         * In hover, a station without any lift has no torque either, since no air passes through the
           disk to carry it away. In reality, there is still the torque of the profile drag.
@@ -416,26 +416,10 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         ##### Solve for the inflow angles
         if is_symbolic:
-            initial_analysis = BladeElementMomentum(
-                radial_resolution=resolution,
-                n_crit=self.n_crit,
-                model_size=self.model_size,
-                **_get_initial_values(
-                    {
-                        "propeller": propeller,
-                        "op_point": self.op_point,
-                        "rpm": self.rpm,
-                    },
-                    opti=self.opti,
-                ),
-            )
-            initial_flow = initial_analysis.run()
-            # Start from attached flow. If the initial guesses are far off, blades would be stalled in their
-            # solution, and the optimizer would hardly get out of there.
-            initial_alpha = np.reshape(initial_flow["alpha"], (-1, n_points))
-            initial_phi = np.reshape(initial_flow["twist"], (-1, 1)) - np.clip(
-                initial_alpha, 0, 8
-            )
+            # Start with an angle of attack of 5 degrees: attached flow, with lift. Starting from the
+            # solution at the initial guesses is worse. If those are far off, sections are stalled in it,
+            # and the optimizer hardly gets out of there.
+            initial_phi = _get_initial_values(as_matrix(twist), opti=self.opti) - 5
             phi = np.reshape(
                 self.opti.variable(
                     init_guess=np.reshape(np.clip(initial_phi, 1, 89), -1),
