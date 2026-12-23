@@ -896,6 +896,8 @@ class AeroBuildup(ExplicitAnalysis):
             quarter_chord_dir_g = [  # Convert to list
                 quarter_chord_dir_g[i] for i in range(3)
             ]
+            if mirror_across_XZ:
+                quarter_chord_dir_g[1] *= -1
 
             vel_dir_dot_quarter_chord_dir = np.dot(
                 vel_dir_g, quarter_chord_dir_g, manual=True

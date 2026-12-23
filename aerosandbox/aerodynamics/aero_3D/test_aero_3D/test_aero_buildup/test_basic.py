@@ -178,6 +178,19 @@ def test_lift_of_camber_and_flaps(wing, avl):
     assert aero["CL"] == pytest.approx(avl, rel=0.1)
 
 
+def test_mirror_symmetry_in_sideslip():
+    """A symmetric airplane must have mirrored forces in mirrored sideslip, also when it is swept and near Mach 1."""
+    airplane = make_wing_airplane(sweep=35, taper=0.5)
+    left, right = [
+        asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=0.8 * 340, alpha=2, beta=beta)
+        ).run()
+        for beta in (-6, 6)
+    ]
+    for key, sign in dict(CL=1, CD=1, Cm=1, CY=-1, Cl=-1, Cn=-1).items():
+        assert left[key] == pytest.approx(sign * right[key], rel=1e-6, abs=1e-9)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
