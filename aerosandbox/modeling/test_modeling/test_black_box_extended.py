@@ -1,6 +1,7 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.modeling.black_box import black_box
+import casadi as cas
 import pytest
 import math
 
@@ -134,8 +135,6 @@ def test_black_box_fd_methods(fd_method):
 
 @pytest.mark.parametrize("fd_method", ["central", "smoothing", "smoothed"])
 def test_black_box_second_derivatives(fd_method):
-    import casadi as cas
-
     x = cas.MX.sym("x")
     y = black_box(lambda x: math.exp(-x) + (x - 2) ** 2, fd_method=fd_method)(x)
     hessian = cas.Function("hessian", [x], [cas.hessian(y, x)[0]])
@@ -355,6 +354,146 @@ def test_black_box_complex_objective():
     ### Rosenbrock minimum is at (1, 1)
     assert np.isclose(sol(x), 1, atol=0.3)
     assert np.isclose(sol(y), 1, atol=0.3)
+
+
+def hs100(x):
+    """
+    Problem 100 of Hock & Schittkowski, "Test Examples for Nonlinear Programming Codes" (1981), in
+    plain Python: the objective, and four constraints that must be >= 0. The optimum is 680.6300573.
+    """
+    a, b, c, d, e, f, g = x
+    return (
+        (a - 10) ** 2
+        + 5 * (b - 12) ** 2
+        + c**4
+        + 3 * (d - 11) ** 2
+        + 10 * e**6
+        + 7 * f**2
+        + g**4
+        - 4 * f * g
+        - 10 * f
+        - 8 * g,
+        127 - 2 * a**2 - 3 * b**4 - c - 4 * d**2 - 5 * e,
+        282 - 7 * a - 3 * b - 10 * c**2 - d + e,
+        196 - 23 * a - b**2 - 6 * f**2 + 8 * g,
+        -4 * a**2 - b**2 + 3 * a * b - 2 * c**2 - 5 * f + 11 * g,
+    )
+
+
+def hs100_jacobian(x):
+    a, b, c, d, e, f, g = x
+    return [
+        [
+            2 * (a - 10),
+            10 * (b - 12),
+            4 * c**3,
+            6 * (d - 11),
+            60 * e**5,
+            14 * f - 4 * g - 10,
+            4 * g**3 - 4 * f - 8,
+        ],
+        [-4 * a, -12 * b**3, -1, -8 * d, -5, 0, 0],
+        [-7, -3, -20 * c, -1, 1, 0, 0],
+        [-23, -2 * b, 0, 0, 0, -12 * f, 8],
+        [-8 * a + 3 * b, -2 * b + 3 * a, -4 * c, 0, 0, -5, 11],
+    ]
+
+
+@pytest.mark.parametrize("jacobian", [None, hs100_jacobian])
+def test_black_box_vectors_and_jacobian(jacobian):
+    """
+    A vector input and a vector output reach the published optimum of a standard problem.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.array([1.0, 2, 0, 4, 0, 1, 1]))
+    outputs = black_box(hs100, n_out=5, jacobian=jacobian)(x)
+    opti.minimize(outputs[0])
+    opti.subject_to(outputs[1:] >= 0)
+    if (
+        jacobian is None
+    ):  # Second derivatives by finite differences alone take many calls
+        options = {"ipopt.hessian_approximation": "limited-memory"}
+    else:
+        options = {}
+    sol = opti.solve(verbose=False, options=options)
+
+    assert sol(outputs[0]) == pytest.approx(680.6300573, rel=1e-7)
+
+
+@pytest.mark.parametrize("with_jacobian", [False, True])
+def test_black_box_derivatives_of_several_arguments(with_jacobian):
+    """First and second derivatives are the same as those of the traced function."""
+
+    def function(shape, alpha, scale=2.0):
+        return [np.sum(shape**2) * alpha * scale, np.sin(shape[0]) * alpha**2]
+
+    def jacobian(shape, alpha, scale):
+        return (
+            np.array([2 * shape * alpha * scale, [np.cos(shape[0]) * alpha**2, 0, 0]]),
+            [np.sum(shape**2) * scale, 2 * np.sin(shape[0]) * alpha],
+            [np.sum(shape**2) * alpha, 0],
+        )
+
+    wrapped = black_box(function, n_out=2, jacobian=jacobian if with_jacobian else None)
+    shape, alpha = cas.MX.sym("shape", 3), cas.MX.sym("alpha")
+    x = cas.vertcat(shape, alpha)
+
+    def derivatives(outputs):
+        return cas.Function(
+            "derivatives",
+            [shape, alpha],
+            [cas.jacobian(outputs, x), cas.hessian(outputs[0] * outputs[1], x)[0]],
+        )([0.3, 0.7, -1.0], 1.4)
+
+    for actual, expected in zip(
+        derivatives(wrapped(shape, alpha=alpha)),
+        derivatives(cas.vertcat(*function(shape, alpha))),
+    ):
+        np.testing.assert_allclose(
+            actual, expected, atol=1e-6 if with_jacobian else 1e-3
+        )
+
+
+def test_black_box_same_function_with_scalars_and_vectors():
+    """The function gets floats for scalars, and arrays for vectors."""
+    received = []
+
+    def function(x):
+        received.append(x)
+        return np.sum(x)
+
+    wrapped = black_box(function)
+    assert float(wrapped(2)) == 2
+    assert float(wrapped(np.array([1.0, 2.0, 3.0]))) == 6
+    assert isinstance(received[0], float)
+    assert isinstance(received[1], np.ndarray) and received[1].shape == (3,)
+
+
+@pytest.mark.parametrize(
+    "function, options, x, message",
+    [
+        (lambda x: [x, x], {}, 1.0, "returned 2 numbers, but `n_out` is 1"),
+        (lambda x: x, {}, np.ones((2, 3)), "'x' must be a scalar or a vector"),
+        (
+            lambda x: np.sum(x),
+            {"jacobian": lambda x: np.ones(2)},
+            np.ones(3),
+            r"shape \(1, 3\) for argument 0 of the function, but returned one of shape \(2,\)",
+        ),
+        (
+            lambda x, a=1: np.sum(x) * a,
+            {"jacobian": lambda x, a: np.ones(3)},
+            np.ones(3),
+            "one array for each of the 2 arguments",
+        ),
+    ],
+)
+def test_black_box_error_messages(function, options, x, message):
+    wrapped = black_box(function, **options)
+    with pytest.raises((RuntimeError, ValueError), match=message):
+        wrapped(x)
+        variable = cas.MX.sym("variable", len(x))
+        cas.Function("f", [variable], [cas.jacobian(wrapped(variable), variable)])(x)
 
 
 if __name__ == "__main__":
