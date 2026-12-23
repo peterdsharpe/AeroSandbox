@@ -11,10 +11,12 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     compute_chordwise_leg_loads,
 )
+from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import aerosandbox.numpy as np
+import warnings
 from typing import Any, Callable, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
@@ -363,7 +365,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         self.n_panels = areas.shape[0]
 
         # Set up implicit solve (explicit is not possible for general nonlinear problem)
-        vortex_strengths = self.opti.variable(init_guess=np.zeros(shape=self.n_panels))
+        vortex_strengths = self.opti.variable(init_guess=self._get_initial_guess())
         # scale =self.op_point.velocity) )
         self.vortex_strengths = vortex_strengths
 
@@ -667,6 +669,32 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             "Cm": self.Cm,
             "Cn": self.Cn,
         }
+
+    def _get_initial_guess(self) -> np.ndarray:
+        """
+        Get an initial guess for the vortex strengths.
+
+        If everything is numeric, this is the solution of `LiftingLine`. From there, the solver needs
+        few steps, and also finds solutions near stall. Otherwise, it is zero.
+        """
+        if self.solve:
+            lifting_line = LiftingLine(
+                airplane=self.airplane,
+                op_point=self.op_point,
+                xyz_ref=self.xyz_ref,
+                model_size="large",
+                spanwise_resolution=self.spanwise_resolution,
+                spanwise_spacing_function=self.spanwise_spacing_function,
+                vortex_core_radius=self.vortex_core_radius,
+                align_trailing_vortices_with_wind=self.align_trailing_vortices_with_wind,
+            )
+            with warnings.catch_warnings():  # It need not converge to be a good guess
+                warnings.simplefilter("ignore")
+                lifting_line.wing_aerodynamics()
+            if not np.is_casadi_type(lifting_line.vortex_strengths):
+                return lifting_line.vortex_strengths
+
+        return np.zeros(self.n_panels)
 
     def get_induced_velocity_at_points(
         self, points: np.ndarray, vortex_strengths: np.ndarray | None = None

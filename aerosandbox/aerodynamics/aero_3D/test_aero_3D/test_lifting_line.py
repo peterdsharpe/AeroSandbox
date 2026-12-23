@@ -466,5 +466,33 @@ def test_lifting_line_without_airspeed():
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 
+def test_nonlinear_lifting_line_past_stall():
+    """
+    The solver used to start from zero lift, from where it found no solution for this wing. It now
+    starts from the solution of `LiftingLine`.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[y / 4, y, 0],
+                        chord=chord,
+                        airfoil=asb.Airfoil("naca4412"),
+                    )
+                    for y, chord in [(0, 1.5), (4, 0.6)]
+                ],
+            )
+        ]
+    )
+    aero = asb.NonlinearLiftingLine(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=50, alpha=18),
+        spanwise_resolution=6,
+    ).run()
+    assert 1.4 < aero["CL"] < 1.7
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
