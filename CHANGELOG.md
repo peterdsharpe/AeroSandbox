@@ -35,6 +35,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 # In-progress (develop) version
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
+- **Changes numeric output:** `np.interp` with CasADi types now matches NumPy: outside the table it holds the first and last values, as documented. It used to extrapolate, so an optimizer could find values that the table does not have. With `period=`, the last data point now connects to the first one. A vector of symbolic `x`, and an `np.float64` `x` with a symbolic `fp`, no longer raise errors.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

@@ -622,6 +622,9 @@ def reshape(a: ArrayLike, newshape: int | tuple[int, ...], order: OrderACF = "C"
         if isinstance(newshape, int):
             newshape = (newshape, 1)
 
+        elif len(newshape) == 0:
+            newshape = (1, 1)
+
         elif len(newshape) == 1:
             newshape = (newshape[0], 1)
 

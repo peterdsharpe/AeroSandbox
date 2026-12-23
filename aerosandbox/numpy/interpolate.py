@@ -7,11 +7,24 @@ work with both NumPy arrays and CasADi symbolic arrays.
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.determine_type import is_casadi_type
-from aerosandbox.numpy.array import array, zeros_like
+from aerosandbox.numpy.arithmetic_monadic import abs
+from aerosandbox.numpy.array import (
+    array,
+    asarray,
+    concatenate,
+    length,
+    reshape,
+    zeros_like,
+)
 from aerosandbox.numpy.arithmetic_dyadic import mod as _mod
 from aerosandbox.numpy.conditionals import where
-from aerosandbox.numpy.logicals import all, any, logical_or
-from aerosandbox.numpy.typing import Vectorizable, ArrayLike, ConcreteVector, ConcreteArray
+from aerosandbox.numpy.logicals import all, any, clip, logical_or
+from aerosandbox.numpy.typing import (
+    Vectorizable,
+    ArrayLike,
+    ConcreteVector,
+    ConcreteArray,
+)
 from typing import Literal, Sequence
 from scipy import interpolate as _interpolate
 
@@ -29,14 +42,16 @@ def interp(
     Returns the one-dimensional piecewise linear interpolant to a function with
     given discrete data points (xp, fp), evaluated at x.
 
-    Specific notes: ``xp`` is assumed to be sorted.
+    Outside the table, the first and last values are held, as in NumPy. There, the
+    derivative with respect to ``x`` is zero, so give ``x`` bounds if you optimize it.
 
     Parameters
     ----------
     x : Vectorizable
         The x-coordinates at which to evaluate the interpolated values.
     xp : Vectorizable
-        The x-coordinates of the data points; assumed to be sorted.
+        The x-coordinates of the data points; assumed to be sorted. If ``period``
+        is given and these are symbolic, they must also be within one period.
     fp : Vectorizable
         The y-coordinates of the data points, same length as ``xp``.
     left : float, optional
@@ -44,8 +59,8 @@ def interp(
     right : float, optional
         Value to return for ``x > xp[-1]``. Default is ``fp[-1]``.
     period : float, optional
-        A period for the x-coordinates. If given, values of ``x`` are wrapped
-        into the periodic domain before interpolating.
+        A period for the x-coordinates. If given, the last data point connects to
+        the first one, and ``left`` and ``right`` are ignored.
 
     Returns
     -------
@@ -60,50 +75,56 @@ def interp(
         return _onp.interp(x=x, xp=xp, fp=fp, left=left, right=right, period=period)
 
     else:
-        ### Handle period argument
-        if period is not None:
-            if any(logical_or(xp < 0, xp > period)):
-                raise NotImplementedError(
-                    "Haven't yet implemented handling for if xp is outside the period."
-                )  # Not easy to implement because casadi doesn't have a sort feature.
-
-            # Wrap x into [0, period). (Note: _cas.fmod() alone would return
-            # negative values for negative x, which would then be wrongly
-            # extrapolated rather than wrapped.)
-            x = _mod(x, period)
-            if not is_casadi_type(x, recursive=False):
-                # Match the type that _cas.fmod() would have returned here.
-                x = _cas.DM(x)
-
-        ### Make sure x isn't an int
-        if isinstance(x, int):
-            x = float(x)
-
-        ### Make sure that x is an iterable
-        try:
-            x[0]
-        except TypeError:
-            x = array([x], dtype=float)
-
-        ### Make sure xp is an iterable
         xp = array(xp, dtype=float)
+        if isinstance(xp, _cas.DM):
+            xp = _onp.array(xp).reshape(-1)
+        fp = array(fp)
+        if not is_casadi_type(fp):
+            fp = _cas.DM(fp)
+        x = asarray(x)
+        if not is_casadi_type(x):
+            x = _onp.asarray(x, dtype=float)
 
-        ### Do the interpolation
-        if is_casadi_type([x, xp], recursive=True):
-            grid = [
-                xp.shape[0]
-            ]  # size of grid, list is used since can be multi-dimensional
-            cas_interp = _cas.interpolant(
-                "cs_interp", "linear", grid, 1, {"inline": True}
-            )
-            f = cas_interp(x, xp, fp)
+        if not is_casadi_type([x, xp], recursive=True):
+            ### The result is linear in `fp`, so NumPy can give the (sparse) weight of each data point.
+            weights = [
+                _onp.interp(x.reshape(-1), xp, unit_vector, period=period)
+                for unit_vector in _onp.eye(length(fp))
+            ]
+            f = _cas.sparsify(_cas.DM(_onp.stack(weights, axis=1))) @ fp
+
         else:
-            f = _cas.interp1d(xp, fp, x)
+            ### Wrap everything into the period, and close the loop with one more point at each end.
+            if period is not None:
+                period = abs(period)
+                x = _mod(x, period)
+                if not is_casadi_type(xp):  # Symbolic `xp` can't be sorted.
+                    xp = _onp.mod(xp, period)
+                    order = [int(i) for i in _onp.argsort(xp)]
+                    xp = xp[order]
+                    fp = fp[order]
+                xp = concatenate([xp[-1:] - period, xp, xp[:1] + period])
+                fp = concatenate([fp[-1:], fp, fp[:1]])
+
+            ### Do the interpolation.
+            cas_interp = _cas.interpolant(
+                "cs_interp", "linear", [length(xp)], 1, {"inline": True}
+            )
+            f = cas_interp(  # Reads each column as one point to interpolate at.
+                reshape(
+                    clip(x, xp[0], xp[-1]),  # CasADi extrapolates, but NumPy does not.
+                    (1, -1),
+                ),
+                xp,
+                fp,
+            )
+
+        f = reshape(f, _onp.shape(x))
 
         ### Handle left/right
-        if left is not None:
+        if left is not None and period is None:
             f = where(x < xp[0], left, f)
-        if right is not None:
+        if right is not None and period is None:
             f = where(x > xp[-1], right, f)
 
         ### Return

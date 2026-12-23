@@ -6,11 +6,17 @@ and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
+from aerosandbox.numpy.array import asarray
+from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.determine_type import is_casadi_type
 from aerosandbox.numpy.typing import ArrayLike, Array, Vectorizable
 
 
-def clip(x: ArrayLike, min: Vectorizable, max: Vectorizable) -> Array:
+def clip(
+    x: ArrayLike,
+    min: Vectorizable | None = None,
+    max: Vectorizable | None = None,
+) -> Array:
     """Clip (limit) the values in an array.
 
     Given an interval, values outside the interval are clipped to the
@@ -22,8 +28,10 @@ def clip(x: ArrayLike, min: Vectorizable, max: Vectorizable) -> Array:
         Array containing elements to clip.
     min : Vectorizable
         Minimum value. Elements smaller than this are replaced with ``min``.
+        If None, there is no lower limit.
     max : Vectorizable
         Maximum value. Elements larger than this are replaced with ``max``.
+        If None, there is no upper limit.
 
     Returns
     -------
@@ -35,7 +43,17 @@ def clip(x: ArrayLike, min: Vectorizable, max: Vectorizable) -> Array:
     --------
     numpy.clip : https://numpy.org/doc/stable/reference/generated/numpy.clip.html
     """
-    return _onp.fmin(_onp.fmax(x, min), max)
+    if not is_casadi_type([x, min, max], recursive=True):
+        return _onp.clip(x, min, max)
+
+    else:
+        x = asarray(x)
+        # Each comparison is False if `x` is NaN, so that a NaN stays a NaN.
+        if min is not None:
+            x = where(x < min, min, x)
+        if max is not None:
+            x = where(x > max, max, x)
+        return x
 
 
 def logical_and(x1: ArrayLike, x2: ArrayLike) -> Array:

@@ -72,11 +72,8 @@ def maximum(
     if not is_casadi_type([x1, x2], recursive=True):
         return _onp.maximum(x1, x2)
     else:
-        return where(
-            x1 >= x2,
-            x1,
-            x2,
-        )
+        # The sum is only reached if either input is NaN; it keeps that NaN, as NumPy does.
+        return where(x1 >= x2, x1, where(x2 > x1, x2, x1 + x2))
 
 
 def minimum(
@@ -109,8 +106,5 @@ def minimum(
     if not is_casadi_type([x1, x2], recursive=True):
         return _onp.minimum(x1, x2)
     else:
-        return where(
-            x1 <= x2,
-            x1,
-            x2,
-        )
+        # The sum is only reached if either input is NaN; it keeps that NaN, as NumPy does.
+        return where(x1 <= x2, x1, where(x2 < x1, x2, x1 + x2))
