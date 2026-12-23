@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from typing import Any, Callable
 import copy
+import warnings
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
 
@@ -312,36 +313,67 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         cross = np.cross(diag1, diag2)
         areas = np.linalg.norm(cross, axis=1) / 2
 
+        ### Place the vortices and the collocation points
+        # As in AVL, the lattice lies on the flat surface between the leading and the trailing edge,
+        # and the camber and the control surfaces only turn the normal vectors. This is the standard
+        # linearization for thin wings. (On the camber line itself, vortices of neighboring strips lie
+        # at different heights where the chord changes quickly, which gives wild results.)
+        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
+        n_strips = len(is_trailing_edge) // self.chordwise_resolution
+        strip = np.repeat(np.arange(n_strips), self.chordwise_resolution)
+        first_panels = strip * self.chordwise_resolution
+        last_panels = first_panels + self.chordwise_resolution - 1
+
+        def get_points(panel_fraction, front_vertices, back_vertices):
+            """Get a point on the left or right edge of each panel, at a fraction of its chord."""
+            x_over_c = np.tile(
+                (1 - panel_fraction) * x[:-1] + panel_fraction * x[1:], n_strips
+            )
+            leading_edge = front_vertices[first_panels, :]
+            trailing_edge = back_vertices[last_panels, :]
+            return leading_edge + tall(x_over_c) * (trailing_edge - leading_edge)
+
+        left_vertices = (front_left_vertices, back_left_vertices)
+        right_vertices = (front_right_vertices, back_right_vertices)
+
+        left_vortex_vertices = get_points(0.25, *left_vertices)
+        right_vortex_vertices = get_points(0.25, *right_vertices)
+        vortex_centers = (left_vortex_vertices + right_vortex_vertices) / 2
+        vortex_bound_leg = right_vortex_vertices - left_vortex_vertices
+
+        left_collocation_points = get_points(0.75, *left_vertices)
+        right_collocation_points = get_points(0.75, *right_vertices)
+        collocation_points = (left_collocation_points + right_collocation_points) / 2
+
+        # A step in chord that is drawn as a very short section has such lines.
+        spanwise_directions = right_collocation_points - left_collocation_points
+        if not np.is_casadi_type(spanwise_directions) and np.any(
+            np.abs(spanwise_directions[:, 0])
+            > 50 * np.linalg.norm(spanwise_directions[:, 1:], axis=1)
+        ):
+            warnings.warn(
+                "Part of a wing is swept by more than 89 degrees, so the results may be badly wrong.\nIf this is a "
+                "sudden step in the chord, put its two cross-sections at the same place along the span.",
+                stacklevel=3,
+            )
+
+        ### Compute the normal vectors
         # The flow is tangent to the camber line at the collocation point, at 3/4 of the panel's
-        # chord. This is the middle of the rear half of the panel, so use the normal of that half.
-        # (With the normal of the whole panel, N chordwise panels would lose 1/N of the camber lift.)
-        cross = np.cross(
-            middle_right_vertices - back_left_vertices,
-            middle_left_vertices - back_right_vertices,
+        # chord. This is the middle of the rear half of the panel, so use the slope of that half.
+        # (With the slope of the whole panel, N chordwise panels would lose 1/N of the camber lift.)
+        aft_directions = (back_left_vertices + back_right_vertices) - (
+            middle_left_vertices + middle_right_vertices
         )
+        cross = np.cross(aft_directions, spanwise_directions)
         normal_directions = cross / tall(np.linalg.norm(cross, axis=1))
 
-        ### Apply control surface deflections
-        # As in AVL, a deflection rotates the normal vectors of the affected panels about the hinge
-        # line (positive moves the trailing edge down), and the vortex lattice itself stays in place.
-        # This is the standard linearization for a thin-surface VLM.
-        spanwise_directions = (front_right_vertices + back_right_vertices) - (
-            front_left_vertices + back_left_vertices
-        )
+        # Control surface deflections rotate the normal vectors of the affected panels about the hinge
+        # line. Positive deflections move the trailing edge down.
         aft_directions = np.cross(spanwise_directions, normal_directions)
         aft_directions = aft_directions / tall(np.linalg.norm(aft_directions, axis=1))
         normal_directions = normal_directions * tall(
             np.cos(control_surface_deflections)
         ) + aft_directions * tall(np.sin(control_surface_deflections))
-
-        # Compute the location of points of interest on each panel
-        left_vortex_vertices = 0.75 * front_left_vertices + 0.25 * back_left_vertices
-        right_vortex_vertices = 0.75 * front_right_vertices + 0.25 * back_right_vertices
-        vortex_centers = (left_vortex_vertices + right_vortex_vertices) / 2
-        vortex_bound_leg = right_vortex_vertices - left_vortex_vertices
-        collocation_points = 0.5 * (
-            0.25 * front_left_vertices + 0.75 * back_left_vertices
-        ) + 0.5 * (0.25 * front_right_vertices + 0.75 * back_right_vertices)
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices

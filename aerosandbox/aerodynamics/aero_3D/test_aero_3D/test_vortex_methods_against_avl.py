@@ -334,8 +334,12 @@ def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
         chordwise_resolution=8,
         chordwise_spacing_function=np.linspace,
     ).run()
+    # AVL adds the slopes of the camber line and of the flap; the VLM adds their angles, so that a
+    # flap on a cambered airfoil has about 1% more lift.
     for key, value in avl.items():
-        assert aero[key] == pytest.approx(value, rel=0.01)
+        assert aero[key] == pytest.approx(
+            value, rel=0.015 if deflection else 0.003, abs=1e-4
+        )
 
 
 @pytest.mark.parametrize("sweep", [35, 60])

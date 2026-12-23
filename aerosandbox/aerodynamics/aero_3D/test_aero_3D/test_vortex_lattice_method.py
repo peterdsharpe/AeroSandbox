@@ -710,6 +710,78 @@ def test_profile_drag_warns_at_stall():
         ).run()
 
 
+def _run_wing_with_step(width):
+    """A cambered wing whose chord steps from 1 to 0.7 m, over a given width."""
+    return asb.VortexLatticeMethod(
+        asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[x, y, 0], chord=c, airfoil=asb.Airfoil("naca4412")
+                        )
+                        for x, y, c in [
+                            (0, 0, 1),
+                            (0.3, 2, 1),
+                            (0.3, 2 + width, 0.7),
+                            (0.9, 4, 0.4),
+                        ]
+                    ],
+                )
+            ]
+        ),
+        asb.OperatingPoint(velocity=40, alpha=4),
+        spanwise_resolution=4,
+        chordwise_resolution=4,
+    ).run()["CL"]
+
+
+def test_step_in_the_chord_of_a_cambered_wing():
+    """A step that is drawn with a short transition used to give wild results, here CL = -327."""
+    assert _run_wing_with_step(0.01) == pytest.approx(_run_wing_with_step(0), rel=0.05)
+
+    with pytest.warns(UserWarning, match="89 degrees"):
+        _run_wing_with_step(0.001)
+
+
+def test_cambered_swept_wing_in_sideslip_matches_avl():
+    """
+    A wing with a constant chord, 35 degrees of sweep, an aspect ratio of 8 and a NACA 4412 airfoil,
+    from an AVL 3.40 run with a uniform lattice of 8 x 10 panels per side (CLAF = 1).
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[y * onp.tan(onp.radians(35)), y, 0],
+                        chord=1,
+                        airfoil=asb.Airfoil("naca4412"),
+                    )
+                    for y in (0, 4)
+                ],
+            )
+        ],
+        xyz_ref=[0.25, 0, 0],
+        s_ref=8,
+        c_ref=1,
+        b_ref=8,
+    )
+    aero = asb.VortexLatticeMethod(
+        airplane,
+        asb.OperatingPoint(velocity=5, beta=8),
+        spanwise_resolution=10,
+        spanwise_spacing_function=np.linspace,
+        chordwise_resolution=8,
+        chordwise_spacing_function=np.linspace,
+    ).run()
+    assert aero["CL"] == pytest.approx(0.30039, rel=0.002)
+    assert aero["Cl"] == pytest.approx(-0.0160, rel=0.005)
+    assert aero["Cm"] == pytest.approx(-0.49964, rel=0.002)
+
+
 def test_run_with_stability_derivatives_zero_division_guard():
     """
     If a (degenerate) configuration produces exactly-zero CLa or CYb, the neutral-point computations in
