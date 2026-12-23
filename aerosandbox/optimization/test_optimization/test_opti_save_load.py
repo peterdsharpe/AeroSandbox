@@ -328,6 +328,28 @@ def test_save_and_load_opti_freeze_override(tmp_path):
     assert sol(f) == pytest.approx(1)
 
 
+def test_bounds_of_variables_from_cache(tmp_path):
+    """Bounds should be checked for the values from the cache, not for the initial guess that these replace."""
+
+    def solve(cache_filename, init_guess, upper_bound=None, **kwargs):
+        opti = asb.Opti(cache_filename=cache_filename, **kwargs)
+        x = opti.variable(init_guess=init_guess, category="A", upper_bound=upper_bound)
+        y = opti.variable(init_guess=1)
+        opti.minimize((x - 2) ** 2 + (y - x) ** 2)
+        return opti.solve(verbose=False)(y)
+
+    cache_filename = tmp_path / "cache.json"
+    solve(cache_filename, init_guess=1, save_to_cache_on_solve=True)
+
+    load = {
+        "variable_categories_to_freeze": ["A"],
+        "load_frozen_variables_from_cache": True,
+    }
+    assert solve(cache_filename, 9, upper_bound=5, **load) == pytest.approx(2)
+    with pytest.raises(RuntimeError, match="upper bound"):
+        solve(cache_filename, 1, upper_bound=1.5, **load)
+
+
 if __name__ == "__main__":
     # from pathlib import Path
     # tmp_path = Path.home() / "Downloads" / "test"

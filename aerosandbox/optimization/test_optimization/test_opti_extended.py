@@ -642,5 +642,53 @@ def test_constrain_derivative_of_a_constant():
     assert opti.solve(verbose=False)([speed, acceleration]) == pytest.approx([3, 0])
 
 
+def test_constraints_on_parameters_are_checked_when_solving():
+    """These used to be checked only when declared, so that solves with other values ignored them."""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    frozen = opti.variable(init_guess=1, freeze=True, upper_bound=3)
+    x = opti.variable(init_guess=1)
+    opti.subject_to([x >= 0, p <= 2])
+    opti.minimize((x - p * frozen) ** 2)
+
+    assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
+    with pytest.raises(RuntimeError, match="infeasible") as error:
+        opti.solve({p: 2.5, frozen: 4}, verbose=False)
+    assert "`p <= 2` (test_opti_extended.py:" in str(error.value)
+    assert "`frozen (upper bound)` (test_opti_extended.py:" in str(error.value)
+
+    # They are infeasible points of a sweep.
+    get_values = opti.solve_sweep(
+        {p: np.array([3, 1, 2]), frozen: 1}, verbose=False, return_callable=True
+    )
+    assert get_values(x) == pytest.approx([np.nan, 1, 2], nan_ok=True)
+
+
+def test_ignored_constraints_on_parameters():
+    opti = asb.Opti(ignore_violated_parametric_constraints=True)
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=1)
+    opti.subject_to(p <= 2)
+    opti.minimize((x - p) ** 2)
+    assert opti.solve({p: 5}, verbose=False)(x) == pytest.approx(5)
+
+
+def test_declaring_many_constraints_does_not_copy_the_problem(monkeypatch):
+    """`Opti.advanced` copies the whole problem, so to use it for each constraint takes quadratic time."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, n_vars=10)
+
+    def fail(self):
+        raise AssertionError("This copies the whole problem.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asb.Opti, "advanced", property(fail), raising=False)
+        for i in range(10):
+            opti.subject_to(x[i] >= i)
+
+    opti.minimize(np.sum(x**2))
+    assert opti.solve(verbose=False)(x) == pytest.approx(np.arange(10), abs=1e-3)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

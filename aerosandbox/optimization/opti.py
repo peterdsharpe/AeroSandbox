@@ -12,6 +12,12 @@ import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
 
+class _ViolatedParametricConstraint(RuntimeError):
+    """
+    A constraint between parameters or frozen variables does not hold, so the problem is infeasible.
+    """
+
+
 class _Report(dict):
     """
     A dictionary of results that is shown as readable text, both by `print()` and at an interactive prompt.
@@ -216,8 +222,10 @@ class Opti(cas.Opti):
             Determines what happens when a constraint that contains no decision variables
             (e.g., one between frozen variables only) evaluates False. If False (default), a
             RuntimeError is raised at `Opti.subject_to()`, since the problem is infeasible
-            as-written. If True, such constraints are silently ignored - useful when freezing
-            variables would otherwise make some constraints trivially violated.
+            as-written, or at `Opti.solve()`, if it is the values of parameters or frozen
+            variables given there that violate it. If True, such constraints are silently ignored
+            - useful when freezing variables would otherwise make some constraints trivially
+            violated.
         freeze_style : Literal["parameter", "float"]
             Determines how frozen variables are implemented under the hood. Options are:
 
@@ -247,6 +255,12 @@ class Opti(cas.Opti):
             ignore_violated_parametric_constraints
         )
         self.freeze_style = freeze_style
+
+        # The symbols of the decision variables, by hash
+        self._variable_symbols = {}
+
+        # Constraints without decision variables. These are checked when solving.
+        self._parametric_constraints = []
 
         # Start tracking variables and categorize them.
         self.variables_categorized = {}  # category name [str] : list of variables [list]
@@ -322,6 +336,9 @@ class Opti(cas.Opti):
             (i.e., scalar, vector) that is created will be automatically inferred from the
             shape of the initial guess you provide here. (Although it can also be overridden
             using the `n_vars` parameter; see below.)
+
+            If not specified, this is 0 (or 1 if `log_transform`), or the closest value within
+            `lower_bound` and `upper_bound`. A guess of your own is almost always better.
 
             For scalar variables, your initial guess should be a float:
 
@@ -462,21 +479,9 @@ class Opti(cas.Opti):
             The variable itself as a symbolic CasADi variable (MX type).
         """
         ### Set defaults
-        if init_guess is None:
-            import warnings
-
-            if log_transform:
-                init_guess = 1
-                warnings.warn(
-                    "No initial guess set for Opti.variable(). Defaulting to 1 (log-transformed variable).",
-                    stacklevel=2,
-                )
-            else:
-                init_guess = 0
-                warnings.warn(
-                    "No initial guess set for Opti.variable(). Defaulting to 0.",
-                    stacklevel=2,
-                )
+        has_init_guess = init_guess is not None
+        if not has_init_guess:
+            init_guess = 1 if log_transform else 0
         if n_vars is None:  # Infer dimensionality from init_guess if it is not provided
             n_vars = np.length(init_guess)
         if (
@@ -496,6 +501,25 @@ class Opti(cas.Opti):
             #         init_guess,
             #         1
             #     ))
+
+        if not has_init_guess:
+            import warnings
+
+            # Start within the bounds: outside of them, the model may not even be defined.
+            for bound, clip, reduce in (
+                (lower_bound, np.fmax, np.max),
+                (upper_bound, np.fmin, np.min),
+            ):
+                if bound is not None:
+                    bound = self.debug.value(bound, self.initial())
+                    init_guess = clip(
+                        init_guess, reduce(bound) if n_vars == 1 else bound
+                    )
+            warnings.warn(
+                f"No initial guess set for Opti.variable(). Defaulting to {init_guess}"
+                f"{' (log-transformed variable)' if log_transform else ''}.",
+                stacklevel=2,
+            )
 
         length_init_guess = np.length(init_guess)
 
@@ -548,13 +572,15 @@ class Opti(cas.Opti):
             else:
                 raise ValueError("Bad value of `Opti.freeze_style`!")
         else:
+            symbol = super().variable(n_vars)
+            self._variable_symbols[hash(symbol)] = symbol
             if not log_transform:
-                var = scale * super().variable(n_vars)
+                var = scale * symbol
                 self.set_initial(var, init_guess)
             else:
                 log_scale = scale / init_guess
                 self._log_scales[self._variable_index_counter] = log_scale
-                log_var = log_scale * super().variable(n_vars)
+                log_var = log_scale * symbol
                 var = np.exp(log_var)
                 self.set_initial(log_var, np.log(init_guess))
 
@@ -585,7 +611,10 @@ class Opti(cas.Opti):
         # Apply bounds
         def add_bound(constraint, role: str, bound) -> None:
             first_index = self._constraint_index_counter
+            n_parametric = len(self._parametric_constraints)
             self.subject_to(constraint, _stacklevel=_stacklevel + 2)
+            for entry in self._parametric_constraints[n_parametric:]:
+                entry["role"] = role
             if first_index in self._constraint_declarations:
                 self._constraint_roles[first_index] = role
                 if log_transform and not freeze:
@@ -701,17 +730,21 @@ class Opti(cas.Opti):
             duals = []
             for i, each_constraint in enumerate(constraint):
                 first_index = self._constraint_index_counter
+                n_parametric = len(self._parametric_constraints)
                 duals.append(  # return the dual of each constraint
                     self.subject_to(each_constraint, _stacklevel=_stacklevel + 1)
                 )
                 for index in self._constraint_declarations.irange(first_index):
                     self._constraint_list_indices[index] = i
+                for entry in self._parametric_constraints[n_parametric:]:
+                    entry["list_index"] = i
             return duals
 
         # If it's a proper constraint (MX-type and non-parametric),
         # pass it into the parent class Opti formulation and be done with it.
-        if isinstance(constraint, cas.MX) and not self.advanced.is_parametric(
-            constraint
+        # (`self.advanced.is_parametric()` would copy the whole problem at each call.)
+        if isinstance(constraint, cas.MX) and any(
+            hash(symbol) in self._variable_symbols for symbol in cas.symvar(constraint)
         ):
             # constraint = cas.cse(constraint)
             super().subject_to(constraint)
@@ -733,37 +766,29 @@ class Opti(cas.Opti):
 
             return dual
         else:  # Constraint is not valid because it is not MX type or is parametric.
-            try:
-                constraint_satisfied = np.all(
-                    self.value(constraint)
-                )  # Determine if the constraint is true
-            except Exception:
-                raise TypeError(
-                    f"""Opti.subject_to could not determine the truthiness of your constraint, and it
-                    doesn't appear to be a symbolic type or a boolean type. You supplied the following constraint:
-                    {constraint}"""
-                )
+            is_parametric = isinstance(constraint, cas.MX)
 
-            if (
-                isinstance(constraint, cas.MX) and not constraint_satisfied
-            ):  # Determine if the constraint is *almost* true
-                try:
-                    LHS = constraint.dep(0)
-                    RHS = constraint.dep(1)
-                    LHS_value = self.value(LHS)
-                    RHS_value = self.value(RHS)
-                except Exception:
-                    raise ValueError(
-                        """Could not evaluate the LHS and RHS of the constraint - are you sure you passed in a comparative expression?"""
-                    )
-
-                constraint_satisfied = np.allclose(
-                    LHS_value, RHS_value
-                )  # Call the constraint satisfied if it is *almost* true.
+            # If the frozen variables are loaded from a cache, their values are unknown until then.
+            constraint_satisfied = (
+                is_parametric and self.load_frozen_variables_from_cache
+            ) or self._is_satisfied(constraint)
 
             if constraint_satisfied or self.ignore_violated_parametric_constraints:
                 # If the constraint(s) always evaluates True (e.g. if you enter "5 > 3"), skip it.
                 # This allows you to toggle frozen variables without causing problems with setting up constraints.
+                # But if it depends on parameters, their values can change until the problem is solved, so check it again.
+                if is_parametric:
+                    self._parametric_constraints.append(
+                        {
+                            "constraint": constraint,
+                            "declaration": inspect_tools.get_caller_source_location(
+                                stacklevel=_stacklevel + 1,
+                                truncate_stacklevel=True,
+                            ),
+                            "list_index": None,
+                            "role": None,
+                        }
+                    )
                 return None  # dual of an always-true constraint doesn't make sense to evaluate.
             else:
                 # If any of the constraint(s) are always False (e.g. if you enter "5 < 3"), raise an error.
@@ -773,6 +798,59 @@ class Opti(cas.Opti):
                     """The problem is infeasible due to a constraint that always evaluates False. 
                 This can happen if you've frozen too many decision variables, leading to an overconstrained problem."""
                 )
+
+    def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
+        """
+        Determine if a constraint without decision variables is true, for the current values of the parameters.
+        """
+        try:
+            if np.all(self.value(constraint)):
+                return True
+        except Exception as e:
+            raise TypeError(
+                f"""Opti.subject_to could not determine the truthiness of your constraint, and it
+                    doesn't appear to be a symbolic type or a boolean type. You supplied the following constraint:
+                    {constraint}"""
+            ) from e
+
+        if not isinstance(constraint, cas.MX):
+            return False
+
+        # Determine if the constraint is *almost* true
+        try:
+            LHS_value = self.value(constraint.dep(0))
+            RHS_value = self.value(constraint.dep(1))
+        except Exception:
+            raise ValueError(
+                """Could not evaluate the LHS and RHS of the constraint - are you sure you passed in a comparative expression?"""
+            )
+        return np.allclose(LHS_value, RHS_value)
+
+    def _check_parametric_constraints(self) -> None:
+        """
+        Raise an error if any constraint without decision variables is violated.
+        """
+        if self.ignore_violated_parametric_constraints:
+            return
+
+        violated = []
+        for entry in self._parametric_constraints:
+            if not self._is_satisfied(entry["constraint"]):
+                description, location = _describe_declaration(
+                    entry["declaration"], entry["list_index"]
+                )
+                if entry["role"] is not None:  # Then, this describes a variable.
+                    description += f" ({entry['role']})"
+                violated.append(f"    `{description}` ({location})")
+
+        if violated:
+            raise _ViolatedParametricConstraint(
+                "The problem is infeasible: these constraints contain no variables that the solver can change, and "
+                "they do not hold for the current values of the parameters and frozen variables:\n"
+                + "\n".join(violated)
+                + "\nChange these values, or free some of the frozen variables. To solve anyway, use "
+                "`Opti(ignore_violated_parametric_constraints=True)`."
+            )
 
     def minimize(
         self,
@@ -1074,6 +1152,8 @@ class Opti(cas.Opti):
                 raise RuntimeError(message)
 
             self.set_value(k, v)
+
+        self._check_parametric_constraints()
 
         ### Set solver settings.
         if options is None:
