@@ -13,4 +13,5 @@ from aerosandbox.dynamics.rigid_body import (
 from aerosandbox.dynamics.flight_dynamics import (
     get_linearized_dynamics,
     get_modes,
+    Trim,
 )

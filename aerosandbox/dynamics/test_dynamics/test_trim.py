@@ -1,0 +1,352 @@
+import functools
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def make_airplane():
+    """
+    Make a small airplane with a span of 2 m, with ailerons, an elevator, and a rudder.
+    """
+
+    def xsec(xyz_le, chord, airfoil, twist=0.0, **control_surface):
+        return asb.WingXSec(
+            xyz_le=xyz_le,
+            chord=chord,
+            twist=twist,
+            airfoil=asb.Airfoil(airfoil),
+            control_surfaces=[asb.ControlSurface(**control_surface)]
+            if control_surface
+            else [],
+        )
+
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    xsec([0, 0, 0], 0.25, "naca2412", twist=2),
+                    xsec(
+                        [0.01, 0.5, 0.02],
+                        0.22,
+                        "naca2412",
+                        twist=2,
+                        name="Aileron",
+                        symmetric=False,
+                    ),
+                    xsec([0.04, 1, 0.06], 0.15, "naca2412", twist=1),
+                ],
+            ),
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    xsec([0.9, 0, 0.1], 0.15, "naca0010", name="Elevator"),
+                    xsec([0.93, 0.3, 0.1], 0.1, "naca0010"),
+                ],
+            ),
+            asb.Wing(
+                xsecs=[
+                    xsec([0.88, 0, 0.12], 0.17, "naca0010", name="Rudder"),
+                    xsec([0.95, 0, 0.35], 0.1, "naca0010"),
+                ],
+            ),
+        ]
+    )
+
+
+mass_props = asb.MassProperties(
+    mass=1.5, x_cg=0.08, z_cg=0.01, Ixx=0.1, Iyy=0.12, Izz=0.2, Ixz=-0.005
+)
+weight = 1.5 * 9.81
+
+
+def test_level_flight_at_many_speeds():
+    velocity = np.array([10.0, 14.0, 20.0, 30.0])
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=velocity),
+        mass_props=mass_props,
+        controls=["Elevator"],
+    )
+    ### The attributes are consistent, and describe a trimmed airplane
+    aero = asb.AeroBuildup(
+        trim.airplane, trim.op_point.deepcopy(), xyz_ref=mass_props.xyz_cg
+    ).run_with_stability_derivatives()
+    assert aero["L"] == pytest.approx(weight, rel=1e-5)
+    assert aero["Cm"] == pytest.approx(0, abs=1e-5)
+    assert trim.thrust == pytest.approx(aero["D"])
+    assert trim.aero["CD"] == pytest.approx(aero["CD"])
+    assert trim.static_margin == pytest.approx(
+        (aero["x_np"] - mass_props.x_cg) / trim.airplane.c_ref
+    )
+    # Faster flight takes less angle of attack, and more "down" elevator:
+    assert np.all(np.diff(trim.op_point.alpha) < 0)
+    assert np.all(np.diff(trim.deflections["Elevator"]) > 0)
+
+    ### A scalar gives the same as an array
+    scalar_trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=mass_props,
+        controls=["Elevator"],
+    )
+    assert scalar_trim.op_point.alpha == pytest.approx(trim.op_point.alpha[1], abs=1e-3)
+    assert float(np.reshape(scalar_trim.thrust, -1)[0]) == pytest.approx(
+        trim.thrust[1], rel=1e-4
+    )
+
+
+def test_steady_climbing_turn():
+    """
+    In a climbing turn that is trimmed with three controls, the closed-form relations hold, and
+    the rigid-body equations of motion are in equilibrium.
+    """
+    V, bank, climb = 14.0, 40.0, 10.0
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=V),
+        mass_props=mass_props,
+        controls=["Elevator", "Aileron", "Rudder"],
+        bank_angle=bank,
+        flight_path_angle=climb,
+    )
+    op_point = trim.op_point
+    aero = {
+        k: float(np.reshape(trim.aero[k], -1)[0]) for k in "L Y D l_b m_b n_b".split()
+    }
+    thrust = float(np.reshape(trim.thrust, -1)[0])
+
+    assert aero["L"] == pytest.approx(weight * np.cosd(climb) / np.cosd(bank), rel=1e-5)
+    assert thrust == pytest.approx(aero["D"] + weight * np.sind(climb))
+    turn_rate = 9.81 * np.tand(bank) / V
+    rates = np.array([op_point.p, op_point.q, op_point.r])
+    assert np.linalg.norm(rates) == pytest.approx(turn_rate)
+
+    ### Attitude, from the direction of gravity in body axes, which is the axis of the turn
+    down = rates / turn_rate
+    dynamics = asb.DynamicsRigidBody3DBodyEuler(
+        mass_props=mass_props,
+        **dict(
+            zip(["u_b", "v_b", "w_b"], op_point.convert_axes(V, 0, 0, "wind", "body"))
+        ),
+        **dict(zip(["p", "q", "r"], rates)),
+        theta=-np.arcsin(down[0]),
+        phi=np.arctan2(down[1], down[2]),
+    )
+    dynamics.add_force(thrust - aero["D"], aero["Y"], -aero["L"], axes="wind")
+    dynamics.add_moment(aero["l_b"], aero["m_b"], aero["n_b"], axes="body")
+    dynamics.add_gravity_force()
+
+    for name, derivative in dynamics.state_derivatives().items():
+        if name in ("u_b", "v_b", "w_b"):
+            assert derivative == pytest.approx(0, abs=1e-3), name
+        elif name in ("p", "q", "r"):
+            assert derivative == pytest.approx(0, abs=1e-2), name
+        elif name in ("phi", "theta"):
+            assert derivative == pytest.approx(0, abs=1e-6), name
+    assert dynamics.state_derivatives()["psi"] == pytest.approx(turn_rate)
+    assert dynamics.state_derivatives()["z_e"] == pytest.approx(-V * np.sind(climb))
+
+
+@pytest.mark.parametrize(
+    "bank_angle, alpha_AVL, elevator_AVL", [(0, -0.517, 1.706), (40, 0.351, -1.351)]
+)
+def test_trim_with_VLM_against_AVL(bank_angle, alpha_AVL, elevator_AVL):
+    """
+    Compares with the trim of AVL 3.40, from its own constraints: `a c <CL>` and `d2 pm 0`. (With
+    `analysis=asb.AVL`, which is not tested here, Trim finds the same values to 0.001 degrees.)
+
+    The difference is that between the two vortex lattice methods, at this resolution.
+    """
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=asb.MassProperties(mass=1.5, x_cg=0.08, z_cg=0.01),
+        controls=["Elevator"],
+        bank_angle=bank_angle,
+        analysis=functools.partial(
+            asb.VortexLatticeMethod, spanwise_resolution=4, chordwise_resolution=12
+        ),
+    )
+    assert trim.op_point.alpha == pytest.approx(alpha_AVL, abs=0.2)
+    assert trim.deflections["Elevator"] == pytest.approx(elevator_AVL, abs=0.3)
+
+
+def test_analysis_that_does_not_take_arrays():
+    """
+    The VLM runs once for each operating point, also if the center of gravity varies.
+    """
+    kwargs = dict(
+        airplane=make_airplane(),
+        controls=["Elevator"],
+        analysis=functools.partial(
+            asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=3
+        ),
+    )
+    velocity = np.array([12.0, 18.0])
+    x_cg = np.array([0.08, 0.04])
+    trim = asb.Trim(
+        op_point=asb.OperatingPoint(velocity=velocity),
+        mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
+        **kwargs,
+    )
+    assert trim.static_margin.shape == (2,)
+    assert np.length(trim.aero["F_g"]) == 3
+    for i in range(2):
+        scalar_trim = asb.Trim(
+            op_point=asb.OperatingPoint(velocity=velocity[i]),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg[i]),
+            **kwargs,
+        )
+        assert scalar_trim.op_point.alpha == pytest.approx(
+            trim.op_point.alpha[i], abs=1e-3
+        )
+        assert scalar_trim.aero["CD"] == pytest.approx(trim.aero["CD"][i], rel=1e-3)
+
+
+def test_trim_in_an_optimization_problem():
+    """
+    Finds the best glide, with the speed and the flight path angle as variables, and compares it
+    with a parameter sweep.
+    """
+    airplane = make_airplane()
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=12, lower_bound=8, upper_bound=30)
+    glide_angle = opti.variable(init_guess=-3, upper_bound=0)
+    trim = asb.Trim(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=velocity),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        flight_path_angle=glide_angle,
+        opti=opti,
+    )
+    opti.subject_to(trim.thrust / weight == 0)
+    opti.maximize(glide_angle)
+    sol = opti.solve(verbose=False)
+    trim, velocity, glide_angle = sol(trim), sol(velocity), sol(glide_angle)
+
+    velocities = velocity * np.array([0.97, 1, 1.03])
+    sweep = asb.Trim(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=velocities),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        flight_path_angle=glide_angle,
+    )
+    assert trim.op_point.alpha == pytest.approx(sweep.op_point.alpha[1], abs=1e-3)
+    assert trim.deflections["Elevator"] == pytest.approx(
+        sweep.deflections["Elevator"][1], abs=1e-3
+    )
+    assert sweep.thrust[1] == pytest.approx(0, abs=1e-5 * weight)
+    assert sweep.thrust[0] > 1e-5 * weight and sweep.thrust[2] > 1e-5 * weight
+    assert trim.static_margin > 0
+
+
+class AeroWithStall(asb.AeroBuildup):
+    """A fast model, with random derivatives, of which each operating point has its own."""
+
+    N = 500
+
+    def run(self):
+        rng = onp.random.default_rng(0)
+        op = self.op_point
+        elevator = np.radians(
+            self.airplane.wings[1].xsecs[0].control_surfaces[0].deflection
+        )
+        lift_slope = rng.uniform(3, 6.5, self.N)
+        alpha = np.radians(op.alpha - rng.uniform(-6, 3, self.N))
+        alpha_stall = np.radians(rng.uniform(8, 18, self.N))
+        CL = lift_slope * alpha_stall * np.sin(
+            np.clip(1.25 * alpha / alpha_stall, -2.2, 2.2)
+        ) + elevator * rng.uniform(0.1, 0.6, self.N)
+        Cm = (
+            rng.uniform(-0.5, 0.5, self.N)
+            - rng.uniform(0.02, 0.6, self.N) * lift_slope * alpha
+            - rng.uniform(0.3, 2, self.N) * elevator
+        )
+        qS = op.dynamic_pressure() * self.airplane.s_ref
+        zero = np.zeros(self.N)
+        return dict(
+            L=CL * qS,
+            D=(0.02 + 0.05 * CL**2) * qS,
+            Y=zero,
+            l_b=zero,
+            m_b=Cm * qS * self.airplane.c_ref,
+            n_b=zero,
+        )
+
+
+def test_finds_all_trims_that_exist():
+    """
+    For 500 random airplanes, many of which are too slow or have too small an elevator, compares
+    with a search on a fine grid.
+    """
+    N = AeroWithStall.N
+    airplane = make_airplane()
+    velocity = onp.random.default_rng(1).uniform(6, 40, N)
+
+    # At each angle of attack, find the elevator deflection for zero moment (which is linear).
+    lift = []
+    for alpha in np.linspace(-20, 30, 201):
+        op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+
+        def run(elevator):
+            return AeroWithStall(
+                airplane.with_control_deflections({"Elevator": elevator}), op_point
+            ).run()
+
+        m_0, m_1 = run(0)["m_b"], run(1)["m_b"]
+        elevator = -m_0 / (m_1 - m_0)
+        lift.append(onp.where(np.abs(elevator) < 30, run(elevator)["L"], onp.nan))
+    error = np.stack(lift) - weight
+    exists = onp.any(error[1:] * error[:-1] < 0, axis=0)
+    assert 100 < exists.sum() < 400
+
+    with pytest.raises(RuntimeError, match=f"no trim for {N - exists.sum()} of {N}"):
+        asb.Trim(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=0),
+            controls=["Elevator"],
+            analysis=AeroWithStall,
+        )
+
+
+@pytest.mark.parametrize(
+    "velocity, x_cg, message",
+    [
+        (5.0, 0.08, "stall"),
+        (14.0, -0.6, "control surface is too small"),
+        (np.array([14.0, 5.0]), 0.08, "1 of 2 operating point"),
+    ],
+)
+def test_no_trim_raises_an_error(velocity, x_cg, message):
+    with pytest.raises(RuntimeError, match=message):
+        asb.Trim(
+            airplane=make_airplane(),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            mass_props=asb.MassProperties(mass=1.5, x_cg=x_cg),
+            controls=["Elevator"],
+        )
+
+
+def test_bad_input_raises_an_error():
+    kwargs = dict(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=mass_props,
+    )
+    with pytest.raises(ValueError, match="'Aileron', 'Elevator', 'Rudder'"):
+        asb.Trim(controls=["elevator"], **kwargs)
+    with pytest.raises(ValueError, match="three different"):
+        asb.Trim(controls=["Elevator", "Elevator"], **kwargs)
+    with pytest.raises(ValueError, match="AVL does not work"):
+        asb.Trim(controls=["Elevator"], analysis=asb.AVL, opti=asb.Opti(), **kwargs)
+
+    kwargs["op_point"] = asb.OperatingPoint(velocity=asb.Opti().variable(init_guess=14))
+    with pytest.raises(ValueError, match="opti=opti"):
+        asb.Trim(controls=["Elevator"], **kwargs)

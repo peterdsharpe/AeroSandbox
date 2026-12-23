@@ -47,6 +47,7 @@ from aerosandbox.dynamics import (
     DynamicsRigidBody3DBodyEuler,
     get_linearized_dynamics,
     get_modes,
+    Trim,
 )
 from aerosandbox.aerodynamics import (
     AirfoilInviscid,

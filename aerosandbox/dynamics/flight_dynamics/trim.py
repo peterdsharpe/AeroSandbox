@@ -1,0 +1,428 @@
+from typing import Any, Callable, Sequence
+
+import numpy as _onp
+
+import aerosandbox.numpy as np
+from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.geometry import Airplane
+from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.performance import OperatingPoint
+from aerosandbox.weights import MassProperties
+
+
+class Trim(ImplicitAnalysis):
+    """
+    Finds the angle of attack, control deflections, and thrust at which an airplane flies steadily.
+
+    By default, this is level, straight flight. With a bank angle, it is a steady (coordinated)
+    turn, and with a flight path angle, a steady climb or descent (or both: a spiral).
+
+    The control surfaces that you name in `controls` determine which equations are solved. In all
+    cases, the lift carries the weight, and the thrust balances the drag. The angle of attack and
+    the thrust are found from this. Then:
+
+    * With one control (e.g., "Elevator"), the pitching moment about the center of gravity is
+      zero.
+    * With two controls (e.g., "Elevator" and "Aileron"), the rolling and yawing moments are zero
+      too, and the sideslip angle is an additional unknown. A small side force can remain.
+    * With three controls (e.g., "Elevator", "Aileron", and "Rudder"), the side force is zero too.
+    * With no controls, only the lift and the drag are balanced. This gives the angle of attack
+      for a given weight.
+
+    So, for a symmetric airplane in straight flight, one control is enough. Moments that are not
+    in the equations are simply left over; see `aero`.
+
+    The thrust acts along the flight path, through the center of gravity. In a turn, the moments
+    are not exactly zero, but balance the gyroscopic moments from the inertia in `mass_props`.
+
+    Attributes
+    ----------
+    op_point : OperatingPoint
+        The operating point in trim, with its `alpha` [deg], `beta` [deg], and angular rates `p`,
+        `q`, and `r` [rad/s].
+    deflections : dict[str, float | np.ndarray]
+        The deflection of each control surface in `controls` [deg].
+    thrust : float | np.ndarray
+        The thrust [N]. Negative if the airplane needs a brake to hold this flight path.
+    aero : dict[str, Any]
+        The results of the aerodynamics analysis in trim, such as "CL", "CD", and "L".
+    airplane : Airplane
+        The airplane in trim: with the control deflections, and with the center of gravity as
+        its `xyz_ref`.
+    static_margin : float | np.ndarray
+        The static margin in trim, as a fraction of the mean chord. Positive is stable.
+
+    Examples
+    --------
+    Trim a glider for level flight at 20 speeds at once:
+
+    >>> trim = asb.Trim(
+    >>>     airplane=airplane,
+    >>>     op_point=asb.OperatingPoint(velocity=np.linspace(12, 30, 20)),
+    >>>     mass_props=mass_props,
+    >>>     controls=["Elevator"],
+    >>> )
+    >>> trim.op_point.alpha, trim.deflections["Elevator"], trim.thrust, trim.aero["CD"]
+
+    Get its dynamic modes in trim:
+
+    >>> aero = asb.AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()
+    >>> asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
+
+    Find the speed at which it glides best, in an optimization problem (where `airplane` and
+    `mass_props` may contain optimization variables too):
+
+    >>> opti = asb.Opti()
+    >>> velocity = opti.variable(init_guess=15, lower_bound=8)
+    >>> glide_angle = opti.variable(init_guess=-3)
+    >>> trim = asb.Trim(
+    >>>     airplane=airplane,
+    >>>     op_point=asb.OperatingPoint(velocity=velocity),
+    >>>     mass_props=mass_props,
+    >>>     controls=["Elevator"],
+    >>>     flight_path_angle=glide_angle,
+    >>>     opti=opti,
+    >>> )
+    >>> opti.subject_to(trim.thrust == 0)
+    >>> opti.maximize(glide_angle)
+    >>> sol = opti.solve()
+    >>> trim = sol(trim)
+    """
+
+    @ImplicitAnalysis.initialize
+    def __init__(
+        self,
+        airplane: Airplane,
+        op_point: OperatingPoint,
+        mass_props: MassProperties,
+        controls: Sequence[str],
+        bank_angle: Vectorizable = 0.0,
+        flight_path_angle: Vectorizable = 0.0,
+        analysis: Callable[..., Any] = AeroBuildup,
+        g: float = 9.81,
+    ):
+        """
+        Trim an airplane.
+
+        If no `opti` is given, this raises a RuntimeError if there is no trim, for example since
+        the airplane flies too slowly, or since a control surface is too small.
+
+        Parameters
+        ----------
+        airplane : Airplane
+            The airplane to trim.
+        op_point : OperatingPoint
+            Gives the velocity and the atmosphere. Can contain arrays, to trim at many speeds or
+            altitudes at once. Its sideslip angle is used if there are fewer than two controls.
+            Its angle of attack and angular rates are not used, since they follow from the trim.
+        mass_props : MassProperties
+            The airplane's mass properties, in geometry axes. The moments are taken about its
+            center of gravity, not about `airplane.xyz_ref`.
+        controls : Sequence[str]
+            The names of up to three control surfaces of the airplane that trim it. Their
+            deflections in `airplane` are replaced; those of other control surfaces (e.g., flaps)
+            are kept.
+        bank_angle : Vectorizable
+            The bank angle: that of the lift vector, about the flight path. Positive is a turn to
+            the right. [degrees]
+        flight_path_angle : Vectorizable
+            The angle between the flight path and the horizon. Positive is a climb. [degrees]
+        analysis : Callable[..., Any]
+            The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
+            `asb.AVL`. To set its options, use, e.g.,
+            `functools.partial(asb.VortexLatticeMethod, spanwise_resolution=5)`. Analyses
+            other than `asb.AeroBuildup` run once for each operating point.
+        g : float
+            Gravitational acceleration. [m/s^2]
+        opti
+            An asb.Opti environment.
+
+            If provided, adds the unknowns and the equations to that instance, and does not solve
+            them. After `sol = opti.solve()`, use `sol(trim)` to get the trimmed state.
+
+            If not provided, solves the equations right away.
+
+            In both cases, the angle of attack stays between -20 and 30 degrees, and the sideslip
+            angle and the control deflections between -30 and 30 degrees.
+        """
+        super().__init__()
+
+        ##### Check the controls
+        if isinstance(controls, str):
+            controls = [controls]
+        available_controls = {
+            surface.name
+            for wing in airplane.wings
+            for xsec in wing.xsecs
+            for surface in xsec.control_surfaces
+        }
+        for name in controls:
+            if name not in available_controls:
+                raise ValueError(
+                    f"The airplane has no control surface named '{name}'. "
+                    f"Its control surfaces are: {sorted(available_controls)}."
+                )
+        if len(controls) > 3 or len(set(controls)) < len(controls):
+            raise ValueError(
+                f"Give up to three different `controls`, since there is one equation for each: "
+                f"pitch, roll, and yaw. Got: {list(controls)}."
+            )
+
+        ##### Initialize
+        self.mass_props = mass_props
+        self.controls = list(controls)
+        self.bank_angle = bank_angle
+        self.flight_path_angle = flight_path_angle
+        self.analysis = analysis
+        self.g = g
+
+        ##### Set up the unknowns
+        n = max(
+            np.length(x) for x in (op_point, mass_props, bank_angle, flight_path_angle)
+        )
+        unknowns = ["alpha", *self.controls] + (["beta"] if len(controls) >= 2 else [])
+
+        init_guess = 0.0 if n == 1 else _onp.zeros(n)
+        lower_bound = {name: -20 if name == "alpha" else -30 for name in unknowns}
+        upper_bound = {name: 30 for name in unknowns}
+
+        ##### Solve
+        if self.opti_provided:
+            solution = {
+                name: self.opti.variable(
+                    init_guess=init_guess,
+                    scale=5,
+                    lower_bound=lower_bound[name],
+                    upper_bound=upper_bound[name],
+                )
+                for name in unknowns
+            }
+            self._set_state(airplane, op_point, solution)
+            self.opti.subject_to([error == 0 for error in self._get_errors()])
+            return
+
+        def get_errors(x):  # `x` has the shape (n, len(unknowns))
+            self._set_state(
+                airplane,
+                op_point,
+                {
+                    name: x[:, i] if n > 1 else float(x[0, i])
+                    for i, name in enumerate(unknowns)
+                },
+            )
+            errors = self._get_errors()
+            if np.is_casadi_type(errors, recursive=True):
+                raise ValueError(
+                    "The inputs contain optimization variables, so pass `opti` too: "
+                    "`asb.Trim(..., opti=opti)`."
+                )
+            return _onp.stack(
+                [_onp.broadcast_to(error, (n,)) for error in errors], axis=1
+            )
+
+        def get_jacobian(x, errors):
+            step = 0.01  # [deg]; large enough for AVL, whose output is rounded
+            return _onp.stack(
+                [
+                    (get_errors(x + step * direction) - errors) / step
+                    for direction in _onp.eye(len(unknowns))
+                ],
+                axis=2,
+            )
+
+        # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
+        # and damping for each, so that one without a trim does not hold up the others. Between
+        # rejected steps, Broyden's method updates the Jacobian, which saves runs of the analysis.
+        x = _onp.zeros((n, len(unknowns)))
+        errors = get_errors(x)
+        jacobian = get_jacobian(x, errors)
+        damping = _onp.full(n, 1e-6)
+
+        def get_size(errors):
+            return _onp.linalg.norm(errors, axis=1)
+
+        is_active = get_size(errors) > 1e-6
+        for _ in range(100):
+            if not _onp.any(is_active):
+                break
+            transposed = jacobian.transpose(0, 2, 1)
+            normal_matrix = transposed @ jacobian
+            step = -_onp.linalg.solve(
+                normal_matrix
+                + _onp.eye(len(unknowns))
+                * (damping[:, None, None] * normal_matrix + 1e-20),
+                transposed @ errors[:, :, None],
+            )[:, :, 0]
+            new_x = _onp.clip(
+                x + _onp.clip(step, -10, 10),
+                list(lower_bound.values()),
+                list(upper_bound.values()),
+            )
+            new_errors = get_errors(new_x)
+            step = new_x - x
+
+            is_better = get_size(new_errors) < 0.99 * get_size(errors)
+            jacobian = jacobian + (
+                (new_errors - errors)[:, :, None] - jacobian @ step[:, :, None]
+            ) @ step[:, None, :] / (_onp.sum(step**2, axis=1) + 1e-30).reshape(-1, 1, 1)
+            x = _onp.where(is_better[:, None], new_x, x)
+            errors = _onp.where(is_better[:, None], new_errors, errors)
+            damping = _onp.where(is_better, damping / 10, damping * 10)
+            # Without progress, stop if the errors are just the rounding of the analysis (AVL), or
+            # if even very short steps do not help.
+            is_stuck = ~is_better & ((get_size(errors) < 3e-5) | (damping > 1e3))
+            is_active = is_active & (get_size(errors) > 1e-6) & ~is_stuck
+            if _onp.any(is_active & ~is_better):
+                jacobian = get_jacobian(x, errors)
+
+        errors = get_errors(x)  # Also sets the state
+
+        ##### Check the solution
+        is_trimmed = _onp.all(_onp.abs(errors) < 1e-4, axis=1)
+        if not _onp.all(is_trimmed):
+            i = _onp.argmin(is_trimmed)
+
+            def get_value(value):
+                return float(_onp.broadcast_to(value, (n,))[i])
+
+            state = ", ".join(
+                f"{name} = {x[i, j]:.1f} deg" for j, name in enumerate(unknowns)
+            )
+            raise RuntimeError(
+                f"Found no trim for {n - is_trimmed.sum()} of {n} operating point(s), first at "
+                f"velocity = {get_value(op_point.velocity):.4g} m/s.\n"
+                f"The closest state is {state}. "
+                f"There, the lift is {1 + errors[i, 0]:.1%} of what is needed, "
+                f"and the coefficients of the other forces and moments that should be zero are "
+                f"{_onp.round(errors[i, 1:], 4).tolist()}.\n"
+                "If the lift is too low, the airplane flies too slowly for its weight (stall). "
+                "If a control deflection is at its limit (-30 or 30 degrees), the control surface "
+                "is too small, or the center of gravity is too far away from the neutral point."
+            )
+
+    def _set_state(
+        self,
+        airplane: Airplane,
+        op_point: OperatingPoint,
+        solution: dict[str, Vectorizable],
+    ) -> None:
+        """
+        Set the attributes that describe the flight condition, for given values of the unknowns.
+        """
+        self.deflections = {name: solution[name] for name in self.controls}
+        self.airplane = airplane.with_control_deflections(self.deflections)
+        self.airplane.xyz_ref = list(self.mass_props.xyz_cg)
+
+        self.op_point = op_point.copy()
+        self.op_point.alpha = solution["alpha"]
+        self.op_point.beta = solution.get("beta", op_point.beta)
+
+        # In a steady turn, the airplane rotates about the vertical, which is in wind axes:
+        turn_rate = self.g * np.tand(self.bank_angle) / op_point.velocity  # [rad/s]
+        down = (
+            -np.sind(self.flight_path_angle),
+            np.cosd(self.flight_path_angle) * np.sind(self.bank_angle),
+            np.cosd(self.flight_path_angle) * np.cosd(self.bank_angle),
+        )
+        self.op_point.p, self.op_point.q, self.op_point.r = self.op_point.convert_axes(
+            *[turn_rate * component for component in down],
+            from_axes="wind",
+            to_axes="body",
+        )
+
+        self.aero = self._run_analysis(lambda analysis: analysis.run())
+        self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
+            self.flight_path_angle
+        )
+
+    def _get_errors(self) -> list[Vectorizable]:
+        """
+        Get the errors of the equations, nondimensionalized; zero in trim. The first is the lift.
+        """
+        weight = self.mass_props.mass * self.g
+        lift = weight * np.cosd(self.flight_path_angle) / np.cosd(self.bank_angle)
+
+        ### Gyroscopic moments, in body axes. (The mass properties are in geometry axes.)
+        p, q, r = self.op_point.p, self.op_point.q, self.op_point.r
+        mass = self.mass_props
+        H_x = mass.Ixx * p - mass.Ixy * q + mass.Ixz * r
+        H_y = -mass.Ixy * p + mass.Iyy * q - mass.Iyz * r
+        H_z = mass.Ixz * p - mass.Iyz * q + mass.Izz * r
+
+        qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
+        b = self.airplane.b_ref
+        c = self.airplane.c_ref
+
+        errors = [
+            self.aero["L"] / lift - 1,
+            (self.aero["m_b"] - (r * H_x - p * H_z)) / (qS * c),
+            (self.aero["l_b"] - (q * H_z - r * H_y)) / (qS * b),
+            (self.aero["n_b"] - (p * H_y - q * H_x)) / (qS * b),
+            self.aero["Y"] / qS,
+        ]
+        n_errors = {0: 1, 1: 2, 2: 4, 3: 5}[len(self.controls)]
+        return errors[:n_errors]
+
+    def _run_analysis(self, run: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+        """
+        Run the aerodynamics analysis: once for each operating point, if it does not take arrays.
+        """
+        analysis = self.analysis(airplane=self.airplane, op_point=self.op_point)
+
+        if self.opti_provided and isinstance(analysis, (AVL, NonlinearLiftingLine)):
+            raise ValueError(
+                f"{type(analysis).__name__} does not work within an optimization problem. "
+                f"Use another `analysis`, or do not pass `opti`."
+            )
+
+        n = max(len(self.op_point), len(self.mass_props))
+        if n == 1 or isinstance(analysis, AeroBuildup):
+            return run(analysis)
+
+        def get_item(x, i):
+            return x[i] if np.length(x) > 1 else x
+
+        results = []
+        for i in range(n):
+            airplane = self.airplane.with_control_deflections(
+                {name: get_item(x, i) for name, x in self.deflections.items()}
+            )
+            airplane.xyz_ref = [get_item(x, i) for x in self.airplane.xyz_ref]
+            op_point = self.op_point.get_new_instance_with_state(
+                {key: get_item(x, i) for key, x in self.op_point.state.items()}
+            )
+            results.append(run(self.analysis(airplane=airplane, op_point=op_point)))
+
+        def is_numeric(value):  # Not, e.g., the results of single wings
+            return (
+                np.is_casadi_type(value) or _onp.asarray(value).dtype.kind in "fi"
+            ) and np.length(value) in (1, 3)
+
+        def stack(values):
+            if np.length(values[0]) == 3:  # A vector, such as "F_g"
+                return [stack([value[i] for value in values]) for i in range(3)]
+            return np.array([np.reshape(value, -1)[0] for value in values])
+
+        return {
+            key: stack([result[key] for result in results])
+            for key, value in results[0].items()
+            if is_numeric(value)
+        }
+
+    @property
+    def static_margin(self) -> float | np.ndarray:
+        """
+        The static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
+
+        This runs the aerodynamics analysis again. Note that `asb.AeroBuildup` leaves out the
+        wing's downwash on the tail, so its static margins are too high.
+        """
+        aero = self.aero
+        if "Cma" not in aero:
+            aero = self._run_analysis(
+                lambda analysis: analysis.run_with_stability_derivatives(
+                    alpha=True, beta=False, p=False, q=False, r=False
+                )
+            )
+        return -aero["Cma"] / aero["CLa"]

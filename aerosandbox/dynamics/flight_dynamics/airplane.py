@@ -92,8 +92,8 @@ def _linearized_dynamics(
         for D_v, D_p, D_r in (CY, Cl, Cn)
     ]
     Cl, Cn = (
-        [ca * l + sa * n for l, n in zip(Cl, Cn)],
-        [ca * n - sa * l for l, n in zip(Cl, Cn)],
+        [ca * Cl_i + sa * Cn_i for Cl_i, Cn_i in zip(Cl, Cn)],
+        [ca * Cn_i - sa * Cl_i for Cl_i, Cn_i in zip(Cl, Cn)],
     )
 
     # Rotate the inertia tensor in the same way. (It is the same in geometry axes as in body
@@ -106,8 +106,8 @@ def _linearized_dynamics(
 
     A_lateral = [
         [force * CY[0], force * CY[1], force * CY[2] - V, g],
-        [*[inertia_scale * (Izz * l - Ixz * n) for l, n in zip(Cl, Cn)], 0],
-        [*[inertia_scale * (Ixx * n - Ixz * l) for l, n in zip(Cl, Cn)], 0],
+        [*[inertia_scale * (Izz * Cl_i - Ixz * Cn_i) for Cl_i, Cn_i in zip(Cl, Cn)], 0],
+        [*[inertia_scale * (Ixx * Cn_i - Ixz * Cl_i) for Cl_i, Cn_i in zip(Cl, Cn)], 0],
         [0, 1, 0, 0],
     ]
 
