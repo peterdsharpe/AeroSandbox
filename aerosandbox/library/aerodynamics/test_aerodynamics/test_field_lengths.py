@@ -144,12 +144,12 @@ def test_field_lengths_of_an_array_of_designs(function):
     """
     thrust_over_weight = np.array([0.30, 0.30, 0.30, 0.30, 0.04, 0.25])
     n_engines = np.array([1, 2, 3, 4, 2, 2])
-    kwargs = dict(
-        design_mass_TOGW=20000,
-        lift_over_drag_climb=20,
-        CL_max=1.9,
-        s_ref=50,
-    )
+    kwargs = {
+        "design_mass_TOGW": 20000,
+        "lift_over_drag_climb": 20,
+        "CL_max": 1.9,
+        "s_ref": 50,
+    }
     if function is field_length_analysis:
         kwargs["V_engine_failure_balanced_field_length"] = 40
 

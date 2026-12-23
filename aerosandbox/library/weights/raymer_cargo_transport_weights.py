@@ -27,7 +27,8 @@ from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
 def _has_control_surfaces(wing: asb.Wing) -> bool:
-    return any(len(xsec.control_surfaces) > 0 for xsec in wing.xsecs)
+    # Those of the last cross-section do not count, as in `Wing.control_surface_area()`.
+    return any(len(xsec.control_surfaces) > 0 for xsec in wing.xsecs[:-1])
 
 
 def mass_wing(

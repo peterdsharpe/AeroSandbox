@@ -75,7 +75,8 @@ def test_solar_flux_against_clear_sky_model():
     Global horizontal irradiance on a clear day, against the model of Ineichen & Perez, "A new
     airmass independent formulation for the Linke turbidity coefficient", Solar Energy 73(3),
     2002, Eq. 8, for an extraterrestrial flux of 1367 W/m^2, and Linke turbidities of 3 at sea
-    level and 2.5 at 1600 m. This model was itself fitted to measurements at 7 stations. At a
+    level and 2.5 at 1600 m, with the enhancement term for a low sun, exp(0.01 * airmass^1.8). This
+    model was itself fitted to measurements at 7 stations. At a
     solar elevation of 5 degrees, `solar_flux` used to be 55% (sea level) and 79% (1600 m) too
     high.
     """

@@ -41,7 +41,7 @@ class TransverseGustPitchControl(ImplicitAnalysis):
         self._enforce_governing_equations()
 
     def _setup_unknowns(self):
-        self.angles_of_attack = self.opti.variable(init_guess=1, n_vars=self.timesteps)
+        self.angles_of_attack = self.opti.variable(init_guess=0, n_vars=self.timesteps)
 
     def _enforce_governing_equations(self):
         s = self.reduced_time

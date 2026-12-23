@@ -38,12 +38,12 @@ def test_oswalds_efficiency_of_jet_transport():
     1 / (Q + 0.38 * CD0 * pi * A), used to take the friction coefficient of a flat plate as CD0,
     which gave 0.92.
     """
-    kwargs = dict(
-        taper_ratio=0.24,
-        aspect_ratio=9.45,
-        sweep=25,
-        fuselage_diameter_to_span_ratio=0.11,
-    )
+    kwargs = {
+        "taper_ratio": 0.24,
+        "aspect_ratio": 9.45,
+        "sweep": 25,
+        "fuselage_diameter_to_span_ratio": 0.11,
+    }
     assert 0.7 < oswalds_efficiency(**kwargs) < 0.85
     assert 0.7 < oswalds_efficiency(**kwargs, method="kroo") < 0.85
 

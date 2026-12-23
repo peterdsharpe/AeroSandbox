@@ -75,17 +75,17 @@ def test_gearbox_ratio_is_a_reduction():
     The propeller turns `gearbox_ratio` times slower than the motor, so the motor delivers
     the same shaft power at `gearbox_ratio` times less torque.
     """
-    kwargs = dict(
-        total_thrust=1000,
-        n_engines=2,
-        propeller_diameter=2.0,
-        op_point=asb.OperatingPoint(velocity=50),
-        motor_kv=100,
-        motor_no_load_current=1,
-        motor_resistance=0.05,
-        wire_resistance=0.01,
-        battery_voltage=400,
-    )
+    kwargs = {
+        "total_thrust": 1000,
+        "n_engines": 2,
+        "propeller_diameter": 2.0,
+        "op_point": asb.OperatingPoint(velocity=50),
+        "motor_kv": 100,
+        "motor_no_load_current": 1,
+        "motor_resistance": 0.05,
+        "wire_resistance": 0.01,
+        "battery_voltage": 400,
+    }
     direct = electric_propeller_propulsion_analysis(**kwargs)
     geared = electric_propeller_propulsion_analysis(**kwargs, gearbox_ratio=5)
 
@@ -130,7 +130,7 @@ def test_motor_sizing_from_torque_against_real_motors(
     name, mass, torque, kv, resistance
 ):
     """
-    Data of the makers; see `studies/MotorMassFits`, which checks 151 motors. Over
+    Data of the makers; see `studies/MotorMassFits`, which used 151 motors. Over
     this range of torques, the mass law of NDARC scatters by about 30%, and the resistance by a
     factor of 1.5.
     """
@@ -152,7 +152,7 @@ def test_mass_motor_electric_ndarc():
     W = 0.5382 Q^0.8129, in pounds and foot-pounds. At 100 ft-lb, this is 22.7 lb.
     """
     omega = 300.0  # rad/s
-    kwargs = dict(kv_rpm_volt=10, voltage=omega * 30 / np.pi / 10, method="ndarc")
+    kwargs = {"kv_rpm_volt": 10, "voltage": omega * 30 / np.pi / 10, "method": "ndarc"}
     mass = mass_motor_electric(100 * u.foot * u.lbf * omega, **kwargs)
     assert mass == pytest.approx(0.5382 * 100**0.8129 * u.lbm)
     assert mass / u.lbm == pytest.approx(22.7, abs=0.1)
@@ -183,7 +183,7 @@ def test_motor_electric_performance():
     Drela, "First-Order DC Electric Motor Model": speed = kv (V - I R), torque = (I - I0) / kv. By
     hand, for 10 V, 20 A, 1000 rpm/V, 0.05 ohm and 0.5 A: 9000 rpm, and 19.5 A * 9.549e-3 N m/A.
     """
-    kwargs = dict(kv=1000, resistance=0.05, no_load_current=0.5)
+    kwargs = {"kv": 1000, "resistance": 0.05, "no_load_current": 0.5}
     result = motor_electric_performance(voltage=10, current=20, **kwargs)
     assert result["rpm"] == pytest.approx(9000)
     assert result["torque"] == pytest.approx(0.18621, rel=1e-4)
@@ -217,9 +217,12 @@ def test_mass_wires():
     10 m of bare copper with a drop of 1 V at 100 A: area = rho L I / V = 16.78 mm^2 (AWG 5),
     and so 1.503 kg. Insulation adds to that.
     """
-    kwargs = dict(
-        wire_length=10, max_current=100, allowable_voltage_drop=1, material="copper"
-    )
+    kwargs = {
+        "wire_length": 10,
+        "max_current": 100,
+        "allowable_voltage_drop": 1,
+        "material": "copper",
+    }
     bare = mass_wires(**kwargs, insulated=False)
     assert bare == pytest.approx(10 * 16.78e-6 * 8960)
 

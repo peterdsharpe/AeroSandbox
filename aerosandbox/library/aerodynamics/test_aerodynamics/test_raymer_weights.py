@@ -237,7 +237,7 @@ def test_cargo_transport_wing_and_controls_without_control_surfaces():
     The equations contain powers of the control surface area and of the number of functions, so
     that an airplane without `ControlSurface` objects used to get masses of 0 kg.
     """
-    kwargs = dict(design_mass_TOGW=100e3 * u.lbm, ultimate_load_factor=3.75)
+    kwargs = {"design_mass_TOGW": 100e3 * u.lbm, "ultimate_load_factor": 3.75}
     plain = make_wing(1000, 9)
     flapped = make_wing(1000, 9, [asb.ControlSurface("flap", hinge_point=0.9)])
 
@@ -269,11 +269,25 @@ def test_cargo_transport_wing_and_controls_without_control_surfaces():
     )
 
 
+def test_control_surface_on_last_cross_section():
+    """
+    Control surfaces on the last cross-section have no area, so the wing counts as one without
+    control surfaces. It used to weigh 0 kg.
+    """
+    wing = make_wing(1000, 9)
+    expected = raymer_ct.mass_wing(wing, 45e3, ultimate_load_factor=3.75)
+    wing.xsecs[-1].control_surfaces = [asb.ControlSurface("aileron")]
+    assert wing.control_surface_area() == 0
+    assert expected > 0
+    assert raymer_ct.mass_wing(wing, 45e3, 3.75) == pytest.approx(expected)
+    assert raymer_ct.mass_flight_controls(asb.Airplane(wings=[wing]), 1e6) > 0
+
+
 def test_thickness_to_chord():
     """Lift surfaces are sized by their thinnest section, unless a thickness is given."""
     wing = make_wing(200, 7)
     op_point = asb.OperatingPoint(velocity=60)
-    kwargs = dict(design_mass_TOGW=1000, ultimate_load_factor=5.7)
+    kwargs = {"design_mass_TOGW": 1000, "ultimate_load_factor": 5.7}
     ga_kwargs = dict(cruise_op_point=op_point, **kwargs)
     for function, function_kwargs, exponent in [
         (raymer_ct.mass_wing, kwargs, -0.4),
@@ -326,13 +340,13 @@ def test_gear_load_factor():
     SUAVE uses the same: with 95,000 lb, 100 in, 8 main wheels, 2 struts, and 110 knots,
     0.0106 * 95000^0.888 * 4.5^0.25 * 100^0.4 * 8^0.321 * 2^-0.5 * 110^0.1 lb.
     """
-    kwargs = dict(
-        main_gear_length=100 * u.inch,
-        landing_speed=110 * u.knot,
-        design_mass_TOGW=95e3 * u.lbm,
-        n_wheels=8,
-        n_shock_struts=2,
-    )
+    kwargs = {
+        "main_gear_length": 100 * u.inch,
+        "landing_speed": 110 * u.knot,
+        "design_mass_TOGW": 95e3 * u.lbm,
+        "n_wheels": 8,
+        "n_shock_struts": 2,
+    }
     expected = (
         0.0106
         * 95e3**0.888
@@ -402,12 +416,12 @@ def test_general_aviation_lifting_surfaces():
     ultimate load factor of 5.7, and a dynamic pressure of 30 psf.
     """
     op_point = asb.OperatingPoint(velocity=(2 * 30 * u.psf / 1.225) ** 0.5)
-    kwargs = dict(
-        design_mass_TOGW=2500 * u.lbm,
-        ultimate_load_factor=5.7,
-        cruise_op_point=op_point,
-        thickness_to_chord=0.12,
-    )
+    kwargs = {
+        "design_mass_TOGW": 2500 * u.lbm,
+        "ultimate_load_factor": 5.7,
+        "cruise_op_point": op_point,
+        "thickness_to_chord": 0.12,
+    }
     WN = 2500 * 5.7
     wing = make_wing(174, 7)
     assert raymer_ga.mass_wing(
@@ -435,14 +449,14 @@ def test_general_aviation_fuselage():
     )
     S_f = fuselage.area_wetted() / u.foot**2
     assert S_f == pytest.approx(2 * 3.1416 * 2 * 24, rel=0.1)
-    kwargs = dict(
-        fuselage=fuselage,
-        design_mass_TOGW=2500 * u.lbm,
-        ultimate_load_factor=5.7,
-        L_over_D=9,
-        cruise_op_point=asb.OperatingPoint(velocity=(2 * 30 * u.psf / 1.225) ** 0.5),
-        wing_to_tail_distance=15 * u.foot,
-    )
+    kwargs = {
+        "fuselage": fuselage,
+        "design_mass_TOGW": 2500 * u.lbm,
+        "ultimate_load_factor": 5.7,
+        "L_over_D": 9,
+        "cruise_op_point": asb.OperatingPoint(velocity=(2 * 30 * u.psf / 1.225) ** 0.5),
+        "wing_to_tail_distance": 15 * u.foot,
+    }
     expected = (
         0.052 * S_f**1.086 * (2500 * 5.7) ** 0.177 * 15**-0.051 * 9**-0.072 * 30**0.241
     )
@@ -493,7 +507,7 @@ def test_cargo_transport_tails_and_fuselage():
     """Raymer Eqs. 15.26 to 15.28, for unswept, untapered tails, evaluated by hand."""
     lb = u.lbm
     W, N = 150e3, 3.75
-    kwargs = dict(design_mass_TOGW=W * lb, ultimate_load_factor=N)
+    kwargs = {"design_mass_TOGW": W * lb, "ultimate_load_factor": N}
     elevator = asb.ControlSurface("elevator", hinge_point=0.75)
     hstab = make_wing(350, 6, [elevator])
     assert raymer_ct.mass_hstab(

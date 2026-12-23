@@ -247,10 +247,10 @@ def test_wagner_and_kussner_known_values():
 def test_integer_reduced_time():
     """Integer arrays of reduced time used to truncate the lift to whole numbers."""
     for function, kwargs in [
-        (calculate_lift_due_to_pitching_profile, dict(angle_of_attack=5.0)),
+        (calculate_lift_due_to_pitching_profile, {"angle_of_attack": 5.0}),
         (
             calculate_lift_due_to_transverse_gust,
-            dict(gust_velocity_profile=lambda s: 1.0, plate_velocity=2.0),
+            {"gust_velocity_profile": lambda s: 1.0, "plate_velocity": 2.0},
         ),
     ]:
         assert function(np.arange(0, 20, 5), **kwargs) == pytest.approx(

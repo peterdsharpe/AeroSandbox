@@ -2,20 +2,31 @@
 Checks the motor mass laws of `aerosandbox.library.propulsion_electric`, and fits the resistance and
 no-load current in `motor_electric_constants()`.
 
+Usage:
+
+    python make_fit.py path/to/motors.csv
+
 Data:
 
-    motors.csv: 146 brushless outrunners by T-Motor and KDE Direct, from 11 g to 2.1 kg, with the
-    specifications of their makers. These are the motors of AircraftVerse (Cobb et al., "AircraftVerse:
-    A Large-Scale Multimodal Dataset of Aerial Vehicle Designs", 2023). Their values are from the
-    motor library of the same UAV design challenge, as copied in
-    https://github.com/Jack020945/personal-project (Motors.json, read on 2026-12-23).
+    motors.csv: Not in this repository, since the source below has no license. The fits used 146
+    brushless outrunners by T-Motor and KDE Direct, from 11 g to 2.1 kg, with the specifications of
+    their makers. These are the motors of AircraftVerse (Cobb et al., "AircraftVerse: A Large-Scale
+    Multimodal Dataset of Aerial Vehicle Designs", 2023). Their values are from the motor library of
+    the same UAV design challenge, as copied in https://github.com/Jack020945/personal-project
+    (Motors.json, read on 2026-12-23). For 8 of the T-Motor motors, they were compared with the
+    pages of the maker's store, and agree.
+
+    The file needs one row per motor, and these columns (in Motors.json, they are called WEIGHT, KV,
+    INTERNAL_RESISTANCE, which is in milliohms, IO_IDLE_CURRENT_10V, and MAX_CURRENT):
+
+        "Mass [kg]", "kv [rpm/V]", "Resistance [ohm]", "No-load current [A]", "Max current [A]"
 
     emrax: 5 axial-flux motors, from 7 to 43 kg, from the maker's datasheets v1.7 (2026,
     https://emrax.com/e-motors/). These are not in the fits. The resistance is twice the "internal
     phase resistance", i.e., that between two phases, in the high-voltage winding.
 """
 
-from pathlib import Path
+import sys
 
 import pandas as pd
 
@@ -25,7 +36,10 @@ from aerosandbox.library.propulsion_electric import (
     motor_electric_constants,
 )
 
-df = pd.read_csv(Path(__file__).parent / "motors.csv")
+if len(sys.argv) != 2:
+    sys.exit("Usage: python make_fit.py path/to/motors.csv")
+
+df = pd.read_csv(sys.argv[1])
 emrax = pd.DataFrame(
     columns=["Name", "Mass [kg]", "Max torque [N m]", "kv [rpm/V]", "Resistance [ohm]"],
     data=[

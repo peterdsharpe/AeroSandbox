@@ -79,5 +79,19 @@ def test_lift_histories_match_unsteady_library(stretching):
     )
 
 
+def test_cancels_a_gust_on_a_fine_grid():
+    """
+    The optimal maneuver leaves no lift. From an initial guess of 1 radian for all angles of attack,
+    the solver did not converge on this grid.
+    """
+    reduced_time = onp.linspace(0, 20, 120)
+    gust_profile = onp.exp(-(((reduced_time - 7) / 2) ** 2))
+    optimal = TransverseGustPitchControl(reduced_time, gust_profile, velocity=5.0)
+    optimal.calculate_transients()
+
+    assert onp.max(onp.abs(optimal.gust_lift)) > 0.5
+    assert optimal.optimal_lift_history == pytest.approx(0, abs=1e-8)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

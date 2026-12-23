@@ -77,10 +77,18 @@ def test_tropopause_altitude_vectorized():
 
 
 def test_wind_speed_world_95_below_the_data():
-    """The data start at 9,126 m. Below that, the result used to be NaN, without a warning."""
-    for altitude in [0, 9000.0, np.array([5000.0, 12000.0])]:
+    """
+    The data start at 9,126 m. Altitudes below that give NaN, and an error if there are no others.
+    A single altitude used to give NaN too, without a warning.
+    """
+    for altitude in [0, 9000.0, np.array([0.0, 5000.0])]:
         with pytest.raises(ValueError, match="9126 m"):
             winds.wind_speed_world_95(altitude, latitude=40, day_of_year=100)
+
+    wind_speeds = winds.wind_speed_world_95(
+        np.linspace(0, 20000, 5), latitude=40, day_of_year=200
+    )
+    assert list(np.isnan(wind_speeds)) == [True, True, False, False, False]
 
 
 @pytest.mark.parametrize(

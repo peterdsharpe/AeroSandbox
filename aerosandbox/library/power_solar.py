@@ -474,7 +474,9 @@ def solar_flux(
     # We assume that all light that is scattered out of the direct beam arrives at the panel's altitude as diffuse
     # irradiance. A horizontal panel thus never receives more than arrives at the top of the atmosphere, and the sum
     # of direct and diffuse light is within 7% of the clear-sky model of Ineichen & Perez (2002) for solar elevations
-    # above 5 degrees (at sea level, with a Linke turbidity of 3; at 1600 m, with one of 2.5).
+    # above 5 degrees (at sea level, with a Linke turbidity of 3; at 1600 m, with one of 2.5). This is with their
+    # enhancement term for a low sun, exp(0.01 * airmass^1.8). Without it, their model gives less light at low sun
+    # than this one: at sea level, by a factor of 1.1 at 15 degrees, 1.2 at 10, and 1.8 at 5.
 
     cosine_of_angle_between_panel_normal_and_sun = np.cosd(solar_elevation) * np.sind(
         panel_tilt_angle

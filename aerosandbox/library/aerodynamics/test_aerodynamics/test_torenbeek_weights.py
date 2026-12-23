@@ -40,12 +40,12 @@ def test_mass_wing_against_weight_statement():
     Takeoff weight 108,000 lb. The airspeeds are estimates.
     """
     wing = make_DC_9_30_wing()
-    kwargs = dict(
-        wing=wing,
-        design_mass_TOGW=108e3 * u.lbm,
-        ultimate_load_factor=3.75,
-        suspended_mass=(108e3 - 11391) * u.lbm,
-    )
+    kwargs = {
+        "wing": wing,
+        "design_mass_TOGW": 108e3 * u.lbm,
+        "ultimate_load_factor": 3.75,
+        "suspended_mass": (108e3 - 11391) * u.lbm,
+    }
     mass = 11391 * u.lbm
     assert mass_wing_simple(**kwargs) == pytest.approx(mass, rel=0.25)
     assert mass_wing(
@@ -58,13 +58,13 @@ def test_mass_wing_engine_relief():
     Torenbeek, Appendix C: k_e = 0.95 for two engines on the wing, and 1 for none. `mass_wing` did
     not pass this on to the basic structure, and always assumed two.
     """
-    kwargs = dict(
-        wing=make_DC_9_30_wing(),
-        design_mass_TOGW=108e3 * u.lbm,
-        ultimate_load_factor=3.75,
-        suspended_mass=97e3 * u.lbm,
-        never_exceed_airspeed=175,
-    )
+    kwargs = {
+        "wing": make_DC_9_30_wing(),
+        "design_mass_TOGW": 108e3 * u.lbm,
+        "ultimate_load_factor": 3.75,
+        "suspended_mass": 97e3 * u.lbm,
+        "never_exceed_airspeed": 175,
+    }
     basic = mass_wing_basic_structure(**kwargs, k_e=1)
     assert mass_wing_basic_structure(**kwargs) == pytest.approx(0.95 * basic)
 
