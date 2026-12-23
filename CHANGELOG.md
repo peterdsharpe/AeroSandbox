@@ -37,6 +37,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Changes numeric output:** `aerosandbox.library.mass_structural.mass_hpa_wing()` now computes the leading-edge sheeting mass from the wing area squared, as its source does (Cruz, "Weight Analysis of the Daedalus Human Powered Aircraft", Table 2). It used the span squared, so this mass was off by a factor of 1 / chord², with the chord in meters.
 - `wagners_function()` and `kussners_function()` now return 0 instead of NaN at large negative reduced times.
 - AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
+- With CasADi 3.8 and later, using `aerosandbox.numpy` functions on optimization variables no longer prints a CasADi `FutureWarning`. To do this, importing AeroSandbox sets CasADi's NumPy mode to -1 (its behavior before 3.8), unless you have already chosen a mode.
+- The package now includes a skill for AI coding agents; see "Installation" in the README.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

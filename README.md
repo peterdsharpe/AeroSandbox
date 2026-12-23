@@ -206,6 +206,12 @@ In short:
 
 * `pip install aerosandbox` for a lighter-weight installation. All optimization, numerics, and physics models are included, along with 2D plotting via matplotlib; optional dependencies for 3D visualization, CAD export, and geometry manipulation (e.g., plotly, pyvista, trimesh, cadquery) are skipped.
 
+If you work with an AI coding agent, you can also install the AeroSandbox skill: a one-page guide that tells the agent when and how to use AeroSandbox.
+
+* `npx skills add peterdsharpe/AeroSandbox -g` installs it for all your projects.
+
+* `uvx library-skills` (add `--claude` for Claude Code) installs it for one project, from the AeroSandbox version that the project uses.
+
 For more installation details (e.g., if you're new to Python), [see here](./INSTALLATION.md).
 
 ### Tutorials, Examples, and Documentation

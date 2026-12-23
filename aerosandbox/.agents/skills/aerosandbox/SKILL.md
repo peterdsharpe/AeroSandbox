@@ -1,0 +1,69 @@
+---
+name: aerosandbox
+description: Design, analyze and optimize aircraft in Python with AeroSandbox. Use for sizing an airplane or UAV, wing aerodynamics (lift, induced drag, spanwise loading, vortex lattice), airfoil polars and airfoil shape optimization, stability derivatives, static margin and trim, climb and other trajectory optimization, weight and propulsion models, and gradient-based design optimization in general, before writing these by hand with SciPy, CasADi or your own solver.
+---
+
+# AeroSandbox
+
+`pip install aerosandbox`. Add `[full]` only for 3D drawing or CAD export.
+
+```python
+import aerosandbox as asb
+import aerosandbox.numpy as np  # instead of numpy wherever optimization variables flow through
+```
+
+Units are SI. Angles of attack, sideslip and control deflections are in degrees. Geometry axes: x aft, y right, z up.
+
+## Which tool
+
+| Task | Use | Know this |
+|---|---|---|
+| Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. Other keys: `Cpmin`, `Top_Xtr`, `Bot_Xtr`, `analysis_confidence`. |
+| Wing lift, induced drag, spanwise loading, static margin | `asb.VortexLatticeMethod(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Inviscid: no profile drag. After `run()`, `forces_geometry` and `vortex_centers` hold each panel's force and position. |
+| Whole-airplane lift and drag, fast | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous. Leaves out the wing's downwash on the tail, so its static margin is too high. |
+| Both effects, slower | `asb.LiftingLine(airplane, op_point, align_trailing_vortices_with_wind=True).run()` | Viscous, with downwash. At low Reynolds number its static margin can differ a lot from the inviscid VLM's; report both. |
+| Sizing, trajectories, any optimization | `asb.Opti` | Below. |
+| Equations of motion | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force`, `add_gravity_force`, then `constrain_derivatives(opti, time)`. |
+| Atmosphere, weights, motors, batteries, propellers | `asb.Atmosphere(altitude=)`, `aerosandbox.library.*` | Differentiable. |
+
+Results are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`, and derivatives such as `CLa`, `Cma`, `x_np`. `AeroBuildup` and NeuralFoil return arrays of length 1 even for scalar inputs, so write `aero["CL"].item()`, not `float(aero["CL"])`.
+
+## Geometry
+
+```python
+wing = asb.Wing(
+    name="Wing",
+    symmetric=True,  # mirrored about y = 0
+    xsecs=[  # root to tip
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.3, airfoil=asb.Airfoil("sd7037")),
+        asb.WingXSec(xyz_le=[0.05, 1, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")),
+    ],
+)
+airplane = asb.Airplane(wings=[wing], xyz_ref=[0.08, 0, 0])  # xyz_ref: center of gravity
+aero = asb.VortexLatticeMethod(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
+```
+
+## Optimization
+
+```python
+opti = asb.Opti()
+span = opti.variable(init_guess=2, lower_bound=0.5, upper_bound=3)
+chord = opti.variable(init_guess=0.2, lower_bound=0.05)
+speed = opti.variable(init_guess=15, log_transform=True)  # for positive quantities
+alpha = opti.variable(init_guess=5, lower_bound=-5, upper_bound=12)
+
+atmo = asb.Atmosphere(altitude=0)
+Re = atmo.density() * speed * chord / atmo.dynamic_viscosity()
+aero = asb.Airfoil("sd7037").get_aero_from_neuralfoil(alpha=alpha, Re=Re)
+q = 0.5 * atmo.density() * speed**2
+CD = aero["CD"] + 0.015 + aero["CL"] ** 2 / (np.pi * 0.9 * span / chord)
+
+opti.subject_to([q * span * chord * aero["CL"] >= 40, span / chord <= 14])
+opti.minimize(q * span * chord * CD)
+sol = opti.solve(verbose=False)
+print(sol(span), sol(chord), sol(speed))  # sol(x) works on numbers, lists, and whole Airplane objects
+```
+
+Any input above, geometry included, can be a variable. Make sure something bounds the design (without the span limit above, a bigger wing is always better). If a solve fails, look at `opti.debug.value(x)`, improve the guesses, and log-transform positive quantities.
+
+For a trajectory, make each state a variable with `n_vars=N`, time a `np.linspace(0, t_final, N)` with `t_final` a variable, and check the result with a finer mesh.
