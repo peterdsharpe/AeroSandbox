@@ -1,3 +1,4 @@
+import itertools
 import warnings
 
 import aerosandbox as asb
@@ -131,7 +132,8 @@ def test_iteration():
     """
     Iterating over a MassProperties object ends. (Before, it did not for a scalar one.)
     """
-    assert [mp.mass for mp in asb.MassProperties(mass=3)] == [3]
+    scalar = asb.MassProperties(mass=3)
+    assert [mp.mass for mp in itertools.islice(scalar, 10)] == [3]
     assert [mp.mass for mp in asb.MassProperties(mass=onp.array([1, 2]))] == [1, 2]
     with pytest.raises(IndexError):
         asb.MassProperties(mass=3)[1]
