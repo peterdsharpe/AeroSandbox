@@ -316,7 +316,7 @@ def test_fuselage_with_base_drag(
 def test_against_measured_body_of_revolution():
     """
     Compares the moment on a body of revolution with a fineness ratio of 12.5 with a measurement: model 1 in Hopkins,
-    NACA RM A51C14, 1951, Fig. 6(a). AeroBuildup is up to 17% low. With slender-body theory alone, it was 49% to 75% high.
+    NACA RM A51C14, 1951, Fig. 6(a). AeroBuildup is up to 18% low. With slender-body theory alone, it was 49% to 75% high.
     """
     length = 3.454
     fuselage = asb.Fuselage(
