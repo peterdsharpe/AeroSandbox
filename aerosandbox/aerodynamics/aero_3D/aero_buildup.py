@@ -842,6 +842,38 @@ class AeroBuildup(ExplicitAnalysis):
                 90 + np.arccosd(np.clip(vel_dot_z, -1, 1)),  # In range (90 to 270)
             )
 
+            ##### Compute Reynolds numbers
+            Re_a = op_point.reynolds(xsec_a.chord)
+            Re_b = op_point.reynolds(xsec_b.chord)
+
+            ##### Mirror the control surface deflections, if needed
+            symmetry_treated_control_surfaces: list[ControlSurface] = []
+
+            for surf in xsec_a.control_surfaces:
+                if mirror_across_XZ and not surf.symmetric:
+                    surf = surf.copy()
+                    surf.deflection = -surf.deflection
+                symmetry_treated_control_surfaces.append(surf)
+
+            ##### Estimate the zero-lift angle of attack of this section, by extrapolation from alpha = 0 with the
+            # lift slope of thin-airfoil theory.
+            alpha_zero_lift = -np.degrees(
+                sum(
+                    weight
+                    * xsec.airfoil.get_aero_from_neuralfoil(
+                        alpha=0,
+                        Re=Re,
+                        control_surfaces=symmetry_treated_control_surfaces,
+                        model_size=self.model_size,
+                    )["CL"]
+                    for xsec, Re, weight in (
+                        (xsec_a, Re_a, a_weight),
+                        (xsec_b, Re_b, b_weight),
+                    )
+                )
+                / (2 * np.pi)
+            )
+
             ##### Compute the effective generalized angle of attack, which roughly accounts for self-downwash
             # effects (e.g., finite-wing effects on lift curve slope). Despite this being a tuned heuristic,
             # it is surprisingly accurate! (<20% lift coefficient error against wind tunnel experiment, even at as
@@ -849,11 +881,9 @@ class AeroBuildup(ExplicitAnalysis):
             alpha_generalized_effective = (
                 alpha_generalized
                 - (1 - AR_3D_factor**0.8)
-                * np.sind(2 * alpha_generalized)
+                * np.sind(2 * (alpha_generalized - alpha_zero_lift))
                 / 2
                 * (180 / np.pi)
-                # TODO: "center" this scaling around alpha = alpha_{airfoil, Cl=0}, not around alpha = 0.
-                # TODO Can estimate airfoil's alpha_{Cl=0} by camber + thin airfoil theory + viscous decambering knockdown.
             )  # Models finite-wing increase in alpha_{CL_max}.
 
             ##### Compute sweep angle
@@ -873,21 +903,8 @@ class AeroBuildup(ExplicitAnalysis):
 
             sweep_rad = np.arcsin(vel_dir_dot_quarter_chord_dir)
 
-            ##### Compute Reynolds numbers
-            Re_a = op_point.reynolds(xsec_a.chord)
-            Re_b = op_point.reynolds(xsec_b.chord)
-
             ##### Compute Mach numbers
             mach_normal = mach * np.cos(sweep_rad)
-
-            ##### Compute effective alpha due to control surface deflections
-            symmetry_treated_control_surfaces: list[ControlSurface] = []
-
-            for surf in xsec_a.control_surfaces:
-                if mirror_across_XZ and not surf.symmetric:
-                    surf = surf.copy()
-                    surf.deflection = -surf.deflection
-                symmetry_treated_control_surfaces.append(surf)
 
             ##### Compute sectional lift at cross-sections using lookup functions. Merge them linearly to get section CL.
             kwargs = dict(

@@ -158,6 +158,26 @@ def test_moment_does_not_depend_on_the_reference_point():
     )
 
 
+@pytest.mark.parametrize(
+    "wing, avl",
+    [
+        (dict(aspect_ratio=8, airfoil="naca4412"), 0.357),
+        (dict(aspect_ratio=4, airfoil="naca4412"), 0.291),
+        (dict(aspect_ratio=8, flap=5), 0.249),
+        (dict(aspect_ratio=4, flap=5), 0.202),
+    ],
+)
+def test_lift_of_camber_and_flaps(wing, avl):
+    """
+    Compares CL at alpha = 0 with AVL 3.40, for wings with camber or a full-span flap. (32 spanwise by 16 chordwise
+    panels, uniformly spaced.) It is within 7% here.
+    """
+    aero = asb.AeroBuildup(
+        make_wing_airplane(**wing), asb.OperatingPoint(velocity=50, alpha=0)
+    ).run()
+    assert aero["CL"] == pytest.approx(avl, rel=0.1)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
