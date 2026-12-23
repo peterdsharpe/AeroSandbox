@@ -174,8 +174,8 @@ def turboshaft_performance(
     Accuracy:
 
         * Power of the Allison XT38, tested by NACA in an altitude wind tunnel at Mach 0.3 to 0.6
-          and about the rated turbine temperature: within 10% from 15,000 to 35,000 ft; 10 to 20%
-          less than here at 45,000 ft. (NACA RM E53L18a, 1954, Table I.) Its fuel consumption rose
+          and about the rated turbine temperature: within 10% from 15,000 to 35,000 ft; here, it
+          is 10 to 20% too high at 45,000 ft. (NACA RM E53L18a, 1954, Table I.) Its fuel consumption rose
           with altitude, unlike here and unlike that of the modern engines below.
 
         * Two engine decks from NASA's Aviary, above the altitude where their flat rating ends. An
@@ -199,8 +199,8 @@ def turboshaft_performance(
     op_point : OperatingPoint
         The operating point: airspeed and atmosphere.
     power_static : float
-        The maximum shaft power that the turbine allows, static at sea level [W]. For one engine or
-        for all together; the results are for the same number of engines.
+        The maximum shaft power that the turbine of one engine allows, static at sea level [W]. The
+        results are for one engine, too.
     throttle : float
         The power, as a fraction of the available power at this operating point [-]. 0 is idle.
     power_specific_fuel_consumption_static : float | None

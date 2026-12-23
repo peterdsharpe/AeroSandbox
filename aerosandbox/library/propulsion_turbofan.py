@@ -108,7 +108,7 @@ def turbofan_performance(
           `thrust_static` to match it, and limit the takeoff thrust to the rating yourself.
 
         * Cruise fuel consumption of 83 of these engines, given the static one: +1%, 6%. Of two
-          families that were not used to fit the constants: V2500 +6%, CF34-3 -10%.
+          families that were not used to fit the constants: V2500 +5%, CF34-3 -10%.
 
         * Five engine decks from NASA's Aviary, from takeoff to cruise: the thrust of each has a mean
           error of -11% to +4%, and a standard deviation of 2 to 7%. Fuel consumption, given the
@@ -137,8 +137,8 @@ def turbofan_performance(
         The operating point: airspeed and atmosphere. If the air is warmer than ISA + 15 K, the
         available thrust falls by about 1% per Kelvin beyond that (the usual flat rating).
     thrust_static : float
-        The rated takeoff thrust, static at sea level [N]. For one engine or for all together; the
-        results are for the same number of engines.
+        The rated takeoff thrust of one engine, static at sea level [N]. The results are for one
+        engine, too.
     bypass_ratio : float
         The bypass ratio (BPR) [-].
     throttle : float

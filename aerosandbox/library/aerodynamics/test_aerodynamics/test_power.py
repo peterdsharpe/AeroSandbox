@@ -125,10 +125,10 @@ def test_turboshaft_performance_against_engine_deck(
     """
     atmosphere = asb.Atmosphere(altitude * u.foot)
     op_point = asb.OperatingPoint(atmosphere, mach * atmosphere.speed_of_sound())
-    inputs = dict(
-        power_static=1.43 * 4465 * u.hp,
-        power_specific_fuel_consumption_static=0.577 * psfc_unit,
-    )
+    inputs = {
+        "power_static": 1.43 * 4465 * u.hp,
+        "power_specific_fuel_consumption_static": 0.577 * psfc_unit,
+    }
     full = turboshaft_performance(op_point, **inputs)
     assert full["power"] == full["power_available"]
     assert full["power"] / u.hp == pytest.approx(power, rel=0.05)

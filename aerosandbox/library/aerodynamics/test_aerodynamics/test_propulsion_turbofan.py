@@ -224,11 +224,11 @@ def test_turbofan_performance_from_takeoff_to_cruise(
     estimated from its thrust per unit airflow.
     """
     op_point = op_point_at(mach, altitude)
-    inputs = dict(
-        thrust_static=28928.1 * u.lbf,
-        bypass_ratio=9.2,
-        thrust_specific_fuel_consumption_static=8662.3 / 28928.1 * tsfc_unit,
-    )
+    inputs = {
+        "thrust_static": 28928.1 * u.lbf,
+        "bypass_ratio": 9.2,
+        "thrust_specific_fuel_consumption_static": 8662.3 / 28928.1 * tsfc_unit,
+    }
     full = turbofan_performance(op_point, **inputs)
     assert full["thrust"] == full["thrust_available"]
     assert full["thrust"] / u.lbf == pytest.approx(thrust, rel=0.14)
@@ -248,10 +248,10 @@ def test_turbofan_performance_static_and_on_hot_days():
     by about 1% per Kelvin, also in cruise.
     """
     for mach, altitude in [(0.0, 0), (0.8, 35000)]:
-        thrust, warm, hot = [
+        warm, hot = [
             turbofan_performance(op_point_at(mach, altitude, dT), 1e5, 5)["thrust"]
             / turbofan_performance(op_point_at(mach, altitude), 1e5, 5)["thrust"]
-            for dT in (0, 5, 35)
+            for dT in (5, 35)
         ]
         assert warm == pytest.approx(1, abs=0.005)
         assert 0.75 < hot < 0.87
@@ -278,10 +278,10 @@ def test_turbofan_performance_in_optimization():
         )
         qS = op_point.dynamic_pressure() * 125
         CD = 0.022 + 0.04 * (65e3 * 9.81 / qS) ** 2 + 0.002 * np.exp(40 * (mach - 0.8))
-        available = turbofan_performance(op_point, 2 * 121e3, 5.1)["thrust_available"]
-        throttle = qS * CD / available
-        engine = turbofan_performance(op_point, 2 * 121e3, 5.1, throttle=throttle)
-        return engine["fuel_flow"] / op_point.velocity, throttle
+        available = turbofan_performance(op_point, 121e3, 5.1)["thrust_available"]
+        throttle = qS * CD / 2 / available
+        engine = turbofan_performance(op_point, 121e3, 5.1, throttle=throttle)
+        return 2 * engine["fuel_flow"] / op_point.velocity, throttle
 
     opti = asb.Opti()
     altitude = opti.variable(init_guess=8000, lower_bound=0, upper_bound=14000)

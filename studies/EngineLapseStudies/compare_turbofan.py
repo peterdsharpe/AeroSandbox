@@ -76,6 +76,19 @@ for title, ratio in {
     summarize(f"All cruise points, {title}", ratio, np.full(len(cruise), "all"))
     summarize(f"Families, {title}", ratio, families)
 
+### Families that are not among the data for the fit: static TSFC, bypass ratio, and cruise TSFC, from
+### Wikipedia, "Thrust-specific fuel consumption" and "General Electric CF34". At Mach 0.8, 35,000 ft.
+others = pd.DataFrame(
+    [
+        ["V2500", 26500.0, 0.355, 5.0, 0.578],
+        ["CF34-3", 9220.0, 0.35, 6.2, 0.69],
+    ],
+    columns=["engine", "thrust_static", "tsfc_static", "bypass_ratio", "tsfc"],
+).assign(mach=0.8, altitude=35000 * 0.3048)
+engine, _ = run(others)
+ratio = engine["fuel_flow"] / engine["thrust"] / others["tsfc"]
+summarize("Other families, TSFC", ratio, others["engine"])
+
 ### Part throttle
 part = decks[(decks["throttle"] > 0.1) & (decks["throttle"] < 0.95)]
 full = decks[decks["throttle"] == 1].groupby(["engine", "mach", "altitude"])[

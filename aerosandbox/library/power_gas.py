@@ -64,8 +64,7 @@ def piston_engine_performance(
         The operating point. Only the density of the air matters; the ram pressure at the intake is
         neglected.
     power_static : float
-        The rated shaft power at sea level [W]. For one engine or for all together; the results are
-        for the same number of engines.
+        The rated shaft power of one engine at sea level [W]. The results are for one engine, too.
     throttle : float
         The power, as a fraction of the available power at this operating point [-]. 0 is idle.
     critical_altitude : float | None
