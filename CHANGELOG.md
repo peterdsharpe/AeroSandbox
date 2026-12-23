@@ -39,6 +39,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Changes numeric output:** `thrust_turbofan` returned a thrust that was 168 times too high (a unit error in the regression behind it).
 - **Changes numeric output:** Torenbeek's `mass_propeller` now takes the square root of the number of blades inside the power law, as the source does. Propellers get lighter: by 35% with 2 blades, and by 57% with 4.
 - `propeller_shaft_power_from_thrust` and `electric_propeller_propulsion_analysis` now work at zero airspeed (hover and static thrust), where they raised an error or returned NaN.
+- **Changes numeric output:** `solar_flux` no longer creates energy when the sun is low. Scattered light now follows the light that the atmosphere above the panel really loses, so that a horizontal panel never gets more than arrives from space. On a horizontal panel at 18 km, this lowers the energy per day by 12% at 40° N in winter and by 3% in summer; at sea level, by 11% in winter, and hardly in summer.
+- **Changes numeric output:** `airmass` and `solar_flux` now account for the lower horizon at altitude: at 18 km, a panel that tracks the sun keeps direct light until the sun is 4.3° below the horizontal.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
