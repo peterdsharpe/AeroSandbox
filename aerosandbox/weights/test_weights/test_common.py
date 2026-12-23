@@ -11,6 +11,8 @@ import inspect
 import warnings
 
 import aerosandbox as asb
+import aerosandbox.numpy as np
+import dill
 import pytest
 
 
@@ -65,6 +67,55 @@ def test_implicit_analysis_initialize_preserves_signature_and_docstring():
     assert analysis.alpha == 3.0
     assert analysis.opti_provided is True
     assert analysis.opti is opti
+
+
+def test_equality_with_arrays_in_containers():
+    """
+    Objects whose options contain arrays are equal if all items are equal.
+    """
+
+    def make_wing(*values):
+        return asb.Wing(
+            analysis_specific_options={"a": {"b": [np.array(values), 1], "c": 2}}
+        )
+
+    assert make_wing(1, 2) == make_wing(1, 2)
+    assert make_wing(1, 2) != make_wing(1, 3)
+    assert make_wing(1, 2) != make_wing(1, 2, 3)
+
+
+def test_save_and_load(tmp_path):
+    """
+    Saving does not make an object unequal to its copies, and a file without metadata loads with
+    a warning.
+    """
+    wing = asb.Wing(name="Wing")
+    copy_of_wing = wing.deepcopy()
+    wing.save(tmp_path / "wing.asb", verbose=False)
+    assert wing == copy_of_wing
+    assert asb.load(tmp_path / "wing.asb", verbose=False) == wing
+
+    with open(tmp_path / "old.asb", "wb") as f:
+        dill.dump(copy_of_wing, f)
+    with pytest.warns(UserWarning, match="without metadata"):
+        assert asb.load(tmp_path / "old.asb", verbose=False) == wing
+
+
+def test_save_implicit_analysis(tmp_path):
+    """
+    A solved ImplicitAnalysis can be saved, and keeps its results. It can still be used.
+    """
+    analysis = asb.AirfoilInviscid(
+        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
+    )
+    opti = analysis.opti
+    analysis.save(tmp_path / "analysis.asb", verbose=False)
+    assert analysis.opti is opti
+
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert loaded.Cl == analysis.Cl
+    assert loaded.airfoils == analysis.airfoils
+    assert isinstance(loaded.opti, asb.Opti)
 
 
 def test_substitute_solution_deprecation_warning_points_at_caller():

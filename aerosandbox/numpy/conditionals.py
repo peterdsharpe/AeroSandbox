@@ -6,10 +6,12 @@ NumPy arrays and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.array import _broadcast_casadi
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.typing import Array, Vectorizable
 
 
+@_accepts_numpy_arguments(_onp.where)
 def where(
     condition: Array | bool | _onp.bool_,
     value_if_true: Vectorizable,
@@ -39,9 +41,12 @@ def where(
     if not is_casadi_type([condition, value_if_true, value_if_false], recursive=True):
         return _onp.where(condition, value_if_true, value_if_false)
     else:
-        return _cas.if_else(condition, value_if_true, value_if_false)
+        return _cas.if_else(
+            *_broadcast_casadi(condition, value_if_true, value_if_false)
+        )
 
 
+@_accepts_numpy_arguments(_onp.maximum)
 def maximum(
     x1: Vectorizable,
     x2: Vectorizable,
@@ -72,13 +77,12 @@ def maximum(
     if not is_casadi_type([x1, x2], recursive=True):
         return _onp.maximum(x1, x2)
     else:
-        return where(
-            x1 >= x2,
-            x1,
-            x2,
-        )
+        x1, x2 = _broadcast_casadi(x1, x2)
+        # The sum is only reached if either input is NaN; it keeps that NaN, as NumPy does.
+        return where(x1 >= x2, x1, where(x2 > x1, x2, x1 + x2))
 
 
+@_accepts_numpy_arguments(_onp.minimum)
 def minimum(
     x1: Vectorizable,
     x2: Vectorizable,
@@ -109,8 +113,6 @@ def minimum(
     if not is_casadi_type([x1, x2], recursive=True):
         return _onp.minimum(x1, x2)
     else:
-        return where(
-            x1 <= x2,
-            x1,
-            x2,
-        )
+        x1, x2 = _broadcast_casadi(x1, x2)
+        # The sum is only reached if either input is NaN; it keeps that NaN, as NumPy does.
+        return where(x1 <= x2, x1, where(x2 < x1, x2, x1 + x2))

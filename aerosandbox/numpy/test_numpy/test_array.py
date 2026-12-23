@@ -413,6 +413,13 @@ def test_assert_equal_shape():
     np.assert_equal_shape([2, 3, 4])
 
 
+def test_concatenate_casadi_empty_slice():
+    """An empty slice of a one-element vector used to add a row."""
+    one = cas.DM([3.0])
+    result = np.concatenate([one, one[1:], cas.DM([4.0, 5.0])])
+    assert result.full().flatten() == pytest.approx([3, 4, 5])
+
+
 if __name__ == "__main__":
     # # Test on 1D array
     # a_np = np.arange(1, 101)

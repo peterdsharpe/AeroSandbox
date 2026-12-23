@@ -7,12 +7,14 @@ wrapper around NumPy's radian-based functions.
 import numpy as _onp
 from numpy import pi as _pi
 from aerosandbox.numpy.array import asarray
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments
 from aerosandbox.numpy.typing import Vectorizable, Array
 
 _deg2rad = _pi / 180.0
 _rad2deg = 180.0 / _pi
 
 
+@_accepts_numpy_arguments(_onp.degrees)
 def degrees(x: Vectorizable) -> Array:
     """Convert an angle from radians to degrees.
 
@@ -30,9 +32,10 @@ def degrees(x: Vectorizable) -> Array:
     --------
     numpy.degrees : https://numpy.org/doc/stable/reference/generated/numpy.degrees.html
     """
-    return asarray(x * _rad2deg)
+    return asarray(x) * _rad2deg
 
 
+@_accepts_numpy_arguments(_onp.radians)
 def radians(x: Vectorizable) -> Array:
     """Convert an angle from degrees to radians.
 
@@ -50,7 +53,7 @@ def radians(x: Vectorizable) -> Array:
     --------
     numpy.radians : https://numpy.org/doc/stable/reference/generated/numpy.radians.html
     """
-    return asarray(x * _deg2rad)
+    return asarray(x) * _deg2rad
 
 
 def sind(x: Vectorizable) -> Array:

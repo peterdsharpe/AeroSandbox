@@ -13,6 +13,7 @@ from scipy.integrate import quad
 # 2) Transverse wing-gust encounters (Kussner's problem)
 # 3) Added mass
 # 4) Pitching maneuver through a gust (Combination of all 3 models above)
+# 5) Load factor of an airplane that heaves in a one-minus-cosine gust (Combination of 1 and 2)
 
 # The models usually take Callable objects as arguments which given the reduced time, return the quantity of
 # interest (Velocity profile, angle of attack etc.). For an explanation of reduced time see function calculate_reduced_time.
@@ -390,6 +391,151 @@ def pitching_through_transverse_gust(
     added_mass_lift = added_mass_due_to_pitching(reduced_time, angle_of_attack)
 
     return gust_lift + pitch_lift + added_mass_lift
+
+
+def airplane_response_to_gust(
+    mass: float,
+    wing_area: float,
+    mean_geometric_chord: float,
+    CLa: float,
+    velocity: float,
+    gust_velocity: float,
+    gust_gradient_distance: float | None = None,
+    density: float = 1.225,
+) -> dict[str, np.ndarray]:
+    """
+    Compute the load factor of an airplane over time, as it flies through a vertical gust.
+
+    The gust has the one-minus-cosine shape of 14 CFR 25.341(a)(2): over a distance of twice the
+    gust gradient distance H, its velocity rises to `gust_velocity` and falls back to zero.
+
+    The airplane is rigid and in level flight at constant airspeed. It heaves, but does not
+    pitch. The lift follows the gust with Kussner's function, and the heaving with Wagner's
+    function. This is the equation of motion from which Pratt derived the gust alleviation
+    factor in `aerosandbox.library.regulations.far_part_23.gust_load_factors()`, where H is 12.5
+    chords; here, H can have any value. For that H, the peak loads agree within 3% for airplane
+    mass ratios of 3 to 100. Reference: Pratt, K. G., and Walker, W. G., NACA TR 1206, 1954,
+    Equation 2. https://ntrs.nasa.gov/citations/19930090988
+
+    Wing bending and pitching are not modeled. They can raise or lower the loads, so this does
+    not replace the dynamic analysis that 14 CFR 25.341 requires for transports.
+
+    Each input is a single number, or a scalar CasADi variable. To compare several gusts or
+    airplanes, call this function for each, as in the example.
+
+    Parameters
+    ----------
+    mass : float
+        Mass of the airplane [kg].
+    wing_area : float
+        Wing reference area [m^2].
+    mean_geometric_chord : float
+        Mean geometric chord of the wing (area over span) [m].
+    CLa : float
+        Slope of the airplane's lift curve in steady flow [1/rad].
+    velocity : float
+        True airspeed of the airplane [m/s].
+    gust_velocity : float
+        Peak velocity of the gust [m/s], as a true airspeed. Positive upwards.
+    gust_gradient_distance : float | None
+        The distance H over which the gust rises to its peak [m]. Defaults to 12.5 chords. For
+        transports, 14 CFR 25.341(a)(3) asks for the worst H between 9 and 107 meters.
+    density : float
+        Air density [kg/m^3].
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        A dictionary with these arrays, from where the airplane enters the gust to 5 chords
+        after it leaves the gust:
+
+        - "time": time [s].
+        - "gust_velocity": velocity of the gust that the wing has reached [m/s].
+        - "load_factor": load factor of the airplane [-], which is 1 before the gust.
+
+    Examples
+    --------
+    Find the worst gust gradient distance:
+
+    >>> for H in [9, 13, 30, 107]:
+    ...     response = airplane_response_to_gust(
+    ...         mass=600,
+    ...         wing_area=12,
+    ...         mean_geometric_chord=1.05,
+    ...         CLa=5.5,
+    ...         velocity=55,
+    ...         gust_velocity=15.24,
+    ...         gust_gradient_distance=H,
+    ...     )
+    ...     print(f"H = {H} m: {np.max(response['load_factor']):.2f} g")
+    H = 9 m: 4.92 g
+    H = 13 m: 4.78 g
+    H = 30 m: 3.91 g
+    H = 107 m: 2.19 g
+    """
+    if gust_gradient_distance is None:
+        gust_gradient_distance = 12.5 * mean_geometric_chord
+
+    for name, value in {
+        "mass": mass,
+        "wing_area": wing_area,
+        "mean_geometric_chord": mean_geometric_chord,
+        "CLa": CLa,
+        "velocity": velocity,
+        "gust_velocity": gust_velocity,
+        "gust_gradient_distance": gust_gradient_distance,
+        "density": density,
+    }.items():
+        if np.shape(value) not in ((), (1, 1)):  # CasADi scalars have a shape of (1, 1)
+            raise ValueError(
+                f"`{name}` must be a single number, but has a shape of {np.shape(value)}. "
+                f"To compare several values, call this function for each."
+            )
+
+    mass_ratio = 2 * mass / (density * mean_geometric_chord * CLa * wing_area)
+    H = (
+        2 * gust_gradient_distance / mean_geometric_chord
+    )  # In semichords, as reduced time
+
+    n_timesteps = 300
+    reduced_time = np.linspace(0, 1, n_timesteps + 1) * (2 * H + 10)
+    gust = np.where(reduced_time < 2 * H, (1 - np.cos(np.pi * reduced_time / H)) / 2, 0)
+
+    ### Set up the equation of motion, x' = A @ x + B * gust, over reduced time. The state x is
+    # the heave velocity, the two lags in Wagner's function, and the two in Kussner's function.
+    # Velocities are normalized by that of the gust, and lift by its steady value in the gust.
+    lift = np.array([-0.5, -0.165, -0.335, 0.5, 0.5])
+    A = np.array(
+        [
+            [lift[i] / (2 * mass_ratio) for i in range(5)],
+            [0.0455, -0.0455, 0, 0, 0],
+            [0.3, 0, -0.3, 0, 0],
+            [0, 0, 0, -0.13, 0],
+            [0, 0, 0, 0, -1],
+        ]
+    )
+    B = np.array([0, 0, 0, 0.13, 1])
+
+    ### Integrate with the trapezoidal rule
+    step = (2 * H + 10) / n_timesteps
+    inverse = np.linalg.inv(np.eye(5) - step / 2 * A)
+    A_step = inverse @ (np.eye(5) + step / 2 * A)
+    B_step = inverse @ B * step / 2
+
+    x = np.zeros(5)
+    relative_lift = [0]
+    for i in range(n_timesteps):
+        x = A_step @ x + B_step * (gust[i] + gust[i + 1])
+        relative_lift.append(np.dot(lift, x))
+
+    delta_n_steady = (
+        density * velocity * gust_velocity * CLa * wing_area / (2 * mass * 9.80665)
+    )
+    return {
+        "time": reduced_time * mean_geometric_chord / (2 * velocity),
+        "gust_velocity": gust_velocity * gust,
+        "load_factor": 1 + delta_n_steady * np.array(relative_lift),
+    }
 
 
 def top_hat_gust(reduced_time: float) -> float:

@@ -460,5 +460,22 @@ def test_zero_function():
         assert np.allclose(result, 0.0)
 
 
+def test_cubic_with_few_points():
+    """With two points, the cubic method used to return an empty array, whose sum is 0."""
+    for n in (2, 3):
+        x = np.arange(n) * 2.0
+        result = integrate_discrete_intervals(3 * x + 1, x, method="cubic")
+        assert result == pytest.approx(np.diff(1.5 * x**2 + x))
+
+
+def test_squared_curvature_with_few_points():
+    x = np.array([0.0, 1.0, 3.0])
+    for method in ("cubic", "simpson", "hybrid_simpson_cubic"):
+        result = integrate_discrete_squared_curvature(x**2, x, method=method)
+        assert result == pytest.approx([4, 8])
+        with pytest.raises(ValueError):
+            integrate_discrete_squared_curvature(x[:2], x[:2], method=method)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
