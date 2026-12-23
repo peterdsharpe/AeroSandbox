@@ -546,19 +546,13 @@ class AeroBuildup(ExplicitAnalysis):
 
             # These lines make a copy of the original operating point, incremented by the finite difference amount
             # along the variable defined by derivative_denominator.
+            # The addition is not done in-place, since `copy()` is shallow, so this would change the user's arrays.
             incremented_op_point = self.op_point.copy()
-            if d == "alpha":
-                incremented_op_point.alpha += finite_difference_amounts["alpha"]
-            elif d == "beta":
-                incremented_op_point.beta += finite_difference_amounts["beta"]
-            elif d == "p":
-                incremented_op_point.p += finite_difference_amounts["p"]
-            elif d == "q":
-                incremented_op_point.q += finite_difference_amounts["q"]
-            elif d == "r":
-                incremented_op_point.r += finite_difference_amounts["r"]
-            else:
-                raise ValueError(f"Invalid value of d: {d}!")
+            setattr(
+                incremented_op_point,
+                d,
+                getattr(self.op_point, d) + finite_difference_amounts[d],
+            )
 
             aerobuildup_incremented = self.copy()
             aerobuildup_incremented.op_point = incremented_op_point
