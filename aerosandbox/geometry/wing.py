@@ -859,10 +859,13 @@ class Wing(AeroSandboxObject):
         >>> wing.mass_properties(density=30, areal_density=0.1, linear_density=0.05)
         """
         airfoils = [xsec.airfoil for xsec in self.xsecs]
-        if not all(
-            airfoil is airfoils[0]
-            or np.array_equal(airfoil.coordinates, airfoils[0].coordinates)
-            for airfoil in airfoils
+        coordinates = [airfoil.coordinates for airfoil in airfoils]
+        if not (
+            all(airfoil is airfoils[0] for airfoil in airfoils)
+            or (
+                not is_casadi_type(coordinates, recursive=True)
+                and all(np.array_equal(c, coordinates[0]) for c in coordinates)
+            )
         ):
             # The points of different airfoils must correspond to each other
             airfoils = [_resample_airfoil(airfoil) for airfoil in airfoils]
