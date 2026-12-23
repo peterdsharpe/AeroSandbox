@@ -173,7 +173,10 @@ class AeroSandboxObject(ABC):
             is False. The message names the attribute.
         ValueError
             If the object contains CasADi expressions, such as optimization
-            variables. Save the solved object instead: ``sol(airplane).save()``.
+            variables, and ``allow_pickle`` is False. Save the solved object
+            instead: ``sol(airplane).save()``. (With ``allow_pickle=True``, CasADi
+            can save them within ``with casadi.global_pickle_context():``, and load
+            them within ``with casadi.global_unpickle_context():``.)
 
         Examples
         --------
@@ -202,8 +205,10 @@ class AeroSandboxObject(ABC):
         }
         try:
             contents = _data_format.dumps(self, metadata).encode()
-        except TypeError as e:
+        except (TypeError, ValueError) as e:
             if not allow_pickle:
+                if isinstance(e, ValueError):
+                    raise
                 raise TypeError(
                     f"Cannot save this object as data, because {e}.\n"
                     f"To save it anyway, use `save(allow_pickle=True)`. Only `asb.load(allow_pickle=True)` can load "
@@ -410,12 +415,13 @@ def load(
     filename = Path(filename)
     contents = filename.read_bytes()
 
-    # No pickle starts with "{". (The first three bytes are a byte order mark, which some editors add.)
-    is_data = contents.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
+    is_data = contents.lstrip().startswith(b"{")  # No pickle starts like this.
 
     if is_data:
         try:
             obj, metadata = _data_format.loads(contents)
+            if verbose:
+                str(obj)  # For the message below. Fails if the file lacks attributes.
         except (
             ArithmeticError,
             AttributeError,

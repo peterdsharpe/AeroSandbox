@@ -14,9 +14,10 @@ starts with `$`:
 * `{"$function": "cosspace"}`: one of the spacing functions in `aerosandbox.numpy`.
 
 Nothing in a file can run code. Reading one looks up names in fixed lists, creates objects without
-calling their `__init__()`, and imports nothing. Keep it like that.
+calling their `__init__()`, and imports nothing that the file names. Keep it like that.
 """
 
+import importlib
 import json
 from typing import Any
 
@@ -48,14 +49,25 @@ _FUNCTIONS = {
     f.__name__: f for f in (linspace, cosspace, sinspace, logspace, geomspace)
 }
 
+# The modules with classes of AeroSandbox objects that `import aerosandbox` does not import
+_OTHER_MODULES = [
+    "aerosandbox.aerodynamics.aero_2D.IBL2",
+    "aerosandbox.aerodynamics.aero_3D.linear_potential_flow",
+    "aerosandbox.library.gust_pitch_control",
+    "aerosandbox.structures.tube_spar_bending",
+]
+
 # These analyses run a program, and the command is one of their attributes. A file with such an
 # object could name any program.
 _CLASSES_THAT_RUN_PROGRAMS = ("AVL", "MSES", "XFoil")
 
 
 def _get_classes() -> dict[str, type]:
-    """Return all imported classes of AeroSandbox objects that are part of AeroSandbox, by name."""
+    """Return all classes of AeroSandbox objects that are part of AeroSandbox, by name."""
     from aerosandbox.common import AeroSandboxObject
+
+    for module in _OTHER_MODULES:
+        importlib.import_module(module)
 
     classes = {}
 
@@ -90,7 +102,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     TypeError
         If the object contains something that is not data. The message names the attribute.
     ValueError
-        If the object contains CasADi expressions. No file format can store these.
+        If the object contains CasADi expressions, which have no value yet.
     """
     from aerosandbox.common import AeroSandboxObject
 
@@ -198,11 +210,19 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
 def _to_text(x, indent: int = 0) -> str:
     """Convert to JSON, with each list and dictionary on one line if it is short."""
+    newline = "\n" + " " * indent
     if isinstance(x, dict):
         start, end = "{}"
         items = [f"{json.dumps(k)}: {_to_text(v, indent + 1)}" for k, v in x.items()]
     elif isinstance(x, list):
         start, end = "[]"
+        if not any(isinstance(v, (dict, list)) for v in x):
+            # The same result as below, but much faster for a long list of numbers
+            line = json.dumps(x)
+            if len(line) > 88:
+                line = json.dumps(x, separators=(f",{newline} ", ": "))
+                line = start + newline + " " + line[1:-1] + newline + end
+            return line
         items = [_to_text(v, indent + 1) for v in x]
     else:
         return json.dumps(x)
@@ -210,7 +230,6 @@ def _to_text(x, indent: int = 0) -> str:
     line = start + ", ".join(items) + end
     if len(line) <= 88 and "\n" not in line:
         return line
-    newline = "\n" + " " * indent
     return start + newline + " " + f",{newline} ".join(items) + newline + end
 
 
@@ -240,10 +259,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
 
     def get_class(name) -> type:
         if name not in classes:
-            raise ValueError(
-                f"{name!r} is not a class of this version of AeroSandbox. If it is in a module that "
-                f"`import aerosandbox` does not import, import that module first"
-            )
+            raise ValueError(f"{name!r} is not a class of this version of AeroSandbox")
         return classes[name]
 
     def decode_key(key):

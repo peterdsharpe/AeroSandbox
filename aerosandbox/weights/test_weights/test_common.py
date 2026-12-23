@@ -7,14 +7,19 @@ aerosandbox/common.py; MassProperties (in this folder) is the canonical
 concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 """
 
+import ast
 import inspect
+import json
 import pickle
+import subprocess
 import sys
 import warnings
+from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox import _data_format
+import casadi as cas
 import dill
 import pytest
 
@@ -223,6 +228,70 @@ def test_save_interpolated_model(tmp_path):
     assert loaded(x) == model(x)
 
 
+def test_load_in_new_session(tmp_path):
+    """
+    An analysis that `import aerosandbox` does not import can be loaded in a new session of Python.
+    """
+    from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+    spar = TubeSparBendingStructure(
+        length=1,
+        diameter_function=0.1,
+        wall_thickness_function=0.01,
+        bending_distributed_force_function=1.0,
+        points_per_point_load=5,
+    )
+    spar.save(tmp_path / "spar.asb", verbose=False)
+    code = (
+        "import sys, aerosandbox as asb; "
+        "spar = asb.load(sys.argv[1], verbose=False); "
+        "print(type(spar).__name__, repr(spar.u.tolist()))"
+    )
+    output = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "spar.asb")],
+        cwd=Path(asb.__file__).parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert output.strip() == f"TubeSparBendingStructure {spar.u.tolist()!r}"
+
+
+def test_all_classes_can_be_loaded():
+    """
+    `_data_format._OTHER_MODULES` is complete: the source code of AeroSandbox has no other classes of
+    AeroSandbox objects.
+    """
+    package = Path(asb.__file__).parent
+    bases = {}
+    for file in package.rglob("*.py"):
+        if not file.name.startswith("test_"):
+            for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ClassDef):
+                    bases[node.name] = {
+                        ast.unparse(b).split(".")[-1] for b in node.bases
+                    }
+
+    names = {"AeroSandboxObject"}
+    while new := {k for k, v in bases.items() if v & names} - names:
+        names |= new
+    assert set(_data_format._get_classes()) == names
+
+
+def test_text_format(tmp_path):
+    """
+    Short lists are on one line, and long ones have one item per line, so that files are easy to
+    read and to compare.
+    """
+    x = {"a": [1, 2.5], "b": [["é, [", None, True]] * 9, "c": list(range(99)), "d": []}
+    text = _data_format._to_text(x)
+    assert json.loads(text) == x
+    lines = text.splitlines()
+    assert lines[1] == ' "a": [1, 2.5],'
+    assert lines[3] == '  ["\\u00e9, [", null, true],'
+    assert lines[-5:] == ["  97,", "  98", " ],", ' "d": []', "}"]
+
+
 def test_save_object_that_contains_itself(tmp_path):
     wing = asb.Wing()
     wing.xsecs = [asb.WingXSec()]
@@ -328,6 +397,7 @@ def test_load_refuses_files_that_can_run_code(tmp_path, protocol):
         '{"$object": "FittedModel", "model": {"$class": "AVL"}}',
         '{"$object": "Wing", "x": {"$dict": [[{"$class": "Popen"}, 1]]}}',
         # Damaged files
+        '{"$object": "Wing"}',
         '{"$object": "Wing", "x": {"$array": [0], "dtype": "object", "shape": [1]}}',
         '{"$object": "Wing", "x": {"$array": [0], "dtype": "float64", "shape": [2]}}',
         '{"$object": "Wing", "x": {"$scalar": "abc", "dtype": "float64"}}',
@@ -347,6 +417,7 @@ def test_load_refuses_malicious_and_damaged_data(tmp_path, text):
     file.write_text(
         f'{{"format": "AeroSandbox", "format_version": 1, "object": {text}}}'
     )
+    _data_format._get_classes()  # Imports the modules in its own fixed list
     modules = set(sys.modules)
     with pytest.raises(ValueError, match="evil.asb"):
         asb.load(file)
@@ -429,14 +500,20 @@ def test_save_what_is_not_data(tmp_path):
 
 def test_save_optimization_variables(tmp_path):
     """
-    An object with optimization variables cannot be saved, but its solution can.
+    An object with optimization variables cannot be saved as data, but its solution can.
     """
     opti = asb.Opti()
     wing = asb.Wing(xsecs=[asb.WingXSec(chord=opti.variable(init_guess=1))])
     opti.minimize((wing.xsecs[0].chord - 2) ** 2)
-    for allow_pickle in (False, True):
-        with pytest.raises(ValueError, match=r"`Wing\.xsecs\[0\]\.chord` is a CasADi"):
-            wing.save(tmp_path / "wing.asb", allow_pickle=allow_pickle)
+    with pytest.raises(ValueError, match=r"`Wing\.xsecs\[0\]\.chord` is a CasADi"):
+        wing.save(tmp_path / "wing.asb")
+
+    # CasADi has its own way to pickle them
+    with cas.global_pickle_context():
+        wing.save(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
+    with cas.global_unpickle_context():
+        symbolic = asb.load(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
+    assert isinstance(symbolic.xsecs[0].chord, cas.MX)
 
     solved = opti.solve(verbose=False)(wing)
     solved.save(tmp_path / "wing.asb", verbose=False)

@@ -268,7 +268,7 @@ Please, please report all bugs by [creating a new issue](https://github.com/pete
 
 ### Security
 
-Loading a `.asb` file with `asb.load()` is safe, even if you do not trust its author: the file holds only data (text, in JSON format), and loading it never runs code from it. The values in it can still be wrong, as in any file from others.
+Loading a `.asb` file with `asb.load()` is safe, even if you do not trust its author: the file holds only data (text, in JSON format), and loading it never runs code from it. The values in it can still be wrong, as in any file from others. If you save an object from someone else again, give `save()` a filename: by default, it uses the object's name, which can be the path of one of your files.
 
 These are **not** safe with files from people that you do not trust, because they can run any code in the file:
 
