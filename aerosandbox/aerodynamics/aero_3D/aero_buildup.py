@@ -1,5 +1,5 @@
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _float_results
+from aerosandbox.common import AeroSandboxObject, _float_results
 from aerosandbox.geometry import Airplane, Wing, Fuselage
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
@@ -153,8 +153,10 @@ class AeroBuildup(ExplicitAnalysis):
             + "\n)"
         )
 
-    @dataclass
-    class AeroComponentResults:
+    @dataclass(
+        eq=False
+    )  # Uses the `__eq__()` of AeroSandboxObject, which can compare arrays
+    class AeroComponentResults(AeroSandboxObject):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """

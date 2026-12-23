@@ -146,7 +146,7 @@ def black_box(
             raise ValueError(f"`{name}` must return numbers, but returned {x}.")
         return x.astype(float)
 
-    class Jacobian(cas.Callback):
+    class _Jacobian(cas.Callback):
         """The derivatives of a `BlackBox`, in the form that CasADi asks for."""
 
         def __init__(self, name):
@@ -225,7 +225,7 @@ def black_box(
             return jacobian is not None
 
         def get_jacobian(self, name, inames, onames, opts):
-            _callbacks.append(Jacobian(name))
+            _callbacks.append(_Jacobian(name))
             return _callbacks[-1]
 
     # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.

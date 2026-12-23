@@ -1,5 +1,5 @@
 from aerosandbox._optional_packages import optional_package
-from aerosandbox import ExplicitAnalysis
+from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -185,8 +185,10 @@ class LiftingLine(ExplicitAnalysis):
             + "\n)"
         )
 
-    @dataclass
-    class AeroComponentResults:
+    @dataclass(
+        eq=False
+    )  # Uses the `__eq__()` of AeroSandboxObject, which can compare arrays
+    class AeroComponentResults(AeroSandboxObject):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
