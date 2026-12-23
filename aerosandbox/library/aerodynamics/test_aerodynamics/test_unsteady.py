@@ -264,13 +264,15 @@ def test_calculate_reduced_time_accepts_numpy_scalars():
         assert calculate_reduced_time(time, velocity, 1.0) == pytest.approx(6 * time)
 
 
-def test_short_gust_after_a_long_time():
+@pytest.mark.parametrize("duration", [0.3, 3.0])
+def test_short_gust_after_a_long_time(duration):
     """
     A gust that is short in comparison to the time before it, against the superposition of its
-    two edges. The integral used to step over such a gust, and lose up to 9% of the peak.
+    two edges. The integral used to step over such a gust, and lose up to 9% of the peak of the
+    longer one, and all of the shorter one.
     """
     reduced_time = np.linspace(95, 300, 42)
-    start, end, velocity_ratio = 100.0, 103.0, 0.1
+    start, end, velocity_ratio = 103.3, 103.3 + duration, 0.1
     cl = calculate_lift_due_to_transverse_gust(
         reduced_time,
         gust_velocity_profile=lambda s: 1.0 if start <= s <= end else 0.0,

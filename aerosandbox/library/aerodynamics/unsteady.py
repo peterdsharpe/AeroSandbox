@@ -177,11 +177,11 @@ def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> f
     """
     Integrate `integrand(sigma, s)` over sigma, from 0 to s.
 
-    Breaks up the integral every 10 semichords. Otherwise, `quad` can step over a short gust or
-    maneuver without noticing it. With these breaks, its first pass has points at most 0.75
+    Breaks up the integral every 2 semichords. Otherwise, `quad` can step over a short gust or
+    maneuver without noticing it. With these breaks, its first pass has points at most 0.15
     semichords apart.
     """
-    breaks = np.arange(10, s, 10)
+    breaks = np.arange(2, s, 2)
     return quad(
         integrand,
         0,
