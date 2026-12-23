@@ -76,5 +76,12 @@ def test_tropopause_altitude_vectorized():
     assert np.all(trop_alts < 20e3)
 
 
+def test_wind_speed_world_95_below_the_data():
+    """The data start at 9,126 m. Below that, the result used to be NaN, without a warning."""
+    for altitude in [0, 9000.0, np.array([5000.0, 12000.0])]:
+        with pytest.raises(ValueError, match="9126 m"):
+            winds.wind_speed_world_95(altitude, latitude=40, day_of_year=100)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

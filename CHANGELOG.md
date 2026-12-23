@@ -53,6 +53,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - New optional inputs for the weight models; the defaults keep the earlier results: `thickness_to_chord` for Raymer's wings and tails, `gear_load_factor` for his landing gears, `design_mass_TOGW` and `K_h` for the general aviation `mass_hydraulics` (which returns almost nothing without them), and `k_e` for Torenbeek's `mass_wing`.
 - `mass_motor_electric` has a new method `"ndarc"`, which sizes a motor by its torque, after NASA's NDARC. Use it if the speed of the motor is a design choice: the default method only looks at the power, and so makes slow, large motors many times too light. The methods `"hobbyking"` and `"burton"` now warn if you give them a `kv_rpm_volt` or a `voltage`, which they ignore.
 - New function `motor_electric_constants`, which estimates the resistance and the no-load current of a motor from its kv and its maximum torque, for use with `motor_electric_performance`.
+- `field_length_analysis_torenbeek` now accepts arrays of designs of which some cannot climb: their results are NaN. It raises an error only if none can climb. This function and `field_length_analysis` also accept arrays of `n_engines`.
+- `wind_speed_world_95` now raises an error for altitudes below 9,126 m, where its data start. It returned NaN there without a warning, and still does if the altitude is an optimization variable.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

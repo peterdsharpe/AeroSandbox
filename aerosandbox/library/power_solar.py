@@ -283,13 +283,11 @@ def airmass(
     )
 
     return np.where(
-        solar_elevation_angle >= 0,
-        airmass_upwards,
-        np.where(
-            sun_is_visible,
-            airmass_downwards,
-            1e100,  # Essentially, infinity.
-        ),
+        solar_elevation_angle >= 0, airmass_upwards, airmass_downwards
+    ) + np.where(
+        sun_is_visible,
+        0,
+        1e100,  # Essentially, infinity.
     )
 
 

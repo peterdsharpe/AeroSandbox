@@ -148,12 +148,17 @@ def wind_speed_world_95(altitude, latitude, day_of_year):
     """
     Compute the 95th-percentile wind speed as a function of altitude, latitude, and day of year.
 
+    The data start at an altitude of 9,126 m. Below that, this raises a ValueError. If the altitude
+    is an optimization variable, the result there is NaN instead, so give the variable a lower bound
+    of 9,126 m or more. For lower altitudes over the United States, see
+    `wind_speed_conus_summer_99()`.
+
     Parameters
     ----------
     altitude
-        Altitude, in meters
+        Altitude, in meters. From 9,126 to 47,229 m; above that, the result is NaN.
     latitude
-        Latitude, in degrees north
+        Latitude, in degrees north. From -89 to 86 degrees; outside of that, the result is NaN.
     day_of_year
         Day of year (Julian day), in range 0 to 365
 
@@ -161,6 +166,16 @@ def wind_speed_world_95(altitude, latitude, day_of_year):
     -------
     The 95th-percentile wind speed, in meters per second.
     """
+
+    lowest_altitude = altitudes_world[0]
+    if not np.is_casadi_type(altitude, recursive=False) and np.any(
+        np.array(altitude) < lowest_altitude
+    ):
+        raise ValueError(
+            f"The wind data start at an altitude of {lowest_altitude:.0f} m; got a lowest "
+            f"`altitude` of {np.min(np.array(altitude)):.0f} m. Over the United States, "
+            "`wind_speed_conus_summer_99()` covers lower altitudes."
+        )
 
     return winds_95_world_model(
         {"altitude": altitude, "latitude": latitude, "day of year": day_of_year}
