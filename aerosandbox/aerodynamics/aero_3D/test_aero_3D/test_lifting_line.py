@@ -336,6 +336,7 @@ def test_geometry_as_optimization_variable():
     ).run()["CL"]
     assert CL == pytest.approx(0.3, abs=1e-4)
 
+
 def test_stability_derivatives_do_not_change_the_operating_point():
     """
     The steps for the finite differences used to be added in place. If alpha was a NumPy array, this
@@ -350,6 +351,99 @@ def test_stability_derivatives_do_not_change_the_operating_point():
     assert alpha == 3.0
     assert aero["CLa"] > 4
     assert aero["CLb"] == pytest.approx(0, abs=1e-3)
+
+
+@pytest.mark.parametrize("alpha", [9, 13, 15])
+def test_lifting_line_near_stall_matches_nonlinear_lifting_line(alpha):
+    """`LiftingLine` should solve the same equations as `NonlinearLiftingLine`, also near stall."""
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[0, y, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")
+                    )
+                    for y in (0, 1)
+                ],
+            )
+        ]
+    )
+    op_point = asb.OperatingPoint(velocity=12, alpha=alpha)
+
+    CL = asb.LiftingLine(
+        airplane=airplane, op_point=op_point, model_size="large", spanwise_resolution=5
+    ).run()["CL"]
+    CL_nonlinear = asb.NonlinearLiftingLine(
+        airplane=airplane, op_point=op_point, spanwise_resolution=5
+    ).run()["CL"]
+    assert CL == pytest.approx(CL_nonlinear, rel=0.015)
+
+
+def test_lifting_line_near_stall_against_a_wind_tunnel():
+    """
+    Compares with the lift of wing 2.5-8-44,16 in Neely, Bollech, Westrick & Graham, "Experimental
+    and Calculated Characteristics of Several NACA 44-Series Wings with Aspect Ratios of 8, 10, and
+    12 and Taper Ratios of 2.5 and 3.5", NACA TN 1270, 1947, Table I and Figure 16(a).
+
+    The lift is within 9% up to the last angle in the figure, which is close to stall.
+    """
+    span, area, mean_aerodynamic_chord = 4.572, 2.6007, 0.6066  # 15 ft, etc.
+    root_chord = area / span / 0.7
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[-0.25 * chord, y, 0],
+                chord=chord,
+                twist=twist,
+                airfoil=asb.Airfoil(airfoil_name),
+            )
+            for y, chord, twist, airfoil_name in [
+                (0, root_chord, 0, "naca4416"),
+                (span / 2, 0.4 * root_chord, -4.5, "naca4412"),
+            ]
+        ],
+    )
+
+    velocity = 58  # The tunnel was pressurized, and the Mach number was at most 0.17.
+    atmosphere = asb.Atmosphere()
+    atmosphere.kinematic_viscosity = lambda: velocity * mean_aerodynamic_chord / 5.75e6
+
+    for alpha, CL in [(6.7, 0.77), (11.0, 1.11), (15.2, 1.41), (18.4, 1.58)]:
+        aero = asb.LiftingLine(
+            airplane=asb.Airplane(wings=[wing], s_ref=area),
+            op_point=asb.OperatingPoint(
+                atmosphere=atmosphere, velocity=velocity, alpha=alpha
+            ),
+            spanwise_resolution=10,
+        ).run()
+        assert aero["CL"] == pytest.approx(CL, rel=0.09)
+
+
+def test_lifting_line_warns_if_it_did_not_converge():
+    """Far past stall, on a fine mesh, the equations of lifting-line theory may have no solution."""
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[y / 4, y, 0],
+                        chord=chord,
+                        airfoil=asb.Airfoil("naca4412"),
+                    )
+                    for y, chord in [(0, 1.5), (4, 0.6)]
+                ],
+            )
+        ]
+    )
+    with pytest.warns(UserWarning, match="did not converge"):
+        asb.LiftingLine(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=50, alpha=30),
+            spanwise_resolution=15,
+        ).run()
 
 
 if __name__ == "__main__":

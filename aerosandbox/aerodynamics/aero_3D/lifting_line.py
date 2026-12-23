@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
+import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
 from aerosandbox.numpy.typing import Vectorizable
@@ -47,7 +48,11 @@ class LiftingLine(ExplicitAnalysis):
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
-    Nonlinear, and includes viscous effects based on 2D data.
+    Nonlinear, and includes viscous effects based on 2D data: each wing section has the lift, drag
+    and moment of its airfoil at its own angle of attack, which includes the downwash of all wings.
+
+    The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
+    high, most of all for thick airfoils. Past stall, the results are rough estimates.
 
     Examples
     --------
@@ -858,13 +863,32 @@ class LiftingLine(ExplicitAnalysis):
             / areas
         )  # From the Kutta-Joukowski theorem
 
-        # Take the lift slope of each section from thin-airfoil theory.
-        CLas = 2 * np.pi * np.radians(1)
+        # Solve for the vortex strengths that give each section the lift coefficient of its airfoil
+        # at its own angle of attack, with Newton's method. A fixed number of steps keeps the results
+        # smooth, for optimization.
+        def get_vortex_strengths(CLs, CLas, alphas_induced):
+            """Solve the equations, linearized about the given lift coefficients and slopes."""
+            return np.linalg.solve(
+                np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix,
+                CLs - CLas * alphas_induced,
+            )
 
-        vortex_strengths = np.linalg.solve(
-            np.diag(CL_per_vortex_strength) - CLas * alpha_influence_matrix,
-            get_section_aerodynamics(alpha_geometrics)["CL"],
+        # Start with the slope of thin-airfoil theory.
+        vortex_strengths = get_vortex_strengths(
+            CLs=get_section_aerodynamics(alpha_geometrics)["CL"],
+            CLas=2 * np.pi * np.radians(1) * np.ones(self.n_panels),
+            alphas_induced=np.zeros(self.n_panels),
         )
+        for _ in range(4):
+            alphas_induced = alpha_influence_matrix @ vortex_strengths
+            alphas = alpha_geometrics + alphas_induced
+            CLs = get_section_aerodynamics(alphas)["CL"]
+            CLas = (get_section_aerodynamics(alphas + 0.1)["CL"] - CLs) / 0.1
+            vortex_strengths = get_vortex_strengths(
+                CLs=CLs,
+                CLas=np.maximum(CLas, 0),
+                alphas_induced=alphas_induced,
+            )
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
@@ -873,6 +897,18 @@ class LiftingLine(ExplicitAnalysis):
         )
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
+
+        if not np.is_casadi_type(vortex_strengths):
+            CL_error = np.max(
+                np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"])
+            )
+            if CL_error > 0.02:
+                warnings.warn(
+                    f"LiftingLine did not converge: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
+                    "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
+                    "Treat these results as rough estimates.",
+                    stacklevel=2,
+                )
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
