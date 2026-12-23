@@ -272,7 +272,7 @@ class Opti(cas.Opti):
         self._constraint_roles = {}  # ... what it does for a variable, such as "lower bound"
         # ... size of a change by 1, in units of that variable (or of its logarithm, if it is in `_log_bounds`)
         self._constraint_units = {}
-        self._log_bounds = set()
+        self._log_bounds = {}  # ... the bound itself, for bounds of log-transformed variables
 
         # Was the objective given to `maximize()`, rather than `minimize()`?
         self._maximize = False
@@ -581,23 +581,27 @@ class Opti(cas.Opti):
             pass
 
         # Apply bounds
-        def add_bound(constraint, role: str) -> None:
+        def add_bound(constraint, role: str, bound) -> None:
             first_index = self._constraint_index_counter
             self.subject_to(constraint, _stacklevel=_stacklevel + 2)
             if first_index in self._constraint_declarations:
                 self._constraint_roles[first_index] = role
                 if log_transform and not freeze:
                     self._constraint_units[first_index] = log_scale
-                    self._log_bounds.add(first_index)
+                    self._log_bounds[first_index] = bound
                 else:
                     self._constraint_units[first_index] = scale
 
         if not (freeze and self.ignore_violated_parametric_constraints):
             if (not log_transform) or (freeze):
                 if lower_bound is not None:
-                    add_bound(var / scale >= lower_bound / scale, "lower bound")
+                    add_bound(
+                        var / scale >= lower_bound / scale, "lower bound", lower_bound
+                    )
                 if upper_bound is not None:
-                    add_bound(var / scale <= upper_bound / scale, "upper bound")
+                    add_bound(
+                        var / scale <= upper_bound / scale, "upper bound", upper_bound
+                    )
             else:
                 if lower_bound is not None:
                     if not np.is_casadi_type(lower_bound, recursive=False) and np.any(
@@ -612,6 +616,7 @@ class Opti(cas.Opti):
                     add_bound(
                         log_var / log_scale >= np.log(lower_bound) / log_scale,
                         "lower bound",
+                        lower_bound,
                     )
                 if upper_bound is not None:
                     if not np.is_casadi_type(upper_bound, recursive=False) and np.any(
@@ -626,6 +631,7 @@ class Opti(cas.Opti):
                     add_bound(
                         log_var / log_scale <= np.log(upper_bound) / log_scale,
                         "upper bound",
+                        upper_bound,
                     )
 
         return var
@@ -1647,28 +1653,25 @@ class Opti(cas.Opti):
         )
 
         # If the limit is an expression, its size has changed since the initial guess.
-        limits = self._get_constraint_limits(
-            problem, functools.partial(evaluate, x=solution["x"][: self.nx])
-        )
-        # The solver leaves tiny changes, compared with the largest one, where two ways to change are almost as good.
-        min_change = max([tolerance, *(1e-3 * change_of_constraint)])
+        evaluate_solution = functools.partial(evaluate, x=solution["x"][: self.nx])
+        limits = self._get_constraint_limits(problem, evaluate_solution)
         changes = []
         for start, change in zip(starts, change_of_constraint):
-            if change > min_change:
+            if change > tolerance:
                 elements = np.arange(
                     start, start + self._constraint_declarations[start][3]
                 )
                 unit = self._constraint_units.get(start, 1) * np.ones(len(elements))
                 absolute = change * sizes[elements] * unit
-                if (
-                    start in self._log_bounds
-                ):  # Convert it from a shift of the logarithm.
+                if start in self._log_bounds:
+                    # Convert it from a shift of the logarithm.
                     if self._constraint_roles[start] == "lower bound":
                         relative = 1 - np.exp(-absolute)
-                        absolute = relative * np.exp((lbg * sizes)[elements] * unit)
                     else:
                         relative = np.exp(absolute) - 1
-                        absolute = relative * np.exp((ubg * sizes)[elements] * unit)
+                    absolute = relative * evaluate_solution(
+                        cas.MX(self._log_bounds[start])
+                    )
                 else:
                     relative = absolute / (limits[elements] * unit)
 

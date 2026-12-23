@@ -95,13 +95,14 @@ def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
     assert get_change(1, lower_bound=10) == pytest.approx((0.9, 9), rel=1e-5)
     assert get_change(3, upper_bound=1) == pytest.approx((2, 2), rel=1e-5)
 
-    # Relaxing the other constraint is almost as good here if log-transformed, but should not be listed.
+    # Relaxing the other constraint is almost as good here if log-transformed, so a tiny change of it can be listed, too.
     opti = asb.Opti()
     x = opti.variable(
         init_guess=5, scale=scale, log_transform=log_transform, lower_bound=10
     )
     opti.subject_to(x <= 1)
-    (change,) = opti.explain_infeasibility()["changes"]
+    changes = opti.explain_infeasibility()["changes"]
+    change = max(changes, key=lambda change: change["absolute"])
     assert change["relative"] == pytest.approx(0.9, rel=1e-3)
     assert change["absolute"] == pytest.approx(9, rel=1e-3)
 
@@ -117,6 +118,37 @@ def test_explain_infeasibility_changes_of_bounds(log_transform, scale):
     (change,) = opti.explain_infeasibility()["changes"]
     assert change["relative"] == pytest.approx(2, rel=1e-5)
     assert change["absolute"] == pytest.approx(2, rel=1e-5)
+
+
+def test_explain_infeasibility_of_bounds_that_are_variables():
+    for bound, tip_chord, root_chord in (
+        ("lower_bound", 10, 4),
+        ("upper_bound", 4, 10),
+    ):
+        opti = asb.Opti()
+        tip = opti.variable(init_guess=5)
+        root = opti.variable(init_guess=5, log_transform=True, **{bound: tip})
+        opti.subject_to([tip == tip_chord, root == root_chord])
+        (change,) = opti.explain_infeasibility()["changes"]
+        assert change["relative"] == pytest.approx(6 / tip_chord, rel=1e-4)
+        assert change["absolute"] == pytest.approx(6, rel=1e-4)
+
+
+def test_explain_infeasibility_of_two_independent_conflicts():
+    """All changes that are needed must be listed, also if one is in newtons, and the other is a fraction."""
+    opti = asb.Opti()
+    thrust, drag, span = (opti.variable(init_guess=10) for _ in range(3))
+    opti.subject_to([drag == 3000, thrust == 1000, thrust - drag >= 0])
+    opti.subject_to([span <= 12, span == 15])
+    report = opti.explain_infeasibility()
+
+    changes = {
+        c["constraint"].split("` (")[0]: c["absolute"] for c in report["changes"]
+    }
+    assert changes == {
+        "`thrust - drag >= 0": pytest.approx(2000, rel=1e-4),
+        "`span <= 12": pytest.approx(3, rel=1e-4),
+    }
 
 
 def test_explain_infeasibility_changes_of_zero_limits():
