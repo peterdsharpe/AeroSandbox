@@ -413,6 +413,7 @@ MATRIX_AND_ROW_CASES = {
     },
     "where": lambda np, x, y: np.where(onp.arange(y.shape[-1]) % 2 == 0, x, y),
     "clip": lambda np, x, y: np.clip(x, y, y + 0.1),
+    "clip, only one limit is an array": lambda np, x, y: np.clip(x, 0.2, y),
     "centered_mod": lambda np, x, y: np.centered_mod(9 * x, y),
     "softmax": lambda np, x, y: np.softmax(x, y),
     "softmax_scalefree": lambda np, x, y: np.softmax_scalefree(x, y),

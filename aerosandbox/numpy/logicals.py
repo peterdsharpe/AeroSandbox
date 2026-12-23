@@ -48,13 +48,14 @@ def clip(
         return _onp.clip(x, min, max)
 
     else:
+        x, *limits = _broadcast_casadi(
+            x, *[limit for limit in (min, max) if limit is not None]
+        )
         # Each comparison is False if `x` is NaN, so that a NaN stays a NaN.
         if min is not None:
-            x, min = _broadcast_casadi(x, min)
-            x = where(x < min, min, x)
+            x = where(x < limits[0], limits[0], x)
         if max is not None:
-            x, max = _broadcast_casadi(x, max)
-            x = where(x > max, max, x)
+            x = where(x > limits[-1], limits[-1], x)
         return x
 
 
