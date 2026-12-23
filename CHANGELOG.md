@@ -42,6 +42,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - New `print(opti.check())`: looks for mistakes in a model without solving it, and names the lines of code. It finds NaN and infinite values and derivatives (as in [#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)), variables without any effect, and sets of equations with more equations than variables. When `opti.solve()` fails, its error now points to this.
 
+- New `opti.solve_multistart()`: solves from several initial guesses, and returns the distinct local optima, with the best one first.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----

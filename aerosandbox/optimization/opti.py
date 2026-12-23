@@ -120,8 +120,8 @@ def _describe_declaration(
     return description, f"{filename.name}:{lineno}"
 
 
-def _count(n: int, noun: str) -> str:
-    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+def _count(n: int, noun: str, plural: str | None = None) -> str:
+    return f"{n} {noun if n == 1 else plural or noun + 's'}"
 
 
 def _describe_elements(
@@ -254,6 +254,7 @@ class Opti(cas.Opti):
         )  # first index in super().g : (filename, lineno, code_context, n_cons)
         self._variable_index_counter = 0
         self._constraint_index_counter = 0
+        self._log_scales = {}  # first index in super().x : scale of the logarithm of a log-transformed variable
         self._constraint_list_indices = {}  # first index in super().g : index in the list given to `subject_to()`
         self._log_bound_sizes = {}  # first index in super().g : size of a constraint that bounds a log-transformed variable
         self._parameter_declarations = []  # (filename, lineno, code_context, name), one per parameter
@@ -532,6 +533,7 @@ class Opti(cas.Opti):
                 self.set_initial(var, init_guess)
             else:
                 log_scale = scale / init_guess
+                self._log_scales[self._variable_index_counter] = log_scale
                 log_var = log_scale * super().variable(n_vars)
                 var = np.exp(log_var)
                 self.set_initial(log_var, np.log(init_guess))
@@ -1258,6 +1260,127 @@ class Opti(cas.Opti):
 
         else:
             return sols
+
+    def solve_multistart(
+        self,
+        n_starts: int = 20,
+        spread: float = 0.5,
+        seed: int = 0,
+        verbose: bool = True,
+        solve_kwargs: dict | None = None,
+    ) -> list["OptiSol"]:
+        """
+        Solve the optimization problem from several initial guesses, and return the distinct local optima.
+
+        IPOPT is a local optimizer: if a problem has several local optima, which one it finds
+        depends on the initial guess. If this method finds only one optimum, that is a good
+        sign, but not a proof that there is no better one.
+
+        Parameters
+        ----------
+        n_starts : int
+            The number of solves. The first one starts from your initial guesses.
+        spread : float
+            How far to move the initial guesses: each variable is shifted by a random amount of
+            up to this many times its `scale` in either direction, which by default is the size
+            of its initial guess. For example, 0.5 makes a guess of 10 vary from 5 to 15.
+            Log-transformed variables are multiplied by a factor of up to exp(spread) instead.
+            All elements of a vector variable are shifted together, so that the initial guess
+            of a trajectory stays smooth.
+        seed : int
+            The seed of the random numbers (which are a Latin hypercube). With the same seed,
+            you get the same initial guesses.
+        verbose : bool
+            If True, prints a summary of the optima found.
+        solve_kwargs : dict | None
+            A dictionary of keyword arguments to pass through to each underlying
+            `Opti.solve()` call. (Defaults to `dict(verbose=False, max_iter=200)`; any
+            options you provide are merged on top of these.)
+
+        Returns
+        -------
+        list[OptiSol]
+            The distinct local optima, with the best one first. Solves that fail are left out;
+            if all of them fail, this raises a RuntimeError.
+
+            Afterwards, the initial guesses are as they were before. The solutions are not
+            saved to the cache file.
+
+        Examples
+        --------
+        >>> opti = asb.Opti()
+        >>> x = opti.variable(init_guess=1)
+        >>> opti.minimize((x ** 2 - 4) ** 2 + x)
+        >>> sols = opti.solve_multistart(spread=3)
+        >>> sols[0](x)  # -2.03, the best optimum
+        >>> sols[1](x)  # 1.97, another local optimum
+        """
+        from scipy.stats import qmc
+
+        solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
+
+        ### Find out how much to shift each element of `opti.x`.
+        problem = self.advanced.baked_copy()
+        symbols = problem.active_symvar(cas.OPTI_VAR)
+        shift_sizes = []
+        for symbol in symbols:
+            first_index = self._variable_declarations.keys()[problem.get_meta(symbol).i]
+            shift_sizes.append(
+                spread / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
+            )
+        variable_of_element = np.repeat(
+            np.arange(len(symbols)), [symbol.numel() for symbol in symbols]
+        )
+        samples = 2 * qmc.LatinHypercube(d=len(symbols), seed=seed).random(n_starts) - 1
+        samples[0, :] = 0
+        shifts = samples[:, variable_of_element] * np.concatenate(shift_sizes)
+
+        ### Solve
+        x = cas.densify(self.x)
+        initial_x = np.atleast_1d(self.debug.value(x, self.initial()))
+        save_to_cache_on_solve = self.save_to_cache_on_solve
+        self.save_to_cache_on_solve = False
+
+        sols = []
+        try:
+            for shift in shifts:
+                self.set_initial(self.x, initial_x + shift)
+                try:
+                    sol = self.solve(**solve_kwargs)
+                except RuntimeError as e:
+                    error = e
+                    continue
+                if sol.stats()["success"]:
+                    sols.append(sol)
+        finally:
+            self.set_initial(self.x, initial_x)
+            self.save_to_cache_on_solve = save_to_cache_on_solve
+
+        if len(sols) == 0:
+            raise RuntimeError(
+                f"The solve failed from each of the {n_starts} initial guesses."
+            ) from error
+
+        ### Merge the solutions that agree, starting with the best one.
+        sols.sort(key=lambda sol: sol._sol.value(self.f))
+        optima = []  # Elements are [solution, value of x, number of starts that lead here]
+        for sol in sols:
+            x_value = np.atleast_1d(sol._sol.value(x))
+            for optimum in optima:
+                if np.allclose(x_value, optimum[1], rtol=1e-3, atol=1e-3):
+                    optimum[2] += 1
+                    break
+            else:
+                optima.append([sol, x_value, 1])
+
+        if verbose:
+            print(
+                f"{len(sols)} of {n_starts} solves converged, to {_count(len(optima), 'local optimum', 'local optima')}:"
+            )
+            for sol, _, n in optima:
+                print(f"  Objective: {sol._objective:.6g} ({_count(n, 'start')})")
+
+        return [sol for sol, _, _ in optima]
 
     ### Debugging Methods
     def _describe_variables(self, indices: Sequence[int]) -> list[str]:
