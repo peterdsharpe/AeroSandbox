@@ -9,6 +9,9 @@ scipy.integrate.
 import aerosandbox.numpy as np
 import casadi as _cas
 import numpy as _onp
+from aerosandbox.numpy.array import _to_casadi
+from aerosandbox.numpy.determine_type import _casadi_axis
+from aerosandbox.numpy.typing import Array, ArrayLike
 from typing import Callable, Literal, Sequence
 from scipy import integrate as _scipy_integrate
 
@@ -117,7 +120,8 @@ def quad(
             x0=0,
             p=_cas.vertcat(*parameters),
         )
-        tol = 1e-8
+        # The tolerances above are for each step; the total error can be several times larger.
+        tol = 10 * (1e-8 + 1e-6 * _cas.fabs(res["xf"]))
 
         if full_output:
             return res["xf"], tol, res
@@ -132,6 +136,64 @@ def quad(
             full_output=full_output,
             **kwargs,
         )
+
+
+def _trapezoid_pieces(y, x, dx, axis: int):
+    """Integrate each interval of a CasADi array `y`, for `trapezoid`.
+
+    Returns the integrals, where the intervals are always along axis 0, and the axis of
+    `y` that they come from.
+    """
+    y = _to_casadi(y)
+    axis = _casadi_axis(y.shape, axis)
+    if x is not None:
+        x = _to_casadi(x)
+        if axis == 1 and x.shape == y.shape:
+            x = x.T
+        dx = np.diff(x, axis=0)
+    if axis == 1:
+        y = y.T
+    if x is not None and x.shape[1] != y.shape[1]:
+        dx = _cas.repmat(dx, 1, y.shape[1])
+
+    return dx * (y[1:, :] + y[:-1, :]) / 2, axis
+
+
+def trapezoid(
+    y: ArrayLike,
+    x: ArrayLike | None = None,
+    dx: float = 1.0,
+    axis: int = -1,
+) -> Array:
+    """Integrate a sampled function with the trapezoidal rule.
+
+    Parameters
+    ----------
+    y : ArrayLike
+        The function values, 1D or 2D.
+    x : ArrayLike, optional
+        The coordinates of the samples, either 1D or with the same shape as ``y``. If
+        not given, the samples are ``dx`` apart.
+    dx : float, optional
+        The spacing of the samples, if ``x`` is not given. Default is 1.0.
+    axis : int, optional
+        The axis along which to integrate. Default is -1, the last axis.
+
+    Returns
+    -------
+    Array
+        The integral of ``y`` over ``x``.
+
+    See Also
+    --------
+    scipy.integrate.trapezoid : The underlying NumPy implementation.
+    integrate_discrete_intervals : The integral over each interval, by several methods.
+    """
+    if not np.is_casadi_type([y, x, dx]):
+        return _scipy_integrate.trapezoid(y, x=x, dx=dx, axis=axis)
+
+    pieces, _ = _trapezoid_pieces(y, x, dx, axis)
+    return np.sum(pieces, axis=0)
 
 
 def solve_ivp(
@@ -206,8 +268,9 @@ def solve_ivp(
         [CasADi backend only] If ``fun`` is a CasADi expression (not a Callable),
         you must specify which variable represents time.
     y_variables : casadi.MX | tuple[casadi.MX], optional
-        [CasADi backend only] The state variables. If None, inferred automatically
-        as all variables in ``fun`` except ``t_variable``.
+        [CasADi backend only] The state variables, in the same order as ``y0``. Can
+        be left out if ``fun`` contains only one variable besides ``t_variable``.
+        All other variables in ``fun`` are parameters.
     **options
         Additional options to pass to the solver.
 
@@ -255,7 +318,7 @@ def solve_ivp(
             # before calling fun, so e.g. a plain-list y0 must work here) and
             # with `args`, if given.
             f = np.array(fun(t_span[0], np.array(y0), *(args or ())))
-            if np.is_casadi_type(f):
+            if np.is_casadi_type([f, t_span, y0]):
                 backend = "casadi_func"
             else:
                 try:
@@ -291,9 +354,17 @@ def solve_ivp(
 
         # Determine y_variables by selecting all variables that are not t_variable
         if y_variables is None:
-            y_variables = np.array(
-                [var for var in all_vars if not _cas.is_equal(var, t_variable)]
-            )
+            y_variables = [
+                var for var in all_vars if not _cas.is_equal(var, t_variable)
+            ]
+            if len(y_variables) != 1:
+                raise ValueError(
+                    f"Can't tell which variables are states, and in which order: `fun` contains {y_variables} "
+                    f"besides `t_variable`.\n"
+                    f"Pass `y_variables` in the same order as `y0`, e.g. `y_variables=np.array([x, v])`."
+                )
+        if not np.is_casadi_type(y_variables, recursive=False):
+            y_variables = _cas.vertcat(*y_variables)
 
     if backend == "numpy_func":
         return _scipy_integrate.solve_ivp(
@@ -486,7 +557,7 @@ if __name__ == "__main__":
         t_eval=t_eval,
         y0=[10, 5],
         t_variable=t,
-        # y_variables=[m, n],
+        y_variables=[m, n],
     )
 
     plt.plot(

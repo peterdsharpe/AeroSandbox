@@ -52,5 +52,15 @@ def test_general_3D_shorthands():
     assert pytest.approx(rotz) == np.rotation_matrix_3D(1, "z")
 
 
+@pytest.mark.parametrize("axis", ["x", "y", "z", np.array([1, 2, 3])])
+def test_rotation_matrix_3D_vectorized(axis):
+    """An array of angles used to work for a vector axis, but not for a named one."""
+    angles = np.array([0.1, 0.2])
+    result = np.rotation_matrix_3D(angles, axis)
+    assert result.shape == (3, 3, 2)
+    for i, angle in enumerate(angles):
+        assert result[:, :, i] == pytest.approx(np.rotation_matrix_3D(angle, axis))
+
+
 if __name__ == "__main__":
     pytest.main()

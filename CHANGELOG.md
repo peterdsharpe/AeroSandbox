@@ -36,6 +36,21 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
 - **Changes numeric output:** `np.interp` with CasADi types now matches NumPy: outside the table it holds the first and last values, as documented. It used to extrapolate, so an optimizer could find values that the table does not have. With `period=`, the last data point now connects to the first one. A vector of symbolic `x`, and an `np.float64` `x` with a symbolic `fp`, no longer raise errors.
+- **Changes numeric output:** more functions in `aerosandbox.numpy` now give the same results for CasADi types (such as optimization variables) as for NumPy arrays:
+  - `np.array([a, b])` makes each CasADi vector a row, so that `np.sum([a, b], axis=0)` and similar calls work. It used to join the vectors end to end; use `np.concatenate` for that.
+  - `np.dot` and `np.linalg.inner` with a matrix give the matrix product, instead of one number.
+  - `np.diff` of a matrix works along the last axis, instead of the first one, and accepts `axis`.
+  - `np.remainder` has the sign of the divisor, like `np.mod`. (The operator `%` belongs to CasADi, and still doesn't.)
+  - `np.all` and `np.any` work for numbers other than 0 and 1.
+  - `np.interpn` and `InterpolatedModel` with `method="linear"` and `fill_value=None` extrapolate, as documented, instead of holding the value at the edge.
+  - `np.roll`, `np.linalg.norm`, and others with `axis=-1` treat a CasADi vector as 1D.
+  - `np.linspace` and `np.logspace` between vectors give one row for each step.
+  - `np.clip`, `np.maximum`, and `np.minimum` keep a NaN, instead of hiding it.
+- **Changes numeric output:** `np.softmax_scalefree` and `np.softmin_scalefree` of arrays set the softness for each element by itself, not by the size of the whole array. Results for scalars are the same.
+- `np.integrate.solve_ivp` with a CasADi expression now asks for `y_variables` if there is more than one state. It used to guess their order, often wrongly.
+- `np.integrate_discrete_intervals(method="cubic")` works for two points, where it returned an empty array. `np.integrate_discrete_squared_curvature` raises an error for fewer than three points, instead of returning an empty array.
+- For NumPy inputs, functions in `aerosandbox.numpy` now accept all arguments that NumPy accepts, like `np.sum(x, keepdims=True)`, `np.any(x, axis=1)`, and `np.linspace(0, 1, 10, endpoint=False)`.
+- These no longer fail for CasADi types: `np.add`, `np.multiply`, and `np.hypot` with a 1D NumPy array; `np.prod` in an optimization where an element is 0; `np.linalg.det` in an optimization; `np.gradient` of a matrix; `np.geomspace`; `np.outer`; `np.trapezoid`; `np.cosspace` and `np.sinspace` between vectors; `axis=-1` in many functions; and `solve_ivp` with a free final time.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

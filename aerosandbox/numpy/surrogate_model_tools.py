@@ -140,7 +140,8 @@ def softmax_scalefree(
     """Compute scale-free soft maximum of two or more arrays.
 
     Like ``softmax``, but the softness is automatically scaled based on
-    the norm of the input arguments, making it scale-invariant.
+    the norm of the input arguments (element by element), making it
+    scale-invariant.
 
     Parameters
     ----------
@@ -173,7 +174,10 @@ def softmax_scalefree(
     if relative_hardness is not None:
         relative_softness = 1 / relative_hardness
 
-    return softmax(*args, softness=relative_softness * _np.linalg.norm(_np.array(args)))
+    # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
+    norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-200) ** 0.5
+
+    return softmax(*args, softness=relative_softness * norm)
 
 
 def softmin_scalefree(
@@ -184,7 +188,8 @@ def softmin_scalefree(
     """Compute scale-free soft minimum of two or more arrays.
 
     Like ``softmin``, but the softness is automatically scaled based on
-    the norm of the input arguments, making it scale-invariant.
+    the norm of the input arguments (element by element), making it
+    scale-invariant.
 
     Parameters
     ----------
@@ -330,7 +335,7 @@ def swish(
     A smooth approximation of the ReLU function, applied element-wise to an
     array ``x``::
 
-        Swish(x) = x / (1 + exp(-beta * x)) = x * logistic(x) = x * (0.5 + 0.5 * tanh(x/2))
+        Swish(x) = x / (1 + exp(-beta * x)) = x * logistic(beta * x) = x * (0.5 + 0.5 * tanh(beta*x/2))
 
     Often used as an activation function in neural networks.
 
@@ -347,7 +352,8 @@ def swish(
     float | ndarray
         The value of the swish function.
     """
-    return x / (1 + _np.exp(-beta * x))
+    # The form with exp() overflows for large negative inputs, which breaks the gradient.
+    return x * (0.5 + 0.5 * _np.tanh(beta * x / 2))
 
 
 def blend(

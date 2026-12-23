@@ -18,10 +18,9 @@ def test_np_integrate_is_the_aerosandbox_submodule():
 def test_np_integrate_falls_back_to_scipy_names():
     """Names not defined by the AeroSandbox integrate module should fall back
     to scipy.integrate, preserving historical access patterns."""
-    assert np.integrate.trapezoid is scipy.integrate.trapezoid
     assert np.integrate.simpson is scipy.integrate.simpson
     assert np.integrate.odeint is scipy.integrate.odeint
-    assert np.integrate.cumulative_trapezoid is scipy.integrate.cumulative_trapezoid
+    assert np.integrate.cumulative_simpson is scipy.integrate.cumulative_simpson
 
     with pytest.raises(AttributeError):
         np.integrate.this_name_does_not_exist_anywhere
@@ -32,9 +31,7 @@ def test_quad_numpy_backend():
     assert val == pytest.approx(1 / 3)
 
     # scipy-specific keyword arguments should still pass through:
-    val, err = np.integrate.quad(
-        lambda x, k: k * x**2, 0, 1, args=(2.0,), epsabs=1e-10
-    )
+    val, err = np.integrate.quad(lambda x, k: k * x**2, 0, 1, args=(2.0,), epsabs=1e-10)
     assert val == pytest.approx(2 / 3)
 
 
@@ -106,6 +103,48 @@ def test_solve_ivp_casadi_backend_honors_t_eval():
     sol = np.integrate.solve_ivp(decay, t_span=(0, tf), y0=[2.5])
     t_end = float(cas.evalf(cas.substitute(sol.t[-1], tf, 10.0)))
     assert t_end == pytest.approx(10.0)
+
+
+def test_solve_ivp_casadi_expression_needs_the_order_of_the_states():
+    """The states used to be inferred in the order in which they appear in `fun`, which
+    mixed them up with those of `y0`. This is x' = v, v' = -x, so that x = cos(t)."""
+    t, x, v = cas.MX.sym("t"), cas.MX.sym("x"), cas.MX.sym("v")
+    kwargs = {
+        "fun": np.array([v, -x]),
+        "t_span": (0, 1),
+        "y0": [1, 0],
+        "t_variable": t,
+    }
+
+    with pytest.raises(ValueError, match="y_variables"):
+        np.integrate.solve_ivp(**kwargs)
+
+    for y_variables in (np.array([x, v]), (x, v)):
+        sol = np.integrate.solve_ivp(**kwargs, y_variables=y_variables)
+        assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx(
+            [np.cos(1), -np.sin(1)], abs=1e-4
+        )
+
+    ### A single state can still be inferred.
+    sol = np.integrate.solve_ivp(-x, t_span=(0, 1), y0=[1], t_variable=t)
+    assert float(cas.evalf(sol.y[-1])) == pytest.approx(np.exp(-1), abs=1e-4)
+
+
+def test_solve_ivp_free_final_time():
+    """A symbolic `t_span` with a numeric `y0` used to raise an error."""
+    import aerosandbox as asb
+
+    opti = asb.Opti()
+    t_final = opti.variable(init_guess=1, lower_bound=0.1)
+    sol = np.integrate.solve_ivp(lambda t, y: -y, t_span=(0, t_final), y0=[1.0])
+    opti.subject_to(sol.y[0, -1] == 0.2)
+    assert opti.solve(verbose=False)(t_final) == pytest.approx(np.log(5), abs=1e-4)
+
+
+def test_quad_casadi_error_estimate():
+    x = cas.MX.sym("x")
+    value, error = np.integrate.quad(np.exp(x), 0, 5)
+    assert abs(float(value) - (np.exp(5) - 1)) < float(error) < 1e-2
 
 
 if __name__ == "__main__":

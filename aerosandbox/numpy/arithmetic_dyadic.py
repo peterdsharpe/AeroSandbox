@@ -6,9 +6,11 @@ with both NumPy arrays and CasADi symbolic arrays, with proper broadcasting.
 
 import numpy as _onp
 import casadi as _cas
+from aerosandbox.numpy.arithmetic_monadic import abs
+from aerosandbox.numpy.array import _to_casadi
 from aerosandbox.numpy.conditionals import where
 
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.typing import Vectorizable, Array
 
 
@@ -30,21 +32,11 @@ def _make_casadi_types_broadcastable(
         Both arrays tiled to have the same (broadcast) shape.
     """
 
-    def shape_2D(object: Vectorizable) -> tuple:
-        shape = _onp.shape(object)
-        if len(shape) == 0:
-            return (1, 1)
-        elif len(shape) == 1:
-            return (1, shape[0])
-        elif len(shape) == 2:
-            return shape
-        else:
-            raise ValueError(
-                "CasADi can't handle arrays with >2 dimensions, unfortunately."
-            )
+    x1 = _to_casadi(x1)
+    x2 = _to_casadi(x2)
 
-    x1_shape = shape_2D(x1)
-    x2_shape = shape_2D(x2)
+    x1_shape = x1.shape
+    x2_shape = x2.shape
     shape = _onp.broadcast_shapes(x1_shape, x2_shape)
 
     x1_tiled = _cas.repmat(
@@ -61,6 +53,7 @@ def _make_casadi_types_broadcastable(
     return x1_tiled, x2_tiled
 
 
+@_accepts_numpy_arguments(_onp.add)
 def add(x1: Vectorizable, x2: Vectorizable) -> Array:
     """Add arguments element-wise.
 
@@ -85,6 +78,7 @@ def add(x1: Vectorizable, x2: Vectorizable) -> Array:
         return x1 + x2
 
 
+@_accepts_numpy_arguments(_onp.multiply)
 def multiply(x1: Vectorizable, x2: Vectorizable) -> Array:
     """Multiply arguments element-wise.
 
@@ -109,6 +103,31 @@ def multiply(x1: Vectorizable, x2: Vectorizable) -> Array:
         return x1 * x2
 
 
+@_accepts_numpy_arguments(_onp.hypot)
+def hypot(x1: Vectorizable, x2: Vectorizable) -> Array:
+    """Return the hypotenuse of a right triangle, ``sqrt(x1**2 + x2**2)``, element-wise.
+
+    Parameters
+    ----------
+    x1, x2 : Vectorizable
+        The legs of the triangle. Must be broadcastable to a common shape.
+
+    Returns
+    -------
+    Array
+        The hypotenuse of the triangle.
+
+    See Also
+    --------
+    numpy.hypot : https://numpy.org/doc/stable/reference/generated/numpy.hypot.html
+    """
+    if not is_casadi_type(x1) and not is_casadi_type(x2):
+        return _onp.hypot(x1, x2)
+    else:
+        return _cas.hypot(*_make_casadi_types_broadcastable(x1, x2))
+
+
+@_accepts_numpy_arguments(_onp.mod)
 def mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     """Return element-wise remainder of division.
 
@@ -128,6 +147,12 @@ def mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     See Also
     --------
     numpy.mod : https://numpy.org/doc/stable/reference/generated/numpy.mod.html
+
+    Notes
+    -----
+    The operator ``%`` belongs to CasADi if either side is a CasADi type, and either
+    fails or gives a remainder centered on zero, like ``centered_mod``. Use this
+    function instead.
     """
     if not is_casadi_type(x1) and not is_casadi_type(x2):
         return _onp.mod(x1, x2)
@@ -141,11 +166,14 @@ def mod(x1: Vectorizable, x2: Vectorizable) -> Array:
         return out
 
 
+remainder = mod  # As in NumPy, these are two names for the same function.
+
+
 def centered_mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     """Return element-wise remainder of division, centered on zero.
 
     Unlike ``mod``, this returns values in the range ``(-x2/2, x2/2]`` instead
-    of ``[0, x2)``.
+    of ``[0, x2)``. The sign of ``x2`` has no effect.
 
     Parameters
     ----------
@@ -163,9 +191,6 @@ def centered_mod(x1: Vectorizable, x2: Vectorizable) -> Array:
     --------
     mod : Standard modulo operation.
     """
-    if not is_casadi_type(x1) and not is_casadi_type(x2):
-        remainder = _onp.mod(x1, x2)
-        return where(remainder > x2 / 2, remainder - x2, remainder)
-
-    else:
-        return _cas.remainder(x1, x2)
+    x2 = abs(x2)
+    result = mod(x1, x2)
+    return where(result > x2 / 2, result - x2, result)

@@ -207,7 +207,8 @@ def interpn(
         used.
     fill_value : float, optional
         If provided, the value to use for points outside of the interpolation
-        domain. If None, values outside the domain are extrapolated.
+        domain. If None, "linear" and "nearest" extrapolate, and "bspline" returns
+        the value at the nearest point of the domain.
 
     Returns
     -------
@@ -244,15 +245,16 @@ def interpn(
     if (  ### NumPy implementation
         not is_casadi_type([points, values, xi], recursive=True)
     ) and ((method == "linear") or (method == "nearest")):
-        xi = _onp.array(xi).reshape((-1, len(implied_values_shape)))
-        return _interpolate.interpn(
+        xi = _onp.array(xi)
+        result = _interpolate.interpn(
             points=points,
             values=values,
-            xi=xi,
+            xi=xi.reshape((-1, len(implied_values_shape))),
             method=method,
             bounds_error=bounds_error,
             fill_value=fill_value,
         )
+        return result.reshape(xi.shape[:-1]) if xi.ndim > 2 else result
 
     elif (method == "linear") or (method == "bspline"):  ### CasADi implementation
         ### If xi is an int or float, promote it to an array
@@ -292,8 +294,9 @@ def interpn(
         axis_values_min = [_onp.min(axis_values) for axis_values in points]
         axis_values_max = [_onp.max(axis_values) for axis_values in points]
 
-        ### If fill_value is None, project the xi back onto the nearest point in the domain.
-        if fill_value is None:
+        ### If fill_value is None, project the xi back onto the nearest point in the domain,
+        ### since CasADi's B-splines are zero outside of it. (Its linear interpolants extrapolate.)
+        if fill_value is None and method == "bspline":
             ### Build a clamped copy of xi, rather than assigning into it, so
             ### that the caller's array is not mutated in-place.
             clamped_columns = []

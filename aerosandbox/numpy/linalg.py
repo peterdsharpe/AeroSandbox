@@ -7,8 +7,13 @@ arrays and CasADi symbolic arrays.
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.arithmetic_monadic import sum, abs
-from aerosandbox.numpy.determine_type import is_casadi_type
-from aerosandbox.numpy.array import asarray, max
+from aerosandbox.numpy.determine_type import (
+    _accepts_numpy_arguments,
+    _casadi_axis,
+    is_casadi_type,
+)
+from aerosandbox.numpy.array import _to_casadi, asarray, max, ravel
+from aerosandbox.numpy.linalg_top_level import dot
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar, VectorLike
 from numpy.linalg import *
 from typing import cast
@@ -44,9 +49,12 @@ def inner(x: VectorLike, y: VectorLike, manual: bool = False) -> Scalar:
         return _onp.inner(x, y)
 
     else:
-        return _cas.dot(x, y)
+        # Same as `dot()`, but for a matrix `y`, sum over its last axis.
+        y = _to_casadi(y)
+        return dot(x, y if 1 in y.shape else y.T)
 
 
+@_accepts_numpy_arguments(_onp.outer)
 def outer(x: VectorLike, y: VectorLike, manual: bool = False) -> Array:  # type: ignore[no-redef]
     """Compute the outer product of two vectors.
 
@@ -81,11 +89,10 @@ def outer(x: VectorLike, y: VectorLike, manual: bool = False) -> Array:  # type:
         return _onp.outer(x, y)
 
     else:
-        if len(y.shape) == 1:  # Force y to be transposable if it's not.
-            y = _onp.expand_dims(y, 1)
-        return x @ y.T
+        return ravel(_to_casadi(x)) @ ravel(_to_casadi(y)).T
 
 
+@_accepts_numpy_arguments(_onp.linalg.solve)
 def solve(A: ArrayLike, b: ArrayLike) -> Array:
     """Solve the linear system Ax=b for x.
 
@@ -116,6 +123,7 @@ def solve(A: ArrayLike, b: ArrayLike) -> Array:
         return _cas.solve(A, b)
 
 
+@_accepts_numpy_arguments(_onp.linalg.inv)
 def inv(A: ArrayLike) -> Array:
     """Compute the inverse of a matrix.
 
@@ -142,6 +150,7 @@ def inv(A: ArrayLike) -> Array:
         return _cas.inv(A)
 
 
+@_accepts_numpy_arguments(_onp.linalg.pinv)
 def pinv(A: ArrayLike) -> Array:
     """Compute the Moore-Penrose pseudoinverse of a matrix.
 
@@ -168,6 +177,7 @@ def pinv(A: ArrayLike) -> Array:
         return _cas.pinv(A)
 
 
+@_accepts_numpy_arguments(_onp.linalg.det)
 def det(A: ArrayLike) -> Scalar:
     """Compute the determinant of a matrix.
 
@@ -184,6 +194,11 @@ def det(A: ArrayLike) -> Scalar:
     See Also
     --------
     numpy.linalg.det : https://numpy.org/doc/stable/reference/generated/numpy.linalg.det.html
+
+    Notes
+    -----
+    For CasADi types, this expands the determinant into a formula of about M! terms,
+    so it is only practical for small matrices (M up to 7 or so).
     """
     A = asarray(A)
     if not is_casadi_type(A):
@@ -191,9 +206,12 @@ def det(A: ArrayLike) -> Scalar:
         return _onp.linalg.det(A_np)
 
     else:
-        return _cas.det(A)
+        # CasADi can't evaluate the determinant of an MX, but it can write out its formula for an SX.
+        A_sx = _cas.SX.sym("A", *A.shape)
+        return _cas.Function("det", [A_sx], [_cas.det(A_sx)])(A)
 
 
+@_accepts_numpy_arguments(_onp.linalg.norm)
 def norm(
     x: ArrayLike,
     ord: int | float | str | None = None,
@@ -239,10 +257,7 @@ def norm(
         # Figure out which axis, if any, to take a vector norm about.
         axis_specified_by_user = axis is not None
         if axis is not None:
-            if not (axis == 0 or axis == 1 or axis == -1):
-                raise ValueError("`axis` must be -1, 0, or 1 for CasADi types.")
-            if axis == -1:
-                axis = 1
+            axis = _casadi_axis(x.shape, axis)
         elif x.shape[0] == 1:
             axis = 1
         elif x.shape[1] == 1:

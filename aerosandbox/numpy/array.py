@@ -8,7 +8,11 @@ backend at runtime based on input types.
 import numpy as _onp
 import casadi as _cas
 from typing import Any, Literal, Sequence, cast
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.determine_type import (
+    _accepts_numpy_arguments,
+    _casadi_axis,
+    is_casadi_type,
+)
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar, _CasADiType
 
 # Type alias for order parameter (matches numpy's expected types)
@@ -16,11 +20,13 @@ OrderACF = Literal["A", "C", "F"] | None
 OrderKACF = Literal["K", "A", "C", "F"] | None
 
 
+@_accepts_numpy_arguments(_onp.array)
 def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
     """Initialize a new array from array-like input.
 
     Create a NumPy array if possible; if the input contains CasADi types,
-    create a CasADi array instead.
+    create a CasADi array instead. As in NumPy, each vector in a list of vectors
+    becomes a row; use ``concatenate`` to join vectors end to end.
 
     Parameters
     ----------
@@ -61,6 +67,9 @@ def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
         array_like_seq = cast(Sequence[Any], array_like)  # Must be a nested sequence
 
         def make_row(contents: Sequence[Any]):
+            if is_casadi_type(contents, recursive=False):
+                # CasADi vectors are N x 1, and must become rows.
+                return contents.T if contents.shape[1] == 1 else contents
             try:
                 return _cas.horzcat(*contents)
             except (TypeError, Exception):
@@ -69,6 +78,7 @@ def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
         return _cas.vertcat(*[make_row(row) for row in array_like_seq])
 
 
+@_accepts_numpy_arguments(_onp.asarray)
 def asarray(a: ArrayLike, dtype: type | None = None) -> Array:
     """Convert the input to an array.
 
@@ -106,6 +116,13 @@ def asarray(a: ArrayLike, dtype: type | None = None) -> Array:
         return array(a, dtype=dtype)
 
 
+def _to_casadi(a: ArrayLike) -> _CasADiType:
+    """Convert the input to a CasADi array, where 1D arrays become N x 1 vectors."""
+    a = asarray(a)
+    return a if is_casadi_type(a, recursive=False) else _cas.DM(a)
+
+
+@_accepts_numpy_arguments(_onp.concatenate)
 def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
     """Join a sequence of arrays along an existing axis.
 
@@ -119,7 +136,7 @@ def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
         concatenation axis.
     axis : int, optional
         The axis along which the arrays will be joined. Default is 0.
-        For CasADi arrays, only 0 or 1 are valid.
+        For CasADi arrays, only 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -129,7 +146,7 @@ def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
     Raises
     ------
     ValueError
-        If CasADi arrays are used with an axis other than 0 or 1.
+        If CasADi arrays are used with an axis that they don't have.
 
     See Also
     --------
@@ -139,16 +156,16 @@ def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
         return _onp.concatenate(arrays, axis=axis)
 
     else:
-        if axis == 0:
-            return _cas.vertcat(*arrays)
-        elif axis == 1:
-            return _cas.horzcat(*arrays)
+        arrays = [_to_casadi(array) for array in arrays]
+        n_columns = _onp.max([array.shape[1] for array in arrays])
+        if _casadi_axis((1, n_columns), axis) == 0:
+            # In CasADi, an empty slice of a one-element vector is 1 x 0, which vertcat() counts as a row.
+            return _cas.vertcat(*[array for array in arrays if array.shape != (1, 0)])
         else:
-            raise ValueError(
-                "CasADi-backend arrays can only be 1D or 2D, so `axis` must be 0 or 1."
-            )
+            return _cas.horzcat(*arrays)
 
 
+@_accepts_numpy_arguments(_onp.stack)
 def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
     """Join a sequence of arrays along a new axis.
 
@@ -203,6 +220,7 @@ def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
             )
 
 
+@_accepts_numpy_arguments(_onp.hstack)
 def hstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     """Stack arrays in sequence horizontally (column wise).
 
@@ -238,6 +256,7 @@ def hstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
         )
 
 
+@_accepts_numpy_arguments(_onp.vstack)
 def vstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     """Stack arrays in sequence vertically (row wise).
 
@@ -273,6 +292,7 @@ def vstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
         )
 
 
+@_accepts_numpy_arguments(_onp.dstack)
 def dstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     """Stack arrays in sequence depth wise (along third axis).
 
@@ -342,6 +362,7 @@ def length(a: ArrayLike | Scalar) -> int:
             return a_cas.shape[1]
 
 
+@_accepts_numpy_arguments(_onp.diag)
 def diag(v: ArrayLike, k: int = 0) -> Array:
     """Extract a diagonal or construct a diagonal array.
 
@@ -400,7 +421,9 @@ def diag(v: ArrayLike, k: int = 0) -> Array:
                         res[i - k, i] = v_cas[i]
                 return res
 
-        elif v_cas.shape[0] == v_cas.shape[1]:  # If v is a square matrix, extract the diagonal
+        elif (
+            v_cas.shape[0] == v_cas.shape[1]
+        ):  # If v is a square matrix, extract the diagonal
             n = v_cas.shape[0]
 
             if k >= 0:
@@ -414,6 +437,7 @@ def diag(v: ArrayLike, k: int = 0) -> Array:
             )
 
 
+@_accepts_numpy_arguments(_onp.roll)
 def roll(
     a: ArrayLike,
     shift: int | tuple[int, ...],
@@ -457,13 +481,16 @@ def roll(
             result = roll(a_flat, shift, axis=0)
             return reshape(result, a_cas.shape)
         elif isinstance(axis, int):
+            axis = _casadi_axis(a_cas.shape, axis)
             shift = shift % a_cas.shape[axis]  # shift can be negative
             if shift != 0:
                 slice1 = [slice(None)] * 2
                 slice1[axis] = slice(-shift, None)
                 slice2 = [slice(None)] * 2
                 slice2[axis] = slice(-shift)
-                result = concatenate([a_cas[tuple(slice1)], a_cas[tuple(slice2)]], axis=axis)
+                result = concatenate(
+                    [a_cas[tuple(slice1)], a_cas[tuple(slice2)]], axis=axis
+                )
             else:
                 result = a_cas
             return result
@@ -478,6 +505,7 @@ def roll(
             raise ValueError("'axis' must be None, an integer or a tuple of integers")
 
 
+@_accepts_numpy_arguments(_onp.max)
 def max(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
     """Return the maximum of an array or maximum along an axis.
 
@@ -487,7 +515,7 @@ def max(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
         Input array.
     axis : int, optional
         Axis along which to operate. By default, flattened input is used.
-        For CasADi arrays, only None, 0, or 1 are valid.
+        For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -514,22 +542,13 @@ def max(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
         if axis is None:
             return _cas.mmax(a_cas)
 
-        if axis == 0:
-            if a_cas.shape[1] == 1:
-                return _cas.mmax(a_cas)
-            else:
-                return array([_cas.mmax(a_cas[:, i]) for i in range(a_cas.shape[1])])
-
-        elif axis == 1:
-            if a_cas.shape[0] == 1:
-                return _cas.mmax(a_cas)
-            else:
-                return array([_cas.mmax(a_cas[i, :]) for i in range(a_cas.shape[0])])
-
+        if _casadi_axis(a_cas.shape, axis) == 0:
+            return array([_cas.mmax(a_cas[:, i]) for i in range(a_cas.shape[1])])
         else:
-            raise ValueError(f"Invalid axis {axis} for CasADi array.")
+            return array([_cas.mmax(a_cas[i, :]) for i in range(a_cas.shape[0])])
 
 
+@_accepts_numpy_arguments(_onp.min)
 def min(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
     """Return the minimum of an array or minimum along an axis.
 
@@ -539,7 +558,7 @@ def min(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
         Input array.
     axis : int, optional
         Axis along which to operate. By default, flattened input is used.
-        For CasADi arrays, only None, 0, or 1 are valid.
+        For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -566,23 +585,16 @@ def min(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
         if axis is None:
             return _cas.mmin(a_cas)
 
-        if axis == 0:
-            if a_cas.shape[1] == 1:
-                return _cas.mmin(a_cas)
-            else:
-                return array([_cas.mmin(a_cas[:, i]) for i in range(a_cas.shape[1])])
-
-        elif axis == 1:
-            if a_cas.shape[0] == 1:
-                return _cas.mmin(a_cas)
-            else:
-                return array([_cas.mmin(a_cas[i, :]) for i in range(a_cas.shape[0])])
-
+        if _casadi_axis(a_cas.shape, axis) == 0:
+            return array([_cas.mmin(a_cas[:, i]) for i in range(a_cas.shape[1])])
         else:
-            raise ValueError(f"Invalid axis {axis} for CasADi array.")
+            return array([_cas.mmin(a_cas[i, :]) for i in range(a_cas.shape[0])])
 
 
-def reshape(a: ArrayLike, newshape: int | tuple[int, ...], order: OrderACF = "C") -> Array:
+@_accepts_numpy_arguments(_onp.reshape)
+def reshape(
+    a: ArrayLike, newshape: int | tuple[int, ...], order: OrderACF = "C"
+) -> Array:
     """Give a new shape to an array without changing its data.
 
     Parameters
@@ -644,6 +656,7 @@ def reshape(a: ArrayLike, newshape: int | tuple[int, ...], order: OrderACF = "C"
             raise NotImplementedError("Only C and F orders are supported.")
 
 
+@_accepts_numpy_arguments(_onp.ravel)
 def ravel(a: ArrayLike, order: OrderKACF = "C") -> Array:
     """Return a contiguous flattened array.
 
@@ -672,15 +685,20 @@ def ravel(a: ArrayLike, order: OrderKACF = "C") -> Array:
         return reshape(a, -1, order=order)
 
 
-def tile(A: ArrayLike, reps: tuple[int, ...]) -> Array:
+@_accepts_numpy_arguments(_onp.tile)
+def tile(A: ArrayLike, reps: int | tuple[int, ...]) -> Array:
     """Construct an array by repeating A the number of times given by reps.
 
     Parameters
     ----------
     A : ArrayLike
         The input array.
-    reps : tuple[int, ...]
+    reps : int | tuple[int, ...]
         The number of repetitions of A along each axis.
+
+        Note that for two axes, a CasADi vector counts as an N x 1 matrix, while
+        NumPy sees a 1D array as 1 x N. To tile a vector as a row, reshape it to
+        ``(1, -1)`` first; this gives the same result for both.
 
     Returns
     -------
@@ -702,8 +720,13 @@ def tile(A: ArrayLike, reps: tuple[int, ...]) -> Array:
         return _onp.tile(A_np, reps)
     else:
         A_cas = cast(_CasADiType, A)
-        if len(reps) == 1:
-            return _cas.repmat(A_cas, reps[0], 1)
+        if isinstance(reps, int):
+            reps = (reps,)
+        if len(reps) == 1:  # Along the last axis
+            if _casadi_axis(A_cas.shape, -1) == 0:
+                return _cas.repmat(A_cas, reps[0], 1)
+            else:
+                return _cas.repmat(A_cas, 1, reps[0])
         elif len(reps) == 2:
             return _cas.repmat(A_cas, reps[0], reps[1])
         else:
@@ -712,6 +735,7 @@ def tile(A: ArrayLike, reps: tuple[int, ...]) -> Array:
             )
 
 
+@_accepts_numpy_arguments(_onp.zeros_like)
 def zeros_like(
     a: ArrayLike,
     dtype: type | None = None,
@@ -755,6 +779,7 @@ def zeros_like(
             return _onp.zeros(shape=a_cas.shape)
 
 
+@_accepts_numpy_arguments(_onp.ones_like)
 def ones_like(
     a: ArrayLike,
     dtype: type | None = None,
@@ -798,6 +823,7 @@ def ones_like(
             return _onp.ones(shape=a_cas.shape)
 
 
+@_accepts_numpy_arguments(_onp.empty_like)
 def empty_like(
     prototype: ArrayLike,
     dtype: type | None = None,
@@ -839,6 +865,7 @@ def empty_like(
         return zeros_like(prototype)
 
 
+@_accepts_numpy_arguments(_onp.full_like)
 def full_like(
     a: ArrayLike,
     fill_value: Scalar,

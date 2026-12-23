@@ -313,5 +313,24 @@ def test_interpn_fill_value():
     assert value == pytest.approx(value_func_3d(5, 3.12, 1.15))
 
 
+def test_interpn_linear_extrapolates_in_both_backends():
+    """With `fill_value=None`, CasADi used to hold the value at the edge, against the docs."""
+    x = np.linspace(0, 4, 5)
+    xi = np.array([5.0, -1.0, 2.5])
+    expected = [23, -1, 6.5]
+    for points in (xi, cas.DM(xi)):
+        assert np.interpn(
+            (x,), x**2, points, bounds_error=False, fill_value=None
+        ) == pytest.approx(expected)
+
+
+def test_interpn_keeps_the_shape_of_xi():
+    x = np.linspace(0, 4, 5)
+    xi = np.ones((3, 2, 2))
+    result = np.interpn((x, x), np.outer(x, x), xi)
+    assert result.shape == (3, 2)
+    assert result == pytest.approx(1)
+
+
 if __name__ == "__main__":
     pytest.main()

@@ -6,11 +6,16 @@ NumPy arrays and CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.determine_type import (
+    _accepts_numpy_arguments,
+    _casadi_axis,
+    is_casadi_type,
+)
 from aerosandbox.numpy.array import asarray
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 
+@_accepts_numpy_arguments(_onp.sum)
 def sum(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
     """Compute the sum of array elements over a given axis.
 
@@ -20,7 +25,7 @@ def sum(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
         Input array.
     axis : int, optional
         Axis along which to sum. By default (None), sum over all elements.
-        For CasADi arrays, only None, 0, or 1 are valid.
+        For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -41,19 +46,15 @@ def sum(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
         return _onp.sum(x, axis=axis)
 
     else:
-        if axis == 0:
-            return _cas.sum1(x).T
-
-        elif axis == 1:
-            return _cas.sum2(x)
-        elif axis is None:
+        if axis is None:
             return sum(sum(x, axis=0), axis=0)
+        elif _casadi_axis(x.shape, axis) == 0:
+            return _cas.sum1(x).T
         else:
-            raise ValueError(
-                "CasADi types can only be up to 2D, so `axis` must be None, 0, or 1."
-            )
+            return _cas.sum2(x)
 
 
+@_accepts_numpy_arguments(_onp.mean)
 def mean(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
     """Compute the arithmetic mean along the specified axis.
 
@@ -63,7 +64,7 @@ def mean(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
         Input array.
     axis : int, optional
         Axis along which to compute the mean. By default (None), compute over
-        all elements. For CasADi arrays, only None, 0, or 1 are valid.
+        all elements. For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -84,18 +85,13 @@ def mean(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
         return _onp.mean(x, axis=axis)
 
     else:
-        if axis == 0:
-            return sum(x, axis=0) / x.shape[0]
-        elif axis == 1:
-            return sum(x, axis=1) / x.shape[1]
-        elif axis is None:
+        if axis is None:
             return sum(x, axis=None) / (x.shape[0] * x.shape[1])
         else:
-            raise ValueError(
-                "CasADi types can only be up to 2D, so `axis` must be None, 0, or 1."
-            )
+            return sum(x, axis=axis) / x.shape[_casadi_axis(x.shape, axis)]
 
 
+@_accepts_numpy_arguments(_onp.abs)
 def abs(x: ArrayLike) -> Array:
     """Compute the absolute value element-wise.
 
@@ -121,6 +117,7 @@ def abs(x: ArrayLike) -> Array:
         return _cas.fabs(x)
 
 
+@_accepts_numpy_arguments(_onp.round)
 def round(a: ArrayLike, decimals: int = 0, out: _onp.ndarray | None = None) -> Array:
     """Evenly round to the given number of decimals.
 
@@ -165,22 +162,8 @@ def round(a: ArrayLike, decimals: int = 0, out: _onp.ndarray | None = None) -> A
 
 # TODO trace()
 
-# def cumsum(x, axis: int = None):
-#     """
-#     Return the cumulative sum of the elements along a given axis.
-#
-#     See syntax here: https://numpy.org/doc/stable/reference/generated/numpy.cumsum.html
-#     """
-#
-#     if not is_casadi_type(x):
-#         return _onp.cumsum(x, axis=axis)
-#
-#     else:
-#         raise NotImplementedError
-#         if axis is None:
-#             return _cas.cumsum(_onp.flatten(x))
 
-
+@_accepts_numpy_arguments(_onp.prod)
 def prod(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
     """Compute the product of array elements over a given axis.
 
@@ -190,7 +173,7 @@ def prod(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
         Input array.
     axis : int, optional
         Axis along which to compute the product. By default (None), compute
-        over all elements. For CasADi arrays, only None, 0, or 1 are valid.
+        over all elements. For CasADi arrays, only None, 0, 1, -1, or -2 are valid.
 
     Returns
     -------
@@ -203,37 +186,20 @@ def prod(x: ArrayLike, axis: int | None = None) -> Scalar | Array:
 
     Notes
     -----
-    For CasADi types, this uses a sign-magnitude decomposition to handle
-    negative numbers correctly while maintaining O(1) graph complexity::
-
-        prod(x) = exp(sum(log(|x|))) * cos(π * num_negatives)
-
-    where ``num_negatives`` counts elements with negative sign. This correctly
-    handles:
-
-    - Positive numbers: standard exp-log identity
-    - Negative numbers: sign tracked via cosine of count
-    - Zeros: exp(log(0)) = exp(-inf) = 0
-
-    Gradients at x=0 are not well-defined (discontinuous), which is
-    mathematically inherent to the product function.
+    For CasADi types, this multiplies the elements one after another, so that the
+    gradient is right for zeros and negative numbers, too.
     """
     x = asarray(x)
     if not is_casadi_type(x):
         return _onp.prod(x, axis=axis)
 
     else:
-        ### Compute magnitude: exp(sum(log(|x|)))
-        # If any element is 0, log(0) = -inf, sum = -inf, exp(-inf) = 0 (correct)
-        abs_x = _cas.fabs(x)
-        log_abs_x = _cas.log(abs_x)
-        magnitude = _cas.exp(sum(log_abs_x, axis=axis))
+        if axis is None:
+            x = _cas.vec(x)
+        elif _casadi_axis(x.shape, axis) == 1:
+            x = x.T
 
-        ### Compute sign of product: cos(π * num_negatives)
-        # For each element: (1 - sign(x)) / 2 gives 1 if x<0, 0 if x>0, 0.5 if x=0
-        # Sum gives count of negatives (plus 0.5 for each zero, but those make magnitude=0)
-        # cos(π * n) = 1 if n even, -1 if n odd
-        num_negatives = sum((1 - _cas.sign(x)) / 2, axis=axis)
-        sign_of_product = _cas.cos(_onp.pi * num_negatives)
-
-        return magnitude * sign_of_product
+        result = type(x).ones(1, x.shape[1])
+        for i in range(x.shape[0]):
+            result = result * x[i, :]
+        return result.T
