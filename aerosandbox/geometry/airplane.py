@@ -1,6 +1,6 @@
 import itertools
 from aerosandbox import AeroSandboxObject
-from typing import Any, Literal, Sequence, TYPE_CHECKING
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.airfoil import Airfoil
@@ -1083,6 +1083,101 @@ class Airplane(AeroSandboxObject):
             split_leading_edge=split_leading_edge,
         )
         assembly.export(filename)
+
+    @classmethod
+    def from_AVL(
+        cls, path: Path | str, airfoils: Mapping[str, Airfoil] | None = None
+    ) -> "Airplane":
+        """
+        Read an airplane from an AVL input file (`.avl`).
+
+        If AeroSandbox cannot represent something in the file, one warning lists it with its line
+        numbers.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_AVL("my_airplane.avl")
+        >>> airplane.draw_three_view()
+        >>> aero = asb.VortexLatticeMethod(
+        >>>     airplane=airplane,
+        >>>     op_point=asb.OperatingPoint(velocity=20, alpha=4),
+        >>> ).run()
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.avl` file. The files that it refers to (airfoils, bodies) are looked up
+            relative to its folder.
+
+            AVL files can use any unit of length. If there is a mass file next to the `.avl` file
+            with the same name (`my_airplane.mass`), its `Lunit` is used, as in AVL, to convert the
+            airplane to meters. Otherwise, all lengths stay as they are in the file. To read the
+            masses, use `asb.MassProperties.from_AVL("my_airplane.mass")`.
+        airfoils : Mapping[str, Airfoil] | None
+            Airfoils to use instead of airfoil files, by the name of the file without its extension;
+            for example, `{"ag35": asb.Airfoil("ag35")}`. If a file is missing and not given here,
+            AeroSandbox's own airfoil of that name is used, with a warning.
+
+        Returns
+        -------
+        Airplane
+            The airplane.
+
+            * A surface with `YDUPLICATE 0` becomes one symmetric wing; one that is mirrored about
+              another plane becomes two wings. A body becomes a fuselage with circular cross-sections.
+              Sections without an airfoil become flat plates ("naca0000"), as in AVL.
+
+            * Control surfaces have the names of AVL's control variables, and no deflection. Set it
+              with `airplane.with_control_deflections({"elevator": -3})`.
+
+            * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
+              the `analysis_specific_options` for `asb.AVL`.
+        """
+        from aerosandbox.geometry.airplane_readers import read_AVL
+
+        return read_AVL(path, airfoils)
+
+    @classmethod
+    def from_XFLR5(
+        cls, path: Path | str, airfoils: Mapping[str, Airfoil] | None = None
+    ) -> "Airplane":
+        """
+        Read an airplane from an XFLR5 plane file (`.xml`).
+
+        To make such a file in XFLR5, export the plane to an XML file. (Project files, `.xfl`, can't be
+        read.)
+
+        If AeroSandbox cannot represent something in the file, one warning lists it with its line
+        numbers.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_XFLR5(
+        >>>     "my_glider.xml",
+        >>>     airfoils={"My Foil": asb.Airfoil("my_foil", coordinates="foils/my_foil.dat")},
+        >>> )
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.xml` file.
+        airfoils : Mapping[str, Airfoil] | None
+            The airfoils, by their names in XFLR5, as the file has only their names. Those that are not
+            given here are looked up in the `*.dat` files in the folder of the `.xml` file (by the name
+            of the file, or by the title in its first line), and then in AeroSandbox's database. Upper
+            and lower case, spaces, and punctuation make no difference.
+
+        Returns
+        -------
+        Airplane
+            The airplane, in meters. Its `xyz_ref` is the center of gravity, if the file has masses; to
+            read the masses, use `asb.MassProperties.from_XFLR5()`.
+
+            Descriptions, colors, and the numbers and distributions of panels are not read.
+        """
+        from aerosandbox.geometry.airplane_readers import read_XFLR5
+
+        return read_XFLR5(path, airfoils)[0]
 
     def export_AVL(self, filename, include_fuselages: bool = True):
         """
