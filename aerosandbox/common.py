@@ -18,6 +18,38 @@ import sys
 import warnings
 
 
+class _FloatResult(np.float64):
+    """
+    A float that can still be indexed like an array of length 1, with a DeprecationWarning.
+
+    Before AeroSandbox 4.3.0, many aerodynamic results were arrays of length 1 for scalar inputs.
+    """
+
+    __iter__ = None  # Otherwise, `__getitem__` would make this look like a sequence
+
+    def __getitem__(self, index):
+        warnings.warn(
+            "This result is now a float, not an array of length 1, so it needs no index. "
+            "In a future version of AeroSandbox, indexing it will be an error.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return np.array([float(self)])[index]
+
+
+def _float_results(results: dict[str, Any]) -> dict[str, Any]:
+    """Convert the scalars in a dictionary of results, and in its lists, to `_FloatResult`."""
+
+    def convert(x):
+        if isinstance(x, (list, tuple)):
+            return type(x)(convert(i) for i in x)
+        if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
+            return _FloatResult(x)
+        return x
+
+    return {k: convert(v) for k, v in results.items()}
+
+
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 

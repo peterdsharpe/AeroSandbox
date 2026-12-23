@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changed output type:** for scalar inputs, `Airfoil.get_aero_from_neuralfoil()`, `KulfanAirfoil.get_aero_from_neuralfoil()` and `AeroBuildup` now give floats, instead of arrays of length 1. So `float(aero["CL"])`, which NumPy 2.5 made an error for such arrays, works again. `aero["CL"][0]` still works for now, with a `DeprecationWarning`; it does not work on values that you compute from the results, such as `(aero["CL"] / aero["CD"])[0]`. Array inputs still give arrays.
 - **Changes numeric output:** in `LiftingLine` and `NonlinearLiftingLine`, the influence of one wing's wake on another wing (e.g., on the tail) now uses a wider vortex core: 1% of the mean length of the bound legs, instead of 1e-8 m. Before, the lift and the neutral point could be badly wrong when a trailing vortex of one wing passed close to a control point of another. Other results for airplanes with several wings change slightly; airplanes with a single wing are not affected. To get the old behavior, pass `vortex_core_radius=1e-8`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
