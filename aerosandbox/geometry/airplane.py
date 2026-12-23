@@ -902,6 +902,10 @@ class Airplane(AeroSandboxObject):
         """
         Use the CADQuery library (OpenCASCADE backend) to generate a 3D CAD model of the airplane.
 
+        Each wing (or each half of a symmetric wing) and each fuselage becomes a solid. Each
+        propulsor becomes a solid cylinder, or a circular face if its length is 0. All
+        dimensions are in millimeters, the default unit of STEP files.
+
         Parameters
         ----------
         minimum_airfoil_TE_thickness : float
@@ -909,6 +913,8 @@ class Airplane(AeroSandboxObject):
             airfoil's chord. This will be enforced by thickening the trailing edge of the
             airfoils if necessary. This is useful for avoiding numerical issues in CAD
             software that can arise from extremely thin (i.e., <1e-6 meters) trailing edges.
+            Lofts between airfoils with a sharp trailing edge are often invalid solids, so
+            keep this above 0.
         fuselage_tol : float
             The geometric tolerance (meters) to use when generating the fuselage geometry.
             Fuselage cross-sections whose width or height is below this value are enlarged to
@@ -932,83 +938,66 @@ class Airplane(AeroSandboxObject):
 
         assembly = cq.Assembly()
 
-        def add_to_assembly(assembly, part, name):
-            part = part.clean().val().scale(1000)  # Default STEP units are mm
-            if name not in assembly:
-                assembly.add(part, name=name)
-                return
+        def add_to_assembly(solid, name):
+            unique_name = name
             for i in itertools.count(start=1):
-                if f"{name}_{i}" not in assembly:
-                    assembly.add(part, name=f"{name}_{i}")
-                    return
+                if unique_name not in assembly:
+                    break
+                unique_name = f"{name}_{i}"
+            assembly.add(solid, name=unique_name)
+
+        # Default STEP units are mm. The scaling is done before any curve is built, as
+        # OpenCASCADE's tolerances are absolute (1e-7), so it is more robust on larger numbers.
+        def spline(points):
+            return cq.Edge.makeSpline(
+                [cq.Vector(*(1000 * float(x) for x in xyz)) for xyz in points]
+            )
 
         for wing in self.wings:
             xsec_wires = []
 
             for i, xsec in enumerate(wing.xsecs):
-                csys = wing._compute_frame_of_WingXSec(i)
+                xg_local, _, zg_local = wing._compute_frame_of_WingXSec(i)
 
                 af = xsec.airfoil
                 # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
                 if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
 
-                LE_index = af.LE_index()
-
-                workplane = cq.Workplane(
-                    inPlane=cq.Plane(
-                        origin=tuple(xsec.xyz_le),
-                        xDir=tuple(csys[0]),
-                        normal=tuple(-csys[1]),
-                    )
+                # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
+                chord = np.maximum(xsec.chord, 1e-4)
+                points = (
+                    xsec.xyz_le
+                    + chord * af.x().reshape((-1, 1)) * xg_local
+                    + chord * af.y().reshape((-1, 1)) * zg_local
                 )
+
                 if split_leading_edge:
-                    xsec_wires.append(
-                        workplane.spline(
-                            listOfXYTuple=[
-                                tuple(xy * xsec.chord)
-                                for xy in af.coordinates[:LE_index, :]
-                            ]
-                        )
-                        .spline(
-                            listOfXYTuple=[
-                                tuple(xy * xsec.chord)
-                                for xy in af.coordinates[LE_index:, :]
-                            ]
-                        )
-                        .close()
-                    )
+                    # Both splines include the leading-edge point, so that the wire is closed.
+                    LE_index = af.LE_index()
+                    edges = [spline(points[: LE_index + 1]), spline(points[LE_index:])]
                 else:
-                    xsec_wires.append(
-                        workplane.spline(
-                            listOfXYTuple=[
-                                tuple(xy * xsec.chord) for xy in af.coordinates
-                            ]
-                        ).close()
+                    edges = [spline(points)]
+
+                if not np.allclose(points[0], points[-1], rtol=0, atol=1e-9):
+                    edges.append(
+                        cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint())
                     )
 
-            wire_collection = xsec_wires[0]
-            for s in xsec_wires[1:]:
-                wire_collection.ctx.pendingWires.extend(s.ctx.pendingWires)
+                xsec_wires.append(cq.Wire.assembleEdges(edges))
 
-            loft = wire_collection.loft(ruled=True, clean=False)
+            solid = cq.Solid.makeLoft(xsec_wires, ruled=True).clean()
 
             # DRY cleanup: set Wing.DEFAULT_NAME to "Untitled"
-            add_to_assembly(
-                assembly, loft, "wing" if wing.name == "Untitled" else wing.name
-            )
-
+            name = "wing" if wing.name == "Untitled" else wing.name
+            add_to_assembly(solid, name)
             if wing.symmetric:
-                loft = loft.mirror(mirrorPlane="XZ", union=False)
-
-                add_to_assembly(
-                    assembly, loft, "wing" if wing.name == "Untitled" else wing.name
-                )
+                add_to_assembly(solid.mirror("XZ"), name)
 
         for fuse in self.fuselages:
             xsec_wires = []
 
-            for i, xsec in enumerate(fuse.xsecs):
+            for xsec in fuse.xsecs:
                 if (
                     xsec.height < fuselage_tol or xsec.width < fuselage_tol
                 ):  # If the xsec is so small as to effectively be a point
@@ -1018,36 +1007,36 @@ class Airplane(AeroSandboxObject):
                     xsec.height = np.maximum(xsec.height, fuselage_tol)
                     xsec.width = np.maximum(xsec.width, fuselage_tol)
 
-                xsec_wires.append(
-                    cq.Workplane(
-                        inPlane=cq.Plane(
-                            origin=tuple(xsec.xyz_c), xDir=(0, 1, 0), normal=(-1, 0, 0)
-                        )
-                    )
-                    .spline(
-                        listOfXYTuple=[
-                            (y - xsec.xyz_c[1], z - xsec.xyz_c[2])
-                            for x, y, z in zip(
-                                *xsec.get_3D_coordinates(
-                                    theta=np.linspace(
-                                        np.pi / 2, np.pi / 2 + 2 * np.pi, 181
-                                    )
-                                )
-                            )
-                        ]
-                    )
-                    .close()
+                points = np.stack(
+                    xsec.get_3D_coordinates(
+                        theta=np.linspace(np.pi / 2, np.pi / 2 + 2 * np.pi, 181)
+                    ),
+                    axis=1,
                 )
+                points[-1] = points[0]  # Close the curve exactly
 
-            wire_collection = xsec_wires[0]
-            for s in xsec_wires[1:]:
-                wire_collection.ctx.pendingWires.extend(s.ctx.pendingWires)
-
-            loft = wire_collection.loft(ruled=True, clean=False)
+                xsec_wires.append(cq.Wire.assembleEdges([spline(points)]))
 
             add_to_assembly(
-                assembly, loft, "fuselage" if fuse.name == "Untitled" else fuse.name
+                cq.Solid.makeLoft(xsec_wires, ruled=True).clean(),
+                "fuselage" if fuse.name == "Untitled" else fuse.name,
             )
+
+        for prop in self.propulsors:
+            center = cq.Vector(*(1000 * float(x) for x in prop.xyz_c))
+            normal = cq.Vector(*(float(x) for x in prop.compute_frame()[0]))
+            radius = 1000 * float(prop.radius)
+
+            if prop.length == 0:
+                part = cq.Face.makeFromWires(
+                    cq.Wire.makeCircle(radius, center=center, normal=normal)
+                )
+            else:
+                part = cq.Solid.makeCylinder(
+                    radius, 1000 * float(prop.length), pnt=center, dir=normal
+                )
+
+            add_to_assembly(part, "propulsor" if prop.name == "Untitled" else prop.name)
 
         return assembly
 

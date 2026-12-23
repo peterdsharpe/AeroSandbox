@@ -106,5 +106,161 @@ def test_cadquery_kulfan_airfoil() -> None:
     assert volume(sharp) == pytest.approx(volume(sharp.to_airfoil()), rel=1e-6)
 
 
+def count_open_edges(solid) -> int:
+    """
+    Tessellates a CAD solid through an STL file, and counts the edges that are not shared by
+    exactly two triangles.
+    """
+    trimesh = pytest.importorskip("trimesh")
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        solid.exportStl(f"{tmpdirname}/solid.stl")
+        mesh = trimesh.load(f"{tmpdirname}/solid.stl")
+    _, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
+    return int(np.sum(counts != 2))
+
+
+def make_wing(*xsecs, **kwargs) -> asb.Wing:
+    """
+    Creates a wing from (xyz_le, chord, twist, airfoil) tuples.
+    """
+    return asb.Wing(
+        xsecs=[
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            for xyz_le, chord, twist, airfoil in xsecs
+        ],
+        **kwargs,
+    )
+
+
+naca4412 = asb.Airfoil("naca4412")
+naca0018 = asb.Airfoil("naca0018")
+sd7037 = asb.Airfoil("sd7037")
+s1223 = asb.Airfoil("s1223")
+
+wings = {
+    "straight": make_wing(([0, 0, 0], 1, 0, naca4412), ([0, 2, 0], 1, 0, naca4412)),
+    "twist_taper_sweep": make_wing(
+        ([0, 0, 0], 1, 3, naca4412), ([0.3, 2, 0], 0.5, -5, naca4412)
+    ),
+    "dihedral_mixed_airfoils": make_wing(
+        ([0, 0, 0], 0.2, 5, s1223),
+        ([0.02, 1, 0.1], 0.12, -2, sd7037),
+        ([0.05, 1.4, 0.4], 0.08, -5, naca0018),
+        symmetric=True,
+    ),
+    "winglet": make_wing(
+        ([0, 0, 0], 1, 0, naca0018),
+        ([0, 2, 0], 1, 0, naca0018),
+        ([0, 2, 2], 1, 0, naca0018),
+    ),
+    "pointed_tips": make_wing(
+        ([0.5, -1, 0], 0, 0, naca0018),
+        ([0, 0, 0], 1, 0, naca0018),
+        ([0.5, 1, 0], 0, 0, naca0018),
+    ),
+    "blunt_trailing_edge": make_wing(
+        ([0, 0, 0], 1, 0, sd7037.set_TE_thickness(0.02)),
+        ([0.1, 1, 0], 0.7, 2, sd7037.set_TE_thickness(0.02)),
+    ),
+}
+
+
+@pytest.mark.parametrize("wing", wings.values(), ids=wings.keys())
+def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing) -> None:
+    """
+    Every wing is a valid and closed solid. Its volume matches that of the surface mesh, which
+    is made independently of the CAD library, within 1.5%. (The mesh is slightly smaller, as it
+    has flat facets; it also has no minimum trailing-edge thickness.)
+    """
+    pytest.importorskip("cadquery")
+    trimesh = pytest.importorskip("trimesh")
+
+    parts = (
+        asb.Airplane(wings=[wing], s_ref=1, c_ref=1, b_ref=1)
+        .generate_cadquery_geometry()
+        .children
+    )
+    assert len(parts) == (2 if wing.symmetric else 1)
+
+    points, faces = wing.mesh_body(method="tri", mesh_symmetric=False)
+    mesh = trimesh.Trimesh(1000 * points, faces)
+    for part in parts:
+        assert part.obj.ShapeType() == "Solid"
+        assert part.obj.isValid()
+        assert part.obj.Volume() == pytest.approx(abs(mesh.volume), rel=0.015)
+        assert count_open_edges(part.obj) == 0
+
+
+def test_cadquery_step_file_contains_solids(tmp_path) -> None:
+    """
+    A wing is still a valid solid, with the same volume, after it is read back from a STEP file.
+    """
+    cq = pytest.importorskip("cadquery")
+    airplane = asb.Airplane(wings=[wings["twist_taper_sweep"]])
+    filename = str(tmp_path / "airplane.step")
+    airplane.export_cadquery_geometry(filename)
+
+    (solid,) = cq.importers.importStep(filename).solids().vals()
+    assert solid.isValid()
+    assert solid.Volume() == pytest.approx(
+        airplane.generate_cadquery_geometry().children[0].obj.Volume()
+    )
+
+
+@pytest.mark.parametrize(
+    "normal",
+    [[1, 0, 0], [0.8, 0.6, 0], [0, 1, 0], [0.6, 0, 0.8], [0, 0, 1], [0, 0, -1]],
+)
+def test_cadquery_tilted_cylinders(normal: list[float]) -> None:
+    """
+    A cylindrical fuselage and a cylindrical propulsor have the volume, wetted area, and
+    position of the closed form (pi * r^2 * L, and 2 * pi * r * L) in every direction.
+    """
+    pytest.importorskip("cadquery")
+    radius, length = 0.5, 3
+    normal = np.array(normal)
+    fuselage = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=x * normal, xyz_normal=normal, radius=radius)
+            for x in (0, length)
+        ]
+    )
+    propulsor = asb.Propulsor(xyz_normal=normal, radius=radius, length=length)
+    airplane = asb.Airplane(
+        fuselages=[fuselage], propulsors=[propulsor], s_ref=1, c_ref=1, b_ref=1
+    )
+    volume = np.pi * radius**2 * length
+
+    assert fuselage.volume() == pytest.approx(volume)
+    assert fuselage.area_wetted() == pytest.approx(
+        2 * np.pi * radius * length, rel=0.002
+    )
+    for part in airplane.generate_cadquery_geometry().children:
+        assert part.obj.isValid()
+        assert part.obj.Volume() / 1e9 == pytest.approx(volume, rel=0.001)
+        assert np.array(part.obj.Center().toTuple()) / 1e3 == pytest.approx(
+            length / 2 * normal, abs=1e-3
+        )
+
+
+def test_cadquery_propulsor_disks() -> None:
+    """
+    A propulsor without a length becomes a circular face.
+    """
+    pytest.importorskip("cadquery")
+    propulsors = [
+        asb.Propulsor(name="Rotor", xyz_c=[1, y, 2], xyz_normal=[0, 0, 1], radius=0.3)
+        for y in (-1, 1)
+    ]
+    airplane = asb.Airplane(propulsors=propulsors, s_ref=1, c_ref=1, b_ref=1)
+    parts = airplane.generate_cadquery_geometry().children
+    assert [part.name for part in parts] == ["Rotor", "Rotor_1"]
+    for propulsor, part in zip(propulsors, parts):
+        assert part.obj.Area() / 1e6 == pytest.approx(propulsor.xsec_area())
+        assert np.array(part.obj.Center().toTuple()) / 1e3 == pytest.approx(
+            propulsor.xyz_c
+        )
+
+
 if __name__ == "__main__":
     test_cadquery_export()
