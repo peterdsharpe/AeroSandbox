@@ -406,7 +406,7 @@ def test_black_box_vectors_and_jacobian(jacobian):
     """
     opti = asb.Opti()
     x = opti.variable(init_guess=np.array([1.0, 2, 0, 4, 0, 1, 1]))
-    outputs = black_box(hs100, n_out=5, jacobian=jacobian)(x)
+    outputs = black_box(hs100, n_in=[7], n_out=5, jacobian=jacobian)(x)
     opti.minimize(outputs[0])
     opti.subject_to(outputs[1:] >= 0)
     if (
@@ -434,7 +434,9 @@ def test_black_box_derivatives_of_several_arguments(with_jacobian):
             [np.sum(shape**2) * alpha, 0],
         )
 
-    wrapped = black_box(function, n_out=2, jacobian=jacobian if with_jacobian else None)
+    wrapped = black_box(
+        function, n_in=[3, 1, 1], n_out=2, jacobian=jacobian if with_jacobian else None
+    )
     shape, alpha = cas.MX.sym("shape", 3), cas.MX.sym("alpha")
     x = cas.vertcat(shape, alpha)
 
@@ -454,37 +456,47 @@ def test_black_box_derivatives_of_several_arguments(with_jacobian):
         )
 
 
-def test_black_box_same_function_with_scalars_and_vectors():
-    """The function gets floats for scalars, and arrays for vectors."""
-    received = []
+@pytest.mark.parametrize("jacobian", [None, lambda v: 0.06 * v**2 - 50 / v**2])
+def test_black_box_of_scalars_works_elementwise(jacobian):
+    """Called with a vector, a function of scalars is applied to each element, as in 4.2.12."""
+    wrapped = black_box(lambda v: 0.02 * float(v) ** 3 + 50 / v, jacobian=jacobian)
+    speeds = np.array([1.0, 2.0, 3.0])
+    np.testing.assert_allclose(
+        wrapped(speeds).full().flatten(), 0.02 * speeds**3 + 50 / speeds
+    )
 
-    def function(x):
-        received.append(x)
-        return np.sum(x)
-
-    wrapped = black_box(function)
-    assert float(wrapped(2)) == 2
-    assert float(wrapped(np.array([1.0, 2.0, 3.0]))) == 6
-    assert isinstance(received[0], float)
-    assert isinstance(received[1], np.ndarray) and received[1].shape == (3,)
+    opti = asb.Opti()
+    speeds = opti.variable(init_guess=5, n_vars=4, lower_bound=1, upper_bound=20)
+    opti.minimize(np.sum(wrapped(speeds)))
+    sol = opti.solve(verbose=False)
+    np.testing.assert_allclose(sol(speeds), (50 / 0.06) ** 0.25, rtol=1e-5)
 
 
 @pytest.mark.parametrize(
     "function, options, x, message",
     [
         (lambda x: [x, x], {}, 1.0, "returned 2 numbers, but `n_out` is 1"),
-        (lambda x: x, {}, np.ones((2, 3)), "'x' must be a scalar or a vector"),
+        (lambda x: None, {}, 1.0, "`function` must return numbers, but returned None"),
+        (lambda x: x, {"n_in": [3]}, np.ones(2), "'x' has length 2, .* length of 3"),
+        (lambda x: x, {"n_out": 3}, np.ones(3), "'x' has length 3, .* length of 1"),
+        (lambda x: x, {"n_in": 3}, np.ones(3), r"takes 1 argument\(s\), but .* for 3"),
         (
             lambda x: np.sum(x),
-            {"jacobian": lambda x: np.ones(2)},
+            {"n_in": [3], "jacobian": lambda x: np.ones(2)},
             np.ones(3),
             r"shape \(1, 3\) for argument 0 of the function, but returned one of shape \(2,\)",
         ),
         (
             lambda x, a=1: np.sum(x) * a,
-            {"jacobian": lambda x, a: np.ones(3)},
+            {"n_in": [3, 1], "jacobian": lambda x, a: np.ones(3)},
             np.ones(3),
             "one array for each of the 2 arguments",
+        ),
+        (
+            lambda x, a=1: np.sum(x) * a,
+            {"n_in": [3, 1], "jacobian": lambda x, a: (np.ones(3), None)},
+            np.ones(3),
+            "`jacobian` must return numbers",
         ),
     ],
 )

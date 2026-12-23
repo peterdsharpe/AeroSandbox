@@ -96,9 +96,15 @@ class UniformFluid(Atmosphere):
     @property
     def altitude(self):
         """A UniformFluid has no altitude, so this raises an error."""
-        raise NotImplementedError(
+        raise AttributeError(
             "A `UniformFluid` has no altitude. Use `asb.Atmosphere` for what needs one."
         )
+
+    def density_altitude(self, method=None):
+        """
+        A UniformFluid has no altitude, so this raises an error.
+        """
+        return self.altitude
 
     def temperature(self):
         """

@@ -55,6 +55,19 @@ def test_find_airfoils():
         assert row["CM"] == min(row["CM_0"], row["CM_1"])
 
 
+def test_lift_coefficient_on_a_curved_lift_curve():
+    """The airfoils have the lift that was asked for, also where their lift curve has a kink."""
+    airfoils = asb.find_airfoils(
+        CL=0.5, Re=200e3, min_thickness=0.0899, max_thickness=0.0901, min_confidence=0
+    )
+    assert "naca16009" in set(airfoils["name"])
+    for _, row in airfoils.iterrows():
+        aero = asb.Airfoil(row["name"]).get_aero_from_neuralfoil(
+            alpha=row["alpha_0"], Re=200e3
+        )
+        assert aero["CL"] == pytest.approx(0.5, abs=1e-3)
+
+
 @pytest.mark.parametrize(
     "limits, message",
     [

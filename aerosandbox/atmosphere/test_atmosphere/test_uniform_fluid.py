@@ -79,9 +79,15 @@ def test_water(water):
     assert op_point.reynolds(0.12) == pytest.approx(1026 * 10 * 0.12 / 1.22e-3)
     assert water.kinematic_viscosity() == pytest.approx(1.22e-3 / 1026)
 
-    for f in [op_point.total_temperature, op_point.energy_altitude, water.temperature]:
-        with pytest.raises(NotImplementedError, match="UniformFluid"):
+    for f in [
+        op_point.total_temperature,
+        op_point.energy_altitude,
+        water.temperature,
+        water.density_altitude,
+    ]:
+        with pytest.raises((NotImplementedError, AttributeError), match="UniformFluid"):
             f()
+    assert not hasattr(water, "altitude")
 
 
 def test_vectorization(water):

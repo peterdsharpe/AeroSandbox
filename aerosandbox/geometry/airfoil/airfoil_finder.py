@@ -73,7 +73,7 @@ def find_airfoils(
     -------
     pd.DataFrame
         The airfoils that meet all limits, sorted by "CD". An airfoil that does not reach a lift
-        coefficient is left out. The columns:
+        coefficient, or only just, is left out. The columns:
 
         * "name": the name, for `asb.Airfoil(name)`.
         * "thickness": the maximum thickness, as a fraction of the chord.
@@ -147,12 +147,19 @@ def find_airfoils(
         low = np.stack([alpha_grid[row], excess[row, column]])
         high = np.stack([alpha_grid[row + 1], excess[row + 1, column]])
 
-        # Narrow it down by regula falsi
-        for _ in range(3):
+        # Narrow it down by regula falsi, with the Illinois rule: if the same end stays twice, halve
+        # its value. This leaves an error in CL below about 1e-3, also near stall.
+        was_low = None
+        for _ in range(7):
             alpha = low[0] - low[1] * (high[0] - low[0]) / (high[1] - low[1])
             aero = get_aero(alpha, Re_i, mach_i)
             new = np.stack([alpha, aero["CL"] - CL_i])
-            low, high = np.where(new[1] < 0, new, low), np.where(new[1] < 0, high, new)
+            is_low = new[1] < 0
+            low, high = np.where(is_low, new, low), np.where(is_low, high, new)
+            if was_low is not None:
+                low[1] *= np.where(~is_low & ~was_low, 0.5, 1)
+                high[1] *= np.where(is_low & was_low, 0.5, 1)
+            was_low = is_low
 
         points[i] = {"alpha": alpha, **aero}
 
