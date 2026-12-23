@@ -223,6 +223,22 @@ def test_cadquery_deflected_control_surfaces() -> None:
     assert z_limits == pytest.approx([-0.0855, 0.0855], abs=0.01)
 
 
+def test_cadquery_control_surface_that_points_forward() -> None:
+    """The deflected wing used to shrink to almost nothing if its trailing edge was ahead of its nose."""
+    pytest.importorskip("cadquery")
+    airfoil = asb.Airfoil("naca0012")
+    surface = asb.ControlSurface(hinge_point=0.05, deflection=120)
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec(chord=1, airfoil=airfoil, control_surfaces=[surface]),
+            asb.WingXSec(xyz_le=[0, 1, 0], chord=0.8, airfoil=airfoil),
+        ]
+    )
+    (part,) = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
+    assert part.obj.isValid()
+    assert part.obj.Volume() / 1e9 == pytest.approx(wing.volume(), rel=0.1)
+
+
 def test_cadquery_step_file_contains_solids(tmp_path) -> None:
     """
     A wing is still a valid solid, with the same volume, after it is read back from a STEP file.

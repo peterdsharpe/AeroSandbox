@@ -995,7 +995,8 @@ class Airplane(AeroSandboxObject):
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
             and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings are 20% to 25% too low.
+            mass properties that OpenCASCADE computes for wings can be far too low (by up to
+            about 40%, depending on the airfoil).
 
         Returns
         -------
@@ -1039,7 +1040,8 @@ class Airplane(AeroSandboxObject):
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
 
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
-                chord = np.maximum(xsec.chord, 1e-4)
+                # (The chord is negative if a deflected trailing edge is ahead of the nose.)
+                chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
                 points = (
                     xsec.xyz_le
                     + chord * af.x().reshape((-1, 1)) * xg_local
@@ -1151,7 +1153,8 @@ class Airplane(AeroSandboxObject):
         split_leading_edge : bool
             Whether to split each airfoil's outline at the leading edge into separate upper
             and lower splines. If False, the solids have the right shape, but the volume and
-            mass properties that OpenCASCADE computes for wings are 20% to 25% too low.
+            mass properties that OpenCASCADE computes for wings can be far too low (by up to
+            about 40%, depending on the airfoil).
 
         Returns
         -------
