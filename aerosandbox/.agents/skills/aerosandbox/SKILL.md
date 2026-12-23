@@ -38,7 +38,17 @@ wing = asb.Wing(
         asb.WingXSec(xyz_le=[0.05, 1, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")),
     ],
 )
-airplane = asb.Airplane(wings=[wing], xyz_ref=[0.08, 0, 0])  # xyz_ref: center of gravity
+fuselage = asb.Fuselage(
+    name="Fuselage",
+    xsecs=[  # nose to tail; xyz_c is the center of each circular section
+        asb.FuselageXSec(xyz_c=[-0.3, 0, 0], radius=0),
+        asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0.05),
+        asb.FuselageXSec(xyz_c=[1, 0, 0], radius=0.02),
+    ],
+)
+airplane = asb.Airplane(  # xyz_ref: center of gravity
+    wings=[wing], fuselages=[fuselage], xyz_ref=[0.08, 0, 0]
+)
 aero = asb.VortexLatticeMethod(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
 ```
 
