@@ -225,7 +225,7 @@ def test_trailing_vortex_close_to_a_tail_control_point(AnalysisClass):
         analysis = AnalysisClass(
             airplane=make_wing_and_tail_airplane(tail_span=tail_span),
             op_point=asb.OperatingPoint(velocity=15, alpha=3),
-            spanwise_resolution=4,
+            spanwise_resolution=2,
         )
         return analysis, analysis.run()
 
@@ -264,6 +264,34 @@ def test_default_vortex_core_barely_affects_an_ordinary_airplane():
 
     assert default["CL"] == pytest.approx(tiny_core["CL"], rel=0.01)
     assert default["x_np"] == pytest.approx(tiny_core["x_np"], abs=0.02 * 0.25)
+
+
+@pytest.mark.parametrize("scale", [0.1, 10])
+def test_default_vortex_core_barely_affects_touching_wings(scale):
+    """Checks a small and a large wing with a kink, built from two `Wing` objects that touch."""
+    root, kink, tip = [
+        asb.WingXSec(
+            xyz_le=scale * np.array(xyz_le), chord=0.25 * scale, airfoil=airfoil
+        )
+        for xyz_le in ([0, 0, 0], [0, 0.5, 0], [0.3, 1, 0.2])
+    ]
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(symmetric=True, xsecs=[root, kink]),
+            asb.Wing(symmetric=True, xsecs=[kink, tip]),
+        ]
+    )
+    CL, CL_tiny_core = [
+        asb.LiftingLine(
+            airplane=airplane,
+            op_point=make_op_point(),
+            spanwise_resolution=8,
+            **kwargs,
+        ).run()["CL"]
+        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+    ]
+
+    assert CL == pytest.approx(CL_tiny_core, rel=0.01)
 
 
 def test_default_vortex_core_does_not_affect_a_single_wing():

@@ -94,9 +94,10 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             panels are spaced within each wing section.
         vortex_core_radius : float | None
             The regularization radius of each vortex core [m]. By default, 1e-8 m, except for the
-            influence of one wing on another (e.g., on the tail), where it is 1% of the mean
-            length of the bound legs. Otherwise, the results can be badly wrong when a trailing
-            vortex of one wing passes close to a control point of another.
+            influence of one wing's wake on another wing (e.g., on the tail), where it is 1% of
+            the mean length of the bound legs. Otherwise, the results can be badly wrong when a
+            trailing vortex of one wing passes close to a control point of another. The wider
+            core is used only to solve the governing equations, not in `get_velocity_at_points()`.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -293,14 +294,18 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
         local_forward_direction = np.cross(normal_directions, wing_directions)
 
-        ### Compute the vortex core radii, for each control point (rows) and vortex (columns)
+        ### Set the vortex core radii
         if self.vortex_core_radius is None:
+            vortex_core_radius = 1e-8
+            # Widen the wake of each wing where it influences other wings. The radius is the same for
+            # all vortices, so that the adjacent trailing legs of neighboring vortices still cancel.
             is_on_other_wing = tall(wing_indices) != wide(wing_indices)
-            vortex_core_radii = (
-                1e-8 + is_on_other_wing * (0.01 * np.mean(vortex_bound_leg_norm))
-            )  # The same for all vortices, so that adjacent trailing legs of neighbors cancel
+            trailing_vortex_core_radius = 1e-8 + is_on_other_wing * (
+                0.01 * np.mean(vortex_bound_leg_norm)
+            )  # Control points are rows, and vortices are columns
         else:
-            vortex_core_radii = self.vortex_core_radius
+            vortex_core_radius = self.vortex_core_radius
+            trailing_vortex_core_radius = self.vortex_core_radius
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -370,7 +375,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
                 else np.array([1, 0, 0])
             ),
             gamma=1.0,
-            vortex_core_radius=vortex_core_radii,
+            vortex_core_radius=vortex_core_radius,
+            trailing_vortex_core_radius=trailing_vortex_core_radius,
         )  # Velocity [m/s] at each control point (rows) per unit strength of each vortex (columns)
 
         def get_control_point_velocities(vortex_strengths):
