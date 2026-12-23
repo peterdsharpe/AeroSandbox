@@ -1,5 +1,10 @@
 """Compute mass properties of simple geometric shapes."""
 
+from typing import Sequence
+
+import aerosandbox.numpy as np
+from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.weights.mass_properties import MassProperties
 
 """
@@ -188,4 +193,147 @@ def mass_properties_of_cube(
         length_x=side_length,
         length_y=side_length,
         length_z=side_length,
+    )
+
+
+def _mass_properties_of_loft(
+    outlines: Sequence[np.ndarray],
+    center_line: Sequence[np.ndarray],
+    density: Scalar,
+    areal_density: Scalar,
+    linear_density: Scalar,
+    name: str,
+) -> MassProperties:
+    """
+    Return the mass properties of a body that is lofted linearly between cross-sections.
+
+    A straight line connects each point of an outline to the same point of the next outline, and
+    straight edges connect the points of an outline. So each piece of the skin is a bilinear patch.
+    For such patches, the integrals over the volume are exact, as the volume integral of a
+    homogeneous polynomial f of degree k is, by the divergence theorem, the integral of
+    f * dot(r, n) / (3 + k) over the surface, and the integrand is a polynomial of at most degree 4
+    in each direction. The integrals over the skin are exact for flat patches, and very accurate for
+    twisted ones.
+
+    Parameters
+    ----------
+    outlines : Sequence[np.ndarray]
+        The outline of each cross-section, as an N x 3 array of points [m]. All have the same number
+        of points. The last point connects to the first one.
+    center_line : Sequence[np.ndarray]
+        A point for each cross-section [m]. The linear density applies to the line through them.
+    density : Scalar
+        Mass per volume of the inside [kg/m^3].
+    areal_density : Scalar
+        Mass per area of the skin between the cross-sections [kg/m^2].
+    linear_density : Scalar
+        Mass per length of the center line [kg/m].
+    name : str
+        What to call the body in error messages.
+
+    Returns
+    -------
+    MassProperties
+        The mass properties of the body.
+    """
+    if len(outlines) < 2:
+        raise ValueError(f"{name} needs at least 2 cross-sections to have a mass.")
+
+    # All positions are relative to a point on the body, to keep round-off small.
+    origin = center_line[0]
+
+    # Gauss-Legendre quadrature with 3 points is exact for polynomials up to degree 5
+    nodes = [0.5 - 0.15**0.5, 0.5, 0.5 + 0.15**0.5]
+    weights = np.array([5, 8, 5]) / 18
+
+    # The position r at the quadrature points of all patches, and its derivatives along the edges of
+    # the outlines (r_t) and from one cross-section to the next (r_s).
+    r, r_t, r_s = [], [], []
+    for i in range(3):
+        columns = [
+            np.concatenate([outline[:, i], outline[:1, i]]) - origin[i]
+            for outline in outlines
+        ]
+        # At both ends, an extra section shrinks to a point; these are the flat ends that close
+        # the volume.
+        first_end = 0 * columns[0] + columns[0][0]
+        last_end = 0 * columns[-1] + columns[-1][0]
+        points = np.stack([first_end, *columns, last_end], axis=1)
+
+        a, b = points[:-1, :], points[1:, :]
+        edges = np.concatenate([(1 - t) * a + t * b for t in nodes], axis=0)
+        edges_t = np.concatenate([b - a] * 3, axis=0)
+
+        def between_sections(x):
+            return np.concatenate(
+                [(1 - s) * x[:, :-1] + s * x[:, 1:] for s in nodes], axis=1
+            )
+
+        r.append(between_sections(edges))
+        r_t.append(between_sections(edges_t))
+        r_s.append(np.concatenate([edges[:, 1:] - edges[:, :-1]] * 3, axis=1))
+
+    is_skin = np.ones(len(outlines) + 1)
+    is_skin[[0, -1]] = 0  # The flat ends
+    volume_weights = np.outer(
+        np.repeat(weights, np.length(columns[0]) - 1),
+        np.repeat(weights, len(outlines) + 1),
+    )
+    skin_weights = volume_weights * np.tile(is_skin, 3)
+
+    normal = np.cross(r_s, r_t, manual=True)  # Its length is the area
+    volume = volume_weights * np.dot(r, normal, manual=True)
+    # The small number keeps the derivatives finite where a patch has no area.
+    area = skin_weights * (np.dot(normal, normal, manual=True) + 1e-30) ** 0.5
+
+    def moments(xyz):
+        """The polynomials to integrate, to get the mass, the center of gravity and the inertia."""
+        x, y, z = xyz
+        return [1, x, y, z, x * x, y * y, z * z, x * y, y * z, x * z]
+
+    volume_moments = [
+        np.sum(volume * moment) / (3 + degree)
+        for moment, degree in zip(moments(r), [0, 1, 1, 1, 2, 2, 2, 2, 2, 2])
+    ]
+    skin_moments = [np.sum(area * moment) for moment in moments(r)]
+
+    line_moments = [0.0] * 10
+    for a, b in zip(center_line[:-1], center_line[1:]):
+        length = (np.dot(b - a, b - a) + 1e-30) ** 0.5
+        for s, weight in zip(nodes, weights):
+            position = [(1 - s) * a[i] + s * b[i] - origin[i] for i in range(3)]
+            for i, moment in enumerate(moments(position)):
+                line_moments[i] += weight * length * moment
+
+    # The volume is positive, no matter in which direction the outlines and cross-sections run.
+    sign = np.where(volume_moments[0] < 0, -1, 1)
+
+    mass, *first_moments, xx, yy, zz, xy, yz, xz = [
+        density * sign * v + areal_density * a + linear_density * l
+        for v, a, l in zip(volume_moments, skin_moments, line_moments)
+    ]
+    # What the mass would be if no parts of the volume integral canceled, as they do for a flat plate
+    mass_scale = (
+        density * np.sum(np.abs(volume))
+        + areal_density * skin_moments[0]
+        + linear_density * line_moments[0]
+    )
+    if not is_casadi_type(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(mass_scale)):
+        raise ValueError(
+            f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
+            "(if it has a volume), `areal_density`, or `linear_density`."
+        )
+    x, y, z = [first_moment / mass for first_moment in first_moments]
+
+    return MassProperties(
+        mass=mass,
+        x_cg=origin[0] + x,
+        y_cg=origin[1] + y,
+        z_cg=origin[2] + z,
+        Ixx=yy + zz - mass * (y**2 + z**2),
+        Iyy=xx + zz - mass * (x**2 + z**2),
+        Izz=xx + yy - mass * (x**2 + y**2),
+        Ixy=mass * x * y - xy,
+        Iyz=mass * y * z - yz,
+        Ixz=mass * x * z - xz,
     )

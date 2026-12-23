@@ -1,0 +1,108 @@
+Trainer
+# Written for the tests of AeroSandbox, in inches (see trainer.mass)
+! Every keyword that has a counterpart in AeroSandbox is here at least once
+
+0.0                      Mach
+0     0     0.0          iYsym  iZsym  Zsym
+ 640.0,  8.0, 80.0       Sref   Cref   Bref
+ 2.5    0.0   0.5        Xref   Yref   Zref
+0.012                    CDp
+
+#=======================================
+Surface
+Main wing                ! the name
+ 10  1.0   16  -1.1      ! Nchord Cspace Nspan Sspace
+COMPONENT
+1
+YDUPLICATE
+   0.0
+ANGLE
+1.5
+SCALE
+1.0  1.0  0.05
+TRANSLATE
+0.5  0.0  1.0
+#---------------------------------------
+SECTION
+0.0  0.0  0.0   9.0  0.0
+AFILE
+trainer foil.dat
+CLAF
+1.09
+CDCL
+1.2 0.02   -0.4 0.018   0.3 0.007
+Control
+flap  1.0  0.75  0. 0. 0.  1.0
+#---------------------------------------
+SECTION
+0.4  20.0  20.0   8.0  -0.5
+AFIL 0.0 1.0
+"trainer foil.dat"
+CDCL
+-0.4 0.018   0.3 0.007   1.2 0.02
+CONTROL
+flap  1.0  0.75  0. 0. 0.  1.0
+CONTROL
+aileron  -1.0  0.75  0. 0. 0.  -1.0
+#---------------------------------------
+SECTION
+1.0  40.0  40.0   6.0  -2.0
+naca
+2412
+CDCL
+-0.4 0.018   0.3 0.007   1.2 0.02
+CONTROL
+aileron  -1.0  0.75  0. 0. 0.  -1.0
+
+#=======================================
+SURFACE
+Stab
+6  1.0   ! Nchord Cspace
+YDUPLICATE
+0.0
+TRANSLATE
+30.0  0.0  0.0
+SECTION
+0.0  0.0  0.0   5.0  -1.0    5  1.0
+CONTROL
+elevator  1.0  0.6  0. 1. 0.  1.0
+SECTION
+0.0  6.0  0.0   5.0  -1.0    5  -2.0
+AIRFOIL
+ 1.0   0.00
+ 0.5   0.04
+ 0.0   0.00
+ 0.5  -0.04
+ 1.0   0.00
+CONTROL
+elevator  1.0  0.6  0. 1. 0.  1.0
+DESIGN
+incidence  1.0
+SECTION
+1.0  12.0  0.0   4.0  -1.0
+CONTROL
+elevator  1.0  0.5  0. 1. 0.  1.0
+
+#=======================================
+SURFACE
+Fin
+6  1.0  8  1.0
+YDUPLICATE
+1.0
+SECTION
+30.0  12.0  0.0   5.0  0.0
+CONTROL
+rudder  1.0  0.6  0. 0. 0.  -1.0
+SECTION
+31.5  12.0  8.0   3.5  0.0
+CONTROL
+rudder  1.0  0.6  0. 0. 0.  -1.0
+
+#=======================================
+BODY
+Pod
+20  1.0
+TRANSLATE
+-6.0  0.0  -1.0
+BFILE
+trainer_body.dat

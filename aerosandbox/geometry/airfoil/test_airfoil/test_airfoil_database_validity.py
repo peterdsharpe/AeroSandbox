@@ -106,6 +106,12 @@ def check_validity(af: asb.Airfoil) -> None:
                 f"Airfoil {af.name} has trailing edge angle {af.TE_angle()}!"
             )
 
+    ### Make sure that both surfaces reach the trailing edge
+    if abs(af.x()[0] - af.x()[-1]) > 0.02:
+        raise ValueError(
+            f"Airfoil {af.name} has surfaces that end at different x: {af.x()[0]} and {af.x()[-1]}!"
+        )
+
     ### See if Shapely has any complaints
     import importlib.util
 

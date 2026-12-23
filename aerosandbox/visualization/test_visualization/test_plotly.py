@@ -1,6 +1,8 @@
 import numpy as np
 import pytest
 
+pytest.importorskip("plotly")
+
 from aerosandbox.visualization.plotly import spy
 
 
