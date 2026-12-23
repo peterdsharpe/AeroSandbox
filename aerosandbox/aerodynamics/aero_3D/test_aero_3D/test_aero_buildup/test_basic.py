@@ -450,6 +450,19 @@ def test_zero_airspeed():
     assert aero["L"][2] > 0
 
 
+def test_gradients_with_flow_along_the_normal_of_a_wing():
+    """The gradients must be finite if the flow is exactly normal to a wing, such as the fin at 90 degrees of sideslip."""
+    x = cas.MX.sym("x", 2)
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=20, alpha=x[0], beta=x[1])
+    ).run()
+    y = cas.vertcat(aero["L"], aero["D"], aero["Y"], aero["m_b"], aero["n_b"])
+    jacobian = cas.Function("jacobian", [x], [cas.jacobian(y, x)])
+
+    for alpha, beta in ((0, 90), (90, 0), (0, 0), (180, 0)):
+        assert np.all(np.isfinite(jacobian([alpha, beta]).full()))
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

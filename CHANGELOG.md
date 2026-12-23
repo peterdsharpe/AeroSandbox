@@ -54,6 +54,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **New physics, changes numeric output:** the moments on fuselages in `AeroBuildup` now account for flow separation on the tail and for the finite length of the fuselage. Before, fuselages destabilized an airplane too much, by about 50% in a comparison with a measured body. Fuselages now also have some more lift and side force. Together with the end-plate effect, this makes airplanes with a fin much more stable in yaw: `Cnb` of the Boeing 747 changes from -0.03 to 0.04 (measured: 0.15). It is still too low by half or more, so `AeroBuildup` remains conservative here.
 - **Bugfix:** `AeroBuildup` works for wings with a pointed tip (a chord of 0), where it used to return NaN.
 - **Bugfix:** at zero airspeed, such as at the start of a takeoff, `AeroBuildup` returns forces and moments of zero, instead of NaN. (The coefficients, such as `CL`, are undefined there.)
+- **Bugfix:** the gradients of `AeroBuildup` in an optimization are no longer NaN if the flow is exactly normal to a wing, such as the fin at a sideslip angle of 90 degrees.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

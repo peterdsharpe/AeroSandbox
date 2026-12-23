@@ -1040,12 +1040,22 @@ class AeroBuildup(ExplicitAnalysis):
                 alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g) + 1e-100)
                 alpha_vel_dir_g = [comp / alpha_vel_mag for comp in alpha_vel_g]
 
-            # alpha_generalized = 90 - np.arccosd(np.clip(vel_dot_z, -1, 1)) # In range (-90 to 90)
-            sin_alpha = np.dot(alpha_vel_dir_g, zg_local, manual=True)
+            # The angle of attack is in the range (-90 to 90) if the flow comes from the front, and (90 to 270) otherwise.
+            # This is the arcsine of the normal component, or 180 minus that, but with finite gradients at 90 degrees.
+            def magnitude_normal_to(vector, axis):
+                component = np.dot(vector, axis, manual=True)
+                return (
+                    sum((vector[i] - component * axis[i]) ** 2 for i in range(3))
+                    + 1e-100
+                ) ** 0.5
+
+            alpha_generalized = np.arctan2d(
+                np.dot(alpha_vel_dir_g, zg_local, manual=True),
+                np.where(vel_dot_x > 0, 1, -1)
+                * magnitude_normal_to(alpha_vel_dir_g, zg_local),
+            )
             alpha_generalized = np.where(
-                vel_dot_x > 0,
-                90 - np.arccosd(np.clip(sin_alpha, -1, 1)),  # In range (-90 to 90)
-                90 + np.arccosd(np.clip(sin_alpha, -1, 1)),  # In range (90 to 270)
+                alpha_generalized < -90, alpha_generalized + 360, alpha_generalized
             )
 
             ##### Compute Reynolds numbers
@@ -1107,26 +1117,20 @@ class AeroBuildup(ExplicitAnalysis):
             if mirror_across_XZ:
                 quarter_chord_dir_g[1] *= -1
 
-            vel_dir_dot_quarter_chord_dir = np.dot(
-                vel_dir_g, quarter_chord_dir_g, manual=True
-            )
-
-            sweep_rad = np.arcsin(vel_dir_dot_quarter_chord_dir)
-
             # The lift of a swept wing depends on the flow normal to its quarter-chord line. In sideslip, it is larger
             # on the side with less effective sweep, by a factor cos(sweep - sideslip) / cos(sweep).
-            local_sideslip_rad = -np.arcsin(np.dot(vel_dir_g, yg_local, manual=True))
+            sin_sideslip = -np.dot(vel_dir_g, yg_local, manual=True)
+            cos_sideslip = magnitude_normal_to(vel_dir_g, yg_local)
             tan_geometric_sweep = np.dot(
                 quarter_chord_dir_g, xg_local, manual=True
             ) / np.dot(quarter_chord_dir_g, yg_local, manual=True)
             sideslip_lift_factor = np.maximum(
-                np.cos(local_sideslip_rad)
-                + np.sin(local_sideslip_rad) * tan_geometric_sweep,
+                cos_sideslip + sin_sideslip * tan_geometric_sweep,
                 0,
             )
 
             ##### Compute Mach numbers
-            mach_normal = mach * np.cos(sweep_rad)
+            mach_normal = mach * magnitude_normal_to(vel_dir_g, quarter_chord_dir_g)
 
             ##### Compute sectional lift at cross-sections using lookup functions. Merge them linearly to get section CL.
             kwargs = dict(
