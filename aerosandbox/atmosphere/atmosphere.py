@@ -1,3 +1,4 @@
+import copy
 from aerosandbox.common import AeroSandboxObject
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere._isa_atmo_functions import (
@@ -33,6 +34,8 @@ class Atmosphere(AeroSandboxObject):
     All models here are smoothed fits to the 1976 COESA model;
     see AeroSandbox\studies\Atmosphere Fitting for details.
     """
+
+    _vectorized_attributes = ("altitude", "temperature_deviation")
 
     def __init__(
         self,
@@ -133,23 +136,16 @@ class Atmosphere(AeroSandboxObject):
             else:
                 return a
 
-        inputs = {
-            "altitude": self.altitude,
-            "temperature_deviation": self.temperature_deviation,
-        }
+        new_instance = copy.copy(self)
+        for name in self._vectorized_attributes:
+            setattr(new_instance, name, get_item_of_attribute(getattr(self, name)))
 
-        return self.__class__(
-            **{k: get_item_of_attribute(v) for k, v in inputs.items()},
-            method=self.method,
-        )
+        return new_instance
 
     def __len__(self):
         length = 1
-        for v in [
-            self.altitude,
-            self.temperature_deviation,
-        ]:
-            lv = np.length(v)
+        for name in self._vectorized_attributes:
+            lv = np.length(getattr(self, name))
             if lv != 1:
                 if length == 1:
                     length = lv

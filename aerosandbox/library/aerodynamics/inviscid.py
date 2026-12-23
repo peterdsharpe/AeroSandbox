@@ -132,6 +132,7 @@ def oswalds_efficiency(
     sweep: float = 0.0,
     fuselage_diameter_to_span_ratio: float = 0.0,
     method: Literal["nita_scholz", "kroo"] = "nita_scholz",
+    CD0: float = 0.02,
 ) -> float:
     """
     Compute the Oswald's efficiency factor for a planar, tapered, swept wing.
@@ -157,6 +158,10 @@ def oswalds_efficiency(
         correction factor [-]
     method : Literal["nita_scholz", "kroo"]
         The estimation method to use. One of "nita_scholz" (default) or "kroo".
+    CD0 : float
+        Zero-lift drag coefficient of the airplane [-]. Only the "kroo" method uses this, to
+        estimate the viscous part of the lift-dependent drag. The default of 0.02 is typical of
+        jet transports.
 
     Returns
     -------
@@ -185,9 +190,7 @@ def oswalds_efficiency(
     elif method == "kroo":
         mach_correction_factor = 1
         Q = 1 / (e_theo * k_e_F)
-        from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
-
-        P = 0.38 * Cf_flat_plate(Re_L=1e6)
+        P = 0.38 * CD0  # Eq. 7 in Nita & Scholz
 
         e = mach_correction_factor / (Q + P * np.pi * aspect_ratio)
 

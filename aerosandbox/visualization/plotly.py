@@ -1,7 +1,10 @@
-import plotly.express as px
-import plotly.graph_objects as go
-import plotly.io as pio
 import aerosandbox.numpy as np
+from aerosandbox._optional_packages import optional_package
+
+with optional_package():
+    import plotly.express as px
+    import plotly.graph_objects as go
+    import plotly.io as pio
 
 # Set the rendering to happen in browser
 pio.renderers.default = "browser"

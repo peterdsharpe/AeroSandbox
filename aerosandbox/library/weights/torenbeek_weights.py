@@ -307,6 +307,7 @@ def mass_wing(
     flap_deflection_angle: float = 30,
     strut_y_location: float | None = None,
     return_dict: bool = False,
+    k_e: float = 0.95,
 ) -> float | dict[str, float]:
     """
     Compute the mass of a wing of an aircraft, according to Torenbeek's "Synthesis of Subsonic
@@ -339,6 +340,9 @@ def mass_wing(
     return_dict : bool
         Whether to return a dictionary of all the intermediate values, or just the final mass.
         Defaults to False, which returns just the final mass.
+    k_e : float
+        Relief of the wing's bending moment by engines in front of the elastic axis: 0.95 (default)
+        for two engines on the wing, 0.90 for four, and 1.0 if there are none on the wing.
 
     Returns
     -------
@@ -362,6 +366,7 @@ def mass_wing(
         never_exceed_airspeed=never_exceed_airspeed,
         main_gear_mounted_to_wing=main_gear_mounted_to_wing,
         strut_y_location=strut_y_location,
+        k_e=k_e,
     )
     # spoilers and speedbrake mass estimation
     mass_spoilers_speedbrakes = mass_wing_spoilers_and_speedbrakes(
@@ -511,6 +516,10 @@ def mass_propeller(
     """
     return (
         0.108
-        * n_blades
-        * ((propeller_diameter / u.foot) * (propeller_power / u.horsepower)) ** 0.78174
+        * (
+            (propeller_diameter / u.foot)
+            * (propeller_power / u.horsepower)
+            * n_blades**0.5
+        )
+        ** 0.78174
     ) * u.lbm

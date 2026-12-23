@@ -28,7 +28,8 @@ class OperatingPoint(AeroSandboxObject):
         ----------
         atmosphere : Atmosphere | None
             The atmosphere object (of type asb.Atmosphere). Defaults to sea level conditions
-            (`Atmosphere(altitude=0)`) if not specified.
+            (`Atmosphere(altitude=0)`) if not specified. For other fluids, such as water, use an
+            `asb.UniformFluid`.
         velocity : Vectorizable
             The flight velocity, expressed as a true airspeed. [m/s]
         alpha : Vectorizable

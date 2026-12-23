@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from matplotlib import path
@@ -399,7 +400,8 @@ class Polygon(AeroSandboxObject):
         -------
         A shapely.Polygon object representing this polygon.
         """
-        import shapely
+        with optional_package():
+            import shapely
 
         return shapely.Polygon(self.coordinates)
 

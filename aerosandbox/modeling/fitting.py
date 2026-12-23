@@ -36,6 +36,9 @@ class FittedModel(SurrogateModel):
     easily save (pickle) classes including data (e.g. parameters, x_data, y_data), but you can't
     do that with functions. And, because the FittedModel class has a __call__ method, you can
     basically still just think of it like a function.
+
+    Since the model itself is a function, saving a FittedModel to a file needs
+    `.save(allow_pickle=True)`.
     """
 
     def __init__(

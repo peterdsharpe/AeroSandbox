@@ -52,7 +52,7 @@ def calculate_reduced_time(
     Vectorizable
         The reduced time as an ndarray or float similar to the input. The first element is 0.
     """
-    if isinstance(velocity, (float, int)):
+    if np.shape(velocity) == ():
         return 2 * velocity * time / chord
     else:
         if np.size(velocity) != np.size(time):
@@ -174,6 +174,25 @@ def indicial_gust_response(
     )
 
 
+def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> float:
+    """
+    Integrate `integrand(sigma, s)` over sigma, from 0 to s.
+
+    Breaks up the integral every 2 semichords. Otherwise, `quad` can step over a short gust or
+    maneuver without noticing it. With these breaks, its first pass has points at most 0.15
+    semichords apart.
+    """
+    breaks = np.arange(2, s, 2)
+    return quad(
+        integrand,
+        0,
+        s,
+        args=(s,),
+        points=breaks if len(breaks) > 0 else None,
+        limit=50 + len(breaks),
+    )[0]
+
+
 def calculate_lift_due_to_transverse_gust(
     reduced_time: np.ndarray,
     gust_velocity_profile: Callable[[float], float],
@@ -234,9 +253,9 @@ def calculate_lift_due_to_transverse_gust(
             * np.cos(AoA_function(s - sigma))
         )
 
-    lift_coefficient = np.zeros_like(reduced_time)
+    lift_coefficient = np.zeros_like(reduced_time, dtype=float)
     for i, s in enumerate(reduced_time):
-        integrated_value = quad(integrand, 0, s, args=(s,))[0]
+        integrated_value = _duhamel_integral(integrand, s)
         lift_coefficient[i] = 2 * np.pi * integrated_value / plate_velocity
 
     return lift_coefficient
@@ -257,8 +276,12 @@ def calculate_lift_due_to_pitching_profile(
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
     angle_of_attack : Callable[[float], float] | float
-        The angle of attack as a function of reduced time of the flat plate. Must be a
+        The angle of attack as a function of reduced time of the flat plate [deg]. Must be a
         Callable that takes reduced time and returns angle of attack.
+
+        Note: this is the angle of attack at the three-quarter chord. If the plate pitches about
+        its midchord by an angle theta(s), the rotation adds to it there: use theta + theta' / 2,
+        where theta' is the derivative with respect to reduced time.
 
     Returns
     -------
@@ -287,10 +310,10 @@ def calculate_lift_due_to_pitching_profile(
     def integrand(sigma, s):
         return dW_ds(sigma) * AoA_function(s - sigma)
 
-    lift_coefficient = np.zeros_like(reduced_time)
+    lift_coefficient = np.zeros_like(reduced_time, dtype=float)
 
     for i, s in enumerate(reduced_time):
-        integrated_value = quad(integrand, 0, s, args=s)[0]
+        integrated_value = _duhamel_integral(integrand, s)
         # print(integrated_value)
         lift_coefficient[i] = (
             2 * np.pi * (AoA_function(s) * wagners_function(0) + integrated_value)
@@ -306,7 +329,9 @@ def added_mass_due_to_pitching(
     """
     Calculate the lift coefficient due to the added mass of a flat plate.
 
-    The plate is pitching about its midchord while moving at constant velocity.
+    The plate is pitching about its midchord while moving at constant velocity. For small angles,
+    this is pi * (d alpha / ds), the noncirculatory lift of Theodorsen, "General Theory of
+    Aerodynamic Instability and the Mechanism of Flutter", NACA TR-496, 1935.
 
     Parameters
     ----------
@@ -326,7 +351,7 @@ def added_mass_due_to_pitching(
 
     # TODO: generalize to all unsteady motion
 
-    return np.pi / 2 * np.cos(AoA) ** 2 * da_ds
+    return np.pi * np.cos(AoA) ** 2 * da_ds
 
 
 def pitching_through_transverse_gust(

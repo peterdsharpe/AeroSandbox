@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE explane>
+<!-- Written for the tests of AeroSandbox, in millimeters and grams -->
+<explane version="1.0">
+    <Units>
+        <length_unit_to_meter>0.001</length_unit_to_meter>
+        <mass_unit_to_kg>0.001</mass_unit_to_kg>
+    </Units>
+    <Plane>
+        <Name>Test glider</Name>
+        <Description>Twin fins, polyhedral, and a tilted tail</Description>
+        <Inertia>
+            <Point_Mass>
+                <Tag>Battery</Tag>
+                <Mass>200.000</Mass>
+                <coordinates>      -50,           0,          10</coordinates>
+            </Point_Mass>
+        </Inertia>
+        <has_body>true</has_body>
+        <body>
+            <Name>Pod</Name>
+            <Position>       -150,           0,           0</Position>
+            <Type>NURBS</Type>
+            <x_degree>1</x_degree>
+            <Inertia>
+                <Volume_Mass>  0.100</Volume_Mass>
+            </Inertia>
+            <frame>
+                <Position>          0,           0,           0</Position>
+                <point>          0,           0,           0</point>
+                <point>          0,           0,           0</point>
+            </frame>
+            <frame>
+                <Position>        200,           0,           0</Position>
+                <point>        200,           0,          40</point>
+                <point>        200,          30,          40</point>
+                <point>        200,          30,         -20</point>
+                <point>        200,           0,         -20</point>
+            </frame>
+            <frame>
+                <Position>        800,           0,           0</Position>
+                <point>        800,           0,           0</point>
+                <point>        800,           0,           0</point>
+            </frame>
+        </body>
+        <wing>
+            <Name>Tail</Name>
+            <Type>ELEVATOR</Type>
+            <Position>        700,           0,          20</Position>
+            <Tilt_angle> -2.000</Tilt_angle>
+            <Symetric>true</Symetric>
+            <isFin>false</isFin>
+            <isDoubleFin>false</isDoubleFin>
+            <isSymFin>false</isSymFin>
+            <Sections>
+                <Section>
+                    <y_position>  0.000</y_position>
+                    <Chord>120.000</Chord>
+                    <xOffset>  0.000</xOffset>
+                    <Dihedral>  0.000</Dihedral>
+                    <Twist>  0.000</Twist>
+                    <Left_Side_FoilName>NACA 0009</Left_Side_FoilName>
+                    <Right_Side_FoilName>NACA 0009</Right_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>250.000</y_position>
+                    <Chord>100.000</Chord>
+                    <xOffset> 20.000</xOffset>
+                    <Dihedral>  0.000</Dihedral>
+                    <Twist>  0.000</Twist>
+                    <Left_Side_FoilName>NACA 0009</Left_Side_FoilName>
+                    <Right_Side_FoilName>NACA 0009</Right_Side_FoilName>
+                </Section>
+            </Sections>
+        </wing>
+        <wing>
+            <Name>Wing</Name>
+            <Type>MAINWING</Type>
+            <Color>
+                <red>42</red>
+            </Color>
+            <Position>          0,           0,          30</Position>
+            <Tilt_angle>  0.000</Tilt_angle>
+            <Symetric>true</Symetric>
+            <isFin>false</isFin>
+            <isDoubleFin>false</isDoubleFin>
+            <isSymFin>false</isSymFin>
+            <Inertia>
+                <Volume_Mass>  0.300</Volume_Mass>
+                <Point_Mass>
+                    <Tag>Servo</Tag>
+                    <Mass> 10.000</Mass>
+                    <coordinates>       50,         300,          20</coordinates>
+                </Point_Mass>
+            </Inertia>
+            <Sections>
+                <Section>
+                    <y_position>  0.000</y_position>
+                    <Chord>200.000</Chord>
+                    <xOffset>  0.000</xOffset>
+                    <Dihedral>  3.000</Dihedral>
+                    <Twist>  2.000</Twist>
+                    <x_number_of_panels>13</x_number_of_panels>
+                    <x_panel_distribution>COSINE</x_panel_distribution>
+                    <Left_Side_FoilName>Clark Y</Left_Side_FoilName>
+                    <Right_Side_FoilName>Clark Y</Right_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>600.000</y_position>
+                    <Chord>180.000</Chord>
+                    <xOffset> 10.000</xOffset>
+                    <Dihedral> 12.000</Dihedral>
+                    <Twist>  1.000</Twist>
+                    <Left_Side_FoilName>Clark Y</Left_Side_FoilName>
+                    <Right_Side_FoilName>Clark Y</Right_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>1000.000</y_position>
+                    <Chord>110.000</Chord>
+                    <xOffset> 60.000</xOffset>
+                    <Dihedral>  0.000</Dihedral>
+                    <Twist> -1.000</Twist>
+                    <Left_Side_FoilName>Trainer Foil 10%</Left_Side_FoilName>
+                    <Right_Side_FoilName>Trainer Foil 10%</Right_Side_FoilName>
+                </Section>
+            </Sections>
+        </wing>
+        <wing>
+            <Name>Fins</Name>
+            <Type>FIN</Type>
+            <Position>        720,         250,          20</Position>
+            <Tilt_angle>  1.000</Tilt_angle>
+            <Symetric>true</Symetric>
+            <isFin>true</isFin>
+            <isDoubleFin>true</isDoubleFin>
+            <isSymFin>false</isSymFin>
+            <Sections>
+                <Section>
+                    <y_position>  0.000</y_position>
+                    <Chord>100.000</Chord>
+                    <xOffset>  0.000</xOffset>
+                    <Dihedral>-10.000</Dihedral>
+                    <Twist>  0.000</Twist>
+                    <Left_Side_FoilName>NACA 0009</Left_Side_FoilName>
+                    <Right_Side_FoilName>NACA 0009</Right_Side_FoilName>
+                </Section>
+                <Section>
+                    <y_position>150.000</y_position>
+                    <Chord> 70.000</Chord>
+                    <xOffset> 30.000</xOffset>
+                    <Dihedral>  0.000</Dihedral>
+                    <Twist>  0.000</Twist>
+                    <Left_Side_FoilName>NACA 0009</Left_Side_FoilName>
+                    <Right_Side_FoilName>NACA 0009</Right_Side_FoilName>
+                </Section>
+            </Sections>
+        </wing>
+    </Plane>
+</explane>

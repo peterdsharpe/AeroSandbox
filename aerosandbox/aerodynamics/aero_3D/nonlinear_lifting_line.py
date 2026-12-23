@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -1021,7 +1022,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             )
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             plotter = pv.Plotter()
             plotter.title = "ASB NonlinearLiftingLine"

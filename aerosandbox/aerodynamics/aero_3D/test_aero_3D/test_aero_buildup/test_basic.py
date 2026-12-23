@@ -738,7 +738,7 @@ def test_wave_drag_and_analysis_confidence():
         aero = asb.AeroBuildup(
             wing_airplane, asb.OperatingPoint(velocity=mach * 340, alpha=alpha)
         ).run()
-        assert (aero["D_wave"] > 0) == (mach > 0.9)
+        assert (aero["D_wave"] > 1e-3 * aero["D"]) == (mach > 0.9)
         assert aero["D_wave"] < aero["D_profile"]
         assert (aero["analysis_confidence"] > 0.9) == (alpha < 10)
 

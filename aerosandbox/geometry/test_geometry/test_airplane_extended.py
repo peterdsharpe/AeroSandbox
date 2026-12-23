@@ -375,13 +375,15 @@ def rebuild_wing_as_XFLR5_does(wing_xml) -> np.ndarray:
     quarter_chords = np.stack([get("xOffset") + get("Chord") / 4, y, z], axis=1)
 
     ### Twist each cross-section about its quarter-chord point, and an axis that is perpendicular to
-    ### the mean normal vector of its neighboring sections
+    ### the mean normal vector of its neighboring sections. (At the root, `VNSide[0]` is (0, 0, 1).)
     normals = np.stack(
         [0 * dihedrals, -side * np.sind(dihedrals), np.cosd(dihedrals)], axis=1
     )
     points = []
     for i, twist in enumerate(get("Twist")):
-        normal = np.sum(normals[max(i - 1, 0) : i + 1], axis=0)
+        normal = (
+            np.sum(normals[i - 1 : i + 1], axis=0) if i > 0 else np.array([0, 0, 1])
+        )
         normal = normal / np.linalg.norm(normal)
         rotation = np.rotation_matrix_3D(
             np.radians(twist), np.array([0, normal[2], -normal[1]])
@@ -454,9 +456,35 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
             [wing._compute_xyz_of_WingXSec(i, x_nondim=x, z_nondim=0) for x in (0, 1)]
             for i in range(len(wing.xsecs))
         ]
+        error = rebuild_wing_as_XFLR5_does(wing_xml) - np.array(expected)
+        # XFLR5 twists the root about the y-axis (or z-axis), so with dihedral, its chord line also
+        # turns towards the span. All else is the same, such as the incidence of the first panel.
+        span = expected[1][0] - expected[0][0]
+        span = np.array([0, span[1], span[2]]) / np.linalg.norm(span[1:])
+        error[0] -= np.outer(error[0] @ span, span)
         # The twist axes differ slightly: they are parallel to the leading edge here, and to the
         # quarter-chord line in XFLR5 (as seen from the front).
-        assert np.allclose(rebuild_wing_as_XFLR5_does(wing_xml), expected, atol=1e-3)
+        assert np.allclose(error, 0, atol=1e-3)
+
+
+def test_XFLR5_export_of_a_vertical_wing_with_twist(tmp_path):
+    """XFLR5 cannot twist the root of a vertical wing about its span, except if the wing is the fin."""
+
+    def make_wing(name, *xyz_tip, **kwargs):
+        return asb.Wing(
+            name=name,
+            xsecs=[
+                asb.WingXSec([0, 0, 0], twist=1),
+                asb.WingXSec([0, *xyz_tip], twist=1),
+            ],
+            **kwargs,
+        )
+
+    main_wing, fin = make_wing("Wing", 2, 0, symmetric=True), make_wing("Fin", 0, 1)
+    airplane = asb.Airplane(wings=[main_wing, fin])
+    with pytest.raises(ValueError, match="'Fin', as the wing is vertical"):
+        airplane.export_XFLR5_xml(tmp_path / "airplane.xml")
+    airplane.export_XFLR5_xml(tmp_path / "airplane.xml", mainwing=main_wing, fin=fin)
 
 
 def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
