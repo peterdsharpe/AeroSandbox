@@ -41,6 +41,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - CAD export and `AirfoilInviscid` now work with a `KulfanAirfoil`; both raised a `TypeError` ([#192](https://github.com/peterdsharpe/AeroSandbox/issues/192)).
 - XFoil interface: the default settings now work with every official release of XFoil from 6.97 to 6.996. All but the Windows version of 6.99 used to fail with "XFoil output file is malformed" ([#183](https://github.com/peterdsharpe/AeroSandbox/issues/183)). Results also include `Top_Itr` and `Bot_Itr`, where XFoil reports them.
 - AVL interface: on Windows, the `.avl` file now refers to its airfoil and fuselage files with forward slashes.
+- With CasADi 3.8 and later, using `aerosandbox.numpy` functions on optimization variables no longer prints a CasADi `FutureWarning`: importing AeroSandbox now switches CasADi from its default NumPy mode, 0, to -1, which gives the same results without the warning. This applies to the whole Python process. To see the warning in your own CasADi code, call `casadi.GlobalOptions.setNumpyMode(0)` after you import AeroSandbox.
+- The package now includes a skill for AI coding agents; see "Installation" in the README.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

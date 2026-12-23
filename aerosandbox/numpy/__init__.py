@@ -26,6 +26,17 @@ Examples
 
 from numpy import *
 
+### Keep the way CasADi has always handled NumPy functions
+import casadi as _cas
+
+if (
+    hasattr(_cas.GlobalOptions, "getNumpyMode")  # CasADi 3.8 and later
+    and _cas.GlobalOptions.getNumpyMode() == 0  # The default
+):
+    # This module relies on NumPy functions returning CasADi types for CasADi inputs. CasADi 3.8's default
+    # mode (0) still does that, but with a FutureWarning; mode -1 does the same silently. Mode 1 breaks it.
+    _cas.GlobalOptions.setNumpyMode(-1)
+
 ### Export type aliases for hybrid (NumPy/CasADi) and concrete (NumPy-only) types
 from aerosandbox.numpy.typing import (
     Scalar,
