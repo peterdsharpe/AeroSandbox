@@ -61,6 +61,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     >>>     )
     >>> )
     >>> aero_data = analysis.run()
+    >>> loads = analysis.get_spanwise_loads(wing=my_airplane.wings[0])
     >>> analysis.draw()
     """
 

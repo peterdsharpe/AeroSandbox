@@ -1,7 +1,8 @@
 import functools
 import warnings
+from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Callable, Literal
+from typing import Literal
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -392,7 +393,7 @@ class _SpanwiseLoads:
         def look_up(alphas):
             aero = airfoil_stack.get_aero_from_neuralfoil(
                 alpha=np.reshape(alphas, -1),
-                Re=np.reshape(Re, -1),
+                Re=np.maximum(np.reshape(Re, -1), 1),  # NeuralFoil takes the logarithm
                 mach=np.reshape(mach, -1) * cos_sweeps,
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
