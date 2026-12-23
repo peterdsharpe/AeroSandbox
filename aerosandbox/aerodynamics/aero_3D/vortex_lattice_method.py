@@ -6,7 +6,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    compute_chordwise_leg_loads,
+    _compute_chordwise_leg_loads,
 )
 from typing import Any, Callable
 import copy
@@ -382,7 +382,7 @@ class VortexLatticeMethod(ExplicitAnalysis):
         trailing_edge_panels = (  # For each panel, the last one of its chordwise strip
             np.arange(n_panels) // self.chordwise_resolution + 1
         ) * self.chordwise_resolution - 1
-        leg_forces_geometry, leg_moments_geometry = compute_chordwise_leg_loads(
+        leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
             op_point=self.op_point,
             xyz_ref=self.xyz_ref,
             left_vortex_vertices=left_vortex_vertices,

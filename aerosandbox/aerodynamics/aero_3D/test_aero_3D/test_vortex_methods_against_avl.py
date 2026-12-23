@@ -335,3 +335,26 @@ def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
     ).run()
     for key, value in avl.items():
         assert aero[key] == pytest.approx(value, rel=0.01)
+
+
+@pytest.mark.parametrize("sweep", [35, 60])
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_sweep_does_not_change_the_drag_at_zero_lift(sweep, AnalysisClass):
+    """At a constant streamwise section, this drag is mostly friction."""
+    CD_straight, CD_swept = [
+        make_analysis(
+            AnalysisClass,
+            airplane=asb.Airplane(
+                wings=[
+                    make_wing(
+                        ([0, 0, 0], 1, 0),
+                        ([4 * np.tand(angle), 4, 0], 1, 0),
+                        airfoil=asb.Airfoil("naca0012"),
+                    )
+                ],
+            ),
+            op_point=asb.OperatingPoint(velocity=60, alpha=0),
+        ).run()["CD"]
+        for angle in (0, sweep)
+    ]
+    assert CD_swept == pytest.approx(CD_straight, rel=0.03)

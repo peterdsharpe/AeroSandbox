@@ -2,7 +2,7 @@ import aerosandbox.numpy as np
 from aerosandbox.performance import OperatingPoint
 
 
-def compute_chordwise_leg_loads(
+def _compute_chordwise_leg_loads(
     op_point: OperatingPoint,
     xyz_ref: np.ndarray,
     left_vortex_vertices: np.ndarray,

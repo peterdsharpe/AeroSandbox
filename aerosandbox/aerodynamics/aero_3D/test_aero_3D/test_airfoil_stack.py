@@ -4,8 +4,8 @@ import casadi as cas
 import pytest
 
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
-    AirfoilStack,
-    stack_control_surfaces,
+    _AirfoilStack,
+    _stack_control_surfaces,
 )
 
 airfoils = [
@@ -29,11 +29,11 @@ machs = np.array([0.1, 0.75, 0.3, 0.6])
 
 
 def test_stack_gives_the_same_results_as_each_airfoil():
-    aero = AirfoilStack(airfoils).get_aero_from_neuralfoil(
+    aero = _AirfoilStack(airfoils).get_aero_from_neuralfoil(
         alpha=alphas,
         Re=Res,
         mach=machs,
-        control_surfaces=stack_control_surfaces(control_surfaces),
+        control_surfaces=_stack_control_surfaces(control_surfaces),
     )
     for i, airfoil in enumerate(airfoils):
         expected = airfoil.get_aero_from_neuralfoil(
@@ -46,11 +46,12 @@ def test_stack_gives_the_same_results_as_each_airfoil():
             assert aero[key][i] == pytest.approx(value, rel=1e-8), key
 
 
-def test_scaled_thickness_and_camber():
-    aero = AirfoilStack(
-        [asb.Airfoil("naca2412"), asb.Airfoil("naca2412")], y_scales=np.array([1, 1.5])
+def test_scaled_camber():
+    aero = _AirfoilStack(
+        [asb.Airfoil("naca2412"), asb.Airfoil("naca2412")],
+        camber_scales=np.array([1, 1.5]),
     ).get_aero_from_neuralfoil(alpha=2, Re=1e6, mach=0.7)
-    expected = asb.Airfoil("naca3418").get_aero_from_neuralfoil(
+    expected = asb.Airfoil("naca3412").get_aero_from_neuralfoil(
         alpha=2, Re=1e6, mach=0.7
     )
     for key in ["CL", "CD", "CM", "mach_crit"]:
@@ -63,8 +64,8 @@ def test_stack_with_casadi_inputs():
     surfaces = [[asb.ControlSurface(deflection=deflection_sym)], [], [], []]
 
     def get_CL(alphas, surfaces):
-        return AirfoilStack(airfoils).get_aero_from_neuralfoil(
-            alpha=alphas, Re=1e6, control_surfaces=stack_control_surfaces(surfaces)
+        return _AirfoilStack(airfoils).get_aero_from_neuralfoil(
+            alpha=alphas, Re=1e6, control_surfaces=_stack_control_surfaces(surfaces)
         )["CL"]
 
     CL = get_CL(alphas_sym, surfaces)
@@ -86,7 +87,7 @@ def test_unsupported_airfoil():
         lower_weights=-0.1 * np.ones(6), upper_weights=0.1 * np.ones(6)
     )
     with pytest.raises(NotImplementedError, match="8 weights per side"):
-        AirfoilStack([airfoil])
+        _AirfoilStack([airfoil])
 
 
 if __name__ == "__main__":

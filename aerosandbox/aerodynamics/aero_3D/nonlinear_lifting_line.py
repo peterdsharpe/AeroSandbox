@@ -5,11 +5,11 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
-    AirfoilStack,
-    stack_control_surfaces,
+    _AirfoilStack,
+    _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    compute_chordwise_leg_loads,
+    _compute_chordwise_leg_loads,
 )
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -47,6 +47,11 @@ class NonlinearLiftingLine(ImplicitAnalysis):
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
     Nonlinear, and includes viscous effects based on 2D data.
+
+    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
+    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
+    then not that of attached flow over airfoils, and the drag can be far too high, even at small
+    angles of attack.
 
     Examples
     --------
@@ -414,14 +419,17 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the
-        # thickness and the camber are the same.
+        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
+        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
+        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
         cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        aero = AirfoilStack(airfoils, y_scales=1 / cos_sweeps).get_aero_from_neuralfoil(
+        aero = _AirfoilStack(
+            airfoils, camber_scales=1 / cos_sweeps
+        ).get_aero_from_neuralfoil(
             alpha=alphas,
             Re=Res,
             mach=machs,
-            control_surfaces=stack_control_surfaces(control_surfaces),
+            control_surfaces=_stack_control_surfaces(control_surfaces),
         )
         CLs = aero["CL"]
         CDs = aero["CD"]
@@ -441,6 +449,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
             self.sol = self.opti.solve(
                 verbose=False,
+                max_iter=100,  # Solutions take 3 to 20 steps
                 # Second derivatives don't help to solve equations, and take most of the run time.
                 options={"ipopt.hessian_approximation": "limited-memory"},
             )
@@ -475,7 +484,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         )
 
         # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
-        leg_forces_geometry, leg_moments_geometry = compute_chordwise_leg_loads(
+        leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
             op_point=self.op_point,
             xyz_ref=self.xyz_ref,
             left_vortex_vertices=left_vortex_vertices,

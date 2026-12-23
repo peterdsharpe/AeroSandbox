@@ -6,11 +6,11 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
-    AirfoilStack,
-    stack_control_surfaces,
+    _AirfoilStack,
+    _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    compute_chordwise_leg_loads,
+    _compute_chordwise_leg_loads,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -53,6 +53,14 @@ class LiftingLine(ExplicitAnalysis):
 
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
     high, most of all for thick airfoils. Past stall, the results are rough estimates.
+
+    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
+    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
+    then not that of attached flow over airfoils, and the drag can be far too high, even at small
+    angles of attack.
+
+    If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
+    optimization variables, so run the analysis again with the numbers of the solution to check.
 
     Examples
     --------
@@ -800,11 +808,12 @@ class LiftingLine(ExplicitAnalysis):
             V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
         )
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the
-        # thickness and the camber are the same.
+        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
+        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
+        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
         cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        airfoil_stack = AirfoilStack(airfoils, y_scales=1 / cos_sweeps)
-        stacked_control_surfaces = stack_control_surfaces(control_surfaces)
+        airfoil_stack = _AirfoilStack(airfoils, camber_scales=1 / cos_sweeps)
+        stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
 
         def get_section_aerodynamics(alphas):
             return airfoil_stack.get_aero_from_neuralfoil(
@@ -902,7 +911,8 @@ class LiftingLine(ExplicitAnalysis):
             if CL_error > 0.02:
                 warnings.warn(
                     f"LiftingLine did not converge: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
-                    "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
+                    "This happens past stall, and where a wing is swept by more than about 60 degrees. There,\n"
+                    "lifting-line theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
                     stacklevel=2,
                 )
@@ -942,7 +952,7 @@ class LiftingLine(ExplicitAnalysis):
         )
 
         # Add the loads on the chordwise legs, which run from the bound legs to the trailing edge
-        leg_forces_geometry, leg_moments_geometry = compute_chordwise_leg_loads(
+        leg_forces_geometry, leg_moments_geometry = _compute_chordwise_leg_loads(
             op_point=self.op_point,
             xyz_ref=self.xyz_ref,
             left_vortex_vertices=left_vortex_vertices,
