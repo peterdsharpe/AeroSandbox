@@ -1,8 +1,8 @@
 import aerosandbox.numpy as np
-from aerosandbox.geometry import Wing
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
 )
+from aerosandbox.geometry import Wing
 
 
 def tall(array):
