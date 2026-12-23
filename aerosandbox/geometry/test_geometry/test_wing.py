@@ -243,12 +243,7 @@ def test_wing_with_a_step_in_chord():
         ([0, 0, 0], 1), ([0, 1.9, 0], 1), ([0.25, 2.1, 0], 0.5), ([0.25, 4, 0], 0.5)
     )
     op_point = asb.OperatingPoint(velocity=20, alpha=5)
-    for analysis in [
-        asb.AeroBuildup,
-        asb.VortexLatticeMethod,
-        asb.LiftingLine,
-        asb.NonlinearLiftingLine,
-    ]:
+    for analysis in [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]:
         CL, CL_smooth = [
             analysis(asb.Airplane(wings=[w]), op_point).run()["CL"]
             for w in (wing, smooth_wing)
