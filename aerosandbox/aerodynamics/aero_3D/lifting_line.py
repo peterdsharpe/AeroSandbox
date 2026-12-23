@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 from aerosandbox import ExplicitAnalysis
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
@@ -1331,7 +1332,8 @@ class LiftingLine(ExplicitAnalysis):
             )
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             plotter = pv.Plotter()
             plotter.title = "ASB LiftingLine"

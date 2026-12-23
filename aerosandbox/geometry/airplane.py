@@ -1,4 +1,5 @@
 import itertools
+from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
@@ -427,7 +428,8 @@ class Airplane(AeroSandboxObject):
             return fig.draw(**show_kwargs)
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             fig = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)
@@ -442,7 +444,8 @@ class Airplane(AeroSandboxObject):
             return fig
 
         elif backend == "trimesh":
-            import trimesh as tri
+            with optional_package():
+                import trimesh as tri
 
             fig = tri.Trimesh(points, faces)
             if show:
@@ -1059,12 +1062,8 @@ class Airplane(AeroSandboxObject):
             A CADQuery Assembly object containing the CAD parts of the airplane as named
             parts.
         """
-        try:
+        with optional_package():
             import cadquery as cq
-        except ModuleNotFoundError:
-            raise ModuleNotFoundError(
-                "The `cadquery` library is required to use this function. Please install it with `pip install cadquery`."
-            )
 
         assembly = cq.Assembly()
 

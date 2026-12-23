@@ -1,3 +1,4 @@
+from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject
 from abc import ABC, abstractmethod
@@ -531,7 +532,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Draw a 3D visualization of the trajectory of this Dynamics instance.
         """
         if backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
             import aerosandbox.tools.pretty_plots as p
 
             if vehicle_model is None:

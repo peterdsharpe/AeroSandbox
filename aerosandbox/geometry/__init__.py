@@ -1,5 +1,10 @@
 from aerosandbox.geometry.common import reflect_over_XZ_plane
-from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+from aerosandbox.geometry.airfoil import (
+    Airfoil,
+    KulfanAirfoil,
+    airfoil_names,
+    find_airfoils,
+)
 from aerosandbox.geometry.wing import Wing, WingXSec, ControlSurface
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.airplane import Airplane
