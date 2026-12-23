@@ -234,6 +234,15 @@ class AVL(ExplicitAnalysis):
         -------
         dict[str, float]
             A dictionary containing all of your results.
+
+            These use the same axes as the other aerodynamics analyses, such as
+            `VortexLatticeMethod`: "CL", "CD", "CY" and their derivatives are in wind axes, and
+            "Cl", "Cm", "Cn" and their derivatives are in body axes. The derivatives are with
+            respect to alpha ("a") and beta ("b") [1/rad]; the body-axis rates p*b/2V, q*c/2V and
+            r*b/2V ("p", "q", "r"); and AVL's control variables ("d01", "d02", ...).
+
+            AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
+            "Cl'" and "Cn'" (moments in stability axes).
         """
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -242,8 +251,13 @@ class AVL(ExplicitAnalysis):
             if self.working_directory is not None:
                 directory = Path(self.working_directory)  # For debugging
 
-            # Designate an intermediate file for file I/O
+            # Designate intermediate files for file I/O
             output_filename = "output.txt"
+            body_axis_derivatives_filename = "body_axis_derivatives.txt"
+            for filename in [output_filename, body_axis_derivatives_filename]:
+                (directory / filename).unlink(
+                    missing_ok=True
+                )  # Else, AVL asks about it
 
             # Handle the airplane file
             airplane_file = "airplane.avl"
@@ -255,9 +269,10 @@ class AVL(ExplicitAnalysis):
                 keystroke_file_contents += [run_command]
             keystroke_file_contents += [
                 "x",
+                "sb",
+                body_axis_derivatives_filename,
                 "st",
-                f"{output_filename}",
-                "o",
+                output_filename,
                 "",
                 "",
                 "quit",
@@ -314,8 +329,10 @@ class AVL(ExplicitAnalysis):
             ##### Parse the output file
             # Read the file
             try:
-                with open(directory / output_filename, "r", errors="replace") as f:
-                    output_data = f.read()
+                output_data = (directory / output_filename).read_text(errors="replace")
+                body_axis_derivatives_data = (
+                    directory / body_axis_derivatives_filename
+                ).read_text(errors="replace")
             except FileNotFoundError:
                 raise FileNotFoundError(
                     "It appears AVL didn't produce an output file, probably because it crashed.\n"
@@ -339,6 +356,25 @@ class AVL(ExplicitAnalysis):
                 if "tot" in key:
                     res[key.replace("tot", "")] = res.pop(key)
 
+            try:
+                res["Clb Cnr / Clr Cnb"] = (
+                    res["Clb"] * res["Cnr"] / (res["Clr"] * res["Cnb"])
+                )  # AVL defines this one with derivatives in stability axes
+            except ZeroDivisionError:
+                res["Clb Cnr / Clr Cnb"] = np.nan
+
+            ##### Convert to the axes that the other aerodynamics analyses use
+            res["CY_b"] = res["CY"]
+            res.update(
+                self._convert_axes_of_results(
+                    self.parse_unformatted_data_output(
+                        body_axis_derivatives_data,
+                        data_identifier=" =",
+                        overwrite=False,
+                    )
+                )
+            )
+
             ##### Add in missing useful results
             q = self.op_point.dynamic_pressure()
             S = self.airplane.s_ref
@@ -354,12 +390,6 @@ class AVL(ExplicitAnalysis):
             res["l_b"] = q * S * b * res["Cl"]
             res["m_b"] = q * S * c * res["Cm"]
             res["n_b"] = q * S * b * res["Cn"]
-            try:
-                res["Clb Cnr / Clr Cnb"] = (
-                    res["Clb"] * res["Cnr"] / (res["Clr"] * res["Cnb"])
-                )
-            except ZeroDivisionError:
-                res["Clb Cnr / Clr Cnb"] = np.nan
 
             res["F_w"] = [-res["D"], res["Y"], -res["L"]]
             res["F_b"] = self.op_point.convert_axes(
@@ -393,6 +423,67 @@ class AVL(ExplicitAnalysis):
             )
 
             return res
+
+    def _convert_axes_of_results(self, body: dict[str, float]) -> dict[str, float]:
+        """
+        Convert AVL's coefficients and derivatives to the axes of the other analyses.
+
+        Parameters
+        ----------
+        body : dict[str, float]
+            The parsed output of AVL's "SB" command. It has the total coefficients, and their
+            derivatives with respect to the velocity components (u, v, w) / V, the rates and the
+            control variables, all in body axes.
+
+        Returns
+        -------
+        dict[str, float]
+            "CL", "CD" and "CY" in wind axes, and the derivatives of these and of "Cl", "Cm" and
+            "Cn" (body axes) with respect to alpha, beta, the rates and the control variables.
+        """
+        sa, ca = np.sind(self.op_point.alpha), np.cosd(self.op_point.alpha)
+        sb, cb = np.sind(self.op_point.beta), np.cosd(self.op_point.beta)
+
+        def to_wind_axes(CX, CY, CZ):
+            x, y, z = self.op_point.convert_axes(
+                CX, CY, CZ, from_axes="body", to_axes="wind"
+            )
+            return {"CL": -z, "CD": -x, "CY": y}
+
+        ### The derivatives in body axes: `derivatives["a"]["CX"]` is d(CX)/d(alpha), etc.
+        names = ["CX", "CY", "CZ", "Cl", "Cm", "Cn"]
+        derivatives = {
+            key.removeprefix("CX"): {name: body[name + key[2:]] for name in names}
+            for key in body
+            if key.startswith("CX") and key != "CXtot"
+        }
+        d_du, d_dv, d_dw = [derivatives.pop(axis) for axis in "uvw"]
+        # The velocity components are V * [cos(alpha) * cos(beta), sin(beta), sin(alpha) * cos(beta)]
+        derivatives["a"] = {
+            name: cb * (ca * d_dw[name] - sa * d_du[name]) for name in names
+        }
+        derivatives["b"] = {
+            name: cb * d_dv[name] - sb * (ca * d_du[name] + sa * d_dw[name])
+            for name in names
+        }
+
+        ### Convert the forces to wind axes
+        res = to_wind_axes(*[body[name + "tot"] for name in names[:3]])
+        for variable, derivative in derivatives.items():
+            forces = to_wind_axes(*[derivative[name] for name in names[:3]])
+            moments = {name: derivative[name] for name in names[3:]}
+            for name, value in {**forces, **moments}.items():
+                res[name + variable] = value
+
+        ### The wind axes themselves turn with alpha and beta
+        CD_stability = res["CD"] * cb + res["CY"] * sb
+        res["CLa"] -= CD_stability
+        res["CDa"] += res["CL"] * cb
+        res["CYa"] += res["CL"] * sb
+        res["CDb"] -= res["CY"]
+        res["CYb"] += res["CD"]
+
+        return res
 
     def _default_keystroke_file_contents(self) -> list[str]:
         run_file_contents = []

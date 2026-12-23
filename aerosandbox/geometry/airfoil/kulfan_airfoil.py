@@ -585,6 +585,7 @@ class KulfanAirfoil(Airfoil):
             "CL": CL,
             "CD": CD,
             "CM": CM,
+            "CD_wave": CD_wave,  # Included in "CD"
             "Cpmin": Cpmin,
             "Top_Xtr": Top_Xtr,
             "Bot_Xtr": Bot_Xtr,
