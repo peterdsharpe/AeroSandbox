@@ -426,6 +426,19 @@ def test_fuselage_as_end_plate_of_a_fin():
     assert 1.3 < on_fuselage / alone < factor(make_fin_on_fuselage())
 
 
+def test_pointed_wing_tip():
+    """A delta wing with a pointed tip must give almost the same results as with a very small tip."""
+    pointed, blunt = [
+        asb.AeroBuildup(
+            make_wing_airplane(aspect_ratio=3, taper=taper, sweep=40),
+            asb.OperatingPoint(velocity=50, alpha=5),
+        ).run()
+        for taper in (0, 1e-6)
+    ]
+    for key in ("CL", "CD", "Cm"):
+        assert pointed[key] == pytest.approx(blunt[key], rel=1e-3)
+
+
 if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()

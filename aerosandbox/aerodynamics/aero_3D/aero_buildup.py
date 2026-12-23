@@ -1049,8 +1049,11 @@ class AeroBuildup(ExplicitAnalysis):
             )
 
             ##### Compute Reynolds numbers
-            Re_a = op_point.reynolds(xsec_a.chord)
-            Re_b = op_point.reynolds(xsec_b.chord)
+            Re_a, Re_b = [
+                # NeuralFoil takes the logarithm of this, which is 0 for a pointed wing tip.
+                np.maximum(op_point.reynolds(xsec.chord), 1)
+                for xsec in (xsec_a, xsec_b)
+            ]
 
             ##### Mirror the control surface deflections, if needed
             symmetry_treated_control_surfaces: list[ControlSurface] = []
