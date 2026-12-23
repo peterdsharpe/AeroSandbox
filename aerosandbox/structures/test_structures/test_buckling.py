@@ -59,7 +59,8 @@ def test_plate_buckling_pin_pin_handbook_value():
     [
         ("pin-pin", 4.00),
         ("clamp-clamp", 6.98),
-        ("free-free", 0.425),
+        ("pin-free", 0.425),
+        ("free-pin", 0.425),
     ],
 )
 def test_plate_buckling_matches_naca_tn3781(side_boundary_condition_type, k_c):
@@ -118,6 +119,27 @@ def test_plate_buckling_casadi_backend():
         poissons_ratio=0.3,
     )
     assert float(cas.evalf(cas_load)) == pytest.approx(float_load, rel=1e-12)
+
+
+def test_plate_buckling_free_free_is_a_wide_column():
+    """
+    With both sides free, a plate buckles as a column, so its load depends on the length. "free-free"
+    used to give the load for one pinned and one free side: 1076 N for this plate.
+
+    pi^2 * E * I / L^2, with I = b * t^3 / 12 = 1.3333e-10 m^4, gives 92.1 N.
+    """
+    kwargs = {
+        "width": 0.2,
+        "wall_thickness": 0.002,
+        "elastic_modulus": 70e9,
+        "side_boundary_condition_type": "free-free",
+    }
+    assert plate_buckling_critical_load(length=1, **kwargs) == pytest.approx(
+        92.1, rel=1e-3
+    )
+    assert plate_buckling_critical_load(length=2, **kwargs) == pytest.approx(
+        92.1 / 4, rel=1e-3
+    )
 
 
 if __name__ == "__main__":
