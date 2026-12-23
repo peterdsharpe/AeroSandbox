@@ -41,7 +41,7 @@ class AeroBuildup(ExplicitAnalysis):
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
-      fuselage also acts as an end plate for a fin whose first cross-section touches it.
+      fuselage also acts as an end plate for a fin whose first cross-section lies on its surface.
 
     What it leaves out:
 
@@ -355,8 +355,6 @@ class AeroBuildup(ExplicitAnalysis):
 
         ### Compute the forces on each component
         wings = self.airplane.wings
-        wakes = [WingWake(wing) for wing in wings]
-
         wing_aero_components = [
             self.wing_aerodynamics(wing=wing, include_induced_drag=False)
             for wing in wings
@@ -364,6 +362,7 @@ class AeroBuildup(ExplicitAnalysis):
         if len(wings) > 1:
             # Repeat this with the velocities that the wings induce on each other (e.g., the downwash on the tail),
             # which follow from the lift found above.
+            wakes = [WingWake(wing) for wing in wings]
             wing_aero_components = [
                 self.wing_aerodynamics(
                     wing=wing,
