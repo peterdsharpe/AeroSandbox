@@ -1940,7 +1940,9 @@ class ControlSurface(AeroSandboxObject):
             range of 0 to 1.
         trailing_edge : bool
             Is the control surface on the trailing edge? If False, control surface is on the
-            leading edge. (e.g., True for flaps, False for slats.) Support is experimental for
+            leading edge. (e.g., True for flaps, False for slats.) A positive deflection turns both
+            kinds in the same direction, as in AVL: the trailing edge down, or the leading edge up.
+            So, a drooped leading edge has a negative deflection. Support is experimental for
             leading-edge control surfaces; be aware that not all modules may treat this
             correctly.
         analysis_specific_options : dict[type, dict[str, Any]] | None

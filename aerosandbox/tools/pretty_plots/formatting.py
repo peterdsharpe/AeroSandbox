@@ -85,8 +85,9 @@ def show_plot(
           existing legends.)
 
         * If None (default), goes through some logic to determine whether a legend should be
-          displayed. If there is only one line on the current Axis, no legend is displayed. If
-          there are multiple lines, a legend is (in general) displayed.
+          displayed. If every Axis has only one line, no legend is displayed. If an Axis has
+          multiple lines, a legend is (in general) displayed: on the current Axis, or, if that has
+          nothing with a label, on those Axes with multiple lines that have labels.
     legend_inline : bool
         Boolean that controls whether an "inline" legend is displayed.
 
@@ -367,15 +368,21 @@ def show_plot(
                     i_ax.set_minor_formatter(min_fmt)
 
     ### Determine if a legend should be shown
-    if legend is None:
-        legend = False
+    legend_axes = [plt.gca()] if axes else []
 
-        for ax in axes:
-            lines = ax.get_lines()
-            if len(lines) > 1:
-                if not all(line.get_label()[0] == "_" for line in lines):
-                    legend = True
-                    break
+    if legend is None:
+        axes_with_several_lines = [
+            ax
+            for ax in axes
+            if len(ax.get_lines()) > 1
+            and not all(line.get_label()[0] == "_" for line in ax.get_lines())
+        ]
+        legend = len(axes_with_several_lines) > 0
+
+        if legend and not plt.gca().get_legend_handles_labels()[0]:
+            legend_axes = [
+                ax for ax in axes_with_several_lines if ax.get_legend() is None
+            ]
 
     # Make axis labels if needed
     if label_current_axes_only:
@@ -448,8 +455,9 @@ def show_plot(
                 labelLines(
                     lines=lines,
                 )
-        else:  # Display a traditional legend on the last axis
-            plt.legend(frameon=legend_frame)
+        else:  # Display a traditional legend
+            for ax in legend_axes:
+                ax.legend(frameon=legend_frame)
     if dpi is not None:
         fig.set_dpi(dpi)
     if savefig is not None:

@@ -88,6 +88,7 @@ def test_isa_atmosphere_casadi_matches_numpy():
     assert temperature_casadi == pytest.approx(temperature_numpy, rel=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore:The atmosphere model is only valid")
 def test_diff_atmosphere():
     altitudes = np.linspace(-50e2, 150e3, 1000)
     atmo_isa = Atmosphere(altitude=altitudes, method="isa")
@@ -102,6 +103,87 @@ def test_diff_atmosphere():
     assert max(abs((pressure_isa - pressure_diff) / pressure_isa)) < 0.01, (
         "pressure failed for differentiable model"
     )
+
+
+def test_diff_atmosphere_errors_in_docstring():
+    """The errors of the default model that the docstring of Atmosphere quotes, relative to the ISA."""
+    for max_altitude, max_dT, max_drho, max_dp in [
+        (18e3, 1.05, 0.005, 1e-4),
+        (80e3, 1.75, 0.0065, 1e-3),
+    ]:
+        altitudes = np.linspace(0, max_altitude, 2001)
+        isa = Atmosphere(altitude=altitudes, method="isa")
+        atmo = Atmosphere(altitude=altitudes)
+        assert np.max(np.abs(atmo.temperature() - isa.temperature())) < max_dT
+        assert np.max(np.abs(atmo.density() / isa.density() - 1)) < max_drho
+        assert np.max(np.abs(atmo.pressure() / isa.pressure() - 1)) < max_dp
+
+
+def test_diff_atmosphere_at_altitudes_of_any_shape():
+    """The default model used to refuse 2D altitudes, which the ISA model accepted."""
+    altitudes = np.linspace(0, 20e3, 12).reshape(3, 4)
+    atmo = Atmosphere(altitude=altitudes)
+    for f in [atmo.temperature, atmo.pressure, atmo.density]:
+        assert np.shape(f()) == (3, 4)
+    assert atmo.temperature()[1, 2] == pytest.approx(
+        Atmosphere(altitude=altitudes[1, 2]).temperature()
+    )
+
+
+@pytest.mark.parametrize("method", ["approximate", "exact"])
+def test_density_altitude_on_a_standard_day(method):
+    """This used to give 12,212 m at 12,000 m, and 15,591 m at 15,000 m."""
+    altitudes = np.array([-1e3, 0, 5e3, 11e3, 12e3, 15e3, 25e3, 40e3, 49e3, 60e3, 75e3])
+    atmo = Atmosphere(altitude=altitudes, method="isa")
+    assert atmo.density_altitude(method=method) == pytest.approx(altitudes, abs=0.01)
+
+    atmo = Atmosphere(altitude=12e3)
+    assert atmo.density_altitude(method=method) == pytest.approx(12e3, abs=10)
+    assert isinstance(atmo.density_altitude(method=method), float)
+
+
+def test_density_altitude_on_a_hot_day():
+    """
+    Sea level, ISA + 20 K: the density is 1.225 * 288.15 / 308.15 = 1.1455 kg/m^3, and the standard
+    atmosphere has this density at 288.15 / 0.0065 * (1 - (288.15 / 308.15) ** (1 / 4.25588)) = 694 m.
+    """
+    atmo = Atmosphere(altitude=0, temperature_deviation=20)
+    assert atmo.density_altitude() == pytest.approx(694, abs=1)
+
+
+def test_density_altitude_casadi():
+    import casadi as cas
+
+    x = cas.MX.sym("x")
+    y = Atmosphere(altitude=x, temperature_deviation=10).density_altitude()
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
+    for altitude in [3e3, 15e3, 25e3]:
+
+        def reference(altitude):
+            return Atmosphere(
+                altitude=altitude, temperature_deviation=10
+            ).density_altitude()
+
+        value, gradient = f(altitude)
+        assert float(value) == pytest.approx(reference(altitude))
+        assert float(gradient) == pytest.approx(
+            (reference(altitude + 1) - reference(altitude - 1)) / 2, rel=1e-4
+        )
+
+
+def test_warns_outside_of_valid_range():
+    import warnings
+
+    import casadi as cas
+
+    for altitude in [150e3, np.array([0, 90e3]), -6e3]:
+        with pytest.warns(UserWarning, match="only valid from -5 to 80 km"):
+            Atmosphere(altitude=altitude)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Atmosphere(altitude=np.array([-400, 80e3]))
+        Atmosphere(altitude=cas.MX.sym("altitude"))
 
 
 def test_method_is_case_insensitive():

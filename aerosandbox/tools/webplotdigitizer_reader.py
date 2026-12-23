@@ -48,7 +48,7 @@ def read_webplotdigitizer_csv(
     """
     delimiter = ","
     with open(filename, "r") as f:
-        lines = f.readlines()
+        lines = [line for line in f.read().splitlines() if line.strip()]
 
     has_titles = np.any(
         [np.isnan(string_to_float(s)) for s in lines[0].split(delimiter)]

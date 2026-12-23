@@ -30,5 +30,19 @@ def test_eng_string_zero_and_nan():
     assert eng_string(float("nan")) == "NaN"
 
 
+def test_eng_string_rounds_before_choosing_the_prefix():
+    """These used to give "1e+03 N", "-1e+03μ" and "1000.00"."""
+    assert eng_string(999.6, unit="N") == "1 kN"
+    assert eng_string(-999.6e-6) == "-1m"
+    assert eng_string(999.996, format="%.2f") == "1.00k"
+    assert eng_string(999.4, unit="N") == "999 N"
+    assert eng_string(1000, unit="N") == "1 kN"
+
+
+def test_eng_string_infinity():
+    assert eng_string(float("inf"), unit="N") == "inf"
+    assert eng_string(-float("inf")) == "-inf"
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
