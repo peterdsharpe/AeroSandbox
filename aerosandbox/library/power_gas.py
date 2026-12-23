@@ -38,8 +38,9 @@ def piston_engine_performance(
     Compute the shaft power and fuel flow of a piston engine in flight, from its rating at sea level.
 
     For constant engine speed, up to about 15 km without a turbocharger: above 17 km, friction takes
-    more than the cylinders give, and the available power is negative. All inputs can be arrays or optimization variables. For the thrust,
-    multiply the power by the efficiency of the propeller, and divide by the airspeed.
+    more than the cylinders give, and the available power is negative. All inputs can be arrays or
+    optimization variables. For the thrust, multiply the power by the efficiency of the propeller,
+    and divide by the airspeed.
 
     The available power follows Gagg and Ferrar. In their formula, the power inside the cylinders is
     proportional to the density of the air, and friction takes a constant 1 / 7.55 of the rated power
