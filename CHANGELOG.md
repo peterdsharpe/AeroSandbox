@@ -45,6 +45,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Changes numeric output:** `Airfoil.add_control_surface()` now also gives the change in pitching moment and drag to an airfoil's polar functions (e.g., from `Airfoil.generate_polars()`).
 - **Changes numeric output:** transonic lift, drag, and moment of airfoils in `get_aero_from_neuralfoil()`, and so in `AeroBuildup`, `LiftingLine`, and `NonlinearLiftingLine`, for most airfoils above about Mach 0.5 (and at high lift from about Mach 0.35). The drag-divergence Mach number now follows from the pressure at the airfoil's crest, instead of from its suction peak, which gave far too much drag and too little lift at angles of attack above about 1.5 degrees. For example, an RAE 2822 at Mach 0.73 and a lift coefficient that was measured as 0.80 (CD = 0.0168) now has a CL of 0.70 and a CD of 0.0116; before, it had 0.35 and 0.069. For the NACA 0012 at Mach 0.5 to 0.8 (38 points of NASA TM-81927), the RMS errors fall from 0.24 to 0.03 (CL), and from 0.032 to 0.006 (CD). The output `mach_crit` keeps its meaning, but wave drag now begins at a fixed distance below `mach_dd`.
 - `get_aero_from_neuralfoil()` now also returns the wave drag alone, as `CD_wave`. (`CD` includes it, as before.)
+- **Changes numeric output:** more fixes to airfoil aerodynamics:
+  - `get_aero_from_neuralfoil()` now includes the wave drag due to lift at supersonic speeds. For example, a NACA 0012 at Mach 1.5 and 2 degrees gets 0.0049 more drag than at 0 degrees (before: 0.0002; linear theory: 0.0044).
+  - `get_aero_from_neuralfoil()` now gives 0.45% more lift and pitching moment at all subsonic speeds, as its compressibility correction was not exactly 1 at Mach 0.
+  - `AirfoilInviscid.Cl` is now a coefficient at any airspeed and chord; before, it was right only at an airspeed of 1 m/s and a chord of 1 m. With several airfoils, the chord is that of the first one. The plots of Cp and of the airspeed ratio had the same fault.
+  - The velocity due to a line source whose strength varies along the panel, in `calculate_induced_velocity_line_singularities()`, had a sign error. `AirfoilInviscid` was not affected.
+  - `KulfanAirfoil.TE_angle()` was too large for thick trailing edges, and `KulfanAirfoil.LE_radius()` was too small, especially for cambered airfoils (e.g., 0.0019 instead of 0.016 for the NACA 23012).
+- The airfoils `naca23021` and `mh112` in the database were broken: the first had lost the end of its upper surface, and the second was a different, truncated airfoil.
+- `get_aero_from_neuralfoil()` now also takes lists of operating points, and gives a clear error for empty and 2-dimensional arrays.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

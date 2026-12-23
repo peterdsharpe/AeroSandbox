@@ -13,7 +13,11 @@ class AirfoilInviscid(ImplicitAnalysis):
 
     Key outputs:
 
-    * AirfoilInviscid.Cl
+    * AirfoilInviscid.Cl: the lift coefficient. With several airfoils, this is the lift of all of
+      them together, normalized by the chord of the first one.
+
+    * AirfoilInviscid.airfoils[i].Cl: the lift coefficient of an airfoil, normalized by its own
+      chord.
     """
 
     @ImplicitAnalysis.initialize
@@ -196,6 +200,12 @@ class AirfoilInviscid(ImplicitAnalysis):
             self.opti.subject_to(airfoil.gamma[0] + airfoil.gamma[-1] == 0)
 
     def _calculate_forces(self):
+        def get_chord(airfoil: Airfoil) -> float:
+            """The largest distance from the trailing edge, as in `Airfoil.normalize()`."""
+            x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
+            y_TE = (airfoil.y()[0] + airfoil.y()[-1]) / 2
+            return np.max((airfoil.x() - x_TE) ** 2 + (airfoil.y() - y_TE) ** 2) ** 0.5
+
         for airfoil in self.airfoils:
             panel_dx = np.diff(airfoil.x())
             panel_dy = np.diff(airfoil.y())
@@ -207,11 +217,15 @@ class AirfoilInviscid(ImplicitAnalysis):
             )
 
             airfoil.Cl = (
-                2 * airfoil.vorticity
-            )  # TODO normalize by chord and freestream velocity etc.
+                2 * airfoil.vorticity / (self.op_point.velocity * get_chord(airfoil))
+            )
 
         self.total_vorticity = sum([airfoil.vorticity for airfoil in self.airfoils])
-        self.Cl = 2 * self.total_vorticity
+        self.Cl = (
+            2
+            * self.total_vorticity
+            / (self.op_point.velocity * get_chord(self.airfoils[0]))
+        )
 
     def draw_streamlines(self, res=200, show=True):
         """
@@ -255,7 +269,7 @@ class AirfoilInviscid(ImplicitAnalysis):
             U[contains] = np.nan
             V[contains] = np.nan
 
-        speed = (U**2 + V**2) ** 0.5
+        speed = (U**2 + V**2) ** 0.5 / self.op_point.velocity
         # Cp = 1 - speed**2
 
         ### Draw the airfoils
@@ -301,7 +315,7 @@ class AirfoilInviscid(ImplicitAnalysis):
 
         fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
         for airfoil in self.airfoils:
-            surface_speeds = airfoil.gamma
+            surface_speeds = airfoil.gamma / self.op_point.velocity
             C_p = 1 - surface_speeds**2
 
             plt.plot(airfoil.x(), C_p)

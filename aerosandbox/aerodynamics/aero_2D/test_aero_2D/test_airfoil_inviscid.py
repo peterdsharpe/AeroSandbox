@@ -31,6 +31,15 @@ def test_airfoil_with_TE_gap():
     assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
 
 
+def test_Cl_does_not_depend_on_velocity_or_chord():
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("naca4408").repanel(100).scale(2, 2),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+    )
+    assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
+    assert a.airfoils[0].Cl == pytest.approx(a.Cl)
+
+
 def test_airfoil_symmetric_NACA():
     a = asb.AirfoilInviscid(
         airfoil=[asb.Airfoil("naca0012").repanel(50)],

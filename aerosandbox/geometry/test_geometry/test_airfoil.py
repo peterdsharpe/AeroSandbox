@@ -417,7 +417,9 @@ def test_drag_divergence_mach_number(name, CL, mach_dd_reference):
 
     def CD_at_this_CL(mach):
         aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=5e6, mach=mach)
-        n = np.argmax(aero["CL"] > CL) + 1  # The first crossing, so before any loss of lift
+        n = (
+            np.argmax(aero["CL"] > CL) + 1
+        )  # The first crossing, so before any loss of lift
         return np.interp(CL, aero["CL"][:n], aero["CD"][:n])
 
     machs = np.arange(0.55, 0.9, 0.01)
@@ -469,14 +471,54 @@ def test_wave_drag():
         return airfoil.get_aero_from_neuralfoil(alpha=1, Re=6.5e6, mach=mach)
 
     ### There is no wave drag at low speed. "CD" includes the wave drag at high speed.
-    assert aero(0.5)["CD_wave"] == 0
+    assert aero(0.5)["CD_wave"] == pytest.approx(0, abs=1e-6)
     assert aero(0.8)["CD_wave"] > 0.01
-    assert aero(0.8)["CD"] - aero(0.8)["CD_wave"] == pytest.approx(aero(0.5)["CD"])
+    assert aero(0.8)["CD"] - aero(0.8)["CD_wave"] == pytest.approx(
+        aero(0.5)["CD"], abs=1e-6
+    )
 
     ### CL, CD, and CM have no jumps along Mach number.
     aero_sweep = aero(np.linspace(0, 2, 2001))
     for key in ["CL", "CD", "CM"]:
         assert np.max(np.abs(np.diff(aero_sweep[key]))) < 0.01
+
+
+def test_supersonic_lift_and_drag_due_to_lift():
+    """Compare with linear theory of thin airfoils: CL = 4 * alpha / beta, and CD = CL * alpha."""
+    airfoil = asb.KulfanAirfoil("naca0012")
+    alpha, mach = 2, 1.5
+    lifting, not_lifting = [
+        airfoil.get_aero_from_neuralfoil(alpha=a, Re=1e7, mach=mach) for a in (alpha, 0)
+    ]
+    CL_theory = 4 * np.radians(alpha) / (mach**2 - 1) ** 0.5
+    CD_theory = CL_theory * np.radians(alpha)
+    assert lifting["CL"] == pytest.approx(CL_theory, rel=0.1)
+    assert lifting["CD"] - not_lifting["CD"] == pytest.approx(CD_theory, rel=0.2)
+
+
+def test_lift_at_zero_mach_is_that_of_neuralfoil():
+    import neuralfoil as nf
+
+    airfoil = asb.KulfanAirfoil("naca4412")
+    kwargs = dict(alpha=3, Re=1e6, model_size="large")
+    aero = airfoil.get_aero_from_neuralfoil(**kwargs, mach=0)
+    raw = nf.get_aero_from_kulfan_parameters(airfoil.kulfan_parameters, **kwargs)
+    assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
+    assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
+
+
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_neuralfoil_takes_lists_but_no_grids(AirfoilClass):
+    airfoil = AirfoilClass("naca4412")
+    from_lists = airfoil.get_aero_from_neuralfoil(alpha=[0, 5], Re=1e6, mach=[0, 0.3])
+    from_arrays = airfoil.get_aero_from_neuralfoil(
+        alpha=np.array([0, 5]), Re=1e6, mach=np.array([0, 0.3])
+    )
+    assert np.all(from_lists["CL"] == from_arrays["CL"])
+
+    for alpha in (np.zeros((2, 3)), []):
+        with pytest.raises(ValueError, match="1-dimensional"):
+            airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
 
 
 @pytest.mark.parametrize("mach", [0.6, 0.74, 0.8, 1.05])

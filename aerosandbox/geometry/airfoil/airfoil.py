@@ -26,6 +26,21 @@ from pathlib import Path
 import os
 
 
+def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
+    """Convert lists and tuples to arrays, and check that all arrays are 1-dimensional."""
+    vectors = [np.array(x) if isinstance(x, (list, tuple)) else x for x in inputs]
+    for x in vectors:
+        if isinstance(x, np.ndarray) and (
+            np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
+        ):
+            raise ValueError(
+                f"All operating points should be given as scalars, or as 1-dimensional arrays with at least one "
+                f"element; got an array of shape {x.shape}.\n"
+                "For a grid of points, give flattened arrays, and reshape the results."
+            )
+    return vectors
+
+
 class Airfoil(Polygon):
     """
     An airfoil. See constructor docstring for usage details.
@@ -762,6 +777,10 @@ class Airfoil(Polygon):
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
             all inputs are scalars, and arrays otherwise.
         """
+        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
+            alpha, Re, mach, n_crit, xtr_upper, xtr_lower
+        )
+
         ### Normalize the inputs and evaluate
         normalization_outputs = self.normalize(return_dict=True)
         normalized_airfoil = normalization_outputs["airfoil"].to_kulfan_airfoil(
@@ -1108,6 +1127,14 @@ class Airfoil(Polygon):
         return self.coordinates[: self.LE_index() + 1, :]
 
     def LE_radius(self, softness: float = 1e-6):
+        """
+        Return the leading-edge radius of the airfoil: that of a circle through its leading-edge
+        point and the points on both sides of it.
+
+        This is accurate if there are many smooth points at the leading edge. If the coordinates are
+        coarse or noisy, use `Airfoil.to_kulfan_airfoil().LE_radius()`, which fits a smooth shape to
+        all points.
+        """
         LE_index = self.LE_index()
 
         # The three points closest to the leading edge

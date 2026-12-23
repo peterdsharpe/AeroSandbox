@@ -1,7 +1,7 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.geometry.airfoil.airfoil import Airfoil
+from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
@@ -404,6 +404,10 @@ class KulfanAirfoil(Airfoil):
             )
 
         ### Set up inputs
+        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
+            alpha, Re, mach, n_crit, xtr_upper, xtr_lower
+        )
+
         if control_surfaces is None:
             control_surfaces = []
 
@@ -652,14 +656,11 @@ class KulfanAirfoil(Airfoil):
 
         ### Step 2: adjust CL, CD, CM, Cpmin by compressibility effects
         beta_squared_ideal = 1 - mach**2
+        softness = 0.5  # Empirically tuned to data
         beta = (
-            np.softmax(
-                beta_squared_ideal,
-                -beta_squared_ideal,
-                softness=0.5,  # Empirically tuned to data
-            )
-            ** 0.5
-        )
+            np.softmax(beta_squared_ideal, -beta_squared_ideal, softness=softness)
+            / np.softmax(1, -1, softness=softness)  # Makes beta = 1 at Mach 0
+        ) ** 0.5
 
         CL = CL / beta
         # CD = CD / beta
@@ -724,6 +725,17 @@ class KulfanAirfoil(Airfoil):
                     ),
                 ),
             ),
+        )
+
+        # Add the wave drag due to lift of linearized supersonic flow, CL * alpha = CL^2 / CL_alpha. (Post-stall drag
+        # includes the drag due to lift already.)
+        CL_alpha_supersonic = 4 / beta
+        CD_wave = CD_wave + np.blend(
+            (mach - 1.1) / 0.1,
+            CL**2
+            / CL_alpha_supersonic
+            * (np.blend(is_separated, 0, 1) if include_360_deg_effects else 1),
+            0,
         )
 
         CD = CD + CD_wave
@@ -971,34 +983,27 @@ class KulfanAirfoil(Airfoil):
             return upper[:, 1] - lower[:, 1]
 
     def LE_radius(self, relative_softness: float = 0.03):
-        # LE_radius_upper = np.where(
-        #     self.upper_weights[0] > 0,
-        #     self.upper_weights[0] ** 2,
-        #     0
-        # ) / 2
-        # LE_radius_lower = np.where(
-        #     self.lower_weights[0] < 0,
-        #     self.lower_weights[0] ** 2,
-        #     0
-        # ) / 2
+        """
+        Return the leading-edge radius of the airfoil, as a fraction of chord.
 
-        return (
-            np.softmin_scalefree(
-                np.where(self.upper_weights[0] > 0, self.upper_weights[0], 0) ** 2,
-                np.where(self.lower_weights[0] < 0, self.lower_weights[0], 0) ** 2,
-                relative_softness=relative_softness,
-            )
-            / 2
-        )
+        Near the leading edge, a Kulfan (CST) shape is a parabola with a half-thickness of
+        `w * sqrt(x)`, where `w` is the mean of the first upper and lower weights. Its radius of
+        curvature at the tip is `w ** 2 / 2`.
+
+        Parameters
+        ----------
+        relative_softness : float
+            Not used anymore; kept so that existing calls work.
+        """
+        return ((self.upper_weights[0] - self.lower_weights[0]) / 2) ** 2 / 2
 
     def TE_angle(self):
         """
         Return the trailing edge angle of the airfoil, in degrees.
         """
         return np.degrees(
-            np.arctan(self.upper_weights[-1])
-            - np.arctan(self.lower_weights[-1])
-            + np.arctan(self.TE_thickness)
+            np.arctan(self.upper_weights[-1] - self.TE_thickness / 2)
+            - np.arctan(self.lower_weights[-1] + self.TE_thickness / 2)
         )
 
     def area(self):
