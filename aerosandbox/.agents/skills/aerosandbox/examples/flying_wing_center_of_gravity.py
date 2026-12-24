@@ -1,97 +1,86 @@
 """
 Where should I put the center of gravity of a flying wing?
 
-Finds the neutral point of a swept, tapered, radio-controlled flying wing with a vortex
-lattice, places the center of gravity ahead of it by a chosen static margin, and finds the
-angle of attack and the elevon deflection that hold level flight at cruise. The flow is
-inviscid and stall is not modeled, so a trim at a high lift coefficient may not exist in
-flight. The wing is alone: a body or nose pod moves the neutral point forward, the unsafe
-direction, so with one, put the center of gravity farther forward too. The propeller is
-also left out. The center of gravity is the reliable result. The elevon deflection is only
-good to about 2 degrees, because it depends on the small pitching moment of the airfoil,
-which friction and the number of panels both change.
+Finds the neutral point of a swept, tapered, radio-controlled flying wing, with its
+body or nose pod if it has one, and places the center of gravity ahead of it by a
+chosen static margin. Then `asb.Trim` finds the angle of attack and the elevon
+deflection for level flight, at cruise and near the stall. Both use `asb.AeroBuildup`,
+because it includes bodies, the stall, and the friction on the airfoil. A vortex
+lattice includes none of these. The neutral point is an average over the useful range
+of lift. At a single speed it can be 5% of the mean chord or more away from there, so
+look at the static margin at each speed too. The elevon deflection is a rough estimate:
+on the example wing at cruise, `asb.LiftingLine` differs by 4 degrees. Below a Reynolds
+number of about 150,000 (chord times speed below about 2 m^2/s), or near the stall, it
+can be wrong by 10 degrees or more. Winglets and the propeller are left out, and so is
+the effect of a body on the flow over the wing.
 """
-
-from scipy import optimize
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
-### Inputs: a 1.4 m radio-controlled flying wing
+### Inputs: a 1.4 m radio-controlled flying wing. The origin is the leading edge of the
+### wing at the root; x points aft.
 mass = 1.1  # kg
 velocity = 15.0  # cruise speed [m/s]
 span = 1.4  # m
 root_chord = 0.30  # m
 tip_chord = 0.18  # m
-sweep = 25.0  # of the leading edge [deg]
+sweep = 25.0  # of the leading edge [deg]; a negative sweep needs elevons at the root
 washout = 2.0  # the tip is turned nose-down by this much, relative to the root [deg]
 airfoil = asb.Airfoil("mh60")  # reflexed: it has almost no nose-down pitching moment
 elevon_start = 0.4  # inboard end of the elevons, as a fraction of the half-span
 elevon_hinge = 0.75  # hinge line, as a fraction of the chord
-# In mean aerodynamic chords. More is more stable, but takes more elevon and drag to trim;
-# 0.05 to 0.10 is a usual starting range (assumption).
+# A body or nose pod: a list of circles from nose to tail, each as (x, radius) in m,
+# such as [(-0.2, 0), (-0.15, 0.04), (0, 0.05), (0.2, 0.04), (0.3, 0)]. Empty: no body.
+body = []
+# In mean aerodynamic chords. More is more stable, but takes more elevon and drag to
+# trim; 0.05 to 0.10 is a usual starting range (assumption).
 static_margin = 0.08
-max_CL = 0.9  # roughly where a small wing like this stalls (assumption)
 
-### Geometry. The origin is the leading edge at the root; x points aft.
-
-
-def make_airplane(x_cg, elevon):
-    """The flying wing, with the elevon deflection in degrees (positive is down)."""
-    xsecs = []
-    for fraction in sorted({0, elevon_start, 1}):  # of the half-span
-        y = fraction * span / 2
-        xsecs.append(
-            asb.WingXSec(
-                xyz_le=[y * np.tand(sweep), y, 0],
-                chord=root_chord + fraction * (tip_chord - root_chord),
-                twist=-washout * fraction,
-                airfoil=airfoil,
-            )
+### Geometry. AeroBuildup sees taper and twist only at the cross-sections, so use a few.
+xsecs = []
+for fraction in np.unique(  # of the half-span
+    np.concatenate([np.linspace(0, elevon_start, 3), np.linspace(elevon_start, 1, 4)])
+):
+    y = fraction * span / 2
+    elevon = asb.ControlSurface(name="Elevon", hinge_point=elevon_hinge)
+    xsecs.append(
+        asb.WingXSec(
+            xyz_le=[y * np.tand(sweep), y, 0],
+            chord=root_chord + fraction * (tip_chord - root_chord),
+            twist=-washout * fraction,
+            airfoil=airfoil,
+            # A control surface runs from its cross-section to the next one outboard.
+            control_surfaces=[elevon] if fraction >= elevon_start else [],
         )
-    # A control surface runs from its cross-section to the next one outboard.
-    xsecs[-2].control_surfaces = [
-        asb.ControlSurface(
-            name="Elevon", hinge_point=elevon_hinge, deflection=elevon, symmetric=True
-        )
-    ]
-    wing = asb.Wing(symmetric=True, xsecs=xsecs)
-    return asb.Airplane(wings=[wing], xyz_ref=[x_cg, 0, 0])
-
-
-def make_vlm(x_cg, alpha, elevon):
-    return asb.VortexLatticeMethod(
-        make_airplane(x_cg, elevon),
-        asb.OperatingPoint(velocity=velocity, alpha=alpha),
-        spanwise_resolution=8,
-        chordwise_resolution=16,
     )
-
-
-def imbalance(alpha_and_elevon, x_cg):
-    """Lift minus weight, over the weight; and the pitching moment coefficient."""
-    aero = make_vlm(x_cg, *alpha_and_elevon).run()
-    return [aero["L"] / (mass * 9.81) - 1, aero["Cm"]]
-
-
-### Neutral point: where a change in lift acts, so it does not depend on the center of gravity.
-airplane = make_airplane(x_cg=0, elevon=0)
-chord = airplane.c_ref  # mean aerodynamic chord
-aero = make_vlm(x_cg=0, alpha=3, elevon=0).run_with_stability_derivatives(
-    beta=False, p=False, q=False, r=False
+wing = asb.Wing(symmetric=True, xsecs=xsecs)
+fuselage = asb.Fuselage(
+    xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius) for x, radius in body]
 )
-x_np = aero["x_np"]
+wing_alone = asb.Airplane(wings=[wing])
+airplane = asb.Airplane(wings=[wing], fuselages=[fuselage] if body else [])
+chord = airplane.c_ref  # mean aerodynamic chord
+
+### Neutral point: where a change in lift acts, so it does not depend on the center of
+### gravity. Friction makes it wander by a few percent of the chord from one angle of
+### attack to the next, so fit one straight line to the whole range of useful lift.
+op_points = asb.OperatingPoint(velocity=velocity, alpha=np.linspace(-5, 20, 51))
+
+
+def neutral_point(airplane):
+    """Return the neutral point [m] and the highest lift coefficient."""
+    aero = asb.AeroBuildup(airplane, op_points, xyz_ref=[0, 0, 0]).run()
+    stall = np.argmax(aero["CL"])
+    CL, Cm, CL_max = aero["CL"][:stall], aero["Cm"][:stall], aero["CL"][stall]
+    useful = (CL > 0.1) & (CL < 0.7 * CL_max)
+    return -np.polyfit(CL[useful], Cm[useful], 1)[0] * chord, CL_max
+
+
+x_np, CL_max = neutral_point(airplane)
 x_cg = x_np - static_margin * chord
-
-### Trim: the lift carries the weight, with no pitching moment about the center of gravity.
-alpha_trim, elevon_trim = optimize.root(imbalance, x0=[3, 0], args=(x_cg,)).x
-CL = make_vlm(x_cg, alpha_trim, elevon_trim).run()["CL"]
-
-### Check: the neutral point of a wing alone is close to the quarter-chord point of its mean
-### aerodynamic chord, which follows from the shape of the wing only.
-x_quarter_chord = airplane.wings[0].aerodynamic_center(chord_fraction=0.25)[0]
-x_leading_edge = airplane.wings[0].aerodynamic_center(chord_fraction=0)[0]
-difference = (x_np - x_quarter_chord) / chord
+x_leading_edge = wing.aerodynamic_center(chord_fraction=0)[0]  # of the mean chord
+x_np_wing, _ = neutral_point(wing_alone)
 
 print("All positions are distances behind the leading edge at the root.\n")
 print(f"Center of gravity                    {1000 * x_cg:6.0f} mm")
@@ -99,16 +88,43 @@ print(f"  static margin                      {static_margin:6.1%} of the mean ch
 print(f"  moves forward by                   {10 * chord:6.1f} mm per extra 1%")
 print(f"  position along the mean chord      {(x_cg - x_leading_edge) / chord:6.1%}")
 print(f"Neutral point                        {1000 * x_np:6.0f} mm")
+print(f"  moved forward by the body          {1000 * (x_np_wing - x_np):6.1f} mm")
 print(f"Mean aerodynamic chord               {1000 * chord:6.0f} mm")
-print(f"\nLevel flight at {velocity:.0f} m/s, lift coefficient {CL:.2f}")
-print(f"  angle of attack of the root        {alpha_trim:6.1f} deg")
-direction = "up" if elevon_trim < 0 else "down"
-print(
-    f"  elevons, trailing edge {direction:4}        {abs(elevon_trim):6.1f} deg (within about 2)"
-)
-if CL > max_CL:
-    print(f"  WARNING: the wing probably stalls: lift coefficient above {max_CL}.")
-print("\nCheck of the neutral point")
-print(f"  vortex lattice                     {1000 * x_np:6.0f} mm")
-print(f"  quarter point of the mean chord    {1000 * x_quarter_chord:6.0f} mm")
-print(f"  difference                         {difference:6.1%} of the mean chord")
+
+### Trim: the lift carries the weight, with no moment about the center of gravity.
+density = asb.Atmosphere(altitude=0).density()
+stall_speed = (2 * mass * 9.81 / (density * airplane.s_ref * CL_max)) ** 0.5
+print("\nLevel flight       Speed      Lift  Angle of attack  Elevons [deg],  Static")
+print("                   [m/s]  coeff.  of the root [deg]   trailing edge  margin")
+for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_speed)]:
+    try:
+        trim = asb.Trim(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=speed),
+            mass_props=asb.MassProperties(mass=mass, x_cg=x_cg),
+            controls=["Elevon"],
+        )
+    except RuntimeError as error:  # there is no such state; the second line says why
+        print(f"{name:17}{speed:7.1f}  NO TRIM. {str(error).splitlines()[1]}")
+        continue
+    CL, alpha, elevon = trim.aero["CL"], trim.op_point.alpha, trim.deflections["Elevon"]
+    direction = "up" if elevon < 0 else "down"
+    print(
+        f"{name:17}{speed:7.1f}{CL:8.2f}{alpha:19.1f}{abs(elevon):11.1f} {direction:4}"
+        f"{trim.static_margin:8.1%}"
+    )
+
+### Check of the neutral point, for the wing alone: a vortex lattice, and a rule of
+### thumb, the quarter-chord point of the mean aerodynamic chord.
+x_np_lattice = asb.VortexLatticeMethod(
+    wing_alone, asb.OperatingPoint(velocity=velocity, alpha=5), spanwise_resolution=4
+).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["x_np"]
+x_quarter_chord = wing.aerodynamic_center(chord_fraction=0.25)[0]
+print("\nCheck of the neutral point, for the wing alone")
+print(f"  AeroBuildup, with friction         {1000 * x_np_wing:6.0f} mm")
+for name, x in [
+    ("vortex lattice, no friction", x_np_lattice),
+    ("quarter point of mean chord", x_quarter_chord),
+]:
+    difference = (x - x_np_wing) / chord
+    print(f"  {name}        {1000 * x:6.0f} mm ({difference:+.1%} of the mean chord)")
