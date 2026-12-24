@@ -322,7 +322,7 @@ class Mission(AeroSandboxObject):
         points_per_segment: int = 21,
     ) -> dict[str, Any]:
         """
-        Fly the mission.
+        Fly the mission. This is one flight: for several masses or distances, use a loop.
 
         Give the mass at one end:
 
@@ -437,7 +437,9 @@ class Mission(AeroSandboxObject):
         ### With a given distance, correct the length of the cruise until it fits
         if distance is not None:
             mission = self.copy()
-            cruise = distance
+            # Start with the cruise that gives the lighter airplane, so that no pass needs more thrust than the
+            # flight itself: the longest if we fly forward, the shortest if we fly backward from the final mass.
+            cruise = distance if mass_final is None else 0 * distance
             for iteration in range(100):
                 mission.segments = [
                     {**segment, "distance": cruise} if _is_open(segment) else segment

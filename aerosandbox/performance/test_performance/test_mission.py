@@ -562,6 +562,14 @@ def test_errors():
             mission.payload_range(40e3, 20e3, 20e3, 75e3)
 
 
+def test_distance_near_the_ceiling():
+    """At the top of climb, this 737 still climbs at 76 ft/min. A first guess with a longer cruise is too heavy for that."""
+    result = get_trip_737(410).run(mass_final=52500, distance=5000e3)
+    assert result["distance"] == pytest.approx(5000e3)
+    same_flight = get_trip_737(410, distance=result["segments"][3]["distance"])
+    assert same_flight.run(mass_final=52500)["fuel"] == pytest.approx(result["fuel"])
+
+
 def test_distance_of_zero():
     mission = asb.Mission(drag_737, fuel_flow_737)
     mission.cruise(velocity=200)
