@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import casadi as cas
+import neuralfoil
 import numpy as np
 import pytest
 
@@ -172,6 +173,7 @@ def make_problem():
     aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
         alpha=alpha, Re=Re * chord, model_size="xsmall"
     )
+    aero["Re"] = Re * chord
     opti.minimize(aero["CD"] / aero["CL"] + 0.01 * chord + 0.001 / chord)
     return opti, alpha, Re, aero
 
@@ -195,6 +197,36 @@ def test_optimization(monkeypatch):
     assert sweep[1](alpha) == pytest.approx(alpha_opt, rel=1e-7)
     for sol in opti.solve_multistart(n_starts=2, verbose=False):
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+
+
+@pytest.mark.parametrize("change", ["other results", "missing part"])
+def test_later_version_of_neuralfoil(monkeypatch, change):
+    """If the block does not fit NeuralFoil, optimizations use the graph, and agree with the analysis."""
+    if change == "other results":
+        decode = neuralfoil._core.decode_outputs
+
+        def decode_with_more_lift(*args, **kwargs):
+            results = decode(*args, **kwargs)
+            return {**results, "CL": 1.05 * results["CL"]}
+
+        monkeypatch.setattr(neuralfoil._core, "decode_outputs", decode_with_more_lift)
+    else:
+
+        def fail(model_size):
+            raise ImportError("cannot import name '_load_model'")
+
+        monkeypatch.setattr(_neuralfoil_block, "_load_matrices", fail)
+    _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
+    try:
+        opti, alpha, _, aero = make_problem()
+        assert not _neuralfoil_block.is_in_graph(opti.f)
+        sol = opti.solve(verbose=False)
+        analysis = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
+            alpha=sol(alpha), Re=sol(aero["Re"]), model_size="xsmall"
+        )
+        assert sol(aero["CL"]) == pytest.approx(analysis["CL"], rel=1e-9)
+    finally:
+        _neuralfoil_block.agrees_with_neuralfoil.cache_clear()
 
 
 def test_threads():

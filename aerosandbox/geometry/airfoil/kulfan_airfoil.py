@@ -2,6 +2,7 @@ import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
 from aerosandbox.geometry.airfoil._neuralfoil_block import (
+    agrees_with_neuralfoil,
     evaluate_neuralfoil_fast,
     is_in_optimization,
 )
@@ -602,7 +603,7 @@ class KulfanAirfoil(Airfoil):
             *(alpha, Re, n_crit, xtr_upper, xtr_lower),
             *camber_weights,
         ]
-        use_fast = is_in_optimization(inputs)
+        use_fast = is_in_optimization(inputs) and agrees_with_neuralfoil(model_size)
         nf_aero = {}
         if not (use_fast and self._only_forces):
             nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)

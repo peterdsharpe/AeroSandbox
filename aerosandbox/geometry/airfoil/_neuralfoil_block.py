@@ -443,6 +443,26 @@ def is_in_optimization(inputs: list) -> bool:
     )
 
 
+@functools.cache
+def agrees_with_neuralfoil(model_size: str) -> bool:
+    """
+    Return whether the block gives the results of NeuralFoil, at one point where all inputs matter.
+
+    The block copies parts of NeuralFoil that a later version can change. Then, optimizations use NeuralFoil's own graph.
+    """
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
+
+    weights, camber_weights = np.linspace(0.1, 0.3, 8), np.linspace(-0.02, 0.05, 9)
+    inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
+    inputs = np.array([*inputs, *camber_weights])
+    try:
+        (Y, *_), _ = _run(inputs.tobytes(), 1, model_size, active=())
+        aero = _evaluate_neuralfoil(list(inputs), model_size)
+        return np.allclose(Y[0], [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
+    except Exception:  # noqa: BLE001 - whatever a later version changes
+        return False
+
+
 def is_in_graph(expression: cas.MX) -> bool:
     """Return whether this contains NeuralFoil as a block."""
     f = cas.Function("f", cas.symvar(expression), [expression])
