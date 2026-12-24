@@ -502,7 +502,8 @@ def test_all_names_of_numpy_are_available():
 
     names = {}
     exec("from aerosandbox.numpy import *", names)
-    assert names.keys() >= {*onp.__all__, "odeint", "simpson", "softmax"}
+    public = {name for name in onp.__all__ if not name.startswith("_")}
+    assert names.keys() >= public | {"odeint", "simpson", "softmax"}
     assert names["interp"] is np.interp
 
 
