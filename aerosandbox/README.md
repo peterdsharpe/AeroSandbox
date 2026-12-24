@@ -62,7 +62,7 @@ We also have a collections of aircraft analysis tools categorized by discipline:
 * `/propulsion/`: Contains the `Propeller` class, and blade element momentum analysis for propellers and rotors.
 * `/structures/`: Contains analysis tools related to structures, like beam models.
 * `/atmosphere/`: Contains a few models of standard atmospheres, so that you can get atmospheric properties at different altitudes.
-* `/performance/`: Contains the `OperatingPoint` class, which describes the flight condition (atmosphere, velocity, alpha, beta, rotation rates) that an airplane is analyzed at.
+* `/performance/`: Contains the `OperatingPoint` class, which describes the flight condition (atmosphere, velocity, alpha, beta, rotation rates) that an airplane is analyzed at, and the `Mission` class, which flies an airplane through climb, cruise, descent, and loiter, to get its fuel or battery energy, flight time, range, and payload-range diagram.
 * `/dynamics/`: Contains a flight dynamics engine, with point-mass and rigid-body models for simulating and optimizing vehicle trajectories.
 * `/weights/`: Contains the `MassProperties` class for representing mass, center of gravity, and inertia tensors, plus mass properties of simple shapes.
 * `/library/`: Contains tons of simple surrogate models for a wide variety of relevant phenomena. Some models are physics-based, others are empirical fits - all are documented in their docstring.
