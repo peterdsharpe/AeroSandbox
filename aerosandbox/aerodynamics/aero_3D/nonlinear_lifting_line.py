@@ -55,7 +55,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
-    Nonlinear, and includes viscous effects based on 2D data.
+    Nonlinear, and includes viscous effects based on 2D data: profile drag, wave drag, and stall, also
+    with control surfaces and rotation rates. Fuselages and propulsors are left out.
+
+    It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
     The sections of a swept wing follow simple sweep theory. With up to 60 degrees of sweep, the lift is
     within 10% of that of `VortexLatticeMethod`, also for strakes and delta wings. The lift of the

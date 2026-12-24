@@ -285,8 +285,12 @@ def test_default_vortex_core_barely_affects_an_ordinary_airplane():
 
 
 @pytest.mark.parametrize("scale", [0.1, 10])
+@pytest.mark.filterwarnings("error:LiftingLine did not converge")
 def test_default_vortex_core_barely_affects_touching_wings(scale):
-    """Checks a small and a large wing with a kink, built from two `Wing` objects that touch."""
+    """
+    Checks a small and a large wing with a kink, built from two `Wing` objects that touch. At the low Reynolds
+    number of the small one, the lift curve of the airfoil has a kink, which full Newton steps can't settle on.
+    """
     root, kink, tip = [
         asb.WingXSec(
             xyz_le=scale * np.array(xyz_le), chord=0.25 * scale, airfoil=airfoil

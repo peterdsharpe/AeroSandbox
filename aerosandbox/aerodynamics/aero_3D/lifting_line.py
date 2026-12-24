@@ -70,7 +70,11 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
     Nonlinear, and includes viscous effects based on 2D data: each wing section has the lift, drag
-    and moment of its airfoil at its own angle of attack, which includes the downwash of all wings.
+    and moment of its airfoil at its own angle of attack, which includes the downwash of all wings. So
+    it includes profile drag, wave drag, stall, control surfaces, and rotation rates. Fuselages have the
+    same forces as in `AeroBuildup`. Propulsors are left out.
+
+    It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
     high, most of all for thick airfoils. Past stall, the results are rough estimates.
@@ -913,7 +917,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                 get_section_aerodynamics(alpha_geometrics)["CL"],
             )
         is_symbolic = np.is_casadi_type(alpha_influence_matrix @ vortex_strengths)
-        for _ in range(12 if is_symbolic else 50):
+        for step in range(12 if is_symbolic else 80):
             residuals, CLas = get_residuals(vortex_strengths)
             largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
             if largest_residual < 1e-10:
@@ -922,9 +926,10 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                 # Past stall, the slope is zero or negative. A small positive one keeps the steps
                 # short. Close to a solution, the true slope is needed to stay there.
                 CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
-            vortex_strengths = vortex_strengths - np.linalg.solve(
-                get_jacobian(CLas), residuals
-            )
+            change = np.linalg.solve(get_jacobian(CLas), residuals)
+            # The few cases that are left after 50 steps jump back and forth across a solution, such as at
+            # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
+            vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
 
         if isinstance(vortex_strengths, cas.MX):
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
