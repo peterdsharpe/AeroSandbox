@@ -13,49 +13,60 @@ from _common import np, plt
 
 ex, printed = _common.run_example("swept_wing_lift_distribution.py")
 washout = -4
-twisted, twisted_near_stall = [
-    _common.run_example("swept_wing_lift_distribution.py", tip_twist=washout, alpha=a)[0]
-    for a in (ex.alpha, 14)
-]
-half = ex.y > 0
-y = ex.y[half]
+twisted = _common.run_example("swept_wing_lift_distribution.py", tip_twist=washout)[0]
+y, y_tip = ex.y, ex.span / 2
+
+
+def peak(run):
+    """Where the local lift coefficient peaks in cruise [m]."""
+    return run.y[np.argmax(run.loads["CL"])]
 ```
 
-A wing pays for its lift with **induced drag**, and the price depends on how the lift is spread over the span. For a given span and lift, a flat wing pays least when the lift follows half an ellipse. The swept, tapered wing on this page comes close: its induced drag is `{python} f"{1 / ex.span_efficiency - 1:.0%}"` above that minimum. But its outer half works harder than its root, and that is where it is likely to stall first.
+A wing pays for its lift with **induced drag**, and the price depends on how the lift is spread over the span. For a given span and lift, a flat wing pays least when the lift follows half an ellipse. The swept, tapered wing on this page comes close: its induced drag is `{python} f"{1 / ex.span_efficiency - 1:.0%}"` above that minimum. But its narrow outer half works harder than its root. When the airplane slows down, the wing starts to stall `{python} f"{ex.y_stall:.1f}"` m from the centerline, which is `{python} f"{ex.y_stall / y_tip:.0%}"` of the way to the tip. That is where many airplanes have their ailerons, so the pilot may lose roll control just when it is needed.
 
 ```{python}
 #| echo: false
 #| label: fig-example-wing-lift-distribution
-#| fig-cap: "The right half of the wing. The local lift coefficient is the lift of a strip of the wing for its size: where it is highest, the wing is likely to stall first."
-fig, (ax_loading, ax_cl) = plt.subplots(2, 1, sharex=True, figsize=(8, 6), layout="constrained")
-blue, orange = _common.SERIES[0], _common.SERIES[3]
+#| fig-cap: "The right half of the wing. Top: lift per meter of span in cruise. Bottom: the local lift coefficient, which is the lift of a strip of the wing for its size and speed, at the moment when the first strip reaches the most that its airfoil can give. Sweep lowers this limit, but hardly at the center of the wing."
+fig, (ax_loading, ax_cl) = plt.subplots(2, 1, sharex=True, figsize=(8, 6.4), layout="constrained")
+blue, orange, gray = _common.SERIES[0], _common.SERIES[3], _common.TEXT_SECONDARY
 
-ax_loading.plot(y, ex.elliptical[half], "--", color=_common.TEXT_SECONDARY, linewidth=1.5)
-ax_loading.plot(y, ex.lift_per_span[half], color=blue)
-i = len(y) // 6
+ax_loading.plot(y, ex.elliptical, "--", color=gray, linewidth=1.5)
+ax_loading.plot(y, ex.loads["lift_per_span"], color=blue)
+i = len(y) // 8
 ax_loading.annotate(
-    "Elliptical, same lift", (y[-i], ex.elliptical[half][-i]), xytext=(-8, -4),
-    textcoords="offset points", ha="right", color=_common.TEXT_SECONDARY,
+    "Elliptical, same lift", (y[i], ex.elliptical[i]), xytext=(0, 9),
+    textcoords="offset points", color=gray,
 )
 ax_loading.annotate(
-    "This wing", (y[i], ex.lift_per_span[half][i]), xytext=(0, -18),
+    "This wing", (y[i], ex.loads["lift_per_span"][i]), xytext=(0, -20),
     textcoords="offset points", color=blue, fontweight="bold",
 )
-ax_loading.set_ylim(0, 2500)
+ax_loading.set_ylim(0, 1.2 * max(ex.elliptical))
 ax_loading.set_ylabel("Lift per unit span [N/m]")
-ax_loading.set_title("The lift is close to elliptical ...")
+ax_loading.set_title("In cruise, the lift is close to elliptical ...")
 
-ax_cl.plot(y, ex.local_CL[half], color=blue)
-peak = np.argmax(ex.local_CL[half])
-ax_cl.plot(y[peak], ex.local_CL[half][peak], "o", color=orange, markersize=8)
+ax_cl.plot(y, ex.stall["CL_max"], "--", color=gray, linewidth=1.5)
+ax_cl.plot(y, ex.stall["CL"], color=blue)
 ax_cl.annotate(
-    f"Stalls first near here, {ex.y_peak:.1f} m from the center", (y[peak], ex.local_CL[half][peak]),
-    xytext=(0, 10), textcoords="offset points", ha="center", color=orange, fontweight="bold",
+    "The most that the airfoil can give", (y[i], ex.stall["CL_max"][i]), xytext=(4, 8),
+    textcoords="offset points", color=gray,
 )
-ax_cl.set_ylim(0, 0.75)
+ax_cl.annotate(
+    "This wing", (y[i], ex.stall["CL"][i]), xytext=(4, -16),
+    textcoords="offset points", color=blue, fontweight="bold",
+)
+CL_there = np.interp(ex.y_stall, y, ex.stall["CL"])
+ax_cl.plot(ex.y_stall, CL_there, "o", color=orange, markersize=8)
+ax_cl.annotate(
+    f"The stall starts here,\n{ex.y_stall:.1f} m from the centerline", (ex.y_stall, CL_there),
+    xytext=(0, -14), textcoords="offset points", ha="center", va="top", color=orange,
+    fontweight="bold",
+)
+ax_cl.set_ylim(0, 1.25 * max(ex.stall["CL_max"]))
 ax_cl.set_ylabel("Local lift coefficient")
 ax_cl.set_xlabel("Distance from the centerline [m]")
-ax_cl.set_title("... but the narrow outer wing works hardest")
+ax_cl.set_title(f"... but at {ex.alpha_stall:.0f} degrees, the narrow outer wing stalls first")
 plt.show()
 ```
 
@@ -76,9 +87,11 @@ print(printed)
 
 ## How it works
 
-**The lift.** `VortexLatticeMethod` covers the wing with flat panels, each with a vortex just strong enough that the air flows along the panel instead of through it. Every vortex feels a force. The script adds up these forces from the leading to the trailing edge, which gives the lift of each strip of the wing. Divided by the width of the strip, that is the lift per unit span; divided by the local chord and the dynamic pressure as well, it is the local lift coefficient.
+**The lift.** `VortexLatticeMethod` covers the wing with flat panels, each with a vortex just strong enough that the air flows along the panel instead of through it. Every vortex feels a force. `get_spanwise_loads` adds up these forces for each strip of the wing, from the leading to the trailing edge. It gives the lift per unit span, the local lift coefficient, and the shear force and the bending moment that the structure must carry. At the root, the bending moment in cruise is `{python} f"{ex.loads['root_bending_moment'] / 1000:.0f}"` kN m for each half of the wing. The weight of the wing, and of what it carries, reduces it.
 
-**The induced drag.** Adding up the drag of the panels looks like the obvious way, but it is delicate: the result is a small remainder of large forces that nearly cancel, and it drifts with the number of panels. The spread of the lift $L'$ over the span is a much steadier source. Written as a sum of sine waves in an angle $\theta$ that runs from tip to tip,
+**The stall.** Each airfoil has a largest lift coefficient. AeroSandbox gets it from NeuralFoil, a fast neural-network model of airfoils, and `get_spanwise_loads(wing, include_stall_margin=True)` subtracts the local lift coefficient from it. What is left is the stall margin. The script slows the airplane down in level flight, which takes a higher and higher angle of attack, until this margin reaches zero somewhere: here at `{python} f"{ex.alpha_stall:.0f}"` degrees and `{python} f"{ex.velocity_stall:.0f}"` m/s. NeuralFoil is often optimistic about the largest lift, so the real stall usually comes at a somewhat higher speed. The script checks the result against charts that come from wind-tunnel tests, and here the two lift coefficients differ by `{python} f"{abs(ex.charts['CL_max'] / ex.CL_stall - 1):.0%}"`.
+
+**The induced drag.** Adding up the drag of the panels looks like the obvious way, but it is delicate: the result is a small remainder of large forces that nearly cancel, and it drifts with the number of panels. The spread of the lift $L'$ over the span is a steadier source. Written as a sum of sine waves in an angle $\theta$ that runs from tip to tip,
 
 $$
 L'(\theta) = \sum_{n} a_n \sin n\theta,
@@ -92,12 +105,13 @@ e = \frac{a_1^2}{\sum_n n\, a_n^2},
 \qquad C_{D,i} = \frac{C_L^2}{\pi\, A\!R\, e}
 $$
 
-The script prints the value from the panels too, as a check. Here the two differ by `{python} f"{abs(ex.span_efficiency_from_panels / ex.span_efficiency - 1):.1%}"`.
+The script prints the value from the panels too, as a check. Here the two differ by `{python} f"{abs(ex.span_efficiency_from_panels / ex.span_efficiency - 1):.0%}"`.
 
 ## Use it for your own wing
 
-1. **Change the inputs** at the top. If your wing needs more than a root and a tip, for example because its sweep changes along the span, add cross-sections to `wing`. The check of the lift slope then no longer applies, because its formula is for straight edges.
-2. **Look at the peak of the local lift coefficient.** The wing is likely to stall near there first, if it has the same airfoil everywhere. If the peak is close to the ailerons, turn the tips nose-down with a negative `tip_twist`. Judge the result at an angle of attack near the stall, not in cruise, because the effect of the twist fades as the angle grows. Here, `{python} f"{-washout}"` degrees move the peak from `{python} f"{ex.y_peak:.1f}"` to `{python} f"{twisted.y_peak:.1f}"` m at `{python} f"{ex.alpha:.0f}"` degrees, but only to `{python} f"{twisted_near_stall.y_peak:.1f}"` m at `{python} f"{twisted_near_stall.alpha:.0f}"` degrees. You may also need less taper or sweep, or another airfoil at the tip.
-3. **Add what the method leaves out.** The flow has no friction, so there is no profile drag and no stall, and it has no compressibility, so stay below about Mach 0.3. For the profile drag of the airfoil, see @sec-airfoil-aerodynamics.
+1. **Change the inputs** at the top. The table `sections` has one row for each place where the chord, sweep, twist or airfoil changes. Add as many as you need.
+2. **Look at where the stall starts.** If that is close to the ailerons, turning the tips nose-down helps (washout, a negative `tip_twist`). But judge it by the stall margin, not by the lift in cruise, because the effect of the twist on the lift distribution fades as the angle of attack grows. Here, `{python} f"{-washout}"` degrees of washout move the peak of the local lift coefficient in cruise from `{python} f"{peak(ex):.1f}"` to `{python} f"{peak(twisted):.1f}"` m from the centerline. The start of the stall only moves from `{python} f"{ex.y_stall:.1f}"` to `{python} f"{twisted.y_stall:.1f}"` m. For this wing, a wider tip moves it further.
+3. **Be careful with sweep.** On a swept-back wing, the slow air close to the surface drifts towards the tips. They can then stall earlier than the script says, which leaves out this drift.
+4. **Add what the method leaves out.** The drag here is only the induced drag. For the profile drag, pass `include_profile_drag=True` to `VortexLatticeMethod`; @sec-airfoil-aerodynamics explains where it comes from. The wing is flat, without dihedral or winglets. Above about Mach 0.6, shock waves can appear, which the method does not know.
 
 For the other methods for whole wings and airplanes, and when to use which, see @sec-aircraft-aerodynamics.
