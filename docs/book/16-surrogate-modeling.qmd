@@ -13,7 +13,7 @@ A *surrogate model* is a fast, smooth, differentiable stand-in for something tha
 | `asb.FittedModel` | scattered data + a functional form you choose | an analytic function with optimized parameters | you know (or can guess) the shape of the physics; you want sane extrapolation and a compact, portable model |
 | `asb.InterpolatedModel` | data on a structured grid | a differentiable spline lookup table, exact at the data points | the data is dense and trustworthy; you don't want to invent a functional form |
 | `asb.UnstructuredInterpolatedModel` | scattered point-cloud data | the same, after resampling onto a grid | as above, but your samples aren't gridded |
-| `asb.black_box` | a callable you can't modify or trace | the same callable, usable in `Opti`, with finite-difference gradients | you can't (or won't) sample it offline; it's smooth underneath; you accept slower solves |
+| `asb.black_box` | a callable you can't modify or trace | the same callable, usable in `Opti`, with finite-difference gradients (or your own) | you can't (or won't) sample it offline; it's smooth underneath; you accept slower solves |
 
 : The surrogate-modeling toolbox, in order of preference. {#tbl-16-surrogate-tools}
 
@@ -221,6 +221,35 @@ Fitting both an upper- and lower-bound model gives you an *envelope* on the quan
 One more knob worth knowing: `put_residuals_in_logspace=True` minimizes the error of $\ln(f_\text{model})$ against $\ln(y)$, i.e. *percent* error rather than absolute error. This is the right choice for quantities spanning orders of magnitude (Reynolds number effects, mass regressions across UAVs-to-airliners), where an absolute-error fit would ignore the small end of the dataset entirely. It requires all data and model outputs to be positive.
 :::
 
+### When a polynomial is enough {#sec-16-surrogate-modeling-polynomials}
+
+For a smooth curve in one variable, you don't need `FittedModel`: fit a polynomial with `np.polyfit()`, and evaluate it with `np.polyval()`, which also accepts optimization variables. A drag polar is the classic case. Analyze the wing once, at a range of angles of attack, and optimize with the fit:
+
+```{python}
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.25, airfoil=asb.Airfoil("sd7037")),
+        asb.WingXSec(xyz_le=[0.03, 1.25, 0], chord=0.15, airfoil=asb.Airfoil("sd7037")),
+    ],
+)
+aero = asb.AeroBuildup(
+    airplane=asb.Airplane(wings=[wing]),
+    op_point=asb.OperatingPoint(velocity=12, alpha=np.linspace(-2, 8, 11)),
+).run()
+
+polar = np.polyfit(aero["CL"], aero["CD"], 6)  # CD as a polynomial of CL
+polar_error = np.max(np.abs(np.polyval(polar, aero["CL"]) / aero["CD"] - 1))
+
+opti = asb.Opti()
+CL = opti.variable(init_guess=0.5, lower_bound=aero["CL"].min(), upper_bound=aero["CL"].max())
+opti.maximize(CL / np.polyval(polar, CL))
+sol = opti.solve(verbose=False)
+print(f"Best L/D of {sol(CL / np.polyval(polar, CL)):.1f}, at CL = {sol(CL):.2f}")
+```
+
+The fit is within `{python} f"{polar_error * 100:.1f}"`% of every data point here, but check that yourself each time: a degree that is too low misses the shape, and one that is too high wiggles between the points. Use only angles of attack below stall: beyond it, the same $C_L$ occurs at two different drags, which no polynomial of $C_L$ can describe. Outside of the data, a polynomial goes anywhere at all, so bound the variable to the range you fitted. And this polar holds for one airspeed only; if speed or size vary, so does the Reynolds number, and you are better off with the analysis itself inside the optimization (@sec-aircraft-aero-aerobuildup).
+
 ### A real fit: continental-U.S. wind speeds {#sec-16-surrogate-modeling-wind-fit}
 
 Now the real thing. High-altitude long-endurance (HALE) aircraft must penetrate winds to stationkeep, so a key design input is: *how strong are the worst winds, as a function of latitude and altitude?* The AeroSandbox repository ships a dataset of 99th-percentile wind speeds over the continental U.S. (August conditions, 1979–2020, derived from reanalysis data) on a latitude–altitude grid — real data, with real structure: calm near the surface, a violent jet-stream ridge near 10–12&nbsp;km, and a quiet lull in the lower stratosphere.
@@ -323,7 +352,7 @@ print(f"RMS error = {wind_fit.goodness_of_fit('rms') * 56:.2f} m/s")
 ```{python}
 #| echo: false
 #| label: fig-16-wind-fit
-#| fig-cap: "An 18-parameter analytical fit (surface) to 3,441 measured 99th-percentile wind speeds (dots). The ridge near 10–12 km altitude is the jet stream; the trough above it, near 20 km, is the stratospheric lull that HALE aircraft loiter in."
+#| fig-cap: "An 18-parameter analytical fit (surface) to 3,441 values of the 99th-percentile wind speed (dots). The ridge near 10–12 km altitude is the jet stream; the trough above it, near 20 km, is the stratospheric lull that HALE aircraft loiter in."
 #| fig-alt: "Three-dimensional surface plot of wind speed in meters per second versus latitude in degrees north and altitude in kilometers. Black dots showing the data lie close to a colored surface showing the fitted model. The surface has a prominent ridge around 10 kilometers altitude that grows toward high latitudes, a valley around 20 to 25 kilometers, and rises again above 35 kilometers."
 import _common
 import matplotlib.pyplot as plt
@@ -553,7 +582,7 @@ ax.set_title("Optimizing through a 2D lookup table, 93 latitudes at once")
 plt.show()
 ```
 
-One `Opti`, 93 variables, one solve, a fraction of a second — and a designer's answer: over the continental U.S., the August wind lull sits near `{python} f"{np.median(best_altitude) / 1e3:.0f}"`&nbsp;km, with 99th-percentile winds as low as `{python} f"{best_wind.min():.0f}"`&nbsp;m/s at southern latitudes. This "vector of independent sub-problems" trick reappears throughout the book, from airfoil polars to trajectory collocation.
+One `Opti`, 93 variables, one solve, a fraction of a second — and a designer's answer: over the continental U.S., the August wind lull sits near `{python} f"{np.median(best_altitude) / 1e3:.0f}"`&nbsp;km, lower in the south and higher in the north. The 99th-percentile wind there falls from `{python} f"{best_wind[0]:.0f}"`&nbsp;m/s at the southern edge of the map to `{python} f"{best_wind[-1]:.0f}"`&nbsp;m/s at the northern one. This "vector of independent sub-problems" trick reappears throughout the book, from airfoil polars to trajectory collocation.
 
 ### Unstructured data: point clouds {#sec-16-surrogate-modeling-interp-unstructured}
 
@@ -575,9 +604,15 @@ wind_from_scatter = asb.UnstructuredInterpolatedModel(
 query = {"latitude": 35, "altitude": 20e3}
 print(f"Reconstructed from 500 scattered points: {wind_from_scatter(query):.1f} m/s")
 print(f"Full 3,441-point gridded table:          {wind_table(query):.1f} m/s")
+
+difference = np.abs(  # NaN outside of the range of the samples
+    wind_from_scatter({"latitude": lats_flat, "altitude": alts_flat}) - speeds_flat
+)
+print(f"Over the range of the samples: {np.sqrt(np.nanmean(difference**2)):.1f} m/s off (RMS), "
+      f"{np.nanmax(difference):.1f} m/s at worst")
 ```
 
-The reconstruction is decent but not exact — RBF resampling is a smoother, not an oracle, and its quality degrades quickly in sparsely-sampled corners of the domain. For scattered data of modest size, also weigh the alternative: an `asb.FittedModel` with a physics-informed form (as in @sec-16-surrogate-modeling-wind-fit) often extracts more truth from fewer scattered points than any generic interpolant can.
+The reconstruction is good in the middle of the data, but its worst errors are several times larger than the typical one. They lie along the lower edge, near the ground, where samples are few and the wind changes quickly with altitude. Outside of the range of the samples, the model returns NaN. For scattered data of modest size, also weigh the alternative: an `asb.FittedModel` with a physics-informed form (as in @sec-16-surrogate-modeling-wind-fit) often extracts more truth from fewer scattered points than any generic interpolant can.
 
 ## Wrapping black-box functions {#sec-16-surrogate-modeling-black-box}
 
@@ -614,7 +649,7 @@ import time as timer
 
 wind_speed_bb = asb.black_box(
     function=wind_speed_legacy,
-    fd_method="central",  # or "forward", "backward", "smoothed"
+    fd_method="central",  # or "smoothing", for noisy functions
 )
 
 t_start = timer.perf_counter()
@@ -650,16 +685,60 @@ print(f"Minimum-wind altitude: {altitude_native / 1e3:.2f} km "
       f"({iters_native} iterations, {t_native * 1e3:.0f} ms)")
 ```
 
-Same answer (to within `{python} f"{abs(altitude_blackbox - altitude_native):.1f}"`&nbsp;m), but the black-box route took `{python} f"{iters_blackbox}"` iterations versus `{python} f"{iters_native}"` — the optimizer is flying on noisy, approximate derivatives instead of exact ones, and it shows. On this toy problem both finish quickly; on a problem with hundreds of variables, the gap becomes decisive.
+Same answer (to within `{python} f"{abs(altitude_blackbox - altitude_native):.1f}"`&nbsp;m), but the black-box route took `{python} f"{iters_blackbox}"` iterations versus `{python} f"{iters_native}"`. The culprit is the finite-difference step. By default, it is less than $10^{-4}$ in the units of the input, however large the input is, and moving an airplane by less than a tenth of a millimeter changes the wind so little that round-off makes the derivative noisy, compared with the solver's tight tolerance. So **give a black box inputs of order 1**. With the altitude in kilometers, the same function has useful derivatives:
+
+```{python}
+wind_speed_bb_km = asb.black_box(
+    lambda latitude, altitude_km: wind_speed_legacy(latitude, altitude_km * 1e3)
+)
+
+opti = asb.Opti()
+altitude_km = opti.variable(init_guess=20, lower_bound=15, upper_bound=45)
+opti.minimize(wind_speed_bb_km(35.0, altitude_km))
+sol_km = opti.solve(verbose=False)
+
+print(f"Minimum-wind altitude: {sol_km(altitude_km):.2f} km "
+      f"({sol_km.stats()['iter_count']} iterations)")
+```
+
+### Vectors, and derivatives of your own {#sec-16-surrogate-modeling-black-box-jacobian}
+
+A black box can take and return vectors: `n_in` lists the length of each argument, and `n_out` gives the length of the output. And if your code can compute its own derivatives (an adjoint CFD solver, say), pass them as `jacobian=`, a function with the same arguments that returns one array per argument. Here is a legacy function of a vector, the mean wind over three waypoints as a function of the altitude at each. We count the calls:
+
+```{python}
+waypoints = np.array([30.0, 37.5, 45.0])  # Latitudes [deg N]
+calls = 0
+
+def mean_wind(altitudes_km):  # Gets a NumPy array of length 3, returns one number
+    global calls
+    calls += 1
+    return np.mean(_legacy_interp(np.stack((waypoints, altitudes_km * 1e3), axis=1)))
+
+def mean_wind_jacobian(altitudes_km):  # d(mean wind) / d(each altitude)
+    global calls
+    calls += 1
+    slopes = _legacy_interp(np.stack((waypoints, altitudes_km * 1e3), axis=1), nu=(0, 1))
+    return slopes * 1e3 / 3
+
+for name, jacobian in {"finite differences": None, "own derivatives": mean_wind_jacobian}.items():
+    calls = 0
+    opti = asb.Opti()
+    altitudes_km = opti.variable(init_guess=20, n_vars=3, lower_bound=15, upper_bound=45)
+    opti.minimize(asb.black_box(mean_wind, n_in=[3], jacobian=jacobian)(altitudes_km))
+    sol = opti.solve(verbose=False)
+    print(f"{name:18}: altitudes {np.round(sol(altitudes_km), 2)} km, {calls} calls")
+```
+
+Both find the same altitudes, but with its own derivatives, the function needs far fewer calls, and the gap per iteration widens with every additional input. (The remaining calls are mostly for second derivatives, which come from finite differences of your Jacobian.) Mistakes in hand-written derivatives make a solve fail, or converge to a wrong optimum, so compare them with finite differences first; the docstring of `asb.black_box` shows how.
 
 ::: {.callout-warning}
 ## Black boxes: the honest fine print
 `asb.black_box` is a pragmatic escape hatch, not a free lunch. Know what you're signing up for:
 
-* **Gradient cost scales with input count.** Central differencing costs about $2n$ extra function evaluations per gradient of an $n$-input function — per constraint or objective, per iteration. Exact-AD gradients via `aerosandbox.numpy` cost roughly *one* extra evaluation, regardless of $n$.
+* **Cost scales with input count.** Central differencing costs about $4n$ extra function evaluations per gradient of an $n$-input function (it tries two step sizes), and about $16n^2$ for the second derivatives — per constraint or objective, per iteration. Exact-AD gradients via `aerosandbox.numpy` cost as much as a few evaluations, regardless of $n$.
 * **Finite differences amplify noise.** If the function has any internal noise (iterative solvers with loose tolerances, mesh regeneration, file round-trips), differencing turns small output jitter into large gradient garbage — typically visible as IPOPT grinding without converging. The function must be smooth *underneath*, even though you can't see inside it.
-* **No exact second derivatives** — expect more iterations, as above.
-* **Scalar-in, scalar-out.** Each argument must be a scalar, and (currently) only single-output functions are supported. Vectorization is lost: every evaluation is a round-trip through the Python callback.
+* **The step is absolute.** It ignores bounds, so your function is also evaluated slightly outside of them, and it is wrong for inputs far from order 1. Rescale the inputs, as above, before you reach for `fd_step=`.
+* **No sparsity.** Every output is assumed to depend on every input, and every evaluation is a round-trip through a Python callback.
 * **Every call at solve time is a real call.** If the wrapped function takes minutes (CFD, FEA), the optimizer's thousands of evaluations are minutes each. In that regime, don't optimize through the tool — *sample it offline* (tens-to-hundreds of runs, embarrassingly parallel), then build a `FittedModel` or `InterpolatedModel` from the results and optimize through that instead. That workflow — external tools generating data for surrogates — is the subject of @sec-external-tools.
 :::
 
@@ -670,7 +749,7 @@ Collecting the chapter into four rules of thumb:
 1. **Know the shape of the physics?** Fit it (`FittedModel`). You get compactness, noise rejection, and physically-sane extrapolation. Scale your inputs, pick the norm to match your outlier situation, and bound parameters to keep the form well-posed.
 2. **Dense, trusted, gridded data?** Interpolate it (`InterpolatedModel`, default B-spline). Exact at the data, C²-smooth for the optimizer — just bound your variables to the table domain, and never interpolate noise you'd rather smooth.
 3. **Scattered data, no model form in mind?** `UnstructuredInterpolatedModel` — or reconsider option 1.
-4. **Untouchable code?** `black_box` if it's smooth, fast, and low-dimensional; otherwise sample offline and go to options 1–2.
+4. **Untouchable code?** `black_box` if it's smooth, fast, and low-dimensional (or computes its own derivatives), with inputs of order 1; otherwise sample offline and go to options 1–2.
 
 ## Where to go next {#sec-16-surrogate-modeling-next}
 

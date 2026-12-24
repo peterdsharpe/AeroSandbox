@@ -4,14 +4,14 @@ jupyter: python3
 
 # Airfoil Aerodynamics {#sec-airfoil-aerodynamics}
 
-Most of an airplane's aerodynamic performance is decided in cross-section: the airfoil sets how much lift a wing can carry, how much drag it pays for that lift, and how it behaves when pushed too far. This chapter shows how AeroSandbox analyzes airfoils with [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) — a physics-informed machine-learning surrogate trained on tens of millions of XFoil solutions — giving you viscous, compressible airfoil aerodynamics in microseconds per operating point, with derivatives everywhere. You will learn how to compute polars across angle of attack, Reynolds number, and Mach number (including post-stall and transonic regimes), how to judge when to trust the results, and then how to run the whole thing *backwards*: treating the airfoil's shape itself as a set of optimization variables and designing airfoils that rival expert hand-tuned designs. The `asb.Airfoil` geometry class this chapter builds on is introduced in @sec-geometry-airfoils.
+Most of an airplane's aerodynamic performance is decided in cross-section: the airfoil sets how much lift a wing can carry, how much drag it pays for that lift, and how it behaves when pushed too far. This chapter shows how AeroSandbox analyzes airfoils with [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) — a physics-informed machine-learning surrogate trained on tens of millions of XFoil solutions — giving you viscous, compressible airfoil aerodynamics in milliseconds, with derivatives everywhere. You will learn how to compute polars across angle of attack, Reynolds number, and Mach number (including post-stall and transonic regimes), how to find an airfoil in the database, how to estimate maximum lift with and without flaps, how to judge when to trust the results, and then how to run the whole thing *backwards*: treating the airfoil's shape itself as a set of optimization variables and designing airfoils that rival expert hand-tuned designs. The `asb.Airfoil` geometry class this chapter builds on is introduced in @sec-geometry-airfoils.
 
 ```{python}
 import aerosandbox as asb
 import aerosandbox.numpy as np
 ```
 
-## Airfoil analysis in a millisecond {#sec-airfoil-neuralfoil}
+## Airfoil analysis in milliseconds {#sec-airfoil-neuralfoil}
 
 The traditional 2D analysis workflow — running XFoil point-by-point, babysitting convergence, parsing text output — is far too slow and brittle to sit inside an optimization loop with thousands of iterations. NeuralFoil replaces it with a neural-network surrogate of XFoil that is continuous, vectorized, and differentiable, and it ships inside AeroSandbox: every `asb.Airfoil` object has a `get_aero_from_neuralfoil()` method. No external binaries, no input files, no convergence failures.
 
@@ -43,15 +43,15 @@ aero = af.get_aero_from_neuralfoil(
 )
 
 for key in ["analysis_confidence", "CL", "CD", "CM", "Cpmin", "Top_Xtr", "Bot_Xtr", "mach_crit"]:
-    print(f"{key:20s} = {float(aero[key][0]):8.4f}")
+    print(f"{key:20s} = {aero[key]:8.4f}")
 ```
 
 ```{python}
 #| echo: false
-CL5 = float(aero["CL"][0])
-CD5 = float(aero["CD"][0])
+CL5 = aero["CL"]
+CD5 = aero["CD"]
 LD5 = CL5 / CD5
-conf5 = float(aero["analysis_confidence"][0])
+conf5 = aero["analysis_confidence"]
 n_outputs = len(aero)
 ```
 
@@ -61,6 +61,7 @@ At this cruise-like condition the airfoil delivers $C_L$ = `{python} f"{CL5:.2f}
 |---|---------|
 | `analysis_confidence` | Probability that XFoil would reproduce this result. Above 0.9 is reliable; 0.8 if you're feeling adventurous. |
 | `CL`, `CD`, `CM` | Lift, drag, and quarter-chord moment coefficients. |
+| `CD_wave` | Wave drag, which is already included in `CD`. Zero well below drag divergence. |
 | `Cpmin` | Minimum pressure coefficient on the surface. |
 | `Top_Xtr`, `Bot_Xtr` | Boundary-layer transition locations (fraction of chord), upper and lower surfaces. |
 | `mach_crit`, `mach_dd` | Critical and drag-divergence Mach numbers at this $\alpha$ and Re. |
@@ -84,10 +85,11 @@ aero_flap = af.get_aero_from_neuralfoil(
 
 ```{python}
 #| echo: false
-dCL_flap = float(aero_flap["CL"][0]) - CL5
+dCL_flap = aero_flap["CL"] - CL5
+dCM_flap = aero_flap["CM"] - aero["CM"]
 ```
 
-Deflecting that plain flap adds $\Delta C_L$ = `{python} f"{dCL_flap:+.2f}"` at fixed $\alpha$ — computed in another fraction of a millisecond.
+Deflecting that plain flap adds $\Delta C_L$ = `{python} f"{dCL_flap:+.2f}"` at fixed $\alpha$, and $\Delta C_M$ = `{python} f"{dCM_flap:+.2f}"`: the flap loads the rear of the airfoil and pushes the nose down. Under the hood, a deflection bends the airfoil's camber line at the hinge, and NeuralFoil analyzes the bent shape. How far this works depends on the airfoil, at most to about 30° of deflection. Watch `analysis_confidence`, which drops as the flow over the flap separates: for this airfoil, it is too low well before 30°. Flaps with a slot need the methods of @sec-airfoil-high-lift.
 
 Two properties make this method special for design work. First, it is **vectorized**: pass 1D arrays for `alpha`, `Re`, and `mach` and the whole sweep is evaluated in one shot. Second, it is **differentiable**: every input, including the airfoil shape itself, can be an `opti.variable()`, and exact gradients flow through the network to the optimizer (@sec-airfoil-shape-opt). This is the same dual-backend trick that `aerosandbox.numpy` plays everywhere else in the library.
 
@@ -106,14 +108,14 @@ aero = af.get_aero_from_neuralfoil(
     alpha=Alpha.flatten(),
     Re=Re_grid.flatten(),
     mach=0,
-    model_size="xxxlarge",  # Most accurate model; still ~1 s for all 755 points
+    model_size="xxxlarge",  # The most accurate model
 )
 aero = {k: v.reshape(Alpha.shape) for k, v in aero.items()}
 ```
 
 ```{python}
 #| label: fig-polars
-#| fig-cap: "Lift, drag, and moment curves for the NACA 4412 across four decades of Reynolds number. Lower Re means earlier stall, far higher drag, and less stable moment behavior."
+#| fig-cap: "Lift, drag, and moment curves for the NACA 4412 across four decades of Reynolds number. A lower Re means less lift at high angles of attack, far more drag, and a moment that varies more."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -143,11 +145,11 @@ ax[0].set_xlim(alpha[0], alpha[-1] + 5)
 plt.show()
 ```
 
-The classic way to read this data is the drag polar, $C_L$ vs. $C_D$. Here we also demonstrate a best practice: use `analysis_confidence` to visually separate results NeuralFoil is sure about from those it isn't. At the lowest Reynolds number, parts of the polar involve delicate separation-bubble physics where even XFoil's answers are unreliable — NeuralFoil knows this and says so.
+The classic way to read this data is the drag polar, $C_L$ vs. $C_D$. Here we also demonstrate a best practice: use `analysis_confidence` to visually separate results NeuralFoil is sure about from those it isn't. Keep in mind what this confidence means: that XFoil would give the same answer, not that XFoil is right. At $Re = 10^4$, laminar separation dominates the flow, and even XFoil's answers are doubtful, so read that curve as a trend, whether it is solid or dotted.
 
 ```{python}
 #| label: fig-dragpolar
-#| fig-cap: "Drag polars for the NACA 4412. Solid segments have NeuralFoil analysis confidence above 0.9; dotted segments below. Low-Reynolds cases are exactly where 2D analysis (by any method) gets shaky."
+#| fig-cap: "Drag polars for the NACA 4412. Solid segments have NeuralFoil analysis confidence above 0.9; dotted segments below."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -185,11 +187,28 @@ ax.set_ylabel("Lift coefficient $C_L$ [-]")
 plt.show()
 ```
 
-Each curve took a few milliseconds — sweeping this same grid with XFoil would take minutes and drop points wherever convergence failed. This is what makes brute-force design-space exploration (and, later, optimization) practical.
+Sweeping this same grid with XFoil takes far longer, and drops points wherever convergence fails. This is what makes brute-force design-space exploration (and, later, optimization) practical.
+
+### Finding an airfoil {#sec-airfoil-find}
+
+The most direct use of all this speed is to analyze every airfoil in the database, more than 2,000 of them, and pick the best. `asb.find_airfoils()` does that: give it the lift coefficients and Reynolds numbers where your airfoil has to work, and it returns a table of the airfoils that reach them, sorted by their mean drag. Limits on thickness keep room for the spar, and `min_CM` limits the nose-down moment that the tail has to balance. Here is the search for a small glider, which climbs slowly and cruises fast:
+
+```{python}
+airfoils = asb.find_airfoils(
+    CL=[0.9, 0.3],          # Climb, cruise
+    Re=[100e3, 200e3],
+    min_thickness=0.08,
+    max_thickness=0.09,
+    min_CM=-0.06,
+)
+airfoils[["name", "thickness", "CD", "CM", "CD_0", "CD_1"]].head()
+```
+
+`CD` is the mean over the design points, and `CD_0`, `CD_1`, ... are the values at each. `asb.Airfoil(airfoils["name"].iloc[0])` is the winner, here `{python} airfoils["name"].iloc[0]`. To weight the points differently, sort by your own sum, for example `airfoils.assign(my_CD=0.2 * airfoils["CD_0"] + 0.8 * airfoils["CD_1"]).sort_values("my_CD")`, and take `.iloc[0]` again. But the drags at the top of the table lie about as close together as NeuralFoil's error, so treat the first few as equals: look at their polars beyond the design points, above all near stall, and check your choice with XFoil (@sec-external-xfoil). To be sure of a margin to stall, add a design point with a high lift coefficient. @sec-example-airfoil-choice works through a complete choice.
 
 ## Post-stall: the full ±180° envelope {#sec-airfoil-post-stall}
 
-Real aircraft don't always fly at 5° angle of attack. Propeller blades near the root, VTOL aircraft in transition, aircraft in deep stall or spin — all operate far beyond the linear range, sometimes with flow traveling backwards over the section. NeuralFoil results in AeroSandbox extend across the entire ±180° range: within roughly ±20° the neural network provides the physics, and beyond that the prediction smoothly blends into a flat-plate-theory post-stall model calibrated on wind-tunnel data.
+Real aircraft don't always fly at 5° angle of attack. Propeller blades near the root, VTOL aircraft in transition, aircraft in deep stall or spin — all operate far beyond the linear range, sometimes with flow traveling backwards over the section. NeuralFoil results in AeroSandbox extend across the entire ±180° range: within roughly ±20° the neural network provides the physics, and beyond that the prediction smoothly blends into a flat-plate post-stall model calibrated on wind-tunnel data.
 
 ```{python}
 alpha_360 = np.linspace(-180, 180, 721)
@@ -219,11 +238,68 @@ ax[2].set_xticks(np.arange(-180, 181, 45))
 plt.show()
 ```
 
-Notice the asymmetry: this cambered airfoil stalls differently at $+15°$ than at $-15°$, and even the reversed-flow regime (near ±180°) reflects the shape, since a sharp trailing edge makes an awkward leading edge. The 3D analysis methods in @sec-aircraft-aero-aerobuildup rely on this 360° coverage to stay well-defined no matter where the optimizer wanders mid-solve — a key robustness property discussed in @sec-robust-continuity.
+Notice the asymmetry around zero: this cambered airfoil stalls differently at $+15°$ than at $-15°$. Far beyond stall, the curves are symmetric, because the model there is the same flat plate for every airfoil. That is a fair description of fully separated flow, but only a rough one near ±180°, where the flow comes from behind: a real section's lift and drag still depend on its shape there. The 3D analysis methods in @sec-aircraft-aero-aerobuildup rely on this 360° coverage to stay well-defined no matter where the optimizer wanders mid-solve — a key robustness property discussed in @sec-robust-continuity.
+
+## Maximum lift, flaps, and slats {#sec-airfoil-high-lift}
+
+Stall speed and field length depend on the maximum lift coefficient, which is the hardest number to predict in this chapter. `aerosandbox.library.aerodynamics` has methods for it, for the airfoil by itself, for flaps and slats, and for the whole wing:
+
+```{python}
+from aerosandbox.library.aerodynamics import (
+    Cl_max_airfoil,
+    high_lift_airfoil,
+    high_lift_wing,
+)
+
+naca2412 = asb.Airfoil("naca2412")
+for method in ["neuralfoil", "datcom"]:
+    print(f"Cl_max, {method:>10}: {Cl_max_airfoil(naca2412, Re=9e6, method=method):.2f}")
+
+print("\nFlaps with 25% chord, deflected by 40 degrees, add:")
+for device in ["plain", "split", "slotted", "fowler"]:
+    flap = high_lift_airfoil(naca2412, device, deflection=40, chord_fraction=0.25)
+    print(f"  {device:>8}: dCl_max = {flap['delta_Cl_max']:.2f}, "
+          f"dCd = {flap['delta_Cd']:.3f}, dCm = {flap['delta_Cm']:.2f}")
+```
+
+The wind tunnel gives about 1.68 for the NACA 2412 at this Reynolds number. Which method to choose depends on the airfoil:
+
+- `"neuralfoil"`, the default, takes the peak of NeuralFoil's lift curve. Use it for modern airfoils, and for Reynolds numbers below about $5\times10^5$. For the classic NACA sections at high Reynolds numbers it is too high, as XFoil is: for 55 of them at $Re = 9\times10^6$, the RMS error is 20%.
+- `"datcom"` uses the charts of the USAF Datcom for NACA 4-digit, 5-digit, and 6-series airfoils. For the same 55, its RMS error is 4.5%. For modern airfoils, it is up to 30% too low.
+
+The increments of flaps and slats are from the Datcom, too, and differ from the measurements that it lists by 14% on average. Plain and split flaps share the same charts for maximum lift and drag, so their rows look alike. For flaps that move aft, also give `chord_extension`, such as 0.2 for a Fowler flap: it does not change the maximum lift, but without it the nose-down moment is much too small.
+
+On a wing, flaps cover only a part of the span, and the wing stalls where the first section reaches its limit. `high_lift_wing()` accounts for both. It reads size and deflection of the flaps from the control surfaces of the wing, and you say what type they are. For slats, mind the sign: `high_lift_airfoil()` counts a drooped slat as positive, but on a wing it is a `ControlSurface` with `trailing_edge=False` and a *negative* deflection.
+
+```{python}
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(
+            xyz_le=[0, 0, 0], chord=1.6, airfoil=naca2412,
+            control_surfaces=[
+                asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=40)
+            ],
+        ),
+        asb.WingXSec(xyz_le=[0, 2.1, 0], chord=1.6, airfoil=naca2412),  # The flap ends here
+        asb.WingXSec(xyz_le=[0.1, 5, 0], chord=1.1, airfoil=naca2412),
+    ],
+)
+landing = high_lift_wing(
+    wing,
+    asb.OperatingPoint(velocity=25),
+    devices={"Flap": "slotted"},
+    Cl_max_method="datcom",
+)
+print(f"CL_max without flaps: {landing['CL_max_clean']:.2f}")
+print(f"CL_max with flaps:    {landing['CL_max']:.2f}")
+```
+
+Of the gain in the airfoil's maximum lift, the wing keeps only a part. For four light airplanes with NACA airfoils, measured at full scale with flaps up and down, the RMS error of `CL_max` with `"datcom"` is 13%, so leave a margin in your stall speed. The fuselage, the slipstream, and the load on the tail are not included. All three functions work with optimization variables.
 
 ## Transonic behavior and drag rise {#sec-airfoil-transonic}
 
-As an airfoil approaches the speed of sound, local flow over the curved upper surface goes supersonic before the freestream does. The freestream Mach number where this first happens is the *critical Mach number* $M_\mathrm{crit}$; push modestly past it and shocks appear, wave drag grows explosively, and the airfoil hits *drag divergence* at $M_\mathrm{dd}$. Every NeuralFoil analysis reports both numbers, and the force coefficients include compressibility corrections, wave drag, and buffet effects.
+As an airfoil approaches the speed of sound, local flow over the curved upper surface goes supersonic before the freestream does. The freestream Mach number where this first happens is the *critical Mach number* $M_\mathrm{crit}$; push modestly past it and shocks appear, wave drag grows explosively, and the airfoil hits *drag divergence* at $M_\mathrm{dd}$. Every NeuralFoil analysis reports both numbers and the wave drag (`CD_wave`), and the force coefficients include compressibility corrections, wave drag, and buffet effects.
 
 Let's sweep Mach number for the RAE 2822 — a classic supercritical research airfoil — and compare against three independent analysis codes of increasing fidelity, whose pre-computed results ship in the AeroSandbox repository:
 
@@ -272,7 +348,7 @@ if ref_dir.exists():
 
 ```{python}
 #| label: fig-transonic
-#| fig-cap: "Drag rise on the RAE 2822 at 1° angle of attack and a Reynolds number of 6.5 million. NeuralFoil's calibrated compressibility model tracks the RANS result (SU2) through drag divergence at a tiny fraction of the cost. MSES agrees closely below divergence but stops converging just past it, and XFoil v6's Karman-Tsien correction misses the wave-drag rise entirely."
+#| fig-cap: "Drag rise on the RAE 2822 at 1° angle of attack and a Reynolds number of 6.5 million. NeuralFoil with AeroSandbox's compressibility model agrees with MSES up to the start of the drag rise, which is steeper in MSES before that code stops converging, and with the RANS code SU2 from about Mach 0.8 to 0.9. XFoil v6 misses the wave drag entirely. SU2's high drag before the rise is probably an error of that run."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -306,9 +382,18 @@ ax.set_ylabel("Drag coefficient $C_D$ [-]")
 plt.show()
 ```
 
-Under the hood, NeuralFoil predicts the *incompressible* minimum pressure coefficient, then applies a Laitone-rule compressibility correction (a higher-order cousin of Prandtl-Glauert and Karman-Tsien). Solving the corrected $C_{p,\mathrm{min}}$ against the sonic pressure coefficient yields $M_\mathrm{crit}$ — typically within about ±0.01 Mach of higher-fidelity codes. Past $M_\mathrm{crit}$, empirically calibrated wave-drag and buffet models take over. The result stays smooth and differentiable across the entire range, so a transonic design optimization won't fall off a cliff mid-solve.
+The notes that come with the SU2 data call its drag before the rise suspect, and say that no mesh study was done. So trust that curve for the shape of the drag rise, not for the level before it.
 
-Because evaluation is so cheap, you can afford to look at *interactions* between flow regimes that would be prohibitively expensive to map otherwise. Here is the best-achievable $L/D$ (optimizing over $\alpha$ at each point) across a Reynolds–Mach grid — 64,000 NeuralFoil analyses in a few seconds:
+```{python}
+#| echo: false
+wave_share = float(np.interp(0.8, machs, aero_m["CD_wave"] / aero_m["CD"]))
+```
+
+Under the hood, NeuralFoil predicts the *incompressible* flow along the surface, and AeroSandbox adds the effects of Mach number. $M_\mathrm{crit}$ is where the suction peak becomes sonic, with a pressure correction close to that of Karman and Tsien. $M_\mathrm{dd}$ comes later. It depends on the pressure at the *crest*, the point where the surface is parallel to the freestream: only when the supersonic region reaches beyond the crest does its suction pull on surfaces that face aft, and that is drag. An empirical wave-drag model takes over from there, and lift drops when the shocks separate the flow (buffet). At Mach 0.8, wave drag is `{python} f"{wave_share:.0%}"` of the drag of this airfoil.
+
+How accurate is that? The model was calibrated on the NACA 0012 and on NASA's supercritical SC(2) airfoils. At moderate lift, its RMS error in $M_\mathrm{dd}$ is about 0.015 there, and 0.02 to 0.05 for three NACA 64A sections that were not used for calibration. The weak spot is high lift: above $C_L \approx 0.5$, $M_\mathrm{dd}$ can be too high by almost 0.1 (measured on the SC1095 helicopter airfoil), so the drag rise comes too late. And do not trust the lift past $M_\mathrm{dd}$: for the RAE 2822 above, SU2's lift falls to about zero by Mach 0.85, where the model still gives most of it. The result stays continuous and differentiable across the entire range, so a transonic design optimization won't fall off a cliff mid-solve, but check its answer with a transonic code (@sec-external-mses).
+
+Because evaluation is so cheap, you can also map *interactions* between flow regimes. Here is the best-achievable $L/D$ (optimizing over $\alpha$ at each point) across a Reynolds–Mach grid — 64,000 NeuralFoil analyses in one call:
 
 ```{python}
 af_hale = asb.Airfoil("tasopt-c090")  # Transonic transport airfoil from MIT's TASOPT
@@ -344,17 +429,19 @@ ax.set_ylabel("Mach number [-]")
 plt.show()
 ```
 
-This regime — simultaneously low-Reynolds and high-Mach — is exactly where high-altitude long-endurance aircraft live, and it's poorly covered by classical handbook data. Having a continuous model here is a genuine design capability, not just a convenience.
+This regime — simultaneously low-Reynolds and high-Mach — is exactly where high-altitude long-endurance aircraft live, and it's poorly covered by classical handbook data.
 
 ## When to trust NeuralFoil {#sec-airfoil-trust}
 
-The honest framing: NeuralFoil is a surrogate for XFoil, so at best it reproduces XFoil's physics — an integral-boundary-layer method that is remarkably accurate for attached and mildly separated subsonic flow over single-element airfoils. Within that envelope, NeuralFoil's largest models match XFoil to roughly the same fidelity that XFoil matches a wind tunnel, and (as @fig-transonic showed) its calibrated transonic extensions actually *outperform* XFoil v6 at high Mach. What you give up is resolution of exotic cases: multi-element airfoils, ice shapes, and hard unsteady separation are outside the training distribution.
+The honest framing: NeuralFoil is a surrogate for XFoil, so at best it reproduces XFoil's physics — an integral-boundary-layer method that is remarkably accurate for attached and mildly separated subsonic flow over single-element airfoils. Within that envelope, NeuralFoil's largest models match XFoil to roughly the same fidelity that XFoil matches a wind tunnel, and (as @fig-transonic showed) AeroSandbox's transonic extensions capture a drag rise that XFoil v6 misses. What you give up is resolution of exotic cases: multi-element airfoils, ice shapes, and hard unsteady separation are outside the training distribution.
 
 Three practical guidelines:
 
 1. **Watch `analysis_confidence`.** This output is a trained estimate of whether XFoil would agree with the prediction. Above 0.9, trust it; between 0.8 and 0.9, be skeptical; below that, the flow physics (or the geometry) is likely outside what any fast 2D method can handle. Constraining `analysis_confidence` during optimization (as in @sec-airfoil-shape-opt) keeps designs inside the trustworthy region.
 2. **Pick `model_size` deliberately.** The default `"large"` is a good balance. Use `"xxxlarge"` for final polars and validation plots; drop to `"medium"` or smaller inside enormous optimization problems where evaluation dominates solve time.
 3. **Verify the winner.** After an optimization converges, re-analyze the final design with an independent tool — XFoil, MSES, or a RANS code (@sec-external-tools) — before committing to it.
+
+For airfoils with several elements, or close to the ground, there is also `asb.AirfoilInviscid`, a panel method for incompressible flow: `asb.AirfoilInviscid([main, flap], op_point).Cl` is the lift of two airfoils that influence each other. It has no boundary layer, so it gives neither drag nor stall.
 
 Speed is the reason all of this is optimization-compatible, so let's quantify it:
 
@@ -378,7 +465,7 @@ print(f"{N} analyses in {t_batch:.2f} s  ->  {throughput:,.0f} analyses/s "
 us_per_pt = 1e6 / throughput
 ```
 
-That's `{python} f"{us_per_pt:.0f}"` microseconds per viscous, compressible airfoil analysis on a single CPU — roughly four to five orders of magnitude faster than converging the same point in XFoil, and with no risk of the non-convergence holes that pepper XFoil sweeps. If you have XFoil installed, the comparison is easy to run yourself (AeroSandbox wraps it; see @sec-external-tools):
+That's `{python} f"{us_per_pt:.0f}"` microseconds per viscous, compressible airfoil analysis on a single CPU — hundreds to thousands of times faster than converging the same point in XFoil, and with no risk of the non-convergence holes that pepper XFoil sweeps. If you have XFoil installed, the comparison is easy to run yourself (AeroSandbox wraps it; see @sec-external-tools):
 
 ```{python}
 import shutil
@@ -402,9 +489,9 @@ else:
 
 ## The Kulfan parameterization: airfoils as design variables {#sec-airfoil-kulfan}
 
-Everything so far has been *analysis*: shape in, forces out. To *design* airfoils, we need to hand the shape itself to the optimizer — and how you parameterize the shape matters enormously. Raw coordinate arrays are a terrible choice: hundreds of variables, jagged non-smooth perturbations, and an enormous space of self-intersecting garbage between the valid designs. What we want is a basis of smooth "airfoil-like" mode shapes whose weighted sum spans realistic airfoils with a handful of numbers.
+Everything so far has been *analysis*: shape in, forces out. To *design* airfoils, we need to hand the shape itself to the optimizer, written in a basis of smooth "airfoil-like" mode shapes whose weighted sum spans realistic airfoils with a handful of numbers.
 
-That is the Kulfan parameterization, also called CST (Class/Shape Transformation) — an industry-standard scheme, implemented in AeroSandbox as `asb.KulfanAirfoil`. Each surface is a *class function* (which hard-codes the round leading edge and sharp trailing edge that all airfoils share) multiplied by a sum of Bernstein-polynomial *shape functions*:
+That is the Kulfan (CST) parameterization of @sec-geometry-kulfan, implemented as `asb.KulfanAirfoil`. Each surface is a *class function* (which hard-codes the round leading edge and sharp trailing edge that all airfoils share) multiplied by a sum of Bernstein-polynomial *shape functions*:
 
 ```{python}
 #| label: fig-kulfan-modes
@@ -465,7 +552,7 @@ my_af = asb.KulfanAirfoil(
 )
 ```
 
-That constructor is the bridge to optimization: replace those constant arrays with `opti.variable()` calls, and the airfoil shape becomes a set of design variables.
+Replace those constant arrays with `opti.variable()` calls, and the airfoil shape becomes a set of design variables.
 
 ## Airfoil shape optimization {#sec-airfoil-shape-opt}
 
@@ -480,6 +567,7 @@ The guardrails in step 3 deserve emphasis, because *optimizers are ruthless expl
 
 - **Positive thickness everywhere** (`local_thickness() > 0`): rules out self-intersecting shapes, which NeuralFoil will happily "analyze" but which are geometric nonsense.
 - **Analysis confidence** (`analysis_confidence > 0.9`–`0.95`): keeps the optimizer from wandering into regions where the aerodynamic model is unreliable — this single constraint is the difference between exploiting the physics and exploiting the surrogate.
+- **Minimum thickness** (`local_thickness(0.33) > 0.10`, say): thin airfoils have less drag, above all at transonic speeds, and nothing in the aerodynamics says that a wing needs a spar and a fuel tank. You have to say it.
 - **Trailing-edge wedge angle** (`TE_angle() > ~6 deg`) and leading-edge weight sign constraints: manufacturability, structure, and preventing chisel-shaped noses.
 - **Limited "wiggliness"**: boundary layers respond badly to surface waviness, and wavy shapes are exactly where surrogate accuracy degrades. Borrowing the standard curvature penalty from spline smoothing, we measure wiggliness as the integrated squared second derivative of each surface, which in Kulfan-weight space is approximately
 
@@ -525,6 +613,7 @@ def wiggliness(af):
 opti.subject_to([
     aero_opt["analysis_confidence"] > 0.95,        # Stay where the model is trustworthy
     af_opt.local_thickness(np.linspace(0.01, 0.99, 50)) > 0,  # No self-intersection
+    af_opt.local_thickness(0.33) >= 0.10,          # Room for a spar
     af_opt.lower_weights[0] < -0.05,               # Keep a rounded (non-chisel) nose
     af_opt.upper_weights[0] > 0.05,
     af_opt.TE_angle() >= 6,                        # Manufacturable trailing edge [deg]
@@ -536,7 +625,7 @@ opti.maximize(aero_opt["CL"] / aero_opt["CD"])
 t0 = time.perf_counter()
 sol = opti.solve(
     verbose=False,
-    behavior_on_failure="return_last",  # On failure, return best iterate instead of raising
+    behavior_on_failure="return_last",  # On failure, return the last iterate instead of raising
     options={
         "ipopt.mu_strategy": "monotone",     # More robust on highly non-convex problems
         "ipopt.start_with_resto": "yes",     # Prioritize feasibility from a poor start
@@ -547,12 +636,13 @@ t_solve = time.perf_counter() - t0
 af_opt = sol(af_opt)
 aero_opt = sol(aero_opt)
 LD_opt = float(aero_opt["CL"] / aero_opt["CD"])
+CL_opt = float(aero_opt["CL"])
 print(f"Solved in {t_solve:.1f} s: L/D = {LD_opt:.1f} at alpha = {float(sol(alpha_var)):.2f} deg")
 ```
 
 ```{python}
 #| label: fig-transonic-opt
-#| fig-cap: "The optimized low-Reynolds transonic airfoil. From a symmetric NACA 0012 start, the optimizer discovers the signature features of a supercritical section: a flattened upper surface to soften the shock, thin profile, and aft camber for rear loading."
+#| fig-cap: "The optimized low-Reynolds transonic airfoil. From a symmetric NACA 0012 start, the optimizer discovers the signature features of a supercritical section: a flattened upper surface to soften the shock, and aft camber for rear loading."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -565,16 +655,26 @@ ax.fill(af_opt.x(), af_opt.y(),
         facecolor="#dbe7f5", edgecolor=_common.SERIES[0], linewidth=1.5)
 ax.set_ylim(-0.10, 0.12)
 _common.label_line(ax, 0.52, 0.09, "NACA 0012 (initial guess)", "0.45", ha="center")
-_common.label_line(ax, 0.52, -0.032, "Optimized", _common.SERIES[0], ha="center")
+_common.label_line(ax, 0.42, -0.005, "Optimized", _common.SERIES[0], ha="center")
 ax.set_aspect("equal")
 ax.set_xlabel("$x/c$ [-]")
 ax.set_ylabel("$y/c$ [-]")
 plt.show()
 ```
 
-The two IPOPT options are worth remembering for airfoil work. `mu_strategy: monotone` trades some speed for robustness on non-convex problems, and `start_with_resto: yes` tells the solver to hunt for feasibility first — helpful when the initial guess (a symmetric airfoil at Mach 0.8!) is far from satisfying the constraints. `behavior_on_failure="return_last"` means that even if the solver stalls, you get its best iterate back for inspection instead of an exception. More on all of these in @sec-solvers-options.
+The two IPOPT options are worth remembering for airfoil work. `mu_strategy: monotone` trades some speed for robustness on non-convex problems, and `start_with_resto: yes` tells the solver to hunt for feasibility first — helpful when the initial guess (a symmetric airfoil at Mach 0.8!) is far from satisfying the constraints. With `behavior_on_failure="return_last"`, a solver that stalls gives you its last iterate for inspection instead of an exception. More on all of these in @sec-solvers-options.
 
-The result is textbook: the optimizer reinvents the supercritical airfoil — flattened upper surface, aft loading — from a generic starting point, in seconds, achieving $L/D$ = `{python} f"{LD_opt:.0f}"` in a regime where the NACA 0012 starting point is nearly unflyable.
+```{python}
+#| echo: false
+aero_0012 = initial_af.get_aero_from_neuralfoil(
+    alpha=np.linspace(-2, 8, 101), Re=Re_design, mach=mach_design
+)
+LD_0012 = float(np.max(aero_0012["CL"] / aero_0012["CD"]))
+```
+
+The result is textbook: the optimizer reinvents the supercritical airfoil, with its flattened upper surface and aft loading, from a generic starting point. It achieves $L/D$ = `{python} f"{LD_opt:.0f}"` in a regime where the NACA 0012 gets no better than `{python} f"{LD_0012:.0f}"`.
+
+Drop the thickness constraint, and the same problem returns a sliver only a few percent thick, with a much higher $L/D$ that no structure could deliver. And note that the optimum sits at $C_L$ = `{python} f"{CL_opt:.2f}"`, where the model's drag rise may come too late (@sec-airfoil-transonic): an optimizer goes where the model is generous. So this airfoil is a candidate for MSES or a RANS code, not a finished design.
 
 ## Case study: multipoint design of a human-powered-aircraft airfoil {#sec-airfoil-multipoint}
 

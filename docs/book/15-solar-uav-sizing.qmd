@@ -50,7 +50,7 @@ These numbers behave as documented: at sea level the model reproduces the famili
 ```{python}
 #| label: fig-solar-flux
 #| code-fold: true
-#| fig-cap: "Solar energy available to a horizontal panel, from `aerosandbox.library.power_solar.solar_flux()`. Top: flux over the day at 35° N on the summer solstice. Flying at 20 km recovers the ~25–30% of energy that the atmosphere absorbs and scatters at sea level. Bottom: daily integrated energy at 20 km altitude across the year. Winter at high latitude is the graveyard of solar-aircraft missions."
+#| fig-cap: "Solar energy available to a horizontal panel, from `aerosandbox.library.power_solar.solar_flux()`. Top: flux over the day at 35° N on the summer solstice. Over the day, a panel at 20 km collects about a quarter more energy than one at sea level, because so little atmosphere is left above it to absorb and scatter the light. Bottom: daily integrated energy at 20 km altitude across the year. Winter at high latitude is the graveyard of solar-aircraft missions."
 import _common
 import matplotlib.pyplot as plt
 
@@ -61,7 +61,7 @@ t = np.linspace(0, 86400, 500)
 hours = t / u.hour
 for alt, color, name, x_lab, dy_lab in [
     (20e3, _common.SERIES[2], "20 km MSL", 1.5, 80),
-    (0, _common.TEXT_SECONDARY, "Sea level", 4.2, -90),
+    (0, _common.TEXT_SECONDARY, "Sea level", 0.1, -400),
 ]:
     flux = solar.solar_flux(latitude, day_of_year, time=t, altitude=alt)
     ax[0].plot(hours, flux, color=color)
@@ -152,8 +152,8 @@ We formulate the design as a single-design-point optimization: one cruise condit
 | | |
 |:---|:---|
 | **Objective** | minimize wing span $b$ |
-| **Design variables** | span $b$, wing area $S$, airspeed $V$, altitude $h$, gross mass $m$, battery capacity $E_\mathrm{batt}$, angle of attack $\alpha$, tail boom length $\ell$, wing rib count, and battery state-of-charge $\mathrm{SoC}(t)$ at 97 points over the day — 106 variables total |
-| **Constraints** | lift = weight; battery SoC dynamics (energy closure over 24 h, SoC within depth-of-discharge limits, periodic); airspeed ≥ 95th-percentile wind; altitude ≥ 60,000 ft; mass closure (gross mass ≥ sum of component masses) |
+| **Design variables** | span $b$, wing area $S$, airspeed $V$, altitude $h$, gross mass $m$, battery capacity $E_\mathrm{batt}$, angle of attack $\alpha$, tail boom length $\ell$, wing rib count, and battery energy $E(t)$ at 97 points over the day — 106 variables total |
+| **Constraints** | lift = weight; battery dynamics (energy closure over 24 h, periodic, within the depth-of-discharge limit); airspeed ≥ 95th-percentile wind; altitude ≥ 60,000 ft; mass closure (gross mass ≥ sum of component masses) |
 | **Parameters** | latitude, day of year, payload mass & power, battery technology |
 
 : Formulation of the solar HALE sizing problem. {#tbl-formulation}
@@ -164,8 +164,8 @@ A few modeling choices deserve explanation before you read the code:
 
 - **Stability is pinned by tail volume coefficients.** At the conceptual level, fixing the horizontal and vertical tail volume coefficients ($V_H = 0.45$, $V_V = 0.02$, sailplane-typical values) is equivalent to fixing static margin — it sizes the tail surfaces as the wing and boom change. A proper neutral-point analysis via stability derivatives is shown in @sec-aircraft-aero-stability.
 - **The airfoil polar comes from NeuralFoil, live inside the optimization.** We use the Drela DAE-11 (a low-Reynolds, high-lift section from the MIT Daedalus program) and query its lift and profile drag at the current $\alpha$ and Reynolds number on every optimizer iteration, as in @sec-airfoil-neuralfoil. The optimizer — not us — picks the operating $c_\ell$, trading profile drag against induced drag and wing size.
-- **Battery dynamics are written as an *inequality*.** The state of charge is allowed to increase by *at most* the net charging energy in each interval. This one-character trick (`<=` instead of `==`) lets the optimizer shed surplus solar power at midday when the battery is full, without any explicit "dump load" logic. Shedding energy never helps the objective, so the constraint is tight whenever the energy actually matters. Note also *how* the constraint is written: multiplied through by `battery_capacity` rather than dividing by it. Dividing by a decision variable inside 96 constraints injects nasty $1/x$ curvature; the multiplied form is merely bilinear, and in testing this reformulation alone cut typical solve iteration counts by several-fold (the lesson of @sec-robust-scaling, live in the field).
-- **Weights come from the AeroSandbox library.** Wing secondary structure, tail surfaces, and boom use the Daedalus-derived correlations of Cruz (`mass_hpa_wing`, `mass_hpa_stabilizer`, `mass_hpa_tail_boom`); the spar uses `mass_wing_spar` (conservatively fed the full gross mass as supported mass); battery, motor, ESC, and MPPT masses come from `propulsion_electric` and `power_solar`. The wing rib count is a design variable — the model trades rib weight against leading-edge sheeting weight, a trade the library docstring explicitly invites you to optimize.
+- **Battery dynamics are written as an *inequality*.** The stored energy is allowed to increase by *at most* the net charging energy in each interval. This one-character trick (`<=` instead of `==`) lets the optimizer shed surplus solar power at midday when the battery is full, without any explicit "dump load" logic. Shedding energy never helps the objective, so the constraint is tight whenever the energy actually matters. Note also *which* quantity is the variable: the stored energy in joules, not the state of charge. With energy, the charging constraints and both battery limits are linear in stored energy and capacity. With the state of charge as the variable, all 96 of them multiply or divide it by `battery_capacity`, another variable, and in testing, some of the sweeps below then failed to converge. The state of charge is just a result, computed afterward.
+- **Weights come from the AeroSandbox library.** Wing secondary structure, tail surfaces, and boom use the Daedalus-derived correlations of Cruz (`mass_hpa_wing`, `mass_hpa_stabilizer`, `mass_hpa_tail_boom`); the spar uses `mass_wing_spar` (conservatively fed the full gross mass as supported mass); battery, motor, ESC, and MPPT masses come from `propulsion_electric` and `power_solar`. The motors are sized by *torque* (`method="ndarc"`), because torque is what costs mass. `mass_motor_electric()` can also estimate the mass from power alone, which is its default, but that fit is for hobby motors at hobby speeds. It would make our slow direct-drive motors several times too light. The wing rib count is a design variable — the model trades rib weight against leading-edge sheeting weight, a trade the library docstring explicitly invites you to optimize.
 - **Everything positive and scale-varying is log-transformed** (`log_transform=True`), following @sec-robust-scaling: masses, areas, speeds, and battery capacity range over orders of magnitude across the sweeps we'll run, and log-space keeps them positive and well-scaled.
 
 ## The model {#sec-solar-model}
@@ -249,7 +249,7 @@ def size_solar_uav(
         alpha=alpha, Re=Re, model_size="medium"
     )
     CL = wing_aero["CL"]
-    opti.subject_to(mass_total * g == q * wing_area * CL)  # lift = weight
+    opti.subject_to(q * wing_area * CL / (mass_total * g) == 1)  # lift = weight
 
     # Tail sizing: fixed tail volume coefficients pin static stability.
     V_H, V_V = 0.45, 0.02
@@ -270,6 +270,8 @@ def size_solar_uav(
     power_out = (power_shaft / (eta_motor * eta_esc)
                  + power_payload + power_avionics)   # total draw [W]
     power_rating = 2 * power_shaft  # installed power: margin for climb/gusts
+    motor_voltage = 100                 # [V]
+    motor_kv = 10                       # [rpm/V]: 1,000 rpm, for a 2.5 m propeller
 
     ### Solar input over one 24 h cycle (t = 0 at solar noon)
     time = np.linspace(0, 86400, n_timesteps)  # [s]
@@ -279,16 +281,18 @@ def size_solar_uav(
     ) * solar_area * solar_cell_efficiency * eta_solar_system * solar_margin
 
     ### Battery energy accounting: the heart of the problem
-    soc = opti.variable(  # battery state of charge over the day [-]
-        init_guess=0.5, n_vars=n_timesteps,
-        lower_bound=1 - max_depth_of_discharge, upper_bound=1,
-    )
+    energy = opti.variable(  # energy in the battery over the day [J]
+        init_guess=0.5 * guess["battery_capacity"], n_vars=n_timesteps)
+    opti.subject_to([
+        energy / 1e8 <= battery_capacity / 1e8,
+        energy / 1e8 >= (1 - max_depth_of_discharge) * battery_capacity / 1e8,
+    ])
     net_power = power_in - power_out  # [W]
     opti.subject_to(  # inequality, so surplus solar power may be shed:
-        battery_capacity * (soc[1:] - soc[:-1])
-        <= (net_power[1:] + net_power[:-1]) / 2 * np.diff(time)
+        np.diff(energy) / 1e6
+        <= (net_power[1:] + net_power[:-1]) / 2 * np.diff(time) / 1e6
     )
-    opti.subject_to(soc[-1] >= soc[0])  # diurnal energy closure
+    opti.subject_to(energy[-1] / 1e8 >= energy[0] / 1e8)  # diurnal energy closure
 
     ### Station-keeping: outfly the 95th-percentile wind
     wind_speed = winds.wind_speed_world_95(altitude, latitude, day_of_year)
@@ -334,13 +338,16 @@ def size_solar_uav(
         ),
         "Avionics": 5,
         "Motors + props + ESC": (
-            2 * prop_elec.mass_motor_electric(max_power=power_rating / 2)
+            2 * prop_elec.mass_motor_electric(
+                max_power=power_rating / 2, kv_rpm_volt=motor_kv,
+                voltage=motor_voltage, method="ndarc",  # by torque: direct drive
+            )
             + 2 * prop_prop.mass_hpa_propeller(diameter=2.5,
                                                max_power=power_rating / 2)
             + prop_elec.mass_ESC(max_power=power_rating)
         ),
     }
-    opti.subject_to(mass_total >= sum(masses.values()))  # mass closure
+    opti.subject_to(sum(masses.values()) / mass_total <= 1)  # mass closure
 
     opti.minimize(span / 40)  # scaled to O(1)
 
@@ -355,12 +362,12 @@ def size_solar_uav(
         "boom_length": sol(boom_length), "n_ribs": sol(n_ribs),
         "analysis_confidence": sol(wing_aero["analysis_confidence"]),
         "masses": {k: sol(v) for k, v in masses.items()},
-        "time": time, "soc": sol(soc), "power_in": sol(power_in),
+        "time": time, "soc": sol(energy / battery_capacity), "power_in": sol(power_in),
         "n_iterations": sol.stats()["iter_count"],
     }
 ```
 
-Two closure constraints do the multidisciplinary work. The *mass closure* `mass_total >= sum(masses.values())` is written as an inequality for solver robustness, but it behaves as an equality at the optimum: every spare kilogram of `mass_total` costs lift, power, and ultimately span, so the optimizer squeezes it tight. The *energy closure* `soc[-1] >= soc[0]` is the "flies forever" requirement — with the SoC bounds, it forces the battery, solar array, and power draw into mutual consistency.
+Two closure constraints do the multidisciplinary work. The *mass closure* `sum(masses.values()) / mass_total <= 1` is written as an inequality for solver robustness, but it behaves as an equality at the optimum: every spare kilogram of `mass_total` costs lift, power, and ultimately span, so the optimizer squeezes it tight. The *energy closure* `energy[-1] >= energy[0]` is the "flies forever" requirement — with the battery's limits, it forces the battery, solar array, and power draw into mutual consistency.
 
 ## The design point {#sec-solar-results}
 
@@ -407,7 +414,7 @@ Markdown(
 )
 ```
 
-The comparison is encouraging in exactly the way it should be. (Dawn's baseline values here are from the program's published conceptual design, as documented in Peter Sharpe's MIT PhD thesis and the [Dawn Design Tool](https://github.com/peterdsharpe/DawnDesignTool).) The *intensive* quantities land close to the published Dawn values — wing loading within a few pascals, $L/D$ within a few percent, cruise speed within a few m/s, and a cruise $C_L$ in the same high-lift regime — because they're set by the same physics: low-Reynolds airfoil performance, minimum-power flight, stratospheric density. The *extensive* quantities come out smaller, and each gap is traceable to a requirement we simplified: Dawn closes energy on **August 31** (the end of a 6-week mission window, with `{python} f"{24 - solar.length_day(35, 243) / u.hour:.1f}"` hours of night at this latitude versus our solstice-day `{python} f"{night_hours:.1f}"`), carries a payload that draws 500 W by day, must station-keep anywhere over the continental U.S. rather than at one benign latitude, and carries structural margins for gust loads and a full $V$–$n$ envelope. Requirements, not physics, are what make solar airplanes big.
+The comparison is encouraging in exactly the way it should be. (Dawn's baseline values here are from the program's published conceptual design, as documented in Peter Sharpe's MIT PhD thesis and the [Dawn Design Tool](https://github.com/peterdsharpe/DawnDesignTool).) The *intensive* quantities land close to the published Dawn values — wing loading, $L/D$ and cruise speed are all within about 15%, and the cruise $C_L$ is above 1 for both — because they're set by the same physics: low-Reynolds airfoil performance, minimum-power flight, stratospheric density. (Our $C_L$ is the higher one, since nothing in this model asks for a margin to stall in gusts.) The *extensive* quantities come out smaller, and each gap is traceable to a requirement we simplified: Dawn closes energy on **August 31** (the end of a 6-week mission window, with `{python} f"{24 - solar.length_day(35, 243) / u.hour:.1f}"` hours of night at this latitude versus our solstice-day `{python} f"{night_hours:.1f}"`), carries a payload that draws 500 W by day, must station-keep anywhere over the continental U.S. rather than at one benign latitude, and carries structural margins for gust loads and a full $V$–$n$ envelope. Requirements, not physics, are what make solar airplanes big.
 
 Note also `analysis_confidence` = `{python} f"{dp['analysis_confidence']:.2f}"` from NeuralFoil — worth checking whenever an optimizer is free to exploit an aerodynamic surrogate (@sec-airfoil-trust).
 
@@ -416,7 +423,7 @@ Note also `analysis_confidence` = `{python} f"{dp['analysis_confidence']:.2f}"` 
 ```{python}
 #| label: fig-energy-budget
 #| code-fold: true
-#| fig-cap: "The optimized design's day, starting at solar noon. Top: solar power collected vs. total electrical draw. The morning surplus recharges the battery; the shaded gap is what the battery must bridge. Bottom: battery state of charge. The battery tops out just before the afternoon flux collapses, rides down through the night, and touches its 15% floor exactly at the dawn crossover — the energy-closure constraint is active, as a minimum-span design demands."
+#| fig-cap: "The optimized design's day, starting at solar noon. Top: solar power collected vs. total electrical draw. The morning surplus recharges the battery; the shaded gap is what the battery must bridge. Bottom: battery state of charge. The battery tops out in the late afternoon, when solar power falls below the draw, rides down through the night, and touches its 15% floor in the morning, when solar power overtakes the draw again. It uses its whole allowed range, as a minimum-span design demands."
 import _common
 import matplotlib.pyplot as plt
 
@@ -502,7 +509,7 @@ print(f"Halving the time resolution changes the span by {rel_change:.2%}.")
 
 A sizing function that solves in seconds is a *question-answering machine*. The Dawn program's most valuable early artifact was not any single design, but a map: 2,400 optimized aircraft across a latitude–season grid, answering "how big an airplane does this mission need?" in one figure. We'll reproduce two 1-D slices of that map.
 
-Since each sweep point is a nearby variant of the baseline, we warm-start every solve from the baseline solution — re-centering the initial guesses on a known-good design cuts iterations and makes far-from-baseline points solve much more reliably (more on sweep strategies in @sec-solvers-sweeps):
+Since each sweep point is a nearby variant of the baseline, we warm-start every solve from the baseline solution — a cheap insurance, since a known-good design is a better place to start than round numbers (more on sweep strategies in @sec-solvers-sweeps):
 
 ```{python}
 #| label: warm-start
@@ -560,7 +567,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-Two competing effects shape @fig-sweep-latitude. Toward the pole, summer nights shorten, the battery shrinks, and with it the entire aircraft — at 60° N the minimum span is `{python} f"{lat_designs[-1]['span']:.0f}"` m versus `{python} f"{lat_designs[0]['span']:.0f}"` m at the equator, *despite weaker peak sun*. This is the "solar panels are light, batteries are heavy" asymmetry made visible, and it's why the Dawn studies found Arctic summer missions surprisingly easy. But equatorward of about 25° N, the subtropical jet keeps the 95th-percentile wind above the aircraft's preferred loiter speed: the bottom panel shows airspeed pinned to the wind line there (worst near the jet's core around 10° N), and the aircraft must grow to carry the extra propulsive power. The design driver *changes identity* across the sweep — exactly the kind of insight a one-point design study can't give you. (Remember these are solstice numbers: run the same sweep with `day_of_year=355` and the polar advantage reverses catastrophically, as @fig-solar-flux forewarned.)
+Two competing effects shape @fig-sweep-latitude. Toward the pole, summer nights shorten, the battery shrinks, and with it the entire aircraft — at 60° N the minimum span is `{python} f"{lat_designs[-1]['span']:.0f}"` m versus `{python} f"{lat_designs[0]['span']:.0f}"` m at the equator, *despite weaker peak sun*. This is the "solar panels are light, batteries are heavy" asymmetry made visible, and it's why the Dawn studies found Arctic summer missions surprisingly easy. But equatorward of about 25° N, the subtropical jet keeps the 95th-percentile wind above the aircraft's preferred loiter speed: the bottom panel shows airspeed pinned to the wind line there (worst near the jet's core around 10° N), and the aircraft must grow to carry the extra propulsive power. The design driver *changes identity* across the sweep — exactly the kind of insight a one-point design study can't give you. (Remember these are solstice numbers: with `day_of_year=355`, the span grows toward the pole instead, and more than doubles from the equator to 30° N. At 40° N, the solver finds no airplane and raises an error, as @fig-solar-flux forewarned.)
 
 **How much does battery technology matter?** Battery cell specific energy is the most consequential technology assumption in the model:
 
@@ -603,7 +610,7 @@ About a hundred lines of model buys the right first-order answers, but be honest
 - **Single design point, not a trajectory.** The aircraft flies one speed at one altitude, day and night. The full Dawn formulation optimizes a 24-hour collocated trajectory and discovers *altitude cycling* — climbing on afternoon solar surplus and gliding down overnight, using gravity as a second battery. That version bolts the machinery of @sec-optimal-control and @sec-dynamics-stack onto exactly this energy model.
 - **Solstice sizing.** We sized on the easiest day of the year. A real mission must close energy on the *worst* day of its window (Dawn's closure day was the end of its six-week mission), and the seasonality panel of @fig-solar-flux shows how punishing that can be.
 - **Horizontal-panel solar model.** Real wings have camber, dihedral, and bank; cells see the sun off-normal, and heading matters at dawn and dusk. `solar_flux()` accepts panel tilt and azimuth angles if you want to model this.
-- **Frozen efficiencies.** Propeller, motor, and ESC efficiencies are constants here; the library's `motor_electric_performance()` and `propeller_shaft_power_from_thrust()` support physics-based, operating-point-dependent versions.
+- **Frozen efficiencies.** Propeller, motor, and ESC efficiencies are constants here; the library's `motor_electric_performance()` and `propeller_shaft_power_from_thrust()` support physics-based, operating-point-dependent versions. `motor_electric_constants()` estimates a motor's constants from its size; for our slow motors, it suggests an efficiency nearer 80% than the 92% assumed here. `asb.Propeller` with `asb.BladeElementMomentum` analyzes an actual blade (@sec-apw-propulsion).
 - **Statistical structures at HPA scale.** The Daedalus-heritage weight correlations are extrapolated to a heavier, faster aircraft, the spar model conservatively carries full gross mass, and there is no gust-load or aeroelastic analysis — the very failure mode that motivated the min-span objective. A real program graduates to beam models (@sec-structures) and aeroelastic checks (@sec-aerostructural-wing).
 
 Each of these is an upgrade *within* the same formulation — add variables, swap a model, tighten a constraint, re-solve. None requires restructuring the code, which is the quiet superpower of writing sizing problems this way.
