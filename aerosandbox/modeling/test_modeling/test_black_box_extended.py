@@ -141,6 +141,38 @@ def test_black_box_second_derivatives(fd_method):
     assert float(hessian(1.0)) == pytest.approx(2 + math.exp(-1), rel=1e-3)
 
 
+@pytest.mark.parametrize("scale", [1e-4, 1, 1e4])
+@pytest.mark.parametrize("with_jacobian", [False, True])
+def test_black_box_step_does_not_depend_on_scale(scale, with_jacobian):
+    """
+    For second derivatives, the finite-difference step used to be multiplied by the `scale` of the
+    variable: with a scale of 1e4, a step of 1e-3 became 10, and up to 1000 for the last refinement.
+    """
+    points = []
+
+    def function(shape, V):
+        points.append(V)
+        return np.sum(shape**2) * V**3
+
+    def jacobian(shape, V):
+        points.append(V)
+        return 2 * shape * V**3, 3 * np.sum(shape**2) * V**2
+
+    opti = asb.Opti()
+    V = opti.variable(init_guess=20, scale=scale)
+    wrapped = black_box(
+        function,
+        n_in=[2, 1],
+        fd_step=1e-3,
+        jacobian=jacobian if with_jacobian else None,
+    )
+    opti.minimize(wrapped(np.array([0.6, 0.8]), V))
+    hessian = cas.Function("hessian", [opti.x], [cas.hessian(opti.f, opti.x)[0]])
+
+    assert float(hessian(20 / scale)) / scale**2 == pytest.approx(6 * 20, rel=1e-2)
+    assert np.max(np.abs(np.array(points) - 20)) < 0.2
+
+
 def test_black_box_without_reference_to_wrapper():
     """
     The wrapped function used to be deleted while the optimization problem still needed it, with
