@@ -130,7 +130,7 @@ Now the payoff figure: a full polar, run live through XFoil, overlaid on NeuralF
 
 ```{python}
 #| label: fig-xfoil-polar
-#| fig-cap: "NACA 2412 polar at Re = 10⁶: XFoil (points, computed live by this page) versus NeuralFoil (line). The two agree closely in lift and drag, which is no surprise, since NeuralFoil was trained on XFoil data. They drift apart a little only near maximum lift. One of the 49 requested XFoil points failed to converge and was silently dropped; NeuralFoil, built to live inside optimization loops, has no such failure mode."
+#| fig-cap: "NACA 2412 polar at Re = 10⁶: XFoil (points, computed live by this page) versus NeuralFoil (line). The two agree closely in lift and drag, which is no surprise, since NeuralFoil was trained on XFoil data. They drift apart a little only near maximum lift. XFoil silently drops the points that fail to converge (the count is printed below); NeuralFoil, built to live inside optimization loops, has no such failure mode."
 import _common
 import matplotlib.pyplot as plt
 
@@ -371,9 +371,10 @@ else:
 
 A few conventions to know when reading these:
 
-- Every key means the same as in the native analyses, so you can compare them one to one: the force coefficients `CL`, `CD`, `CY` and their derivatives are in **wind axes**, and the moment coefficients `Cl`, `Cm`, `Cn` and the rates `p`, `q`, `r` are in **body axes**. Derivatives by `alpha` and `beta` are per radian. Those by control surfaces (`CLd01`, `Cmd01`, ...) belong to the deflection that you set: divide by it to get them per degree. At zero deflection, they are zero. AVL's own printout mixes in stability axes, so some of its numbers differ from these.
+- Keys that the native analyses also have mean the same there, so you can compare them one to one: the force coefficients `CL`, `CD`, `CY` and their derivatives are in **wind axes**, and the moment coefficients `Cl`, `Cm`, `Cn` and the rates `p`, `q`, `r` are in **body axes**. Derivatives by `alpha` and `beta` are per radian. AVL's own printout mixes in stability axes, so some of its numbers differ from these.
+- Do not read `CLd01`, `Cmd01`, ... as the derivatives of one control surface: surfaces on different wings, such as a flap and an elevator, can share one of these variables, and all of them are zero at zero deflection. For the effect of one surface, run AVL at two deflections of it, as below, and take the difference.
 - `CD` contains the induced drag, but no friction: AVL is inviscid, and only adds the profile drag that you specify. Compare drag with `AeroBuildup` only with that in mind.
-- `Xnp` is the neutral point's $x$ location in geometry axes; the static margin follows as `(Xnp - x_cg) / c_ref`.
+- `Xnp` (`x_np` in the native analyses) is the neutral point's $x$ location in geometry axes; the static margin follows as `(Xnp - x_cg) / c_ref`.
 - Moments are referenced about `xyz_ref` (taken from the `Airplane` unless you override it in the `asb.AVL` constructor).
 - Alongside the coefficients, AeroSandbox adds dimensional conveniences: forces in Newtons resolved in body, wind, and geometry axes (`F_b`, `F_w`, `F_g`), and likewise for moments.
 
