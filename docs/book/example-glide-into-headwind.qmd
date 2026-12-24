@@ -1,0 +1,93 @@
+---
+description-meta: "How far a sailplane glides into a headwind, and the best speed to fly: a complete, tested Python script with AeroSandbox, and the speed-polar tangent that glider pilots use."
+execute:
+  warning: false
+---
+
+# Best Glide Speed in a Headwind {#sec-example-glide-into-headwind}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+ex, printed = _common.run_example("glide_into_headwind.py")
+kmh = 3.6
+order = np.argsort(ex.airspeed)
+airspeed, forward, sink = ex.airspeed[order], ex.forward_speed[order], ex.sink_rate[order]
+
+
+def distance_at(speed, wind):
+    return np.interp(speed, airspeed, ex.start_height * (forward - wind) / sink)
+
+
+too_slow = distance_at(ex.speed_still, ex.headwind)
+```
+
+Into a headwind, fly faster than you would in still air. You lose height faster, but the wind has less time to push you back. From `{python} f"{ex.start_height:.0f}"` m, the 15 m sailplane on this page glides `{python} f"{ex.distance_still / 1000:.0f}"` km in still air, at `{python} f"{kmh * ex.speed_still:.0f}"` km/h. Into a headwind of `{python} f"{kmh * ex.headwind:.0f}"` km/h, it gets `{python} f"{ex.distance_wind / 1000:.1f}"` km at its best speed of `{python} f"{kmh * ex.speed_wind:.0f}"` km/h, and `{python} f"{too_slow / 1000:.1f}"` km at the best speed for still air.
+
+```{python}
+#| echo: false
+#| label: fig-example-glide-into-headwind
+#| fig-cap: "The sink rate at each airspeed, and the two best glides. The line for a headwind starts at the speed of the wind."
+fig, ax = plt.subplots(figsize=(8, 4.8))
+blue, orange = _common.SERIES[0], _common.SERIES[3]
+ax.plot(kmh * airspeed, sink, color=_common.TEXT_PRIMARY)
+for wind, best_speed, color, text, side in [
+    (0, ex.speed_still, blue, "Best in still air", -1),
+    (ex.headwind, ex.speed_wind, orange, f"Best into {kmh * ex.headwind:.0f} km/h of wind", 1),
+]:
+    best_sink = np.interp(best_speed, airspeed, sink)
+    x = np.array([wind, 1.45 * best_speed])
+    ax.plot(kmh * x, best_sink / (best_speed - wind) * (x - wind), "--", color=color, linewidth=1.5)
+    ax.plot(kmh * best_speed, best_sink, "o", color=color, markersize=8, zorder=5)
+    ax.annotate(
+        f"{text}: {kmh * best_speed:.0f} km/h", (kmh * best_speed, best_sink),
+        xytext=(side * 10, -20 if side < 0 else 12), textcoords="offset points",
+        ha="right" if side < 0 else "left", color=color, fontweight="bold",
+    )
+ax.annotate("Sink rate of the sailplane", (kmh * 47, np.interp(47, airspeed, sink)), xytext=(-8, -14),
+            textcoords="offset points", ha="right", color=_common.TEXT_PRIMARY, fontweight="bold")
+ax.set_xlim(0, 220)
+ax.set_ylim(3, 0)  # sink rate downward, as pilots draw it
+ax.set_xlabel("Airspeed [km/h]")
+ax.set_ylabel("Sink rate [m/s]")
+ax.set_title("The line that just touches the curve gives the best speed")
+plt.show()
+```
+
+You can read this off the graph that glider pilots use. The slope of a line in @fig-example-glide-into-headwind is the height lost per distance covered over the ground, so the flattest line that still touches the curve belongs to the longest glide. In still air it starts at zero speed. With a headwind, it starts at the speed of the wind, because an airplane that flies as fast as the wind stands still over the ground.
+
+## The script
+
+Copy it from here, or download [`glide_into_headwind.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="glide_into_headwind.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py >}}
+```
+
+It prints these numbers, and draws a simple version of the figure above:
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**The drag** comes from `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tails and the fuselage from their shapes. The speed and the angle of attack are unknowns that go straight into it.
+
+**The glide** is steady: the drag balances the part of the weight that points along the path, and the lift balances the part across it. This gives the glide angle, then the time that the height lasts, and then the distance over the ground.
+
+**The wind** is a parameter of the optimization problem, not a new problem: the script solves it once with `wind` at 0 and once at `headwind`.
+
+**The check** computes the whole curve of @fig-example-glide-into-headwind without an optimizer and finds the best point of each line on it. It tests the optimization, not the drag, which both share. The results agree to `{python} f"{max(abs(ex.graph[1][0] / ex.speed_wind - 1), abs(ex.graph[0][0] / ex.speed_still - 1)):.1%}"` in speed.
+
+## Use it for your own airplane
+
+1. **Enter the shape and the mass** of your airplane. The page on the static margin, @sec-example-static-margin, explains how wings and fuselages are described.
+2. **Set the wind.** A negative `headwind` is a tailwind: then the best speed is lower than in still air.
+3. **Read the speed as true airspeed** at the middle height. The airspeed indicator shows less, by the square root of the air density divided by its value at sea level: here `{python} f"{1 - (ex.atmo.density() / 1.225) ** 0.5:.0%}"` less.
+4. **Keep a reserve.** The script leaves out sinking air, and the height that you need for the circuit and the landing. It also assumes the same wind at every height, and a landing place at sea level.
+
+For more on `AeroBuildup`, see @sec-aircraft-aerodynamics.

@@ -15,9 +15,11 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _StabilityDerivatives,
+)
 from itertools import pairwise
 from typing import Any, Callable
-import copy
 import warnings
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 
@@ -38,7 +40,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
+class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
     An explicit (linear) vortex-lattice-method aerodynamics analysis.
 
@@ -74,6 +76,12 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     >>> loads = analysis.get_spanwise_loads(wing=my_airplane.wings[0])
     >>> analysis.draw()
     """
+
+    # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
+    ground_effect = False
+    ground_effect_height = None
+    free_surface_height = None
+    include_profile_drag = False
 
     def __init__(
         self,
@@ -495,9 +503,10 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
                 (machs[i], np.arange(i, n_columns, n_points)) for i in range(n_points)
             ]
         else:
+            distinct_machs, indices = np.unique(machs, return_inverse=True)
             groups = [
-                (mach, np.flatnonzero(np.tile(machs == mach, len(op_points))))
-                for mach in np.unique(machs)
+                (mach, np.flatnonzero(np.tile(indices == i, len(op_points))))
+                for i, mach in enumerate(distinct_machs)
             ]
 
         solutions = []
@@ -865,136 +874,16 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
 
         return np.concatenate(deflections)
 
-    def run_with_stability_derivatives(
-        self,
-        alpha=True,
-        beta=True,
-        p=True,
-        q=True,
-        r=True,
-    ):
+    def _run_at(
+        self, incremented_op_points: dict[str, OperatingPoint]
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         """
-        Compute the aerodynamic forces and moments on the airplane, and the stability derivatives.
-
-        Arguments essentially determine which stability derivatives are computed. If a stability
-        derivative is not needed, leaving it False will speed up the computation.
-
-        Parameters
-        ----------
-        alpha : bool
-            If True, compute the stability derivatives with respect to the angle of attack
-            (alpha).
-        beta : bool
-            If True, compute the stability derivatives with respect to the sideslip angle (beta).
-        p : bool
-            If True, compute the stability derivatives with respect to the body-axis roll rate
-            (p).
-        q : bool
-            If True, compute the stability derivatives with respect to the body-axis pitch rate
-            (q).
-        r : bool
-            If True, compute the stability derivatives with respect to the body-axis yaw rate
-            (r).
-
-        Returns
-        -------
-        dict
-            A dictionary with keys:
-
-            - 'F_g' : an [x, y, z] list of forces in geometry axes [N]
-            - 'F_b' : an [x, y, z] list of forces in body axes [N]
-            - 'F_w' : an [x, y, z] list of forces in wind axes [N]
-            - 'M_g' : an [x, y, z] list of moments about geometry axes [Nm]
-            - 'M_b' : an [x, y, z] list of moments about body axes [Nm]
-            - 'M_w' : an [x, y, z] list of moments about wind axes [Nm]
-            - 'L' : the lift force [N]. Definitionally, this is in wind axes.
-            - 'Y' : the side force [N]. This is in wind axes.
-            - 'D' : the drag force [N]. Definitionally, this is in wind axes.
-            - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
-            - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
-            - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
-            - 'CL', the lift coefficient [-]. Definitionally, this is in wind axes.
-            - 'CY', the sideforce coefficient [-]. This is in wind axes.
-            - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'Cl', the rolling coefficient [-], in body axes
-            - 'Cm', the pitching coefficient [-], in body axes
-            - 'Cn', the yawing coefficient [-], in body axes
-
-            Along with additional keys, depending on the value of the `alpha`, `beta`, `p`, `q`,
-            and `r` arguments. For example, if `alpha=True`, then the following additional keys
-            will be present:
-
-                - 'CLa', the lift coefficient derivative with respect to alpha [1/rad]
-                - 'CDa', the drag coefficient derivative with respect to alpha [1/rad]
-                - 'CYa', the sideforce coefficient derivative with respect to alpha [1/rad]
-                - 'Cla', the rolling moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cma', the pitching moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cna', the yawing moment coefficient derivative with respect to alpha [1/rad]
-                - 'x_np', the neutral point location in the x direction [m]
-
-            Nondimensional values are nondimensionalized using reference values in the
-            VortexLatticeMethod.airplane object.
-
-            Data types:
-
-            - The "L", "Y", "D", "l_b", "m_b", "n_b", "CL", "CY", "CD", "Cl", "Cm", and "Cn"
-              keys are:
-
-                - floats if the OperatingPoint object is not vectorized (i.e., if all
-                  attributes of OperatingPoint are floats, not arrays).
-
-                - arrays if the OperatingPoint object is vectorized (i.e., if any attribute
-                  of OperatingPoint is an array).
-
-            - The "F_g", "F_b", "F_w", "M_g", "M_b", and "M_w" keys are always lists, which
-              will contain either floats or arrays, again depending on whether the
-              OperatingPoint object is vectorized or not.
+        Solve for all operating points together, since they share one influence matrix. (If the trailing
+        vortices follow the wind, they don't.) See `_StabilityDerivatives`.
         """
-        do_analysis: dict[str, bool] = {
-            "alpha": alpha,
-            "beta": beta,
-            "p": p,
-            "q": q,
-            "r": r,
-        }
+        if type(self).run is not VortexLatticeMethod.run:
+            return super()._run_at(incremented_op_points)  # Uses the subclass's `run()`
 
-        abbreviations = {
-            "alpha": "a",
-            "beta": "b",
-            "p": "p",
-            "q": "q",
-            "r": "r",
-        }
-        finite_difference_amounts = {
-            "alpha": 0.001,
-            "beta": 0.001,
-            "p": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": 0.001 * (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-        scaling_factors = {
-            "alpha": np.degrees(1),
-            "beta": np.degrees(1),
-            "p": (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-
-        # Make a copy of the operating point for each derivative, incremented by the finite difference
-        # amount along the variable of differentiation.
-        incremented_op_points = {}
-        for name in abbreviations:
-            if do_analysis[name]:
-                op_point = copy.copy(self.op_point)
-                setattr(
-                    op_point,
-                    name,
-                    getattr(op_point, name) + finite_difference_amounts[name],
-                )
-                incremented_op_points[name] = op_point
-
-        # Solve for all operating points together, since they share one influence matrix. (If the
-        # trailing vortices follow the wind, they don't.)
         self._make_lattice()
         op_points = [self.op_point, *incremented_op_points.values()]
         if self.align_trailing_vortices_with_wind:
@@ -1002,64 +891,14 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         else:
             solutions = self._solve(op_points)
 
-        # Compute the point analysis, which returns a dictionary that we will later add key:value pairs to.
-        run_base = self._save_solution(solutions[0])
-
-        # Note for the loops below: here, "derivative numerator" and "... denominator" refer to the quantity being
-        # differentiated and the variable of differentiation, respectively. In other words, in the expression df/dx,
-        # the "numerator" is f, and the "denominator" is x. I realize that this would make a mathematician cry (as a
-        # partial derivative is not a fraction), but the reality is that there seems to be no commonly-accepted name
-        # for these terms. (Curiously, this contrasts with integration, where there is an "integrand" and a "variable
-        # of integration".)
-
-        for (derivative_denominator, incremented_op_point), solution in zip(
+        incremented_results = {}
+        for (name, op_point), solution in zip(
             incremented_op_points.items(), solutions[1:]
         ):
-            vlm_incremented = copy.copy(self)
-            vlm_incremented.op_point = incremented_op_point
-            run_incremented = vlm_incremented._save_solution(solution)
-
-            for derivative_numerator in [
-                "CL",
-                "CD",
-                "CY",
-                "Cl",
-                "Cm",
-                "Cn",
-            ]:
-                derivative_name = (
-                    derivative_numerator + abbreviations[derivative_denominator]
-                )  # Gives "CLa"
-                run_base[derivative_name] = (
-                    (  # Finite-difference out the derivatives
-                        run_incremented[derivative_numerator]
-                        - run_base[derivative_numerator]
-                    )
-                    / finite_difference_amounts[derivative_denominator]
-                    * scaling_factors[derivative_denominator]
-                )
-
-            ### Try to compute and append neutral point, if possible
-            if derivative_denominator == "alpha":
-                CLa = np.where(  # Guard against divide-by-zero for degenerate configurations
-                    run_base["CLa"] == 0,
-                    np.nan,
-                    run_base["CLa"],
-                )
-                run_base["x_np"] = self.xyz_ref[0] - (
-                    run_base["Cma"] * (self.airplane.c_ref / CLa)
-                )
-            if derivative_denominator == "beta":
-                CYb = np.where(  # Guard against divide-by-zero for degenerate configurations
-                    run_base["CYb"] == 0,
-                    np.nan,
-                    run_base["CYb"],
-                )
-                run_base["x_np_lateral"] = self.xyz_ref[0] - (
-                    run_base["Cnb"] * (self.airplane.b_ref / CYb)
-                )
-
-        return run_base
+            analysis = self.copy()
+            analysis.op_point = op_point
+            incremented_results[name] = analysis._save_solution(solution)
+        return self._save_solution(solutions[0]), incremented_results
 
     def get_induced_velocity_at_points(
         self,

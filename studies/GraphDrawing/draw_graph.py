@@ -29,8 +29,8 @@ aero = optimized_airfoil.get_aero_from_neuralfoil(
     alpha=alpha,
     Re=Re,
     mach=mach,
-    # model_size="xxsmall",
-    model_size="xxxlarge",
+    # model_size="xsmall",
+    model_size="xlarge",
 )
 
 

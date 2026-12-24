@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results, _unexpected_arguments_error
+from aerosandbox.common import _float_results, _warn_about_unexpected_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -167,16 +167,16 @@ class Airfoil(Polygon):
             )
 
         ### Handle deprecated keyword arguments
-        if len(deprecated_keyword_arguments) > 0:
-            unexpected = deprecated_keyword_arguments.keys() - {
-                "generate_polars",
-                "CL_function",
-                "CD_function",
-                "CM_function",
-            }
-            if unexpected:
-                raise _unexpected_arguments_error(Airfoil, sorted(unexpected))
+        unexpected = deprecated_keyword_arguments.keys() - {
+            "generate_polars",
+            "CL_function",
+            "CD_function",
+            "CM_function",
+        }
+        if unexpected:
+            _warn_about_unexpected_arguments(Airfoil, sorted(unexpected))
 
+        if len(deprecated_keyword_arguments) > len(unexpected):
             import warnings
 
             warnings.warn(
@@ -776,7 +776,7 @@ class Airfoil(Polygon):
         n_crit: Vectorizable = 9.0,
         xtr_upper: Vectorizable = 1.0,
         xtr_lower: Vectorizable = 1.0,
-        model_size: str = "large",
+        model_size: str = "medium",
         control_surfaces: list["ControlSurface"] | None = None,
         include_360_deg_effects: bool = True,
     ) -> dict[str, Vectorizable]:
@@ -802,8 +802,9 @@ class Airfoil(Polygon):
         xtr_lower : Vectorizable
             Forced transition location on the lower surface, as a fraction of chord (x/c).
         model_size : str
-            The size of the NeuralFoil model to use (e.g., "xxsmall", "small", "large",
-            "xxxlarge").
+            The size of the NeuralFoil model to use: "xsmall", "small", "medium", "large", or
+            "xlarge". Larger models are slower and more accurate: the mean difference in drag from
+            XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis.
         include_360_deg_effects : bool
@@ -2255,16 +2256,7 @@ if __name__ == "__main__":
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 
     alpha = np.linspace(-90, 90, 500)
-    sizes = [
-        "xxsmall",
-        "xsmall",
-        "small",
-        "medium",
-        "large",
-        "xlarge",
-        "xxlarge",
-        "xxxlarge",
-    ]
+    sizes = ["xsmall", "small", "medium", "large", "xlarge"]
     colors = plt.cm.rainbow(np.linspace(0, 1, len(sizes)))[::-1]
 
     for i, ms in enumerate(sizes):

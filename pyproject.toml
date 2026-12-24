@@ -1,14 +1,15 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "AeroSandbox"
-version = "4.2.12"
+version = "4.3.0"
 description = "AeroSandbox is a Python package that helps you design and optimize aircraft and other engineered systems."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE.txt"]
 authors = [
     { name = "Peter Sharpe", email = "pds@mit.edu" }
 ]
@@ -30,35 +31,34 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering :: Physics",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
 ]
 
+# The oldest versions that pass the tests; `test-newest-dependencies.yml` runs them with these, too
 dependencies = [
     "casadi>=3.7.2",
-    "dill>=0.4.0",
-    "matplotlib>=3.10.7",
-    # NeuralFoil minor releases can change network weights and API surface
-    # (e.g., AeroSandbox 4.2.7 needed explicit compatibility work for
-    # NeuralFoil 0.3.0 - see CHANGELOG.md), so cap below the next minor
-    # until compatibility is verified.
-    "neuralfoil>=0.3.0,<0.4.0",
-    "numpy>=2.2.6",
-    "pandas>=2.3.3",
-    "scipy>=1.15.3",
-    "seaborn>=0.13.2",
-    "sortedcontainers>=2.4.0",
-    "tqdm>=4.67.1",
+    "dill>=0.3.6",
+    "matplotlib>=3.8.4",
+    # No upper limit, so that neither project has to wait for the other one's
+    # release. Instead, each tests the other one's latest release, and
+    # NeuralFoil deprecates names before it removes them.
+    "neuralfoil>=0.4.0",
+    "numpy>=2.0.0",
+    "pandas>=2.2.2",
+    "scipy>=1.15.0",
+    "seaborn>=0.12.2",
+    "sortedcontainers>=2.3.0",
+    "tqdm>=4.60.0",
 ]
 
 [project.optional-dependencies]
 full = [
-    "cadquery>=2.6.1",
-    "plotly>=6.4.0",
-    "pyvista>=0.46.4",
-    "shapely>=2.1.2",
-    "sympy>=1.14.0",
-    "trimesh>=4.9.0",
+    "cadquery>=2.6.0",
+    "plotly>=5.20.0",
+    "pyvista>=0.44.0",
+    "shapely>=2.0.4",
+    "sympy>=1.12",
+    "trimesh>=4.4.1",
 ]
 test = [
     "nbval>=0.11.0",
@@ -107,6 +107,9 @@ dev = [
 [tool.uv]
 # Older versions of soupsieve, which the docs need, have known vulnerabilities
 constraint-dependencies = ["soupsieve>=4"]
+
+[tool.pytest.ini_options]
+testpaths = ["aerosandbox"]
 
 [tool.ruff]
 

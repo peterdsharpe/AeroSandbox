@@ -1,4 +1,8 @@
-from aerosandbox.common import AeroSandboxObject, _unexpected_arguments_error
+from aerosandbox.common import (
+    AeroSandboxObject,
+    _unexpected_arguments_error,
+    _warn_about_unexpected_arguments,
+)
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
@@ -130,7 +134,7 @@ class Wing(AeroSandboxObject):
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
 
         if kwargs:
-            raise _unexpected_arguments_error(Wing, kwargs)
+            _warn_about_unexpected_arguments(Wing, kwargs)
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)

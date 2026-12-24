@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
 
 
+# Up to this Mach number, the transonic model in `KulfanAirfoil.get_aero_from_neuralfoil()` typically changes the
+# coefficients by less than 3e-5, and CM by up to about 1e-3 for airfoils with a very strong suction peak.
+_MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
+
+
 def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     """
     Compute the change in Kulfan parameters that bends an airfoil's camber line at a hinge.
@@ -60,6 +65,60 @@ def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     return fitting_matrix @ camber
 
 
+def _split_stations(profile) -> list[Vectorizable]:
+    """Split a boundary-layer profile from NeuralFoil into a list with the values at each `nf.bl_x_points`."""
+    if len(profile.shape) == 1:  # A single case
+        return list(profile)
+    return [profile[:, i] for i in range(profile.shape[1])]
+
+
+def _get_Cp_at_crest(
+    side: str,
+    kulfan_parameters: dict[str, Vectorizable],
+    alpha: Vectorizable,
+    Cp: list[Vectorizable],
+) -> Vectorizable:
+    """
+    Compute the pressure coefficient at the crest of one side of an airfoil: its point that is farthest from the chord
+    line, perpendicular to the freestream. (This is an average over the points that are almost as far.)
+
+    Parameters
+    ----------
+    side : str
+        The side of the airfoil, "upper" or "lower".
+    kulfan_parameters : dict[str, Vectorizable]
+        The shape of the airfoil, as in `KulfanAirfoil.kulfan_parameters`. Each weight is a number, or a vector.
+    alpha : Vectorizable
+        Angle of attack [degrees].
+    Cp : list[Vectorizable]
+        The pressure coefficients on this side, at each `nf.bl_x_points`.
+    """
+    import neuralfoil as nf
+
+    sign = 1 if side == "upper" else -1
+    weights = [
+        *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
+        kulfan_parameters["leading_edge_weight"],
+    ]
+    n = max(np.length(weight) for weight in weights)
+    ys = _kulfan_mode_shapes(np.array(nf.bl_x_points)) @ np.concatenate(
+        [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
+    )  # A row for each x, and a column for each airfoil
+
+    sin_alpha, cos_alpha = np.sind(alpha), np.cosd(alpha)
+    heights = []
+    for i, x in enumerate(nf.bl_x_points):
+        y = ys[i, 0] if n == 1 else np.reshape(ys[i, :], -1)
+        y = y + sign * x * kulfan_parameters["TE_thickness"] / 2
+        heights.append(sign * (y * cos_alpha - x * sin_alpha))
+
+    crest_height = np.softmax(*heights, softness=0.0005)
+    return sum(
+        np.exp((height - crest_height) / 0.0005) * Cp_i
+        for height, Cp_i in zip(heights, Cp)
+    )
+
+
 @functools.cache
 def _camber_fit() -> tuple[np.ndarray, np.ndarray]:
     """
@@ -90,6 +149,9 @@ class KulfanAirfoil(Airfoil):
     """
 
     TE_thickness: float = 0.0  # Kulfan parameter; replaces `Airfoil.TE_thickness()`
+
+    # Whether to return only the coefficients of the forces and the confidence, to save time
+    _only_forces: bool = False
 
     def __init__(
         self,
@@ -130,7 +192,6 @@ class KulfanAirfoil(Airfoil):
         if (
             lower_weights is None and upper_weights is None
         ):  # Try to fall back on parameters from the coordinate airfoil, if it's something from the UIUC database
-
             with warnings.catch_warnings():  # Restores the caller's warning filters on exit.
                 warnings.simplefilter("ignore", category=UserWarning)
                 coordinate_airfoil = Airfoil(name)
@@ -357,7 +418,7 @@ class KulfanAirfoil(Airfoil):
         n_crit: Vectorizable = 9.0,
         xtr_upper: Vectorizable = 1.0,
         xtr_lower: Vectorizable = 1.0,
-        model_size: str = "large",
+        model_size: str = "medium",
         control_surfaces: list["ControlSurface"] | None = None,
         include_360_deg_effects: bool = True,
     ) -> dict[str, Vectorizable]:
@@ -379,8 +440,9 @@ class KulfanAirfoil(Airfoil):
         xtr_lower : Vectorizable
             Forced transition location on the lower surface, as a fraction of chord (x/c).
         model_size : str
-            The size of the NeuralFoil model to use (e.g., "xxsmall", "small", "large",
-            "xxxlarge").
+            The size of the NeuralFoil model to use: "xsmall", "small", "medium", "large", or
+            "xlarge". Larger models are slower and more accurate: the mean difference in drag from
+            XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis. They bend the camber line of
             the airfoil at the hinge, without a gap. All coefficients still refer to the chord
@@ -471,6 +533,14 @@ class KulfanAirfoil(Airfoil):
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         import neuralfoil as nf
 
+        # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
+        # else. So, leave them out if only the forces are needed, at Mach numbers that are known to be low.
+        include_boundary_layer = (
+            not self._only_forces
+            or np.is_casadi_type(mach)
+            or not np.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS  # Also for NaN
+        )
+
         nf_aero = nf.get_aero_from_kulfan_parameters(
             kulfan_parameters=kulfan_parameters,
             alpha=alpha,
@@ -479,67 +549,32 @@ class KulfanAirfoil(Airfoil):
             xtr_upper=xtr_upper,
             xtr_lower=xtr_lower,
             model_size=model_size,
+            include_boundary_layer=include_boundary_layer,
         )
-
-        ### For scalar inputs, NeuralFoil gives arrays of length 1; turn these into scalars
-        inputs = [
-            alpha,
-            Re,
-            mach,
-            n_crit,
-            xtr_upper,
-            xtr_lower,
-        ]
-        if not np.is_casadi_type([inputs, self.kulfan_parameters]) and all(
-            np.ndim(x) == 0 for x in inputs
-        ):
-            nf_aero = {k: np.reshape(v, -1)[0] for k, v in nf_aero.items()}
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]
         CM = nf_aero["CM"]
-        Cp_0 = {  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
-            side: [
-                1 - nf_aero[f"{side}_bl_ue/vinf_{i}"] ** 2
-                for i in range(len(nf.bl_x_points))
-            ]
-            for side in ("upper", "lower")
-        }
-        # Cpmin_0 = nf_aero["Cpmin"]
-        Cpmin_0 = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
+        Top_Xtr = nf_aero["transition"]["upper"]
+        Bot_Xtr = nf_aero["transition"]["lower"]
 
-        ### Find the pressure at the crests: the points of each side that are farthest from the airfoil, perpendicular to
-        # the freestream. (This is an average over the points that are almost as far.)
-        mode_shapes = _kulfan_mode_shapes(np.array(nf.bl_x_points))
-        sin_alpha, cos_alpha = np.sind(alpha), np.cosd(alpha)
+        if include_boundary_layer:
+            Cp_0 = {}  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
+            for side in ("upper", "lower"):
+                Cp = 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
+                Cp_0[side] = _split_stations(Cp)
 
-        def get_Cp_at_crest(side: str) -> Vectorizable:
-            sign = 1 if side == "upper" else -1
-            weights = [
-                *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
-                kulfan_parameters["leading_edge_weight"],
-            ]
-            n = max(np.length(weight) for weight in weights)
-            ys = mode_shapes @ np.concatenate(  # A row for each x, and a column for each airfoil
-                [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
+            Cpmin_0 = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
+            Cp_crest_0 = np.softmin(
+                *(
+                    _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
+                    for side in ("upper", "lower")
+                ),
+                softness=0.01,
             )
-            heights = []
-            for i, x in enumerate(nf.bl_x_points):
-                y = ys[i, 0] if n == 1 else np.reshape(ys[i, :], -1)
-                y = y + sign * x * kulfan_parameters["TE_thickness"] / 2
-                heights.append(sign * (y * cos_alpha - x * sin_alpha))
-
-            crest_height = np.softmax(*heights, softness=0.0005)
-            return sum(
-                np.exp((height - crest_height) / 0.0005) * Cp
-                for height, Cp in zip(heights, Cp_0[side])
-            )
-
-        Cp_crest_0 = np.softmin(
-            get_Cp_at_crest("upper"), get_Cp_at_crest("lower"), softness=0.01
-        )
-        Top_Xtr = nf_aero["Top_Xtr"]
-        Bot_Xtr = nf_aero["Bot_Xtr"]
+        else:  # Below, no suction means no transonic effects
+            Cpmin_0 = 0.0
+            Cp_crest_0 = 0.0
 
         ##### Extend aerodynamic data to 360 degrees (post-stall) using wind tunnel behavior here.
         if include_360_deg_effects:
@@ -776,33 +811,34 @@ class KulfanAirfoil(Airfoil):
             CD = CD * chord
             CD_wave = CD_wave * chord
 
-        N = len(nf.bl_x_points)
-
         aero = {
             "analysis_confidence": nf_aero["analysis_confidence"],
             "CL": CL,
             "CD": CD,
             "CM": CM,
             "CD_wave": CD_wave,  # Included in "CD"
+        }
+        if self._only_forces:
+            return _float_results(aero)
+
+        aero |= {
             "Cpmin": Cpmin,
             "Top_Xtr": Top_Xtr,
             "Bot_Xtr": Bot_Xtr,
             "mach_crit": mach_crit,
             "mach_dd": mach_dd,
             "Cpmin_0": Cpmin_0,
-            **{f"upper_bl_theta_{i}": nf_aero[f"upper_bl_theta_{i}"] for i in range(N)},
-            **{f"upper_bl_H_{i}": nf_aero[f"upper_bl_H_{i}"] for i in range(N)},
-            **{
-                f"upper_bl_ue/vinf_{i}": nf_aero[f"upper_bl_ue/vinf_{i}"]
-                for i in range(N)
-            },
-            **{f"lower_bl_theta_{i}": nf_aero[f"lower_bl_theta_{i}"] for i in range(N)},
-            **{f"lower_bl_H_{i}": nf_aero[f"lower_bl_H_{i}"] for i in range(N)},
-            **{
-                f"lower_bl_ue/vinf_{i}": nf_aero[f"lower_bl_ue/vinf_{i}"]
-                for i in range(N)
-            },
         }
+        for side in ("upper", "lower"):
+            for name, key in (
+                ("theta", "theta"),
+                ("H", "H"),
+                ("ue/vinf", "ue_over_vinf"),
+            ):
+                profile = _split_stations(nf_aero["boundary_layer"][side][key])
+                aero |= {
+                    f"{side}_bl_{name}_{i}": value for i, value in enumerate(profile)
+                }
         return _float_results(aero)
 
     def upper_coordinates(

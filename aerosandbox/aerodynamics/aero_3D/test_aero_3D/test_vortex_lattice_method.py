@@ -627,7 +627,7 @@ def test_profile_drag_without_lift():
     airplane = _control_surface_airplane([])
     aero = asb.VortexLatticeMethod(airplane, op_point, include_profile_drag=True).run()
     expected = asb.Airfoil("naca0008").get_aero_from_neuralfoil(
-        alpha=0, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="medium"
+        alpha=0, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
     )["CD"]
     assert aero["CD"] == pytest.approx(expected, rel=1e-6)
     assert aero["D_profile"] == pytest.approx(aero["D"])
@@ -802,7 +802,10 @@ def test_bends_do_not_warn(subdivisions):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         asb.VortexLatticeMethod(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=4)
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=40, alpha=4),
+            spanwise_resolution=1,
+            chordwise_resolution=1,
         ).run()
 
 
@@ -855,6 +858,30 @@ def test_cambered_swept_wing_in_sideslip_matches_avl():
     assert aero["Cm"] == pytest.approx(-0.49964, rel=0.002)
 
 
+def test_stability_derivatives_of_a_subclass_with_its_own_run():
+    """`run_with_stability_derivatives()` uses the `run()` of a subclass, such as one that corrects the lift."""
+
+    class CorrectedVLM(asb.VortexLatticeMethod):
+        def run(self):
+            aero = super().run()
+            aero["CL"] = 1.5 * aero["CL"]
+            return aero
+
+    def get_aero(analysis):
+        return analysis(
+            _airplane_with_tail(),
+            asb.OperatingPoint(velocity=20, alpha=3),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+        ).run_with_stability_derivatives(p=False, r=False)
+
+    aero, corrected = get_aero(asb.VortexLatticeMethod), get_aero(CorrectedVLM)
+    for key in ("CL", "CLa", "CLq"):
+        assert corrected[key] == pytest.approx(1.5 * aero[key], rel=1e-4), key
+    for key in ("CD", "Cma", "Cnb"):
+        assert corrected[key] == pytest.approx(aero[key], rel=1e-4), key
+
+
 def test_run_with_stability_derivatives_zero_division_guard():
     """
     If a (degenerate) configuration produces exactly-zero CLa or CYb, the neutral-point computations in
@@ -869,13 +896,7 @@ def test_run_with_stability_derivatives_zero_division_guard():
         +/-inf (or ZeroDivisionError) in the neutral-point computations.
         """
 
-        def _make_lattice(self):
-            pass
-
-        def _solve(self, op_points):
-            return [None] * len(op_points)
-
-        def _save_solution(self, solution):
+        def run(self):
             return {
                 "CL": 0.0,
                 "CD": 0.0,
@@ -912,6 +933,38 @@ def test_run_with_stability_derivatives_zero_division_guard():
 
     assert onp.isnan(aero["x_np"])
     assert onp.isnan(aero["x_np_lateral"])
+
+
+def test_analysis_saved_with_an_older_version():
+    """
+    `asb.load(allow_pickle=True)` restores the attributes that an analysis had, so one from 4.2 lacks those that came
+    with 4.3. It has to work anyway, with the defaults for these.
+    """
+    analysis = asb.VortexLatticeMethod(
+        _airplane_with_tail(),
+        asb.OperatingPoint(velocity=20, alpha=3),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    CL = analysis.run()["CL"]
+    for name in (
+        "ground_effect",
+        "ground_effect_height",
+        "free_surface_height",
+        "include_profile_drag",
+        "_strips",
+        "_panels_per_strip",
+    ):
+        delattr(analysis, name)
+
+    # Each copy has the attributes that a file from 4.2 restores.
+    assert analysis.copy().run()["CL"] == CL
+    aero = analysis.copy().run_with_stability_derivatives()
+    assert aero["CL"] == pytest.approx(CL)
+    assert len(analysis.copy().get_spanwise_loads()["CL"]) == 4
+    velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
+    assert velocities.shape == (1, 3)
+    assert analysis.copy().calculate_streamlines().ndim == 3
 
 
 if __name__ == "__main__":

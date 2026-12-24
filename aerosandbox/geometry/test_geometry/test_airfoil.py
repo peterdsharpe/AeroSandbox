@@ -1,3 +1,4 @@
+import itertools
 from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox as asb
 import aerosandbox.numpy as np
@@ -283,7 +284,7 @@ def test_optimize_through_control_surface_deflections_for_CL():
 
     sol = opti.solve()
 
-    assert sol(d) == pytest.approx(8.34, abs=1)
+    assert sol(d) == pytest.approx(7.4, abs=0.2)  # XFoil 6.99: 7.4 degrees
 
 
 @pytest.mark.parametrize(
@@ -305,7 +306,7 @@ def test_control_surface_aerodynamics_match_xfoil(
     """
     Compare with XFoil 6.99, which deflects the flap with its own GDES command (Re = 1e6, alpha =
     2 deg). Over 766 such points (3 airfoils, hinges at 0.6 to 0.9, -25 to 25 deg, Re of 2e5 and
-    1e6), the RMS errors are 0.05 (CL), 0.008 (CM), and 12% (CD).
+    1e6), the RMS errors are 0.04 (CL), 0.007 (CM), and 10% (CD).
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
         alpha=2,
@@ -504,7 +505,7 @@ def test_transonic_aerodynamics_match_wind_tunnel(
     name, mach, alpha, Re, CL_measured, CD_measured
 ):
     """
-    Over all 38 points of the NACA 0012 at Mach 0.5 to 0.8, the RMS errors are 0.03 (CL) and 0.006
+    Over all 38 points of the NACA 0012 at Mach 0.5 to 0.8, the RMS errors are 0.03 (CL) and 0.008
     (CD). At the start of the drag rise, the computed CD is typically 25 to 35% too low.
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
@@ -563,6 +564,38 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     raw = nf.get_aero_from_kulfan_parameters(airfoil.kulfan_parameters, **kwargs)
     assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
     assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
+
+
+def test_old_names_of_neuralfoil_model_sizes():
+    """NeuralFoil 0.3 had eight model sizes, and 0.4 has five."""
+    airfoil = asb.Airfoil("naca4412")
+    kwargs = {"alpha": 3, "Re": 1e6}
+    with pytest.warns(DeprecationWarning, match="xlarge"):
+        old = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xxxlarge")
+    new = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xlarge")
+    assert old["CL"] == new["CL"]
+
+
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_neuralfoil_boundary_layer(AirfoilClass):
+    """The keys of the boundary layer have the values that NeuralFoil gives."""
+    import neuralfoil as nf
+
+    airfoil = AirfoilClass("naca4412")
+    alpha = np.array([0.0, 5.0])
+    aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=1e6, model_size="small")
+    raw = nf.get_aero_from_airfoil(
+        airfoil, alpha, 1e6, model_size="small", include_boundary_layer=True
+    )
+    for i, (old_name, name) in itertools.product(
+        [0, 17, 31], [("theta", "theta"), ("H", "H"), ("ue/vinf", "ue_over_vinf")]
+    ):
+        for side in ("upper", "lower"):
+            assert aero[f"{side}_bl_{old_name}_{i}"] == pytest.approx(
+                raw["boundary_layer"][side][name][:, i], rel=1e-9
+            )
+    assert aero["Top_Xtr"] == pytest.approx(raw["transition"]["upper"], abs=1e-3)
+    assert aero["Bot_Xtr"] == pytest.approx(raw["transition"]["lower"], abs=1e-3)
 
 
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])

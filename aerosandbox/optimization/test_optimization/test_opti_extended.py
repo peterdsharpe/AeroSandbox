@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import weakref
 from collections import namedtuple
 from dataclasses import dataclass
 
@@ -610,6 +611,23 @@ def test_optisol_value_of_temporary_objects(solved):
     assert [node.value.value for node in sol(LazyDict()).values()] == pytest.approx(
         [3 * i for i in range(50)]
     )
+
+
+def test_optisol_is_freed_after_use():
+    """
+    Reading values must not keep a solution in memory. For a vortex-lattice problem, each one took 18 MB until Python's
+    garbage collector ran, so a loop over solutions could take gigabytes.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize(x**2)
+    solutions = [opti.solve(verbose=False) for _ in range(2)]
+    solutions[0]({"x": [x, asb.OperatingPoint(velocity=x)]})
+    with pytest.warns(DeprecationWarning):
+        asb.OperatingPoint(velocity=x).substitute_solution(solutions[1])
+    references = [weakref.ref(sol) for sol in solutions]
+    del solutions
+    assert [reference() for reference in references] == [None, None]
 
 
 def test_optisol_value_leaves_iterators_alone(solved, tmp_path):

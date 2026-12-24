@@ -9,6 +9,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _get_airfoil_between,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
@@ -16,9 +17,19 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _StabilityDerivatives,
+)
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _compute_forward_directions,
+    _get_positions_along_wings,
+    _get_swept_section_aerodynamics,
+    _straighten_lifting_line,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
+import casadi as cas
 import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -46,22 +57,41 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
+def _stop_derivatives(x: cas.MX) -> cas.MX:
+    """
+    Return the same values, but with zero derivatives.
+
+    `cas.stop_diff(x, 1)` alone would do this too, but it evaluates everything that `x` depends on once
+    more.
+    """
+    symbol = cas.MX.sym("x", *x.shape)
+    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
+
+
+class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
     Nonlinear, and includes viscous effects based on 2D data: each wing section has the lift, drag
-    and moment of its airfoil at its own angle of attack, which includes the downwash of all wings.
+    and moment of its airfoil at its own angle of attack, which includes the downwash of all wings. So
+    it includes profile drag, wave drag, stall, control surfaces, and rotation rates. Fuselages have the
+    same forces as in `AeroBuildup`. Propulsors are left out.
+
+    It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
-    high, most of all for thick airfoils. Past stall, the results are rough estimates.
+    high, most of all for thick airfoils. Past stall, the results are rough estimates. To find the
+    maximum lift, compare several angles of attack: one strip after the other stalls, so the lift has
+    small jumps there, and an optimizer that maximizes it gets stuck. In an optimization, use
+    `aerosandbox.library.aerodynamics.high_lift_wing()`.
 
-    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
-    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
-    then not that of attached flow over airfoils, and the drag can be far too high, even at small
-    angles of attack.
+    The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
+    a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
+    also with up to 60 degrees of sweep, strakes, or rounded tips. For unswept wings, it is up to 15% at an
+    aspect ratio of 4 and up to 30% at 2. It is also 20% for biplanes with a gap of one chord. The lift of
+    the vortices over a sharp, highly swept leading edge is not included.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -87,16 +117,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
-        model_size: Literal[
-            "xxsmall",
-            "xsmall",
-            "small",
-            "medium",
-            "large",
-            "xlarge",
-            "xxlarge",
-            "xxxlarge",
-        ] = "medium",
+        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "small",
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 4,
@@ -119,7 +140,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
-            "xxsmall", "xsmall", "small", "medium", "large", "xlarge", "xxlarge", or "xxxlarge".
+            "xsmall", "small", "medium", "large", or "xlarge".
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing
@@ -127,7 +148,9 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into.
+            The number of spanwise panels that each wing section is subdivided into. Use 8 or more
+            for the drag of wings with some sections that are much shorter than the others, such as a
+            blended winglet. With 4, its induced drag can be up to 30% too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
@@ -413,202 +436,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
 
         return _float_results(output)
 
-    def run_with_stability_derivatives(
-        self,
-        alpha=True,
-        beta=True,
-        p=True,
-        q=True,
-        r=True,
-    ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
-        """
-        Compute the aerodynamic forces and moments on the airplane, and the stability derivatives.
-
-        Arguments essentially determine which stability derivatives are computed. If a stability
-        derivative is not needed, leaving it False will speed up the computation.
-
-        Parameters
-        ----------
-        alpha : bool
-            If True, compute the stability derivatives with respect to the angle of attack
-            (alpha).
-        beta : bool
-            If True, compute the stability derivatives with respect to the sideslip angle (beta).
-        p : bool
-            If True, compute the stability derivatives with respect to the body-axis roll rate
-            (p).
-        q : bool
-            If True, compute the stability derivatives with respect to the body-axis pitch rate
-            (q).
-        r : bool
-            If True, compute the stability derivatives with respect to the body-axis yaw rate
-            (r).
-
-        Returns
-        -------
-        dict[str, float | np.ndarray | list[float | np.ndarray]]
-            A dictionary with keys:
-
-            - 'F_g' : an [x, y, z] list of forces in geometry axes [N]
-            - 'F_b' : an [x, y, z] list of forces in body axes [N]
-            - 'F_w' : an [x, y, z] list of forces in wind axes [N]
-            - 'M_g' : an [x, y, z] list of moments about geometry axes [Nm]
-            - 'M_b' : an [x, y, z] list of moments about body axes [Nm]
-            - 'M_w' : an [x, y, z] list of moments about wind axes [Nm]
-            - 'L'   : the lift force [N]. Definitionally, this is in wind axes.
-            - 'Y'   : the side force [N]. This is in wind axes.
-            - 'D'   : the drag force [N]. Definitionally, this is in wind axes.
-            - 'l_b' : the rolling moment, in body axes [Nm]. Positive is roll-right.
-            - 'm_b' : the pitching moment, in body axes [Nm]. Positive is pitch-up.
-            - 'n_b' : the yawing moment, in body axes [Nm]. Positive is nose-right.
-            - 'CL'  : the lift coefficient [-]. Definitionally, this is in wind axes.
-            - 'CY'  : the sideforce coefficient [-]. This is in wind axes.
-            - 'CD'  : the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'Cl'  : the rolling coefficient [-], in body axes
-            - 'Cm'  : the pitching coefficient [-], in body axes
-            - 'Cn'  : the yawing coefficient [-], in body axes
-
-            Along with additional keys, depending on the value of the `alpha`, `beta`, `p`, `q`,
-            and `r` arguments. For example, if `alpha=True`, then the following additional keys
-            will be present:
-
-                - 'CLa' : the lift coefficient derivative with respect to alpha [1/rad]
-                - 'CDa' : the drag coefficient derivative with respect to alpha [1/rad]
-                - 'CYa' : the sideforce coefficient derivative with respect to alpha [1/rad]
-                - 'Cla' : the rolling moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cma' : the pitching moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cna' : the yawing moment coefficient derivative with respect to alpha [1/rad]
-                - 'x_np': the neutral point location in the x direction [m]
-
-            Nondimensional values are nondimensionalized using reference values in the
-            LiftingLine.airplane object.
-
-            The operating point must be a single one. For arrays of them, make a loop.
-        """
-        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
-
-        do_analysis: dict[str, bool] = {
-            "alpha": alpha,
-            "beta": beta,
-            "p": p,
-            "q": q,
-            "r": r,
-        }
-
-        abbreviations: dict[str, str] = {
-            "alpha": "a",
-            "beta": "b",
-            "p": "p",
-            "q": "q",
-            "r": "r",
-        }
-        finite_difference_amounts: dict[str, float] = {
-            "alpha": 0.001,
-            "beta": 0.001,
-            "p": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": 0.001 * (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-        scaling_factors: dict[str, float] = {
-            "alpha": np.degrees(1),
-            "beta": np.degrees(1),
-            "p": (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-
-        # Compute the point analysis, which returns a dictionary that we will later add key:value pairs to.
-        run_base = self.run()
-
-        # Note for the loops below: here, "derivative numerator" and "... denominator" refer to the quantity being
-        # differentiated and the variable of differentiation, respectively. In other words, in the expression df/dx,
-        # the "numerator" is f, and the "denominator" is x. I realize that this would make a mathematician cry (as a
-        # partial derivative is not a fraction), but the reality is that there seems to be no commonly-accepted name
-        # for these terms. (Curiously, this contrasts with integration, where there is an "integrand" and a "variable
-        # of integration".)
-
-        for d in do_analysis.keys():
-            if not do_analysis[
-                d
-            ]:  # Basically, if the parameter from the function input is not True,
-                continue  # Skip this run.
-                # This way, you can (optionally) speed up this routine if you only need static derivatives,
-                # or longitudinal derivatives, etc.
-
-            # These lines make a copy of the original operating point, incremented by the finite difference amount
-            # along the variable defined by derivative_denominator.
-            # Don't increment in place (`+=`): the copy is shallow, so this would change the user's arrays.
-            incremented_op_point = self.op_point.copy()
-            if d == "alpha":
-                incremented_op_point.alpha = (
-                    incremented_op_point.alpha + finite_difference_amounts["alpha"]
-                )
-            elif d == "beta":
-                incremented_op_point.beta = (
-                    incremented_op_point.beta + finite_difference_amounts["beta"]
-                )
-            elif d == "p":
-                incremented_op_point.p = (
-                    incremented_op_point.p + finite_difference_amounts["p"]
-                )
-            elif d == "q":
-                incremented_op_point.q = (
-                    incremented_op_point.q + finite_difference_amounts["q"]
-                )
-            elif d == "r":
-                incremented_op_point.r = (
-                    incremented_op_point.r + finite_difference_amounts["r"]
-                )
-            else:
-                raise ValueError(f"Invalid value of d: {d}!")
-
-            aerobuildup_incremented = self.copy()
-            aerobuildup_incremented.op_point = incremented_op_point
-            run_incremented = aerobuildup_incremented.run()
-
-            for derivative_numerator in [
-                "CL",
-                "CD",
-                "CY",
-                "Cl",
-                "Cm",
-                "Cn",
-            ]:
-                derivative_name = derivative_numerator + abbreviations[d]  # Gives "CLa"
-                run_base[derivative_name] = (
-                    (  # Finite-difference out the derivatives
-                        run_incremented[derivative_numerator]
-                        - run_base[derivative_numerator]
-                    )
-                    / finite_difference_amounts[d]
-                    * scaling_factors[d]
-                )
-
-            ### Try to compute and append neutral point, if possible
-            if d == "alpha":
-                Cma = run_base["Cma"]
-                CLa = np.where(
-                    run_base["CLa"] == 0,
-                    np.nan,
-                    run_base["CLa"],
-                )
-
-                run_base["x_np"] = self.xyz_ref[0] - (Cma / CLa * self.airplane.c_ref)
-
-            if d == "beta":
-                Cnb = run_base["Cnb"]
-                CYb = np.where(
-                    run_base["CYb"] == 0,
-                    np.nan,
-                    run_base["CYb"],
-                )
-
-                run_base["x_np_lateral"] = self.xyz_ref[0] - (
-                    Cnb / CYb * self.airplane.b_ref
-                )
-
-        return _float_results(run_base)
-
     def wing_aerodynamics(self) -> AeroComponentResults:
         """
         Compute the aerodynamic forces and moments on the wings, using the lifting-line model.
@@ -664,10 +491,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                     continue  # As in `Wing.mesh_thin_surface()`
 
                 wing_airfoils.append(
-                    xsec_a.airfoil.blend_with_another_airfoil(
-                        airfoil=xsec_b.airfoil,
-                        blend_fraction=0.5,
-                    )
+                    _get_airfoil_between(xsec_a.airfoil, xsec_b.airfoil)
                 )
                 wing_control_surfaces.append(xsec_a.control_surfaces)
 
@@ -716,8 +540,19 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
-        local_forward_direction = np.cross(normal_directions, wing_directions)
+        positions_along_wings = _get_positions_along_wings(
+            strips=self._strips,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            vortex_bound_leg=vortex_bound_leg,
+        )
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_bound_leg=vortex_bound_leg,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
 
         ### Set the vortex core radii
         if self.vortex_core_radius is None:
@@ -778,7 +613,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         self.steady_freestream_direction = steady_freestream_direction
         self.freestream_velocities = freestream_velocities
 
-        ##### Compute the flow at each section, in the plane perpendicular to the bound leg
+        ##### Compute the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord.
         velocity_changes_along_half_chord = (
@@ -790,24 +625,22 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             axis=1,
         )
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
-        V_perpendicular = (V_normal**2 + V_aft**2 + 1e-100) ** 0.5  # Not 0 in still air
+        V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
+        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        alpha_geometrics = np.arctan2d(V_normal, V_aft)
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = np.maximum(  # NeuralFoil takes the logarithm
             V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
         )
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
-        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
-        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
-        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        airfoil_stack = _AirfoilStack(airfoils, camber_scales=1 / cos_sweeps)
+        airfoil_stack = _AirfoilStack(airfoils)
         stacked_control_surfaces = _stack_control_surfaces(control_surfaces)
 
         def get_section_aerodynamics(alphas):
-            return airfoil_stack.get_aero_from_neuralfoil(
-                alpha=alphas,
+            return _get_swept_section_aerodynamics(
+                airfoil_stack,
+                alphas=alphas,
+                cos_sweeps=cos_sweeps,
                 Re=Res,
                 mach=machs,
                 control_surfaces=stacked_control_surfaces,
@@ -819,17 +652,25 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         if self.verbose:
             print("Calculating the collocation influence matrix...")
 
+        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
         u_centers_unit, v_centers_unit, w_centers_unit = (
             calculate_induced_velocity_horseshoe(
                 x_field=tall(vortex_centers[:, 0]),
                 y_field=tall(vortex_centers[:, 1]),
                 z_field=tall(vortex_centers[:, 2]),
-                x_left=wide(left_vortex_vertices[:, 0]),
-                y_left=wide(left_vortex_vertices[:, 1]),
-                z_left=wide(left_vortex_vertices[:, 2]),
-                x_right=wide(right_vortex_vertices[:, 0]),
-                y_right=wide(right_vortex_vertices[:, 1]),
-                z_right=wide(right_vortex_vertices[:, 2]),
+                x_left=left_vertices_seen[0],
+                y_left=left_vertices_seen[1],
+                z_left=left_vertices_seen[2],
+                x_right=right_vertices_seen[0],
+                y_right=right_vertices_seen[1],
+                z_right=right_vertices_seen[2],
                 trailing_vortex_direction=(
                     steady_freestream_direction
                     if self.align_trailing_vortices_with_wind
@@ -848,49 +689,84 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
-        alpha_influence_matrix = np.degrees(AIC / tall(V_perpendicular))
-        # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [degrees]
-
         ##### Calculate Vortex Strengths
         if self.verbose:
             print("Calculating vortex center strengths...")
 
-        CL_per_vortex_strength = (
-            2 * vortex_bound_leg_norm / V_perpendicular / areas
+        CL_per_vortex_strength = 2 / (
+            V_perpendicular * chords * cos_sweeps
         )  # From the Kutta-Joukowski theorem
 
         # Solve for the vortex strengths that give each section the lift coefficient of its airfoil
-        # at its own angle of attack, with Newton's method. A fixed number of steps keeps the results
-        # smooth, for optimization.
-        def get_vortex_strengths(CLs, CLas, alphas_induced):
-            """Solve the equations, linearized about the given lift coefficients and slopes."""
-            return np.linalg.solve(
-                np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix,
-                CLs - CLas * alphas_induced,
+        # at its own angle of attack, with Newton's method.
+        def get_alphas(vortex_strengths):
+            """
+            Compute the angles of attack of the sections along their chords [degrees], and the
+            derivatives of these by the vortex strengths.
+            """
+            V_normal_total = (V_normal + AIC @ vortex_strengths) * cos_sweeps
+            V_squared = V_normal_total**2 + V_aft**2 + 1e-100  # Not 0 in still air
+            return (
+                np.arctan2d(V_normal_total, V_aft),
+                AIC * tall(np.degrees(cos_sweeps * V_aft / V_squared)),
             )
 
-        # Start with the slope of thin-airfoil theory.
-        vortex_strengths = get_vortex_strengths(
-            CLs=get_section_aerodynamics(alpha_geometrics)["CL"],
-            CLas=2 * np.pi * np.radians(1) * np.ones(self.n_panels),
-            alphas_induced=np.zeros(self.n_panels),
-        )
-        for _ in range(4):
-            alphas_induced = alpha_influence_matrix @ vortex_strengths
-            alphas = alpha_geometrics + alphas_induced
+        def get_residuals(vortex_strengths):
+            """
+            Compute by how much the lift coefficients differ, the slopes of the airfoils' ones, and the
+            derivatives of the angles of attack by the vortex strengths.
+            """
+            alphas, alpha_influences = get_alphas(vortex_strengths)
             CLs = get_section_aerodynamics(alphas)["CL"]
-            CLas = (get_section_aerodynamics(alphas + 0.1)["CL"] - CLs) / 0.1
-            vortex_strengths = get_vortex_strengths(
-                CLs=CLs,
-                CLas=np.maximum(CLas, 0),
-                alphas_induced=alphas_induced,
+            CLas = (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
+            return (
+                CL_per_vortex_strength * vortex_strengths - CLs,
+                CLas,
+                alpha_influences,
             )
+
+        def get_jacobian(CLas, alpha_influences):
+            return np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influences
+
+        thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
+        vortex_strengths = self._initial_vortex_strengths
+        if vortex_strengths is None:
+            residuals, _, alpha_influences = get_residuals(0 * V_normal)
+            vortex_strengths = -np.linalg.solve(
+                get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
+            )
+        is_symbolic = np.is_casadi_type(AIC @ vortex_strengths + V_normal)
+        for step in range(12 if is_symbolic else 80):
+            residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
+            largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
+            if largest_residual < 1e-10:
+                break
+            if largest_residual > 1e-3:
+                # Past stall, the slope is zero or negative. A small positive one keeps the steps
+                # short. Close to a solution, the true slope is needed to stay there.
+                CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
+            change = np.linalg.solve(get_jacobian(CLas, alpha_influences), residuals)
+            # The few cases that are left after 50 steps jump back and forth across a solution, such as at
+            # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
+            vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
+
+        if isinstance(vortex_strengths, cas.MX):
+            # Don't differentiate through these steps, which would be slow, but take the derivatives from
+            # the equations that they solve. For this, add Newton steps whose value is zero, but not
+            # their derivatives: one for right first derivatives, and another for the second ones.
+            vortex_strengths = _stop_derivatives(vortex_strengths)
+            _, CLas, alpha_influences = get_residuals(vortex_strengths)
+            jacobian = _stop_derivatives(get_jacobian(CLas, alpha_influences))
+            for _ in range(2):
+                residuals, _, _ = get_residuals(vortex_strengths)
+                vortex_strengths = vortex_strengths - np.linalg.solve(
+                    jacobian, residuals - _stop_derivatives(residuals)
+                )
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        section_aero = get_section_aerodynamics(
-            alpha_geometrics + alpha_influence_matrix @ vortex_strengths
-        )
+        alphas, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(alphas)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
@@ -901,8 +777,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             if CL_error > 0.02:
                 warnings.warn(
                     f"LiftingLine did not converge: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
-                    "This happens past stall, and where a wing is swept by more than about 60 degrees. There,\n"
-                    "lifting-line theory may have several solutions, or none.\n"
+                    "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
                     stacklevel=2,
                 )
@@ -925,7 +800,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             axis=1,
         )
 
-        velocity_magnitudes = np.linalg.norm(velocities, axis=1)
+        velocity_magnitudes = (np.sum(velocities**2, axis=1) + 1e-100) ** 0.5
 
         # Calculate forces_inviscid_geometry, the force on the ith panel. Note that this is in GEOMETRY AXES,
         # not WIND AXES or BODY AXES.
@@ -1175,7 +1050,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                 y_source=wide(this_fuse_centerline_points[:, 1]),
                 z_source=wide(this_fuse_centerline_points[:, 2]),
                 sigma=wide(sigmas),
-                viscous_radius=0.0001,
+                viscous_radius=0.01,
             )
         )
 

@@ -19,7 +19,7 @@ Almost every quantity in flight-vehicle engineering — lift, drag, engine thrus
 Two methods are available:
 
 * `method="isa"`: the 1976 International Standard Atmosphere, exactly reproduced. The ISA is *piecewise-linear* in temperature: constant lapse rate in the troposphere, isothermal in the lower stratosphere, and so on, with sharp corners at each layer boundary.
-* `method="differentiable"` (the default): a $C^1$-continuous fit to the ISA. Those layer-boundary corners in the ISA are kinks — points where the derivative of temperature with respect to altitude jumps discontinuously. A gradient-based optimizer that lands near a kink sees inconsistent derivative information and can stall. The differentiable model smooths the corners while staying extremely close to the standard everywhere else, which is why it is the default.
+* `method="differentiable"` (the default): a fit to the ISA whose first and second derivatives are continuous. Those layer-boundary corners in the ISA are kinks — points where the derivative of temperature with respect to altitude jumps discontinuously. A gradient-based optimizer that lands near a kink sees inconsistent derivative information and can stall. The differentiable model rounds off the corners and stays close to the standard elsewhere, which is why it is the default.
 
 ```{python}
 altitude = np.linspace(0, 40e3, 500)  # [m]
@@ -62,12 +62,12 @@ plt.show()
 ```
 
 ```{python}
-pressure_error = np.max(
-    np.abs(atmo.pressure() - atmo_isa.pressure()) / atmo_isa.pressure()
-)
+pressure_error = np.max(np.abs(atmo.pressure() / atmo_isa.pressure() - 1))
+density_error = np.max(np.abs(atmo.density() / atmo_isa.density() - 1))
+temperature_error = np.max(np.abs(atmo.temperature() - atmo_isa.temperature()))  # [K]
 ```
 
-Quantitatively, the differentiable model's pressure differs from the ISA by at most `{python} f"{pressure_error:.2%}"` over the 0–40 km range plotted above — far smaller than the day-to-day variation of the real atmosphere. Use `method="isa"` when you need to reproduce standard-atmosphere table values exactly; use the default for everything else, especially anything an optimizer will touch.
+Over the 0–40 km range plotted above, the differentiable model differs from the ISA by at most `{python} f"{pressure_error:.2%}"` in pressure, `{python} f"{density_error:.1%}"` in density, and `{python} f"{temperature_error:.1f}"` K in temperature. The largest differences are at the corners, such as the tropopause at 11 km. That is far less than the day-to-day variation of the real atmosphere. Use `method="isa"` when you need to reproduce standard-atmosphere table values exactly; use the default for everything else, especially anything an optimizer will touch.
 
 ### Derived properties
 
@@ -99,7 +99,27 @@ denver_hot_day = asb.Atmosphere(
 density_altitude = denver_hot_day.density_altitude()
 ```
 
-The airplane, whose engines and wings only care about density, behaves as if the field were at `{python} f"{density_altitude:,.0f}"` m (`{python} f"{density_altitude / u.foot:,.0f}"` ft) — roughly a kilometer higher than the airport's true elevation. Takeoff-performance calculations that ignore this effect get people hurt.
+The airplane, whose engines and wings only care about density, behaves as if the field were at `{python} f"{density_altitude:,.0f}"` m (`{python} f"{density_altitude / u.foot:,.0f}"` ft) — `{python} f"{density_altitude - 1655:,.0f}"` m higher than the airport's true elevation. Takeoff-performance calculations that ignore this effect get people hurt.
+
+### Water, wind tunnels, and Mars
+
+For anything other than Earth's atmosphere, `asb.UniformFluid` takes the four properties that aerodynamics needs, and goes wherever an `Atmosphere` does. Here it is sea water at 15 °C, one meter below the surface:
+
+```{python}
+water = asb.UniformFluid(
+    density=1026,                # [kg/m^3]
+    dynamic_viscosity=1.22e-3,   # [kg/(m*s)]
+    speed_of_sound=1507,         # [m/s]
+    pressure=101325 + 1026 * 9.81 * 1,  # [Pa]
+)
+foil_op_point = asb.OperatingPoint(atmosphere=water, velocity=10, alpha=3)
+
+# Water boils (cavitates) where its pressure falls below the vapor pressure, 1,700 Pa:
+Cp_cavitation = (1700 - water.pressure()) / foil_op_point.dynamic_pressure()
+print(f"This hydrofoil cavitates where Cp is below {Cp_cavitation:.2f}")
+```
+
+Compare that with `Cpmin` from `Airfoil.get_aero_from_neuralfoil()`. Methods that need an altitude or a temperature, such as `OperatingPoint.total_temperature()`, raise an error for such a fluid.
 
 ## Flight conditions: `OperatingPoint` {#sec-apw-operating-point}
 
@@ -193,7 +213,7 @@ plt.show()
 
 ## Propulsion models {#sec-apw-propulsion}
 
-`aerosandbox.library` is a curated collection of published, citable component models: propulsion, structural mass, solar power, gas turbines, winds aloft, costs, and more. Each is a plain differentiable function with SI inputs and outputs and a docstring citing its source. These are *conceptual-design-level* models — physics-based scaling laws and regressions to historical data — meant to be fast, smooth, and roughly right, so they can run thousands of times inside an optimization loop. Below is one worked example each from the propeller, electric-propulsion, and turbofan modules.
+`aerosandbox.library` is a curated collection of published, citable component models: propulsion, structural mass, solar power, gas turbines, winds aloft, costs, and more. Each is a plain differentiable function with SI inputs and outputs and a docstring citing its source. These are *conceptual-design-level* models — physics-based scaling laws and regressions to historical data — meant to be fast, smooth, and roughly right, so they can run thousands of times inside an optimization loop. Below are worked examples for propellers, electric powertrains, and turbofans, and for how engines lose power with altitude.
 
 ### Propellers: actuator-disk theory
 
@@ -251,6 +271,26 @@ ax.set_ylabel("Propeller efficiency [-]")
 ax.set_title("Lightly-loaded disks are efficient disks")
 plt.show()
 ```
+
+### Propellers: an actual blade
+
+The actuator disk knows only the diameter. To choose a motor, you also need the rotation speed and the torque. `asb.BladeElementMomentum` computes them: it splits the blade into stations, and balances the lift and drag of each section (from NeuralFoil) with the momentum given to the air. The blade is an `asb.Propeller`: either cross-sections that you measured (radius, chord, twist, airfoil), or a typical blade from the two numbers on every small propeller, its diameter and its pitch:
+
+```{python}
+prop_9x6 = asb.Propeller.from_diameter_and_pitch(diameter=9 * u.inch, pitch=6 * u.inch)
+speeds = np.array([0, 4, 8, 12, 16])  # [m/s]
+
+prop_aero = asb.BladeElementMomentum(
+    propeller=prop_9x6, op_point=asb.OperatingPoint(velocity=speeds), rpm=7000
+).run()
+
+for V, T, P, eta in zip(
+    speeds, prop_aero["thrust"], prop_aero["power"], prop_aero["efficiency"]
+):
+    print(f"{V:3.0f} m/s: thrust {T:5.2f} N, shaft power {P:4.0f} W, efficiency {eta:4.0%}")
+```
+
+At a fixed rotation speed, thrust falls steadily with airspeed, while the efficiency rises to a peak shortly before the thrust runs out. The disk theory cannot show this, since it never asks how the thrust is made. If you know the blade's chord, twist and airfoils, thrust and power are mostly within 10% of wind tunnel data at Reynolds numbers above 50,000, and within 20% near the best efficiency. If you must guess the airfoils, the typical error is still about 10%, but almost half of the propellers tested were off by more than 17%, and the worst by almost 40%. (The thin, wide blades of slow-flyers, and Reynolds numbers near 25,000, come out much too weak.) From diameter and pitch alone, the median error is 10 to 20%, and single propellers are off by half. The flow must be along the axis: no edgewise flow, as on a multirotor in fast forward flight, and no descent.
 
 ### Electric powertrains: from battery to thrust
 
@@ -318,6 +358,42 @@ pd.DataFrame(
 
 The overall battery-to-air efficiency is the product of the stage efficiencies — `{python} f"{powertrain['overall_efficiency']:.1%}"` here, dominated by the propeller's `{python} f"{powertrain['propeller_efficiency']:.1%}"`. When an electric aircraft design disappoints, look at the propeller first, not the motor: motors are already `{python} f"{powertrain['motor_efficiency']:.0%}"`-class efficient, so there is far more recoverable margin in disk loading than in copper.
 
+`motor_propeller_battery_performance()` finds the rotation speed at which an actual motor, propeller, and battery match, for a given thrust or a given throttle:
+
+```{python}
+matched = lib_electric.motor_propeller_battery_performance(
+    propeller=prop_9x6,
+    op_point=asb.OperatingPoint(velocity=15),
+    thrust=2,                 # [N]; or give the throttle instead
+    battery_voltage=11.1,     # [V]
+    battery_resistance=0.05,  # [ohms]
+    kv=920, resistance=0.14, no_load_current=0.5,  # from the motor's data sheet
+)
+for key in ["rpm", "throttle", "battery power", "propeller efficiency", "motor efficiency"]:
+    print(f"{key:>20}: {matched[key]:.4g}")
+```
+
+With only the resistance from the motor's data sheet, the thrust at full throttle comes out 15 to 50% too high, because the speed controller, the wires and the battery have resistance too. A throttle above 1 means that the battery's voltage is too low for this thrust. If the thrust comes out negative, the propeller is braking, and the efficiencies mean nothing. @sec-example-motor-propeller-battery chooses all three parts for a small airplane.
+
+If you don't have a motor yet, estimate one from its size. What a motor weighs follows from its *torque*, not its power, so an optimizer that may choose the rotation speed needs `method="ndarc"`. The default method only sees the power, and makes slow motors look almost free:
+
+```{python}
+kv, voltage, max_power = 25, 50, 600  # a slow, direct-drive motor: [rpm/V], [V], [W]
+max_torque = max_power / voltage / (kv * np.pi / 30)  # [N*m]
+
+mass_by_torque = lib_electric.mass_motor_electric(
+    max_power, kv_rpm_volt=kv, voltage=voltage, method="ndarc"
+)
+mass_by_power = lib_electric.mass_motor_electric(max_power)
+print(f"Mass by torque: {mass_by_torque:.2f} kg;  by power alone: {mass_by_power:.2f} kg")
+
+constants = lib_electric.motor_electric_constants(kv, max_torque=max_torque)
+print(f"Resistance: {constants['resistance']:.2f} ohms;  "
+      f"no-load current: {constants['no_load_current']:.2f} A")
+```
+
+`max_power` is the short-term electrical maximum that makers quote: the shaft gets less, and the motor cannot sustain it. For hobby motors, the mass by torque is 17% too low in the median, with a scatter of 30%, and the resistance and the no-load current scatter by a factor of about 1.5. `mass_ESC()` and `mass_battery_pack()` complete the list.
+
 ### Turbofans
 
 For gas-turbine aircraft, `propulsion_turbofan` provides regressions to historical engine data plus the TASOPT engine-weight buildup from Drela. The mass model takes the thermodynamic cycle parameters you'd have at concept stage — corrected core mass flow, overall pressure ratio, bypass ratio, fan diameter — and returns the installed engine mass, including nacelle, accessories, and pylon:
@@ -347,7 +423,7 @@ print(f"Static TSFC estimate:    {tsfc_static * 1e6:.2f} mg/N/s "
       f"= {tsfc_static / (u.lbm / (u.lbf * u.hour)):.3f} lb/lbf/hr")
 ```
 
-Both estimates land where they should: the installed mass exceeds the bare engine by a sensible nacelle-plus-pylon increment, and the TSFC estimate sits right at the ≈0.38 lb/lbf/hr commonly quoted for the CFM56-7B at sea-level-static conditions. (That "static" matters: TSFC grows substantially with Mach number, so cruise TSFC for this engine is closer to 0.6 lb/lbf/hr. The transport design study in @sec-transport-aircraft-design layers a Mach-and-altitude scaling on top of this baseline.) @fig-tsfc-bpr shows the regression's main design story: bypass ratio buys fuel economy.
+Both estimates land where they should: the installed mass exceeds the bare engine by a sensible nacelle-plus-pylon increment, and the TSFC estimate is within about 10% of the ≈0.38 lb/lbf/hr commonly quoted for the CFM56-7B at sea-level-static conditions. (That "static" matters, as we will see below.) @fig-tsfc-bpr shows the regression's main design story: bypass ratio buys fuel economy.
 
 ```{python}
 #| label: fig-tsfc-bpr
@@ -358,9 +434,9 @@ import matplotlib.pyplot as plt
 bypass_ratio = np.linspace(0.5, 12, 300)
 
 fig, ax = plt.subplots(figsize=(7, 4))
-for engine_mass, label, color in [
-    (2366, "CFM56-class (2,366 kg)", _common.SERIES[0]),
-    (7550, "GE90-class (7,550 kg)", _common.SERIES[2]),
+for engine_mass, label, color, label_dy in [
+    (2366, "CFM56-class (2,366 kg)", _common.SERIES[0], 0.05),
+    (7550, "GE90-class (7,550 kg)", _common.SERIES[2], -0.07),
 ]:
     tsfc = lib_turbofan.thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=engine_mass,
@@ -368,7 +444,7 @@ for engine_mass, label, color in [
     ) / (u.lbm / (u.lbf * u.hour))  # convert to lb/lbf/hr for display
     ax.plot(bypass_ratio, tsfc, color=color)
     _common.label_line(ax, 6.5, tsfc[np.argmin(np.abs(bypass_ratio - 6.5))],
-                       label, color, dy=0.04)
+                       label, color, dy=label_dy)
 
 ax.set_xlabel("Bypass ratio [-]")
 ax.set_ylabel("TSFC, sea-level static [lb/lbf/hr]")
@@ -376,6 +452,48 @@ ax.set_ylim(bottom=0)
 ax.set_title("Bypass ratio is the big lever on fuel burn")
 plt.show()
 ```
+
+### Engines at speed and altitude
+
+An engine is rated static at sea level, but it works in cruise. `turbofan_performance()` estimates the thrust and the fuel flow of a turbofan there, from its rating and its bypass ratio:
+
+```{python}
+def tsfc(engine):
+    return engine["fuel_flow"] / engine["thrust"] / (u.lbm / (u.lbf * u.hour))
+
+cfm56 = dict(thrust_static=121.4e3, bypass_ratio=5.1)
+atmosphere = asb.Atmosphere(altitude=35e3 * u.foot)
+cruise = asb.OperatingPoint(atmosphere, velocity=0.785 * atmosphere.speed_of_sound())
+
+at_takeoff = lib_turbofan.turbofan_performance(asb.OperatingPoint(velocity=0), **cfm56)
+in_cruise = lib_turbofan.turbofan_performance(cruise, **cfm56)
+
+print(f"Static, sea level: {at_takeoff['thrust'] / 1e3:5.1f} kN, {tsfc(at_takeoff):.2f} lb/lbf/hr")
+print(f"Cruise, 35,000 ft: {in_cruise['thrust'] / 1e3:5.1f} kN, {tsfc(in_cruise):.2f} lb/lbf/hr")
+```
+
+In cruise, `{python} f"{in_cruise['thrust'] / at_takeoff['thrust']:.0%}"` of the thrust is left, and each newton costs `{python} f"{tsfc(in_cruise) / tsfc(at_takeoff):.1f}"` times the fuel. Real engines scatter around the model by about 14% in cruise thrust and 9% in fuel consumption, so if you know the cruise thrust, scale the rating to match it. `throttle` is a fraction of the thrust available at the same point, so for a given thrust, divide it by `thrust_available` first. @sec-transport-mission flies a whole airplane with this model.
+
+Shaft engines have the same kind of function, with power in place of thrust:
+
+```{python}
+from aerosandbox.library.power_gas import piston_engine_performance
+from aerosandbox.library.power_turboshaft import turboshaft_performance
+
+for altitude_ft in [0, 10e3, 20e3]:
+    op = asb.OperatingPoint(asb.Atmosphere(altitude=altitude_ft * u.foot), velocity=60)
+    piston = piston_engine_performance(op, power_static=1)
+    turbocharged = piston_engine_performance(
+        op, power_static=1, critical_altitude=18e3 * u.foot
+    )
+    turboprop = turboshaft_performance(op, power_static=1)
+    print(
+        f"{altitude_ft:6,.0f} ft: piston {piston['power']:4.0%},  "
+        f"turbocharged {turbocharged['power']:4.0%},  turboprop {turboprop['power']:4.0%}"
+    )
+```
+
+(The turboprop starts above 100% because these are at 60 m/s, where the oncoming air is already compressed a little at the intake.) Give `turboshaft_performance()` the power that the *turbine* could deliver. Many turboprops are limited to less by their gearbox, and their rated power then understates what is left at altitude.
 
 ## Weight buildups {#sec-apw-weights}
 
@@ -386,7 +504,7 @@ At concept stage you cannot weigh hardware that doesn't exist, so aircraft desig
 * `torenbeek_weights` — Torenbeek's wing and fuselage methods, which are more detailed (the wing model resolves high-lift devices, spoilers, and flutter-driven mass),
 * `nicolai_weights_light_metal_utility` and `raymer_miscellaneous` (seats, lavatories, passengers).
 
-All functions take and return SI units (kilograms, meters), even though the underlying published equations are in British units — the conversions live inside. The implementations are verified term-by-term against the equations in Raymer's text, with regression tests pinning hand-computed values. And, like everything else in this chapter, they are differentiable: if wing span is an `Opti` variable, wing mass responds to it, which is precisely the coupling that makes wing-sizing trades meaningful (@sec-wing-design).
+All functions take and return SI units (kilograms, meters), even though the underlying published equations are in British units — the conversions live inside. And, like everything else in this chapter, they are differentiable: if wing span is an `Opti` variable, wing mass responds to it, which is precisely the coupling that makes wing-sizing trades meaningful (@sec-wing-design).
 
 Unlike simple scalar formulas, these functions take AeroSandbox *geometry objects* (`asb.Wing`, `asb.Fuselage`, `asb.Airplane` — see @sec-geometry) and pull the spans, areas, sweeps, and control-surface layouts they need directly from them. So the first step of a weight buildup is a geometry.
 
@@ -483,7 +601,7 @@ print(f"1/4-chord sweep: {wing.mean_sweep_angle():.1f} deg")
 ```{python}
 #| label: fig-threeview
 #| fig-cap: "Three-view of the 737-class geometry used for the weight buildup."
-airplane.draw_three_view()
+airplane.draw_three_view();
 ```
 
 ```{python}
@@ -492,7 +610,7 @@ airplane.draw_three_view()
 # global matplotlib style; reload _common to restore the book's house style.
 import importlib
 import _common
-importlib.reload(_common)
+_ = importlib.reload(_common)
 ```
 
 Next, the top-level design assumptions. These are the quantities Raymer's equations key on but that don't live in the geometry:
@@ -704,7 +822,7 @@ print(f"Published 737-800 OEW: {oew_published:,.0f} kg")
 print(f"Ratio: {empty_mass / oew_published:.1%}")
 ```
 
-Landing about `{python} f"{1 - empty_mass / oew_published:.0%}"` low is typical, and understanding *why* is part of learning to use weight equations. First, operating empty weight includes several tonnes of items this buildup deliberately excludes: crew and their bags, galleys and catering equipment, potable water, emergency equipment, unusable fuel, paint. Second, the individual regressions carry real scatter — cross-checking the wing against Torenbeek's more detailed method illustrates the model-form uncertainty:
+Landing about `{python} f"{1 - empty_mass / oew_published:.0%}"` low is typical, and understanding *why* is part of learning to use weight equations. First, operating empty weight includes several tonnes of items this buildup deliberately excludes: crew and their bags, galleys and catering equipment, potable water, emergency equipment, unusable fuel, paint. Second, the equations are light even when compared like with like: the documentation of `raymer_cargo_transport_weights` has a table for four airliners, where the sums reach 78 to 93% of the published empty masses. Hydraulics, furnishings, and the systems around the engines are the worst. Third, the individual regressions carry real scatter — cross-checking the wing against Torenbeek's more detailed method illustrates the model-form uncertainty:
 
 ```{python}
 from aerosandbox.library.weights import torenbeek_weights as torenbeek
@@ -723,7 +841,7 @@ print(f"Wing mass, Raymer:    {structure['Wing']:,.0f} kg")
 print(f"Wing mass, Torenbeek: {wing_mass_torenbeek:,.0f} kg")
 ```
 
-Two respected methods disagree by `{python} f"{wing_mass_torenbeek / structure['Wing'] - 1:+.0%}"` on the single heaviest structural component. The practical lessons: (1) always calibrate a weight buildup against a known aircraft of the same class before trusting it on your design, and (2) treat component weights as uncertain inputs to be swept, not truths. When you *do* have a systematic bias you trust — say, a composite airframe versus the mostly-metal historical fleet these regressions were fit on — apply it explicitly: each structural function accepts `use_advanced_composites=True`, which applies the correction factors from `raymer_fudge_factors` (about a 10–15% credit, depending on the component).
+Two respected methods disagree by `{python} f"{wing_mass_torenbeek / structure['Wing'] - 1:+.0%}"` on the single heaviest structural component. The practical lessons: (1) always calibrate a weight buildup against a known aircraft of the same class before trusting it on your design, and (2) treat component weights as uncertain inputs to be swept, not truths. When you *do* have a systematic bias you trust — say, a composite airframe versus the mostly-metal historical fleet these regressions were fit on — apply it explicitly: each structural function accepts `use_advanced_composites=True`, which applies the correction factors from `raymer_fudge_factors` (a credit of about 13% for the wing, and 8% for the fuselage).
 
 For lighter aircraft, `raymer_general_aviation_weights` provides the same buildup with equations fit to the GA fleet — same call style, same SI conventions.
 
@@ -822,7 +940,7 @@ ax.set_title("Where the mass lives")
 plt.show()
 ```
 
-Because `MassProperties` supports arithmetic (`+`, and `*` by a scalar), loading studies are just more algebra: add a `MassProperties` for fuel at the tank CG and one for payload at the cabin CG to get gross-weight CG and inertia, and sweep the fuel state to trace the CG envelope. The dynamics stack (@sec-dynamics-stack) consumes these same objects directly, and helpers exist for common shapes (`mass_properties_of_ellipsoid()`, `mass_properties_of_rectangular_prism()`, ...) when you'd rather derive inertias than assume gyradii.
+Because `MassProperties` supports arithmetic (`+`, and `*` by a scalar), loading studies are just more algebra: add a `MassProperties` for fuel at the tank CG and one for payload at the cabin CG to get gross-weight CG and inertia, and sweep the fuel state to trace the CG envelope. The dynamics stack (@sec-dynamics-stack) consumes these same objects directly, and helpers exist for common shapes (`mass_properties_of_ellipsoid()`, `mass_properties_of_rectangular_prism()`, ...) when you'd rather derive inertias than assume gyradii. If you know what a wing or fuselage is made of, `Wing.mass_properties()` and `Fuselage.mass_properties()` compute its mass, CG, and inertia from its shape (@sec-geometry-mass).
 
 ## Where to go next {#sec-apw-where-next}
 

@@ -37,7 +37,7 @@ aero = af.get_aero_from_neuralfoil(
     alpha=alpha,
     Re=Re,
     mach=mach,
-    model_size="xxlarge",
+    model_size="large",
     n_crit=1,
 )
 

@@ -72,6 +72,16 @@ def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeErr
     )
 
 
+def _warn_about_unexpected_arguments(cls: type, unexpected: Iterable[str]) -> None:
+    """Warn in the constructor of a class that ignored unexpected arguments before AeroSandbox 4.3.0."""
+    warnings.warn(
+        f"{_unexpected_arguments_error(cls, unexpected)} The unexpected ones have no effect, and will be "
+        f"an error in a future version of AeroSandbox.",
+        FutureWarning,
+        stacklevel=3,
+    )
+
+
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 
@@ -378,11 +388,10 @@ class AeroSandboxObject(ABC):
 
             return item
 
-        if inplace:
-            convert(self)
-
-        else:
-            return convert(self)
+        result = convert(self)
+        convert = None  # It refers to itself, which would keep the solution in memory
+        if not inplace:
+            return result
 
 
 def load(
