@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
+    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _straighten_lifting_line,
 )
@@ -79,9 +80,11 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
     high, most of all for thick airfoils. Past stall, the results are rough estimates.
 
-    The sections of a swept wing follow simple sweep theory. With up to 60 degrees of sweep, the lift is
-    within 10% of that of `VortexLatticeMethod`, also for strakes, delta wings, and any shape of the wing
-    tips. The lift of the vortices over a sharp, highly swept leading edge is not included.
+    The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
+    a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
+    also with up to 60 degrees of sweep, strakes, or rounded tips. For unswept wings, it is up to 15% at an
+    aspect ratio of 4 and up to 30% at 2. It is also 20% for biplanes with a gap of one chord. The lift of
+    the vortices over a sharp, highly swept leading edge is not included.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -742,11 +745,17 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        local_forward_direction, cos_sweeps = _compute_forward_directions(
-            normal_directions=normal_directions,
+        positions_along_wings = _get_positions_along_wings(
+            strips=self._strips,
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
+        )
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_bound_leg=vortex_bound_leg,
+            positions=positions_along_wings,
             wing_indices=wing_indices,
         )
 
@@ -848,15 +857,14 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         if self.verbose:
             print("Calculating the collocation influence matrix...")
 
-        left_vertices_seen, right_vertices_seen = [
-            _straighten_lifting_line(
-                vortex_vertices=vertices,
-                chord_vectors=chord_vectors,
-                vortex_centers=vortex_centers,
-                wing_indices=wing_indices,
-            )
-            for vertices in (left_vortex_vertices, right_vortex_vertices)
-        ]
+        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
         u_centers_unit, v_centers_unit, w_centers_unit = (
             calculate_induced_velocity_horseshoe(
                 x_field=tall(vortex_centers[:, 0]),

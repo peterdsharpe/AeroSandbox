@@ -672,8 +672,95 @@ def test_solution_past_stall():
         aero = asb.LiftingLine(
             airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
         ).run()
-    assert aero["CL"] == pytest.approx(0.925, abs=0.002)
-    assert aero["CD"] == pytest.approx(0.441, abs=0.002)
+    assert aero["CL"] == pytest.approx(0.892, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.409, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    "xsecs",
+    [
+        [(0, 0, 0, 1.5), (1.8, 1.5, 0, 1), (3, 4.5, 0, 0.5)],  # A crank
+        [(0, 0, 0, 3), (1.8, 0.4, 0, 1.2), (2.2, 3, 0, 0.6)],  # A strake
+        [(0, 0, 0, 1), (1.2, 4, 0.3, 0.4)],  # Taper, sweep and dihedral
+    ],
+)
+def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
+    """
+    The induced drag from the velocities at the lifting line must be that from the wake far downstream (in
+    the Trefftz plane). This holds only if each strip sees another one as the other one sees it; without that,
+    the drag was up to 30% too low.
+    """
+
+    def get_flat_plate_aerodynamics(*args, alphas, **kwargs):
+        return {"CL": 2 * np.pi * np.sind(alphas), "CD": 0 * alphas, "CM": 0 * alphas}
+
+    monkeypatch.setattr(
+        lifting_line, "_get_swept_section_aerodynamics", get_flat_plate_aerodynamics
+    )
+    analysis = asb.LiftingLine(
+        airplane=asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                        for x, y, z, chord in xsecs
+                    ],
+                )
+            ]
+        ),
+        op_point=make_op_point(),
+        spanwise_resolution=12,
+    )
+    drag = analysis.run()["D"]
+
+    left, right = [
+        np.array(vertices)[:, 1:]  # y and z
+        for vertices in (analysis.left_vortex_vertices, analysis.right_vortex_vertices)
+    ]
+    centers = (left + right) / 2
+    normal_force = 0  # Of the velocities that the trailing vortices induce there, on the bound vortices
+    for vertices, sign in ((left, 1), (right, -1)):
+        dy, dz = [centers[:, [i]] - vertices[:, i] for i in range(2)]
+        v, w = [
+            sign * (d / (dy**2 + dz**2)) @ analysis.vortex_strengths / (2 * np.pi)
+            for d in (dz, -dy)
+        ]
+        widths = right - left
+        normal_force = normal_force + w * widths[:, 0] - v * widths[:, 1]
+    density = analysis.op_point.atmosphere.density()
+    drag_of_wake = -density / 2 * np.sum(analysis.vortex_strengths * normal_force)
+
+    assert drag == pytest.approx(drag_of_wake, rel=0.03)
+
+
+def test_wing_that_folds_back_over_itself():
+    """
+    A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as
+    separate wings. Its halves are close to each other, but far from each other along the lifting line.
+    """
+    root, tip, upper_tip, upper_root = [
+        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
+        for xyz_le, chord in [
+            ([0, 0, 0], 1),
+            ([0.3, 3, 0], 0.8),
+            ([1.6, 3, 0.2], 0.8),
+            ([1.3, 0, 0.2], 1),
+        ]
+    ]
+
+    def get_CL(*wings):
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[asb.Wing(symmetric=True, xsecs=xsecs) for xsecs in wings],
+                s_ref=5.4,
+            ),
+            op_point=make_op_point(),
+        ).run()["CL"]
+
+    CL = get_CL([root, tip, upper_tip, upper_root])
+    CL_of_parts = get_CL([root, tip], [upper_tip, upper_root], [tip, upper_tip])
+    assert CL == pytest.approx(CL_of_parts, rel=0.05)
 
 
 @pytest.mark.parametrize("alpha", [5, 13])

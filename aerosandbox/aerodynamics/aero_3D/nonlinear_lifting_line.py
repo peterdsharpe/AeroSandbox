@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
+    _get_positions_along_wings,
     _get_swept_section_aerodynamics,
     _straighten_lifting_line,
 )
@@ -60,9 +61,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
-    The sections of a swept wing follow simple sweep theory. With up to 60 degrees of sweep, the lift is
-    within 10% of that of `VortexLatticeMethod`, also for strakes and delta wings. The lift of the
-    vortices over a sharp, highly swept leading edge is not included. At rounded wing tips that curve
+    The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
+    a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
+    also with up to 60 degrees of sweep or strakes, and more for low aspect ratios (see `LiftingLine`). The
+    lift of the vortices over a sharp, highly swept leading edge is not included. At rounded wing tips that curve
     back, such as with a straight trailing edge, the solver may find no solution. Use `LiftingLine` there.
 
     Examples
@@ -327,11 +329,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        local_forward_direction, cos_sweeps = _compute_forward_directions(
-            normal_directions=normal_directions,
+        positions_along_wings = _get_positions_along_wings(
+            strips=self._strips,
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
+        )
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_bound_leg=vortex_bound_leg,
+            positions=positions_along_wings,
             wing_indices=wing_indices,
         )
 
@@ -402,15 +410,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         # Find velocities
-        left_vertices_seen, right_vertices_seen = [
-            _straighten_lifting_line(
-                vortex_vertices=vertices,
-                chord_vectors=chord_vectors,
-                vortex_centers=vortex_centers,
-                wing_indices=wing_indices,
-            )
-            for vertices in (left_vortex_vertices, right_vortex_vertices)
-        ]
+        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
         influences = calculate_induced_velocity_horseshoe(
             x_field=tall(vortex_centers[:, 0]),
             y_field=tall(vortex_centers[:, 1]),
