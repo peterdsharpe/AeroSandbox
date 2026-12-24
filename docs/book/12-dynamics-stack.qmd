@@ -210,7 +210,7 @@ table = pd.DataFrame(
 table
 ```
 
-Reading the names: `DynamicsPointMass2DSpeedGamma` is a **point mass**, in **2D**, with velocity parameterized as **speed and flight-path angle** ($V$, $\gamma$) rather than Cartesian components. The "Controls" column lists both true control inputs (forces $F$, moments $M$) and *indirect* controls like `alpha` — quantities that aren't states (they have no time derivative in the model) but that you'll typically make decision variables decision variables so the optimizer can steer with them.
+Reading the names: `DynamicsPointMass2DSpeedGamma` is a **point mass**, in **2D**, with velocity parameterized as **speed and flight-path angle** ($V$, $\gamma$) rather than Cartesian components. The "Controls" column lists both true control inputs (forces $F$, moments $M$) and *indirect* controls like `alpha` — quantities that aren't states (they have no time derivative in the model) but that you'll typically make decision variables so the optimizer can steer with them.
 
 One unit rule covers all classes: `alpha` and `beta` are in degrees, as everywhere in AeroSandbox; all other angles (`gamma`, `track`, `bank`, and the Euler angles) and the angular rates are in radians.
 
@@ -527,7 +527,7 @@ Nobody told the optimizer to use bang-bang control — it *discovered* that satu
 
 ### Does it really fly? {#sec-dynamics-stack-simulate}
 
-An optimized trajectory obeys the equations of motion only *between grid points, by the rule of the integrator* (here, trapezoidal). An optimizer is good at finding errors to exploit, so it pays to check. `dyn.simulate()` flies the optimized controls through an accurate, adaptive ODE solver, from the same initial state. It needs the forces as a function, because they depend on the state, which is why we wrote `add_forces()` above:
+An optimized trajectory obeys the equations of motion only approximately: from each grid point to the next, by the rule of the integrator (here, trapezoidal). An optimizer is good at finding errors to exploit, so it pays to check. `dyn.simulate()` flies the optimized controls through an accurate, adaptive ODE solver, from the same initial state. It needs the forces as a function, because they depend on the state, which is why we wrote `add_forces()` above:
 
 ```{python}
 flown = dyn.simulate(
@@ -540,7 +540,7 @@ miss_angle = np.degrees(flown.theta[-1] - dyn.theta[-1])
 print(f"Error at the end: {miss_distance * 1e3:.1f} mm in position, {miss_angle:+.2f} deg in pitch")
 ```
 
-After a full flip, the simulated quadcopter ends millimeters from its target, so 80 points are enough here. If the two disagree by more than you can accept, use more points. (For smooth trajectories, `method="hermite_simpson"` in `constrain_derivatives()` is far more accurate for the same number of points, but it gains nothing across the jumps of a bang-bang control.) Nothing steers the simulated vehicle back to its path, so an unstable vehicle drifts away from it on a long flight, even if the optimized trajectory is good.
+After a full flip, the simulated quadcopter ends millimeters from its target, so 80 points are enough here. If the two disagree by more than you can accept, use more points. (For smooth trajectories, `method="hermite_simpson"` in `constrain_derivatives()` is far more accurate for the same number of points, which must be odd. Do not use it for a bang-bang control like this one: across the jumps, it is less accurate.) Nothing steers the simulated vehicle back to its path, so an unstable vehicle drifts away from it on a long flight, even if the optimized trajectory is good.
 
 ## Case study 2: engine-out glide of a Cessna 152 {#sec-dynamics-stack-cessna}
 
@@ -707,7 +707,7 @@ plt.show()
 ::: {.callout-warning}
 ## Trust, but calibrate
 
-AeroBuildup predicts a best glide ratio of `{python} f"{LD_max:.1f}"`; [the FAA quotes](https://www.faasafety.gov/gslac/ALC/course_content.aspx?cID=629&sID=1186&preview=true) about **9:1** for a typical trainer. The model isn't broken — our *inputs* are idealized. A stopped, non-feathering propeller is a large drag brake; we omitted the landing gear, wing struts, cooling-air momentum losses, antennas, rivets, and control-surface gaps. These are not small corrections: the best $L/D$ falls only with the square root of the zero-lift drag, so losing half of it takes about four times the drag. The lesson generalizes: a clean-geometry aero model gives you the clean-geometry answer, and closing the gap to flight data is a drag-accounting exercise, not a solver problem. For this study the *shape* of the optimal trajectory stays much the same; just mentally halve the range numbers.
+AeroBuildup predicts a best glide ratio of `{python} f"{LD_max:.1f}"`; [the FAA quotes](https://www.faasafety.gov/gslac/ALC/course_content.aspx?cID=629&sID=1186&preview=true) about **9:1** for a typical trainer. The model isn't broken — our *inputs* are idealized. A stopped, non-feathering propeller is a large drag brake; we omitted the landing gear, wing struts, cooling-air momentum losses, antennas, rivets, and control-surface gaps. These are not small corrections: the best $L/D$ falls only with the square root of the zero-lift drag, so losing half of it takes about four times the zero-lift drag. The lesson generalizes: a clean-geometry aero model gives you the clean-geometry answer, and closing the gap to flight data is a drag-accounting exercise, not a solver problem. For this study the *shape* of the optimal trajectory stays much the same; just mentally halve the range numbers.
 :::
 
 ### The trajectory problem
@@ -819,7 +819,7 @@ plt.show()
 #| echo: false
 #| label: fig-12-glide-states
 #| fig-cap: "State and control histories for the optimal glide. Speed bleeds from 55 m/s cruise down to best-glide speed and holds (with a transient at the start); angle of attack sits on the best-L/D value for nearly the entire descent, then ramps to its limit in the final flare; the flight-path angle shows the initial zoom climb, the long shallow descent, and the flare."
-#| fig-alt: "Three vertically stacked time-history plots over about 10 minutes: true airspeed dropping quickly from 55 to just below 40 meters per second with a brief oscillation, then decreasing very slowly before dropping at the end; angle of attack oscillating briefly then holding at about 4 degrees before ramping to 15 degrees in the final seconds; flight path angle spiking positive at the start, holding near -3 degrees, then rising toward zero at touchdown."
+#| fig-alt: "Three vertically stacked time-history plots over about 10 minutes: true airspeed dropping quickly from 55 to just below 40 meters per second with a brief oscillation, then decreasing very slowly before dropping at the end; angle of attack oscillating briefly then holding at about 4 degrees before ramping to 15 degrees in the final seconds; flight path angle spiking positive at the start, holding near -3 degrees, then rising to about zero in the flare and dropping at the last points."
 import _common
 
 t_sol = sol(time)
@@ -912,11 +912,13 @@ for row in zip(
     print("{:9.0f} {:12.1f} {:15.1f} {:11.0f} {:14.0%}".format(*row))
 ```
 
-Read the table as a pilot would: flying slower takes a higher angle of attack, and more up-elevator (a negative deflection) to hold it. The thrust, which equals the drag in level flight, has a minimum in between: that is the speed of the best $L/D$, where the glide above settled. The static margin is positive throughout, so the airplane is stable in pitch, for our assumed center of gravity. It grows at low speed because that center of gravity hangs below the wing, like a pendulum.
+Read the table as a pilot would: flying slower takes a higher angle of attack, and more up-elevator (a negative deflection) to hold it. The thrust, which equals the drag in level flight, has a minimum in between: that is the speed of the best $L/D$, where the glide above settled. The static margin is positive throughout, so the airplane is stable in pitch, for our assumed center of gravity. It grows at low speed mostly because the wing sits above the center of gravity: at a higher angle of attack, the lift tilts forward relative to the airplane, and a forward force above the center of gravity pushes the nose down.
 
 * **Turns and climbs:** `bank_angle=` and `flight_path_angle=` (both in degrees) give steady turns, climbs, and glides.
 * **More controls, more equations:** one control balances pitch, which is enough for a symmetric airplane in straight flight. Two (e.g., elevator and aileron) also balance roll and yaw, with a sideslip angle that `Trim` finds. Three also remove the side force.
 * **Inside an optimization:** pass `opti=opti`, and `Trim` adds its unknowns and equations to your problem. For example, with the speed and the flight-path angle as variables, `opti.subject_to(trim.thrust == 0)` and `opti.maximize(flight_path_angle)` give the best glide of the *trimmed* airplane.
+
+`Trim` assumes that the thrust acts along the flight path, through the center of gravity. If even one of the speeds has no trim, for example below the stall speed, the call raises an error that names the first such speed. With two controls, a small side force can remain. With three, the sideslip angle can become large, or jump between similar speeds; then use two.
 
 ### What happens after a gust? {#sec-dynamics-stack-modes}
 
@@ -939,9 +941,9 @@ for name, mode in modes.items():
     )
 ```
 
-The **short period** (pitching), the **roll subsidence**, and the **Dutch roll** (yawing and rolling, back and forth) are over within seconds, which is why a point-mass class may leave them out on a mission of minutes. The **phugoid**, a weakly damped exchange of speed and height, and the **spiral**, a slow roll into a turn, take tens of seconds, and pilots correct them without thinking, even if the spiral slowly grows.
+The **short period** (pitching), the **roll subsidence**, and the **Dutch roll** (yawing and rolling, back and forth) are over within seconds, which is why a point-mass class may leave them out on a mission of minutes. The **phugoid**, a weakly damped exchange of speed and height, and the **spiral**, a slow roll into a turn, take tens of seconds at this speed (near the stall, the spiral is several times faster), and pilots correct them without thinking, even if the spiral slowly grows.
 
-The modes are linear, for small disturbances from level flight. They are only as good as the inertia and the derivatives. Our inertia is an estimate, and `AeroBuildup` leaves out the influence of the fuselage on the wing, which helps a high-wing airplane to roll upright, and usually predicts too little yaw stability for airplanes with a fuselage. So trust the Dutch roll, and above all the spiral, less than the other three. For control design, `asb.get_linearized_dynamics` takes the same arguments and returns the system matrices behind the modes, `"A_longitudinal"` for the states $[u, w, q, \theta]$ and `"A_lateral"` for $[v, p, r, \phi]$. For a complete script, see @sec-example-trim-and-modes; to set the static margin, see @sec-example-static-margin.
+The modes are linear, for small disturbances from level flight. They are only as good as the inertia and the derivatives. Our inertia is an estimate, and `AeroBuildup` leaves out the influence of the fuselage on the wing, which helps a high-wing airplane to roll upright. It also predicts too little yaw stability for airplanes with a fuselage: roughly 40% to 70% too little, for four airplanes that were checked. The period of the real Dutch roll is then shorter than the computed one. So trust the Dutch roll, and above all the spiral, less than the other three. For control design, `asb.get_linearized_dynamics` takes the same arguments and returns the system matrices behind the modes, `"A_longitudinal"` for the states $[u, w, q, \theta]$ and `"A_lateral"` for $[v, p, r, \phi]$. For a complete script, see @sec-example-trim-and-modes; to set the static margin, see @sec-example-static-margin.
 
 ## Dynamics without an optimizer {#sec-dynamics-stack-scipy}
 
