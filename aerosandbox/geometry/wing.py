@@ -1365,6 +1365,9 @@ class Wing(AeroSandboxObject):
                 * Each row of `faces` is a list of indices into `points`, which specifies a
                   face.
         """
+        if len(self.xsecs) == 0:
+            raise ValueError(f"Wing '{self.name}' has no cross-sections.")
+
         x_nondim = chordwise_spacing_function(0, 1, chordwise_resolution + 1)
         frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
 
