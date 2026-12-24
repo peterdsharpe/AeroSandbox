@@ -548,7 +548,14 @@ def get_kulfan_parameters(
         x = coordinates[:, 0]
         y = coordinates[:, 1]
 
+        if np.min(x) < -0.01 or np.max(x) > 1.01:
+            raise ValueError(
+                f"The airfoil goes from x = {np.min(x):.3g} to x = {np.max(x):.3g}, but should go from 0 to 1. Use "
+                "`normalize_coordinates=True`."
+            )
+
         LE_index = np.argmin(x)
+        x = np.maximum(x, 0)  # Repaneling can move the leading edge to about -1e-5
         is_upper = np.arange(len(x)) <= LE_index
 
         # Class function
@@ -590,7 +597,10 @@ def get_kulfan_parameters(
         b = y
 
         # Solve least-squares problem
-        x, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+        # Leave out combinations of weights that hardly change the shape: those with a singular value below 1e-4 of the
+        # largest. The points of an airfoil with fewer than about 23 of them do not determine these, so the weights would
+        # become huge. (No airfoil in the database has a singular value below 4e-4 of the largest.)
+        x, _, _, _ = np.linalg.lstsq(A, b, rcond=1e-4)
 
         lower_weights = x[:n_weights_per_side]
         upper_weights = x[n_weights_per_side : 2 * n_weights_per_side]
@@ -599,7 +609,7 @@ def get_kulfan_parameters(
 
         # If you got a negative trailing-edge thickness, then resolve the problem with a TE_thickness = 0 constraint.
         if trailing_edge_thickness < 0:
-            x, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=None)
+            x, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=1e-4)
 
             lower_weights = x[:n_weights_per_side]
             upper_weights = x[n_weights_per_side : 2 * n_weights_per_side]
@@ -660,8 +670,16 @@ def get_coordinates_from_raw_dat(raw_text: list[str]) -> np.ndarray:
 
     coordinates = np.array(raw_coordinates)
 
-    # Lednicer's format starts with the number of points on each surface
-    if coordinates[0].sum() == len(coordinates) - 1:
+    def is_lednicer(rows) -> bool:
+        """Return whether the first line has the number of points on each surface."""
+        return rows[0].sum() == len(rows) - 1
+
+    # A title of two numbers, such as "64 215", is not a point: these are much larger than all coordinates.
+    if len(coordinates) > 3 and not is_lednicer(coordinates):
+        if np.abs(coordinates[0]).max() > 10 * np.abs(coordinates[2:]).max():
+            coordinates = coordinates[1:]
+
+    if is_lednicer(coordinates):
         upper, lower = np.split(coordinates[1:], [int(coordinates[0, 0])])
         return np.concatenate([upper[::-1], lower[1:]])  # Both have the leading edge
 

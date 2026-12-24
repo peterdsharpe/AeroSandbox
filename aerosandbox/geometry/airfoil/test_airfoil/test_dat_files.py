@@ -1,5 +1,9 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import pytest
+from aerosandbox.geometry.airfoil.airfoil_families import (
+    get_coordinates_from_raw_dat,
+)
 
 
 def test_dat_file_in_lednicer_format(tmp_path):
@@ -19,7 +23,22 @@ def test_dat_file_in_lednicer_format(tmp_path):
     np.testing.assert_allclose(read.coordinates, airfoil.coordinates, atol=1e-6)
 
 
-if __name__ == "__main__":
-    import pytest
+@pytest.mark.parametrize("title", ["64 215", "0 12"])
+@pytest.mark.parametrize("lednicer", [False, True])
+def test_dat_file_with_a_title_of_two_numbers(title, lednicer):
+    """Such a title was read as the first point of the airfoil, without an error."""
+    airfoil = asb.Airfoil("naca2412")
+    lines = [f"{x} {y}" for x, y in airfoil.coordinates]
+    if lednicer:
+        upper = airfoil.upper_coordinates()[::-1]
+        lower = airfoil.lower_coordinates()
+        lines = [f"{x} {y}" for x, y in [(len(upper), len(lower)), *upper, *lower]]
 
+    np.testing.assert_allclose(
+        get_coordinates_from_raw_dat([title, *lines]), airfoil.coordinates
+    )
+    np.testing.assert_allclose(get_coordinates_from_raw_dat(lines), airfoil.coordinates)
+
+
+if __name__ == "__main__":
     pytest.main([__file__])
