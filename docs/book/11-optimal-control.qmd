@@ -4,11 +4,11 @@ execute:
   warning: false
 ---
 
-This chapter shows how to solve differential equations — and then optimize *through* them — using the same `asb.Opti` interface you already know from design problems. You'll learn the simultaneous ("direct collocation") approach that AeroSandbox uses for dynamics: instead of marching an ODE forward in time, you pose the entire time history as optimization variables and let the solver find all of it at once. We build up from a classic boundary-layer ODE (where this approach makes hard inverse problems trivial), to a minimum-effort control problem, to a free-final-time problem where bang-bang control emerges on its own — and we finish with the convergence check you should run on every trajectory problem before you trust it. This machinery is the foundation for the aircraft dynamics stack in @sec-dynamics-stack and the coupled aerostructural study in @sec-aerostructural-wing.
+This chapter shows how to solve differential equations — and then optimize *through* them — using the same `asb.Opti` interface you already know from design problems. You'll learn the simultaneous ("direct collocation") approach that AeroSandbox uses for dynamics: instead of marching an ODE forward in time, you pose the entire time history as optimization variables and let the solver find all of it at once. We build up from a classic boundary-layer ODE (where this approach makes hard inverse problems trivial), to a minimum-effort control problem, to a free-final-time problem where bang-bang control emerges on its own — and we finish with the checks you should run on every trajectory problem before you trust it. This machinery is the foundation for the aircraft dynamics stack in @sec-dynamics-stack and the coupled aerostructural study in @sec-aerostructural-wing.
 
 ## An ODE is just a set of constraints {#sec-optimal-control}
 
-AeroSandbox has no ODE integrator in the `scipy.integrate.solve_ivp` sense — and that is a feature. A time-marching integrator computes the state at step $i+1$ from the state at step $i$, which means it can only answer one narrow question: "given *complete* initial conditions, what happens next?" Most engineering questions aren't shaped like that. Boundary-value problems pin down conditions at *both* ends. Optimal control asks for the input history that extremizes something. Design optimization wants the wing area and the trajectory it flies, together.
+If you have used an ODE integrator such as `scipy.integrate.solve_ivp`, set it aside for now: it isn't the main tool here. (AeroSandbox has one, `np.solve_ivp()`, and we will march forward in time at the end of this chapter to check a result.) A time-marching integrator computes the state at step $i+1$ from the state at step $i$, which means it can only answer one narrow question: "given *complete* initial conditions, what happens next?" Most engineering questions aren't shaped like that. Boundary-value problems pin down conditions at *both* ends. Optimal control asks for the input history that extremizes something. Design optimization wants the wing area and the trajectory it flies, together.
 
 The simultaneous approach handles all of these with one idea: treat the sampled time history of every state as a vector of optimization variables, and treat the ODE itself as a set of equality constraints tying those samples together. The solver then finds the whole trajectory at once, in the same Newton iteration that handles your boundary conditions, path constraints, and objective. In the trajectory-optimization literature this is called *direct collocation*; Matthew Kelly's tutorial paper [*An Introduction to Trajectory Optimization*](https://epubs.siam.org/doi/10.1137/16M1062569) is an excellent companion reference for this chapter.
 
@@ -67,7 +67,7 @@ AeroSandbox wraps this pattern in two `Opti` methods:
 - `opti.derivative_of(variable, with_respect_to, derivative_init_guess)` — creates a **new** variable defined to be the derivative of an existing one, and adds the collocation constraints tying them together. Use it to build chains like position → velocity → acceleration.
 - `opti.constrain_derivative(derivative, variable, with_respect_to)` — constrains an **existing** expression to be the derivative of an existing variable. Use it to "close the loop" with your physics, e.g. $\mathrm{d}v/\mathrm{d}t = F/m$.
 
-Both accept a `method=` argument (`"trapezoidal"` by default; also `"forward_euler"`, `"backward_euler"`, `"simpson"`, `"cubic"`, and others — see `asb.numpy.integrate_discrete_intervals()` for the full list). Note that all methods are expressed as *integrators* rather than differentiators, which keeps the constraints well-conditioned as the timestep shrinks.
+Both accept a `method=` argument (`"trapezoidal"` by default; also `"hermite_simpson"`, the fourth-order method of @sec-optimal-control-hermite-simpson; `"forward_euler"`, `"backward_euler"`, `"simpson"`, `"cubic"`, and others — see `asb.numpy.integrate_discrete_intervals()` for the full list). Note that all methods are expressed as *integrators* rather than differentiators, which keeps the constraints well-conditioned as the timestep shrinks.
 
 ## Solving a hard ODE: the Falkner–Skan boundary layer {#sec-optimal-control-falkner-skan}
 
@@ -315,6 +315,27 @@ axs[-1].set_xlabel("Time [s]")
 plt.show()
 ```
 
+### Integrating directly {#sec-optimal-control-direct}
+
+The block's velocity is just the running integral of its force, and its position the running integral of its velocity. `np.cumulative_trapezoid()` computes such running integrals, on optimization variables as well as on numbers, so here you can skip the collocation constraints altogether and leave only the force as a variable:
+
+```{python}
+opti = asb.Opti()
+
+force = opti.variable(init_guess=np.linspace(1, -1, n_timesteps))  # [N]
+velocity = np.cumulative_trapezoid(force / mass_block, time, initial=0)  # [m/s]
+position = np.cumulative_trapezoid(velocity, time, initial=0)  # [m]
+
+opti.minimize(np.trapezoid(force**2, time))  # the integral over the whole duration
+opti.subject_to([position[-1] == 1, velocity[-1] == 0])
+
+sol_direct = opti.solve(verbose=False)
+print(f"J = {sol_direct(np.trapezoid(force**2, time)):.4f} N^2 s, "
+      f"with {opti.nx} variables and {opti.ng} constraints")
+```
+
+This is the same trapezoidal rule, so it gives the same answer. It works whenever the integrand does not depend on the quantity you integrate: energy used along a trajectory, or the shear force and bending moment along a wing, which are running integrals of the lift. As soon as it does (drag depends on velocity, say), you need collocation. Collocation also scales better to long trajectories: here, every position depends on every earlier force, so the problem is small but *dense*.
+
 ::: {.callout-note}
 ## Boundary conditions are not initial guesses
 
@@ -414,20 +435,20 @@ Here the natural timescale is order-1 seconds, so `time_final` needed no special
 
 Every number this chapter has produced carries discretization error: we solved the *transcribed* problem exactly, but the transcribed problem only approximates the continuous one. Before trusting a trajectory-optimization result, always ask: **does the answer stop changing as the grid refines?**
 
-Because the whole problem is just a function of the grid, this check is easy to automate — wrap the formulation in a function of $N$ and sweep. (Notice the entire minimum-time optimal control problem fits in about a dozen lines.)
+Because the whole problem is just a function of the grid, this check is easy to automate — wrap the formulation in a function of $N$ and sweep. (Notice the entire minimum-time optimal control problem fits in about a dozen lines. The arguments `method` and `friction` are for later.)
 
 ```{python}
-def solve_fixed_time(n):
+def solve_fixed_time(n, method="trapezoidal", friction=0):
     """Minimum-effort block move on an n-point grid; returns achieved effort."""
     opti = asb.Opti()
     time = np.linspace(0, 1, n)
     position = opti.variable(init_guess=np.linspace(0, 1, n))
     velocity = opti.derivative_of(position, with_respect_to=time,
-                                  derivative_init_guess=1)
+                                  derivative_init_guess=1, method=method)
     force = opti.variable(init_guess=np.linspace(1, -1, n), n_vars=n)
-    opti.constrain_derivative(variable=velocity, with_respect_to=time,
-                              derivative=force / mass_block)
-    effort = np.sum(np.integrate_discrete_intervals(f=force**2, x=time))
+    opti.constrain_derivative(variable=velocity, with_respect_to=time, method=method,
+                              derivative=(force - friction * velocity) / mass_block)
+    effort = np.sum(np.integrate_discrete_intervals(f=force**2, x=time, method=method))
     opti.minimize(effort)
     opti.subject_to([position[0] == 0, velocity[0] == 0,
                      position[-1] == 1, velocity[-1] == 0])
@@ -495,7 +516,58 @@ Some practical guidance that follows from this:
 
 - **Work coarse, verify fine.** During design iteration, 30–50 points per phase usually captures the physics and solves fast; run a refinement sweep like the one above before quoting final numbers.
 - **Cost scales gently.** Because the constraint Jacobian is sparse, doubling $N$ roughly doubles (not quadruples) solve cost — refinement checks are cheap.
-- **Higher-order methods pay off on smooth problems.** For smooth dynamics, passing `method="cubic"` to `derivative_of()` / `constrain_derivative()` buys much faster convergence per grid point; for problems with switches or rough forcing, stick with the robust default.
+- **Match the method to the problem.** For problems with switches or rough forcing, stick with the robust trapezoidal default. For smooth ones, there is something better.
+
+### More accuracy per point: Hermite–Simpson {#sec-optimal-control-hermite-simpson}
+
+The trapezoidal rule connects the derivative samples with straight lines. *Hermite–Simpson collocation* takes the samples in groups of three and draws a parabola through each group, which makes it fourth-order accurate: twice as many points, about sixteen times less error. You select it with `method="hermite_simpson"`, for every derivative *and* for the integral in the objective. The function above already passes `method` on. To see the difference, give the block some friction, so that the exact optimum is no longer a polynomial. With a drag of 1 N per m/s, the least effort is $J^* = (e + 1)/(3 - e)$:
+
+```{python}
+effort_exact = (np.exp(1) + 1) / (3 - np.exp(1))
+print("Relative error of the effort:")
+print("points   trapezoidal   hermite_simpson")
+for n in [5, 9, 17, 33]:
+    errors = [abs(solve_fixed_time(n, method, friction=1) / effort_exact - 1)
+              for method in ["trapezoidal", "hermite_simpson"]]
+    print(f"{n:6}{errors[0]:14.1e}{errors[1]:18.1e}")
+```
+
+Five points with Hermite–Simpson beat thirty-three with the default. The method needs an odd number of points, a grid that is evenly spaced or stretched only smoothly (not `np.cosspace()`: its end intervals are so uneven that samples get negative weights, which an optimizer will exploit), and a smooth solution. Next to a bang-bang switch, no method keeps its high order.
+
+### Fly it again: `dyn.simulate()` {#sec-optimal-control-simulate}
+
+A refinement study asks whether the answer has settled. A more direct question is: *if I applied these controls to the real equations of motion, would the vehicle end up where the optimizer says?* If you write your problem with the `Dynamics` classes of @sec-dynamics-stack, `dyn.simulate()` answers it. It flies the optimized controls through an accurate time-marching ODE solver, from the initial state of your trajectory. Because the forces depend on the state, you pass them as a function, and use that same function to set up the optimization, so that the two cannot differ:
+
+```{python}
+def add_forces(dyn, force):
+    dyn.add_force(Fx=force, axes="earth")
+    dyn.add_force(Fx=-dyn.u_e, axes="earth")  # Friction, 1 N per m/s
+
+
+opti = asb.Opti()
+
+time = np.linspace(0, 1, 21)
+force = opti.variable(init_guess=np.linspace(1, -1, 21))
+dyn = asb.DynamicsPointMass1DHorizontal(
+    mass_props=asb.MassProperties(mass=mass_block),
+    x_e=opti.variable(init_guess=np.linspace(0, 1, 21)),  # position [m]
+    u_e=opti.variable(init_guess=1, n_vars=21),  # velocity [m/s]
+)
+add_forces(dyn, force)
+dyn.constrain_derivatives(opti, time)  # trapezoidal, unless you pass `method=`
+
+opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0,
+                 dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
+opti.minimize(np.trapezoid(force**2, time))
+sol = opti.solve(verbose=False)
+
+optimized = sol(dyn)
+simulated = optimized.simulate(time, add_forces, controls={"force": sol(force)})
+miss = simulated.x_e[-1] - optimized.x_e[-1]
+print(f"The block ends up {abs(miss) * 1e3:.1f} mm from its target.")
+```
+
+If the miss is too large for your purpose, use more points or a more accurate method: the optimizer may be exploiting the gaps between your samples. Two limits: between samples, the simulation interpolates the controls linearly, so a small difference remains even for a good trajectory; and nothing steers the vehicle back on course, so the two trajectories of an *unstable* vehicle drift apart even if the optimum is right.
 
 ## The recipe {#sec-optimal-control-recipe}
 
@@ -508,7 +580,7 @@ Every trajectory or optimal control problem in AeroSandbox follows the same six 
 5. **Boundary conditions and path constraints:** ordinary `opti.subject_to(...)` calls on indexed states.
 6. **Objective:** `opti.minimize(...)` — a terminal quantity, or a running integral via `np.integrate_discrete_intervals()`. Omit it entirely to use the machinery as a pure ODE solver.
 
-Then solve, plot, and *refine the grid until the answer stops moving*.
+Then solve, plot, *refine the grid until the answer stops moving*, and, for a vehicle, fly the result again with `dyn.simulate()`.
 
 ## Where to go next {#sec-optimal-control-next}
 
