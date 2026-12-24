@@ -21,6 +21,8 @@ def _linearized_dynamics(
     The entries are kept as nested lists, so that each one may be an array (vectorized operating
     points) or a CasADi expression.
     """
+    mass_props._check_that_it_has_inertia()
+
     S = airplane.s_ref
     c = airplane.c_ref
     b = airplane.b_ref

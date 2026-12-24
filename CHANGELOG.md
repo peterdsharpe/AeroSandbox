@@ -279,6 +279,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - New `Wing.deform(displacements, twist, axis_x_over_c)`: moves and twists the cross-sections of a wing about an axis along it, such as its spar.
 - The examples in the docstrings now run, and a test checks them. Some need an import of the function that they describe, or an airplane of your own. The user guide (`aerosandbox/README.md`) now says which angles are in degrees and which are in radians.
 - **Bugfix:** the finite-difference steps of `asb.black_box()` no longer grow with the `scale` of a variable. For the second derivatives, which `Opti` uses by default, a `fd_step` of 0.001 and a `scale` of 10,000 used to call your function up to 1,000 units away from the point, instead of 0.1.
+- **Bugfix:** `asb.get_modes()`, `asb.get_linearized_dynamics()` and the rigid-body `Dynamics` classes now raise a clear error if a moment of inertia is zero, as in `asb.MassProperties(mass=1)`. Before, the modes were NaN.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
