@@ -216,7 +216,7 @@ class AeroSandboxObject(ABC):
         --------
         >>> wing = asb.Wing(name="Main Wing", symmetric=True)
         >>> wing.save("wing.asb")
-        >>> asb.load("wing.asb") == wing
+        >>> asb.load("wing.asb", verbose=False) == wing
         True
         """
         if filename is None:
@@ -436,8 +436,9 @@ def load(
 
     Examples
     --------
-    Load an airplane:
+    Save an airplane, and load it again:
 
+    >>> airplane.save("airplane.asb")
     >>> airplane = asb.load("airplane.asb")
 
     Convert all your files from AeroSandbox 4.2 and earlier in a folder:
@@ -557,10 +558,10 @@ class ExplicitAnalysis(AeroSandboxObject):
     for a vortex-lattice method aerodynamic analysis:
 
     >>> default_analysis_specific_options = {
-    ...     Airplane: dict(
+    ...     asb.Airplane: dict(
     ...         profile_drag_coefficient=0
     ...     ),
-    ...     Wing: dict(
+    ...     asb.Wing: dict(
     ...         spanwise_resolution=12,
     ...         spanwise_spacing="cosine",
     ...         chordwise_resolution=12,

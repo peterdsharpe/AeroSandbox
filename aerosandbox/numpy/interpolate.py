@@ -168,7 +168,7 @@ def polyval(p: ArrayLike, x: ArrayLike) -> Array:
 
     Examples
     --------
-    >>> polyval([1, 0, 2], 3)  # 3**2 + 2
+    >>> print(polyval([1, 0, 2], 3))  # 3**2 + 2
     11
     """
     if not is_casadi_type([p, x], recursive=True):

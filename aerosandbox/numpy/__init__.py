@@ -15,9 +15,10 @@ Examples
 --------
 >>> import aerosandbox.numpy as np
 >>> x = np.array([1, 2, 3])  # NumPy array
->>> np.sum(x)  # Returns NumPy scalar
+>>> print(np.sum(x))  # A NumPy scalar
 6
 >>> # With CasADi optimization:
+>>> import aerosandbox as asb
 >>> opti = asb.Opti()
 >>> x = opti.variable(init_guess=1)
 >>> np.sin(x)  # Returns CasADi symbolic expression

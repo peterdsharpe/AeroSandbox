@@ -158,6 +158,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
     To trim the airplane, with the wing in its deformed shape:
 
+    >>> import functools
     >>> trim = asb.Trim(
     >>>     airplane=airplane,
     >>>     op_point=asb.OperatingPoint(velocity=20),

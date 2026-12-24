@@ -109,6 +109,7 @@ class Atmosphere(AeroSandboxObject):
         index
             The index that is being called; e.g.,:
 
+            >>> atmosphere = Atmosphere(altitude=np.linspace(0, 10e3, 11))
             >>> first_atmosphere = atmosphere[0]
 
         Returns

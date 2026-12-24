@@ -25,7 +25,7 @@ class Timer(object):
     >>> with Timer("a"):
     >>>     with Timer("b"):
     >>>         with Timer("c"):
-    >>>             f()
+    >>>             sum(range(1_000_000))
 
     prints the following console output:
 

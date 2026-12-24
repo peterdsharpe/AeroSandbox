@@ -11,6 +11,13 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
+    >>> rng = np.random.default_rng(0)
+    >>> x_data = {"x1": rng.uniform(0, 5, 100), "x2": rng.uniform(0, 5, 100)}
+    >>> my_interpolated_model = UnstructuredInterpolatedModel(
+    ...     x_data=x_data,
+    ...     y_data=np.sin(x_data["x1"]) * x_data["x2"],
+    ... )
+    >>> x = {"x1": 2.5, "x2": 2.5}
     >>> y = my_interpolated_model(x)
 
     The input to the model (`x` in the example above) is of the type:
@@ -106,12 +113,10 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         if interpolated_model_kwargs is None:
             interpolated_model_kwargs = {}
 
-        interpolated_model_kwargs = (
-            {  # Add in the fill_value, unless the user overrode it.
-                "fill_value": fill_value,
-                **interpolated_model_kwargs,
-            }
-        )
+        interpolated_model_kwargs = {  # Add in the fill_value, unless the user overrode it.
+            "fill_value": fill_value,
+            **interpolated_model_kwargs,
+        }
 
         ### If `x_data` describes a 1D dataset (either as a 1D array, or as a dict with a
         ### single 1D-array value), sort the data by x. (The underlying InterpolatedModel

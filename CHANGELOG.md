@@ -270,6 +270,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
+- The examples in the docstrings now work when you copy them, and a test runs them. The user guide (`aerosandbox/README.md`) now says which angles are in degrees and which are in radians.
 
 # Latest (master / release), and previous versions
 

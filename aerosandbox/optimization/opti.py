@@ -324,7 +324,7 @@ class Opti(cas.Opti):
         >>> opti = asb.Opti()
         >>> my_var = opti.variable(n_vars = 5)
         >>> opti.subject_to(my_var[3] >= my_var[2])  # This is a valid way of indexing
-        >>> my_sum = asb.sum(my_var)  # This will sum up all elements of `my_var`
+        >>> my_sum = np.sum(my_var)  # This will sum up all elements of `my_var`
 
         Parameters
         ----------
@@ -1026,10 +1026,10 @@ class Opti(cas.Opti):
             is the parameter and the value is the value to be set to. (For a vector parameter,
             this is an array, or a scalar for all elements.)
 
-            Example: # TODO update syntax for required init_guess
+            Example:
 
             >>> opti = asb.Opti()
-            >>> x = opti.variable()
+            >>> x = opti.variable(init_guess=10)
             >>> p = opti.parameter()
             >>> opti.minimize(x ** 2)
             >>> opti.subject_to(x >= p)
@@ -1898,7 +1898,8 @@ class Opti(cas.Opti):
         >>> x = opti.variable(init_guess=-1)
         >>> opti.minimize(np.sqrt(x))
         >>> print(opti.check())  # Names x, and the line where it is declared.
-        >>> assert not opti.check()["problems"]  # In a script
+
+        In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
         problems = []
 
@@ -2430,8 +2431,12 @@ class Opti(cas.Opti):
         >>> opti = Opti()
         >>> position = opti.variable(init_guess=0, n_vars=100)
         >>> time = np.linspace(0, 1, 100)
-        >>> velocity = opti.derivative_of(position, with_respect_to=time)
-        >>> acceleration = opti.derivative_of(velocity, with_respect_to=time)
+        >>> velocity = opti.derivative_of(
+        ...     position, with_respect_to=time, derivative_init_guess=1
+        ... )
+        >>> acceleration = opti.derivative_of(
+        ...     velocity, with_respect_to=time, derivative_init_guess=0
+        ... )
         """
         ### Set defaults
         # if with_respect_to is None:
@@ -2716,15 +2721,8 @@ class OptiSol:
         replacing any symbolic optimization variables it finds with concrete float or array
         values.
 
-        Note that, for convenience, you can simply call:
-
-        >>> sol(x)
-
-        if you prefer. This is equivalent to calling this method with the syntax:
-
-        >>> sol.value(x)
-
-        (these are aliases of each other)
+        Note that, for convenience, you can simply call `sol(x)`, if you prefer. This is
+        equivalent to `sol.value(x)`.
 
         Parameters
         ----------

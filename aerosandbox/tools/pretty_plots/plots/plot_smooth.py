@@ -46,14 +46,14 @@ def plot_smooth(
         Notes on standard plot() syntax:
 
             Call signatures:
-            >>> plot([x], y, [fmt], *, data=None, **kwargs)
-            >>> plot([x], y, [fmt], [x2], y2, [fmt2], ..., **kwargs)
+                plot([x], y, [fmt], *, data=None, **kwargs)
+                plot([x], y, [fmt], [x2], y2, [fmt2], ..., **kwargs)
 
             Examples:
-            >>> plot(x, y)        # plot x and y using default line style and color
-            >>> plot(x, y, 'bo')  # plot x and y using blue circle markers
-            >>> plot(y)           # plot y using x as index array 0..N-1
-            >>> plot(y, 'r+')     # ditto, but with red plusses
+                plot(x, y)        # plot x and y using default line style and color
+                plot(x, y, 'bo')  # plot x and y using blue circle markers
+                plot(y)           # plot y using x as index array 0..N-1
+                plot(y, 'r+')     # ditto, but with red plusses
     color
         Specifies the color of any line and/or markers that are plotted (as determined by the
         `fmt`).

@@ -19,7 +19,7 @@ def lazy_import(name):
     Examples
     --------
     >>> asb = lazy_import("aerosandbox")  # Runs instantly
-    >>> asb.Airplane()  # When this is called, ASB will be loaded.
+    >>> asb.Airfoil("naca2412")  # When this is called, ASB will be loaded.
     """
     spec = importlib.util.find_spec(name)
     loader = importlib.util.LazyLoader(spec.loader)

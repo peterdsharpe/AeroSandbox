@@ -203,9 +203,11 @@ def has_balanced_parentheses(string: str, left="(", right=")") -> bool:
 
     Examples
     --------
-    >>> has_balanced_parentheses("3 * (x + (2 ** 5))") -> True
+    >>> has_balanced_parentheses("3 * (x + (2 ** 5))")
+    True
 
-    >>> has_balanced_parentheses("3 * (x + (2 ** 5)") -> False
+    >>> has_balanced_parentheses("3 * (x + (2 ** 5)")
+    False
     """
     parenthesis_level = 0
 
@@ -248,7 +250,9 @@ def wrap_text_ignoring_mathtext(
     Examples
     --------
     For example:
-        >>> wrap_text_ignoring_mathtext()
+        >>> print(wrap_text_ignoring_mathtext(r"Angle of Attack $\alpha$ [deg]", width=16))
+        Angle of Attack
+        $\alpha$ [deg]
     """
     import textwrap
     import re

@@ -121,7 +121,8 @@ class Mission(AeroSandboxObject):
             From the polar of any aerodynamics analysis, here at the Reynolds and Mach number of
             the cruise:
 
-            >>> aero = asb.AeroBuildup(airplane, cruise_op_point).run()  # For an array of `alpha`
+            >>> cruise = asb.OperatingPoint(velocity=20, alpha=np.linspace(-2, 8, 11))
+            >>> aero = asb.AeroBuildup(airplane, cruise).run()
             >>> polar = np.polyfit(aero["CL"], aero["CD"], 4)
             >>> def drag(op_point, lift):
             >>>     qS = op_point.dynamic_pressure() * airplane.s_ref

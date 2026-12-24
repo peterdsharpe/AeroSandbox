@@ -10,6 +10,9 @@ class InterpolatedModel(SurrogateModel):
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
+    >>> x_data = np.linspace(0, 10, 11)
+    >>> my_interpolated_model = InterpolatedModel(x_data, np.sin(x_data))
+    >>> x = 2.5
     >>> y = my_interpolated_model(x)
 
     The input to the model (`x` in the example above) is of the type:
@@ -71,7 +74,7 @@ class InterpolatedModel(SurrogateModel):
             >>>     "x1": x1,  # 1D ndarray of length 11
             >>>     "x2": x2,  # 1D ndarray of length 21
             >>> }
-            >>> y_data_structured = function_to_approximate(X1, X2)  # 2D array, shape (11, 21)
+            >>> y_data_structured = np.sin(X1) * X2  # Your function here; 2D array, shape (11, 21)
         y_data_structured : np.ndarray
             The dependent variable, expressed as a structured data "cube":
 

@@ -304,6 +304,10 @@ class TubeSection(_Section):
 
     Examples
     --------
+    >>> aluminum = Material(
+    >>>     elastic_modulus=71e9, shear_modulus=27e9, density=2810,
+    >>>     axial_strength=460e6, shear_strength=270e6, poissons_ratio=0.33,
+    >>> )
     >>> section = TubeSection(diameter=0.1, wall_thickness=1e-3, material=aluminum)
     >>> section.EI, section.GJ, section.mass_per_length
     >>> section.get_failure_indices(bending_moment=1000, torque=200)
@@ -615,6 +619,10 @@ class IBeamSection(_CapsAndWebsSection):
 
     Examples
     --------
+    >>> aluminum = Material(
+    >>>     elastic_modulus=71e9, shear_modulus=27e9, density=2810,
+    >>>     axial_strength=460e6, shear_strength=270e6, poissons_ratio=0.33,
+    >>> )
     >>> section = IBeamSection(
     >>>     width=0.05, height=0.05, cap_thickness=2e-3, web_thickness=1e-3, cap_material=aluminum
     >>> )
@@ -659,6 +667,10 @@ class SkinSection(_Section):
     --------
     A D-box, with a skin of 0.5 mm:
 
+    >>> aluminum = Material(
+    >>>     elastic_modulus=71e9, shear_modulus=27e9, density=2810,
+    >>>     axial_strength=460e6, shear_strength=270e6, poissons_ratio=0.33,
+    >>> )
     >>> section = SkinSection(
     >>>     airfoil=asb.Airfoil("naca2412"), chord=1.0, skin_thickness=0.5e-3, material=aluminum,
     >>>     x_over_c_end=0.3,

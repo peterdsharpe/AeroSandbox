@@ -45,8 +45,9 @@ def peak_of_harmonic_oscillation(
     >>>     frequency_hz=3,
     >>>     derivative_order=2
     >>> )
+    35.53...
 
-    This would return (2 * pi * 3) ^ 2 * 0.1, or around 35.5.
+    This is (2 * pi * 3) ^ 2 * 0.1.
 
     So, the peak acceleration on my mass is around 35.5 m/s^2.
     """

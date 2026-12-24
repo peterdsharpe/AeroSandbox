@@ -55,6 +55,7 @@ class Propeller(Propulsor):
 
     If you only know its diameter and pitch:
 
+    >>> import aerosandbox.tools.units as u
     >>> propeller = asb.Propeller.from_diameter_and_pitch(
     ...     diameter=10 * u.inch,
     ...     pitch=5 * u.inch,
