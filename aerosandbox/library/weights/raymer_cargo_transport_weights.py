@@ -146,6 +146,8 @@ def mass_hstab(
         cs.hinge_point <= 0 if cs.trailing_edge else cs.hinge_point >= 1
         for cs in control_surfaces
     )
+    # An all-moving hstab has no separate elevator.
+    elevator_area = 0 if all_moving else hstab.control_surface_area()
 
     return (
         0.0379
@@ -158,7 +160,7 @@ def mass_hstab(
         * (aircraft_y_radius_of_gyration / u.foot) ** 0.704
         * np.cosd(hstab.mean_sweep_angle()) ** -1
         * hstab.aspect_ratio() ** 0.166
-        * (1 + hstab.control_surface_area() / area) ** 0.1
+        * (1 + elevator_area / area) ** 0.1
         * (advanced_composites["tails"] if use_advanced_composites else 1)
     ) * u.lbm
 

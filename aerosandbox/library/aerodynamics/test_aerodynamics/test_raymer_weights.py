@@ -605,20 +605,19 @@ def test_cargo_transport_systems():
 
 
 def test_cargo_transport_all_moving_hstab():
-    """Raymer Eq. 15.26: K_uht is 1.143 for an all-moving horizontal tail, and 1 for all others."""
+    """
+    Raymer Eq. 15.26: K_uht is 1.143 for an all-moving horizontal tail, and 1 for all others. The
+    last factor is for the area of the elevator, which an all-moving tail does not have.
+    """
 
     def mass(*control_surfaces):
         hstab = make_wing(350, 6, control_surfaces)
-        mass = raymer_ct.mass_hstab(hstab, 68e3, 3.75, 17, 2)
-        return mass / (1 + hstab.control_surface_area() / hstab.area()) ** 0.1
+        return raymer_ct.mass_hstab(hstab, 68e3, 3.75, 17, 2)
 
-    plain = mass()
-    assert mass(asb.ControlSurface("elevator", hinge_point=0.75)) == pytest.approx(
-        plain
-    )
-    assert mass(asb.ControlSurface("stabilator", hinge_point=0)) == pytest.approx(
-        1.143 * plain
-    )
+    elevator = asb.ControlSurface("elevator", hinge_point=0.75)
+    stabilator = asb.ControlSurface("stabilator", hinge_point=0)
+    assert mass(elevator) == pytest.approx(1.25**0.1 * mass())
+    assert mass(stabilator) == pytest.approx(1.143 * mass())
 
 
 if __name__ == "__main__":
