@@ -243,6 +243,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - Drawings and CAD exports that need a package that is not installed now tell you to run `pip install "aerosandbox[full]"`.
 - New `asb.find_airfoils(CL=[0.9, 0.3], Re=[100e3, 200e3])`: a table of the airfoils in the database that have the least drag at the lift coefficients and Reynolds numbers that you want, within limits on the thickness, the moment coefficient, and NeuralFoil's confidence. `asb.airfoil_names()` lists all 2,174 airfoils.
 - New `asb.UniformFluid`: any fluid, given by its density, viscosity, speed of sound and pressure, for use wherever an `Atmosphere` is. With it, you can analyze hydrofoils in water, airplanes on Mars, and models in a wind tunnel. Its docs show how to check for cavitation.
+- New `aerosandbox.structures.CantileverBeam`: a spar that bends up and down, bends fore and aft, and twists, under distributed loads, point loads (such as engines and batteries), and its own weight at a load factor. All inputs can be optimization variables, and it adds no unknowns to the problem.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
