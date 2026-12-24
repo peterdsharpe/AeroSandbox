@@ -172,12 +172,15 @@ class Wing(AeroSandboxObject):
         Parameters
         ----------
         displacements : Sequence[ArrayLike]
-            How far the points on the axis move, as [x, y, z] in geometry axes [m]. So the third is
-            the heave, and the first bends the wing aft. Each is a single value, or an array with one
-            value for each cross-section.
+            How far the points on the axis move, as a list of the [x, y, z] components in geometry axes
+            [m]. So the third is the heave, and the first bends the wing aft. Each is a single value, or
+            an array with one value for each cross-section. (For an array of points, with one row for
+            each cross-section, pass its transpose.)
         twist : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
-            value, or an array with one value for each cross-section.
+            value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
+            wing about an axis from the first to the last cross-section. So on a wing that runs to the
+            left, positive is nose-down.
         axis_x_over_c : float
             Where along the chord the axis is, as a fraction of the chord.
 

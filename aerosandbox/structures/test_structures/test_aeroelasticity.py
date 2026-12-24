@@ -179,7 +179,8 @@ def test_flutter_of_goland_wing():
     Table 2). In 2D, it diverges at sqrt((pi / 2 L)^2 GJ / (e c a) * 2 / rho) = 252 m/s.
     """
     semispan, chord, axis = 6.096, 1.8288, 0.33
-    analysis = asb.AeroelasticAnalysis(
+    analyze = functools.partial(
+        asb.AeroelasticAnalysis,
         airplane=asb.Airplane(wings=[make_wing(semispan, chord, x_over_c=axis)]),
         op_point=asb.OperatingPoint(velocity=100),
         EI=9.77e6,
@@ -190,7 +191,7 @@ def test_flutter_of_goland_wing():
         pitch_inertia_per_length=8.64 - 35.71 * (0.1 * chord) ** 2,
         chordwise_resolution=4,
     )
-    get_eigenvalues, _ = analysis._make_flutter_model()
+    get_eigenvalues, _ = analyze()._make_flutter_model()
 
     def get_least_stable(velocity):
         eigenvalues = get_eigenvalues(velocity, is_2D=True)
@@ -213,7 +214,16 @@ def test_flutter_of_goland_wing():
     assert not diverges(0.99 * V_D)
     assert diverges(1.01 * V_D)
 
-    assert analysis.get_flutter_speed() == pytest.approx(164.5, rel=0.06)
+    # In 3D, our result is 8% low, on the safe side. The number of strips hardly matters.
+    speeds = [analyze(spanwise_resolution=n).get_flutter_speed() for n in (4, 8, 16)]
+    assert speeds[-1] == pytest.approx(0.92 * 164.5, rel=0.01)
+    assert speeds == pytest.approx([speeds[-1]] * 3, rel=0.04)
+
+    # A small inertia in pitch raises it, but not without limit
+    speeds = [
+        analyze(pitch_inertia_per_length=x).get_flutter_speed() for x in (1e-2, 1e-4)
+    ]
+    assert speeds[0] == pytest.approx(speeds[1], rel=1e-2)
 
 
 def test_flutter_of_pazy_wing():
@@ -238,13 +248,46 @@ def test_flutter_of_pazy_wing():
     )
     _, frequencies = analysis._make_flutter_model()
     assert frequencies[:3] / (2 * np.pi) == pytest.approx([4.67, 30.7, 43.4], rel=0.04)
-    assert analysis.get_flutter_speed() == pytest.approx(65, rel=0.10)
+    assert analysis.get_flutter_speed() == pytest.approx(65, rel=0.03)
+
+
+def test_fast_vibrations_do_not_grow():
+    """
+    Regression test: the apparent mass and the first part of the lift must balance, or else modes of
+    high frequency gain energy at any airspeed. This wing seemed to flutter at 2.3 m/s, not at 41 m/s.
+    """
+    semispan, chord, taper, axis = 5.882, 1.677, 0.708, 0.331
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[y * np.tand(4) - axis * c, y, 0],
+                chord=c,
+                airfoil=symmetric_airfoil,
+            )
+            for y, c in [(0, chord), (semispan, taper * chord)]
+        ],
+    )
+    for n in (8, 16):
+        speed = asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=2.851e5,
+            GJ=1.787e4,
+            axis_x_over_c=axis,
+            mass_per_length=25.55,
+            mass_x_over_c=0.363,
+            pitch_inertia_per_length=2.171,
+            spanwise_resolution=n,
+            chordwise_resolution=2,
+        ).get_flutter_speed()
+        assert speed == pytest.approx(41, rel=0.03)
 
 
 def test_flutter_needs_masses():
     """
-    Without a mass, there is an error. A mass far forward prevents flutter, which is why wings carry
-    balance weights.
+    Without a mass, its location along the chord, or an inertia, there is an error. A mass far forward
+    prevents flutter, which is why wings carry balance weights.
     """
     analyze = functools.partial(
         asb.AeroelasticAnalysis,
@@ -255,8 +298,14 @@ def test_flutter_needs_masses():
         axis_x_over_c=0.4,
         chordwise_resolution=2,
     )
-    with pytest.raises(ValueError, match="needs a mass"):
-        analyze().get_flutter_speed()
+    for kwargs in [
+        dict(mass_x_over_c=0.45),
+        dict(mass_x_over_c=0.45, mass_per_length=10, pitch_inertia_per_length=0),
+    ]:
+        with pytest.raises(ValueError, match="needs a mass"):
+            analyze(**kwargs).get_flutter_speed()
+    with pytest.raises(ValueError, match="give `mass_x_over_c`"):
+        analyze(mass_per_length=10).get_flutter_speed()
 
     aft = analyze(mass_per_length=10, mass_x_over_c=0.5).get_flutter_speed()
     middle = analyze(mass_per_length=10, mass_x_over_c=0.4).get_flutter_speed()

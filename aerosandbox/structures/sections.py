@@ -5,7 +5,6 @@ from aerosandbox.common import AeroSandboxObject
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.structures.buckling import (
-    plate_buckling_critical_load,
     thin_walled_tube_crippling_buckling_critical_load,
 )
 
@@ -61,25 +60,60 @@ class Material(AeroSandboxObject):
         """The product of the two Poisson's ratios. Their ratio is that of the two moduli."""
         return self.poissons_ratio**2 * self.transverse_modulus / self.elastic_modulus
 
-    @property
-    def _plate_buckling_modulus(self) -> float:
+    def _get_plate_buckling_stresses(
+        self, width: Vectorizable, thickness: Vectorizable
+    ) -> dict[str, Vectorizable]:
         """
-        The modulus of the isotropic plate, with the same Poisson's ratio, that buckles at the same load.
+        Get the stresses at which a long plate buckles, with its sides along the span [Pa].
 
-        A long plate with simply supported sides buckles at (Jones, "Mechanics of Composite
-        Materials", 2nd ed., 1999, Section 5.4)
+        The plies are taken to be spread evenly through the thickness. For an isotropic material, these
+        are those of `plate_buckling_critical_load()`.
 
-            N = 2 * pi^2 / width^2 * (sqrt(D11 * D22) + D12 + 2 * D66)
+        Parameters
+        ----------
+        width : Vectorizable
+            The width of the plate [m].
+        thickness : Vectorizable
+            Its thickness [m].
 
-        where, for plies that are spread evenly through the thickness, D11 = Q11 * t^3 / 12, etc.
-        For an isotropic plate, this is 4 * pi^2 * D / width^2. We use the same modulus for other
-        supports and for shear.
+        Returns
+        -------
+        dict[str, Vectorizable]
+            With both sides simply supported:
+
+            - 'compression' and 'shear' : from Stroud and Agranoff, "Minimum-Mass Design of Filamentary
+              Composite Panels Under Combined Loads", NASA TN D-8257, 1976, Table III, Eqs. 24 to 27.
+            - 'bending' : the largest stress, for bending in the plane of the plate. For an isotropic
+              plate, this is 23.9 / 4 times that in compression (Timoshenko and Gere, "Theory of Elastic
+              Stability", 2nd ed., 1961, Section 9.6). For laminates, we use the same ratio.
+
+            With one side simply supported and the other one free:
+
+            - 'compression_with_free_side' : 12 * D66 / width^2, as a force per width. The plate then
+              twists without bending.
         """
+        # The bending stiffnesses are D11 = Q11 * thickness^3 / 12, etc.
         Q11 = self.elastic_modulus / (1 - self._poissons_ratio_squared)
         Q22 = self.transverse_modulus / (1 - self._poissons_ratio_squared)
         Q12 = self.poissons_ratio * Q22
         Q66 = self.shear_modulus
-        return (np.sqrt(Q11 * Q22) + Q12 + 2 * Q66) / 2 * (1 - self.poissons_ratio**2)
+
+        theta = np.sqrt(Q11 * Q22) / (Q12 + 2 * Q66)
+        shear = np.where(
+            theta > 1,
+            (Q11 * Q22**3) ** 0.25 * (8.125 + 5.045 / theta),
+            np.sqrt(Q22 * (Q12 + 2 * Q66)) * (11.7 + 0.532 * theta + 0.938 * theta**2),
+        )
+        compression = 2 * np.pi**2 * (np.sqrt(Q11 * Q22) + Q12 + 2 * Q66)
+        return {
+            name: coefficient / 12 * (thickness / width) ** 2
+            for name, coefficient in {
+                "compression": compression,
+                "bending": 23.9 / 4 * compression,
+                "shear": 4 * shear,
+                "compression_with_free_side": 12 * Q66,
+            }.items()
+        }
 
     @property
     def _shell_buckling_modulus(self) -> float:
@@ -323,28 +357,38 @@ class TubeSection(_Section):
             bending_moment, shear, torque, chordwise_bending_moment
         )
         material = self.material
-        modulus = material._shell_buckling_modulus
+        radius = self.diameter / 2
+        # The thinner the wall, the earlier real tubes buckle. For thin walls, the lower bound on test
+        # data in NASA SP-8007, "Buckling of Thin-Walled Circular Cylinders", 1968, Eqs. 4 and 5, is
+        # below the recommended value of the function.
+        thin_wall_factor = 1 - 0.901 * (
+            1 - np.exp(-np.sqrt(radius / self.wall_thickness) / 16)
+        )
         axial_buckling_stress = (
             thin_walled_tube_crippling_buckling_critical_load(
-                elastic_modulus=modulus,
+                elastic_modulus=material._shell_buckling_modulus,
                 wall_thickness=self.wall_thickness,
-                radius=self.diameter / 2,
+                radius=radius,
             )
             / self.area
+            * np.fmin(1, 0.605 / 0.3 * thin_wall_factor)
         )
-        # Torsion of a long tube: Timoshenko and Gere, "Theory of Elastic Stability", 2nd ed.,
-        # 1961, Section 11.11. Shorter tubes hold more.
+        # Torsion of a long tube: NASA SP-8007, Eqs. 27 and 28. Shorter tubes hold more. The tube
+        # becomes oval, which bends its wall around the tube, and stretches it a bit along the tube. So
+        # in a laminate, both moduli matter, but the transverse one matters most: minimizing Donnell's
+        # equation for long waves gives these exponents.
         shear_buckling_stress = (
-            modulus
+            0.67
+            * (material.elastic_modulus * material.transverse_modulus**3) ** 0.25
             / (3 * np.sqrt(2) * (1 - material._poissons_ratio_squared) ** 0.75)
-            * (2 * self.wall_thickness / self.diameter) ** 1.5
+            * (self.wall_thickness / radius) ** 1.5
         )
         return {
             "axial_strength": stresses["axial"] / material.axial_strength,
             "shear_strength": stresses["shear"] / material.shear_strength,
-            # The interaction is that of axial compression and torsion in NASA SP-8007 (1968)
+            # The interaction is linear, as for axial compression and torsion in NASA SP-8007, Eq. 32
             "buckling": stresses["axial"] / axial_buckling_stress
-            + (stresses["shear"] / shear_buckling_stress) ** 2,
+            + stresses["shear"] / shear_buckling_stress,
         }
 
 
@@ -423,6 +467,19 @@ class _CapsAndWebsSection(_Section):
         """Get the shear stress in the caps and in the webs [Pa]."""
         raise NotImplementedError
 
+    def _get_web_strains(self, bending_moment, chordwise_bending_moment):
+        """
+        Get the largest strains along the webs: from up-and-down bending, which bends each web in its
+        own plane, and from fore-and-aft bending, which compresses the whole of one web of a box.
+        """
+        web_height = self.height - 2 * self.cap_thickness
+        return (
+            np.abs(bending_moment) / self.EI * web_height / 2,
+            np.abs(chordwise_bending_moment) / self.EI_chordwise * self.width / 2
+            if self._n_webs == 2
+            else 0,
+        )
+
     def get_stresses(
         self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
     ):
@@ -448,10 +505,7 @@ class _CapsAndWebsSection(_Section):
         return {
             "cap_axial": E_cap * (curvature * self.height / 2 + chordwise_strain),
             "web_axial": E_web
-            * (
-                curvature * web_height / 2
-                + (chordwise_strain if self._n_webs == 2 else 0)
-            ),
+            * sum(self._get_web_strains(bending_moment, chordwise_bending_moment)),
             "cap_shear": cap_shear,
             "web_shear": web_shear
             + np.abs(shear) * EQ / (self.EI * self._n_webs * self.web_thickness),
@@ -464,33 +518,35 @@ class _CapsAndWebsSection(_Section):
             bending_moment, shear, torque, chordwise_bending_moment
         )
 
-        # A cap of a box is supported by a web at both sides. Each half of that of an I-beam only at one
-        cap_width, supports = (
-            (self.width, "pin-pin")
-            if self._n_webs == 2
-            else (self.width / 2, "pin-free")
-        )
-        cap_buckling_stress = plate_buckling_critical_load(
-            length=np.inf,
-            width=cap_width,
-            wall_thickness=self.cap_thickness,
-            elastic_modulus=self.cap_material._plate_buckling_modulus,
-            poissons_ratio=self.cap_material.poissons_ratio,
-            side_boundary_condition_type=supports,
-        ) / (cap_width * self.cap_thickness)
+        ### Buckling. The stresses combine as in Eqs. 23 and 28 of NASA TN D-8257; see `Material`.
+        if self._n_webs == 2:  # The webs support the caps at both sides
+            critical = self.cap_material._get_plate_buckling_stresses(
+                width=self.width, thickness=self.cap_thickness
+            )
+            cap_buckling = (
+                stresses["cap_axial"] / critical["compression"]
+                + (stresses["cap_shear"] / critical["shear"]) ** 2
+            )
+        else:  # The web supports each half of a cap at one side
+            critical = self.cap_material._get_plate_buckling_stresses(
+                width=self.width / 2, thickness=self.cap_thickness
+            )
+            cap_buckling = (
+                stresses["cap_axial"] / critical["compression_with_free_side"]
+            )
 
-        # For the webs, the coefficients of long plates with simply supported sides are 4 in
-        # compression, 5.35 in shear, and 23.9 in bending (Timoshenko and Gere, "Theory of Elastic
-        # Stability", 2nd ed., 1961, Sections 9.2, 9.6 and 9.7).
-        web_height = self.height - 2 * self.cap_thickness
-        web_buckling_stress = plate_buckling_critical_load(
-            length=np.inf,
-            width=web_height,
-            wall_thickness=self.web_thickness,
-            elastic_modulus=self.web_material._plate_buckling_modulus,
-            poissons_ratio=self.web_material.poissons_ratio,
-            side_boundary_condition_type="pin-pin",
-        ) / (web_height * self.web_thickness)
+        E_web = self.web_material.elastic_modulus
+        critical = self.web_material._get_plate_buckling_stresses(
+            width=self.height - 2 * self.cap_thickness, thickness=self.web_thickness
+        )
+        bending_strain, compression_strain = self._get_web_strains(
+            bending_moment, chordwise_bending_moment
+        )
+        web_buckling = (
+            E_web * compression_strain / critical["compression"]
+            + (E_web * bending_strain / critical["bending"]) ** 2
+            + (stresses["web_shear"] / critical["shear"]) ** 2
+        )
 
         return {
             "cap_axial_strength": stresses["cap_axial"]
@@ -501,10 +557,8 @@ class _CapsAndWebsSection(_Section):
             / self.cap_material.shear_strength,
             "web_shear_strength": stresses["web_shear"]
             / self.web_material.shear_strength,
-            "cap_buckling": stresses["cap_axial"] / cap_buckling_stress,
-            "web_buckling": (stresses["web_shear"] / (web_buckling_stress * 5.35 / 4))
-            ** 2
-            + (stresses["web_axial"] / (web_buckling_stress * 23.9 / 4)) ** 2,
+            "cap_buckling": cap_buckling,
+            "web_buckling": web_buckling,
         }
 
 
@@ -643,7 +697,7 @@ class SkinSection(_Section):
         panel_width : Vectorizable | None
             The distance between the lines that hold the skin, such as stringers, for buckling [m].
             By default, the whole length of the cell along the chord. The curvature of the skin is
-            ignored, which is on the safe side.
+            ignored, which is on the safe side. The webs are not checked for buckling.
         """
         if not 0 <= x_over_c_start < x_over_c_end <= 1:
             raise ValueError(
@@ -746,19 +800,13 @@ class SkinSection(_Section):
         stresses = self.get_stresses(
             bending_moment, shear, torque, chordwise_bending_moment
         )
-        buckling_stress = plate_buckling_critical_load(
-            length=np.inf,
-            width=self.panel_width,
-            wall_thickness=self.skin_thickness,
-            elastic_modulus=self.material._plate_buckling_modulus,
-            poissons_ratio=self.material.poissons_ratio,
-            side_boundary_condition_type="pin-pin",
-        ) / (self.panel_width * self.skin_thickness)
+        critical = self.material._get_plate_buckling_stresses(
+            width=self.panel_width, thickness=self.skin_thickness
+        )
         return {
             "axial_strength": stresses["axial"] / self.material.axial_strength,
             "shear_strength": stresses["shear"] / self.material.shear_strength,
-            # Compression and shear together: Rc + Rs^2 = 1 (NACA TN 3781). In shear, the
-            # coefficient of a long plate is 5.35 instead of 4.
-            "buckling": stresses["axial"] / buckling_stress
-            + (stresses["shear"] / (buckling_stress * 5.35 / 4)) ** 2,
+            # As for compression and shear together in NASA TN D-8257, Eq. 28
+            "buckling": stresses["axial"] / critical["compression"]
+            + (stresses["shear"] / critical["shear"]) ** 2,
         }

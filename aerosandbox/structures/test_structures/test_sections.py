@@ -11,6 +11,7 @@ from aerosandbox.structures import (
     TubeSection,
     laminate,
 )
+from aerosandbox.structures.buckling import plate_buckling_critical_load
 
 aluminum = Material(
     elastic_modulus=71e9,
@@ -130,31 +131,125 @@ def test_laminate():
         laminate(0.7, 0.5, allowable_strain=0.004)
 
 
-def test_buckling_of_isotropic_material():
-    """For an isotropic material, the buckling stresses are those of the classical formulas."""
-    material = Material(
-        elastic_modulus=70e9,
-        shear_modulus=70e9 / 2 / 1.3,
-        density=2700,
-        axial_strength=1e9,
-        shear_strength=1e9,
-        poissons_ratio=0.3,
-    )
-    assert material._plate_buckling_modulus == pytest.approx(70e9)
-    assert material._shell_buckling_modulus == pytest.approx(70e9)
+isotropic = Material(
+    elastic_modulus=70e9,
+    shear_modulus=70e9 / 2 / 1.3,
+    density=2700,
+    axial_strength=1e9,
+    shear_strength=1e9,
+    poissons_ratio=0.3,
+)
 
-    # Caps of a box: sigma = 4 pi^2 E / (12 (1 - nu^2)) (t / b)^2
-    box = BoxSection(0.1, 0.05, 1e-3, 1e-3, material)
-    critical_stress = 4 * np.pi**2 * 70e9 / (12 * 0.91) * (1e-3 / 0.1) ** 2
-    moment = critical_stress * box.EI / 70e9 / 0.025
+
+def compute_buckling_stress_by_ritz(material, thickness, width, load):
+    """
+    Compute the stress at which a long plate with simply supported sides buckles, by the Ritz method.
+
+    The shape is the real part of exp(i k x) * sum(c_m * sin(m pi y / width)), with the best k.
+    """
+    nu_squared = material._poissons_ratio_squared
+    D11, D22 = [
+        E * thickness**3 / 12 / (1 - nu_squared)
+        for E in (material.elastic_modulus, material.transverse_modulus)
+    ]
+    D3 = material.poissons_ratio * D22 + 2 * material.shear_modulus * thickness**3 / 12
+    m = np.arange(1, 13) * np.pi / width
+    y = (np.arange(400) + 0.5) / 400 * width
+    sines, cosines = np.sin(np.outer(y, m)), np.cos(np.outer(y, m)) * m
+
+    def get_critical_stress(k):
+        stiffness = np.diag(D11 * k**4 + 2 * D3 * k**2 * m**2 + D22 * m**4) / 2
+        if load == "shear":
+            product = sines.T @ cosines / 400
+            work = 1j * k * (product - product.T)
+        else:  # Bending: the stress varies from 1 to -1 across the width
+            work = k**2 * (sines * (1 - 2 * y / width)[:, None]).T @ sines / 400
+        return 1 / np.max(np.linalg.eigvals(np.linalg.solve(stiffness, work)).real)
+
+    return (
+        min(get_critical_stress(k) for k in np.geomspace(1, 12, 120) / width)
+        / thickness
+    )
+
+
+@pytest.mark.parametrize("fractions", [None, (0, 1), (0.6, 0.4), (0.8, 0.2), (1, 0)])
+def test_plate_buckling(fractions):
+    """
+    Compare the buckling stresses of long plates, isotropic or laminates, with a Ritz solution, and for
+    an isotropic one also with `plate_buckling_critical_load()`.
+    """
+    material = (
+        isotropic if fractions is None else laminate(*fractions, allowable_strain=0.004)
+    )
+    t, width = 1e-3, 0.05
+    stresses = material._get_plate_buckling_stresses(width=width, thickness=t)
+    for load, tolerance in [("shear", 0.015), ("bending", 0.06)]:
+        ritz = compute_buckling_stress_by_ritz(material, t, width, load)
+        assert stresses[load] == pytest.approx(ritz, rel=tolerance)
+
+    if fractions is None:
+        for key, sides in [
+            ("compression", "pin-pin"),
+            ("compression_with_free_side", "pin-free"),
+        ]:
+            load = plate_buckling_critical_load(
+                1.0, width, t, 70e9, 0.3, side_boundary_condition_type=sides
+            )
+            assert stresses[key] == pytest.approx(load / (width * t), rel=3e-3)
+
+
+def test_buckling_of_sections():
+    """
+    Under the moment that brings a wall to its buckling stress, the index is 1. All walls are isotropic,
+    with sigma = 4 pi^2 E / (12 (1 - nu^2)) (t / b)^2 in compression, and 5.35 instead of 4 in shear.
+    """
+    b, h, t = 0.1, 0.05, 1e-3
+    box = BoxSection(b, h, t, t, isotropic)
+    unit_stress = np.pi**2 * 70e9 / (12 * 0.91) * t**2
+
+    # Bending up buckles a cap
+    moment = 4 * unit_stress / b**2 * box.EI / 70e9 / (h / 2)
     indices = box.get_failure_indices(bending_moment=moment)
     assert indices["cap_buckling"] == pytest.approx(1)
 
-    # A tube: sigma = 0.3 E t / r
-    tube = TubeSection(0.1, 1e-3, material)
-    moment = 0.3 * 70e9 * 1e-3 / 0.05 * tube.EI / 70e9 / 0.0505
-    indices = tube.get_failure_indices(bending_moment=moment)
-    assert indices["buckling"] == pytest.approx(1)
+    # Bending aft compresses a whole web
+    moment = 4 * unit_stress / (h - 2 * t) ** 2 * box.EI_chordwise / 70e9 / (b / 2)
+    indices = box.get_failure_indices(chordwise_bending_moment=moment)
+    assert indices["web_buckling"] == pytest.approx(1)
+
+    # A torque shears the caps, which are wider than the webs
+    shear_stress = 5.35 * unit_stress / b**2
+    torque = shear_stress * 2 * t * (b - t) * (h - t)
+    indices = box.get_failure_indices(torque=torque)
+    assert indices["cap_buckling"] == pytest.approx(1, rel=0.01)
+
+    # A vertical force shears the web of an I-beam
+    beam = IBeamSection(b, h, t, t, isotropic)
+    force = 5.35 * unit_stress / (h - 2 * t) ** 2
+    force /= beam.get_stresses(shear=1)["web_shear"]
+    indices = beam.get_failure_indices(shear=force)
+    assert indices["web_buckling"] == pytest.approx(1, rel=0.01)
+
+
+def test_buckling_of_tubes():
+    """
+    For thick walls, the axial buckling stress is Raymer's 0.3 E t / r. For thin ones, it is the lower
+    bound on test data in NASA SP-8007, Eqs. 4 and 5: 0.6 * gamma * E * t / r. In torsion, Eqs. 27 and 28 give
+    0.67 * E / (3 sqrt(2) (1 - nu^2)^0.75) * (t / r)^1.5.
+    """
+    for r_over_t, gamma_term in [(50, 0.3), (1000, 0.605 * 0.224)]:
+        r = 0.05
+        t = r / r_over_t
+        tube = TubeSection(2 * r, t, isotropic)
+        stress = gamma_term * 70e9 / r_over_t
+        moment = stress / tube.get_stresses(bending_moment=1)["axial"]
+        indices = tube.get_failure_indices(bending_moment=moment)
+        assert indices["buckling"] == pytest.approx(1, rel=5e-3)
+
+        stress = 0.67 * 70e9 / (3 * np.sqrt(2) * 0.91**0.75) * r_over_t**-1.5
+        torque = stress / tube.get_stresses(torque=1)["shear"]
+        indices = tube.get_failure_indices(torque=torque)
+        assert indices["buckling"] == pytest.approx(1, rel=1e-3)
 
 
 def test_size_spar_in_optimization():

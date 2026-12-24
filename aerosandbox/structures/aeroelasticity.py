@@ -131,6 +131,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     - Both halves of a symmetric wing deform like its right half. So don't use this for the effect of
       ailerons, sideslip or roll.
     - Only one wing is flexible.
+    - "Up" is the upper side of the airfoils, and "nose-up" is about an axis from the root to the tip.
+      So for a wing that is not symmetric and runs from its root to the left, the signs flip.
     - The lift has no stall. See `VortexLatticeMethod.get_spanwise_loads(include_stall_margin=True)`.
 
     Examples
@@ -148,6 +150,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     >>>     GJ=spar.GJ,
     >>>     axis_x_over_c=0.3,
     >>>     mass_per_length=spar.mass_per_length + 0.5,
+    >>>     mass_x_over_c=0.4,
     >>> )
     >>> aero = analysis.run()
     >>> aero["CL"], aero["CD"], aero["heave"][-1], aero["twist"][-1], aero["bending_moment"][0]
@@ -216,7 +219,8 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             The mass of the wing per meter of its length [kg/m]. Its weight relieves the lift.
         mass_x_over_c : Scalar | None
             Where along the chord the center of this mass is, as a fraction of the chord [-]. By
-            default, on the elastic axis. For flutter, this matters most: farther aft is worse.
+            default, `run()` takes it to be on the elastic axis. `get_flutter_speed()` needs the real
+            value, often 0.4 to 0.45, since this matters most for flutter: farther aft is worse.
         pitch_inertia_per_length : ArrayLike | None
             The moment of inertia of this mass in pitch, about its own center, per meter of length
             [kg m]. Only used for flutter. By default, that of a mass that is spread evenly along the
@@ -262,7 +266,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.axis_x_over_c = axis_x_over_c
         self.EI_chordwise = EI_chordwise
         self.mass_per_length = mass_per_length
-        self.mass_x_over_c = axis_x_over_c if mass_x_over_c is None else mass_x_over_c
+        self.mass_x_over_c = mass_x_over_c
         self.pitch_inertia_per_length = pitch_inertia_per_length
         self.point_masses = point_masses
         self.load_factor = load_factor
@@ -350,7 +354,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             else at_elements(self.pitch_inertia_per_length, "pitch_inertia_per_length")
         )
         span_directions = [(a[1] + b[1]) / 2 for a, b in zip(frames[:-1], frames[1:])]
-        mass_offset = self.mass_x_over_c - self.axis_x_over_c
+        mass_offset = (
+            0 if self.mass_x_over_c is None else self.mass_x_over_c - self.axis_x_over_c
+        )
         masses = [
             _Mass(
                 mass=np.array(lengths) * mass_per_length,
@@ -806,10 +812,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         - Motions of the whole airplane, and flutter of control surfaces and tails.
         - Transonic flow.
 
-        For the Goland wing, a common benchmark, this is 5% below published results with 3D
-        aerodynamics, and for the Pazy wing, 7 to 9% above those of the code SHARPy. Swept wings have not been
-        compared with anything. So keep a large margin, and check a real airplane with other tools and
-        with tests.
+        For the Goland wing, a common benchmark, this is 8% below published results with 3D
+        aerodynamics, and for the Pazy wing, within 2% of those of the code SHARPy. Swept wings have not
+        been compared with published results. So keep a large margin, and check a real airplane with
+        other tools and with tests.
 
         Like `get_divergence_speed()`, this holds for the air at the altitude of `op_point`, and does not
         depend on its velocity. It does not work with optimization variables.
@@ -821,6 +827,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             0.95.
         """
         self._check_that_inputs_are_numeric()
+        if self.mass_x_over_c is None:
+            raise ValueError(
+                "To find the flutter speed, give `mass_x_over_c`: where along the chord the center of "
+                "the wing's mass is. Flutter depends on it more than on anything else."
+            )
         get_eigenvalues, frequencies = self._make_flutter_model()
 
         def flutters(velocity):
@@ -832,10 +843,16 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         ### Raise the speed in small steps, and then bisect
         limit = 0.95 * self.op_point.atmosphere.speed_of_sound()
         semichord = np.mean(self._beam.chords) / 2
-        start = min(0.3 * frequencies[0] * semichord, limit)
+        start = min(0.3 * frequencies[0] * semichord, 0.1 * limit)
+        if flutters(start):
+            raise RuntimeError(
+                f"The wing seems to flutter even at {start:.3g} m/s, the lowest airspeed tried. This is "
+                "probably an error of the model. Check the masses and stiffnesses, and try another "
+                "`spanwise_resolution`."
+            )
         speeds = np.geomspace(start, limit, 2 + int(np.log(limit / start) / 0.04))
         upper = next((speed for speed in speeds if flutters(speed)), np.inf)
-        if upper in (start, np.inf):
+        if upper == np.inf:
             return upper
         lower = speeds[np.argmax(speeds == upper) - 1]
         while upper - lower > 1e-4 * upper:
@@ -850,9 +867,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         The motion is a sum of the wing's natural modes in vacuum. The air loads on each strip are those
         of a thin airfoil that heaves and pitches (Theodorsen, "General Theory of Aerodynamic
         Instability and the Mechanism of Flutter", NACA Report 496, 1935). In the part that depends on the
-        wake, the lift of the vortex lattice replaces that of the airfoil. It builds up as in R. T.
-        Jones's approximations ("The Unsteady Lift of a Wing of Finite Aspect Ratio", NACA Report 681,
-        1940), which take up to four states for each strip.
+        wake, the lift goes from half of that of the airfoil to that of the vortex lattice. It builds up as
+        in R. T. Jones's approximations ("The Unsteady Lift of a Wing of Finite Aspect Ratio", NACA Report
+        681, 1940), which take up to four states for each strip.
 
         Returns
         -------
@@ -894,11 +911,14 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         # With the inverse of the stiffness, the lowest modes are the largest eigenvalues
         scale = np.sqrt(flexibilities)
         eigenvalues, modes = linalg.eigh(scale[:, None] * mass_matrix * scale)
-        n_modes = min(10, 2 * n)
-        eigenvalues, modes = eigenvalues[::-1][:n_modes], modes[:, ::-1][:, :n_modes]
-        if not eigenvalues[-1] > 1e-12 * eigenvalues[0]:
+        # Keep all but those that have no mass, except for rounding errors
+        is_kept = eigenvalues > 1e-12 * eigenvalues[-1]
+        eigenvalues, modes = eigenvalues[is_kept][::-1], modes[:, is_kept][:, ::-1]
+        n_modes = len(eigenvalues)
+        if n_modes <= n:
             raise ValueError(
-                "To find the flutter speed, the wing needs a mass: give its `mass_per_length`."
+                "To find the flutter speed, the wing needs a mass, and a moment of inertia in pitch: give "
+                "its `mass_per_length`, and a `pitch_inertia_per_length` [kg m] above zero."
             )
         modes = (
             scale[:, None] * modes / np.sqrt(eigenvalues)
@@ -920,26 +940,25 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         )  # Of the elastic axis, from midchord, in semichords
         widths = np.array([np.linalg.norm(vector[1:]) for vector in beam.vectors])
         widths = widths[:, None]
+        # On a swept wing, only the flow perpendicular to its axis counts for the 2D airfoil theory
+        cos_sweeps = widths / np.linalg.norm(beam.vectors, axis=1)[:, None]
         points = np.array(beam.points)
         middles = (points[:-1] + points[1:]) / 2
 
         def get_lag(is_2D):
             """
-            Get the build-up of the lift after a sudden change of the flow, as two arrays, A and B:
-            1 - sum(A * exp(-B * s)), after the wing has moved by s semichords. It starts at half of the
-            lift of an airfoil, so on wings of low aspect ratio at a larger part of their own lift. Jones
-            gives it for the aspect ratios of 3, 6, and infinity. In between, use the inverse of the
+            Get how the lift goes from its first to its final value after a sudden change of the flow, as
+            two arrays, A and B: 1 - sum(A * exp(-B * s)), after the wing has moved by s semichords. Jones
+            gives this for the aspect ratios of 3, 6, and infinity. In between, use the inverse of the
             aspect ratio, as in the formulas for the lift slope.
             """
             slenderness = 0 if is_2D else 1 / beam.wings[self.wing].aspect_ratio()
             weight_3 = np.clip(6 * slenderness - 1, 0, 1)
             weight_6 = np.clip(6 * slenderness, 0, 1) - weight_3
             weight_2D = 1 - weight_3 - weight_6
-            return (
-                [weight_3 * 0.283, weight_6 * 0.361]
-                + [weight_2D * 0.165, weight_2D * 0.335],
-                [0.540, 0.381, 0.0455, 0.300],
-            )
+            A = [weight_3, weight_6, weight_2D * 0.165 / 0.5, weight_2D * 0.335 / 0.5]
+            B = [0.540, 0.381, 0.0455, 0.300]
+            return zip(*[(A_i, B_i) for A_i, B_i in zip(A, B) if A_i > 0])
 
         def get_lift_and_moment(mach, is_2D):
             """
@@ -947,7 +966,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             angle of attack of each strip (columns) and Pa of dynamic pressure.
             """
             if is_2D:
-                lift = np.diag((2 * np.pi * 2 * b * widths)[:, 0])
+                lift = np.diag((2 * np.pi * cos_sweeps * 2 * b * widths)[:, 0])
                 return lift, b * (0.5 + a) * lift
             vlm, strengths = self._compute_strengths(mach)
             panels = np.arange(n * self.chordwise_resolution)
@@ -970,12 +989,21 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
 
         def get_eigenvalues(velocity, is_2D=False):
-            lift, moment = get_lift_and_moment(velocity / speed_of_sound, is_2D)
-            # The generalized force on each mode per unit of flow normal to each strip at 3/4 chord [m/s]
-            circulatory = 0.5 * density * velocity * (heave.T @ lift + pitch.T @ moment)
+            # The generalized force on each mode per unit of flow normal to each strip at 3/4 chord [m/s].
+            # At first, the lift is half of that of an airfoil at any aspect ratio, since there is no wake
+            # yet. This is what balances the apparent mass, so with any other value, fast vibrations
+            # could gain energy at any airspeed.
+            final, first = [
+                0.5 * density * velocity * (heave.T @ lift + pitch.T @ moment)
+                for lift, moment in (
+                    get_lift_and_moment(velocity / speed_of_sound, is_2D),
+                    get_lift_and_moment(0, is_2D=True),
+                )
+            ]
+            first = first / 2
 
             # Apparent mass: loads due to accelerations, and to the pitch rate
-            air_mass = np.pi * density * b**2 * widths
+            air_mass = np.pi * density * b**2 * cos_sweeps * widths
             mass = (
                 np.eye(n_modes)
                 + heave.T @ (air_mass * (heave + b * a * pitch))
@@ -1003,11 +1031,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                         [
                             inverse_mass
                             @ (
-                                (1 - sum(A)) * circulatory @ flow
+                                first @ flow
                                 - np.concatenate([stiffness, damping], axis=1)
                             ),
                             inverse_mass
-                            @ np.tile(circulatory, len(A))
+                            @ np.tile(final - first, len(A))
                             * (np.repeat(A, n) * rates),
                         ],
                         [np.tile(flow, (len(A), 1)), -np.diag(rates)],
