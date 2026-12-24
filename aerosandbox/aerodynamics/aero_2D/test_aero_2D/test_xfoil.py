@@ -195,7 +195,7 @@ def test_floating_point_exception_return_code_raises_descriptive_error(tmp_path)
         airfoil=make_airfoil(),
         xfoil_command=make_fake_xfoil_executable(tmp_path, "exit 136"),
     )
-    with pytest.raises(asb.XFoil.XFoilError, match="floating point"):
+    with pytest.raises(asb.XFoil.XFoilError, match="(?s)floating point.*apt install"):
         xf.alpha(5)
 
 

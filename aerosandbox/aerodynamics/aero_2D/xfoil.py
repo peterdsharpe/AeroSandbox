@@ -22,6 +22,10 @@ class XFoil(ExplicitAnalysis):
     need to specify the path to your XFoil executable using the `xfoil_command` argument of the
     constructor.
 
+    On Debian and Ubuntu, do not use the version from `apt install xfoil`: without its plots, it
+    crashes in every analysis. Build XFoil from its source code instead, from
+    https://web.mit.edu/drela/Public/web/xfoil/.
+
     Examples
     --------
     >>> xf = XFoil(
@@ -387,10 +391,13 @@ class XFoil(ExplicitAnalysis):
             elif return_code in (8, -8, 136):
                 # SIGFPE: raw signal (POSIX) or shell-style 128+8
                 raise self.XFoilError(
-                    "XFoil returned a floating point exception. This is probably because you are trying to start\n"
-                    "your analysis at an operating point where the viscous boundary layer can't be initialized based\n"
-                    "on the computed inviscid flow. (You're probably hitting a Goldstein singularity.) Try starting\n"
-                    "your XFoil run at a less-aggressive (alpha closer to 0, higher Re) operating point."
+                    "XFoil returned a floating point exception. There are two likely causes:\n"
+                    "\t - Your XFoil comes from `apt install xfoil` on Debian or Ubuntu. Without its plots, that version\n"
+                    "\t   crashes in every analysis. Build XFoil from the source code on\n"
+                    "\t   https://web.mit.edu/drela/Public/web/xfoil/, and give its path as `xfoil_command`.\n"
+                    "\t - The viscous boundary layer can't be initialized at your first operating point. (You're probably\n"
+                    "\t   hitting a Goldstein singularity.) Start with one that is less aggressive: alpha closer to 0, or a\n"
+                    "\t   higher Re."
                 )
 
             ### Parse the polar

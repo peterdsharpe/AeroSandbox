@@ -794,7 +794,9 @@ class Airfoil(Polygon):
         Re : Vectorizable
             Reynolds number [dimensionless].
         mach : Vectorizable
-            Mach number [dimensionless].
+            Mach number [dimensionless]. "CL", "CM" and "Cpmin" follow the Prandtl-Glauert rule, softened
+            towards Mach 1, where the exact rule gives infinite values: at Mach 0.5, they are 1.142 times
+            their values at Mach 0 (exact rule: 1.155).
         n_crit : Vectorizable
             Critical amplification factor for boundary-layer transition (e^N method).
         xtr_upper : Vectorizable
