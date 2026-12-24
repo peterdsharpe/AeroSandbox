@@ -1,10 +1,13 @@
 from typing import TYPE_CHECKING, Literal, get_args
 
+import casadi as cas
+import numpy as onp
+
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 
 if TYPE_CHECKING:  # These modules import this library
-    from aerosandbox.geometry import Airfoil, Wing
+    from aerosandbox.geometry import Airfoil, Wing, WingXSec
     from aerosandbox.performance import OperatingPoint
 
 """
@@ -344,28 +347,57 @@ def _lift_of_thin_airfoil(chord_fraction: Vectorizable) -> Vectorizable:
     return 2 * (angle + np.sin(angle))
 
 
+def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
+    """
+    Compute the absolute dihedral angle of the section between two cross-sections [degrees].
+
+    If the geometry has optimization variables, the angle can still be a number, such as for a wing with
+    a fixed dihedral and a variable span. To find out, this tries some values of the variables. If the
+    angle depends on them, the result is NaN.
+    """
+    dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in (1, 2)]
+    angle = np.arctan2d(np.fabs(dz), np.fabs(dy))
+    if not np.is_casadi_type(angle):
+        return angle
+
+    variables = cas.symvar(angle)
+    get_angle = cas.Function("angle", variables, [angle])
+    random = onp.random.default_rng(0)
+    angles = [
+        float(get_angle(*[random.uniform(0.1, 0.9, v.shape) for v in variables]))
+        for _ in range(3)
+    ]
+    return angles[0] if max(angles) - min(angles) < 1e-6 else onp.nan
+
+
 def _flatten(wing: "Wing") -> "Wing":
     """
     Project a wing on the x-y plane, without its winglets and control surfaces.
 
-    Winglets are the sections at the tip that are steeper than 45 degrees. If the dihedral is
-    symbolic, there is no way to tell, so all sections are kept.
+    Winglets are the sections at the tip that are steeper than 45 degrees.
     """
     xsecs = list(wing.xsecs)
-
-    def is_steep(a, b):
-        _, dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in range(3)]
-        return not np.is_casadi_type([dy, dz]) and abs(dz) > abs(dy)
-
-    while len(xsecs) > 1 and is_steep(xsecs[-2], xsecs[-1]):
+    while len(xsecs) > 1:
+        steepness = _get_steepness(xsecs[-2], xsecs[-1])
+        if onp.isnan(steepness):
+            raise ValueError(
+                "The dihedral angle of the wing's last section depends on optimization variables, so there is no way "
+                "to tell if it is a winglet (steeper than 45 degrees). If it is one, leave the winglet out of the "
+                "wing. If not, give the wing without dihedral (z = 0): dihedral only multiplies the lift by the "
+                "cosine of its angle."
+            )
+        if steepness <= 45:
+            break
         xsecs = xsecs[:-1]
 
     ys = [xsec.xyz_le[1] for xsec in xsecs]
-    runs_outboard = np.is_casadi_type(ys) or (ys[0] >= 0 and np.all(np.diff(ys) >= 0))
+    runs_outboard = np.is_casadi_type(ys) or onp.all(
+        onp.diff([0, *ys]) >= -1e-9 * onp.max(onp.abs(ys))  # Allows rounding errors
+    )
     if not (wing.symmetric and len(xsecs) > 1 and runs_outboard):
         raise ValueError(
             "The maximum lift can only be computed for a wing with `symmetric=True`, whose cross-sections run from "
-            "the root to the tip, towards positive y."
+            "the root to the tip, towards positive y, with a dihedral of at most 45 degrees."
         )
 
     flat_wing = wing.copy()
@@ -737,8 +769,8 @@ def high_lift_wing(
 
     All of this is for the wing's projection on the x-y plane, without its winglets: dihedral lowers the
     maximum lift by the cosine of its angle, and winglets add area to `wing.area()`, but no lift.
-    Winglets are the sections at the tip that are steeper than 45 degrees. (If the dihedral is an
-    optimization variable, none are found, so leave them out of the wing.)
+    Winglets are the sections at the tip that are steeper than 45 degrees. Span and sweep can be
+    optimization variables, but the dihedral angle of the last section must be a fixed number.
 
     The effects of flaps and slats are added to this, by the USAF Datcom (Finck, 1978), Sections
     6.1.4.1 and 6.1.4.3, from those on the airfoils (see `high_lift_airfoil()`). For four light
@@ -779,13 +811,17 @@ def high_lift_wing(
         - 'CL_max' : the maximum lift coefficient [-]
         - 'CL_max_clean' : the same without flaps and slats [-]
         - 'delta_CL_max' : the difference [-]
-        - 'delta_CL_0' : the lift coefficient that flaps and slats add at zero angle of attack [-]
+        - 'delta_CL_0' : the lift coefficient that flaps and slats add at zero angle of attack [-].
+          Relative to the lift that they add to the airfoil, this is mostly within 10% of
+          `VortexLatticeMethod`, but up to about 20% too high for inboard flaps on wings with forward
+          sweep, or with an aspect ratio above 10.
         - 'delta_CD' : the profile drag coefficient that flaps add [-]. That of slats is not included,
           and the induced drag changes too.
         - 'delta_CM' : the pitching moment coefficient that they add at zero angle of attack [-], about
-          `wing.aerodynamic_center()`. The point where the added lift acts is within 5% of the mean
-          chord of that in `VortexLatticeMethod` at aspect ratios of 6 to 7 and up to 25 degrees of sweep,
-          and within 12% at an aspect ratio of 2, or at 45 degrees of sweep.
+          `wing.aerodynamic_center()`. Compared with `VortexLatticeMethod`, the added lift
+          acts within about 5% of the mean chord of the right place for inboard flaps on wings with little
+          sweep, but 10 to 25% too far aft for outboard flaps, for full-span flaps on swept wings, and at
+          low aspect ratios. With 45 degrees of sweep, inboard flaps are up to 15% off.
         - 'y_stall' : the y-location where the wing without flaps stalls first [m]
 
     Examples

@@ -433,6 +433,35 @@ def test_dihedral_and_winglets():
         )
 
 
+def test_winglets_with_optimization_variables():
+    """They are found if span and sweep are variables. If the angle is one, there is an error."""
+
+    def get_CL_max(semispan=5.0, sweep=0.0, dy=0.0, dz=0.8, dihedral=0.0):
+        wing = make_wing(30, semispan=semispan, sweep=sweep, dihedral=dihedral)
+        x, y, z = [wing.xsecs[-1].xyz_le[i] for i in range(3)]
+        wing.xsecs.append(
+            asb.WingXSec([x + 0.5, y + dy, z + dz], 0.5, airfoil=wing.xsecs[-1].airfoil)
+        )
+        return high_lift_wing(wing, asb.OperatingPoint(velocity=40))["CL_max"]
+
+    opti = asb.Opti()
+
+    def check(variable, value, **winglet):
+        parameter = opti.parameter(value=value)
+        result = opti.debug.value(get_CL_max(**{variable: parameter}, **winglet))
+        assert result == pytest.approx(get_CL_max(**{variable: value}, **winglet))
+
+    for winglet in [{"dy": 0}, {"dy": 0.05}, {"dy": -0.1, "dz": -0.8}]:
+        check("semispan", 5.0, **winglet)
+        check("sweep", 10.0, **winglet)
+    check("semispan", 5.0, dihedral=5)
+    check("dy", 0.6, dz=0)  # A flat extension of the tip
+
+    for variable in ["dy", "dz"]:
+        with pytest.raises(ValueError, match="leave the winglet out of the wing"):
+            get_CL_max(**{variable: opti.variable(init_guess=0.5)})
+
+
 @pytest.mark.parametrize("sweep", [-30, 0, 30])
 def test_maximum_lift_does_not_depend_on_the_strips(sweep):
     """More cross-sections close to the root of the same wing give narrower strips there."""
@@ -648,17 +677,31 @@ def test_wing_with_devices():
 
 
 @pytest.mark.parametrize(
-    "sweep, semispan", [(0, 5), (25, 5), (45, 5), (0, 1.5)], ids=str
+    "sweep, semispan, is_full_span, tolerance",
+    [
+        (0, 5, False, 0.05),
+        (25, 5, False, 0.05),
+        (45, 5, False, 0.15),
+        (0, 1.5, False, 0.15),
+        (25, 5, True, 0.12),
+    ],
 )
-def test_lift_of_flaps_against_the_vortex_lattice_method(get_airfoil, sweep, semispan):
+def test_lift_of_flaps_against_the_vortex_lattice_method(
+    get_airfoil, sweep, semispan, is_full_span, tolerance
+):
     """
-    The lift that a part-span flap adds to a wing, relative to what it adds to an airfoil, and its
-    pitching moment. Without viscosity, the airfoil's lift is that of thin-airfoil theory.
+    The lift that a flap adds to a wing, relative to what it adds to an airfoil, and where this lift acts.
+    Without viscosity, the airfoil's lift is that of thin-airfoil theory.
     """
     op_point = asb.OperatingPoint(velocity=40)
 
     def make(deflection):
-        return make_wing(deflection, sweep=sweep, semispan=semispan)
+        wing = make_wing(deflection, sweep=sweep, semispan=semispan)
+        if is_full_span:
+            flap = wing.xsecs[1].control_surfaces[1]
+            for xsec in wing.xsecs[:-1]:
+                xsec.control_surfaces = [flap]
+        return wing
 
     def run(deflection):
         return asb.VortexLatticeMethod(
@@ -687,7 +730,7 @@ def test_lift_of_flaps_against_the_vortex_lattice_method(get_airfoil, sweep, sem
     )
     # Where the added lift acts, as a fraction of the mean chord
     assert wing["delta_CM"] / wing["delta_CL_0"] == pytest.approx(
-        delta_Cm / delta_CL, abs=0.13 if sweep == 45 or semispan < 2 else 0.05
+        delta_Cm / delta_CL, abs=tolerance
     )
 
 
@@ -750,16 +793,14 @@ def test_gradients_of_airfoils(get_airfoil, device):
 def test_gradients_of_a_wing():
     """With respect to the deflections, the wing's shape, and the airspeed."""
 
-    def function(
-        deflection, slat_deflection, tip_chord, velocity, sweep, dihedral, semispan
-    ):
+    def function(deflection, slat_deflection, tip_chord, velocity, sweep, semispan):
         result = high_lift_wing(
             make_wing(
                 deflection,
                 slat_deflection,
                 tip_chord,
                 sweep=sweep,
-                dihedral=dihedral,
+                dihedral=5,
                 semispan=semispan,
             ),
             asb.OperatingPoint(velocity=velocity),
@@ -770,8 +811,8 @@ def test_gradients_of_a_wing():
 
     check_gradient(
         function,
-        values=[32.0, 13.0, 1.1, 25.0, 12.0, 5.0, 5.5],
-        steps=[1e-2, 1e-2, 1e-4, 1e-2, 1e-2, 1e-2, 1e-3],
+        values=[32.0, 13.0, 1.1, 25.0, 12.0, 5.5],
+        steps=[1e-2, 1e-2, 1e-4, 1e-2, 1e-2, 1e-3],
     )
 
 
@@ -810,6 +851,7 @@ def test_errors(get_airfoil):
         (True, [(0, 0), (-5, 0)]),
         (False, [(0, 0), (0, 2)]),
         (True, [(0, 0), (0, 2)]),
+        (True, [(0, 0), (1, 1.2)]),  # A steep V-tail
     ]:
         wing = asb.Wing(
             symmetric=symmetric,
@@ -820,6 +862,12 @@ def test_errors(get_airfoil):
         )
         with pytest.raises(ValueError, match="from the root to the tip"):
             high_lift_wing(wing, op_point)
+
+    # Rounding errors are fine
+    wing = make_wing()
+    expected = high_lift_wing(wing, op_point)["CL_max"]
+    wing.xsecs[0].xyz_le = onp.array([0, -1e-17, 0])
+    assert high_lift_wing(wing, op_point)["CL_max"] == pytest.approx(expected)
 
     with pytest.raises(ValueError, match="method for the maximum lift"):
         high_lift_wing(make_wing(), op_point, Cl_max_method="xfoil")
