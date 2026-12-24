@@ -16,20 +16,25 @@ import aerosandbox as asb
 ex, printed = _common.run_example("flying_wing_center_of_gravity.py")
 mm = 1000
 
-# How far a pod moves the neutral point, from AeroBuildup with and without it
-pod = asb.Fuselage(
-    xsecs=[
-        asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
-        for x, r in [(-0.2, 0), (-0.15, 0.04), (0, 0.05), (0.2, 0.04), (0.3, 0)]
-    ]
-)
-x_np_pod, x_np_alone = [
-    asb.AeroBuildup(
-        asb.Airplane(wings=ex.airplane.wings, fuselages=fuselages),
-        asb.OperatingPoint(velocity=ex.velocity, alpha=ex.alpha_trim),
-    ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["x_np"]
-    for fuselages in ([pod], [])
+# The same wing with a pod 0.5 m long and 0.1 m wide
+pod = "[(-0.2, 0), (-0.15, 0.04), (0, 0.05), (0.2, 0.04), (0.3, 0)]"
+ex_pod, _ = _common.run_example("flying_wing_center_of_gravity.py", body=pod)
+
+# The elevons at cruise, with each of the two methods
+elevon_lattice, elevon_buildup = [
+    asb.Trim(
+        airplane=ex.airplane,
+        op_point=asb.OperatingPoint(velocity=ex.velocity),
+        mass_props=asb.MassProperties(mass=ex.mass, x_cg=ex.x_cg),
+        controls=["Elevon"],
+        analysis=analysis,
+    ).deflections["Elevon"]
+    for analysis in (asb.VortexLatticeMethod, asb.AeroBuildup)
 ]
+
+
+def up_or_down(deflection):
+    return f"{abs(deflection):.1f} degrees {'up' if deflection < 0 else 'down'}"
 ```
 
 A flying wing has no tail to make up for a badly placed center of gravity. Put it ahead of the wing's **neutral point**, the point where a change of angle of attack adds lift but no pitching moment, usually by 5 to 10% of the mean chord to start with. For the `{python} f"{ex.span:.1f}"` m radio-controlled wing in @fig-example-flying-wing, with a margin of `{python} f"{ex.static_margin:.0%}"`, that is `{python} f"{mm * ex.x_cg:.0f}"` mm behind the leading edge at the root.
@@ -37,7 +42,7 @@ A flying wing has no tail to make up for a badly placed center of gravity. Put i
 ```{python}
 #| echo: false
 #| label: fig-example-flying-wing
-#| fig-cap: "The right half of the wing, from above. For a wing alone, the neutral point is close to the quarter-chord point of the mean aerodynamic chord."
+#| fig-cap: "The right half of the wing, from above. The neutral point is close to the quarter point of the mean aerodynamic chord."
 from _common import np
 
 wing = ex.airplane.wings[0]
@@ -56,7 +61,8 @@ ax.annotate(
     textcoords="offset points", ha="right", va="center",
 )
 
-inner, outer = wing.xsecs[1], wing.xsecs[2]
+inner = next(xsec for xsec in wing.xsecs if xsec.control_surfaces)
+outer = wing.xsecs[-1]
 hinge = [(s.xyz_le[0] + ex.elevon_hinge * s.chord, s.xyz_le[1]) for s in (inner, outer)]
 edge = [(s.xyz_le[0] + s.chord, s.xyz_le[1]) for s in (outer, inner)]
 ax.add_patch(plt.Polygon(hinge + edge, facecolor="#cfcfcf", edgecolor=_common.TEXT_SECONDARY))
@@ -65,6 +71,7 @@ ax.annotate(
     textcoords="offset points", va="center",
 )
 ax.set_xlim(-0.3, 0.7)
+ax.set_title("The center of gravity belongs a little ahead of the neutral point")
 plt.show()
 ```
 
@@ -95,13 +102,18 @@ print(printed)
 
 ## How it works
 
-**The neutral point** comes from a vortex lattice, which finds the lift and the pitching moment at one angle of attack, and how both change with it. **The center of gravity** then goes ahead of the neutral point by the static margin that you choose, in mean chords. More margin makes the wing more stable. It also takes more elevon to hold the nose up, which costs drag and lift.
+**The neutral point** comes from AeroBuildup, AeroSandbox's method that adds up the forces on strips of the wing and on the body. The script computes the lift and the pitching moment over a range of angles of attack, up to well below the stall. The slope of the moment over the lift gives the neutral point. **The center of gravity** then goes ahead of it by the static margin that you choose, in mean chords. More margin makes the wing more stable. It also takes more elevon to hold the nose up, which costs drag and lift.
 
-**The trim** shows whether the wing can fly there. Lift acts behind the center of gravity and pushes the nose down, so something must push it back up. That is why flying wings use reflexed airfoils, whose trailing edge bends up, or swept wings with the tips turned nose-down. The elevons do the rest. The script looks for the angle of attack and the elevon deflection at which the lift equals the weight and the pitching moment is zero: two equations with two unknowns, which SciPy solves. For this wing, the elevons end up `{python} f"{abs(ex.elevon_trim):.1f}"` degrees `{python} ex.direction`, give or take 2 degrees.
+**The trim** shows whether the wing can fly there. Lift acts behind the center of gravity and pushes the nose down, so something must push it back up. That is why flying wings use reflexed airfoils, whose trailing edge bends up, or swept wings with the tips turned nose-down. The elevons do the rest. `asb.Trim` finds the angle of attack and the elevon deflection at which the lift equals the weight and the pitching moment is zero.
+
+**Why not a vortex lattice?** This common method for wings serves as the check here: for the neutral point of the wing alone, the two differ by `{python} f"{abs(ex.x_np_lattice - ex.x_np_wing) / ex.chord:.0%}"` of the mean chord. But a vortex lattice leaves out bodies and friction. On a small wing, friction changes the pitching moment of the airfoil and makes the elevons less effective. At cruise, with the same center of gravity, AeroBuildup asks for elevons `{python} up_or_down(elevon_buildup)`, and the vortex lattice for `{python} up_or_down(elevon_lattice)`.
 
 ## Use it for your own wing
 
 1. **Change the inputs:** mass, cruise speed, span, chords, sweep, washout, airfoil and elevons. The sweep is that of the leading edge.
-2. **If your wing has a body or a nose pod, move the center of gravity farther forward.** A body moves the neutral point forward, which makes the wing less stable, and the script does not model it. For scale: a pod 0.5 m long and 0.1 m wide, with its nose 0.2 m ahead of the wing, moves the neutral point of this wing forward by `{python} f"{mm * (x_np_alone - x_np_pod):.0f}"` mm, or `{python} f"{(x_np_alone - x_np_pod) / ex.chord:.0%}"` of the mean chord. To find the shift for your own, run `AeroBuildup` with and without the pod and compare `x_np`, as in @sec-example-static-margin.
-3. **Trust the center of gravity more than the elevon angle.** The angle is good only to about 2 degrees, because it depends on the small pitching moment of the airfoil. Leave some elevon travel in both directions.
-4. **Watch for the stall warning.** The method has no stall, so at low speed or with a heavy wing it can find a trim that the real wing cannot hold. The script warns you if the lift coefficient is above `max_CL`.
+2. **If your wing has a body or a nose pod, enter it in `body`,** as circles from nose to tail. A pod ahead of the wing moves the neutral point forward, so the center of gravity must move forward too. For scale: the pod in the comment, 0.5 m long and 0.1 m wide, moves both forward by `{python} f"{mm * (ex.x_cg - ex_pod.x_cg):.0f}"` mm on this wing.
+3. **Compare the two speeds in the trim table.** On a stable wing, slower flight takes more up elevon, or less down elevon. If the table says "NO TRIM", it also says why. If the elevons cannot balance the wing, use an airfoil with more reflex, more washout on a swept-back wing, or larger elevons.
+4. **Trust the center of gravity more than the elevon angle.** The angle is good only to about 3 degrees, because it depends on the small pitching moment of the airfoil. Leave some elevon travel in both directions.
+5. **Fly the first time with the center of gravity a little farther forward.** The neutral point is right only within about 4% of the mean chord, here `{python} f"{mm * 0.04 * ex.chord:.0f}"` mm, and it shifts a little with speed.
+
+For an airplane with a tail, see @sec-example-static-margin. Both methods are explained in @sec-aircraft-aerodynamics.
