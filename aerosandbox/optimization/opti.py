@@ -2867,6 +2867,9 @@ class OptiSol:
 
         result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
+        from aerosandbox.geometry.airfoil import _neuralfoil_block
+
+        _neuralfoil_block.newest_runs.results.clear()  # To free their memory
         return result
 
     def stats(self) -> dict[str, Any]:
