@@ -866,11 +866,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         wake = self._wake_direction * np.array([1 / B, 1, 1])
         wake = wake / np.linalg.norm(wake)
 
-        def compute(z):
+        cores = vortex_cores or dict(vortex_core_radius=self.vortex_core_radius)
+
+        def compute_rows(z, rows):
             u, v, w = calculate_induced_velocity_horseshoe(
-                x_field=tall(points[:, 0]) / B,
-                y_field=tall(points[:, 1]),
-                z_field=tall(z),
+                x_field=tall(points[rows, 0]) / B,
+                y_field=tall(points[rows, 1]),
+                z_field=tall(z[rows]),
                 x_left=wide(self.left_vortex_vertices[:, 0]) / B,
                 y_left=wide(self.left_vortex_vertices[:, 1]),
                 z_left=wide(self.left_vortex_vertices[:, 2]),
@@ -879,9 +881,25 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 z_right=wide(self.right_vortex_vertices[:, 2]),
                 trailing_vortex_direction=wake,
                 gamma=1.0,
-                **(vortex_cores or dict(vortex_core_radius=self.vortex_core_radius)),
+                **{
+                    name: radius[rows, :] if len(np.shape(radius)) == 2 else radius
+                    for name, radius in cores.items()
+                },
             )
             return u / B, v, w
+
+        def compute(z):
+            left, right = self.left_vortex_vertices, self.right_vortex_vertices
+            inputs = [z, points, left, right, mach, *cores.values()]
+            if np.is_casadi_type(inputs, recursive=True):
+                return compute_rows(z, slice(None))
+            # In blocks that fit into the processor's cache, this takes about half the time
+            n_rows = max(1, 20_000 // len(left))
+            blocks = [
+                compute_rows(z, slice(i, i + n_rows))
+                for i in range(0, len(points), n_rows)
+            ]
+            return [np.concatenate(component) for component in zip(*blocks)]
 
         u, v, w = compute(points[:, 2])
 
