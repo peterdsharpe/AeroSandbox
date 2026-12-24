@@ -241,6 +241,11 @@ class AVL(ExplicitAnalysis):
             within the OPER menu. All of the inputs indicated in the constructor have been set
             already, but you can override them here (for this run only) if you want.
 
+            The control variables "d1", "d2", ... are those of the keys "d01", "d02", ... below. For
+            example, if a wing has a flap on its first section and an aileron on its second one, an
+            elevator on the tail is "d3", and "d3 pm 0" trims the airplane with it. This multiplies the
+            deflection that the elevator has in `airplane`, so that must not be zero.
+
         Returns
         -------
         dict[str, float]
