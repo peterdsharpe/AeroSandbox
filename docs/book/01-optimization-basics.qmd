@@ -116,7 +116,7 @@ The solver lands on $(1, 1)$ to machine precision, matching the hand calculation
 ::: {.callout-note}
 ## Initial guesses
 
-`init_guess` tells the optimizer where to start looking. For this small problem almost any start works, but for large nonconvex problems the quality of your initial guess strongly affects both solve time and *which* local optimum you find. Get in the habit of providing physically-sensible guesses.
+`init_guess` tells the optimizer where to start looking. For this small problem almost any start works, but for large nonconvex problems the quality of your initial guess strongly affects both solve time and *which* local optimum you find. Get in the habit of providing physically-sensible guesses. If you suspect that there is a better optimum elsewhere, `opti.solve_multistart()` tries many starting points for you (@sec-solvers-multistart).
 :::
 
 ## Adding a constraint {#sec-optimization-basics-constraints}
@@ -214,6 +214,7 @@ A few practical notes on constraints:
 * **You can pass a list.** `opti.subject_to([x >= 0, x <= 5])` declares both constraints at once; this often makes model code read like a specification.
 * **Declaration order is free.** Variables, constraints, and the objective can be declared in any order, as long as everything is in place before `opti.solve()`.
 * **`opti.maximize(f)` exists too** — it's simply sugar for `opti.minimize(-f)`.
+* **If a solve fails, ask the model why.** `print(opti.check())` looks for mistakes such as a division by zero, and names the line of code. `print(opti.explain_infeasibility())` lists the constraints that seem to contradict each other, seen from your initial guess. @sec-solvers-failures shows both at work.
 
 ## Vectorized variables {#sec-optimization-basics-vectorized}
 
@@ -383,12 +384,12 @@ print(f"v = {sol(v):.4f}, worst-case value = {sol(worst_case):.4f}")
 
 The optimizer settles at `{python} f"v = {sol(v):.2f}"`, right at the crossover — precisely where a hard `max()` would have a non-differentiable kink and stall a naive formulation. (The full playbook of such reformulation tricks — and the sharp edges of `np.where`, which is traceable but still kinked — is the subject of @sec-robust-optimization-models.)
 
-The catalog of traceable operations is extensive: trigonometry, logarithms, interpolation, norms, linear solves, and more. Not every obscure NumPy function has been overloaded, though — if something you need is missing, check `aerosandbox/numpy/test_numpy/test_all_operations_run.py` for what's supported, and [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues) for what isn't.
+The catalog of traceable operations is extensive: trigonometry, logarithms, interpolation, polynomials (`np.polyval`), running integrals (`np.cumulative_trapezoid`), norms, linear solves, and more. Not every obscure NumPy function has been overloaded, though — if something you need is missing, look through `aerosandbox/numpy/test_numpy/test_matches_numpy.py`, which compares the supported ones with NumPy, and [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues) for what isn't.
 
 ## Where to go next {#sec-optimization-basics-next}
 
 You now have the complete `Opti` vocabulary: `variable` / `subject_to` / `minimize` / `solve` / `sol()`, vectorized, with `aerosandbox.numpy` keeping everything differentiable. Three good directions from here:
 
 * @sec-robust-optimization-models teaches the modeling patterns that keep real problems solvable — continuity and differentiability tricks, NaN-proofing, and problem scaling. Read it before writing your first serious model; it's the difference between solves that converge and solves that mysteriously don't.
-* @sec-solvers-and-solutions goes deeper on the solve itself: reading IPOPT's output, solver options, parameter sweeps, and extracting sensitivities (dual variables) from a converged solution.
+* @sec-solvers-and-solutions goes deeper on the solve itself: reading IPOPT's output, solver options, parameter sweeps, the sensitivity of the optimum to every input (`sol.sensitivity_report()`), and what to do when a solve fails.
 * Impatient for airplanes? @sec-wing-design applies exactly the machinery from this chapter to a real wing design problem — including a cautionary tale about what optimizers do to under-constrained models.
