@@ -230,6 +230,67 @@ def test_wetted_area_of_closed_forms():
     )
 
 
+def make_cylinder(direction, radius=0.2, length=3, start=(2, 0, 1)):
+    direction = np.array(direction) / np.linalg.norm(np.array(direction))
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(
+                xyz_c=np.array(start) + s * direction,
+                xyz_normal=direction,
+                radius=radius,
+            )
+            for s in np.linspace(0, length, 4)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "direction", [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [1, 0, 1], [1, -2, 0]]
+)
+def test_length_and_projections_of_a_cylinder_in_any_direction(direction):
+    """
+    The projection of a cylinder is that of its side plus that of one of its ends. (Before, the length
+    and the areas of a vertical pod were 0.)
+    """
+    fuselage = make_cylinder(direction)
+    x, y, z = np.array(direction) / np.linalg.norm(np.array(direction))
+    assert fuselage.length() == pytest.approx(3)
+    for type, in_plane, normal in [
+        ("XY", np.hypot(x, y), z),
+        ("XZ", np.hypot(x, z), y),
+    ]:
+        assert fuselage.area_projected(type) == pytest.approx(
+            2 * 0.2 * 3 * in_plane + np.pi * 0.2**2 * abs(normal), rel=1e-9
+        )
+        assert fuselage.x_centroid_projected(type) == pytest.approx(2 + 1.5 * x)
+
+
+def test_projected_area_of_a_cone():
+    """From the front or from the back, with the centroid at 2/3 of the length."""
+    xsecs = [asb.FuselageXSec(xyz_c=[x, 0, 0], radius=x / 10) for x in (0, 3)]
+    for fuselage in [asb.Fuselage(xsecs=xsecs), asb.Fuselage(xsecs=xsecs[::-1])]:
+        assert fuselage.area_projected() == pytest.approx(0.9)
+        assert fuselage.x_centroid_projected() == pytest.approx(2)
+
+
+def test_AeroBuildup_of_a_vertical_pod():
+    """
+    A vertical pod in the wind has the drag of a cylinder across the flow. Before, this drag was NaN.
+    The same pod has the same drag, and opposite pitching moments, if it points up or down.
+    """
+    up, down = [
+        asb.AeroBuildup(
+            asb.Airplane(fuselages=[make_cylinder(d, start=(0, 0, 0))]),
+            asb.OperatingPoint(velocity=30),
+        ).run()
+        for d in ([0, 0, 1], [0, 0, -1])
+    ]
+    CD_of_side = up["D"] / asb.OperatingPoint(velocity=30).dynamic_pressure() / 1.2
+    assert 0.2 < CD_of_side < 1.2
+    assert up["D"] == pytest.approx(down["D"])
+    assert up["M_b"][1] == pytest.approx(-down["M_b"][1])
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_volume_and_wetted_area_match_mesh(seed):
     """

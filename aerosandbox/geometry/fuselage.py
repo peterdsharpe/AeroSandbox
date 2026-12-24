@@ -253,22 +253,68 @@ class Fuselage(AeroSandboxObject):
         float
             The projected area.
         """
-        area = 0
+        return self._projected_area_and_x_moment(type)[0]
+
+    def _projected_area_and_x_moment(
+        self, type: Literal["XY", "XZ"]
+    ) -> tuple[float, float]:
+        """
+        Compute the area projected onto a principal plane, and its first moment about x = 0.
+
+        The area is that of the side plus that of the end that faces the plane. This is exact for
+        straight cylinders (for "XZ", if they are parallel to one of the principal planes). For
+        other shapes, the end is the largest projection of any cross-section.
+
+        Parameters
+        ----------
+        type : Literal["XY", "XZ"]
+            The plane to project onto; see `area_projected()`.
+
+        Returns
+        -------
+        tuple[float, float]
+            A tuple of (area, x_moment).
+        """
+        if type == "XY":
+            j, normal, size = 1, 2, "width"  # `j` is the axis across the fuselage
+        elif type == "XZ":
+            j, normal, size = 2, 1, "height"
+        else:
+            raise ValueError("Bad value of `type`!")
+
+        frames = [xsec.compute_frame() for xsec in self.xsecs]
+
+        side_area = 0
+        side_x_moment = 0
         for i in range(len(self.xsecs) - 1):
-            x_separation = self.xsecs[i + 1].xyz_c[0] - self.xsecs[i].xyz_c[0]
+            step = self.xsecs[i + 1].xyz_c - self.xsecs[i].xyz_c
+            triangle_a, triangle_b = [
+                getattr(self.xsecs[k], size)
+                * (step[0] * frames[k][j][j] - step[j] * frames[k][j][0])
+                / 2
+                for k in (i, i + 1)
+            ]
+            area = triangle_a + triangle_b
+            side_area += area
+            side_x_moment += (
+                self.xsecs[i].xyz_c[0] * area
+                + step[0] * (triangle_a + 2 * triangle_b) / 3
+            )
+        # The area is negative if the cross-sections go from back to front.
+        sign = np.where(side_area < 0, -1, 1)
 
-            if type == "XY":
-                width_a = self.xsecs[i].width
-                width_b = self.xsecs[i + 1].width
-                area += (width_a + width_b) / 2 * x_separation
-            elif type == "XZ":
-                height_a = self.xsecs[i].height
-                height_b = self.xsecs[i + 1].height
-                area += (height_a + height_b) / 2 * x_separation
-            else:
-                raise ValueError("Bad value of `type`!")
+        ends = [
+            np.fabs(xsec.xsec_area() * frame[0][normal])
+            for xsec, frame in zip(self.xsecs, frames)
+        ]
+        end_area = 0
+        for end in ends:
+            end_area = np.maximum(end_area, end)
+        end_x = sum(end * xsec.xyz_c[0] for end, xsec in zip(ends, self.xsecs)) / (
+            sum(ends) + 1e-100
+        )
 
-        return area
+        return sign * side_area + end_area, sign * side_x_moment + end_area * end_x
 
     def area_base(self) -> float:
         """
@@ -324,15 +370,15 @@ class Fuselage(AeroSandboxObject):
         """
         Return the total front-to-back length of the fuselage.
 
-        Measured as the difference between the x-coordinates of the leading and trailing
-        cross-sections.
+        Measured as the distance between the centers of the leading and trailing cross-sections, in
+        any direction.
 
         Returns
         -------
         float
             The total front-to-back length of the fuselage.
         """
-        return np.fabs(self.xsecs[-1].xyz_c[0] - self.xsecs[0].xyz_c[0])
+        return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
     def volume(self, _sectional: bool = False) -> float | list[float]:
         """
@@ -472,33 +518,8 @@ class Fuselage(AeroSandboxObject):
         float
             The x_g coordinate of the centroid.
         """
-
-        total_x_area_product = 0
-        total_area = 0
-
-        for xsec_a, xsec_b in zip(self.xsecs, self.xsecs[1:]):
-            x_a = xsec_a.xyz_c[0]
-            x_b = xsec_b.xyz_c[0]
-
-            if type == "XY":
-                r_a = xsec_a.width / 2
-                r_b = xsec_b.width / 2
-            elif type == "XZ":
-                r_a = xsec_a.height / 2
-                r_b = xsec_b.height / 2
-            else:
-                raise ValueError("Bad value of `type`!")
-
-            dx = x_b - x_a
-
-            x_c = x_a + (r_a + 2 * r_b) / (3 * (r_a + r_b)) * dx
-            area = (r_a + r_b) / 2 * dx
-
-            total_area += area
-            total_x_area_product += x_c * area
-
-        x_centroid = total_x_area_product / total_area
-        return x_centroid
+        area, x_moment = self._projected_area_and_x_moment(type)
+        return x_moment / area
 
     def mesh_body(
         self,
