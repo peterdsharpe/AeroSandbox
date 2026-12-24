@@ -1328,8 +1328,12 @@ def test_airfoil_with_its_own_method(monkeypatch, on_instance):
         )
 
 
-def test_airfoil_method_that_takes_only_scalars():
-    """For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives."""
+@pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
+def test_airfoil_method_that_takes_only_scalars(alpha):
+    """
+    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives. For several, it
+    is called for each of them if it does not take arrays.
+    """
 
     class AirfoilWithStallDrag(asb.Airfoil):
         def get_aero_from_neuralfoil(self, alpha, **kwargs):
@@ -1346,7 +1350,7 @@ def test_airfoil_method_that_takes_only_scalars():
             ],
         )
         return asb.AeroBuildup(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=2)
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=alpha)
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))

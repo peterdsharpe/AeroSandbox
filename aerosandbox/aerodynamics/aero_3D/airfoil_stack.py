@@ -168,13 +168,38 @@ class _AirfoilStack(Airfoil):
         if len(self._own_aerodynamics) == 0:
             return aero
 
-        def take(values, cases):
-            """Select the values for one airfoil. A single one is a scalar, as its method may expect that."""
-            if np.length(values) > 1:
-                values = values[cases]
-            if len(cases) == 1 and not np.is_casadi_type(values):
-                return np.max(values)
-            return values
+        def evaluate(airfoil, cases):
+            """Call the own method of an airfoil. Values that are equal are one number, as it may expect that."""
+
+            def take(values):
+                if np.length(values) > 1:
+                    values = values[cases]
+                if not np.is_casadi_type(values) and (
+                    len(cases) == 1 or np.all(values == np.max(values))
+                ):
+                    return float(np.max(values))
+                return values
+
+            surfaces = [
+                ControlSurface(
+                    deflection=take(surf.deflection),
+                    hinge_point=take(surf.hinge_point),
+                    trailing_edge=surf.trailing_edge,
+                )
+                for surf in control_surfaces or []
+            ]
+            return airfoil.get_aero_from_neuralfoil(
+                alpha=take(alpha),
+                Re=take(Re),
+                mach=take(mach),
+                control_surfaces=[
+                    surf
+                    for surf in surfaces
+                    if np.is_casadi_type(surf.deflection)
+                    or np.any(surf.deflection != 0)
+                ],
+                **kwargs,
+            )
 
         n = len(self._indices)
         own_results = []
@@ -183,33 +208,18 @@ class _AirfoilStack(Airfoil):
             if len(cases) == 0:
                 continue
 
-            surfaces = []
-            for surf in control_surfaces or []:
-                deflection, hinge_point = [
-                    x
-                    if np.is_casadi_type(x) or np.any(x != np.max(x))
-                    else float(np.max(x))
-                    for x in (
-                        take(surf.deflection, cases),
-                        take(surf.hinge_point, cases),
-                    )
-                ]
-                if np.is_casadi_type(deflection) or np.any(deflection != 0):
-                    surfaces.append(
-                        ControlSurface(
-                            deflection=deflection,
-                            hinge_point=hinge_point,
-                            trailing_edge=surf.trailing_edge,
-                        )
-                    )
+            try:
+                own_aero = evaluate(airfoil, cases)
+            except (TypeError, ValueError):
+                if len(cases) == 1 or np.is_casadi_type([alpha, Re, mach]):
+                    raise
+                # The method may take only numbers, as in `if alpha > 10`. Then call it for one case at a time.
+                results = [evaluate(airfoil, cases[[k]]) for k in range(len(cases))]
+                own_aero = {
+                    key: np.concatenate([np.atleast_1d(r[key]) for r in results])
+                    for key in results[0]
+                }
 
-            own_aero = airfoil.get_aero_from_neuralfoil(
-                alpha=take(alpha, cases),
-                Re=take(Re, cases),
-                mach=take(mach, cases),
-                control_surfaces=surfaces,
-                **kwargs,
-            )
             for key in ("CL", "CD", "CM"):
                 if key not in own_aero:
                     raise ValueError(
@@ -219,7 +229,8 @@ class _AirfoilStack(Airfoil):
                 if key in aero and np.length(value) not in (1, len(cases)):
                     raise ValueError(
                         f"The `get_aero_from_neuralfoil()` of the airfoil {airfoil.name!r} returned "
-                        f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s)."
+                        f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s). For several "
+                        f"values, give as many operating points, such as `alpha=np.full({np.length(value)}, 3.0)`."
                     )
             own_results.append(
                 (cases, {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero})
