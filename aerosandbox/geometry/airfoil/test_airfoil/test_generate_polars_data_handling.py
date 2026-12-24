@@ -108,5 +108,18 @@ def test_generate_polars_at_a_single_reynolds_number(fake_xfoil, Re):
     assert af.CD_function(4, Re) == pytest.approx(0.0132, rel=0.02)
 
 
+def test_generate_polars_accepts_lists(fake_xfoil):
+    alphas, Res = [-5, 0, 5], [1e5, 1e6]
+    CLs = []
+    for kwargs in [
+        dict(alphas=alphas, Res=Res),
+        dict(alphas=np.array(alphas), Res=np.array(Res)),
+    ]:
+        af = asb.Airfoil("naca0012")
+        af.generate_polars(**kwargs)
+        CLs.append(af.CL_function(alpha=4, Re=3e5))
+    assert CLs[0] == CLs[1]
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

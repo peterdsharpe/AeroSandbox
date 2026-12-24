@@ -395,6 +395,8 @@ class Airfoil(Polygon):
                 "Cannot generate polars for an airfoil that you don't have the coordinates of!"
             )
 
+        alphas, Res = np.asarray(alphas), np.asarray(Res)
+
         ### Set defaults
         if xfoil_kwargs is None:
             xfoil_kwargs = {}
