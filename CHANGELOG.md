@@ -34,7 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
-- Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 6 times on one processor core in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, rounding can decide which one the optimizer finds.
+- Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, rounding can decide which one the optimizer finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
   - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
 - Airfoils with fewer than about 22 points no longer get absurd shapes when they are converted to a `KulfanAirfoil`, which every analysis with NeuralFoil does. A NACA 4412 with 19 points had a `CL` of 800 at zero angle of attack, and now has 0.41 (with all its points: 0.49). Fits with many weights are smooth now, too: with 12 or 40 per side, they could miss the airfoil by several chords. The airfoils in the database keep their results.
