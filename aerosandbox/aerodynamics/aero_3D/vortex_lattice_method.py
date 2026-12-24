@@ -75,6 +75,12 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     >>> analysis.draw()
     """
 
+    # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
+    ground_effect = False
+    ground_effect_height = None
+    free_surface_height = None
+    include_profile_drag = False
+
     def __init__(
         self,
         airplane: Airplane,

@@ -147,7 +147,8 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        if not hasattr(self, "forces_geometry"):
+        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strips`.
+        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strips")):
             self.run()
 
         ### Find the strips

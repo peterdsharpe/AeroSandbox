@@ -917,6 +917,38 @@ def test_run_with_stability_derivatives_zero_division_guard():
     assert onp.isnan(aero["x_np_lateral"])
 
 
+def test_analysis_saved_with_an_older_version():
+    """
+    `asb.load(allow_pickle=True)` restores the attributes that an analysis had, so one from 4.2 lacks those that came
+    with 4.3. It has to work anyway, with the defaults for these.
+    """
+    analysis = asb.VortexLatticeMethod(
+        _airplane_with_tail(),
+        asb.OperatingPoint(velocity=20, alpha=3),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    CL = analysis.run()["CL"]
+    for name in (
+        "ground_effect",
+        "ground_effect_height",
+        "free_surface_height",
+        "include_profile_drag",
+        "_strips",
+        "_panels_per_strip",
+    ):
+        delattr(analysis, name)
+
+    # Each copy has the attributes that a file from 4.2 restores.
+    assert analysis.copy().run()["CL"] == CL
+    aero = analysis.copy().run_with_stability_derivatives()
+    assert aero["CL"] == pytest.approx(CL)
+    assert len(analysis.copy().get_spanwise_loads()["CL"]) == 4
+    velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
+    assert velocities.shape == (1, 3)
+    assert analysis.copy().calculate_streamlines().ndim == 3
+
+
 if __name__ == "__main__":
     # test_conventional()
     # test_vanilla()
