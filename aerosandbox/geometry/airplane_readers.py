@@ -430,7 +430,7 @@ def read_AVL(
                 "uses only a part of an airfoil. Analyze this wing with `asb.VortexLatticeMethod` or "
                 "`asb.AVL`; the other methods look up airfoils in NeuralFoil, which does not know such shapes.",
             )
-            x = np.cosspace(x_min, x_max, 50)
+            x = np.cosspace(x_min, x_max, 100)
             camber = airfoil.local_camber(x)
             half_thickness = airfoil.local_thickness(x) / 2
             x, camber, half_thickness = (
@@ -533,6 +533,7 @@ def read_AVL(
                 cl_alpha_factor=1.0,
                 polar=part["polar"],
                 controls={},
+                control_comments={},
             )
             part["sections"].append(section)
         elif keyword in ("NACA", "AIRF", "AFIL"):
@@ -555,6 +556,7 @@ def read_AVL(
                     f"like AVL, takes only the last CONTROL '{control}' of a section.",
                 )
             section["controls"][control] = (line, numbers)
+            section["control_comments"][control] = text.partition("#")[2].strip()
         elif keyword == "DESI":
             text = next_line()
             notes.add(
@@ -701,9 +703,11 @@ def _build_AVL_surface(
 
             gains = np.array([gain, gain_outer]) * direction
             deflection = 0.0
+            surface_name = name
             if re.fullmatch(r"deflections_\d+_\d+|all_deflections", name):
                 # A file that `AVL.write_avl()` wrote, with the deflections as gains
                 deflection = np.mean(gains)
+                surface_name = inner["control_comments"][name] or name
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,
@@ -731,7 +735,7 @@ def _build_AVL_surface(
                 )
             xsecs[i].control_surfaces.append(
                 ControlSurface(
-                    name=name,
+                    name=surface_name,
                     symmetric=sign >= 0,
                     deflection=deflection,
                     hinge_point=(abs(x_inner) + abs(x_outer)) / 2,

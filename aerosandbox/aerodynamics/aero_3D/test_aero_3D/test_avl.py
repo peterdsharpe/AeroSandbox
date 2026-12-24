@@ -173,9 +173,9 @@ def test_control_surface_deflections_written_to_avl_file():
 
     # Each control surface writes its CONTROL card to both bounding sections.
     # Aileron: gain = 5, antisymmetric (SgnDup = -1)
-    assert control_lines.count("deflections_0_0 5 0.75 0 0 0 -1") == 2
+    assert control_lines.count("deflections_0_0 5 0.75 0 0 0 -1  # Aileron") == 2
     # Elevator: gain = -10.5, symmetric (SgnDup = +1)
-    assert control_lines.count("deflections_0_0 -10.5 0.75 0 0 0 1") == 2
+    assert control_lines.count("deflections_0_0 -10.5 0.75 0 0 0 1  # Elevator") == 2
     assert len(control_lines) == 4
 
     # The keystrokes must set the control variable to exactly 1, so that each surface
@@ -390,6 +390,27 @@ def test_write_avl_string_mode(tmp_path):
     bfile_string = asb.AVL.write_avl_bfile(fuselage=airplane.fuselages[0])
     assert isinstance(bfile_string, str)
     assert airplane.fuselages[0].name in bfile_string
+
+
+def test_airfoil_files_have_the_points_of_the_airfoils(tmp_path):
+    """
+    Airfoils are written as they are, so that writing an airplane that came from AVL does not change its
+    results. (Before, a spline replaced their points by 99 others, which gave a flat plate a wavy
+    surface.) Only if AVL has no room for all points (300), there are fewer.
+    """
+    plate = np.array([[1, 0.02], [0, 0.01], [0, -0.01], [1, 0]])
+    airfoils = [asb.Airfoil("plate", coordinates=plate), asb.Airfoil("naca4412")]
+    assert len(airfoils[1].coordinates) > 300
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil)
+            for y, airfoil in enumerate(airfoils)
+        ],
+    )
+    asb.AVL(asb.Airplane(wings=[wing]), None).write_avl(tmp_path / "x.avl")
+    assert np.allclose(np.loadtxt(tmp_path / "x.avl.af0", skiprows=1), plate)
+    assert 150 < len(np.loadtxt(tmp_path / "x.avl.af1", skiprows=1)) <= 300
 
 
 def test_parse_unformatted_data_output_at_end_of_string():
