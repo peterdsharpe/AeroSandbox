@@ -22,8 +22,8 @@ There is no single "best" aerodynamics model — only the right tool for the cur
 |---|---|---|---|---|
 | Component buildup | `asb.AeroBuildup` | Airfoil data per section, corrected for finite span and downwash; fuselages | Any $\alpha, \beta$ (±180°), subsonic through supersonic (reduced accuracy transonic) | Fast; vectorizes |
 | Vortex lattice | `asb.VortexLatticeMethod` | 3D lifting-surface potential flow; inviscid | Attached flow, small-ish angles, below about Mach 0.7 | Fast; scales with panel count, vectorizes |
-| Lifting line | `asb.LiftingLine` | Horseshoe vortices along the span, with airfoil data per section; fuselages | Up to the first stall | Moderate |
-| Nonlinear lifting line | `asb.NonlinearLiftingLine` | The same for wings, posed as an `Opti` problem | Up to the first stall | Slowest (iterative solve) |
+| Lifting line | `asb.LiftingLine` | Horseshoe vortices along the span, with airfoil data per section; fuselages | Up to the first stall; sweep below about 60° | Moderate |
+| Nonlinear lifting line | `asb.NonlinearLiftingLine` | The same for wings, posed as an `Opti` problem | Up to the first stall; sweep below about 60° | Slowest (iterative solve) |
 
 : The 3D aerodynamics methods in AeroSandbox, ordered roughly by cost for one operating point. {#tbl-aero-ladder}
 
@@ -394,7 +394,7 @@ margin_fast, margin_fast_vlm = [
 
 Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm, well behind the CG at $x = 0$. The static margin is `{python} f"{static_margin * 100:.0f}"`% of the reference chord, far more than the usual 5 to 15% (@sec-example-static-margin). It includes the wing's downwash on the tail, and the fuselage. On 36 test airplanes without fuselages, AeroBuildup's static margin differs from AVL's by 1.6% of the chord in the median, and by 9% at worst. This glider is one of the harder cases: the vortex lattice of the next section gives `{python} f"{margin_vlm * 100:.0f}"`%. The difference is mostly viscous: the tail sits 10° nose-down, and at its Reynolds number of about 60,000 its airfoil gains less lift per degree there than in frictionless flow. At 100 m/s, without the fuselage, the two methods agree within `{python} f"{np.ceil(abs(margin_fast - margin_fast_vlm) * 100):.0f}"`% of the chord.
 
-Directionally, there is a yellow flag: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is close to zero, so the glider barely turns its nose into the wind. The fin alone contributes `{python} f"{derivs_fin['Cnb']:+.3f}"`, but the wing takes `{python} f"{derivs_wing['Cnb']:+.3f}"`: its dihedral gives the upwind half more lift, which leans forward at this angle of attack and pulls the upwind tip ahead. This is exactly the kind of cheap, early warning you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built. But know the model's bias: for the four airplanes that we compared with measurements, all with fuselages, its $C_{n_\beta}$ was 38 to 73% too low.
+Directionally, there is a yellow flag: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is about zero, so by this model almost nothing turns the nose into the wind. The fin alone contributes `{python} f"{derivs_fin['Cnb']:+.3f}"`, but the wing takes `{python} f"{derivs_wing['Cnb']:+.3f}"`: its dihedral gives the upwind half more lift, which leans forward at this angle of attack and pulls the upwind tip ahead. This is exactly the kind of cheap, early warning you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built. But know the model's bias: for the four airplanes that we compared with measurements, all with fuselages, its $C_{n_\beta}$ was 38 to 73% too low. For this glider without its fuselage, the vortex lattice of the next section gives `{python} f"{derivs_vlm['Cnb']:+.3f}"`, on the stable side. So check with a second method before you enlarge the fin.
 
 ::: {.callout-tip}
 ## Derivatives of derivatives
@@ -456,6 +456,7 @@ loads = vlm.get_spanwise_loads(
     include_stall_margin=True,  # Adds CL_max and stall_margin = CL_max - CL
 )
 
+# For one operating point; with an array of them, use np.argmin(..., axis=0)
 y_stall = loads["y"][np.argmin(loads["stall_margin"])]
 print(f"Bending moment at the root: {loads['root_bending_moment']:.2f} N*m")
 print(f"Smallest stall margin at y = {y_stall:.2f} m")
@@ -505,7 +506,9 @@ induced_drag_ratio = (  # CD / CL^2, near the ground over far from it
 print(f"Induced drag for the same lift: {induced_drag_ratio:.0%} of that in free air")
 ```
 
-For hydrofoils, `free_surface_height` places a water surface above the wing in the same way, but leaves out waves, as holds at high speed.
+The ground stays parallel to the $x$-$y$ plane of the geometry, whatever `alpha` is. So when the wing is closer to the ground than about a tenth of its span, pitch the geometry itself (rotate the leading edge of each section, and add the angle to its twist) and leave `alpha` at zero. Otherwise the induced drag comes out far too low, even negative.
+
+For hydrofoils, give the `op_point` an `asb.UniformFluid` with the properties of water as its atmosphere, and set `free_surface_height` to the $z$ location of the water surface above the wing. This leaves out the waves that the foil makes, which is a good approximation only at high speed.
 
 ### Shape optimization teaser: recovering the elliptical wing
 
@@ -626,7 +629,7 @@ for alpha_i in [5, 9, 13, 16]:
     print("{:5d} {:5.2f} {:12.2f} {:12.2f}".format(alpha_i, *CLs))
 ```
 
-The three agree at 5°. At 16°, the VLM's lift still climbs, while the other two are past their maximum. That maximum is as good as the airfoil data, so often 10 to 30% too high, and past it the results are rough: `run()` warns when the sections' lift does not converge. Inside an `Opti` problem it can't warn, so run it again with the numbers of the solution. It takes one operating point at a time.
+The three agree at 5°. At 16°, the VLM's lift still climbs, while the other two are past their maximum. That maximum is as good as the airfoil data, so often 10 to 30% too high, and past it the results are rough: `run()` warns when the sections' lift does not converge, which also happens at transonic speeds. Inside an `Opti` problem it can't warn, so run it again with the numbers of the solution. It takes one operating point at a time.
 
 ### `asb.NonlinearLiftingLine`: the same equations, as constraints
 
@@ -651,7 +654,7 @@ The lift is nearly the same; the drag is lower, mostly because this method leave
 ```{python}
 #| code-fold: true
 #| label: tbl-aero-includes
-#| tbl-cap: "What each method includes, measured. ΔCm is about the quarter chord of the wing. AVL's numbers are from AVL 3.40, run once."
+#| tbl-cap: "What each method includes, measured. ΔCm is about the quarter chord of the wing. AVL's numbers are from AVL 3.40, run once. LiftingLine did not fully converge at Mach 0.8 and at 20°, so these two values are rough."
 import functools
 from IPython.display import Markdown
 
@@ -719,7 +722,7 @@ Markdown("\n".join(
 ))
 ```
 
-Three gaps matter most. By default, the VLM and AVL count only induced drag, little more than half of the wing's drag here; their lift still climbs in a straight line at 20°, where the airfoil nears its maximum; and at Mach 0.8 they miss the shock waves that dominate the drag. No method includes propellers or jets, or the influence of a fuselage on the wing, except for AVL. So choose by question:
+Three gaps matter most. By default, the VLM and AVL count only induced drag, little more than half of the wing's drag here; their lift still climbs in a straight line at 20°, where the airfoil nears its maximum; and at Mach 0.8 they miss the shock waves that dominate the drag. No method includes propellers or jets, and only AVL includes the influence of a fuselage on the main wing (AeroBuildup includes its end-plate effect on a fin). So choose by question:
 
 - **Lift, drag, stability derivatives and static margin of a whole airplane, at any attitude:** `AeroBuildup`. Draw wings through the fuselage to the plane of symmetry, and give a wing a few sections if it has twist, taper or part-span flaps.
 - **Loads along the span, bending moments, optimum twist and planform, ground effect:** `VortexLatticeMethod`, well below stall and below about Mach 0.7.
@@ -876,6 +879,8 @@ slopes = {
     "Wind tunnel": lift_slope(np.array(wt_CL["alpha"]), np.array(wt_CL["CL"])),
     "AeroBuildup": lift_slope(ab_sweep["alpha"], ab_sweep["CL"]),
     "VLM": lift_slope(vlm_sweep["alpha"], vlm_sweep["CL"]),
+    "LiftingLine": lift_slope(ll_sweep["alpha"], ll_sweep["CL"]),
+    "NonlinearLiftingLine": lift_slope(nlll_sweep["alpha"], nlll_sweep["CL"]),
     "AVL": lift_slope(avl["alpha"], avl["CL"]),
 }
 wt_slope = slopes["Wind tunnel"]
@@ -886,7 +891,7 @@ wt_order = np.argsort(np.array(wt_CD["CL"]))
 cd_wt = np.interp(0.3, np.array(wt_CD["CL"])[wt_order], np.array(wt_CD["CD"])[wt_order])
 ```
 
-Quantitatively, the lift-curve slopes over ±4° of the methods for the whole attached range come out as:
+Quantitatively, the lift-curve slopes over ±4° come out as:
 
 ```{python}
 #| echo: false
