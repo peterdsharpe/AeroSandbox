@@ -500,17 +500,58 @@ def test_vee_tail_behind_a_wing():
     assert aero["Cnb"] == pytest.approx(0.0447, rel=0.15)
 
 
+@pytest.mark.parametrize("n_sections", [1, 8])
 @pytest.mark.parametrize("aspect_ratio, lifting_line", [(4, -0.441), (12, -0.718)])
-def test_roll_damping(aspect_ratio, lifting_line):
+def test_roll_damping(aspect_ratio, lifting_line, n_sections):
     """
     Compares Clp with lifting-line theory (Glauert's series with 80 terms, and a lift slope of 1.08 * 2 pi), for flat
-    wings in 8 sections. With one effective aspect ratio for all loads, it was 52% and 20% too strong.
+    wings. With one effective aspect ratio for all loads, it was 52% and 20% too strong.
     """
     aero = asb.AeroBuildup(
-        make_vee(aspect_ratio, dihedral=0, n_sections=8),
+        make_vee(aspect_ratio, dihedral=0, n_sections=n_sections),
         asb.OperatingPoint(velocity=60),
     ).run_with_stability_derivatives(alpha=False, beta=False, q=False, r=False)
     assert aero["Clp"] == pytest.approx(lifting_line, rel=0.15)
+
+
+def test_number_of_sections_does_not_matter():
+    """
+    Splitting the sections of a tapered wing with one airfoil changes nothing, also not with roll, pitch and yaw rates.
+    With the velocity at the center of each section only, `Clp`, `Cnp` and `Clr` of one section were 22% to 36% lower.
+    """
+
+    def run(n_sections):
+        wing = make_vee(8, dihedral=4, airfoil="naca2412", taper=0.5, sweep=15).wings[0]
+        return asb.AeroBuildup(
+            asb.Airplane(
+                wings=[wing.subdivide_sections(n_sections) if n_sections > 1 else wing],
+                s_ref=0.5,
+                c_ref=0.25,
+                b_ref=2,
+            ),
+            asb.OperatingPoint(velocity=60, alpha=3, beta=2),
+        ).run_with_stability_derivatives()
+
+    one, many = run(1), run(6)
+    for key in ("CL", "CD", "Cm", "CLa", "Cma", "Clb", "Clp", "Cnp", "Clr", "Cmq"):
+        assert one[key] == pytest.approx(many[key], rel=3e-3), key
+
+
+def test_rate_derivatives_of_a_tapered_wing():
+    """
+    Compares a wing with an aspect ratio of 6, a taper ratio of 0.5, 20 degrees of sweep and 5 degrees of dihedral, in one
+    section per side, with AVL 3.40. The errors are +2%, -27% and -30%; with the velocity at the center of each section
+    only, they were -28%, -56% and -50%.
+    """
+    airplane = make_wing_airplane(
+        aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, airfoil="naca2412"
+    )
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=30, alpha=3)
+    ).run_with_stability_derivatives(alpha=False, beta=False, q=False)
+    assert aero["Clp"] == pytest.approx(-0.4130, rel=0.05)
+    assert aero["Cnp"] == pytest.approx(-0.0520, rel=0.33)
+    assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
 @pytest.mark.parametrize(
@@ -519,7 +560,6 @@ def test_roll_damping(aspect_ratio, lifting_line):
         (8, 35, dict(alpha=5), 0.0552),
         (4, 60, dict(beta=5), 0.1176),
         (4, 45, dict(alpha=3, beta=5), 0.1289),
-        (4, 45, dict(p=3.6), 0.1231),
         (8, 0, dict(alpha=5), 0.0410),
     ],
 )
@@ -528,7 +568,7 @@ def test_induced_drag_of_equal_and_opposite_loads(
 ):
     """
     Compares CDi / (CL^2 + CY^2 + (4 Cl)^2) with the Trefftz-plane result of AVL 3.40. It is 3% to 15% higher here. With
-    one effective aspect ratio for all loads, it was 24% to 61% lower in the three cases with sideslip or roll rate.
+    one effective aspect ratio for all loads, it was 24% to 61% lower in the two cases with sideslip.
     """
     airplane = make_vee(aspect_ratio, dihedral)
     op_point = asb.OperatingPoint(velocity=60, **op_point)
@@ -536,6 +576,21 @@ def test_induced_drag_of_equal_and_opposite_loads(
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
     loads_squared = aero["CL"] ** 2 + aero["CY"] ** 2 + (4 * aero["Cl"]) ** 2
     assert CDi / loads_squared == pytest.approx(avl, rel=0.18)
+
+
+@pytest.mark.parametrize(
+    "aspect_ratio, dihedral, avl", [(4, 45, 0.02552), (4, 0, 0.02617), (8, 0, 0.03149)]
+)
+def test_induced_drag_due_to_roll_rate(aspect_ratio, dihedral, avl):
+    """
+    Compares CDi at a roll rate of 0.6 V / b with the Trefftz-plane result of AVL 3.40. It is 4% to 6% higher here.
+    """
+    airplane = make_vee(aspect_ratio, dihedral)
+    op_point = asb.OperatingPoint(velocity=60)
+    op_point.p = 0.6 * op_point.velocity / airplane.b_ref
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
+    assert CDi == pytest.approx(avl, rel=0.09)
 
 
 def test_induced_drag_with_winglets():
