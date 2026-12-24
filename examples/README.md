@@ -7,7 +7,7 @@ Each script answers one design question with AeroSandbox, from the inputs at its
 | [`size_electric_uav.py`](../aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py) | How do I size a small electric fixed-wing UAV? |
 | [`motor_propeller_battery.py`](../aerosandbox/.agents/skills/aerosandbox/examples/motor_propeller_battery.py) | Which motor, propeller and battery does my electric airplane need? |
 | [`choose_airfoil.py`](../aerosandbox/.agents/skills/aerosandbox/examples/choose_airfoil.py) | Which airfoil should my airplane use? |
-| [`swept_wing_lift_distribution.py`](../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py) | What are the lift, induced drag and spanwise loading of a swept, tapered wing? |
+| [`swept_wing_lift_distribution.py`](../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py) | How is the lift spread over my wing, what drag does that cause, and where does it stall? |
 | [`stability_and_static_margin.py`](../aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py) | What are my airplane's stability derivatives, neutral point and static margin? |
 | [`trim_and_dynamic_modes.py`](../aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py) | Which elevator deflection trims my airplane at each speed, and does it settle by itself? |
 | [`flying_wing_center_of_gravity.py`](../aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py) | Where should I put the center of gravity of a flying wing? |

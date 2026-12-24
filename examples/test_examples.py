@@ -11,15 +11,21 @@ matplotlib.use("Agg")
 
 # For each script: names of variables, and the values they should have at the end.
 EXPECTED = {
+    "choose_airfoil.py": {"CD": [0.00746, 0.0113], "CD_plate": [0.00479, 0.00563]},
     "glide_into_headwind.py": {"speed_wind": 32.7, "distance_wind": 23880},
     "hand_launched_glider.py": {"wing_area": 0.273, "sink_rate": 0.306},
     "minimum_time_climb.py": {"climb_time": 541.7, "simulated_altitude": 10000},
+    "range_and_fuel.py": {"breguet": 1293e3, "trip_used": 49.9},
     "size_electric_uav.py": {"span": 2.33, "total_mass": 4.05, "check_drag": 2.46},
     "flying_wing_center_of_gravity.py": {"x_cg": 0.180, "x_np": 0.200},
-    "motor_propeller_battery.py": {"battery_power": 80.8, "cells": 3},
+    "motor_propeller_battery.py": {"shaft_power": 63.4, "cells": 3},
     "stability_and_static_margin.py": {"x_np": 0.725, "x_np_lattice": 0.772},
     "trim_and_dynamic_modes.py": {"static_margin": 0.112, "period": 33.7},
-    "swept_wing_lift_distribution.py": {"CL": 0.554, "span_efficiency": 0.967},
+    "swept_wing_lift_distribution.py": {
+        "CL": 0.581,
+        "span_efficiency": 0.968,
+        "alpha_stall": 14.9,
+    },
 }
 
 FOLDER = Path(__file__).parents[1] / "aerosandbox/.agents/skills/aerosandbox/examples"

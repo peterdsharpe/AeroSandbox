@@ -13,7 +13,7 @@ Each page in this part answers one question that comes up when you design an air
 | How do I size a small electric airplane for a payload and a flight time? | @sec-example-uav-sizing |
 | Which motor, propeller and battery does my electric airplane need? | @sec-example-motor-propeller-battery |
 | Which airfoil should my airplane use? | @sec-example-airfoil-choice |
-| How is the lift spread over my wing, and how much induced drag does that cost? | @sec-example-wing-lift-distribution |
+| How is the lift spread over my wing, what drag does that cause, and where does it stall? | @sec-example-wing-lift-distribution |
 | Is my airplane stable? What is its static margin? | @sec-example-static-margin |
 | Which elevator deflection trims my airplane at each speed, and does it settle by itself? | @sec-example-trim-and-modes |
 | Where do I put the center of gravity of a flying wing? | @sec-example-flying-wing |
