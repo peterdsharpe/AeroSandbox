@@ -339,24 +339,23 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         def get_section_coefficients(alpha):
             # Unless this is symbolic, `alpha` can have a leading axis, for several angles at each station.
+            def flatten(x, rows):
+                if is_symbolic:
+                    return np.reshape(x[rows, :], -1)
+                return np.broadcast_to(x, alpha.shape)[..., rows, :].reshape(-1)
+
             CL, CD = 0, 0
             for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
-                shape = (*alpha.shape[:-2], len(rows), n_points)
-
-                def flatten(x):
-                    if is_symbolic:
-                        return np.reshape(x[rows, :], -1)
-                    return np.broadcast_to(x[..., rows, :], shape).reshape(-1)
-
                 aero = airfoil.get_aero_from_neuralfoil(
-                    alpha=flatten(alpha),
-                    Re=flatten(Re),
-                    mach=flatten(mach),
+                    alpha=flatten(alpha, rows),
+                    Re=flatten(Re, rows),
+                    mach=flatten(mach, rows),
                     n_crit=self.n_crit,
                     model_size=self.model_size,
                 )
                 scatter = np.eye(n_stations)[:, rows] * share[rows]
+                shape = (*alpha.shape[:-2], len(rows), n_points)
                 CL += scatter @ np.reshape(aero["CL"], shape)
                 CD += scatter @ np.reshape(aero["CD"], shape)
             return CL, CD
