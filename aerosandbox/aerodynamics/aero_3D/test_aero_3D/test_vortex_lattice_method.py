@@ -802,7 +802,10 @@ def test_bends_do_not_warn(subdivisions):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         asb.VortexLatticeMethod(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=4)
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=40, alpha=4),
+            spanwise_resolution=1,
+            chordwise_resolution=1,
         ).run()
 
 
