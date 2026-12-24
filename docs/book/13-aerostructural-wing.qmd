@@ -18,7 +18,7 @@ with plt.rc_context():
 import _common
 ```
 
-In this chapter, we couple a vortex-lattice aerodynamics model to a beam structural model and solve for the *steady aeroelastic equilibrium* of a flexible wing: the shape where the aerodynamic loads produce exactly the deformation that produces those loads. The punchline is *how* we couple them. There is no aero↔structures iteration loop, no data-transfer interface, and no multidisciplinary framework — the two disciplines simply share variables inside one `asb.Opti`, and IPOPT solves the coupled system in a handful of Newton iterations. With the model in hand, we then sweep airspeed to watch aeroelastic feedback amplify the loads, and extract the wing's torsional divergence speed from first principles. The entire coupled model is roughly 80 lines of code. (This case extends an aeroelastic demonstration from the author's PhD thesis.)
+In this chapter, we couple a vortex-lattice aerodynamics model to a beam structural model and solve for the *steady aeroelastic equilibrium* of a flexible wing: the shape where the aerodynamic loads produce exactly the deformation that produces those loads. The punchline is *how* we couple them. There is no aero↔structures iteration loop, no data-transfer interface, and no multidisciplinary framework — the two disciplines simply share variables inside one `asb.Opti`, and IPOPT solves the coupled system in a handful of Newton iterations. With the model in hand, we then sweep airspeed to watch aeroelastic feedback amplify the loads, and extract the wing's torsional divergence speed from first principles. The entire coupled model is roughly 80 lines of code. We build it by hand to see how it works; at the end, `asb.AeroelasticAnalysis`, which packages the same idea with fewer simplifications, checks the result and sizes a spar. (This case extends an aeroelastic demonstration from the author's PhD thesis.)
 
 ## The problem: wings fight back {#sec-aerostructural-wing-problem}
 
@@ -36,14 +36,14 @@ AeroSandbox invites a different, *monolithic* approach: declare the deformation 
 
 ## A wing parameterized by its own deformation {#sec-aerostructural-wing-geometry}
 
-The model wing is a tapered, unswept, symmetric wing reminiscent of a small high-altitude UAV: 10 m span, with a low-Reynolds-number DAE-11 airfoil. We describe its deformation state with two spanwise fields, sampled at `N` stations along the half-span:
+The model wing is a tapered, unswept, symmetric wing reminiscent of a small high-altitude UAV: 10 m span, with a symmetric NACA 0012 airfoil. (Camber adds one more effect, which we come to in @sec-aerostructural-wing-library.) We describe its deformation state with two spanwise fields, sampled at `N` stations along the half-span:
 
 * **Heave** $u(y)$: vertical displacement of each cross-section [m], positive up.
 * **Twist** $\theta(y)$: rotation of each cross-section about the wing's *elastic axis* [deg], positive nose-up.
 
 The elastic axis (the axis about which a torque produces pure twist) sits at 40% chord here, typical of a wing with a mid-chord spar. Two geometry decisions make everything downstream clean:
 
-1. **Put the elastic axis on the $y$-axis.** Each section is positioned so that the point at 40% of its chord lies at $x = 0$. Twisting a section is then simply a rotation of that section about the $y$-axis, and — as we'll see — the aerodynamic torque about the elastic axis falls out of the analysis for free.
+1. **Put the elastic axis on the $y$-axis.** Each section is positioned so that the point at 40% of its chord lies at $x = 0$. Twisting a section is then simply a rotation of that section about the $y$-axis, and — as we'll see — the aerodynamic torque about the elastic axis falls out of the analysis nearly for free.
 2. **Share one spanwise mesh.** The structural stations are the aerodynamic strip boundaries, one-to-one. Coupled analyses with mismatched meshes need load-and-displacement transfer schemes; a shared mesh needs nothing.
 
 ```{python}
@@ -55,7 +55,7 @@ span = 10  # total span [m]
 ys = np.linspace(0, span / 2, N)  # spanwise station locations [m]
 chords = np.sqrt(np.linspace(2, 0.02, N))  # station chord lengths [m]
 x_ea_over_chord = 0.40  # elastic axis location, as a fraction of chord
-airfoil = asb.Airfoil("dae11")
+airfoil = asb.Airfoil("naca0012")
 
 
 def make_wing(heave=None, twist=None) -> asb.Wing:
@@ -108,7 +108,7 @@ print(f"Aspect ratio: {AR_wing:.1f}")
 Before coupling anything, we analyze the jig shape with a standard (numeric) vortex lattice method, exactly as in @sec-aircraft-aerodynamics. Two resolution choices matter:
 
 * `spanwise_resolution=1` keeps the VLM's spanwise strips identical to our structural stations — the shared mesh.
-* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. This keeps the coupled problem small; the price is that the airfoil's camber pitching moment is not resolved (a limitation we'll revisit).
+* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. For a symmetric airfoil, that is where it belongs, and it keeps the coupled problem small. A cambered airfoil needs about 8 panels, because its lift acts farther aft.
 
 ```{python}
 V_CRUISE = 10  # design flight speed [m/s]
@@ -149,7 +149,7 @@ M_i = \sum_{j \ge i} F_j \left( y^c_j - y_i \right),
 T_i = \sum_{j \ge i} \tau_j,
 $$
 
-where $S_i$, $M_i$, and $T_i$ are the vertical shear force [N], flapwise bending moment [N·m], and elastic-axis torque [N·m] carried by the structure at station $y_i$, and $\tau_j$ is the torque contributed by panel $j$ about the elastic axis. Because we placed the elastic axis on the $y$-axis and set the aerodynamic moment reference to the origin, $\tau_j$ is available directly as the $y$-component of the VLM's per-panel moments — no lever-arm bookkeeping required.
+where $S_i$, $M_i$, and $T_i$ are the vertical shear force [N], flapwise bending moment [N·m], and elastic-axis torque [N·m] carried by the structure at station $y_i$, and $\tau_j$ is the torque contributed by panel $j$ about the elastic axis. Because we placed the elastic axis on the $y$-axis and set the aerodynamic moment reference to the origin, $\tau_j$ is nearly the $y$-component of the VLM's per-panel moments. One lever arm remains: when the wing bends, the axis rises by $u$, so the panel's chordwise force $F_{x,j}$ has an arm of $u_j$ about the origin that it does not have about the axis, and we subtract $u_j F_{x,j}$.
 
 The deformation then follows from the classical stiffness relations, applied station-by-station. In words: local curvature is proportional to local bending moment (Euler–Bernoulli), and local twist *rate* is proportional to local torque (St. Venant):
 
@@ -170,7 +170,7 @@ GJ = 1e3 * chords**3  # torsional stiffness [N m^2]
 
 These magnitudes are deliberately soft — a torsionally compliant wing, EI/GJ ratio of 20 — so that aeroelastic effects are clearly visible at low airspeed. The physics scales: a stiffer wing shows the same behavior at higher dynamic pressure.
 
-One more piece of physics is worth stating before we solve, because it predicts the answer's *sign*. In a VLM each strip's lift acts at the quarter-chord; our elastic axis is at 40% chord, *behind* it. Lift acting ahead of the elastic axis torques the section nose-up, which raises that section's angle of attack, which raises its lift. This positive feedback — *wash-in* — is the torsional divergence mechanism, and it means the flexible wing should twist nose-up and lift *more* than the rigid analysis predicts. (On swept-back wings, bending-induced washout typically reverses the sign — one reason sweep and aeroelasticity are so entangled.)
+One more piece of physics is worth stating before we solve, because it predicts the answer's *sign*. Each strip's lift acts at the quarter-chord; our elastic axis is at 40% chord, *behind* it. Lift acting ahead of the elastic axis torques the section nose-up, which raises that section's angle of attack, which raises its lift. This positive feedback — *wash-in* — is the torsional divergence mechanism, and it means the flexible wing should twist nose-up and lift *more* than the rigid analysis predicts. (That holds for an uncambered airfoil. On swept-back wings, bending-induced washout typically reverses the sign — one reason sweep and aeroelasticity are so entangled.)
 
 ## Closing the loop: one Opti, two disciplines {#sec-aerostructural-wing-coupling}
 
@@ -187,11 +187,13 @@ vlm = make_vlm(make_wing(heave=u, twist=theta), velocity=velocity)
 aero = vlm.run()  # symbolic: loads as functions of (u, theta)
 ```
 
-Next, the internal loads. `vlm.forces_geometry` holds each panel's force vector [N] in geometry axes, and `vlm.moments_geometry` holds each panel's moment [N·m] about our reference at the origin — whose $y$-component is exactly the torque about the elastic axis. The outboard sums become a single matrix multiply against a constant 0/1 "outboard-of-this-station" matrix:
+Next, the internal loads. `vlm.forces_geometry` holds each panel's force vector [N] in geometry axes, and `vlm.moments_geometry` holds each panel's moment [N·m] about our reference at the origin — whose $y$-component, corrected for the height of the bent axis, is the torque about the elastic axis. The outboard sums become a single matrix multiply against a constant 0/1 "outboard-of-this-station" matrix:
 
 ```{python}
 Fz = vlm.forces_geometry[: N - 1, 2]  # panel vertical forces, right half-wing [N]
-tau = vlm.moments_geometry[: N - 1, 1]  # panel torques about the elastic axis [N m]
+Fx = vlm.forces_geometry[: N - 1, 0]  # panel chordwise forces [N]
+u_panel = (u[1:] + u[:-1]) / 2  # height of the elastic axis at each panel [m]
+tau = vlm.moments_geometry[: N - 1, 1] - u_panel * Fx  # panel torques about the elastic axis [N m]
 y_panel = vlm.vortex_centers[: N - 1, 1]  # panel load locations [m]
 
 outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)  # [i, j]: 1 if panel j is outboard of station i
@@ -217,7 +219,7 @@ opti.subject_to([  # clamped at the root (centerline symmetry)
     u[0] == 0,
     du[0] == 0,
     theta[0] == 0,
-])
+]);
 ```
 
 Note what we did *not* write: `opti.minimize(...)`. With no objective, this is a feasibility problem — find *any* point satisfying the constraints — which is precisely what "solve the coupled aerostructural equations" means. Solve it:
@@ -263,7 +265,7 @@ fig, ax = plt.subplots(3, 1, sharex=True, figsize=(7, 7.5))
 ax[0].plot(y_panel_num, lift_rigid, color="gray")
 ax[0].plot(y_panel_num, lift_flex, color=_common.SERIES[0])
 i_label = N // 2
-_common.label_line(ax[0], y_panel_num[i_label], lift_rigid[i_label], "rigid (jig shape)", "gray", dy=-7)
+_common.label_line(ax[0], y_panel_num[i_label], lift_rigid[i_label], "rigid (jig shape)", "gray", dx=-0.9, dy=-9)
 _common.label_line(ax[0], y_panel_num[i_label], lift_flex[i_label], "flexible", _common.SERIES[0], dy=3)
 ax[0].set_ylabel("Lift per unit span [N/m]")
 ax[0].set_title("Flexibility shifts the lift distribution outboard")
@@ -322,7 +324,7 @@ where $q_\text{div}$ is the dynamic pressure at which the gain reaches one and t
 Let's test it against the full coupled model. Because `velocity` is a parameter, each new flight condition is a `parameter_mapping` away — same problem, same symbolic graph, new number — and we warm-start each solve from the previous solution:
 
 ```{python}
-V_sweep = [6, 12, 15, 18, 20]  # airspeeds to add to our 10 m/s solution [m/s]
+V_sweep = [6, 12, 15, 18]  # airspeeds to add to our 10 m/s solution [m/s]
 
 V_all = [V_CRUISE]
 CL_all = [CL_flex]
@@ -358,7 +360,7 @@ print(f"Fit intercept: {intercept:.3f}   (single-mode theory predicts 1)")
 print(f"Extrapolated divergence: q_div = {q_div:.0f} Pa  ->  V_div = {V_div:.1f} m/s")
 ```
 
-The fit intercept lands within a fraction of a percent of the theoretical value of 1, so the one-degree-of-freedom feedback model captures this wing's aeroelasticity almost perfectly — a satisfying case of a one-line geometric-series argument agreeing with a `{python} f"{opti.nx}"`-unknown coupled simulation:
+The intercept lands within a few percent of the theoretical value of 1, so the one-degree-of-freedom feedback model captures this wing's aeroelasticity well — a satisfying case of a one-line geometric-series argument agreeing with a `{python} f"{opti.nx}"`-unknown coupled simulation:
 
 ```{python}
 #| label: fig-aerostructural-divergence
@@ -387,11 +389,11 @@ plt.tight_layout()
 plt.show()
 ```
 
-At the top of our sweep — twice the design flight speed, but still well below $V_\text{div}$ — the deformation is anything but subtle:
+At the top of our sweep — well below $V_\text{div}$ — the deformation is anything but subtle:
 
 ```{python}
 #| label: fig-aerostructural-deformation
-#| fig-cap: "Jig shape (gray) versus aeroelastic equilibrium shape (blue) at 20 m/s. The front view (top right) shows the bending; the twist is most visible in the section rotations of the isometric view (bottom right)."
+#| fig-cap: "Jig shape (gray) versus aeroelastic equilibrium shape (blue) at 18 m/s. The front view (top right) shows the bending; the twist is most visible in the section rotations of the isometric view (bottom right)."
 import _common
 
 wing_deformed = make_wing(heave=sol_V(u), twist=sol_V(theta))
@@ -404,53 +406,122 @@ plt.show()
 ```
 
 ```{python}
-print(f"At 20 m/s: tip twist = {tip_twist_all[-1]:.1f} deg, "
+print(f"At {V_sweep[-1]} m/s: tip twist = {tip_twist_all[-1]:.1f} deg, "
       f"tip heave = {sol_V(u)[-1]:.2f} m ({sol_V(u)[-1] / (span / 2) * 100:.0f}% of semispan), "
       f"lift amplification = {amp_arr[-1]:.2f}")
 ```
 
-And what if we push past the sweep? Ask for an equilibrium at 23 m/s:
+And what if we push past the divergence speed?
 
 ```{python}
-V_push = 23  # [m/s]
-amp_predicted = 1 / (intercept + slope * 0.5 * rho * V_push**2)  # linear theory's prediction
+V_push = 26  # [m/s]
 
-try:
-    opti.set_initial_from_sol(sol_V)
-    opti.solve(parameter_mapping={velocity: V_push}, verbose=False, max_iter=300)
-except RuntimeError as e:
-    print(f"Solve FAILED at V = {V_push} m/s. Solver message:")
-    print("   ", str(e).splitlines()[-1])
+opti.set_initial_from_sol(sol_V)
+sol_push = opti.solve(parameter_mapping={velocity: V_push}, verbose=False)
+print(f"V = {V_push} m/s: tip twist = {sol_push(theta)[-1]:.0f} deg, "
+      f"tip heave = {sol_push(u)[-1] / (span / 2) * 100:.0f}% of semispan")
 ```
 
-The solver searches, then reports that it converged to a point of *local infeasibility*: it cannot find any deformation state that satisfies both disciplines simultaneously. Here that is not a modeling bug — it is the physics talking. Near divergence, equilibria become extreme (the linear fit predicts a lift amplification of `{python} f"{amp_predicted:.1f}"` at this speed) and then cease to exist; the honest operational conclusion is simply *do not fly this wing that fast*. Two caveats deserve mention. First, "locally infeasible" is a local statement — the failed-solve decision tree in the [FAQ appendix](91-faq-troubleshooting.qmd) covers how to distinguish physics from poor initial guesses. Second, our extrapolated $V_\text{div}$ comes from linear, small-displacement theory; the nonlinear coupled model starts losing equilibria somewhat earlier, so the linear number should be read as an upper bound.
+The solver reports success, and the answer is nonsense: a tip twisted by tens of degrees, with a sign that depends on where the solver starts. Past $q_\text{div}$ our equations still have solutions, because in them the lift always follows the inviscid sine of the angle of attack, but no wing can rest there: the smallest disturbance grows, and a real wing stalls or breaks long before. A converged solve only means that the *equations* are satisfied, not that they still describe the airplane. The honest operational conclusion is simply *do not fly this wing that fast*, and an optimization with a flexible wing needs that limit as a constraint or as a check afterwards.
+
+## The same analysis from the library, and what camber does {#sec-aerostructural-wing-library}
+
+`asb.AeroelasticAnalysis` packages this coupling for real wings: large deflections, sweep, the weight of the wing and of the masses on it, and a tail. It takes the airplane in its jig shape, the stiffnesses at each cross-section, and the position of the elastic axis. It first serves as a referee for the model above:
+
+```{python}
+def analyze(airfoil_name):
+    wing = make_wing()
+    for xsec in wing.xsecs:
+        xsec.airfoil = asb.Airfoil(airfoil_name)
+    analysis = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=V_CRUISE, alpha=5),
+        EI=EI,
+        GJ=GJ,
+        axis_x_over_c=x_ea_over_chord,
+    )
+    aero = analysis.run()
+    print(f"{airfoil_name}: tip twist = {aero['twist'][-1]:+.2f} deg, "
+          f"tip heave = {aero['heave'][-1]:.3f} m, L = {aero['L']:.0f} N, "
+          f"divergence at {analysis.get_divergence_speed():.1f} m/s")
+    return analysis
+
+
+symmetric = analyze("naca0012")
+cambered = analyze("dae11")
+```
+
+For the symmetric airfoil, tip twist and heave agree with our hand-built model within a few percent. The divergence speed, here from an eigenvalue problem instead of an extrapolation, comes out `{python} f"{abs(1 - symmetric.get_divergence_speed() / V_div) * 100:.0f}"`% below ours: the total lift is a blend of several twist shapes, and only one of them diverges.
+
+The DAE-11, an airfoil that one would really choose for such a wing, tells a different story. Its camber moves the lift aft, which adds a nose-down torque that does not depend on the angle of attack. At this condition it cancels more than half of the wash-in, although the wing lifts far more; near $\alpha = 0$, the wing twists nose-*down*. The divergence speed hardly changes, because divergence depends only on how the torque *changes* with twist. So camber can hide how close a wing is to divergence. This is also why `AeroelasticAnalysis` uses 8 chordwise panels by default: with one panel, all lift acts at the quarter chord, the camber torque is lost, and a cambered wing seems to twist several times too much.
+
+Given the wing's mass (`mass_per_length` and `mass_x_over_c`), `get_flutter_speed()` estimates the onset of flutter, the dynamic instability in which bending and torsion feed each other. Always check it, too: a wing often flutters at a lower speed than it diverges.
 
 ## MDO without an MDO framework {#sec-aerostructural-wing-mdo}
 
 Step back and inventory what the coupling *cost* us:
 
 * **Zero interface code.** The disciplines communicate through shared `Opti` variables (`u`, `theta`) and shared expressions (`Fz`, `tau`). There is no load-transfer module, no file format, no framework API — the "data exchange" is CasADi's expression graph.
-* **Zero outer iteration.** A partitioned aero↔structures loop is a fixed-point iteration whose error contracts by roughly the feedback gain $q/q_\text{div}$ per pass — so at 90% of divergence it needs dozens of passes, each one a full aero solve, and *at* divergence it never converges. The monolithic Newton approach solved every point in our sweep in a handful of iterations, with cost essentially independent of how strong the coupling is.
-* **A few matrix multiplies of structural code.** The beam model — internal loads by free-body cut, plus two stiffness constraints — is about fifteen lines.
+* **Zero outer iteration.** A partitioned aero↔structures loop is a fixed-point iteration whose error contracts by roughly the feedback gain $q/q_\text{div}$ per pass — so at 90% of divergence it needs dozens of passes, each one a full aero solve, and *at* divergence it never converges. The monolithic Newton approach solved every point in our sweep in a handful of iterations.
+* **A few matrix multiplies of structural code.** The beam model — internal loads by free-body cut, plus two stiffness constraints — is under twenty lines.
 
 This is the general AeroSandbox pattern for multidisciplinary analysis: *make the coupling variables optimization variables, write each discipline's governing equations as constraints, and let the optimizer own the convergence loop.* It scales far past two disciplines — the design studies in [Chapter 14](14-transport-aircraft-design.qmd) and [Chapter 15](15-solar-uav-sizing.qmd) couple aerodynamics, structures, propulsion, weights, and energy models in exactly this way.
 
-It also converts *analysis* into *design* almost for free. Everything above had no objective function; add one, promote a few model constants to variables, and the same coupled physics becomes an aerostructural *optimization* — no new machinery:
+It also converts *analysis* into *design* almost for free. Everything above had no objective function; add one, promote a few model constants to variables, and the same coupled physics becomes an aerostructural *optimization*. With `opti=`, `AeroelasticAnalysis` adds its unknowns and equations to your problem, just as we did by hand. Here it finds the lightest carbon tube spar (@sec-structures-sections) that carries a 3 g pull-up at 25 m/s, with the loads of the wing in the shape that it takes *then*:
 
-```python
-# Sketch: from analysis to design (not run here)
-jig_twist = opti.variable(init_guess=np.zeros(N))  # washout distribution becomes a design variable
-# ... build make_wing() with twists = jig_twist + theta ...
-opti.subject_to(aero["L"] >= W)  # lift the airplane's weight
-opti.minimize(aero["D"])  # minimize drag of the *flying* (deformed) shape
+```{python}
+from aerosandbox.structures import TubeSection, laminate
+
+y_spar = np.linspace(0, span / 2, 9)  # A coarser wing, for speed
+chords_spar = np.sqrt(np.linspace(2, 0.02, 9))
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[-0.35 * c, y, 0], chord=c, airfoil=asb.Airfoil("dae11"))
+    for y, c in zip(y_spar, chords_spar)
+])
+mass_airplane = 60  # [kg]
+
+opti_spar = asb.Opti()
+alpha = opti_spar.variable(init_guess=5)  # [deg]
+wall_thickness = opti_spar.variable(init_guess=1e-3 * np.ones(9), lower_bound=0.5e-3)  # [m]
+spar = TubeSection(
+    diameter=0.09 * chords_spar,
+    wall_thickness=wall_thickness,
+    material=laminate(fraction_0=0.6, fraction_45=0.4, allowable_strain=0.004),
+)
+settings = dict(
+    airplane=asb.Airplane(wings=[wing]), axis_x_over_c=0.35, chordwise_resolution=4
+)
+aero_spar = asb.AeroelasticAnalysis(
+    op_point=asb.OperatingPoint(velocity=25, alpha=alpha),
+    load_factor=3,  # Multiplies the weight of the wing, which relieves the lift
+    EI=spar.EI, GJ=spar.GJ,
+    mass_per_length=spar.mass_per_length + 0.5,  # Spar, ribs and skin [kg/m]
+    opti=opti_spar, **settings,
+).run()
+
+failure_indices = spar.get_failure_indices(  # With a safety factor of 1.5
+    1.5 * aero_spar["bending_moment"], 1.5 * aero_spar["shear"], 1.5 * aero_spar["torque"]
+)
+opti_spar.subject_to([aero_spar["L"] == 3 * mass_airplane * 9.81])
+opti_spar.subject_to([index <= 1 for index in failure_indices.values()])
+opti_spar.minimize(np.trapezoid(spar.mass_per_length, y_spar))
+sol_spar = opti_spar.solve(verbose=False)
+
+spar, aero_spar = sol_spar(spar), sol_spar(aero_spar)
+V_div_spar = asb.AeroelasticAnalysis(  # The Opti problem does not check divergence
+    op_point=asb.OperatingPoint(velocity=25), EI=spar.EI, GJ=spar.GJ, **settings
+).get_divergence_speed()
+print(f"Spar mass (both halves): {2 * np.trapezoid(spar.mass_per_length, y_spar):.2f} kg")
+print(f"Tip at 3 g: heave {aero_spar['heave'][-1]:.2f} m, twist {aero_spar['twist'][-1]:+.1f} deg")
+print(f"Divergence speed: {V_div_spar:.0f} m/s")
 ```
 
-The optimizer then shapes the jig so that the *deformed* wing is optimal — which is, after all, the wing the airplane actually flies.
+A washout distribution, the spar diameter, or the planform could be variables in the same way. The optimizer then shapes the jig so that the *deformed* wing is optimal — which is, after all, the wing the airplane actually flies.
 
-Honesty requires listing what this demonstration model leaves out: it is a linear, small-displacement beam (strained by the largest deflections shown here); torque is taken about the undeformed elastic axis; the single-chordwise-panel VLM omits the airfoil's camber pitching moment and, being inviscid, will never stall no matter how much wash-in develops; the elastic axis is unswept, so sweep-induced bend-twist coupling is absent; and the analysis is static — flutter, the dynamic aeroelastic instability, needs unsteady aerodynamics entirely outside this model's scope. Every one of these is a modeling upgrade, not an architectural one: each slots into the same `Opti` as more expressions and constraints.
+Honesty requires listing what these models leave out. The hand-built one is a linear, small-displacement beam (strained by the largest deflections shown here) with an unswept elastic axis; `AeroelasticAnalysis` lifts both limits. Both are inviscid and never stall, no matter how much wash-in develops, so check the margin with `get_spanwise_loads()` (@sec-aircraft-aero-spanloads). Both clamp the wing at its root and deform both halves alike, so they say nothing about roll or aileron reversal. And the flutter speed is a first estimate, about the undeformed wing and without motions of the whole airplane: keep a large margin.
 
 ## Where to go next {#sec-aerostructural-wing-next}
 
-* @sec-structures shows how to compute realistic `EI` and `GJ` distributions from actual spar geometry — swap those in for the prescribed stiffness used here, and add spar mass to close the loop with weights.
+* @sec-structures shows how to size spars from actual geometry and materials, and where the load factors come from.
 * [Chapter 3](03-solvers-and-solutions.qmd) covers the parameter/warm-start sweep machinery used here, plus what to do when a solve fails.
 * [Chapter 14](14-transport-aircraft-design.qmd) applies this chapter's coupling philosophy to a full transport-aircraft sizing problem — the "complete design study" version of the pattern.
