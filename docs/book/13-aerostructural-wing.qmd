@@ -422,7 +422,7 @@ print(f"V = {V_push} m/s: tip twist = {sol_push(theta)[-1]:.0f} deg, "
       f"tip heave = {sol_push(u)[-1] / (span / 2) * 100:.0f}% of semispan")
 ```
 
-The solver reports success, and the answer is nonsense: a tip twisted by tens of degrees, with a sign that depends on where the solver starts. Past $q_\text{div}$ our equations still have solutions, because in them the lift always follows the inviscid sine of the angle of attack, but no wing can rest there: the smallest disturbance grows, and a real wing stalls or breaks long before. A converged solve only means that the *equations* are satisfied, not that they still describe the airplane. The honest operational conclusion is simply *do not fly this wing that fast*, and an optimization with a flexible wing needs that limit as a constraint or as a check afterwards.
+The solver reports success, and the answer is nonsense: a tip twisted nose-*down* by tens of degrees, although the torque that twists this wing is nose-up at every speed below divergence. Past $q_\text{div}$ our equations still have solutions, because in them the lift always follows the inviscid sine of the angle of attack, but no wing can rest there: the smallest disturbance grows, and a real wing stalls or breaks long before. A converged solve only means that the *equations* are satisfied, not that they still describe the airplane. The honest operational conclusion is simply *do not fly this wing that fast*, and an optimization with a flexible wing needs that limit as a constraint or as a check afterwards.
 
 ## The same analysis from the library, and what camber does {#sec-aerostructural-wing-library}
 
@@ -515,6 +515,8 @@ print(f"Spar mass (both halves): {2 * np.trapezoid(spar.mass_per_length, y_spar)
 print(f"Tip at 3 g: heave {aero_spar['heave'][-1]:.2f} m, twist {aero_spar['twist'][-1]:+.1f} deg")
 print(f"Divergence speed: {V_div_spar:.0f} m/s")
 ```
+
+This is one load case. A real spar must also carry the negative load factor and the highest speed. For this cambered wing both need a heavier spar, because the camber torque grows with dynamic pressure and does not reverse with the lift. Add one `AeroelasticAnalysis` per case to the same `Opti`.
 
 A washout distribution, the spar diameter, or the planform could be variables in the same way. The optimizer then shapes the jig so that the *deformed* wing is optimal — which is, after all, the wing the airplane actually flies.
 
