@@ -82,7 +82,7 @@ def test_lift_coefficient_on_a_curved_lift_curve():
 def test_impossible_limits(limits, message):
     options = {"CL": 0.5, "Re": 1e6, "min_thickness": 0.08, "max_thickness": 0.081}
     with pytest.raises(ValueError, match=message):
-        asb.find_airfoils(**{**options, "model_size": "xxsmall", **limits})
+        asb.find_airfoils(**{**options, "model_size": "xsmall", **limits})
 
 
 if __name__ == "__main__":

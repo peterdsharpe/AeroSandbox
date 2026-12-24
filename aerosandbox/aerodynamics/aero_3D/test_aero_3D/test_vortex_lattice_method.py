@@ -627,7 +627,7 @@ def test_profile_drag_without_lift():
     airplane = _control_surface_airplane([])
     aero = asb.VortexLatticeMethod(airplane, op_point, include_profile_drag=True).run()
     expected = asb.Airfoil("naca0008").get_aero_from_neuralfoil(
-        alpha=0, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="medium"
+        alpha=0, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
     )["CD"]
     assert aero["CD"] == pytest.approx(expected, rel=1e-6)
     assert aero["D_profile"] == pytest.approx(aero["D"])

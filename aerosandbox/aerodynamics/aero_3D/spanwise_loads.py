@@ -43,7 +43,7 @@ class _SpanwiseLoads:
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
     """
 
-    model_size = "medium"  # Of NeuralFoil
+    model_size = "small"  # Of NeuralFoil
     _panels_per_strip = 1
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:

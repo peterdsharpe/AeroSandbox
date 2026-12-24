@@ -143,7 +143,9 @@ class Airfoil(Polygon):
                     try:
                         array = np.asarray(coordinates, dtype=float)
                     except (TypeError, ValueError):
-                        array = None  # Couldn't be interpreted as coordinates; warns below.
+                        array = (
+                            None  # Couldn't be interpreted as coordinates; warns below.
+                        )
 
                 if array is not None:
                     shape = array.shape
@@ -776,7 +778,7 @@ class Airfoil(Polygon):
         n_crit: Vectorizable = 9.0,
         xtr_upper: Vectorizable = 1.0,
         xtr_lower: Vectorizable = 1.0,
-        model_size: str = "large",
+        model_size: str = "medium",
         control_surfaces: list["ControlSurface"] | None = None,
         include_360_deg_effects: bool = True,
     ) -> dict[str, Vectorizable]:
@@ -802,8 +804,9 @@ class Airfoil(Polygon):
         xtr_lower : Vectorizable
             Forced transition location on the lower surface, as a fraction of chord (x/c).
         model_size : str
-            The size of the NeuralFoil model to use (e.g., "xxsmall", "small", "large",
-            "xxxlarge").
+            The size of the NeuralFoil model to use: "xsmall", "small", "medium", "large", or
+            "xlarge". Larger models are slower and more accurate: the mean difference in drag from
+            XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis.
         include_360_deg_effects : bool

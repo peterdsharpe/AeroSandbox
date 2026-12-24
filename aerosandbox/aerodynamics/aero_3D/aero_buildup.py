@@ -167,7 +167,7 @@ class AeroBuildup(ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: np.ndarray | list[float] | None = None,
-        model_size: Literal["small", "large"] = "small",
+        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "xsmall",
         include_wave_drag: bool = True,
     ):
         """
@@ -188,8 +188,9 @@ class AeroBuildup(ExplicitAnalysis):
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
             to the airplane's xyz_ref.
-        model_size : Literal["small", "large"]
-            The size of the NeuralFoil model to use for 2D airfoil aerodynamics.
+        model_size : str
+            The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
+            "medium", "large", or "xlarge". Larger models are slower and more accurate.
         include_wave_drag : bool
             Whether to include wave drag in the analysis. Defaults to True.
         """

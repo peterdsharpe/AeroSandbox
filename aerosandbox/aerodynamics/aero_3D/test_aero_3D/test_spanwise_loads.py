@@ -355,7 +355,7 @@ def test_stall_margin():
         alpha=np.linspace(0, 25, 500),
         Re=rectangular["Re"][0],
         mach=60 / asb.Atmosphere().speed_of_sound(),
-        model_size="medium",
+        model_size="small",
     )["CL"]
     assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
 

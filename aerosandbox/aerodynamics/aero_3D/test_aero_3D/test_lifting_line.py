@@ -57,7 +57,7 @@ def section_profile_drag_estimate() -> float:
         alpha=alpha_deg - alpha_induced_deg,
         Re=op_point.velocity * c / op_point.atmosphere.kinematic_viscosity(),
         mach=op_point.mach(),
-        model_size="medium",
+        model_size="small",
     )
     return float(np.mean(section_aero["CD"]))
 
