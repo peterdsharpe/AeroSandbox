@@ -89,7 +89,7 @@ dCL_flap = aero_flap["CL"] - CL5
 dCM_flap = aero_flap["CM"] - aero["CM"]
 ```
 
-Deflecting that plain flap adds $\Delta C_L$ = `{python} f"{dCL_flap:+.2f}"` at fixed $\alpha$, and $\Delta C_M$ = `{python} f"{dCM_flap:+.2f}"`: the flap loads the rear of the airfoil and pushes the nose down. Under the hood, a deflection bends the airfoil's camber line at the hinge, and NeuralFoil analyzes the bent shape. This works up to about 30° of deflection, but watch `analysis_confidence`, which drops as the flow over the flap separates. Flaps with a slot need the methods of @sec-airfoil-high-lift.
+Deflecting that plain flap adds $\Delta C_L$ = `{python} f"{dCL_flap:+.2f}"` at fixed $\alpha$, and $\Delta C_M$ = `{python} f"{dCM_flap:+.2f}"`: the flap loads the rear of the airfoil and pushes the nose down. Under the hood, a deflection bends the airfoil's camber line at the hinge, and NeuralFoil analyzes the bent shape. How far this works depends on the airfoil, at most to about 30° of deflection. Watch `analysis_confidence`, which drops as the flow over the flap separates: for this airfoil, it is too low well before 30°. Flaps with a slot need the methods of @sec-airfoil-high-lift.
 
 Two properties make this method special for design work. First, it is **vectorized**: pass 1D arrays for `alpha`, `Re`, and `mach` and the whole sweep is evaluated in one shot. Second, it is **differentiable**: every input, including the airfoil shape itself, can be an `opti.variable()`, and exact gradients flow through the network to the optimizer (@sec-airfoil-shape-opt). This is the same dual-backend trick that `aerosandbox.numpy` plays everywhere else in the library.
 
@@ -204,7 +204,7 @@ airfoils = asb.find_airfoils(
 airfoils[["name", "thickness", "CD", "CM", "CD_0", "CD_1"]].head()
 ```
 
-`CD` is the mean over the design points, and `CD_0`, `CD_1`, ... are the values at each. To weight them differently, sort by your own sum. `asb.Airfoil(airfoils["name"][0])` is the winner, here `{python} airfoils["name"][0]`. But the drags at the top of the table lie about as close together as NeuralFoil's error, so treat the first few as equals: look at their polars beyond the design points, above all near stall, and check your choice with XFoil (@sec-external-xfoil). To be sure of a margin to stall, add a design point with a high lift coefficient. @sec-example-airfoil-choice works through a complete choice.
+`CD` is the mean over the design points, and `CD_0`, `CD_1`, ... are the values at each. `asb.Airfoil(airfoils["name"].iloc[0])` is the winner, here `{python} airfoils["name"].iloc[0]`. To weight the points differently, sort by your own sum, for example `airfoils.assign(my_CD=0.2 * airfoils["CD_0"] + 0.8 * airfoils["CD_1"]).sort_values("my_CD")`, and take `.iloc[0]` again. But the drags at the top of the table lie about as close together as NeuralFoil's error, so treat the first few as equals: look at their polars beyond the design points, above all near stall, and check your choice with XFoil (@sec-external-xfoil). To be sure of a margin to stall, add a design point with a high lift coefficient. @sec-example-airfoil-choice works through a complete choice.
 
 ## Post-stall: the full ±180° envelope {#sec-airfoil-post-stall}
 
@@ -267,7 +267,9 @@ The wind tunnel gives about 1.68 for the NACA 2412 at this Reynolds number. Whic
 - `"neuralfoil"`, the default, takes the peak of NeuralFoil's lift curve. Use it for modern airfoils, and for Reynolds numbers below about $5\times10^5$. For the classic NACA sections at high Reynolds numbers it is too high, as XFoil is: for 55 of them at $Re = 9\times10^6$, the RMS error is 20%.
 - `"datcom"` uses the charts of the USAF Datcom for NACA 4-digit, 5-digit, and 6-series airfoils. For the same 55, its RMS error is 4.5%. For modern airfoils, it is up to 30% too low.
 
-The increments of flaps and slats are from the Datcom, too, and differ from the measurements that it lists by 14% on average. On a wing, flaps cover only a part of the span, and the wing stalls where the first section reaches its limit. `high_lift_wing()` accounts for both. It reads size and deflection of the flaps from the control surfaces of the wing, and you say what type they are:
+The increments of flaps and slats are from the Datcom, too, and differ from the measurements that it lists by 14% on average. Plain and split flaps share the same charts for maximum lift and drag, so their rows look alike. For flaps that move aft, also give `chord_extension`, such as 0.2 for a Fowler flap: it does not change the maximum lift, but without it the nose-down moment is much too small.
+
+On a wing, flaps cover only a part of the span, and the wing stalls where the first section reaches its limit. `high_lift_wing()` accounts for both. It reads size and deflection of the flaps from the control surfaces of the wing, and you say what type they are. For slats, mind the sign: `high_lift_airfoil()` counts a drooped slat as positive, but on a wing it is a `ControlSurface` with `trailing_edge=False` and a *negative* deflection.
 
 ```{python}
 wing = asb.Wing(
@@ -346,7 +348,7 @@ if ref_dir.exists():
 
 ```{python}
 #| label: fig-transonic
-#| fig-cap: "Drag rise on the RAE 2822 at 1° angle of attack and a Reynolds number of 6.5 million. NeuralFoil with AeroSandbox's compressibility model agrees with MSES up to the start of the drag rise, where MSES stops converging, and with the RANS code SU2 from about Mach 0.8 to 0.9. XFoil v6 misses the wave drag entirely. SU2's high drag before the rise is probably an error of that run."
+#| fig-cap: "Drag rise on the RAE 2822 at 1° angle of attack and a Reynolds number of 6.5 million. NeuralFoil with AeroSandbox's compressibility model agrees with MSES up to the start of the drag rise, which is steeper in MSES before that code stops converging, and with the RANS code SU2 from about Mach 0.8 to 0.9. XFoil v6 misses the wave drag entirely. SU2's high drag before the rise is probably an error of that run."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -389,7 +391,7 @@ wave_share = float(np.interp(0.8, machs, aero_m["CD_wave"] / aero_m["CD"]))
 
 Under the hood, NeuralFoil predicts the *incompressible* flow along the surface, and AeroSandbox adds the effects of Mach number. $M_\mathrm{crit}$ is where the suction peak becomes sonic, with a pressure correction close to that of Karman and Tsien. $M_\mathrm{dd}$ comes later. It depends on the pressure at the *crest*, the point where the surface is parallel to the freestream: only when the supersonic region reaches beyond the crest does its suction pull on surfaces that face aft, and that is drag. An empirical wave-drag model takes over from there, and lift drops when the shocks separate the flow (buffet). At Mach 0.8, wave drag is `{python} f"{wave_share:.0%}"` of the drag of this airfoil.
 
-How accurate is that? The model was calibrated on the NACA 0012 and on NASA's supercritical SC(2) airfoils. At moderate lift, its RMS error in $M_\mathrm{dd}$ is about 0.015 there, and 0.02 to 0.05 for three NACA 64A sections that were not used for calibration. The weak spot is high lift: above $C_L \approx 0.5$, $M_\mathrm{dd}$ can be too high by almost 0.1 (measured on the SC1095 helicopter airfoil), so the drag rise comes too late. The result stays continuous and differentiable across the entire range, so a transonic design optimization won't fall off a cliff mid-solve, but check its answer with a transonic code (@sec-external-mses).
+How accurate is that? The model was calibrated on the NACA 0012 and on NASA's supercritical SC(2) airfoils. At moderate lift, its RMS error in $M_\mathrm{dd}$ is about 0.015 there, and 0.02 to 0.05 for three NACA 64A sections that were not used for calibration. The weak spot is high lift: above $C_L \approx 0.5$, $M_\mathrm{dd}$ can be too high by almost 0.1 (measured on the SC1095 helicopter airfoil), so the drag rise comes too late. And do not trust the lift past $M_\mathrm{dd}$: for the RAE 2822 above, SU2's lift falls to about zero by Mach 0.85, where the model still gives most of it. The result stays continuous and differentiable across the entire range, so a transonic design optimization won't fall off a cliff mid-solve, but check its answer with a transonic code (@sec-external-mses).
 
 Because evaluation is so cheap, you can also map *interactions* between flow regimes. Here is the best-achievable $L/D$ (optimizing over $\alpha$ at each point) across a Reynolds–Mach grid — 64,000 NeuralFoil analyses in one call:
 
