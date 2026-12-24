@@ -134,11 +134,11 @@ class Propeller(Propulsor):
 
         The chord and the twist along the blade are typical of those measured on 79 propellers in the
         UIUC Propeller Database. Propellers of the same size differ, so this is right only on average.
-        Compared with wind tunnel data for 24 of them, the median error of thrust and power is about 10%
-        in static conditions, and 15 to 20% in forward flight, up to the best efficiency. The largest
-        errors are 50 to 60%. Real slow-flyer propellers, with their thin wide blades, give 40 to 70%
-        more static thrust than this. If you need more accurate results, measure the blade, and use the
-        normal constructor.
+        Compared with wind tunnel data for 77 of them, the median error of thrust and power is 12% in
+        static conditions, and 12 to 20% in forward flight, up to the best efficiency. For 1 propeller in
+        10, it is more than 35%, and more than 50% at the best efficiency. Real slow-flyer propellers,
+        with their thin wide blades, give about 45% more thrust than this. If you need more accurate
+        results, measure the blade, and use the normal constructor.
 
         Parameters
         ----------

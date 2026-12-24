@@ -63,21 +63,20 @@ class BladeElementMomentum(ImplicitAnalysis):
         * In hover, a station without any lift has no torque either, since no air passes through the
           disk to carry it away. In reality, there is still the torque of the profile drag.
 
-        * Most of the error comes from the blade's geometry and the section data. Compared with wind
-          tunnel data for blades with a measured geometry:
+        * Most of the error comes from the blade's geometry and the section data. Compared with the
+          wind tunnel data of the UIUC Propeller Database, for blades with a measured geometry:
 
-            * For 8 propellers at Reynolds numbers of 50,000 to 80,000, thrust and power were mostly
-              within 10% (at worst, 17%) from static thrust to 3/4 of the advance ratio of the best
-              efficiency. At the best efficiency, half of them were 11 to 19% off.
+            * For 77 propellers (9 to 19 inches, Reynolds numbers of 50,000 to 130,000), taken as NACA
+              4412 blades because most of their airfoils are not known: from static thrust to 3/4 of
+              the advance ratio of the best efficiency, the median error of thrust and power is 8%, and
+              1 point in 10 is off by more than 21%. At the best efficiency, where both are small, these
+              become 15% and 35%. Most errors are on the low side.
 
-            * For 10 others, taken as NACA 4412 blades because their airfoils are not known, the median
-              error up to 3/4 of that advance ratio was about 10%, but 4 of them were off by more than
-              17%. The worst thrust was 38% off there, and 58% at the best efficiency.
+            * With the right airfoils (16 propellers), the median errors are 4% and 7%.
 
-            * For thin, wide slow-flyer blades (3 propellers), both were 8 to 45% too low up to 3/4 of
-              that advance ratio, and up to 80% at it. For a 19x12 propeller, 10 to 30%.
+            * With the thin, wide blades of slow-flyers (13 propellers), they are 16% and 25%.
 
-            * At a Reynolds number of 25,000, thrust was 35 to 55% too low.
+            * At a Reynolds number of 24,000 (1 propeller), thrust is 35 to 55% too low.
 
     Examples
     --------
@@ -124,7 +123,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         rpm: Vectorizable,
         radial_resolution: int | None = None,
         n_crit: float = 9.0,
-        model_size: str = "medium",
+        model_size: str = "small",
     ):
         """
         Set up a blade element momentum analysis. Use `run()` to get its results.
@@ -150,7 +149,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             more thrust at Reynolds numbers below about 100,000.
         model_size : str
             The size of the NeuralFoil model to use for the airfoils. See
-            `Airfoil.get_aero_from_neuralfoil()`.
+            `Airfoil.get_aero_from_neuralfoil()`. Larger ones are no closer to the wind tunnel data
+            above, and with them, optimizations take more steps, and end more often in a design that is
+            not the best.
         opti
             An asb.Opti environment. Needed if any of the inputs is an optimization variable. Then,
             `run()` adds the inflow angles to it as variables, with their governing equations as
