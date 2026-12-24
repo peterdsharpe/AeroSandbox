@@ -15,7 +15,7 @@ Each page in this part answers one question that comes up when you design an air
 | Which airfoil should my airplane use? | @sec-example-airfoil-choice |
 | How is the lift spread over my wing, and how much induced drag does that cost? | @sec-example-wing-lift-distribution |
 | Is my airplane stable? What is its static margin? | @sec-example-static-margin |
-| Which elevator deflection trims my airplane at each speed, and does it settle after a disturbance? | @sec-example-trim-and-modes |
+| Which elevator deflection trims my airplane at each speed, and does it settle by itself? | @sec-example-trim-and-modes |
 | Where do I put the center of gravity of a flying wing? | @sec-example-flying-wing |
 | What is the fastest way to climb to a given altitude? | @sec-example-minimum-time-climb |
 | How far does my airplane fly, and how much fuel or battery does that take? | @sec-example-range-and-fuel |
