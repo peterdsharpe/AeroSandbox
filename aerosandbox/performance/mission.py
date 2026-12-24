@@ -27,8 +27,11 @@ class Mission(AeroSandboxObject):
     The flight is quasi-steady: the lift equals the weight, and the thrust along the flight path
     equals the drag, plus what it takes to climb and to accelerate. This is accurate for flight paths
     that are not steep: at 10 degrees, the drag due to lift is 3% too high. Not included: wind, turns,
-    taxi, takeoff and landing, and speed changes between two segments. To include those, let the
-    airplane accelerate or slow down in a climb or descent: `equivalent_airspeed=(90, 145)`.
+    taxi, takeoff, and landing.
+
+    If two segments have different speeds, the airplane jumps from one to the other, at no cost. To
+    count the energy, let it accelerate or slow down in a climb or descent, with a tuple of the speeds
+    at its start and its end: `equivalent_airspeed=(90, 145)`.
 
     Examples
     --------
@@ -317,7 +320,7 @@ class Mission(AeroSandboxObject):
 
             * `mass_initial`, to fly forward from the takeoff.
             * `mass_final`, to fly backward from the landing. This answers "how much fuel does this
-              flight need?" without iteration.
+              flight need?" without a guess of the takeoff mass.
 
         If a cruise has no distance, or a loiter no time, also give one of these, which it follows from:
 
