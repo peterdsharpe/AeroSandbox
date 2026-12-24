@@ -378,11 +378,10 @@ class AeroSandboxObject(ABC):
 
             return item
 
-        if inplace:
-            convert(self)
-
-        else:
-            return convert(self)
+        result = convert(self)
+        del convert  # It refers to itself, which would keep the solution in memory
+        if not inplace:
+            return result
 
 
 def load(

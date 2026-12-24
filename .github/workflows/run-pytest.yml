@@ -26,9 +26,9 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Test with pytest (without extras; only package)
+      - name: Test with pytest (without extras; package and examples)
         run: |
-          uv run --python ${{ matrix.python-version }} --extra test --no-dev pytest aerosandbox
+          uv run --python ${{ matrix.python-version }} --extra test --no-dev pytest aerosandbox examples
       - name: Test with pytest (with extras; only tutorials)
         run: |
           uv run --python ${{ matrix.python-version }} --extra test --extra full pytest tutorial --nbval-lax --nbval-cell-timeout 360

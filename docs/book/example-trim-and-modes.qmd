@@ -1,0 +1,118 @@
+---
+description-meta: "Find the elevator deflection that trims an airplane at each speed, and its dynamic modes (phugoid, short period, Dutch roll, roll, spiral), in Python with AeroSandbox. A complete, tested script for a light airplane."
+execute:
+  warning: false
+---
+
+# Trim and Dynamic Modes {#sec-example-trim-and-modes}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+import aerosandbox as asb
+
+ex, printed = _common.run_example("trim_and_dynamic_modes.py")
+modes, duration = ex.modes, ex.duration
+alpha = np.array([trim.op_point.alpha for trim in ex.trims])
+elevator = np.array([trim.deflections["Elevator"] for trim in ex.trims])
+
+
+def up_or_down(deflection):
+    return f"{abs(deflection):.1f} degrees {'up' if deflection < 0 else 'down'}"
+
+
+def period(name):
+    return duration(2 * np.pi / modes[name]["eigenvalue_imag"])
+
+
+def damping(name):
+    return f"{modes[name]['damping_ratio']:.2f}"
+
+
+# The trim without the fuselage, near the stall, with each of two methods
+slow = 30
+elevator_buildup, elevator_lattice = [
+    asb.Trim(
+        airplane=asb.Airplane(wings=ex.airplane.wings),
+        op_point=asb.OperatingPoint(asb.Atmosphere(altitude=ex.altitude), velocity=slow),
+        mass_props=ex.mass_props,
+        controls=["Elevator"],
+        analysis=analysis,
+    ).deflections["Elevator"]
+    for analysis in (asb.AeroBuildup, asb.VortexLatticeMethod)
+]
+```
+
+An airplane is in **trim** when it flies level by itself: the lift equals the weight, and nothing pitches the nose up or down. The slower it flies, the more up elevator this takes. The four-seat light airplane in @fig-example-trim-and-modes needs its elevator `{python} up_or_down(elevator[0])` at `{python} f"{ex.speeds[0]}"` m/s, close to the stall, and `{python} up_or_down(np.interp(ex.speed_modes, ex.speeds, elevator))` at a cruise speed of `{python} f"{ex.speed_modes}"` m/s.
+
+At that speed, the quick motions after a gust settle by themselves, with the controls held still. A disturbance in pitch is halved within `{python} duration(-np.log(2) / modes["short_period"]["eigenvalue_real"])`, and a swing from side to side within `{python} duration(-np.log(2) / modes["dutch_roll"]["eigenvalue_real"])`. Two motions are much slower, and easy for the pilot to correct: a gentle rise and fall in height, and a slow change of bank.
+
+```{python}
+#| echo: false
+#| label: fig-example-trim-and-modes
+#| fig-cap: "The angle of attack and the elevator deflection for level flight. A negative elevator deflection is trailing edge up. Near the left end, the wing is close to its stall."
+curves, _ = _common.run_example("trim_and_dynamic_modes.py", speeds="range(28, 72, 2)")
+speed = np.array([trim.op_point.velocity for trim in curves.trims])
+
+fig, ax = plt.subplots(figsize=(8, 4.6))
+for y, name, color, dy in [
+    (np.array([t.op_point.alpha for t in curves.trims]), "Angle of attack", _common.SERIES[0], 0.7),
+    (np.array([t.deflections["Elevator"] for t in curves.trims]), "Elevator\n(negative: up)", _common.SERIES[3], -1.4),
+]:
+    ax.plot(speed, y, color=color)
+    _common.label_line(ax, 45, np.interp(45, speed, y), name, color, dx=0.5, dy=dy)
+ax.axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8)
+ax.set_xlabel("Speed [m/s]")
+ax.set_ylabel("Angle [degrees]")
+ax.set_title("Slower flight takes more angle of attack, and more up elevator")
+plt.show()
+```
+
+The slope of the elevator curve is a sign of stability. Up elevator lifts the nose, and the airplane settles at a lower speed. If the airplane were unstable in pitch, the curve would slope the other way.
+
+## The script
+
+Copy it from here, or download [`trim_and_dynamic_modes.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="trim_and_dynamic_modes.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py >}}
+```
+
+It prints these numbers. (It does not draw the figure above.)
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## The five motions
+
+After a small disturbance, almost every airplane with a tail moves in a mix of five ways, its **dynamic modes**. Some swing back and forth. Their **damping ratio** says how fast the swing dies out: at 0 it goes on forever, and near 1 it is gone before a full swing. The others fade or grow without a swing. Their **time constant** is the time in which they fade to about a third.
+
+| Mode | What the pilot feels | This airplane |
+|---|---|---|
+| Phugoid | The nose slowly rises and sinks, while speed turns into height and back. | period `{python} period("phugoid")`, damping ratio `{python} damping("phugoid")` |
+| Short period | A quick nod after a gust, or after a pull on the stick. | period `{python} period("short_period")`, damping ratio `{python} damping("short_period")` |
+| Dutch roll | The nose swings left and right, and the wings rock with it. | period `{python} period("dutch_roll")`, damping ratio `{python} damping("dutch_roll")` |
+| Roll subsidence | A roll stops once the ailerons are back to neutral. A short time feels crisp. | time constant `{python} duration(-1 / modes["roll_subsidence"]["eigenvalue_real"])` |
+| Spiral | A small bank slowly levels out, or slowly grows into a turn that gets tighter. | slow; too uncertain for a number (see the limits below) |
+
+A slowly growing spiral is common and no fault, as long as the pilot has time to correct it.
+
+## How it works
+
+**The weights** of the parts give the mass, the center of gravity and the **inertia**, which says how hard it is to make the airplane rotate. **The trim** comes from `asb.Trim`, which finds the angle of attack and the elevator deflection at each speed. The forces come from AeroBuildup, AeroSandbox's fast method for a whole airplane. A second method, a vortex lattice, gives nearly the same trim: at `{python} slow` m/s, for the wings and tails alone, it puts the elevator `{python} up_or_down(elevator_lattice)`, and AeroBuildup `{python} up_or_down(elevator_buildup)`.
+
+**The modes** come from `asb.get_modes`. It takes the change of each force with speed, angle and rate of rotation, and solves the equations of motion for small disturbances. The script checks the period of the phugoid by hand. Lanchester's formula, $\pi\sqrt{2}\, V / g$, holds only for an airplane that is very stable in pitch. Corrected for the **static margin**, the distance from the center of gravity back to the neutral point (where added lift causes no pitching moment) in mean chords, it differs from `asb.get_modes` by `{python} f"{abs(ex.period_by_hand / ex.period - 1):.1%}"`.
+
+## Use it for your own airplane
+
+1. **Enter the shape,** as explained in @sec-example-static-margin. `controls` holds the name of the control surface that trims the airplane.
+2. **Enter the weights.** Heavy parts far from the center, such as an engine in the nose or fuel in the wings, matter most for the inertia. If you know the mass, center of gravity and inertia, give them directly. The motions need all three inertias.
+3. **Look at the static margin first.** If it is negative, the airplane is unstable: move the center of gravity forward.
+4. **If the table says "NO TRIM",** it also says why. Either the airplane flies too slowly for its weight, or the elevator is too small, or the center of gravity is too far forward or back.
+5. **Know the limits.** The motions hold for small disturbances, well below the stall and the speed of sound. The script leaves out the propeller, and the drag of parts such as a landing gear, so the real phugoid dies out faster. With a fuselage, AeroBuildup finds too little yaw stability. The real Dutch roll is then faster and less damped, and the real spiral is less stable: where the script gives many minutes, or says that it settles, the bank may double in less than a minute.
+
+To fly the airplane through larger maneuvers, see @sec-dynamics-stack.

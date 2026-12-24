@@ -2861,7 +2861,9 @@ class OptiSol:
 
             return x
 
-        return convert(x)
+        result = convert(x)
+        del convert  # It refers to itself, which would keep this solution in memory
+        return result
 
     def stats(self) -> dict[str, Any]:
         """
