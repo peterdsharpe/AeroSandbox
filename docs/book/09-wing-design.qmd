@@ -150,7 +150,7 @@ for airspeed_guess in [20, 30, 60]:
     )
 ```
 
-Identical drag to six decimal places, from wing areas that differ by a factor of `{python} f"{max(areas) / min(areas):.1f}"`. The lift constraint fixes the product $q \, S$ at a given $C_L$, and it happens that in this model the Reynolds number then depends only on $AR$ and $C_L$ — so drag is *completely indifferent* to how we split $q \, S$ between flying fast with a small wing or slow with a big one. The optimizer is wandering a perfectly flat valley in the design space and stopping wherever it pleases. A model with a flat direction in it is a model with missing physics: reality always has an opinion about airspeed.
+Identical drag to six decimal places, from wing areas that differ by a factor of `{python} f"{max(areas) / min(areas):.1f}"`. The lift constraint fixes the product $q \, S$ at a given $C_L$, and it happens that in this model the Reynolds number then depends only on $AR$ and $C_L$ — so drag is *completely indifferent* to how we split $q \, S$ between flying fast with a small wing or slow with a big one. The optimizer is wandering a perfectly flat valley in the design space and stopping wherever it pleases. A model with a flat direction in it is a model with missing physics: reality always has an opinion about airspeed. (`opti.solve_multistart()` runs this test for all variables at once. Here, it reports as many "local optima" as it starts, all with the same drag: the signature of a flat valley.)
 
 ## The autopsy {#sec-wing-design-autopsy}
 
@@ -170,7 +170,7 @@ When an optimizer hands you a suspicious design, the most productive question is
 
 ## Asking the right question {#sec-wing-design-practical}
 
-Now let's fix the model. This formulation follows a classic benchmark problem from Hoburg and Abbeel's [*Geometric Programming for Aircraft Design Optimization*](http://web.mit.edu/~whoburg/www/papers/hoburgabbeel2014.pdf) (Section 3), with constants matched to the [GPKit "simple wing" example](https://gpkit.readthedocs.io/en/latest/examples.html#simple-wing). The airplane is now a small kit-plane-class machine with a fixed fuselage, and the model gains exactly the physics whose absence we diagnosed above:
+Now let's fix the model. This formulation follows a classic benchmark problem from Hoburg and Abbeel's [*Geometric Programming for Aircraft Design Optimization*](https://doi.org/10.2514/1.J052732) (Section 3), with constants matched to the [GPKit "simple wing" example](https://gpkit.readthedocs.io/en/latest/examples.html#simple-wing). The airplane is now a small kit-plane-class machine with a fixed fuselage, and the model gains exactly the physics whose absence we diagnosed above:
 
 1. **A wing weight model.** Two terms: a *surface* term proportional to area (skin, ribs), and a *structural* term from root bending. Words first: the bending moment at the wing root grows with span; the structure's depth available to react it is the airfoil thickness $\tau \, c$; working through a beam-sizing argument (Hoburg & Abbeel give the derivation) yields a structural weight scaling like
 

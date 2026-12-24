@@ -15,9 +15,16 @@ context, and saturated color spent only on the mark the eye should land on.
 
 from __future__ import annotations
 
+import contextlib
+import io
+import re
+import types
+from pathlib import Path
+
 import matplotlib as mpl
 import matplotlib.pyplot as plt  # noqa: F401  (re-exported for convenience in cells)
 import numpy as np  # noqa: F401  (re-exported for convenience in cells)
+from matplotlib.patheffects import withStroke
 
 # If the project uses JAX and you want deterministic float64 CPU renders, enable:
 # import os
@@ -51,14 +58,14 @@ mpl.rcParams.update(
         "axes.edgecolor": TEXT_SECONDARY,
         "axes.linewidth": 0.8,
         "axes.grid": True,
-        "axes.axisbelow": True,          # gridlines behind the data
+        "axes.axisbelow": True,  # gridlines behind the data
         "grid.color": GRID,
         "grid.linewidth": 0.6,
-        "axes.spines.top": False,        # despine: kill the box
+        "axes.spines.top": False,  # despine: kill the box
         "axes.spines.right": False,
         "axes.titlesize": 11,
         "axes.titleweight": "bold",
-        "axes.titlelocation": "left",    # left-aligned titles read as topic sentences
+        "axes.titlelocation": "left",  # left-aligned titles read as topic sentences
         "axes.labelsize": 10,
         "axes.labelcolor": TEXT_PRIMARY,
         "xtick.color": TEXT_SECONDARY,
@@ -66,7 +73,7 @@ mpl.rcParams.update(
         "text.color": TEXT_PRIMARY,
         "lines.linewidth": 2.0,
         "lines.solid_capstyle": "round",
-        "legend.frameon": False,         # prefer direct labels over a legend box
+        "legend.frameon": False,  # prefer direct labels over a legend box
         "font.size": 10,
         "figure.dpi": 150,
         "savefig.bbox": "tight",
@@ -95,18 +102,79 @@ def annotate_event(ax, x, text, color=TEXT_SECONDARY):
     """Draw a labelled vertical reference line so a figure carries its own story."""
     ax.axvline(x, color=color, linewidth=0.8, linestyle="--", zorder=0)
     ax.text(
-        x, ax.get_ylim()[1], f" {text}",
-        color=color, va="top", ha="left", fontsize=8, rotation=0,
+        x,
+        ax.get_ylim()[1],
+        f" {text}",
+        color=color,
+        va="top",
+        ha="left",
+        fontsize=8,
+        rotation=0,
     )
 
 
-# --- Shared demo case --------------------------------------------------------
-# Solve ONE canonical case here and reuse it across chapters. Replace this stub
-# with your project's real setup; assert the property that must hold so a broken
-# pipeline fails the render loudly rather than plotting garbage.
-def demo_case():
-    """Return the canonical result object every chapter plots from."""
-    # result = my_package.solve(canonical_input)
-    # assert result.converged, "demo_case did not converge — figures would be wrong"
-    # return result
-    raise NotImplementedError("Wire demo_case() to your project's canonical run.")
+# --- Worked examples ---------------------------------------------------------
+EXAMPLES = (
+    Path(__file__).resolve().parents[2]
+    / "aerosandbox/.agents/skills/aerosandbox/examples"
+)
+
+
+def run_example(script, **inputs):
+    """Run one of the example scripts, which ship with AeroSandbox's agent skill.
+
+    Keyword arguments replace inputs at the top of the script, such as `tip_twist=-3`.
+    Returns the script's variables, and the text that it prints.
+    """
+    code = (EXAMPLES / script).read_text()
+    for name, value in inputs.items():
+        code, found = re.subn(
+            rf"^{name} = [^#\n]*",
+            f"{name} = {value}  ",
+            code,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        assert found, f"{script} has no input named {name}"
+    variables = {"__name__": "example"}
+    with contextlib.redirect_stdout(io.StringIO()) as printed:
+        exec(compile(code, script, "exec"), variables)
+    return types.SimpleNamespace(**variables), printed.getvalue()
+
+
+def draw_half_airplane(ax, airplane):
+    """Draw the right half of an airplane, seen from above, with the nose to the left."""
+    style = dict(facecolor="#ececec", edgecolor=TEXT_SECONDARY, linewidth=1)
+    for fuselage in airplane.fuselages:
+        outline = [(xsec.xyz_c[0], xsec.width / 2) for xsec in fuselage.xsecs]
+        ax.add_patch(
+            plt.Polygon([(outline[0][0], 0), *outline, (outline[-1][0], 0)], **style)
+        )
+    for wing in airplane.wings:
+        leading = [(xsec.xyz_le[0], xsec.xyz_le[1]) for xsec in wing.xsecs]
+        trailing = [
+            (xsec.xyz_le[0] + xsec.chord, xsec.xyz_le[1]) for xsec in wing.xsecs
+        ]
+        ax.add_patch(plt.Polygon(leading + trailing[::-1], **style))
+    ax.set_aspect("equal")
+    ax.autoscale_view()
+    ax.set_ylim(bottom=0)
+    ax.grid(False)
+    ax.set_xlabel("Distance behind the leading edge of the wing root [m]")
+    ax.set_ylabel("Distance from the\ncenterline [m]")
+
+
+def mark_point(ax, x, text, color, side):
+    """Mark a position along the centerline, with its label to the left or the right."""
+    ax.plot(x, 0, "o", color=color, markersize=9, clip_on=False, zorder=5)
+    ax.annotate(
+        text,
+        xy=(x, 0),
+        xytext=(-10 if side == "left" else 10, 14),
+        textcoords="offset points",
+        ha="right" if side == "left" else "left",
+        color=color,
+        fontweight="bold",
+        path_effects=[withStroke(linewidth=3, foreground="white")],
+        zorder=6,
+    )

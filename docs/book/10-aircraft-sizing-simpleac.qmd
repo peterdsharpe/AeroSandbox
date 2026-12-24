@@ -5,7 +5,7 @@ execute:
 
 # Aircraft Sizing: SimPleAC {#sec-aircraft-sizing-simpleac}
 
-In this chapter, we size a complete airplane — aerodynamics, wing structure, fuel volume, and mission performance, all coupled — in about 40 lines of model code that solve in milliseconds. Along the way you'll learn the single most underrated feature of optimization-native design: because the optimizer carries exact derivative information, you get the *sensitivity of your objective to every requirement and technology assumption* essentially for free, without re-solving anything. We close by cross-checking the optimum against a published geometric-programming (GP) solution of the same problem, and by sweeping the design across a 12× range of missions.
+In this chapter, we size a complete airplane — aerodynamics, wing structure, fuel volume, and mission performance, all coupled — in about 40 lines of model code that solve in milliseconds. Along the way you'll learn the single most underrated feature of optimization-native design: because the optimizer carries exact derivative information, you get the *sensitivity of your objective to every requirement and technology assumption* essentially for free, without re-solving anything. We close by cross-checking the optimum against a published solution of the same problem from geometric programming (GP) tools, and by sweeping the design across a 12× range of missions.
 
 If the previous chapter ([Wing Design](09-wing-design.qmd)) was about making a single discipline push back, this chapter is about *closure*: making a whole vehicle's weights, aerodynamics, and mission consistent with each other at the optimum.
 
@@ -13,7 +13,7 @@ If the previous chapter ([Wing Design](09-wing-design.qmd)) was about making a s
 
 The design brief: a small piston-engine airplane must carry a fixed useful load of 6,250 N (airframe-minus-wing, engine, and payload together) over a 1,000 km mission, and it must be able to take off and land at no more than 25 m/s. Everything else — how big the wing is, how slender it is, how fast to cruise, how much fuel to carry, and where to put that fuel — is up to the optimizer. The objective is to burn as little fuel as possible.
 
-This problem is called **SimPleAC** ("Simple Aircraft"), proposed by Warren Hoburg and refined in Berk Öztürk's [MIT Master's thesis](https://dspace.mit.edu/handle/1721.1/115595). It was created as a showcase for geometric programming via [GPKit](https://github.com/convexengineering/gpkit), and the reference implementation lives in [GPLibrary](https://github.com/convexengineering/gplibrary/tree/master/gpkitmodels/SP/SimPleAC). That pedigree makes it a perfect validation case: a GP solver computes a *certified global optimum* for this problem, so we can check AeroSandbox's general-purpose automatic-differentiation (AD) approach against a known answer — and then go beyond what GP can express.
+This problem is called **SimPleAC** ("Simple Aircraft"), proposed by Warren Hoburg and refined in Berk Öztürk's [MIT Master's thesis](https://dspace.mit.edu/handle/1721.1/115595). It was created as a showcase for geometric programming via [GPKit](https://github.com/convexengineering/gpkit), and the reference implementation lives in [GPLibrary](https://github.com/convexengineering/gplibrary/tree/master/gpkitmodels/SP/SimPleAC). That pedigree makes it a good validation case: a different code, with a different algorithm, has solved the same problem, so we can check AeroSandbox's general-purpose automatic-differentiation (AD) approach against it — and then go beyond what GP can express.
 
 The physics couples in a loop that should feel familiar from any aircraft design text:
 
@@ -68,19 +68,19 @@ W_0   = opti.parameter(value=6250)        # fixed weight: everything but wing & 
 Seven quantities are free. Each gets an order-of-magnitude initial guess from engineering intuition (these were chosen *before* looking at the answer — a cruise-speed guess of 100 m/s turns out to be almost 2× too fast, and it doesn't matter).
 
 ```{python}
-AR       = opti.variable(init_guess=10,    scale=10,    log_transform=True)  # aspect ratio [-]
-S        = opti.variable(init_guess=10,    scale=10,    log_transform=True)  # wing area [m^2]
-V        = opti.variable(init_guess=100,   scale=100,   log_transform=True)  # cruise speed [m/s]
-W        = opti.variable(init_guess=10000, scale=10000, log_transform=True)  # gross weight [N]
-C_L      = opti.variable(init_guess=1,     scale=1,     log_transform=True)  # cruise lift coefficient [-]
-W_f      = opti.variable(init_guess=3000,  scale=3000,  log_transform=True)  # fuel weight [N]
-V_f_fuse = opti.variable(init_guess=1,     scale=1,     log_transform=True)  # fuselage fuel volume [m^3]
+AR       = opti.variable(init_guess=10, log_transform=True)  # aspect ratio [-]
+S        = opti.variable(init_guess=10, log_transform=True)  # wing area [m^2]
+V        = opti.variable(init_guess=100, log_transform=True)  # cruise speed [m/s]
+W        = opti.variable(init_guess=10000, log_transform=True)  # gross weight [N]
+C_L      = opti.variable(init_guess=1, log_transform=True)  # cruise lift coefficient [-]
+W_f      = opti.variable(init_guess=3000, log_transform=True)  # fuel weight [N]
+V_f_fuse = opti.variable(init_guess=1, log_transform=True)  # fuselage fuel volume [m^3]
 ```
 
 Two modeling choices here deserve a comment (both are covered in depth in [Building Robust Optimization Models](02-robust-optimization-models.qmd)):
 
 * **`log_transform=True`** makes the solver work with $\ln x$ instead of $x$. Every one of these quantities is physically positive and appears in power-law-type relations, so log-space is their natural habitat: positivity is enforced automatically, and the singularity at zero (e.g., $Re \to 0$ in the skin-friction model, or $AR \to 0$ giving zero span) can never be visited.
-* **`scale=` equal to the initial guess** makes the solver-facing log variable exactly $\ln x$, i.e., unit-scaled — a step of 1 in solver space means an $e$-fold change in the physical quantity, for every variable. This costs nothing to write and measurably improves solver robustness, which will matter when we sweep this problem over a wide parameter range in @sec-simpleac-sweeps.
+* **There is no `scale=`**, because a log-transformed variable doesn't need one: a step of 1 in solver space means an $e$-fold change in the physical quantity, for every variable, whether it is a lift coefficient or a gross weight in newtons. That makes the solver more robust, which will matter when we sweep this problem over a wide parameter range in @sec-simpleac-sweeps.
 
 Compared to the original GPKit formulation, we also silently dropped several "free variables" (`Re`, `C_f`, `C_D`, `D`, `L/D`, `T_flight`, ...) that don't need to be decision variables at all — they're explicit functions of the seven above, so we'll simply compute them. Same engineering problem, simpler notation, smaller problem for the solver.
 
@@ -277,7 +277,7 @@ Because total fuel equals (fuel per distance) × (range), the optimizer minimize
 
 ## Cross-check: geometric programming agrees {#sec-simpleac-gpkit}
 
-SimPleAC's authors solved this problem with GPKit, which transforms it into a (log-space convex) geometric program and returns a *certified globally optimal* solution. That printed solution gives us a rare thing in design optimization: ground truth to compare against.
+SimPleAC's authors solved this problem with GPKit, which works with geometric programs: problems whose constraints become convex when written in the logarithms of the variables. That printed solution gives us a rare thing in design optimization: an independent answer to compare against.
 
 ```{python}
 from IPython.display import Markdown
@@ -322,13 +322,21 @@ Markdown(
 max_rel_diff = max(abs(asb_val / gp_val - 1) for _, _, asb_val, gp_val in comparison)
 ```
 
-Every quantity matches to within GPKit's printed precision — the largest relative difference across all `{python} len(comparison)` quantities is `{python} f"{max_rel_diff:.1e}"`, which is rounding in GPKit's 3-to-4-significant-figure output, not real disagreement. Both solvers drive their own convergence tolerances far tighter than this. Since the GP solution is provably the global optimum of this problem, we've confirmed that the AD/IPOPT approach landed on the global optimum here too.
+Every quantity matches to within GPKit's printed precision — the largest relative difference across all `{python} len(comparison)` quantities is `{python} f"{max_rel_diff:.1e}"`, which is rounding in GPKit's 3-to-4-significant-figure output, not real disagreement. Both solvers drive their own convergence tolerances far tighter than this.
+
+Is it the *global* optimum? Neither solver can certify that. A geometric program has only one optimum, but one constraint keeps SimPleAC from being one: the fuel volume, where the available volume is a *sum*, $V_{f,\mathrm{wing}} + V_{f,\mathrm{fuse}} \geq V_f$. That makes it a *signomial* program, which GPKit solves as a sequence of geometric programs that converges to a local optimum, just as IPOPT does. What we can do is look for other optima, by solving again from many random initial guesses:
+
+```{python}
+sols = opti.solve_multistart(n_starts=20)
+```
+
+Every solve that converges ends at the same airplane, but these guesses are all within a factor of 1.7 of ours. With `spread=2` (up to a factor of 7), a few solves stop at a second point, which burns almost a fifth more fuel and has practically no fuselage tank. It is not a real optimum: a slightly larger tank would save fuel. But the solver sees the *logarithm* of the volume, and near zero volume, the slope with respect to it vanishes. This is a price of `log_transform=True`, and a reason to start such variables from sensible values. So we have good evidence that our airplane is the best one, although not a proof.
 
 It's worth being precise about what each approach buys you, since "GP vs. NLP" is a recurring design decision in this field:
 
 * **Speed:** comparable, and both are effectively instant at this scale (milliseconds). The AD approach also solved a *smaller* problem here, since intermediate quantities didn't need to be decision variables.
-* **Guarantees:** GP certifies global optimality — *of a GP-compatible model*. If your true physics isn't GP-compatible (transonic drag rise, stall, tabulated engine decks, ...), you must either approximate it with GP-compatible surrogates — at which point the certificate applies to the approximation, not your problem — or abandon the guarantee via signomial programming. The AD approach never had the certificate, but it also never restricted what you're allowed to write: any differentiable model, including everything in the rest of this book, is fair game.
-* **Robustness:** GP needs no initial guess; the AD approach converges reliably given order-of-magnitude guesses (ours were off by up to 2× and it did not matter), but can fail if guesses are wildly wrong. Engineering intuition is usually more than sufficient.
+* **Guarantees:** GP certifies global optimality — *of a GP-compatible model*. If your true physics isn't GP-compatible (transonic drag rise, stall, tabulated engine decks, ...), you must either approximate it with GP-compatible surrogates — at which point the certificate applies to the approximation, not your problem — or abandon the guarantee via signomial programming, as SimPleAC does for a single constraint. The AD approach never had the certificate, but it also never restricted what you're allowed to write: any differentiable model, including everything in the rest of this book, is fair game.
+* **Robustness:** A pure GP needs no initial guess; the AD approach converges reliably given order-of-magnitude guesses (two of ours were off by about 3×, and one by 16×, and it did not matter), but can fail if guesses are wildly wrong. Engineering intuition is usually more than sufficient.
 
 In short: when a problem *is* GP-compatible, both methods find the same answer at the same speed; when it isn't, only one of them can express it. For a fuller treatment of solver behavior and failure modes, see [Solvers and Solutions](03-solvers-and-solutions.qmd).
 
@@ -350,7 +358,7 @@ $$
 = \frac{\partial \mathcal{L}}{\partial p},
 $$
 
-evaluated at the optimum — the *total* derivative of the optimal cost, accounting for how the entire optimal design re-arranges itself, equals a *partial* derivative of the Lagrangian $\mathcal{L} = f + \lambda^\top g$, which needs no re-solving at all. This is why we declared the constants as `opti.parameter()`s: AeroSandbox's `Opti` is a thin subclass of CasADi's, so we can drop one level down and evaluate this expression symbolically.
+evaluated at the optimum — the *total* derivative of the optimal cost, accounting for how the entire optimal design re-arranges itself, equals a *partial* derivative of the Lagrangian $\mathcal{L} = f + \lambda^\top g$, which needs no re-solving at all. This is why we declared the constants as `opti.parameter()`s: for each of them, `sol.sensitivity()` evaluates this expression.
 
 One more transformation makes the result maximally readable. Raw derivatives have awkward units ($\mathrm{d}W_f / \mathrm{d}\,\mathrm{TSFC}$ is in newton-seconds...). Instead we report **log-log sensitivities**,
 
@@ -358,11 +366,9 @@ $$
 \hat{S}_p \;=\; \frac{\mathrm{d}\ln J^*}{\mathrm{d}\ln p} \;=\; \frac{p}{J^*}\frac{\mathrm{d}J^*}{\mathrm{d}p},
 $$
 
-read as "*a 1% increase in $p$ produces an $\hat{S}_p$% increase in optimal fuel burn*" — dimensionless, comparable across parameters, and exactly the sensitivity format GPKit reports.
+read as "*a 1% increase in $p$ produces an $\hat{S}_p$% increase in optimal fuel burn*" — dimensionless, comparable across parameters, and exactly the sensitivity format GPKit reports. That is what `normalized=True` returns.
 
 ```{python}
-import casadi as cas
-
 constants = {
     "g": g, "mu": mu, "rho": rho, "rho_f": rho_f,
     "C_Lmax": C_Lmax, "e": e, "k": k, "N_ult": N_ult,
@@ -371,15 +377,15 @@ constants = {
     "Range": Range, "TSFC": TSFC, "V_min": V_min, "W_0": W_0,
 }
 
-lagrangian = opti.f + cas.dot(opti.lam_g, opti.g)
-
 sens = {  # d(ln J*) / d(ln p) for each parameter p
-    name: float(sol(cas.gradient(lagrangian, p) * p / opti.f))
-    for name, p in constants.items()
+    name: sol.sensitivity(p, normalized=True) for name, p in constants.items()
 }
+```
 
-for name, s in sorted(sens.items(), key=lambda item: -abs(item[1])):
-    print(f"{name:12s} {s:+7.3f}")
+To read them all at once, print the report. It finds the parameters' names in your code, sorts them by importance, and adds what each tight constraint costs. (The last column says where each one is declared. In a notebook, that is the temporary name of a cell, and the line in it.)
+
+```{python}
+print(sol.sensitivity_report())
 ```
 
 ```{python}
@@ -440,7 +446,7 @@ They agree to `{python} f"{100 * abs(sens_fd / sens['Range'] - 1):.1f}"`% (the s
 Duals give the *slope* of the optimal-cost curve at one point. To see the whole curve — "what does the 2,500 km version of this airplane look like?" — we re-solve across a parameter range. Because each re-solve starts from a compiled problem, this is cheap; the craft is in making it *reliable*. Two practices help (both discussed further in [Solvers and Solutions](03-solvers-and-solutions.qmd)):
 
 1. **Sweep by continuation**: walk outward from the solved nominal point, warm-starting each solve from its neighbor's solution via `opti.set_initial_from_sol()`, so the solver always starts near an optimum.
-2. **Warm-start the primal variables only** (`initialize_duals=False`): re-using converged duals from a *different* parameter value tends to hurt interior-point methods more than it helps.
+2. **Warm-start the primal variables only** (`initialize_duals=False`, the default): re-using converged duals from a *different* parameter value tends to hurt interior-point methods more than it helps.
 
 ```{python}
 ranges = np.linspace(250e3, 3000e3, 30)  # mission ranges to study [m]
