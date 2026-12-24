@@ -284,6 +284,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `asb.AirfoilInviscid` no longer prints the log of the solver, and `opti.solve_sweep()` no longer lets warnings of NumPy such as "divide by zero encountered in run (vectorized)" through.
 - `opti.explain_infeasibility()` now says that the constraints conflict near the initial guess: a nonconvex problem can have a solution elsewhere.
 - **Changes numeric output:** with `asb.AVL`, the derivatives by control deflections (`CLd01`, `Cmd01`, etc.) are now separate for each wing. Before, those of a flap and an elevator were one sum. Nothing changes if all control surfaces are on one wing.
+- `get_spanwise_loads(include_stall_margin=True)` now averages the stall margin over about half a chord along the span. Before, `VortexLatticeMethod` could show stall at the root of a forward-swept wing far too early, if the strips there were narrow: in one case at 10 degrees, instead of 17. For wings with little or backward sweep, the angle of stall changes by about 0.1 degrees.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

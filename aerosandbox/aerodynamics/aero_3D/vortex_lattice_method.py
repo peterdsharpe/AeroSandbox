@@ -127,6 +127,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             with the resolution. For 35 degrees of sweep and an aspect ratio of 8.6, the lift
             of the center strip is right within 2% with 10 cosine-spaced strips, but 7% too low with
             50, and the induced drag of the whole wing is 5% too high. AVL does the same.
+            (The stall margin of `get_spanwise_loads()` is an average, so narrow strips do no harm.)
         chordwise_resolution : int
             The number of chordwise panels that each wing is subdivided into.
         chordwise_spacing_function : Callable[[float, float, int], np.ndarray]
