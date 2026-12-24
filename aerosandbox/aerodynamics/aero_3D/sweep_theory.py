@@ -242,7 +242,9 @@ def _get_swept_section_aerodynamics(
         alpha=alphas,
         control_surfaces=[
             ControlSurface(
-                deflection=surf.deflection * cos_sweeps, hinge_point=surf.hinge_point
+                deflection=surf.deflection * cos_sweeps,
+                hinge_point=surf.hinge_point,
+                trailing_edge=surf.trailing_edge,
             )
             for surf in control_surfaces
         ],
