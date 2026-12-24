@@ -283,6 +283,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `dyn.draw()` of point masses now shows the angle of attack. Before, the vehicle was drawn along its flight path.
 - `asb.AirfoilInviscid` no longer prints the log of the solver, and `opti.solve_sweep()` no longer lets warnings of NumPy such as "divide by zero encountered in run (vectorized)" through.
 - `opti.explain_infeasibility()` now says that the constraints conflict near the initial guess: a nonconvex problem can have a solution elsewhere.
+- **Changes numeric output:** with `asb.AVL`, the derivatives by control deflections (`CLd01`, `Cmd01`, etc.) are now separate for each wing. Before, those of a flap and an elevator were one sum. Nothing changes if all control surfaces are on one wing.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
