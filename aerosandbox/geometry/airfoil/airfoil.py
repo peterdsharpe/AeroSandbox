@@ -1,4 +1,3 @@
-import matplotlib.figure
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results, _unexpected_arguments_error
 from aerosandbox.numpy.typing import Vectorizable
@@ -12,6 +11,7 @@ from aerosandbox.library.aerodynamics import transonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import matplotlib.figure
     import plotly.graph_objects  # An optional dependency; import only for type-checking.
 
     from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from scipy import interpolate
+import scipy
 from typing import Any
 import json
 from pathlib import Path
@@ -1253,7 +1253,7 @@ class Airfoil(Polygon):
         )
 
         try:
-            new_upper_coordinates = interpolate.CubicSpline(
+            new_upper_coordinates = scipy.interpolate.CubicSpline(
                 x=upper_distances_from_TE,
                 y=old_upper_coordinates,
                 axis=0,
@@ -1267,7 +1267,7 @@ class Airfoil(Polygon):
                 )
             )
 
-            new_lower_coordinates = interpolate.CubicSpline(
+            new_lower_coordinates = scipy.interpolate.CubicSpline(
                 x=lower_distances_from_LE,
                 y=old_lower_coordinates,
                 axis=0,

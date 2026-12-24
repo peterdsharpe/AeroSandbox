@@ -11,6 +11,9 @@ and its inputs, and the shapes of the inputs to try. For each of these, the test
 CasADi arrays always have two dimensions, so there, an array of shape (N,) is N x 1.
 """
 
+import subprocess
+import sys
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -485,3 +488,25 @@ def test_numpy_only_arguments_raise_for_casadi_inputs():
     """They must not be ignored silently."""
     with pytest.raises(TypeError, match="keepdims"):
         np.sum(cas.MX.sym("x", 3, 4), axis=1, keepdims=True)
+
+
+def test_all_names_of_numpy_are_available():
+    """Also those that are loaded when they are used, and the integrators of SciPy, which `np` has always had."""
+    import numpy as onp
+
+    for name in [*onp.__all__, "odeint", "simpson"]:
+        assert hasattr(np, name), name
+    assert "testing" in dir(np)
+    with pytest.raises(AttributeError):
+        np.not_a_function
+
+
+def test_import_does_not_load_slow_packages():
+    """These take much longer to load than AeroSandbox itself, so they are loaded where they are used."""
+    code = "import aerosandbox, sys; print(*sys.modules)"
+    modules = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout.split()
+    slow = {"matplotlib", "pandas", "neuralfoil", "numpy.f2py", "numpy.testing"}
+    slow |= {"scipy.integrate", "scipy.interpolate", "scipy.optimize", "scipy.special"}
+    assert slow.isdisjoint(modules)

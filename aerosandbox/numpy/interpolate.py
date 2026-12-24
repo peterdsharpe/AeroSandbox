@@ -29,8 +29,7 @@ from aerosandbox.numpy.typing import (
     ConcreteArray,
 )
 from typing import Literal, Sequence
-from scipy import interpolate as _interpolate
-from scipy import sparse as _sparse
+import scipy as _scipy  # Loads its submodules when they are used, since that is slow
 
 
 def interp(
@@ -108,7 +107,7 @@ def interp(
             index = _onp.interp(x.reshape(-1), xp, _onp.arange(len(xp)))
             weight = index - _onp.floor(index)  # Stays NaN if `x` is NaN
             index = _onp.nan_to_num(index)
-            weights = _sparse.csc_matrix(
+            weights = _scipy.sparse.csc_matrix(
                 (
                     _onp.concatenate([1 - weight, weight]),
                     (
@@ -170,7 +169,7 @@ def _get_interpolator(
     coefficients = values.reshape([len(axis) for axis in points], order="F")
     knots = []
     for i, axis in enumerate(points):
-        spline = _interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
+        spline = _scipy.interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
 
@@ -294,7 +293,7 @@ def interpn(
         not is_casadi_type([points, values, xi], recursive=True)
     ) and ((method == "linear") or (method == "nearest")):
         xi = _onp.array(xi)
-        result = _interpolate.interpn(
+        result = _scipy.interpolate.interpn(
             points=points,
             values=values,
             xi=xi.reshape((-1, len(implied_values_shape))),

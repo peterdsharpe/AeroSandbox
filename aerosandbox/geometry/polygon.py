@@ -1,7 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
-from matplotlib import path
 from aerosandbox.common import AeroSandboxObject
 from pathlib import Path
 
@@ -383,7 +382,9 @@ class Polygon(AeroSandboxObject):
 
         points = np.hstack((x, y))
 
-        contained = path.Path(vertices=self.coordinates).contains_points(points)
+        from matplotlib.path import Path as MatplotlibPath
+
+        contained = MatplotlibPath(vertices=self.coordinates).contains_points(points)
         contained = np.array(contained).reshape(input_shape)
 
         return contained

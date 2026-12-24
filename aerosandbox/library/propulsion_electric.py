@@ -1,7 +1,7 @@
 import warnings
 
 import aerosandbox.numpy as np
-from scipy.optimize import elementwise
+import scipy
 from typing import Any
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -312,7 +312,7 @@ def motor_propeller_battery_performance(
             )
             return np.array(imbalance).flat[subset]
 
-        solution = elementwise.find_root(
+        solution = scipy.optimize.elementwise.find_root(
             get_imbalance_of_subset,
             (1e-3 * max_rpm, max_rpm),
             args=(np.arange(np.size(max_rpm)).reshape(np.shape(max_rpm)),),

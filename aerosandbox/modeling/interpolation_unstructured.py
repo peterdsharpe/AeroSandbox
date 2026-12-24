@@ -1,7 +1,7 @@
 from typing import Any
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
-from scipy import interpolate
+import scipy
 
 
 class UnstructuredInterpolatedModel(InterpolatedModel):
@@ -35,7 +35,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         x_data: np.ndarray | dict[str, np.ndarray],
         y_data: np.ndarray,
         x_data_resample: int | dict[str, int | np.ndarray] = 10,
-        resampling_interpolator: object = interpolate.RBFInterpolator,
+        resampling_interpolator: object | None = None,
         resampling_interpolator_kwargs: dict[str, Any] | None = None,
         fill_value=np.nan,  # Default behavior: return NaN for all inputs outside data range.
         interpolated_model_kwargs: dict[str, Any] | None = None,
@@ -78,8 +78,8 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
                 resampled spacing for the given axis.
         resampling_interpolator : object, optional
             Indicates the interpolator to use in order to resample the unstructured data onto a
-            structured grid. Should be analogous to scipy.interpolate.RBFInterpolator in
-            __init__ and __call__ syntax. See reference here:
+            structured grid. By default, this is scipy.interpolate.RBFInterpolator; any other should
+            have the same __init__ and __call__ syntax. See reference here:
 
             * https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.RBFInterpolator.html
 
@@ -171,7 +171,9 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             raise TypeError("`x_data` must be a dict-like object!")
 
         # Make the interpolator, based on x_data and y_data.
-        if resampling_interpolator == interpolate.RBFInterpolator:
+        if resampling_interpolator is None:
+            resampling_interpolator = scipy.interpolate.RBFInterpolator
+        if resampling_interpolator == scipy.interpolate.RBFInterpolator:
             resampling_interpolator_kwargs = {
                 "kernel": "thin_plate_spline",
                 "degree": 1,

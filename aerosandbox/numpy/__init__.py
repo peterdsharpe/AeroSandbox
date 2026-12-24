@@ -24,7 +24,29 @@ Examples
 """
 ### Import everything from NumPy
 
-from numpy import *
+import numpy as _onp
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+
+if _TYPE_CHECKING:
+    from numpy import *
+
+# These submodules are slow to load, so NumPy itself loads them only when they are used. `from numpy import *` would load
+# them here, so this does the same without them.
+_LAZY_NAMES = {"f2py", "testing"} & set(_onp.__all__)
+globals().update({k: getattr(_onp, k) for k in _onp.__all__ if k not in _LAZY_NAMES})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_NAMES:
+        return getattr(_onp, name)
+    if not name.startswith("_") and hasattr(integrate, name):
+        return getattr(integrate, name)  # Such as `np.odeint`, from `scipy.integrate`
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_LAZY_NAMES})
+
 
 ### Keep the way CasADi has always handled NumPy functions
 import casadi as _cas
@@ -63,7 +85,12 @@ from aerosandbox.numpy.arithmetic_dyadic import *
 from aerosandbox.numpy.calculus import *
 from aerosandbox.numpy.conditionals import *
 from aerosandbox.numpy.finite_difference_operators import *
-from aerosandbox.numpy.integrate import *
+from aerosandbox.numpy.integrate import (
+    cumulative_trapezoid,
+    quad,
+    solve_ivp,
+    trapezoid,
+)
 from aerosandbox.numpy.integrate_discrete import (
     integrate_discrete_intervals,
     integrate_discrete_squared_curvature,
