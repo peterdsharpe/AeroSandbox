@@ -399,7 +399,9 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
     and Calculated Characteristics of Several NACA 44-Series Wings with Aspect Ratios of 8, 10, and
     12 and Taper Ratios of 2.5 and 3.5", NACA TN 1270, 1947, Table I and Figure 16(a).
 
-    The lift is within 9% up to the last angle in the figure, which is close to stall.
+    The wings had straight-line elements from root to tip (NACA Report 865, Table V), as here. The lift
+    is 16% too high at 6.7 degrees, and 7% too high at the last angle in the figure, which is close to
+    stall.
     """
     span, area, mean_aerodynamic_chord = 4.572, 2.6007, 0.6066  # 15 ft, etc.
     root_chord = area / span / 0.7
@@ -431,7 +433,7 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
             ),
             spanwise_resolution=10,
         ).run()
-        assert aero["CL"] == pytest.approx(CL, rel=0.09)
+        assert aero["CL"] == pytest.approx(CL, rel=0.17)
 
 
 def test_lifting_line_warns_if_it_did_not_converge():

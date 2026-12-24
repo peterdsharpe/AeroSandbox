@@ -1528,25 +1528,33 @@ class Wing(AeroSandboxObject):
 
         for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
             for s in span_fractions_along_section:
+                if s == 0:
+                    new_xsecs.append(xsec_a)
+                    continue
+
                 a_weight = 1 - s
                 b_weight = s
 
                 if xsec_a.airfoil == xsec_b.airfoil:
                     blended_airfoil = xsec_a.airfoil
-                elif a_weight == 1:
-                    blended_airfoil = xsec_a.airfoil
-                elif b_weight == 1:
-                    blended_airfoil = xsec_b.airfoil
                 else:
                     blended_airfoil = xsec_a.airfoil.blend_with_another_airfoil(
                         airfoil=xsec_b.airfoil, blend_fraction=b_weight
                     )
 
+                # The surface between two cross-sections is ruled, so the vector from the leading to
+                # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
+                chord_x, chord_z = [
+                    xsec_a.chord * function(xsec_a.twist) * a_weight
+                    + xsec_b.chord * function(xsec_b.twist) * b_weight
+                    for function in (np.cosd, np.sind)
+                ]
+
                 new_xsecs.append(
                     WingXSec(
                         xyz_le=xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight,
-                        chord=xsec_a.chord * a_weight + xsec_b.chord * b_weight,
-                        twist=xsec_a.twist * a_weight + xsec_b.twist * b_weight,
+                        chord=(chord_x**2 + chord_z**2) ** 0.5,
+                        twist=np.arctan2d(chord_z, chord_x),
                         airfoil=blended_airfoil,
                         control_surfaces=xsec_a.control_surfaces,
                         analysis_specific_options=xsec_a.analysis_specific_options,

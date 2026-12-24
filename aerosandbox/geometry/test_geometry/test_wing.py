@@ -308,6 +308,34 @@ def test_deflected_shape():
     assert np.allclose(get_trailing_edge(flapped), get_trailing_edge(right))
 
 
+def test_subdivided_wing_keeps_its_shape():
+    """
+    The surface between two cross-sections is ruled: its leading and trailing edges are straight, also
+    if the section has both taper and twist. AVL 3.40 gives CL = 0.691 for this wing at 2 degrees (with
+    a lift slope factor of 1). Before, the twist angle was linear, and the vortex-lattice method gave
+    0.502.
+    """
+    wing = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=c, twist=t, airfoil=Airfoil("naca0012"))
+            for y, c, t in [(0, 2, 8), (5, 0.4, -2)]
+        ],
+    )
+    subdivided = wing.subdivide_sections(4)
+    trailing_edge = np.stack(subdivided.mesh_line(x_nondim=1), axis=0)
+    assert np.allclose(np.diff(trailing_edge, 2, axis=0), 0)
+    assert subdivided.xsecs[4].chord == 0.4
+    assert subdivided.xsecs[4].twist == -2
+
+    import aerosandbox as asb
+
+    aero = asb.VortexLatticeMethod(
+        asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha=2)
+    ).run()
+    assert aero["CL"] == pytest.approx(0.691, rel=0.03)
+
+
 def test_control_surface_names_are_unique():
     """A flap that spans two sections is one control surface."""
     wing = make_simple_wing(*[([0, y, 0], 1) for y in range(4)])
