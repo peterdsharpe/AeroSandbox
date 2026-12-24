@@ -306,7 +306,7 @@ def test_control_surface_aerodynamics_match_xfoil(
     """
     Compare with XFoil 6.99, which deflects the flap with its own GDES command (Re = 1e6, alpha =
     2 deg). Over 766 such points (3 airfoils, hinges at 0.6 to 0.9, -25 to 25 deg, Re of 2e5 and
-    1e6), the RMS errors are 0.05 (CL), 0.008 (CM), and 12% (CD).
+    1e6), the RMS errors are 0.04 (CL), 0.007 (CM), and 10% (CD).
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
         alpha=2,
@@ -505,7 +505,7 @@ def test_transonic_aerodynamics_match_wind_tunnel(
     name, mach, alpha, Re, CL_measured, CD_measured
 ):
     """
-    Over all 38 points of the NACA 0012 at Mach 0.5 to 0.8, the RMS errors are 0.03 (CL) and 0.006
+    Over all 38 points of the NACA 0012 at Mach 0.5 to 0.8, the RMS errors are 0.03 (CL) and 0.008
     (CD). At the start of the drag rise, the computed CD is typically 25 to 35% too low.
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
