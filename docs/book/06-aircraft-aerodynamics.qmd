@@ -606,7 +606,7 @@ fine = asb.VortexLatticeMethod(
 change_on_fine_mesh = fine["CD"] / fine["CL"] ** 2 / sol(wing_aero["CD"]) - 1
 ```
 
-The computed induced drag is `{python} f"{(sol(wing_aero['CD']) / CDi_theory - 1) * 100:.1f}"`% above the theoretical minimum. Always check such a result on a finer mesh, because an optimizer finds every flaw of a coarse one. Here, with ten strips per section instead of one, the drag for the same lift changes by only `{python} f"{abs(change_on_fine_mesh) * 100:.1f}"`%. That is not always so. If you optimize the twist, use two or three strips per section: with one, the lattice does not notice if the twist goes up and down from one section to the next, and the optimizer may choose such a wing.
+The computed induced drag is `{python} f"{(sol(wing_aero['CD']) / CDi_theory - 1) * 100:.1f}"`% above the theoretical minimum. Always check such a result on a finer mesh, because an optimizer finds every flaw of a coarse one. Here, with ten strips per section instead of one, the drag for the same lift changes by less than `{python} f"{np.ceil(abs(change_on_fine_mesh) * 1000) / 10:.1f}"`%. That is not always so. If you optimize the twist, use two or three strips per section: with one, the lattice does not notice if the twist goes up and down from one section to the next, and the optimizer may choose such a wing.
 
 This composability — geometry variables, flow solver, and operating point all inside one optimization problem — is the pattern behind the full design studies in @sec-aerostructural-wing.
 
