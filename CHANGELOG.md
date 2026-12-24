@@ -331,8 +331,8 @@ With NumPy types, too:
 
 **Speed and documentation**
 
-- `import aerosandbox` takes 0.8 s instead of 2.8 s, and repeated calls of `get_aero_from_neuralfoil()` 2 ms less.
-- `AeroBuildup` at one operating point takes 0.6 to 0.7 times as long as in 4.2.12, and less than half with stability derivatives. Optimizations with 100 points take 20% to 30% longer (30% less for a single wing), and sweeps of 10,000 points 2 to 3 times as long.
+- `import aerosandbox` takes 0.4 s instead of 2.6 s.
+- For a light airplane, `AeroBuildup` takes half as long as in 4.2.12, and a fifth with stability derivatives. A sweep of 10,000 points takes 20% less time, but 40% more above Mach 0.2. An optimization with 100 points takes up to 30% longer (for a single wing, half as long), and up to 2.4 times as long with stability derivatives.
 - The docstring examples run. `aerosandbox/README.md` says which angles are in degrees and which in radians.
 
 **Dependencies**
