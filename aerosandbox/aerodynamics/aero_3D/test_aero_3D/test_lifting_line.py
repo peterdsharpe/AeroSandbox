@@ -607,6 +607,85 @@ def test_lifting_line_without_airspeed():
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 
+def make_wing_with_a_round_tip() -> asb.Airplane:
+    """The trailing edge is straight, so the quarter-chord line curves back at the tip."""
+    angles = np.linspace(17, 87, 6)
+    xsecs = [(0, 0, 1), (0, 3.5, 1)] + [
+        (1 - np.cosd(angle), 3.5 + 0.5 * np.sind(angle), np.cosd(angle))
+        for angle in angles
+    ]
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[x, y, 0], chord=chord, airfoil=asb.Airfoil("naca2412")
+                    )
+                    for x, y, chord in xsecs
+                ],
+            )
+        ]
+    )
+
+
+@pytest.mark.filterwarnings("ignore:LiftingLine did not converge")
+@pytest.mark.parametrize("spanwise_resolution", [4, 16])
+@pytest.mark.parametrize("alpha, CL", [(4, 0.534), (8, 0.876)])
+def test_round_wing_tip(alpha, CL, spanwise_resolution):
+    """
+    The narrow strips at the tip stall, and need not converge, but this must not spoil the lift of the
+    wing. The expected values are those of `VortexLatticeMethod`.
+    """
+    aero = asb.LiftingLine(
+        airplane=make_wing_with_a_round_tip(),
+        op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+        spanwise_resolution=spanwise_resolution,
+    ).run()
+    assert aero["CL"] == pytest.approx(CL, rel=0.1)
+    assert 0.01 < aero["CD"] < 0.07
+
+
+def test_solution_past_stall():
+    """
+    Past stall, the steps of the solver used to overshoot. The expected values are the solution of
+    the same equations, from 60 steps of a quarter of the size.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[x, y, 0], chord=chord, airfoil=asb.Airfoil("naca2412")
+                    )
+                    for x, y, chord in [(0, 0, 2), (1.96, 1.13, 0.04)]
+                ],
+            )
+        ]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = asb.LiftingLine(
+            airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
+        ).run()
+    assert aero["CL"] == pytest.approx(0.950, abs=0.005)
+    assert aero["CD"] == pytest.approx(0.472, abs=0.005)
+
+
+def test_nonlinear_lifting_line_without_a_solution(monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("Solver failed.")
+
+    monkeypatch.setattr(asb.Opti, "solve", fail)
+    with pytest.raises(RuntimeError, match="VortexLatticeMethod"):
+        asb.NonlinearLiftingLine(
+            airplane=make_rectangular_wing_airplane(),
+            op_point=make_op_point(),
+            spanwise_resolution=1,
+        ).run()
+
+
 def test_nonlinear_lifting_line_past_stall():
     """
     The solver used to start from zero lift, from where it found no solution for this wing. It now

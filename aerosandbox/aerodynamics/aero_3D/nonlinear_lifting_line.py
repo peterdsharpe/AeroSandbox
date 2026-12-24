@@ -472,12 +472,19 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         if self.solve:
             self.opti.subject_to([residuals == 0])
 
-            self.sol = self.opti.solve(
-                verbose=False,
-                max_iter=100,  # Solutions take 3 to 20 steps
-                # Second derivatives don't help to solve equations, and take most of the run time.
-                options={"ipopt.hessian_approximation": "limited-memory"},
-            )
+            try:
+                self.sol = self.opti.solve(
+                    verbose=False,
+                    max_iter=100,  # Solutions take 3 to 20 steps
+                    # Second derivatives don't help to solve equations, and take most of the run time.
+                    options={"ipopt.hessian_approximation": "limited-memory"},
+                )
+            except RuntimeError as e:
+                raise RuntimeError(
+                    "NonlinearLiftingLine found no solution. This happens past stall, and at rounded wing tips\n"
+                    "that curve back. `LiftingLine` still gives a rough estimate there. `VortexLatticeMethod`\n"
+                    "always has a solution, but does not include stall or profile drag."
+                ) from e
             self.vortex_strengths = self.sol(vortex_strengths)
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)

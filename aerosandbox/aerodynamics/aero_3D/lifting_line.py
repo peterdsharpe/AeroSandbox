@@ -69,8 +69,9 @@ class LiftingLine(ExplicitAnalysis):
       but that of a wing with 30 degrees of forward sweep by 7%, and it keeps falling. The lift of
       delta wings rises by up to 12%.
     * At a rounded wing tip, keep the quarter-chord line straight. If the tip curves back, such as with
-      a straight trailing edge, the solution there does not converge. The lift of the wing can then be
-      off by 50%, and its drag by a factor of 5.
+      a straight trailing edge, the solution at the tip does not converge, and `run()` warns. Up to an
+      angle of attack of 8 degrees, the lift of the wing is still within about 10% of that of
+      `VortexLatticeMethod`, but the drag can be 60% too high.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -909,20 +910,23 @@ class LiftingLine(ExplicitAnalysis):
                 CLs - CLas * alphas_induced,
             )
 
-        # Start with the slope of thin-airfoil theory.
+        thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = get_vortex_strengths(
             CLs=get_section_aerodynamics(alpha_geometrics)["CL"],
-            CLas=2 * np.pi * np.radians(1) * np.ones(self.n_panels),
+            CLas=thin_airfoil_CLas,
             alphas_induced=np.zeros(self.n_panels),
         )
-        for _ in range(4):
+        # In attached flow, a few steps are enough. Past stall, where the slope is zero or negative, a
+        # minimum slope damps the steps. Without it, the vortex strengths would oscillate wildly,
+        # most of all on narrow strips. This does not change the equations that are solved.
+        for _ in range(12):
             alphas_induced = alpha_influence_matrix @ vortex_strengths
             alphas = alpha_geometrics + alphas_induced
             CLs = get_section_aerodynamics(alphas)["CL"]
             CLas = (get_section_aerodynamics(alphas + 0.1)["CL"] - CLs) / 0.1
             vortex_strengths = get_vortex_strengths(
                 CLs=CLs,
-                CLas=np.maximum(CLas, 0),
+                CLas=np.maximum(CLas, thin_airfoil_CLas / 4),
                 alphas_induced=alphas_induced,
             )
         self.vortex_strengths = vortex_strengths
