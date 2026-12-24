@@ -6,10 +6,13 @@ Each script answers one design question with AeroSandbox, from the inputs at its
 |---|---|
 | [`size_electric_uav.py`](../aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py) | How do I size a small electric fixed-wing UAV? |
 | [`motor_propeller_battery.py`](../aerosandbox/.agents/skills/aerosandbox/examples/motor_propeller_battery.py) | Which motor, propeller and battery does my electric airplane need? |
+| [`choose_airfoil.py`](../aerosandbox/.agents/skills/aerosandbox/examples/choose_airfoil.py) | Which airfoil should my airplane use? |
 | [`swept_wing_lift_distribution.py`](../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py) | What are the lift, induced drag and spanwise loading of a swept, tapered wing? |
 | [`stability_and_static_margin.py`](../aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py) | What are my airplane's stability derivatives, neutral point and static margin? |
+| [`trim_and_dynamic_modes.py`](../aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py) | Which elevator deflection trims my airplane at each speed, and does it settle after a disturbance? |
 | [`flying_wing_center_of_gravity.py`](../aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py) | Where should I put the center of gravity of a flying wing? |
 | [`minimum_time_climb.py`](../aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py) | What is the fastest way to climb to a given altitude? |
+| [`range_and_fuel.py`](../aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py) | How far does my airplane fly, and how much fuel or battery does that take? |
 | [`hand_launched_glider.py`](../aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py) | Which wing area and aspect ratio give a hand-launched glider the lowest sink rate? |
 | [`glide_into_headwind.py`](../aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py) | How far can a sailplane glide from 1000 m into a headwind, and how fast should it fly? |
 

@@ -51,10 +51,13 @@ book:
       chapters:
         - example-uav-sizing.qmd
         - example-motor-propeller-battery.qmd
+        - example-airfoil-choice.qmd
         - example-wing-lift-distribution.qmd
         - example-static-margin.qmd
+        - example-trim-and-modes.qmd
         - example-flying-wing.qmd
         - example-minimum-time-climb.qmd
+        - example-range-and-fuel.qmd
         - example-hand-launched-glider.qmd
         - example-glide-into-headwind.qmd
   appendices:
