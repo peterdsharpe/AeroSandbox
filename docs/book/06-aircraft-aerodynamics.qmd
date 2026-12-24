@@ -386,6 +386,11 @@ derivs_wing = get_derivatives(asb.AeroBuildup, [0])
 derivs_fin = get_derivatives(asb.AeroBuildup, [2])
 derivs_vlm = get_derivatives(asb.VortexLatticeMethod)
 margin_vlm = derivs_vlm["x_np"] / airplane.c_ref
+derivs_medium = asb.AeroBuildup(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=10, alpha=5),
+    model_size="medium",
+).run_with_stability_derivatives()
 margin_fast, margin_fast_vlm = [
     get_derivatives(method, velocity=100)["x_np"] / airplane.c_ref
     for method in (asb.AeroBuildup, asb.VortexLatticeMethod)
@@ -395,6 +400,8 @@ margin_fast, margin_fast_vlm = [
 Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm, well behind the CG at $x = 0$. The static margin is `{python} f"{static_margin * 100:.0f}"`% of the reference chord, far more than the usual 5 to 15% (@sec-example-static-margin). It includes the wing's downwash on the tail, and the fuselage. On 36 test airplanes without fuselages, AeroBuildup's static margin differs from AVL's by 2% of the chord in the median, and by 9% at worst. This glider is one of the harder cases: the vortex lattice of the next section gives `{python} f"{margin_vlm * 100:.0f}"`%. The difference is mostly viscous: the tail sits 10° nose-down, and at its Reynolds number of about 60,000 its airfoil gains less lift per degree there than in frictionless flow. At 100 m/s, without the fuselage, the two methods agree within `{python} f"{np.ceil(abs(margin_fast - margin_fast_vlm) * 100):.0f}"`% of the chord.
 
 Directionally, there is a yellow flag: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is about zero, so by this model almost nothing turns the nose into the wind. The fin alone contributes `{python} f"{derivs_fin['Cnb']:+.3f}"`, but the wing takes `{python} f"{derivs_wing['Cnb']:+.3f}"`: its dihedral gives the upwind half more lift, which leans forward at this angle of attack and pulls the upwind tip ahead. This is exactly the kind of cheap, early warning you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built. But know the model's bias: for the four airplanes that we compared with measurements, all with fuselages, its $C_{n_\beta}$ was 38 to 73% too low. For this glider without its fuselage, the vortex lattice of the next section gives `{python} f"{derivs_vlm['Cnb']:+.3f}"`, on the stable side. So check with a second method before you enlarge the fin.
+
+Both answers also depend on the size of NeuralFoil's model. For speed, `AeroBuildup` uses the smallest one, which is less accurate at Reynolds numbers below about 200,000. With `model_size="medium"`, the static margin of this glider is `{python} f"{derivs_medium['x_np'] / airplane.c_ref * 100:.0f}"`%, and its $C_{n_\beta}$ is `{python} f"{derivs_medium['Cnb']:+.3f}"` /rad. For small airplanes, that is the better choice.
 
 ::: {.callout-tip}
 ## Derivatives of derivatives
@@ -443,7 +450,7 @@ A solved VLM object can draw its own paneling, colored by vortex strength, with 
 vlm.draw(show_kwargs=dict(jupyter_backend="static", window_size=(1000, 640)));
 ```
 
-`spanwise_resolution` and `chordwise_resolution` set the number of panels per wing section. The default, 10 by 10, gives lift within about 1% and induced drag within about 2% of a very fine mesh. A mesh of 4 by 4 is nearly as good, and much faster in an optimization. Only with deflected flaps, its lift can be about 5% too low.
+`spanwise_resolution` and `chordwise_resolution` set the number of panels per wing section. The default, 10 by 10, gives lift within about 1% and induced drag within about 2% of a very fine mesh. A mesh of 4 by 4 is nearly as good, and much faster in an optimization. Deflected flaps need more panels along the chord: at a deflection of 10 degrees, the default gives about 2% too little lift and 5% too little induced drag, and 4 by 4 up to 7% and 14%.
 
 ### Loads along the span {#sec-aircraft-aero-spanloads}
 
@@ -506,7 +513,7 @@ induced_drag_ratio = (  # CD / CL^2, near the ground over far from it
 print(f"Induced drag for the same lift: {induced_drag_ratio:.0%} of that in free air")
 ```
 
-The ground stays parallel to the $x$-$y$ plane of the geometry, whatever `alpha` is. For a straight wing, this hardly matters. But when a swept-back wing pitches up, its tips come closer to the ground than its root. So if it is closer to the ground than about a tenth of its span, pitch the geometry itself (rotate the leading edge of each section, and add the angle to its twist) and leave `alpha` at zero. Otherwise, the induced drag comes out too high.
+The ground stays parallel to the $x$-$y$ plane of the geometry, whatever `alpha` is. For a straight wing, this hardly matters. But when a swept-back wing pitches up, its tips come closer to the ground than its root. So if it is closer to the ground than about a tenth of its span, pitch the geometry itself (rotate the leading edge of each section, and add the angle to its twist) and leave `alpha` at zero. Otherwise, the induced drag comes out too high: with 30 degrees of sweep and $\alpha = 6°$, by 10% at a tenth of the span, and by 25% at half that height. (With forward sweep, it comes out too low.)
 
 For hydrofoils, give the `op_point` an `asb.UniformFluid` with the properties of water as its atmosphere, and set `free_surface_height` to the $z$ location of the water surface above the wing. This leaves out the waves that the foil makes, which is a good approximation only at high speed.
 

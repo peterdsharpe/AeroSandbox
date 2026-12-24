@@ -6,9 +6,9 @@ torque that each propeller of a size range needs for it, with blade element mome
 theory. Then it picks the propeller and motor with the least mass of motor and battery.
 Only the diameter and pitch of a propeller are known, so the script assumes a typical
 blade. Compared with wind-tunnel tests of 77 propellers, half of the results for thrust
-and power in flight are off by more than 12 to 20%, and 1 in 10 by more than 35%. The
-motors are made up: replace them with real ones. Motor cooling and takeoff are not
-checked. The script runs for about a minute.
+and power in flight are off by more than 12 to 20%, and 1 in 10 by more than 35% (50%
+near the best efficiency). The motors are made up: replace them with real ones. Motor
+cooling and takeoff are not checked. The script runs for about a minute.
 """
 
 from itertools import product

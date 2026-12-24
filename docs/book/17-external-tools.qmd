@@ -372,7 +372,7 @@ else:
 A few conventions to know when reading these:
 
 - Keys that the native analyses also have mean the same there, so you can compare them one to one: the force coefficients `CL`, `CD`, `CY` and their derivatives are in **wind axes**, and the moment coefficients `Cl`, `Cm`, `Cn` and the rates `p`, `q`, `r` are in **body axes**. Derivatives by `alpha` and `beta` are per radian. AVL's own printout mixes in stability axes, so some of its numbers differ from these.
-- `CLd01`, `Cmd01`, ... say how much `CL` or `Cm` changes if you double the deflection of the first control surface, `CLd02` of the second, and so on, in the order of `airplane.wings`. So they are zero while a surface is not deflected. For the effect of one surface, it is simpler to run AVL at two deflections of it, as below, and take the difference.
+- `CLd01`, `Cmd01`, ... say how much `CL` or `Cm` changes if you double the deflection of the first control surface, `CLd02` of the second, and so on, in the order of `airplane.wings`. Each wing has its own numbers, but on a wing with more than three sections, every third section shares one. The results are zero while a surface is not deflected. For the effect of one surface, it is simpler to run AVL at two deflections of it, as below, and take the difference.
 - `CD` contains the induced drag, but no friction: AVL is inviscid, and only adds the profile drag that you specify. Compare drag with `AeroBuildup` only with that in mind.
 - `Xnp` (`x_np` in the native analyses) is the neutral point's $x$ location in geometry axes; the static margin follows as `(Xnp - x_cg) / c_ref`.
 - Moments are referenced about `xyz_ref` (taken from the `Airplane` unless you override it in the `asb.AVL` constructor).
