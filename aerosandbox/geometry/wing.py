@@ -1777,6 +1777,27 @@ class Wing(AeroSandboxObject):
             for i in range(len(self.xsecs))
         ]
 
+    def _has_two_halves(self):
+        """
+        Return whether a wing with `symmetric=False` runs from one side of the airplane to the other.
+
+        Returns
+        -------
+        bool | cas.MX | cas.SX
+            False for a wing with `symmetric=True`. If this depends on the values of optimization
+            variables, an expression.
+        """
+        if self.symmetric:
+            return False
+        product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
+        if isinstance(product, (cas.MX, cas.SX)):
+            has_two_halves = product < 0
+            product, simplified = _simplify([product, has_two_halves])
+            if not product.is_constant():
+                # The sign of the product can be known anyway, such as that of a square
+                return bool(simplified) if simplified.is_constant() else has_two_halves
+        return bool(float(product) < -1e-16)  # Not for a fin with rounding errors in y
+
     def _get_roots_and_tips(self, values: list) -> list[tuple]:
         """
         From a value at each cross-section, such as the chord, get those at the root and the tip.
@@ -1797,8 +1818,8 @@ class Wing(AeroSandboxObject):
         """
         first, last = values[0], values[-1]
         y = [xsec.xyz_le[1] for xsec in self.xsecs]
-        has_two_halves = y[0] * y[-1] < 0
-        if self.symmetric or not (np.is_casadi_type(has_two_halves) or has_two_halves):
+        has_two_halves = self._has_two_halves()
+        if has_two_halves is False:
             return [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
@@ -1843,14 +1864,7 @@ class Wing(AeroSandboxObject):
         if all(is_same(yz_a[i], yz_b[i]) for i in range(2)):
             return False
 
-        ### Expand both to scalar expressions, which are simplified
-        symbols = cas.symvar(cas.vertcat(yz_a, yz_b))
-        expand = cas.Function("yz", symbols, [yz_a, yz_b])
-        try:
-            yz_a, yz_b = expand.call([cas.SX.sym("x", *s.shape) for s in symbols])
-        except RuntimeError:
-            # They contain something that has no such expression, such as an interpolation
-            return True
+        yz_a, yz_b = _simplify([yz_a, yz_b])
 
         def is_same_scalar(a, b):
             difference = a - b
@@ -1969,6 +1983,17 @@ class Wing(AeroSandboxObject):
         xg_local = np.cross(yg_local, zg_local)
 
         return xg_local, yg_local, zg_local
+
+
+def _simplify(expressions: list) -> list:
+    """Expand CasADi expressions to scalar ones, which are simplified. If that is not possible, return them unchanged."""
+    symbols = cas.symvar(cas.vertcat(*expressions))
+    expand = cas.Function("expand", symbols, expressions)
+    try:
+        return expand.call([cas.SX.sym("x", *s.shape) for s in symbols])
+    except RuntimeError:
+        # They contain something that has no such expression, such as an interpolation
+        return expressions
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

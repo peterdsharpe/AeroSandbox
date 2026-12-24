@@ -34,6 +34,13 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changes numeric output:** `AeroBuildup` now gives a wing from tip to tip (`symmetric=False`, with cross-sections on both sides of the airplane) the results of the same wing with `symmetric=True`. In 4.3.0, that was only true for flat wings with the same lift on both sides. Wings with `symmetric=True`, and wings on one side of the airplane, such as fins, keep their results. In our checks:
+  - `CD` rises by 2% with 10 degrees of dihedral, by 7% with 20 degrees, and by 11% with winglets of a quarter of the half span. `CL` changes by less than 1%.
+  - The side force in sideslip, the roll damping, and the roll from ailerons get 18% to 27% smaller.
+  - V-tails change more: at 47 degrees of dihedral, `CL` rises by 5% and `CD` by 18%, and the side force and the roll damping get 38% smaller.
+  - The two halves can differ, as in an oblique wing.
+  - If the root has both twist and dihedral, lift and drag agree within 0.2%, since the two ways to draw the wing give slightly different shapes there.
+  - In an optimization, write the y coordinate of the left tip as `-y`, not as a variable of its own. Otherwise, the wing is divided more coarsely, which changed `Cm` by up to 2%, and the small `Cn` in a roll by up to 8%.
 - The agent skill says more about the limits of its tools: how to find stall, which drag the vortex lattice leaves out, how to trim flying wings, which moments a rigid body needs, and what needs `opti=opti`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
@@ -182,7 +189,7 @@ The changes to airfoils, sideslip, rotation rates, and wings with taper and twis
 - **`Fuselage.length()`, `area_projected()`, `x_centroid_projected()`:** Work in any direction. A vertical pod had a length of 0.
 - **Reference span `b_ref`:** A wing that is not symmetric, given from tip to tip, had 1.5 times its span.
 - **`Wing.span(type="z")`, `Wing.area(type="xy")`, etc.:** Always positive. The two sides of a V-shaped wing canceled.
-- **Wings given from tip to tip** (`symmetric=False`, with cross-sections on both sides of the airplane): `mean_sweep_angle()`, `taper_ratio()` and `mean_dihedral_angle()` compared the two tips, so the sweep was 0. `AeroBuildup` gave such a wing 11% too much lift at 35 degrees of sweep; now its results are those of the same wing with `symmetric=True`.
+- **Wings given from tip to tip** (`symmetric=False`, with cross-sections on both sides of the airplane): `mean_sweep_angle()`, `taper_ratio()` and `mean_dihedral_angle()` compared the two tips, so the sweep was 0. `AeroBuildup` gave such a wing 11% too much lift at 35 degrees of sweep; now its results are those of the same wing with `symmetric=True`, if the wing is flat and both halves have the same lift.
 - **`Airfoil.repanel()`:** Keeps the straight edges of polygons, such as flat plates, which got up to 13 times their area. Smooth airfoils with 7 points per side or fewer lose up to 10%: give them more points.
 - **`AirfoilInviscid`:** `Cl` was right only at 1 m/s and a chord of 1 m. With open or cusped trailing edges, lift was up to 6% too low.
 - **`KulfanAirfoil`:** `TE_angle()` was too large for thick trailing edges, and `LE_radius()` too small (NACA 23012: 0.0019, now 0.017).
