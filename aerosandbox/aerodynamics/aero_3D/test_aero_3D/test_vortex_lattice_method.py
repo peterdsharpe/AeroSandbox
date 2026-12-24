@@ -640,23 +640,34 @@ def test_tail_in_the_wake_of_the_wing():
     assert np.max(np.abs(np.diff(CDs))) < 0.0002
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
-def test_geometry_with_casadi_numbers(AnalysisClass):
-    """Such as those that `sol(...)` or a CasADi function returns."""
+@pytest.mark.parametrize(
+    "AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine, asb.AeroBuildup]
+)
+def test_inputs_as_casadi_numbers(AnalysisClass):
+    """
+    Numbers of CasADi, such as those that a CasADi function returns, must work like floats. With CasADi 3.8, NumPy's
+    functions convert them to arrays with one column, which does not combine with 1D arrays.
+    """
+    inputs = dict(semispan=4.0, chord=0.6, twist=1.0, velocity=40.0, alpha=3.0)
 
-    def get_CL(semispan):
+    def get_CL(semispan, chord, twist, velocity, alpha):
         airfoil = asb.Airfoil("naca2412")
+        tip = np.array([0.5, semispan, 0])
         wing = asb.Wing(
             symmetric=True,
             xsecs=[
                 asb.WingXSec([0, 0, 0], 1, airfoil=airfoil),
-                asb.WingXSec(np.array([0.5, semispan, 0]), 0.6, airfoil=airfoil),
+                asb.WingXSec(tip, chord, twist, airfoil=airfoil),
             ],
         )
         airplane = asb.Airplane(wings=[wing], s_ref=6.4, c_ref=0.8, b_ref=8)
-        return AnalysisClass(airplane, asb.OperatingPoint(velocity=40)).run()["CL"]
+        op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+        return AnalysisClass(airplane, op_point).run()["CL"]
 
-    assert float(get_CL(cas.DM(4.0))) == pytest.approx(get_CL(4.0), rel=1e-6)
+    expected = get_CL(**inputs)
+    for name, value in inputs.items():
+        CL = get_CL(**{**inputs, name: cas.DM(value)})
+        assert CL == pytest.approx(expected, rel=1e-6)
 
 
 def test_height_above_ground_as_a_variable():

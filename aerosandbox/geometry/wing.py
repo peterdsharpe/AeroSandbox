@@ -1,5 +1,6 @@
 from aerosandbox.common import (
     AeroSandboxObject,
+    _as_numpy,
     _unexpected_arguments_error,
     _warn_about_unexpected_arguments,
 )
@@ -2140,9 +2141,9 @@ class WingXSec(AeroSandboxObject):
         if analysis_specific_options is None:
             analysis_specific_options = {}
 
-        self.xyz_le = np.array(xyz_le)
-        self.chord = chord
-        self.twist = twist
+        self.xyz_le = _as_numpy(np.array(xyz_le))
+        self.chord = _as_numpy(chord)
+        self.twist = _as_numpy(twist)
         self.airfoil = airfoil
         self.control_surfaces = control_surfaces
         self.analysis_specific_options = analysis_specific_options
@@ -2294,8 +2295,8 @@ class ControlSurface(AeroSandboxObject):
 
         self.name = name
         self.symmetric = symmetric
-        self.deflection = deflection
-        self.hinge_point = hinge_point
+        self.deflection = _as_numpy(deflection)
+        self.hinge_point = _as_numpy(hinge_point)
         self.trailing_edge = trailing_edge
         self.analysis_specific_options = analysis_specific_options
 

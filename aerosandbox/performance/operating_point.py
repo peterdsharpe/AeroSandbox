@@ -1,4 +1,4 @@
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, _as_numpy
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
 from typing import Literal, Sequence
@@ -48,12 +48,12 @@ class OperatingPoint(AeroSandboxObject):
             atmosphere = Atmosphere(altitude=0)
 
         self.atmosphere = atmosphere
-        self.velocity = velocity
-        self.alpha = alpha
-        self.beta = beta
-        self.p = p
-        self.q = q
-        self.r = r
+        self.velocity = _as_numpy(velocity)
+        self.alpha = _as_numpy(alpha)
+        self.beta = _as_numpy(beta)
+        self.p = _as_numpy(p)
+        self.q = _as_numpy(q)
+        self.r = _as_numpy(r)
 
     @property
     def state(self) -> dict[str, Atmosphere | Vectorizable]:
