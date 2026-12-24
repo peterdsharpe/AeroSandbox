@@ -31,7 +31,8 @@ def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
     ) and not _has_own_aerodynamics(airfoil):
         warnings.warn(
             "The `get_aero_from_neuralfoil()` that you wrote for an airfoil is ignored between two "
-            "cross-sections with different airfoils, since the blend of the two does not have it.",
+            "cross-sections with different airfoils, since the blend of the two does not have it. Use "
+            "the same airfoil object, or a subclass of `Airfoil`, for both.",
             stacklevel=3,
         )
     return airfoil
@@ -80,7 +81,8 @@ class _AirfoilStack(Airfoil):
     For the N sections of a wing, this is much faster than N calls, most of all if the inputs are
     CasADi types. The results are the same.
 
-    Airfoils with their own `get_aero_from_neuralfoil()` are evaluated by that, one at a time.
+    Airfoils with their own `get_aero_from_neuralfoil()` are evaluated by that, one at a time. NeuralFoil
+    may not be able to handle them, so it gets a stand-in, whose results are not used.
     """
 
     def __init__(self, airfoils: list[Airfoil]):
@@ -92,6 +94,17 @@ class _AirfoilStack(Airfoil):
         airfoils : list[Airfoil]
             The N airfoils.
         """
+        self._indices = np.arange(len(airfoils))  # In this list, see `take()`
+        self._own_aerodynamics = {
+            i: af for i, af in enumerate(airfoils) if _has_own_aerodynamics(af)
+        }
+        if self._own_aerodynamics:
+            stand_in = Airfoil("naca0012")
+            airfoils = [
+                stand_in if i in self._own_aerodynamics else af
+                for i, af in enumerate(airfoils)
+            ]
+
         ### Normalize each distinct airfoil only once, since fitting Kulfan parameters is slow
         normalizations = {}
         for af in airfoils:
@@ -111,10 +124,6 @@ class _AirfoilStack(Airfoil):
             "y_translation": stack("y_translation"),
             "scale_factor": stack("scale_factor"),
             "rotation_angle": stack("rotation_angle"),
-        }
-        self._indices = np.arange(len(airfoils))  # In the original list, see `take()`
-        self._own_aerodynamics = {
-            i: af for i, af in enumerate(airfoils) if _has_own_aerodynamics(af)
         }
 
     @staticmethod
@@ -151,6 +160,7 @@ class _AirfoilStack(Airfoil):
         See `Airfoil.get_aero_from_neuralfoil()`.
 
         An array has a value for each airfoil. The arguments in `kwargs` are the same for all of them.
+        If some airfoils have their own method, this returns only the results that all of them have.
         """
         aero = super().get_aero_from_neuralfoil(
             alpha=alpha, Re=Re, mach=mach, control_surfaces=control_surfaces, **kwargs
@@ -200,18 +210,38 @@ class _AirfoilStack(Airfoil):
                 control_surfaces=surfaces,
                 **kwargs,
             )
-            own_results.append((cases, own_aero))
+            for key in ("CL", "CD", "CM"):
+                if key not in own_aero:
+                    raise ValueError(
+                        f"The `get_aero_from_neuralfoil()` of the airfoil {airfoil.name!r} must return {key!r}."
+                    )
+            for key, value in own_aero.items():
+                if key in aero and np.length(value) not in (1, len(cases)):
+                    raise ValueError(
+                        f"The `get_aero_from_neuralfoil()` of the airfoil {airfoil.name!r} returned "
+                        f"{np.length(value)} values of {key!r} for {len(cases)} operating point(s)."
+                    )
+            own_results.append(
+                (cases, {"CD_wave": 0.0, "analysis_confidence": 1.0, **own_aero})
+            )
 
-        ### Put these in the place of the others. If a method leaves out some results, NeuralFoil's stay.
-        for key in aero:
-            values, index, length = [aero[key] * np.ones(n)], np.arange(n), n
-            for cases, own_aero in own_results:
-                if key in own_aero:
-                    values.append(own_aero[key] * np.ones(len(cases)))
-                    index[cases] = length + np.arange(len(cases))
-                    length += len(cases)
-            aero[key] = np.concatenate(values)[index]
-        return aero
+        ### Put these in the place of the others
+        index = np.arange(n)
+        length = n
+        for cases, _ in own_results:
+            index[cases] = length + np.arange(len(cases))
+            length += len(cases)
+        return {
+            key: np.concatenate(
+                [values * np.ones(n)]
+                + [
+                    own_aero[key] * np.ones(len(cases))
+                    for cases, own_aero in own_results
+                ]
+            )[index]
+            for key, values in aero.items()
+            if all(key in own_aero for _, own_aero in own_results)
+        }
 
 
 def _stack_control_surfaces(

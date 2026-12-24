@@ -166,8 +166,17 @@ class WingStrips:
                 self.slices,
             )
 
-        # Whether the flow is symmetric if there is no sideslip, roll rate or yaw rate. If in doubt, this is False.
-        self.is_symmetric = all(_is_symmetric(wing) for wing in wings)
+        # Whether every analysis of an airfoil needs all operating points, in their order. An airfoil's own method may
+        # have a value for each point, such as where the boundary layer is tripped.
+        self.needs_all_points = any(
+            _has_own_aerodynamics(row["airfoil"]) for row in rows
+        )
+
+        # Whether the flow is symmetric if there is no sideslip, roll rate or yaw rate. If in doubt, this is False. Then,
+        # both sides are analyzed at all points.
+        self.is_symmetric = not self.needs_all_points and all(
+            _is_symmetric(wing) for wing in wings
+        )
 
     @staticmethod
     def _get_strips_of_wing(wing: Wing, properties: dict) -> list[dict]:

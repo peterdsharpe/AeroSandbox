@@ -114,21 +114,25 @@ def trip(airfoil):
     return airfoil
 
 
-class AirfoilWithExtraDrag(asb.KulfanAirfoil):
-    """Its method takes only scalars, and returns only some of the results."""
+class AirfoilWithTable(asb.Airfoil):
+    """NeuralFoil can't handle it, since it has no coordinates. Its method takes only scalars."""
+
+    def __init__(self, name="From a table", **more_results):
+        with pytest.warns(UserWarning, match="no coordinates"):
+            super().__init__(name)
+        self.more_results = more_results
 
     def get_aero_from_neuralfoil(self, alpha, Re, mach, **kwargs):
         if alpha > 20:
             raise ValueError("Too high.")
-        aero = super().get_aero_from_neuralfoil(alpha=alpha, Re=Re, mach=mach, **kwargs)
-        return {"CL": aero["CL"], "CD": aero["CD"] + 0.01}
+        return {"CL": 0.1 * alpha, "CD": 0.01, "CM": -0.05, **self.more_results}
 
 
 def test_airfoils_with_their_own_method():
     stack = [
         asb.Airfoil("naca4412"),
         TrippedAirfoil("naca2412"),
-        AirfoilWithExtraDrag("sd7037"),
+        AirfoilWithTable(),
         trip(asb.KulfanAirfoil("e216")),
     ]
     aero = _AirfoilStack(stack).get_aero_from_neuralfoil(
@@ -144,13 +148,29 @@ def test_airfoils_with_their_own_method():
             "mach": machs[i],
             "control_surfaces": control_surfaces[i],
         }
-        expected = asb.KulfanAirfoil("sd7037").get_aero_from_neuralfoil(**inputs)
-        if i != 2:
-            expected = {}
-        expected = {**expected, **airfoil.get_aero_from_neuralfoil(**inputs)}
-        assert aero.keys() == expected.keys()
-        for key, value in expected.items():
-            assert aero[key][i] == pytest.approx(value, rel=1e-8), key
+        expected = {
+            "CD_wave": 0,
+            "analysis_confidence": 1,
+            **airfoil.get_aero_from_neuralfoil(**inputs),
+        }
+        assert aero.keys() == {"CL", "CD", "CM", "CD_wave", "analysis_confidence"}
+        for key in aero:
+            assert aero[key][i] == pytest.approx(expected[key], rel=1e-8), key
+
+
+def test_wrong_results_of_an_airfoils_own_method():
+    def analyze(airfoil):
+        return _AirfoilStack([airfoil] * 3).get_aero_from_neuralfoil(
+            alpha=np.array([1.0, 2.0, 3.0]), Re=1e6
+        )
+
+    with pytest.raises(ValueError, match="returned 4 values of 'CL' for 1 operating"):
+        analyze(AirfoilWithTable(CL=np.array([1.0, 2.0, 3.0, 4.0])))
+
+    airfoil = asb.Airfoil("naca2412")
+    airfoil.get_aero_from_neuralfoil = lambda **kwargs: {"CL": 1.0, "CD": 0.01}
+    with pytest.raises(ValueError, match="'naca2412' must return 'CM'"):
+        analyze(airfoil)
 
 
 def test_what_the_method_of_an_airfoil_gets():

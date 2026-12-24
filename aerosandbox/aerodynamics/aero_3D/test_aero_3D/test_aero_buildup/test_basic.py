@@ -1328,6 +1328,107 @@ def test_airfoil_with_its_own_method(monkeypatch, on_instance):
         )
 
 
+def test_airfoil_method_that_takes_only_scalars():
+    """For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives."""
+
+    class AirfoilWithStallDrag(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, alpha, **kwargs):
+            aero = super().get_aero_from_neuralfoil(alpha=alpha, **kwargs)
+            if alpha > 10:
+                aero["CD"] += 0.1
+            return aero
+
+    def get_aero(airfoil):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 3)
+            ],
+        )
+        return asb.AeroBuildup(
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=2)
+        ).run_with_stability_derivatives()
+
+    expected = get_aero(asb.Airfoil("naca2412"))
+    aero = get_aero(AirfoilWithStallDrag("naca2412"))
+    for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
+        assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
+
+
+def test_airfoil_method_with_a_value_for_each_operating_point():
+    """The method gets all operating points in each call. So the results are those of one point after the other."""
+
+    class AirfoilTrippedAtEachPoint(asb.Airfoil):
+        def __init__(self, name, xtr):
+            super().__init__(name)
+            self.xtr = xtr
+
+        def get_aero_from_neuralfoil(self, **kwargs):
+            return super().get_aero_from_neuralfoil(**kwargs, xtr_upper=self.xtr)
+
+    def get_aero(xtr, beta):
+        airplane = asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=symmetric,
+                    xsecs=[
+                        asb.WingXSec(xyz_le=[x, 0, 0], chord=1, airfoil=airfoil),
+                        asb.WingXSec(xyz_le=tip, chord=0.6, airfoil=airfoil),
+                    ],
+                )
+                for x, tip, airfoil, symmetric in [
+                    (0, [0, 4, 0], AirfoilTrippedAtEachPoint("naca4412", xtr), True),
+                    (5, [5, 1, 0], AirfoilTrippedAtEachPoint("naca0012", xtr), True),
+                    (5, [5, 0, 1], asb.Airfoil("naca0012"), False),
+                ]
+            ]
+        )
+        return asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=20, alpha=-3, beta=beta)
+        ).run_with_stability_derivatives()
+
+    xtr, beta = [0.05, 0.2, 0.6, 1.0], [0.0, 0.0, 0.0, 5.0]
+    aero = get_aero(xtr, np.array(beta))
+    for i in range(4):
+        expected = get_aero(xtr[i], beta[i])
+        for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cma", "Cnb", "Clp"):
+            assert aero[key][i] == pytest.approx(expected[key], rel=1e-6, abs=1e-9), key
+
+
+def test_airfoil_method_that_replaces_neuralfoil():
+    """
+    An airfoil with a table needs no shape that NeuralFoil can handle. Its drag is what the table says. Here, the
+    results have a value for each operating point, of which there are more than fit into one block of analyses.
+    """
+    n = 2500
+
+    class AirfoilWithTable(asb.KulfanAirfoil):
+        def __init__(self):
+            super().__init__(
+                name="Table",
+                lower_weights=-0.1 * np.ones(6),
+                upper_weights=0.1 * np.ones(6),
+            )
+
+        def get_aero_from_neuralfoil(self, alpha, **kwargs):
+            return {"CL": 0.1 * alpha, "CD": np.linspace(0.01, 0.02, n), "CM": 0}
+
+    airfoil = AirfoilWithTable()
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 3)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=270, alpha=np.linspace(0, 4, n))
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / airplane.s_ref
+    assert CD_profile == pytest.approx(np.linspace(0.01, 0.02, n), rel=1e-6)
+    assert np.all(aero["D_wave"] == 0)
+    assert np.all(aero["analysis_confidence"] == 1)
+
+
 def test_symmetric_airfoil_with_lift_from_its_own_method():
     """Such an airfoil has no camber, but its zero-lift angle has to come from its own method."""
 
