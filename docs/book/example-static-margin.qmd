@@ -58,7 +58,7 @@ Two effects that simple estimates often miss are included, and both make the air
 - **The downwash of the wing.** Behind a lifting wing the air flows downward, and more so at a higher angle of attack. So the tail feels only part of any change of angle of attack.
 - **The fuselage.** It moves the neutral point of this airplane forward by `{python} f"{100 * (ex.x_np_buildup - ex.x_np):.0f}"` cm.
 
-As a check, the script computes the neutral point of the wing and the tails by a second method, a vortex lattice. It solves for the flow around thin surfaces and has no model of fuselages, so both methods run without the fuselage here. They differ by `{python} f"{abs(ex.x_np_buildup - ex.x_np_lattice) / chord:.1%}"` of the mean chord. On 36 airplanes of many shapes, also without a fuselage, `AeroBuildup` agreed with AVL, a widely used vortex-lattice program, within 1.6% of the mean chord for half of them, and within 9% for all.
+As a check, the script computes the neutral point of the wing and the tails by a second method, a vortex lattice. It solves for the flow around thin surfaces and has no model of fuselages, so both methods run without the fuselage here. They differ by `{python} f"{abs(ex.x_np_buildup - ex.x_np_lattice) / chord:.1%}"` of the mean chord. On 36 airplanes of many shapes, also without a fuselage, `AeroBuildup` agreed with AVL, a widely used vortex-lattice program, within 2% of the mean chord for half of them, and within 9% for all.
 
 ## What the derivatives tell you
 

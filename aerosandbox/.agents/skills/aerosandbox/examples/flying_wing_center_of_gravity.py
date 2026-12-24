@@ -15,6 +15,8 @@ can be wrong by 10 degrees or more. Winglets and the propeller are left out, and
 the effect of a body on the flow over the wing.
 """
 
+from functools import partial
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
@@ -65,12 +67,14 @@ chord = airplane.c_ref  # mean aerodynamic chord
 ### Neutral point: where a change in lift acts, so it does not depend on the center of
 ### gravity. Friction makes it wander by a few percent of the chord from one angle of
 ### attack to the next, so fit one straight line to the whole range of useful lift.
+# Small wings need a larger neural network for the airfoils than AeroBuildup's default.
+analysis = partial(asb.AeroBuildup, model_size="medium")
 op_points = asb.OperatingPoint(velocity=velocity, alpha=np.linspace(-5, 20, 51))
 
 
 def neutral_point(airplane):
     """Return the neutral point [m] and the highest lift coefficient."""
-    aero = asb.AeroBuildup(airplane, op_points, xyz_ref=[0, 0, 0]).run()
+    aero = analysis(airplane, op_points, xyz_ref=[0, 0, 0]).run()
     stall = np.argmax(aero["CL"])
     CL, Cm, CL_max = aero["CL"][:stall], aero["Cm"][:stall], aero["CL"][stall]
     useful = (CL > 0.1) & (CL < 0.7 * CL_max)
@@ -103,6 +107,7 @@ for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_spee
             op_point=asb.OperatingPoint(velocity=speed),
             mass_props=asb.MassProperties(mass=mass, x_cg=x_cg),
             controls=["Elevon"],
+            analysis=analysis,
         )
     except RuntimeError as error:  # there is no such state; the second line says why
         print(f"{name:17}{speed:7.1f}  NO TRIM. {str(error).splitlines()[1]}")

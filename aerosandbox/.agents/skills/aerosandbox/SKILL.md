@@ -18,7 +18,7 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 
 | Task | Use | Know this |
 |---|---|---|
-| Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is stalled or outside its range. |
+| Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is stalled or outside its range. For small airplanes (Reynolds numbers below 2e5), pass `model_size="medium"`. |
 | Lift along the span, induced drag, bending moment, where a wing stalls | `vlm = asb.VortexLatticeMethod(airplane, op_point)`, `vlm.run()`, `vlm.get_spanwise_loads(wing, include_stall_margin=True)` | Inviscid: `CD` and `D` are the induced drag only. Leaves out fuselages. |
 | Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. |
 | Phugoid, short period, Dutch roll | `asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)` | Trim first; `aero` is from `AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()`. |

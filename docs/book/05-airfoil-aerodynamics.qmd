@@ -76,7 +76,7 @@ aero_flap = af.get_aero_from_neuralfoil(
     n_crit=9,           # Transition amplification factor (e^N method); 9 = "average wind tunnel"
     xtr_upper=1.0,      # Forced-trip location, upper surface (1.0 = free transition)
     xtr_lower=1.0,
-    model_size="large", # "xxsmall" ... "xxxlarge": a speed-vs-accuracy dial
+    model_size="medium", # "xsmall" ... "xlarge": a speed-vs-accuracy dial
     control_surfaces=[
         asb.ControlSurface(deflection=10, hinge_point=0.75)  # 10 deg trailing-edge-down flap
     ],
@@ -108,7 +108,7 @@ aero = af.get_aero_from_neuralfoil(
     alpha=Alpha.flatten(),
     Re=Re_grid.flatten(),
     mach=0,
-    model_size="xxxlarge",  # The most accurate model
+    model_size="xlarge",  # The most accurate model
 )
 aero = {k: v.reshape(Alpha.shape) for k, v in aero.items()}
 ```
@@ -438,7 +438,7 @@ The honest framing: NeuralFoil is a surrogate for XFoil, so at best it reproduce
 Three practical guidelines:
 
 1. **Watch `analysis_confidence`.** This output is a trained estimate of whether XFoil would agree with the prediction. Above 0.9, trust it; between 0.8 and 0.9, be skeptical; below that, the flow physics (or the geometry) is likely outside what any fast 2D method can handle. Constraining `analysis_confidence` during optimization (as in @sec-airfoil-shape-opt) keeps designs inside the trustworthy region.
-2. **Pick `model_size` deliberately.** The default `"large"` is a good balance. Use `"xxxlarge"` for final polars and validation plots; drop to `"medium"` or smaller inside enormous optimization problems where evaluation dominates solve time.
+2. **Pick `model_size` deliberately.** The default, `"medium"`, is a good balance: below the stall, its drag differs from XFoil's by 1.6% on average. Use `"xlarge"` (0.9%) for final polars and validation plots. Inside enormous optimization problems, where evaluation dominates solve time, drop to `"small"` (2.3%) or `"xsmall"` (3.9%), but not at low Reynolds numbers, below about 200,000: at 50,000, the typical error in $C_L$ is 0.05 with `"xsmall"`, and 0.014 with `"medium"`.
 3. **Verify the winner.** After an optimization converges, re-analyze the final design with an independent tool — XFoil, MSES, or a RANS code (@sec-external-tools) — before committing to it.
 
 For airfoils with several elements, or close to the ground, there is also `asb.AirfoilInviscid`, a panel method for incompressible flow: `asb.AirfoilInviscid([main, flap], op_point).Cl` is the lift of two airfoils that influence each other. It has no boundary layer, so it gives neither drag nor stall.
@@ -451,7 +451,7 @@ import time
 N = 20_000
 t0 = time.perf_counter()
 af.get_aero_from_neuralfoil(
-    alpha=np.linspace(-10, 15, N), Re=1e6, model_size="large"
+    alpha=np.linspace(-10, 15, N), Re=1e6
 )
 t_batch = time.perf_counter() - t0
 throughput = N / t_batch
@@ -476,7 +476,7 @@ else:
     try:
         xfoil_aero = asb.XFoil(airfoil=af, Re=1e6, timeout=60).alpha(np.arange(0, 11, 2))
         nf_aero = af.get_aero_from_neuralfoil(
-            alpha=xfoil_aero["alpha"], Re=1e6, model_size="xxxlarge"
+            alpha=xfoil_aero["alpha"], Re=1e6, model_size="xlarge"
         )
         print("alpha [deg] | CL (XFoil) | CL (NF) | CD (XFoil) | CD (NF)")
         for i, a in enumerate(xfoil_aero["alpha"]):
@@ -751,7 +751,7 @@ How good is this, really? Drela's paper provides two exacting benchmarks for the
 
 ```{python}
 #| label: fig-multipoint
-#| fig-cap: "Multipoint optimization result versus the masters. Top: the NeuralFoil-optimized shape (solved from a NACA 0012 start in seconds) alongside Drela's hand-designed DAE-11 and his XFoil/LINDOP-optimized shape. Bottom: drag polars (NeuralFoil xxxlarge analysis) with the shaded band marking the multipoint design range."
+#| fig-cap: "Multipoint optimization result versus the masters. Top: the NeuralFoil-optimized shape (solved from a NACA 0012 start in seconds) alongside Drela's hand-designed DAE-11 and his XFoil/LINDOP-optimized shape. Bottom: drag polars (NeuralFoil xlarge analysis) with the shaded band marking the multipoint design range."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import _common
@@ -779,7 +779,7 @@ for name, (comp_af, color, style) in comparison_airfoils.items():
                zorder=4 if "NeuralFoil" in name else 3)
 
     polar = comp_af.get_aero_from_neuralfoil(
-        alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xxxlarge"
+        alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xlarge"
     )
     ax[1].plot(polar["CD"], polar["CL"], style, color=color, linewidth=1.6,
                alpha=0.9, zorder=4 if "NeuralFoil" in name else 3, label=name)
@@ -802,10 +802,10 @@ plt.show()
 ```{python}
 #| echo: false
 polar_ours = af_hpa.get_aero_from_neuralfoil(
-    alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xxxlarge"
+    alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xlarge"
 )
 polar_dae = asb.Airfoil("dae11").get_aero_from_neuralfoil(
-    alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xxxlarge"
+    alpha=alpha_sweep, Re=500e3, mach=mach_hpa, model_size="xlarge"
 )
 def CD_at_CL(polar, CL_query):  # Interpolate on the pre-stall (monotonic-CL) portion
     i_stall = int(np.argmax(polar["CL"]))
