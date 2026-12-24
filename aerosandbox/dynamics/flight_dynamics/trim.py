@@ -442,10 +442,16 @@ class Trim(ImplicitAnalysis):
         """
         The static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
 
-        This runs the aerodynamics analysis again.
+        This runs the aerodynamics analysis again. It does not work with
+        `asb.AeroelasticAnalysis`, which has no derivatives.
         """
 
         def run(analysis):
+            if not hasattr(analysis, "run_with_stability_derivatives"):
+                raise NotImplementedError(
+                    f"{type(analysis).__name__} has no derivatives, so there is no static margin. "
+                    f"Use another analysis, such as `asb.LiftingLine`."
+                )
             return analysis.run_with_stability_derivatives(
                 alpha=True, beta=False, p=False, q=False, r=False
             )

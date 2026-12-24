@@ -498,8 +498,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 )
             except RuntimeError as e:
                 raise RuntimeError(
-                    "NonlinearLiftingLine found no solution. This happens past stall, and at rounded wing tips\n"
-                    "that curve back. `LiftingLine` finds a solution more often. `VortexLatticeMethod`\n"
+                    "NonlinearLiftingLine found no solution. This happens past stall, at zero airspeed, and at\n"
+                    "rounded wing tips that curve back. `LiftingLine` finds a solution more often. `VortexLatticeMethod`\n"
                     "always has a solution, but does not include stall or profile drag."
                 ) from e
             self.vortex_strengths = self.sol(vortex_strengths)

@@ -859,10 +859,6 @@ def test_nonlinear_lifting_line_past_stall():
     assert 1.4 < aero["CL"] < 1.7
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
-
-
 def test_viscous_radius_of_a_point_source():
     """The speed is that of a potential flow, 1 / (4 pi r^2), except within about `viscous_radius`."""
     r = np.array([0.001, 0.01, 0.03, 0.1, 1])
@@ -876,11 +872,11 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     """Both lifting lines solve the same equations, so their derivatives agree."""
     airplane = make_wing_and_tail_airplane()
     airplane.wings[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
-    kwargs = dict(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(velocity=15, alpha=5, beta=2),
-        spanwise_resolution=2,
-    )
+    kwargs = {
+        "airplane": airplane,
+        "op_point": asb.OperatingPoint(velocity=15, alpha=5, beta=2),
+        "spanwise_resolution": 2,
+    }
     analysis = asb.NonlinearLiftingLine(**kwargs)
     aero = analysis.run_with_stability_derivatives(p=False)
     expected = asb.LiftingLine(
@@ -903,3 +899,7 @@ def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     )
     with pytest.raises(ValueError, match="Use `LiftingLine`"):
         analysis.run_with_stability_derivatives()
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

@@ -472,6 +472,25 @@ def test_static_margin_with_the_lifting_lines():
     assert static_margin == pytest.approx(expected, abs=0.02)
 
 
+def test_static_margin_without_derivatives_raises_an_error():
+    class NoDerivatives:  # Like `asb.AeroelasticAnalysis`, which is slow
+        def __init__(self, airplane, op_point):
+            self.analysis = SimpleAero(airplane, op_point)
+
+        def run(self):
+            return self.analysis.run()
+
+    trim = asb.Trim(
+        airplane=make_airplane(),
+        op_point=asb.OperatingPoint(velocity=14.0),
+        mass_props=mass_props,
+        controls=["Elevator"],
+        analysis=NoDerivatives,
+    )
+    with pytest.raises(NotImplementedError, match="has no derivatives"):
+        trim.static_margin
+
+
 def test_bad_input_raises_an_error():
     kwargs = dict(
         airplane=make_airplane(),
