@@ -1,20 +1,23 @@
 """
 Which motor, propeller and battery does my electric airplane need?
 
-Gets the thrust for cruise and climb from a simple drag estimate, finds the speed and
-torque that each propeller of a size range needs for it, and picks the propeller and motor
-with the least mass of motor and battery. The propeller model is blade-element momentum
-theory with an assumed blade; its efficiency is within 3 points of the University of
-Illinois wind-tunnel tests of APC 10x7 and 11x8 propellers at 6000 rpm. The motors are made
-up: replace them with real ones. Motor cooling and takeoff are not checked.
+Gets the thrust for cruise and climb from a simple drag estimate, and finds the rpm and
+torque that each propeller of a size range needs for it, with blade element momentum
+theory. Then it picks the propeller and motor with the least mass of motor and battery.
+Only the diameter and pitch of a propeller are known, so the script assumes a typical
+blade. Compared with wind-tunnel tests of 34 propellers of 10 and 11 inches, with pitches
+of 7 to 9 inches, half of the real ones need over 5% more power for the thrust in cruise,
+and a quarter over 13% more. The motors are made up: replace them with real ones. Motor
+cooling and takeoff are not checked. The script runs for about a minute.
 """
 
 from itertools import product
 
-from scipy import optimize
+from scipy.interpolate import PchipInterpolator
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
 from aerosandbox.library import propulsion_electric as electric
 from aerosandbox.library.propulsion_propeller import propeller_shaft_power_from_thrust
 
@@ -27,14 +30,16 @@ cruise_speed = 18.0  # m/s
 climb_speed, climb_rate = 14.0, 3.0  # m/s
 endurance = 45.0  # in cruise [min]
 reserve = 0.25  # part of the battery kept for climb, wind and landing
+altitude = 0.0  # m
 
 ### Inputs: components
 diameters = range(9, 14)  # inches; ground clearance sets the largest
-pitches = range(5, 11)  # inches per turn; steeper blades stall at takeoff
-# Largest lift coefficient on the blades, to stay clear of blade stall (assumption). This
-# limit decides the answer here: without it, a smaller and steeper 9 x 10 propeller wins.
-max_blade_cl = 1.2
-motors = {  # Kv [rpm/V], resistance [ohm], no-load current [A], max. current [A], mass [kg]
+pitches = [6, 7, 8, 9, 10, 12]  # inches per turn; steeper blades stall at takeoff
+# APC's limit for thin electric propellers [rpm x inches]
+max_rpm_times_diameter = 150_000
+# Angle of attack on the outer 60% of the blades, to avoid stall [deg] (assumption)
+max_blade_alpha = 10.0
+motors = {  # Kv [rpm/V], resistance [ohm], no-load and max. current [A], mass [kg]
     "A": (1250, 0.070, 1.2, 30, 0.072),
     "B": (900, 0.050, 1.0, 35, 0.110),
     "C": (700, 0.055, 0.9, 40, 0.140),
@@ -48,140 +53,150 @@ esc_efficiency = 0.95  # electronic speed controller (assumption)
 max_mass_share = 0.5  # of motor and battery in the airplane's mass (assumption)
 
 ### Thrust
-rho = asb.Atmosphere(altitude=0).density()  # kg/m^3
+atmosphere = asb.Atmosphere(altitude=altitude)
 
 
 def drag(speed):
-    q = 0.5 * rho * speed**2
+    q = 0.5 * atmosphere.density() * speed**2
     CL = weight / (q * wing_area)
     CD = CD0 + CL**2 / (np.pi * oswald_efficiency * span**2 / wing_area)
     return q * wing_area * CD
 
 
-thrust_cruise = drag(cruise_speed)
-thrust_climb = drag(climb_speed) + weight * climb_rate / climb_speed
+# From here on, arrays with two values are for cruise and climb.
+speeds = np.array([cruise_speed, climb_speed])
+thrusts = np.array(
+    [drag(cruise_speed), drag(climb_speed) + weight * climb_rate / climb_speed]
+)
 
 
 ### Propeller
-def propeller(rpm, required_thrust, speed, diameter, pitch):
-    """Thrust and torque of a two-blade propeller, from 15 blade elements."""
-    # Momentum theory: the air gets half of its extra speed ahead of the propeller.
-    disk_area = np.pi / 4 * diameter**2
-    slipstream_speed = np.sqrt(speed**2 + 2 * required_thrust / (rho * disk_area))
-    axial_speed = (speed + slipstream_speed) / 2  # at the propeller
-
-    edges = np.linspace(0.15, 0.97, 16) * diameter / 2  # from the hub to the tip
-    r = (edges[1:] + edges[:-1]) / 2
-    omega = rpm * np.pi / 30  # rad/s
-    inflow_angle = np.arctan2(axial_speed, omega * r)
-    # Assumed blade: chord of 15% of the radius, zero lift at -3 deg, and the lift slope and
-    # drag of a thin airfoil at a Reynolds number near 1e5
-    cl = 5.7 * (np.arctan(pitch / (2 * np.pi * r)) + np.radians(3) - inflow_angle)
-    cd = 0.03 + 0.02 * (cl - 0.4) ** 2
-    local_speed = np.sqrt(axial_speed**2 + (omega * r) ** 2)
-    q_area = 0.5 * rho * local_speed**2 * 2 * (0.15 * diameter / 2) * np.diff(edges)
-    sin, cos = np.sin(inflow_angle), np.cos(inflow_angle)
-    return {
-        "rpm": rpm,
-        "thrust": np.sum(q_area * (cl * cos - cd * sin)),
-        "torque": np.sum(q_area * (cl * sin + cd * cos) * r),
-        "max cl": np.max(cl),
-    }
-
-
-def match_thrust(*args):
-    """The state of a propeller at the speed where it gives the required thrust."""
-    rpm = optimize.brentq(
-        lambda rpm: propeller(rpm, *args)["thrust"] - args[0], 1000, 30000
+def match_thrusts(diameter, pitch):
+    """Get rpm, torque and blade angle of attack where a propeller gives the thrusts."""
+    # Analyze a range of rpm, from windmilling to the largest, at both speeds, and then
+    # interpolate. One station in each part of the blade is enough here, and saves time.
+    rpm = np.geomspace(
+        30 * min(speeds) / (pitch * u.inch), max_rpm_times_diameter / diameter, 10
     )
-    return propeller(rpm, *args)
+    aero = asb.BladeElementMomentum(
+        asb.Propeller.from_diameter_and_pitch(diameter * u.inch, pitch * u.inch),
+        asb.OperatingPoint(atmosphere, velocity=np.repeat(speeds, len(rpm))),
+        rpm=np.tile(rpm, 2),
+        radial_resolution=1,
+    ).run()
+    outer_blade = aero["r"] > 0.4 * diameter * u.inch / 2
+    alpha = np.max(aero["alpha"][outer_blade, :], axis=0)
+
+    matches = []
+    for i, thrust in enumerate(thrusts):
+        thrust_curve, torque_curve, alpha_curve = [
+            PchipInterpolator(rpm, np.reshape(y, (2, -1))[i])
+            for y in [aero["thrust"], aero["torque"], alpha]
+        ]
+        solutions = thrust_curve.solve(thrust, extrapolate=False)
+        # Without a solution, the propeller is too small for this thrust.
+        x = solutions[0] if len(solutions) else np.nan
+        matches.append([x, torque_curve(x), alpha_curve(x)])
+    return np.transpose(matches)
 
 
-### Try every pair. A small propeller loses power by speeding up the air a lot, a large one
-### by blade friction. A motor with a lower Kv needs less current, but more voltage.
+### Try every pair. A small propeller loses power by speeding up the air a lot, a large
+### one by blade friction. A motor with a lower Kv needs less current, but more voltage.
 battery_hours = endurance / 60 / (1 - reserve)  # at cruise power, from full to empty
 pairs = []
 for diameter, pitch in product(diameters, pitches):
-    size = (diameter * 0.0254, pitch * 0.0254)  # m
-    cruise = match_thrust(thrust_cruise, cruise_speed, *size)
-    climb = match_thrust(thrust_climb, climb_speed, *size)
+    rpm, torque, blade_alpha = match_thrusts(diameter, pitch)
+    if not np.all(blade_alpha <= max_blade_alpha):  # Also if there is no solution
+        continue
     for name, (kv, resistance, no_load_current, max_current, mass) in motors.items():
-        motor, motor_climb = [
-            electric.motor_electric_performance(
-                rpm=state["rpm"],
-                torque=state["torque"],
-                kv=kv,
-                resistance=resistance,
-                no_load_current=no_load_current,
-            )
-            for state in [cruise, climb]
-        ]
+        motor = electric.motor_electric_performance(
+            rpm=rpm,
+            torque=torque,
+            kv=kv,
+            resistance=resistance,
+            no_load_current=no_load_current,
+        )
         # Either cruise or climb can be the harder case.
-        current = max(motor["current"], motor_climb["current"])
-        blade_cl = max(cruise["max cl"], climb["max cl"])
-        if current > max_current or blade_cl > max_blade_cl:
+        if max(motor["current"]) > max_current:
             continue
-        energy = motor["electrical power"] / esc_efficiency * battery_hours  # Wh
+        energy = motor["electrical power"][0] / esc_efficiency * battery_hours  # Wh
         pairs.append(
             {
                 "name": name,
                 "diameter": diameter,
                 "pitch": pitch,
-                "cruise": cruise,
-                "motor": motor,
-                "motor climb": motor_climb,
                 "energy": energy,
+                "voltage": max(motor["voltage"]),
                 "mass": mass + energy / battery_specific_energy,
             }
         )
 if not pairs:
     raise ValueError(
-        "No pair stays within the current and blade-stall limits: add larger motors or "
-        "propellers, or reduce the weight, climb rate or speed."
+        "No pair stays within the limits on current, blade stall and rpm: add larger "
+        "motors or propellers, or reduce the weight, climb rate or speed."
     )
 
 ### The choice
 best = min(pairs, key=lambda pair: pair["mass"])
-cruise, motor, motor_climb = best["cruise"], best["motor"], best["motor climb"]
 mass_share = best["mass"] * 9.81 / weight
 if mass_share > max_mass_share:
     raise ValueError(
-        f"Motor and battery take {best['mass']:.1f} kg, {mass_share:.0%} of the airplane "
-        f"(limit {max_mass_share:.0%}): reduce the speed, drag or endurance."
+        f"Motor and battery take {best['mass']:.1f} kg, {mass_share:.0%} of the weight"
+        f" (limit {max_mass_share:.0%}): reduce the speed, drag or endurance."
     )
-# The speed controller can only lower the voltage, so a nearly empty battery must still give
-# the highest voltage that the motor needs.
-voltage = max(motor["voltage"], motor_climb["voltage"])
-cells = int(np.ceil(voltage / cell_voltage_low))
+# The speed controller can only lower the voltage, so a nearly empty battery must still
+# give the highest voltage that the motor needs.
+cells = int(np.ceil(best["voltage"] / cell_voltage_low))
 capacity = best["energy"] / (cells * cell_voltage)  # Ah
-battery_power = motor["electrical power"] / esc_efficiency
-useful_power = thrust_cruise * cruise_speed
 
-print(f"Motor {best['name']}, Kv {motors[best['name']][0]} rpm/V")
+# Analyze the chosen pair once more, with its battery and without interpolation.
+kv, resistance, no_load_current, *_ = motors[best["name"]]
+diameter, pitch = best["diameter"] * u.inch, best["pitch"] * u.inch
+final = electric.motor_propeller_battery_performance(
+    propeller=asb.Propeller.from_diameter_and_pitch(diameter, pitch),
+    op_point=asb.OperatingPoint(atmosphere, velocity=speeds),
+    thrust=thrusts,
+    battery_voltage=cells * cell_voltage,
+    kv=kv,
+    resistance=resistance,
+    no_load_current=no_load_current,
+    esc_efficiency=esc_efficiency,
+)
+
+print(f"Motor {best['name']}, Kv {kv} rpm/V")
 print(f"Propeller {best['diameter']} x {best['pitch']} in")
+at_edge = best["diameter"] in (min(diameters), max(diameters))
+if at_edge or best["pitch"] in (min(pitches), max(pitches)):
+    print("  This is at the end of the range of sizes: try a wider range.")
 print(f"Battery of {cells} cells in series, {capacity:.1f} Ah")
 print(f"  for {endurance:.0f} min in cruise, with {reserve:.0%} left")
-print(f"Motor and battery: {best['mass']:.2f} kg, {mass_share:.0%} of the airplane")
-print(f"Cruise at {cruise_speed:.0f} m/s: thrust {thrust_cruise:.2f} N")
-print(f"  propeller {cruise['rpm']:.0f} rpm, {cruise['torque']:.3f} N m")
-print(f"  motor {motor['voltage']:.1f} V, {motor['current']:.1f} A")
-print(
-    f"  efficiency: propeller {useful_power / motor['shaft power']:.1%}"
-    f" x motor {motor['efficiency']:.1%} x controller {esc_efficiency:.1%}"
-    f" = {useful_power / battery_power:.1%}"
-)
-print(f"Climb at {climb_rate:.0f} m/s: thrust {thrust_climb:.2f} N")
-print(f"  motor {motor_climb['voltage']:.1f} V, {motor_climb['current']:.1f} A")
+print(f"Motor and battery: {best['mass']:.2f} kg, {mass_share:.0%} of the airplane\n")
+print(f"{'':25}    Cruise    Climb")
+for label, values, digits in [
+    ("Speed [m/s]", speeds, 1),
+    ("Thrust [N]", final["thrust"], 2),
+    ("Propeller [rpm]", final["rpm"], 0),
+    ("Torque [N m]", final["torque"], 3),
+    ("Motor voltage [V]", final["motor voltage"], 1),
+    ("Motor current [A]", final["motor current"], 1),
+    ("Throttle", final["throttle"], 2),
+    ("Power from battery [W]", final["battery power"], 1),
+    ("Propeller efficiency", final["propeller efficiency"], 3),
+    ("Motor efficiency", final["motor efficiency"], 3),
+    ("Overall efficiency", final["overall efficiency"], 3),
+]:
+    print(f"{label:25}{values[0]:10.{digits}f}{values[1]:9.{digits}f}")
 
-### Check: a textbook estimate of the shaft power, 80% of the efficiency of an ideal propeller
+### Check: a textbook estimate, 80% of the efficiency of an ideal propeller
+shaft_power = final["shaft power"][0]
 shaft_power_estimate = propeller_shaft_power_from_thrust(
-    thrust_force=thrust_cruise,
-    area_propulsive=np.pi / 4 * (best["diameter"] * 0.0254) ** 2,
+    thrust_force=thrusts[0],
+    area_propulsive=np.pi / 4 * diameter**2,
     airspeed=cruise_speed,
-    rho=rho,
+    rho=atmosphere.density(),
     propeller_coefficient_of_performance=0.8,
 )
-difference = shaft_power_estimate / motor["shaft power"] - 1
 print("\nCheck: shaft power in cruise")
-print(f"  blade elements {motor['shaft power']:.1f} W")
-print(f"  80% of ideal   {shaft_power_estimate:.1f} W, difference {difference:.1%}")
+print(f"  blade elements {shaft_power:.1f} W")
+print(f"  80% of ideal   {shaft_power_estimate:.1f} W", end="")
+print(f", difference {shaft_power_estimate / shaft_power - 1:.1%}")
