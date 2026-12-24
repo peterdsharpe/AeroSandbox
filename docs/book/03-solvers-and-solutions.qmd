@@ -303,7 +303,7 @@ To see what drives a design, ask for everything at once. `sol.sensitivity_report
 print(sol.sensitivity_report())
 ```
 
-(The names come from your source code, along with the file and line of each declaration; in a notebook, the "file" is a cell. For nicer ones, use `opti.parameter(8000, name="Weight [N]")`.)
+(The names come from your source code, along with the file and line of each declaration; in a notebook, the "file" is a number that stands for the cell. For nicer ones, use `opti.parameter(8000, name="Weight [N]")`.)
 
 This problem has an exact answer to check against. Eliminating the lift constraint analytically ($V = \sqrt{2W / (\rho S C_L)}$) turns cruise power into
 
@@ -516,9 +516,9 @@ print("Optima, best first: x =", ", ".join(f"{s(x):.2f}" for s in sols))
 
 Each element of the list is an ordinary solution object. What to know before you rely on it:
 
-* `spread` says how far to move the initial guesses: each variable shifts by up to `spread` times its `scale` in either direction. The default of 0.5 lets a guess of 10 vary from 5 to 15; in the example above, it would be too small to leave the trap. (A log-transformed variable is instead multiplied or divided by a factor of up to $e^\text{spread}$.)
+* `spread` says how far to move the initial guesses: each variable shifts by up to `spread` times its `scale` in either direction. The default of 0.5 lets a guess of 10 vary from 5 to 15 if you set no `scale`; in the example above, it would be too small to leave the trap. (A log-transformed variable is instead multiplied or divided by a factor of up to $e^\text{spread}$.)
 * The elements of a vector variable shift together, so the initial guess of a trajectory keeps its shape.
-* It costs `n_starts` solves (20 by default). Solves that fail are left out, so a wild `spread` wastes some of them.
+* It costs `n_starts` solves (20 by default). Solves that fail are left out, so a wild `spread` wastes some of them. Each solve stops after 200 iterations; for a slow problem, pass `solve_kwargs={"max_iter": 1000}`.
 * Finding only one optimum is a good sign, not a proof that there is no better one.
 
 ## Feasibility problems: optimization without an objective {#sec-solvers-feasibility}
@@ -642,12 +642,14 @@ V = opti.variable(init_guess=10, n_vars=50)  # airspeed at 50 points along a run
 
 opti.subject_to(V[0] == 0)  # start from rest
 opti.subject_to(np.diff(V**2) / (2 * 10) <= 3)  # at most 3 m/s^2, over segments of 10 m
-opti.minimize(np.sum(10 / V))  # time to the end of the runway [s]
+opti.minimize(np.sum(10 / V))  # roughly the time to the end of the runway [s]
 
 print(opti.check())
 ```
 
-Nothing is wrong at the initial guess, but the first constraint forces the solver to a point where the model divides by zero. Everything that `check()` reports is a real problem. The reverse does not hold: a model that passes can still be infeasible, unbounded, or badly scaled.
+Nothing is wrong at the initial guess, but the first constraint forces the solver to a point where the model divides by zero. The cure is a better model: with the average speed of each segment, `np.sum(10 / ((V[1:] + V[:-1]) / 2))`, nothing divides by zero, and the sum is the actual time for a constant acceleration within each segment.
+
+Everything that `check()` reports is a real problem. The reverse does not hold: a model that passes can still be infeasible, unbounded, or badly scaled.
 
 ### Constraints that conflict: `opti.explain_infeasibility()`
 
@@ -680,13 +682,15 @@ The last iterate already tells the story: the solver drove $V$ to its 20 m/s cap
 sol_bad.show_infeasibilities(tol=1e-3)
 ```
 
-But this shows where the solver happened to give up, not which constraints are to blame: here, it names the stall limit, although the stall limit and the speed cap are equally at odds with the weight. `opti.explain_infeasibility()` answers the better question. It lists the constraints that conflict with each other, and finds a small change that would let all of them hold:
+But this shows where the solver happened to give up, not which constraints are to blame: here, it names the stall limit, although the stall limit and the speed cap are equally at odds with the weight. `opti.explain_infeasibility()` answers the better question. It lists constraints that conflict with each other, and finds a small change that would let all of them hold:
 
 ```{python}
 print(opti.explain_infeasibility())
 ```
 
 The speed cap would have to rise to about `{python} f"{20 + opti.explain_infeasibility()['changes'][0]['absolute']:.1f}"` m/s: the stall speed that we met at the start of this chapter. Note the words "one way". The method solves another optimization problem, which minimizes the sum of the relative changes of the limits, so other changes can work too, and which one it suggests depends on the initial guess. It changes equality constraints (here, lift equals weight) only if there is no other way.
+
+Like every solve, this one is local: in a nonconvex problem, it can report a conflict although a solution exists elsewhere, so try `opti.solve_multistart()` before you relax a requirement. If the report says that all constraints can hold together, they are not to blame: try other initial guesses, or better scales.
 
 From here the resolution is an engineering decision, not a numerical one: relax the speed cap, add wing area, or shed weight — and after re-solving, the sensitivities from @sec-solvers-duals will tell you what each option is worth. For a fuller decision tree (scaling pathologies, NaN forensics, and more exotic IPOPT exit codes), see the [FAQ / troubleshooting appendix](91-faq-troubleshooting.qmd).
 
