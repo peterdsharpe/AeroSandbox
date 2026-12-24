@@ -812,18 +812,13 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 for k, v in control_interpolators.items():
                     setattr(dyn, k, float(v(i)))
 
-                try:
-                    phi = dyn.phi
-                except AttributeError:
-                    phi = dyn.bank
-                try:
-                    theta = dyn.theta
-                except AttributeError:
-                    theta = dyn.gamma
-                try:
-                    psi = dyn.psi
-                except AttributeError:
-                    psi = dyn.track
+                # The body axes, in Earth axes, as the columns of a rotation matrix
+                rot = np.array(
+                    [
+                        dyn.convert_axes(*axis, from_axes="body", to_axes="earth")
+                        for axis in np.eye(3)
+                    ]
+                ).T
 
                 x_cg_b, y_cg_b, z_cg_b = dyn.convert_axes(
                     dyn.mass_props.x_cg,  # TODO fix this and make this per-point
@@ -843,9 +838,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     inplace=True,
                 )
                 this_vehicle.points *= scale_vehicle_model
-                this_vehicle.rotate_x(np.degrees(phi), inplace=True)
-                this_vehicle.rotate_y(np.degrees(theta), inplace=True)
-                this_vehicle.rotate_z(np.degrees(psi), inplace=True)
+                this_vehicle.points = this_vehicle.points @ rot.T
                 this_vehicle.translate(
                     [
                         dyn.x_e,
@@ -866,7 +859,6 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     specular_power=15,
                 )
                 if draw_axes:
-                    rot = np.rotation_matrix_from_euler_angles(phi, theta, psi)
                     axes_scale = 0.5 * np.max(
                         np.diff(np.array(this_vehicle.bounds).reshape((3, -1)), axis=1)
                     )

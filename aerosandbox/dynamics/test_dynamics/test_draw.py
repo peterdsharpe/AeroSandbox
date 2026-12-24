@@ -76,6 +76,25 @@ def test_draw_short_trajectories(n_points):
     assert plotter is not None
 
 
+@pytest.mark.parametrize("bank", [0, np.radians(60)])
+def test_draw_shows_the_angle_of_attack(bank):
+    """Point masses used to be drawn along their flight path, as if `alpha` were zero."""
+    alpha = 10
+    dyn = asb.DynamicsPointMass3DSpeedGammaTrack(
+        mass_props=asb.MassProperties(mass=1),
+        speed=10,
+        gamma=np.radians(-3),
+        alpha=alpha,
+        bank=bank,
+    )
+    rod = pv.Line([0, 0, 0], [1, 0, 0])  # Along the x-axis of the body
+    plotter = dyn.draw(vehicle_model=rod, draw_axes=False, show=False)
+    mesh = next(m for m in plotter.meshes if m.n_points == 2)
+    direction = mesh.points[1] - mesh.points[0]
+    expected = -np.sind(3) * np.cosd(alpha) + np.cosd(3) * np.sind(alpha) * np.cos(bank)
+    assert -direction[2] == pytest.approx(expected, abs=1e-6)  # z points down
+
+
 def test_draw_with_invalid_str_vehicle_model_raises_valueerror():
     dyn = make_dyn(10)
     with pytest.raises(ValueError):
