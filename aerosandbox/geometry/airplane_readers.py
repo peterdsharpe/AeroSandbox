@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Mapping
 from xml.parsers import expat
 
+from scipy.optimize import brentq
+
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.geometry.airfoil import Airfoil
@@ -1280,10 +1282,15 @@ def _build_XFLR5_body(
         width, height = 2 * np.max(np.abs(y)), np.max(z) - np.min(z)
         shape = 2.0
         if width * height > 0:
-            # Invert the area formula of `FuselageXSec.xsec_area()`
             half_area = abs(np.sum(y * np.roll(z, -1) - z * np.roll(y, -1))) / 2
             fraction = np.clip(2 * half_area / (width * height), 0.5, 0.99)
-            shape = (1 / fraction - 1) ** (-1 / 1.8717618013591173)
+            shape = brentq(
+                lambda s: (
+                    FuselageXSec(width=1, height=1, shape=s).xsec_area() - fraction
+                ),
+                0.5,
+                100,
+            )
         xsecs.append(
             FuselageXSec(
                 xyz_c=position + np.array([x, 0, (np.max(z) + np.min(z)) / 2]),

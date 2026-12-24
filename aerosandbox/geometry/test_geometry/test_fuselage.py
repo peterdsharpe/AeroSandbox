@@ -181,6 +181,22 @@ def test_volume_with_changing_aspect_ratio():
     assert backward.volume() == pytest.approx(volume)
 
 
+def test_cross_sectional_area_of_superellipses():
+    """
+    Compares with the exact formula, which has gamma functions, from a diamond (`shape=1`) to a box.
+    (Before, the error was up to 0.6%.)
+    """
+    from scipy.special import gamma
+
+    shape = np.concatenate([np.linspace(1, 10, 100), [30, 1000]])
+    area = asb.FuselageXSec(width=2, height=3, shape=shape).xsec_area()
+    exact = 6 * gamma(1 + 1 / shape) ** 2 / gamma(1 + 2 / shape)
+    assert area == pytest.approx(exact, rel=2e-4)
+    for shape, exact in [(1, 1 / 2), (2, np.pi / 4), (np.inf, 1)]:
+        xsec = asb.FuselageXSec(width=1, height=1, shape=shape)
+        assert xsec.xsec_area() == pytest.approx(exact, rel=1e-12)
+
+
 def test_subdivide_sections_keeps_normals_and_color():
     fuselage = asb.Fuselage(
         xsecs=[
@@ -296,7 +312,7 @@ def test_volume_and_wetted_area_match_mesh(seed):
     """
     Compares random bodies, with tilted, offset, and non-round cross-sections of equal shape, with
     their meshes. The volume is exact, except for the area of the cross-sections themselves (within
-    0.6%, see `FuselageXSec.xsec_area()`). The wetted area is an approximation.
+    0.02%, see `FuselageXSec.xsec_area()`). The wetted area is an approximation.
     """
     trimesh = pytest.importorskip("trimesh")
     rng = np.random.default_rng(seed)

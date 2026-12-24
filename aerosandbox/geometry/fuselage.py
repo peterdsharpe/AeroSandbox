@@ -450,9 +450,6 @@ class Fuselage(AeroSandboxObject):
         skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
         shape has straight lines between the cross-sections.
 
-        For cross-sections whose `shape` is not 1 or 2, the volume that this uses is more accurate than
-        that of `volume()`, which approximates the area of a superellipse. They differ by up to 0.6%.
-
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
 
@@ -1013,31 +1010,25 @@ class FuselageXSec(AeroSandboxObject):
         The computation method is a closed-form approximation for the area of a superellipse.
         The exact equation for the area of a superellipse with shape parameter `s` is:
 
-            area = width * height * (gamma(1 + 1/n))^2 / gamma(1 + 2/n)
+            area = width * height * (gamma(1 + 1/s))^2 / gamma(1 + 2/s)
 
-        where gamma() is the gamma function. The gamma function is (relatively) computationally
-        expensive to evaluate and differentiate, so we replace this area calculation with a
-        closed-form approximation (with essentially no loss in accuracy):
+        where gamma() is the gamma function. CasADi has no gamma function, so we replace this area
+        calculation with a closed-form approximation, where u = 1/s:
 
-            area = width * height / (s^-1.8717618013591173 + 1)
+            area = width * height * exp(-u^2 / (6/pi^2 + 0.83477 * u^0.96716))
 
         This approximation has the following properties:
 
-        * It is numerically exact for the case of s = 1 (a diamond)
+        * It is exact for the case of s = 1 (a diamond), and for the case of s = 2 (a circle).
+          The two fitted constants come from these conditions.
 
-        * It is numerically exact for the case of s = 2 (a circle)
+        * It is exact in the limit where s -> infinity (a square), also in its first two
+          derivatives by u.
 
-        * It is correct in the asymptotic limit where s -> infinity (a square)
-
-        * In the range of sensible s values (1 < s < infinity), its error is less than 0.6%.
+        * In the range of sensible s values (1 < s < infinity), its error is less than 0.02%.
 
         * It always produces a positive area for any physically-meaningful value of s
-          (s > 0). In the range of s values where s is physically-meaningful but not in a
-          sensible range (0 < s < 1), this equation will over-predict area.
-
-        The value of the constant seen in this expression (1.872...) is given by
-        log(4/pi - 1) / log(2), and it is chosen as such so that the expression is exactly
-        correct in the s=2 (circle) case.
+          (s > 0). Its error is less than 1% down to s = 0.5.
 
         Returns
         -------
@@ -1049,7 +1040,10 @@ class FuselageXSec(AeroSandboxObject):
         """
         Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`.
         """
-        return 1 / (self.shape**-1.8717618013591173 + 1)
+        u = 1 / self.shape
+        return np.exp(
+            -(u**2) / (6 / np.pi**2 + 0.8347679390349367 * u**0.9671618128218699)
+        )
 
     def xsec_perimeter(self):
         """
