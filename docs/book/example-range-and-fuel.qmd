@@ -1,0 +1,123 @@
+---
+description-meta: "Compute the range of an airplane in Python with AeroSandbox: fuel or battery energy for a trip with climb, cruise, descent and reserve, and the best speed and altitude. A complete, tested script, checked with the Breguet equation."
+execute:
+  warning: false
+---
+
+# Range and Fuel {#sec-example-range-and-fuel}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+ex, printed = _common.run_example("range_and_fuel.py")
+battery, _ = _common.run_example("range_and_fuel.py", electric=True, reserve_time=0)
+
+def at(altitude):
+    return [f for f in ex.flights if f["altitude"] == altitude]
+
+def longest(altitude):
+    return max(at(altitude), key=lambda f: f["distance"])
+
+def true_speed(f):
+    return f["segments"][1]["distance"] / f["segments"][1]["time"]
+
+def hours(f):
+    return (f["time"] - ex.reserve_time) / 3600
+
+low, high = longest(ex.altitudes[0]), longest(ex.altitudes[-1])
+fast = at(ex.altitudes[0])[-1]
+trip_fuel = ex.used(ex.trip) - ex.used(ex.trip["segments"][2])
+cessna_range = 1185e3  # m, cessna.txtav.com
+excess = ex.best["distance"] / cessna_range - 1
+i = battery.i
+battery_reserve = battery.history["electric_power"][i] * ex.reserve_time / 3.6e6
+fuel_advantage = 1 / ex.fuel_per_energy / (
+    3600 * ex.battery_specific_energy * ex.usable_battery * ex.motor_efficiency
+)
+```
+
+With a given amount of fuel, how far you get depends above all on how fast you fly. The four-seat propeller airplane on this page, a Cessna 172S with `{python} f"{ex.payload:.0f}"` kg of people and baggage, flies `{python} f"{ex.best['distance'] / 1e3:,.0f}"` km on full tanks if it flies slowly, at `{python} f"{ex.best['speed']:.0f}"` m/s on the airspeed indicator, and still has fuel for another `{python} f"{ex.reserve_time / 60:.0f}"` minutes. A trip of `{python} f"{ex.trip_distance / 1e3:.0f}"` km at that speed takes `{python} f"{trip_fuel:.0f}"` kg of fuel. In a hurry, at full power at `{python} f"{fast['altitude']:,.0f}"` m, the range falls to `{python} f"{fast['distance'] / 1e3:,.0f}"` km.
+
+```{python}
+#| echo: false
+#| label: fig-example-range-and-fuel
+#| fig-cap: "The range of a Cessna 172S on full tanks, with climb, descent and a reserve. The dots mark the longest range at each altitude, and the lines end near full power."
+fig, ax = plt.subplots(figsize=(8, 4.6))
+styles = {ex.altitudes[0]: _common.SERIES[0], ex.altitudes[-1]: _common.SERIES[3]}
+for altitude in ex.altitudes:
+    color = styles.get(altitude, "#a8a8a8")
+    x = [true_speed(f) for f in at(altitude)]
+    y = [f["distance"] / 1e3 for f in at(altitude)]
+    ax.plot(x, y, color=color)
+    best = longest(altitude)
+    ax.plot(true_speed(best), best["distance"] / 1e3, "o", color=color, markersize=6)
+    _common.label_line(ax, x[-1], y[-1], f"{altitude:,.0f} m", color if altitude in styles else _common.TEXT_SECONDARY, dx=0.5)
+for f, color, offset, ha in [(low, _common.SERIES[0], (-8, 14), "right"), (high, _common.SERIES[3], (8, 12), "left")]:
+    ax.annotate(f"{hours(f):.1f} hours", (true_speed(f), f["distance"] / 1e3), offset,
+                textcoords="offset points", ha=ha, color=color, fontweight="bold")
+ax.set_ylim(0, 1.12 * high["distance"] / 1e3)
+ax.set_xlim(right=ax.get_xlim()[1] + 3)
+ax.set_xlabel("True airspeed in cruise [m/s]")
+ax.set_ylabel("Range [km]")
+ax.set_title("Speed costs range. Altitude hardly adds any, but saves time")
+plt.show()
+```
+
+From `{python} f"{low['altitude']:,.0f}"` to `{python} f"{high['altitude']:,.0f}"` m, the longest range changes by only `{python} f"{abs(high['distance'] / low['distance'] - 1):.0%}"`, but the flight gets shorter: `{python} f"{hours(high):.1f}"` instead of `{python} f"{hours(low):.1f}"` hours.
+
+## The script
+
+Copy it from here, or download [`range_and_fuel.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+
+```{.python filename="range_and_fuel.py"}
+{{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py >}}
+```
+
+It prints these numbers. (It does not draw the figure above.)
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**A mission is a list of segments.** `asb.Mission` takes two functions from you: the drag for a given lift, and the fuel flow for a given thrust. It then follows the mass of the airplane as the fuel burns. The cruise has no length, so it becomes as long as the fuel allows. For the trip, the script gives the distance instead, and gets the fuel.
+
+**The best speed is where drag is lowest.** Fuel goes into thrust times distance. If you fly slower, the drag that comes with lift grows. If you fly faster, the friction of the air grows. The lowest drag comes at the same reading of the airspeed indicator at any altitude. In thinner air, that reading means a higher true speed. This is why altitude saves time, but hardly any fuel. The small gain in range comes from the engine, which wastes less of its fuel on its own friction when it works harder.
+
+**The check is Breguet's range equation,** the classic formula for range: efficiency times lift-to-drag ratio times the logarithm of the mass ratio. It leaves out the climb and the descent, and differs by `{python} f"{abs(ex.breguet / ex.best['distance'] - 1):.1%}"`. It shares the drag and the engine with the script, so it cannot tell you whether these are right. For that, compare with a real airplane: Cessna gives a [maximum range of 1,185 km](https://cessna.txtav.com/en/piston/cessna-skyhawk) for the 172S, and the script is `{python} f"{abs(excess):.0%}"` `{python} "above" if excess > 0 else "below"` that. Part of the difference is the fuel for the start, the taxi and the takeoff, which the script leaves out.
+
+## Use it for your own airplane
+
+1. **Set the masses, the wing and the engine.** For a small gasoline engine, `fuel_per_energy` is often twice the value here.
+2. **Get the drag right,** because the range follows it directly. If you know the top speed of your airplane at some altitude, change `CD0` until the fastest cruise in the table agrees with it.
+3. **Switch to a battery** with `electric = True`. The battery adds to the empty mass, so take the engine out of `mass_empty`, and add the motor. In this Cessna, `{python} f"{ex.battery_mass:.0f}"` kg of battery give `{python} f"{battery.best['distance'] / 1e3:.0f}"` km without any reserve. The reserve alone would need `{python} f"{battery_reserve:.0f}"` kWh, and the battery gives `{python} f"{battery.energy / 3.6e6:.0f}"` kWh. The reason: a kilogram of gasoline gives the propeller about `{python} f"{fuel_advantage:.0f}"` times as much energy as a kilogram of battery.
+4. **If the longest range is at the slowest speed of the scan,** the airplane would go farther still at a lower speed, but too close to the stall. A higher `CL_max` lowers this limit.
+5. **For a jet, replace the engine functions,** as below. A jet gains much range with altitude, unlike an airplane with a piston engine or a battery. The script does not know the extra drag near the speed of sound, so the last function refuses to go beyond the highest Mach number of the airplane, and the script skips these speeds.
+
+```python
+from aerosandbox.library.propulsion_turbofan import turbofan_performance
+
+def thrust_available(op_point):  # of two engines
+    engine = turbofan_performance(op_point, 121e3, bypass_ratio=5.1)
+    return 2 * engine["thrust_available"]
+
+def fuel_flow(op_point, thrust):
+    throttle = thrust / thrust_available(op_point)
+    engine = turbofan_performance(op_point, 121e3, bypass_ratio=5.1, throttle=throttle)
+    return 2 * engine["fuel_flow"]
+
+def drag(op_point, lift):
+    if np.any(op_point.mach() > 0.8):
+        raise ValueError("Faster than Mach 0.8.")
+    q_area = op_point.dynamic_pressure() * wing_area
+    CL = lift / q_area
+    return q_area * (CD0 + CL**2 / (np.pi * oswald_efficiency * span**2 / wing_area))
+```
+
+The script leaves out wind. Into a headwind, the best airspeed is higher, as @sec-example-glide-into-headwind shows for a glider.
+
+To size the airplane and its battery together, see @sec-example-uav-sizing. To find the fastest climb, see @sec-example-minimum-time-climb. For a transport aircraft with all of its parts, see @sec-transport-aircraft-design.
