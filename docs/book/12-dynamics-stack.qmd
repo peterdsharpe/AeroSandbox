@@ -317,7 +317,6 @@ First, a drawing helper so we can see what the vehicle is doing (matplotlib patc
 ```{python}
 #| code-fold: true
 #| code-summary: "Show the quadcopter-drawing helper"
-import _common
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 
@@ -334,7 +333,7 @@ def draw_quad_trajectory(
     """Draws the quadcopter every `interval`-th timestep along its trajectory,
     with rotors colored by their instantaneous thrust."""
     fig, ax = plt.subplots(figsize=figsize)
-    ax.plot(dyn.x_e, -dyn.z_e, color=_common.GRID, lw=1.5, zorder=1)  # path
+    ax.plot(dyn.x_e, -dyn.z_e, color="lightgray", lw=1.5, zorder=1)  # path
 
     for i in range(0, len(dyn), interval):
         d = dyn[i]  # Dynamics instances are indexable: one snapshot in time
@@ -346,7 +345,7 @@ def draw_quad_trajectory(
             + ax.transData
         )
         patches = [
-            mpl.patches.Rectangle((-0.5, -0.06), 1.0, 0.12, color=_common.TEXT_PRIMARY),
+            mpl.patches.Rectangle((-0.5, -0.06), 1.0, 0.12, color="black"),
             mpl.patches.Ellipse(
                 (-0.5, 0.16), 0.62, 0.17, color=thrust_cmap(thrust_norm(left_thrust[i]))
             ),
@@ -370,7 +369,7 @@ def draw_quad_trajectory(
         ax.annotate(
             f"Vehicle drawn {magnify:g}× larger for visibility.",
             xy=(0.5, 0.02), xycoords="axes fraction", ha="center", fontsize=8,
-            color=_common.TEXT_SECONDARY,
+            color="gray",
         )
     return fig, ax
 
@@ -648,16 +647,6 @@ airplane = asb.Airplane(
 
 ```{python}
 airplane.draw_three_view();
-```
-
-```{python}
-#| echo: false
-# draw_three_view() applies AeroSandbox's own plot theme globally;
-# re-import _common to restore this book's house style for later figures.
-import importlib
-import _common
-
-_ = importlib.reload(_common)
 ```
 
 ### How well does it glide?

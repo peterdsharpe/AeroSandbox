@@ -2,6 +2,11 @@
 jupyter: python3
 ---
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 # Airfoil Aerodynamics {#sec-airfoil-aerodynamics}
 
 Most of an airplane's aerodynamic performance is decided in cross-section: the airfoil sets how much lift a wing can carry, how much drag it pays for that lift, and how it behaves when pushed too far. This chapter shows how AeroSandbox analyzes airfoils with [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) — a physics-informed machine-learning surrogate trained on tens of millions of XFoil solutions — giving you viscous, compressible airfoil aerodynamics in milliseconds, with derivatives everywhere. You will learn how to compute polars across angle of attack, Reynolds number, and Mach number (including post-stall and transonic regimes), how to find an airfoil in the database, how to estimate maximum lift with and without flaps, how to judge when to trust the results, and then how to run the whole thing *backwards*: treating the airfoil's shape itself as a set of optimization variables and designing airfoils that rival expert hand-tuned designs. The `asb.Airfoil` geometry class this chapter builds on is introduced in @sec-geometry-airfoils.
@@ -20,13 +25,12 @@ Let's analyze the DAE-11, a famous low-Reynolds-number airfoil designed by Mark 
 ```{python}
 #| label: fig-dae11
 #| fig-cap: "The DAE-11 airfoil, designed for human-powered aircraft: highly cambered, with a gentle upper-surface pressure recovery for low-Reynolds-number laminar flow."
-import _common
 import matplotlib.pyplot as plt
 
 af = asb.Airfoil("dae11")  # Looks up coordinates from the UIUC database
 
 fig, ax = plt.subplots(figsize=(7, 1.8))
-ax.fill(af.x(), af.y(), facecolor="#dbe7f5", edgecolor=_common.SERIES[0], linewidth=1.5)
+ax.fill(af.x(), af.y(), facecolor="#dbe7f5", edgecolor="C0", linewidth=1.5)
 ax.set_aspect("equal")
 ax.set_xlabel("$x/c$ [-]")
 ax.set_ylabel("$y/c$ [-]")
@@ -118,7 +122,6 @@ aero = {k: v.reshape(Alpha.shape) for k, v in aero.items()}
 #| fig-cap: "Lift, drag, and moment curves for the NACA 4412 across four decades of Reynolds number. A lower Re means less lift at high angles of attack, far more drag, and a moment that varies more."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 Re_colors = plt.cm.viridis(np.linspace(0.05, 0.85, len(Re)))
@@ -132,8 +135,9 @@ for i in range(len(Re)):
     ax[0].plot(alpha, aero["CL"][i, :], color=Re_colors[i])
     ax[1].plot(alpha, aero["CD"][i, :], color=Re_colors[i])
     ax[2].plot(alpha, aero["CM"][i, :], color=Re_colors[i])
-    _common.label_line(
-        ax[0], alpha[-1], aero["CL"][i, -1], re_label(Re[i]), Re_colors[i], dx=0.4
+    ax[0].text(
+        alpha[-1] + 0.4, aero["CL"][i, -1], re_label(Re[i]),
+        color=Re_colors[i], weight="bold", va="center",
     )
 
 ax[0].set_ylabel("Lift coefficient $C_L$ [-]")
@@ -152,7 +156,6 @@ The classic way to read this data is the drag polar, $C_L$ vs. $C_D$. Here we al
 #| fig-cap: "Drag polars for the NACA 4412. Solid segments have NeuralFoil analysis confidence above 0.9; dotted segments below."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 def draw_airfoil_inset(ax, af, rect=(0.70, 0.05, 0.28, 0.22)):
@@ -160,7 +163,7 @@ def draw_airfoil_inset(ax, af, rect=(0.70, 0.05, 0.28, 0.22)):
     afax = ax.inset_axes(rect)
     afax.fill(af.x(), af.y(), facecolor="0.88", edgecolor="0.35", linewidth=1)
     afax.annotate(f"{af.name}\n", xy=(0.5, 0), ha="center", va="bottom",
-                  fontsize=8, color=_common.TEXT_SECONDARY)
+                  fontsize=8, color="gray")
     afax.axis("equal")
     afax.axis("off")
     return afax
@@ -175,9 +178,9 @@ for i in range(len(Re)):
         color=Re_colors[i], linewidth=1, linestyle=":", alpha=0.6,
     )
     ax.plot(CD_conf, aero["CL"][i, :], color=Re_colors[i])
-    _common.label_line(
-        ax, float(aero["CD"][i, -1]), float(aero["CL"][i, -1]),
-        re_label(Re[i]), Re_colors[i], dx=0.05 * float(aero["CD"][i, -1]),
+    ax.text(
+        1.05 * aero["CD"][i, -1], aero["CL"][i, -1], re_label(Re[i]),
+        color=Re_colors[i], weight="bold", va="center",
     )
 
 draw_airfoil_inset(ax, af)
@@ -220,7 +223,6 @@ aero_360 = af.get_aero_from_neuralfoil(alpha=alpha_360, Re=1e6, mach=0)
 #| fig-cap: "The NACA 4412 through the full angle-of-attack circle. Beyond stall, lift follows the sinusoidal flat-plate pattern and drag rises two orders of magnitude to its flat-plate peak near 90°."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(3, 1, figsize=(7, 7), sharex=True)
@@ -230,7 +232,7 @@ for a, key, label in zip(
     ["CL", "CD", "CM"],
     ["Lift coefficient\n$C_L$ [-]", "Drag coefficient\n$C_D$ [-]", "Moment coefficient\n$C_M$ [-]"],
 ):
-    a.plot(alpha_360, aero_360[key], color=_common.SERIES[0])
+    a.plot(alpha_360, aero_360[key], color="C0")
     a.set_ylabel(label)
 ax[1].set_yscale("log")
 ax[2].set_xlabel(r"Angle of attack $\alpha$ [deg]")
@@ -351,15 +353,14 @@ if ref_dir.exists():
 #| fig-cap: "Drag rise on the RAE 2822 at 1° angle of attack and a Reynolds number of 6.5 million. NeuralFoil with AeroSandbox's compressibility model agrees with MSES up to the start of the drag rise, which is steeper in MSES before that code stops converging, and with the RANS code SU2 from about Mach 0.8 to 0.9. XFoil v6 misses the wave drag entirely. SU2's high drag before the rise is probably an error of that run."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 5))
 
 ref_styles = {  # color, label x-position, label y-nudge (multiplicative; log axis)
     "XFoil v6 (Karman-Tsien)": ("#999999", 0.82, 1.0),
-    "MSES (Euler + IBL)": (_common.SERIES[2], 0.42, 0.68),
-    "SU2 (RANS)": (_common.SERIES[3], 0.30, 1.5),
+    "MSES (Euler + IBL)": ("C2", 0.42, 0.68),
+    "SU2 (RANS)": ("C3", 0.30, 1.5),
 }
 for label, data in reference_codes.items():
     color, x_lab, y_nudge = ref_styles[label]
@@ -368,14 +369,18 @@ for label, data in reference_codes.items():
     ax.annotate(label, xy=(x_lab, y_lab), color=color, ha="left", va="center",
                 fontsize=9, fontweight="bold")
 
-ax.plot(machs, aero_m["CD"], color=_common.SERIES[0], zorder=4)
-_common.label_line(ax, 1.03, float(np.interp(1.03, machs, aero_m["CD"])) * 1.4,
-                   "ASB + NeuralFoil", _common.SERIES[0])
+ax.plot(machs, aero_m["CD"], color="C0", zorder=4)
+ax.text(
+    1.03, float(np.interp(1.03, machs, aero_m["CD"])) * 1.4, "ASB + NeuralFoil",
+    color="C0", weight="bold", va="center",
+)
 
 ax.set_yscale("log")
 ax.set_ylim(2.5e-3, 0.6)
-_common.annotate_event(ax, mach_crit, "$M_\\mathrm{crit}$")
-_common.annotate_event(ax, mach_dd, "$M_\\mathrm{dd}$")
+ax.axvline(mach_crit, color="gray", linewidth=0.8, linestyle="--")
+ax.text(mach_crit, ax.get_ylim()[1], " $M_\\mathrm{crit}$", color="gray", va="top", size=8)
+ax.axvline(mach_dd, color="gray", linewidth=0.8, linestyle="--")
+ax.text(mach_dd, ax.get_ylim()[1], " $M_\\mathrm{dd}$", color="gray", va="top", size=8)
 draw_airfoil_inset(ax, rae, rect=(0.02, 0.78, 0.28, 0.20))
 ax.set_xlabel("Mach number [-]")
 ax.set_ylabel("Drag coefficient $C_D$ [-]")
@@ -414,7 +419,6 @@ LD_best = np.max((aero_3["CL"] / aero_3["CD"]).reshape(Re_3.shape), axis=-1)
 #| fig-cap: "Best-achievable lift-to-drag ratio (across angle of attack) for the TASOPT-c090 airfoil. Performance collapses toward the upper-left: low Reynolds number and high Mach number is the punishing corner where transonic drag rise meets laminar separation."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 5))
@@ -498,7 +502,6 @@ That is the Kulfan (CST) parameterization of @sec-geometry-kulfan, implemented a
 #| fig-cap: "The eight upper-surface Kulfan modes: Bernstein polynomials multiplied by the class function. Each mode gently bumps one region of the chord, from leading edge (mode 0) to trailing edge (mode 7); their weighted sum builds the airfoil surface."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 from math import comb
 
@@ -645,17 +648,19 @@ print(f"Solved in {t_solve:.1f} s: L/D = {LD_opt:.1f} at alpha = {float(sol(alph
 #| fig-cap: "The optimized low-Reynolds transonic airfoil. From a symmetric NACA 0012 start, the optimizer discovers the signature features of a supercritical section: a flattened upper surface to soften the shock, and aft camber for rear loading."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 2.4))
 ax.fill(initial_af.x(), initial_af.y(),
         facecolor="none", edgecolor="0.6", linewidth=1.2, linestyle="--")
 ax.fill(af_opt.x(), af_opt.y(),
-        facecolor="#dbe7f5", edgecolor=_common.SERIES[0], linewidth=1.5)
+        facecolor="#dbe7f5", edgecolor="C0", linewidth=1.5)
 ax.set_ylim(-0.10, 0.12)
-_common.label_line(ax, 0.52, 0.09, "NACA 0012 (initial guess)", "0.45", ha="center")
-_common.label_line(ax, 0.42, -0.005, "Optimized", _common.SERIES[0], ha="center")
+ax.text(
+    0.52, 0.09, "NACA 0012 (initial guess)",
+    color="0.45", weight="bold", va="center", ha="center",
+)
+ax.text(0.42, -0.005, "Optimized", color="C0", weight="bold", va="center", ha="center")
 ax.set_aspect("equal")
 ax.set_xlabel("$x/c$ [-]")
 ax.set_ylabel("$y/c$ [-]")
@@ -754,19 +759,18 @@ How good is this, really? Drela's paper provides two exacting benchmarks for the
 #| fig-cap: "Multipoint optimization result versus the masters. Top: the NeuralFoil-optimized shape (solved from a NACA 0012 start in seconds) alongside Drela's hand-designed DAE-11 and his XFoil/LINDOP-optimized shape. Bottom: drag polars (NeuralFoil xlarge analysis) with the shaded band marking the multipoint design range."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 comparison_airfoils = {
     "Initial guess (NACA 0012)": (initial_af, "0.65", "--"),
-    "NeuralFoil-optimized": (af_hpa, _common.SERIES[0], "-"),
-    "Expert-designed (DAE-11)": (asb.Airfoil("dae11"), _common.SERIES[3], "-"),
+    "NeuralFoil-optimized": (af_hpa, "C0", "-"),
+    "Expert-designed (DAE-11)": (asb.Airfoil("dae11"), "C3", "-"),
 }
 drela_dat = ref_dir.parent / "drela_opt6_90_dof.dat"  # In-repo asset; skip if absent
 if drela_dat.exists():
     comparison_airfoils["XFoil/LINDOP-optimized (Drela)"] = (
         asb.Airfoil(name="Drela opt6", coordinates=str(drela_dat)),
-        _common.SERIES[1], "-",
+        "C1", "-",
     )
 
 fig, ax = plt.subplots(
@@ -790,7 +794,7 @@ ax[0].set_ylabel("$y/c$ [-]")
 
 ax[1].axhspan(CL_targets[0], CL_targets[-1], color="0.92", zorder=0)
 ax[1].annotate("multipoint\ndesign range", xy=(0.030, 0.93), fontsize=9,
-               color=_common.TEXT_SECONDARY, ha="center", va="center")
+               color="gray", ha="center", va="center")
 ax[1].set_xlim(0, 0.04)
 ax[1].set_ylim(0, 1.8)
 ax[1].set_xlabel("Drag coefficient $C_D$ [-]")

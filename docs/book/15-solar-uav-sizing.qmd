@@ -4,6 +4,11 @@ execute:
   warning: false
 ---
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 This chapter builds a complete sizing tool for a solar-electric high-altitude long-endurance (HALE) aircraft — an "atmospheric satellite" that stays aloft indefinitely by harvesting sunlight — in roughly a hundred lines of model code. Along the way, you'll see how to couple solar energy collection, battery storage, aerodynamics, propulsion, and structural weight through a single `asb.Opti` instance, and how to use AeroSandbox's built-in solar, wind, and mass-model libraries. The formulation here is written fresh for this book, in the spirit of the MIT Dawn aircraft — a flight-proven solar HALE design whose AeroSandbox-based conceptual sizing is documented publicly in the open-source [Dawn Design Tool](https://github.com/peterdsharpe/DawnDesignTool) — but deliberately simplified to a single design point so that the whole thing fits on a page and solves in seconds.
 
 ## The mission: an airplane that never lands {#sec-solar-uav-sizing}
@@ -51,7 +56,6 @@ These numbers behave as documented: at sea level the model reproduces the famili
 #| label: fig-solar-flux
 #| code-fold: true
 #| fig-cap: "Solar energy available to a horizontal panel, from `aerosandbox.library.power_solar.solar_flux()`. Top: flux over the day at 35° N on the summer solstice. Over the day, a panel at 20 km collects about a quarter more energy than one at sea level, because so little atmosphere is left above it to absorb and scatter the light. Bottom: daily integrated energy at 20 km altitude across the year. Winter at high latitude is the graveyard of solar-aircraft missions."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(2, 1, figsize=(7, 6.5))
@@ -60,18 +64,17 @@ fig, ax = plt.subplots(2, 1, figsize=(7, 6.5))
 t = np.linspace(0, 86400, 500)
 hours = t / u.hour
 for alt, color, name, x_lab, dy_lab in [
-    (20e3, _common.SERIES[2], "20 km MSL", 1.5, 80),
-    (0, _common.TEXT_SECONDARY, "Sea level", 0.1, -400),
+    (20e3, "C2", "20 km MSL", 1.5, 80),
+    (0, "gray", "Sea level", 0.1, -400),
 ]:
     flux = solar.solar_flux(latitude, day_of_year, time=t, altitude=alt)
     ax[0].plot(hours, flux, color=color)
-    _common.label_line(ax[0], x=x_lab, y=solar.solar_flux(latitude, day_of_year,
-                       time=x_lab * u.hour, altitude=alt), text=name, color=color,
-                       dx=0.4, dy=dy_lab)
+    y_lab = solar.solar_flux(latitude, day_of_year, time=x_lab * u.hour, altitude=alt)
+    ax[0].text(x_lab + 0.4, y_lab + dy_lab, name, color=color, weight="bold", va="center")
 sunset = solar.length_day(latitude, day_of_year) / 2 / u.hour
-ax[0].axvspan(sunset, 24 - sunset, color=_common.GRID, alpha=0.35, zorder=0)
+ax[0].axvspan(sunset, 24 - sunset, color="lightgray", alpha=0.35, zorder=0)
 ax[0].text(12, 620, f"night: {night_hours:.1f} h\n(battery only)",
-           ha="center", color=_common.TEXT_SECONDARY, fontsize=9)
+           ha="center", color="gray", fontsize=9)
 ax[0].set_xlim(0, 24)
 ax[0].set_xticks(np.arange(0, 25, 3))
 ax[0].set_xlabel("Time after local solar noon [hours]")
@@ -82,17 +85,19 @@ ax[0].set_title("Flux on a horizontal panel (35° N, summer solstice)")
 days = np.arange(1, 366, 3)
 t_col = t[:, None]  # broadcast: (time, day) grid
 dt = np.diff(t)[:, None]
-for lat_i, color in [(0, _common.SERIES[1]), (35, _common.SERIES[0]),
-                     (60, _common.SERIES[4])]:
+for lat_i, color in [(0, "C1"), (35, "C0"),
+                     (60, "C4")]:
     flux = solar.solar_flux(lat_i, days[None, :], time=t_col, altitude=20e3)
     daily_energy = np.sum((flux[1:] + flux[:-1]) / 2 * dt, axis=0)  # [J/m^2]
     ax[1].plot(days, daily_energy / (u.kilo * u.hour), color=color)
-    _common.label_line(ax[1], x=days[-1], y=daily_energy[-1] / (u.kilo * u.hour),
-                       text=f"{lat_i}° N", color=color, dx=4)
-ax[1].axvline(day_of_year, color=_common.TEXT_SECONDARY, linewidth=0.8,
+    ax[1].text(
+        days[-1] + 4, daily_energy[-1] / (u.kilo * u.hour), f"{lat_i}° N",
+        color=color, weight="bold", va="center",
+    )
+ax[1].axvline(day_of_year, color="gray", linewidth=0.8,
               linestyle="--", zorder=0)
 ax[1].text(day_of_year, 1.5, " summer solstice (our design day)",
-           color=_common.TEXT_SECONDARY, fontsize=8)
+           color="gray", fontsize=8)
 ax[1].set_xlim(0, 395)
 ax[1].set_xlabel("Day of year")
 ax[1].set_ylabel("Daily solar energy [kWh/m²]")
@@ -124,18 +129,19 @@ The second piece of intuition is structural. AeroSandbox ships a wing-spar mass 
 #| label: fig-spar-mass
 #| code-fold: true
 #| fig-cap: "Wing spar mass vs. span, from `mass_wing_spar()` — a closed-form fit to a family of optimized cantilevered tube-spar designs. On these log-log axes the model is a straight line of slope ≈1.6: structure punishes span superlinearly. Curves shown for three values of supported (non-wing) mass."
-import _common
 import matplotlib.pyplot as plt
 from aerosandbox.library import mass_structural as structure
 
 fig, ax = plt.subplots(figsize=(7, 3.6))
 spans_plot = np.geomspace(10, 80, 100)
-for m_supported, color in [(1000, _common.SERIES[3]), (300, _common.SERIES[0]),
-                           (100, _common.SERIES[1])]:
+for m_supported, color in [(1000, "C3"), (300, "C0"),
+                           (100, "C1")]:
     spar_mass = structure.mass_wing_spar(span=spans_plot, mass_supported=m_supported)
     ax.loglog(spans_plot, spar_mass, color=color)
-    _common.label_line(ax, x=spans_plot[-1], y=spar_mass[-1],
-                       text=f"{m_supported} kg supported", color=color, dx=2)
+    ax.text(
+        spans_plot[-1] + 2, spar_mass[-1], f"{m_supported} kg supported",
+        color=color, weight="bold", va="center",
+    )
 ax.set_xlim(10, 200)
 ax.set_xlabel("Wing span [m]")
 ax.set_ylabel("Spar mass [kg]")
@@ -424,34 +430,36 @@ Note also `analysis_confidence` = `{python} f"{dp['analysis_confidence']:.2f}"` 
 #| label: fig-energy-budget
 #| code-fold: true
 #| fig-cap: "The optimized design's day, starting at solar noon. Top: solar power collected vs. total electrical draw. The morning surplus recharges the battery; the shaded gap is what the battery must bridge. Bottom: battery state of charge. The battery tops out in the late afternoon, when solar power falls below the draw, rides down through the night, and touches its 15% floor in the morning, when solar power overtakes the draw again. It uses its whole allowed range, as a minimum-span design demands."
-import _common
 import matplotlib.pyplot as plt
 
 hours = dp["time"] / u.hour
 fig, ax = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
 
 ### Top: power in vs. power out
-ax[0].plot(hours, dp["power_in"] / 1e3, color=_common.SERIES[2])
+ax[0].plot(hours, dp["power_in"] / 1e3, color="C2")
 i_label = np.argmin(np.abs(hours - 3.3))  # anchor label to the curve at ~3.3 h
-_common.label_line(ax[0], x=hours[i_label], y=dp["power_in"][i_label] / 1e3,
-                   text="solar power in", color=_common.SERIES[2],
-                   dx=0.3, dy=0.5)
-ax[0].axhline(dp["power_out"] / 1e3, color=_common.SERIES[0], linewidth=2)
-_common.label_line(ax[0], x=13.5, y=dp["power_out"] / 1e3,
-                   text="electrical draw", color=_common.SERIES[0], dy=0.6)
+ax[0].text(
+    hours[i_label] + 0.3, dp["power_in"][i_label] / 1e3 + 0.5, "solar power in",
+    color="C2", weight="bold", va="center",
+)
+ax[0].axhline(dp["power_out"] / 1e3, color="C0", linewidth=2)
+ax[0].text(
+    13.5, dp["power_out"] / 1e3 + 0.6, "electrical draw",
+    color="C0", weight="bold", va="center",
+)
 ax[0].fill_between(
     hours, dp["power_in"] / 1e3, dp["power_out"] / 1e3,
     where=dp["power_in"] < dp["power_out"],
-    color=_common.SERIES[0], alpha=0.12, linewidth=0,
+    color="C0", alpha=0.12, linewidth=0,
 )
 ax[0].set_ylabel("Power [kW]")
 ax[0].set_title("Power balance over the design day")
 
 ### Bottom: battery state of charge
-ax[1].plot(hours, dp["soc"] * 100, color=_common.SERIES[0])
-ax[1].axhline(15, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
+ax[1].plot(hours, dp["soc"] * 100, color="C0")
+ax[1].axhline(15, color="gray", linewidth=0.8, linestyle="--")
 ax[1].text(0.3, 16.5, "15% minimum state of charge (85% max depth of discharge)",
-           color=_common.TEXT_SECONDARY, fontsize=8)
+           color="gray", fontsize=8)
 ax[1].set_xlim(0, 24)
 ax[1].set_xticks(np.arange(0, 25, 3))
 ax[1].set_ylim(0, 105)
@@ -469,20 +477,19 @@ And @fig-mass-breakdown shows where the mass went. The battery pack is `{python}
 #| label: fig-mass-breakdown
 #| code-fold: true
 #| fig-cap: "Mass breakdown of the optimized design. Color marks the component that dominates the design problem: the battery. A solar HALE aircraft is best understood as a flying battery with a science instrument attached."
-import _common
 import matplotlib.pyplot as plt
 
 items = sorted(dp["masses"].items(), key=lambda kv: kv[1])
 names = [k for k, v in items]
 values = np.array([v for k, v in items])
-colors = [_common.SERIES[0] if k == "Battery pack" else "#bdbdbd"
+colors = ["C0" if k == "Battery pack" else "#bdbdbd"
           for k in names]
 
 fig, ax = plt.subplots(figsize=(7, 3.6))
 ax.barh(names, values, color=colors, edgecolor="white")
 for i, v in enumerate(values):
     ax.text(v + 1, i, f"{v:.1f} kg", va="center", fontsize=9,
-            color=_common.TEXT_PRIMARY)
+            color="black")
 ax.set_xlim(0, values.max() * 1.18)
 ax.set_xlabel("Component mass [kg]")
 ax.set_title(f"Mass budget: {dp['mass_total']:.0f} kg gross")
@@ -534,7 +541,6 @@ lat_designs = [
 #| label: fig-sweep-latitude
 #| code-fold: true
 #| fig-cap: "Re-optimized minimum-span designs vs. station-keeping latitude (northern-hemisphere summer solstice). Top: required span. Bottom: why — near the subtropical jet the station-keeping constraint binds (airspeed pinned to the 95th-percentile wind), while toward the pole the shortening night shrinks the battery and the whole aircraft."
-import _common
 import matplotlib.pyplot as plt
 
 spans = np.array([d["span"] for d in lat_designs])
@@ -543,21 +549,19 @@ wind = np.array([d["wind_speed"] for d in lat_designs])
 
 fig, ax = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
 
-ax[0].plot(latitudes, spans, ".-", color=_common.SERIES[0])
+ax[0].plot(latitudes, spans, ".-", color="C0")
 ax[0].set_ylabel("Minimum feasible span [m]")
 ax[0].set_title("Smaller aircraft toward the summer pole")
 ax[0].set_ylim(bottom=0)
 
-ax[1].plot(latitudes, speeds, ".-", color=_common.SERIES[0])
-_common.label_line(ax[1], x=latitudes[-1], y=speeds[-1], text="airspeed",
-                   color=_common.SERIES[0], dx=1)
-ax[1].plot(latitudes, wind, ".--", color=_common.SERIES[3])
-_common.label_line(ax[1], x=latitudes[-1], y=wind[-1],
-                   text="95th-pct wind", color=_common.SERIES[3], dx=1)
+ax[1].plot(latitudes, speeds, ".-", color="C0")
+ax[1].text(latitudes[-1] + 1, speeds[-1], "airspeed", color="C0", weight="bold", va="center")
+ax[1].plot(latitudes, wind, ".--", color="C3")
+ax[1].text(latitudes[-1] + 1, wind[-1], "95th-pct wind", color="C3", weight="bold", va="center")
 ax[1].annotate("station-keeping binds\n(subtropical jet)",
                xy=(10, wind[1]), xytext=(17, wind[1] + 6),
-               color=_common.TEXT_SECONDARY, fontsize=8,
-               arrowprops=dict(arrowstyle="->", color=_common.TEXT_SECONDARY))
+               color="gray", fontsize=8,
+               arrowprops=dict(arrowstyle="->", color="gray"))
 ax[1].set_xlabel("Station-keeping latitude [°N]")
 ax[1].set_ylabel("Speed [m/s]")
 ax[1].set_title("Which constraint is driving?")
@@ -584,17 +588,16 @@ batt_designs = [
 #| label: fig-sweep-battery
 #| code-fold: true
 #| fig-cap: "Minimum feasible span vs. assumed battery cell specific energy, all else fixed. The Dawn program's baseline assumption of 450 Wh/kg cells (silicon-anode / lithium-sulfur class) is marked. Battery technology is the single biggest lever in the entire problem."
-import _common
 import matplotlib.pyplot as plt
 
 batt_spans = np.array([d["span"] for d in batt_designs])
 
 fig, ax = plt.subplots(figsize=(7, 3.6))
-ax.plot(cell_energies, batt_spans, ".-", color=_common.SERIES[0])
-ax.axvline(450, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--",
+ax.plot(cell_energies, batt_spans, ".-", color="C0")
+ax.axvline(450, color="gray", linewidth=0.8, linestyle="--",
            zorder=0)
 ax.text(450, batt_spans.max(), " Dawn baseline\n assumption",
-        color=_common.TEXT_SECONDARY, va="top", fontsize=8)
+        color="gray", va="top", fontsize=8)
 ax.set_xlabel("Battery cell specific energy [Wh/kg]")
 ax.set_ylabel("Minimum feasible span [m]")
 ax.set_title("Battery technology is the biggest lever")

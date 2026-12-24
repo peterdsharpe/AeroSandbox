@@ -84,7 +84,6 @@ print(f"P*  = {sol(prob.P) / 1e3:7.2f} kW")
 #| fig-cap: "Power required for steady level flight versus airspeed, with the lift constraint eliminated analytically. The optimizer's job is to find the bottom of this bucket while respecting the stall boundary (shaded)."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 # Numeric values of the parameters, extracted from the solution:
@@ -97,19 +96,19 @@ P_plot = q_plot * S0 * (CD00 + CL_req**2 / (np.pi * prob.AR * prob.e)) * V_plot
 V_stall = np.sqrt(2 * W0 / (rho0 * S0 * CL_max0))
 
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(V_plot, P_plot / 1e3, color=_common.SERIES[0])
-ax.axvspan(V_plot.min(), V_stall, color=_common.GRID, alpha=0.6, zorder=0)
+ax.plot(V_plot, P_plot / 1e3, color="C0")
+ax.axvspan(V_plot.min(), V_stall, color="lightgray", alpha=0.6, zorder=0)
 ax.text(
     V_stall - 0.4, P_plot.max() / 1e3, "stalled:\nrequires $C_L > C_{L,\\max}$",
-    ha="right", va="top", fontsize=9, color=_common.TEXT_SECONDARY,
+    ha="right", va="top", fontsize=9, color="gray",
 )
 ax.set_xlim(V_plot.min(), V_plot.max())
-ax.plot(sol(prob.V), sol(prob.P) / 1e3, "o", color=_common.SERIES[3], zorder=5)
+ax.plot(sol(prob.V), sol(prob.P) / 1e3, "o", color="C3", zorder=5)
 ax.annotate(
     "optimum",
     xy=(sol(prob.V), sol(prob.P) / 1e3),
     xytext=(sol(prob.V) + 1.2, sol(prob.P) / 1e3 + 0.4),
-    color=_common.SERIES[3], fontweight="bold", fontsize=9, va="bottom",
+    color="C3", fontweight="bold", fontsize=9, va="bottom",
 )
 ax.set_xlabel("Airspeed $V$ [m/s]")
 ax.set_ylabel("Power required [kW]")
@@ -226,18 +225,16 @@ print(f"Converged in {len(history)} iterations, from a guess 3.3x too fast.")
 #| fig-cap: "Convergence history logged by a callback. Top: the objective overshoots as IPOPT trades constraint violation against objective early on, then settles. Bottom: the lift-constraint violation collapses super-linearly once the solver is near the solution — the signature of Newton-type convergence."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
-
 iters = np.arange(len(history))
 P_hist = np.array([h["P"] for h in history])
 err_hist = np.array([h["lift_error"] for h in history])
 
 fig, axs = plt.subplots(2, 1, figsize=(7, 5.5), sharex=True)
-axs[0].plot(iters, P_hist / 1e3, ".-", color=_common.SERIES[0])
-axs[0].axhline(sol2(prob2.P) / 1e3, color=_common.GRID, zorder=0)
+axs[0].plot(iters, P_hist / 1e3, ".-", color="C0")
+axs[0].axhline(sol2(prob2.P) / 1e3, color="lightgray", zorder=0)
 axs[0].set_ylabel("Objective: power $P$ [kW]")
 axs[0].set_title("What IPOPT was thinking, iteration by iteration")
-axs[1].semilogy(iters, np.maximum(err_hist, 1e-16), ".-", color=_common.SERIES[1])
+axs[1].semilogy(iters, np.maximum(err_hist, 1e-16), ".-", color="C1")
 axs[1].set_ylabel("Lift constraint violation [N]")
 axs[1].set_xlabel("IPOPT iteration [-]")
 plt.show()
@@ -387,27 +384,25 @@ prob.opti.set_value(prob.W, sol(prob.W))  # restore the nominal weight
 #| fig-cap: "A weight sweep of the cruise problem, 15 solves. Top: optimal power, with the tangent line predicted by the shadow price of the lift constraint at the nominal point — duals are exact local slopes of sweeps. Bottom: the optimal airspeed rises with weight, as wing loading increases."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
-
 fig, axs = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
 
-axs[0].plot(W_range, P_opt / 1e3, ".-", color=_common.SERIES[0])
+axs[0].plot(W_range, P_opt / 1e3, ".-", color="C0")
 P_tangent = sol(prob.P) + sol(prob.lift_dual) * (W_range - sol(prob.W))
-axs[0].plot(W_range, P_tangent / 1e3, "--", color=_common.SERIES[3], linewidth=1.5)
-axs[0].plot(sol(prob.W), sol(prob.P) / 1e3, "o", color=_common.SERIES[3], zorder=5)
-_common.label_line(
-    axs[0], W_range[-1], P_opt[-1] / 1e3, "sweep of\noptima",
-    color=_common.SERIES[0], dx=150, dy=0.4,
+axs[0].plot(W_range, P_tangent / 1e3, "--", color="C3", linewidth=1.5)
+axs[0].plot(sol(prob.W), sol(prob.P) / 1e3, "o", color="C3", zorder=5)
+axs[0].text(
+    W_range[-1] + 150, P_opt[-1] / 1e3 + 0.4, "sweep of\noptima",
+    color="C0", weight="bold", va="center",
 )
-_common.label_line(
-    axs[0], W_range[-1], P_tangent[-1] / 1e3, "tangent from\nshadow price",
-    color=_common.SERIES[3], dx=150, dy=-2.2,
+axs[0].text(
+    W_range[-1] + 150, P_tangent[-1] / 1e3 - 2.2, "tangent from\nshadow price",
+    color="C3", weight="bold", va="center",
 )
 axs[0].set_xlim(right=W_range[-1] + 1900)
 axs[0].set_ylabel("Optimal cruise power [kW]")
 axs[0].set_title("The dual is the local slope of the sweep")
 
-axs[1].plot(W_range, V_opt, ".-", color=_common.SERIES[1])
+axs[1].plot(W_range, V_opt, ".-", color="C1")
 axs[1].set_ylabel("Optimal airspeed [m/s]")
 axs[1].set_xlabel("Aircraft weight $W$ [N]")
 plt.show()
@@ -477,17 +472,17 @@ print(f"{P_grid.size} optimization problems solved; grid shape {P_grid.shape}")
 #| fig-cap: "A two-parameter sweep: optimal cruise power versus weight, for a family of zero-lift drag levels. Seventy-five optimization problems, each solved in milliseconds."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
+import matplotlib as mpl
 
-cmap = _common.mpl.colormaps["Blues"]
+cmap = mpl.colormaps["Blues"]
 colors = cmap(np.linspace(0.45, 0.95, len(CD0_values)))
 
 fig, ax = plt.subplots(figsize=(7, 4.5))
 for P_row, CD0_val, color in zip(P_grid, CD0_values, colors):
     ax.plot(W_range, P_row / 1e3, color=color)
-    _common.label_line(
-        ax, W_range[-1], P_row[-1] / 1e3, f"$C_{{D_0}}$ = {CD0_val:.3f}",
-        color=color, dx=120,
+    ax.text(
+        W_range[-1] + 120, P_row[-1] / 1e3, f"$C_{{D_0}}$ = {CD0_val:.3f}",
+        color=color, weight="bold", va="center",
     )
 ax.set_xlim(right=W_range[-1] + 2400)
 ax.set_xlabel("Aircraft weight $W$ [N]")
@@ -579,35 +574,33 @@ for s in opti.solve_multistart(spread=5, verbose=False):
 #| fig-cap: "Solving the nonlinear system y = x², y² = 18 − x as a feasibility problem. Open circles are initial guesses; arrows show where each solve ended. Two guesses find the two true solutions (dots); the third converges to a point of local infeasibility (cross) on the lower branch, where the curves approach but never intersect."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
-
 fig, ax = plt.subplots(figsize=(7, 5))
 
 x1 = np.linspace(-4.5, 3.2, 300)
-ax.plot(x1, x1**2, color=_common.SERIES[0])
-_common.label_line(ax, -2.45, 6.0, "$y = x^2$", color=_common.SERIES[0], dx=-2.6, dy=0)
+ax.plot(x1, x1**2, color="C0")
+ax.text(-5.05, 6.0, "$y = x^2$", color="C0", weight="bold", va="center")
 
 y2 = np.linspace(-5.2, 5.2, 300)
-ax.plot(18 - y2**2, y2, color=_common.SERIES[1])
-_common.label_line(ax, 18 - 2.8**2, 2.8, "$y^2 = 18 - x$", color=_common.SERIES[1], dx=0.4)
+ax.plot(18 - y2**2, y2, color="C1")
+ax.text(18 - 2.8**2 + 0.4, 2.8, "$y^2 = 18 - x$", color="C1", weight="bold", va="center")
 
 for guess, result, ok in [
     ((5, 5), found[(5, 5)], True),
     ((-1, 1), found[(-1, 1)], True),
     ((-1, -1), stuck, False),
 ]:
-    ax.plot(*guess, "o", mfc="none", mec=_common.TEXT_SECONDARY, ms=7)
+    ax.plot(*guess, "o", mfc="none", mec="gray", ms=7)
     ax.annotate(
         "", xy=result, xytext=guess,
-        arrowprops=dict(arrowstyle="->", color=_common.TEXT_SECONDARY, lw=1.0, shrinkB=6),
+        arrowprops=dict(arrowstyle="->", color="gray", lw=1.0, shrinkB=6),
     )
     if ok:
-        ax.plot(*result, "o", color=_common.SERIES[2], ms=8, zorder=5)
+        ax.plot(*result, "o", color="C2", ms=8, zorder=5)
     else:
-        ax.plot(*result, "X", color=_common.SERIES[5], ms=10, zorder=5)
+        ax.plot(*result, "X", color="C5", ms=10, zorder=5)
         ax.annotate(
             "locally infeasible", xy=result, xytext=(result[0] + 0.8, result[1] - 0.9),
-            color=_common.SERIES[5], fontweight="bold", fontsize=9,
+            color="C5", fontweight="bold", fontsize=9,
         )
 
 ax.set_xlim(-7, 14)

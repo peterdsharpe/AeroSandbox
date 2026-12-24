@@ -3,6 +3,11 @@ execute:
   warning: false
 ---
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 # Aircraft Sizing: SimPleAC {#sec-aircraft-sizing-simpleac}
 
 In this chapter, we size a complete airplane — aerodynamics, wing structure, fuel volume, and mission performance, all coupled — in about 40 lines of model code that solve in milliseconds. Along the way you'll learn the single most underrated feature of optimization-native design: because the optimizer carries exact derivative information, you get the *sensitivity of your objective to every requirement and technology assumption* essentially for free, without re-solving anything. We close by cross-checking the optimum against a published solution of the same problem from geometric programming (GP) tools, and by sweeping the design across a 12× range of missions.
@@ -220,7 +225,6 @@ This is a thoroughly sensible airplane: a `{python} f"{sol(W/g):.0f}"` kg, `{pyt
 #| label: fig-simpleac-speed
 #| fig-cap: "Trim drag of the optimized design, flown across cruise speeds at mid-cruise weight. Top: drag components. Bottom: what actually matters for fuel burn — drag divided by speed (fuel weight burned per unit distance). The optimizer cruises at the minimum of $D/V$, not the minimum of $D$: since flight *time* falls as speed rises, the best-range speed is faster than the best-glide speed."
 #| code-fold: true
-import _common
 import matplotlib.pyplot as plt
 
 # Freeze the optimized design (geometry, weights), then trim it across speeds:
@@ -241,33 +245,31 @@ V_minD = V_grid[np.argmin(D_trim)]
 
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7, 6.8), sharex=True)
 
-c = _common.SERIES
-ax1.plot(V_grid, D_trim, color=c[0])
-ax1.plot(V_grid, D_ind, color=_common.TEXT_SECONDARY, lw=1.2)
-ax1.plot(V_grid, D_prof, color=_common.TEXT_SECONDARY, lw=1.2)
-ax1.plot(V_grid, D_fuse, color=_common.TEXT_SECONDARY, lw=1.2)
-_common.label_line(ax1, V_grid[-1], D_trim[-1], "total", c[0], dx=1)
-_common.label_line(ax1, V_grid[0], D_ind[0], "induced", _common.TEXT_SECONDARY,
-                   dx=1, dy=25)
-_common.label_line(ax1, V_grid[-1], D_prof[-1], "wing profile", _common.TEXT_SECONDARY, dx=1)
-_common.label_line(ax1, V_grid[-1], D_fuse[-1], "fuselage", _common.TEXT_SECONDARY, dx=1)
+ax1.plot(V_grid, D_trim, color="C0")
+ax1.plot(V_grid, D_ind, color="gray", lw=1.2)
+ax1.plot(V_grid, D_prof, color="gray", lw=1.2)
+ax1.plot(V_grid, D_fuse, color="gray", lw=1.2)
+ax1.text(V_grid[-1] + 1, D_trim[-1], "total", color="C0", weight="bold", va="center")
+ax1.text(V_grid[0] + 1, D_ind[0] + 25, "induced", color="gray", weight="bold", va="center")
+ax1.text(V_grid[-1] + 1, D_prof[-1], "wing profile", color="gray", weight="bold", va="center")
+ax1.text(V_grid[-1] + 1, D_fuse[-1], "fuselage", color="gray", weight="bold", va="center")
 ax1.set_ylabel("Drag [N]")
 ax1.set_title("Minimum drag is at low speed...")
 ax1.set_ylim(bottom=0)
 
-ax2.plot(V_grid, fuel_per_km, color=c[0])
+ax2.plot(V_grid, fuel_per_km, color="C0")
 ax2.set_xlabel("Cruise speed [m/s]")
 ax2.set_ylabel("Fuel burned per distance [N/km]")
 ax2.set_title("...but minimum fuel-per-distance is what the mission rewards")
 ax2.set_ylim(bottom=0)
 
 for ax in (ax1, ax2):
-    ax.axvline(V_minD, color=_common.TEXT_SECONDARY, lw=0.8, ls="--", zorder=0)
-    ax.axvline(V_star, color=c[3], lw=0.8, ls="--", zorder=0)
+    ax.axvline(V_minD, color="gray", lw=0.8, ls="--", zorder=0)
+    ax.axvline(V_star, color="C3", lw=0.8, ls="--", zorder=0)
 ax1.text(V_minD, ax1.get_ylim()[1] * 0.97, " min drag\n (best glide)",
-         color=_common.TEXT_SECONDARY, va="top", fontsize=8)
+         color="gray", va="top", fontsize=8)
 ax1.text(V_star, ax1.get_ylim()[1] * 0.97, " chosen cruise",
-         color=c[3], va="top", fontsize=8)
+         color="C3", va="top", fontsize=8)
 
 plt.subplots_adjust(right=0.85, hspace=0.35)
 plt.show()
@@ -392,25 +394,24 @@ print(sol.sensitivity_report())
 #| label: fig-simpleac-tornado
 #| fig-cap: "Log-log sensitivities of optimal fuel burn to every model input: the percent change in fuel burn per percent increase in each parameter. Computed from the duals of a single solve — no re-solving, no finite differencing."
 #| code-fold: true
-import _common
 import matplotlib.pyplot as plt
 
 names, vals = zip(*sorted(sens.items(), key=lambda item: abs(item[1])))
-colors = [_common.SERIES[3] if v > 0 else _common.SERIES[0] for v in vals]
+colors = ["C3" if v > 0 else "C0" for v in vals]
 
 fig, ax = plt.subplots(figsize=(7, 5.2))
 ax.barh(names, vals, color=colors, height=0.65)
 for i, v in enumerate(vals):
     ax.text(v + (0.03 if v > 0 else -0.03), i, f"{v:+.2f}",
             va="center", ha="left" if v > 0 else "right",
-            fontsize=8, color=_common.TEXT_PRIMARY)
+            fontsize=8, color="black")
 ax.set_xlabel("Fuel-burn sensitivity  d ln($W_f$) / d ln($p$)  [-]")
 ax.set_title("Where the fuel burn comes from")
 ax.set_xlim(-1.75, 1.75)
-ax.axvline(0, color=_common.TEXT_SECONDARY, lw=0.8)
-ax.text(1.7, len(vals) - 0.5, "more fuel →", color=_common.SERIES[3],
+ax.axvline(0, color="gray", lw=0.8)
+ax.text(1.7, len(vals) - 0.5, "more fuel →", color="C3",
         ha="right", fontsize=8, fontweight="bold")
-ax.text(-1.7, len(vals) - 0.5, "← less fuel", color=_common.SERIES[0],
+ax.text(-1.7, len(vals) - 0.5, "← less fuel", color="C0",
         ha="left", fontsize=8, fontweight="bold")
 plt.show()
 ```
@@ -469,7 +470,6 @@ All `{python} len(sweep)` solves converge — a 12× spread in mission range, ea
 #| label: fig-simpleac-sweep
 #| fig-cap: "Sweeping the range requirement from 250 km to 3,000 km. Top: optimal fuel burn, with the power-law extrapolation implied by the nominal design's dual (dashed). Bottom: how the re-optimized design itself morphs — longer-range airplanes are bigger, heavier, and slower. The wing-area curve (dashed) lies exactly on top of gross weight, because the landing constraint pins the wing loading at every range."
 #| code-fold: true
-import _common
 import matplotlib.pyplot as plt
 
 Rs = np.array(sorted(sweep.keys()))
@@ -480,39 +480,41 @@ Rs_km = Rs / 1e3
 R_0_km = R_0 / 1e3
 Wf_pred = sol(W_f) * (Rs / R_0) ** sens["Range"]  # dual-implied power law
 
-c = _common.SERIES
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7, 6.8), sharex=True)
 
-ax1.plot(Rs_km, Wf_sweep, color=c[0])
-ax1.plot(Rs_km, Wf_pred, color=c[2], ls="--", lw=1.5)
-ax1.plot(R_0_km, sol(W_f), "o", color=c[3], ms=6, zorder=5)
+ax1.plot(Rs_km, Wf_sweep, color="C0")
+ax1.plot(Rs_km, Wf_pred, color="C2", ls="--", lw=1.5)
+ax1.plot(R_0_km, sol(W_f), "o", color="C3", ms=6, zorder=5)
 ax1.annotate("nominal design\n(1,000 km)", xy=(R_0_km, sol(W_f)),
-             xytext=(R_0_km + 60, sol(W_f) + 900), color=c[3], fontsize=8)
-_common.label_line(ax1, Rs_km[-1], Wf_sweep[-1], "re-optimized\nat each range", c[0], dx=25)
-_common.label_line(
-    ax1, Rs_km[-1], Wf_pred[-1],
-    f"dual extrapolation:\n$W_f \\propto R^{{{sens['Range']:.2f}}}$", c[2], dx=25,
+             xytext=(R_0_km + 60, sol(W_f) + 900), color="C3", fontsize=8)
+ax1.text(
+    Rs_km[-1] + 25, Wf_sweep[-1], "re-optimized\nat each range",
+    color="C0", weight="bold", va="center",
+)
+ax1.text(
+    Rs_km[-1] + 25, Wf_pred[-1], f"dual extrapolation:\n$W_f \\propto R^{{{sens['Range']:.2f}}}$",
+    color="C2", weight="bold", va="center",
 )
 ax1.set_ylabel("Fuel weight [N]")
 ax1.set_title("The dual predicts the trend; re-solving gives the truth")
 ax1.set_ylim(bottom=0)
 
 for y, color, ls, name, dy in [
-    (get(W) / sol(W), c[4], "-", "gross weight", -0.04),
-    (get(S) / sol(S), c[1], "--", "wing area", +0.03),
-    (get(AR) / sol(AR), _common.TEXT_SECONDARY, "-", "aspect ratio", 0),
-    (get(V) / sol(V), c[3], "-", "cruise speed", 0),
+    (get(W) / sol(W), "C4", "-", "gross weight", -0.04),
+    (get(S) / sol(S), "C1", "--", "wing area", +0.03),
+    (get(AR) / sol(AR), "gray", "-", "aspect ratio", 0),
+    (get(V) / sol(V), "C3", "-", "cruise speed", 0),
 ]:
     ax2.plot(Rs_km, y, color=color, ls=ls)
-    _common.label_line(ax2, Rs_km[-1], y[-1], name, color, dx=25, dy=dy)
-ax2.axhline(1, color=_common.GRID, lw=0.8)
+    ax2.text(Rs_km[-1] + 25, y[-1] + dy, name, color=color, weight="bold", va="center")
+ax2.axhline(1, color="lightgray", lw=0.8)
 
 # Mark where the fuel-volume constraint becomes active:
 vol_slack = get(V_f_wing + V_f_fuse - V_f)
 kink_R_km = Rs_km[np.argmax(vol_slack < 1e-6)]
-ax2.axvline(kink_R_km, color=_common.TEXT_SECONDARY, lw=0.8, ls=":", zorder=0)
+ax2.axvline(kink_R_km, color="gray", lw=0.8, ls=":", zorder=0)
 ax2.text(kink_R_km + 30, 1.42, "fuselage tank\nneeded →",
-         color=_common.TEXT_SECONDARY, fontsize=8)
+         color="gray", fontsize=8)
 
 ax2.set_xlabel("Mission range [km]")
 ax2.set_ylabel("Relative to nominal design [-]")

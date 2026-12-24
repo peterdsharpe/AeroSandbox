@@ -647,14 +647,6 @@ airplane_solved, _ = make_airplane(
 three_view = airplane_solved.draw_three_view()
 ```
 
-```{python}
-#| echo: false
-# draw_three_view() applies AeroSandbox's own plot theme as a side effect;
-# restore the book's house style for the remaining figures.
-import importlib
-_ = importlib.reload(_common)
-```
-
 How did we do against a real airplane? The natural benchmark is the Boeing 777-300ER,
 whose design mission (396 passengers, 7,370 nmi, GE90 engines) nearly matches ours:
 

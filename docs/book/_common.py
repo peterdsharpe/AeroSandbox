@@ -1,13 +1,18 @@
-"""Shared setup for every figure cell in the book.
+"""Shared setup for the figures of the book.
 
-Import this first in every ``{python}`` code cell:
+Import this in a hidden code cell at the top of a chapter:
 
-    #| echo: false
+    #| include: false
     import _common
 
 It gives the whole book one visual identity (a single palette + Matplotlib
 house style) and one place to put shared constants and the canonical demo case,
 so multiple chapters can replot the *same* result from different angles.
+
+Readers copy the code that they see, and don't have this file. So a cell with
+visible (or folded) code must not use it: write "C0", "C1", ... for the colors of
+SERIES, and `ax.text()` for a label. Only cells with `echo: false` may use the
+functions below.
 
 Design follows Tufte: white background, faint gridlines, no chartjunk, gray for
 context, and saturated color spent only on the mark the eye should land on.
@@ -31,6 +36,11 @@ from matplotlib.patheffects import withStroke
 # os.environ.setdefault("JAX_PLATFORMS", "cpu")
 # import jax
 # jax.config.update("jax_enable_x64", True)
+
+# AeroSandbox's plotting tools set a theme of their own when they are first imported. Do that here, where the theme is
+# thrown away. Otherwise, it would replace the style below in the middle of a chapter.
+with plt.rc_context():
+    import aerosandbox.tools.pretty_plots  # noqa: F401
 
 # --- Palette -----------------------------------------------------------------
 # A categorical palette with enough contrast to be colorblind-legible. Slot
@@ -56,6 +66,7 @@ mpl.rcParams.update(
         "figure.facecolor": "white",
         "axes.facecolor": "white",
         "axes.edgecolor": TEXT_SECONDARY,
+        "axes.prop_cycle": mpl.cycler(color=SERIES),  # so "C0", "C1", ... are these
         "axes.linewidth": 0.8,
         "axes.grid": True,
         "axes.axisbelow": True,  # gridlines behind the data

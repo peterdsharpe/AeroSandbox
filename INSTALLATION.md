@@ -62,11 +62,11 @@ If desired, you can test that AeroSandbox functions properly on your system by:
 
 1. Installing with the `[test]` flag, so:
    ```shell
-   pip install aerosandbox[full,test] 
+   pip install "aerosandbox[full,test]"
    ```
    for a new install, or, if you already have an existing installation:
    ```shell
-   pip install --upgrade aerosandbox[full,test]
+   pip install --upgrade "aerosandbox[full,test]"
    ```
 2. Then, as shown below: open up a terminal, launch into Python, and execute these commands:
 

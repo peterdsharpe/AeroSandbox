@@ -131,15 +131,6 @@ airplane = asb.Airplane(
 airplane.draw_three_view();
 ```
 
-```{python}
-#| echo: false
-# draw_three_view lazily imports aerosandbox.tools.pretty_plots, which mutates
-# global matplotlib style; restore the book's house style.
-import importlib
-import _common
-_ = importlib.reload(_common)
-```
-
 ## AeroBuildup: the workhorse {#sec-aircraft-aero-aerobuildup}
 
 `asb.AeroBuildup` computes forces and moments the way a classical conceptual-design workbook does, in the spirit of the [USAF Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM): component by component. Each wing section gets the lift, drag and moment of its airfoil from NeuralFoil (@sec-airfoil-aerodynamics), corrected for the finite span. The wakes of the wings give the induced drag and the downwash on the tail. Fuselages add slender-body lift and moments and their own drag. Two properties make it the workhorse of this chapter:
@@ -207,26 +198,25 @@ That speed — about `{python} f"{t_sweep / len(alpha) * 1e3:.0f}"` ms per opera
 ```{python}
 #| label: fig-aerobuildup-polars
 #| fig-cap: "Whole-airplane polars from a single vectorized `AeroBuildup` call: lift, drag, pitching moment, and aerodynamic efficiency versus angle of attack."
-import _common  # book-wide plot style
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(4, 1, figsize=(7, 9.5), sharex=True)
 
-ax[0].plot(alpha, polar["CL"], color=_common.SERIES[0])
+ax[0].plot(alpha, polar["CL"], color="C0")
 ax[0].set_ylabel("$C_L$ [-]")
 ax[0].set_title("Lift grows linearly, then softens toward stall")
 
-ax[1].plot(alpha, polar["CD"], color=_common.SERIES[0])
+ax[1].plot(alpha, polar["CD"], color="C0")
 ax[1].set_ylabel("$C_D$ [-]")
 ax[1].set_ylim(bottom=0)
 ax[1].set_title("Drag: friction floor plus induced-drag parabola")
 
-ax[2].plot(alpha, polar["Cm"], color=_common.SERIES[0])
-ax[2].axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
+ax[2].plot(alpha, polar["Cm"], color="C0")
+ax[2].axhline(0, color="gray", linewidth=0.8, linestyle="--")
 ax[2].set_ylabel("$C_m$ [-]")
 ax[2].set_title("Pitching moment: negative slope = statically stable")
 
-ax[3].plot(alpha, polar["CL"] / polar["CD"], color=_common.SERIES[0])
+ax[3].plot(alpha, polar["CL"] / polar["CD"], color="C0")
 ax[3].set_ylabel("$C_L/C_D$ [-]")
 ax[3].set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax[3].set_title("Aerodynamic efficiency peaks at a moderate angle of attack")
@@ -251,7 +241,6 @@ Most aerodynamics tools quietly assume small angles. `AeroBuildup` does not — 
 ```{python}
 #| label: fig-aerobuildup-envelope
 #| fig-cap: "Lift coefficient across the full attitude envelope. The black box marks the ±15° α, ±10° β region where conventional attached-flow analyses live; AeroBuildup returns smooth, plausible values far beyond it."
-import _common
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
@@ -277,9 +266,9 @@ ax.clabel(cs, fontsize=7, fmt="%.1f")
 fig.colorbar(cf, label="Lift coefficient $C_L$ [-]")
 
 ax.add_patch(Rectangle((-10, -15), 20, 30, fill=False,
-                       edgecolor=_common.TEXT_PRIMARY, linewidth=1.2))
+                       edgecolor="black", linewidth=1.2))
 ax.annotate("conventional-analysis\nenvelope", xy=(12, -14),
-            fontsize=8, color=_common.TEXT_PRIMARY, va="top")
+            fontsize=8, color="black", va="top")
 
 ax.set_xlabel(r"Sideslip angle $\beta$ [deg]")
 ax.set_ylabel(r"Angle of attack $\alpha$ [deg]")
@@ -294,7 +283,6 @@ plt.show()
 ```{python}
 #| label: fig-trim
 #| fig-cap: "Pitching-moment curves for several elevator deflections. Each dot marks the trim point (where the moment about the CG vanishes); up-elevator (negative deflection) trims the glider to a higher angle of attack."
-import _common
 import matplotlib.pyplot as plt
 
 alpha_trim_sweep = np.linspace(-2, 8, 60)
@@ -313,16 +301,17 @@ for i, deflection in enumerate(deflections):
     alpha_trim = np.interp(0, aero_defl["Cm"][::-1], alpha_trim_sweep[::-1])
     alpha_trims.append(alpha_trim)
 
-    color = _common.SERIES[i]
+    color = f"C{i}"
     ax.plot(alpha_trim_sweep, aero_defl["Cm"], color=color)
     ax.plot(alpha_trim, 0, "o", color=color, markersize=6, zorder=4)
-    _common.label_line(
-        ax, alpha_trim_sweep[-1], aero_defl["Cm"][-1],
-        rf"$\delta_e = {deflection:+d}°$", color, dx=0.15,
-        dy=-0.012 if deflection == 6 else 0,  # keeps two labels apart
+    ax.text(
+        alpha_trim_sweep[-1] + 0.15,
+        aero_defl["Cm"][-1] - (0.012 if deflection == 6 else 0),  # keeps two labels apart
+        rf"$\delta_e = {deflection:+d}°$",
+        color=color, weight="bold", va="center",
     )
 
-ax.axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
+ax.axhline(0, color="gray", linewidth=0.8, linestyle="--")
 ax.set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax.set_ylabel("Pitching moment coefficient $C_m$ [-]")
 ax.set_xlim(right=9.5)  # room for the direct labels
@@ -579,7 +568,6 @@ The optimizer, knowing nothing about Prandtl, rediscovers the elliptical planfor
 ```{python}
 #| label: fig-elliptic-wing
 #| fig-cap: "Chord distribution found by minimizing VLM induced drag at fixed span, area, and lift — compared against the analytic elliptical optimum."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 4))
@@ -589,12 +577,12 @@ c_root_analytic = 4 * 0.25 / (np.pi * 2)  # ellipse with S=0.25, b=2
 ax.plot(
     y_analytic,
     c_root_analytic * np.sqrt(1 - y_analytic**2),
-    color=_common.TEXT_SECONDARY,
+    color="gray",
 )
-_common.label_line(ax, 0.28, 0.128, "analytic ellipse", _common.TEXT_SECONDARY, dy=-0.018)
+ax.text(0.28, 0.11, "analytic ellipse", color="gray", weight="bold", va="center")
 
-ax.plot(section_y, sol(chords), ".-", color=_common.SERIES[0], markersize=9)
-_common.label_line(ax, 0.42, 0.155, "VLM optimum", _common.SERIES[0], dy=0.006)
+ax.plot(section_y, sol(chords), ".-", color="C0", markersize=9)
+ax.text(0.42, 0.161, "VLM optimum", color="C0", weight="bold", va="center")
 
 ax.set_xlabel("Spanwise station $y$ [m]")
 ax.set_ylabel("Chord $c$ [m]")
@@ -741,9 +729,11 @@ Three gaps matter most. By default, the VLM and AVL count only induced drag, lit
 Talk is cheap; let's check all four methods against measurements. The test case is a swept flying wing tested by NACA in the early 1950s (NACA RM A50K27), for which published wind-tunnel data exists.
 
 ```{python}
-airfoil = asb.Airfoil(
-    name="n64_1_A612",
-    coordinates="assets/flying-wing/n64_1_A612.dat",  # NACA 64(1)-A612 section
+airfoil = asb.KulfanAirfoil(  # A fit to the coordinates of the NACA 64(1)-A612
+    name="NACA 64(1)-A612",
+    lower_weights=[-0.1271, -0.0500, -0.1172, 0.0092, -0.1513, 0.0536, 0.0410, 0.0008],
+    upper_weights=[0.1424, 0.1966, 0.2249, 0.3020, 0.2472, 0.2871, 0.3348, 0.2526],
+    leading_edge_weight=0.1083,
 )
 
 flying_wing = asb.Airplane(
@@ -778,13 +768,6 @@ print(f"Re (c_ref)   : {op_point.reynolds(reference_length=flying_wing.c_ref):.2
 flying_wing.draw_three_view();
 ```
 
-```{python}
-#| echo: false
-import importlib
-import _common
-_ = importlib.reload(_common)  # restore house style after draw_three_view
-```
-
 We sweep angle of attack with each method (AeroBuildup and the VLM vectorize; the lifting lines loop — an `OperatingPoint` with an array attribute is iterable, which makes the loops tidy), then overlay the published data. For context we also include results from AVL + XFoil, a classic external-tool pairing (@sec-external-tools).
 
 ```{python}
@@ -813,34 +796,53 @@ nlll_sweep = sweep(asb.NonlinearLiftingLine, np.linspace(-6, 6, 5),
 ```
 
 ```{python}
-# --- Wind-tunnel data (NACA RM A50K27) and AVL+XFoil results
-import pandas as pd
+#| code-fold: true
+#| code-summary: "Show the wind-tunnel data and the results of AVL + XFoil"
 from scipy import interpolate
 
-wt_CL = pd.read_excel("assets/flying-wing/NACA-RM-A50K27.xlsx", sheet_name="CL")
-wt_CD = pd.read_excel("assets/flying-wing/NACA-RM-A50K27.xlsx", sheet_name="CD")
-wt_Cm = pd.read_excel("assets/flying-wing/NACA-RM-A50K27.xlsx", sheet_name="CM")
-
+# Wind tunnel, read from the plots of NACA RM A50K27
+wt_CL = {
+    "alpha": [-5.97, -4.97, -3.98, -2.93, -1.93, -0.93, 0.07, 1.07, 2.07, 3.07,
+              4.11, 5.11, 6.11, 7.19, 8.10, 9.18, 10.18, 11.18, 12.17, 13.17],
+    "CL": [-0.101, -0.023, 0.053, 0.137, 0.213, 0.286, 0.364, 0.438, 0.516, 0.596,
+           0.663, 0.737, 0.796, 0.815, 0.844, 0.872, 0.903, 0.941, 0.971, 0.998],
+}
+wt_CD = {
+    "CL": [0.051, 0.134, 0.212, 0.288, 0.362, 0.438, 0.514, 0.595, 0.663, 0.739,
+           0.798, 0.843, 0.873, 0.907, 0.943, 0.975, 1.007, 1.034, 1.064, 1.086],
+    "CD": [0.0083, 0.0084, 0.0093, 0.0103, 0.0108, 0.0135, 0.0149, 0.0186, 0.0227, 0.0273,
+           0.0314, 0.0387, 0.0437, 0.0496, 0.0573, 0.0655, 0.0746, 0.0891, 0.1032, 0.1245],
+}
+wt_Cm = {
+    "CL": [-0.106, -0.026, 0.056, 0.137, 0.215, 0.290, 0.442, 0.516, 0.596, 0.659,
+           0.736, 0.795, 0.808, 0.817, 0.834, 0.871, 0.903, 0.944, 0.973, 1.010],
+    "Cm": [-0.100, -0.099, -0.106, -0.109, -0.111, -0.117, -0.127, -0.132, -0.135, -0.142,
+           -0.140, -0.132, -0.104, -0.099, -0.077, -0.059, -0.041, -0.021, 0.001, 0.028],
+}
 # The report gives Cm vs. CL; recover alpha by interpolating the CL-vs-alpha data.
 wt_Cm["alpha"] = interpolate.interp1d(
     wt_CL["CL"], wt_CL["alpha"], fill_value="extrapolate"
 )(wt_Cm["CL"])
 
-avl = pd.read_csv("assets/flying-wing/avl_and_xfoil.csv")  # columns: alpha, CL, CD, Cm
+avl = {
+    "alpha": [-4.91, -3.69, -2.46, -1.23, 0.01, 1.25, 2.49, 3.74, 5.00, 6.26],
+    "CL": [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+    "CD": [0.0097, 0.0091, 0.0095, 0.0101, 0.0122, 0.0155, 0.0197, 0.0248, 0.0311, 0.0471],
+    "Cm": [-0.108, -0.111, -0.114, -0.117, -0.121, -0.124, -0.126, -0.129, -0.130, -0.114],
+}
 ```
 
 ```{python}
 #| label: fig-validation
 #| fig-cap: "Lift, drag, and moment polars for the NACA RM A50K27 flying wing: AeroSandbox's four built-in methods and AVL+XFoil versus wind-tunnel data."
-import _common
 import matplotlib.pyplot as plt
 
 methods = {
-    "AeroBuildup": (ab_sweep, _common.SERIES[0]),
-    "VLM (inviscid)": (vlm_sweep, _common.SERIES[1]),
-    "LiftingLine": (ll_sweep, _common.SERIES[2]),
-    "NonlinearLiftingLine": (nlll_sweep, _common.SERIES[4]),
-    "AVL + XFoil": (avl, _common.TEXT_SECONDARY),
+    "AeroBuildup": (ab_sweep, "C0"),
+    "VLM (inviscid)": (vlm_sweep, "C1"),
+    "LiftingLine": (ll_sweep, "C2"),
+    "NonlinearLiftingLine": (nlll_sweep, "C4"),
+    "AVL + XFoil": (avl, "gray"),
 }
 wt_format = dict(color="black", linewidth=0, marker=".", markersize=6,
                  label="Wind tunnel", zorder=5)
@@ -864,7 +866,7 @@ ax[0].legend(fontsize=8, loc="lower right")
 ax[1].set_title("Drag: viscous methods follow the data; the bare VLM cannot")
 ax[1].set_xlabel("$C_D$ [-]")
 ax[1].set_ylabel("$C_L$ [-]")
-ax[1].set_xlim(0, 1.1 * wt_CD["CD"].max())
+ax[1].set_xlim(0, 1.1 * max(wt_CD["CD"]))
 
 ax[2].set_title("Moment: no method captures the full pitch-up at stall")
 ax[2].set_xlabel(r"Angle of attack $\alpha$ [deg]")

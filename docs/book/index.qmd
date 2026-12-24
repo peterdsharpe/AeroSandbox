@@ -177,7 +177,7 @@ AeroSandbox requires Python 3.11 or newer, and installs from [PyPI](https://pypi
 pip install "aerosandbox[full]"
 ```
 
-The `[full]` extra adds 3D visualization (`pyvista`), interactive plotting, and CAD export. That covers this book, except that @sec-aircraft-aero-validation reads an Excel file, which takes `pip install openpyxl`, and that @sec-external-tools runs programs like AVL, which you install yourself. Keep the quotes: the default shell on macOS needs them. A plain `pip install aerosandbox` gives a lighter install with all of the optimization, numerics, and physics models but only 2D (matplotlib) plotting. Upgrade any time with `pip install --upgrade aerosandbox`.
+The `[full]` extra adds 3D visualization (`pyvista`), interactive plotting, and CAD export. That covers this book, except that @sec-external-tools runs programs like AVL, which you install yourself. Keep the quotes: the default shell on macOS needs them. A plain `pip install aerosandbox` gives a lighter install with all of the optimization, numerics, and physics models but only 2D (matplotlib) plotting. Upgrade any time with `pip install --upgrade aerosandbox`.
 
 Verify your install:
 
@@ -196,6 +196,8 @@ Three conventions appear in every chapter, and in essentially all AeroSandbox co
 1. **The standard imports** are `import aerosandbox as asb` and `import aerosandbox.numpy as np`. The second one matters: `aerosandbox.numpy` is a drop-in NumPy replacement that also works on optimization variables, which is what makes models differentiable for free (see [Optimization Basics](01-optimization-basics.qmd)).
 2. **Everything is in base SI units** (m, kg, s, N, Pa, W, J) unless a variable name says otherwise (e.g., `endurance_hours`). Since SI is a coherent unit system, quantities combine without conversion factors. For inputs and outputs in other units, use `aerosandbox.tools.units` as multiplicative conversion factors: `airspeed = 100 * u.knot`.
 3. **Angles are in degrees for geometry, and in radians for dynamics.** Twist, sweep, control deflections, the angle of attack `alpha`, and the sideslip angle `beta` are in degrees. The states of the `Dynamics` classes (such as the flight-path angle `gamma`) and the angular rates `p`, `q`, and `r` are in radians. The docstrings state the unit of every argument (see @sec-api-reference-conventions).
+
+To run a chapter's code yourself, copy its blocks in order, folded ones included: each builds on those above it. Your figures will have other colors and fonts, because the book sets its own style.
 
 ## How this book is organized {#sec-index-map}
 
