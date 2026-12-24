@@ -219,7 +219,7 @@ For reference: read the parts that you use.
 - `get_spanwise_loads(wing)` gives loads per meter of span, and those inside the wing, e.g., `loads["root_bending_moment"]`. With `include_stall_margin=True`, it shows where the wing stalls first ([#122](https://github.com/peterdsharpe/AeroSandbox/discussions/122), [#125](https://github.com/peterdsharpe/AeroSandbox/discussions/125)).
 - `NonlinearLiftingLine` takes about 10 s instead of 150 s for an airplane with 42 sections, and finds solutions near stall more often. It has `run_with_stability_derivatives()`.
 - If `NonlinearLiftingLine` finds no solution, its error names alternatives. `LiftingLine` warns if it does not converge.
-- A run of `LiftingLine` takes a fifth of the time of before in attached flow, but an optimization takes 2 to 4 times as long.
+- A run of `LiftingLine` takes a fifth of the time of before in attached flow, but an optimization takes 1.5 to 4 times as long.
 - `LiftingLine` works at zero airspeed, and with air from the side or from behind (it gave NaN). `run_with_stability_derivatives()` no longer changes an `OperatingPoint` with NumPy arrays, which gave wrong derivatives.
 - Errors are clear for wings without cross-sections, and for arrays of operating points in the lifting lines.
 - `calculate_induced_velocity_point_source()` smooths the flow within its `viscous_radius`; it used to do so within the square root of it.
