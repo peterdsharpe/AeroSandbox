@@ -272,6 +272,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `opti.derivative_of()` works with arrays as `derivative_scale`. The functions for derivatives accept values that are the same at all points.
 - `opti.solve_sweep()` raises an error for an invalid problem. `parameter_mapping` accepts lists, and `return_callable=True` works for vectors.
 - `save_to_cache_on_solve=True` saves only solutions. A `callback` is called only in its own solve. `find_variable_declaration()` finds the right variable if some are unused.
+- A loop over many solutions no longer fills the memory: each solution whose values you read stayed there for a long time (18 MB each for a small vortex-lattice problem).
 - `sol(x)` no longer crashes Python on arrays of strings. It converts frozen dataclasses, named tuples and arrays of objects, and leaves arrays of integers and booleans as they are.
 - `black_box()` takes and returns vectors (`n_in=[5, 1]`, `n_out`), and uses your own derivatives (`jacobian=`), such as from an adjoint CFD code ([#145](https://github.com/peterdsharpe/AeroSandbox/issues/145)). A problem with 7 variables took 65 calls and 283 of `jacobian`, instead of 78,000.
 - `black_box()` can wrap a function inside your own model function, and `fd_method="smoothed"` works. `"forward"` and `"backward"` need `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
