@@ -48,7 +48,7 @@ def find_airfoils(
     with `asb.XFoil`, and look at its polar beyond the design points.
 
     NeuralFoil analyzes a smooth fit to each airfoil. Some files have so few points that XFoil gives
-    much more drag for the raw shape: 39% for "ea61009", with 27 points. To check and to build the
+    much more drag for the raw shape: 15 to 45% for "ea61009", with 27 points. To check and to build the
     shape that was analyzed, use `asb.Airfoil(name).to_kulfan_airfoil().to_airfoil()`.
 
     Parameters
