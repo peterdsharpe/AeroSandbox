@@ -116,7 +116,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into.
+            The number of spanwise panels that each wing section is subdivided into. Use 8 or more
+            for the drag of wings with some sections that are much shorter than the others, such as a
+            blended winglet. With 4, its induced drag can be up to 30% too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.

@@ -154,7 +154,9 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into.
+            The number of spanwise panels that each wing section is subdivided into. Use 8 or more
+            for the drag of wings with some sections that are much shorter than the others, such as a
+            blended winglet. With 4, its induced drag can be up to 30% too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
@@ -832,7 +834,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
         V_perpendicular = (V_normal**2 + V_aft**2 + 1e-100) ** 0.5  # Not 0 in still air
 
-        alpha_geometrics = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = np.maximum(  # NeuralFoil takes the logarithm
             V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity(), 1
@@ -894,9 +895,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         )
         # Influence of panel j's vortex strength [m^2/s] on panel i's normal-flow-velocity [m/s]
 
-        alpha_influence_matrix = np.degrees(AIC * tall(cos_sweeps / V_perpendicular))
-        # Influence of panel j's vortex strength [m^2/s] on panel i's alpha [degrees]
-
         ##### Calculate Vortex Strengths
         if self.verbose:
             print("Calculating vortex center strengths...")
@@ -907,26 +905,45 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
 
         # Solve for the vortex strengths that give each section the lift coefficient of its airfoil
         # at its own angle of attack, with Newton's method.
+        def get_alphas(vortex_strengths):
+            """
+            Compute the angles of attack of the sections along their chords [degrees], and the
+            derivatives of these by the vortex strengths.
+            """
+            V_normal_total = (V_normal + AIC @ vortex_strengths) * cos_sweeps
+            V_squared = V_normal_total**2 + V_aft**2 + 1e-100  # Not 0 in still air
+            return (
+                np.arctan2d(V_normal_total, V_aft),
+                AIC * tall(np.degrees(cos_sweeps * V_aft / V_squared)),
+            )
+
         def get_residuals(vortex_strengths):
-            """Compute by how much the lift coefficients differ, and the slopes of the airfoils' ones."""
-            alphas = alpha_geometrics + alpha_influence_matrix @ vortex_strengths
+            """
+            Compute by how much the lift coefficients differ, the slopes of the airfoils' ones, and the
+            derivatives of the angles of attack by the vortex strengths.
+            """
+            alphas, alpha_influences = get_alphas(vortex_strengths)
             CLs = get_section_aerodynamics(alphas)["CL"]
             CLas = (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
-            return CL_per_vortex_strength * vortex_strengths - CLs, CLas
+            return (
+                CL_per_vortex_strength * vortex_strengths - CLs,
+                CLas,
+                alpha_influences,
+            )
 
-        def get_jacobian(CLas):
-            return np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix
+        def get_jacobian(CLas, alpha_influences):
+            return np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influences
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
         if vortex_strengths is None:
-            vortex_strengths = np.linalg.solve(
-                get_jacobian(thin_airfoil_CLas),
-                get_section_aerodynamics(alpha_geometrics)["CL"],
+            residuals, _, alpha_influences = get_residuals(0 * V_normal)
+            vortex_strengths = -np.linalg.solve(
+                get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
-        is_symbolic = np.is_casadi_type(alpha_influence_matrix @ vortex_strengths)
+        is_symbolic = np.is_casadi_type(AIC @ vortex_strengths + V_normal)
         for step in range(12 if is_symbolic else 80):
-            residuals, CLas = get_residuals(vortex_strengths)
+            residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
             largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
             if largest_residual < 1e-10:
                 break
@@ -934,7 +951,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                 # Past stall, the slope is zero or negative. A small positive one keeps the steps
                 # short. Close to a solution, the true slope is needed to stay there.
                 CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
-            change = np.linalg.solve(get_jacobian(CLas), residuals)
+            change = np.linalg.solve(get_jacobian(CLas, alpha_influences), residuals)
             # The few cases that are left after 50 steps jump back and forth across a solution, such as at
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
@@ -944,19 +961,18 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
             # their derivatives: one for right first derivatives, and another for the second ones.
             vortex_strengths = _stop_derivatives(vortex_strengths)
-            _, CLas = get_residuals(vortex_strengths)
-            jacobian = _stop_derivatives(get_jacobian(CLas))
+            _, CLas, alpha_influences = get_residuals(vortex_strengths)
+            jacobian = _stop_derivatives(get_jacobian(CLas, alpha_influences))
             for _ in range(2):
-                residuals, _ = get_residuals(vortex_strengths)
+                residuals, _, _ = get_residuals(vortex_strengths)
                 vortex_strengths = vortex_strengths - np.linalg.solve(
                     jacobian, residuals - _stop_derivatives(residuals)
                 )
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        section_aero = get_section_aerodynamics(
-            alpha_geometrics + alpha_influence_matrix @ vortex_strengths
-        )
+        alphas, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(alphas)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 

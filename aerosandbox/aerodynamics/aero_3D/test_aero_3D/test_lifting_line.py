@@ -6,6 +6,9 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D import lifting_line
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _get_swept_section_aerodynamics,
+)
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -672,8 +675,8 @@ def test_solution_past_stall():
         aero = asb.LiftingLine(
             airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
         ).run()
-    assert aero["CL"] == pytest.approx(0.892, abs=0.002)
-    assert aero["CD"] == pytest.approx(0.409, abs=0.002)
+    assert aero["CL"] == pytest.approx(0.869, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.388, abs=0.002)
 
 
 @pytest.mark.parametrize(
@@ -732,6 +735,41 @@ def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
     drag_of_wake = -density / 2 * np.sum(analysis.vortex_strengths * normal_force)
 
     assert drag == pytest.approx(drag_of_wake, rel=0.03)
+
+
+def test_angles_of_attack_do_not_wind_around(monkeypatch):
+    """
+    At the corners of a joined wing, whose halves are connected by a section of only 5 cm, the induced velocity on narrow
+    strips is larger than that of the air. When the angle of attack was linear in it, the solver found solutions
+    with angles of up to 570 degrees there.
+    """
+    all_alphas = []
+
+    def get_aerodynamics(*args, alphas, **kwargs):
+        all_alphas.append(alphas)
+        return _get_swept_section_aerodynamics(*args, alphas=alphas, **kwargs)
+
+    monkeypatch.setattr(
+        lifting_line, "_get_swept_section_aerodynamics", get_aerodynamics
+    )
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
+            for xyz_le, chord in [
+                ([0, 0, 0], 1),
+                ([2.5, 5, 0.3], 0.5),
+                ([3, 5, 0.35], 0.5),
+                ([5, 0, 1], 0.8),
+            ]
+        ],
+    )
+    asb.LiftingLine(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=make_op_point(),
+        spanwise_resolution=8,
+    ).run()
+    assert np.max(np.abs(all_alphas[-1])) < 90  # The air comes from the front
 
 
 def test_wing_that_folds_back_over_itself():
