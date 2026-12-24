@@ -194,13 +194,14 @@ def test_add_control_surface_with_polar_functions():
     """
     import warnings
 
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(DeprecationWarning) as record:
         af = Airfoil(
             "naca0012",
             CL_function=lambda alpha, Re, mach=0, deflection=0: 0.1 * alpha,
             CD_function=lambda alpha, Re, mach=0, deflection=0: 0.01,
             CM_function=lambda alpha, Re, mach=0, deflection=0: 0.001 * alpha,
         )
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
 
     kwargs = {"alpha": 2, "Re": 1e6, "mach": 0}
     with warnings.catch_warnings():

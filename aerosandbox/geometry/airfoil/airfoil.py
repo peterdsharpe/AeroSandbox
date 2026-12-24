@@ -184,6 +184,7 @@ class Airfoil(Polygon):
                 "Airfoil constructor will be deprecated in an upcoming release. Their functionality is replaced"
                 "by `Airfoil.get_aero_from_neuralfoil()`, which is faster and has better properties for optimization.",
                 DeprecationWarning,
+                stacklevel=2,
             )
 
             generate_polars = deprecated_keyword_arguments.get("generate_polars", False)

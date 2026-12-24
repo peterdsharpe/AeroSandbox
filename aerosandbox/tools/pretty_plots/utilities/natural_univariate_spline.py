@@ -66,15 +66,19 @@ class NaturalUnivariateSpline(interpolate.PPoly):
             warnings.warn(
                 "The `ext` argument is deprecated, as a NaturalUnivariateSpline implies extrapolation.",
                 DeprecationWarning,
+                stacklevel=2,
             )
         if bbox is not None:
             warnings.warn(
                 "The `bbox` argument is deprecated, as a NaturalUnivariateSpline implies extrapolation.",
                 DeprecationWarning,
+                stacklevel=2,
             )
         if check_finite is not None:
             warnings.warn(
-                "The `check_finite` argument is deprecated.", DeprecationWarning
+                "The `check_finite` argument is deprecated.",
+                DeprecationWarning,
+                stacklevel=2,
             )
 
         ### Compute the t, c, and k parameters for a UnivariateSpline
