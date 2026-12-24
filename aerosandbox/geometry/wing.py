@@ -2,6 +2,7 @@ from aerosandbox.common import AeroSandboxObject, _unexpected_arguments_error
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
+import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.numpy.determine_type import is_casadi_type
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -251,7 +252,7 @@ class Wing(AeroSandboxObject):
             for i in i_range
         ]
 
-        # Compute sectional spans
+        # Compute sectional spans. (1e-100 keeps the gradient finite for a step, whose span is zero.)
         sectional_spans = []
 
         for inner_i, outer_i in zip(i_range, i_range[1:]):
@@ -264,21 +265,22 @@ class Wing(AeroSandboxObject):
                     quarter_chord_vector[0] ** 2
                     + quarter_chord_vector[1] ** 2
                     + quarter_chord_vector[2] ** 2
+                    + 1e-100
                 ) ** 0.5
 
             elif type == "xy":
                 section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[1] ** 2
+                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[1] ** 2 + 1e-100
                 ) ** 0.5
 
             elif type == "yz":
                 section_span = (
-                    quarter_chord_vector[1] ** 2 + quarter_chord_vector[2] ** 2
+                    quarter_chord_vector[1] ** 2 + quarter_chord_vector[2] ** 2 + 1e-100
                 ) ** 0.5
 
             elif type == "xz":
                 section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[2] ** 2
+                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[2] ** 2 + 1e-100
                 ) ** 0.5
 
             elif type == "x":
@@ -707,7 +709,9 @@ class Wing(AeroSandboxObject):
         sectional_areas = self.area(_sectional=True)
         sectional_ACs = []
 
-        for inner_xsec, outer_xsec in zip(self.xsecs[:-1], self.xsecs[1:]):
+        for i, (inner_xsec, outer_xsec) in enumerate(
+            zip(self.xsecs[:-1], self.xsecs[1:])
+        ):
             a = inner_xsec.chord
             b = outer_xsec.chord
             section_MAC_length = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
@@ -730,12 +734,10 @@ class Wing(AeroSandboxObject):
             # Compute the twist axis: YZ-projected span direction, normalized
             span_vector = outer_xsec.xyz_le - inner_xsec.xyz_le
             span_yz = np.array([0, span_vector[1], span_vector[2]])
-            span_yz_norm = np.linalg.norm(span_yz)
 
-            if is_casadi_type(span_yz_norm) or span_yz_norm > 1e-8:
-                # Rotate if there's a valid twist axis. (For symbolic geometry, we
-                # assume the twist axis is valid, since we can't branch on values.)
-                twist_axis = span_yz / span_yz_norm
+            if self._section_has_span(i):
+                # Rotate if there's a valid twist axis
+                twist_axis = span_yz / np.linalg.norm(span_yz)
                 rot = np.rotation_matrix_3D(section_twist * pi / 180, twist_axis)
                 ac_offset = rot @ ac_offset_unrotated
             else:
@@ -826,10 +828,6 @@ class Wing(AeroSandboxObject):
         skin, and a line along the span (e.g., a spar). The shape is that of the airfoils with their
         chord and twist, with straight lines between the cross-sections, and without deflections of
         the control surfaces. If the wing is symmetric, both sides are included.
-
-        If the geometry contains optimization variables, two neighboring cross-sections with the same
-        y and z (a step in chord) give NaN. Compute the parts on both sides of the step as separate
-        wings instead.
 
         For typical densities, see `material_densities` and `material_areal_densities` in
         `aerosandbox.library.mass_structural`.
@@ -1674,7 +1672,8 @@ class Wing(AeroSandboxObject):
         Return whether a section has a span, i.e., whether its two xsecs differ in y or z.
 
         A section without one is a step in the wing (e.g., in chord). It has no area, so analyses
-        skip it. For symbolic geometry, this returns True, since we can't branch on values.
+        skip it. For symbolic geometry, a section has no span if it has none for arbitrary values of
+        the variables, e.g., if both xsecs are at the same expression for the semispan.
 
         Parameters
         ----------
@@ -1688,7 +1687,16 @@ class Wing(AeroSandboxObject):
         """
         vector = self.xsecs[index + 1].xyz_le - self.xsecs[index].xyz_le
         span_squared = vector[1] ** 2 + vector[2] ** 2
-        return is_casadi_type(span_squared) or bool(span_squared > 1e-16)
+        if is_casadi_type(span_squared):
+            symbols = cas.symvar(span_squared)
+            values = [  # Arbitrary, and different for each symbol
+                cas.DM(1.1 + 0.123 * k + 0.0345 * np.arange(symbol.numel())).reshape(
+                    symbol.shape
+                )
+                for k, symbol in enumerate(symbols)
+            ]
+            span_squared = float(cas.Function("f", symbols, [span_squared])(*values))
+        return not span_squared <= 1e-16  # In this form, NaN counts as a span
 
     def _compute_frame_of_WingXSec(
         self, index: int

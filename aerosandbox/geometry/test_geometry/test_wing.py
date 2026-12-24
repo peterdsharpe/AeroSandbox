@@ -251,6 +251,61 @@ def test_wing_with_a_step_in_chord():
         assert np.all(CL == pytest.approx(CL_smooth, rel=0.03))
 
 
+def test_wing_with_a_step_in_chord_and_symbolic_geometry():
+    """
+    Optimizes a wing with a step in chord, whose span and chord are variables, and compares gradients
+    with finite differences. (Before, the frame at the step, and so the forces and the mass, were NaN.)
+    """
+    import aerosandbox as asb
+    import casadi as cas
+
+    def make_wing(semispan, chord):
+        return make_simple_wing(
+            ([0, 0, 0], chord),
+            ([0, semispan / 2, 0], chord),
+            ([0.1, semispan / 2, 0], chord / 2),
+            ([0.1, semispan, 0], chord / 2),
+        )
+
+    outputs = {
+        "volume": lambda wing: wing.volume(),
+        "aerodynamic center": lambda wing: wing.aerodynamic_center()[0],
+        "mass": lambda wing: wing.mass_properties(density=1).mass,
+        "CL": lambda wing: asb.LiftingLine(
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=20, alpha=5),
+            spanwise_resolution=2,
+        ).run()["CL"],
+    }
+    semispan, chord = cas.MX.sym("semispan"), cas.MX.sym("chord")
+    wing = make_wing(semispan, chord)
+    assert [wing._section_has_span(i) for i in range(3)] == [True, False, True]
+
+    for name, f in outputs.items():
+        value = f(wing)
+        evaluate = cas.Function(
+            "f",
+            [semispan, chord],
+            [value, cas.gradient(value, semispan), cas.gradient(value, chord)],
+        )
+        results = [float(result) for result in evaluate(4, 1)]
+        h = 1e-4
+        expected = [
+            f(make_wing(4, 1)),
+            (f(make_wing(4 + h, 1)) - f(make_wing(4 - h, 1))) / (2 * h),
+            (f(make_wing(4, 1 + h)) - f(make_wing(4, 1 - h))) / (2 * h),
+        ]
+        assert results == pytest.approx(expected, rel=1e-4, abs=1e-6), name
+
+    opti = asb.Opti()
+    wing = make_wing(opti.variable(init_guess=4), opti.variable(init_guess=1))
+    opti.subject_to([wing.area() == 6, wing.span() < 10])
+    opti.minimize(wing.volume())
+    sol = opti.solve(verbose=False)
+    assert sol(wing.span()) == pytest.approx(10, rel=1e-3)
+    assert sol(wing.xsecs[0].chord) == pytest.approx(0.8, rel=1e-3)
+
+
 def test_translated_wing_has_its_own_control_surfaces():
     """
     Deflecting the control surfaces of a translated copy does not deflect those of the original.
