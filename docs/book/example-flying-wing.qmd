@@ -29,7 +29,7 @@ elevon_lattice, elevon_buildup = [
         controls=["Elevon"],
         analysis=analysis,
     ).deflections["Elevon"]
-    for analysis in (asb.VortexLatticeMethod, asb.AeroBuildup)
+    for analysis in (asb.VortexLatticeMethod, ex.analysis)
 ]
 
 
