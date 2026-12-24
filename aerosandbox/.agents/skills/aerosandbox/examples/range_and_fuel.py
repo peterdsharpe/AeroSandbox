@@ -97,7 +97,9 @@ def fly(speed, altitude, **limit):  # The cruise is as long as the limit allows
     mission.cruise(equivalent_airspeed=speed)
     mission.loiter(reserve_time, equivalent_airspeed=speed)
     mission.descend(altitude_start, descent_rate, equivalent_airspeed=speed)
-    return mission.run(**known_mass, **limit)
+    flight = mission.run(**known_mass, **limit)
+    hours = (flight["time"] - reserve_time) / 3600
+    return {**flight, "speed": speed, "altitude": altitude, "hours": hours}
 
 
 def used(flight):  # Fuel [kg] or energy [kWh]
@@ -115,18 +117,17 @@ for altitude in altitudes:
     found, problem = [], None
     for speed in speeds:
         try:
-            flight = fly(speed, altitude, **limit)
-            found.append({**flight, "speed": speed, "altitude": altitude})
+            found.append(fly(speed, altitude, **limit))
         except ValueError as error:  # Not enough power, fuel or energy
             problem = problem or error
     line = f"{altitude:6.0f} m"
     if found:
         for flight in max(found, key=lambda flight: flight["distance"]), found[-1]:
             cruise = flight["segments"][1]
-            true_speed = cruise["distance"] / cruise["time"]
-            hours = (flight["time"] - reserve_time) / 3600
-            line += f"{flight['distance'] / 1e3:7.0f} km{true_speed:8.1f} m/s"
-            line += f"{hours:5.1f} h"
+            line += f"{flight['distance'] / 1e3:7.0f} km"
+            line += f"{cruise['distance'] / cruise['time']:8.1f} m/s"  # true airspeed
+            line += f"{flight['hours']:5.1f} h"
+    problem = problem or f"`fastest_cruise` < {slowest_cruise * stall_speed:.0f} m/s."
     print(line if found else f"{line}   Not possible. {problem}")
     flights += found
 if not flights:
@@ -139,11 +140,15 @@ unit = "kWh" if electric else "kg of fuel"
 print(f"\nLongest range: {best['distance'] / 1e3:.0f} km at {best['altitude']:.0f} m,")
 print(f"  with {best['speed']:.1f} m/s on the airspeed indicator")
 print(f"  {used(best) - used(reserve):.2f} {unit}, and {used(reserve):.2f} in reserve")
-if trip_distance < best["distance"]:
+shortest = best["distance"] - best["segments"][1]["distance"]  # without the cruise
+if shortest < trip_distance < best["distance"]:
     trip = fly(best["speed"], best["altitude"], distance=trip_distance)
-    hours = (trip["time"] - reserve_time) / 3600
+    trip_used = used(trip) - used(trip["segments"][2])
     print(f"Trip of {trip_distance / 1e3:.0f} km at the same speed and altitude:")
-    print(f"  {used(trip) - used(trip['segments'][2]):.2f} {unit}, {hours:.1f} h")
+    print(f"  {trip_used:.2f} {unit}, {trip['hours']:.1f} h")
+else:
+    print(f"`trip_distance` is not between {shortest / 1e3:.0f} km (climb and descent)")
+    print("  and the longest range. Change it, or `altitudes`.")
 
 ##### Check: Breguet's range equation, with the values from the middle of the cruise
 history = best["history"]
