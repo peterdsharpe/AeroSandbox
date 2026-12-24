@@ -830,7 +830,8 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             axis=1,
         )
         V_aft = np.sum(freestream_velocities * -local_forward_direction, axis=1)
-        V_perpendicular = (V_normal**2 + V_aft**2 + 1e-100) ** 0.5  # Not 0 in still air
+        V_aft = V_aft + 1e-30  # Not 0 in still air, where the angle has no gradient
+        V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
         alpha_geometrics = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
@@ -990,7 +991,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             axis=1,
         )
 
-        velocity_magnitudes = np.linalg.norm(velocities, axis=1)
+        velocity_magnitudes = (np.sum(velocities**2, axis=1) + 1e-100) ** 0.5
 
         # Calculate forces_inviscid_geometry, the force on the ith panel. Note that this is in GEOMETRY AXES,
         # not WIND AXES or BODY AXES.

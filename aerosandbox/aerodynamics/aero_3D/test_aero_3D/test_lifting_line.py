@@ -606,6 +606,30 @@ def test_lifting_line_without_airspeed():
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.AeroBuildup])
+def test_gradients_without_airspeed(AnalysisClass):
+    """The forces are proportional to the airspeed squared. So at rest, they and their gradients are zero."""
+    airplane = make_wing_and_tail_airplane()
+    airplane.fuselages = [
+        asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius)
+                for x, radius in [(-1, 0), (0, 0.2), (4, 0.1)]
+            ]
+        )
+    ]
+    x = cas.MX.sym("x", 3)
+    aero = AnalysisClass(
+        airplane, asb.OperatingPoint(velocity=x[0], alpha=x[1], beta=x[2])
+    ).run()
+    loads = cas.vertcat(*[aero[key] for key in ("L", "D", "Y", "l_b", "m_b", "n_b")])
+    function = cas.Function("f", [x], [loads, cas.jacobian(loads, x)])
+
+    for alpha in (0, 3):
+        for result in function([0, alpha, 0]):
+            assert result.full() == pytest.approx(0, abs=1e-12)
+
+
 def make_wing_with_a_round_tip() -> asb.Airplane:
     """The trailing edge is straight, so the quarter-chord line curves back at the tip."""
     angles = np.linspace(17, 87, 6)

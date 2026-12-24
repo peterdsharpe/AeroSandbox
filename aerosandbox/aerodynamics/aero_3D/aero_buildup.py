@@ -1363,7 +1363,7 @@ class AeroBuildup(ExplicitAnalysis):
         ##### Alias a few things for convenience
         op_point = self.op_point
         length = fuselage.length()
-        Re = op_point.reynolds(reference_length=length)
+        Re = np.maximum(op_point.reynolds(reference_length=length), 1)  # Not 0 at rest
         mach = op_point.mach()
         fuse_options = self.get_options(fuselage)
 
@@ -1707,7 +1707,7 @@ class AeroBuildup(ExplicitAnalysis):
             )
 
             D_induced = (lift**2 + sideforce**2) / (
-                op_point.dynamic_pressure() * np.pi * span_effective**2
+                (q + 1e-100) * np.pi * span_effective**2  # Avoids 0 / 0 at rest
             )
 
             D_induced_g = op_point.convert_axes(
