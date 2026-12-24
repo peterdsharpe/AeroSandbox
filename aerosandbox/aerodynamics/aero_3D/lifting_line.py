@@ -1241,7 +1241,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                 y_source=wide(this_fuse_centerline_points[:, 1]),
                 z_source=wide(this_fuse_centerline_points[:, 2]),
                 sigma=wide(sigmas),
-                viscous_radius=0.0001,
+                viscous_radius=0.01,
             )
         )
 

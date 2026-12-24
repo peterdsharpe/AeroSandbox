@@ -6,6 +6,9 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D import lifting_line
+from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
+    calculate_induced_velocity_point_source,
+)
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -858,3 +861,12 @@ def test_nonlinear_lifting_line_past_stall():
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+def test_viscous_radius_of_a_point_source():
+    """The speed is that of a potential flow, 1 / (4 pi r^2), except within about `viscous_radius`."""
+    r = np.array([0.001, 0.01, 0.03, 0.1, 1])
+    u, _, _ = calculate_induced_velocity_point_source(
+        r, 0, 0, 0, 0, 0, viscous_radius=0.01
+    )
+    assert u * 4 * np.pi * r**2 == pytest.approx([0, 0.5, 1, 1, 1], abs=0.005)
