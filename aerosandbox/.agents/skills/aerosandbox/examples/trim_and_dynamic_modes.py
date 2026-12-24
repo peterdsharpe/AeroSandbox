@@ -4,11 +4,11 @@ Which elevator deflection trims my airplane at each speed, and does it settle by
 `asb.Trim` finds the angle of attack and the elevator deflection for level flight at
 several speeds. At one of them, `asb.get_modes` gives the five natural motions of the
 airplane after a small disturbance, such as a gust, with the controls held still.
-`asb.AeroBuildup` computes the forces, and `mass_properties()` the center of gravity
-and the inertia from the weights of the parts. Propeller effects are left out, and so
-is the drag of a landing gear. With a fuselage, AeroBuildup finds too little yaw
-stability: the real Dutch roll is then faster than computed, and the spiral motion is
-only a rough estimate.
+`asb.AeroBuildup` computes the forces, and `mass_properties()` the center of gravity and
+the inertia from the weights of the parts. Propeller effects and the drag of a landing
+gear are left out. With a fuselage, AeroBuildup finds too little yaw stability: the real
+Dutch roll is faster and less damped, and the real spiral is less stable. Where the
+script gives many minutes or says that it settles, the bank may double within a minute.
 """
 
 import aerosandbox as asb
@@ -67,7 +67,7 @@ airplane = asb.Airplane(
 )
 
 ### Weights: the structure with what is built into it, in kg per m^2 of its surface, and
-### the rest as points (assumptions). If you know the inertia of your airplane, use it:
+### the rest as points (assumptions). If you know all three inertias, give them instead:
 ### mass_props = asb.MassProperties(mass=, x_cg=, z_cg=, Ixx=, Iyy=, Izz=)
 mass_props = (
     wing.mass_properties(areal_density=4)
@@ -80,6 +80,8 @@ mass_props = (
     + asb.MassProperties(mass=50, x_cg=0.5, y_cg=1.5, z_cg=-0.3)  # fuel, right
     + asb.MassProperties(mass=50, x_cg=0.5, y_cg=-1.5, z_cg=-0.3)  # fuel, left
 )
+if not min(mass_props.Ixx, mass_props.Iyy, mass_props.Izz) > 0:
+    raise ValueError("The natural motions need the inertias Ixx, Iyy and Izz.")
 
 
 def trim_at(speed):
@@ -100,9 +102,7 @@ static_margin = (aero["x_np"] - mass_props.x_cg) / airplane.c_ref
 
 inertia = [f"{x:.3f}" for x in (mass_props.Ixx, mass_props.Iyy, mass_props.Izz)]
 print(f"Mass                        {mass_props.mass:.2f} kg")
-print(
-    f"Center of gravity           {mass_props.x_cg:.3f} m behind the root leading edge"
-)
+print(f"Center of gravity           {mass_props.x_cg:.3f} m aft of root leading edge")
 print(f"Inertia (roll, pitch, yaw)  {', '.join(inertia)} kg m^2")
 print(f"Static margin               {static_margin:.1%} of the mean chord")
 
@@ -114,16 +114,16 @@ for speed in speeds:
     try:
         trims.append(trim_at(speed))
     except RuntimeError as error:  # there is no such state; the second line says why
-        print(f"{speed:6.0f}  NO TRIM. {str(error).splitlines()[1]}")
+        print(f"{speed:6.1f}  NO TRIM. {str(error).splitlines()[1]}")
         continue
     CL, alpha = trims[-1].aero["CL"], trims[-1].op_point.alpha
     print(
-        f"{speed:6.0f}{CL:18.2f}{alpha:17.1f}{trims[-1].deflections['Elevator']:10.1f}"
+        f"{speed:6.1f}{CL:18.2f}{alpha:17.1f}{trims[-1].deflections['Elevator']:10.1f}"
     )
 
 
 def duration(seconds):
-    return f"{seconds:.2g} s" if seconds < 60 else f"{seconds / 60:.0f} min"
+    return f"{seconds:.2g} s" if seconds < 60 else f"{seconds / 60:.1f} min"
 
 
 print(f"\nNatural motions at {speed_modes} m/s, with the controls held still")
@@ -132,7 +132,7 @@ for name, feel in {
     "short_period": "A quick nod after a gust, or after a pull on the stick.",
     "dutch_roll": "The nose swings left and right, and the wings rock with it.",
     "roll_subsidence": "A roll comes to rest once the ailerons are back to neutral.",
-    "spiral": "After a gust, a small bank slowly levels out, or it slowly grows.",
+    "spiral": "A small bank slowly levels out, or slowly grows. A rough estimate.",
 }.items():
     decay = -modes[name]["eigenvalue_real"]  # 1/s
     frequency = modes[name]["eigenvalue_imag"]  # rad/s; zero if it does not oscillate
