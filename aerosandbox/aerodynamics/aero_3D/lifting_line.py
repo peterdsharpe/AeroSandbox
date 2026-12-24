@@ -95,7 +95,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
     A wing may consist of several `Wing` objects that touch, such as a wing and its winglet. But if one of these
     has more than about 75 degrees of sweep, such as the short fin between the two halves of a box wing, draw them
-    as one `Wing`. Otherwise, the drag is too high.
+    as one `Wing`. Otherwise, the drag is too high. For a wing with struts that begin ahead of its quarter chord,
+    use a `spanwise_resolution` of 8 or more.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.

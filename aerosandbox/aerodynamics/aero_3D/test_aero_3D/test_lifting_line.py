@@ -851,6 +851,74 @@ def test_wing_that_ends_on_another_wing(get_other_wing):
     assert CLs[2] == pytest.approx(get_CL(2, spanwise_resolution=16), rel=0.02)
 
 
+def test_offset_between_the_lifting_lines_of_an_h_tail():
+    """
+    Where the quarter chords of a tail and its fins do not quite meet, their strong vortices must still cancel. The
+    pitching moment used to change by 4% within 2 cm.
+    """
+
+    def get_Cm(offset):
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                            for x, y, z, chord in xsecs
+                        ],
+                    )
+                    for xsecs in (
+                        [(0, 0, 0, 1), (0.3, 4, 0, 0.7)],
+                        [(5, 0, 0.3, 0.6), (5, 1.2, 0.3, 0.6)],
+                        [
+                            (5 + offset, 1.2, -0.2, 0.6),
+                            (5 + offset, 1.2, 0.3, 0.6),
+                            (5 + offset, 1.2, 1, 0.5),
+                        ],
+                    )
+                ],
+                xyz_ref=[0.25, 0, 0],
+            ),
+            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+            spanwise_resolution=8,
+        ).run()["Cm"]
+
+    assert get_Cm(0.02) == pytest.approx(get_Cm(0), rel=0.005)
+    assert get_Cm(-0.02) == pytest.approx(get_Cm(0), rel=0.005)
+
+
+def test_strut_to_the_tip_of_a_wing():
+    """At a small angle, the lifting lines must keep their distance, also if the wings meet end to end."""
+
+    def get_CL(distance_from_tip, spanwise_resolution=4):
+        y = 4 - distance_from_tip
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                            for x, y, z, chord in xsecs
+                        ],
+                    )
+                    for xsecs in (
+                        [(0, 0, 1, 1), (0, 4, 1, 1)],
+                        [(0.4, 0.3, 0, 0.4), (0.4, y, 1, 0.4)],
+                    )
+                ]
+            ),
+            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+            spanwise_resolution=spanwise_resolution,
+        ).run()["CL"]
+
+    CL = get_CL(0)
+    assert CL == pytest.approx(get_CL(0, spanwise_resolution=16), rel=0.03)
+    for distance_from_tip in (0.002, 0.01, 0.03):
+        assert get_CL(distance_from_tip) == pytest.approx(CL, rel=0.005)
+
+
 def test_swept_winglet_as_a_wing_of_its_own():
     """
     The winglet has 67 degrees of sweep. The strong vortices of the two wings at the joint only cancel if each
