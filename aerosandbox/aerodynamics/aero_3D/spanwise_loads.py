@@ -17,6 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -90,7 +91,8 @@ class _SpanwiseLoads:
             If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
             lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
             is 'CL_max' minus 'CL'. The wing begins to stall where this margin first reaches zero.
-            NeuralFoil's maximum lift is often 10 to 30% too high, most of all for thick airfoils.
+            NeuralFoil's maximum lift is often 10 to 30% too high for NACA airfoils. `high_lift_wing()`
+            in `aerosandbox.library.aerodynamics` has a better method for these.
             Only stall at positive lift is considered.
 
         Returns
@@ -456,25 +458,55 @@ class _SpanwiseLoads:
 
         return airfoils, control_surfaces, np.concatenate(cos_sweeps)
 
-    def _compute_CL_max(self, strips: range) -> np.ndarray:
+    def _compute_CL_max(
+        self, strips: range, method: Literal["neuralfoil", "datcom"] = "neuralfoil"
+    ) -> np.ndarray:
         """
         Compute the maximum lift coefficient of the airfoil at each strip [-]: an n x K array.
+
+        See `Cl_max_airfoil()` for the methods. "datcom" ignores control surfaces.
         """
         strip = self._describe_strips(strips)
         Re = np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T
         mach = np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T
         n_points = Re.shape[0]
-
         alphas = np.arange(26)
-        look_up, _ = self._get_section_aerodynamics(
-            strips,
-            Re=np.concatenate([Re] * len(alphas)),
-            mach=np.concatenate([mach] * len(alphas)),
+
+        def get_CL_max_from_neuralfoil(Re, mach):
+            look_up, cos_sweeps = self._get_section_aerodynamics(
+                strips,
+                Re=np.concatenate([Re] * len(alphas)),
+                mach=np.concatenate([mach] * len(alphas)),
+            )
+            CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
+            CL_max = functools.reduce(
+                np.fmax,
+                [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+            )
+            return CL_max, cos_sweeps[:n_points, :]
+
+        CL_max, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)
+        if method == "neuralfoil":
+            return CL_max.T
+
+        Re_charts = np.maximum(Re, 3e6)
+        CL_max_at_Re_charts, _ = get_CL_max_from_neuralfoil(Re_charts, 0 * mach)
+        airfoils, _, _ = self._describe_sections()
+        Cl_max_from_charts = np.concatenate(
+            [
+                np.reshape(
+                    _Cl_max_from_charts(
+                        airfoils[strip_index], np.reshape(Re_charts[:, i], -1)
+                    ),
+                    (-1, 1),
+                )
+                for i, strip_index in enumerate(strips)
+            ],
+            axis=1,
         )
-        CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
-        return functools.reduce(
-            np.fmax,
-            [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+        return np.multiply(
+            np.multiply(Cl_max_from_charts, cos_sweeps),
+            np.minimum(CL_max / CL_max_at_Re_charts, 1),
         ).T
 
     def _compute_profile_drag(
