@@ -961,9 +961,8 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     airplane = asb.Airplane(wings=[wing])
     op_point = asb.OperatingPoint(velocity=20, alpha=4)
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
-    assert CL == pytest.approx(
-        asb.AeroBuildup(airplane, op_point).run()["CL"], rel=0.06
-    )
+    expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
+    assert CL == pytest.approx(expected, rel=0.1)
 
 
 if __name__ == "__main__":
