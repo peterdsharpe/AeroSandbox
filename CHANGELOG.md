@@ -198,7 +198,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `get_spanwise_loads(wing)` gives loads per meter of span, and those inside the wing, e.g., `loads["root_bending_moment"]`. With `include_stall_margin=True`, it shows where the wing stalls first ([#122](https://github.com/peterdsharpe/AeroSandbox/discussions/122), [#125](https://github.com/peterdsharpe/AeroSandbox/discussions/125)).
 - `NonlinearLiftingLine` takes about 10 s instead of 150 s for an airplane with 42 sections, and finds solutions near stall more often. It has `run_with_stability_derivatives()`.
 - If `NonlinearLiftingLine` finds no solution, its error names alternatives. `LiftingLine` warns if it does not converge.
-- A run of `LiftingLine` takes half as long as before in attached flow, but an optimization takes 2 to 4 times as long.
+- A run of `LiftingLine` takes a fifth of the time of before in attached flow, but an optimization takes 2 to 4 times as long.
 - `LiftingLine` works at zero airspeed, and with air from the side or from behind (it gave NaN). `run_with_stability_derivatives()` no longer changes an `OperatingPoint` with NumPy arrays, which gave wrong derivatives.
 - Errors are clear for wings without cross-sections, and for arrays of operating points in the lifting lines.
 
@@ -332,7 +332,7 @@ With NumPy types, too:
 **Speed and documentation**
 
 - `import aerosandbox` takes 0.4 s instead of 2.6 s.
-- For a light airplane, `AeroBuildup` takes half as long as in 4.2.12, and a fifth with stability derivatives. A sweep of 10,000 points takes 20% less time, but 40% more above Mach 0.2. An optimization with 100 points takes up to 30% longer (for a single wing, half as long), and up to 2.4 times as long with stability derivatives.
+- For a light airplane, `AeroBuildup` takes half as long as in 4.2.12, and a fifth with stability derivatives. A sweep of 10,000 points takes 20% less time, but 40% more above Mach 0.2. An optimization with 100 points takes up to 30% longer (for a single wing, half as long), and 1.4 to 2.2 times as long with stability derivatives, since sideslip, roll and yaw now need both sides of each wing.
 - The docstring examples run. `aerosandbox/README.md` says which angles are in degrees and which in radians.
 
 **Dependencies**
