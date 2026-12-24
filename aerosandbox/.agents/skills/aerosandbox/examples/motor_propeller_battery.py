@@ -5,10 +5,10 @@ Gets the thrust for cruise and climb from a simple drag estimate, and finds the 
 torque that each propeller of a size range needs for it, with blade element momentum
 theory. Then it picks the propeller and motor with the least mass of motor and battery.
 Only the diameter and pitch of a propeller are known, so the script assumes a typical
-blade. Compared with wind-tunnel tests of 34 propellers of 10 and 11 inches, half of the
-real ones need over 5% more power for the thrust in cruise, and a quarter over 13% more.
-The motors are made up: replace them with real ones. Motor cooling and takeoff are not
-checked.
+blade. Compared with wind-tunnel tests of 34 propellers of 10 and 11 inches, with pitches
+of 7 to 9 inches, half of the real ones need over 5% more power for the thrust in cruise,
+and a quarter over 13% more. The motors are made up: replace them with real ones. Motor
+cooling and takeoff are not checked. The script runs for about a minute.
 """
 
 from itertools import product
@@ -35,12 +35,10 @@ altitude = 0.0  # m
 ### Inputs: components
 diameters = range(9, 14)  # inches; ground clearance sets the largest
 pitches = [6, 7, 8, 9, 10, 12]  # inches per turn; steeper blades stall at takeoff
-max_rpm_times_diameter = (
-    150_000  # rpm x inches, APC's limit for thin electric propellers
-)
-max_blade_alpha = (
-    10.0  # on the outer 60% of the blades, to avoid stall [deg] (assumption)
-)
+# APC's limit for thin electric propellers [rpm x inches]
+max_rpm_times_diameter = 150_000
+# Angle of attack on the outer 60% of the blades, to avoid stall [deg] (assumption)
+max_blade_alpha = 10.0
 motors = {  # Kv [rpm/V], resistance [ohm], no-load and max. current [A], mass [kg]
     "A": (1250, 0.070, 1.2, 30, 0.072),
     "B": (900, 0.050, 1.0, 35, 0.110),
@@ -167,7 +165,8 @@ final = electric.motor_propeller_battery_performance(
 
 print(f"Motor {best['name']}, Kv {kv} rpm/V")
 print(f"Propeller {best['diameter']} x {best['pitch']} in")
-if best["diameter"] == max(diameters) or best["pitch"] in (pitches[0], pitches[-1]):
+at_edge = best["diameter"] in (min(diameters), max(diameters))
+if at_edge or best["pitch"] in (min(pitches), max(pitches)):
     print("  This is at the end of the range of sizes: try a wider range.")
 print(f"Battery of {cells} cells in series, {capacity:.1f} Ah")
 print(f"  for {endurance:.0f} min in cruise, with {reserve:.0%} left")
