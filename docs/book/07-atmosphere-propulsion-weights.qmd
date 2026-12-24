@@ -437,9 +437,9 @@ import matplotlib.pyplot as plt
 bypass_ratio = np.linspace(0.5, 12, 300)
 
 fig, ax = plt.subplots(figsize=(7, 4))
-for engine_mass, label, color in [
-    (2366, "CFM56-class (2,366 kg)", _common.SERIES[0]),
-    (7550, "GE90-class (7,550 kg)", _common.SERIES[2]),
+for engine_mass, label, color, label_dy in [
+    (2366, "CFM56-class (2,366 kg)", _common.SERIES[0], 0.05),
+    (7550, "GE90-class (7,550 kg)", _common.SERIES[2], -0.05),
 ]:
     tsfc = lib_turbofan.thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=engine_mass,
@@ -447,7 +447,7 @@ for engine_mass, label, color in [
     ) / (u.lbm / (u.lbf * u.hour))  # convert to lb/lbf/hr for display
     ax.plot(bypass_ratio, tsfc, color=color)
     _common.label_line(ax, 6.5, tsfc[np.argmin(np.abs(bypass_ratio - 6.5))],
-                       label, color, dy=0.04)
+                       label, color, dy=label_dy)
 
 ax.set_xlabel("Bypass ratio [-]")
 ax.set_ylabel("TSFC, sea-level static [lb/lbf/hr]")
