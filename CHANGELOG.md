@@ -52,6 +52,7 @@ This version covers more of an aircraft design: trim, missions, propellers and e
 - **Help with optimization:** `opti.check()` finds mistakes in a model, `opti.explain_infeasibility()` names the constraints that conflict, `opti.solve_multistart()` looks for other optima, and `sol.sensitivity(parameter)` tells how much a parameter matters.
 - **Trajectories:** the collocation method `"hermite_simpson"` needs far fewer points, and `dyn.simulate(time, add_forces, controls)` checks a solution with an accurate ODE solver.
 - **Airfoil finder:** `asb.find_airfoils(CL=[0.9, 0.3], Re=[100e3, 200e3])` lists the airfoils with the least drag at these conditions.
+- **NeuralFoil 0.4:** its new neural networks are closer to XFoil, most of all for airfoils with flaps.
 - **Any fluid:** `asb.UniformFluid` replaces the `Atmosphere`, for hydrofoils, wind tunnels, or Mars.
 
 ##### What to check in your code
@@ -60,6 +61,7 @@ This version covers more of an aircraft design: trim, missions, propellers and e
 - **`.asb` files from 4.2 or earlier** need `asb.load(filename, allow_pickle=True)`. Such files can run code, so do this only if you trust them, and save them again. Older versions cannot read new files. For functions, your own subclasses, and `AVL`, `MSES` and `XFoil` analyses, use `.save(allow_pickle=True)`; `.save()` raises an error.
 - **Misspelled arguments** of `Wing` and `Airfoil` give a `FutureWarning`, and will be an error in a later version. As before, they have no effect. Unknown states in `get_new_instance_with_state()` raise a `ValueError`; they used to be ignored.
 - **Airfoils with your own `get_aero_from_neuralfoil()`**, such as one that trips the boundary layer, still work in `AeroBuildup`. The lifting lines and the profile drag of `VortexLatticeMethod` use it, too, except between two different airfoils, where you get a warning. With optimization variables, and always in `NonlinearLiftingLine`, your method gets CasADi expressions, so one that takes only numbers raises an error (before, the lifting lines ignored it).
+- **`model_size`:** NeuralFoil now has five sizes, "xsmall" to "xlarge". The old names "xxsmall", "xxlarge" and "xxxlarge" still work, but change them to "xsmall", "large" and "xlarge". The defaults are one size smaller than before, and at least as accurate. For small airplanes, with Reynolds numbers below about 200,000, give `AeroBuildup` `model_size="medium"`: the lift of an airfoil at a Reynolds number of 50,000 is then within 0.014 of XFoil (RMS), instead of 0.05. In an optimization, it takes 3 to 4 times as long.
 - **`VortexLatticeMethod` at Mach 1 and above** raises an error. Use `AeroBuildup`.
 - **Constraints on parameters:** `opti.solve()` raises a `RuntimeError` if a constraint or bound that depends only on parameters and frozen variables is violated; `opti.solve_sweep()` counts that run as failed. To ignore them, use `Opti(ignore_violated_parametric_constraints=True)`.
 - **Defaults in `Opti`:** the `scale` of a variable with `log_transform=True` is now its initial guess. If a solve that worked now fails, first try `scale=1` for these variables, which gives the old behavior. `set_initial_from_sol()` now has `initialize_duals=False`, which does what all calls did before.
@@ -82,7 +84,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 
 | What | Change | Accuracy |
 |---|---|---|
-| Static margin with a tail | Lower: the wings now feel each other's flow, such as the downwash on the tail. | 36 random airplanes: the median difference from AVL falls from 14% to 1.6% of the chord, the largest from 21% to 9%. It is larger with a gap at the fuselage, and for tails at low Reynolds numbers. |
+| Static margin with a tail | Lower: the wings now feel each other's flow, such as the downwash on the tail. | 36 random airplanes: the median difference from AVL falls from 14% to 2% of the chord, the largest from 21% to 9%. It is larger with a gap at the fuselage, and for tails at low Reynolds numbers. |
 | Induced drag | 16% lower; some viscous drag counted twice. | Plain wings: 2% to 12% from AVL (before: 21% to 35%). |
 | Induced drag of several wings | From the lift of each wing. A biplane with a gap of half the span has 40% less; a tail with much lift or down-force adds up to 54%. | Within 14% of AVL. |
 | Lift from camber and control surfaces | Lower: it now gets the finite-wing correction. NACA 4412, aspect ratio 8, zero angle of attack: `CL` = 0.38 (before: 0.47). | AVL: 0.36. With a flap at 5 degrees, within 6% of AVL (before: 19% to 40% too high). |
@@ -96,13 +98,15 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 | Tapered wings drawn with one section | As with many sections. For a NACA 2412 at 3 degrees and a taper ratio of 0.5, `Cm` changes by -0.002, `CL` by up to -0.2%, and `CD` by up to -0.5%; at 0.1, by -0.012, -1.3%, and -2.5%. | |
 | Winglets | A vertical winglet of 10% of the half span saves 10% of the induced drag (before: 16%), one of 20% saves 19% (before: 27%). At low lift, it can raise the total drag. | AVL: 11% and 19%. |
 | Induced drag of rolling wings, and of toed or cambered twin fins | Was missing. | |
+| Derivatives by `p`, `q` and `r` | A finer step. `CDq` of a light airplane was 32% off, the others by up to 1.5%. The same in the vortex-lattice and lifting-line methods. | Within 0.6% of central differences. |
 | Fuselages and fins | More stable in yaw: fuselages destabilized about 50% too much. About the middle of the body, their pitching moment falls by 40% to 70%; about a point far from it, such as the nose, it can change much more, since the flow now separates at the tail, which then makes lift. A fin on a fuselage (with `symmetric=False`) makes about 50% more side force. Fuselages in `LiftingLine` change, too. | Boeing 747: `Cnb` from -0.03 to 0.08 (measured: 0.15), `Cma` from -3.16 to -1.81 (measured: -1.26). On four airplanes, `Cnb` is still 38% to 72% too low. |
 
 **Airfoils:** `get_aero_from_neuralfoil()`, and so `AeroBuildup` and the lifting lines
 
-- **Control surfaces** now change the pitching moment, and no longer give far too much drag ([#170](https://github.com/peterdsharpe/AeroSandbox/issues/170)), since a deflection bends the camber line. For a NACA 0012 at 2 degrees and a Reynolds number of 1e6, 10 degrees of a 30%-chord flap change `CM` by -0.104 (before: -0.004; XFoil: -0.099), and `CD` is 0.0114 (before: 0.0177; XFoil: 0.0115). Leading-edge surfaces used to act as trailing-edge ones.
+- **NeuralFoil 0.4:** for 12 airfoils at Reynolds numbers of 100,000 to 6 million and up to 8 degrees, `CL` changes by up to 0.006 and `CD` by up to 1.4% (medians). With flaps, the RMS error against XFoil falls from 0.050 to 0.042 in `CL`, and from 12% to 10% in `CD`. At Reynolds numbers below about a million, the lift curve of thin airfoils is as uneven near zero lift as that of XFoil, so stability derivatives can change a lot there, and with `model_size`.
+- **Control surfaces** now change the pitching moment, and no longer give far too much drag ([#170](https://github.com/peterdsharpe/AeroSandbox/issues/170)), since a deflection bends the camber line. For a NACA 0012 at 2 degrees and a Reynolds number of 1e6, 10 degrees of a 30%-chord flap change `CM` by -0.104 (before: -0.004; XFoil: -0.099), and `CD` is 0.0113 (before: 0.0177; XFoil: 0.0115). Leading-edge surfaces used to act as trailing-edge ones.
 - **Lift due to control surfaces** changes, too: it rises by up to about 20% at small deflections (54% for a flap of 10% of the chord), and falls by up to 11% at large ones. In 14 cases (NACA 0012, NACA 2412 and SD7037; -10 to 20 degrees), it is within 11% of XFoil, and mostly within 4% (before: 35% too low to 23% too high).
-- **Transonic flow**, from about Mach 0.5, and at high lift from Mach 0.35: more lift and much less drag above about 1.5 degrees. For the NACA 0012 at Mach 0.5 to 0.8, the RMS error against NASA's measurements falls from 0.24 to 0.03 in `CL`, and from 0.032 to 0.006 in `CD`. Two cases are worse, so check designs there with another tool: for the SC1095 and SC1095-R8 airfoils above a lift coefficient of 0.5, the drag rises at a Mach number about 0.09 too high (before: 0.01), and for the RAE 2822 at 1 degree and Mach 0.77, `CD` is 0.0095 (before: 0.0157; the CFD code SU2: 0.0168).
+- **Transonic flow**, from about Mach 0.5, and at high lift from Mach 0.35: more lift and much less drag above about 1.5 degrees. For the NACA 0012 at Mach 0.5 to 0.8, the RMS error against NASA's measurements falls from 0.24 to 0.03 in `CL`, and from 0.032 to 0.008 in `CD`. Two cases are worse, so check designs there with another tool: for the SC1095 and SC1095-R8 airfoils above a lift coefficient of 0.5, the drag rises at a Mach number about 0.09 too high (before: 0.01), and for the RAE 2822 at 1 degree and Mach 0.77, `CD` is 0.0073 (before: 0.0157; the CFD code SU2: 0.0168).
 - **Subsonic lift and pitching moment** are 0.45% higher, since the compressibility correction was not exactly 1 at Mach 0.
 - **Supersonic drag** includes the wave drag due to lift. At Mach 1.5 and 2 degrees, a NACA 0012 has 0.0049 more `CD` than at 0 degrees (before: 0.0002; linear theory: 0.0044).
 
@@ -117,11 +121,11 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 
 **`LiftingLine` and `NonlinearLiftingLine`.** The changes to airfoils, sideslip, rotation rates, and wings with taper and twist apply here, too. In addition:
 
-- **Swept wings** have the right lift, by simple sweep theory. With an aspect ratio of 8 and 40 degrees of sweep, at 4 degrees, `CL` is 0.280 (before: 0.214; AVL: 0.272). Maximum lift falls with the cosine of the sweep: with 45 degrees, a NACA 2412 wing reaches 1.19 (before: 0.66). Near stall, `NonlinearLiftingLine` gives up to 5% more lift with little sweep. <!-- sweep-rule -->
-- **Steps in chord and strakes** work. A step from 1 m to 0.7 m within 1 mm gave a `CL` of 4.54, and now 0.364 (vortex lattice: 0.354). Above 60 degrees of sweep, these methods are less accurate. <!-- sweep-rule -->
-- **The number of strips** hardly matters any more for swept wings. For a tapered wing with 35 degrees of sweep, `CL` is 0.385 with 4 strips per side and 0.379 with 16 (before: 0.319 and 0.292; AVL: 0.370). Unswept, these methods also give about 7% more lift than AVL. <!-- sweep-rule -->
+- **Swept wings** have the right lift, by simple sweep theory. With an aspect ratio of 8 and 40 degrees of sweep, at 4 degrees, `CL` is 0.280 (before: 0.214; AVL: 0.272). Maximum lift falls with the cosine of the sweep: with 45 degrees, a NACA 2412 wing reaches 1.19 (before: 0.66). Near stall, `NonlinearLiftingLine` gives up to 5% more lift with little sweep.
+- **Steps in chord and strakes** work. A step from 1 m to 0.7 m within 1 mm gave a `CL` of 4.54, and now 0.364 (vortex lattice: 0.354). Above 60 degrees of sweep, these methods are less accurate.
+- **The number of strips** hardly matters any more for swept wings. For a tapered wing with 35 degrees of sweep, `CL` is 0.385 with 4 strips per side and 0.379 with 16 (before: 0.319 and 0.292; AVL: 0.370). Unswept, these methods also give about 7% more lift than AVL.
 - **Several wings:** lift and neutral point could be badly wrong where the wake of one wing passes close to another, such as the tail. The vortex core there is now 1% of the mean length of the bound vortices. Other airplanes with several wings change slightly. `vortex_core_radius=1e-8` gives the old behavior.
-- **Stall in `LiftingLine`** no longer comes too early: a rectangular SD7037 wing reaches a `CL` of 1.28 (before: 1.05), as in `NonlinearLiftingLine`. NeuralFoil's maximum lift is often too high for thick airfoils, so four wings in NACA TN 1270 are 11% to 29% above the measurements (before: -16% to +5%). At small angles, `CL` changes by about 1%. Past stall, a NACA 2412 wing at 20 degrees has a `CL` of 1.52 and a `CD` of 0.20 (before: 0.92 and 0.09). <!-- sweep-rule -->
+- **Stall in `LiftingLine`** no longer comes too early: a rectangular SD7037 wing reaches a `CL` of 1.28 (before: 1.05), as in `NonlinearLiftingLine`. NeuralFoil's maximum lift is often too high for thick airfoils, so four wings in NACA TN 1270 are 11% to 29% above the measurements (before: -16% to +5%). At small angles, `CL` changes by about 1%. Past stall, a NACA 2412 wing at 20 degrees has a `CL` of 1.52 and a `CD` of 0.20 (before: 0.92 and 0.09).
 - **Rotation rates in `LiftingLine`** change the angle of attack of each section. `Clp`, `Cmq` and `Cnr` were at most 4% of AVL's.
 - **Pitch and yaw rates** act at 3/4 of the chord, as thin-airfoil theory says. `CLq` of a rectangular wing with an aspect ratio of 8 is 5.2 (before: 0; vortex lattice: 4.8).
 
@@ -192,9 +196,9 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `ground_effect=True, ground_effect_height=-3` puts the ground 3 m below the origin of the geometry, as in `asb.AVL`. For fast hydrofoils, `free_surface_height=0.5` puts a water surface 0.5 m above it. Both agree with AVL within 1%.
 - `include_profile_drag=True` adds NeuralFoil's profile drag. For four thick wings in NACA TN 1270, the minimum drag is 15% to 23% below the measurements.
 - `get_spanwise_loads(wing)` gives loads per meter of span, and those inside the wing, e.g., `loads["root_bending_moment"]`. With `include_stall_margin=True`, it shows where the wing stalls first ([#122](https://github.com/peterdsharpe/AeroSandbox/discussions/122), [#125](https://github.com/peterdsharpe/AeroSandbox/discussions/125)).
-- `NonlinearLiftingLine` takes about 10 s instead of 150 s for an airplane with 42 sections, and finds solutions near stall more often.
-- If `NonlinearLiftingLine` finds no solution, its error names alternatives. `LiftingLine` warns if it does not converge. <!-- sweep-rule -->
-- A run of `LiftingLine` takes half as long as before in attached flow, but an optimization takes 2 to 4 times as long. <!-- sweep-rule -->
+- `NonlinearLiftingLine` takes about 10 s instead of 150 s for an airplane with 42 sections, and finds solutions near stall more often. It has `run_with_stability_derivatives()`.
+- If `NonlinearLiftingLine` finds no solution, its error names alternatives. `LiftingLine` warns if it does not converge.
+- A run of `LiftingLine` takes half as long as before in attached flow, but an optimization takes 2 to 4 times as long.
 - `LiftingLine` works at zero airspeed, and with air from the side or from behind (it gave NaN). `run_with_stability_derivatives()` no longer changes an `OperatingPoint` with NumPy arrays, which gave wrong derivatives.
 - Errors are clear for wings without cross-sections, and for arrays of operating points in the lifting lines.
 
@@ -203,6 +207,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `Airfoil` finds names in any case, with or without spaces, hyphens and underscores, such as `"Clark Y"`. An unknown one raises a clear `ValueError` when you analyze it.
 - `Airfoil` reads `*.dat` files in the Lednicer format, as many on the UIUC website. It read them in the wrong order, without an error.
 - `asb.find_airfoils()` can limit the thickness, the moment, and NeuralFoil's confidence. `asb.airfoil_names()` lists all 2,174 airfoils.
+- NeuralFoil 0.4 can also take a Mach number, as XFoil does, but AeroSandbox keeps its own correction: below the critical Mach number of an RAE 2822, the more advanced codes MSES and XFoil 7 give a constant drag, as AeroSandbox does, while that of XFoil 6 and NeuralFoil rises by 10%.
 - `get_aero_from_neuralfoil()` returns the wave drag `CD_wave` (part of `CD`), and takes lists. Wave drag now begins at a fixed distance below `mach_dd`; `mach_crit` keeps its meaning.
 - `Airfoil.add_control_surface()` also changes the moment and drag of polar functions (without coordinates, as for a NACA 0012). `generate_polars()` accepts lists.
 - `Cl_max_airfoil()` and `high_lift_airfoil()` give the maximum lift of airfoils. For NACA 4-digit, 5-digit and 6-series airfoils at high Reynolds numbers, choose `method="datcom"` in the first: over 55 airfoils, the RMS error is 4.5%, against 20% with NeuralFoil, the default. For modern airfoils, these charts are up to 30% too low.
@@ -232,7 +237,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 
 **Flight dynamics, trim, and loads**
 
-- `asb.Trim` also climbs, glides and turns, for arrays of speeds. It runs with `AeroBuildup` (the default), `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine` (without a static margin) and `AVL`. With the first three, it can be part of an optimization (`opti=`).
+- `asb.Trim` also climbs, glides and turns, for arrays of speeds. It runs with `AeroBuildup` (the default), `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine` and `AVL`. With the first three, it can be part of an optimization (`opti=`).
 - `asb.get_modes()` is more accurate if `aero` has all derivatives, as from `run_with_stability_derivatives()`. Unlike AVL, it leaves out the mass of the surrounding air, which matters for light gliders. `asb.get_linearized_dynamics()` gives the system matrices for control design.
 - `plot_flight_envelope()`, `gust_load_factors()`, `design_gust_velocity()`, and `far_part_25.limit_load_factors()` for transports are in `aerosandbox.library.regulations`. `airplane_response_to_gust()` in `aerosandbox.library.aerodynamics.unsteady` gives the load factor over time.
 - `dyn.simulate()` works for all `Dynamics` classes ([#139](https://github.com/peterdsharpe/AeroSandbox/discussions/139)). `dyn[i]` and `for d in dyn` keep the forces and moments that you applied. Rigid-body classes no longer round small negative angles to zero.
@@ -329,6 +334,11 @@ With NumPy types, too:
 - `import aerosandbox` takes 0.8 s instead of 2.8 s, and repeated calls of `get_aero_from_neuralfoil()` 2 ms less.
 - `AeroBuildup` at one operating point takes 0.6 to 0.7 times as long as in 4.2.12, and less than half with stability derivatives. Optimizations with 100 points take 20% to 30% longer (30% less for a single wing), and sweeps of 10,000 points 2 to 3 times as long.
 - The docstring examples run. `aerosandbox/README.md` says which angles are in degrees and which in radians.
+
+**Dependencies**
+
+- AeroSandbox needs NeuralFoil 0.4 or newer, without an upper limit, so you also get later versions of it, which can change your results. To keep them, fix the versions of both packages.
+- Older versions of the other packages work, too, such as NumPy 2.0, SciPy 1.15, pandas 2.2.2 and Matplotlib 3.8.4.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
