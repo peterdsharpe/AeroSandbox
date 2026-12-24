@@ -842,7 +842,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             strips = self._get_wing_strips(wings)
         density = op_point.atmosphere.density()
         velocity_g = op_point.convert_axes(  # Points backwards (with relative wind)
-            x_from=-op_point.velocity,
+            x_from=-op_point._get_airspeed(wings),
             y_from=0,
             z_from=0,
             from_axes="wind",

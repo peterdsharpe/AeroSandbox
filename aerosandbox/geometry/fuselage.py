@@ -1,4 +1,4 @@
-from aerosandbox.common import _unexpected_arguments_error
+from aerosandbox.common import _as_numpy, _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
@@ -988,20 +988,20 @@ class FuselageXSec(AeroSandboxObject):
                     "Cannot specify both `radius` and (`width`, `height`) parameters - must be one or the other."
                 )
 
-            self.width = 2 * radius
-            self.height = 2 * radius
+            self.width = 2 * _as_numpy(radius)
+            self.height = 2 * _as_numpy(radius)
 
         else:
             if not all(width_height_specified):
                 raise ValueError(
                     "Must specify either `radius` or both (`width`, `height`) parameters."
                 )
-            self.width = width
-            self.height = height
+            self.width = _as_numpy(width)
+            self.height = _as_numpy(height)
 
         ### Initialize
-        self.xyz_c = np.array(xyz_c)
-        self.xyz_normal = np.array(xyz_normal)
+        self.xyz_c = _as_numpy(np.array(xyz_c))
+        self.xyz_normal = _as_numpy(np.array(xyz_normal))
         self.shape = shape
         self.analysis_specific_options = analysis_specific_options
 

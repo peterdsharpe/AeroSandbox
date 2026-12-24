@@ -208,7 +208,7 @@ For reference: read the parts that you use.
 
 - New results: the wave drag `D_wave` (part of `D_profile`), and `analysis_confidence`, NeuralFoil's lowest confidence in any airfoil.
 - At high Mach numbers, in sideslip or with roll or yaw rates, the drag of a swept wing no longer depends on the side of the wind.
-- Pointed wing tips work, forces are 0 at zero airspeed (coefficients stay undefined), and gradients are finite with flow normal to a wing. All were NaN.
+- Pointed wing tips work, forces are 0 at zero airspeed (coefficients stay undefined), and gradients are finite with flow normal to a wing. All were NaN. A negative airspeed or chord still gives NaN, so that an optimizer backs off.
 - Draw C-wings and box wings as separate wings; as one `Wing`, they get 20% to 35% too much lift. For vertical pods, use only the drag.
 
 #### Vortex lattice and lifting lines

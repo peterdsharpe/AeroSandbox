@@ -1521,3 +1521,44 @@ def test_wing_given_from_tip_to_tip():
     ]
     for key in ("CL", "CD", "Cm"):
         assert full[key] == pytest.approx(half[key], rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "Analysis", [asb.AeroBuildup, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+def test_negative_airspeed_or_chord_gives_nan(Analysis):
+    """
+    These inputs make no sense, so an optimizer must not get forces for them. Otherwise, trajectories without a lower
+    bound on the speed ended with an airplane that flies backwards.
+    """
+    opti = asb.Opti()
+    velocity = opti.variable(init_guess=20, scale=1)
+    tip_chord = opti.variable(init_guess=0.5, scale=1)
+
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0, 4, 0], chord=tip_chord, airfoil=airfoil),
+        ],
+    )
+    is_implicit = Analysis is asb.NonlinearLiftingLine
+    aero = Analysis(
+        asb.Airplane(wings=[wing]),
+        asb.OperatingPoint(velocity=velocity, alpha=3),
+        **(dict(spanwise_resolution=2, opti=opti) if is_implicit else {}),
+    ).run()
+    opti.minimize(aero["L"])  # Without this, `opti.x` leaves out the variables
+    get_lift = cas.Function("get_lift", [opti.x], [aero["L"]])
+    x0 = opti.debug.value(opti.x, opti.initial())
+
+    def lift(velocity, tip_chord):
+        return float(get_lift(np.concatenate([[velocity, tip_chord], x0[2:]])))
+
+    assert lift(20, 0.5) > 100
+    assert np.isnan(lift(-20, 0.5))
+    assert np.isnan(lift(20, -0.1))
+    if not is_implicit:
+        assert lift(0, 0.5) == pytest.approx(0, abs=1e-9)
+        assert lift(20, 0) > 100

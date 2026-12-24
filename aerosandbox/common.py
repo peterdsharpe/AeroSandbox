@@ -6,6 +6,7 @@ objects inherit from, including `AeroSandboxObject`, `ExplicitAnalysis`, and
 these objects.
 """
 
+import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
@@ -36,6 +37,18 @@ class _FloatResult(np.float64):
             stacklevel=2,
         )
         return np.array([float(self)])[index]
+
+
+def _as_numpy(x: Any) -> Any:
+    """
+    Convert numbers of CasADi (a `cas.DM`), such as the output of a `cas.Function`, to a float or a NumPy array.
+
+    Anything else stays as it is. With CasADi 3.8, NumPy's functions convert a `cas.DM` to an array with one column, which
+    does not combine with 1D arrays. So objects should not store one.
+    """
+    if not isinstance(x, cas.DM):
+        return x
+    return float(x) if x.is_scalar() else np.squeeze(x.full())
 
 
 def _float_results(results: dict[str, Any]) -> dict[str, Any]:
