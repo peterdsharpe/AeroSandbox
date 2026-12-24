@@ -2,7 +2,7 @@
 title: "The Dynamics Stack"
 ---
 
-The previous chapter (@sec-optimal-control) taught trajectory optimization on toy systems, where writing out the equations of motion by hand took three lines. Real vehicles are messier: they fly in 3D, they have attitude and angular rates, and their forces arrive in a confusing mix of axis systems. This chapter introduces the AeroSandbox **dynamics stack** — a family of `Dynamics` classes that write the equations of motion for you, let you attach forces in whatever axis frame is most natural, and plug directly into `Opti` as differentiable constraints. You'll learn to pick the right class for your problem's fidelity level, then apply the stack to two showcase problems: a minimum-time quadcopter flip, and a maximum-range engine-out glide of a Cessna 152 with a real aerodynamics model in the loop. At the end, we show that the same classes work *without* an optimizer, as plain equation-of-motion calculators for `scipy` integration and flight-data visualization.
+The previous chapter (@sec-optimal-control) taught trajectory optimization on toy systems, where writing out the equations of motion by hand took three lines. Real vehicles are messier: they fly in 3D, they have attitude and angular rates, and their forces arrive in a confusing mix of axis systems. This chapter introduces the AeroSandbox **dynamics stack** — a family of `Dynamics` classes that write the equations of motion for you, let you attach forces in whatever axis frame is most natural, and plug directly into `Opti` as differentiable constraints. You'll learn to pick the right class for your problem's fidelity level, then apply the stack to two showcase problems: a minimum-time quadcopter flip, and a maximum-range engine-out glide of a Cessna 152 with a real aerodynamics model in the loop. At the end, we show that the same classes work *without* an optimizer, as plain equation-of-motion calculators for `scipy` integration and flight-data visualization. In between, two tools need no trajectory at all: `asb.Trim` finds steady flight, and `asb.get_modes` tells you how the airplane moves when something disturbs it.
 
 ## Why a dynamics engine? {#sec-dynamics-stack}
 
@@ -108,7 +108,7 @@ opti.subject_to(
 opti.minimize(-dyn.mass_props.mass[-1])
 
 sol = opti.solve(verbose=False)
-dyn = sol(dyn)  # substitutes optimized values into the Dynamics object, in-place
+dyn = sol(dyn)  # a copy of the Dynamics object, with the optimized values
 
 fuel_engine = mass_initial - dyn.mass_props.mass[-1]
 print(f"Fuel burned (dynamics engine, N={N}): {fuel_engine / 1e3:.1f} metric tons")
@@ -119,7 +119,7 @@ The workflow, which every problem in this chapter repeats, is:
 1. **Instantiate** a `Dynamics` class, passing `Opti` variables (or plain numbers) as the state variables.
 2. **Add forces** with `dyn.add_force()` (and moments with `dyn.add_moment()`, for rigid-body classes), in whatever axis system each force is naturally expressed in. `dyn.add_gravity_force()` is a shorthand for the most common one.
 3. **`dyn.constrain_derivatives(opti, time)`** — this computes the state derivatives from the accumulated forces and constrains the discretized trajectory to obey them, exactly like the `opti.constrain_derivative()` calls of @sec-optimal-control, just applied to every state variable at once.
-4. Add boundary conditions and an objective, solve, and call **`sol(dyn)`** to push the solved values back into the object for post-processing.
+4. Add boundary conditions and an objective, solve, and call **`sol(dyn)`** to get a copy of the object with the solved values, for post-processing.
 
 ```{python}
 #| echo: false
@@ -137,7 +137,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-The optimal strategy is the classic one: burn hard early (while you're heavy and every second spent hovering costs fuel), then cut the engine and coast to apogee.
+The optimal strategy is the classic one: burn hard early (every second spent thrusting against gravity costs fuel), then cut the engine and coast to 100 km. Nothing limits the thrust here, so the burn is as short as the grid allows.
 
 ### Same physics, different answers?
 
@@ -211,6 +211,8 @@ table
 ```
 
 Reading the names: `DynamicsPointMass2DSpeedGamma` is a **point mass**, in **2D**, with velocity parameterized as **speed and flight-path angle** ($V$, $\gamma$) rather than Cartesian components. The "Controls" column lists both true control inputs (forces $F$, moments $M$) and *indirect* controls like `alpha` — quantities that aren't states (they have no time derivative in the model) but that you'll typically make decision variables so the optimizer can steer with them.
+
+One unit rule covers all classes: `alpha` and `beta` are in degrees, as everywhere in AeroSandbox; all other angles (`gamma`, `track`, `bank`, and the Euler angles) and the angular rates are in radians.
 
 The `mass_props` argument accepts an `asb.MassProperties` object (mass, CG location, and — for the rigid-body classes — the full inertia tensor; see @sec-geometry-mass). Point-mass classes only use the mass; rigid-body classes use everything.
 
@@ -300,7 +302,7 @@ Finally, every `Dynamics` instance exposes **`dyn.op_point`**: an `asb.Operating
 Which class should you use? Match the *timescales*:
 
 * **Maneuver problems** (seconds): if the vehicle's rotational dynamics matter — a quadcopter flip, a fighter pull-up, spin recovery — use a **rigid-body** class. You get attitude ($\phi, \theta, \psi$) and angular rates ($p, q, r$) as states, driven by moments through the full inertia tensor.
-* **Mission and performance problems** (minutes to hours): an airplane's short-period and lateral modes settle in seconds, far faster than the energy management you care about. A **point-mass** class discards them: angular rates are assumed zero, and attitude becomes a *control* you prescribe (via `alpha`, `bank`) rather than a state you integrate. For longitudinal problems, `DynamicsPointMass2DSpeedGamma` — states $x_e, z_e, V, \gamma$ — is the workhorse; its 3D sibling `DynamicsPointMass3DSpeedGammaTrack` adds a heading ("track") state and a bank-angle control for problems like engine-out turnbacks.
+* **Mission and performance problems** (minutes to hours): an airplane's short-period, roll, and Dutch roll modes settle in seconds, far faster than the energy management you care about (@sec-dynamics-stack-trim computes them for a Cessna 152). A **point-mass** class discards them: angular rates are assumed zero, and attitude becomes a *control* you prescribe (via `alpha`, `bank`) rather than a state you integrate. For longitudinal problems, `DynamicsPointMass2DSpeedGamma` — states $x_e, z_e, V, \gamma$ — is the workhorse; its 3D sibling `DynamicsPointMass3DSpeedGammaTrack` adds a heading ("track") state and a bank-angle control for problems like engine-out turnbacks.
 
 This is the same physical judgment as choosing between an Euler code and a panel method in aerodynamics: not "which model is best," but "which model is the cheapest one that resolves the physics my decision depends on."
 
@@ -308,7 +310,7 @@ This is the same physical judgment as choosing between an Euler code and a panel
 
 **The takeaway: with a rigid-body dynamics class, a genuinely aggressive optimal-control problem — a full 360° flip — is about 40 lines of code.**
 
-Consider an idealized 2D quadcopter: a 0.1 kg bar, 0.1 m wide, with one rotor at each end. Each rotor produces 0 to 1 N of thrust along the body $-z_b$ axis (i.e., "up" when the vehicle is level), so the vehicle has a thrust-to-weight ratio of about 2. Equal thrusts accelerate it; *differential* thrust creates a pitching moment about the center — that's the only way it can rotate.
+Consider an idealized 2D quadcopter: 0.1 kg, 0.1 m wide, with one rotor at each end. Each rotor produces 0 to 1 N of thrust along the body $-z_b$ axis (i.e., "up" when the vehicle is level), so the vehicle has a thrust-to-weight ratio of about 2. Equal thrusts accelerate it; *differential* thrust creates a pitching moment about the center — that's the only way it can rotate.
 
 First, a drawing helper so we can see what the vehicle is doing (matplotlib patches; nothing AeroSandbox-specific — feel free to skip):
 
@@ -456,10 +458,15 @@ dyn = asb.DynamicsRigidBody2DBody(
     q=opti.variable(init_guess=0, n_vars=N),
 )
 
-dyn.add_force(Fz=-(left_thrust + right_thrust), axes="body")
-dyn.add_moment(My=(right_thrust - left_thrust) * 0.1 / 2)
-dyn.add_gravity_force()
 
+
+def add_forces(dyn, left_thrust, right_thrust):  # a function, so that we can reuse it below
+    dyn.add_force(Fz=-(left_thrust + right_thrust), axes="body")
+    dyn.add_moment(My=(right_thrust - left_thrust) * 0.1 / 2)
+    dyn.add_gravity_force()
+
+
+add_forces(dyn, left_thrust, right_thrust)
 dyn.constrain_derivatives(opti, time)
 
 opti.subject_to(  # start: at rest at the origin
@@ -479,13 +486,13 @@ flip_time = sol(time_final)
 print(f"Minimum-time flip completed in {flip_time:.3f} sec.")
 ```
 
-Note the initial guess for `theta`: `np.linspace(0, -2 * np.pi, N)` sketches "rotate once, nose-forward" for the optimizer. Free-final-time flip problems are nonconvex — guess `+2π` instead and you'll converge to an equally-valid *backflip*. Providing a rough storyboard of the maneuver as the initial guess is standard practice (see @sec-optimal-control).
+Note the initial guess for `theta`: `np.linspace(0, -2 * np.pi, N)` sketches "rotate once, nose-forward" for the optimizer. Free-final-time problems are nonconvex, so providing a rough storyboard of the maneuver as the initial guess is standard practice (see @sec-optimal-control). The *direction* of the flip, though, comes from the end condition: `theta[-1] == np.radians(-360)` demands a forward flip, whatever the guess. For a backflip, change both to +360°. It takes longer, because the quadcopter must first lean toward the target, against the direction of the flip.
 
 ```{python}
 #| echo: false
 #| label: fig-12-quad-flip
 #| fig-cap: "The minimum-time flip. The quadcopter leaps up and to the right, commits to the rotation, completes most of the flip near the top of its hop, and catches itself at the far boundary condition."
-#| fig-alt: "Trajectory of the quadcopter performing a forward flip: snapshots show it rising from the origin, rotating nose-down through inverted flight at the top of an arc about half a meter up, then descending and leveling out at one meter downrange. Rotor colors alternate between near-zero and maximum thrust."
+#| fig-alt: "Trajectory of the quadcopter performing a forward flip: snapshots show it rising from the origin, rotating nose-down through inverted flight at the top of an arc about a third of a meter up, then descending and leveling out at one meter downrange. Rotor colors alternate between near-zero and maximum thrust."
 import _common
 
 fig, ax = draw_quad_trajectory(
@@ -498,8 +505,8 @@ plt.show()
 ```{python}
 #| echo: false
 #| label: fig-12-quad-thrust
-#| fig-cap: "Rotor thrust histories for the flip. The solution is essentially bang-bang: each rotor slams between its bounds, and the two commands mirror each other to torque the vehicle into, and then out of, the rotation."
-#| fig-alt: "Two-panel plot of left and right rotor thrust versus time. Both traces switch sharply between 0 and 1 Newton several times during the maneuver, with the left and right commands roughly mirroring each other."
+#| fig-cap: "Rotor thrust histories for the flip. The solution is essentially bang-bang: each rotor slams between its bounds, and the right rotor's history is the left one's, played backwards: one half of the maneuver torques the vehicle into the rotation, the other half out of it."
+#| fig-alt: "Two-panel plot of left and right rotor thrust versus time. Both traces switch sharply between 0 and 1 Newton several times during the maneuver, and the right trace is roughly the left one reversed in time."
 import _common
 
 fig, ax = plt.subplots(2, 1, figsize=(7, 4.5), sharex=True)
@@ -517,6 +524,23 @@ plt.show()
 ```
 
 Nobody told the optimizer to use bang-bang control — it *discovered* that saturating the actuators is time-optimal, which is exactly what optimal-control theory predicts for this class of problem. This entire study is roughly 40 lines of model code, and it solves in seconds.
+
+### Does it really fly? {#sec-dynamics-stack-simulate}
+
+An optimized trajectory obeys the equations of motion only approximately: from each grid point to the next, by the rule of the integrator (here, trapezoidal). An optimizer is good at finding errors to exploit, so it pays to check. `dyn.simulate()` flies the optimized controls through an accurate, adaptive ODE solver, from the same initial state. It needs the forces as a function, because they depend on the state, which is why we wrote `add_forces()` above:
+
+```{python}
+flown = dyn.simulate(
+    time=sol(time),
+    add_forces=add_forces,
+    controls={"left_thrust": sol(left_thrust), "right_thrust": sol(right_thrust)},
+)
+miss_distance = np.sqrt((flown.x_e[-1] - dyn.x_e[-1]) ** 2 + (flown.z_e[-1] - dyn.z_e[-1]) ** 2)
+miss_angle = np.degrees(flown.theta[-1] - dyn.theta[-1])
+print(f"Error at the end: {miss_distance * 1e3:.1f} mm in position, {miss_angle:+.2f} deg in pitch")
+```
+
+After a full flip, the simulated quadcopter ends millimeters from its target, so 80 points are enough here. If the two disagree by more than you can accept, use more points. (For smooth trajectories, `method="hermite_simpson"` in `constrain_derivatives()` is far more accurate for the same number of points, which must be odd. Do not use it for a bang-bang control like this one: across the jumps, it is less accurate.) Nothing steers the simulated vehicle back to its path, so an unstable vehicle drifts away from it on a long flight, even if the optimized trajectory is good.
 
 ## Case study 2: engine-out glide of a Cessna 152 {#sec-dynamics-stack-cessna}
 
@@ -572,12 +596,14 @@ airplane = asb.Airplane(
                     chord=ft(3, 8),
                     airfoil=asb.Airfoil("naca0012"),
                     twist=-2,
+                    control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.6)],
                 ),
                 asb.WingXSec(
                     xyz_le=[ft(1), ft(10) / 2, 0],
                     chord=ft(2, 4 + 3 / 8),
                     airfoil=asb.Airfoil("naca0012"),
                     twist=-2,
+                    control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.6)],
                 ),
             ],
             symmetric=True,
@@ -654,8 +680,8 @@ print(f"Predicted best glide ratio: {LD_max:.1f}, at alpha = {alpha_LD_max:.1f} 
 ```{python}
 #| echo: false
 #| label: fig-12-cessna-polars
-#| fig-cap: "AeroBuildup polars for the Cessna 152 model at 107 knots. Lift is linear until stall onset; drag grows quadratically away from its minimum; and their ratio peaks at the best-glide angle of attack (marked)."
-#| fig-alt: "Three vertically stacked plots versus angle of attack from -15 to 15 degrees: lift coefficient rising roughly linearly through about 1.5, drag coefficient in a bucket shape with minimum near zero alpha, and lift-to-drag ratio peaking near 5 degrees alpha with the maximum marked by a dot and label."
+#| fig-cap: "AeroBuildup polars for the Cessna 152 model at 107 knots. Lift is nearly linear over this range; drag grows roughly quadratically away from its minimum; and their ratio peaks at the best-glide angle of attack (marked)."
+#| fig-alt: "Three vertically stacked plots versus angle of attack from -15 to 15 degrees: lift coefficient rising roughly linearly through about 1.5, drag coefficient in a bucket shape with minimum near zero alpha, and lift-to-drag ratio peaking between 4 and 5 degrees alpha with the maximum marked by a dot and label."
 import _common
 
 fig, ax = plt.subplots(3, 1, figsize=(7, 7), sharex=True)
@@ -668,7 +694,7 @@ ax[2].plot(alpha_sweep, LD, color=_common.SERIES[0])
 ax[2].plot(alpha_LD_max, LD_max, "o", color=_common.SERIES[3], markersize=6)
 ax[2].annotate(
     f"best glide: $L/D$ = {LD_max:.1f}\nat α = {alpha_LD_max:.1f}°",
-    xy=(alpha_LD_max, LD_max), xytext=(alpha_LD_max + 2, LD_max - 5),
+    xy=(alpha_LD_max, LD_max), xytext=(alpha_LD_max + 1, LD_max - 18),
     color=_common.SERIES[3], fontsize=9, fontweight="bold",
 )
 ax[2].set_ylabel("$C_L / C_D$ [-]")
@@ -681,7 +707,7 @@ plt.show()
 ::: {.callout-warning}
 ## Trust, but calibrate
 
-AeroBuildup predicts a best glide ratio of `{python} f"{LD_max:.1f}"`; the FAA quotes roughly **9:1** for a real, engine-out Cessna 152. The model isn't broken — our *inputs* are idealized. A stopped, non-feathering propeller is a large drag brake; we omitted the landing gear, wing struts, cooling-air momentum losses, antennas, rivets, and control-surface gaps. Per Hoerner's *Fluid-Dynamic Drag*, such "everything else" items can roughly double a light aircraft's profile drag. The lesson generalizes: a clean-geometry aero model gives you the clean-geometry answer, and closing the gap to flight data is a drag-accounting exercise, not a solver problem. For this study the *shape* of the optimal trajectory is unaffected; just mentally halve the range numbers.
+AeroBuildup predicts a best glide ratio of `{python} f"{LD_max:.1f}"`; [the FAA quotes](https://www.faasafety.gov/gslac/ALC/course_content.aspx?cID=629&sID=1186&preview=true) about **9:1** for a typical trainer. The model isn't broken — our *inputs* are idealized. A stopped, non-feathering propeller is a large drag brake; we omitted the landing gear, wing struts, cooling-air momentum losses, antennas, rivets, and control-surface gaps. These are not small corrections: the best $L/D$ falls only with the square root of the zero-lift drag, so losing half of it takes about four times the zero-lift drag. The lesson generalizes: a clean-geometry aero model gives you the clean-geometry answer, and closing the gap to flight data is a drag-accounting exercise, not a solver problem. For this study the *shape* of the optimal trajectory stays much the same; just mentally halve the range numbers.
 :::
 
 ### The trajectory problem
@@ -698,11 +724,12 @@ N = 50
 time = np.cosspace(0, opti.variable(init_guess=180, log_transform=True), N)
 time_guess = np.linspace(0, 180, N)
 
-### Mass properties (a 152 near max gross, solo pilot)
+### Mass properties (a 152 with a solo pilot and full tanks; the maximum is 1,670 lbm)
 mass_props = asb.mass_properties_from_radius_of_gyration(
-    mass=1151.8 * u.lbm,
-    radius_of_gyration_x=2, radius_of_gyration_y=3, radius_of_gyration_z=3,  # m
-)
+    mass=1400 * u.lbm,
+    x_cg=0.45, z_cg=-0.6,  # m; assumed. The point-mass model ignores the CG and the inertia,
+    radius_of_gyration_x=1.3, radius_of_gyration_y=1.4, radius_of_gyration_z=1.7,  # m; estimated
+)  # but we use both below
 
 ### Initial state
 init_state = {
@@ -751,7 +778,7 @@ print(f"Maximum glide range: {glide_range / 1e3:.1f} km, reached in {glide_time 
 #| echo: false
 #| label: fig-12-glide-profile
 #| fig-cap: "The maximum-range glide, colored by true airspeed. The airplane first zoom-climbs — trading its excess cruise speed for altitude — then settles onto a steady best-glide descent, and finally flares in the last seconds to squeeze out the remaining kinetic energy. Note the extreme aspect-ratio distortion: the descent is actually a shallow ~3° slope."
-#| fig-alt: "Plot of altitude in meters versus downrange distance in kilometers. The path starts at 1000 meters, rises slightly to about 1100 meters over the first kilometer while the line color (indicating airspeed) lightens from dark blue (fast) to light blue (slow), then descends nearly linearly to zero altitude at about 21 kilometers downrange."
+#| fig-alt: "Plot of altitude in meters versus downrange distance in kilometers. The path starts at 1000 meters, rises by less than 100 meters within the first kilometer while the line color (indicating airspeed) lightens from dark blue (fast) to light blue (slow), then descends nearly linearly to zero altitude at about 22 kilometers downrange."
 import _common
 from matplotlib.collections import LineCollection
 
@@ -770,7 +797,7 @@ i_apogee = np.argmax(dyn.altitude)
 ax.annotate(
     "zoom climb:\ntrade speed for height",
     xy=(dyn.x_e[i_apogee] / 1e3, dyn.altitude[i_apogee]),
-    xytext=(2.2, 900), fontsize=9, color=_common.TEXT_SECONDARY,
+    xytext=(2.2, 1110), fontsize=9, color=_common.TEXT_SECONDARY,
     arrowprops=dict(arrowstyle="->", color=_common.TEXT_SECONDARY),
 )
 ax.annotate(
@@ -791,8 +818,8 @@ plt.show()
 ```{python}
 #| echo: false
 #| label: fig-12-glide-states
-#| fig-cap: "State and control histories for the optimal glide. Speed bleeds from 55 m/s cruise down to best-glide speed and holds (with a lightly-damped phugoid-like transient at the start); angle of attack sits on the best-L/D value for nearly the entire descent, then ramps to its limit in the final flare; the flight-path angle shows the initial zoom climb, the long shallow descent, and the flare."
-#| fig-alt: "Three vertically stacked time-history plots over about 10 minutes: true airspeed dropping quickly from 55 to the mid-30s of meters per second with a brief oscillation, then decreasing very slowly before dropping at the end; angle of attack oscillating briefly then holding at about 3 degrees before ramping to 15 degrees in the final seconds; flight path angle spiking positive at the start, holding near -3 degrees, then rising toward zero at touchdown."
+#| fig-cap: "State and control histories for the optimal glide. Speed bleeds from 55 m/s cruise down to best-glide speed and holds (with a transient at the start); angle of attack sits on the best-L/D value for nearly the entire descent, then ramps to its limit in the final flare; the flight-path angle shows the initial zoom climb, the long shallow descent, and the flare."
+#| fig-alt: "Three vertically stacked time-history plots over about 10 minutes: true airspeed dropping quickly from 55 to just below 40 meters per second with a brief oscillation, then decreasing very slowly before dropping at the end; angle of attack oscillating briefly then holding at about 4 degrees before ramping to 15 degrees in the final seconds; flight path angle spiking positive at the start, holding near -3 degrees, then rising to about zero in the flare and dropping at the last points."
 import _common
 
 t_sol = sol(time)
@@ -825,14 +852,16 @@ The solution reads like a flight-training syllabus:
 2. **Hold best glide.** For the long middle portion, the commanded angle of attack (median `{python} f"{alpha_mid:.1f}"`°) sits essentially on the best-$L/D$ value of `{python} f"{alpha_LD_max:.1f}"`° from our polar sweep — the dashed line in the middle panel above — at a steady `{python} f"{speed_mid:.0f}"` m/s. The slow decay in *true* airspeed during the descent isn't the pilot slowing down; it's the air getting denser on the way down at nearly-constant *indicated* airspeed.
 3. **Flare at the end.** In the last seconds, the optimizer pulls to the α limit, spending the remaining kinetic energy to stretch the glide a final few hundred meters. (A real pilot should keep an energy reserve for obstacles — the optimizer, told that the world ends at touchdown, does not.)
 
-An energy audit confirms the physics. The airplane starts with an *energy height* (altitude plus kinetic energy expressed as height, $h + V^2/2g$) of `{python} f"{1000 + (107 * u.knot)**2 / (2 * 9.81):.0f}"` m; multiplying by the best glide ratio of `{python} f"{LD_max:.1f}"` bounds the achievable range at `{python} f"{(1000 + (107 * u.knot)**2 / (2 * 9.81)) * LD_max / 1e3:.1f}"` km. The optimized trajectory achieves `{python} f"{glide_range / 1e3:.1f}"` km — `{python} f"{glide_range / ((1000 + (107 * u.knot)**2 / (2 * 9.81)) * LD_max):.0%}"` of that ideal, with the shortfall being drag paid during off-best-glide segments (the zoom climb and flare).
+An energy audit confirms the physics. The airplane starts with an *energy height* (altitude plus kinetic energy expressed as height, $h + V^2/2g$) of `{python} f"{1000 + (107 * u.knot)**2 / (2 * 9.81):.0f}"` m; multiplying by the best glide ratio of `{python} f"{LD_max:.1f}"` bounds the achievable range at `{python} f"{(1000 + (107 * u.knot)**2 / (2 * 9.81)) * LD_max / 1e3:.1f}"` km. The optimized trajectory achieves `{python} f"{glide_range / 1e3:.1f}"` km — `{python} f"{glide_range / ((1000 + (107 * u.knot)**2 / (2 * 9.81)) * LD_max):.0%}"` of that ideal, with the shortfall being drag paid away from the best angle of attack (in the zoom climb and flare), kinetic energy left at touchdown, and an $L/D$ that is slightly lower at glide speed than at the cruise speed of our polar sweep.
 
-For a qualitative look at the whole trajectory, every `Dynamics` instance has a `draw()` method that renders the vehicle along its path in 3D (using PyVista), complete with an altitude drape and ground plane:
+One feature of these plots is *not* physics: the wobble after the zoom climb. The time steps there are several seconds long, so the solution rings. With 150 points instead of 50, the zoom climb is a single smooth hump, somewhat lower, while the range hardly changes. If you care about the transient, refine the grid (@sec-optimal-control-convergence).
+
+For a qualitative look at the whole trajectory, every `Dynamics` instance has a `draw()` method that renders the vehicle along its path in 3D (using PyVista), complete with a drape that shows its altitude:
 
 ```{python}
 #| label: fig-12-glide-3d
-#| fig-cap: "The glide trajectory rendered by `dyn.draw()`, viewed side-on: the airplane model is drawn at intervals along the path (auto-scaled for visibility), with a gray drape below it indicating height above the ground. The nose-high flare at far right is clearly visible."
-#| fig-alt: "Side-view 3D rendering of the Cessna glide: seven airplane models spaced along a long, shallow descending flight path, each slightly nose-up, with a translucent gray surface connecting the path down to the ground."
+#| fig-cap: "The glide trajectory rendered by `dyn.draw()`, viewed side-on: the airplane model is drawn at intervals along the path (auto-scaled for visibility), with a gray drape below it indicating height above the ground. For point-mass classes, `draw()` points the airplane along its flight path and leaves out the angle of attack."
+#| fig-alt: "Side-view 3D rendering of the Cessna glide: seven airplane models spaced along a long, shallow descending flight path, each aligned with the path, with a translucent gray surface connecting the path down to the ground."
 import pyvista as pv
 
 pv.OFF_SCREEN = True  # render headless (no interactive window) for this book
@@ -861,11 +890,66 @@ Image("glide_3d.png")
 
 The same modeling pattern — point-mass dynamics plus `AeroBuildup` forces — extends directly to 3D with `DynamicsPointMass3DSpeedGammaTrack`, which adds heading and bank: that's the setup for engine-out *turnback* studies ("the impossible turn"), terrain-following racing lines, and community-noise-optimal departure paths.
 
+## Steady flight: trim and natural modes {#sec-dynamics-stack-trim}
+
+**The takeaway: for steady flight you need no trajectory at all. `asb.Trim` finds the equilibrium, and `asb.get_modes` tells you what the airplane does when a gust knocks it out of that equilibrium.**
+
+The glide above treated the Cessna as a point: nobody asked whether the tail can hold the angle of attack. `asb.Trim` finds the angle of attack, the control deflections, and the thrust at which forces *and* moments balance. Name the control surfaces it may use, here the elevator on the horizontal stabilizer. It trims an array of speeds in one call:
+
+```{python}
+trim = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=np.linspace(25, 55, 7)),  # m/s
+    mass_props=mass_props,  # the moments are taken about its center of gravity
+    controls=["Elevator"],
+)
+
+print("  V [m/s]  alpha [deg]  elevator [deg]  thrust [N]  static margin")
+for row in zip(
+    trim.op_point.velocity, trim.op_point.alpha, trim.deflections["Elevator"],
+    trim.thrust, trim.static_margin,
+):
+    print("{:9.0f} {:12.1f} {:15.1f} {:11.0f} {:14.0%}".format(*row))
+```
+
+Read the table as a pilot would: flying slower takes a higher angle of attack, and more up-elevator (a negative deflection) to hold it. The thrust, which equals the drag in level flight, has a minimum in between: that is the speed of the best $L/D$, where the glide above settled. The static margin is positive throughout, so the airplane is stable in pitch, for our assumed center of gravity. It grows at low speed mostly because the wing sits above the center of gravity: at a higher angle of attack, the lift tilts forward relative to the airplane, and a forward force above the center of gravity pushes the nose down.
+
+* **Turns and climbs:** `bank_angle=` and `flight_path_angle=` (both in degrees) give steady turns, climbs, and glides.
+* **More controls, more equations:** one control balances pitch, which is enough for a symmetric airplane in straight flight. Two (e.g., elevator and aileron) also balance roll and yaw, with a sideslip angle that `Trim` finds. Three also remove the side force.
+* **Inside an optimization:** pass `opti=opti`, and `Trim` adds its unknowns and equations to your problem. For example, with the speed and the flight-path angle as variables, `opti.subject_to(trim.thrust == 0)` and `opti.maximize(flight_path_angle)` give the best glide of the *trimmed* airplane.
+
+`Trim` assumes that the thrust acts along the flight path, through the center of gravity. If even one of the speeds has no trim, for example below the stall speed, the call raises an error that names the first such speed. With two controls, a small side force can remain. With three, the sideslip angle can become large, or jump between similar speeds; then use two.
+
+### What happens after a gust? {#sec-dynamics-stack-modes}
+
+Disturb a trimmed airplane slightly, and its motion is a sum of five **natural modes**. `asb.get_modes` computes them from the stability derivatives (@sec-aircraft-aero-stability) and the mass properties. Trim first: a mode is a small motion *about steady flight*.
+
+```{python}
+cruise = asb.Trim(
+    airplane=airplane, op_point=asb.OperatingPoint(velocity=50),
+    mass_props=mass_props, controls=["Elevator"],
+)
+aero = asb.AeroBuildup(cruise.airplane, cruise.op_point).run_with_stability_derivatives()
+modes = asb.get_modes(cruise.airplane, cruise.op_point, mass_props, aero)
+
+for name, mode in modes.items():
+    sigma, omega = mode["eigenvalue_real"], mode["eigenvalue_imag"]
+    period = f"period {2 * np.pi / omega:4.1f} s" if omega > 0 else "no oscillation"
+    print(
+        f"{name:>15}: {period:>14}, {'halves' if sigma < 0 else 'doubles'} in "
+        f"{np.log(2) / abs(sigma):6.2f} s, damping ratio {mode['damping_ratio']:+.2f}"
+    )
+```
+
+The **short period** (pitching), the **roll subsidence**, and the **Dutch roll** (yawing and rolling, back and forth) are over within seconds, which is why a point-mass class may leave them out on a mission of minutes. The **phugoid**, a weakly damped exchange of speed and height, and the **spiral**, a slow roll into a turn, take tens of seconds at this speed (near the stall, the spiral is several times faster), and pilots correct them without thinking, even if the spiral slowly grows.
+
+The modes are linear, for small disturbances from level flight. They are only as good as the inertia and the derivatives. Our inertia is an estimate, and `AeroBuildup` leaves out the influence of the fuselage on the wing, which helps a high-wing airplane to roll upright. It also predicts too little yaw stability for airplanes with a fuselage: roughly 40% to 70% too little, for four airplanes that were checked. The period of the real Dutch roll is then shorter than the computed one. So trust the Dutch roll, and above all the spiral, less than the other three. For control design, `asb.get_linearized_dynamics` takes the same arguments and returns the system matrices behind the modes, `"A_longitudinal"` for the states $[u, w, q, \theta]$ and `"A_lateral"` for $[v, p, r, \phi]$. For a complete script, see @sec-example-trim-and-modes; to set the static margin, see @sec-example-static-margin.
+
 ## Dynamics without an optimizer {#sec-dynamics-stack-scipy}
 
 **The takeaway: the `Dynamics` classes are equation-of-motion calculators first and `Opti` citizens second — you can drive them with any ODE integrator, or with no integrator at all.**
 
-Everything above embedded the dynamics in an optimization problem. But sometimes you just want to *simulate*: no decisions, no objective, possibly stiff dynamics where an adaptive off-the-shelf integrator shines. Three methods make any `Dynamics` class a drop-in right-hand side for `scipy.integrate.solve_ivp`:
+Everything above embedded the dynamics in an optimization problem. But sometimes you just want to *simulate*: no decisions, no objective, possibly stiff dynamics where an adaptive off-the-shelf integrator shines. (To fly the controls of a trajectory that you already have, use `dyn.simulate()` from @sec-dynamics-stack-simulate.) Three methods make any `Dynamics` class a drop-in right-hand side for `scipy.integrate.solve_ivp`:
 
 * `dyn.state_derivatives()` — returns $d(\text{state})/dt$ as a dict, given the instance's current state and accumulated forces;
 * `dyn.pack_state()` / `dyn.unpack_state()` — convert between that dict representation and the flat arrays `scipy` expects.
@@ -916,7 +1000,7 @@ def equations_of_motion(t, y):
     return dyn.unpack_state(dyn.state_derivatives())
 
 
-t_eval = np.cosspace(0, 6 * 3600, 300)  # six hours
+t_eval = np.cosspace(0, 5 * 3600, 300)  # five hours
 res = integrate.solve_ivp(
     fun=equations_of_motion,
     t_span=(t_eval.min(), t_eval.max()),
@@ -928,15 +1012,15 @@ res = integrate.solve_ivp(
 # Post-process by loading the result back into a (vectorized) Dynamics instance:
 dyn = dyn_template.get_new_instance_with_state(dyn_template.pack_state(res.y))
 balloon_radius = (balloon_volume(dyn.op_point.atmosphere) * 3 / (4 * np.pi)) ** (1 / 3)
-print(f"Altitude after 6 hours: {dyn.altitude[-1] / 1e3:.0f} km")
+print(f"Altitude after 5 hours: {dyn.altitude[-1] / 1e3:.0f} km")
 print(f"Balloon radius up there: {balloon_radius[-1]:.1f} m")
 ```
 
 ```{python}
 #| echo: false
 #| label: fig-12-balloon
-#| fig-cap: "The balloon ascends at an ever-increasing rate — because in this model it expands without limit as ambient pressure falls, so its buoyant volume grows while drag-per-volume shrinks. The lower panel shows the physically absurd consequence and the real answer: long before reaching these radii, the rubber pops."
-#| fig-alt: "Two stacked plots. Top: balloon altitude in kilometers versus time in hours, rising slowly at first then accelerating past 90 kilometers by six hours. Bottom: balloon radius in meters on a log scale versus altitude, growing from about 0.1 meters at sea level to several meters at high altitude."
+#| fig-cap: "The balloon ascends at an ever-increasing rate — because in this model it expands without limit as ambient pressure falls. Its buoyancy stays constant (it always displaces the same mass of air), while its drag at a given speed falls: the air thins out faster than the frontal area grows. The lower panel shows the physically absurd consequence and the real answer: long before reaching these radii, the rubber pops."
+#| fig-alt: "Two stacked plots. Top: balloon altitude in kilometers versus time in hours, rising slowly at first, then faster and faster, to almost 60 kilometers after five hours. Bottom: balloon radius in meters on a log scale versus altitude, growing from about 0.1 meters at sea level to about 2 meters."
 import _common
 
 fig, ax = plt.subplots(2, 1, figsize=(7, 5.5))
@@ -947,11 +1031,13 @@ ax[0].set_title("An (unrealistically) immortal party balloon")
 ax[1].semilogy(dyn.altitude / 1e3, balloon_radius, color=_common.SERIES[0])
 ax[1].set_xlabel("Altitude [km]")
 ax[1].set_ylabel("Balloon radius [m]")
+ax[1].set_yticks([0.2, 0.5, 1, 2], ["0.2", "0.5", "1", "2"])
+ax[1].minorticks_off()
 plt.tight_layout()
 plt.show()
 ```
 
-The simulation says the balloon rises *forever, ever faster* — until you look at the radius plot and see why: our infinitely-stretchy balloon has swollen to `{python} f"{balloon_radius[-1]:.1f}"` m across. In reality, of course, the rubber bursts within the first couple of kilometers of that curve. It's a good reminder that an integrator faithfully extrapolates your assumptions, not reality.
+The simulation says the balloon rises *forever, ever faster* — until you look at the radius plot and see why: our infinitely-stretchy balloon has swollen to `{python} f"{2 * balloon_radius[-1]:.1f}"` m across, from 10 inches. In reality, of course, the rubber bursts long before that. (Let it rise further, and the atmosphere model gives out too: it is valid up to 80 km, and warns you above that.) It's a good reminder that an integrator faithfully extrapolates your assumptions, not reality.
 
 One last trick in the same spirit: because a `Dynamics` instance is just a container of state arrays with aerospace semantics, you can build one from *measured* data instead of simulation — for instance, loading GPS-logger data from a real flight into a `DynamicsPointMass3DSpeedGammaTrack` (positions, speed, and track from the log; flight-path and bank angles reconstructed from finite differences) and then calling `dyn.draw()` for an instant 3D replay of the flight. The dynamics stack doesn't care where the numbers came from.
 
