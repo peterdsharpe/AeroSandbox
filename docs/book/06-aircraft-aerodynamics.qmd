@@ -629,7 +629,7 @@ for alpha_i in [5, 9, 13, 16]:
     print("{:5d} {:5.2f} {:12.2f} {:12.2f}".format(alpha_i, *CLs))
 ```
 
-The three agree at 5°. At 16°, the VLM's lift still climbs, while the other two are past their maximum. That maximum is as good as the airfoil data, so often 10 to 30% too high, and past it the results are rough: `run()` warns when the sections' lift does not converge, which also happens at transonic speeds. Inside an `Opti` problem it can't warn, so run it again with the numbers of the solution. It takes one operating point at a time.
+The three agree at 5°. At 16°, the VLM's lift still climbs, while the other two are past their maximum. That maximum is as good as the airfoil data, so often 10 to 30% too high, and past it the results are rough: `run()` warns when the sections' lift does not converge, which also happens at transonic speeds. Inside an `Opti` problem it can't warn, so run it again with the numbers of the solution. Don't let an optimizer search for the maximum lift: as one strip after another stalls, the lift goes up and down in small steps, and the optimizer gets lost in them. Take the highest value of a sweep like this one, or use `high_lift_wing()` (@sec-airfoil-high-lift). `LiftingLine` takes one operating point at a time.
 
 ### `asb.NonlinearLiftingLine`: the same equations, as constraints
 
