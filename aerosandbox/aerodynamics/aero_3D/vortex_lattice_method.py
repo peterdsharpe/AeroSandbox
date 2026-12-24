@@ -15,6 +15,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from itertools import pairwise
 from typing import Any, Callable
 import copy
 import warnings
@@ -135,7 +136,7 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             `op_point`. The surface is modeled as a plane of constant pressure, with the opposite
             image of that of the ground. This leaves out the waves, as holds in the limit of high
             speed. In two dimensions, a vortex of strength Gamma makes waves with an amplitude of
-            `2 * Gamma / velocity * exp(-9.81 * depth / velocity**2)`. Their upwash costs a foil at
+            `2 * Gamma / velocity * exp(-9.81 * depth / velocity**2)`. Their downwash costs a foil at
             most a fraction of `pi * 9.81 * chord / velocity**2` of its lift: 3% for a chord of 0.1 m
             at 10 m/s.
         include_profile_drag : bool
@@ -258,6 +259,33 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         if self.verbose:
             print("Meshing...")
 
+        ##### Check for steps in chord or twist that are drawn as a very short section
+        # There, vortices come much closer to collocation points than the size of the panels. For steps
+        # within these limits, lift and drag agree with those of AVL, which has no trouble with steps,
+        # within about 5%.
+        for wing in self.airplane.wings:
+            for i, (a, b) in enumerate(pairwise(wing.xsecs)):
+                shape = [
+                    np.linalg.norm(b.xyz_le[1:] - a.xyz_le[1:]),
+                    b.xyz_le[0] - a.xyz_le[0],
+                    b.xyz_le[0] + b.chord - a.xyz_le[0] - a.chord,
+                    b.chord * np.sind(b.twist) - a.chord * np.sind(a.twist),
+                ]
+                if np.is_casadi_type(shape, recursive=True):
+                    continue
+                span, shift_of_LE, shift_of_TE, change_by_twist = np.abs(shape)
+                if wing._section_has_span(i) and (
+                    max(shift_of_LE, shift_of_TE) > 5 * span
+                    or change_by_twist > 0.3 * span
+                ):
+                    warnings.warn(
+                        f"The chord or the twist of the wing '{wing.name}' changes within a very short span, so the\n"
+                        "results may be badly wrong, most of all the drag. If this is a step in the chord, put its two\n"
+                        "cross-sections at the same place along the span. If the twist changes, too, make the\n"
+                        "transition longer.",
+                        stacklevel=3,
+                    )
+
         ##### Make Panels
         front_left_vertices = []
         back_left_vertices = []
@@ -348,30 +376,6 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         collocation_points = (left_collocation_points + right_collocation_points) / 2
 
         spanwise_directions = right_collocation_points - left_collocation_points
-
-        ### Check for steps in chord or twist that are drawn as a very short section
-        # There, vortices come much closer to collocation points than the size of the panels. Within these
-        # limits, drag and lift agree with AVL within about 5%, which has no trouble with steps.
-        leading_edges, trailing_edges = [
-            right[panels, :] - left[panels, :]
-            for left, right, panels in [
-                (front_left_vertices, front_right_vertices, first_panels),
-                (back_left_vertices, back_right_vertices, last_panels),
-            ]
-        ]
-        if not np.is_casadi_type([leading_edges, trailing_edges], recursive=True):
-            spans = np.linalg.norm(leading_edges[:, 1:], axis=1)
-            sweeps = np.maximum(
-                np.abs(leading_edges[:, 0]), np.abs(trailing_edges[:, 0])
-            )
-            twists = np.linalg.norm((trailing_edges - leading_edges)[:, 1:], axis=1)
-            if np.any(sweeps > 5 * spans) or np.any(twists > 0.3 * spans):
-                warnings.warn(
-                    "The chord or the twist of a wing changes within a very short span, so the results may be badly "
-                    "wrong, most of all the drag.\nIf this is a step in the chord, put its two cross-sections at the "
-                    "same place along the span. If the twist changes, too, make the transition longer.",
-                    stacklevel=3,
-                )
 
         ### Compute the normal vectors
         # The flow is tangent to the camber line at the collocation point, at 3/4 of the panel's

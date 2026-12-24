@@ -785,6 +785,27 @@ def test_very_short_transitions_warn(width, airfoil):
         _run_wing_with_step(width, airfoil=airfoil)  # At the trailing edge alone
 
 
+@pytest.mark.parametrize("subdivisions", [1, 10])
+def test_bends_do_not_warn(subdivisions):
+    """At the root of a winglet, the airfoils of a wing with incidence turn within a very short span. This is harmless."""
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=xyz_le, chord=1, twist=2, airfoil=asb.Airfoil("naca4412")
+            )
+            for xyz_le in ([0, 0, 0], [0, 4, 0], [0, 4.14, 0.79])
+        ],
+    )
+    if subdivisions > 1:
+        wing = wing.subdivide_sections(subdivisions)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=4)
+        ).run()
+
+
 def test_short_transition_without_warning_matches_avl():
     """
     Just within the limits of the warning, from an AVL 3.40 run with a uniform lattice of 10 x 10
