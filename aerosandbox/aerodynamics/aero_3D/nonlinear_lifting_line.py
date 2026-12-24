@@ -25,7 +25,6 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
-    _straighten_lifting_line,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -325,33 +324,23 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         areas = cross_norm / 2
 
         # Compute the location of points of interest on each panel
-        self.wake_direction = (
-            self.op_point.compute_freestream_direction_geometry_axes()
-            if self.align_trailing_vortices_with_wind
-            else np.array([1, 0, 0])
+        edges = [  # Left and right
+            (front_left_vertices, back_left_vertices),
+            (front_right_vertices, back_right_vertices),
+        ]
+        left_vortex_vertices, right_vortex_vertices = [
+            _get_points_on_strip(0.25, front, back, self._wake_direction)
+            for front, back in edges
+        ]
+        left_wake_vertices, right_wake_vertices = [
+            _get_points_on_strip(1, front, back, self._wake_direction)
+            for front, back in edges
+        ]
+        vortex_centers = self._get_control_points(
+            left_vortex_vertices, right_vortex_vertices
         )
-        strip_centers = tall(self._get_strip_centers())
-
-        def get_center(left_points, right_points):
-            """Get the point between two others where the flow counts."""
-            return left_points + strip_centers * (right_points - left_points)
-
-        def get_points(x_over_c):
-            """Get points on the left and right edges of the strips, at a fraction of the chord."""
-            return [
-                _get_points_on_strip(x_over_c, front, back, self.wake_direction)
-                for front, back in (
-                    (front_left_vertices, back_left_vertices),
-                    (front_right_vertices, back_right_vertices),
-                )
-            ]
-
-        left_vortex_vertices, right_vortex_vertices = get_points(0.25)
-        left_wake_vertices, right_wake_vertices = get_points(1)
-        vortex_centers = get_center(left_vortex_vertices, right_vortex_vertices)
         vortex_bound_leg = right_vortex_vertices - left_vortex_vertices
-        vortex_bound_leg_norm = np.linalg.norm(vortex_bound_leg, axis=1)
-        chord_vectors = get_center(
+        chord_vectors = self._get_control_points(
             back_left_vertices - front_left_vertices,
             back_right_vertices - front_right_vertices,
         )
@@ -370,20 +359,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             positions=positions_along_wings,
             wing_indices=wing_indices,
         )
-
-        ### Set the vortex core radii
-        if self.vortex_core_radius is None:
-            vortex_core_radius = 1e-8
-            # Widen the wake of each wing where it influences other wings. At each control point, the
-            # radius is the same for all vortices, so that the adjacent trailing legs of neighboring
-            # vortices still cancel.
-            is_on_other_wing = tall(wing_indices) != wide(wing_indices)
-            trailing_vortex_core_radius = 1e-8 + is_on_other_wing * (
-                0.01 * tall(vortex_bound_leg_norm)
-            )  # Control points are rows, and vortices are columns
-        else:
-            vortex_core_radius = self.vortex_core_radius
-            trailing_vortex_core_radius = self.vortex_core_radius
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -439,28 +414,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.vortex_strengths = vortex_strengths
 
         # Find velocities
-        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
+        influences = self._compute_lifting_line_influences(
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
-            chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
+            chord_vectors=chord_vectors,
             positions=positions_along_wings,
             wing_indices=wing_indices,
-        )
-        influences = calculate_induced_velocity_horseshoe(
-            x_field=tall(vortex_centers[:, 0]),
-            y_field=tall(vortex_centers[:, 1]),
-            z_field=tall(vortex_centers[:, 2]),
-            x_left=left_vertices_seen[0],
-            y_left=left_vertices_seen[1],
-            z_left=left_vertices_seen[2],
-            x_right=right_vertices_seen[0],
-            y_right=right_vertices_seen[1],
-            z_right=right_vertices_seen[2],
-            trailing_vortex_direction=self.wake_direction,
-            gamma=1.0,
-            vortex_core_radius=vortex_core_radius,
-            trailing_vortex_core_radius=trailing_vortex_core_radius,
         )  # Velocity [m/s] at each control point (rows) per unit strength of each vortex (columns)
 
         def get_control_point_velocities(vortex_strengths):
@@ -843,7 +803,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             x_right=wide(self.right_vortex_vertices[:, 0]),
             y_right=wide(self.right_vortex_vertices[:, 1]),
             z_right=wide(self.right_vortex_vertices[:, 2]),
-            trailing_vortex_direction=self.wake_direction,
+            trailing_vortex_direction=self._wake_direction,
             gamma=wide(vortex_strengths),
             vortex_core_radius=(
                 1e-8 if self.vortex_core_radius is None else self.vortex_core_radius

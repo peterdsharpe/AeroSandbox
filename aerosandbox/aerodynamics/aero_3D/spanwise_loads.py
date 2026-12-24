@@ -1,12 +1,9 @@
 import functools
 import warnings
 from collections.abc import Callable
-from itertools import pairwise, product
+from itertools import combinations, pairwise
 from types import SimpleNamespace
 from typing import Literal
-
-import casadi as cas
-import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -18,14 +15,19 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _components,
     _compute_freestream_velocities,
     _cross,
+    _get_single_operating_point,
     _is_vectorized,
     _wide,
+)
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
+    _straighten_lifting_line,
 )
-from aerosandbox.geometry import Airfoil, ControlSurface, Wing, WingXSec
+from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -40,59 +42,67 @@ def _norm(a: list[np.ndarray]) -> np.ndarray:
     return np.sqrt(_dot(a, a) + 1e-100)  # Its gradient is finite, even in still air
 
 
-def _are_equal(a: float | cas.MX, b: float | cas.MX) -> bool:
+def _get_places(wing: Wing, mirrored: bool = False) -> list[tuple[Vectorizable, ...]]:
     """
-    Return whether two lengths are the same. If they depend on optimization variables, this must hold
-    for any values of these.
+    Get where all cross-sections of a wing are (and with `mirrored`, those of its mirror image, too).
+
+    Each is a tuple of the leading edge (x, y, z), the chord, and the directions (y, z) towards the
+    previous and the next cross-section. Without such a neighbor, the direction is zero.
     """
-    differences = a - b
-    if np.is_casadi_type(differences):
-        symbols = cas.symvar(differences)
-        evaluate = cas.Function("differences", symbols, [differences])
-        random = onp.random.default_rng(0)
-        differences = [
-            float(
-                evaluate.call([random.uniform(0.5, 1.5, x.shape) for x in symbols])[0]
-            )
-            for _ in range(3)
-        ]
-    return bool(onp.all(onp.abs(differences) < 1e-6))
+    places = []
+    for i, xsec in enumerate(wing.xsecs):
+        x, y, z = [xsec.xyz_le[k] for k in range(3)]
+        directions = []
+        for neighbor in (wing.xsecs[:i][-1:], wing.xsecs[i + 1 :][:1]):
+            dy, dz = [
+                neighbor[0].xyz_le[k] - xsec.xyz_le[k] if neighbor else 0.0
+                for k in (1, 2)
+            ]
+            length = (dy**2 + dz**2 + 1e-12) ** 0.5
+            directions += [dy / length, dz / length]
+        for side in (1, -1) if mirrored else (1,):
+            dy_a, dz_a, dy_b, dz_b = directions
+            places.append((x, side * y, z, xsec.chord, side * dy_a, dz_a, side * dy_b, dz_b))  # fmt: skip
+    return places
 
 
-def _is_on_symmetry_plane(xsec: WingXSec) -> bool:
-    """Return whether the two halves of a symmetric wing meet at a cross-section."""
-    return _are_equal(xsec.xyz_le[1], -xsec.xyz_le[1])
-
-
-def _do_wings_touch(wing_a: Wing, wing_b: Wing) -> bool:
+def _get_contact(
+    place: tuple[Vectorizable, ...], others: list[tuple[Vectorizable, ...]]
+) -> Vectorizable:
     """
-    Return whether two wings touch, such as a wing and its winglet, or a tail and the fin on it.
+    Get how well one wing continues another at a cross-section, from 0 to 1. All cross-sections are from
+    `_get_places()`.
 
-    They do if both have a cross-section at the same place along the span, where their chords overlap.
-    (If the geometry depends on optimization variables: where they have the same leading or trailing
-    edge.)
+    This is 1 if one of the others is at the same place along the span, and their chords overlap, unless
+    both wings run in the same direction from there. (Then, they overlap, like a strake and a wing that both
+    start at the root.) It has no jumps, which would mislead an optimizer: with a gap between the
+    cross-sections, it falls to 0.37 if the gap is 5% of the smaller chord, and to 0.02 if it is 10%.
     """
-
-    def do_xsecs_touch(a, b, side):
-        (x_a, y_a, z_a), (x_b, y_b, z_b) = [
-            [xsec.xyz_le[i] for i in range(3)] for xsec in (a, b)
-        ]
-        leading_edges, trailing_edges = (x_a, x_b), (x_a + a.chord, x_b + b.chord)
-        if not (_are_equal(y_a, side * y_b) and _are_equal(z_a, z_b)):
-            return False
-        if np.is_casadi_type([*leading_edges, *trailing_edges], recursive=True):
-            return _are_equal(*leading_edges) or _are_equal(*trailing_edges)
-        return min(trailing_edges) - max(leading_edges) > 1e-6
-
-    sides = (1,) if wing_a.symmetric == wing_b.symmetric else (1, -1)
-    return any(
-        do_xsecs_touch(a, b, side)
-        for a, b, side in product(wing_a.xsecs, wing_b.xsecs, sides)
+    if not others:
+        return 0.0
+    x_a, y_a, z_a, chord_a, *directions_a = place
+    x_b, y_b, z_b, chord_b, *directions_b = [np.array(list(v)) for v in zip(*others)]
+    chord = np.minimum(chord_a, chord_b) + 1e-6  # [m]
+    gap_squared = (y_a - y_b) ** 2 + (z_a - z_b) ** 2
+    overlap = np.minimum(x_a + chord_a, x_b + chord_b) - np.maximum(x_a, x_b)
+    largest_cosine = functools.reduce(
+        np.maximum,
+        [
+            directions_a[i] * directions_b[j]
+            + directions_a[i + 1] * directions_b[j + 1]
+            for i in (0, 2)
+            for j in (0, 2)
+        ],
+    )
+    return np.max(
+        np.exp(-gap_squared / (0.05 * chord) ** 2)
+        * np.clip(10 * overlap / chord, 0, 1)
+        * np.clip(10 * (1 - largest_cosine), 0, 1)
     )
 
 
 def _compute_strip_centers(
-    widths: np.ndarray, ends_are_free: tuple[bool, bool]
+    widths: np.ndarray, contacts: tuple[Vectorizable, Vectorizable]
 ) -> np.ndarray:
     """
     Compute where the control point of each strip of a wing should lie between its two edges.
@@ -114,9 +124,9 @@ def _compute_strip_centers(
     ----------
     widths : np.ndarray
         The widths of the N strips [m], in order from one end of the wing to the other.
-    ends_are_free : tuple[bool, bool]
-        Whether the wing ends at the first and at the last edge. If not, it goes on there with its
-        mirror image.
+    contacts : tuple[Vectorizable, Vectorizable]
+        Whether the wing ends at the first and at the last edge (0), or goes on there with its mirror
+        image or another wing (1); see `_get_contact()`.
 
     Returns
     -------
@@ -127,12 +137,13 @@ def _compute_strip_centers(
     # How fast the location of each edge changes with the parameter. The limit keeps the interpolation
     # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980.
     a, b = widths[:-1], widths[1:]
-    slopes = np.minimum((a + b) / 2, 3 * np.minimum(a, b))
-    first, last = [
-        0 * width if is_free else width
-        for width, is_free in zip((widths[0], widths[-1]), ends_are_free)
-    ]
-    slopes = np.concatenate([np.array([first]), slopes, np.array([last])])
+    slopes = np.concatenate(
+        [
+            np.array([contacts[0] * widths[0]]),
+            np.minimum((a + b) / 2, 3 * np.minimum(a, b)),
+            np.array([contacts[1] * widths[-1]]),
+        ]
+    )
     return 0.5 + (slopes[:-1] - slopes[1:]) / (8 * widths)
 
 
@@ -147,6 +158,8 @@ class _SpanwiseLoads:
     - `_panels_per_strip`: the number of panels in each strip, if it is not 1.
     - `front_left_vertices`, `back_left_vertices`, `back_right_vertices`, `front_right_vertices`,
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
+
+    It also has what these analyses share to place their vortices.
     """
 
     model_size = "small"  # Of NeuralFoil
@@ -171,15 +184,25 @@ class _SpanwiseLoads:
             ]
         )
         n = np.length(widths)
-        ends_are_free = [
-            not (wing.symmetric and _is_on_symmetry_plane(xsec))
-            for xsec in (wing.xsecs[0], wing.xsecs[-1])
+        others = [
+            place
+            for i, other in enumerate(self.airplane.wings)
+            if i != wing_index
+            for place in _get_places(other, wing.symmetric or other.symmetric)
+        ]
+        places = _get_places(wing, wing.symmetric)
+        n_images = (
+            2 if wing.symmetric else 1
+        )  # Each place is followed by its mirror image
+        contacts = [
+            _get_contact(place, others + mirror_image)
+            for place, *mirror_image in (places[:n_images], places[-n_images:])
         ]
         for side in ["right", "left"] if wing.symmetric else ["right"]:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
             self._strip_centers[wing_index, side] = _compute_strip_centers(
-                widths, ends_are_free
+                widths, contacts
             )
 
     def _clear_strips(self) -> None:
@@ -197,6 +220,128 @@ class _SpanwiseLoads:
                 for (_, side), centers in self._strip_centers.items()
             ]
         )
+
+    def _get_control_points(
+        self, left_points: np.ndarray, right_points: np.ndarray
+    ) -> np.ndarray:
+        """
+        Get the points where the flow counts, from two points on the left and right edges of all panels.
+        Also works for vectors.
+        """
+        n_panels = left_points.shape[0]
+        centers = self._get_strip_centers()[
+            np.arange(n_panels) // self._panels_per_strip
+        ]
+        return left_points + np.reshape(centers, (-1, 1)) * (right_points - left_points)
+
+    def _get_contacts_between_wings(self) -> np.ndarray:
+        """
+        Get how closely all wings touch each other, as a matrix; see `_get_contact()`. It is 1 on the diagonal.
+
+        Where two wings touch, such as a wing and its winglet, each has a strong vortex at the joint, and
+        the two nearly cancel. So they must be treated like one wing.
+        """
+        wings = self.airplane.wings
+        contacts = [[1.0] * len(wings) for _ in wings]
+        for i, j in combinations(range(len(wings)), 2):
+            others = _get_places(wings[j], wings[i].symmetric or wings[j].symmetric)
+            contacts[i][j] = contacts[j][i] = np.max(
+                np.array([_get_contact(x, others) for x in _get_places(wings[i])])
+            )
+        return np.array(contacts)
+
+    def _get_contacts_between_panels(self, wing_indices: np.ndarray) -> np.ndarray:
+        """The same as `_get_contacts_between_wings()`, for panels that belong to the wings `wing_indices`."""
+        return self._get_contacts_between_wings()[wing_indices, :][:, wing_indices]
+
+    def _get_vortex_core_radii(
+        self, wing_indices: np.ndarray, bound_leg_lengths: np.ndarray
+    ) -> tuple[float, float | np.ndarray]:
+        """
+        Get the core radii of the bound vortices and of the trailing vortices [m], from the wing that each
+        panel belongs to, and the length of its bound leg [m]. The second is a matrix: a row for each
+        panel that feels the vortices, and a column for each vortex.
+        """
+        if self.vortex_core_radius is not None:
+            return self.vortex_core_radius, self.vortex_core_radius
+        # Widen the wake of each wing where it influences other wings. At each control point, the radius is
+        # the same for all vortices of a wing, so that the adjacent trailing legs of neighboring vortices
+        # still cancel.
+        contacts = self._get_contacts_between_panels(wing_indices)
+        return 1e-8, 1e-8 + (1 - contacts) * np.reshape(
+            0.01 * bound_leg_lengths, (-1, 1)
+        )
+
+    @property
+    def _wake_direction(self) -> np.ndarray:
+        """The direction of the trailing vortices, as a unit vector in geometry axes."""
+        if not self.align_trailing_vortices_with_wind:
+            return np.array([1, 0, 0])
+        return _get_single_operating_point(
+            self.op_point,
+            f"With `align_trailing_vortices_with_wind=True`, {type(self).__name__}",
+        ).compute_freestream_direction_geometry_axes()
+
+    def _compute_lifting_line_influences(
+        self,
+        left_vortex_vertices: np.ndarray,
+        right_vortex_vertices: np.ndarray,
+        vortex_centers: np.ndarray,
+        chord_vectors: np.ndarray,
+        positions: np.ndarray,
+        wing_indices: np.ndarray,
+    ) -> list[np.ndarray]:
+        """
+        Compute the velocities that the horseshoe vortices of lifting lines induce at the control points of
+        all N strips, per unit strength.
+
+        As in classical lifting-line theory, the bound vortices of a wing do not change the speed of the flow
+        along this wing. (They only could if the wing is not flat. But at a sharp corner, such as the root of
+        a wing with much dihedral, or a winglet, this change would grow without limit as the strips get
+        narrower.)
+
+        Parameters
+        ----------
+        left_vortex_vertices, right_vortex_vertices, vortex_centers, chord_vectors, positions, wing_indices
+            As in `_straighten_lifting_line()`.
+
+        Returns
+        -------
+        list[np.ndarray]
+            The components of the velocity, in geometry axes [m/s per m^2/s]. Each is an N x N array, with a
+            row for each control point, and a column for each vortex.
+        """
+        left_vertices, right_vertices = _straighten_lifting_line(
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            positions=positions,
+            wing_indices=wing_indices,
+        )
+        vortex_core_radius, trailing_vortex_core_radius = self._get_vortex_core_radii(
+            wing_indices,
+            np.linalg.norm(right_vortex_vertices - left_vortex_vertices, axis=1),
+        )
+        influences = calculate_induced_velocity_horseshoe(
+            *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],
+            *left_vertices,
+            *right_vertices,
+            gamma=1.0,
+            trailing_vortex_direction=self._wake_direction,
+            vortex_core_radius=vortex_core_radius,
+            trailing_vortex_core_radius=trailing_vortex_core_radius,
+        )
+        own_influences_along_wake = self._get_contacts_between_panels(
+            wing_indices
+        ) * sum(
+            influence * self._wake_direction[i]
+            for i, influence in enumerate(influences)
+        )
+        return [
+            influence - own_influences_along_wake * self._wake_direction[i]
+            for i, influence in enumerate(influences)
+        ]
 
     def get_spanwise_loads(
         self,
@@ -284,8 +429,8 @@ class _SpanwiseLoads:
         >>> plt.plot(loads["y"], loads["CL"])
         >>> loads["root_bending_moment"]
         """
-        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strips`.
-        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strips")):
+        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
+        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
             self.run()
 
         ### Find the strips
