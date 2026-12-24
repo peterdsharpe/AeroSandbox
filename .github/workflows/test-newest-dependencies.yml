@@ -9,7 +9,6 @@ on:
     branches:
       - master
       - develop
-      - release-prep-4.3.0
   schedule:
     - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
   workflow_dispatch:
