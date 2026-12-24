@@ -915,11 +915,15 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         is_symbolic = np.is_casadi_type(alpha_influence_matrix @ vortex_strengths)
         for _ in range(12 if is_symbolic else 50):
             residuals, CLas = get_residuals(vortex_strengths)
-            if not is_symbolic and np.max(np.abs(residuals)) < 1e-10:
+            largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
+            if largest_residual < 1e-10:
                 break
-            # Past stall, the slope is zero or negative. A small positive one keeps the steps short.
+            if largest_residual > 1e-3:
+                # Past stall, the slope is zero or negative. A small positive one keeps the steps
+                # short. Close to a solution, the true slope is needed to stay there.
+                CLas = np.maximum(CLas, 0.15 * thin_airfoil_CLas)
             vortex_strengths = vortex_strengths - np.linalg.solve(
-                get_jacobian(np.maximum(CLas, 0.15 * thin_airfoil_CLas)), residuals
+                get_jacobian(CLas), residuals
             )
 
         if isinstance(vortex_strengths, cas.MX):
