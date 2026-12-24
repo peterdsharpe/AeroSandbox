@@ -33,7 +33,7 @@ def _make_airplane() -> asb.Airplane:
         name="Horizontal Stabilizer",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([0.8, y, 0], 0.1, control_surfaces=[elevator])
+            asb.WingXSec([0.8, y, 0], 0.1, 0, asb.Airfoil("naca0010"), [elevator])
             for y in [0, 0.3]
         ],
     )
@@ -82,6 +82,7 @@ def _find_docstrings_with_examples() -> dict[str, str]:
 
 
 DOCSTRINGS = _find_docstrings_with_examples()
+assert SKIPPED.keys() <= DOCSTRINGS.keys()
 
 
 def _get_examples(docstring: str) -> list[doctest.Example]:
@@ -126,19 +127,19 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
     test = doctest.DocTest(
         examples=_get_examples(DOCSTRINGS[name]),
         globs=vars(module)
-        | dict(
-            asb=asb,
-            np=np,
-            plt=plt,
-            airplane=airplane,
-            my_airplane=airplane,
-            wing=airplane.wings[0],
-            opti=asb.Opti(),
-            op_point=asb.OperatingPoint(velocity=20, alpha=3),
-            mass_props=asb.MassProperties(
+        | {
+            "asb": asb,
+            "np": np,
+            "plt": plt,
+            "airplane": airplane,
+            "my_airplane": airplane,
+            "wing": airplane.wings[0],
+            "opti": asb.Opti(),
+            "op_point": asb.OperatingPoint(velocity=20, alpha=3),
+            "mass_props": asb.MassProperties(
                 mass=1.5, x_cg=0.06, Ixx=0.1, Iyy=0.1, Izz=0.2
             ),
-        ),
+        },
         name=name,
         filename=None,
         lineno=None,
