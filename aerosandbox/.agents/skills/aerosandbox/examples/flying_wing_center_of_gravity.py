@@ -9,7 +9,7 @@ because it includes bodies, the stall, and the friction on the airfoil. A vortex
 lattice includes none of these. The neutral point is an average over the useful range
 of lift. At a single speed it can be 5% of the mean chord or more away from there, so
 look at the static margin at each speed too. The elevon deflection is a rough estimate:
-on the example wing at cruise, `asb.LiftingLine` differs by 4 degrees. Below a Reynolds
+on the example wing at cruise, `asb.LiftingLine` differs by 2.5 degrees. Below a Reynolds
 number of about 150,000 (chord times speed below about 2 m^2/s), or near the stall, it
 can be wrong by 10 degrees or more. Winglets and the propeller are left out, and so is
 the effect of a body on the flow over the wing.

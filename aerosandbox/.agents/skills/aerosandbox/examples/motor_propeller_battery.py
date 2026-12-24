@@ -5,10 +5,10 @@ Gets the thrust for cruise and climb from a simple drag estimate, and finds the 
 torque that each propeller of a size range needs for it, with blade element momentum
 theory. Then it picks the propeller and motor with the least mass of motor and battery.
 Only the diameter and pitch of a propeller are known, so the script assumes a typical
-blade. Compared with wind-tunnel tests of 34 propellers of 10 and 11 inches, with pitches
-of 7 to 9 inches, half of the real ones need over 5% more power for the thrust in cruise,
-and a quarter over 13% more. The motors are made up: replace them with real ones. Motor
-cooling and takeoff are not checked. The script runs for about a minute.
+blade. Compared with wind-tunnel tests of 77 propellers, half of the results for thrust
+and power in flight are off by more than 12 to 20%, and 1 in 10 by more than 35%. The
+motors are made up: replace them with real ones. Motor cooling and takeoff are not
+checked. The script runs for about a minute.
 """
 
 from itertools import product

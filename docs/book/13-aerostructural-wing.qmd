@@ -108,7 +108,7 @@ print(f"Aspect ratio: {AR_wing:.1f}")
 Before coupling anything, we analyze the jig shape with a standard (numeric) vortex lattice method, exactly as in @sec-aircraft-aerodynamics. Two resolution choices matter:
 
 * `spanwise_resolution=1` keeps the VLM's spanwise strips identical to our structural stations — the shared mesh.
-* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. For a symmetric airfoil, that is where it belongs, and it keeps the coupled problem small. A cambered airfoil needs about 8 panels, because its lift acts farther aft.
+* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. For a symmetric airfoil, that is where it belongs, and it keeps the coupled problem small. A cambered airfoil needs at least 4 panels: its lift acts farther aft, and with a single panel, it can come out almost 20% too high.
 
 ```{python}
 V_CRUISE = 10  # design flight speed [m/s]

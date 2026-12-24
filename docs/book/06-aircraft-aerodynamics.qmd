@@ -443,7 +443,7 @@ A solved VLM object can draw its own paneling, colored by vortex strength, with 
 vlm.draw(show_kwargs=dict(jupyter_backend="static", window_size=(1000, 640)));
 ```
 
-Panel density is controlled by `spanwise_resolution` and `chordwise_resolution` arguments (subdivisions per wing section), trading accuracy against cost.
+`spanwise_resolution` and `chordwise_resolution` set the number of panels per wing section. The default, 10 by 10, gives lift within about 1% and induced drag within about 2% of a very fine mesh. A mesh of 4 by 4 is nearly as good, and much faster in an optimization. Only with deflected flaps, its lift can be about 5% too low.
 
 ### Loads along the span {#sec-aircraft-aero-spanloads}
 
@@ -506,7 +506,7 @@ induced_drag_ratio = (  # CD / CL^2, near the ground over far from it
 print(f"Induced drag for the same lift: {induced_drag_ratio:.0%} of that in free air")
 ```
 
-The ground stays parallel to the $x$-$y$ plane of the geometry, whatever `alpha` is. So when the wing is closer to the ground than about a tenth of its span, pitch the geometry itself (rotate the leading edge of each section, and add the angle to its twist) and leave `alpha` at zero. Otherwise the induced drag comes out far too low, even negative.
+The ground stays parallel to the $x$-$y$ plane of the geometry, whatever `alpha` is. For a straight wing, this hardly matters. But when a swept-back wing pitches up, its tips come closer to the ground than its root. So if it is closer to the ground than about a tenth of its span, pitch the geometry itself (rotate the leading edge of each section, and add the angle to its twist) and leave `alpha` at zero. Otherwise, the induced drag comes out too high.
 
 For hydrofoils, give the `op_point` an `asb.UniformFluid` with the properties of water as its atmosphere, and set `free_surface_height` to the $z$ location of the water surface above the wing. This leaves out the waves that the foil makes, which is a good approximation only at high speed.
 
@@ -597,18 +597,18 @@ plt.show()
 
 ```{python}
 #| echo: false
-wing_opt = sol(wing)
 fine = asb.VortexLatticeMethod(
-    airplane=asb.Airplane(wings=[wing_opt]),
+    airplane=asb.Airplane(wings=[sol(wing)]),
     op_point=asb.OperatingPoint(velocity=1, alpha=sol(alpha_wing)),
     spanwise_resolution=10,
     chordwise_resolution=6,
-    align_trailing_vortices_with_wind=True,
 ).run()
-CDi_ratio_fine = fine["CD"] / fine["CL"] ** 2 / (CDi_theory / 1**2)
+change_on_fine_mesh = fine["CD"] / fine["CL"] ** 2 / sol(wing_aero["CD"]) - 1
 ```
 
-The computed induced drag lands `{python} f"{(1 - sol(wing_aero['CD']) / CDi_theory) * 100:.0f}"`% below the theoretical minimum, an artifact of the coarse lattice, which has one strip per section. With ten strips per section, and the wake along the wind, the same wing comes within `{python} f"{np.ceil(abs(CDi_ratio_fine - 1) * 100):.0f}"`% of theory: optimize on a coarse mesh, then check the result on a fine one. This composability — geometry variables, flow solver, and operating point all inside one optimization problem — is the pattern behind the full design studies in @sec-aerostructural-wing.
+The computed induced drag is `{python} f"{(sol(wing_aero['CD']) / CDi_theory - 1) * 100:.1f}"`% above the theoretical minimum. Always check such a result on a finer mesh, because an optimizer finds every flaw of a coarse one. Here, with ten strips per section instead of one, the drag for the same lift changes by only `{python} f"{abs(change_on_fine_mesh) * 100:.1f}"`%. That is not always so. If you optimize the twist, use two or three strips per section: with one, the lattice does not notice if the twist goes up and down from one section to the next, and the optimizer may choose such a wing.
+
+This composability — geometry variables, flow solver, and operating point all inside one optimization problem — is the pattern behind the full design studies in @sec-aerostructural-wing.
 
 ## Lifting-line methods {#sec-aircraft-aero-liftingline}
 
