@@ -932,6 +932,26 @@ def test_fuselage_as_end_plate_of_a_fin():
     assert 1.3 < on_fuselage / alone < factor(make_fin_on_fuselage())
 
 
+def test_fin_that_crosses_the_plane_of_symmetry():
+    """
+    Such a fin has parts on both sides of the airplane, but it is not a wing from tip to tip: the fuselage still acts as
+    its end plate. With only rounding errors in y, nothing may change.
+    """
+
+    def analyze(y):
+        airplane = make_fin_on_fuselage()
+        for xsec, sign in zip(airplane.wings[0].xsecs, (-1, 1)):
+            xsec.xyz_le = xsec.xyz_le + np.array([0, sign * y, 0])
+        return asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=50, beta=5, p=0.5)
+        ).run()
+
+    centered, rounded, tilted = [analyze(y) for y in (0, 1e-17, 1e-3)]
+    for key in ("CY", "Cl", "Cn", "CD"):
+        assert rounded[key] == pytest.approx(centered[key], rel=1e-12)
+    assert tilted["CY"] == pytest.approx(centered["CY"], rel=0.005)
+
+
 def test_pointed_wing_tip():
     """A delta wing with a pointed tip must give almost the same results as with a very small tip."""
     pointed, blunt = [
@@ -1674,11 +1694,20 @@ def test_wing_given_from_tip_to_tip_in_optimization(has_root):
         )
 
 
-@pytest.mark.parametrize("ends", [(-4, 3), (0.5, 4)], ids=["two halves", "one side"])
-def test_wing_with_variables_on_both_or_one_side(ends):
+@pytest.mark.parametrize(
+    "init_guess, get_ends, tolerance",
+    [
+        (4, lambda y: (-y, 0.75 * y), 1e-9),
+        (4, lambda y: (0.125 * y, y), 1e-9),
+        (-4, lambda y: (y, 3), 0.02),
+    ],
+    ids=["two halves", "one side", "negative variable"],
+)
+def test_wing_with_variables_on_both_or_one_side(init_guess, get_ends, tolerance):
     """
     If the y coordinates of both tips are variables, the wing can be on both sides of the airplane or on one. The results
-    follow the values. (On one side, the wake of a wing has twice as many vortices then as without variables.)
+    must be those for the same numbers. If a negative variable hides that a wing has two halves, its wake is coarser. On
+    one side, the wake was finer than with numbers, which changed the side force of a winglet by 12%.
     """
     opti = asb.Opti()
 
@@ -1708,11 +1737,11 @@ def test_wing_with_variables_on_both_or_one_side(ends):
             asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2),
         ).run()
 
-    symbolic = analyze(*[opti.variable(init_guess=end) for end in ends])
-    numeric = analyze(*ends)
+    symbolic = analyze(*get_ends(opti.variable(init_guess=init_guess)))
+    numeric = analyze(*get_ends(init_guess))
     for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
         value = opti.debug.value(symbolic[key], opti.initial())
-        assert value == pytest.approx(numeric[key], rel=0.02, abs=2e-4)
+        assert value == pytest.approx(numeric[key], rel=tolerance, abs=tolerance / 100)
 
 
 @pytest.mark.parametrize(

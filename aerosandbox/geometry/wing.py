@@ -1789,13 +1789,14 @@ class Wing(AeroSandboxObject):
         """
         if self.symmetric:
             return False
-        has_two_halves = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1] < 0
-        if isinstance(has_two_halves, (cas.MX, cas.SX)):
-            (simplified,) = _simplify([has_two_halves])
-            if not simplified.is_constant():
-                return has_two_halves
-            has_two_halves = float(simplified)
-        return bool(has_two_halves)
+        product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
+        if isinstance(product, (cas.MX, cas.SX)):
+            has_two_halves = product < 0
+            product, simplified = _simplify([product, has_two_halves])
+            if not product.is_constant():
+                # The sign of the product can be known anyway, such as that of a square
+                return bool(simplified) if simplified.is_constant() else has_two_halves
+        return bool(float(product) < -1e-16)  # Not for a fin with rounding errors in y
 
     def _get_roots_and_tips(self, values: list) -> list[tuple]:
         """

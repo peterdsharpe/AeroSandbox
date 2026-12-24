@@ -4,6 +4,7 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
     interpolation_matrix,
+    probably_has_two_halves,
     tall,
     wide,
 )
@@ -494,7 +495,7 @@ def _split_middle_section(wing: Wing) -> Wing:
         len(wing.xsecs) // 2 - 1
     )  # The section between the two cross-sections in the middle
     if (
-        wing._has_two_halves() is False
+        not probably_has_two_halves(wing)
         or len(wing.xsecs) % 2 == 1
         or not _are_equal(wing.xsecs[i].airfoil, wing.xsecs[i + 1].airfoil)
     ):
