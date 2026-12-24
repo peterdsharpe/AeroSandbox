@@ -253,6 +253,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Changes numeric output:** the area of fuselage cross-sections with a `shape` other than 1 or 2, such as rounded boxes, is now accurate to 0.02%, instead of 0.6%. This changes `Fuselage.volume()` and the drag of such fuselages by up to 0.6%.
 - **Bugfix:** wings with a step in chord (two cross-sections at the same `y` and `z`) now also work if their geometry has optimization variables. Before, `LiftingLine`, `VortexLatticeMethod`, `AeroBuildup`, `Wing.mass_properties()` and `Wing.aerodynamic_center()` returned NaN for them, and the gradients of `Wing.span()` and `Wing.volume()` were NaN.
 - New `np.polyval()` in `aerosandbox.numpy`: it evaluates a polynomial, such as a drag polar from `np.polyfit()`, also with optimization variables.
+- **Changes numeric output:** `mass_ESC()` is a new fit to 19 ESCs of 0.3 to 27 kW. The old one was far too light for small airplanes: an ESC for 1.2 kW now has 54 g, instead of 29 g.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
