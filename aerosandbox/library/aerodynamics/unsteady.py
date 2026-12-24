@@ -338,7 +338,7 @@ def added_mass_due_to_pitching(
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
     angle_of_attack : Callable[[float], float]
-        The angle of attack as a function of reduced time of the flat plate.
+        The angle of attack as a function of reduced time of the flat plate [deg].
 
     Returns
     -------
