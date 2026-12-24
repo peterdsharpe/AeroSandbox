@@ -375,6 +375,22 @@ def test_stall_margin_of_a_swept_wing():
     assert CL_max[1] == pytest.approx(CL_max[0] * np.cosd(40), rel=0.01)
 
 
+def test_maximum_lift_at_the_root_of_a_swept_wing():
+    """
+    The strips feel the same sweep as in the solver: less than that of the wing near the root. So the
+    highest lift coefficient that they reach is close to `CL_max`, at the root as elsewhere.
+    """
+    wing = make_wing(([0, 0, 0], 1, 0), ([4, 4, 0], 1, 0))
+    loads = [
+        asb.LiftingLine(
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=alpha)
+        ).get_spanwise_loads(include_stall_margin=True)
+        for alpha in (18, 20, 22, 24, 26)
+    ]
+    highest_CL = np.max(np.array([x["CL"] for x in loads]), axis=0)
+    assert highest_CL == pytest.approx(loads[0]["CL_max"], rel=0.05)
+
+
 def test_loads_of_a_saved_analysis(tmp_path):
     """An analysis can be saved as data after it has run, and still gives its loads."""
     analysis = analyze(

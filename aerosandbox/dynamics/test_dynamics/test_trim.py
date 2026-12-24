@@ -456,15 +456,30 @@ def test_side_force_that_cannot_be_removed_raises_an_error():
     assert trim.aero["CY"] == pytest.approx(4e-5)
 
 
+def test_static_margin_with_the_lifting_lines():
+    airplane = make_airplane()
+    airplane.wings.pop()  # The fin
+    static_margin, expected = [
+        asb.Trim(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=20.0),
+            mass_props=mass_props,
+            controls=["Elevator"],
+            analysis=functools.partial(analysis, spanwise_resolution=1),
+        ).static_margin
+        for analysis in (asb.NonlinearLiftingLine, asb.LiftingLine)
+    ]
+    assert static_margin == pytest.approx(expected, abs=0.02)
+
+
 def test_static_margin_without_derivatives_raises_an_error():
-    class NoDerivatives:  # Like `asb.NonlinearLiftingLine`, which is slow
+    class NoDerivatives:  # Like `asb.AeroelasticAnalysis`, which is slow
         def __init__(self, airplane, op_point):
             self.analysis = SimpleAero(airplane, op_point)
 
         def run(self):
             return self.analysis.run()
 
-    assert not hasattr(asb.NonlinearLiftingLine, "run_with_stability_derivatives")
     trim = asb.Trim(
         airplane=make_airplane(),
         op_point=asb.OperatingPoint(velocity=14.0),

@@ -674,6 +674,8 @@ def test_with_trim():
     assert trim.aero["Cm"] == pytest.approx(0, abs=1e-5)
     assert trim.aero["twist"][-1] > 0.1
     assert trim.aero["heave"][-1] > 0.1
+    with pytest.raises(NotImplementedError, match="AeroelasticAnalysis has no deriv"):
+        trim.static_margin
 
 
 def test_save(tmp_path):

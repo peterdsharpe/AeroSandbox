@@ -443,7 +443,7 @@ class Trim(ImplicitAnalysis):
         The static margin in trim, as a fraction of `airplane.c_ref`. Positive is stable.
 
         This runs the aerodynamics analysis again. It does not work with
-        `asb.NonlinearLiftingLine`, which has no derivatives.
+        `asb.AeroelasticAnalysis`, which has no derivatives.
         """
 
         def run(analysis):

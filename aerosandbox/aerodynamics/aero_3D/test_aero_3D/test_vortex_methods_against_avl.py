@@ -154,6 +154,82 @@ def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisCla
         assert aero[key] == pytest.approx(value, rel=0.13)
 
 
+@pytest.mark.parametrize("sweep, avl", [(-30, 0.294), (30, 0.296), (60, 0.188)])
+def test_swept_wing_in_lifting_line_on_any_mesh(sweep, avl):
+    """
+    A wing with a constant chord and an aspect ratio of 8, from AVL runs with a lattice of 8 x 16
+    panels per side. `LiftingLine` gives 7% more lift than AVL for the wing without sweep, too, where
+    AVL has a lift coefficient of 0.328. So this compares the ratio of both.
+    """
+
+    def get_CL(sweep, spanwise_resolution):
+        airplane = asb.Airplane(
+            wings=[
+                make_wing(
+                    ([0, 0, 0], 1, 0),
+                    ([4 * np.tand(sweep), 4, 0], 1, 0),
+                    airfoil=asb.Airfoil("naca0012"),
+                )
+            ]
+        )
+        return asb.LiftingLine(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=50, alpha=4),
+            spanwise_resolution=spanwise_resolution,
+        ).run()["CL"]
+
+    ratios = [get_CL(sweep, n) / get_CL(0, n) for n in (4, 16)]
+    assert ratios == pytest.approx([avl / 0.328] * 2, rel=0.07)
+    assert ratios[1] == pytest.approx(ratios[0], rel=0.02)
+
+
+def test_lift_along_the_span_of_a_strake():
+    """
+    The lift per meter of span near the root, relative to the mean of the wing, is close to that of
+    `VortexLatticeMethod`, already with 4 strips. (With a lifting line that is not at right angles to the
+    chord, it was 30% too low.)
+    """
+    airplane = asb.Airplane(
+        wings=[
+            make_wing(([0, 0, 0], 3, 0), ([1.8, 0.4, 0], 1.2, 0), ([2.2, 3, 0], 0.6, 0))
+        ]
+    )
+    ratios = []
+    for analysis in (
+        asb.LiftingLine(airplane, op_point),
+        asb.VortexLatticeMethod(airplane, op_point, spanwise_resolution=8),
+    ):
+        lift = analysis.run()["L"]
+        loads = analysis.get_spanwise_loads()
+        ratios.append(np.interp(0.2, loads["y"], loads["lift_per_span"]) / lift)
+    assert ratios[0] == pytest.approx(ratios[1], rel=0.12)
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.LiftingLine])
+def test_rate_derivatives_have_small_steps(AnalysisClass):
+    """
+    Compare the derivatives by the pitch rate with central differences. Drag changes with the square of the
+    lift, so `CDq` shows the size of the step: it used to be off by 32% on a light airplane.
+    """
+    airplane = make_airplane("conventional")
+    op_point = asb.OperatingPoint(velocity=40, alpha=4)
+    aero = AnalysisClass(airplane, op_point).run_with_stability_derivatives()
+
+    step = 1e-5  # Of q * c_ref / (2 * velocity)
+    ahead, behind = [
+        AnalysisClass(
+            airplane,
+            asb.OperatingPoint(
+                velocity=40, alpha=4, q=sign * step * 2 * 40 / airplane.c_ref
+            ),
+        ).run()
+        for sign in (1, -1)
+    ]
+    for coefficient in ("CL", "CD", "Cm"):
+        expected = (ahead[coefficient] - behind[coefficient]) / (2 * step)
+        assert aero[coefficient + "q"] == pytest.approx(expected, rel=0.01)
+
+
 @pytest.mark.parametrize(
     "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
 )
