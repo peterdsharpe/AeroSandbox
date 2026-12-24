@@ -47,22 +47,18 @@ print(printed)
 
 ## How it works
 
-The script combines two of AeroSandbox's methods, because each of them leaves something out:
+The script uses AeroBuildup, AeroSandbox's method that adds up the forces on the wing, the tails and the fuselage. It includes two effects that a hand calculation easily misses. Both make an airplane less stable:
 
-| Method | Downwash of the wing on the tail | Fuselage |
-|---|---|---|
-| `VortexLatticeMethod` | included | left out |
-| `AeroBuildup` | left out | included |
+- **Downwash on the tail.** Behind a lifting wing the air flows downward, and more so at a higher angle of attack. So the tail feels only part of any change of angle of attack.
+- **The fuselage.** Here it moves the neutral point forward by `{python} f"{100 * (ex.x_np_buildup - ex.x_np):.0f}"` cm.
 
-Both matter. Behind a lifting wing the air flows downward, and more so at a higher angle of attack, so the tail feels only part of any change of angle of attack. `AeroBuildup` alone misses this, and would report a static margin of `{python} f"{ex.static_margin_buildup:.0%}"`. The fuselage, in turn, moves the neutral point forward by `{python} f"{100 * (ex.x_np_without_fuselage - ex.x_np):.0f}"` cm. So the script takes the wing and the tails from the vortex lattice, and adds the fuselage's share: the difference between two runs of `AeroBuildup`, with and without the fuselage.
-
-The neutral point then follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
+The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
 
 $$
 x_\text{np} = x_\text{cg} - \frac{C_{m\alpha}}{C_{L\alpha}}\, \bar c
 $$
 
-As a check, the script also computes the neutral point of the wing and the tail with the tail-volume formula from textbooks. The two differ by `{python} f"{abs(ex.difference):.1%}"` of the mean chord.
+As a check, the script also computes the neutral point of the wing and the tails, without the fuselage, with a second method, a vortex lattice. It includes the downwash too, but has no model of a fuselage. The two methods differ by `{python} f"{abs(ex.x_np_buildup - ex.x_np_lattice) / chord:.1%}"` of the mean chord.
 
 ## What the derivatives tell you
 
@@ -70,10 +66,12 @@ Each derivative says how much a force or moment coefficient changes per radian o
 
 | Derivative | Its effect | Stable if | This airplane |
 |---|---|---|---|
-| `Cma` | A higher angle of attack pitches the nose down | negative | `{python} f"{ex.derivatives['Cma']:.2f}"` |
-| `Cnb` | Air from the right yaws the nose to the right, into it | positive | `{python} f"{ex.derivatives['Cnb']:.3f}"` |
-| `Clb` | Air from the right rolls the airplane to the left, away from it | negative | `{python} f"{ex.derivatives['Clb']:.3f}"` |
-| `Cmq`, `Clp`, `Cnr` | Pitching, rolling and yawing slow down by themselves | negative | `{python} f"{ex.derivatives['Cmq']:.1f}"`, `{python} f"{ex.derivatives['Clp']:.2f}"`, `{python} f"{ex.derivatives['Cnr']:.3f}"` |
+| `Cma` | A higher angle of attack pitches the nose down | negative | `{python} f"{ex.aero['Cma']:.2f}"` |
+| `Cnb` | Air from the right yaws the nose to the right, into it | positive | `{python} f"{ex.aero['Cnb']:.3f}"` |
+| `Clb` | Air from the right rolls the airplane to the left, away from it | negative | `{python} f"{ex.aero['Clb']:.3f}"` |
+| `Cmq`, `Clp`, `Cnr` | Pitching, rolling and yawing slow down by themselves | negative | `{python} f"{ex.aero['Cmq']:.1f}"`, `{python} f"{ex.aero['Clp']:.2f}"`, `{python} f"{ex.aero['Cnr']:.3f}"` |
+
+With a fuselage, AeroBuildup usually finds too little yaw stability: the real `Cnb` is then higher than the one here.
 
 ## Use it for your own airplane
 
