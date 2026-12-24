@@ -1674,7 +1674,9 @@ class Opti(cas.Opti):
         * Changes of a limit of zero have no relative size, so they count in the units of the
           constraint (or for bounds, relative to the `scale` of the variable).
 
-        * For nonconvex problems, the solver finds a local optimum near the initial guess.
+        * For nonconvex problems, the solver finds a local optimum near the initial guess. So, the
+          constraints may conflict only there: for `x ** 3 - 3 * x >= 5` with an initial guess of
+          -1.2, this reports a conflict, although x = 3 is a solution.
 
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
         Computational Methods", Springer, 2008 (on "elastic" constraints).
@@ -1687,7 +1689,8 @@ class Opti(cas.Opti):
 
             * "feasible": True if this found a point where all constraints hold after all.
 
-            * "conflict": A list of descriptions of the constraints that conflict.
+            * "conflict": A list of descriptions of the constraints that conflict near the initial
+              guess.
 
             * "changes": A list with one dictionary for each constraint that has to give, with
               the keys "constraint" (its description), "relative" (the change of the limit, as a
@@ -1843,7 +1846,7 @@ class Opti(cas.Opti):
                 "for another reason. Try other initial guesses, and look for mistakes with `print(opti.check())`.",
             ]
         else:
-            lines = ["These constraints conflict:"]
+            lines = ["Near the initial guess, these constraints conflict:"]
             lines += [f"    {description}" for description in conflict[:max_rows]]
             if len(conflict) > max_rows:
                 lines.append(f"    ... and {len(conflict) - max_rows} more")
@@ -1860,6 +1863,8 @@ class Opti(cas.Opti):
             lines += [
                 "",
                 "These changes are small relative to the limits at the initial guess. Other changes can work, too.",
+                "If the problem is nonconvex, there can also be a solution far from this guess, without any changes.",
+                "To look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
             ]
 
         return _Report(

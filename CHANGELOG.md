@@ -282,6 +282,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** `asb.get_modes()`, `asb.get_linearized_dynamics()` and the rigid-body `Dynamics` classes now raise a clear error if a moment of inertia is zero, as in `asb.MassProperties(mass=1)`. Before, the modes were NaN.
 - **Bugfix:** `dyn.draw()` of point masses now shows the angle of attack. Before, the vehicle was drawn along its flight path.
 - `asb.AirfoilInviscid` no longer prints the log of the solver, and `opti.solve_sweep()` no longer lets warnings of NumPy such as "divide by zero encountered in run (vectorized)" through.
+- `opti.explain_infeasibility()` now says that the constraints conflict near the initial guess: a nonconvex problem can have a solution elsewhere.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
