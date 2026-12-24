@@ -36,3 +36,13 @@ jobs:
           uv pip list
       - name: Test with pytest
         run: .venv/bin/pytest --pyargs aerosandbox examples
+      # NeuralFoil and AeroSandbox use each other, and neither limits the other one's version
+      - uses: actions/checkout@v5
+        if: matrix.versions == 'newest'
+        with:
+          repository: peterdsharpe/NeuralFoil
+          ref: master  # The latest release
+          path: NeuralFoil
+      - name: Test the latest NeuralFoil with this AeroSandbox
+        if: matrix.versions == 'newest'
+        run: .venv/bin/pytest NeuralFoil/tests/inference

@@ -16,6 +16,10 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
     _wide,
 )
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _compute_forward_directions,
+    _get_positions_along_wings,
+)
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
@@ -43,7 +47,7 @@ class _SpanwiseLoads:
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
     """
 
-    model_size = "medium"  # Of NeuralFoil
+    model_size = "small"  # Of NeuralFoil
     _panels_per_strip = 1
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:
@@ -315,7 +319,8 @@ class _SpanwiseLoads:
             self.front_right_vertices, self.back_right_vertices
         )
         middle = [(a + b) / 2 for a, b in zip(left, right)]
-        chord = _norm([(a + b) / 2 for a, b in zip(left_chord, right_chord)])
+        chord_vector = [(a + b) / 2 for a, b in zip(left_chord, right_chord)]
+        chord = _norm(chord_vector)
 
         # Directions along the span (to the right) and normal to the surface, both perpendicular to x
         span_vector = [np.zeros((n, 1)), right[1] - left[1], right[2] - left[2]]
@@ -341,6 +346,7 @@ class _SpanwiseLoads:
             right=right,
             middle=middle,
             arms=arms,  # The same, relative to `xyz_ref`
+            chord_vector=chord_vector,  # From the leading to the trailing edge
             chord=chord,
             width=width,
             span_direction=span_direction,
@@ -453,7 +459,7 @@ class _SpanwiseLoads:
         """
         Get the airfoil, the control surfaces, and the cosine of the sweep angle of each strip.
         """
-        airfoils, control_surfaces, cos_sweeps = [], [], []
+        airfoils, control_surfaces = [], []
 
         for i, wing in enumerate(self.airplane.wings):
             if self.spanwise_resolution > 1:
@@ -466,7 +472,6 @@ class _SpanwiseLoads:
                 for j, (a, b) in enumerate(zip(wing.xsecs[:-1], wing.xsecs[1:]))
                 if wing._section_has_span(j)
             ]
-            strips = range(0)
             for side in ["right", "left"] if wing.symmetric else ["right"]:
                 for a, b in sections:
                     airfoils.append(
@@ -480,18 +485,34 @@ class _SpanwiseLoads:
                             surf = surf.copy()
                             surf.deflection = -surf.deflection
                         control_surfaces[-1].append(surf)
-                strips = range(self._strips[i, "right"][0], self._strips[i, side][1])
 
-            # The flow can't follow a bend of the quarter-chord line that is much shorter than the
-            # chord, such as at a step in chord. So average the slope over about half a chord.
-            strip = self._describe_strips(strips)
-            weights = self._get_weights_of_neighbors(strip)
-            tan_sweeps = (weights @ (strip.right[0] - strip.left[0])) / (
-                weights @ strip.width
-            )
-            cos_sweeps.append(np.reshape(1 / np.sqrt(1 + tan_sweeps**2), -1))
+        # The strips feel the same sweep as in the lifting-line solvers
+        strip = self._describe_strips(range(len(airfoils)))
+        chord_vectors = np.concatenate(strip.chord_vector, axis=1)
+        vortex_bound_leg = np.concatenate(
+            [b - a for a, b in zip(strip.left, strip.right)], axis=1
+        )
+        normals = np.cross(chord_vectors, vortex_bound_leg)
+        _, cos_sweeps = _compute_forward_directions(
+            normal_directions=normals
+            / np.reshape(np.linalg.norm(normals, axis=1), (-1, 1)),
+            chord_vectors=chord_vectors,
+            vortex_bound_leg=vortex_bound_leg,
+            positions=_get_positions_along_wings(
+                strips=self._strips,
+                chord_vectors=chord_vectors,
+                vortex_centers=np.concatenate(strip.middle, axis=1),
+                vortex_bound_leg=vortex_bound_leg,
+            ),
+            wing_indices=np.concatenate(
+                [
+                    np.full(stop - start, i)
+                    for (i, _), (start, stop) in self._strips.items()
+                ]
+            ),
+        )
 
-        return airfoils, control_surfaces, np.concatenate(cos_sweeps)
+        return airfoils, control_surfaces, cos_sweeps
 
     def _compute_CL_max(
         self, strips: range, method: Literal["neuralfoil", "datcom"] = "neuralfoil"

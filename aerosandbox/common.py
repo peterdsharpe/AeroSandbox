@@ -379,7 +379,7 @@ class AeroSandboxObject(ABC):
             return item
 
         result = convert(self)
-        del convert  # It refers to itself, which would keep the solution in memory
+        convert = None  # It refers to itself, which would keep the solution in memory
         if not inplace:
             return result
 

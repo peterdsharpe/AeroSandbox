@@ -357,7 +357,7 @@ def test_stall_margin():
         alpha=np.linspace(0, 25, 500),
         Re=rectangular["Re"][0],
         mach=60 / asb.Atmosphere().speed_of_sound(),
-        model_size="medium",
+        model_size="small",
     )["CL"]
     assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
 
@@ -404,6 +404,22 @@ def test_stall_margin_does_not_depend_on_narrow_strips():
     margins_with_narrow_strips, y_stall_with_narrow_strips = get_stall(0, 0.1, 6)
     assert margins_with_narrow_strips == pytest.approx(margins, abs=0.01)
     assert y_stall_with_narrow_strips == pytest.approx(y_stall, abs=0.3)
+
+
+def test_maximum_lift_at_the_root_of_a_swept_wing():
+    """
+    The strips feel the same sweep as in the solver: less than that of the wing near the root. So the
+    highest lift coefficient that they reach is close to `CL_max`, at the root as elsewhere.
+    """
+    wing = make_wing(([0, 0, 0], 1, 0), ([4, 4, 0], 1, 0))
+    loads = [
+        asb.LiftingLine(
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=alpha)
+        ).get_spanwise_loads(include_stall_margin=True)
+        for alpha in (18, 20, 22, 24, 26)
+    ]
+    highest_CL = np.max(np.array([x["CL"] for x in loads]), axis=0)
+    assert highest_CL == pytest.approx(loads[0]["CL_max"], rel=0.05)
 
 
 def test_loads_of_a_saved_analysis(tmp_path):
