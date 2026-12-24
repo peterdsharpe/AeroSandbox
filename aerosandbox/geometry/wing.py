@@ -1608,6 +1608,8 @@ class Wing(AeroSandboxObject):
         """
         if not (ratio >= 2 and isinstance(ratio, int)):
             raise ValueError("`ratio` must be an integer greater than or equal to 2.")
+        if len(self.xsecs) == 0:
+            raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
