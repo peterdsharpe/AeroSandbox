@@ -27,6 +27,7 @@ def calculate_induced_velocity_horseshoe(
     vortex_core_radius: float = 0,
     trailing_vortex_core_radius: Vectorizable | None = None,
     solid_core_radius: Vectorizable | None = None,
+    bound_solid_core_radius: Vectorizable | None = None,
 ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
     """
     Calculate the induced velocity due to a horseshoe vortex in a 3D potential-flow flowfield.
@@ -93,6 +94,8 @@ def calculate_induced_velocity_horseshoe(
         induces falls to zero linearly. This core can be wide, because it changes nothing outside of
         it. To set it separately for each field point, pass an array that broadcasts to the shape of
         the outputs. By default, there is no such core.
+    bound_solid_core_radius : Vectorizable | None
+        The same, for the bound leg: within this distance from the leg.
 
     Returns
     -------
@@ -169,6 +172,16 @@ def calculate_induced_velocity_horseshoe(
     term1 = (norm_a_inv + norm_b_inv) * smoothed_inv(norm_a * norm_b + a_dot_b)
     term2 = norm_a_inv * smoothed_inv(norm_a - a_dot_u, trailing_vortex_core_radius)
     term3 = norm_b_inv * smoothed_inv(norm_b - b_dot_u, trailing_vortex_core_radius)
+    if bound_solid_core_radius is not None:
+        # Find the distance to the closest point of the bound leg. This is a fraction t of the leg away from its left
+        # end.
+        a_dot_leg = norm_a**2 - a_dot_b
+        leg_squared = a_dot_leg + norm_b**2 - a_dot_b
+        t = np.clip(a_dot_leg / leg_squared, 0, 1)
+        term1 = term1 * _get_solid_core_factor(
+            np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
+            bound_solid_core_radius,
+        )
     if solid_core_radius is not None:
         term2 = term2 * _get_solid_core_factor(
             a_cross_u_x**2 + a_cross_u_y**2 + a_cross_u_z**2, solid_core_radius

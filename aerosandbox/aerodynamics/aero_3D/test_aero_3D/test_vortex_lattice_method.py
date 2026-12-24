@@ -484,10 +484,11 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         pair.forces_geometry[:n],
         pair.forces_geometry[n:] * [1, 1, -1],
     ):
-        # The drag that a wing causes by itself comes from its wake. This includes that of its image in the
-        # ground, but not that of the other airplane.
-        differences = onp.abs(forces - alone.forces_geometry)
-        assert onp.all(differences < [2e-5, 1e-9, 1e-9])
+        # Between two wings, the vortices have slightly wider cores than between a wing and its image. And the
+        # drag that a wing causes by itself comes from its wake. This includes that of its image in the ground,
+        # but not that of the other airplane.
+        assert onp.max(onp.abs(alone.forces_geometry)) > 0.1
+        assert forces == pytest.approx(alone.forces_geometry, abs=3e-5)
 
     # There is no flow through the ground.
     points = onp.array([[0, 0, height], [1, 2, height], [5, -1, height]])
@@ -574,6 +575,18 @@ def test_fin_slides_along_a_wing():
     for key, scatter in (("CL", 0.01), ("CD", 0.0005)):
         values = [aero[key] for aero in aeros]
         assert max(values) - min(values) < scatter
+
+    # With 5 strips, a control point of the wing is at y = 2. The bound vortices at the root of the fin pass
+    # through it.
+    CLs = [
+        _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(0.3, y, 0, 0.9), (0.8, y, 1, 0.4)],
+            spanwise_resolution=5,
+        )["CL"]
+        for y in (1.999, 1.999999, 2, 2.000001, 2.001)
+    ]
+    assert max(CLs) - min(CLs) < 0.001
 
 
 @pytest.mark.parametrize(

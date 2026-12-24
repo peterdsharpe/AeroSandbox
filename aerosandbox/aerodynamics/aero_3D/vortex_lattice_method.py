@@ -792,13 +792,32 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     ) -> list[np.ndarray]:
         """
         The same as `_compute_influences()`, at one point of each panel. This includes the vortex cores from
-        `_get_vortex_cores()`.
+        `_get_vortex_cores()`, and a solid core of the bound vortices.
+
+        The bound vortices of two wings may cross, such as at the root of a fin. So a point next to a bound vortex of
+        another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
+        collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
+        most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
         """
-        return self._compute_influences(
-            points,
-            mach,
-            self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg),
+        distances = np.linalg.norm(
+            np.cross(
+                self.collocation_points - self.vortex_centers, self.vortex_bound_leg
+            ),
+            axis=1,
+        ) / np.linalg.norm(self.vortex_bound_leg, axis=1)
+        x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
+        lengths = np.diff(x)  # Of the panels
+        next_lengths = np.append(lengths[1:], lengths[-1])
+        ratios = np.minimum((1 + next_lengths / lengths) / 2, 1)
+        n_strips = len(self._wing_indices) // self.chordwise_resolution
+        # On a tapered wing, bound vortices are not quite parallel, so take a little less.
+        distances = 0.95 * distances * np.tile(ratios, n_strips)
+
+        cores = self._get_vortex_cores(self._wing_indices, self.vortex_bound_leg)
+        cores["bound_solid_core_radius"] = np.minimum(
+            tall(distances), cores["solid_core_radius"]
         )
+        return self._compute_influences(points, mach, cores)
 
     def _compute_influences(
         self,

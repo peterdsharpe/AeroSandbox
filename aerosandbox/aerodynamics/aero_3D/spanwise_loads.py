@@ -404,9 +404,9 @@ class _SpanwiseLoads:
         left_vertices, right_vertices = _straighten_lifting_line(
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
-            chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             weights=weights,
+            wake_direction=self._wake_direction,
         )
         influences = calculate_induced_velocity_horseshoe(
             *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],

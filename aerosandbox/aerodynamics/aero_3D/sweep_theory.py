@@ -175,14 +175,22 @@ def _get_weights_along_lifting_lines(
     weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
         -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
     )
+    left_yz = left_vortex_vertices[:, 1:]
+    spans_yz = right_vortex_vertices[:, 1:] - left_yz
     for wing, (y, z), joined in joints:
-        # Between two joined wings, go through the joint, from the nearer edge of one strip to that of the other
-        distances = np.minimum(
-            *[
-                ((vertices[:, 1] - y) ** 2 + (vertices[:, 2] - z) ** 2 + 1e-100) ** 0.5
-                for vertices in (left_vortex_vertices, right_vortex_vertices)
-            ]
+        # Between two joined wings, go through the joint, from the closest point of one strip to that of the other
+        offsets_y, offsets_z = y - left_yz[:, 0], z - left_yz[:, 1]
+        t = np.clip(
+            (offsets_y * spans_yz[:, 0] + offsets_z * spans_yz[:, 1])
+            / np.sum(spans_yz**2, axis=1),
+            0,
+            1,
         )
+        distances = (
+            (offsets_y - t * spans_yz[:, 0]) ** 2
+            + (offsets_z - t * spans_yz[:, 1]) ** 2
+            + 1e-100
+        ) ** 0.5
         is_on_wing = 1.0 * (wing_indices == wing)
         is_joined = sum(  # How well the wing of each strip is joined to this one here
             joined[i] * (wing_indices == i)
@@ -204,9 +212,9 @@ def _get_weights_along_lifting_lines(
 def _straighten_lifting_line(
     left_vortex_vertices: np.ndarray,
     right_vortex_vertices: np.ndarray,
-    chord_vectors: np.ndarray,
     vortex_centers: np.ndarray,
     weights: np.ndarray,
+    wake_direction: np.ndarray,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the shape of the lifting line, as each strip of a wing sees it.
@@ -214,8 +222,8 @@ def _straighten_lifting_line(
     The velocity that a vortex line induces on itself is infinite where it bends, and where its
     circulation changes and it is not at right angles to its trailing vortices. On a mesh, it grows
     with the logarithm of the number of strips. So near each strip, the lifting line is made straight
-    here, at right angles to the chord. For this, its vertices are shifted along the chord. An unswept
-    lifting line does not change.
+    here, at right angles to the trailing vortices. For this, its vertices are shifted along these. An
+    unswept lifting line does not change.
 
     J. Reid and D. Hunsaker, "General Approach to Lifting-Line Theory, Applied to Wings with Sweep",
     Journal of Aircraft, 2021, solve this problem in a similar way: they remove the curvature of the
@@ -225,12 +233,12 @@ def _straighten_lifting_line(
     ----------
     left_vortex_vertices, right_vortex_vertices : np.ndarray
         The ends of the N bound vortices, in geometry axes [m]. Nx3.
-    chord_vectors : np.ndarray
-        As in `_compute_forward_directions()`.
     vortex_centers : np.ndarray
         The centers of the bound vortices [m]. Nx3.
     weights : np.ndarray
         The output of `_get_weights_along_lifting_lines()`.
+    wake_direction : np.ndarray
+        The direction of the trailing vortices: a unit vector in geometry axes.
 
     Returns
     -------
@@ -238,23 +246,16 @@ def _straighten_lifting_line(
         The x, y and z coordinates of the left and of the right vertices [m]. These are NxN: each row has
         the vertices as the strip of this row sees them.
     """
-    chord_directions = chord_vectors / _tall(np.linalg.norm(chord_vectors, axis=1))
 
-    def shift_along_chord(vertices):
-        offsets_along_chord = sum(
-            np.add(_wide(vertices[:, i]), -_tall(vortex_centers[:, i]))
-            * _tall(chord_directions[:, i])
-            for i in range(3)
+    def shift_along_wake(vertices):
+        shifts = -weights * np.add(
+            _wide(vertices @ wake_direction), -_tall(vortex_centers @ wake_direction)
         )
         return [
-            np.add(
-                _wide(vertices[:, i]),
-                -weights * offsets_along_chord * _tall(chord_directions[:, i]),
-            )
-            for i in range(3)
+            np.add(_wide(vertices[:, i]), shifts * wake_direction[i]) for i in range(3)
         ]
 
-    return shift_along_chord(left_vortex_vertices), shift_along_chord(
+    return shift_along_wake(left_vortex_vertices), shift_along_wake(
         right_vortex_vertices
     )
 

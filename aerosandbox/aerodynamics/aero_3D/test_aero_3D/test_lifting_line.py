@@ -775,7 +775,7 @@ def test_induced_drag_is_that_of_the_wake(xsecs, spanwise_resolution, monkeypatc
     "wings",
     [
         [[(0, 0, 0, 1), (0.4, 4, 0, 0.6), (0.8, 4.05, 0.8, 0.3)]],  # A winglet
-        [[(0, 0, 0, 1), (0.2, 3, 3, 0.7)]],  # A root with 45 degrees of dihedral
+        [[(0, 0, 0, 1, 5), (0.2, 3, 3, 0.7, 2)]],  # 45 degrees of dihedral, with twist
         [[(0, 0, 0, 1), (0, 2, 0, 1), (0, 4, 0, 1)], [(0, 2, 0, 1), (0, 2, 1, 1)]],
         [[(0, 0, 0, 1), (0, 4, 0, 1)], [(0, 2, 0, 1), (0, 2, 1, 1)]],
     ],
@@ -789,8 +789,8 @@ def test_drag_converges_at_corners(wings, beta):
             asb.Wing(
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
-                    for x, y, z, chord in xsecs
+                    asb.WingXSec([x, y, z], chord, *twist, airfoil=airfoil)
+                    for x, y, z, chord, *twist in xsecs
                 ],
             )
             for xsecs in wings
@@ -806,6 +806,33 @@ def test_drag_converges_at_corners(wings, beta):
     ]
     for key in ("CL", "CD"):
         assert coarse[key] == pytest.approx(fine[key], rel=0.02)
+
+
+def test_fin_next_to_a_control_point():
+    """With 3 strips, a control point of the wing is at y = 2, at the root of the fin."""
+
+    def get_CL(y):
+        wing, fin = [
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                    for xyz_le, chord in xsecs
+                ],
+            )
+            for xsecs in (
+                [([0, 0, 0], 1), ([0.4, 4, 0], 0.6)],
+                [([0.2, y, 0], 0.8), ([0.6, y, 1], 0.5)],
+            )
+        ]
+        return asb.LiftingLine(
+            airplane=asb.Airplane(wings=[wing, fin], s_ref=6.4),
+            op_point=asb.OperatingPoint(velocity=20, alpha=5, beta=5),
+            spanwise_resolution=3,
+        ).run()["CL"]
+
+    CLs = [get_CL(y) for y in (1.9, 1.999999, 2, 2.000001, 2.1)]
+    assert max(CLs) - min(CLs) < 0.002
 
 
 def test_swept_winglet_as_a_wing_of_its_own():
