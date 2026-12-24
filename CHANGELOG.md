@@ -201,6 +201,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - A run of `LiftingLine` takes a fifth of the time of before in attached flow, but an optimization takes 2 to 4 times as long.
 - `LiftingLine` works at zero airspeed, and with air from the side or from behind (it gave NaN). `run_with_stability_derivatives()` no longer changes an `OperatingPoint` with NumPy arrays, which gave wrong derivatives.
 - Errors are clear for wings without cross-sections, and for arrays of operating points in the lifting lines.
+- `calculate_induced_velocity_point_source()` smooths the flow within its `viscous_radius`; it used to do so within the square root of it.
 
 **Airfoils**
 
