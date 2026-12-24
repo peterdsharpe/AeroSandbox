@@ -154,6 +154,85 @@ class Wing(AeroSandboxObject):
         new_wing.xsecs = [xsec.translate(xyz) for xsec in new_wing.xsecs]
         return new_wing
 
+    def deform(
+        self,
+        displacements: Sequence[ArrayLike] = (0, 0, 0),
+        twist: ArrayLike = 0.0,
+        axis_x_over_c: float = 0.25,
+    ) -> "Wing":
+        """
+        Move and twist the cross-sections of the wing, for example to the shape that it has in flight.
+
+        Each cross-section moves with the point where an axis along the wing crosses its chord, and
+        twists about this point. For a flexible wing, use the elastic axis.
+
+        If the wing has few cross-sections, use `Wing.subdivide_sections()` first, since it is
+        straight between them.
+
+        Parameters
+        ----------
+        displacements : Sequence[ArrayLike]
+            How far the points on the axis move, as [x, y, z] in geometry axes [m]. So the third is
+            the heave, and the first bends the wing aft. Each is a single value, or an array with one
+            value for each cross-section.
+        twist : ArrayLike
+            The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
+            value, or an array with one value for each cross-section.
+        axis_x_over_c : float
+            Where along the chord the axis is, as a fraction of the chord.
+
+        Returns
+        -------
+        Wing
+            The deformed wing, as a new object.
+
+        Examples
+        --------
+        Bend the tip up by 0.5 m, and twist it nose-down by 2 degrees:
+
+        >>> wing = wing.subdivide_sections(10)
+        >>> y_over_b = np.linspace(0, 1, len(wing.xsecs))
+        >>> wing.deform([0, 0, 0.5 * y_over_b**2], twist=-2 * y_over_b, axis_x_over_c=0.35)
+        """
+        n = len(self.xsecs)
+
+        def at_xsecs(x, name):
+            if np.length(x) not in (1, n):
+                raise ValueError(
+                    f"`{name}` must have one value for each of the wing's {n} cross-sections, or be a "
+                    f"single value, but it has {np.length(x)}."
+                )
+            return x * np.ones(n)
+
+        displacements = [at_xsecs(x, "displacements") for x in displacements]
+        twist = at_xsecs(twist, "twist")
+
+        ### Find the vectors from the axis to the leading edge, before and after
+        # The direction of each chord line follows from the twist and from the dihedral of the axis.
+        def get_vectors_to_leading_edge(points, twist):
+            axis = copy.copy(self)
+            axis.xsecs = [copy.copy(xsec) for xsec in self.xsecs]
+            for i, xsec in enumerate(axis.xsecs):
+                xsec.xyz_le = points[i]
+                xsec.twist = xsec.twist + twist[i]
+            return [
+                axis._compute_xyz_of_WingXSec(i, -axis_x_over_c, 0) - points[i]
+                for i in range(n)
+            ]
+
+        displacements = [np.array([x[i] for x in displacements]) for i in range(n)]
+        points = [self._compute_xyz_of_WingXSec(i, axis_x_over_c, 0) for i in range(n)]
+        before = get_vectors_to_leading_edge(points, np.zeros(n))
+        after = get_vectors_to_leading_edge(
+            [point + d for point, d in zip(points, displacements)], twist
+        )
+
+        new_wing = self.translate([0, 0, 0])  # Copies the control surfaces, too
+        for i, xsec in enumerate(new_wing.xsecs):
+            xsec.xyz_le = xsec.xyz_le + displacements[i] + after[i] - before[i]
+            xsec.twist = xsec.twist + twist[i]
+        return new_wing
+
     def span(
         self,
         type: Literal[

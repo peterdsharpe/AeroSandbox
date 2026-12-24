@@ -66,6 +66,7 @@ from aerosandbox.aerodynamics import (
     AeroBuildup,
     AVL,
 )
+from aerosandbox.structures.aeroelasticity import AeroelasticAnalysis
 
 _asb_root = Path(__file__).parent
 
