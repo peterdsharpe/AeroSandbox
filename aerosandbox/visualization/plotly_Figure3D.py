@@ -86,7 +86,8 @@ class Figure3D:
 
         Examples
         --------
-        >>> add_line([(0, 0, 0), (1, 0, 0)])
+        >>> figure = Figure3D()
+        >>> figure.add_line([(0, 0, 0), (1, 0, 0)])
         """
         for p in points:
             self.x_line.append(float(p[0]))
@@ -121,7 +122,8 @@ class Figure3D:
 
         Examples
         --------
-        >>> add_streamline([(0, 0, 0), (1, 0, 0)])
+        >>> figure = Figure3D()
+        >>> figure.add_streamline([(0, 0, 0), (1, 0, 0)])
         """
         for p in points:
             self.x_streamline.append(float(p[0]))
@@ -162,7 +164,8 @@ class Figure3D:
 
         Examples
         --------
-        >>> add_tri([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        >>> figure = Figure3D()
+        >>> figure.add_tri([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
         """
         if not len(points) == 3:
             raise ValueError("'points' must have exactly 3 items!")
@@ -216,7 +219,8 @@ class Figure3D:
 
         Examples
         --------
-        >>> add_quad([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+        >>> figure = Figure3D()
+        >>> figure.add_quad([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
         """
         if not len(points) == 4:
             raise ValueError("'points' must have exactly 4 items!")

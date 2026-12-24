@@ -138,6 +138,7 @@ class MassProperties(AeroSandboxObject):
         index
             The index that is being called; e.g.,:
 
+            >>> mass_props = MassProperties(mass=np.linspace(1, 2, 11))
             >>> first_mass_props = mass_props[0]
 
         Returns

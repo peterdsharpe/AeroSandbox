@@ -222,6 +222,7 @@ class OperatingPoint(AeroSandboxObject):
         index : int | slice
             The index that is being called; e.g.,:
 
+            >>> op_point = OperatingPoint(velocity=20, alpha=np.linspace(-5, 10, 16))
             >>> first_op_point = op_point[0]
 
         Returns

@@ -248,6 +248,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         index : int | slice
             The index that is being called; e.g.,:
 
+                >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
                 >>> first_dyn = dyn[0]
 
         Returns
@@ -434,17 +435,29 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Examples
         --------
+        Fly a drone of 1 kg up by 10 m in 5 s, from rest to rest:
+
         >>> def add_forces(dyn, thrust):
         >>>     dyn.add_gravity_force()
-        >>>     dyn.add_force(Fx=thrust, axes="earth")
+        >>>     dyn.add_force(Fz=-thrust, axes="earth")
         >>>
+        >>> opti = asb.Opti()
+        >>> time = np.linspace(0, 5, 50)
+        >>> thrust = opti.variable(init_guess=9.81, n_vars=50)
+        >>> dyn = asb.DynamicsPointMass1DVertical(
+        >>>     mass_props=asb.MassProperties(mass=1),
+        >>>     z_e=opti.variable(init_guess=np.linspace(0, -10, 50)),  # Down is positive
+        >>>     w_e=opti.variable(init_guess=-2, n_vars=50),
+        >>> )
         >>> add_forces(dyn, thrust)
         >>> dyn.constrain_derivatives(opti, time)
+        >>> opti.subject_to([dyn.z_e[0] == 0, dyn.z_e[-1] == -10, dyn.w_e[[0, -1]] == 0])
+        >>> opti.minimize(np.sum(thrust**2))
         >>> sol = opti.solve()
         >>>
         >>> optimized = sol(dyn)
         >>> simulated = optimized.simulate(sol(time), add_forces, {"thrust": sol(thrust)})
-        >>> print(simulated.x_e[-1] - optimized.x_e[-1])  # The error of the discretization
+        >>> print(simulated.z_e[-1] - optimized.z_e[-1])  # The error of the discretization
         """
         from scipy import integrate
 

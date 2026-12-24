@@ -15,7 +15,8 @@ class TransverseGustPitchControl(ImplicitAnalysis):
 
     An implicit analysis with the goal of minimizing the deviation from a specified lift
     coefficient. It utilizes differentiable Duhamel superposition integrals for Kussner's gust
-    model and Wagner's pitching model, as well as any additional lift from the added mass.
+    model and Wagner's pitching model, as well as any additional lift from the added mass. The
+    result, `optimal_pitching_profile_rad`, and `angles_of_attack` are in radians.
 
     Parameters
     ----------

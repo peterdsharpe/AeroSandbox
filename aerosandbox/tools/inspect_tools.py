@@ -359,9 +359,7 @@ def get_function_argument_names_from_source_code(source_code: str) -> list[str]:
             current_arg = ""
             in_type_hinting_block = False
         elif (
-            char == ":"
-            and at_top_level
-            and not re.search(r"\blambda\b", current_arg)
+            char == ":" and at_top_level and not re.search(r"\blambda\b", current_arg)
             # A ':' after a `lambda` is its body separator, not a type hint.
         ):
             in_type_hinting_block = True
@@ -391,10 +389,12 @@ def codegen(
 
     In other words, in general, the following should evaluate True:
 
+    >>> x = {"a": np.array([1, 2, 3])}
     >>> code, imports = codegen(x)
     >>> for import_str in imports:
     >>>     exec(import_str)
-    >>> eval(code) == x  # Should evaluate True
+    >>> eval(code)  # Should give `x`
+    {'a': array([1, 2, 3])}
 
     Not guaranteed to work for all inputs, but should work for most common cases.
 
@@ -428,16 +428,17 @@ def codegen(
     ('5', set())
 
     >>> codegen([1, 2, 3])
-    ('[1, 2, 3]', set())
+    ('[\\n    1,\\n    2,\\n    3,\\n]', set())
 
     >>> codegen(np.array([1, 2, 3]))
     ('np.array([1, 2, 3])', {'import numpy as np'})
 
-    >>> codegen(dict(my_int=4, my_array=np.array([1, 2, 3])))
-    ('{
-            'my_int': 4,
-            'my_array': np.array([1, 2, 3]),
-    }', {'import numpy as np'})
+    >>> code, imports = codegen(dict(my_int=4, my_array=np.array([1, 2, 3])))
+    >>> print(code)
+    {
+        'my_int': 4,
+        'my_array': np.array([1, 2, 3]),
+    }
     """
     ### Set defaults
     if _required_imports is None:

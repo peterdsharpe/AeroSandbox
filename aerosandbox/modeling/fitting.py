@@ -11,8 +11,17 @@ class FittedModel(SurrogateModel):
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
-    >>> my_fitted_model = FittedModel(...)  # See FittedModel.__init__ docstring for syntax
-    >>> y = my_fitted_model(x)
+    >>> x_data = np.linspace(1, 10, 50)
+    >>> my_fitted_model = FittedModel(
+    ...     model=lambda x, p: p["a"] * x ** p["b"],
+    ...     x_data=x_data,
+    ...     y_data=2 * x_data**1.5,
+    ...     parameter_guesses={"a": 1, "b": 1},
+    ...     parameter_bounds={"b": (0.5, 3)},
+    ...     verbose=False,
+    ... )
+    >>> x = 4.0
+    >>> y = my_fitted_model(x)  # 16
 
     The input to the model (`x` in the example above) is of the type:
 

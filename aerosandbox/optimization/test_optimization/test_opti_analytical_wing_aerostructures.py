@@ -7,7 +7,7 @@ from numpy import pi
 These tests all implement a simple wing aerostructural optimization problem.
 
 Problem is taken from Section 3 of "Geometric Programming for Aircraft Design Optimization" by W. Hoburg and P. Abbeel.
-http://web.mit.edu/~whoburg/www/papers/hoburgabbeel2014.pdf
+https://people.eecs.berkeley.edu/~pabbeel/papers/2014-AIAA-GP-aircraft-design.pdf
 
 GPKit implementation available at: https://gpkit.readthedocs.io/en/latest/examples.html#simple-wing
 

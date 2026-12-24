@@ -20,6 +20,6 @@ The Jupyter notebooks in this folder remain as interactive, runnable companions 
 
 * Each tutorial file is designed to take ~5 minutes to read through and will introduce you to several new features.
 
-Where a topic here is a stub or placeholder, the corresponding chapter of the Book is the complete treatment.
+The Book treats these topics in more depth.
 
 Happy reading!

@@ -233,7 +233,14 @@ def get_kulfan_coordinates(
     To make a Kulfan (CST) airfoil, use the following syntax:
 
     >>> import aerosandbox as asb
-    >>> asb.Airfoil("My Airfoil Name", coordinates=asb.get_kulfan_coordinates(*args))
+    >>> from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_coordinates
+    >>> coordinates = get_kulfan_coordinates(
+    ...     lower_weights=np.array([-0.17, -0.12, -0.10, -0.08]),
+    ...     upper_weights=np.array([0.20, 0.25, 0.20, 0.25]),
+    ...     leading_edge_weight=0.1,
+    ...     TE_thickness=0.002,
+    ... )
+    >>> airfoil = asb.Airfoil("My Airfoil Name", coordinates=coordinates)
     """
     if len(deprecated_kwargs) > 0:
         import warnings
