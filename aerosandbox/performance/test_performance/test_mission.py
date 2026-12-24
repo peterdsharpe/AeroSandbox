@@ -252,8 +252,12 @@ def test_trip_fuel_of_737(stage_length, flight_level, fuel, time):
     Fuel and time of the 737-800 for climb, cruise, and descent above 3000 ft, within 8% (-7%, -3%, +1%) and 4%.
 
     EMEP/EEA air pollutant emission inventory guidebook 2019, 1.A.3.a Aviation, Annex 5 (spreadsheet), values of
-    EUROCONTROL, with their most frequent flight levels. The masses are not given; this assumes 65% of the maximum
-    payload, and reserves for a diversion and 30 minutes of holding.
+    EUROCONTROL, with their most frequent flight levels: hidden sheet "database + table pivot", rows 1013, 1015, and
+    1017, columns 3 to 5. Archived at https://web.archive.org/web/20211205125534/https://www.eea.europa.eu/publications/
+    emep-eea-guidebook-2019/part-b-sectoral-guidance-chapters/1-energy/1-a-combustion/1-a-3-a-aviation-1/download
+
+    The masses are not given; this assumes 65% of the maximum payload (with 50%, the errors are -9%, -7%, -3%), and
+    reserves for a diversion and 30 minutes of holding.
     """
     mass_final = get_reserves_737().run(mass_final=41412 + 0.65 * 21318)["mass_initial"]
 
@@ -365,6 +369,35 @@ def test_optimization():
     for change in np.diag([5, 0.02, 300]):
         assert get_fuel_of_design(*(x + change)) > fuel_with_numbers
         assert get_fuel_of_design(*(x - change)) > fuel_with_numbers
+
+
+def test_drag_from_fitted_polar():
+    """The example in the docstring, with a polar from `np.polyfit()`, works with numbers and with CasADi."""
+    CL = np.linspace(-0.2, 1.4, 17)
+    polar = np.polyfit(CL, 0.02 + 0.04 * (CL - 0.2) ** 2, 4)
+
+    def drag(op_point, lift):
+        qS = op_point.dynamic_pressure() * 10
+        CL = lift / qS
+        return qS * sum(c * CL**i for i, c in enumerate(polar[::-1]))
+
+    def get_energy(mass, velocity):
+        mission = asb.Mission(
+            drag, electric_power=lambda op_point, thrust: thrust * op_point.velocity
+        )
+        mission.climb(1000, climb_rate=2, velocity=velocity)
+        mission.cruise(50e3, velocity=velocity)
+        return mission.run(mass_initial=mass)["energy"]
+
+    mass, velocity = cas.MX.sym("mass"), cas.MX.sym("velocity")
+    function = cas.Function("f", [mass, velocity], [get_energy(mass, velocity)])
+    assert float(function(400, 40)) == pytest.approx(get_energy(400, 40))
+
+    # In the cruise, the polar is the one that was fitted
+    qS = 0.5 * asb.Atmosphere(altitude=1000).density() * 40**2 * 10
+    expected = qS * (0.02 + 0.04 * (400 * g / qS - 0.2) ** 2)
+    op_point = asb.OperatingPoint(asb.Atmosphere(altitude=1000), velocity=40)
+    assert drag(op_point, 400 * g) == pytest.approx(expected)
 
 
 def test_drag_from_aerodynamics_analysis():
@@ -518,6 +551,21 @@ def test_errors():
         climbing.run(mass_initial=60e3, distance=100e3)
     with pytest.raises(ValueError, match="more energy"):
         electric.run(mass_initial=60e3, energy=1e6)
+
+    # `payload_range()` needs fuel, and an open cruise: not an open loiter, and not none.
+    loiter = asb.Mission(**model)
+    loiter.loiter(velocity=150)
+    closed = asb.Mission(**model)
+    closed.cruise(1000e3, velocity=200)
+    for mission in [electric, loiter, closed]:
+        with pytest.raises(ValueError, match="payload_range"):
+            mission.payload_range(40e3, 20e3, 20e3, 75e3)
+
+
+def test_distance_of_zero():
+    mission = asb.Mission(drag_737, fuel_flow_737)
+    mission.cruise(velocity=200)
+    assert mission.run(mass_initial=60e3, distance=0)["fuel"] == 0
 
 
 @pytest.mark.parametrize(

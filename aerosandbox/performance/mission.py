@@ -29,8 +29,9 @@ class Mission(AeroSandboxObject):
     that are not steep: at 10 degrees, the drag due to lift is 3% too high. Not included: wind, turns,
     taxi, takeoff, and landing.
 
-    If two segments have different speeds, the airplane jumps from one to the other, at no cost. To
-    count the energy, let it accelerate or slow down in a climb or descent, with a tuple of the speeds
+    If two segments have different speeds, the airplane jumps from one to the other, at no cost. An
+    optimizer that is free to choose the speeds will exploit this, for free kinetic energy. To count
+    the energy, let the airplane accelerate or slow down in a climb or descent, with a tuple of the speeds
     at its start and its end: `equivalent_airspeed=(90, 145)`.
 
     Examples
@@ -72,11 +73,15 @@ class Mission(AeroSandboxObject):
     >>> print(f"{flight['fuel']:.0f} kg, {flight['time'] / u.hour:.2f} hours")
     8062 kg, 3.58 hours
 
-    How far does it go if it takes off at 79 tonnes?
+    How far does it go with full tanks, which hold 20,897 kg?
 
-    >>> flight = trip.run(mass_initial=79000, mass_final=landing_mass)
+    >>> flight = trip.run(mass_initial=41412 + 15000 + 20897, mass_final=landing_mass)
     >>> print(f"{flight['distance'] / u.naut_mile:.0f} nautical miles")
-    3586 nautical miles
+    3301 nautical miles
+
+    This is a rough model: its polar has no wave drag, and its engine no losses from the installation. With
+    it, `payload_range()` gives ranges that are 7 to 14% longer than in Boeing's payload-range diagram.
+    The results are as accurate as the drag and the engine that you give.
 
     How long can an electric airplane stay up, with 20 kWh?
 
@@ -120,7 +125,10 @@ class Mission(AeroSandboxObject):
             >>> polar = np.polyfit(aero["CL"], aero["CD"], 4)
             >>> def drag(op_point, lift):
             >>>     qS = op_point.dynamic_pressure() * airplane.s_ref
-            >>>     return qS * np.polyval(polar, lift / qS)
+            >>>     CL = lift / qS
+            >>>     return qS * sum(c * CL**i for i, c in enumerate(polar[::-1]))
+
+            (`np.polyval()` does not work with optimization variables.)
 
             From `asb.Trim`, which runs `asb.AeroBuildup` (or another analysis) at each point. This
             also works if the airplane has optimization variables; then, give it `opti=opti`:
@@ -332,7 +340,13 @@ class Mission(AeroSandboxObject):
         Their integral (parabolas through groups of three points) gives the logarithm of the mass,
         and this is repeated until it converges, which takes few repetitions, as the mass matters
         little. Inside an `asb.Opti` problem, there are always 6; if a segment burns 30% of the
-        mass, the error is then below 0.0001% of the mass.
+        mass, the error is then below 0.0001% of the mass. In climbs that end close to the ceiling, at
+        less than about 0.5 m/s, this error and that of the integral are larger; use more points there.
+
+        With numbers, this raises an error if the airplane cannot fly the mission. Inside an `asb.Opti`
+        problem, it cannot, and the results of an impossible mission can look normal. There, constrain
+        what could go wrong, in the results: the thrust (see `asb.Mission`), the climb rate in climbs
+        without a given one (positive), and the time of a segment that has no distance or time (positive).
 
         With a `distance`, the length of the cruise is corrected until it fits, as the length of the
         climb depends on the mass. Inside an `asb.Opti` problem, this takes 5 times the run time. It is
@@ -436,7 +450,7 @@ class Mission(AeroSandboxObject):
                 if np.is_casadi_type(excess):
                     if iteration == 4:
                         return result
-                elif abs(excess) < 1e-8 * distance:
+                elif abs(excess) <= 1e-8 * distance:
                     return result
                 cruise = cruise - excess
                 if not np.is_casadi_type(cruise) and cruise < 0:
@@ -551,13 +565,12 @@ class Mission(AeroSandboxObject):
         fuel_max: float,
         mass_takeoff_max: float,
         reserves: "Mission | None" = None,
-        points_per_segment: int = 21,
     ) -> dict[str, np.ndarray]:
         """
         Compute the payload-range diagram: how far the airplane goes with each payload.
 
-        One cruise of this mission must be without a distance; the range follows from it. The range is
-        the distance of the whole mission.
+        This is for airplanes that burn fuel. One cruise of this mission must be without a distance; the
+        range follows from it. The range is the distance of the whole mission.
 
         The diagram has three corners:
 
@@ -579,8 +592,6 @@ class Mission(AeroSandboxObject):
             What the airplane must still be able to fly after this mission, such as a diversion and a
             loiter. It takes off again with the landing mass of this mission, and ends with empty
             tanks. By default, there are no reserves.
-        points_per_segment : int
-            See `run()`.
 
         Returns
         -------
@@ -610,6 +621,12 @@ class Mission(AeroSandboxObject):
         ... )
         >>> plt.plot(diagram["range"] / 1000, diagram["payload"])
         """
+        open_types = [s["type"] for s in self.segments if _is_open(s)]
+        if self.fuel_flow is None or open_types != ["cruise"]:
+            raise ValueError(
+                "`payload_range()` needs a mission with a `fuel_flow`, and with one cruise without a distance."
+            )
+
         payload_full_tanks = np.fmin(
             np.fmax(mass_takeoff_max - mass_empty - fuel_max, 0), payload_max
         )
@@ -626,16 +643,9 @@ class Mission(AeroSandboxObject):
         for i in range(np.length(payload)):
             mass_landing = mass_empty + payload[i]
             if reserves is not None:
-                mass_landing = reserves.run(
-                    mass_final=mass_landing, points_per_segment=points_per_segment
-                )["mass_initial"]
-            ranges.append(
-                self.run(
-                    mass_initial=mass_takeoff[i],
-                    mass_final=mass_landing,
-                    points_per_segment=points_per_segment,
-                )["distance"]
-            )
+                mass_landing = reserves.run(mass_final=mass_landing)["mass_initial"]
+            flight = self.run(mass_initial=mass_takeoff[i], mass_final=mass_landing)
+            ranges.append(flight["distance"])
 
         return {
             "range": np.array(ranges),
