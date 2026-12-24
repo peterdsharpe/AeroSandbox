@@ -524,6 +524,7 @@ def peak_sun_hours_per_day_on_horizontal(
     warnings.warn(
         "Use `solar_flux()` function from this module instead and integrate, which allows far greater granularity.",
         DeprecationWarning,
+        stacklevel=2,
     )
     time = np.linspace(0, 86400, 1000)
     fluxes = solar_flux(latitude, day_of_year, time)

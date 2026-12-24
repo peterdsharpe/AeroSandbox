@@ -195,8 +195,9 @@ def test_mass_MPPT(power, mass):
 
 def test_peak_sun_hours_per_day_on_horizontal():
     """The energy of a day divided by the flux at noon, on a sunny summer day: 8 to 9 hours."""
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(DeprecationWarning) as record:
         hours = peak_sun_hours_per_day_on_horizontal(latitude=40, day_of_year=172)
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
     time = np.linspace(-43200, 43200, 2001)
     flux = solar_flux(40, 172, time)
     expected = np.sum(np.trapz(flux) * np.diff(time)) / solar_flux(40, 172, 0) / 3600

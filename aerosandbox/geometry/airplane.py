@@ -1368,6 +1368,7 @@ class Airplane(AeroSandboxObject):
             "\n"
             "This function will be removed in a future version of AeroSandbox.",
             PendingDeprecationWarning,
+            stacklevel=2,
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 
