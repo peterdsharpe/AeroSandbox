@@ -23,6 +23,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree i
 )
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import WingWake
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -58,6 +59,9 @@ class AeroBuildup(ExplicitAnalysis):
       Use `Wing.subdivide_sections()` if you need them.
     - A good estimate for wings that leave a gap at the fuselage. Their static margins can be off by 10% of the chord or
       more. Draw wings through the fuselage, to the plane of symmetry.
+    - A good estimate for wings that fold back over themselves, such as a C-wing or a box wing, if they are drawn as one
+      `Wing`. Their lift is 20% to 35% too high, and a ring gets 30% too little induced drag. It is better to draw the
+      part that folds back as a separate `Wing`.
     - The roll due to sideslip of an unswept wing without dihedral, and the lift due to pitch rate of a wing alone.
     - Propulsors, ground effect, and interference drag.
 
@@ -916,17 +920,29 @@ class AeroBuildup(ExplicitAnalysis):
         if wing.symmetric:
             ### The two halves influence each other. This depends on the dihedral, and on whether the loads on both halves
             # are equal (e.g., lift) or opposite (e.g., due to sideslip or roll rate).
-            sectional_cos_dihedral = [
-                (b[1] - a[1]) / (span + 1e-100)
-                for a, b, span in zip(
-                    xsec_quarter_chords[:-1], xsec_quarter_chords[1:], sectional_spans
-                )
+            section_ends = list(pairwise(xsec_quarter_chords))
+            sectional_cos_dihedral, sectional_sin_dihedral = [
+                [
+                    (b[axis] - a[axis]) / (span + 1e-100)
+                    for (a, b), span in zip(section_ends, sectional_spans)
+                ]
+                for axis in (1, 2)
             ]
-            cos_squared_dihedral = (
-                sum(
-                    span * cos**2
-                    for span, cos in zip(sectional_spans, sectional_cos_dihedral)
+
+            # A section that folds back over the wing, as in a box wing, adds height, but no width.
+            y_min = y_max = xsec_quarter_chords[0][1]
+            widths, unfolded_spans = [], []
+            for a, b in section_ends:
+                y_min_new, y_max_new = np.minimum(y_min, b[1]), np.maximum(y_max, b[1])
+                widths.append((y_max_new - y_max) + (y_min - y_min_new))
+                unfolded_spans.append(
+                    (widths[-1] ** 2 + (b[2] - a[2]) ** 2 + 1e-100) ** 0.5
                 )
+                y_min, y_max = y_min_new, y_max_new
+            half_span = sum(unfolded_spans)
+
+            cos_squared_dihedral = (
+                sum(width**2 / span for width, span in zip(widths, unfolded_spans))
                 / half_span
             )
             relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
@@ -1387,48 +1403,44 @@ class AeroBuildup(ExplicitAnalysis):
         Q = op_point.dynamic_pressure() + 1e-100  # Avoids 0 / 0 at zero airspeed
 
         if wing.symmetric:
-            # As for the self-downwash, there is no interaction between equal and opposite loads. In a nonplanar wing, such
-            # as one with winglets, the equal loads count by the part that is vertical. The small horizontal part replaces
-            # that in vertical wings, such as twin fins. For halves that are straight, all weights are 1.
-            sectional_sin_dihedral = [
-                (b[2] - a[2]) / (span + 1e-100)
-                for a, b, span in zip(
-                    xsec_quarter_chords[:-1], xsec_quarter_chords[1:], sectional_spans
-                )
-            ]
-            mean_cos, mean_sin = [
-                sum(s * value for s, value in zip(sectional_spans, values)) / half_span
-                for values in (sectional_cos_dihedral, sectional_sin_dihedral)
-            ]
-            projections = [
-                cos * mean_cos + 0.1 * sin * mean_sin
-                for cos, sin in zip(sectional_cos_dihedral, sectional_sin_dihedral)
-            ]
-            rms_projection = (
-                sum(s * value**2 for s, value in zip(sectional_spans, projections))
-                / half_span
-                + 1e-100
-            ) ** 0.5
-            weights = [
-                projections[i] / rms_projection
+            # As for the self-downwash, there is no interaction between equal and opposite loads. The equal loads have a
+            # vertical and a horizontal part. For halves that are straight, both follow from the load along the normal, and
+            # any share of the two gives the same drag. In nonplanar wings, such as one with winglets, the vertical part
+            # counts, except if the wing is almost vertical, as with twin fins. (Both have the same share at 67 degrees.)
+            C, S = cos_squared_dihedral, 1 - cos_squared_dihedral
+            vertical_share = C / (C**2 + 0.03 * S**2)
+            horizontal_share = 0.03 * S / (C**2 + 0.03 * S**2)
+
+            directions = [
+                (sectional_cos_dihedral[i], sectional_sin_dihedral[i])
                 for i in range(len(wing.xsecs) - 1)
                 if wing._section_has_span(i)
             ]
-            pairs = list(zip(sections[::2], sections[1::2], weights))
-            angle_equal = sum(
-                weight * (right["L"] + left["L"]) for right, left, weight in pairs
-            ) / (Q * np.pi * oswalds_efficiency * span**2 * relative_AR_equal)
-            angle_opposite = sum(right["L"] - left["L"] for right, left, _ in pairs) / (
-                Q * np.pi * oswalds_efficiency * span**2 * relative_AR_opposite
-            )
+            pairs = list(zip(sections[::2], sections[1::2], directions))
+            loads_equal = [right["L"] + left["L"] for right, left, _ in pairs]
+            vertical, horizontal = [
+                sum(
+                    load * direction[k]
+                    for load, direction in zip(loads_equal, directions)
+                )
+                for k in range(2)
+            ]
+            opposite = sum(right["L"] - left["L"] for right, left, _ in pairs)
+            angle_per_load = 1 / (Q * np.pi * oswalds_efficiency * span**2)
+
             sectional_D_induced = []
-            for right, left, weight in pairs:
-                sectional_D_induced.append(
-                    right["L"] * (weight * angle_equal + angle_opposite)
+            for right, left, (cos, sin) in pairs:
+                angle_equal = (
+                    angle_per_load
+                    / relative_AR_equal
+                    * (
+                        vertical_share * vertical * cos
+                        + horizontal_share * horizontal * sin
+                    )
                 )
-                sectional_D_induced.append(
-                    left["L"] * (weight * angle_equal - angle_opposite)
-                )
+                angle_opposite = angle_per_load / relative_AR_opposite * opposite
+                sectional_D_induced.append(right["L"] * (angle_equal + angle_opposite))
+                sectional_D_induced.append(left["L"] * (angle_equal - angle_opposite))
         else:
             lifts_g = [
                 [section["L"] * section["L_direction_g"][i] for i in range(3)]

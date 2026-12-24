@@ -673,6 +673,48 @@ def test_induced_drag_of_toed_twin_fins(dihedral, bend):
     assert CDi == pytest.approx(0.00483, rel=0.2)
 
 
+def get_normalized_induced_drag(points):
+    """Get CDi / CL^2 of a wing with a half span of 4 m and a chord of 1 m, through the given points (y, z)."""
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, z], chord=1, airfoil=asb.Airfoil("naca0010"))
+            for y, z in points
+        ],
+    )
+    op_point = asb.OperatingPoint(velocity=60, alpha=4)
+    aero = asb.AeroBuildup(asb.Airplane(wings=[wing], s_ref=8), op_point).run()
+    return aero["D_induced"] / op_point.dynamic_pressure() / 8 / aero["CL"] ** 2
+
+
+@pytest.mark.parametrize(
+    "points, avl",
+    [
+        ([[0, 0], [4, 0], [4, 1], [3, 1]], 0.0347),
+        ([[0, 0], [4, 0], [4, 1], [0.4, 1]], 0.0345),
+        ([[0, 0], [4, 0.5], [0, 1]], 0.0346),
+    ],
+)
+def test_induced_drag_of_a_wing_that_folds_back(points, avl):
+    """Compares two C-wings and a diamond, each drawn as one wing, with AVL 3.40. They are within 8% here."""
+    assert get_normalized_induced_drag(points) == pytest.approx(avl, rel=0.12)
+
+
+def test_induced_drag_of_a_box_wing():
+    """
+    A box wing, drawn as one wing, must have more induced drag than the optimum: 0.030 for a height of 1/8 of the span,
+    with the approximation of Prandtl, "Induced Drag of Multiplanes", NACA TN 182, 1924. It must not jump as the box
+    closes.
+    """
+    optimum = (1 + 0.45 / 8) / (1.04 + 2.81 / 8) / (np.pi * 8)
+    drags = [
+        get_normalized_induced_drag([[0, 0], [4, 0], [4, 1], [y, 1]])
+        for y in (0.1, 0.01, 0)
+    ]
+    assert optimum < drags[-1] < 1.2 * optimum
+    assert drags == pytest.approx([drags[-1]] * 3, rel=0.02)
+
+
 def test_dihedral_in_optimization():
     """Finds the V-tail with the smallest area that has a given lift slope and side force slope."""
     opti = asb.Opti()
