@@ -161,8 +161,8 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             airfoil of each strip, from NeuralFoil, at the strip's own angle of attack. Stall raises
             this drag and gives a warning, but does not change the lift. (Nor does a low Reynolds number,
             where airfoils can have much less lift than in inviscid flow.) For highly cambered airfoils such
-            as the S1223, this drag is 15 to 35% too high at Reynolds numbers of about 1e5 to 1e6, and is
-            wrong below. By default, the drag is only the induced drag.
+            as the S1223, this drag is off by up to about 35% at Reynolds numbers of 2e5 to 7e5, and by
+            much more below. By default, the drag is only the induced drag.
         """
         super().__init__()
 
