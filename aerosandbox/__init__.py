@@ -37,7 +37,7 @@ from aerosandbox.weights import (
     mass_properties_of_rectangular_prism,
     mass_properties_of_cube,
 )
-from aerosandbox.performance import OperatingPoint
+from aerosandbox.performance import OperatingPoint, Mission
 from aerosandbox.propulsion import (
     Propeller,
     PropellerXSec,
