@@ -352,6 +352,7 @@ With NumPy types, too:
 
 - `import aerosandbox` takes 0.4 s instead of 2.6 s.
 - For a light airplane, `AeroBuildup` takes half as long as in 4.2.12, and a fifth with stability derivatives. A sweep of 10,000 points takes 20% less time, but 40% more above Mach 0.2. An optimization with 100 points takes up to 30% longer (for a single wing, half as long), and 1.4 to 2.2 times as long with stability derivatives, since sideslip, roll and yaw now need both sides of each wing.
+- [The AeroSandbox Book](https://peterdsharpe.github.io/AeroSandbox/) covers the new functions, and has eleven worked examples: scripts that each answer one question. All code that it shows now runs when you copy it ([#184](https://github.com/peterdsharpe/AeroSandbox/discussions/184)).
 - The docstring examples run. `aerosandbox/README.md` says which angles are in degrees and which in radians.
 
 #### Dependencies

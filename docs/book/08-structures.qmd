@@ -512,13 +512,6 @@ for mass in [600, 450]:  # Maximum takeoff weight, and nearly empty [kg]
 plot_flight_envelope(envelope, show=False);
 ```
 
-```{python}
-#| echo: false
-import importlib
-import _common
-_ = importlib.reload(_common)  # restore house style after plot_flight_envelope
-```
-
 These are *limit* loads; multiply by 1.5 for the ultimate load. The highest load factor belongs to the lighter airplane, while the highest *lift* may belong to the heavier one, so check both, and several altitudes. For transports, `far_part_25.limit_load_factors()` gives the maneuver limits only, since their gust loads need a dynamic analysis. All of these are smooth functions, so an `Opti` problem can size the spar for `envelope["n_max"]` while the wing area changes.
 
 ## From a physics model to a scaling law {#sec-structures-scaling}

@@ -5,6 +5,11 @@ execute:
 
 # Wing Design: A Cautionary Tale {#sec-wing-design}
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 This chapter is your first real design problem: size a wing to lift a payload with as little drag as possible. We solve it twice. The first formulation is bug-free code that converges in milliseconds — to a wing with an aspect ratio of about 300 that would snap like dry spaghetti in the first gust. The second adds three pieces of honest physics (wing weight, fuselage drag, and a takeoff constraint) and lands on a thoroughly sensible airplane. The distance between those two answers is the most important lesson in design optimization: **the optimizer answers exactly the question you pose, which is not necessarily the question you meant to pose.** By the end of the chapter, you will know how to recognize a model that cannot push back against the optimizer — and how to fix one that can't.
 
 We assume you're comfortable with the `asb.Opti` workflow (`variable` → `subject_to` → `minimize` → `solve`) from @sec-optimization-basics.
@@ -93,7 +98,6 @@ Look at the wing the optimizer chose:
 #| fig-cap: "The drag-minimal wing according to the naive model, drawn to scale in plan view. It is a ribbon: meters of span, millimeters of chord."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 b_opt, c_opt, S_opt = sol(span), sol(chord), sol(wing_area)
@@ -103,21 +107,21 @@ c_ref = S_opt / b_ref
 
 fig, ax = plt.subplots(figsize=(9, 2.4))
 ax.add_patch(
-    plt.Rectangle((-b_opt / 2, 0), b_opt, c_opt, facecolor=_common.SERIES[3])
+    plt.Rectangle((-b_opt / 2, 0), b_opt, c_opt, facecolor="C3")
 )
 ax.add_patch(
-    plt.Rectangle((-b_ref / 2, -0.5), b_ref, c_ref, facecolor=_common.TEXT_SECONDARY)
+    plt.Rectangle((-b_ref / 2, -0.5), b_ref, c_ref, facecolor="gray")
 )
 ax.text(
     0, 0.10,
     f'the "optimal" wing:  span {b_opt:.1f} m,  chord {c_opt * 1e3:.0f} mm,'
     f'  AR {sol(aspect_ratio):.0f}',
-    color=_common.SERIES[3], ha="center", fontweight="bold", fontsize=10,
+    color="C3", ha="center", fontweight="bold", fontsize=10,
 )
 ax.text(
     0, -0.5 + c_ref + 0.08,
     f"an AR = 8 wing of equal area, for scale",
-    color=_common.TEXT_SECONDARY, ha="center", fontweight="bold", fontsize=10,
+    color="gray", ha="center", fontweight="bold", fontsize=10,
 )
 ax.set_aspect("equal")
 ax.set_xlim(-3.1, 3.1)
@@ -302,7 +306,6 @@ Airspeed is no longer a matter of indifference, either. Freeze the optimized air
 #| fig-cap: "Drag components for the fixed optimal design, versus cruise airspeed. Induced drag falls with speed while fuselage and profile drag rise, producing a bucket; the optimizer parked exactly at its bottom. The left edge is the stall boundary — the takeoff constraint is active, so stall at flaps-down $C_{L,\\max}$ occurs exactly at the 22 m/s takeoff speed."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 W_opt = sol(wing["weight"])
@@ -323,21 +326,25 @@ D_total = D_fuselage + D_profile + D_induced
 
 fig, ax = plt.subplots(figsize=(8, 4.2))
 for D, name, color in [
-    (D_induced, "induced", _common.TEXT_SECONDARY),
-    (D_profile, "wing profile", _common.TEXT_SECONDARY),
-    (D_fuselage, "fuselage", _common.TEXT_SECONDARY),
+    (D_induced, "induced", "gray"),
+    (D_profile, "wing profile", "gray"),
+    (D_fuselage, "fuselage", "gray"),
 ]:
     ax.plot(V, D, color=color, linewidth=1.2)
-    _common.label_line(ax, V[-1], D[-1], f" {name}", color)
-ax.plot(V, D_total, color=_common.SERIES[0])
-_common.label_line(ax, V[-1], D_total[-1], " total", _common.SERIES[0])
-ax.plot(V_opt, D_opt, "o", color=_common.SERIES[0], markersize=7, zorder=5)
+    ax.text(V[-1], D[-1], f" {name}", color=color, weight="bold", va="center")
+ax.plot(V, D_total, color="C0")
+ax.text(V[-1], D_total[-1], " total", color="C0", weight="bold", va="center")
+ax.plot(V_opt, D_opt, "o", color="C0", markersize=7, zorder=5)
 ax.annotate(
     f"optimum: {D_opt:.0f} N at {V_opt:.1f} m/s",
     xy=(V_opt, D_opt), xytext=(V_opt + 2, D_opt - 60),
-    color=_common.SERIES[0], fontweight="bold", fontsize=9,
+    color="C0", fontweight="bold", fontsize=9,
 )
-_common.annotate_event(ax, V_stall, f"stall at CL_max ({V_stall:.0f} m/s)")
+ax.axvline(V_stall, color="gray", linewidth=0.8, linestyle="--")
+ax.text(
+    V_stall, ax.get_ylim()[1], f" stall at CL_max ({V_stall:.0f} m/s)",
+    color="gray", va="top", size=8,
+)
 ax.set_xlim(20, 76)
 ax.set_xlabel("Cruise airspeed [m/s]")
 ax.set_ylabel("Drag [N]")
@@ -402,18 +409,17 @@ AR_crit = ((1 - k1) / k2) ** (2 / 3)
 #| fig-cap: "Minimum achievable drag versus (fixed) aspect ratio, with all other variables re-optimized at each point. Top: the naive model barely cares — three decades of aspect ratio span only a small factor in drag, and the shallow optimum is set entirely by a second-order Reynolds-number effect. Bottom: the practical model pushes back hard, producing a crisp optimum — and beyond a critical aspect ratio, no feasible airplane exists at all."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 7))
 
 i = np.argmin(D_naive)
-ax1.semilogx(AR_naive, D_naive, color=_common.SERIES[3])
-ax1.plot(AR_naive[i], D_naive[i], "o", color=_common.SERIES[3], markersize=7)
+ax1.semilogx(AR_naive, D_naive, color="C3")
+ax1.plot(AR_naive[i], D_naive[i], "o", color="C3", markersize=7)
 ax1.annotate(
     f'"optimum": AR = {AR_naive[i]:.0f}',
     xy=(AR_naive[i], D_naive[i]), xytext=(AR_naive[i], D_naive[i] + 0.4),
-    color=_common.SERIES[3], fontweight="bold", fontsize=9, ha="center",
+    color="C3", fontweight="bold", fontsize=9, ha="center",
 )
 ax1.set_title("Naive model: almost no pushback on aspect ratio")
 ax1.set_xlabel("Aspect ratio [-]")
@@ -422,19 +428,19 @@ ax1.set_ylim(bottom=0)
 
 feasible = ~np.isnan(D_practical)
 j = np.nanargmin(D_practical)
-ax2.plot(AR_practical[feasible], D_practical[feasible], color=_common.SERIES[0])
-ax2.plot(AR_practical[j], D_practical[j], "o", color=_common.SERIES[0], markersize=7)
+ax2.plot(AR_practical[feasible], D_practical[feasible], color="C0")
+ax2.plot(AR_practical[j], D_practical[j], "o", color="C0", markersize=7)
 ax2.annotate(
     f"optimum: AR = {AR_practical[j]:.1f}",
     xy=(AR_practical[j], D_practical[j]),
     xytext=(AR_practical[j] - 0.5, D_practical[j] + 350),
-    color=_common.SERIES[0], fontweight="bold", fontsize=9, ha="center",
+    color="C0", fontweight="bold", fontsize=9, ha="center",
 )
-ax2.axvspan(AR_crit, AR_practical[-1], color=_common.GRID, alpha=0.5, zorder=0)
+ax2.axvspan(AR_crit, AR_practical[-1], color="lightgray", alpha=0.5, zorder=0)
 ax2.text(
     AR_crit + 0.3, 0.55 * np.nanmax(D_practical),
     f"infeasible beyond AR = {AR_crit:.1f}:\nthe wing cannot lift\nits own weight",
-    color=_common.TEXT_SECONDARY, fontsize=9, va="center",
+    color="gray", fontsize=9, va="center",
 )
 ax2.set_title("Practical model: physics pushes back")
 ax2.set_xlabel("Aspect ratio [-]")

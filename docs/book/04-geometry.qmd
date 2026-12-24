@@ -6,10 +6,8 @@ execute:
 # Defining Aircraft Geometry {#sec-geometry}
 
 ```{python}
-#| echo: false
-#| output: false
-import aerosandbox.tools.pretty_plots  # noqa: F401  ASB's own plot theme loads here...
-import _common  # noqa: F401  ...then the book's house style is applied on top, so it wins chapter-wide.
+#| include: false
+import _common  # The look of the figures
 ```
 
 Everything in AeroSandbox that analyzes, draws, or optimizes an aircraft starts from one data structure: the `asb.Airplane` object. An `Airplane` is a nested tree — wings, fuselages, and propulsors, each built from 2D cross-sections, which are in turn built from airfoils and a handful of scalar dimensions. Define the geometry once, and the *same object* feeds every analysis in the library: the drag buildup, the vortex-lattice solver, the stability-derivative calculator, and the AVL/XFLR5/OpenVSP/CAD exporters. Crucially, every scalar in the tree — a chord, a twist angle, a cross-section location — can be either a plain number *or* an optimization variable, which is what makes AeroSandbox geometry optimization-native rather than merely scriptable.
@@ -95,7 +93,6 @@ dae11_k.kulfan_parameters["upper_weights"]
 ```{python}
 #| label: fig-geometry-kulfan
 #| fig-cap: "Top: an 18-parameter Kulfan (CST) fit reproduces the DAE-11's coordinates. Bottom: CST weights are smooth, interpretable design knobs — every perturbation is still a valid airfoil."
-import _common
 import matplotlib.pyplot as plt
 
 fig, axs = plt.subplots(2, 1, figsize=(7, 5.5))
@@ -104,10 +101,10 @@ fig, axs = plt.subplots(2, 1, figsize=(7, 5.5))
 ax = axs[0]
 ax.plot(
     dae11.coordinates[:, 0], dae11.coordinates[:, 1],
-    ".", color=_common.TEXT_SECONDARY, markersize=5,
+    ".", color="gray", markersize=5,
 )
 kc = dae11_k.coordinates
-ax.plot(kc[:, 0], kc[:, 1], color=_common.SERIES[0], linewidth=1.5)
+ax.plot(kc[:, 0], kc[:, 1], color="C0", linewidth=1.5)
 
 # Fit error: evaluate the CST fit at the original coordinates' x-locations
 n_up = dae11.LE_index() + 1
@@ -140,13 +137,10 @@ variants["LE weight + 0.5"] = asb.KulfanAirfoil(
     upper_weights=base.upper_weights,
     leading_edge_weight=base.leading_edge_weight + 0.5,
 )
-for (name, k_af), color in zip(variants.items(), _common.SERIES):
+for (name, k_af), color, dy in zip(variants.items(), ["C0", "C1", "C2"], [-0.02, 0.05, 0.12]):
     c = k_af.coordinates
     ax.plot(c[:, 0], c[:, 1], color=color, linewidth=1.5)
-    _common.label_line(ax, 1.02, c[0, 1], name, color,
-                       dy={"NACA 2412 (baseline)": -0.02,
-                           "upper weights + 0.15": 0.05,
-                           "LE weight + 0.5": 0.12}[name])
+    ax.text(1.02, c[0, 1] + dy, name, color=color, weight="bold", va="center")
 ax.set_title("Perturbing CST weights")
 ax.set_xlim(-0.05, 1.75)
 
@@ -239,7 +233,6 @@ In words: the aspect ratio is the span squared over the planform area, $A\!R = b
 ```{python}
 #| label: fig-geometry-planform
 #| fig-cap: "Top view of the main wing, drawn from the cross-section data. The quarter-chord line is dashed; the dot marks the wing's aerodynamic center."
-import _common
 import matplotlib.pyplot as plt
 
 x_le = np.array([xsec.xyz_le[0] for xsec in wing.xsecs])
@@ -251,19 +244,19 @@ for side in [+1, -1]:  # right half, then mirrored left half
     y = side * y_le
     outline_x = np.concatenate([x_le, (x_le + chords)[::-1], x_le[:1]])
     outline_y = np.concatenate([y, y[::-1], y[:1]])
-    ax.fill(outline_y, outline_x, color=_common.GRID, alpha=0.5, zorder=1)
-    ax.plot(outline_y, outline_x, color=_common.TEXT_PRIMARY, linewidth=1.2)
-    ax.plot(y, x_le + 0.25 * chords, "--", color=_common.SERIES[0], linewidth=1.2)
+    ax.fill(outline_y, outline_x, color="lightgray", alpha=0.5, zorder=1)
+    ax.plot(outline_y, outline_x, color="black", linewidth=1.2)
+    ax.plot(y, x_le + 0.25 * chords, "--", color="C0", linewidth=1.2)
 
 ac = wing.aerodynamic_center()
-ax.plot(ac[1], ac[0], "o", color=_common.SERIES[3], markersize=7, zorder=10)
+ax.plot(ac[1], ac[0], "o", color="C3", markersize=7, zorder=10)
 ax.annotate("aerodynamic center", xy=(ac[1], ac[0]), xytext=(0.6, -0.55),
-            color=_common.SERIES[3], fontweight="bold", fontsize=9,
-            arrowprops=dict(arrowstyle="-", color=_common.SERIES[3], lw=0.8))
+            color="C3", fontweight="bold", fontsize=9,
+            arrowprops=dict(arrowstyle="-", color="C3", lw=0.8))
 ax.annotate("quarter-chord line", xy=(3.2, x_le[1] + 0.25 * chords[1]),
-            xytext=(2.2, -0.75), color=_common.SERIES[0], fontweight="bold",
+            xytext=(2.2, -0.75), color="C0", fontweight="bold",
             fontsize=9,
-            arrowprops=dict(arrowstyle="-", color=_common.SERIES[0], lw=0.8))
+            arrowprops=dict(arrowstyle="-", color="C0", lw=0.8))
 ax.invert_yaxis()  # +x is aft, so flip to put the leading edge at the top
 ax.set_aspect("equal", adjustable="datalim")
 ax.set_xlabel("$y_g$ [m]")
@@ -314,17 +307,15 @@ so $s = 2$ is an ellipse, $s \to \infty$ approaches a rectangle, and $s = 1$ is 
 ```{python}
 #| label: fig-geometry-superellipse
 #| fig-cap: "The superellipse family generated by the FuselageXSec `shape` parameter, for a cross-section of width 2 m and height 1.4 m."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(6, 4.2))
 theta = np.linspace(0, 2 * np.pi, 361)
-for s, color in zip([1, 1.5, 2, 4, 10], _common.SERIES):
+for s in [1, 1.5, 2, 4, 10]:
     xsec = asb.FuselageXSec(xyz_c=[0, 0, 0], width=2, height=1.4, shape=s)
     x, y, z = xsec.get_3D_coordinates(theta=theta)
-    ax.plot(y, z, color=color, linewidth=1.6)
-    y45, z45 = np.interp(np.pi / 4, theta, y), np.interp(np.pi / 4, theta, z)
-    _common.label_line(ax, y45, z45, f"shape={s}", color, dx=0.06, dy=0.05)
+    ax.plot(y, z, linewidth=1.6, label=f"shape={s}")
+ax.legend(loc="center")
 ax.set_aspect("equal", adjustable="datalim")
 ax.set_xlabel("$y_g$ [m]")
 ax.set_ylabel("$z_g$ [m]")
@@ -544,7 +535,6 @@ mpl.rcParams["savefig.bbox"] = "standard"
 ```{python}
 #| label: fig-geometry-cg
 #| fig-cap: "Component masses (blue, marker area proportional to mass) and the resulting takeoff CG (orange cross), overlaid on the airplane wireframe. Side view; the engine up front balances the light empennage on its long arm."
-import _common
 import matplotlib.pyplot as plt
 import aerosandbox.tools.pretty_plots as p
 
@@ -554,15 +544,15 @@ airplane.draw_wireframe(
 )
 for name, mp in components.items():
     ax.scatter([mp.x_cg], [0], [mp.z_cg],
-               s=1.2 * mp.mass, color=_common.SERIES[0], alpha=0.6, zorder=100)
+               s=1.2 * mp.mass, color="C0", alpha=0.6, zorder=100)
 ax.scatter([mass_props.x_cg], [0], [mass_props.z_cg],
-           s=150, color=_common.SERIES[3], marker="+", linewidth=3, zorder=101)
+           s=150, color="C3", marker="+", linewidth=3, zorder=101)
 ax.text(mass_props.x_cg, 0, mass_props.z_cg - 0.6, "CG",
-        color=_common.SERIES[3], ha="center", fontweight="bold", zorder=101)
+        color="C3", ha="center", fontweight="bold", zorder=101)
 ax.text(components["Engine + propeller"].x_cg, 0, -0.6, "engine",
-        color=_common.SERIES[0], ha="center", fontsize=9, zorder=101)
+        color="C0", ha="center", fontsize=9, zorder=101)
 ax.text(components["Empennage"].x_cg, 0, -1.45, "empennage",
-        color=_common.SERIES[0], ha="center", fontsize=9, zorder=101)
+        color="C0", ha="center", fontsize=9, zorder=101)
 plt.subplots_adjust(left=-0.6, right=1.6, bottom=-0.6, top=1.6)  # zoom in
 plt.show()
 ```

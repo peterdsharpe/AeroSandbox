@@ -6,16 +6,8 @@ execute:
 # Design Study: An Aeroelastic Wing {#sec-aerostructural-wing}
 
 ```{python}
-#| echo: false
-import matplotlib.pyplot as plt
-
-with plt.rc_context():
-    # AeroSandbox's 3D drawing tools apply their own global matplotlib theme on
-    # first import. Import them once inside an rc_context so that theme is
-    # discarded, then apply the book's house style.
-    import aerosandbox.tools.pretty_plots  # noqa: F401
-
-import _common
+#| include: false
+import _common  # The look of the figures
 ```
 
 In this chapter, we couple a vortex-lattice aerodynamics model to a beam structural model and solve for the *steady aeroelastic equilibrium* of a flexible wing: the shape where the aerodynamic loads produce exactly the deformation that produces those loads. The punchline is *how* we couple them. There is no aero↔structures iteration loop, no data-transfer interface, and no multidisciplinary framework — the two disciplines simply share variables inside one `asb.Opti`, and IPOPT solves the coupled system in a handful of Newton iterations. With the model in hand, we then sweep airspeed to watch aeroelastic feedback amplify the loads, and extract the wing's torsional divergence speed from first principles. The entire coupled model is roughly 80 lines of code. We build it by hand to see how it works; at the end, `asb.AeroelasticAnalysis`, which packages the same idea with fewer simplifications, checks the result and sizes a spar. (This case extends an aeroelastic demonstration from the author's PhD thesis.)
@@ -67,9 +59,11 @@ def make_wing(heave=None, twist=None) -> asb.Wing:
 
     xsecs = []
     for i in range(N):
-        xyz_le = np.array([-chords[i] * x_ea_over_chord, ys[i], 0])  # jig leading edge; elastic axis at x = 0
-        xyz_le = np.rotation_matrix_3D(angle=np.radians(twist[i]), axis="y") @ xyz_le  # twist about the elastic axis
-        xyz_le += np.array([0, 0, heave[i]])  # then displace vertically
+        # Leading edge of the jig shape, with the elastic axis at x = 0
+        xyz_le = np.array([-chords[i] * x_ea_over_chord, ys[i], 0])
+        # Twist about the elastic axis, then displace vertically
+        xyz_le = np.rotation_matrix_3D(angle=np.radians(twist[i]), axis="y") @ xyz_le
+        xyz_le += np.array([0, 0, heave[i]])
 
         xsecs.append(
             asb.WingXSec(
@@ -88,7 +82,6 @@ Called with no arguments, `make_wing()` returns the undeformed jig shape:
 ```{python}
 #| label: fig-aerostructural-jig
 #| fig-cap: "The jig (undeformed) wing. The elastic axis — the 40%-chord line — runs along the y-axis by construction."
-import _common
 import matplotlib.pyplot as plt
 
 wing_jig = make_wing()
@@ -108,7 +101,7 @@ print(f"Aspect ratio: {AR_wing:.1f}")
 Before coupling anything, we analyze the jig shape with a standard (numeric) vortex lattice method, exactly as in @sec-aircraft-aerodynamics. Two resolution choices matter:
 
 * `spanwise_resolution=1` keeps the VLM's spanwise strips identical to our structural stations — the shared mesh.
-* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. For a symmetric airfoil, that is where it belongs, and it keeps the coupled problem small. A cambered airfoil needs about 8 panels, because its lift acts farther aft.
+* `chordwise_resolution=1` puts one chordwise panel per strip, so each strip's lift acts at its quarter-chord line. For a symmetric airfoil, that is where it belongs, and it keeps the coupled problem small. A cambered airfoil needs at least 4 panels: its lift acts farther aft, and with a single panel, it can come out far too high (for the DAE-11 airfoil, by 17% at an angle of attack of 4 degrees, and by 30% at 0).
 
 ```{python}
 V_CRUISE = 10  # design flight speed [m/s]
@@ -196,7 +189,8 @@ u_panel = (u[1:] + u[:-1]) / 2  # height of the elastic axis at each panel [m]
 tau = vlm.moments_geometry[: N - 1, 1] - u_panel * Fx  # panel torques about the elastic axis [N m]
 y_panel = vlm.vortex_centers[: N - 1, 1]  # panel load locations [m]
 
-outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)  # [i, j]: 1 if panel j is outboard of station i
+# outboard[i, j] is 1 if panel j is outboard of station i
+outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)
 
 S = outboard @ Fz  # shear at each station [N]
 M = outboard @ (Fz * y_panel) - ys * S  # bending moment at each station [N m]
@@ -239,7 +233,7 @@ amp_cruise = CL_flex / CL_rigid
 print(f"Converged in {n_iters} iterations ({opti.nx} unknowns, {opti.ng} equations)")
 print(f"Tip twist:  {tip_twist:+.2f} deg (nose-up: wash-in, as predicted)")
 print(f"Tip heave:  {tip_heave:.3f} m ({tip_heave / (span / 2) * 100:.1f}% of semispan)")
-print(f"Lift:       {L_flex:.1f} N flexible vs. {L_rigid:.1f} N rigid ({(amp_cruise - 1) * 100:+.1f}%)")
+print(f"Lift:       {L_flex:.1f} N flexible vs. {L_rigid:.1f} N rigid ({amp_cruise - 1:+.1%})")
 ```
 
 Read that iteration count again. IPOPT solved the fully-coupled aeroelastic system — a `{python} f"{opti.nx}"`-unknown nonlinear root-find where every residual depends on a vortex-lattice solve — in `{python} f"{n_iters}"` Newton steps, because it has exact derivatives of everything with respect to everything. There is no "aeroelastic iteration" anywhere in the code above.
@@ -253,8 +247,6 @@ The spanwise picture tells the story. The nose-up twist builds from root to tip 
 ```{python}
 #| label: fig-aerostructural-spanwise
 #| fig-cap: "Steady aeroelastic equilibrium at 10 m/s. Wash-in twist builds toward the tip, shifting lift outboard relative to the rigid wing."
-import _common
-
 y_panel_num = vlm_rigid.vortex_centers[: N - 1, 1]  # panel load locations [m]
 dy = np.diff(ys)  # panel widths [m]
 lift_rigid = vlm_rigid.forces_geometry[: N - 1, 2] / dy  # [N/m]
@@ -263,19 +255,25 @@ lift_flex = sol(Fz) / dy  # [N/m]
 fig, ax = plt.subplots(3, 1, sharex=True, figsize=(7, 7.5))
 
 ax[0].plot(y_panel_num, lift_rigid, color="gray")
-ax[0].plot(y_panel_num, lift_flex, color=_common.SERIES[0])
+ax[0].plot(y_panel_num, lift_flex, color="C0")
 i_label = N // 2
-_common.label_line(ax[0], y_panel_num[i_label], lift_rigid[i_label], "rigid (jig shape)", "gray", dx=-0.9, dy=-9)
-_common.label_line(ax[0], y_panel_num[i_label], lift_flex[i_label], "flexible", _common.SERIES[0], dy=3)
+ax[0].text(
+    y_panel_num[i_label] - 0.9, lift_rigid[i_label] - 9, "rigid (jig shape)",
+    color="gray", weight="bold", va="center",
+)
+ax[0].text(
+    y_panel_num[i_label], lift_flex[i_label] + 3, "flexible",
+    color="C0", weight="bold", va="center",
+)
 ax[0].set_ylabel("Lift per unit span [N/m]")
 ax[0].set_title("Flexibility shifts the lift distribution outboard")
 
-ax[1].plot(ys, sol(theta), color=_common.SERIES[0])
+ax[1].plot(ys, sol(theta), color="C0")
 ax[1].axhline(0, color="gray", linewidth=0.8)
 ax[1].set_ylabel("Twist $\\theta$ [deg]")
 ax[1].set_title("Nose-up twist (wash-in) accumulates toward the tip")
 
-ax[2].plot(ys, sol(u), color=_common.SERIES[0])
+ax[2].plot(ys, sol(u), color="C0")
 ax[2].set_ylabel("Heave $u$ [m]")
 ax[2].set_title("Bending deflection")
 ax[2].set_xlabel("Spanwise position $y$ [m]")
@@ -289,20 +287,24 @@ The structural half of the answer comes for free: the same `M` and `T` expressio
 ```{python}
 #| label: fig-aerostructural-loads
 #| fig-cap: "Internal structural loads at the aeroelastic equilibrium — bending moment and elastic-axis torque at each spanwise station."
-import _common
-
 root_M = sol(M)[0]
 root_T = sol(T)[0]
 
 fig, ax = plt.subplots(2, 1, sharex=True, figsize=(7, 5))
 
-ax[0].plot(ys, sol(M), color=_common.SERIES[3])
-_common.label_line(ax[0], ys[0], root_M, f"  root: {root_M:.0f} N·m", _common.SERIES[3], dx=0.15)
+ax[0].plot(ys, sol(M), color="C3")
+ax[0].text(
+    ys[0] + 0.15, root_M, f"  root: {root_M:.0f} N·m",
+    color="C3", weight="bold", va="center",
+)
 ax[0].set_ylabel("Bending moment $M$ [N·m]")
 ax[0].set_title("Bending moment, flexible wing")
 
-ax[1].plot(ys, sol(T), color=_common.SERIES[4])
-_common.label_line(ax[1], ys[0], root_T, f"  root: {root_T:.1f} N·m", _common.SERIES[4], dx=0.15)
+ax[1].plot(ys, sol(T), color="C4")
+ax[1].text(
+    ys[0] + 0.15, root_T, f"  root: {root_T:.1f} N·m",
+    color="C4", weight="bold", va="center",
+)
 ax[1].set_ylabel("Torque $T$ [N·m]")
 ax[1].set_title("Elastic-axis torque, flexible wing")
 ax[1].set_xlabel("Spanwise position $y$ [m]")
@@ -365,22 +367,30 @@ The intercept lands within a few percent of the theoretical value of 1, so the o
 ```{python}
 #| label: fig-aerostructural-divergence
 #| fig-cap: "Approaching torsional divergence. Top: tip twist grows super-linearly with airspeed. Bottom: lift amplification from the coupled model (dots) versus the single-mode divergence law fitted to the same data (dashed)."
-import _common
-
 fig, ax = plt.subplots(2, 1, sharex=True, figsize=(7, 6))
 
-ax[0].plot(V_arr, tip_twist_arr, "o-", color=_common.SERIES[0])
+ax[0].plot(V_arr, tip_twist_arr, "o-", color="C0")
 ax[0].set_ylabel("Tip twist [deg]")
 ax[0].set_title("Twist runs away as airspeed rises")
 
 V_fit = np.linspace(0, 0.92 * V_div, 300)
 amp_fit = 1 / (intercept + slope * 0.5 * rho * V_fit**2)
 ax[1].plot(V_fit, amp_fit, "--", color="gray", zorder=1)
-ax[1].plot(V_arr, amp_arr, "o", color=_common.SERIES[0], zorder=2)
-_common.label_line(ax[1], V_arr[2], amp_arr[2], "coupled model", _common.SERIES[0], dx=0.3, dy=-0.6)
-_common.label_line(ax[1], V_fit[270], amp_fit[270], "$A = 1/(1 - q/q_\\mathrm{div})$", "gray", dx=-9)
+ax[1].plot(V_arr, amp_arr, "o", color="C0", zorder=2)
+ax[1].text(
+    V_arr[2] + 0.3, amp_arr[2] - 0.6, "coupled model",
+    color="C0", weight="bold", va="center",
+)
+ax[1].text(
+    V_fit[270] - 9, amp_fit[270], "$A = 1/(1 - q/q_\\mathrm{div})$",
+    color="gray", weight="bold", va="center",
+)
 ax[1].set_ylim(0, None)
-_common.annotate_event(ax[1], V_div, f"$V_\\mathrm{{div}}$ = {V_div:.1f} m/s")
+ax[1].axvline(V_div, color="gray", linewidth=0.8, linestyle="--")
+ax[1].text(
+    V_div, ax[1].get_ylim()[1], f" $V_\\mathrm{{div}}$ = {V_div:.1f} m/s",
+    color="gray", va="top", size=8,
+)
 ax[1].set_ylabel("Lift amplification $L_\\mathrm{flex}/L_\\mathrm{rigid}$ [-]")
 ax[1].set_xlabel("Airspeed $V$ [m/s]")
 ax[1].set_title("Lift amplification follows the divergence law")
@@ -394,10 +404,8 @@ At the top of our sweep, still well below $V_\text{div}$, the deformation is any
 ```{python}
 #| label: fig-aerostructural-deformation
 #| fig-cap: "Jig shape (gray) versus aeroelastic equilibrium shape (blue) at 18 m/s. The front view (top right) shows the bending; the twist is most visible in the section rotations of the isometric view (bottom right)."
-import _common
-
 wing_deformed = make_wing(heave=sol_V(u), twist=sol_V(theta))
-wing_deformed.color = _common.SERIES[0]
+wing_deformed.color = "C0"
 wing_jig.color = "gray"
 
 axs = wing_jig.draw_three_view(style="wireframe", show=False)

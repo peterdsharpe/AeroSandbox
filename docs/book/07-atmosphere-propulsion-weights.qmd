@@ -1,8 +1,9 @@
----
-title: "Atmosphere, Propulsion, and Weights"
----
-
 # Atmosphere, Propulsion, and Weights {#sec-atmosphere-propulsion-weights}
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
 
 An aircraft design problem is never just aerodynamics. To close a sizing loop you also need to know what air the aircraft is flying through, what flight condition it is at, how much power the propulsion system consumes to make thrust, and how much everything weighs. This chapter covers the AeroSandbox tools for each: the `asb.Atmosphere` model, the `asb.OperatingPoint` flight-condition object, the component models in `aerosandbox.library` (propellers, electric powertrains, turbofans), and the statistical weight-buildup functions (Raymer, Torenbeek) together with `asb.MassProperties` for assembling component masses into an aircraft-level mass, CG, and inertia tensor. Everything here is differentiable and works on both plain NumPy arrays and `Opti` variables, so any of these models can sit inside an optimization loop — which is exactly where they end up in the design studies of @sec-transport-aircraft-design and @sec-solar-uav-sizing.
 
@@ -33,7 +34,6 @@ Note that `Atmosphere` is fully vectorized: passing an array of altitudes gives 
 ```{python}
 #| label: fig-atmosphere
 #| fig-cap: "Standard-atmosphere profiles from `asb.Atmosphere`. The exact ISA (gray) and the smoothed differentiable fit (blue) overlap at plot scale; the fit exists to remove the derivative discontinuities at ISA layer boundaries."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(3, 1, figsize=(7, 7), sharex=True)
@@ -46,16 +46,17 @@ quantities = [
 for a_i, (label, get) in zip(ax, quantities):
     a_i.plot(
         altitude / 1e3, get(atmo_isa),
-        color=_common.TEXT_SECONDARY, linewidth=4, alpha=0.4,
+        color="gray", linewidth=4, alpha=0.4,
     )
-    a_i.plot(altitude / 1e3, get(atmo), color=_common.SERIES[0], linewidth=1.5)
+    a_i.plot(altitude / 1e3, get(atmo), color="C0", linewidth=1.5)
     a_i.set_ylabel(label)
 
 i_label = np.argmin(np.abs(altitude - 20e3))
 T_label = atmo_isa.temperature()[i_label]
-_common.label_line(ax[0], 20, T_label, "ISA (exact)", _common.TEXT_SECONDARY, dy=48)
-_common.label_line(ax[0], 20, T_label, "differentiable fit", _common.SERIES[0], dy=30)
-_common.annotate_event(ax[0], 11, "tropopause")
+ax[0].text(20, T_label + 48, "ISA (exact)", color="gray", weight="bold", va="center")
+ax[0].text(20, T_label + 30, "differentiable fit", color="C0", weight="bold", va="center")
+ax[0].axvline(11, color="gray", linewidth=0.8, linestyle="--")
+ax[0].text(11, ax[0].get_ylim()[1], " tropopause", color="gray", va="top", size=8)
 ax[-1].set_xlabel("Altitude [km]")
 ax[0].set_title("The two atmosphere models are visually identical")
 plt.show()
@@ -177,7 +178,6 @@ print(
 ```{python}
 #| label: fig-crossover
 #| fig-cap: "A constant-280-knot-EAS climb. True airspeed grows as density falls (top), so Mach number rises steadily (bottom) until it reaches the Mach limit at the crossover altitude — solved for above with a one-line `Opti` constraint."
-import _common
 import matplotlib.pyplot as plt
 
 climb_altitudes = np.linspace(0, 11e3, 300)  # [m]
@@ -191,21 +191,29 @@ fig, ax = plt.subplots(2, 1, figsize=(7, 5.5), sharex=True)
 ax[0].plot(
     climb_altitudes / 1e3,
     np.full_like(climb_altitudes, V_eas / u.knot),
-    color=_common.TEXT_SECONDARY,
+    color="gray",
 )
-ax[0].plot(climb_altitudes / 1e3, V_tas / u.knot, color=_common.SERIES[0])
+ax[0].plot(climb_altitudes / 1e3, V_tas / u.knot, color="C0")
 i_label = np.argmin(np.abs(climb_altitudes - 9e3))
-_common.label_line(ax[0], 2.0, V_eas / u.knot, "equivalent airspeed",
-                   _common.TEXT_SECONDARY, dy=14)
-_common.label_line(ax[0], 9.0, V_tas[i_label] / u.knot, "true airspeed",
-                   _common.SERIES[0], dy=-45)
+ax[0].text(
+    2.0, V_eas / u.knot + 14, "equivalent airspeed",
+    color="gray", weight="bold", va="center",
+)
+ax[0].text(
+    9.0, V_tas[i_label] / u.knot - 45, "true airspeed",
+    color="C0", weight="bold", va="center",
+)
 ax[0].set_ylabel("Airspeed [kn]")
 ax[0].set_title("Climbing at constant EAS, Mach creeps up on you")
 
-ax[1].plot(climb_altitudes / 1e3, climb_ops.mach(), color=_common.SERIES[3])
-ax[1].axhline(0.78, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
-_common.label_line(ax[1], 1.0, 0.78, "Mach limit 0.78", _common.TEXT_SECONDARY, dy=0.025)
-_common.annotate_event(ax[1], crossover_altitude / 1e3, "crossover")
+ax[1].plot(climb_altitudes / 1e3, climb_ops.mach(), color="C3")
+ax[1].axhline(0.78, color="gray", linewidth=0.8, linestyle="--")
+ax[1].text(1.0, 0.805, "Mach limit 0.78", color="gray", weight="bold", va="center")
+ax[1].axvline(crossover_altitude / 1e3, color="gray", linewidth=0.8, linestyle="--")
+ax[1].text(
+    crossover_altitude / 1e3, ax[1].get_ylim()[1], " crossover",
+    color="gray", va="top", size=8,
+)
 ax[1].set_ylabel("Mach number [-]")
 ax[1].set_xlabel("Altitude [km]")
 plt.show()
@@ -244,14 +252,13 @@ print(f"Propeller efficiency: {propeller_efficiency:.1%}")
 ```{python}
 #| label: fig-prop-eta
 #| fig-cap: "Propeller efficiency versus disk loading, from the actuator-disk model (including a 90% viscous-loss factor). Low disk loading buys efficiency; higher airspeed softens the penalty."
-import _common
 import matplotlib.pyplot as plt
 
 disk_loading = np.geomspace(10, 10e3, 300)  # thrust per unit disk area [N/m²]
 rho = asb.Atmosphere(altitude=0).density()
 
 fig, ax = plt.subplots(figsize=(7, 4))
-for V, color in zip([15, 30, 60], _common.SERIES):
+for V, color in zip([15, 30, 60], ["C0", "C1", "C2"]):
     power_per_area = lib_propeller.propeller_shaft_power_from_thrust(
         thrust_force=disk_loading,  # thrust for a unit disk area
         area_propulsive=1.0,
@@ -261,7 +268,7 @@ for V, color in zip([15, 30, 60], _common.SERIES):
     )
     eta = disk_loading * V / power_per_area
     ax.plot(disk_loading, eta, color=color)
-    _common.label_line(ax, 1.2e4, eta[-1], f"V = {V} m/s", color)
+    ax.text(1.2e4, eta[-1], f"V = {V} m/s", color=color, weight="bold", va="center")
 
 ax.set_xscale("log")
 ax.set_xlim(10, 6e4)
@@ -290,7 +297,7 @@ for V, T, P, eta in zip(
     print(f"{V:3.0f} m/s: thrust {T:5.2f} N, shaft power {P:4.0f} W, efficiency {eta:4.0%}")
 ```
 
-At a fixed rotation speed, thrust falls steadily with airspeed, while the efficiency rises to a peak shortly before the thrust runs out. The disk theory cannot show this, since it never asks how the thrust is made. If you know the blade's chord, twist and airfoils, thrust and power are mostly within 10% of wind tunnel data at Reynolds numbers above 50,000, and within 20% near the best efficiency. If you must guess the airfoils, the typical error is still about 10%, but almost half of the propellers tested were off by more than 17%, and the worst by almost 40%. (The thin, wide blades of slow-flyers, and Reynolds numbers near 25,000, come out much too weak.) From diameter and pitch alone, the median error is 10 to 20%, and single propellers are off by half. The flow must be along the axis: no edgewise flow, as on a multirotor in fast forward flight, and no descent.
+At a fixed rotation speed, thrust falls steadily with airspeed, while the efficiency rises to a peak shortly before the thrust runs out. The disk theory cannot show this, since it never asks how the thrust is made. If you know the blade's chord and twist, but not its airfoils, the median error of thrust and power against wind tunnel data for 77 propellers is 8%, and 1 result in 10 is off by more than 21%. Near the best efficiency, these become 15% and 35%. With the right airfoils, the median errors are 4% and 7%. (For the thin, wide blades of slow-flyers, they are 16% and 25%, and at a Reynolds number of 24,000, thrust came out 35 to 55% too low.) From diameter and pitch alone, the median error is 10 to 20%, and single propellers are off by half. The flow must be along the axis: no edgewise flow, as on a multirotor in fast forward flight, and no descent.
 
 ### Electric powertrains: from battery to thrust
 
@@ -428,23 +435,24 @@ Both estimates land where they should: the installed mass exceeds the bare engin
 ```{python}
 #| label: fig-tsfc-bpr
 #| fig-cap: "Sea-level-static TSFC versus bypass ratio, from the historical-data regression, evaluated at two engine sizes. Higher bypass ratio moves the same power onto more air at lower jet velocity — the turbofan version of the propeller disk-loading story above."
-import _common
 import matplotlib.pyplot as plt
 
 bypass_ratio = np.linspace(0.5, 12, 300)
 
 fig, ax = plt.subplots(figsize=(7, 4))
 for engine_mass, label, color, label_dy in [
-    (2366, "CFM56-class (2,366 kg)", _common.SERIES[0], 0.05),
-    (7550, "GE90-class (7,550 kg)", _common.SERIES[2], -0.07),
+    (2366, "CFM56-class (2,366 kg)", "C0", 0.05),
+    (7550, "GE90-class (7,550 kg)", "C2", -0.07),
 ]:
     tsfc = lib_turbofan.thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=engine_mass,
         bypass_ratio=bypass_ratio,
     ) / (u.lbm / (u.lbf * u.hour))  # convert to lb/lbf/hr for display
     ax.plot(bypass_ratio, tsfc, color=color)
-    _common.label_line(ax, 6.5, tsfc[np.argmin(np.abs(bypass_ratio - 6.5))],
-                       label, color, dy=label_dy)
+    ax.text(
+        6.5, tsfc[np.argmin(np.abs(bypass_ratio - 6.5))] + label_dy, label,
+        color=color, weight="bold", va="center",
+    )
 
 ax.set_xlabel("Bypass ratio [-]")
 ax.set_ylabel("TSFC, sea-level static [lb/lbf/hr]")
@@ -602,15 +610,6 @@ print(f"1/4-chord sweep: {wing.mean_sweep_angle():.1f} deg")
 #| label: fig-threeview
 #| fig-cap: "Three-view of the 737-class geometry used for the weight buildup."
 airplane.draw_three_view();
-```
-
-```{python}
-#| echo: false
-# `draw_three_view()` imports aerosandbox.tools.pretty_plots, which overrides
-# global matplotlib style; reload _common to restore the book's house style.
-import importlib
-import _common
-_ = importlib.reload(_common)
 ```
 
 Next, the top-level design assumptions. These are the quantities Raymer's equations key on but that don't live in the geometry:
@@ -782,14 +781,13 @@ weights_table
 ```{python}
 #| label: fig-weight-buildup
 #| fig-cap: "The same buildup, sorted by mass. A handful of components — wing, fuselage, engines — dominate; most systems are rounding error by comparison, which tells you where modeling effort pays off."
-import _common
 import matplotlib.pyplot as plt
 
 group_colors = {
-    "Structure": _common.SERIES[0],
-    "Propulsion": _common.SERIES[2],
-    "Systems": _common.SERIES[1],
-    "Furnishings": _common.SERIES[4],
+    "Structure": "C0",
+    "Propulsion": "C2",
+    "Systems": "C1",
+    "Furnishings": "C4",
 }
 sorted_items = sorted(masses.items(), key=lambda kv: kv[1])
 
@@ -801,7 +799,7 @@ ax.barh(
 )
 for i, (k, v) in enumerate(sorted_items):
     ax.text(v * 1.1, i, f"{v:,.0f}", va="center", fontsize=8,
-            color=_common.TEXT_SECONDARY)
+            color="gray")
 ax.set_xscale("log")
 ax.set_xlim(right=3e4)
 ax.set_xlabel("Component mass [kg], log scale")
@@ -912,25 +910,24 @@ The empty CG lands at `{python} f"{empty_cg_percent_mac:.0%}"` MAC — forward o
 ```{python}
 #| label: fig-cg-buildup
 #| fig-cap: "Component masses versus their longitudinal stations. The shaded band is the wing's mean aerodynamic chord; the vertical line is the assembled empty CG. Heavy items far from the CG (stabilizers, APU) are what the nose-gear and forward-fuselage masses must balance."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 4.5))
-ax.axvspan(x_lemac, x_lemac + mac, color=_common.GRID, alpha=0.5, zorder=0)
-ax.text(x_lemac + mac / 2, 12, "MAC", color=_common.TEXT_SECONDARY,
+ax.axvspan(x_lemac, x_lemac + mac, color="lightgray", alpha=0.5, zorder=0)
+ax.text(x_lemac + mac / 2, 12, "MAC", color="gray",
         ha="center", fontsize=8)
 
 for name, m in masses.items():
     ax.scatter(x_cg_map[name], m, color=group_colors[groups[name]], s=25, zorder=3)
-ax.axvline(empty_mass_props.x_cg, color=_common.SERIES[3], linewidth=1.5)
-_common.label_line(ax, empty_mass_props.x_cg, 2.2e4, " empty CG", _common.SERIES[3])
+ax.axvline(empty_mass_props.x_cg, color="C3", linewidth=1.5)
+ax.text(empty_mass_props.x_cg, 2.2e4, " empty CG", color="C3", weight="bold", va="center")
 
 for name, ha, dx, dy in [("Wing", "left", 0.7, 1.0), ("Fuselage", "right", -0.7, 1.0),
                          ("Engines (dry, ×2)", "right", -0.7, 1.0),
                          ("APU", "right", -0.7, 1.0),
                          ("Nose landing gear", "center", 0, 0.72)]:
     ax.annotate(name, (x_cg_map[name] + dx, masses[name] * dy),
-                fontsize=8, ha=ha, va="center", color=_common.TEXT_SECONDARY)
+                fontsize=8, ha=ha, va="center", color="gray")
 
 ax.set_yscale("log")
 ax.set_ylim(8, 3e4)

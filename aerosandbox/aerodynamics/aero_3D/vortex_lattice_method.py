@@ -158,7 +158,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             same. This does no harm to the lift and the drag of the whole wing, nor to the stall margin of
             `get_spanwise_loads()`, which is an average.
         chordwise_resolution : int
-            The number of chordwise panels that each wing is subdivided into.
+            The number of chordwise panels that each wing is subdivided into. Use at least 4 for cambered
+            airfoils. Deflected control surfaces need more: with a flap of 25% of the chord at 10 degrees, the
+            lift is about 2% too low with 10 panels, and 5 to 7% with 4.
         chordwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the chordwise
             panels are spaced.

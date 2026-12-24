@@ -1,7 +1,3 @@
----
-title: "Design Study: A Long-Range Transport Aircraft"
----
-
 # Design Study: A Long-Range Transport Aircraft {#sec-transport-aircraft-design}
 
 This chapter sizes a complete 400-passenger, 7,500-nautical-mile transport aircraft — a
@@ -645,14 +641,6 @@ airplane_solved, _ = make_airplane(
     fuels["Jet A"]["tank_wall_thickness"],
 )
 three_view = airplane_solved.draw_three_view()
-```
-
-```{python}
-#| echo: false
-# draw_three_view() applies AeroSandbox's own plot theme as a side effect;
-# restore the book's house style for the remaining figures.
-import importlib
-_ = importlib.reload(_common)
 ```
 
 How did we do against a real airplane? The natural benchmark is the Boeing 777-300ER,

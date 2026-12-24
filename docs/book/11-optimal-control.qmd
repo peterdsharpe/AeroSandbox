@@ -4,6 +4,11 @@ execute:
   warning: false
 ---
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 This chapter shows how to solve differential equations — and then optimize *through* them — using the same `asb.Opti` interface you already know from design problems. You'll learn the simultaneous ("direct collocation") approach that AeroSandbox uses for dynamics: instead of marching an ODE forward in time, you pose the entire time history as optimization variables and let the solver find all of it at once. We build up from a classic boundary-layer ODE (where this approach makes hard inverse problems trivial), to a minimum-effort control problem, to a free-final-time problem where bang-bang control emerges on its own — and we finish with the checks you should run on every trajectory problem before you trust it. This machinery is the foundation for the aircraft dynamics stack in @sec-dynamics-stack and the coupled aerostructural study in @sec-aerostructural-wing.
 
 ## An ODE is just a set of constraints {#sec-optimal-control}
@@ -19,7 +24,6 @@ Concretely: to represent an unknown function $x(t)$, we sample it at $N$ points 
 #| fig-cap: "Trapezoidal collocation. The unknown derivative $\\dot{x}(t)$ (dashed gray) is tracked only at discrete samples (dots); a linear reconstruction (blue) fills in between. Each shaded trapezoid's area must equal the change in the state $x$ across that interval — and each such requirement becomes one equality constraint in the optimization problem."
 #| code-fold: true
 #| code-summary: "Show plotting code"
-import _common
 import matplotlib.pyplot as plt
 import numpy as onp
 
@@ -29,23 +33,27 @@ t_fine = onp.linspace(0, 1, 500)
 t_nodes = onp.linspace(0, 1, 7)
 
 fig, ax = plt.subplots(figsize=(7, 3.2))
-ax.plot(t_fine, f(t_fine), color=_common.TEXT_SECONDARY, lw=1.5, ls="--")
-ax.fill_between(t_nodes, f(t_nodes), color=_common.SERIES[0], alpha=0.12)
+ax.plot(t_fine, f(t_fine), color="gray", lw=1.5, ls="--")
+ax.fill_between(t_nodes, f(t_nodes), color="C0", alpha=0.12)
 i = 3  # highlight one interval
-ax.fill_between(t_nodes[i:i + 2], f(t_nodes[i:i + 2]), color=_common.SERIES[0], alpha=0.35)
+ax.fill_between(t_nodes[i:i + 2], f(t_nodes[i:i + 2]), color="C0", alpha=0.35)
 for t in t_nodes:
-    ax.plot([t, t], [0, f(t)], color=_common.SERIES[0], lw=0.7, alpha=0.6)
-ax.plot(t_nodes, f(t_nodes), color=_common.SERIES[0], lw=2, marker="o", ms=5)
+    ax.plot([t, t], [0, f(t)], color="C0", lw=0.7, alpha=0.6)
+ax.plot(t_nodes, f(t_nodes), color="C0", lw=2, marker="o", ms=5)
 ax.annotate(
     "area $= x_{i+1} - x_i$",
     xy=(t_nodes[i:i + 2].mean(), 0.5 * f(t_nodes[i:i + 2].mean())),
-    xytext=(0.71, 0.55), color=_common.TEXT_PRIMARY, fontsize=9,
-    arrowprops=dict(arrowstyle="->", color=_common.TEXT_SECONDARY),
+    xytext=(0.71, 0.55), color="black", fontsize=9,
+    arrowprops=dict(arrowstyle="->", color="gray"),
 )
-_common.label_line(ax, t_fine[100], f(t_fine[100]), "true $\\dot{x}(t)$",
-                   _common.TEXT_SECONDARY, dx=-0.02, dy=0.35)
-_common.label_line(ax, t_nodes[-2], f(t_nodes[-2]), "linear reconstruction\nbetween samples",
-                   _common.SERIES[0], dx=0.03, dy=0.55)
+ax.text(
+    t_fine[100] - 0.02, f(t_fine[100]) + 0.35, "true $\\dot{x}(t)$",
+    color="gray", weight="bold", va="center",
+)
+ax.text(
+    t_nodes[-2] + 0.03, f(t_nodes[-2]) + 0.55, "linear reconstruction\nbetween samples",
+    color="C0", weight="bold", va="center",
+)
 ax.set_xlabel("Time $t$ [s]")
 ax.set_ylabel("State derivative $\\dot{x}$ [m/s]")
 ax.set_title("The ODE becomes one constraint per interval")
@@ -134,16 +142,15 @@ No objective was declared, so this is a pure *feasibility problem*: IPOPT just f
 ```{python}
 #| label: fig-falkner-skan-profiles
 #| fig-cap: "Falkner–Skan solution for $a = 0.1$, plotted in boundary-layer convention (wall at the bottom, $\\eta$ increasing upward). $U$ is the velocity profile, $S$ the shear profile, and $F$ the streamfunction (which continues growing off-plot)."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(6, 4.5))
 for i, (name, var) in enumerate({"F": F, "U": U, "S": S}.items()):
-    ax.plot(sol(var), eta, color=_common.SERIES[i])
+    ax.plot(sol(var), eta, color=f"C{i}")
 
-_common.label_line(ax, sol(F[23]), eta[23], "$F$", _common.SERIES[0], dx=0.02, dy=-0.6)
-_common.label_line(ax, sol(U[30]), eta[30], "$U$", _common.SERIES[1], dx=-0.09)
-_common.label_line(ax, sol(S[25]), eta[25], "$S$", _common.SERIES[2], dx=-0.04, ha="right")
+ax.text(sol(F[23]) + 0.02, eta[23] - 0.6, "$F$", color="C0", weight="bold", va="center")
+ax.text(sol(U[30]) - 0.09, eta[30], "$U$", color="C1", weight="bold", va="center")
+ax.text(sol(S[25]) - 0.04, eta[25], "$S$", color="C2", weight="bold", va="center", ha="right")
 
 ax.set_xlim(-0.05, 1.15)
 ax.set_xlabel("Boundary layer functions $F$, $U$, $S$ [–]")
@@ -159,7 +166,6 @@ Because `a` was declared as an `opti.parameter()`, we can sweep it without rebui
 #| fig-cap: "The Falkner–Skan family of velocity profiles. Favorable pressure gradients (larger $a$, darker) produce full, separation-resistant profiles; the $a = 0$ member is the classical Blasius flat-plate profile; adverse gradients starve the wall region of momentum until, at $a \\approx -0.0904$, the wall shear reaches zero."
 #| code-fold: true
 #| code-summary: "Show sweep + plotting code"
-import _common
 import matplotlib.pyplot as plt
 
 a_values = [-0.0904, 0, 0.1, 0.3, 1.0, 2.0]
@@ -174,14 +180,14 @@ for a_val, color in zip(a_values, colors):
     ax.plot(family[a_val], eta, color=color)
 
 annotations = [  # (a value, label, curve point index, text location)
-    (2.0, "$a = 2$ (strongly favorable)", 7, (0.58, 0.30)),
+    (2.0, "$a = 2$ (strongly favorable)", 7, (0.70, 0.12)),
     (0, "$a = 0$", 24, (0.62, 2.30)),
     (-0.0904, "$a = -0.0904$ (separating)", 50, (0.06, 5.30)),
 ]
 for a_val, text, i, xytext in annotations:
     ax.annotate(text, xy=(family[a_val][i], eta[i]), xytext=xytext,
-                color=_common.TEXT_PRIMARY, fontsize=9, fontweight="bold",
-                arrowprops=dict(arrowstyle="->", color=_common.TEXT_SECONDARY))
+                color="black", fontsize=9, fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color="gray"))
 
 ax.set_xlim(-0.05, 1.15)
 ax.set_ylim(0, 6)
@@ -288,7 +294,6 @@ This transcribed problem has `{python} f"{opti.nx}"` variables and `{python} f"{
 ```{python}
 #| label: fig-block-move-fixed
 #| fig-cap: "Minimum-effort block move in fixed time. The discrete collocation samples (blue dots, every 3rd shown) land on the exact calculus-of-variations optimum (gray line): a linearly decreasing force, hardest push at the start and hardest braking at the end."
-import _common
 import matplotlib.pyplot as plt
 
 t = sol(time)
@@ -303,13 +308,17 @@ fig, axs = plt.subplots(3, 1, sharex=True, figsize=(7, 6))
 for ax, (name, var) in zip(axs, {"Position [m]": position,
                                  "Velocity [m/s]": velocity,
                                  "Force [N]": force}.items()):
-    ax.plot(t_fine, exact[name], color=_common.TEXT_SECONDARY, lw=2.5, alpha=0.5)
-    ax.plot(t[::3], sol(var)[::3], ".", color=_common.SERIES[0], ms=6)
+    ax.plot(t_fine, exact[name], color="gray", lw=2.5, alpha=0.5)
+    ax.plot(t[::3], sol(var)[::3], ".", color="C0", ms=6)
     ax.set_ylabel(name)
-_common.label_line(axs[0], t[55], sol(position[55]), "collocation samples",
-                   _common.SERIES[0], dy=-0.28)
-_common.label_line(axs[0], 0.76, 3 * 0.76**2 - 2 * 0.76**3, "exact optimum",
-                   _common.TEXT_SECONDARY, dx=-0.02, dy=0.18)
+axs[0].text(
+    t[55], sol(position[55]) - 0.28, "collocation samples",
+    color="C0", weight="bold", va="center",
+)
+axs[0].text(
+    0.74, 3 * 0.76**2 - 2 * 0.76**3 + 0.18, "exact optimum",
+    color="gray", weight="bold", va="center",
+)
 axs[0].set_title("Minimum-effort block move")
 axs[-1].set_xlabel("Time [s]")
 plt.show()
@@ -389,7 +398,6 @@ Pause on line two: `np.linspace(0, time_final, n_timesteps)` is called with an *
 ```{python}
 #| label: fig-block-move-min-time
 #| fig-cap: "Minimum-time block move with force limited to ±1 N. The optimizer discovers bang-bang control: full throttle, then full brake, switching at the midpoint. In the force trace, every collocation sample is shown — the jump lands between two adjacent samples, so the switch instant is resolved only to within one time interval, the price of a finite grid."
-import _common
 import matplotlib.pyplot as plt
 
 t = sol(time)
@@ -406,15 +414,20 @@ for ax, (name, var) in zip(axs, {"Position [m]": position,
                                  "Velocity [m/s]": velocity,
                                  "Force [N]": force}.items()):
     step = 1 if name == "Force [N]" else 3  # show every force sample near the switch
-    ax.plot(t_fine, exact[name], color=_common.TEXT_SECONDARY, lw=2.5, alpha=0.5)
-    ax.plot(t[::step], sol(var)[::step], ".", color=_common.SERIES[0], ms=6)
+    ax.plot(t_fine, exact[name], color="gray", lw=2.5, alpha=0.5)
+    ax.plot(t[::step], sol(var)[::step], ".", color="C0", ms=6)
     ax.set_ylabel(name)
-_common.label_line(axs[0], t[60], sol(position[60]), "collocation samples",
-                   _common.SERIES[0], dy=-0.25)
-_common.label_line(axs[0], 1.65, 1 - (t_star - 1.65)**2 / 2, "exact optimum",
-                   _common.TEXT_SECONDARY, dx=-0.12, dy=0.16)
+axs[0].text(
+    t[60], sol(position[60]) - 0.25, "collocation samples",
+    color="C0", weight="bold", va="center",
+)
+axs[0].text(
+    1.53, 1 - (t_star - 1.65)**2 / 2 + 0.16, "exact optimum",
+    color="gray", weight="bold", va="center",
+)
 axs[-1].set_ylim(-1.3, 1.3)
-_common.annotate_event(axs[-1], t_star / 2, "switch")
+axs[-1].axvline(t_star / 2, color="gray", linewidth=0.8, linestyle="--")
+axs[-1].text(t_star / 2, axs[-1].get_ylim()[1], " switch", color="gray", va="top", size=8)
 axs[0].set_title(f"Minimum-time block move: $t_f = {t_star:.4f}$ s")
 axs[-1].set_xlabel("Time [s]")
 plt.show()
@@ -485,23 +498,28 @@ order_time = -np.polyfit(np.log(n_sweep - 1), np.log(error_time), 1)[0]
 ```{python}
 #| label: fig-convergence
 #| fig-cap: "Discretization-refinement study for both block-move problems, measured against the known exact answers. Both errors fall with slope −2 on log-log axes — the signature of the second-order-accurate trapezoidal method. Since exact answers won't exist for real problems, in practice you check that the answer stops changing between successive refinements."
-import _common
 import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(7, 4.2))
 intervals = n_sweep - 1
-ax.loglog(intervals, error_effort, color=_common.SERIES[0], marker="o", ms=5)
-ax.loglog(intervals, error_time, color=_common.SERIES[1], marker="o", ms=5)
+ax.loglog(intervals, error_effort, color="C0", marker="o", ms=5)
+ax.loglog(intervals, error_time, color="C1", marker="o", ms=5)
 ref = error_effort[0] * (intervals / intervals[0]) ** -2.0 / 4
-ax.loglog(intervals, ref, color=_common.TEXT_SECONDARY, ls="--", lw=1.2)
+ax.loglog(intervals, ref, color="gray", ls="--", lw=1.2)
 
-_common.label_line(ax, intervals[-1], error_effort[-1],
-                   "fixed-time problem:\n$|J / J^* - 1|$", _common.SERIES[0], dx=30)
-_common.label_line(ax, intervals[-1], error_time[-1],
-                   "min-time problem:\n$|t_f / t_f^* - 1|$", _common.SERIES[1], dx=30)
-_common.label_line(ax, 55, error_effort[0] * (55 / intervals[0]) ** -2.0 / 4 * 1.75,
-                   "slope $-2$", _common.TEXT_SECONDARY,
-                   ha="center", rotation=-35)  # rotated parallel to the guide line
+ax.text(
+    intervals[-1] + 30, error_effort[-1], "fixed-time problem:\n$|J / J^* - 1|$",
+    color="C0", weight="bold", va="center",
+)
+ax.text(
+    intervals[-1] + 30, error_time[-1], "min-time problem:\n$|t_f / t_f^* - 1|$",
+    color="C1", weight="bold", va="center",
+)
+ax.text(
+    55, error_effort[0] * (55 / intervals[0]) ** -2.0 / 4 * 1.75, "slope $-2$",
+    color="gray", weight="bold", va="center", ha="center",
+    rotation=-35,  # parallel to the guide line
+)
 
 ax.set_xlim(right=intervals[-1] * 8)
 ax.set_xlabel("Number of time intervals $N-1$ [–]")

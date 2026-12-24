@@ -195,10 +195,6 @@ counts = {
 }
 names, values = zip(*sorted(counts.items(), key=lambda kv: kv[1]))
 
-# Walking aerosandbox.tools imports its plotting theme, which clobbers the
-# book's matplotlib house style -- re-apply it before drawing.
-importlib.reload(_common)
-
 fig, ax = plt.subplots(figsize=(7, 4.8))
 colors = [_common.SERIES[0] if n in CORE else "#b5b5b5" for n in names]
 bars = ax.barh(names, values, color=colors)

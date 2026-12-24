@@ -3,9 +3,11 @@ execute:
   warning: false
 ---
 
+# Introduction {.unnumbered}
+
 ```{python}
-#| echo: false
-import _common  # book-wide matplotlib house style
+#| include: false
+import _common  # The look of the figures
 ```
 
 AeroSandbox is a Python library for designing and optimizing aircraft — and, more generally, any engineered system whose physics you can write down as code. You express your models in familiar NumPy syntax; AeroSandbox traces every calculation with automatic differentiation and hands exact gradients to [IPOPT](https://coin-or.github.io/Ipopt/), a production-grade nonlinear optimizer. The practical consequence: design problems with thousands of coupled variables — aerodynamics, structures, propulsion, and trajectories interacting all at once — routinely solve in seconds on a laptop, and you never derive a gradient by hand.
@@ -24,7 +26,7 @@ The library ships with models across the aircraft design disciplines, nearly all
 
 And *complexity is optional*: if none of the built-in models fit your problem, throw them out and keep the optimizer — `asb.Opti` works perfectly well as a general-purpose frontend for nonlinear programming, ODEs, and systems of equations.
 
-## An aircraft design problem, in one page {#sec-index-example}
+## An aircraft design problem, in one page {#sec-index-example .unnumbered}
 
 Here is the whole workflow, end to end, on a classic wing sizing problem (adapted from [Hoburg and Abbeel](https://people.eecs.berkeley.edu/~pabbeel/papers/2014-AIAA-GP-aircraft-design.pdf)). We want the wing that minimizes drag for a small airplane in steady level flight, given a fixed 4,940 N of fuselage-and-payload weight to carry. The physics push in opposite directions: stretching the span cuts induced drag, but spar weight grows steeply with aspect ratio, and a heavier airplane needs more lift — which costs more drag. Meanwhile, the airplane must still lift its own weight at a 22 m/s takeoff speed with flaps down, which couples wing area to weight. Where these effects balance is not obvious in advance — exactly the kind of tangle you want to hand to an optimizer.
 
@@ -110,6 +112,7 @@ To make the result concrete, @fig-index-three-view wraps the optimized wing in a
 #| code-summary: "Code: build an asb.Airplane around the optimized wing"
 #| label: fig-index-three-view
 #| fig-cap: "Three-view of an airplane built around the optimized wing. Span and area are taken directly from the optimization result; fuselage and tail use typical proportions."
+span = sol(aspect_ratio * wing_area) ** 0.5  # [m]
 chord = sol(wing_area) / span  # mean chord [m]
 taper = 0.7  # assumed; the optimizer only chose area and aspect ratio
 wing_airfoil = asb.Airfoil("naca4412")
@@ -137,7 +140,9 @@ airplane = asb.Airplane(
             symmetric=True,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, 0, 0], chord=0.8 * chord, airfoil=tail_airfoil),
-                asb.WingXSec(xyz_le=[0.1 * chord, 0.17 * span, 0], chord=0.5 * chord, airfoil=tail_airfoil),
+                asb.WingXSec(
+                    xyz_le=[0.1 * chord, 0.17 * span, 0], chord=0.5 * chord, airfoil=tail_airfoil
+                ),
             ],
         ).translate([x_nose + 0.85 * fuselage_length, 0, 0.03 * chord]),
         asb.Wing(
@@ -145,7 +150,9 @@ airplane = asb.Airplane(
             symmetric=False,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, 0, 0], chord=0.9 * chord, airfoil=tail_airfoil),
-                asb.WingXSec(xyz_le=[0.4 * chord, 0, 0.11 * span], chord=0.45 * chord, airfoil=tail_airfoil),
+                asb.WingXSec(
+                    xyz_le=[0.4 * chord, 0, 0.11 * span], chord=0.45 * chord, airfoil=tail_airfoil
+                ),
             ],
         ).translate([x_nose + 0.80 * fuselage_length, 0, 0.05 * chord]),
     ],
@@ -169,7 +176,7 @@ airplane.draw_three_view();
 
 And this example scales. The same `Opti` pattern — declare variables, write physics, add constraints, solve — carries unchanged from five variables to tens of thousands, from a wing sizing study to a full aircraft-plus-trajectory optimization. The rest of this book builds that ladder one rung at a time. (This particular problem gets a much closer look in [Wing Design](09-wing-design.qmd), including the cautionary tale of what happens when you *omit* the wing weight model.)
 
-## Installation {#sec-index-install}
+## Installation {#sec-index-install .unnumbered}
 
 AeroSandbox requires Python 3.11 or newer, and installs from [PyPI](https://pypi.org/project/AeroSandbox/):
 
@@ -177,7 +184,7 @@ AeroSandbox requires Python 3.11 or newer, and installs from [PyPI](https://pypi
 pip install "aerosandbox[full]"
 ```
 
-The `[full]` extra adds 3D visualization (`pyvista`), interactive plotting, and CAD export. That covers this book, except that @sec-aircraft-aero-validation reads an Excel file, which takes `pip install openpyxl`, and that @sec-external-tools runs programs like AVL, which you install yourself. Keep the quotes: the default shell on macOS needs them. A plain `pip install aerosandbox` gives a lighter install with all of the optimization, numerics, and physics models but only 2D (matplotlib) plotting. Upgrade any time with `pip install --upgrade aerosandbox`.
+The `[full]` extra adds 3D visualization (`pyvista`), interactive plotting, and CAD export. That covers this book, except the programs in [Chapter 17](17-external-tools.qmd), such as AVL, which you install yourself. Keep the quotes: the default shell on macOS needs them. A plain `pip install aerosandbox` gives a lighter install with all of the optimization, numerics, and physics models but only 2D (matplotlib) plotting. Upgrade any time with `pip install --upgrade aerosandbox`.
 
 Verify your install:
 
@@ -189,15 +196,17 @@ print(asb.__version__)
 
 This book was executed against AeroSandbox `{python} asb.__version__` — every code block and every number you see was computed live during rendering, so what you read is what the current library actually does.
 
-### Conventions used throughout {#sec-index-conventions}
+### Conventions used throughout {#sec-index-conventions .unnumbered}
 
 Three conventions appear in every chapter, and in essentially all AeroSandbox code in the wild:
 
 1. **The standard imports** are `import aerosandbox as asb` and `import aerosandbox.numpy as np`. The second one matters: `aerosandbox.numpy` is a drop-in NumPy replacement that also works on optimization variables, which is what makes models differentiable for free (see [Optimization Basics](01-optimization-basics.qmd)).
 2. **Everything is in base SI units** (m, kg, s, N, Pa, W, J) unless a variable name says otherwise (e.g., `endurance_hours`). Since SI is a coherent unit system, quantities combine without conversion factors. For inputs and outputs in other units, use `aerosandbox.tools.units` as multiplicative conversion factors: `airspeed = 100 * u.knot`.
-3. **Angles are in degrees for geometry, and in radians for dynamics.** Twist, sweep, control deflections, the angle of attack `alpha`, and the sideslip angle `beta` are in degrees. The states of the `Dynamics` classes (such as the flight-path angle `gamma`) and the angular rates `p`, `q`, and `r` are in radians. The docstrings state the unit of every argument (see @sec-api-reference-conventions).
+3. **Angles are in degrees for geometry, and in radians for dynamics.** Twist, sweep, control deflections, the angle of attack `alpha`, and the sideslip angle `beta` are in degrees. The states of the `Dynamics` classes (such as the flight-path angle `gamma`) and the angular rates `p`, `q`, and `r` are in radians. The docstrings state the unit of every argument (see [Reading docstrings and type hints](90-api-reference.qmd#sec-api-reference-conventions)).
 
-## How this book is organized {#sec-index-map}
+To run a chapter's code yourself, copy its blocks in order, folded ones included: each builds on those above it. The code is written for a notebook, which shows the value of a block's last line; in a script, print it. Your figures will have other colors and fonts, because the book sets its own style.
+
+## How this book is organized {#sec-index-map .unnumbered}
 
 The book is a ladder from optimization fundamentals to complete aircraft design studies:
 
@@ -212,12 +221,12 @@ The book is a ladder from optimization fundamentals to complete aircraft design 
 
 If you came with one specific question, look for it in the [Worked Examples](examples.qmd) first. If you are new to optimization-first design, read Parts I–III in order — the foundations chapters are short and everything downstream leans on them. If you already know a CasADi- or GPkit-style workflow, skim [Optimization Basics](01-optimization-basics.qmd) for syntax and jump to whatever discipline or design study interests you; chapters are written to be readable independently, with cross-references where they lean on earlier material.
 
-## Documentation, source, and community {#sec-index-community}
+## Documentation, source, and community {#sec-index-community .unnumbered}
 
 * **Source and issues:** [github.com/peterdsharpe/AeroSandbox](https://github.com/peterdsharpe/AeroSandbox). Bug reports and pull requests are very welcome — please report anything surprising by [opening an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
 * **API reference:** [aerosandbox.readthedocs.io](https://aerosandbox.readthedocs.io/) hosts complete, auto-generated API documentation. Every public object is also documented in-source: `help(asb.Airplane)` works, and docstrings include units for all inputs and outputs.
 * **Theory:** for the mathematics underpinning the library — automatic differentiation, simultaneous analysis and design, and model transformations — see the author's [PhD thesis](https://github.com/peterdsharpe/AeroSandbox/blob/master/tutorial/sharpe-pds-phd-AeroAstro-2024-thesis.pdf), which is effectively the companion theory volume to this practical book.
 
-## Where to go next {#sec-index-next}
+## Where to go next {#sec-index-next .unnumbered}
 
 Start with [Optimization Basics](01-optimization-basics.qmd), which unpacks everything the example above glossed over: what `opti.variable()`, `opti.subject_to()`, and `sol()` actually do, and why `aerosandbox.numpy` lets ordinary-looking code be differentiated exactly. If your interest is modeling airplanes more than optimizing them, [Geometry](04-geometry.qmd) begins the aircraft-modeling thread. And if you'd rather see the destination before the route, the [Aerostructural Wing](13-aerostructural-wing.qmd) design study shows what a few hundred lines of AeroSandbox can do.

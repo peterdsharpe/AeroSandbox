@@ -3,6 +3,11 @@ title: "Interfacing with External Tools"
 jupyter: python3
 ---
 
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
 Everything else in this book runs inside AeroSandbox: differentiable, vectorized, and callable as ordinary Python. But aerospace engineering has a deep bench of trusted standalone analysis codes — XFoil, AVL, and MSES from Mark Drela's group at MIT, plus geometry-centric tools like OpenVSP and XFLR5 — and a design is more believable when an *independent* tool agrees with it. This chapter shows how to drive XFoil and AVL directly from AeroSandbox, how to export your geometry to OpenVSP, XFLR5, and raw AVL input files, how to read airplanes from AVL and XFLR5, and — just as important — the software patterns that make integrations with file-based external programs robust: guarded execution, timeouts, and defensive handling of partially-converged results.
 
 ```{python}
@@ -131,7 +136,6 @@ Now the payoff figure: a full polar, run live through XFoil, overlaid on NeuralF
 ```{python}
 #| label: fig-xfoil-polar
 #| fig-cap: "NACA 2412 polar at Re = 10⁶: XFoil (points, computed live by this page) versus NeuralFoil (line). The two agree closely in lift and drag, which is no surprise, since NeuralFoil was trained on XFoil data. They drift apart a little only near maximum lift. XFoil silently drops the points that fail to converge (the count is printed below); NeuralFoil, built to live inside optimization loops, has no such failure mode."
-import _common
 import matplotlib.pyplot as plt
 
 Re = 1e6
@@ -145,17 +149,17 @@ if xfoil_present:
 
     fig, ax = plt.subplots(2, 1, figsize=(7, 7.5))
 
-    ax[0].plot(alpha_nf, aero_nf["CL"], color=_common.SERIES[1])
+    ax[0].plot(alpha_nf, aero_nf["CL"], color="C1")
     ax[0].plot(polar_xf["alpha"], polar_xf["CL"], "o",
-               color=_common.SERIES[0], markersize=4, markerfacecolor="none")
-    _common.label_line(ax[0], 10.3, 1.02, "NeuralFoil", _common.SERIES[1])
-    _common.label_line(ax[0], -1.0, 0.55, "XFoil", _common.SERIES[0])
+               color="C0", markersize=4, markerfacecolor="none")
+    ax[0].text(10.3, 1.02, "NeuralFoil", color="C1", weight="bold", va="center")
+    ax[0].text(-1.0, 0.55, "XFoil", color="C0", weight="bold", va="center")
     ax[0].set_xlabel(r"Angle of attack $\alpha$ [deg]")
     ax[0].set_ylabel(r"Lift coefficient $C_L$ [-]")
 
-    ax[1].plot(aero_nf["CD"], aero_nf["CL"], color=_common.SERIES[1])
+    ax[1].plot(aero_nf["CD"], aero_nf["CL"], color="C1")
     ax[1].plot(polar_xf["CD"], polar_xf["CL"], "o",
-               color=_common.SERIES[0], markersize=4, markerfacecolor="none")
+               color="C0", markersize=4, markerfacecolor="none")
     ax[1].set_xlim(0, 0.03)
     ax[1].set_xlabel(r"Drag coefficient $C_D$ [-]")
     ax[1].set_ylabel(r"Lift coefficient $C_L$ [-]")
@@ -184,7 +188,6 @@ Where XFoil really earns its keep as a referee is the flow detail behind the for
 ```{python}
 #| label: fig-xfoil-bl
 #| fig-cap: "XFoil boundary-layer data for the NACA 2412 at α = 5°, Re = 10⁶. Top: surface pressure distribution. Bottom: skin-friction coefficient, showing laminar flow to about 30% chord on the upper surface, the transition spike, and turbulent recovery; the lower surface stays laminar nearly to the trailing edge."
-import _common
 import matplotlib.pyplot as plt
 
 if xfoil_present:
@@ -196,18 +199,19 @@ if xfoil_present:
 
     fig, ax = plt.subplots(2, 1, figsize=(7, 6.5))
 
-    ax[0].plot(surface["x"], surface["Cp"], color=_common.SERIES[0])
+    ax[0].plot(surface["x"], surface["Cp"], color="C0")
     ax[0].invert_yaxis()  # Suction up, by convention
     ax[0].set_xlabel(r"Chordwise position $x/c$ [-]")
     ax[0].set_ylabel(r"Pressure coefficient $C_p$ [-]")
 
-    ax[1].plot(upper["x"], upper["cf"], color=_common.SERIES[0])
-    ax[1].plot(lower["x"], lower["cf"], color=_common.SERIES[2])
+    ax[1].plot(upper["x"], upper["cf"], color="C0")
+    ax[1].plot(lower["x"], lower["cf"], color="C2")
     ax[1].set_ylim(0, 0.008)  # Clip the stagnation-point spike near the LE
-    _common.label_line(ax[1], 0.55, 0.0068, "upper surface", _common.SERIES[0])
-    _common.label_line(ax[1], 0.55, 0.0018, "lower surface", _common.SERIES[2])
-    _common.annotate_event(ax[1], float(point["Top_Xtr"][0]),
-                           "upper-surface transition")
+    ax[1].text(0.55, 0.0068, "upper surface", color="C0", weight="bold", va="center")
+    ax[1].text(0.55, 0.0018, "lower surface", color="C2", weight="bold", va="center")
+    x_transition = float(point["Top_Xtr"][0])
+    ax[1].axvline(x_transition, color="gray", linewidth=0.8, linestyle="--")
+    ax[1].text(x_transition, 0.008, " upper-surface transition", color="gray", va="top", size=8)
     ax[1].set_xlabel(r"Chordwise position $x/c$ [-]")
     ax[1].set_ylabel(r"Skin friction $c_f$ [-]")
 
@@ -308,15 +312,6 @@ airplane = asb.Airplane(
 airplane.draw_three_view();
 ```
 
-```{python}
-#| echo: false
-# draw_three_view lazily imports aerosandbox.tools.pretty_plots, which mutates
-# global matplotlib style; restore the book's house style.
-import importlib
-import _common
-_ = importlib.reload(_common)
-```
-
 ### What gets sent to AVL
 
 Before running anything, it's worth seeing *what* AeroSandbox writes, because this is the pattern every file-based interface follows. `write_avl()` generates the complete AVL input deck — and it needs no AVL binary at all, so it always runs:
@@ -372,7 +367,7 @@ else:
 A few conventions to know when reading these:
 
 - Keys that the native analyses also have mean the same there, so you can compare them one to one: the force coefficients `CL`, `CD`, `CY` and their derivatives are in **wind axes**, and the moment coefficients `Cl`, `Cm`, `Cn` and the rates `p`, `q`, `r` are in **body axes**. Derivatives by `alpha` and `beta` are per radian. AVL's own printout mixes in stability axes, so some of its numbers differ from these.
-- Do not read `CLd01`, `Cmd01`, ... as the derivatives of one control surface: surfaces on different wings, such as a flap and an elevator, can share one of these variables, and all of them are zero at zero deflection. For the effect of one surface, run AVL at two deflections of it, as below, and take the difference.
+- `CLd01`, `Cmd01`, ... say how much `CL` or `Cm` changes if you double the deflection of the first control surface, `CLd02` of the second, and so on, in the order of `airplane.wings`. Each wing has its own numbers, but on a wing with more than three sections, every third section shares one. The results are zero while a surface is not deflected. For the effect of one surface, it is simpler to run AVL at two deflections of it, as below, and take the difference.
 - `CD` contains the induced drag, but no friction: AVL is inviscid, and only adds the profile drag that you specify. Compare drag with `AeroBuildup` only with that in mind.
 - `Xnp` (`x_np` in the native analyses) is the neutral point's $x$ location in geometry axes; the static margin follows as `(Xnp - x_cg) / c_ref`.
 - Moments are referenced about `xyz_ref` (taken from the `Airplane` unless you override it in the `asb.AVL` constructor).
@@ -385,7 +380,6 @@ Because this is the same airplane as @sec-aircraft-aero-testcase, we can do exac
 ```{python}
 #| label: fig-avl-vs-aerobuildup
 #| fig-cap: "Lift and pitching moment versus angle of attack for the glider: AVL (points, computed live) against the native AeroBuildup analysis (line). Two independent methods, a vortex lattice and a buildup of NeuralFoil section data, show the same trends. AVL's lift curve is steeper, mostly because its slender-body model gives the fuselage more lift."
-import _common
 import matplotlib.pyplot as plt
 
 alphas = np.arange(-4, 9, 2)
@@ -407,16 +401,16 @@ if avl_present:
 
     fig, ax = plt.subplots(2, 1, figsize=(7, 6.5), sharex=True)
 
-    ax[0].plot(alphas, aero_ab["CL"], color=_common.SERIES[1])
+    ax[0].plot(alphas, aero_ab["CL"], color="C1")
     ax[0].plot(alphas, [a["CL"] for a in aero_avl], "o",
-               color=_common.SERIES[0], markersize=5, markerfacecolor="none")
-    _common.label_line(ax[0], 5.8, 0.68, "AeroBuildup", _common.SERIES[1])
-    _common.label_line(ax[0], -2.0, 0.28, "AVL", _common.SERIES[0])
+               color="C0", markersize=5, markerfacecolor="none")
+    ax[0].text(5.8, 0.68, "AeroBuildup", color="C1", weight="bold", va="center")
+    ax[0].text(-2.0, 0.28, "AVL", color="C0", weight="bold", va="center")
     ax[0].set_ylabel(r"Lift coefficient $C_L$ [-]")
 
-    ax[1].plot(alphas, aero_ab["Cm"], color=_common.SERIES[1])
+    ax[1].plot(alphas, aero_ab["Cm"], color="C1")
     ax[1].plot(alphas, [a["Cm"] for a in aero_avl], "o",
-               color=_common.SERIES[0], markersize=5, markerfacecolor="none")
+               color="C0", markersize=5, markerfacecolor="none")
     ax[1].set_xlabel(r"Angle of attack $\alpha$ [deg]")
     ax[1].set_ylabel(r"Pitching moment coeff. $C_m$ [-]")
 
