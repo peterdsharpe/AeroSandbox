@@ -187,6 +187,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix:** AVL now reads all numbers of `MassProperties.export_AVL_mass_file()`. Before, it read `Iyz` as 0, as the line was too long.
 - **Bugfix:** `AirfoilInviscid` no longer modifies the airfoil that it is given (after which that airfoil, and airplanes that used it, could not be saved).
 - **Bugfix:** `Airfoil.generate_polars()` accepts lists for `alphas` and `Res`.
+- **Bugfix:** `aerosandbox.tools.python.importing.lazy_import()` returns a module that is already loaded, instead of putting a second copy in its place.
 - **Bugfix:** `asb.MSES` uses `mset_alpha`, the angle of attack for its first mesh. It used to ignore it. By default, this is still the first angle of attack that you run.
 - The nosecone shapes can now be imported from their package: `from aerosandbox.geometry.nosecone_shapes import karman`.
 - Removed two modules that did nothing: `aerodynamics.aero_2D.IBL2`, an empty class, and `aerodynamics.aero_2D.airfoil_optimizer`, a script that no longer ran. To optimize an airfoil, see the tutorial "NeuralFoil Optimization".

@@ -14,6 +14,14 @@ def test_lazy_import():
     assert json_module.dumps({"a": 1}) == '{"a": 1}'
 
 
+def test_lazy_import_keeps_a_loaded_module():
+    """It used to replace the module by a second copy, whose classes are other ones."""
+    import aerosandbox as asb
+
+    assert importing_module.lazy_import("aerosandbox") is asb
+    assert sys.modules["aerosandbox"] is asb
+
+
 def test_lazy_import_standalone():
     """
     `importlib.util` is a submodule that a bare `import importlib` does not
