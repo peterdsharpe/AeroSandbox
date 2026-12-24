@@ -246,7 +246,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - New `asb.UniformFluid`: any fluid, given by its density, viscosity, speed of sound and pressure, for use wherever an `Atmosphere` is. With it, you can analyze hydrofoils in water, airplanes on Mars, and models in a wind tunnel. Its docs show how to check for cavitation.
 - **Bugfix, changes numeric output:** `Fuselage.length()`, `Fuselage.area_projected()` and `Fuselage.x_centroid_projected()` now work for fuselages in any direction. Before, they counted only the extent in `x`, so a vertical pod had a length of 0, and `AeroBuildup` gave it a drag of NaN. For a fuselage whose tail is higher than its nose, the length is now the distance between their centers.
 - **Bugfix, changes numeric output:** `induced_drag_ratio_from_ground_effect()` had a wrong factor of 2 in its formula, and so gave much too little ground effect: at a height of 0.25 spans, the induced drag is now 77% of that in free air, instead of 91% (`VortexLatticeMethod`: 75%).
-
+- **Bugfix, changes numeric output:** `Wing.get_control_surface_names()` lists each name once. Before, a flap that spans two sections counted twice, so that `mass_flight_controls()` and `mass_hydraulics()` of the Raymer cargo/transport weights were too high.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

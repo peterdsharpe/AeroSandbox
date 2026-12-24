@@ -308,6 +308,14 @@ def test_deflected_shape():
     assert np.allclose(get_trailing_edge(flapped), get_trailing_edge(right))
 
 
+def test_control_surface_names_are_unique():
+    """A flap that spans two sections is one control surface."""
+    wing = make_simple_wing(*[([0, y, 0], 1) for y in range(4)])
+    for xsec, name in zip(wing.xsecs, ["flap", "flap", "aileron"]):
+        xsec.control_surfaces = [ControlSurface(name=name)]
+    assert wing.get_control_surface_names() == ["flap", "aileron"]
+
+
 def test_wing_without_span_raises():
     with pytest.raises(ValueError, match="no span"):
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()

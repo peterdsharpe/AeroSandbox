@@ -914,14 +914,16 @@ class Wing(AeroSandboxObject):
         Returns
         -------
         list[str]
-            A list of control surface names.
+            A list of control surface names. A name that is used in several sections, such as that
+            of a flap that spans them, appears once.
         """
-        control_surface_names = []
-        for xsec in self.xsecs:
-            for control_surface in xsec.control_surfaces:
-                control_surface_names.append(control_surface.name)
-
-        return control_surface_names
+        return list(
+            dict.fromkeys(
+                control_surface.name
+                for xsec in self.xsecs
+                for control_surface in xsec.control_surfaces
+            )
+        )
 
     def set_control_surface_deflections(
         self,
