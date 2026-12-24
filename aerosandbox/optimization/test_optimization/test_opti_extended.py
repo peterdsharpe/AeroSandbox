@@ -798,9 +798,9 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
     opti = asb.Opti()
     p = opti.parameter(1)
     x = opti.variable(init_guess=1)
-    opti.subject_to(x)  # Not a constraint
     opti.minimize((x - p) ** 2)
     with pytest.raises(RuntimeError, match="Constraint type unknown"):
+        opti.subject_to(x)  # Not a constraint. CasADi 3.8 already finds this here.
         opti.solve_sweep({p: np.array([1, 2])}, verbose=verbose)
 
 
