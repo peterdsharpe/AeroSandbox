@@ -7,6 +7,12 @@ main.content .cell-output-display img {
   height: auto;
 }
 
+/* Lines of 88 characters, the limit in AeroSandbox's scripts, fit without a break in a window
+   that is 1300 px wide. */
+main.content pre code {
+  font-size: 0.77rem;
+}
+
 /* The page never scrolls sideways on a phone or a tablet: a cross-reference with a
    long title and inline code wrap (Quarto wraps code in a paragraph, but not in a
    list), and a table or an equation too wide for the column scrolls by itself.
