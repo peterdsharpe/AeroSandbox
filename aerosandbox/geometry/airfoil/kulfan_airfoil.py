@@ -340,6 +340,9 @@ class KulfanAirfoil(Airfoil):
                 "rotation_angle": 0,
             }
 
+    def _normalize_to_kulfan_airfoil(self) -> dict:
+        return self.normalize(return_dict=True)
+
     def draw(self, *args, draw_markers=False, **kwargs):
         """
         Draw the airfoil object. See `Airfoil.draw()` for arguments and details.
@@ -507,7 +510,7 @@ class KulfanAirfoil(Airfoil):
 
         ### Find the pressure at the crests: the points of each side that are farthest from the airfoil, perpendicular to
         # the freestream. (This is an average over the points that are almost as far.)
-        mode_shapes = _kulfan_mode_shapes(np.array(nf.bl_x_points)).tolist()
+        mode_shapes = _kulfan_mode_shapes(np.array(nf.bl_x_points))
         sin_alpha, cos_alpha = np.sind(alpha), np.cosd(alpha)
 
         def get_Cp_at_crest(side: str) -> Vectorizable:
@@ -516,9 +519,13 @@ class KulfanAirfoil(Airfoil):
                 *(kulfan_parameters[f"{side}_weights"][i] for i in range(8)),
                 kulfan_parameters["leading_edge_weight"],
             ]
+            n = max(np.length(weight) for weight in weights)
+            ys = mode_shapes @ np.concatenate(  # A row for each x, and a column for each airfoil
+                [np.reshape(weight * np.ones(n), (1, n)) for weight in weights]
+            )
             heights = []
-            for x, modes in zip(nf.bl_x_points, mode_shapes):
-                y = sum(mode * weight for mode, weight in zip(modes, weights))
+            for i, x in enumerate(nf.bl_x_points):
+                y = ys[i, 0] if n == 1 else np.reshape(ys[i, :], -1)
                 y = y + sign * x * kulfan_parameters["TE_thickness"] / 2
                 heights.append(sign * (y * cos_alpha - x * sin_alpha))
 

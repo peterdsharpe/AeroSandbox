@@ -19,8 +19,9 @@ class WingWake:
 
     The wake is a row of horseshoe vortices, whose strengths follow from the circulation of each section of the wing:
     its lift per unit span (in the YZ plane), divided by the density and the airspeed. The influence of one wing on
-    another is then a matrix that depends on the geometry only. Its rows and columns are the sections of the two wings,
-    from root to tip, with the right side of each section before the left side if the wing is symmetric.
+    another is then a matrix that depends on the geometry only. Its rows and columns are the strips of the two wings, of
+    which `AeroBuildup` has two per section, from root to tip, with the right side of each strip before the left side if
+    the wing is symmetric. Here, both strips of a section have the same circulation (their mean) and the same velocity.
 
     AeroBuildup computes only one lift for each section, so the wake needs an assumption about the distribution of lift
     over the span. As in Schrenk's method, this is the mean of the distribution over the sections and an ellipse, with
@@ -119,6 +120,13 @@ class WingWake:
                 @ self.distribution
             )
 
+        ### Go from sections to strips
+        strips = np.kron(
+            np.eye(n_sections), np.kron(np.ones((1, 2)), np.eye(len(sides)))
+        )
+        self.averaging = strips.T @ self.averaging
+        self.distribution = self.distribution @ (strips / 2)
+
     def velocity_influence(self, other: "WingWake"):
         """
         Compute the velocity that the other wing induces on this wing.
@@ -128,7 +136,7 @@ class WingWake:
 
         Returns
         -------
-        A list with a matrix M [1/m] for each of the x, y, and z components (in geometry axes), with the sections of
+        A list with a matrix M [1/m] for each of the x, y, and z components (in geometry axes), with the strips of
         this wing as rows, and those of the other wing as columns. The velocity, averaged over the quarter-chord line
         of each section, is `M @ circulation_other`.
         """
@@ -150,7 +158,7 @@ class WingWake:
 
         Returns
         -------
-        A matrix M [-], with the sections of this wing as rows, and those of the other wing as columns. The drag on this
+        A matrix M [-], with the strips of this wing as rows, and those of the other wing as columns. The drag on this
         wing due to the other is `density * circulation @ M @ circulation_other`. The drag on the other wing due to this
         one is the same, so the sum of both does not depend on the distance along x (Munk's stagger theorem).
         """

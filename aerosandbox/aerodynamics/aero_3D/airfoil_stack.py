@@ -1,3 +1,5 @@
+import copy
+
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
 
@@ -35,6 +37,16 @@ class _KulfanAirfoilStack(KulfanAirfoil):
     def max_thickness(self) -> np.ndarray:
         return self._max_thickness
 
+    def take(self, indices: np.ndarray) -> "_KulfanAirfoilStack":
+        """See `_AirfoilStack.take()`."""
+        new = copy.copy(self)
+        new.lower_weights = [w[indices] for w in self.lower_weights]
+        new.upper_weights = [w[indices] for w in self.upper_weights]
+        new.leading_edge_weight = self.leading_edge_weight[indices]
+        new.TE_thickness = self.TE_thickness[indices]
+        new._max_thickness = self._max_thickness[indices]
+        return new
+
 
 class _AirfoilStack(Airfoil):
     """
@@ -65,14 +77,7 @@ class _AirfoilStack(Airfoil):
         normalizations = {}
         for af in airfoils:
             if id(af) not in normalizations:
-                normalization = af.normalize(return_dict=True)
-                if not isinstance(af, KulfanAirfoil):
-                    normalization["airfoil"] = normalization[
-                        "airfoil"
-                    ].to_kulfan_airfoil(
-                        n_weights_per_side=8,
-                        normalize_coordinates=False,  # No need to redo this
-                    )
+                normalization = af._normalize_to_kulfan_airfoil()
                 self._validate(normalization["airfoil"])
                 normalizations[id(af)] = normalization
         normalizations = [normalizations[id(af)] for af in airfoils]
@@ -105,14 +110,22 @@ class _AirfoilStack(Airfoil):
                 "N1 = 0.5 and N2 = 1.0."
             )
 
-    def normalize(self, return_dict: bool = False):
-        if return_dict:
-            return self._normalization
-        return self._normalization["airfoil"]
+    def _normalize_to_kulfan_airfoil(self) -> dict:
+        return self._normalization
+
+    def take(self, indices: np.ndarray) -> "_AirfoilStack":
+        """Return a stack with the airfoils at these indices, which can repeat (e.g., for many operating points)."""
+        new = copy.copy(self)
+        new._normalization = {
+            k: v.take(indices) if k == "airfoil" else v[indices]
+            for k, v in self._normalization.items()
+        }
+        return new
 
 
 def _stack_control_surfaces(
     control_surfaces: list[list[ControlSurface]],
+    n_op_points: int = 1,
 ) -> list[ControlSurface]:
     """
     Turn the control surfaces of N sections into a list for `_AirfoilStack`.
@@ -121,20 +134,35 @@ def _stack_control_surfaces(
     ----------
     control_surfaces : list[list[ControlSurface]]
         For each section, its control surfaces.
+    n_op_points : int
+        The number of operating points. Deflections and hinge points can be different at each of
+        these, if they are arrays.
 
     Returns
     -------
     list[ControlSurface]
         Control surfaces whose deflections and hinge points are arrays, with one value for each
-        section. A section with fewer surfaces than others gets zero deflections.
+        section and operating point: first all operating points of the first section. A section with
+        fewer surfaces than others gets zero deflections.
     """
-    none = ControlSurface(deflection=0)
-    n_surfaces = max(len(surfs) for surfs in control_surfaces)
-    padded = [[*s, *[none] * (n_surfaces - len(s))] for s in control_surfaces]
-    return [
-        ControlSurface(
-            deflection=np.array([surfs[i].deflection for surfs in padded]),
-            hinge_point=np.array([surfs[i].hinge_point for surfs in padded]),
-        )
-        for i in range(n_surfaces)
-    ]
+
+    def stack(values):
+        return np.concatenate([value * np.ones(n_op_points) for value in values])
+
+    stacked = []
+    for trailing_edge in (True, False):
+        none = ControlSurface(deflection=0)
+        surfaces = [
+            [s for s in surfs if s.trailing_edge == trailing_edge]
+            for surfs in control_surfaces
+        ]
+        for i in range(max(len(surfs) for surfs in surfaces)):
+            slot = [surfs[i] if i < len(surfs) else none for surfs in surfaces]
+            stacked.append(
+                ControlSurface(
+                    deflection=stack([surf.deflection for surf in slot]),
+                    hinge_point=stack([surf.hinge_point for surf in slot]),
+                    trailing_edge=trailing_edge,
+                )
+            )
+    return stacked

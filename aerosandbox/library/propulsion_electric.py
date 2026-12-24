@@ -1,7 +1,6 @@
 import warnings
 
 import aerosandbox.numpy as np
-from scipy.optimize import elementwise
 from typing import Any
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -311,6 +310,8 @@ def motor_propeller_battery_performance(
                 BladeElementMomentum(propeller, op_point, rpm).run(), rpm
             )
             return np.array(imbalance).flat[subset]
+
+        from scipy.optimize import elementwise  # Here, as it is slow to load
 
         solution = elementwise.find_root(
             get_imbalance_of_subset,

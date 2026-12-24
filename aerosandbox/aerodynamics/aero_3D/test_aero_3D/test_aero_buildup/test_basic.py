@@ -500,17 +500,58 @@ def test_vee_tail_behind_a_wing():
     assert aero["Cnb"] == pytest.approx(0.0447, rel=0.15)
 
 
+@pytest.mark.parametrize("n_sections", [1, 8])
 @pytest.mark.parametrize("aspect_ratio, lifting_line", [(4, -0.441), (12, -0.718)])
-def test_roll_damping(aspect_ratio, lifting_line):
+def test_roll_damping(aspect_ratio, lifting_line, n_sections):
     """
     Compares Clp with lifting-line theory (Glauert's series with 80 terms, and a lift slope of 1.08 * 2 pi), for flat
-    wings in 8 sections. With one effective aspect ratio for all loads, it was 52% and 20% too strong.
+    wings. With one effective aspect ratio for all loads, it was 52% and 20% too strong.
     """
     aero = asb.AeroBuildup(
-        make_vee(aspect_ratio, dihedral=0, n_sections=8),
+        make_vee(aspect_ratio, dihedral=0, n_sections=n_sections),
         asb.OperatingPoint(velocity=60),
     ).run_with_stability_derivatives(alpha=False, beta=False, q=False, r=False)
     assert aero["Clp"] == pytest.approx(lifting_line, rel=0.15)
+
+
+def test_number_of_sections_does_not_matter():
+    """
+    Splitting the sections of a tapered wing with one airfoil changes nothing, also not with roll, pitch and yaw rates.
+    With the velocity at the center of each section only, `Clp`, `Cnp` and `Clr` of one section were 22% to 36% lower.
+    """
+
+    def run(n_sections):
+        wing = make_vee(8, dihedral=4, airfoil="naca2412", taper=0.5, sweep=15).wings[0]
+        return asb.AeroBuildup(
+            asb.Airplane(
+                wings=[wing.subdivide_sections(n_sections) if n_sections > 1 else wing],
+                s_ref=0.5,
+                c_ref=0.25,
+                b_ref=2,
+            ),
+            asb.OperatingPoint(velocity=60, alpha=3, beta=2),
+        ).run_with_stability_derivatives()
+
+    one, many = run(1), run(6)
+    for key in ("CL", "CD", "Cm", "CLa", "Cma", "Clb", "Clp", "Cnp", "Clr", "Cmq"):
+        assert one[key] == pytest.approx(many[key], rel=3e-3), key
+
+
+def test_rate_derivatives_of_a_tapered_wing():
+    """
+    Compares a wing with an aspect ratio of 6, a taper ratio of 0.5, 20 degrees of sweep and 5 degrees of dihedral, in one
+    section per side, with AVL 3.40. The errors are +2%, -27% and -30%; with the velocity at the center of each section
+    only, they were -28%, -56% and -50%.
+    """
+    airplane = make_wing_airplane(
+        aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, airfoil="naca2412"
+    )
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=30, alpha=3)
+    ).run_with_stability_derivatives(alpha=False, beta=False, q=False)
+    assert aero["Clp"] == pytest.approx(-0.4130, rel=0.05)
+    assert aero["Cnp"] == pytest.approx(-0.0520, rel=0.33)
+    assert aero["Clr"] == pytest.approx(0.1119, rel=0.35)
 
 
 @pytest.mark.parametrize(
@@ -519,7 +560,6 @@ def test_roll_damping(aspect_ratio, lifting_line):
         (8, 35, dict(alpha=5), 0.0552),
         (4, 60, dict(beta=5), 0.1176),
         (4, 45, dict(alpha=3, beta=5), 0.1289),
-        (4, 45, dict(p=3.6), 0.1231),
         (8, 0, dict(alpha=5), 0.0410),
     ],
 )
@@ -528,7 +568,7 @@ def test_induced_drag_of_equal_and_opposite_loads(
 ):
     """
     Compares CDi / (CL^2 + CY^2 + (4 Cl)^2) with the Trefftz-plane result of AVL 3.40. It is 3% to 15% higher here. With
-    one effective aspect ratio for all loads, it was 24% to 61% lower in the three cases with sideslip or roll rate.
+    one effective aspect ratio for all loads, it was 24% to 61% lower in the two cases with sideslip.
     """
     airplane = make_vee(aspect_ratio, dihedral)
     op_point = asb.OperatingPoint(velocity=60, **op_point)
@@ -536,6 +576,21 @@ def test_induced_drag_of_equal_and_opposite_loads(
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
     loads_squared = aero["CL"] ** 2 + aero["CY"] ** 2 + (4 * aero["Cl"]) ** 2
     assert CDi / loads_squared == pytest.approx(avl, rel=0.18)
+
+
+@pytest.mark.parametrize(
+    "aspect_ratio, dihedral, avl", [(4, 45, 0.02552), (4, 0, 0.02617), (8, 0, 0.03149)]
+)
+def test_induced_drag_due_to_roll_rate(aspect_ratio, dihedral, avl):
+    """
+    Compares CDi at a roll rate of 0.6 V / b with the Trefftz-plane result of AVL 3.40. It is 4% to 6% higher here.
+    """
+    airplane = make_vee(aspect_ratio, dihedral)
+    op_point = asb.OperatingPoint(velocity=60)
+    op_point.p = 0.6 * op_point.velocity / airplane.b_ref
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
+    assert CDi == pytest.approx(avl, rel=0.09)
 
 
 def test_induced_drag_with_winglets():
@@ -945,6 +1000,229 @@ def test_optimization_of_a_fuselage_that_does_not_contract():
     closed = optimize([0.1, 0.5, 0.5, 0.1])
     assert optimize([0.5, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
     assert optimize([0.1, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
+
+
+def make_airplane_with_control_surfaces(
+    aileron=0, slat=0, elevator=0, rudder=0, fin_airfoil="naca0012"
+):
+    """Make an airplane with a tapered wing, a tail and a fin."""
+
+    def make_wing(xyz_les, chords, airfoil, control_surfaces, **kwargs):
+        return asb.Wing(
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=xyz_le,
+                    chord=chord,
+                    airfoil=asb.Airfoil(airfoil),
+                    control_surfaces=control_surfaces if i == 1 else [],
+                )
+                for i, (xyz_le, chord) in enumerate(zip(xyz_les, chords))
+            ],
+            **kwargs,
+        )
+
+    return asb.Airplane(
+        wings=[
+            make_wing(
+                [[0, 0, 0], [0, 2, 0.1], [0.3, 4, 0.2]],
+                [1, 1, 0.6],
+                "naca2412",
+                [
+                    asb.ControlSurface(symmetric=False, deflection=aileron),
+                    asb.ControlSurface(
+                        trailing_edge=False, hinge_point=0.15, deflection=slat
+                    ),
+                ],
+                symmetric=True,
+            ),
+            make_wing(
+                [[4, 0, 0], [4.1, 0.2, 0], [4.2, 1, 0]],
+                [0.6, 0.6, 0.4],
+                "naca0012",
+                [asb.ControlSurface(deflection=elevator)],
+                symmetric=True,
+            ),
+            make_wing(
+                [[4, 0, 0.1], [4.1, 0, 0.3], [4.3, 0, 1]],
+                [0.6, 0.6, 0.4],
+                fin_airfoil,
+                [asb.ControlSurface(deflection=rudder)],
+            ),
+        ],
+        xyz_ref=[0.3, 0, 0],
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(),
+        dict(aileron=5, slat=-5),
+        dict(elevator=-5, rudder=5),
+        dict(fin_airfoil="naca4412"),
+    ],
+)
+def test_symmetric_flow(kwargs):
+    """
+    Without sideslip and rates, `AeroBuildup` analyzes only one side of a symmetric airplane. The results must be the same
+    as those with a tiny sideslip, where it analyzes both sides.
+    """
+    airplane = make_airplane_with_control_surfaces(**kwargs)
+    beta = np.array([0, 1e-9])  # The first point is analyzed as symmetric
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=30, alpha=4, beta=beta)
+    ).run()
+    for key in ("CL", "CY", "CD", "Cl", "Cm", "Cn", "D_wave", "analysis_confidence"):
+        assert aero[key][0] == pytest.approx(aero[key][1], rel=1e-7, abs=1e-9), key
+
+    is_symmetric = kwargs in ({}, dict(elevator=-5))
+    assert (abs(aero["Cl"][0]) + abs(aero["Cn"][0]) < 1e-9) == is_symmetric
+
+
+def test_deflections_that_are_arrays():
+    """The deflections can be different at each operating point, also when computing stability derivatives."""
+
+    def run(elevator):
+        return asb.AeroBuildup(
+            make_airplane_with_control_surfaces(elevator=elevator),
+            asb.OperatingPoint(velocity=30, alpha=3),
+        ).run_with_stability_derivatives()
+
+    elevator = np.array([-5.0, 0.0, 3.0])
+    together, one_by_one = run(elevator), [run(x) for x in elevator]
+    for key in ("CL", "CD", "Cm", "CLa", "Cma", "Cmq", "Clb"):
+        assert together[key] == pytest.approx(
+            np.array([aero[key] for aero in one_by_one]), rel=1e-6, abs=1e-7
+        ), key
+
+
+@pytest.mark.parametrize(
+    "with_derivatives, max_calls, max_cases, max_nodes",
+    [(False, 3, 22, 14_000), (True, 9, 192, 42_000)],
+)
+def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
+    """
+    A benchmark of `AeroBuildup` in an optimization, that counts work instead of seconds: the calls of NeuralFoil and the
+    airfoils that these analyze per operating point, which take most of the time, and the nodes of the CasADi graph. If
+    this fails, an analysis has become slower. Is it worth it?
+    """
+    import casadi as cas
+    import neuralfoil as nf
+
+    original = nf.get_aero_from_kulfan_parameters
+    cases = []
+
+    def counted(*args, **kwargs):
+        cases.append(kwargs["alpha"].shape[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+
+    def get_n_nodes(n_points):
+        velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
+        analysis = asb.AeroBuildup(
+            make_airplane_with_control_surfaces(),
+            asb.OperatingPoint(velocity=velocity, alpha=alpha),
+        )
+        aero = (
+            analysis.run_with_stability_derivatives()
+            if with_derivatives
+            else analysis.run()
+        )
+        outputs = ["L", "D", "Cm"] + (["Cma", "Cnb", "Clp"] if with_derivatives else [])
+        return cas.Function(
+            "f", [velocity, alpha], [aero[key] for key in outputs]
+        ).n_nodes()
+
+    n_nodes = get_n_nodes(n_points=7)
+    assert len(cases) <= max_calls
+    assert sum(cases) <= max_cases * 7
+    assert n_nodes <= max_nodes
+    assert get_n_nodes(n_points=30) == n_nodes
+
+
+@pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])
+def test_symbolic_geometry_at_many_operating_points(airfoils):
+    """CasADi and NumPy give the same, and CasADi's gradients match finite differences."""
+    import casadi as cas
+
+    velocity = np.array([20.0, 30.0, 40.0])
+
+    def run(x):  # Chord, half span, angle of attack
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=[0, x[1] * y, 0],
+                    chord=x[0] * (1 - 0.4 * y),
+                    airfoil=asb.Airfoil(airfoil),
+                )
+                for y, airfoil in zip((0, 1), airfoils)
+            ],
+        )
+        airplane = asb.Airplane(
+            wings=[wing], xyz_ref=[0, 0, 0], s_ref=1, c_ref=1, b_ref=1
+        )
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=velocity, alpha=x[2])
+        ).run_with_stability_derivatives(beta=False, p=False, r=False)
+        return [aero[key] for key in ("L", "D", "m_b", "Cma")]
+
+    x, x0 = cas.MX.sym("x", 3), np.array([0.5, 2.0, 4.0])
+    y = cas.vertcat(*run(x))
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
+    value, jacobian = [output.full() for output in f(x0)]
+    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
+
+    step = 1e-4
+    for i in range(3):
+        dx = step * np.eye(3)[i]
+        difference = (np.concatenate(run(x0 + dx)) - np.concatenate(run(x0 - dx))) / (
+            2 * step
+        )
+        assert jacobian[:, i] == pytest.approx(difference, rel=2e-4, abs=2e-3)
+
+
+def test_many_operating_points(monkeypatch):
+    """
+    For NumPy arrays, NeuralFoil gets the analyses in blocks: all in one call would need gigabytes of memory for some
+    thousand operating points. The results are the same.
+    """
+    import neuralfoil as nf
+
+    original = nf.get_aero_from_kulfan_parameters
+    cases = []
+
+    def counted(*args, **kwargs):
+        cases.append(np.length(kwargs["alpha"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+
+    def run(alpha, elevator):
+        airplane = make_airplane_with_control_surfaces(elevator=elevator)
+        op_point = asb.OperatingPoint(velocity=30, alpha=alpha, beta=2)
+        return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
+
+    n = 1003
+    alpha, elevator = np.linspace(-5, 10, n), np.linspace(5, -5, n)
+    many = run(alpha, elevator)
+    assert sum(cases) > 100 * n
+    assert max(cases) <= 2000
+
+    few = [0, 500, n - 1]
+    aero = run(alpha[few], elevator[few])
+    for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cnb", "Clp", "Cmq", "x_np"):
+        assert many[key][few] == pytest.approx(aero[key], rel=1e-6, abs=1e-6), key
+
+
+def test_grid_of_operating_points():
+    alpha, beta = np.meshgrid(np.linspace(0, 4, 3), np.linspace(0, 2, 2))
+    analysis = asb.AeroBuildup(
+        make_wing_airplane(), asb.OperatingPoint(velocity=30, alpha=alpha, beta=beta)
+    )
+    with pytest.raises(ValueError, match="give flattened arrays"):
+        analysis.run()
 
 
 if __name__ == "__main__":

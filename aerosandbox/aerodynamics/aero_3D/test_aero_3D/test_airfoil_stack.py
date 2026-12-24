@@ -90,5 +90,26 @@ def test_unsupported_airfoil():
         _AirfoilStack([airfoil])
 
 
+def test_leading_edge_control_surfaces():
+    """These used to act as trailing-edge ones in the lifting-line methods."""
+    airfoil = asb.Airfoil("naca2412")
+    surfaces = [
+        [asb.ControlSurface(deflection=-10, hinge_point=0.15, trailing_edge=False)],
+        [asb.ControlSurface(deflection=5)],
+        [],
+    ]
+    together = _AirfoilStack([airfoil] * 3).get_aero_from_neuralfoil(
+        alpha=np.full(3, 4.0),
+        Re=1e6,
+        control_surfaces=_stack_control_surfaces(surfaces),
+    )
+    for i, surfs in enumerate(surfaces):
+        alone = airfoil.get_aero_from_neuralfoil(
+            alpha=4.0, Re=1e6, control_surfaces=surfs
+        )
+        for key in ("CL", "CD", "CM"):
+            assert together[key][i] == pytest.approx(alone[key], rel=1e-6, abs=1e-9)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -13,7 +13,7 @@ from aerosandbox.numpy.array import _to_casadi
 from aerosandbox.numpy.determine_type import _casadi_axis
 from aerosandbox.numpy.typing import Array, ArrayLike
 from typing import Callable, Literal, Sequence
-from scipy import integrate as _scipy_integrate
+import scipy as _scipy  # Loads its submodules when they are used, since that is slow
 
 
 def __getattr__(name: str):
@@ -27,8 +27,10 @@ def __getattr__(name: str):
     `np.integrate.solve_ivp` now resolve to the dual-backend (NumPy + CasADi)
     implementations defined here.
     """
+    if name.startswith("__"):  # Python looks for some of these during the import
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     try:
-        return getattr(_scipy_integrate, name)
+        return getattr(_scipy.integrate, name)
     except AttributeError:
         raise AttributeError(
             f"module {__name__!r} has no attribute {name!r} "
@@ -132,7 +134,7 @@ def quad(
             return res["xf"], tol
 
     else:
-        return _scipy_integrate.quad(
+        return _scipy.integrate.quad(
             func=func,
             a=a,
             b=b,
@@ -194,7 +196,7 @@ def trapezoid(
     integrate_discrete_intervals : The integral over each interval, by several methods.
     """
     if not np.is_casadi_type([y, x, dx]):
-        return _scipy_integrate.trapezoid(y, x=x, dx=dx, axis=axis)
+        return _scipy.integrate.trapezoid(y, x=x, dx=dx, axis=axis)
 
     pieces, _ = _trapezoid_pieces(y, x, dx, axis)
     return np.sum(pieces, axis=0)
@@ -246,7 +248,7 @@ def cumulative_trapezoid(
     array([1000.,  750.,  500.,  250.,    0.])
     """
     if not np.is_casadi_type([y, x, dx]):
-        return _scipy_integrate.cumulative_trapezoid(
+        return _scipy.integrate.cumulative_trapezoid(
             y, x=x, dx=dx, axis=axis, initial=initial
         )
 
@@ -441,7 +443,7 @@ def solve_ivp(
             y_variables = _cas.vertcat(*y_variables)
 
     if backend == "numpy_func":
-        return _scipy_integrate.solve_ivp(
+        return _scipy.integrate.solve_ivp(
             fun=fun,
             t_span=t_span,
             y0=y0,
@@ -556,7 +558,7 @@ def solve_ivp(
             p=parameters,
         )
 
-        return _scipy_integrate._ivp.ivp.OdeResult(
+        return _scipy.integrate._ivp.ivp.OdeResult(
             t=t0 + (tf - t0) * res["qf"],
             y=res["xf"],
             t_events=None,

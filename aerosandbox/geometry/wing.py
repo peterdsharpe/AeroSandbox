@@ -1208,6 +1208,7 @@ class Wing(AeroSandboxObject):
 
         x_nondim = airfoil_nondim_coordinates[:, :, 0].T
         y_nondim = airfoil_nondim_coordinates[:, :, 1].T
+        frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
 
         spanwise_strips = []
         for x_n, y_n in zip(x_nondim, y_nondim):
@@ -1217,6 +1218,7 @@ class Wing(AeroSandboxObject):
                         x_nondim=x_n,
                         z_nondim=y_n,
                         add_camber=False,
+                        _frames=frames,
                     ),
                     axis=0,
                 )
@@ -1364,6 +1366,7 @@ class Wing(AeroSandboxObject):
                   face.
         """
         x_nondim = chordwise_spacing_function(0, 1, chordwise_resolution + 1)
+        frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
 
         spanwise_strips = []
         for x_n in x_nondim:
@@ -1373,6 +1376,7 @@ class Wing(AeroSandboxObject):
                         x_nondim=x_n,
                         z_nondim=0,
                         add_camber=add_camber,
+                        _frames=frames,
                     ),
                     axis=0,
                 )
@@ -1435,6 +1439,7 @@ class Wing(AeroSandboxObject):
         x_nondim: float | Sequence[float] = 0.25,
         z_nondim: float | Sequence[float] = 0,
         add_camber: bool = True,
+        _frames: list[tuple] | None = None,
     ) -> list[np.ndarray]:
         """
         Mesh a line that goes through each of the WingXSec objects in this wing.
@@ -1500,6 +1505,7 @@ class Wing(AeroSandboxObject):
                     i,
                     x_nondim=xsec_x_nondim,
                     z_nondim=xsec_z_nondim,
+                    frame=None if _frames is None else _frames[i],
                 )
             )
 
@@ -1747,8 +1753,12 @@ class Wing(AeroSandboxObject):
         index,
         x_nondim,
         z_nondim,
+        frame=None,
     ):
-        xg_local, yg_local, zg_local = self._compute_frame_of_WingXSec(index)
+        """Compute a point in geometry axes. If the frame of the WingXSec is known already, give it, as it is slow."""
+        if frame is None:
+            frame = self._compute_frame_of_WingXSec(index)
+        xg_local, _, zg_local = frame
         origin = self.xsecs[index].xyz_le
         xsec = self.xsecs[index]
         return origin + (

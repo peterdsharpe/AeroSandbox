@@ -1,5 +1,4 @@
 import aerosandbox.numpy as np
-import pandas as pd
 from pathlib import Path
 
 ### Define constants
@@ -11,10 +10,14 @@ gas_constant_air = (
 g = 9.80665  # m/s^2, standard gravitational acceleration (g_0 per U.S. Standard Atmosphere 1976 / ISO 2533)
 
 ### Read ISA table data
-isa_table = pd.read_csv(Path(__file__).parent.absolute() / "isa_data/isa_table.csv")
-isa_base_altitude = isa_table["Base Altitude [m]"].values
-isa_lapse_rate = isa_table["Lapse Rate [K/km]"].values / 1000
-isa_base_temperature = isa_table["Base Temperature [C]"].values + 273.15
+isa_base_altitude, isa_lapse_rate, isa_base_temperature = np.loadtxt(
+    Path(__file__).parent.absolute() / "isa_data/isa_table.csv",
+    delimiter=",",
+    skiprows=1,  # Columns: base altitude [m], lapse rate [K/km], base temperature [C]
+    unpack=True,
+)
+isa_lapse_rate = isa_lapse_rate / 1000
+isa_base_temperature = isa_base_temperature + 273.15
 
 
 ### Calculate pressure at each ISA level programmatically using the barometric pressure equation with linear temperature.
@@ -59,7 +62,7 @@ def barometric_formula(
 
 
 isa_pressure = [101325.0]  # Pascals
-for i in range(len(isa_table) - 1):
+for i in range(len(isa_base_altitude) - 1):
     isa_pressure.append(
         barometric_formula(
             P_b=isa_pressure[i],
@@ -89,7 +92,7 @@ def pressure_isa(altitude):
     """
     pressure = 0 * altitude  # Initialize the pressure to all zeros.
 
-    for i in range(len(isa_table)):
+    for i in range(len(isa_base_altitude)):
         pressure = np.where(
             altitude > isa_base_altitude[i],
             barometric_formula(
@@ -133,7 +136,7 @@ def temperature_isa(altitude):
     """
     temp = 0 * altitude  # Initialize the temperature to all zeros.
 
-    for i in range(len(isa_table)):
+    for i in range(len(isa_base_altitude)):
         temp = np.where(
             altitude > isa_base_altitude[i],
             (altitude - isa_base_altitude[i]) * isa_lapse_rate[i]
@@ -170,7 +173,7 @@ def altitude_from_density_isa(density):
     """
     altitude = 0 * density  # Initialize the altitude to all zeros.
 
-    for i in range(len(isa_table)):
+    for i in range(len(isa_base_altitude)):
         T_b = isa_base_temperature[i]
         L_b = isa_lapse_rate[i]
         density_b = isa_pressure[i] / (gas_constant_air * T_b)

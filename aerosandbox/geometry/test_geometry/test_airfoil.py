@@ -664,6 +664,31 @@ def test_indexing_a_scalar_result_is_deprecated():
     assert not np.iterable(CL)
 
 
+def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
+    """The Kulfan parameters are fitted once for each shape, and not again for each analysis."""
+    from aerosandbox.geometry.airfoil import airfoil_families
+
+    n_fits = []
+    original = airfoil_families.get_kulfan_parameters
+    monkeypatch.setattr(
+        airfoil_families,
+        "get_kulfan_parameters",
+        lambda *args, **kwargs: n_fits.append(1) or original(*args, **kwargs),
+    )
+
+    def get_CL(airfoil):
+        return airfoil.get_aero_from_neuralfoil(alpha=0, Re=1e6)["CL"]
+
+    airfoil = asb.Airfoil("naca4411")
+    CL = get_CL(airfoil)
+    assert get_CL(airfoil) == get_CL(asb.Airfoil("naca4411")) == CL
+    assert len(n_fits) == 1
+
+    airfoil.coordinates[:, 1] *= -1  # In place, and so also in the wrong order
+    airfoil.coordinates = airfoil.coordinates[::-1]
+    assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
+
+
 if __name__ == "__main__":
     test_optimize_through_control_surface_deflections()
     # pytest.main()
