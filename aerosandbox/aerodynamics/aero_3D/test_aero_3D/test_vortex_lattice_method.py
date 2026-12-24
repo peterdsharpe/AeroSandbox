@@ -484,10 +484,11 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         pair.forces_geometry[:n],
         pair.forces_geometry[n:] * [1, 1, -1],
     ):
-        # The drag that a wing causes by itself comes from its wake. This includes that of its image in the
-        # ground, but not that of the other airplane.
-        differences = onp.abs(forces - alone.forces_geometry)
-        assert onp.all(differences < [2e-5, 1e-9, 1e-9])
+        # Between two wings, the vortices have slightly wider cores than between a wing and its image. And the
+        # drag that a wing causes by itself comes from its wake. This includes that of its image in the ground,
+        # but not that of the other airplane.
+        assert onp.max(onp.abs(alone.forces_geometry)) > 0.1
+        assert forces == pytest.approx(alone.forces_geometry, abs=3e-5)
 
     # There is no flow through the ground.
     points = onp.array([[0, 0, height], [1, 2, height], [5, -1, height]])
@@ -512,7 +513,7 @@ def test_wings_that_touch_count_as_one_wing(root, joint, tip):
     assert two["CD"] == pytest.approx(one["CD"], rel=0.012)
 
 
-def _run_wings(*wings, **kwargs):
+def _run_wings(*wings, beta=0, **kwargs):
     """Analyze some symmetric wings, each a list of cross-sections (x, y, z, chord)."""
     return asb.VortexLatticeMethod(
         asb.Airplane(
@@ -534,7 +535,7 @@ def _run_wings(*wings, **kwargs):
             c_ref=1,
             b_ref=8,
         ),
-        asb.OperatingPoint(velocity=40, alpha=5),
+        asb.OperatingPoint(velocity=40, alpha=5, beta=beta),
         chordwise_resolution=4,
         **kwargs,
     ).run()
@@ -559,6 +560,62 @@ def test_gap_between_a_wing_and_its_winglet():
     opti = asb.Opti()
     drag = get_drag(gap=opti.parameter(value=0), span=opti.parameter(value=4))
     assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
+
+
+def test_fin_slides_along_a_wing():
+    """The lift must not jump when a trailing vortex of the fin crosses a control point of the wing."""
+    aeros = [
+        _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(0.15 * y, y, 0, 1.2 - 0.15 * y), (0.15 * y + 0.5, y, 1, 0.4)],
+            beta=5,
+        )
+        for y in np.linspace(1.5, 2.5, 21)
+    ]
+    for key, scatter in (("CL", 0.01), ("CD", 0.0005)):
+        values = [aero[key] for aero in aeros]
+        assert max(values) - min(values) < scatter
+
+    # With 5 strips, a control point of the wing is at y = 2. The bound vortices at the root of the fin pass
+    # through it.
+    CLs = [
+        _run_wings(
+            [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+            [(0.3, y, 0, 0.9), (0.8, y, 1, 0.4)],
+            spanwise_resolution=5,
+        )["CL"]
+        for y in (1.999, 1.999999, 2, 2.000001, 2.001)
+    ]
+    assert max(CLs) - min(CLs) < 0.001
+
+
+@pytest.mark.parametrize(
+    "wings, message",
+    [
+        ([[(0, 0, 0), (0, 4, 0)], [(0, 2, 0), (0, 2, 1)]], "has no cross-section"),
+        ([[(0, 0, 0), (0, 4, 0)], [(-0.5, 0, 0), (-0.5, 1, 0)]], "overlap"),  # A strake
+        ([[(0, 0, 0), (0, 4, 0)], [(0.8, 1, 0), (0.8, 3, 0)]], "overlap"),  # A flap
+        ([[(0, 0, 0), (0, 4, 0)], [(0, 4, 0.02), (0.3, 4, 1)]], "gap"),  # A winglet
+        ([[(0, 0, 0), (0, 2, 0), (0, 4, 0)], [(0, 2, 0), (0, 2, 1)]], None),  # A fin
+        ([[(0, 0, 0), (0, 4, 0)], [(0, 4, 0), (0.3, 4, 1)]], None),  # A winglet
+        ([[(0, 0, 0), (0, 4, 0)], [(0, 0, 0.1), (0, 4, 0.1)]], None),  # A close biplane
+        ([[(0, 0, 0), (0, 4, 0)], [(5, 0, 0), (5, 1, 0)]], None),  # A tail in the wake
+        ([[(0, 0, 1), (0, 1, 1)], [(0, 0, 0), (0, 0, 2)]], None),  # A cruciform tail
+    ],
+)
+def test_warnings_about_joints(wings, message):
+    """
+    A lattice only sees the joint between a wing and a fin well if both have a cross-section there. (The two
+    halves of a cruciform tail have no strong vortex there.) And the lattices of two wings must not overlap.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _run_wings(*[[(*xyz_le, 1) for xyz_le in xsecs] for xsecs in wings])
+    messages = [str(warning.message) for warning in caught]
+    if message is None:
+        assert not messages
+    else:
+        assert len(messages) == 1 and message in messages[0]
 
 
 def test_tail_in_the_wake_of_the_wing():
