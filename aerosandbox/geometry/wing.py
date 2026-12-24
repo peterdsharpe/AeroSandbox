@@ -1805,8 +1805,8 @@ def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil
     """
     Return an airfoil with a given number of points, cosine-spaced along each side.
 
-    Unlike `Airfoil.repanel()`, whose splines overshoot at corners, this keeps the edges between the
-    points straight. So it also works for airfoils with few points, such as a flat plate.
+    Unlike `Airfoil.repanel()`, which fits splines to smooth airfoils, this always keeps the edges
+    between the points straight.
 
     Parameters
     ----------

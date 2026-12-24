@@ -308,6 +308,29 @@ def test_deflected_shape():
     assert np.allclose(get_trailing_edge(flapped), get_trailing_edge(right))
 
 
+def test_mesh_of_a_wing_cut_from_sheet():
+    """
+    A tail cut from a 6 mm sheet, with a tapered chord, so that its airfoils differ. Its volume is that
+    of a trapezoidal plate. (Before, the mesh had 7.4 times this volume.)
+    """
+
+    def sheet(t):
+        return Airfoil(
+            "sheet", np.array([[1, t / 2], [0, t / 2], [0, -t / 2], [1, -t / 2]])
+        )
+
+    wing = Wing(
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=c, airfoil=sheet(0.006 / c))
+            for y, c in [(0, 0.2), (0.3, 0.1)]
+        ]
+    )
+    points, faces = wing.mesh_body(method="tri")
+    a, b, c = (points[faces[:, i]] for i in range(3))
+    volume = np.sum(a * np.cross(b, c)) / 6  # By the divergence theorem
+    assert abs(volume) == pytest.approx(0.006 * 0.15 * 0.3, rel=0.01)
+
+
 def test_subdivided_wing_keeps_its_shape():
     """
     The surface between two cross-sections is ruled: its leading and trailing edges are straight, also

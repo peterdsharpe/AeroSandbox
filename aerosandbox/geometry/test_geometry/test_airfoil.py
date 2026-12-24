@@ -125,6 +125,32 @@ def test_LE_index(e216):
     assert e216.LE_index() == 32
 
 
+@pytest.mark.parametrize(
+    "upper_side",
+    [[[1, 0.01], [0, 0.01]], [[1, 0], [0.5, 0.03]], [[1, 0], [0.7, 0.06], [0.3, 0.06]]],
+    ids=["plate", "diamond", "hexagon"],
+)
+def test_repanel_and_blend_airfoils_with_corners(upper_side):
+    """
+    Polygons keep their straight edges, also if they are blended. (Before, splines through their few
+    points gave them 1.4 to 13 times their area.) Smooth airfoils still get splines, such as this one
+    of 20 points.
+    """
+    upper = np.array(upper_side)
+    polygon = Airfoil(
+        "polygon", np.concatenate([upper, [[0, 0]], upper[::-1] * np.array([1, -1])])
+    )
+    assert polygon.repanel(50).area() == pytest.approx(polygon.area(), rel=5e-3)
+    thinner = polygon.scale(1, 0.5)
+    assert polygon.blend_with_another_airfoil(thinner).area() == pytest.approx(
+        0.75 * polygon.area(), rel=5e-3
+    )
+
+    coarse = Airfoil("coarse", Airfoil("naca0012").coordinates[::20])
+    x, y = np.array([0.0125, 0.05, 0.2]), np.array([0.01894, 0.03555, 0.05738])
+    assert np.allclose(coarse.repanel(100).local_thickness(x) / 2, y, atol=1e-3)
+
+
 def test_repanel(naca4412):
     naca4412 = naca4412.repanel(n_points_per_side=300)
     assert naca4412.n_points() == 599
