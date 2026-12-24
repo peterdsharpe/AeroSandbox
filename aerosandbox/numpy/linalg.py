@@ -289,11 +289,10 @@ def norm(
                 try:
                     norm = sum(abs(x) ** ord, axis=axis) ** (1 / ord)
                 except Exception as e:
-                    print(e)
                     raise ValueError(
                         "Couldn't interpret `ord` sensibly! Tried to interpret it as a floating-point order "
                         "as a last-ditch effort, but that didn't work."
-                    )
+                    ) from e
         else:
             ### Vector norms (either of a 1D-like array, or along the given axis).
             if ord == 1:
@@ -314,11 +313,10 @@ def norm(
                 try:
                     norm = sum(abs(x) ** ord, axis=axis) ** (1 / ord)
                 except Exception as e:
-                    print(e)
                     raise ValueError(
                         "Couldn't interpret `ord` sensibly! Tried to interpret it as a floating-point order "
                         "as a last-ditch effort, but that didn't work."
-                    )
+                    ) from e
 
         if keepdims:
             if axis is None:

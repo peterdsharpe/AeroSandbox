@@ -10,6 +10,9 @@ class InterpolatedModel(SurrogateModel):
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
+    >>> x_data = np.linspace(0, 10, 11)
+    >>> my_interpolated_model = InterpolatedModel(x_data, np.sin(x_data))
+    >>> x = 2.5
     >>> y = my_interpolated_model(x)
 
     The input to the model (`x` in the example above) is of the type:
@@ -71,7 +74,7 @@ class InterpolatedModel(SurrogateModel):
             >>>     "x1": x1,  # 1D ndarray of length 11
             >>>     "x2": x2,  # 1D ndarray of length 21
             >>> }
-            >>> y_data_structured = function_to_approximate(X1, X2)  # 2D array, shape (11, 21)
+            >>> y_data_structured = np.sin(X1) * X2  # Your function here; 2D array, shape (11, 21)
         y_data_structured : np.ndarray
             The dependent variable, expressed as a structured data "cube":
 
@@ -91,7 +94,7 @@ class InterpolatedModel(SurrogateModel):
             * "linear" (Note: differentiable, but not suitable for use in optimization w/o
               subgradient treatment due to C1-discontinuity)
 
-            * "nearest" (Note: NOT differentiable, don't use in optimization. Fast.)
+            * "nearest" (Note: NOT differentiable, so it raises an error in optimization. Fast.)
         fill_value : optional
             Gives the value that the interpolator should return for points outside of the
             interpolation domain. The interpolation domain is defined as the hypercube bounded
@@ -99,7 +102,7 @@ class InterpolatedModel(SurrogateModel):
             the interpolator will attempt to extrapolate if the interpolation method allows.
         """
         try:
-            x_data_coordinates_values = x_data_coordinates.values()
+            x_data_coordinates_values = tuple(x_data_coordinates.values())
         except AttributeError:  # If x_data_coordinates is not a dict
             x_data_coordinates_values = tuple([x_data_coordinates])
 
@@ -162,7 +165,7 @@ class InterpolatedModel(SurrogateModel):
             def reshape(value):
                 try:
                     return np.reshape(value, shape_for_reshaping)
-                except ValueError:
+                except (ValueError, RuntimeError):  # CasADi raises a RuntimeError
                     if (
                         isinstance(value, int)
                         or isinstance(value, float)

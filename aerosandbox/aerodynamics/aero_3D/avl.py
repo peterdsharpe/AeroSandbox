@@ -20,6 +20,17 @@ class AVL(ExplicitAnalysis):
     such that it can be called with the command `avl`. If this is not the case, you need to
     specify the path to your AVL executable using the `avl_command` argument of the constructor.
 
+    AVL gives the lift, induced drag and moments of all wings, with their influence on each other, like
+    `VortexLatticeMethod`. It also includes the lift and moments of fuselages, without viscous effects.
+    They also change the flow at the wings and the tail, which can make the airplane far too unstable and
+    the induced drag far too low, such as where a wing runs through a fuselage. AVL's manual advises
+    caution with them; to check, run the analysis without fuselages, too.
+
+    It leaves out stall, wave drag and propulsors, and has profile drag only if you give it one (see
+    `drag_polar` and `profile_drag_coefficient` below). It takes one operating point at a time, and
+    can't be used inside an optimization. Use `VortexLatticeMethod` for that, and `AeroBuildup` or
+    `LiftingLine` for stall and drag.
+
     Examples
     --------
     >>> avl = asb.AVL(
@@ -608,6 +619,14 @@ class AVL(ExplicitAnalysis):
             """
             return "\n".join([line.strip() for line in s.split("\n")])
 
+        def spacing(name: str | float) -> str | float:
+            """
+            Return AVL's number for a spacing. (Files from AVL may have numbers without a name.)
+            """
+            return (
+                name if isinstance(name, float) else self.AVL_spacing_parameters[name]
+            )
+
         airplane = self.airplane
 
         avl_file = ""
@@ -635,9 +654,9 @@ class AVL(ExplicitAnalysis):
         for wing in airplane.wings:
             wing_options = self.get_options(wing)
 
-            spacing_line = f"{wing_options['chordwise_resolution']}   {self.AVL_spacing_parameters[wing_options['chordwise_spacing']]}"
+            spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
             if wing_options["wing_level_spanwise_spacing"]:
-                spacing_line += f"   {wing_options['spanwise_resolution']}   {self.AVL_spacing_parameters[wing_options['spanwise_spacing']]}"
+                spacing_line += f"   {wing_options['spanwise_resolution']}   {spacing(wing_options['spanwise_spacing'])}"
 
             avl_file += clean(
                 f"""\
@@ -717,7 +736,7 @@ class AVL(ExplicitAnalysis):
                         f"""\
                         CONTROL
                         #name, gain, Xhinge, XYZhvec, SgnDup
-                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}
+                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}  # {surf.name}
                         """
                     )
 
@@ -730,7 +749,7 @@ class AVL(ExplicitAnalysis):
 
                 xsec_def_line = f"{xsec.xyz_le[0]:.8g} {xsec.xyz_le[1]:.8g} {xsec.xyz_le[2]:.8g} {xsec.chord:.8g} {xsec.twist:.8g}"
                 if not wing_options["wing_level_spanwise_spacing"]:
-                    xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {self.AVL_spacing_parameters[xsec_options['spanwise_spacing']]}"
+                    xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {spacing(xsec_options['spanwise_spacing'])}"
 
                 if xsec_options["cl_alpha_factor"] is None:
                     claf_line = f"{1 + 0.77 * xsec.airfoil.max_thickness()}  # Computed using rule from avl_doc.txt"
@@ -740,9 +759,10 @@ class AVL(ExplicitAnalysis):
                 af_filepath = Path(str(filepath) + f".af{airfoil_counter}")
                 airfoil_counter += 1
                 if filepath is not None:
-                    xsec.airfoil.repanel(50).write_dat(
-                        filepath=af_filepath, include_name=True
-                    )
+                    airfoil = xsec.airfoil
+                    if len(airfoil.coordinates) > 300:  # AVL has no room for more
+                        airfoil = airfoil.repanel(100)
+                    airfoil.write_dat(filepath=af_filepath, include_name=True)
 
                 avl_file += clean(
                     f"""\
@@ -784,7 +804,7 @@ class AVL(ExplicitAnalysis):
             #{"=" * 50}
             BODY
             {fuse.name}
-            {fuse_options["panel_resolution"]} {self.AVL_spacing_parameters[fuse_options["panel_spacing"]]}
+            {fuse_options["panel_resolution"]} {spacing(fuse_options["panel_spacing"])}
             
             BFIL
             {fuse_filepath.name}

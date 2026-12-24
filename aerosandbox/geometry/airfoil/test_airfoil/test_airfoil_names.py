@@ -28,6 +28,12 @@ def test_unknown_airfoil_name():
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
         airfoil.get_aero_from_neuralfoil(alpha=3, Re=1e6)
 
+    wing = asb.Wing(
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 1)]
+    )
+    with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
+        asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint()).run()
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

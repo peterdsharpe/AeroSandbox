@@ -1,0 +1,1066 @@
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
+    _components,
+    _get_single_operating_point,
+)
+from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
+from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis
+from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.numpy.typing import ArrayLike, Scalar
+from aerosandbox.performance import OperatingPoint
+from aerosandbox.weights import MassProperties
+
+
+def _get_rotation_matrix(rotation_vector: np.ndarray) -> np.ndarray:
+    """
+    Get the rotation matrix for a small rotation, given by its axis times its angle [radians].
+
+    This is Cayley's formula. It is always a pure rotation, by 2 * arctan(angle / 2), and it is smooth
+    at zero, unlike Rodrigues' formula.
+    """
+    x, y, z = [rotation_vector[i] / 2 for i in range(3)]
+    skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + 2 / (1 + x**2 + y**2 + z**2) * (skew + skew @ skew)
+
+
+# (Without `eq=False`, `==` would fail for arrays.)
+@dataclass(eq=False)
+class _Mass(AeroSandboxObject):
+    """
+    A mass on a wing, such as an engine, or the distributed mass of the wing itself.
+
+    Each attribute has one value for each element of the beam: the mass [kg], the vector from the
+    middle of the element to its center [m], and its inertia tensor about this center [kg m^2].
+    """
+
+    mass: np.ndarray
+    offsets: list[np.ndarray]
+    inertias: list[np.ndarray]
+
+
+@dataclass(eq=False)
+class _Beam(AeroSandboxObject):
+    """
+    The undeformed beam: its `n` elements, and its `n + 1` stations at their ends.
+
+    Attributes
+    ----------
+    wings : list[Wing]
+        The wings of the airplane, divided into strips. Those of the flexible wing are the elements.
+    n : int
+        The number of elements.
+    xsecs : list[int]
+        Which stations are at the cross-sections that the user gave.
+    frames : list[tuple]
+        For each station, the directions along the chord, along the span, and normal to these.
+    points : list[np.ndarray]
+        The stations, on the elastic axis [m].
+    vectors : list[np.ndarray]
+        The elements, from one station to the next [m].
+    axes : list[np.ndarray]
+        For each element, a matrix whose columns are the axes about which it bends up, twists
+        nose-up, and bends forward.
+    chords : list[float]
+        The chord at the middle of each element [m].
+    span_directions : list[np.ndarray]
+        For each element, the axis about which its strip of the wing changes its angle of attack.
+    flexibilities : list[np.ndarray]
+        For each of the axes, how much each element turns per unit of moment [rad / (N m)].
+    masses : list[_Mass]
+        The mass of the wing itself, and then the point masses.
+    """
+
+    wings: list[Wing]
+    n: int
+    xsecs: list[int]
+    frames: list[tuple]
+    points: list[np.ndarray]
+    vectors: list[np.ndarray]
+    axes: list[np.ndarray]
+    chords: list[float]
+    span_directions: list[np.ndarray]
+    flexibilities: list[np.ndarray]
+    masses: list[_Mass]
+
+
+@dataclass(eq=False)
+class _Shape(AeroSandboxObject):
+    """
+    The shape of the deformed beam.
+
+    Attributes
+    ----------
+    points : list[np.ndarray]
+        The stations [m].
+    turns, middle_turns : list[np.ndarray]
+        The matrices that turn the undeformed wing to the deformed one, at the stations and at the
+        middle of the elements.
+    twist : np.ndarray
+        The change of the twist angle at each station [degrees].
+    """
+
+    points: list[np.ndarray]
+    turns: list[np.ndarray]
+    middle_turns: list[np.ndarray]
+    twist: np.ndarray
+
+
+class AeroelasticAnalysis(ImplicitAnalysis):
+    """
+    Analyzes an airplane with a flexible wing: its shape in flight, its lift and drag, the loads inside
+    the wing, and the speeds at which the wing diverges and flutters.
+
+    The air loads come from `VortexLatticeMethod`, on the wing in its deformed shape. The wing is a
+    beam along its elastic axis (that of its spar) which is clamped at the wing's first cross-section.
+    It bends and twists under the air loads and its own weight. The wing may be swept: bending then
+    also changes the angle of attack.
+
+    The rotations of the beam may be large, as in Hodges, "Geometrically Exact, Intrinsic Theory for
+    Dynamics of Curved and Twisted Anisotropic Beams", AIAA Journal 41(6), 2003, and the unknowns are its
+    curvatures, as in Su and Cesnik, "Strain-Based Geometrically Nonlinear Beam Formulation for
+    Modeling Very Flexible Aircraft", International Journal of Solids and Structures 48, 2011. Shear
+    and stretch are left out, as are the restraint of warping at the root and any coupling of bending
+    and torsion inside the material.
+
+    Limitations:
+
+    - Both halves of a symmetric wing deform like its right half. So don't use this for the effect of
+      ailerons, sideslip or roll.
+    - Only one wing is flexible.
+    - "Up" is the upper side of the airfoils, and "nose-up" is about an axis from the root to the tip.
+      So for a wing that is not symmetric and runs from its root to the left, the signs flip.
+    - The lift has no stall. See `VortexLatticeMethod.get_spanwise_loads(include_stall_margin=True)`.
+
+    Examples
+    --------
+    >>> wing = airplane.wings[0]
+    >>> spar = asb.structures.TubeSection(
+    >>>     diameter=np.array([0.1 * xsec.chord for xsec in wing.xsecs]),
+    >>>     wall_thickness=1e-3,
+    >>>     material=asb.structures.laminate(0.6, 0.4, allowable_strain=0.004),
+    >>> )
+    >>> analysis = asb.AeroelasticAnalysis(
+    >>>     airplane=airplane,
+    >>>     op_point=asb.OperatingPoint(velocity=20, alpha=4),
+    >>>     EI=spar.EI,
+    >>>     GJ=spar.GJ,
+    >>>     axis_x_over_c=0.3,
+    >>>     mass_per_length=spar.mass_per_length + 0.5,
+    >>>     mass_x_over_c=0.4,
+    >>> )
+    >>> aero = analysis.run()
+    >>> aero["CL"], aero["CD"], aero["heave"][-1], aero["twist"][-1], aero["bending_moment"][0]
+    >>> analysis.get_divergence_speed(), analysis.get_flutter_speed()
+
+    To trim the airplane, with the wing in its deformed shape:
+
+    >>> import functools
+    >>> trim = asb.Trim(
+    >>>     airplane=airplane,
+    >>>     op_point=asb.OperatingPoint(velocity=20),
+    >>>     mass_props=mass_props,
+    >>>     controls=["Elevator"],
+    >>>     analysis=functools.partial(
+    >>>         asb.AeroelasticAnalysis, EI=spar.EI, GJ=spar.GJ, axis_x_over_c=0.3
+    >>>     ),
+    >>> )
+    """
+
+    @ImplicitAnalysis.initialize
+    def __init__(
+        self,
+        airplane: Airplane,
+        op_point: OperatingPoint,
+        EI: ArrayLike,
+        GJ: ArrayLike,
+        axis_x_over_c: Scalar,
+        EI_chordwise: ArrayLike | None = None,
+        mass_per_length: ArrayLike = 0.0,
+        mass_x_over_c: Scalar | None = None,
+        pitch_inertia_per_length: ArrayLike | None = None,
+        point_masses: Sequence[MassProperties] = (),
+        load_factor: Scalar = 1.0,
+        wing: int = 0,
+        xyz_ref: list[float] | None = None,
+        spanwise_resolution: int = 16,
+        chordwise_resolution: int = 8,
+        include_profile_drag: bool = False,
+        g: float = 9.81,
+    ):
+        """
+        Initialize an AeroelasticAnalysis.
+
+        Quantities along the wing are single values, or arrays with one value for each cross-section of
+        the wing. They vary linearly in between. If the wing is tapered, its stiffness doesn't, so give
+        the wing enough cross-sections first, with `Wing.subdivide_sections()`.
+
+        Parameters
+        ----------
+        airplane : Airplane
+            The airplane, in the shape that it has without loads (the jig shape).
+        op_point : OperatingPoint
+            The operating point: a single one, without arrays.
+        EI : ArrayLike
+            The stiffness of the wing in up-and-down bending [N m^2]. See, e.g.,
+            `aerosandbox.structures.TubeSection`.
+        GJ : ArrayLike
+            The stiffness of the wing in torsion [N m^2].
+        axis_x_over_c : Scalar
+            Where along the chord the elastic axis is, as a fraction of the chord: the line where a
+            force bends the wing without twisting it. For a wing with one tube spar, this is the
+            spar. [-]
+        EI_chordwise : ArrayLike | None
+            The stiffness of the wing in fore-and-aft bending [N m^2]. By default, the wing does not
+            bend this way.
+        mass_per_length : ArrayLike
+            The mass of the wing per meter of its length [kg/m]. Its weight relieves the lift.
+        mass_x_over_c : Scalar | None
+            Where along the chord the center of this mass is, as a fraction of the chord [-]. By
+            default, `run()` takes it to be on the elastic axis. `get_flutter_speed()` needs the real
+            value, often 0.4 to 0.45, since this matters most for flutter: farther aft is worse.
+        pitch_inertia_per_length : ArrayLike | None
+            The moment of inertia of this mass in pitch, about its own center, per meter of length
+            [kg m]. Only used for flutter. By default, that of a mass that is spread evenly along the
+            chord, `mass_per_length * chord**2 / 12`, which is an upper limit for most wings.
+        point_masses : Sequence[MassProperties]
+            Masses that hang on the wing, such as engines and batteries, with their centers of gravity
+            in geometry axes. For a symmetric wing, give only those on the right half. Their moments of
+            inertia are only used for flutter.
+        load_factor : Scalar
+            The load factor: 1 in level flight. It multiplies the weight of the masses. The lift
+            follows from `op_point`, so choose the angle of attack to match, or use an `opti`. [-]
+        wing : int
+            Which of `airplane.wings` is flexible: its index. The other wings are rigid.
+        xyz_ref : list[float] | None
+            The moment reference point, in geometry axes [m]. Defaults to `airplane.xyz_ref`.
+        spanwise_resolution : int
+            The least number of strips along each wing (or half of it, if it is symmetric). Each
+            section is divided evenly to reach it.
+        chordwise_resolution : int
+            The number of panels along the chord. With a cambered airfoil, few panels underestimate its
+            nose-down moment: that of a DAE11 is off by 8% with 4 panels and by 3% with 8. In an
+            `opti`, 4 panels save time.
+        include_profile_drag : bool
+            If True, adds the friction and pressure drag of the wings; see `VortexLatticeMethod`.
+        g : float
+            Gravitational acceleration [m/s^2].
+        opti
+            An asb.Opti environment.
+
+            If provided, `run()` adds the deformation as unknowns and the equations to that instance,
+            and does not solve them. After `sol = opti.solve()`, use `sol(aero)`. This does not check
+            whether the airplane flies faster than its wing diverges, so check the final design with
+            `get_divergence_speed()`.
+
+            If not provided, `run()` solves the equations.
+        """
+        super().__init__()
+
+        self.airplane = airplane
+        self.op_point = _get_single_operating_point(op_point, "AeroelasticAnalysis")
+        self.EI = EI
+        self.GJ = GJ
+        self.axis_x_over_c = axis_x_over_c
+        self.EI_chordwise = EI_chordwise
+        self.mass_per_length = mass_per_length
+        self.mass_x_over_c = mass_x_over_c
+        self.pitch_inertia_per_length = pitch_inertia_per_length
+        self.point_masses = point_masses
+        self.load_factor = load_factor
+        self.wing = range(len(airplane.wings))[wing]  # Checks the range
+        self.xyz_ref = airplane.xyz_ref if xyz_ref is None else xyz_ref
+        self.spanwise_resolution = spanwise_resolution
+        self.chordwise_resolution = chordwise_resolution
+        self.include_profile_drag = include_profile_drag
+        self.g = g
+
+        self._beam = self._make_beam()
+        self._undeformed_vlm = None
+
+    def _make_beam(self) -> _Beam:
+        """
+        Divide the wings into strips, and describe the undeformed beam: its stations at the edges of
+        the N strips, and its N elements in between.
+        """
+        wings = []
+        for i, wing in enumerate(self.airplane.wings):
+            n_sections = len(wing.xsecs) - 1
+            ratio = -(-self.spanwise_resolution // n_sections)  # Rounded up
+            if ratio > 1:
+                wing = wing.subdivide_sections(ratio)
+            wings.append(wing)
+            if i == self.wing:
+                n_xsecs = n_sections + 1
+                beam_ratio = max(ratio, 1)
+        wing = wings[self.wing]
+        n = len(wing.xsecs) - 1
+
+        if not all(wing._section_has_span(i) for i in range(n)):
+            raise ValueError(
+                "The flexible wing has two cross-sections at the same place along the span (a step). "
+                "Make the transition at least a fifth as long as the change in chord."
+            )
+
+        def at_elements(x, name):
+            """Get the values at the middle of each element, from those at the cross-sections."""
+            if np.length(x) not in (1, n_xsecs):
+                raise ValueError(
+                    f"`{name}` must be a single value, or have one value for each of the wing's "
+                    f"{n_xsecs} cross-sections, but it has {np.length(x)}."
+                )
+            x = (np.array(x) if np.length(x) == n_xsecs else x) * np.ones(n_xsecs)
+            s = (np.arange(n) + 0.5) / beam_ratio
+            section = np.floor(s).astype(int)
+            fraction = s - section
+            return x[section] * (1 - fraction) + x[section + 1] * fraction
+
+        frames = [wing._compute_frame_of_WingXSec(i) for i in range(n + 1)]
+        points = [
+            wing._compute_xyz_of_WingXSec(i, self.axis_x_over_c, 0)
+            for i in range(n + 1)
+        ]
+        vectors = [b - a for a, b in zip(points[:-1], points[1:])]
+        lengths = [np.linalg.norm(v) for v in vectors]
+
+        ### The axes of each element, about which it bends up, twists nose-up, and bends forward
+        axes = []
+        for i in range(n):
+            along = vectors[i] / lengths[i]
+            normal = np.cross(frames[i][0] + frames[i + 1][0], along)
+            normal = normal / np.linalg.norm(normal)
+            axes.append(np.stack([np.cross(along, normal), along, normal], axis=1))
+
+        ### The curvature (times the length) of each element per unit of moment, about these axes
+        flexibilities = [
+            np.array(lengths) / at_elements(stiffness, name)
+            for name, stiffness in dict(
+                EI=self.EI, GJ=self.GJ, EI_chordwise=self.EI_chordwise
+            ).items()
+            if stiffness is not None
+        ]
+
+        ### The masses: for each, its share in each element, and its offset from the element's middle
+        middles = [(a + b) / 2 for a, b in zip(points[:-1], points[1:])]
+        chords = [
+            (a.chord + b.chord) / 2 for a, b in zip(wing.xsecs[:-1], wing.xsecs[1:])
+        ]
+        mass_per_length = at_elements(self.mass_per_length, "mass_per_length")
+        pitch_inertia_per_length = (
+            mass_per_length * np.array(chords) ** 2 / 12
+            if self.pitch_inertia_per_length is None
+            else at_elements(self.pitch_inertia_per_length, "pitch_inertia_per_length")
+        )
+        span_directions = [(a[1] + b[1]) / 2 for a, b in zip(frames[:-1], frames[1:])]
+        mass_offset = (
+            0 if self.mass_x_over_c is None else self.mass_x_over_c - self.axis_x_over_c
+        )
+        masses = [
+            _Mass(
+                mass=np.array(lengths) * mass_per_length,
+                offsets=[
+                    mass_offset * (a.chord * frame_a[0] + b.chord * frame_b[0]) / 2
+                    for a, b, frame_a, frame_b in zip(
+                        wing.xsecs[:-1], wing.xsecs[1:], frames[:-1], frames[1:]
+                    )
+                ],
+                inertias=[
+                    lengths[i]
+                    * pitch_inertia_per_length[i]
+                    * np.outer(span_directions[i], span_directions[i])
+                    for i in range(n)
+                ],
+            )
+        ]
+        span_direction = points[-1] - points[0]
+        span_direction = np.array([0, span_direction[1], span_direction[2]])
+
+        def along_span(point):
+            return np.dot(point - points[0], span_direction)
+
+        for mass_props in self.point_masses:
+            location = np.array(mass_props.xyz_cg)
+            s = along_span(location)
+            # It may hang below the root or stand above the tip, which with dihedral is a bit beyond them
+            margin = np.linalg.norm(span_direction) * wing.xsecs[0].chord
+            if not np.is_casadi_type([s, margin], recursive=True) and (
+                not -margin <= s <= along_span(points[-1]) + margin
+                or (wing.symmetric and location[1] < 0)
+            ):
+                raise ValueError(
+                    f"The point mass at {location} m is not on the flexible wing. For a symmetric "
+                    "wing, give only the masses on its right half."
+                )
+            # Share it between the two nearest elements, so that nothing jumps if it moves
+            s_middles = np.array([along_span(middle) for middle in middles])
+            passed = np.clip((s - s_middles[:-1]) / np.diff(s_middles), 0, 1)
+            passed = np.concatenate([np.ones(1), passed, np.zeros(1)])
+            shares = passed[:-1] - passed[1:]
+            foot = sum(shares[i] * middles[i] for i in range(n))
+            masses.append(
+                _Mass(
+                    mass=mass_props.mass * shares,
+                    offsets=[location - foot] * n,
+                    inertias=[
+                        share * np.array(mass_props.inertia_tensor) for share in shares
+                    ],
+                )
+            )
+
+        return _Beam(
+            wings=wings,
+            n=n,
+            xsecs=list(range(0, n + 1, beam_ratio)),
+            frames=frames,
+            points=points,
+            vectors=vectors,
+            axes=axes,
+            chords=chords,
+            span_directions=span_directions,
+            flexibilities=flexibilities,
+            masses=masses,
+        )
+
+    def _compute_shape(self, rotations: np.ndarray) -> _Shape:
+        """
+        Compute the shape of the deformed beam.
+
+        Parameters
+        ----------
+        rotations : np.ndarray
+            How much each element bends up, twists nose-up, and (optionally) bends forward: the
+            curvature times the length [radians]. The bending of all elements comes first, etc.
+        """
+        beam = self._beam
+        n = beam.n
+        points, turns, middle_turns = [beam.points[0]], [np.eye(3)], []
+        for i in range(n):
+            rotation_vector = sum(
+                rotations[i + j * n] * beam.axes[i][:, j]
+                for j in range(len(beam.flexibilities))
+            )
+            middle_turns.append(turns[-1] @ _get_rotation_matrix(rotation_vector / 2))
+            points.append(points[-1] + middle_turns[-1] @ beam.vectors[i])
+            turns.append(turns[-1] @ _get_rotation_matrix(rotation_vector))
+
+        def get_twist_angle(chord_direction, span_direction):
+            """Get the angle of the chord line with the x-axis, in the plane normal to the span."""
+            y, z = span_direction[1], span_direction[2]
+            down = (y * chord_direction[2] - z * chord_direction[1]) / np.sqrt(
+                y**2 + z**2
+            )
+            return -np.degrees(np.arctan2(down, chord_direction[0]))
+
+        twist = [
+            get_twist_angle(turn @ x_axis, turn @ y_axis)
+            - get_twist_angle(x_axis, y_axis)
+            for turn, (x_axis, y_axis, _) in zip(turns, beam.frames)
+        ]
+        return _Shape(
+            points=points,
+            turns=turns,
+            middle_turns=middle_turns,
+            twist=np.array(twist),
+        )
+
+    def _make_vlm(self, shape: _Shape | None = None) -> VortexLatticeMethod:
+        """Make the aerodynamics analysis, for a deformed wing (by default, the undeformed one)."""
+        wings = list(self._beam.wings)
+        if shape is not None:
+            displacements = [b - a for a, b in zip(self._beam.points, shape.points)]
+            wings[self.wing] = wings[self.wing].deform(
+                [np.array([d[i] for d in displacements]) for i in range(3)],
+                twist=shape.twist,
+                axis_x_over_c=self.axis_x_over_c,
+            )
+        airplane = self.airplane.copy()
+        airplane.wings = wings
+        return VortexLatticeMethod(
+            airplane=airplane,
+            op_point=self.op_point,
+            xyz_ref=self.xyz_ref,
+            spanwise_resolution=1,  # The strips are the elements of the beam
+            chordwise_resolution=self.chordwise_resolution,
+            include_profile_drag=self.include_profile_drag,
+        )
+
+    def _compute_internal_loads(
+        self, shape: _Shape, vlm: VortexLatticeMethod
+    ) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """
+        Sum the loads outboard of each station of the deformed beam.
+
+        Returns the forces [N] and the moments about the stations [Nm], as [x, y, z] in geometry axes.
+        """
+        beam = self._beam
+        n = beam.n
+
+        ### The air loads on each element, with the moments about the origin
+        strips = range(*vlm._strips[self.wing, "right"])
+        forces, moments = [
+            vlm._sum_over_strips(_components(loads), strips)
+            for loads in (vlm.forces_geometry, vlm.moments_geometry)
+        ]
+        xyz_ref = np.array(self.xyz_ref)
+        forces = [np.array([x[i, 0] for x in forces]) for i in range(n)]
+        moments = [
+            np.array([x[i, 0] for x in moments]) + np.cross(xyz_ref, forces[i])
+            for i in range(n)
+        ]
+
+        ### The weights, along the direction opposite to the lift
+        down = np.array(
+            self.op_point.convert_axes(0, 0, 1, from_axes="wind", to_axes="geometry")
+        )
+        for i in range(n):
+            middle = (shape.points[i] + shape.points[i + 1]) / 2
+            for mass in beam.masses:
+                weight = self.load_factor * self.g * mass.mass[i] * down
+                arm = middle + shape.middle_turns[i] @ mass.offsets[i]
+                forces[i] = forces[i] + weight
+                moments[i] = moments[i] + np.cross(arm, weight)
+
+        ### Sum from the tip to the root
+        total_forces, total_moments = [np.zeros(3)], [np.zeros(3)]
+        for force, moment in zip(reversed(forces), reversed(moments)):
+            total_forces.insert(0, total_forces[0] + force)
+            total_moments.insert(0, total_moments[0] + moment)
+        return total_forces, [
+            moment - np.cross(point, force)
+            for moment, point, force in zip(total_moments, shape.points, total_forces)
+        ]
+
+    def _compute_rotations(
+        self, shape: _Shape, moments: list[np.ndarray]
+    ) -> np.ndarray:
+        """Compute the `rotations` of the elements under the given moments at the stations [Nm]."""
+        beam = self._beam
+        return np.concatenate(
+            [
+                flexibility
+                * np.array(
+                    [
+                        np.dot(
+                            shape.middle_turns[i] @ beam.axes[i][:, j],
+                            (moments[i] + moments[i + 1]) / 2,
+                        )
+                        for i in range(beam.n)
+                    ]
+                )
+                for j, flexibility in enumerate(beam.flexibilities)
+            ]
+        )
+
+    def _compute_strengths(self, mach: float) -> tuple[VortexLatticeMethod, np.ndarray]:
+        """
+        Compute the strengths of the vortices if the flow through each strip changes.
+
+        Returns the vortex lattice of the undeformed airplane, and an array with a row for each panel,
+        and a column for each strip of the flexible wing (that of the right half; the left half changes
+        in the same way): the vortex strength per unit of angle of attack of this strip [radians], and
+        of airspeed [m].
+        """
+        if self._undeformed_vlm is None:
+            self._undeformed_vlm = self._make_vlm()
+            self._undeformed_vlm._make_lattice()
+        vlm = self._undeformed_vlm
+        AIC = sum(
+            influence * normal
+            for influence, normal in zip(
+                vlm._compute_influences(vlm.collocation_points, self.op_point, mach),
+                _components(vlm.normal_directions),
+            )
+        )
+        n = self._beam.n
+        normal_velocities = np.zeros((len(AIC), n))
+        for (wing, _), (start, stop) in vlm._strips.items():
+            if wing == self.wing:
+                normal_velocities[
+                    start * self.chordwise_resolution : stop * self.chordwise_resolution
+                ] = np.repeat(np.eye(n), self.chordwise_resolution, axis=0)
+        return vlm, np.linalg.solve(AIC, -normal_velocities)
+
+    def _compute_feedback(self, mach: float) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Linearize the static aeroelastic feedback about the undeformed wing, at small angles of attack.
+
+        Parameters
+        ----------
+        mach : float
+            The Mach number [-].
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            - The twist angle of each station [radians] per unit of each of the `rotations`.
+            - The `rotations` per radian of twist of each station, and per Pa of dynamic pressure.
+        """
+        beam = self._beam
+        n = beam.n
+        points = np.array(beam.points)
+        axes = np.array(
+            beam.axes
+        )  # Indexed by the element, x/y/z, and the type of rotation
+
+        ### Twist due to rotations of all elements inboard
+        span_directions = np.array([frame[1] for frame in beam.frames])
+        is_inboard = np.arange(n) < np.arange(n + 1)[:, None]
+        twists = np.concatenate(
+            [
+                is_inboard * (span_directions @ axes[:, :, j].T)
+                for j in range(len(beam.flexibilities))
+            ],
+            axis=1,
+        )
+
+        ### Lift due to twist
+        vlm, strengths = self._compute_strengths(mach)
+        strengths = strengths @ (np.eye(n + 1)[:-1] + np.eye(n + 1)[1:]) / 2
+
+        ### Rotations due to this lift: rho * V * strength * cross(V, bound leg)
+        panels = np.arange(n * self.chordwise_resolution)
+        element_of_panel = panels // self.chordwise_resolution
+        forces = 2 * np.cross(np.array([1, 0, 0]), vlm.vortex_bound_leg[panels])
+        rotations = []
+        for j, flexibility in enumerate(beam.flexibilities):
+            for i in range(n):
+                # The mean of the moments at both stations of the element
+                moments = sum(
+                    (element_of_panel >= station)[:, None]
+                    * np.cross(vlm.vortex_centers[panels] - points[station], forces)
+                    for station in (i, i + 1)
+                )
+                rotations.append(
+                    flexibility[i] * (moments / 2 @ axes[i, :, j]) @ strengths[panels]
+                )
+        return twists, np.array(rotations)
+
+    def _check_that_inputs_are_numeric(self) -> None:
+        inputs = [
+            *self.op_point.state.values(),
+            *self._beam.points,
+            *self._beam.flexibilities,
+            *[mass.mass for mass in self._beam.masses],
+            self.load_factor,
+        ]
+        if any(np.is_casadi_type(x, recursive=True) for x in inputs):
+            raise ValueError(
+                "The inputs contain optimization variables, so pass `opti` too: "
+                "`asb.AeroelasticAnalysis(..., opti=opti)`."
+            )
+
+    def run(self) -> dict[str, Any]:
+        """
+        Find the shape of the wing in flight, and the air loads on it.
+
+        Raises a RuntimeError if the airplane flies faster than its wing diverges, or if no shape is
+        found.
+
+        Returns
+        -------
+        dict[str, Any]
+            All results of `VortexLatticeMethod.run()` for the deformed airplane, such as 'CL' and
+            'CD', and these, with one value for each cross-section of the wing, from its root to its tip:
+
+            - 'x', 'y', 'z' : the points on the elastic axis, before the wing deforms, in geometry
+              axes [m]
+            - 'heave' : how far these move up (in the z direction) [m]
+            - 'twist' : the change of the twist angle, positive nose-up [degrees]
+            - 'shear' : the shear force inside the wing, from all loads outboard [N]. Positive if they
+              pull up.
+            - 'bending_moment' : the moment in up-and-down bending [Nm]. Positive if it bends the tip
+              up.
+            - 'chordwise_bending_moment' : the moment in fore-and-aft bending [Nm]. Positive if it
+              bends the tip aft.
+            - 'torque' : the torque about the elastic axis [Nm]. Positive is nose-up.
+
+            Also, 'deformed_airplane': the airplane in its shape in flight, as an `asb.Airplane`.
+
+            The shear and the moments are along the axes of the deformed wing. Use them for
+            `get_failure_indices()` of the spar.
+        """
+
+        def compute(rotations):
+            shape = self._compute_shape(rotations)
+            vlm = self._make_vlm(shape)
+            aero = vlm.run()
+            forces, moments = self._compute_internal_loads(shape, vlm)
+            return shape, vlm, aero, forces, moments
+
+        beam = self._beam
+        n_unknowns = beam.n * len(beam.flexibilities)
+
+        if self.opti_provided:
+            rotations = self.opti.variable(
+                init_guess=np.zeros(n_unknowns), scale=0.1 / beam.n
+            )
+            shape, vlm, aero, forces, moments = compute(rotations)
+            self.opti.subject_to(
+                (self._compute_rotations(shape, moments) - rotations) * beam.n == 0
+            )
+        else:
+            self._check_that_inputs_are_numeric()
+
+            twists, rotations_by_twist = self._compute_feedback(self.op_point.mach())
+            gain = self.op_point.dynamic_pressure() * rotations_by_twist @ twists
+            eigenvalues = np.linalg.eigvals(gain)
+            if np.any((np.abs(eigenvalues.imag) < 1e-9) & (eigenvalues.real >= 1)):
+                raise RuntimeError(
+                    f"The wing diverges: the airspeed, {self.op_point.velocity:.4g} m/s, is above its "
+                    f"divergence speed of {self.get_divergence_speed():.4g} m/s."
+                )
+
+            # Broyden's method. It starts from the linearized feedback, which is close for wings that do
+            # not bend much, and so needs few steps.
+            inverse_jacobian = np.linalg.inv(np.eye(n_unknowns) - gain)
+            rotations = np.zeros(n_unknowns)
+            residuals, step = None, None
+            for _ in range(50):
+                shape, vlm, aero, forces, moments = compute(rotations)
+                new_residuals = rotations - self._compute_rotations(shape, moments)
+                if residuals is not None:
+                    change = inverse_jacobian @ (new_residuals - residuals)
+                    inverse_jacobian = inverse_jacobian + np.outer(
+                        step - change, step @ inverse_jacobian
+                    ) / np.dot(step, change)
+                residuals = new_residuals
+                if not np.max(np.abs(residuals)) > 1e-10:
+                    break
+                step = -inverse_jacobian @ residuals
+                step = step * np.minimum(1, 0.5 / np.sum(np.abs(step)))
+                rotations = rotations + step
+            if not np.max(np.abs(residuals)) <= 1e-10:  # Also if it is NaN
+                raise RuntimeError(
+                    "Found no shape of the wing that is in balance with the loads. The wing is probably "
+                    "too soft for them. Compare the airspeed with `get_divergence_speed()`, and check "
+                    "the units of `EI` and `GJ` [N m^2]."
+                )
+
+        def get_local(vectors, j):
+            """Get a component of vectors at the stations, along the axes of the deformed beam."""
+            return np.array(
+                [
+                    np.dot(
+                        shape.turns[i] @ beam.axes[min(i, beam.n - 1)][:, j], vectors[i]
+                    )
+                    for i in beam.xsecs
+                ]
+            )
+
+        x, y, z = [np.array([beam.points[i][j] for i in beam.xsecs]) for j in range(3)]
+        return {
+            **aero,
+            "x": x,
+            "y": y,
+            "z": z,
+            "heave": np.array([shape.points[i][2] for i in beam.xsecs]) - z,
+            "twist": shape.twist[beam.xsecs],
+            "shear": get_local(forces, 2),
+            "bending_moment": get_local(moments, 0),
+            "chordwise_bending_moment": -get_local(moments, 2),
+            "torque": get_local(moments, 1),
+            "deformed_airplane": vlm.airplane,
+        }
+
+    def get_divergence_speed(self) -> float:
+        """
+        Compute the airspeed at which the wing diverges: where the air loads that a small twist makes
+        are as large as those that it takes to twist the wing that much, so that it breaks.
+
+        This is the linear theory of static aeroelasticity (e.g., Bisplinghoff, Ashley and Halfman,
+        "Aeroelasticity", 1955, Chapter 8), with the lift from the vortex lattice. It holds for the
+        air at the altitude of `op_point`, and does not depend on its velocity, on the angle of attack,
+        or on masses. It does not work with optimization variables.
+
+        A wing often flutters at a lower speed than this; see `get_flutter_speed()`.
+
+        Returns
+        -------
+        float
+            The divergence speed, as true airspeed [m/s]. Infinite if the wing does not diverge below
+            Mach 0.95, for example since it is swept back.
+        """
+        from scipy import optimize
+
+        self._check_that_inputs_are_numeric()
+        speed_of_sound = self.op_point.atmosphere.speed_of_sound()
+        density = self.op_point.atmosphere.density()
+
+        def get_excess(mach):
+            """Get the largest gain of the feedback, minus 1."""
+            twists, rotations_by_twist = self._compute_feedback(mach)
+            eigenvalues = np.linalg.eigvals(rotations_by_twist @ twists)
+            is_real = np.abs(eigenvalues.imag) < 1e-9 * np.max(np.abs(eigenvalues))
+            dynamic_pressure = 0.5 * density * (mach * speed_of_sound) ** 2
+            return dynamic_pressure * np.max(eigenvalues.real[is_real], initial=0) - 1
+
+        if get_excess(0.95) < 0:
+            return np.inf
+        return speed_of_sound * optimize.brentq(get_excess, 0, 0.95, xtol=1e-6)
+
+    def get_flutter_speed(self) -> float:
+        """
+        Estimate the airspeed at which the wing starts to flutter: where a vibration in bending and
+        torsion draws energy from the air and grows, until the wing breaks.
+
+        This is a first estimate, for unswept to moderately swept wings with a high aspect ratio. It
+        needs the mass of the wing, and where it is: `mass_per_length`, `mass_x_over_c`,
+        `pitch_inertia_per_length`, and `point_masses`. The structure has no damping. The wing vibrates
+        about its undeformed shape, clamped at its root, so this leaves out:
+
+        - The effect of large deflections, which can lower the flutter speed a lot. The Pazy wing, for
+          example, flutters at lower speeds when it is bent.
+        - Motions of the whole airplane, and flutter of control surfaces and tails.
+        - Transonic flow.
+
+        For the Goland wing, a common benchmark, this is 8% below published results with 3D
+        aerodynamics, and for the Pazy wing, within 2% of those of the code SHARPy. Swept wings have not
+        been compared with published results. So keep a large margin, and check a real airplane with
+        other tools and with tests.
+
+        Like `get_divergence_speed()`, this holds for the air at the altitude of `op_point`, and does not
+        depend on its velocity. It does not work with optimization variables.
+
+        Returns
+        -------
+        float
+            The flutter speed, as true airspeed [m/s]. Infinite if the wing does not flutter below Mach
+            0.95.
+        """
+        self._check_that_inputs_are_numeric()
+        if self.mass_x_over_c is None:
+            raise ValueError(
+                "To find the flutter speed, give `mass_x_over_c`: where along the chord the center of "
+                "the wing's mass is. Flutter depends on it more than on anything else."
+            )
+        get_eigenvalues, frequencies = self._make_flutter_model()
+
+        def flutters(velocity):
+            eigenvalues = get_eigenvalues(velocity)
+            oscillates = np.abs(eigenvalues.imag) > 1e-6 * np.abs(eigenvalues)
+            grows = eigenvalues.real > 1e-6 * np.abs(eigenvalues)
+            return np.any(oscillates & grows)
+
+        ### Raise the speed in small steps, and then bisect
+        limit = 0.95 * self.op_point.atmosphere.speed_of_sound()
+        semichord = np.mean(self._beam.chords) / 2
+        start = min(0.3 * frequencies[0] * semichord, 0.1 * limit)
+        if flutters(start):
+            raise RuntimeError(
+                f"The wing seems to flutter even at {start:.3g} m/s, the lowest airspeed tried. This is "
+                "probably an error of the model. Check the masses and stiffnesses, and try another "
+                "`spanwise_resolution`."
+            )
+        speeds = np.geomspace(start, limit, 2 + int(np.log(limit / start) / 0.04))
+        upper = next((speed for speed in speeds if flutters(speed)), np.inf)
+        if upper == np.inf:
+            return upper
+        lower = speeds[np.argmax(speeds == upper) - 1]
+        while upper - lower > 1e-4 * upper:
+            middle = (lower + upper) / 2
+            lower, upper = (lower, middle) if flutters(middle) else (middle, upper)
+        return upper
+
+    def _make_flutter_model(self) -> tuple[Callable[..., np.ndarray], np.ndarray]:
+        """
+        Make a function that gives the eigenvalues of the wing's motion at an airspeed.
+
+        The motion is a sum of the wing's natural modes in vacuum. The air loads on each strip are those
+        of a thin airfoil that heaves and pitches (Theodorsen, "General Theory of Aerodynamic
+        Instability and the Mechanism of Flutter", NACA Report 496, 1935). In the part that depends on the
+        wake, the lift goes from half of that of the airfoil to that of the vortex lattice. It builds up as
+        in R. T. Jones's approximations ("The Unsteady Lift of a Wing of Finite Aspect Ratio", NACA Report
+        681, 1940), which take up to four states for each strip.
+
+        Returns
+        -------
+        tuple[Callable[..., np.ndarray], np.ndarray]
+            - A function of the airspeed [m/s] and of `is_2D`, which returns the eigenvalues [1/s]. If
+              `is_2D` is True, each strip has the lift of an airfoil, as in most textbooks.
+            - The natural frequencies in vacuum [rad/s], from the lowest.
+        """
+        from scipy import linalg
+
+        beam = self._beam
+        n = beam.n
+        axes = np.array(beam.axes)[
+            :, :, :2
+        ]  # Without fore-and-aft bending, which has no damping
+        flexibilities = np.concatenate(beam.flexibilities[:2])
+
+        ### Find how each element moves and turns, per unit of each of the `rotations`
+        turn, displacement = np.zeros((3, 2 * n)), np.zeros((3, 2 * n))
+        middle_turns, middle_displacements = [], []
+        for i in range(n):
+            own_turn = np.zeros((3, 2 * n))
+            own_turn[:, [i, i + n]] = axes[i]
+            middle_turns.append(turn + own_turn / 2)
+            step = np.cross(middle_turns[-1].T, beam.vectors[i]).T
+            middle_displacements.append(displacement + step / 2)
+            turn, displacement = turn + own_turn, displacement + step
+
+        ### Find the natural modes
+        mass_matrix = np.zeros((2 * n, 2 * n))
+        for j, mass in enumerate(beam.masses):
+            motions = [
+                displacement + np.cross(turn.T, offset).T
+                for displacement, turn, offset in zip(
+                    middle_displacements, middle_turns, mass.offsets
+                )
+            ]
+            if j == 0:  # The mass of the wing itself: each element has its own
+                bodies = zip(mass.mass, mass.inertias, motions, middle_turns)
+            else:  # A point mass is one body, which moves with the mean of the elements that share it
+                total_mass = np.sum(mass.mass)
+                if total_mass == 0:
+                    continue
+                shares = mass.mass / total_mass
+                bodies = [
+                    (
+                        total_mass,
+                        sum(mass.inertias),
+                        np.tensordot(shares, motions, axes=1),
+                        np.tensordot(shares, middle_turns, axes=1),
+                    )
+                ]
+            for m, inertia, motion, turn in bodies:
+                mass_matrix += m * motion.T @ motion + turn.T @ inertia @ turn
+        # With the inverse of the stiffness, the lowest modes are the largest eigenvalues
+        scale = np.sqrt(flexibilities)
+        eigenvalues, modes = linalg.eigh(scale[:, None] * mass_matrix * scale)
+        # Keep all but those that have no mass, except for rounding errors
+        is_kept = eigenvalues > 1e-12 * eigenvalues[-1]
+        eigenvalues, modes = eigenvalues[is_kept][::-1], modes[:, is_kept][:, ::-1]
+        n_modes = len(eigenvalues)
+        if n_modes <= n:
+            raise ValueError(
+                "To find the flutter speed, the wing needs a mass, and a moment of inertia in pitch: give "
+                "its `mass_per_length`, and a `pitch_inertia_per_length` [kg m] above zero."
+            )
+        modes = (
+            scale[:, None] * modes / np.sqrt(eigenvalues)
+        )  # Now each has a modal mass of 1
+        stiffness = np.diag(1 / eigenvalues)
+
+        ### Find the heave and the pitch of each strip in each mode
+        span_directions = np.array(beam.span_directions)
+        normals = np.cross(np.array([1.0, 0, 0]), span_directions)
+        heave = np.einsum("ij,ijk->ik", normals, middle_displacements) @ modes
+        pitch = np.einsum("ij,ijk->ik", span_directions, middle_turns) @ modes
+
+        ### Set up the loads
+        density = self.op_point.atmosphere.density()
+        speed_of_sound = self.op_point.atmosphere.speed_of_sound()
+        b = np.array(beam.chords)[:, None] / 2  # Semichord
+        a = (
+            2 * self.axis_x_over_c - 1
+        )  # Of the elastic axis, from midchord, in semichords
+        widths = np.array([np.linalg.norm(vector[1:]) for vector in beam.vectors])
+        widths = widths[:, None]
+        # On a swept wing, only the flow perpendicular to its axis counts for the 2D airfoil theory
+        cos_sweeps = widths / np.linalg.norm(beam.vectors, axis=1)[:, None]
+        points = np.array(beam.points)
+        middles = (points[:-1] + points[1:]) / 2
+
+        def get_lag(is_2D):
+            """
+            Get how the lift goes from its first to its final value after a sudden change of the flow, as
+            two arrays, A and B: 1 - sum(A * exp(-B * s)), after the wing has moved by s semichords. Jones
+            gives this for the aspect ratios of 3, 6, and infinity. In between, use the inverse of the
+            aspect ratio, as in the formulas for the lift slope.
+            """
+            slenderness = 0 if is_2D else 1 / beam.wings[self.wing].aspect_ratio()
+            weight_3 = np.clip(6 * slenderness - 1, 0, 1)
+            weight_6 = np.clip(6 * slenderness, 0, 1) - weight_3
+            weight_2D = 1 - weight_3 - weight_6
+            A = [weight_3, weight_6, weight_2D * 0.165 / 0.5, weight_2D * 0.335 / 0.5]
+            B = [0.540, 0.381, 0.0455, 0.300]
+            return zip(*[(A_i, B_i) for A_i, B_i in zip(A, B) if A_i > 0])
+
+        def get_lift_and_moment(mach, is_2D):
+            """
+            Get the lift [N] and moment about the elastic axis [Nm] of each strip (rows) per radian of
+            angle of attack of each strip (columns) and Pa of dynamic pressure.
+            """
+            if is_2D:
+                lift = np.diag((2 * np.pi * cos_sweeps * 2 * b * widths)[:, 0])
+                return lift, b * (0.5 + a) * lift
+            vlm, strengths = self._compute_strengths(mach)
+            panels = np.arange(n * self.chordwise_resolution)
+            strip = panels // self.chordwise_resolution
+            forces = 2 * np.cross(np.array([1.0, 0, 0]), vlm.vortex_bound_leg[panels])
+            moments = np.cross(vlm.vortex_centers[panels] - middles[strip], forces)
+            return tuple(
+                np.sum(
+                    np.reshape(
+                        np.sum(vectors * directions[strip], axis=1)[:, None]
+                        * strengths[panels],
+                        (n, self.chordwise_resolution, n),
+                    ),
+                    axis=1,
+                )
+                for vectors, directions in [
+                    (forces, normals),
+                    (moments, span_directions),
+                ]
+            )
+
+        def get_eigenvalues(velocity, is_2D=False):
+            # The generalized force on each mode per unit of flow normal to each strip at 3/4 chord [m/s].
+            # At first, the lift is half of that of an airfoil at any aspect ratio, since there is no wake
+            # yet. This is what balances the apparent mass, so with any other value, fast vibrations
+            # could gain energy at any airspeed.
+            final, first = [
+                0.5 * density * velocity * (heave.T @ lift + pitch.T @ moment)
+                for lift, moment in (
+                    get_lift_and_moment(velocity / speed_of_sound, is_2D),
+                    get_lift_and_moment(0, is_2D=True),
+                )
+            ]
+            first = first / 2
+
+            # Apparent mass: loads due to accelerations, and to the pitch rate
+            air_mass = np.pi * density * b**2 * cos_sweeps * widths
+            mass = (
+                np.eye(n_modes)
+                + heave.T @ (air_mass * (heave + b * a * pitch))
+                + pitch.T @ (air_mass * (b * a * heave + b**2 * (1 / 8 + a**2) * pitch))
+            )
+            damping = -heave.T @ (air_mass * velocity * pitch) + pitch.T @ (
+                air_mass * velocity * b * (0.5 - a) * pitch
+            )
+
+            # The flow normal to each strip at 3/4 chord. A part of it acts on the lift at once, and the
+            # rest through the lag states z, which follow dz/dt = flow - B * velocity / b * z.
+            flow = np.concatenate(
+                [velocity * pitch, -heave + b * (0.5 - a) * pitch], axis=1
+            )
+            inverse_mass = np.linalg.inv(mass)
+            A, B = get_lag(is_2D)
+            rates = np.concatenate([B_i * velocity / b for B_i in B])[:, 0]
+            return np.linalg.eigvals(
+                np.block(
+                    [
+                        [
+                            np.eye(n_modes, 2 * n_modes, n_modes),
+                            np.zeros((n_modes, len(rates))),
+                        ],
+                        [
+                            inverse_mass
+                            @ (
+                                first @ flow
+                                - np.concatenate([stiffness, damping], axis=1)
+                            ),
+                            inverse_mass
+                            @ np.tile(final - first, len(A))
+                            * (np.repeat(A, n) * rates),
+                        ],
+                        [np.tile(flow, (len(A), 1)), -np.diag(rates)],
+                    ]
+                )
+            )
+
+        return get_eigenvalues, 1 / np.sqrt(eigenvalues)

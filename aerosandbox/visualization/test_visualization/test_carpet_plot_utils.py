@@ -99,5 +99,23 @@ def test_patch_nans_bridging_prefers_first_valid_pair():
     assert patched[25, 8] == pytest.approx(1.1573949105, abs=0.04)
 
 
+@pytest.mark.parametrize(
+    "edge", [onp.s_[:, 0], onp.s_[:, -1], onp.s_[0, :], onp.s_[-1, :]]
+)
+def test_patch_nans_treats_all_edges_alike(edge):
+    """
+    The right edge used to be patched with values from the left edge, 6 steps off. All four edges are
+    1.6 steps off in the corner, where the slope of the plane is lost.
+    """
+    x, y = onp.meshgrid(onp.linspace(0, 1, 12), onp.linspace(0, 1, 12))
+    truth = 3 * x + 3 * y
+    array = truth.copy()
+    array[edge] = onp.nan
+    step = 3 / 11  # From a point to its neighbor
+
+    patched = patch_nans(array, verbose=False)
+    assert patched == pytest.approx(truth, abs=2 * step)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

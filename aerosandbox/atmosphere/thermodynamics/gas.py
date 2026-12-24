@@ -1,3 +1,4 @@
+from aerosandbox.common import AeroSandboxObject
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools.string_formatting import eng_string
 from typing import Literal
@@ -5,7 +6,7 @@ from typing import Literal
 universal_gas_constant = 8.31432  # J/(mol*K); universal gas constant
 
 
-class PerfectGas:
+class PerfectGas(AeroSandboxObject):
     """
     Provide a class for an ideal, calorically perfect gas.
 
@@ -22,8 +23,8 @@ class PerfectGas:
         self,
         pressure: Vectorizable = 101325,
         temperature: Vectorizable = 273.15 + 15,
-        specific_heat_constant_pressure: float = 1006,
-        specific_heat_constant_volume: float = 717,
+        specific_heat_constant_pressure: float = 1004.685,
+        specific_heat_constant_volume: float = 717.632,
         molecular_mass: float = 28.9644e-3,
         effective_collision_diameter: float = 0.365e-9,
     ):
@@ -37,7 +38,9 @@ class PerfectGas:
         temperature : Vectorizable
             Temperature of the gas, in Kelvin.
         specific_heat_constant_pressure : float
-            Specific heat at constant pressure, also known as C_p. In J/kg-K.
+            Specific heat at constant pressure, also known as C_p. In J/kg-K. The defaults are for
+            air: C_p = 7/2 * R and C_v = 5/2 * R, as in the US Standard Atmosphere (1976). If you
+            change them, keep C_p - C_v = R, with the gas constant R = 8.31432 / molecular_mass.
         specific_heat_constant_volume : float
             Specific heat at constant volume, also known as C_v. In J/kg-K.
         molecular_mass : float

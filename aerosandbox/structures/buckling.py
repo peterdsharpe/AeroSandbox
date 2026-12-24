@@ -118,6 +118,17 @@ def thin_walled_tube_crippling_buckling_critical_load(
     -------
     float
         The critical compressive load [N] for the tube to buckle in the crippling mode.
+
+    Notes
+    -----
+    Real tubes buckle earlier than perfect ones, and the more so the thinner their wall is. So,
+    even the recommended value is only safe up to radius / wall_thickness of about 170. Compared
+    with the lower bound on test data in NASA SP-8007 ("Buckling of Thin-Walled Circular
+    Cylinders", 1968), it is 1.5 times too high at radius / wall_thickness = 500, and 2.2 times too
+    high at 1000. For such thin walls, multiply the theoretical value by the factor from there
+    (for radius / wall_thickness up to 1500):
+
+        1 - 0.901 * (1 - exp(-sqrt(radius / wall_thickness) / 16))
     """
     if use_recommended_design_values:
         crippling_stress_constant = 0.3
@@ -149,7 +160,7 @@ def plate_buckling_critical_load(
     elastic_modulus: float,
     poissons_ratio: float = 0.33,
     side_boundary_condition_type: Literal[
-        "clamp-clamp", "pin-pin", "free-free"
+        "clamp-clamp", "pin-pin", "pin-free", "free-pin", "free-free"
     ] = "clamp-clamp",
 ) -> float:
     """
@@ -163,10 +174,14 @@ def plate_buckling_critical_load(
 
     A compressive force is applied such that it is aligned with the length dimension of the plate.
 
-    Note: this function uses the buckling coefficients for infinitely-long plates (i.e., the
-    long-plate assumption, length >> width). Because of this, the returned critical load does not
-    actually depend on the `length` argument. For short plates (length less than a few times the
-    width), these coefficients are conservative (the true critical load is higher).
+    Note: if at least one side is supported, this function uses the buckling coefficients for
+    infinitely-long plates (i.e., the long-plate assumption, length >> width). Because of this, the
+    returned critical load does not actually depend on the `length` argument. For short plates
+    (length less than a few times the width), these coefficients are conservative (the true
+    critical load is higher).
+
+    If both sides are free, nothing but the loaded ends holds the plate. It then buckles as a wide
+    column, for which the critical load depends on the length.
 
     Uses constants from NACA TN3781.
 
@@ -178,8 +193,7 @@ def plate_buckling_critical_load(
     Parameters
     ----------
     length : float
-        The length of the plate [m]. (Unused; the long-plate assumption is made, so the result is
-        independent of length. See note above.)
+        The length of the plate [m]. Only used if both sides are free; see note above.
     width : float
         The width of the plate [m].
     wall_thickness : float
@@ -188,12 +202,13 @@ def plate_buckling_critical_load(
         The elastic modulus of the material [Pa].
     poissons_ratio : float
         The Poisson's ratio of the material [dimensionless].
-    side_boundary_condition_type : {"clamp-clamp", "pin-pin", "free-free"}
+    side_boundary_condition_type : {"clamp-clamp", "pin-pin", "pin-free", "free-pin", "free-free"}
         The boundary condition type at the sides of the plate. Options are:
 
         - "clamp-clamp"
         - "pin-pin"
-        - "free-free"
+        - "pin-free" or "free-pin", such as for the flange of an L-, T-, or I-section
+        - "free-free", with the loaded ends pinned
 
     Returns
     -------
@@ -208,13 +223,19 @@ def plate_buckling_critical_load(
         K = 6.98  # From NACA TN3781, Table 7 (clamped on all edges)
     elif side_boundary_condition_type == "pin-pin":
         K = 4.00  # From NACA TN3781, Table 7 (simply supported on all edges)
-    elif side_boundary_condition_type == "free-free":
+    elif side_boundary_condition_type in ("pin-free", "free-pin"):
         K = 0.425  # From NACA TN3781, Eq. (18) in the long-plate limit at nu_e = 0.3
         # (one unloaded edge simply supported, the other free); Table 7 rounds this to 0.43.
+    elif side_boundary_condition_type == "free-free":
+        return column_buckling_critical_load(
+            elastic_modulus=elastic_modulus,
+            moment_of_inertia=width * wall_thickness**3 / 12,
+            length=length,
+        )
     else:
         raise ValueError(
             f"{side_boundary_condition_type=!r} is not a valid option. "
-            f"Valid options are: 'clamp-clamp', 'pin-pin', 'free-free'."
+            f"Valid options are: 'clamp-clamp', 'pin-pin', 'pin-free', 'free-pin', 'free-free'."
         )
 
     critical_buckling_load = (

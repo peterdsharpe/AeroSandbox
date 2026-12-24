@@ -82,7 +82,7 @@ class MSES(ExplicitAnalysis):
         behavior_after_unconverged_run: Literal[
             "reinitialize", "terminate"
         ] = "reinitialize",
-        mset_alpha: float = 0,
+        mset_alpha: float | None = None,
         mset_n: int = 141,
         mset_e: float = 0.4,
         mset_io: int = 37,
@@ -159,10 +159,9 @@ class MSES(ExplicitAnalysis):
 
             * "terminate": Skips all subsequent runs; any already-converged results are still
               returned.
-        mset_alpha : float
-            The angle of attack [degrees] used when generating the initial mesh with MSET.
-            (Currently unused; the mesh is instead initialized at the first angle of attack
-            in the run sweep.)
+        mset_alpha : float | None
+            The angle of attack [degrees] used when generating the initial mesh with MSET. If
+            None, this is the first angle of attack in the run sweep.
         mset_n : int
             The number of airfoil-surface gridpoints; the value passed to option "n" of
             MSET's grid-parameter menu.
@@ -307,7 +306,7 @@ class MSES(ExplicitAnalysis):
                 )
 
             try:
-                mset(mset_alpha=alphas[0])
+                mset(alphas[0] if self.mset_alpha is None else self.mset_alpha)
             except subprocess.CalledProcessError as e:
                 print(e.stdout)
                 print(e.stderr)

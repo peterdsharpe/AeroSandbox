@@ -155,5 +155,21 @@ def test_mset_x11_failure_raises_descriptive_error(monkeypatch):
         ms.run(alpha=3)
 
 
+def test_mset_alpha(monkeypatch):
+    """The first mesh is for `mset_alpha`, or, if that is None, for the first angle of attack."""
+    inputs = []
+
+    def fake_run(command, input, **kwargs):
+        if '"mset"' in command:
+            inputs.append(input.split())
+        return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    for mset_alpha, expected in [(None, "7.0"), (4.0, "4.0")]:
+        inputs.clear()
+        make_mses(mset_alpha=mset_alpha).run(alpha=[7.0])
+        assert expected in inputs[0]
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -1,5 +1,6 @@
 import inspect
 import re
+import sys
 from typing import Any
 from pathlib import Path
 from aerosandbox.tools.string_formatting import has_balanced_parentheses
@@ -358,9 +359,7 @@ def get_function_argument_names_from_source_code(source_code: str) -> list[str]:
             current_arg = ""
             in_type_hinting_block = False
         elif (
-            char == ":"
-            and at_top_level
-            and not re.search(r"\blambda\b", current_arg)
+            char == ":" and at_top_level and not re.search(r"\blambda\b", current_arg)
             # A ':' after a `lambda` is its body separator, not a type hint.
         ):
             in_type_hinting_block = True
@@ -390,10 +389,12 @@ def codegen(
 
     In other words, in general, the following should evaluate True:
 
+    >>> x = {"a": np.array([1, 2, 3])}
     >>> code, imports = codegen(x)
     >>> for import_str in imports:
     >>>     exec(import_str)
-    >>> eval(code) == x  # Should evaluate True
+    >>> eval(code)  # Should give `x`
+    {'a': array([1, 2, 3])}
 
     Not guaranteed to work for all inputs, but should work for most common cases.
 
@@ -427,16 +428,17 @@ def codegen(
     ('5', set())
 
     >>> codegen([1, 2, 3])
-    ('[1, 2, 3]', set())
+    ('[\\n    1,\\n    2,\\n    3,\\n]', set())
 
     >>> codegen(np.array([1, 2, 3]))
     ('np.array([1, 2, 3])', {'import numpy as np'})
 
-    >>> codegen(dict(my_int=4, my_array=np.array([1, 2, 3])))
-    ('{
-            'my_int': 4,
-            'my_array': np.array([1, 2, 3]),
-    }', {'import numpy as np'})
+    >>> code, imports = codegen(dict(my_int=4, my_array=np.array([1, 2, 3])))
+    >>> print(code)
+    {
+        'my_int': 4,
+        'my_array': np.array([1, 2, 3]),
+    }
     """
     ### Set defaults
     if _required_imports is None:
@@ -445,7 +447,13 @@ def codegen(
     indent = indent_str * _recursion_depth
     next_indent = indent_str * (_recursion_depth + 1)
 
-    if isinstance(
+    if isinstance(x, np.generic):  # A NumPy scalar, such as np.float64
+        x = x.item()
+
+    if isinstance(x, float) and not np.isfinite(x):
+        code = f"float('{x}')"
+
+    elif isinstance(
         x,
         (
             bool,
@@ -536,7 +544,14 @@ def codegen(
 
     elif isinstance(x, np.ndarray):
         _required_imports.add("import numpy as np")
-        code = f"np.{repr(x)}"
+        with np.printoptions(
+            threshold=sys.maxsize,  # Don't abbreviate long arrays
+            floatmode="unique",  # Print all digits that are needed
+            nanstr="np.nan",
+            infstr="np.inf",
+        ):
+            code = f"np.{repr(x)}"
+        code = re.sub(r"dtype=(\w+)\)$", r"dtype='\1')", code)
 
     else:  # At this point, we assume it's a class instance, and could be from any package.
         module_name = x.__class__.__module__

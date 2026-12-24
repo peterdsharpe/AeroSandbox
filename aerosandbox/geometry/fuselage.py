@@ -1,8 +1,11 @@
+from aerosandbox.common import _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
 import copy
 from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.weights.mass_properties import MassProperties
+from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
 
 
 class Fuselage(AeroSandboxObject):
@@ -116,9 +119,7 @@ class Fuselage(AeroSandboxObject):
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
 
         if kwargs:
-            raise TypeError(
-                f"Fuselage got unexpected keyword argument(s): {list(kwargs.keys())}"
-            )
+            raise _unexpected_arguments_error(Fuselage, kwargs)
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -238,6 +239,9 @@ class Fuselage(AeroSandboxObject):
         """
         Return the area of the fuselage as projected onto one of the principal planes.
 
+        The cross-sections must run from one end to the other. If they fold back, as in a nacelle that
+        is drawn with its inner duct, the inner part counts twice.
+
         Parameters
         ----------
         type : Literal["XY", "XZ"]
@@ -252,22 +256,69 @@ class Fuselage(AeroSandboxObject):
         float
             The projected area.
         """
-        area = 0
+        return self._projected_area_and_x_moment(type)[0]
+
+    def _projected_area_and_x_moment(
+        self, type: Literal["XY", "XZ"]
+    ) -> tuple[float, float]:
+        """
+        Compute the area projected onto a principal plane, and its first moment about x = 0.
+
+        The area is that of the side plus that of the end that faces the plane. This is exact for
+        straight cylinders of elliptical cross-section, in any direction. For other shapes, the end is
+        the largest projection of any cross-section.
+
+        Parameters
+        ----------
+        type : Literal["XY", "XZ"]
+            The plane to project onto; see `area_projected()`.
+
+        Returns
+        -------
+        tuple[float, float]
+            A tuple of (area, x_moment).
+        """
+        if type == "XY":
+            normal = 2
+        elif type == "XZ":
+            normal = 1
+        else:
+            raise ValueError("Bad value of `type`!")
+
+        frames = [xsec.compute_frame() for xsec in self.xsecs]
+
+        def triangle_area(xsec, frame, step):
+            """Half of the parallelogram of a step along the fuselage and the visible width there."""
+            width = xsec.width * np.cross(step, frame[1])[normal]
+            height = xsec.height * np.cross(step, frame[2])[normal]
+            return (width**2 + height**2 + 1e-100) ** 0.5 / 2
+
+        side_area = 0
+        side_x_moment = 0
         for i in range(len(self.xsecs) - 1):
-            x_separation = self.xsecs[i + 1].xyz_c[0] - self.xsecs[i].xyz_c[0]
+            step = self.xsecs[i + 1].xyz_c - self.xsecs[i].xyz_c
+            triangle_a, triangle_b = [
+                triangle_area(self.xsecs[k], frames[k], step) for k in (i, i + 1)
+            ]
+            area = triangle_a + triangle_b
+            side_area += area
+            side_x_moment += (
+                self.xsecs[i].xyz_c[0] * area
+                + step[0] * (triangle_a + 2 * triangle_b) / 3
+            )
 
-            if type == "XY":
-                width_a = self.xsecs[i].width
-                width_b = self.xsecs[i + 1].width
-                area += (width_a + width_b) / 2 * x_separation
-            elif type == "XZ":
-                height_a = self.xsecs[i].height
-                height_b = self.xsecs[i + 1].height
-                area += (height_a + height_b) / 2 * x_separation
-            else:
-                raise ValueError("Bad value of `type`!")
+        ends = [
+            np.fabs(xsec.xsec_area() * frame[0][normal])
+            for xsec, frame in zip(self.xsecs, frames)
+        ]
+        end_area = 0
+        for end in ends:
+            end_area = np.maximum(end_area, end)
+        end_x = sum(end * xsec.xyz_c[0] for end, xsec in zip(ends, self.xsecs)) / (
+            sum(ends) + 1e-100
+        )
 
-        return area
+        return side_area + end_area, side_x_moment + end_area * end_x
 
     def area_base(self) -> float:
         """
@@ -323,15 +374,15 @@ class Fuselage(AeroSandboxObject):
         """
         Return the total front-to-back length of the fuselage.
 
-        Measured as the difference between the x-coordinates of the leading and trailing
-        cross-sections.
+        Measured as the distance between the centers of the leading and trailing cross-sections, in
+        any direction.
 
         Returns
         -------
         float
             The total front-to-back length of the fuselage.
         """
-        return np.fabs(self.xsecs[-1].xyz_c[0] - self.xsecs[0].xyz_c[0])
+        return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
     def volume(self, _sectional: bool = False) -> float | list[float]:
         """
@@ -390,6 +441,63 @@ class Fuselage(AeroSandboxObject):
         else:
             return sign * volume
 
+    def mass_properties(
+        self,
+        density: Scalar = 0.0,
+        areal_density: Scalar = 0.0,
+        linear_density: Scalar = 0.0,
+    ) -> MassProperties:
+        """
+        Compute the mass, center of gravity, and inertia of the fuselage from its shape.
+
+        The mass is the sum of up to three parts, each with a uniform density: a solid inside, a
+        skin, and a line through the centers of the cross-sections (e.g., a boom or wiring). The
+        shape has straight lines between the cross-sections.
+
+        For typical densities, see `material_densities` and `material_areal_densities` in
+        `aerosandbox.library.mass_structural`.
+
+        Parameters
+        ----------
+        density : Scalar
+            Mass per volume of the inside [kg/m^3], e.g., of solid foam.
+        areal_density : Scalar
+            Mass per area of the skin [kg/m^2]. As in `area_wetted()`, this includes a flat nose or
+            tail only if that is modeled, with a cross-section of zero size at the same place.
+        linear_density : Scalar
+            Mass per length along the center line [kg/m].
+
+        Returns
+        -------
+        MassProperties
+            The mass properties, in geometry axes. To add other parts, use `+`.
+
+        Examples
+        --------
+        >>> fuselage = asb.Fuselage(
+        >>>     xsecs=[
+        >>>         asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0),
+        >>>         asb.FuselageXSec(xyz_c=[0.2, 0, 0], width=0.1, height=0.14, shape=3),
+        >>>         asb.FuselageXSec(xyz_c=[1, 0, 0.05], radius=0.02),
+        >>>     ],
+        >>> )
+        >>> shell = fuselage.mass_properties(areal_density=0.4)
+        >>> battery = asb.MassProperties(mass=0.3, x_cg=0.15)
+        >>> shell + battery
+        """
+        # The small offset keeps the derivative with respect to the `shape` finite.
+        theta = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
+        return _mass_properties_of_loft(
+            outlines=[
+                np.stack(xsec.get_3D_coordinates(theta), axis=1) for xsec in self.xsecs
+            ],
+            center_line=[xsec.xyz_c for xsec in self.xsecs],
+            density=density,
+            areal_density=areal_density,
+            linear_density=linear_density,
+            name=f"Fuselage '{self.name}'",
+        )
+
     def x_centroid_projected(
         self,
         type: Literal["XY", "XZ"] = "XY",
@@ -411,33 +519,8 @@ class Fuselage(AeroSandboxObject):
         float
             The x_g coordinate of the centroid.
         """
-
-        total_x_area_product = 0
-        total_area = 0
-
-        for xsec_a, xsec_b in zip(self.xsecs, self.xsecs[1:]):
-            x_a = xsec_a.xyz_c[0]
-            x_b = xsec_b.xyz_c[0]
-
-            if type == "XY":
-                r_a = xsec_a.width / 2
-                r_b = xsec_b.width / 2
-            elif type == "XZ":
-                r_a = xsec_a.height / 2
-                r_b = xsec_b.height / 2
-            else:
-                raise ValueError("Bad value of `type`!")
-
-            dx = x_b - x_a
-
-            x_c = x_a + (r_a + 2 * r_b) / (3 * (r_a + r_b)) * dx
-            area = (r_a + r_b) / 2 * dx
-
-            total_area += area
-            total_x_area_product += x_c * area
-
-        x_centroid = total_x_area_product / total_area
-        return x_centroid
+        area, x_moment = self._projected_area_and_x_moment(type)
+        return x_moment / area
 
     def mesh_body(
         self,
@@ -735,6 +818,7 @@ class Fuselage(AeroSandboxObject):
             "Fuselage._compute_frame_of_FuselageXSec() is deprecated. "
             "Use FuselageXSec.compute_frame() instead.",
             DeprecationWarning,
+            stacklevel=2,
         )
 
         return self.xsecs[index].compute_frame()
@@ -931,31 +1015,25 @@ class FuselageXSec(AeroSandboxObject):
         The computation method is a closed-form approximation for the area of a superellipse.
         The exact equation for the area of a superellipse with shape parameter `s` is:
 
-            area = width * height * (gamma(1 + 1/n))^2 / gamma(1 + 2/n)
+            area = width * height * (gamma(1 + 1/s))^2 / gamma(1 + 2/s)
 
-        where gamma() is the gamma function. The gamma function is (relatively) computationally
-        expensive to evaluate and differentiate, so we replace this area calculation with a
-        closed-form approximation (with essentially no loss in accuracy):
+        where gamma() is the gamma function. CasADi has no gamma function, so we replace this area
+        calculation with a closed-form approximation, where u = 1/s:
 
-            area = width * height / (s^-1.8717618013591173 + 1)
+            area = width * height * exp(-u^2 / (6/pi^2 + 0.83477 * u^0.96716))
 
         This approximation has the following properties:
 
-        * It is numerically exact for the case of s = 1 (a diamond)
+        * It is exact for the case of s = 1 (a diamond), and for the case of s = 2 (a circle).
+          The two fitted constants come from these conditions.
 
-        * It is numerically exact for the case of s = 2 (a circle)
+        * It is exact in the limit where s -> infinity (a square), also in its first two
+          derivatives by u.
 
-        * It is correct in the asymptotic limit where s -> infinity (a square)
-
-        * In the range of sensible s values (1 < s < infinity), its error is less than 0.6%.
+        * In the range of sensible s values (1 < s < infinity), its error is less than 0.02%.
 
         * It always produces a positive area for any physically-meaningful value of s
-          (s > 0). In the range of s values where s is physically-meaningful but not in a
-          sensible range (0 < s < 1), this equation will over-predict area.
-
-        The value of the constant seen in this expression (1.872...) is given by
-        log(4/pi - 1) / log(2), and it is chosen as such so that the expression is exactly
-        correct in the s=2 (circle) case.
+          (s > 0). Its error is less than 1% down to s = 0.5.
 
         Returns
         -------
@@ -967,7 +1045,10 @@ class FuselageXSec(AeroSandboxObject):
         """
         Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`.
         """
-        return 1 / (self.shape**-1.8717618013591173 + 1)
+        u = 1 / self.shape
+        return np.exp(
+            -(u**2) / (6 / np.pi**2 + 0.8347679390349367 * u**0.9671618128218699)
+        )
 
     def xsec_perimeter(self):
         """

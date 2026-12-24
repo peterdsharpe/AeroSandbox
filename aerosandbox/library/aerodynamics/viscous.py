@@ -15,6 +15,11 @@ def Cd_cylinder(
 
     The drag coefficient is a function of the cylinder's Reynolds number and Mach.
 
+    The drag crisis (the drop at Re_D of about 300k) only exists in subsonic flow: it fades out
+    between Mach numbers of 0.4 and 0.8, and at supersonic speeds the Reynolds number has little
+    effect. See Gowen & Perkins, "Drag of Circular Cylinders for a Wide Range of Reynolds Numbers
+    and Mach Numbers", NACA TN 2960, 1953.
+
     Parameters
     ----------
     Re_D : Vectorizable
@@ -52,10 +57,15 @@ def Cd_cylinder(
     if subcritical_only:
         Cd_mach_0 = 10 ** (csub0 * x + csub1) + csub2 + csub3 * x
     else:
+        supercritical_fraction = 1 / (1 + np.exp(-csigh * (x - csigc)))
+        if include_mach_effects:  # Fade out the drag crisis
+            supercritical_fraction = supercritical_fraction * np.blend(
+                15 * (mach - 0.6), 0, 1
+            )
         log10_Cd = (np.log10(10 ** (csub0 * x + csub1) + csub2 + csub3 * x)) * (
-            1 - 1 / (1 + np.exp(-csigh * (x - csigc)))
+            1 - supercritical_fraction
         ) + (csup0 + csupscl / csuph * np.log(np.exp(csuph * (csupc - x)) + 1)) * (
-            1 / (1 + np.exp(-csigh * (x - csigc)))
+            supercritical_fraction
         )
         Cd_mach_0 = 10**log10_Cd
 
@@ -158,17 +168,18 @@ def Cf_flat_plate(
         return 0.074 / Re_L ** (1 / 5) - 1742 / Re_L
     elif method == "hybrid-schlichting":
         return 0.02666 * Re_L**-0.139
-    elif method == "hybrid-sharpe-convex":
-        return np.softmax(
-            Cf_flat_plate(Re_L, method="blasius"),
-            Cf_flat_plate(Re_L, method="hybrid-schlichting"),
-            hardness=1e3,
+    elif method in ("hybrid-sharpe-convex", "hybrid-sharpe-nonconvex"):
+        # The blend is relative to Schlichting's model, so that its width scales with Cf itself.
+        Cf_schlichting = Cf_flat_plate(Re_L, method="hybrid-schlichting")
+        Cf_turbulent = (
+            Cf_schlichting
+            if method == "hybrid-sharpe-convex"
+            else Cf_flat_plate(Re_L, method="hybrid-cengel")
         )
-    elif method == "hybrid-sharpe-nonconvex":
-        return np.softmax(
-            Cf_flat_plate(Re_L, method="blasius"),
-            Cf_flat_plate(Re_L, method="hybrid-cengel"),
-            hardness=1e3,
+        return Cf_schlichting * np.softmax(
+            Cf_flat_plate(Re_L, method="blasius") / Cf_schlichting,
+            Cf_turbulent / Cf_schlichting,
+            hardness=6,
         )
     else:
         raise ValueError(

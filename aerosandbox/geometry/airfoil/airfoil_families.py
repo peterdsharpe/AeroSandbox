@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from scipy.special import comb
+import scipy
 import re
 import os
 from typing import Literal
@@ -233,7 +233,14 @@ def get_kulfan_coordinates(
     To make a Kulfan (CST) airfoil, use the following syntax:
 
     >>> import aerosandbox as asb
-    >>> asb.Airfoil("My Airfoil Name", coordinates=asb.get_kulfan_coordinates(*args))
+    >>> from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_coordinates
+    >>> coordinates = get_kulfan_coordinates(
+    ...     lower_weights=np.array([-0.17, -0.12, -0.10, -0.08]),
+    ...     upper_weights=np.array([0.20, 0.25, 0.20, 0.25]),
+    ...     leading_edge_weight=0.1,
+    ...     TE_thickness=0.002,
+    ... )
+    >>> airfoil = asb.Airfoil("My Airfoil Name", coordinates=coordinates)
     """
     if len(deprecated_kwargs) > 0:
         import warnings
@@ -242,6 +249,7 @@ def get_kulfan_coordinates(
             "The following arguments are deprecated and will be removed in a future version:\n"
             f"{deprecated_kwargs}",
             DeprecationWarning,
+            stacklevel=2,
         )
 
         if deprecated_kwargs.get("enforce_continuous_LE_radius", False):
@@ -259,7 +267,7 @@ def get_kulfan_coordinates(
         # Shape function (Bernstein polynomials)
         N = np.length(w) - 1  # Order of Bernstein polynomials
 
-        K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
+        K = scipy.special.comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
 
         dims = (np.length(w), np.length(x))
 
@@ -445,7 +453,9 @@ def get_kulfan_parameters(
             # Shape function (Bernstein polynomials)
             N = np.length(w) - 1  # Order of Bernstein polynomials
 
-            K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
+            K = scipy.special.comb(
+                N, np.arange(N + 1)
+            )  # Bernstein polynomial coefficients
 
             dims = (np.length(w), np.length(x))
 
@@ -547,7 +557,7 @@ def get_kulfan_parameters(
         # Shape function (Bernstein polynomials)
         N = n_weights_per_side - 1  # Order of Bernstein polynomials
 
-        K = comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
+        K = scipy.special.comb(N, np.arange(N + 1))  # Bernstein polynomial coefficients
 
         dims = (n_weights_per_side, n_coordinates)
 

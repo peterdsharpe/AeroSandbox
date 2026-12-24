@@ -1,7 +1,7 @@
 from typing import Any
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
-from scipy import interpolate
+import scipy
 
 
 class UnstructuredInterpolatedModel(InterpolatedModel):
@@ -11,6 +11,13 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
+    >>> rng = np.random.default_rng(0)
+    >>> x_data = {"x1": rng.uniform(0, 5, 100), "x2": rng.uniform(0, 5, 100)}
+    >>> my_interpolated_model = UnstructuredInterpolatedModel(
+    ...     x_data=x_data,
+    ...     y_data=np.sin(x_data["x1"]) * x_data["x2"],
+    ... )
+    >>> x = {"x1": 2.5, "x2": 2.5}
     >>> y = my_interpolated_model(x)
 
     The input to the model (`x` in the example above) is of the type:
@@ -35,7 +42,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         x_data: np.ndarray | dict[str, np.ndarray],
         y_data: np.ndarray,
         x_data_resample: int | dict[str, int | np.ndarray] = 10,
-        resampling_interpolator: object = interpolate.RBFInterpolator,
+        resampling_interpolator: object | None = None,
         resampling_interpolator_kwargs: dict[str, Any] | None = None,
         fill_value=np.nan,  # Default behavior: return NaN for all inputs outside data range.
         interpolated_model_kwargs: dict[str, Any] | None = None,
@@ -78,10 +85,14 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
                 resampled spacing for the given axis.
         resampling_interpolator : object, optional
             Indicates the interpolator to use in order to resample the unstructured data onto a
-            structured grid. Should be analogous to scipy.interpolate.RBFInterpolator in
-            __init__ and __call__ syntax. See reference here:
+            structured grid. By default, this is scipy.interpolate.RBFInterpolator; any other should
+            have the same __init__ and __call__ syntax. See reference here:
 
             * https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.RBFInterpolator.html
+
+            Before the interpolation, each axis is divided by the standard deviation of its data,
+            relative to the geometric mean of these standard deviations. So, axes of very
+            different sizes, such as Mach number and Reynolds number, count equally.
         resampling_interpolator_kwargs : dict[str, Any] | None, optional
             Indicates keyword arguments (keyword-value pairs, as a dictionary) to pass into the
             resampling interpolator.
@@ -102,12 +113,10 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         if interpolated_model_kwargs is None:
             interpolated_model_kwargs = {}
 
-        interpolated_model_kwargs = (
-            {  # Add in the fill_value, unless the user overrode it.
-                "fill_value": fill_value,
-                **interpolated_model_kwargs,
-            }
-        )
+        interpolated_model_kwargs = {  # Add in the fill_value, unless the user overrode it.
+            "fill_value": fill_value,
+            **interpolated_model_kwargs,
+        }
 
         ### If `x_data` describes a 1D dataset (either as a 1D array, or as a dict with a
         ### single 1D-array value), sort the data by x. (The underlying InterpolatedModel
@@ -167,15 +176,27 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             raise TypeError("`x_data` must be a dict-like object!")
 
         # Make the interpolator, based on x_data and y_data.
-        if resampling_interpolator == interpolate.RBFInterpolator:
+        if resampling_interpolator is None:
+            resampling_interpolator = scipy.interpolate.RBFInterpolator
+        if resampling_interpolator == scipy.interpolate.RBFInterpolator:
             resampling_interpolator_kwargs = {
                 "kernel": "thin_plate_spline",
                 "degree": 1,
                 **resampling_interpolator_kwargs,
             }
 
+        # The interpolator works with distances between points, so give all axes the same spread.
+        # The geometric mean keeps the overall size, and with it the meaning of an `epsilon` that the
+        # user gives. An axis with constant data stays as it is; due to rounding, its standard
+        # deviation is not always exactly zero.
+        x_scale = np.array([np.std(xi) for xi in x_data.values()])
+        x_size = np.array([np.max(np.abs(xi)) for xi in x_data.values()])
+        varies = x_scale > 1e-9 * x_size
+        x_scale[~varies] = 1
+        x_scale[varies] /= np.exp(np.mean(np.log(x_scale[varies])))
+
         interpolator = resampling_interpolator(
-            y=np.stack(tuple(x_data.values()), axis=1),
+            y=np.stack(tuple(x_data.values()), axis=1) / x_scale,
             d=y_data,
             **resampling_interpolator_kwargs,
         )
@@ -193,8 +214,9 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             raise TypeError("`x_data_resample` must be a dict-like object!")
 
         # Go through x_data_resample, and replace any values that are ints with linspaced arrays.
-        # (Copy the dict first, so that the caller's dict is not mutated in-place.)
-        x_data_resample = dict(x_data_resample)
+        # (Copy the dict first, so that the caller's dict is not mutated in-place. Its axes need the
+        # same order as those of x_data.)
+        x_data_resample = {k: x_data_resample[k] for k in x_data}
         for k, v in x_data_resample.items():
             if isinstance(v, int):
                 x_data_resample[k] = np.linspace(
@@ -209,7 +231,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         ]
 
         y_data_structured = interpolator(
-            np.stack(tuple(x_data_structured_values), axis=1)
+            np.stack(tuple(x_data_structured_values), axis=1) / x_scale
         )
         y_data_structured = y_data_structured.reshape(
             [np.length(xi) for xi in x_data_coordinates.values()]

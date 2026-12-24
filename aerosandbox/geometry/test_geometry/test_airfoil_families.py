@@ -27,11 +27,12 @@ def test_get_kulfan_coordinates_default_not_mutated():
     """
     before = get_kulfan_coordinates()
 
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(DeprecationWarning) as record:
         get_kulfan_coordinates(
             upper_weights=0.35 * np.ones(8),
             enforce_continuous_LE_radius=True,
         )
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
 
     after = get_kulfan_coordinates()
 

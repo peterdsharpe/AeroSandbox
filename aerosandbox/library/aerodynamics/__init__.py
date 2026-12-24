@@ -4,6 +4,11 @@ from aerosandbox.library.aerodynamics.components import (
     CDA_protruding_bolt_or_rivet,
     CDA_perpendicular_sheet_metal_joint,
 )
+from aerosandbox.library.aerodynamics.high_lift import (
+    Cl_max_airfoil,
+    high_lift_airfoil,
+    high_lift_wing,
+)
 from aerosandbox.library.aerodynamics.inviscid import (
     induced_drag,
     oswalds_efficiency,

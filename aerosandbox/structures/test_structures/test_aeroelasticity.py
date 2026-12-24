@@ -1,0 +1,717 @@
+import functools
+
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.structures import CantileverBeam
+
+symmetric_airfoil = asb.Airfoil("naca0012")
+
+
+def make_wing(semispan, chord, sweep=0.0, x_over_c=0.0, airfoil=symmetric_airfoil):
+    """Make a wing of constant chord, whose axis at `x_over_c` starts at the origin."""
+    return asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[y * np.tand(sweep) - x_over_c * chord, y, 0],
+                chord=chord,
+                airfoil=airfoil,
+            )
+            for y in (0, semispan)
+        ],
+    )
+
+
+def test_large_deflection():
+    """
+    Hang a weight at the tip of a cantilever, without air loads. The published exact solution, by
+    elliptic integrals, is in Table 1 of Mattiasson, "Numerical results from large deflection beam and
+    frame problems analysed by means of elliptic integrals", International Journal for Numerical Methods
+    in Engineering 17, 1981. For P L^2 / (EI) = 2, the tip moves sideways by 0.49346 L and inboard by
+    0.16064 L; for 10, by 0.81061 L and 0.55500 L.
+    """
+    airplane = asb.Airplane(wings=[make_wing(1, 0.2, x_over_c=0.3)])
+    for load, heave, shortening in [(2, 0.49346, 0.16064), (10, 0.81061, 0.55500)]:
+        aero = asb.AeroelasticAnalysis(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=1e-3),
+            EI=1,
+            GJ=1,
+            axis_x_over_c=0.3,
+            point_masses=[asb.MassProperties(mass=load, y_cg=1)],
+            load_factor=-1,  # So that the weight pulls up
+            g=1,
+            spanwise_resolution=30,
+            chordwise_resolution=1,
+        ).run()
+        assert aero["heave"][-1] == pytest.approx(heave, rel=1e-3)
+        tip = aero["deformed_airplane"].wings[0].xsecs[-1].xyz_le
+        assert 1 - tip[1] == pytest.approx(shortening, rel=2e-3)
+        assert aero["twist"][-1] == pytest.approx(0, abs=1e-6)
+        assert aero["bending_moment"][0] == pytest.approx(
+            load * (1 - shortening), rel=2e-3
+        )
+
+
+def test_divergence_speed_and_twist_of_slender_wing():
+    """
+    For a uniform wing under strip theory, the dynamic pressure at divergence is (Bisplinghoff, Ashley
+    and Halfman, "Aeroelasticity", 1955, Section 8-3)
+
+        q_D = (pi / (2 L))^2 * GJ / (e c a)
+
+    with the semispan L, the distance e c / c from the aerodynamic center to the elastic axis, and the
+    lift slope per length c a = 2 pi c. Below it, at an angle of attack alpha, the tip twists by
+    alpha * (1 / cos(pi / 2 * sqrt(q / q_D)) - 1). At an aspect ratio of 400, the vortex lattice is
+    close to strip theory.
+    """
+    L, c, e, GJ = 200.0, 1.0, 0.15, 1e6
+    q_D = (np.pi / (2 * L)) ** 2 * GJ / (e * c * 2 * np.pi * c)
+    V_D = np.sqrt(2 * q_D / 1.225)
+
+    def analyze(alpha, velocity):
+        return asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[make_wing(L, c, x_over_c=0.25 + e)]),
+            op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
+            EI=1e12,
+            GJ=GJ,
+            axis_x_over_c=0.25 + e,
+            chordwise_resolution=2,
+        )
+
+    assert analyze(1, 1).get_divergence_speed() == pytest.approx(V_D, rel=0.01)
+
+    twist = analyze(0.1, 0.7 * V_D).run()["twist"][-1]
+    assert twist == pytest.approx(0.1 * (1 / np.cos(np.pi / 2 * 0.7) - 1), rel=0.03)
+
+    with pytest.raises(RuntimeError, match="diverges"):
+        analyze(1, 1.05 * V_D).run()
+
+
+def make_pazy_wing(alpha, velocity, **kwargs):
+    """
+    The Pazy wing, a benchmark for large deflections: a cantilever of 0.55 m with a chord of 0.1 m, a
+    NACA 0018 airfoil, an aluminum spar and a plastic skin.
+
+    The stiffnesses are those of the beam model by Riso and Cesnik, "Equivalent Beam Distributions of
+    the Pazy Wing", University of Michigan, 2020 (from https://github.com/ngoiz/pazy-model, with skin).
+    """
+    y = 0.03825 * np.array([0, 1, 4, 5, 8, 9, 12, 13, 14, 14.375])
+    GJ = [7.99, 7.99, 7.99, 7.10, 7.10, 7.11, 7.11, 7.76, 13.4, 19.1]
+    EI = [5.24, 5.09, 4.93, 4.93, 4.93, 4.93, 4.94, 4.97, 5.15, 5.30]
+    axis = 0.441
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[-axis * 0.1, y_i, 0], chord=0.1, airfoil=asb.Airfoil("naca0018")
+            )
+            for y_i in y
+        ],
+    )
+    return asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
+        EI=EI,
+        GJ=GJ,
+        EI_chordwise=3300,
+        axis_x_over_c=axis,
+        g=0,
+        chordwise_resolution=4,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "alpha, velocity, measured, sharpy",
+    [
+        (5, 40, 0.1004, 0.0942),
+        (5, 50, 0.1575, 0.1530),
+        (7, 40, 0.136, 0.1265),
+        (7, 55, 0.2551, 0.2320),
+    ],
+)
+def test_pazy_wing_in_wind_tunnel(alpha, velocity, measured, sharpy):
+    """
+    Compare the tip deflection [m] of the Pazy wing, up to 46% of its span, with measurements in
+    the Technion's wind tunnel, and with the nonlinear aeroelastic code SHARPy, with the same
+    stiffnesses. Both are from https://github.com/ngoiz/pazy-aepw3-results (03_StaticAeroelastic).
+
+    The measured wing bends 6 to 9% more, also in SHARPy, and by about as much under weights at its tip.
+    """
+    aero = make_pazy_wing(alpha, velocity).run()
+    assert aero["heave"][-1] == pytest.approx(sharpy, rel=0.02)
+    assert aero["heave"][-1] == pytest.approx(measured, rel=0.10)
+
+
+def test_natural_frequencies():
+    """
+    Compare with the closed forms for a uniform cantilever: 3.516 sqrt(EI / m) / L^2 and
+    22.03 sqrt(EI / m) / L^2 in bending, and pi / (2 L) sqrt(GJ / I) in torsion.
+    """
+    L, EI, GJ, m, I = 5.0, 1e5, 4e4, 8.0, 0.5
+    _, frequencies = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[make_wing(L, 1, x_over_c=0.4)]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=EI,
+        GJ=GJ,
+        axis_x_over_c=0.4,
+        mass_per_length=m,
+        pitch_inertia_per_length=I,
+    )._make_flutter_model()
+    exact = [
+        3.516 * np.sqrt(EI / m) / L**2,
+        np.pi / (2 * L) * np.sqrt(GJ / I),
+        22.03 * np.sqrt(EI / m) / L**2,
+    ]
+    assert frequencies[:3] == pytest.approx(exact, rel=0.02)
+
+
+def test_flutter_of_goland_wing():
+    """
+    The wing of Goland, "The Flutter of a Uniform Cantilever Wing", Journal of Applied Mechanics 12(4),
+    1945, with the usual data in SI units. The inertia in pitch, 8.64 kg m, is about the elastic axis.
+
+    Published flutter speeds are 136 to 141 m/s with 2D aerodynamics, and 164 to 165 m/s with 3D ones
+    (collected in Stoican et al., Romanian Journal of Technical Sciences: Applied Mechanics, 2026,
+    Table 2). In 2D, it diverges at sqrt((pi / 2 L)^2 GJ / (e c a) * 2 / rho) = 252 m/s.
+    """
+    semispan, chord, axis = 6.096, 1.8288, 0.33
+    analyze = functools.partial(
+        asb.AeroelasticAnalysis,
+        airplane=asb.Airplane(wings=[make_wing(semispan, chord, x_over_c=axis)]),
+        op_point=asb.OperatingPoint(velocity=100),
+        EI=9.77e6,
+        GJ=0.987e6,
+        axis_x_over_c=axis,
+        mass_per_length=35.71,
+        mass_x_over_c=axis + 0.1,
+        pitch_inertia_per_length=8.64 - 35.71 * (0.1 * chord) ** 2,
+        chordwise_resolution=4,
+    )
+    get_eigenvalues, _ = analyze()._make_flutter_model()
+
+    def get_least_stable(velocity):
+        eigenvalues = get_eigenvalues(velocity, is_2D=True)
+        return eigenvalues[np.argmax(eigenvalues.real)]
+
+    assert get_least_stable(136).real < 0
+    assert get_least_stable(141).real > 0
+
+    def diverges(velocity):
+        eigenvalues = get_eigenvalues(velocity, is_2D=True)
+        return np.any((np.abs(eigenvalues.imag) < 1e-6) & (eigenvalues.real > 1e-3))
+
+    V_D = np.sqrt(
+        (np.pi / (2 * semispan)) ** 2
+        * 0.987e6
+        / ((axis - 0.25) * chord * 2 * np.pi * chord)
+        * 2
+        / 1.225
+    )
+    assert not diverges(0.99 * V_D)
+    assert diverges(1.01 * V_D)
+
+    # In 3D, our result is 8% low, on the safe side. The number of strips hardly matters.
+    speeds = [analyze(spanwise_resolution=n).get_flutter_speed() for n in (4, 8, 16)]
+    assert speeds[-1] == pytest.approx(0.92 * 164.5, rel=0.01)
+    assert speeds == pytest.approx([speeds[-1]] * 3, rel=0.04)
+
+    # A small inertia in pitch raises it, but not without limit
+    speeds = [
+        analyze(pitch_inertia_per_length=x).get_flutter_speed() for x in (1e-2, 1e-4)
+    ]
+    assert speeds[0] == pytest.approx(speeds[1], rel=1e-2)
+
+
+def test_flutter_of_pazy_wing():
+    """
+    Compare with the nonlinear code SHARPy, which has a 3D unsteady vortex lattice, for the wing at zero
+    angle of attack: 65.0 m/s (https://github.com/ngoiz/pazy-aepw3-results, 05_StraightWingFlutter).
+    There, too, are the frequencies in vacuum: 4.67, 30.7 and 43.4 Hz.
+
+    The masses are those of the beam model in https://github.com/ngoiz/pazy-model, with a rod at the tip.
+    The damping falls very slowly with speed for this wing, so its flutter speed is hard to predict.
+    """
+    analysis = make_pazy_wing(
+        alpha=0,
+        velocity=20,
+        mass_per_length=0.5407,
+        mass_x_over_c=0.45,
+        pitch_inertia_per_length=2.87e-4,
+        point_masses=[
+            asb.MassProperties(mass=0.0219, x_cg=0.0043, y_cg=0.5498, Iyy=1.22e-4),
+            asb.MassProperties(mass=0.0099, x_cg=-0.0008, y_cg=0.5307, Iyy=0.35e-5),
+        ],
+    )
+    _, frequencies = analysis._make_flutter_model()
+    assert frequencies[:3] / (2 * np.pi) == pytest.approx([4.67, 30.7, 43.4], rel=0.04)
+    assert analysis.get_flutter_speed() == pytest.approx(65, rel=0.03)
+
+
+def test_fast_vibrations_do_not_grow():
+    """
+    Regression test: the apparent mass and the first part of the lift must balance, or else modes of
+    high frequency gain energy at any airspeed. This wing seemed to flutter at 2.3 m/s, not at 41 m/s.
+    """
+    semispan, chord, taper, axis = 5.882, 1.677, 0.708, 0.331
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[y * np.tand(4) - axis * c, y, 0],
+                chord=c,
+                airfoil=symmetric_airfoil,
+            )
+            for y, c in [(0, chord), (semispan, taper * chord)]
+        ],
+    )
+    for n in (8, 16):
+        speed = asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=2.851e5,
+            GJ=1.787e4,
+            axis_x_over_c=axis,
+            mass_per_length=25.55,
+            mass_x_over_c=0.363,
+            pitch_inertia_per_length=2.171,
+            spanwise_resolution=n,
+            chordwise_resolution=2,
+        ).get_flutter_speed()
+        assert speed == pytest.approx(41, rel=0.03)
+
+
+def test_flutter_with_point_masses():
+    """
+    Regression test: a point mass between two elements moves as one body. When each element carried a
+    part of it, there was extra inertia, and this wing with two heavy pods fluttered at 76.8 m/s with 16
+    strips, but at 55.6 m/s with 19.
+    """
+    semispan, chord, taper, axis = 1.04, 0.108, 0.965, 0.252
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[y * np.tand(0.41) - axis * c, y, y * np.tand(12.4)],
+                chord=c,
+                airfoil=symmetric_airfoil,
+            )
+            for y, c in [(0, chord), (semispan, taper * chord)]
+        ],
+    )
+    pods = [
+        asb.MassProperties(
+            mass=0.0867,
+            x_cg=-0.0178,
+            y_cg=0.709,
+            z_cg=0.122,
+            Ixx=1.03e-6,
+            Iyy=4.41e-5,
+            Izz=1.305e-4,
+        ),
+        asb.MassProperties(
+            mass=0.1079,
+            x_cg=-0.0447,
+            y_cg=0.5262,
+            z_cg=0.072,
+            Ixx=5.46e-5,
+            Iyy=2.397e-4,
+            Izz=2.344e-4,
+        ),
+    ]
+    speeds = [
+        asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=18.03,
+            GJ=1.214,
+            axis_x_over_c=axis,
+            mass_per_length=0.0571,
+            mass_x_over_c=0.532,
+            pitch_inertia_per_length=2.53e-5,
+            point_masses=pods,
+            spanwise_resolution=n,
+            chordwise_resolution=2,
+        ).get_flutter_speed()
+        for n in (16, 19)
+    ]
+    assert speeds[0] == pytest.approx(speeds[1], rel=0.03)
+
+
+def test_point_masses_at_root_and_tip():
+    """
+    With dihedral, a mass below the root or above the tip lies a bit beyond the ends of the wing. It
+    still counts, but one on the left half does not.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0.1 * y], chord=0.5, airfoil=symmetric_airfoil)
+            for y in (0, 5)
+        ],
+    )
+
+    def analyze(point_masses):
+        return asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=30, alpha=2),
+            EI=1e4,
+            GJ=1e4,
+            axis_x_over_c=0.3,
+            point_masses=point_masses,
+            chordwise_resolution=1,
+        ).run()
+
+    root_shear = analyze([])["shear"][0]
+    for y, z in [(0, -0.1), (5, 0.6)]:
+        mass = asb.MassProperties(mass=1, x_cg=0.1, y_cg=y, z_cg=z)
+        change = analyze([mass])["shear"][0] - root_shear
+        assert change == pytest.approx(-9.81, rel=0.05)
+
+    for y in (-0.1, 7):
+        with pytest.raises(ValueError, match="not on the flexible wing"):
+            analyze([asb.MassProperties(mass=1, y_cg=y)])
+
+
+def test_flutter_needs_masses():
+    """
+    Without a mass, its location along the chord, or an inertia, there is an error. A mass far forward
+    prevents flutter, which is why wings carry balance weights.
+    """
+    analyze = functools.partial(
+        asb.AeroelasticAnalysis,
+        airplane=asb.Airplane(wings=[make_wing(5, 1, x_over_c=0.4)]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=1e5,
+        GJ=5e4,
+        axis_x_over_c=0.4,
+        chordwise_resolution=2,
+    )
+    for kwargs in [
+        dict(mass_x_over_c=0.45),
+        dict(mass_x_over_c=0.45, mass_per_length=10, pitch_inertia_per_length=0),
+    ]:
+        with pytest.raises(ValueError, match="needs a mass"):
+            analyze(**kwargs).get_flutter_speed()
+    with pytest.raises(ValueError, match="give `mass_x_over_c`"):
+        analyze(mass_per_length=10).get_flutter_speed()
+
+    aft = analyze(mass_per_length=10, mass_x_over_c=0.5).get_flutter_speed()
+    middle = analyze(mass_per_length=10, mass_x_over_c=0.4).get_flutter_speed()
+    forward = analyze(mass_per_length=10, mass_x_over_c=0.25).get_flutter_speed()
+    assert aft < middle < forward
+
+
+def test_small_deflections_agree_with_beam():
+    """
+    A stiff wing deforms like a `CantileverBeam` under the loads from `get_spanwise_loads()`, and the
+    loads at its root are those of the vortex lattice, minus the weight.
+    """
+    wing = make_wing(4, 0.5, x_over_c=0.35, airfoil=asb.Airfoil("naca2412"))
+    wing = wing.subdivide_sections(24)
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=30, alpha=4)
+    EI, GJ = 1e7, 1e7
+    aero = asb.AeroelasticAnalysis(
+        airplane=airplane,
+        op_point=op_point,
+        EI=EI,
+        GJ=GJ,
+        axis_x_over_c=0.35,
+        mass_per_length=3,
+        mass_x_over_c=0.45,
+        point_masses=[asb.MassProperties(mass=5, x_cg=-0.3, y_cg=2)],
+        load_factor=2,
+        chordwise_resolution=4,
+    ).run()
+
+    vlm = asb.VortexLatticeMethod(
+        airplane, op_point, spanwise_resolution=1, chordwise_resolution=4
+    )
+    loads = vlm.get_spanwise_loads(axis_x_over_c=0.35)
+    y = np.concatenate([[0], loads["y"], [4]])
+    beam = CantileverBeam(
+        y=y,
+        EI=EI,
+        GJ=GJ,
+        force_per_length=np.interp(y, loads["y"], loads["force_per_span"][2]),
+        torque_per_length=np.interp(y, loads["y"], loads["torque_per_span"])
+        + 2 * 9.81 * 3 * 0.1 * 0.5,
+        point_torques={2: -2 * 9.81 * 5 * 0.3},
+        mass_per_length=3,
+        point_masses={2: 5},
+        load_factor=2,
+    )
+    assert aero["heave"][-1] == pytest.approx(beam.heave[-1], rel=0.02)
+    assert aero["twist"][-1] == pytest.approx(beam.twist[-1], rel=0.02)
+
+    weight = 2 * 9.81
+    assert aero["bending_moment"][0] == pytest.approx(
+        loads["root_bending_moment"] - weight * (3 * 4 * 2 + 5 * 2), rel=1e-2
+    )
+    assert aero["torque"][0] == pytest.approx(
+        loads["root_torque"] + weight * (3 * 4 * 0.05 - 5 * 0.3), rel=1e-2
+    )
+    assert aero["shear"][0] == pytest.approx(
+        loads["root_shear"] - weight * (3 * 4 + 5), rel=1e-2
+    )
+    assert aero["shear"][-1] == pytest.approx(0, abs=1e-6)
+
+
+def test_sweep():
+    """
+    Bending a swept-back wing up turns its nose down, which reduces its lift. With forward sweep, it is
+    the other way around, and such a wing diverges early. (Bisplinghoff, Ashley and Halfman, 1955,
+    Section 8-4)
+    """
+    results = {}
+    for sweep in [-20, 0, 20]:
+        analysis = asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[make_wing(5, 1, sweep)]),
+            op_point=asb.OperatingPoint(velocity=20, alpha=3),
+            EI=3e4,
+            GJ=3e4,
+            axis_x_over_c=0.4,
+            chordwise_resolution=2,
+        )
+        aero = analysis.run()
+        results[sweep] = aero["twist"][-1], analysis.get_divergence_speed()
+
+    assert results[-20][0] > results[0][0] > 0 > results[20][0]
+    assert results[-20][1] < 0.6 * results[0][1]
+    assert results[20][1] == np.inf
+
+
+def test_place_in_space_does_not_matter():
+    """Moving the whole airplane changes nothing. Nor does the number of cross-sections."""
+    wing = make_wing(5, 1, sweep=10)
+    airplane = asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10)
+    results = []
+    for wing, xyz_ref in [
+        (wing, [0, 0, 0]),
+        (wing.translate([3, 0, -2]), [3, 0, -2]),
+        (wing.subdivide_sections(4), [0, 0, 0]),
+    ]:
+        airplane = airplane.copy()
+        airplane.wings = [wing]
+        point = asb.MassProperties(
+            mass=20, x_cg=xyz_ref[0] - 0.5, y_cg=2.2, z_cg=xyz_ref[2]
+        )
+        aero = asb.AeroelasticAnalysis(
+            airplane=airplane,
+            op_point=asb.OperatingPoint(velocity=30, alpha=3),
+            EI=3e4,
+            GJ=3e4,
+            axis_x_over_c=0.4,
+            point_masses=[point],
+            xyz_ref=xyz_ref,
+            chordwise_resolution=2,
+        ).run()
+        results.append(
+            [aero[k] for k in ["CL", "CD", "Cm"]]
+            + [aero["heave"][-1], aero["twist"][-1], aero["torque"][0]]
+        )
+    assert results[1] == pytest.approx(results[0], rel=1e-6)
+    assert results[2] == pytest.approx(results[0], rel=1e-6)
+
+
+def test_fin():
+    """A swept wing at an angle of attack and the same wing as a fin in sideslip behave the same."""
+
+    def analyze(op_point, make_point):
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=make_point(0.2 * s, s),
+                    chord=1 - 0.05 * s,
+                    airfoil=symmetric_airfoil,
+                )
+                for s in (0, 2.5, 5)
+            ]
+        )
+        engine = make_point(0.3, 2)
+        analysis = asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing], s_ref=5, c_ref=1, b_ref=5),
+            op_point=op_point,
+            EI=2e4,
+            GJ=2e4,
+            EI_chordwise=1e6,
+            axis_x_over_c=0.4,
+            mass_per_length=4,
+            mass_x_over_c=0.5,
+            point_masses=[
+                asb.MassProperties(
+                    mass=5, x_cg=engine[0], y_cg=engine[1], z_cg=engine[2]
+                )
+            ],
+            g=0,
+            chordwise_resolution=1,
+        )
+        aero = analysis.run()
+        return [
+            aero["twist"][-1],
+            aero["bending_moment"][0],
+            aero["chordwise_bending_moment"][0],
+            aero["torque"][0],
+            aero["shear"][0],
+            analysis.get_flutter_speed(),
+        ]
+
+    flat = analyze(asb.OperatingPoint(velocity=30, alpha=4), lambda x, s: [x, s, 0])
+    fin = analyze(asb.OperatingPoint(velocity=30, beta=4), lambda x, s: [x, 0, s])
+    assert fin == pytest.approx(flat, rel=1e-6)
+
+
+def test_in_optimization():
+    """
+    With `opti`, the equations join a larger problem: here, the angle of attack for a given lift, with
+    variables in the geometry and the stiffness. The result agrees with the analysis on its own, and
+    the sensitivity of the twist to the stiffness with finite differences.
+    """
+
+    def get_kwargs(chord, stiffness):
+        wing = make_wing(3, chord, x_over_c=0.4)
+        return dict(
+            airplane=asb.Airplane(wings=[wing], s_ref=6, c_ref=1, b_ref=6),
+            EI=stiffness * np.array([1.0, 0.5]) * 1e4,
+            GJ=stiffness * np.array([1.0, 0.5]) * 1e4,
+            axis_x_over_c=0.4,
+            mass_per_length=stiffness,
+            spanwise_resolution=5,
+            chordwise_resolution=2,
+        )
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3)
+    chord = opti.variable(init_guess=0.9)
+    stiffness = opti.parameter(1.0)
+    aero = asb.AeroelasticAnalysis(
+        op_point=asb.OperatingPoint(velocity=30, alpha=alpha),
+        opti=opti,
+        **get_kwargs(chord, stiffness),
+    ).run()
+    opti.subject_to([aero["L"] == 1000, chord == 1])
+    twist = aero["twist"][-1]
+    sol = opti.solve(verbose=False)
+
+    alone = asb.AeroelasticAnalysis(
+        op_point=asb.OperatingPoint(velocity=30, alpha=sol(alpha)),
+        **get_kwargs(1.0, 1.0),
+    ).run()
+    for key in ["L", "CD", "Cm"]:
+        assert alone[key] == pytest.approx(sol(aero[key]), rel=1e-6)
+    for key in ["heave", "twist", "bending_moment", "torque"]:
+        assert alone[key] == pytest.approx(sol(aero[key]), rel=1e-5, abs=1e-6)
+
+    ### Gradient: with the implicit function theorem, d(twist)/d(stiffness) at given lift
+    import casadi as cas
+
+    residuals = opti.g
+    f = cas.Function(
+        "f",
+        [opti.x, opti.p],
+        [
+            cas.gradient(twist, stiffness)
+            - cas.jacobian(residuals, stiffness).T
+            @ cas.solve(cas.jacobian(residuals, opti.x).T, cas.gradient(twist, opti.x))
+        ],
+    )
+    gradient = float(f(sol(opti.x), 1.0))
+
+    def solve(value):
+        sol = opti.solve(parameter_mapping={stiffness: value}, verbose=False)
+        return sol(twist)
+
+    step = 1e-3
+    assert gradient == pytest.approx(
+        (solve(1 + step) - solve(1 - step)) / (2 * step), rel=1e-3
+    )
+
+    with pytest.raises(ValueError, match="pass `opti`"):
+        asb.AeroelasticAnalysis(
+            op_point=asb.OperatingPoint(velocity=30, alpha=alpha),
+            **get_kwargs(1.0, 1.0),
+        ).run()
+
+
+def test_with_trim():
+    """`asb.Trim` can use this analysis: level flight with a flexible wing."""
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[4, y, 0.5],
+                chord=0.5,
+                airfoil=symmetric_airfoil,
+                control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.6)],
+            )
+            for y in (0, 1)
+        ],
+    )
+    airplane = asb.Airplane(
+        wings=[make_wing(5, 1, x_over_c=0.4), tail], s_ref=10, c_ref=1, b_ref=10
+    )
+    mass = 80.0
+    trim = asb.Trim(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=20),
+        mass_props=asb.MassProperties(mass=mass, x_cg=0),
+        controls=["Elevator"],
+        analysis=functools.partial(
+            asb.AeroelasticAnalysis,
+            EI=2e4,
+            GJ=1e4,
+            axis_x_over_c=0.4,
+            mass_per_length=2,
+            spanwise_resolution=6,
+            chordwise_resolution=2,
+        ),
+    )
+    assert trim.aero["L"] == pytest.approx(mass * 9.81, rel=1e-4)
+    assert trim.aero["Cm"] == pytest.approx(0, abs=1e-5)
+    assert trim.aero["twist"][-1] > 0.1
+    assert trim.aero["heave"][-1] > 0.1
+
+
+def test_save(tmp_path):
+    """An analysis can be saved as data, and loaded again, also after its results were computed."""
+    analysis = make_pazy_wing(5, 50, spanwise_resolution=5)
+    CL = analysis.run()["CL"]
+    analysis.save(tmp_path / "analysis.asb", verbose=False)
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert loaded.run()["CL"] == pytest.approx(CL)
+
+
+def test_results_match_cross_sections():
+    """The results along the wing have one value for each cross-section, as the inputs do."""
+    analysis = make_pazy_wing(5, 50)
+    aero = analysis.run()
+    wing = analysis.airplane.wings[0]
+    for key in ["y", "heave", "twist", "shear", "bending_moment", "torque"]:
+        assert len(aero[key]) == len(wing.xsecs)
+    assert aero["y"] == pytest.approx([xsec.xyz_le[1] for xsec in wing.xsecs])
+
+
+def test_bad_input():
+    airplane = asb.Airplane(wings=[make_wing(5, 1)])
+    analyze = functools.partial(
+        asb.AeroelasticAnalysis,
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=20, alpha=3),
+        axis_x_over_c=0.4,
+        EI=1e4,
+        GJ=1e4,
+        spanwise_resolution=6,
+        chordwise_resolution=1,
+    )
+    with pytest.raises(ValueError, match="`EI` must be"):
+        analyze(EI=np.ones(5))
+    with pytest.raises(ValueError, match="not on the flexible wing"):
+        analyze(point_masses=[asb.MassProperties(mass=1, y_cg=-2)])
+    with pytest.raises(ValueError, match="single operating point"):
+        analyze(op_point=asb.OperatingPoint(velocity=np.array([10, 20])))
+    with pytest.raises(RuntimeError, match="too soft"):
+        analyze(EI=0.1, GJ=1e9).run()

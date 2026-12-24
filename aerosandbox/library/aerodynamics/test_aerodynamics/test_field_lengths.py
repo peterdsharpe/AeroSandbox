@@ -1,11 +1,12 @@
-import aerosandbox as asb
 import pytest
-from aerosandbox.tools import units as u
 
+import aerosandbox as asb
+import aerosandbox.numpy as np
 from aerosandbox.library.field_lengths import (
     field_length_analysis,
     field_length_analysis_torenbeek,
 )
+from aerosandbox.tools import units as u
 
 
 def test_field_length_analysis_torenbeek_reasonable_values():
@@ -113,6 +114,66 @@ def test_field_length_analysis_reasonable_values():
         "flight_path_angle_climb",
     ]:
         assert results[key] > 0, f"{key} should be positive"
+
+
+def test_field_length_analysis_torenbeek_boeing_737_800():
+    """
+    A Boeing 737-800 at its maximum takeoff mass of 79,016 kg, at sea level. Its takeoff field
+    length is 2,300 to 2,500 m (Boeing, "737 Airplane Characteristics for Airport Planning",
+    D6-58325). Thrust at liftoff: 82% of 2 * 117 kN.
+    """
+    results = field_length_analysis_torenbeek(
+        design_mass_TOGW=79016,
+        thrust_at_liftoff=0.82 * 2 * 117e3,
+        lift_over_drag_climb=12,
+        CL_max=2.1,
+        s_ref=124.6,
+        n_engines=2,
+        CD_zero_lift=0.05,
+    )
+    assert results["balanced_field_length"] == pytest.approx(2400, rel=0.15)
+
+
+@pytest.mark.parametrize(
+    "function", [field_length_analysis, field_length_analysis_torenbeek]
+)
+def test_field_lengths_of_an_array_of_designs(function):
+    """
+    Arrays give the same results as a loop, for numbers of engines too. Designs that cannot climb
+    do not stop the analysis of the others.
+    """
+    thrust_over_weight = np.array([0.30, 0.30, 0.30, 0.30, 0.04, 0.25])
+    n_engines = np.array([1, 2, 3, 4, 2, 2])
+    kwargs = {
+        "design_mass_TOGW": 20000,
+        "lift_over_drag_climb": 20,
+        "CL_max": 1.9,
+        "s_ref": 50,
+    }
+    if function is field_length_analysis:
+        kwargs["V_engine_failure_balanced_field_length"] = 40
+
+    results = function(
+        thrust_at_liftoff=thrust_over_weight * 20000 * 9.81,
+        n_engines=n_engines,
+        **kwargs,
+    )
+    for i in [0, 1, 2, 3, 5]:
+        result = function(
+            thrust_at_liftoff=thrust_over_weight[i] * 20000 * 9.81,
+            n_engines=int(n_engines[i]),
+            **kwargs,
+        )
+        for key, value in result.items():
+            assert isinstance(value, float)
+            assert np.broadcast_to(results[key], 6)[i] == pytest.approx(value), key
+
+    if function is field_length_analysis_torenbeek:
+        assert np.isnan(results["takeoff_total_distance"][4])
+        assert np.isnan(results["balanced_field_length"][4])
+
+    with pytest.raises(ValueError, match="n_engines"):
+        function(thrust_at_liftoff=50e3, n_engines=np.array([2, 0]), **kwargs)
 
 
 if __name__ == "__main__":

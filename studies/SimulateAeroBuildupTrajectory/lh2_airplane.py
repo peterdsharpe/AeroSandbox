@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.library.weights import raymer_cargo_transport_weights as raymer
 from aerosandbox.tools import units as u
 
 ##### Section: Initialize Optimization
@@ -292,7 +293,7 @@ fuse = asb.Fuselage(
 )
 
 ### Wing
-wing_airfoil = asb.Airfoil("b737c")
+wing_airfoil = asb.Airfoil("b737b")
 
 wing_span = opti.variable(init_guess=214 * u.foot, lower_bound=0, freeze=True)
 wing_half_span = wing_span / 2
@@ -605,7 +606,7 @@ mass_props["vstab"] = asb.mass_properties_from_radius_of_gyration(
         * (1 + 0) ** 0.225
         * (design_mass_TOGW / u.lbm) ** 0.556
         * ultimate_load_factor**0.536
-        * wing_to_vstab_distance**-0.5
+        * (wing_to_vstab_distance / u.foot) ** -0.5
         * (vstab.area() / u.foot**2) ** 0.5
         * (wing_to_vstab_distance / u.foot) ** 0.875
         * np.cosd(vstab.mean_sweep_angle()) ** -1
@@ -723,28 +724,18 @@ mass_props["nose_landing_gear"] = asb.mass_properties_from_radius_of_gyration(
 )
 
 # Nacelle mass
-nacelle_height = 0.5 * engine_outer_diameter
-nacelle_width = 0.2 * engine_outer_diameter
-nacelle_length = 0.5 * engine_outer_diameter
-mass_engine_and_contents = (
-    2.331
-    * (mass_props["engines"].mass / u.lbm / n_engines) ** 0.901
-    * 1.0  # no propeller
-    * 1.18  # thrust reverser
-) * u.lbm
-nacelle_wetted_area = nacelle_height * nacelle_length * 2.05
-
 mass_props["nacelles"] = asb.mass_properties_from_radius_of_gyration(
-    mass=(
-        0.6724
-        * 1.017  # pylon-mounted nacelle
-        * (nacelle_height / u.foot) ** 0.10
-        * (nacelle_width / u.foot) ** 0.294
-        * (ultimate_load_factor) ** 0.119
-        * (mass_engine_and_contents / u.lbm) ** 0.611
-        * (n_engines) ** 0.984
-        * (nacelle_wetted_area / u.foot**2) ** 0.224
-    )
+    mass=raymer.mass_nacelles(
+        nacelle_length=2.1 * engine_fan_diameter,  # Typical of high-bypass turbofans
+        nacelle_width=1.15 * engine_outer_diameter,
+        nacelle_height=1.15 * engine_outer_diameter,
+        ultimate_load_factor=ultimate_load_factor,
+        mass_per_engine=mass_props["engines"].mass / n_engines,
+        n_engines=n_engines,
+        is_pylon_mounted=True,
+        engines_have_thrust_reversers=True,
+    ),
+    x_cg=x_engines,
 )
 
 # Engine controls & Engine starter mass
@@ -788,7 +779,7 @@ mass_props["instruments"] = asb.mass_properties_from_radius_of_gyration(
         * 1  # not turboprop
         * n_crew**0.541
         * n_engines
-        * (fuselage_cabin_length / u.foot * wing_span / u.foot) ** 0.5
+        * (fuse.length() / u.foot + wing_span / u.foot) ** 0.5
     )
     * u.lbm,
     x_cg=x_nose_to_fwd_tank,
@@ -796,8 +787,7 @@ mass_props["instruments"] = asb.mass_properties_from_radius_of_gyration(
 
 # Hydraulics mass
 mass_props["hydraulics"] = asb.mass_properties_from_radius_of_gyration(
-    mass=(0.2673 * 6 * (fuselage_cabin_length / u.foot * wing_span / u.foot) ** 0.937)
-    * u.lbm,
+    mass=(0.2673 * 6 * (fuse.length() / u.foot + wing_span / u.foot) ** 0.937) * u.lbm,
     x_cg=wing.xsecs[0].xyz_le[0] + wing.xsecs[0].chord,
 )
 
@@ -880,7 +870,8 @@ mass_props["fuel_system"] = asb.mass_properties_from_radius_of_gyration(
         * n_engines**0.5  # Assume one fuel tank per engine
         * fuel_system_mass_multiplier
     )
-    * u.lbm
+    * u.lbm,
+    x_cg=(x_fwd_tank_midpoint + x_aft_tank_midpoint) / 2,
 )
 
 # Compute empty mass

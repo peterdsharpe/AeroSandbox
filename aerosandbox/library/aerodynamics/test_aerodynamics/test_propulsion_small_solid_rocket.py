@@ -1,6 +1,13 @@
 import pytest
 
-from aerosandbox.library.propulsion_small_solid_rocket import thrust_coefficient
+from aerosandbox.library.propulsion_small_solid_rocket import (
+    burn_rate_coefficient,
+    c_star,
+    dubious_min_combustion_pressure,
+    expansion_ratio_from_pressure,
+    gamma,
+    thrust_coefficient,
+)
 
 
 def test_thrust_coefficient_defaults():
@@ -40,6 +47,40 @@ def test_thrust_coefficient_casadi():
     assert isinstance(out, casadi.MX)
     out = thrust_coefficient(chamber_pressure, 1e5, 1.2, p_a=5e4, er=5.0)
     assert isinstance(out, casadi.MX)
+
+
+def test_nozzle_against_isentropic_flow():
+    """
+    Expansion ratio and thrust coefficient of a matched nozzle, by way of the exit Mach number (Sutton
+    & Biblarz, "Rocket Propulsion Elements", 8th Ed., Chapter 3).
+    """
+    g, p_c, p_e = 1.24, 1.5e6, 5e4
+    mach = (2 / (g - 1) * ((p_c / p_e) ** ((g - 1) / g) - 1)) ** 0.5
+    area_ratio = (2 / (g + 1) * (1 + (g - 1) / 2 * mach**2)) ** (
+        (g + 1) / 2 / (g - 1)
+    ) / mach
+    assert expansion_ratio_from_pressure(p_c, p_e, g, 0.0) == pytest.approx(area_ratio)
+
+    # Thrust is the momentum flux at the exit, rho * V^2 * A = gamma * p * M^2 * A.
+    exit_momentum_flux = g * p_e * mach**2 * area_ratio
+    assert thrust_coefficient(p_c, p_e, g) == pytest.approx(exit_momentum_flux / p_c)
+
+
+def test_propellant_properties():
+    """
+    The model of an AP/HTPB propellant with oxamide, at its anchor points. Without oxamide: it burns
+    at 3.43 mm/s * 1.15 at 1 MPa, has a characteristic velocity of 1380 m/s, and a ratio of specific
+    heats of 1.238. Oxamide slows down the burning, by (1 - w) / (1 + 6.20 w).
+    """
+    assert burn_rate_coefficient(0.0) * 1e6**0.402 == pytest.approx(3.43e-3 * 1.15)
+    assert burn_rate_coefficient(0.1) / burn_rate_coefficient(0.0) == pytest.approx(
+        0.9 / 1.62
+    )
+    assert c_star(0.0) == pytest.approx(1380.2)
+    assert c_star(0.1) == pytest.approx(1274.9, abs=0.1)
+    assert gamma(0.0) == pytest.approx(1.238)
+    assert gamma(0.1) == pytest.approx(1.2561, abs=1e-4)
+    assert dubious_min_combustion_pressure(0.0) == pytest.approx(7.65e3, rel=1e-3)
 
 
 if __name__ == "__main__":

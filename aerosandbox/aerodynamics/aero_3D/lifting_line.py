@@ -1,4 +1,6 @@
-from aerosandbox import ExplicitAnalysis
+from aerosandbox._optional_packages import optional_package
+from aerosandbox import AeroSandboxObject, ExplicitAnalysis
+from aerosandbox.common import _float_results
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -11,7 +13,9 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
+    _get_single_operating_point,
 )
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -42,7 +46,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class LiftingLine(ExplicitAnalysis):
+class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -184,8 +188,10 @@ class LiftingLine(ExplicitAnalysis):
             + "\n)"
         )
 
-    @dataclass
-    class AeroComponentResults:
+    @dataclass(
+        eq=False
+    )  # Uses the `__eq__()` of AeroSandboxObject, which can compare arrays
+    class AeroComponentResults(AeroSandboxObject):
         """
         Hold the aerodynamic forces and moments computed on a single airplane component.
         """
@@ -329,21 +335,10 @@ class LiftingLine(ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            Data types:
-
-            - The "L", "Y", "D", "l_b", "m_b", "n_b", "CL", "CY", "CD", "Cl", "Cm", and "Cn"
-              keys are:
-
-                - floats if the OperatingPoint object is not vectorized (i.e., if all
-                  attributes of OperatingPoint are floats, not arrays).
-
-                - arrays if the OperatingPoint object is vectorized (i.e., if any attribute
-                  of OperatingPoint is an array).
-
-            - The "F_g", "F_b", "F_w", "M_g", "M_b", and "M_w" keys are always lists, which
-              will contain either floats or arrays, again depending on whether the
-              OperatingPoint object is vectorized or not.
+            The operating point must be a single one. For arrays of them, make a loop.
         """
+        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
+
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
             op_point=self.op_point,
@@ -416,7 +411,7 @@ class LiftingLine(ExplicitAnalysis):
         # ])
         # output["D_induced"] = D_induced
 
-        return output
+        return _float_results(output)
 
     def run_with_stability_derivatives(
         self,
@@ -488,21 +483,10 @@ class LiftingLine(ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            Data types:
-
-            - The "L", "Y", "D", "l_b", "m_b", "n_b", "CL", "CY", "CD", "Cl", "Cm", and "Cn"
-              keys are:
-
-                - floats if the OperatingPoint object is not vectorized (i.e., if all
-                  attributes of OperatingPoint are floats, not arrays).
-
-                - arrays if the OperatingPoint object is vectorized (i.e., if any attribute
-                  of OperatingPoint is an array).
-
-            - The "F_g", "F_b", "F_w", "M_g", "M_b", and "M_w" keys are always lists, which
-              will contain either floats or arrays, again depending on whether the
-              OperatingPoint object is vectorized or not.
+            The operating point must be a single one. For arrays of them, make a loop.
         """
+        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
+
         do_analysis: dict[str, bool] = {
             "alpha": alpha,
             "beta": beta,
@@ -623,7 +607,7 @@ class LiftingLine(ExplicitAnalysis):
                     Cnb / CYb * self.airplane.b_ref
                 )
 
-        return run_base
+        return _float_results(run_base)
 
     def wing_aerodynamics(self) -> AeroComponentResults:
         """
@@ -645,6 +629,7 @@ class LiftingLine(ExplicitAnalysis):
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
+        self._strips = {}
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -654,6 +639,8 @@ class LiftingLine(ExplicitAnalysis):
                     ratio=self.spanwise_resolution,
                     spacing_function=self.spanwise_spacing_function,
                 )
+
+            self._add_strips(i, wing)
 
             points, faces = wing.mesh_thin_surface(
                 method="quad",
@@ -962,10 +949,14 @@ class LiftingLine(ExplicitAnalysis):
             right_vortex_vertices=right_vortex_vertices,
             left_trailing_edge_vertices=back_left_vertices,
             right_trailing_edge_vertices=back_right_vertices,
-            vortex_strengths=self.vortex_strengths,
+            vortex_strengths=tall(self.vortex_strengths),
         )
-        forces_inviscid_geometry = forces_inviscid_geometry + leg_forces_geometry
-        moments_inviscid_geometry = moments_inviscid_geometry + leg_moments_geometry
+        forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
+            leg_forces_geometry, axis=1
+        )
+        moments_inviscid_geometry = moments_inviscid_geometry + np.concatenate(
+            leg_moments_geometry, axis=1
+        )
 
         # Calculate total forces and moments
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)
@@ -1013,6 +1004,14 @@ class LiftingLine(ExplicitAnalysis):
         moment_total_geometry = (
             np.add(moment_inviscid_geometry, moment_profile_geometry)
             + moment_pitching_geometry
+        )
+
+        # The whole load on each panel, for `get_spanwise_loads()`
+        self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
+        self.moments_geometry = (
+            moments_inviscid_geometry
+            + moments_profile_geometry
+            + moments_pitching_geometry
         )
 
         return self.AeroComponentResults(
@@ -1331,7 +1330,8 @@ class LiftingLine(ExplicitAnalysis):
             )
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             plotter = pv.Plotter()
             plotter.title = "ASB LiftingLine"

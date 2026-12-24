@@ -8,6 +8,13 @@ Hello there, dear user!
 
 Welcome to the inner workings of AeroSandbox. Come in and stay awhile - we're so glad you're here! :smile:
 
+## Units
+
+All units are SI (meters, kilograms, seconds, newtons, watts, kelvin), and angles follow one rule, except in some functions in `library`, which state their units in their docstrings:
+
+* **Degrees** for geometry (twist, sweep, dihedral, control surface deflections), for the angle of attack `alpha` and the sideslip angle `beta`, and for the angles of `asb.Trim`.
+* **Radians** for the states of the `Dynamics` classes (flight path angle `gamma`, `track`, `bank`, and the Euler angles `phi`, `theta`, `psi`), for the angular rates `p`, `q`, and `r` (in rad/s), and for functions that rotate coordinates, such as `Airfoil.rotate()` and `np.rotation_matrix_3D()`. Aerodynamic derivatives such as `CLa` are per radian, too.
+
 ## Map
 
 There's a big world in here filled with functions, classes, analyses, and more - let me show you around; we wouldn't want you to get lost! Here's your map of the place, in the order of how you should explore these folders to learn how you can harness the power of AeroSandbox. First, let's look at the core pieces:
@@ -59,10 +66,10 @@ Before continuing, I'd recommend practicing a bit using the `Opti()` stack and `
 We also have a collections of aircraft analysis tools categorized by discipline:
 
 * `/aerodynamics/`: Contains analysis tools related to aerodynamics both in 2D and 3D.
-* `/propulsion/`: Contains analysis tools related to propulsion. Work in progress.
+* `/propulsion/`: Contains the `Propeller` class, and blade element momentum analysis for propellers and rotors.
 * `/structures/`: Contains analysis tools related to structures, like beam models.
 * `/atmosphere/`: Contains a few models of standard atmospheres, so that you can get atmospheric properties at different altitudes.
-* `/performance/`: Contains the `OperatingPoint` class, which describes the flight condition (atmosphere, velocity, alpha, beta, rotation rates) that an airplane is analyzed at.
+* `/performance/`: Contains the `OperatingPoint` class, which describes the flight condition (atmosphere, velocity, alpha, beta, rotation rates) that an airplane is analyzed at, and the `Mission` class, which flies an airplane through climb, cruise, descent, and loiter, to get its fuel or battery energy, flight time, range, and payload-range diagram.
 * `/dynamics/`: Contains a flight dynamics engine, with point-mass and rigid-body models for simulating and optimizing vehicle trajectories.
 * `/weights/`: Contains the `MassProperties` class for representing mass, center of gravity, and inertia tensors, plus mass properties of simple shapes.
 * `/library/`: Contains tons of simple surrogate models for a wide variety of relevant phenomena. Some models are physics-based, others are empirical fits - all are documented in their docstring.

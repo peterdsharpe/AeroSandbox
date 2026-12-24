@@ -1,3 +1,5 @@
+import warnings
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
@@ -15,6 +17,7 @@ def mass_wing(
     mass_fuel_in_wing: float,
     cruise_op_point: asb.OperatingPoint,
     use_advanced_composites: bool = False,
+    thickness_to_chord: float | None = None,
 ) -> float:
     """
     Compute the mass of a wing of a general aviation aircraft, according to Raymer's Aircraft
@@ -41,6 +44,10 @@ def mass_wing(
     use_advanced_composites : bool
         Whether to use advanced composites for the wing. If True, the wing mass is modified
         accordingly.
+    thickness_to_chord : float | None
+        Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
+        `wing.xsecs[0].airfoil.max_thickness()`.
+        If None, this uses the thinnest cross-section, which gives the highest mass.
 
     Returns
     -------
@@ -59,9 +66,10 @@ def mass_wing(
     else:
         fuel_weight_factor = 1
 
-    airfoil_thicknesses = [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
-
-    airfoil_t_over_c = np.min(airfoil_thicknesses)
+    if thickness_to_chord is None:
+        thickness_to_chord = np.min(
+            [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
+        )
 
     cos_sweep = np.cosd(wing.mean_sweep_angle())
 
@@ -72,7 +80,7 @@ def mass_wing(
         * (wing.aspect_ratio() / cos_sweep**2) ** 0.6
         * (cruise_op_point.dynamic_pressure() / u.psf) ** 0.006
         * wing.taper_ratio() ** 0.04
-        * (100 * airfoil_t_over_c / cos_sweep) ** -0.3
+        * (100 * thickness_to_chord / cos_sweep) ** -0.3
         * (design_mass_TOGW / u.lbm * ultimate_load_factor) ** 0.49
         * (advanced_composites["wing"] if use_advanced_composites else 1)
     ) * u.lbm
@@ -84,6 +92,7 @@ def mass_hstab(
     ultimate_load_factor: float,
     cruise_op_point: asb.OperatingPoint,
     use_advanced_composites: bool = False,
+    thickness_to_chord: float | None = None,
 ) -> float:
     """
     Compute the mass of a horizontal stabilizer of a general aviation aircraft, according to
@@ -102,15 +111,20 @@ def mass_hstab(
     use_advanced_composites : bool
         Whether to use advanced composites for the horizontal stabilizer. If True, the hstab
         mass is modified accordingly.
+    thickness_to_chord : float | None
+        Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
+        `hstab.xsecs[0].airfoil.max_thickness()`.
+        If None, this uses the thinnest cross-section, which gives the highest mass.
 
     Returns
     -------
     float
         The mass of the horizontal stabilizer [kg].
     """
-    airfoil_thicknesses = [xsec.airfoil.max_thickness() for xsec in hstab.xsecs]
-
-    airfoil_t_over_c = np.min(airfoil_thicknesses)
+    if thickness_to_chord is None:
+        thickness_to_chord = np.min(
+            [xsec.airfoil.max_thickness() for xsec in hstab.xsecs]
+        )
 
     cos_sweep = np.cosd(hstab.mean_sweep_angle())
 
@@ -119,7 +133,7 @@ def mass_hstab(
         * (design_mass_TOGW / u.lbm * ultimate_load_factor) ** 0.414
         * (cruise_op_point.dynamic_pressure() / u.psf) ** 0.168
         * (hstab.area("planform") / u.foot**2) ** 0.896
-        * (100 * airfoil_t_over_c / cos_sweep) ** -0.12
+        * (100 * thickness_to_chord / cos_sweep) ** -0.12
         * (hstab.aspect_ratio() / cos_sweep**2) ** 0.043
         * hstab.taper_ratio() ** -0.02
         * (advanced_composites["tails"] if use_advanced_composites else 1)
@@ -133,6 +147,7 @@ def mass_vstab(
     cruise_op_point: asb.OperatingPoint,
     is_t_tail: bool = False,
     use_advanced_composites: bool = False,
+    thickness_to_chord: float | None = None,
 ) -> float:
     """
     Compute the mass of a vertical stabilizer of a general aviation aircraft, according to
@@ -153,15 +168,20 @@ def mass_vstab(
     use_advanced_composites : bool
         Whether to use advanced composites for the vertical stabilizer. If True, the vstab mass
         is modified accordingly.
+    thickness_to_chord : float | None
+        Thickness-to-chord ratio of the airfoil [-]. For example, that of the root is
+        `vstab.xsecs[0].airfoil.max_thickness()`.
+        If None, this uses the thinnest cross-section, which gives the highest mass.
 
     Returns
     -------
     float
         The mass of the vertical stabilizer [kg].
     """
-    airfoil_thicknesses = [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
-
-    airfoil_t_over_c = np.min(airfoil_thicknesses)
+    if thickness_to_chord is None:
+        thickness_to_chord = np.min(
+            [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
+        )
 
     cos_sweep = np.cosd(vstab.mean_sweep_angle())
 
@@ -170,8 +190,8 @@ def mass_vstab(
         * (1 + (0.2 if is_t_tail else 0))
         * (design_mass_TOGW / u.lbm * ultimate_load_factor) ** 0.376
         * (cruise_op_point.dynamic_pressure() / u.psf) ** 0.122
-        * (vstab.area("planform") / u.foot**2) ** 0.876
-        * (100 * airfoil_t_over_c / cos_sweep) ** -0.49
+        * (vstab.area("planform") / u.foot**2) ** 0.873
+        * (100 * thickness_to_chord / cos_sweep) ** -0.49
         * (vstab.aspect_ratio() / cos_sweep**2) ** 0.357
         * vstab.taper_ratio() ** 0.039
         * (advanced_composites["tails"] if use_advanced_composites else 1)
@@ -242,6 +262,7 @@ def mass_main_landing_gear(
     n_gear: int = 2,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
+    gear_load_factor: float | None = None,
 ) -> float:
     """
     Compute the mass of the main landing gear of a general aviation aircraft, according to
@@ -260,6 +281,10 @@ def mass_main_landing_gear(
     use_advanced_composites : bool
         Whether to use advanced composites for the main landing gear. If True, the main landing
         gear mass is modified accordingly.
+    gear_load_factor : float | None
+        Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
+        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
+        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
 
     Returns
     -------
@@ -267,16 +292,18 @@ def mass_main_landing_gear(
         The mass of the main landing gear [kg].
     """
 
-    ultimate_landing_load_factor = n_gear * 1.5
+    if gear_load_factor is None:
+        gear_load_factor = n_gear
 
+    ultimate_landing_load_factor = gear_load_factor * 1.5
+
+    # Raymer Section 15.2: the whole gear is 5.7% of TOGW, or 1.4% of TOGW less if it is fixed.
     return (
         0.095
         * (ultimate_landing_load_factor * design_mass_TOGW / u.lbm) ** 0.768
         * (main_gear_length / u.inch / 12) ** 0.409
         * (advanced_composites["landing_gear"] if use_advanced_composites else 1)
-        * (
-            ((5.7 - 1.4 / 2) / 5.7) if not is_retractable else 1
-        )  # derived from Raymer Section 15.2 and 15.3.3 together.
+        * (((5.7 - 1.4) / 5.7) if not is_retractable else 1)
     ) * u.lbm
 
 
@@ -286,6 +313,7 @@ def mass_nose_landing_gear(
     n_gear: int = 1,
     is_retractable: bool = True,
     use_advanced_composites: bool = False,
+    gear_load_factor: float | None = None,
 ) -> float:
     """
     Compute the mass of the nose landing gear of a general aviation aircraft, according to
@@ -304,6 +332,10 @@ def mass_nose_landing_gear(
     use_advanced_composites : bool
         Whether to use advanced composites for the nose landing gear. If True, the nose landing
         gear mass is modified accordingly.
+    gear_load_factor : float | None
+        Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
+        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
+        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
 
     Returns
     -------
@@ -311,16 +343,18 @@ def mass_nose_landing_gear(
         The mass of the nose landing gear [kg].
     """
 
-    ultimate_landing_load_factor = n_gear * 1.5
+    if gear_load_factor is None:
+        gear_load_factor = n_gear
 
+    ultimate_landing_load_factor = gear_load_factor * 1.5
+
+    # Raymer Section 15.2: the whole gear is 5.7% of TOGW, or 1.4% of TOGW less if it is fixed.
     return (
         0.125
         * (ultimate_landing_load_factor * design_mass_TOGW / u.lbm) ** 0.566
         * (nose_gear_length / u.inch / 12) ** 0.845
         * (advanced_composites["landing_gear"] if use_advanced_composites else 1)
-        * (
-            ((5.7 - 1.4 / 2) / 5.7) if not is_retractable else 1
-        )  # derived from Raymer Section 15.2 and 15.3.3 together.
+        * (((5.7 - 1.4) / 5.7) if not is_retractable else 1)
     ) * u.lbm
 
 
@@ -472,10 +506,15 @@ def mass_flight_controls(
 def mass_hydraulics(
     fuselage_width: float,
     cruise_op_point: asb.OperatingPoint,
+    design_mass_TOGW: float | None = None,
+    K_h: float | None = None,
 ) -> float:
     """
     Compute the mass of the hydraulics for a general aviation aircraft, according to Raymer's
     Aircraft Design: A Conceptual Approach.
+
+    Give `design_mass_TOGW` for a realistic mass. Without it, this puts the fuselage width [ft]
+    where the equation needs the takeoff weight [lb], and returns a mass near zero.
 
     Parameters
     ----------
@@ -483,6 +522,20 @@ def mass_hydraulics(
         The width of the fuselage [m].
     cruise_op_point : asb.OperatingPoint
         The cruise operating point of the aircraft.
+    design_mass_TOGW : float | None
+        The design takeoff gross weight of the entire aircraft [kg].
+    K_h : float | None
+        Raymer's factor for the kind of hydraulic system [-]. If None, uses a fit to these values
+        as a function of the cruise Mach number:
+
+        * 0.013 for a light airplane with hydraulic brakes only. (Raymer then uses a Mach number
+          of 0.1 in the equation, whatever the real one is.)
+
+        * 0.05 for low subsonic airplanes with hydraulics for brakes and retracts only
+
+        * 0.11 for medium subsonic airplanes with hydraulics for flaps
+
+        * 0.12 for high subsonic airplanes with hydraulic flight controls
 
     Returns
     -------
@@ -491,22 +544,22 @@ def mass_hydraulics(
     """
     mach = cruise_op_point.mach()
 
-    K_h = 0.16472092991402892 * mach**0.8327375101470056
-    # This is a curve fit to a few points that Raymer gives in his book. The points are:
-    # {
-    #     0.1 : 0.013,
-    #     0.25: 0.05,
-    #     0.5 : 0.11,
-    #     0.75: 0.12
-    # }
-    # where the first column is the Mach number and the second column is the K_h value.
-    # These are described as:
-    #
-    # "0.05 for low subsonic with hydraulics for brakes and retracts only; 0.11 for medium subsonic with hydraulics
-    # for flaps; 0.12 for high subsonic with hydraulic flight controls; 0.013 for light plane with hydraulic brakes
-    # only (and use M=0.1)"
+    if K_h is None:
+        K_h = 0.16472092991402892 * mach**0.8327375101470056
+        # This is a curve fit to a few points that Raymer gives in his book: (0.1, 0.013),
+        # (0.25, 0.05), (0.5, 0.11), and (0.75, 0.12), as (Mach number, K_h).
 
-    return (K_h * (fuselage_width / u.foot) ** 0.8 * mach**0.5) * u.lbm
+    if design_mass_TOGW is None:
+        warnings.warn(
+            "Without `design_mass_TOGW`, `mass_hydraulics()` returns a mass near zero. Give the takeoff "
+            "mass for a realistic result.",
+            stacklevel=2,
+        )
+        W = fuselage_width / u.foot
+    else:
+        W = design_mass_TOGW / u.lbm
+
+    return (K_h * W**0.8 * mach**0.5) * u.lbm
 
 
 def mass_avionics(

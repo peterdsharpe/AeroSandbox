@@ -1,11 +1,34 @@
+"""
+Weights of cargo/transport airplanes, from Raymer, Aircraft Design: A Conceptual Approach, 5th Ed.,
+Section 15.3.2: Cargo/Transport Weights.
+
+Calibrate these before you rely on them. The coefficients here agree with Raymer's, but the sums of
+these component masses come out at about 80% of the empty masses of real jet transports. The table
+below compares them with published weight statements (of Stanford's course AA241, "Sample Aircraft
+Weight Statements"), as (mass from this module) / (published mass):
+
+                             DC-9-30     737-200    DC-10-10     747-100
+    Empty mass                  0.84        0.81        0.78        0.93
+    Wing                        0.77        0.74        1.02        1.19
+    Furnishings and seats       0.53        0.54        0.36        0.42
+    Hydraulics                  0.31        0.26        0.09        0.09
+    Propulsion, less engines    0.27        0.37        0.21        0.27
+    Landing gear                1.09        1.15        1.16        1.25
+    Nacelles                    1.29        1.29        0.80        0.88
+
+So, for an airplane like one that exists, scale the sum by (its published empty mass) / (its sum from
+this module). Without such an airplane, a factor of about 1.25 on the sum is a fair first guess.
+"""
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library.weights.raymer_fudge_factors import advanced_composites
 
 
-# From Raymer, Aircraft Design: A Conceptual Approach, 5th Ed.
-# Section 15.3.2: Cargo/Transport Weights
+def _has_control_surfaces(wing: asb.Wing) -> bool:
+    # Those of the last cross-section do not count, as in `Wing.control_surface_area()`.
+    return any(len(xsec.control_surfaces) > 0 for xsec in wing.xsecs[:-1])
 
 
 def mass_wing(
@@ -13,6 +36,8 @@ def mass_wing(
     design_mass_TOGW: float,
     ultimate_load_factor: float,
     use_advanced_composites: bool = False,
+    thickness_to_chord: float | None = None,
+    control_surface_area: float | None = None,
 ) -> float:
     """
     Compute the mass of the wing for a cargo/transport aircraft, according to Raymer's Aircraft
@@ -32,25 +57,41 @@ def mass_wing(
     use_advanced_composites : bool
         Whether to use advanced composites for the wing. If True, the wing mass is modified
         accordingly.
+    thickness_to_chord : float | None
+        Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
+        you can get from `wing.xsecs[0].airfoil.max_thickness()`.
+        If None, this uses the thinnest cross-section, which gives the highest mass.
+    control_surface_area : float | None
+        Total area of the control surfaces on the wing, including flaps [m^2]. If None, this is the
+        area of the wing's `ControlSurface` objects, or, if it has none, 10% of the wing area. (The
+        weight module of Stanford's SUAVE assumes this share too. The mass is proportional to this
+        area to the power of 0.1, so that its accuracy matters little.)
 
     Returns
     -------
     float
         Wing mass [kg].
     """
-    airfoil_thicknesses = [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
+    if thickness_to_chord is None:
+        thickness_to_chord = np.min(
+            [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
+        )
 
-    airfoil_t_over_c = np.min(airfoil_thicknesses)
+    if control_surface_area is None:
+        if _has_control_surfaces(wing):
+            control_surface_area = wing.control_surface_area()
+        else:
+            control_surface_area = 0.10 * wing.area("planform")
 
     return (
         0.0051
         * (design_mass_TOGW / u.lbm * ultimate_load_factor) ** 0.557
         * (wing.area("planform") / u.foot**2) ** 0.649
         * wing.aspect_ratio() ** 0.5
-        * airfoil_t_over_c**-0.4
+        * thickness_to_chord**-0.4
         * (1 + wing.taper_ratio()) ** 0.1
         * np.cosd(wing.mean_sweep_angle()) ** -1
-        * (wing.control_surface_area() / u.foot**2) ** 0.1
+        * (control_surface_area / u.foot**2) ** 0.1
         * (advanced_composites["wing"] if use_advanced_composites else 1)
     ) * u.lbm
 
@@ -71,7 +112,8 @@ def mass_hstab(
     Parameters
     ----------
     hstab : asb.Wing
-        The horizontal stabilizer object.
+        The horizontal stabilizer object. An all-moving stabilizer is 14.3% heavier. To model one,
+        give it a `ControlSurface` with `hinge_point=0`, which covers the whole chord.
     design_mass_TOGW : float
         The design take-off gross weight of the entire airplane [kg].
     ultimate_load_factor : float
@@ -99,14 +141,13 @@ def mass_hstab(
     area = hstab.area()
 
     ### Determine if the hstab is all-moving or not
-    all_moving = True
-    for xsec in hstab.xsecs:
-        for control_surface in xsec.control_surfaces:
-            if (control_surface.trailing_edge and control_surface.hinge_point > 0) or (
-                not control_surface.trailing_edge and control_surface.hinge_point < 1
-            ):
-                all_moving = False
-                break
+    control_surfaces = [cs for xsec in hstab.xsecs for cs in xsec.control_surfaces]
+    all_moving = len(control_surfaces) > 0 and all(
+        cs.hinge_point <= 0 if cs.trailing_edge else cs.hinge_point >= 1
+        for cs in control_surfaces
+    )
+    # An all-moving hstab has no separate elevator.
+    elevator_area = 0 if all_moving else hstab.control_surface_area()
 
     return (
         0.0379
@@ -119,7 +160,7 @@ def mass_hstab(
         * (aircraft_y_radius_of_gyration / u.foot) ** 0.704
         * np.cosd(hstab.mean_sweep_angle()) ** -1
         * hstab.aspect_ratio() ** 0.166
-        * (1 + hstab.control_surface_area() / area) ** 0.1
+        * (1 + elevator_area / area) ** 0.1
         * (advanced_composites["tails"] if use_advanced_composites else 1)
     ) * u.lbm
 
@@ -132,6 +173,7 @@ def mass_vstab(
     is_t_tail: bool = False,
     aircraft_z_radius_of_gyration: float | None = None,
     use_advanced_composites: bool = False,
+    thickness_to_chord: float | None = None,
 ) -> float:
     """
     Compute the mass of the vertical stabilizer for a cargo/transport aircraft, according to
@@ -156,15 +198,20 @@ def mass_vstab(
     use_advanced_composites : bool
         Whether to use advanced composites for the vstab. If True, the vstab mass is modified
         accordingly.
+    thickness_to_chord : float | None
+        Thickness-to-chord ratio of the airfoil [-]. Raymer's equation uses that of the root, which
+        you can get from `vstab.xsecs[0].airfoil.max_thickness()`.
+        If None, this uses the thinnest cross-section, which gives the highest mass.
 
     Returns
     -------
     float
         The mass of the vertical stabilizer [kg].
     """
-    airfoil_thicknesses = [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
-
-    airfoil_t_over_c = np.min(airfoil_thicknesses)
+    if thickness_to_chord is None:
+        thickness_to_chord = np.min(
+            [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
+        )
 
     if aircraft_z_radius_of_gyration is None:
         aircraft_z_radius_of_gyration = 1 * wing_to_vstab_distance
@@ -179,7 +226,7 @@ def mass_vstab(
         * (aircraft_z_radius_of_gyration / u.foot) ** 0.875
         * np.cosd(vstab.mean_sweep_angle()) ** -1
         * vstab.aspect_ratio() ** 0.35
-        * airfoil_t_over_c**-0.5
+        * thickness_to_chord**-0.5
         * (advanced_composites["tails"] if use_advanced_composites else 1)
     ) * u.lbm
 
@@ -271,6 +318,7 @@ def mass_main_landing_gear(
     n_wheels: int = 12,
     n_shock_struts: int = 4,
     use_advanced_composites: bool = False,
+    gear_load_factor: float | None = None,
 ) -> float:
     """
     Compute the mass of the main landing gear for a cargo/transport aircraft, according to
@@ -295,6 +343,10 @@ def mass_main_landing_gear(
     use_advanced_composites : bool
         Whether to use advanced composites for the landing gear. If True, the landing gear mass
         is modified accordingly.
+    gear_load_factor : float | None
+        Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
+        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
+        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
 
     Returns
     -------
@@ -304,7 +356,10 @@ def mass_main_landing_gear(
 
     K_mp = 1.126 if is_kneeling else 1
 
-    ultimate_landing_load_factor = n_gear * 1.5
+    if gear_load_factor is None:
+        gear_load_factor = n_gear
+
+    ultimate_landing_load_factor = gear_load_factor * 1.5
 
     return (
         0.0106
@@ -326,6 +381,7 @@ def mass_nose_landing_gear(
     n_gear: int = 1,
     n_wheels: int = 2,
     use_advanced_composites: bool = False,
+    gear_load_factor: float | None = None,
 ) -> float:
     """
     Compute the mass of the nose landing gear for a cargo/transport aircraft, according to
@@ -346,6 +402,10 @@ def mass_nose_landing_gear(
     use_advanced_composites : bool
         Whether to use advanced composites for the landing gear. If True, the landing gear mass
         is modified accordingly.
+    gear_load_factor : float | None
+        Limit load factor of the landing gear at touchdown [-]. Raymer's equations multiply it by
+        1.5 to get the ultimate landing load factor, and he gives typical values of about 3 for
+        light airplanes and transports. If None, this uses `n_gear`, which gives a lighter gear.
 
     Returns
     -------
@@ -354,7 +414,10 @@ def mass_nose_landing_gear(
     """
     K_np = 1.15 if is_kneeling else 1
 
-    ultimate_landing_load_factor = n_gear * 1.5
+    if gear_load_factor is None:
+        gear_load_factor = n_gear
+
+    ultimate_landing_load_factor = gear_load_factor * 1.5
 
     return (
         0.032
@@ -424,9 +487,7 @@ def mass_nacelles(
         hardness=10 / mass_per_engine,
     )
 
-    nacelle_wetted_area = (
-        nacelle_length * nacelle_height * 2 + nacelle_width * nacelle_height * 2
-    )
+    nacelle_wetted_area = 2 * nacelle_length * (nacelle_width + nacelle_height)
 
     return (
         0.6724
@@ -524,6 +585,16 @@ def mass_fuel_system(
     ) * u.lbm
 
 
+def _n_functions_performed_by_controls(airplane: asb.Airplane) -> int:
+    """
+    Count how many functions the control surfaces perform (e.g., aileron, elevator, flap, rudder).
+
+    If the airplane has no `ControlSurface` objects, assumes these four.
+    """
+    n_functions = sum(len(wing.get_control_surface_names()) for wing in airplane.wings)
+    return n_functions if n_functions > 0 else 4
+
+
 def mass_flight_controls(
     airplane: asb.Airplane,
     aircraft_Iyy: float,
@@ -533,6 +604,10 @@ def mass_flight_controls(
     Compute the added mass of the flight control surfaces (and any applicable linkages, in the
     case of mechanical controls) for a cargo/transport aircraft, according to Raymer's Aircraft
     Design: A Conceptual Approach.
+
+    If no wing of the airplane has `ControlSurface` objects, this assumes 4 functions (aileron,
+    elevator, rudder, flap; Raymer gives a typical range of 4 to 7), and that the control surfaces
+    make up 10% of the area of all wings and tails.
 
     Parameters
     ----------
@@ -549,20 +624,19 @@ def mass_flight_controls(
         The mass of the flight controls [kg].
     """
 
-    ### Compute how many functions the control surfaces are performing (e.g., aileron, elevator, flap, rudder, etc.)
-    N_functions_performed_by_controls = 0
-    for wing in airplane.wings:
-        N_functions_performed_by_controls += len(wing.get_control_surface_names())
-
     ### Compute the control surface area
-    control_surface_area = 0
-    for wing in airplane.wings:
-        control_surface_area += wing.control_surface_area()
+    if any(_has_control_surfaces(wing) for wing in airplane.wings):
+        control_surface_area = sum(
+            wing.control_surface_area() for wing in airplane.wings
+        )
+    else:
+        control_surface_area = 0.10 * sum(
+            wing.area("planform") for wing in airplane.wings
+        )
 
     return (
         145.9
-        * N_functions_performed_by_controls
-        ** 0.554  # number of functions performed by controls
+        * _n_functions_performed_by_controls(airplane) ** 0.554
         * (1 + fraction_of_mechanical_controls) ** -1
         * (control_surface_area / u.foot**2) ** 0.20
         * (aircraft_Iyy / (u.lbm * u.foot**2) * 1e-6) ** 0.07
@@ -644,6 +718,9 @@ def mass_hydraulics(
     Compute the mass of the hydraulic system for a cargo/transport aircraft, according to
     Raymer's Aircraft Design: A Conceptual Approach.
 
+    If no wing of the airplane has `ControlSurface` objects, this assumes that the controls perform
+    4 functions (aileron, elevator, rudder, flap; Raymer gives a typical range of 4 to 7).
+
     Parameters
     ----------
     airplane : asb.Airplane
@@ -658,13 +735,9 @@ def mass_hydraulics(
     float
         The mass of the hydraulic system [kg].
     """
-    N_functions_performed_by_controls = 0
-    for wing in airplane.wings:
-        N_functions_performed_by_controls += len(wing.get_control_surface_names())
-
     return (
         0.2673
-        * N_functions_performed_by_controls
+        * _n_functions_performed_by_controls(airplane)
         * (fuselage.length() / u.foot + main_wing.span() / u.foot) ** 0.937
     ) * u.lbm
 

@@ -1,3 +1,52 @@
+"""Mass models of structures, and typical densities of materials."""
+
+# Typical values, for `mass_properties()` of wings and fuselages. Real materials vary: weigh a sample.
+material_densities = {  # [kg/m^3]
+    # Foams. These come in many densities; the comments give the usual range.
+    "EPS foam": 20,  # Expanded polystyrene, 11 to 32 [1]
+    "XPS foam": 30,  # Extruded polystyrene (e.g., Styrofoam, Depron), 28 to 34 [1]
+    "EPP foam": 30,  # Expanded polypropylene, 30 to 120 [2]
+    "PVC foam": 60,  # Core of sandwich panels (Divinycell H60); also sold as H45 (48) to H250 [3]
+    "balsa": 160,  # [4], 40 to 475 [5]
+    # Laminates with epoxy, with 60% fibers by volume (50% for glass fabric) [6]. Laminates made by
+    # hand contain more resin, and are typically 10% to 20% lighter.
+    "carbon laminate": 1600,
+    "glass laminate": 1900,
+    "aramid laminate": 1400,  # E.g., Kevlar
+    # Plastics for 3D printing, for solid parts. With infill, use the printed fraction of this for the
+    # inside, and the thickness of the walls times this as the areal density of the skin.
+    "PLA": 1240,  # [7]
+    "PLA, foaming": 440,  # Fully foamed (LW-PLA), 403 to 476; it is 1210 to 1430 unfoamed [8]
+    "PETG": 1270,  # [7]
+    "ABS": 1070,  # 1060 to 1080 [9]
+    "nylon 12": 1010,  # [10]
+}
+
+# For a laminate, use its density times its thickness: 0.1 mm of glass laminate has 0.19 kg/m^2.
+material_areal_densities = {  # [kg/m^2], for one side
+    "Mylar film": 0.0154,  # About 11 micrometers thick, on human-powered aircraft [11]
+    "MonoKote film": 0.061,  # Heat-shrink covering film for model aircraft, 0.2 oz/ft^2 [12]
+}
+
+"""
+Sources:
+
+[1] Wikipedia, "Polystyrene", sections on expanded and extruded polystyrene.
+[2] JSP, "ARPRO: Static compressive properties"; the range of densities with data.
+[3] Diab, "Divinycell H technical data", 2022; nominal densities.
+[4] US Forest Service, "Wood Handbook", FPL-GTR-190, 2010, Table 5-5a; the specific gravity.
+[5] Wikipedia, "Ochroma pyramidale".
+[6] Performance Composites Ltd., "Mechanical Properties of Carbon Fibre Composite Materials".
+[7] Prusa Polymers, technical data sheets of Prusament PLA and Prusament PETG, 2022 (ISO 1183).
+[8] colorFabb, specification of LW-PLA.
+[9] Wikipedia, "Acrylonitrile butadiene styrene".
+[10] Wikipedia, "Nylon 12".
+[11] Juan Cruz's correlation for the covering in `mass_hpa_wing()`, 0.0308 kg/m^2 for both sides.
+     The thickness is for a polyester film with 1390 kg/m^3.
+[12] The value that `mass_surface_balsa_monokote_cf()` uses. No data sheet was found for it.
+"""
+
+
 def mass_hpa_wing(
     span,
     chord,

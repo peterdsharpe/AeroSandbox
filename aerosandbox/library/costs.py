@@ -456,6 +456,199 @@ def electric_aircraft_direct_operating_cost_analysis(
     return costs_per_paxmi
 
 
+def jet_transport_direct_operating_cost_analysis(
+    mass_takeoff_max: float,
+    mass_landing_max: float,
+    mass_airframe: float,
+    price_airframe: float,
+    n_engines: int,
+    thrust_static_per_engine: float,
+    price_per_engine: float,
+    n_seats: int,
+    flight_time: float,
+    fuel_mass: float,
+    flights_per_year: float,
+    fuel_price: float = 0.80,
+    international: bool = False,
+    interest_rate: float = 0.08,
+    taxi_time: float = 0.22 * u.hour,
+    cpi_relative_to_1993_dollars: float = 2.17,  # for 2024
+) -> dict[str, float]:
+    """
+    Estimate the direct operating cost of an airliner with jet engines, for one flight.
+
+    This is the "DOC+I" method, the method of the Air Transport Association with interest, cabin
+    crew, and fees added, from:
+
+        Liebeck, R. H., et al., "Advanced Subsonic Airplane Design & Economic Studies", NASA
+        CR-195443, 1995, Section II.G.
+
+    It is for airplanes with 150 to 600 seats. All inputs can be optimization variables.
+
+    Accuracy: with the source's inputs for a 150-seat airplane, this gives its total within 1%. For
+    the Boeing 737-800 of the example below, per block hour, it gives $1,120 for the cockpit crew,
+    $1,020 for maintenance, and $980 for depreciation and insurance. Airlines in the USA reported
+    $1,380, $950, and $650 (with rentals) for their large narrowbodies. They do not list interest,
+    for which this gives $640. (FAA, "Economic Values for FAA Investment and Regulatory Decisions",
+    Section 4, Table 4-7, for the year that ended in June 2023.)
+
+    Parameters
+    ----------
+    mass_takeoff_max : float
+        The maximum takeoff mass [kg].
+    mass_landing_max : float
+        The maximum landing mass [kg]. Only used for domestic landing fees.
+    mass_airframe : float
+        The manufacturer's empty mass, minus the dry mass of the engines [kg]. Not the operating
+        empty mass: that also contains the operational items, such as the crew. For the source's
+        150-seat airplane, this is 34.7 t: an operating empty mass of 42.0 t, minus 2.3 t of
+        operational items and 5.0 t of engines.
+    price_airframe : float
+        The price of the airplane without its engines, but with nacelles and thrust reversers, in
+        present-day dollars.
+    n_engines : int
+        The number of engines.
+    thrust_static_per_engine : float
+        The rated takeoff thrust of each engine, static at sea level [N].
+    price_per_engine : float
+        The price of each bare engine, in present-day dollars.
+    n_seats : int
+        The number of passenger seats.
+    flight_time : float
+        The time from takeoff to landing [s].
+    fuel_mass : float
+        The fuel burned from gate to gate [kg].
+    flights_per_year : float
+        The number of flights that each airplane makes per year. The source uses 2100 flights of
+        500 nautical miles, 625 of 3000, or 480 of 4000.
+    fuel_price : float
+        The price of fuel, in present-day dollars per kg. (1 dollar per US gallon of jet fuel is
+        0.33 dollars per kg.)
+    international : bool
+        Whether to use the source's rates for international flights: higher crew costs and landing
+        fees, and navigation fees.
+    interest_rate : float
+        The interest rate per year of the loan that pays for the airplane, over 15 years.
+    taxi_time : float
+        The time between gate and runway, at both ends together [s]. Crews are paid for the flight
+        time and this.
+    cpi_relative_to_1993_dollars : float
+        The consumer price index at the present day divided by that of mid-1993 (144.4), for the
+        costs of labor, maintenance materials, and fees.
+
+    Returns
+    -------
+    dict[str, float]
+        A dictionary of the costs of one flight, in present-day dollars, with the following keys:
+
+            * "cockpit_crew"
+            * "cabin_crew"
+            * "landing_fees"
+            * "navigation_fees"
+            * "airframe_maintenance"
+            * "engine_maintenance"
+            * "fuel"
+            * "depreciation"
+            * "interest"
+            * "insurance"
+            * "total", which is the sum of all of the above.
+
+    Examples
+    --------
+    A Boeing 737-800, on flights of 2.4 hours, at 10 block hours per day, in dollars of 2023:
+
+    >>> import aerosandbox.tools.units as u
+    >>> from aerosandbox.library.costs import jet_transport_direct_operating_cost_analysis
+    >>> block_hours = 2.4 + 0.22
+    >>> costs = jet_transport_direct_operating_cost_analysis(
+    ...     mass_takeoff_max=79016,
+    ...     mass_landing_max=66361,
+    ...     mass_airframe=34000,
+    ...     price_airframe=35e6,
+    ...     n_engines=2,
+    ...     thrust_static_per_engine=26300 * u.lbf,
+    ...     price_per_engine=8e6,
+    ...     n_seats=162,
+    ...     flight_time=2.4 * u.hour,
+    ...     fuel_mass=2400 * block_hours,
+    ...     flights_per_year=365 * 10 / block_hours,
+    ...     fuel_price=0.90,
+    ...     cpi_relative_to_1993_dollars=2.11,
+    ... )
+    >>> for name in ["cockpit_crew", "fuel", "depreciation", "interest", "insurance"]:
+    ...     print(f"{name}: ${costs[name] / block_hours:.0f} per block hour")
+    cockpit_crew: $1124 per block hour
+    fuel: $2160 per block hour
+    depreciation: $933 per block hour
+    interest: $643 per block hour
+    insurance: $49 per block hour
+    """
+    MTOW_klb = mass_takeoff_max / u.lbm / 1e3
+    MLW_klb = mass_landing_max / u.lbm / 1e3
+    airframe_weight = mass_airframe / u.lbm / 1e5
+    thrust = thrust_static_per_engine / u.lbf / 1e4
+    flight_hours = flight_time / u.hour
+    block_hours = (flight_time + taxi_time) / u.hour
+
+    ### Crew and fees, in 1993 dollars
+    costs_1993 = {}
+    if international:
+        costs_1993["cockpit_crew"] = (482 + 0.590 * MTOW_klb) * block_hours
+        costs_1993["cabin_crew"] = n_seats / 30 * 78 * block_hours
+        costs_1993["landing_fees"] = 4.25 * MTOW_klb
+        costs_1993["navigation_fees"] = 0.136 * 500 * MTOW_klb**0.5
+    else:
+        costs_1993["cockpit_crew"] = (440 + 0.532 * MTOW_klb) * block_hours
+        costs_1993["cabin_crew"] = n_seats / 35 * 60 * block_hours
+        costs_1993["landing_fees"] = 1.50 * MLW_klb
+        costs_1993["navigation_fees"] = 0
+
+    ### Maintenance, in 1993 dollars
+    labor_rate = 25 * (1 + 2.0)  # Per man-hour, with a burden of 200%
+
+    airframe_labor_hours = (
+        1.260 + 1.774 * airframe_weight - 0.1071 * airframe_weight**2
+    ) * flight_hours + (1.614 + 0.7227 * airframe_weight + 0.1024 * airframe_weight**2)
+    airframe_materials = (
+        12.39 + 29.80 * airframe_weight + 0.1806 * airframe_weight**2
+    ) * flight_hours + (15.20 + 97.33 * airframe_weight - 2.862 * airframe_weight**2)
+    costs_1993["airframe_maintenance"] = (
+        labor_rate * airframe_labor_hours + airframe_materials
+    )
+
+    engine_labor_hours = (
+        (0.645 + 0.05 * thrust) * (0.566 * flight_hours + 0.434) * n_engines
+    )
+    engine_materials = (25 + 18 * thrust) * (0.62 * flight_hours + 0.38) * n_engines
+    costs_1993["engine_maintenance"] = (
+        labor_rate * engine_labor_hours + engine_materials
+    )
+
+    costs = {k: v * cpi_relative_to_1993_dollars for k, v in costs_1993.items()}
+
+    ### Fuel
+    costs["fuel"] = fuel_mass * fuel_price
+
+    ### Ownership
+    price = price_airframe + n_engines * price_per_engine
+    price_with_spares = 1.06 * price_airframe + 1.23 * n_engines * price_per_engine
+    years = 15
+    residual_value_fraction = 0.10
+    n_payments = (
+        2 * years
+    )  # Of equal parts of the principal, so the debt falls linearly
+    interest_fraction = interest_rate / 2 * (n_payments + 1) / 2
+    flights = flights_per_year * years
+
+    costs["depreciation"] = price_with_spares * (1 - residual_value_fraction) / flights
+    costs["interest"] = price_with_spares * interest_fraction / flights
+    costs["insurance"] = 0.0035 * price / flights_per_year
+
+    costs["total"] = sum(costs.values())
+
+    return costs
+
+
 if __name__ == "__main__":
     res = electric_aircraft_direct_operating_cost_analysis(
         production_cost_per_airframe=3.0e6,
