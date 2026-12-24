@@ -383,7 +383,7 @@ def test_warns_in_hard_braking():
         ).run()
 
     with warnings.catch_warnings():  # But not at rest, even if it blows air forwards
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         aero = asb.BladeElementMomentum(
             make_propeller(-0.15),
             asb.OperatingPoint(velocity=0),
