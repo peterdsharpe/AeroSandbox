@@ -1006,3 +1006,142 @@ if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
     # pytest.main()
+
+
+def make_airplane_with_control_surfaces(
+    aileron=0, slat=0, elevator=0, rudder=0, fin_airfoil="naca0012"
+):
+    """Make an airplane with a tapered wing, a tail and a fin."""
+
+    def make_wing(xyz_les, chords, airfoil, control_surfaces, **kwargs):
+        return asb.Wing(
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=xyz_le,
+                    chord=chord,
+                    airfoil=asb.Airfoil(airfoil),
+                    control_surfaces=control_surfaces if i == 1 else [],
+                )
+                for i, (xyz_le, chord) in enumerate(zip(xyz_les, chords))
+            ],
+            **kwargs,
+        )
+
+    return asb.Airplane(
+        wings=[
+            make_wing(
+                [[0, 0, 0], [0, 2, 0.1], [0.3, 4, 0.2]],
+                [1, 1, 0.6],
+                "naca2412",
+                [
+                    asb.ControlSurface(symmetric=False, deflection=aileron),
+                    asb.ControlSurface(
+                        trailing_edge=False, hinge_point=0.15, deflection=slat
+                    ),
+                ],
+                symmetric=True,
+            ),
+            make_wing(
+                [[4, 0, 0], [4.1, 0.2, 0], [4.2, 1, 0]],
+                [0.6, 0.6, 0.4],
+                "naca0012",
+                [asb.ControlSurface(deflection=elevator)],
+                symmetric=True,
+            ),
+            make_wing(
+                [[4, 0, 0.1], [4.1, 0, 0.3], [4.3, 0, 1]],
+                [0.6, 0.6, 0.4],
+                fin_airfoil,
+                [asb.ControlSurface(deflection=rudder)],
+            ),
+        ],
+        xyz_ref=[0.3, 0, 0],
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(),
+        dict(aileron=5, slat=-5),
+        dict(elevator=-5, rudder=5),
+        dict(fin_airfoil="naca4412"),
+    ],
+)
+def test_symmetric_flow(kwargs):
+    """
+    Without sideslip and rates, `AeroBuildup` analyzes only one side of a symmetric airplane. The results must be the same
+    as those with a tiny sideslip, where it analyzes both sides.
+    """
+    airplane = make_airplane_with_control_surfaces(**kwargs)
+    beta = np.array([0, 1e-9])  # The first point is analyzed as symmetric
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=30, alpha=4, beta=beta)
+    ).run()
+    for key in ("CL", "CY", "CD", "Cl", "Cm", "Cn", "D_wave", "analysis_confidence"):
+        assert aero[key][0] == pytest.approx(aero[key][1], rel=1e-7, abs=1e-9), key
+
+    is_symmetric = kwargs in ({}, dict(elevator=-5))
+    assert (abs(aero["Cl"][0]) + abs(aero["Cn"][0]) < 1e-9) == is_symmetric
+
+
+def test_deflections_that_are_arrays():
+    """The deflections can be different at each operating point, also when computing stability derivatives."""
+
+    def run(elevator):
+        return asb.AeroBuildup(
+            make_airplane_with_control_surfaces(elevator=elevator),
+            asb.OperatingPoint(velocity=30, alpha=3),
+        ).run_with_stability_derivatives()
+
+    elevator = np.array([-5.0, 0.0, 3.0])
+    together, one_by_one = run(elevator), [run(x) for x in elevator]
+    for key in ("CL", "CD", "Cm", "CLa", "Cma", "Cmq", "Clb"):
+        assert together[key] == pytest.approx(
+            np.array([aero[key] for aero in one_by_one]), rel=1e-6, abs=1e-7
+        ), key
+
+
+@pytest.mark.parametrize(
+    "with_derivatives, max_calls, max_cases, max_nodes",
+    [(False, 3, 22, 14_000), (True, 9, 192, 42_000)],
+)
+def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
+    """
+    A benchmark of `AeroBuildup` in an optimization, that counts work instead of seconds: the calls of NeuralFoil and the
+    airfoils that these analyze per operating point, which take most of the time, and the nodes of the CasADi graph. If
+    this fails, an analysis has become slower. Is it worth it?
+    """
+    import casadi as cas
+    import neuralfoil as nf
+
+    original = nf.get_aero_from_kulfan_parameters
+    cases = []
+
+    def counted(*args, **kwargs):
+        cases.append(kwargs["alpha"].shape[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+
+    def get_n_nodes(n_points):
+        velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
+        analysis = asb.AeroBuildup(
+            make_airplane_with_control_surfaces(),
+            asb.OperatingPoint(velocity=velocity, alpha=alpha),
+        )
+        aero = (
+            analysis.run_with_stability_derivatives()
+            if with_derivatives
+            else analysis.run()
+        )
+        outputs = ["L", "D", "Cm"] + (["Cma", "Cnb", "Clp"] if with_derivatives else [])
+        return cas.Function(
+            "f", [velocity, alpha], [aero[key] for key in outputs]
+        ).n_nodes()
+
+    n_nodes = get_n_nodes(n_points=7)
+    assert len(cases) <= max_calls
+    assert sum(cases) <= max_cases * 7
+    assert n_nodes <= max_nodes
+    assert get_n_nodes(n_points=30) == n_nodes
