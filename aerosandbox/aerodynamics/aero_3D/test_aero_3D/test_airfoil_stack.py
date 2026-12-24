@@ -47,6 +47,28 @@ def test_stack_gives_the_same_results_as_each_airfoil():
             assert value[i] == pytest.approx(expected[key], rel=1e-8), key
 
 
+def test_no_boundary_layer_at_low_mach_numbers():
+    """
+    Where the Mach number is known to be low, only the forces are evaluated, which is faster. That changes the results
+    by next to nothing, and the results do not jump at the limit.
+    """
+    alpha = np.arange(-20.0, 31.0)
+    flap = asb.ControlSurface(hinge_point=0.75, deflection=20)
+
+    for airfoil in (asb.Airfoil("naca4412"), asb.Airfoil("naca0008")):
+
+        def get_aero(mach):
+            stack = _AirfoilStack([airfoil] * len(alpha))
+            return stack.get_aero_from_neuralfoil(
+                alpha=alpha, Re=1e6, mach=mach, control_surfaces=[flap]
+            )
+
+        below, above = get_aero(0.2), get_aero(0.2 + 1e-9)
+        for key in ("CL", "CD", "CM", "CD_wave"):
+            assert below[key] == pytest.approx(above[key], abs=3e-5)
+            assert np.any(below[key] != above[key])  # The limit is still at Mach 0.2
+
+
 def test_scaled_camber():
     aero = _AirfoilStack(
         [asb.Airfoil("naca2412"), asb.Airfoil("naca2412")],
