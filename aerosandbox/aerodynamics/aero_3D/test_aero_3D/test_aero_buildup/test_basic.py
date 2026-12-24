@@ -1145,3 +1145,45 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     assert sum(cases) <= max_cases * 7
     assert n_nodes <= max_nodes
     assert get_n_nodes(n_points=30) == n_nodes
+
+
+@pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])
+def test_symbolic_geometry_at_many_operating_points(airfoils):
+    """CasADi and NumPy give the same, and CasADi's gradients match finite differences."""
+    import casadi as cas
+
+    velocity = np.array([20.0, 30.0, 40.0])
+
+    def run(x):  # Chord, half span, angle of attack
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=[0, x[1] * y, 0],
+                    chord=x[0] * (1 - 0.4 * y),
+                    airfoil=asb.Airfoil(airfoil),
+                )
+                for y, airfoil in zip((0, 1), airfoils)
+            ],
+        )
+        airplane = asb.Airplane(
+            wings=[wing], xyz_ref=[0, 0, 0], s_ref=1, c_ref=1, b_ref=1
+        )
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=velocity, alpha=x[2])
+        ).run_with_stability_derivatives(beta=False, p=False, r=False)
+        return [aero[key] for key in ("L", "D", "m_b", "Cma")]
+
+    x, x0 = cas.MX.sym("x", 3), np.array([0.5, 2.0, 4.0])
+    y = cas.vertcat(*run(x))
+    f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
+    value, jacobian = [output.full() for output in f(x0)]
+    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
+
+    step = 1e-4
+    for i in range(3):
+        dx = step * np.eye(3)[i]
+        difference = (np.concatenate(run(x0 + dx)) - np.concatenate(run(x0 - dx))) / (
+            2 * step
+        )
+        assert jacobian[:, i] == pytest.approx(difference, rel=2e-4, abs=2e-3)

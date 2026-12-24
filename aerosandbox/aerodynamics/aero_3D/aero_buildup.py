@@ -1001,7 +1001,8 @@ class AeroBuildup(ExplicitAnalysis):
                 strips.zero_lift_strips[group]
             ).get_aero_from_neuralfoil(
                 alpha=np.zeros(len(group)),
-                Re=np.maximum(Re * strips.zero_lift_chord[group], 1),
+                # An index array turns a CasADi array of length 1 into a row, so this turns it back.
+                Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
                     n_points,
