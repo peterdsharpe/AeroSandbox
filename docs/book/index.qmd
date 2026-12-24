@@ -4,8 +4,8 @@ execute:
 ---
 
 ```{python}
-#| echo: false
-import _common  # book-wide matplotlib house style
+#| include: false
+import _common  # The look of the figures
 ```
 
 AeroSandbox is a Python library for designing and optimizing aircraft — and, more generally, any engineered system whose physics you can write down as code. You express your models in familiar NumPy syntax; AeroSandbox traces every calculation with automatic differentiation and hands exact gradients to [IPOPT](https://coin-or.github.io/Ipopt/), a production-grade nonlinear optimizer. The practical consequence: design problems with thousands of coupled variables — aerodynamics, structures, propulsion, and trajectories interacting all at once — routinely solve in seconds on a laptop, and you never derive a gradient by hand.
@@ -110,6 +110,7 @@ To make the result concrete, @fig-index-three-view wraps the optimized wing in a
 #| code-summary: "Code: build an asb.Airplane around the optimized wing"
 #| label: fig-index-three-view
 #| fig-cap: "Three-view of an airplane built around the optimized wing. Span and area are taken directly from the optimization result; fuselage and tail use typical proportions."
+span = sol(aspect_ratio * wing_area) ** 0.5  # [m]
 chord = sol(wing_area) / span  # mean chord [m]
 taper = 0.7  # assumed; the optimizer only chose area and aspect ratio
 wing_airfoil = asb.Airfoil("naca4412")
