@@ -111,6 +111,9 @@ class BladeElementMomentum(ImplicitAnalysis):
     >>> opti.subject_to(aero["thrust"] == 2)
     >>> sol = opti.solve()
     >>> sol(rpm), sol(aero["power"])
+
+    If you optimize the shape of the blades, give the twists bounds, such as 0 and 90 degrees.
+    Otherwise, the optimizer can get lost at twists that make no sense.
     """
 
     @ImplicitAnalysis.initialize

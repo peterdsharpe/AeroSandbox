@@ -467,7 +467,10 @@ def test_static_margin_with_the_lifting_lines():
             controls=["Elevator"],
             analysis=functools.partial(analysis, spanwise_resolution=1),
         ).static_margin
-        for analysis in (asb.NonlinearLiftingLine, asb.LiftingLine)
+        for analysis in (
+            asb.NonlinearLiftingLine,
+            functools.partial(asb.LiftingLine, model_size="medium"),
+        )
     ]
     assert static_margin == pytest.approx(expected, abs=0.02)
 

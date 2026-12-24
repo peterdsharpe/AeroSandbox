@@ -497,9 +497,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 (machs[i], np.arange(i, n_columns, n_points)) for i in range(n_points)
             ]
         else:
+            distinct_machs, indices = np.unique(machs, return_inverse=True)
             groups = [
-                (mach, np.flatnonzero(np.tile(machs == mach, len(op_points))))
-                for mach in np.unique(machs)
+                (mach, np.flatnonzero(np.tile(indices == i, len(op_points))))
+                for i, mach in enumerate(distinct_machs)
             ]
 
         solutions = []

@@ -71,6 +71,39 @@ def test_results_have_the_shape_of_the_operating_point():
         assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.VortexLatticeMethod])
+@pytest.mark.parametrize("name", ["velocity", "alpha"])
+def test_one_nan_does_not_change_the_other_points(AnalysisClass, name):
+    """
+    Flight data often have gaps. A speed of NaN used to turn off the transonic model for all points, which halved the drag
+    of this wing at Mach 0.8.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("rae2822")
+                    )
+                    for y in (0, 4)
+                ],
+            )
+        ]
+    )
+    state = {"velocity": np.array([100.0, 270.0]), "alpha": np.array([2.0, 2.0])}
+
+    def get_results():
+        aero = AnalysisClass(airplane, asb.OperatingPoint(**state)).run()
+        return np.array([aero["CL"], aero["CD"], aero["Cm"]])
+
+    expected = get_results()
+    state[name] = np.array([np.nan, state[name][1]])
+    results = get_results()
+    assert results[:, 1] == pytest.approx(expected[:, 1], rel=1e-10)
+    assert np.all(np.isnan(results[:, 0]))
+
+
 def test_stability_derivatives_of_array_operating_points():
     """
     The derivatives of an array of operating points must equal those of one point at a time, and the analysis must not

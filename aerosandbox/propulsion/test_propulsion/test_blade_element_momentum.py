@@ -469,7 +469,9 @@ def test_design_optimization():
     opti = asb.Opti()
     rpm = opti.variable(init_guess=6000, lower_bound=3000, upper_bound=9000)
     chords = opti.variable(init_guess=0.02 * np.ones(5), lower_bound=0.005)
-    twists = opti.variable(init_guess=np.degrees(np.arctan2(0.035, radii)))
+    twists = opti.variable(
+        init_guess=np.degrees(np.arctan2(0.035, radii)), lower_bound=0, upper_bound=90
+    )
     propeller = asb.Propeller(
         xsecs=[
             asb.PropellerXSec(radii[i], chords[i], twists[i], airfoil) for i in range(5)

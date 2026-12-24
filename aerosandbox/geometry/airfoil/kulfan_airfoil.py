@@ -538,7 +538,7 @@ class KulfanAirfoil(Airfoil):
         include_boundary_layer = (
             not self._only_forces
             or np.is_casadi_type(mach)
-            or np.max(mach) > _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS
+            or not np.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS  # Also for NaN
         )
 
         nf_aero = nf.get_aero_from_kulfan_parameters(

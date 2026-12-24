@@ -12,7 +12,15 @@ import casadi as cas
 import pytest
 
 airfoil = asb.Airfoil("naca0006")
-op_point = asb.OperatingPoint(velocity=20, alpha=4)
+# AVL does not know the Reynolds number. This air has a tenth of the usual viscosity, for Reynolds numbers above 5e6: below
+# 1e6, the lift slope of thin airfoils near zero lift is up to 50% higher than that of thin-airfoil theory.
+op_point = asb.OperatingPoint(
+    atmosphere=asb.UniformFluid(
+        density=1.225, dynamic_viscosity=1.8e-6, speed_of_sound=340, pressure=101325
+    ),
+    velocity=20,
+    alpha=4,
+)
 
 
 def make_wing(*xsecs, symmetric=True, airfoil=airfoil) -> asb.Wing:
@@ -234,7 +242,7 @@ def test_rate_derivatives_have_small_steps(AnalysisClass):
     "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
 )
 @pytest.mark.parametrize(
-    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.01), (asb.LiftingLine, 0.2)]
+    "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.01), (asb.LiftingLine, 0.08)]
 )
 def test_lift_due_to_pitch_rate(name, CLq, AnalysisClass, rel):
     """A pitch rate changes the lift of a wing, even if the wing turns about its quarter chord."""

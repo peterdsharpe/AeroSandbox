@@ -918,7 +918,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     analysis = asb.NonlinearLiftingLine(**kwargs)
     aero = analysis.run_with_stability_derivatives(p=False)
     expected = asb.LiftingLine(
-        model_size="large", **kwargs
+        model_size="medium", **kwargs
     ).run_with_stability_derivatives(p=False)
 
     assert "CLp" not in aero
