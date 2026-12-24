@@ -1,9 +1,12 @@
 import functools
 import warnings
 from collections.abc import Callable
-from itertools import pairwise
+from itertools import pairwise, product
 from types import SimpleNamespace
 from typing import Literal
+
+import casadi as cas
+import numpy as onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
@@ -37,11 +40,55 @@ def _norm(a: list[np.ndarray]) -> np.ndarray:
     return np.sqrt(_dot(a, a) + 1e-100)  # Its gradient is finite, even in still air
 
 
+def _are_equal(a: float | cas.MX, b: float | cas.MX) -> bool:
+    """
+    Return whether two lengths are the same. If they depend on optimization variables, this must hold
+    for any values of these.
+    """
+    differences = a - b
+    if np.is_casadi_type(differences):
+        symbols = cas.symvar(differences)
+        evaluate = cas.Function("differences", symbols, [differences])
+        random = onp.random.default_rng(0)
+        differences = [
+            float(
+                evaluate.call([random.uniform(0.5, 1.5, x.shape) for x in symbols])[0]
+            )
+            for _ in range(3)
+        ]
+    return bool(onp.all(onp.abs(differences) < 1e-6))
+
+
 def _is_on_symmetry_plane(xsec: WingXSec) -> bool:
     """Return whether the two halves of a symmetric wing meet at a cross-section."""
-    x, y, z = [xsec.xyz_le[i] for i in range(3)]
-    image = WingXSec(xyz_le=[x, -y, z], chord=xsec.chord, airfoil=xsec.airfoil)
-    return not Wing(xsecs=[xsec, image])._section_has_span(0)
+    return _are_equal(xsec.xyz_le[1], -xsec.xyz_le[1])
+
+
+def _do_wings_touch(wing_a: Wing, wing_b: Wing) -> bool:
+    """
+    Return whether two wings touch, such as a wing and its winglet, or a tail and the fin on it.
+
+    They do if both have a cross-section at the same place along the span, where their chords overlap.
+    (If the geometry depends on optimization variables: where they have the same leading or trailing
+    edge.)
+    """
+
+    def do_xsecs_touch(a, b, side):
+        (x_a, y_a, z_a), (x_b, y_b, z_b) = [
+            [xsec.xyz_le[i] for i in range(3)] for xsec in (a, b)
+        ]
+        leading_edges, trailing_edges = (x_a, x_b), (x_a + a.chord, x_b + b.chord)
+        if not (_are_equal(y_a, side * y_b) and _are_equal(z_a, z_b)):
+            return False
+        if np.is_casadi_type([*leading_edges, *trailing_edges], recursive=True):
+            return _are_equal(*leading_edges) or _are_equal(*trailing_edges)
+        return min(trailing_edges) - max(leading_edges) > 1e-6
+
+    sides = (1,) if wing_a.symmetric == wing_b.symmetric else (1, -1)
+    return any(
+        do_xsecs_touch(a, b, side)
+        for a, b, side in product(wing_a.xsecs, wing_b.xsecs, sides)
+    )
 
 
 def _compute_strip_centers(

@@ -494,6 +494,60 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
     assert alone.get_induced_velocity_at_points(points)[:, 2] == pytest.approx(0)
 
 
+@pytest.mark.parametrize(
+    "root, joint, tip",
+    [
+        [(0, 0, 0, 1.2), (2.8, 4, 0, 0.6), (3.5, 4.1, 0.8, 0.3)],  # A winglet
+        [(0, 0, 0, 2), (1, 0.8, 0, 1), (1.6, 4, 0, 0.6)],  # A glove
+    ],
+)
+def test_wings_that_touch_count_as_one_wing(root, joint, tip):
+    """
+    A wing may be drawn as one `Wing`, or as two that touch. Each of these two has a strong vortex where they
+    touch, so only the sum of their drags is accurate.
+    """
+    op_point = asb.OperatingPoint(velocity=40, alpha=5)
+
+    def run(*wings):
+        return asb.VortexLatticeMethod(
+            asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(
+                                xyz_le=[x, y, z],
+                                chord=chord,
+                                airfoil=asb.Airfoil("naca2412"),
+                            )
+                            for x, y, z, chord in xsecs
+                        ],
+                    )
+                    for xsecs in wings
+                ],
+                s_ref=8,
+                c_ref=1,
+                b_ref=8,
+            ),
+            op_point,
+            chordwise_resolution=4,
+        ).run()
+
+    one, two = run([root, joint, tip]), run([root, joint], [joint, tip])
+    assert two["CL"] == pytest.approx(one["CL"], rel=0.005)
+    assert two["CD"] == pytest.approx(one["CD"], rel=0.005)
+
+    # Here, the wings have a trailing edge in common, by two different formulas.
+    x, y, z, chord = joint
+
+    def get_drag(chord):
+        return run([root, (x, y, z, chord)], [(x + 0.3 * chord, y, z, 0.7 * chord), tip])["CD"]  # fmt: skip
+
+    opti = asb.Opti()
+    drag = get_drag(opti.parameter(value=chord))
+    assert opti.debug.value(drag) == pytest.approx(get_drag(chord), rel=1e-6)
+
+
 def test_height_above_ground_as_a_variable():
     """
     Find the height at which the ground halves the drag due to lift, relative to free flight. AVL 3.40
@@ -803,21 +857,25 @@ def _run_wing_with_step(width, x_le=0.0, chord=0.7, twist=0, airfoil="naca4412")
     ).run()
 
 
-@pytest.mark.filterwarnings("ignore:The chord or the twist")
-def test_step_in_the_chord_of_a_cambered_wing():
-    """A step that is drawn with a transition of 1 cm used to give CLs in the hundreds."""
-    aero = _run_wing_with_step(0.01)
-    assert aero["CL"] == pytest.approx(_run_wing_with_step(0)["CL"], rel=0.06)
-
-
 @pytest.mark.parametrize("airfoil", ["naca0012", "naca4412"])
-@pytest.mark.parametrize("width", [0.001, 0.003, 0.005, 0.006, 0.02])
-def test_very_short_transitions_warn(width, airfoil):
-    """With a change in twist, these give wild lift or drag."""
+@pytest.mark.parametrize("shape", [{}, dict(x_le=0.1, chord=0.8, twist=-3)])
+def test_steps_may_be_short_transitions(shape, airfoil):
+    """
+    A step in chord, and also in twist, may be drawn as a transition. A width of 1 cm used to give CLs in
+    the hundreds.
+    """
+    step = _run_wing_with_step(0, airfoil=airfoil, **shape)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for width in (0.01, 0.02):
+            aero = _run_wing_with_step(width, airfoil=airfoil, **shape)
+            assert aero["CL"] == pytest.approx(step["CL"], rel=0.01)
+            assert aero["CD"] == pytest.approx(step["CD"], rel=0.015)
+
+
+def test_very_short_transitions_warn():
     with pytest.warns(UserWarning, match="within a very short span"):
-        _run_wing_with_step(width, x_le=0.1, chord=0.8, twist=-3, airfoil=airfoil)
-    with pytest.warns(UserWarning, match="within a very short span"):
-        _run_wing_with_step(width, airfoil=airfoil)  # At the trailing edge alone
+        _run_wing_with_step(0.001)
 
 
 @pytest.mark.parametrize("subdivisions", [1, 10])

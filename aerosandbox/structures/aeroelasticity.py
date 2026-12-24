@@ -302,7 +302,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if not all(wing._section_has_span(i) for i in range(n)):
             raise ValueError(
                 "The flexible wing has two cross-sections at the same place along the span (a step). "
-                "Make the transition at least a fifth as long as the change in chord."
+                "Make the transition at least a 50th as long as the change in chord."
             )
 
         def at_elements(x, name):

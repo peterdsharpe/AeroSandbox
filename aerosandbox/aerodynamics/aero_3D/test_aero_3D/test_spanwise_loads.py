@@ -321,7 +321,6 @@ def test_measured_span_loading():
     assert loading[-1] == pytest.approx(measured[-1], rel=0.15)
 
 
-@pytest.mark.filterwarnings("ignore:The chord or the twist")
 def test_stall_margin():
     """
     A rectangular wing stalls first at its root, and a strongly tapered one far outboard. A step in

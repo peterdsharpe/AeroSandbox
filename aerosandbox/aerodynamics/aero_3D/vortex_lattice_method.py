@@ -18,11 +18,15 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _is_vectorized,
     _wide,
 )
-from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _dot, _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
+    _do_wings_touch,
+    _dot,
+    _SpanwiseLoads,
+)
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _StabilityDerivatives,
 )
-from itertools import pairwise
+from itertools import combinations, pairwise
 from typing import Any, Callable
 import warnings
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -53,9 +57,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     effect, and, with `include_profile_drag=True`, profile drag. It takes arrays of operating points,
     and can be used inside an optimization.
 
-    The part of the induced drag that a wing causes by itself comes from its wake far downstream (the
-    "Trefftz plane"), which is more accurate than the forces on the wing. All other loads, and the
-    influence of the wings on each other, come from the forces.
+    The loads come from the forces on the vortices, with one exception: the total of the induced drag
+    that a wing causes by itself comes from its wake far downstream (the "Trefftz plane"), which is more
+    accurate. Wings that touch, such as a wing and its winglet, count as one wing here.
 
     It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
     wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
@@ -296,30 +300,26 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         if self.verbose:
             print("Meshing...")
 
-        ##### Check for steps in chord or twist that are drawn as a very short section
-        # There, vortices come much closer to collocation points than the size of the panels. For steps
-        # within these limits, lift and drag agree with those of AVL, which has no trouble with steps,
-        # within about 5%.
+        ##### Check for steps that are drawn as a very short section
+        # There, vortices come much closer to collocation points than the size of the panels. In a survey
+        # of random wings, the results were wrong from a ratio of about 100 on.
         for wing in self.airplane.wings:
             for i, (a, b) in enumerate(pairwise(wing.xsecs)):
                 shape = [
                     np.linalg.norm(b.xyz_le[1:] - a.xyz_le[1:]),
                     b.xyz_le[0] - a.xyz_le[0],
                     b.xyz_le[0] + b.chord - a.xyz_le[0] - a.chord,
-                    b.chord * np.sind(b.twist) - a.chord * np.sind(a.twist),
                 ]
                 if np.is_casadi_type(shape, recursive=True):
                     continue
-                span, shift_of_LE, shift_of_TE, change_by_twist = np.abs(shape)
+                span, shift_of_LE, shift_of_TE = np.abs(shape)
                 if wing._section_has_span(i) and (
-                    max(shift_of_LE, shift_of_TE) > 5 * span
-                    or change_by_twist > 0.3 * span
+                    max(shift_of_LE, shift_of_TE) > 50 * span
                 ):
                     warnings.warn(
-                        f"The chord or the twist of the wing '{wing.name}' changes within a very short span, so the\n"
-                        "results may be badly wrong, most of all the drag. If this is a step in the chord, put its two\n"
-                        "cross-sections at the same place along the span. If the twist changes, too, make the\n"
-                        "transition longer.",
+                        f"The leading or the trailing edge of the wing '{wing.name}' has a step within a very short span, "
+                        "so the\nresults may be badly wrong. Put the two cross-sections at the same place along the "
+                        "span instead.",
                         stacklevel=3,
                     )
 
@@ -483,7 +483,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.vortex_bound_leg = vortex_bound_leg
         self.collocation_points = collocation_points
         self._left_wake_vertices, self._right_wake_vertices = get_points(1)
-        self._is_on_same_wing = tall(wing_indices) == wide(wing_indices)
+
+        # Whether two panels belong to the same wing, or to wings that touch
+        wings = self.airplane.wings
+        is_connected = np.eye(len(wings))
+        for i, j in combinations(range(len(wings)), 2):
+            is_connected[i, j] = is_connected[j, i] = _do_wings_touch(
+                wings[i], wings[j]
+            )
+        self._is_connected = is_connected[wing_indices, :][:, wing_indices]
 
         ### Check that the wings are on the right side of the ground or the water surface
         def is_any_above(z1, z2):
@@ -585,14 +593,14 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             strengths = np.linalg.solve(AIC, -freestream_influences[:, columns])
 
             # Calculate the induced velocity at the center of each bound leg, and the part of it that
-            # the same wing induces
+            # the same wing (or one that touches it) induces
             influences = self._compute_influences(self.vortex_centers, mach)
             solutions.append(
                 [
                     strengths,
                     *[influence @ strengths for influence in influences],
                     *[
-                        (influence * self._is_on_same_wing) @ strengths
+                        (influence * self._is_connected) @ strengths
                         for influence in influences
                     ],
                 ]
@@ -615,8 +623,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             print("Calculating forces on each panel...")
 
         wake_drag_influences = self._compute_wake_drag_influences()
-        is_on_same_wing = 1.0 * self._is_on_same_wing
-        shares_of_area = tall(self.areas) / (is_on_same_wing @ tall(self.areas))
+        areas = tall(self.areas)
+        areas_of_wings = self._is_connected @ areas
 
         solutions = []
         stop = 0
@@ -636,7 +644,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
             # The drag that each wing causes by itself is more accurate in its wake far downstream. But
             # this only holds for its sum: on a swept wing, the drag acts closer to the root than the
-            # wake suggests. So spread the difference between the two sums evenly over the wing.
+            # wake suggests. So spread the difference between the two sums evenly over the wing. (Where
+            # wings touch, each has a strong vortex, and only the sum of their drags is accurate.)
             wake_drag = np.multiply(strengths, wake_drag_influences @ strengths)
             near_field_drag_vectors = _cross(
                 [x[:, start:stop] for x in own_induced_velocities],
@@ -652,8 +661,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 strengths, _dot(near_field_drag_vectors, drag_direction)
             )
             drag_change = np.multiply(
-                shares_of_area @ _wide(op_point.atmosphere.density(), op_point),
-                is_on_same_wing @ (wake_drag - near_field_drag),
+                areas @ _wide(op_point.atmosphere.density(), op_point),
+                self._is_connected
+                @ np.multiply(wake_drag - near_field_drag, 1 / areas_of_wings),
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
             arms = np.add(self.vortex_centers, -wide(np.array(self.xyz_ref)))
@@ -685,8 +695,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         Compute the drag that the panels of a wing cause each other, from the wake far downstream.
 
         This is the matrix A of `_compute_wake_drag_influences()` in `horseshoe_loads.py`, but for the N
-        panels instead of the strips. Panels of different wings do not count here. The image of the
-        wing on the other side of the ground or the water surface does.
+        panels instead of the strips. Panels of other wings do not count here, unless the wings touch.
+        The image of the wing on the other side of the ground or the water surface does.
         """
         n = self.chordwise_resolution
         left_vertices = self._left_wake_vertices[::n, :]
@@ -729,7 +739,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         # The circulation of a strip is the sum of those of its panels
         is_in_strip = np.kron(np.eye(left_vertices.shape[0]), np.ones((1, n)))
-        return (is_in_strip.T @ influences @ is_in_strip) * self._is_on_same_wing
+        return (is_in_strip.T @ influences @ is_in_strip) * self._is_connected
 
     def _compute_influences(
         self,
