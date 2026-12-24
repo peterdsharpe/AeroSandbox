@@ -331,7 +331,7 @@ expression = np.where(v > 2, v, 0.0)
 print(type(expression))
 ```
 
-Same function, same call signature — a NumPy `ndarray` in the first case, a symbolic CasADi `MX` node in the second. Every AeroSandbox physics model is built out of functions like this, which is why the same drag model can be evaluated on a plain float for a quick check *and* optimized through with exact gradients.
+Same function, same call signature — a NumPy `ndarray` in the first case, a symbolic CasADi `MX` node in the second. Nearly every AeroSandbox physics model is built out of functions like this, which is why the same drag model can be evaluated on a plain float for a quick check *and* optimized through with exact gradients.
 
 `aerosandbox.numpy` also adds functions stock NumPy doesn't have, purpose-built for optimization. A favorite is `np.softmax` — a smooth, differentiable stand-in for `max()`. It's worth a picture: the hard maximum has a kink where the two arguments cross, and gradient-based optimizers handle kinks badly. `softmax` rounds the kink off, with a `softness` parameter (in the same units as the inputs) setting how much discrepancy between the inputs is "physically significant":
 

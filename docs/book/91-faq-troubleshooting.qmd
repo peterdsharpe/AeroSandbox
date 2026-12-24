@@ -123,7 +123,7 @@ for name, sol in [("no scale info", sol_unscaled), ("with scale=", sol_scaled)]:
 
 Same physics, same budget: the version without scale information runs out of budget, while the scaled one converges in `{python} f"{sol_scaled.stats()['iter_count']}"` iterations. On this toy, IPOPT would eventually recover if given more iterations; on a thousand-variable aircraft model it often will not. The full theory and a real-world example, a rocket trajectory, are in @sec-robust-scaling.
 
-Variables with `log_transform=True` have a scale too. By default it is the initial guess, so that the solver sees plain $\ln x$. If a problem with such variables does not converge, try `scale=1` for them. Neither choice is better for every problem.
+Variables with `log_transform=True` have a scale too. By default it is the initial guess, so that the solver sees plain $\ln x$. If a problem with such variables does not converge, try `scale=1` for those whose values are roughly between 1 and 1000. Outside of that range it does harm, as @sec-robust-nans explains.
 
 ## The `opti.debug` workflow {#sec-faq-debug}
 

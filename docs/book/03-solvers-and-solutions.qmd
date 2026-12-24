@@ -337,7 +337,7 @@ You will see this machinery earn its keep on a full aircraft sizing problem in [
 
 ### Reaching into the AD engine directly
 
-Every AeroSandbox model is built on CasADi's automatic differentiation, and you can use it yourself to construct *derivatives of your own functions* and use them anywhere — including inside constraints. The classic use case is a stability requirement like $\partial C_m / \partial \alpha < 0$, a constraint on a derivative of your model. (For a whole airplane, `AeroBuildup.run_with_stability_derivatives()` gives you this one ready-made; see @sec-example-static-margin.) The pattern: differentiate through a dummy symbol, wrap the result in a `cas.Function`, and apply it to your optimization variables.
+AeroSandbox's models rely on CasADi's automatic differentiation, and you can use it yourself to construct *derivatives of your own functions* and use them anywhere — including inside constraints. The classic use case is a stability requirement like $\partial C_m / \partial \alpha < 0$, a constraint on a derivative of your model. (For a whole airplane, `AeroBuildup.run_with_stability_derivatives()` gives you this one ready-made; see @sec-example-static-margin.) The pattern: differentiate through a dummy symbol, wrap the result in a `cas.Function`, and apply it to your optimization variables.
 
 A minimal example — find $x$ such that $\mathrm{d}(x^4)/\mathrm{d}x = 1$ (analytically, $x = (1/4)^{1/3}$):
 
