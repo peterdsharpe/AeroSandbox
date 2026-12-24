@@ -292,13 +292,18 @@ Batteries, engines and booms hang on the wing at one point, and `bending_point_f
 
 ```{python}
 opti, beam, spar_mass = make_spar_problem(bending_point_forces={6.0: -n_ult * 5 * 9.81})
-opti.subject_to(beam.stress_axial <= crippling_allowable_stress(beam))
+allowable = crippling_allowable_stress(beam)
+opti.subject_to([  # Both signs: a heavy pod can bend the spar down
+    beam.stress_axial / stress_allowable >= -1,
+    beam.stress_axial / allowable <= 1,
+    beam.stress_axial / allowable >= -1,
+])
 sol = opti.solve(verbose=False)
 mass_pods = sol(spar_mass)
 print(f"Spar mass with pods on the wing: {mass_pods:.2f} kg")
 ```
 
-The spar gets `{python} f"{(1 - mass_pods / mass_b) * 100:.0f}"`% lighter. This *load relief* is why airliners carry their fuel and engines in and on their wings. (Check the landing, too: on the ground, the pods bend an unlifted wing down.)
+The spar gets `{python} f"{(1 - mass_pods / mass_b) * 100:.0f}"`% lighter. This *load relief* is one reason why airliners carry their fuel and engines in and on their wings. (Check the landing, too: on the ground, the pods bend an unlifted wing down.)
 
 ### The price of stiffness {#sec-structures-spar-stiffness}
 
@@ -399,7 +404,7 @@ ax.set_title("Same mass, different shape: capacity of a fixed-area tube strut")
 plt.show()
 ```
 
-@fig-structures-buckling-envelope is the payoff. At small radius the strut is skinny and column buckling governs — capacity grows as $r^2$ as the tube fattens, *at zero mass cost*. Past a radius of about `{python} f"{r[np.argmin(np.abs(P_euler - P_material))] * 1e3:.0f}"` mm, material strength takes over and the capacity plateaus at `{python} f"{P_material[0] / 1e3:.0f}"` kN. Fatten past a radius of `{python} f"{r[np.argmin(np.abs(P_crippling - P_material))] * 1e3:.0f}"` mm — where the wall is down to `{python} f"{A / (2 * np.pi * r[np.argmin(np.abs(P_crippling - P_material))]) * 1e3:.2f}"` mm — and the wall becomes so thin that crippling caps the capacity, which now *falls* as $1/r^2$. The design sweet spot is the plateau — and this is why aircraft compression members are fat, thin-walled tubes rather than solid rods, but only up to a point.
+@fig-structures-buckling-envelope is the payoff. At small radius the strut is skinny and column buckling governs — capacity grows as $r^2$ as the tube fattens, *at zero mass cost*. Past a radius of about `{python} f"{r[np.argmin(np.abs(P_euler - P_material))] * 1e3:.0f}"` mm, material strength takes over and the capacity plateaus at `{python} f"{P_material[0] / 1e3:.0f}"` kN. Fatten past a radius of `{python} f"{r[np.argmin(np.abs(P_crippling - P_material))] * 1e3:.0f}"` mm — where the wall is down to `{python} f"{A / (2 * np.pi * r[np.argmin(np.abs(P_crippling - P_material))]) * 1e3:.2f}"` mm — and the wall becomes so thin that crippling caps the capacity, which now *falls* as $1/r^2$. (Beyond a radius of about 40 mm, $r/t$ exceeds 170 and even this curve is too optimistic: at 60 mm, the bound from @sec-structures-spar-crippling is about a quarter lower.) The design sweet spot is the plateau — and this is why aircraft compression members are fat, thin-walled tubes rather than solid rods, but only up to a point.
 
 Note the last line of the compute cell: taking the governing mode with a raw `min()` would create a non-differentiable kink; `np.softmin()` gives a smooth version that optimizers can traverse (with `hardness` tuned so the blending error is negligible — see @sec-robust-smoothing). Here we're only plotting, but inside an `Opti` problem the better pattern is usually to constrain each mode separately, as we did with crippling in @sec-structures-spar-crippling — separate constraints also tell you *which* mode is active via the duals (@sec-solvers-duals).
 
@@ -484,11 +489,11 @@ for name, index in sol(failure_indices).items():
     print(f"  Highest {name} index: {np.max(index):.2f}")
 ```
 
-Compare the modulus with the 228 GPa that we have used so far, a common figure for dry carbon fibers. Resin and the ±45° plies more than halve it, and around the tube, where stiffness resists wrinkling, the laminate is softer still. Both matter, because the indices show what governs: not strength, but buckling, along with the deflection limit. So before you trust any spar mass, ask which stiffness it assumes. `CantileverBeam` holds for small deflections, up to about 10% of the length; for wings that bend more, or whose loads change as they twist, use `asb.AeroelasticAnalysis` (@sec-aerostructural-wing-library).
+Compare the modulus with the 228 GPa that we have used so far, a common figure for dry carbon fibers. Resin and the ±45° plies more than halve it, and around the tube, where stiffness resists wrinkling, the laminate is softer still. Both matter, because the indices show what governs: not strength, but buckling, along with the deflection limit. So before you trust any spar mass, ask which stiffness it assumes. And because weight relieves the lift here, a longer spar can come out with extra material near its tip as ballast: add a second load case without lift, such as a hard landing, before you trust such a result. `CantileverBeam` holds for small deflections, up to about 10% of the length; for wings that bend more, or whose loads change as they twist, use `asb.AeroelasticAnalysis` (@sec-aerostructural-wing-library).
 
 ### Where the load factor comes from {#sec-structures-load-factor}
 
-Every number in this chapter scales with the ultimate load factor, which we took from *Daedalus*. For a light airplane, the certification rules prescribe it: the highest load factor from maneuvers, which depends on the category and the design weight, or from gusts, which throw a *light* airplane about more. `flight_envelope()` computes both, after 14 CFR Part 23 (2017):
+Every number in this chapter scales with the ultimate load factor, which we took from *Daedalus*. For a light airplane, the classic source is 14 CFR Part 23 in its 2017 edition, the last one that prescribes numbers: the highest load factor from maneuvers, which depends on the category and the design weight, or from gusts, which throw a *light* airplane about more. `flight_envelope()` computes both:
 
 ```{python}
 #| label: fig-structures-flight-envelope
