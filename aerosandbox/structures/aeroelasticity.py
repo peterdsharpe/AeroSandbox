@@ -570,7 +570,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         AIC = sum(
             influence * normal
             for influence, normal in zip(
-                vlm._compute_influences(vlm.collocation_points, self.op_point, mach),
+                vlm._compute_influences(vlm.collocation_points, mach),
                 _components(vlm.normal_directions),
             )
         )

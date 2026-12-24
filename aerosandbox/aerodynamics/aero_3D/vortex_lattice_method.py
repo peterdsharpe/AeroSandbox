@@ -334,12 +334,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     spacing_function=self.spanwise_spacing_function,
                 )
 
-            self._add_strips(i, wing)
-
             # The edges of the strips, without camber
             points, faces = wing.mesh_thin_surface(
                 method="quad", chordwise_resolution=1, add_camber=False
             )
+            self._add_strips(i, wing)
             leading_edge_vertices["left"].append(points[faces[:, 0], :])
             trailing_edge_vertices["left"].append(points[faces[:, 1], :])
             trailing_edge_vertices["right"].append(points[faces[:, 2], :])
@@ -605,8 +604,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             print("Calculating forces on each panel...")
 
         wake_drag_influences = self._compute_wake_drag_influences()
-        shares_of_area = self._is_on_same_wing * tall(self.areas)
-        shares_of_area = shares_of_area / wide(np.sum(shares_of_area, axis=0))
+        is_on_same_wing = 1.0 * self._is_on_same_wing
+        shares_of_area = tall(self.areas) / (is_on_same_wing @ tall(self.areas))
 
         solutions = []
         stop = 0
@@ -642,8 +641,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 strengths, _dot(near_field_drag_vectors, drag_direction)
             )
             drag_change = np.multiply(
-                _wide(op_point.atmosphere.density(), op_point),
-                shares_of_area @ (wake_drag - near_field_drag),
+                shares_of_area @ _wide(op_point.atmosphere.density(), op_point),
+                is_on_same_wing @ (wake_drag - near_field_drag),
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
             arms = np.add(self.vortex_centers, -wide(np.array(self.xyz_ref)))

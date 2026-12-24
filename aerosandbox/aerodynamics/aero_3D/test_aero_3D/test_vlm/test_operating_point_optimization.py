@@ -1,4 +1,5 @@
 import aerosandbox as asb
+import aerosandbox.numpy as np
 import pytest
 
 airplane = asb.Airplane(
@@ -44,7 +45,10 @@ def test_vlm_optimization_operating_point():
         # callback=lambda _: print(f"alpha = {opti.debug.value(alpha)}")
     )
     print(sol(alpha), sol(LD))
-    assert sol(alpha) == pytest.approx(5.85, abs=0.1)
+    # The aspect ratio is 1, so in theory, the induced drag is CL ** 2 / pi. L/D is highest where it is
+    # equal to CD0.
+    assert sol(LD) == pytest.approx(0.5 * (np.pi / 0.01) ** 0.5, rel=0.01)
+    assert sol(alpha) == pytest.approx(6.9, abs=0.1)
 
 
 if __name__ == "__main__":

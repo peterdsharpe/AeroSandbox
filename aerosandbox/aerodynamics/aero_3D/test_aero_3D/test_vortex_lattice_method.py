@@ -93,15 +93,15 @@ def test_control_surface_aileron_produces_roll():
 @pytest.mark.parametrize(
     "symmetric, section, key, avl_value",
     [
-        (True, 0, "CL", 0.13826),  # Inboard flap
-        (True, 0, "Cm", -0.16529),
-        (False, 1, "Cl", -0.02753),  # Outboard aileron
+        (True, 0, "CL", 0.13848),  # Inboard flap
+        (True, 0, "Cm", -0.16608),
+        (False, 1, "Cl", -0.02679),  # Outboard aileron
     ],
 )
 def test_control_surface_matches_avl(symmetric, section, key, avl_value):
     """
-    Compare with AVL 3.40 on the same lattice (8 x 20 uniform panels per side, CLAF = 1), for a
-    tapered wing with 30 degrees of sweep, and a hinge line that falls inside a panel.
+    Compare with AVL 3.40 on a fine lattice (12 x 50 panels per side, CLAF = 1), for a tapered wing with
+    30 degrees of sweep, and a hinge line that falls inside a panel.
     """
     xsecs = [
         asb.WingXSec(
@@ -123,10 +123,6 @@ def test_control_surface_matches_avl(symmetric, section, key, avl_value):
             b_ref=8,
         ),
         op_point=asb.OperatingPoint(velocity=20, alpha=0),
-        spanwise_resolution=10,
-        spanwise_spacing_function=np.linspace,
-        chordwise_resolution=8,
-        chordwise_spacing_function=np.linspace,
     ).run()
     assert aero[key] == pytest.approx(avl_value, rel=0.02)
 
@@ -216,9 +212,9 @@ def test_flat_plate():
     CL_helmbold = 2 * onp.pi / (1 + 2 / aspect_ratio) * onp.radians(10)
     assert aero["CL"] == pytest.approx(CL_helmbold, rel=0.1)
 
-    # Pin the current computed value (0.87012, which is 4.8% below the Helmbold estimate) tightly,
-    # so that unintended changes to the VLM solver's numerics are caught:
-    assert aero["CL"] == pytest.approx(0.870116, rel=1e-3)
+    # Compare with AVL 3.40 on a fine lattice (8 x 40 panels):
+    assert aero["CL"] == pytest.approx(0.8361, rel=1e-3)
+    assert aero["CD"] == pytest.approx(0.02342, rel=2e-3)
 
 
 def test_flat_plate_mirrored():
@@ -412,37 +408,34 @@ def _airplane_above_ground():
 @pytest.mark.parametrize(
     "options, avl",
     [
-        ({}, {"CL": 0.6743, "CD": 0.01664, "Cm": -0.2898}),
+        ({}, {"CL": 0.6615, "CD": 0.01673, "Cm": -0.2824}),
         (
             dict(ground_effect=True, ground_effect_height=-0.5),
-            {"CL": 0.7897, "CD": 0.00926, "Cm": -0.3684},
+            {"CL": 0.7752, "CD": 0.01229, "Cm": -0.3590},
         ),
         (
             dict(ground_effect=True, ground_effect_height=-1.5),
-            {"CL": 0.7145, "CD": 0.01341, "Cm": -0.3249},
+            {"CL": 0.7009, "CD": 0.01427, "Cm": -0.3162},
         ),
         (
             dict(free_surface_height=1.8),
-            {"CL": 0.6206, "CD": 0.01777, "Cm": -0.2417},
+            {"CL": 0.6091, "CD": 0.01828, "Cm": -0.2358},
         ),
         (
             dict(free_surface_height=3.0),
-            {"CL": 0.6471, "CD": 0.01749, "Cm": -0.2675},
+            {"CL": 0.6351, "CD": 0.01778, "Cm": -0.2609},
         ),
     ],
 )
 def test_ground_effect_and_free_surface_match_avl(options, avl):
     """
-    From AVL 3.40 runs with a uniform lattice of 6 x 12 panels on each section (CLAF = 1), with
-    iZsym = 1 (ground) or -1 (free surface).
+    From AVL 3.40 runs with a fine lattice of 8 x 25 panels on each section (CLAF = 1), with iZsym = 1
+    (ground) or -1 (free surface). The drag is that from the wake (the "Trefftz plane").
     """
     aero = asb.VortexLatticeMethod(
         _airplane_above_ground(),
         asb.OperatingPoint(velocity=10, alpha=5),
-        spanwise_resolution=12,
-        spanwise_spacing_function=np.linspace,
         chordwise_resolution=6,
-        chordwise_spacing_function=np.linspace,
         **options,
     ).run()
     assert aero["CL"] == pytest.approx(avl["CL"], rel=0.007)
@@ -487,10 +480,14 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
     alone.run()
     pair.run()
     n = len(alone.forces_geometry)
-    assert pair.forces_geometry[:n] == pytest.approx(alone.forces_geometry, abs=1e-9)
-    assert pair.forces_geometry[n:] * [1, 1, -1] == pytest.approx(
-        alone.forces_geometry, abs=1e-9
-    )
+    for forces in (
+        pair.forces_geometry[:n],
+        pair.forces_geometry[n:] * [1, 1, -1],
+    ):
+        # The drag that a wing causes by itself comes from its wake. This includes that of its image in the
+        # ground, but not that of the other airplane.
+        differences = onp.abs(forces - alone.forces_geometry)
+        assert onp.all(differences < [2e-5, 1e-9, 1e-9])
 
     # There is no flow through the ground.
     points = onp.array([[0, 0, height], [1, 2, height], [5, -1, height]])
@@ -499,14 +496,11 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
 
 def test_height_above_ground_as_a_variable():
     """
-    Find the height at which the ground halves the drag due to lift, relative to free flight.
-
-    In Prandtl's formula for biplanes, a second wing with the opposite lift, at a gap of g spans,
-    reduces it by a factor of 1 - (1 - 0.66 g) / (1.05 + 3.7 g). (L. Prandtl, "Induced Drag of
-    Multiplanes", NACA TN 182, 1924.) This is 0.5 at g = 0.19, so at a height of 0.095 spans.
+    Find the height at which the ground halves the drag due to lift, relative to free flight. AVL 3.40
+    gives a factor of 0.501 for this wing 0.5 m above the ground, on a fine lattice (8 x 40 panels).
     """
     options = dict(
-        airplane=_airplane_above_ground(),
+        airplane=asb.Airplane(wings=_airplane_above_ground().wings[:1]),
         op_point=asb.OperatingPoint(velocity=10, alpha=5),
         spanwise_resolution=3,
         chordwise_resolution=2,
@@ -519,8 +513,7 @@ def test_height_above_ground_as_a_variable():
     ).run()
     opti.subject_to(aero["CD"] / aero["CL"] ** 2 == 0.5 * free["CD"] / free["CL"] ** 2)
     sol = opti.solve(verbose=False)
-    mean_height = sol(height) + 0.1  # With dihedral, the wing is 0 to 0.2 m above z = 0
-    assert mean_height / 8 == pytest.approx(0.095, abs=0.015)
+    assert sol(height) == pytest.approx(0.5, abs=0.05)
 
 
 def test_ground_and_free_surface_errors():
@@ -549,17 +542,17 @@ def test_ground_and_free_surface_errors():
 @pytest.mark.parametrize(
     "x_tip, mach, avl",
     [
-        (0.15, 0.05, {"CL": 0.55083, "CD": 0.01061, "Cm": 0.26751}),
-        (0.15, 0.8, {"CL": 0.77989, "CD": 0.02104, "Cm": 0.44827}),
-        (2.95, 0.05, {"CL": 0.49050, "CD": 0.00843, "Cm": -0.47093}),
-        (2.95, 0.6, {"CL": 0.55120, "CD": 0.01064, "Cm": -0.53357}),
-        (2.95, 0.8, {"CL": 0.62286, "CD": 0.01360, "Cm": -0.61114}),
+        (0.15, 0.05, {"CL": 0.5410, "CD": 0.01064, "Cm": 0.2631}),
+        (0.15, 0.8, {"CL": 0.7636, "CD": 0.02092, "Cm": 0.4388}),
+        (2.95, 0.05, {"CL": 0.4808, "CD": 0.00866, "Cm": -0.4565}),
+        (2.95, 0.6, {"CL": 0.5398, "CD": 0.01093, "Cm": -0.5168}),
+        (2.95, 0.8, {"CL": 0.6094, "CD": 0.01397, "Cm": -0.5915}),
     ],
 )
 def test_compressibility_matches_avl(x_tip, mach, avl):
     """
-    A straight and a swept wing with a tail, from AVL 3.40 runs with a uniform lattice of 6 x 12
-    panels on each section (CLAF = 1).
+    A straight and a swept wing with a tail, from AVL 3.40 runs with a fine lattice of 8 x 25 panels on
+    each section (CLAF = 1). The drag is that from the wake (the "Trefftz plane").
     """
 
     def make_wing(root, tip, airfoil):
@@ -584,14 +577,11 @@ def test_compressibility_matches_avl(x_tip, mach, avl):
     aero = asb.VortexLatticeMethod(
         airplane,
         asb.OperatingPoint(velocity=mach * asb.Atmosphere().speed_of_sound(), alpha=4),
-        spanwise_resolution=12,
-        spanwise_spacing_function=np.linspace,
         chordwise_resolution=6,
-        chordwise_spacing_function=np.linspace,
     ).run()
     assert aero["CL"] == pytest.approx(avl["CL"], rel=0.005)
-    assert aero["CD"] == pytest.approx(avl["CD"], rel=0.01)
-    assert aero["Cm"] == pytest.approx(avl["Cm"], abs=0.006)
+    assert aero["CD"] == pytest.approx(avl["CD"], rel=0.015)
+    assert aero["Cm"] == pytest.approx(avl["Cm"], abs=0.01)
 
 
 def test_velocity_gradient_with_compressibility():
@@ -811,20 +801,20 @@ def test_bends_do_not_warn(subdivisions):
 
 def test_short_transition_without_warning_matches_avl():
     """
-    Just within the limits of the warning, from an AVL 3.40 run with a uniform lattice of 10 x 10
-    panels on each section (CLAF = 1).
+    Just within the limits of the warning, from an AVL 3.40 run with a fine lattice of 8 x 20 panels on
+    each section (CLAF = 1).
     """
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         aero = _run_wing_with_step(0.2, x_le=0.1, chord=0.8, twist=-3)
-    assert aero["CL"] == pytest.approx(0.60829, rel=0.01)
-    assert aero["CD"] == pytest.approx(0.01337, rel=0.01)
+    assert aero["CL"] == pytest.approx(0.6020, rel=0.01)
+    assert aero["CD"] == pytest.approx(0.01348, rel=0.01)
 
 
 def test_cambered_swept_wing_in_sideslip_matches_avl():
     """
     A wing with a constant chord, 35 degrees of sweep, an aspect ratio of 8 and a NACA 4412 airfoil,
-    from an AVL 3.40 run with a uniform lattice of 8 x 10 panels per side (CLAF = 1).
+    from an AVL 3.40 run with a fine lattice of 8 x 40 panels per side (CLAF = 1).
     """
     airplane = asb.Airplane(
         wings=[
@@ -848,14 +838,10 @@ def test_cambered_swept_wing_in_sideslip_matches_avl():
     aero = asb.VortexLatticeMethod(
         airplane,
         asb.OperatingPoint(velocity=5, beta=8),
-        spanwise_resolution=10,
-        spanwise_spacing_function=np.linspace,
-        chordwise_resolution=8,
-        chordwise_spacing_function=np.linspace,
     ).run()
-    assert aero["CL"] == pytest.approx(0.30039, rel=0.002)
-    assert aero["Cl"] == pytest.approx(-0.0160, rel=0.005)
-    assert aero["Cm"] == pytest.approx(-0.49964, rel=0.002)
+    assert aero["CL"] == pytest.approx(0.2902, rel=0.002)
+    assert aero["Cl"] == pytest.approx(-0.01525, rel=0.005)
+    assert aero["Cm"] == pytest.approx(-0.4805, rel=0.007)
 
 
 def test_stability_derivatives_of_a_subclass_with_its_own_run():

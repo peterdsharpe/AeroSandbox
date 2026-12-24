@@ -2,8 +2,9 @@
 Compares the vortex-lattice and lifting-line analyses with AVL 3.40.
 
 The AVL results are stored here, so these tests don't need AVL. They come from `asb.AVL` on the
-airplanes below, with a uniform lattice of 6 x 10 panels on each section of a wing, AVL's thickness
-correction turned off (`cl_alpha_factor=1`), and all surfaces in one component (`component=1`).
+airplanes below, with a fine lattice (cosine spacing, 8 panels along the chord, and 40 along the
+semispan of a wing), AVL's thickness correction turned off (`cl_alpha_factor=1`), and all surfaces in one
+component (`component=1`). The analyses here have far fewer strips.
 """
 
 import aerosandbox as asb
@@ -62,24 +63,16 @@ def make_airplane(name: str) -> asb.Airplane:
 
 
 def make_analysis(AnalysisClass, airplane, op_point=op_point):
-    """Set up an analysis, with the lattice of the AVL results if it is the VLM."""
-    options = {"spanwise_resolution": 8}
-    if AnalysisClass is asb.VortexLatticeMethod:
-        options = {
-            "spanwise_resolution": 10,
-            "spanwise_spacing_function": np.linspace,
-            "chordwise_resolution": 6,
-            "chordwise_spacing_function": np.linspace,
-        }
-    return AnalysisClass(airplane=airplane, op_point=op_point, **options)
+    """Set up an analysis with 8 strips per wing section."""
+    return AnalysisClass(airplane=airplane, op_point=op_point, spanwise_resolution=8)
 
 
 @pytest.mark.parametrize(
     "name, avl",
     [
-        ("conventional", {"Clp": -0.5881, "Cmq": -35.41, "Cnr": -0.1170}),
-        ("flying wing", {"Clp": -0.5092, "Cmq": -5.047, "Cnr": -0.0010}),
-        ("T-tail", {"Clp": -0.5416, "Cmq": -42.52, "Cnr": -0.1237}),
+        ("conventional", {"Clp": -0.5496, "Cmq": -34.38, "Cnr": -0.1149}),
+        ("flying wing", {"Clp": -0.4785, "Cmq": -4.725, "Cnr": 0.0000}),
+        ("T-tail", {"Clp": -0.5111, "Cmq": -41.15, "Cnr": -0.1204}),
     ],
 )
 @pytest.mark.parametrize(
@@ -128,19 +121,16 @@ def test_moving_the_airplane_and_its_moment_reference(AnalysisClass):
 @pytest.mark.parametrize(
     "airfoil_name, alpha, sweep, avl",
     [
-        ("naca0012", 4, 20, {"CL": 0.318, "Cm": -0.216}),
-        ("naca0012", 4, 40, {"CL": 0.272, "Cm": -0.444}),
-        ("naca0012", 4, 55, {"CL": 0.214, "Cm": -0.612}),
-        ("naca4412", 0, 40, {"CL": 0.289, "Cm": -0.563}),
-        ("naca4412", 4, 40, {"CL": 0.559, "Cm": -1.004}),
+        ("naca0012", 4, 20, {"CL": 0.308, "Cm": -0.205}),
+        ("naca0012", 4, 40, {"CL": 0.263, "Cm": -0.422}),
+        ("naca0012", 4, 55, {"CL": 0.207, "Cm": -0.584}),
+        ("naca4412", 0, 40, {"CL": 0.279, "Cm": -0.541}),
+        ("naca4412", 4, 40, {"CL": 0.541, "Cm": -0.961}),
     ],
 )
 @pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
 def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisClass):
-    """
-    A wing with a constant chord and an aspect ratio of 8, from AVL runs with a lattice of 8 x 10
-    panels per side.
-    """
+    """A wing with a constant chord and an aspect ratio of 8."""
     aero = make_analysis(
         AnalysisClass,
         airplane=asb.Airplane(
@@ -162,12 +152,12 @@ def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisCla
         assert aero[key] == pytest.approx(value, rel=0.13)
 
 
-@pytest.mark.parametrize("sweep, avl", [(-30, 0.294), (30, 0.296), (60, 0.188)])
+@pytest.mark.parametrize("sweep, avl", [(-30, 0.290), (30, 0.290), (60, 0.184)])
 def test_swept_wing_in_lifting_line_on_any_mesh(sweep, avl):
     """
-    A wing with a constant chord and an aspect ratio of 8, from AVL runs with a lattice of 8 x 16
-    panels per side. `LiftingLine` gives 7% more lift than AVL for the wing without sweep, too, where
-    AVL has a lift coefficient of 0.328. So this compares the ratio of both.
+    A wing with a constant chord and an aspect ratio of 8. `LiftingLine` gives 7% more lift than AVL for
+    the wing without sweep, too, where AVL has a lift coefficient of 0.322. So this compares the ratio
+    of both.
     """
 
     def get_CL(sweep, spanwise_resolution):
@@ -187,7 +177,7 @@ def test_swept_wing_in_lifting_line_on_any_mesh(sweep, avl):
         ).run()["CL"]
 
     ratios = [get_CL(sweep, n) / get_CL(0, n) for n in (4, 16)]
-    assert ratios == pytest.approx([avl / 0.328] * 2, rel=0.07)
+    assert ratios == pytest.approx([avl / 0.322] * 2, rel=0.07)
     assert ratios[1] == pytest.approx(ratios[0], rel=0.02)
 
 
@@ -239,7 +229,7 @@ def test_rate_derivatives_have_small_steps(AnalysisClass):
 
 
 @pytest.mark.parametrize(
-    "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
+    "name, CLq", [("conventional", 10.88), ("flying wing", 6.457), ("T-tail", 13.32)]
 )
 @pytest.mark.parametrize(
     "AnalysisClass, rel", [(asb.VortexLatticeMethod, 0.01), (asb.LiftingLine, 0.08)]
@@ -298,7 +288,7 @@ def test_gradients_in_opti(AnalysisClass):
 
 
 @pytest.mark.parametrize(
-    "sweep, dihedral, avl_value", [(0, 0, -0.0472), (30, 0, -0.1047), (0, 5, -0.1262)]
+    "sweep, dihedral, avl_value", [(0, 0, -0.0458), (30, 0, -0.1003), (0, 5, -0.1205)]
 )
 @pytest.mark.parametrize(
     "AnalysisClass, rel",
@@ -310,9 +300,8 @@ def test_gradients_in_opti(AnalysisClass):
 )
 def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
     """
-    The rolling moment due to sideslip of a rectangular wing with an aspect ratio of 8, from AVL runs
-    with a lattice of 8 x 10 panels per side, at alpha = 6 degrees, beta = -3 and 3 degrees, and
-    a Mach number of 0.18.
+    The rolling moment due to sideslip of a rectangular wing with an aspect ratio of 8, at alpha = 6
+    degrees, beta = -3 and 3 degrees, and a Mach number of 0.18.
 
     Without the force on the chordwise legs of the vortices, it would be zero for the wing that has
     neither sweep nor dihedral.
@@ -343,9 +332,9 @@ def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
 @pytest.mark.parametrize(
     "name, avl",
     [
-        ("conventional", {"Clb": -0.0765, "Cnp": -0.0824, "Clr": 0.0603}),
-        ("flying wing", {"Clb": -0.0587, "Cnp": -0.0830, "Clr": 0.0583}),
-        ("T-tail", {"Clb": -0.1752, "Cnp": -0.0694, "Clr": 0.1323}),
+        ("conventional", {"Clb": -0.0736, "Cnp": -0.0773, "Clr": 0.0568}),
+        ("flying wing", {"Clb": -0.0569, "Cnp": -0.0786, "Clr": 0.0552}),
+        ("T-tail", {"Clb": -0.1699, "Cnp": -0.0651, "Clr": 0.1268}),
     ],
 )
 @pytest.mark.parametrize(
@@ -390,15 +379,15 @@ def test_camber_lift_for_any_number_of_chordwise_panels(chordwise_resolution):
 @pytest.mark.parametrize(
     "sweep, deflection, avl",
     [
-        (0, 0, {"CL": 0.3574, "Cm": -0.1001}),
-        (30, 0, {"CL": 0.3184, "Cm": -0.4481}),
-        (30, 5, {"CL": 0.5159, "Cm": -0.7115}),
+        (0, 0, {"CL": 0.3484, "Cm": -0.0999}),
+        (30, 0, {"CL": 0.3081, "Cm": -0.4315}),
+        (30, 5, {"CL": 0.4945, "Cm": -0.6783}),
     ],
 )
 def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
     """
     A rectangular wing with an aspect ratio of 8, a NACA 4412 airfoil and a full-span flap with its
-    hinge line inside a panel, from an AVL run with a lattice of 8 x 10 panels per side.
+    hinge line inside a panel.
     """
     wing = make_wing(
         ([0, 0, 0], 1, 0),
@@ -413,17 +402,12 @@ def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
             wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
         ),
         op_point=asb.OperatingPoint(velocity=20, alpha=0),
-        spanwise_resolution=10,
-        spanwise_spacing_function=np.linspace,
-        chordwise_resolution=8,
-        chordwise_spacing_function=np.linspace,
     ).run()
     # AVL adds the slopes of the camber line and of the flap; the VLM adds their angles, so that a
-    # flap on a cambered airfoil has about 1% more lift.
+    # flap on a cambered airfoil has about 1% more lift. With 10 panels along the chord, the pitching
+    # moment due to camber is 2% too small.
     for key, value in avl.items():
-        assert aero[key] == pytest.approx(
-            value, rel=0.015 if deflection else 0.003, abs=1e-4
-        )
+        assert aero[key] == pytest.approx(value, rel=0.02)
 
 
 @pytest.mark.parametrize("sweep", [35, 60])

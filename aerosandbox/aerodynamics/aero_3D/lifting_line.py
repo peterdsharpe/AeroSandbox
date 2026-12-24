@@ -468,13 +468,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     spacing_function=self.spanwise_spacing_function,
                 )
 
-            self._add_strips(i, wing)
-
             points, faces = wing.mesh_thin_surface(
                 method="quad",
                 chordwise_resolution=1,
                 add_camber=False,
             )
+            self._add_strips(i, wing)
 
             front_left_vertices.append(points[faces[:, 0], :])
             back_left_vertices.append(points[faces[:, 1], :])
