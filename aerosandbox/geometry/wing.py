@@ -3,6 +3,7 @@ from aerosandbox.common import (
     _unexpected_arguments_error,
     _warn_about_unexpected_arguments,
 )
+from itertools import pairwise
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
@@ -689,6 +690,10 @@ class Wing(AeroSandboxObject):
         This is purely measured from root to tip, with no consideration for the sweep of the
         individual cross-sections in between.
 
+        If the wing is given from one tip to the other (with `symmetric=False`), its root is where it
+        crosses the XZ plane, and this is the mean of both halves. For an oblique wing, where one half
+        is swept forward and the other one backward, it is the sweep of the last half.
+
         Parameters
         ----------
         x_nondim : float
@@ -706,21 +711,12 @@ class Wing(AeroSandboxObject):
         float
             The mean sweep angle, in degrees.
         """
-        root_quarter_chord = self._compute_xyz_of_WingXSec(
-            0, x_nondim=x_nondim, z_nondim=0
-        )
-        tip_quarter_chord = self._compute_xyz_of_WingXSec(
-            -1, x_nondim=x_nondim, z_nondim=0
-        )
-
-        vec = tip_quarter_chord - root_quarter_chord
-        vec_norm = vec / np.linalg.norm(vec)
-
-        sin_sweep = vec_norm[0]  # from dot product with x_hat
-
-        sweep_deg = np.arcsind(sin_sweep)
-
-        return sweep_deg
+        sweeps = [
+            np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
+            for root, tip in self._get_roots_and_tips(self._get_points(x_nondim))
+        ]
+        is_oblique = sweeps[0] * sweeps[-1] < 0
+        return (sweeps[0] + sweeps[-1]) / 2 + is_oblique * (sweeps[-1] - sweeps[0]) / 2
 
     def mean_dihedral_angle(self, x_nondim=0.25) -> float:
         """
@@ -730,6 +726,9 @@ class Wing(AeroSandboxObject):
 
         This is purely measured from root to tip, with no consideration for the dihedral of the
         individual cross-sections in between.
+
+        If the wing is given from one tip to the other (with `symmetric=False`), its root is where it
+        crosses the XZ plane, and this is the mean of both halves.
 
         Parameters
         ----------
@@ -748,20 +747,14 @@ class Wing(AeroSandboxObject):
         float
             The mean dihedral angle, in degrees.
         """
-        root_quarter_chord = self._compute_xyz_of_WingXSec(
-            0, x_nondim=x_nondim, z_nondim=0
-        )
-        tip_quarter_chord = self._compute_xyz_of_WingXSec(
-            -1, x_nondim=x_nondim, z_nondim=0
-        )
-
-        vec = tip_quarter_chord - root_quarter_chord
-        vec_norm = vec / np.linalg.norm(vec)
-
-        return np.arctan2d(
-            vec_norm[2],
-            vec_norm[1],
-        )
+        halves = self._get_roots_and_tips(self._get_points(x_nondim))
+        if len(halves) == 1:
+            ((root, tip),) = halves
+            return np.arctan2d(tip[2] - root[2], tip[1] - root[1])
+        return sum(
+            np.arctan2d(tip[2] - root[2], np.fabs(tip[1] - root[1]))
+            for root, tip in halves
+        ) / len(halves)
 
     def aerodynamic_center(
         self, chord_fraction: float = 0.25, _sectional=False
@@ -856,14 +849,17 @@ class Wing(AeroSandboxObject):
         """
         Compute the taper ratio of the Wing.
 
-        Strictly speaking, only valid for trapezoidal wings.
+        Strictly speaking, only valid for trapezoidal wings. If the wing is given from one tip to the
+        other (with `symmetric=False`), its root is where it crosses the XZ plane, and this is the mean
+        of both halves.
 
         Returns
         -------
         float
             Taper ratio of the Wing.
         """
-        return self.xsecs[-1].chord / self.xsecs[0].chord
+        halves = self._get_roots_and_tips([xsec.chord for xsec in self.xsecs])
+        return sum(tip / root for root, tip in halves) / len(halves)
 
     def volume(self, _sectional: bool = False) -> float | list[float]:
         """
@@ -1773,6 +1769,50 @@ class Wing(AeroSandboxObject):
         return origin + (
             x_nondim * xsec.chord * xg_local + z_nondim * xsec.chord * zg_local
         )
+
+    def _get_points(self, x_nondim: float) -> list[np.ndarray]:
+        """Compute a point on the chord line of each cross-section, in geometry axes [m]."""
+        return [
+            self._compute_xyz_of_WingXSec(i, x_nondim=x_nondim, z_nondim=0)
+            for i in range(len(self.xsecs))
+        ]
+
+    def _get_roots_and_tips(self, values: list) -> list[tuple]:
+        """
+        From a value at each cross-section, such as the chord, get those at the root and the tip.
+
+        Parameters
+        ----------
+        values : list
+            A value for each cross-section: a scalar, or an array.
+
+        Returns
+        -------
+        list[tuple]
+            A pair of values, at the root and at the tip, for each half of the wing. A wing with
+            `symmetric=False` that runs from one side of the airplane to the other has two halves, which
+            meet where it crosses the XZ plane. Any other wing has one, from its first to its last
+            cross-section. (If this depends on optimization variables, there are always two, which are
+            equal in the second case.)
+        """
+        first, last = values[0], values[-1]
+        y = [xsec.xyz_le[1] for xsec in self.xsecs]
+        has_two_halves = y[0] * y[-1] < 0
+        if self.symmetric or not (np.is_casadi_type(has_two_halves) or has_two_halves):
+            return [(first, last)]
+
+        # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
+        root, n_sections = 0, 1e-100
+        for (y_a, y_b), (a, b) in zip(pairwise(y), pairwise(values)):
+            touches_plane = np.where(y_a * y_b <= 0, 1, 0)
+            root = root + touches_plane * (a + y_a / (y_a - y_b + 1e-100) * (b - a))
+            n_sections = n_sections + touches_plane
+        root = root / n_sections
+
+        if np.is_casadi_type(has_two_halves):
+            root = np.where(has_two_halves, root, first)
+            first = np.where(has_two_halves, first, last)
+        return [(root, first), (root, last)]
 
     def _section_has_span(self, index: int) -> bool:
         """

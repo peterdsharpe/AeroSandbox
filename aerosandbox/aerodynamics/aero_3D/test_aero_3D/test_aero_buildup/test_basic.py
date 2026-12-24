@@ -1495,3 +1495,29 @@ if __name__ == "__main__":
     test_aero_buildup()
     test_symmetric_wing_lateral_quantities_are_zero()
     # pytest.main()
+
+
+def test_wing_given_from_tip_to_tip():
+    """
+    A swept wing given from tip to tip (`symmetric=False`) must give the same results as one half with `symmetric=True`.
+    It used to be analyzed as an unswept one, with 17% more lift.
+    """
+    airfoil = asb.Airfoil("naca2412")
+    root = asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil)
+    left, right = [
+        asb.WingXSec(xyz_le=[2.8, y, 0], chord=0.4, airfoil=airfoil) for y in (-4, 4)
+    ]
+    half, full = [
+        asb.AeroBuildup(
+            asb.Airplane(
+                wings=[asb.Wing(symmetric=symmetric, xsecs=xsecs)],
+                s_ref=5.6,
+                c_ref=0.75,
+                b_ref=8,
+            ),
+            asb.OperatingPoint(velocity=50, alpha=4),
+        ).run()
+        for symmetric, xsecs in [(True, [root, right]), (False, [left, root, right])]
+    ]
+    for key in ("CL", "CD", "Cm"):
+        assert full[key] == pytest.approx(half[key], rel=1e-6)
