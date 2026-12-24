@@ -338,20 +338,27 @@ class BladeElementMomentum(ImplicitAnalysis):
                 airfoils.append((xsec.airfoil, interpolate[:, i]))
 
         def get_section_coefficients(alpha):
+            # Unless this is symbolic, `alpha` can have a leading axis, for several angles at each station.
             CL, CD = 0, 0
             for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
+                shape = (*alpha.shape[:-2], len(rows), n_points)
+
+                def flatten(x):
+                    if is_symbolic:
+                        return np.reshape(x[rows, :], -1)
+                    return np.broadcast_to(x[..., rows, :], shape).reshape(-1)
 
                 aero = airfoil.get_aero_from_neuralfoil(
-                    alpha=np.reshape(alpha[rows, :], -1),
-                    Re=np.reshape(Re[rows, :], -1),
-                    mach=np.reshape(mach[rows, :], -1),
+                    alpha=flatten(alpha),
+                    Re=flatten(Re),
+                    mach=flatten(mach),
                     n_crit=self.n_crit,
                     model_size=self.model_size,
                 )
                 scatter = np.eye(n_stations)[:, rows] * share[rows]
-                CL += scatter @ np.reshape(aero["CL"], (len(rows), n_points))
-                CD += scatter @ np.reshape(aero["CD"], (len(rows), n_points))
+                CL += scatter @ np.reshape(aero["CL"], shape)
+                CD += scatter @ np.reshape(aero["CD"], shape)
             return CL, CD
 
         ##### Set up the governing equations
@@ -549,8 +556,13 @@ class BladeElementMomentum(ImplicitAnalysis):
         grid = np.concatenate(
             [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
         )  # Fine where solutions usually are
-        is_positive = np.stack(
-            [get_residual(np.full(twist.shape, phi)) >= 0 for phi in grid]
+        # NeuralFoil is much faster if it gets many angles at once, but takes 10 kB of memory for each.
+        n_calls = min(np.ceil(len(grid) * twist.size / 1e4), len(grid))
+        is_positive = np.concatenate(
+            [
+                get_residual(phis.reshape(-1, 1, 1) * np.ones(twist.shape)) >= 0
+                for phis in np.array_split(grid, int(n_calls))
+            ]
         )
         is_bracket = ~is_positive[:-1] & is_positive[1:]
         abs_alpha = np.stack(
@@ -568,6 +580,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             get_residual_of_subset,
             (grid[index], grid[index + 1]),
             args=(np.arange(index.size).reshape(twist.shape),),
+            tolerances={"xatol": 1e-8},  # [degrees]
         )
         if not np.all(solution.success):
             raise RuntimeError(
