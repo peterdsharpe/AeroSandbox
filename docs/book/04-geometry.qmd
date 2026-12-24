@@ -599,7 +599,7 @@ The CG lands ahead of the neutral point: statically stable, as it must be. But t
 
 ### Mass from the shape {#sec-geometry-mass-from-shape}
 
-For models, drones, and anything else that is built from foam, film, or laminate, you don't need component masses: say what a part is made of, and `mass_properties()` computes the rest from its shape. The three inputs add up: `density` [kg/m³] fills the inside, `areal_density` [kg/m²] covers the skin, and `linear_density` [kg/m] runs along the quarter-chord line, like a spar. `aerosandbox.library.mass_structural` has typical values for foams, balsa, laminates, printed plastics, and covering films, with their sources:
+If you know what a part is made of, `mass_properties()` computes its mass, too. The three inputs add up: `density` [kg/m³] fills the inside, `areal_density` [kg/m²] covers the skin, and `linear_density` [kg/m] runs along the quarter-chord line, like a spar. `aerosandbox.library.mass_structural` has typical values for foams, balsa, laminates, printed plastics, and covering films, with their sources:
 
 ```{python}
 from aerosandbox.library.mass_structural import (
@@ -629,7 +629,7 @@ print(f"Wing:              {glider_wing_mass.mass:.3f} kg, x_cg = {glider_wing_m
 print(f"Wing and battery:  x_cg = {(glider_wing_mass + battery).x_cg:.3f} m")
 ```
 
-A `Fuselage` has the same method, and `airplane.mass_properties()` applies one set of densities to all wings and fuselages. It also works with optimization variables, so that a design's CG and inertia follow its shape. Its limits: each density is uniform over the part, control surfaces count as undeflected, volumes where a wing passes through a fuselage count twice, and glue, hinges, and wires are yours to add. Real foams and laminates vary, so weigh a sample.
+A `Fuselage` has the same method, and `airplane.mass_properties()` applies one set of densities to all wings and fuselages. All of this works with optimization variables, too. Its limits: each density is uniform over the part, control surfaces count as undeflected, volumes where a wing passes through a fuselage count twice, and glue, hinges, and wires are yours to add. Real materials vary, so weigh a sample.
 
 ## Geometry as optimization variables {#sec-geometry-opti}
 
