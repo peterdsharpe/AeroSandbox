@@ -364,7 +364,7 @@ def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
     get_angle = cas.Function("angle", variables, [angle])
     random = onp.random.default_rng(0)
     angles = [
-        float(get_angle(*[random.uniform(0.1, 0.9, v.shape) for v in variables]))
+        float(get_angle.call([random.uniform(0.1, 0.9, v.shape) for v in variables])[0])
         for _ in range(3)
     ]
     return angles[0] if max(angles) - min(angles) < 1e-6 else onp.nan

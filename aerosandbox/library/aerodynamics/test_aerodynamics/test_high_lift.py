@@ -456,10 +456,11 @@ def test_winglets_with_optimization_variables():
         check("sweep", 10.0, **winglet)
     check("semispan", 5.0, dihedral=5)
     check("dy", 0.6, dz=0)  # A flat extension of the tip
+    check("dz", 0.6, dy=0)  # Vertical at any height
 
     for variable in ["dy", "dz"]:
         with pytest.raises(ValueError, match="leave the winglet out of the wing"):
-            get_CL_max(**{variable: opti.variable(init_guess=0.5)})
+            get_CL_max(**{"dy": 0.05, variable: opti.variable(init_guess=0.5)})
 
 
 @pytest.mark.parametrize("sweep", [-30, 0, 30])
