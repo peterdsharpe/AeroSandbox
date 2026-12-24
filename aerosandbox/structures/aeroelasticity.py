@@ -816,7 +816,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         - Motions of the whole airplane, and flutter of control surfaces and tails.
         - Transonic flow.
 
-        For the Goland wing, a common benchmark, this is 8% below published results with 3D
+        For the Goland wing, a common benchmark, this is 7% below published results with 3D
         aerodynamics, and for the Pazy wing, within 2% of those of the code SHARPy. Swept wings have not
         been compared with published results. So keep a large margin, and check a real airplane with
         other tools and with tests.

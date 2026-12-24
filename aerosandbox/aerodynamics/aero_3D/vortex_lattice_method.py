@@ -138,14 +138,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
 
-            If you use a `spanwise_resolution` of more than about 10 for a swept wing, use
-            `np.linspace`. Where the sweep changes, such as at the center, strips that are much
-            narrower than the chordwise panels get a wrong lift: too much with forward sweep, and
-            too little with backward sweep. `np.cosspace` makes such strips, and the error grows
-            with the resolution. For 35 degrees of sweep and an aspect ratio of 8.6, the lift
-            of the center strip is right within 2% with 10 cosine-spaced strips, but 7% too low with
-            50, and the induced drag of the whole wing is 5% too high. AVL does the same.
-            (The stall margin of `get_spanwise_loads()` is an average, so narrow strips do no harm.)
+            Where the sweep changes, such as at the center of a swept wing, strips that are much
+            narrower than the chordwise panels get a wrong lift: too little with backward sweep, and
+            too much with forward sweep. `np.cosspace` makes such strips, and the error grows with the
+            resolution. For 35 degrees of sweep and an aspect ratio of 8.6, the lift of the center
+            strip is right within 1% with 10 cosine-spaced strips, but 4% too low with 50. AVL does the
+            same. This does no harm to the lift and the drag of the whole wing, nor to the stall margin of
+            `get_spanwise_loads()`, which is an average.
         chordwise_resolution : int
             The number of chordwise panels that each wing is subdivided into.
         chordwise_spacing_function : Callable[[float, float, int], np.ndarray]

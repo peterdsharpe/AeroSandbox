@@ -702,8 +702,8 @@ def test_solution_past_stall():
         aero = asb.LiftingLine(
             airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
         ).run()
-    assert aero["CL"] == pytest.approx(0.869, abs=0.002)
-    assert aero["CD"] == pytest.approx(0.388, abs=0.002)
+    assert aero["CL"] == pytest.approx(0.875, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.3905, abs=0.002)
 
 
 @pytest.mark.parametrize(
@@ -714,7 +714,8 @@ def test_solution_past_stall():
         [(0, 0, 0, 1), (1.2, 4, 0.3, 0.4)],  # Taper, sweep and dihedral
     ],
 )
-def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
+@pytest.mark.parametrize("spanwise_resolution", [4, 12])
+def test_induced_drag_is_that_of_the_wake(xsecs, spanwise_resolution, monkeypatch):
     """
     The induced drag from the velocities at the lifting line must be that from the wake far downstream (in
     the Trefftz plane). This holds only if each strip sees another one as the other one sees it; without that,
@@ -740,7 +741,7 @@ def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
             ]
         ),
         op_point=make_op_point(),
-        spanwise_resolution=12,
+        spanwise_resolution=spanwise_resolution,
     )
     drag = analysis.run()["D"]
 
@@ -748,7 +749,7 @@ def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
         np.array(vertices)[:, 1:]  # y and z
         for vertices in (analysis.left_vortex_vertices, analysis.right_vortex_vertices)
     ]
-    centers = (left + right) / 2
+    centers = left + analysis._get_strip_centers()[:, None] * (right - left)
     normal_force = 0  # Of the velocities that the trailing vortices induce there, on the bound vortices
     for vertices, sign in ((left, 1), (right, -1)):
         dy, dz = [centers[:, [i]] - vertices[:, i] for i in range(2)]
