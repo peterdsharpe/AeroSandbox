@@ -47,7 +47,8 @@ def test_large_deflection():
             chordwise_resolution=1,
         ).run()
         assert aero["heave"][-1] == pytest.approx(heave, rel=1e-3)
-        assert aero["displacements"][1][-1] == pytest.approx(-shortening, rel=2e-3)
+        tip = aero["deformed_airplane"].wings[0].xsecs[-1].xyz_le
+        assert 1 - tip[1] == pytest.approx(shortening, rel=2e-3)
         assert aero["twist"][-1] == pytest.approx(0, abs=1e-6)
         assert aero["bending_moment"][0] == pytest.approx(
             load * (1 - shortening), rel=2e-3
@@ -143,6 +144,124 @@ def test_pazy_wing_in_wind_tunnel(alpha, velocity, measured, sharpy):
     aero = make_pazy_wing(alpha, velocity).run()
     assert aero["heave"][-1] == pytest.approx(sharpy, rel=0.02)
     assert aero["heave"][-1] == pytest.approx(measured, rel=0.10)
+
+
+def test_natural_frequencies():
+    """
+    Compare with the closed forms for a uniform cantilever: 3.516 sqrt(EI / m) / L^2 and
+    22.03 sqrt(EI / m) / L^2 in bending, and pi / (2 L) sqrt(GJ / I) in torsion.
+    """
+    L, EI, GJ, m, I = 5.0, 1e5, 4e4, 8.0, 0.5
+    _, frequencies = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[make_wing(L, 1, x_over_c=0.4)]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=EI,
+        GJ=GJ,
+        axis_x_over_c=0.4,
+        mass_per_length=m,
+        pitch_inertia_per_length=I,
+    )._make_flutter_model()
+    exact = [
+        3.516 * np.sqrt(EI / m) / L**2,
+        np.pi / (2 * L) * np.sqrt(GJ / I),
+        22.03 * np.sqrt(EI / m) / L**2,
+    ]
+    assert frequencies[:3] == pytest.approx(exact, rel=0.02)
+
+
+def test_flutter_of_goland_wing():
+    """
+    The wing of Goland, "The Flutter of a Uniform Cantilever Wing", Journal of Applied Mechanics 12(4),
+    1945, with the usual data in SI units. The inertia in pitch, 8.64 kg m, is about the elastic axis.
+
+    Published flutter speeds are 136 to 141 m/s with 2D aerodynamics, and 164 to 165 m/s with 3D ones
+    (collected in Stoican et al., Romanian Journal of Technical Sciences: Applied Mechanics, 2026,
+    Table 2). In 2D, it diverges at sqrt((pi / 2 L)^2 GJ / (e c a) * 2 / rho) = 252 m/s.
+    """
+    semispan, chord, axis = 6.096, 1.8288, 0.33
+    analysis = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[make_wing(semispan, chord, x_over_c=axis)]),
+        op_point=asb.OperatingPoint(velocity=100),
+        EI=9.77e6,
+        GJ=0.987e6,
+        axis_x_over_c=axis,
+        mass_per_length=35.71,
+        mass_x_over_c=axis + 0.1,
+        pitch_inertia_per_length=8.64 - 35.71 * (0.1 * chord) ** 2,
+        chordwise_resolution=4,
+    )
+    get_eigenvalues, _ = analysis._make_flutter_model()
+
+    def get_least_stable(velocity):
+        eigenvalues = get_eigenvalues(velocity, is_2D=True)
+        return eigenvalues[np.argmax(eigenvalues.real)]
+
+    assert get_least_stable(136).real < 0
+    assert get_least_stable(141).real > 0
+
+    def diverges(velocity):
+        eigenvalues = get_eigenvalues(velocity, is_2D=True)
+        return np.any((np.abs(eigenvalues.imag) < 1e-6) & (eigenvalues.real > 1e-3))
+
+    V_D = np.sqrt(
+        (np.pi / (2 * semispan)) ** 2
+        * 0.987e6
+        / ((axis - 0.25) * chord * 2 * np.pi * chord)
+        * 2
+        / 1.225
+    )
+    assert not diverges(0.99 * V_D)
+    assert diverges(1.01 * V_D)
+
+    assert analysis.get_flutter_speed() == pytest.approx(164.5, rel=0.06)
+
+
+def test_flutter_of_pazy_wing():
+    """
+    Compare with the nonlinear code SHARPy, which has a 3D unsteady vortex lattice, for the wing at zero
+    angle of attack: 65.0 m/s (https://github.com/ngoiz/pazy-aepw3-results, 05_StraightWingFlutter).
+    There, too, are the frequencies in vacuum: 4.67, 30.7 and 43.4 Hz.
+
+    The masses are those of the beam model in https://github.com/ngoiz/pazy-model, with a rod at the tip.
+    The damping falls very slowly with speed for this wing, so its flutter speed is hard to predict.
+    """
+    analysis = make_pazy_wing(
+        alpha=0,
+        velocity=20,
+        mass_per_length=0.5407,
+        mass_x_over_c=0.45,
+        pitch_inertia_per_length=2.87e-4,
+        point_masses=[
+            asb.MassProperties(mass=0.0219, x_cg=0.0043, y_cg=0.5498, Iyy=1.22e-4),
+            asb.MassProperties(mass=0.0099, x_cg=-0.0008, y_cg=0.5307, Iyy=0.35e-5),
+        ],
+    )
+    _, frequencies = analysis._make_flutter_model()
+    assert frequencies[:3] / (2 * np.pi) == pytest.approx([4.67, 30.7, 43.4], rel=0.04)
+    assert analysis.get_flutter_speed() == pytest.approx(65, rel=0.10)
+
+
+def test_flutter_needs_masses():
+    """
+    Without a mass, there is an error. A mass far forward prevents flutter, which is why wings carry
+    balance weights.
+    """
+    analyze = functools.partial(
+        asb.AeroelasticAnalysis,
+        airplane=asb.Airplane(wings=[make_wing(5, 1, x_over_c=0.4)]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=1e5,
+        GJ=5e4,
+        axis_x_over_c=0.4,
+        chordwise_resolution=2,
+    )
+    with pytest.raises(ValueError, match="needs a mass"):
+        analyze().get_flutter_speed()
+
+    aft = analyze(mass_per_length=10, mass_x_over_c=0.5).get_flutter_speed()
+    middle = analyze(mass_per_length=10, mass_x_over_c=0.4).get_flutter_speed()
+    forward = analyze(mass_per_length=10, mass_x_over_c=0.25).get_flutter_speed()
+    assert aft < middle < forward
 
 
 def test_small_deflections_agree_with_beam():
@@ -367,6 +486,25 @@ def test_with_trim():
     assert trim.aero["Cm"] == pytest.approx(0, abs=1e-5)
     assert trim.aero["twist"][-1] > 0.1
     assert trim.aero["heave"][-1] > 0.1
+
+
+def test_save(tmp_path):
+    """An analysis can be saved as data, and loaded again, also after its results were computed."""
+    analysis = make_pazy_wing(5, 50, spanwise_resolution=5)
+    CL = analysis.run()["CL"]
+    analysis.save(tmp_path / "analysis.asb", verbose=False)
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert loaded.run()["CL"] == pytest.approx(CL)
+
+
+def test_results_match_cross_sections():
+    """The results along the wing have one value for each cross-section, as the inputs do."""
+    analysis = make_pazy_wing(5, 50)
+    aero = analysis.run()
+    wing = analysis.airplane.wings[0]
+    for key in ["y", "heave", "twist", "shear", "bending_moment", "torque"]:
+        assert len(aero[key]) == len(wing.xsecs)
+    assert aero["y"] == pytest.approx([xsec.xyz_le[1] for xsec in wing.xsecs])
 
 
 def test_bad_input():
