@@ -100,7 +100,7 @@ aero = asb.AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivati
 modes = asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)
 static_margin = (aero["x_np"] - mass_props.x_cg) / airplane.c_ref
 
-inertia = [f"{x:.3f}" for x in (mass_props.Ixx, mass_props.Iyy, mass_props.Izz)]
+inertia = [f"{x:.4g}" for x in (mass_props.Ixx, mass_props.Iyy, mass_props.Izz)]
 print(f"Mass                        {mass_props.mass:.2f} kg")
 print(f"Center of gravity           {mass_props.x_cg:.3f} m aft of root leading edge")
 print(f"Inertia (roll, pitch, yaw)  {', '.join(inertia)} kg m^2")
