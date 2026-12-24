@@ -200,9 +200,12 @@ def _find_nearby_parts_of_lifting_lines(
             0,
             1,
         )
-        squared_distances = (dy - t * spans[:, 1]) ** 2 + (dz - t * spans[:, 2]) ** 2
+        closest_points = left_vortex_vertices + _tall(t) * spans
+        squared_distances = (closest_points[:, 1] - y) ** 2 + (
+            closest_points[:, 2] - z
+        ) ** 2
         closeness = np.exp(-squared_distances / (0.05 * chord + 1e-6) ** 2)
-        x = (left_vortex_vertices + _tall(t) * spans) @ wake_direction
+        x = closest_points @ wake_direction
 
         # Find where the lifting line of each wing passes the joint, along the wake
         x_at_joint = 0
@@ -217,7 +220,7 @@ def _find_nearby_parts_of_lifting_lines(
         # more, as for a winglet, a fin or an H-tail, the strong vortices at the joint only cancel without it.
         cosines = 0
         for vertices in (left_vortex_vertices, right_vortex_vertices):
-            dy, dz = vertices[:, 1] - y, vertices[:, 2] - z
+            dy, dz = [vertices[:, k] - closest_points[:, k] for k in (1, 2)]
             cosines = np.maximum(
                 cosines,
                 closeness

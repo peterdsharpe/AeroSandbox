@@ -857,7 +857,7 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
     pitching moment used to change by 4% within 2 cm.
     """
 
-    def get_Cm(offset):
+    def get_Cm(offset, tail_semispan=1.2):
         return asb.LiftingLine(
             airplane=asb.Airplane(
                 wings=[
@@ -870,7 +870,7 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
                     )
                     for xsecs in (
                         [(0, 0, 0, 1), (0.3, 4, 0, 0.7)],
-                        [(5, 0, 0.3, 0.6), (5, 1.2, 0.3, 0.6)],
+                        [(5, 0, 0.3, 0.6), (5, tail_semispan, 0.3, 0.6)],
                         [
                             (5 + offset, 1.2, -0.2, 0.6),
                             (5 + offset, 1.2, 0.3, 0.6),
@@ -886,6 +886,8 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
 
     assert get_Cm(0.02) == pytest.approx(get_Cm(0), rel=0.005)
     assert get_Cm(-0.02) == pytest.approx(get_Cm(0), rel=0.005)
+    # The tail goes a little past the fin. The angle between the two must not be that of this little piece.
+    assert get_Cm(0.1, tail_semispan=1.201) == pytest.approx(get_Cm(0.1), rel=0.01)
 
 
 def test_strut_to_the_tip_of_a_wing():
