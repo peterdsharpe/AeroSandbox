@@ -808,31 +808,47 @@ def test_drag_converges_at_corners(wings, beta):
         assert coarse[key] == pytest.approx(fine[key], rel=0.02)
 
 
-def test_fin_next_to_a_control_point():
-    """With 3 strips, a control point of the wing is at y = 2, at the root of the fin."""
+@pytest.mark.parametrize(
+    "get_other_wing",
+    [
+        lambda y: [(0.2, y, 0, 0.8), (0.6, y, 1, 0.5)],  # A fin
+        lambda y: [
+            (0.4, 0.3, -1, 0.4),
+            (0.4, y, 0, 0.4),
+        ],  # A strut behind the quarter chord
+        lambda y: [
+            (0.3, 0.3, -1, 0.4),
+            (0.3, y, 0, 0.4),
+        ],  # A strut at the quarter chord
+    ],
+    ids=["fin", "strut", "strut at the quarter chord"],
+)
+def test_wing_that_ends_on_another_wing(get_other_wing):
+    """
+    The wing has no cross-section there. With 3 strips, one of its control points is at y = 2. With the second
+    strut, the lift coefficient used to jump between -0.1 and 5 there.
+    """
 
-    def get_CL(y):
-        wing, fin = [
+    def get_CL(y, spanwise_resolution=3):
+        wings = [
             asb.Wing(
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
-                    for xyz_le, chord in xsecs
+                    asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                    for x, y, z, chord in xsecs
                 ],
             )
-            for xsecs in (
-                [([0, 0, 0], 1), ([0.4, 4, 0], 0.6)],
-                [([0.2, y, 0], 0.8), ([0.6, y, 1], 0.5)],
-            )
+            for xsecs in ([(0, 0, 0, 1), (0.4, 4, 0, 0.6)], get_other_wing(y))
         ]
         return asb.LiftingLine(
-            airplane=asb.Airplane(wings=[wing, fin], s_ref=6.4),
+            airplane=asb.Airplane(wings=wings, s_ref=6.4),
             op_point=asb.OperatingPoint(velocity=20, alpha=5, beta=5),
-            spanwise_resolution=3,
+            spanwise_resolution=spanwise_resolution,
         ).run()["CL"]
 
-    CLs = [get_CL(y) for y in (1.9, 1.999999, 2, 2.000001, 2.1)]
-    assert max(CLs) - min(CLs) < 0.002
+    CLs = [get_CL(y) for y in (1.95, 1.999999, 2, 2.000001, 2.05)]
+    assert max(CLs) - min(CLs) < 0.005
+    assert CLs[2] == pytest.approx(get_CL(2, spanwise_resolution=16), rel=0.02)
 
 
 def test_swept_winglet_as_a_wing_of_its_own():

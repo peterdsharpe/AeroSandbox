@@ -66,7 +66,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     A wing may consist of several `Wing` objects that touch, such as a wing and its winglet. If a fin stands on a
     wing or a tail, give this a cross-section there. Otherwise, the forces on the fin are too small. And don't let
     two wings overlap in the same plane, such as a wing and its flap. Draw them as one `Wing`, or move one of them
-    up or down by a few percent of its chord.
+    up or down by a few percent of its chord. If two wings meet at an angle of less than about 25 degrees, as seen
+    from the front, compare the results on two meshes.
 
     It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
     wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
@@ -507,10 +508,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     def _check_joints(self) -> None:
         """Warn if the wings are drawn in a way that a lattice does not handle well."""
         wings = self.airplane.wings
-        overlapping_wings = set()
+        overlapping_wings, wings_with_gap = set(), set()
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
             for (end, further), (_, joined) in zip(_get_ends(wing), joints):
                 for j, other in enumerate(wings):
+                    pair = (min(i, j), max(i, j))
                     sections = _get_sections(
                         other, (1, -1) if wing.symmetric or other.symmetric else (1,)
                     )
@@ -519,20 +521,28 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     ):
                         continue
                     if min(_get_closeness(x, sections) for x in (end, further)) > 0.5:
-                        overlapping_wings.add((min(i, j), max(i, j)))
+                        overlapping_wings.add(pair)
                     elif joined[j] > 0.5 and joined[i] < 0.5:
-                        gaps = [
+                        distance = min(  # To the nearest cross-section
                             np.hypot(section[k] - end[1], section[k + 1] - end[2])
                             for section in sections
                             for k in (1, 5)
-                        ]
-                        if min(gaps) > 0.001 * end[3]:
+                        )
+                        if distance > 0.05 * end[3]:
                             warnings.warn(
                                 f"The wing '{wing.name}' stands on the wing '{other.name}' where this has no "
                                 f"cross-section, so the forces on '{wing.name}' may be up to 50% too small. "
                                 f"Give '{other.name}' a cross-section there.",
                                 stacklevel=4,
                             )
+                        elif distance > 0.001 * end[3]:
+                            wings_with_gap.add(pair)
+        for i, j in sorted(wings_with_gap):
+            warnings.warn(
+                f"There is a small gap between the wings '{wings[i].name}' and '{wings[j].name}', so the forces on "
+                "them may be too small. If they touch, put their cross-sections at the same place.",
+                stacklevel=4,
+            )
         for i, j in sorted(overlapping_wings):
             warnings.warn(
                 f"The wings '{wings[i].name}' and '{wings[j].name}' overlap in the same plane, so the results may be "

@@ -125,14 +125,15 @@ def _compute_forward_directions(
     return forward_directions, cos_sweeps
 
 
-def _get_weights_along_lifting_lines(
+def _find_nearby_parts_of_lifting_lines(
     left_vortex_vertices: np.ndarray,
     right_vortex_vertices: np.ndarray,
     chord_vectors: np.ndarray,
     positions: np.ndarray,
     wing_indices: np.ndarray,
     joints: list[tuple],
-) -> np.ndarray:
+    wake_direction: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Compute how much of the lifting line each strip of a wing sees as straight, because it is so close.
 
@@ -162,12 +163,18 @@ def _get_weights_along_lifting_lines(
         As in `_compute_forward_directions()`.
     joints : list[tuple]
         The ends of the wings that may be joined to another wing. Each is a tuple of the index of the wing, the
-        (y, z) coordinates of its end [m], and how well this is joined to each of the wings, from 0 to 1.
+        (y, z) coordinates of its end [m], its chord there [m], and how well it is joined to each of the wings, from
+        0 to 1.
+    wake_direction : np.ndarray
+        The direction of the trailing vortices: a unit vector in geometry axes.
 
     Returns
     -------
-    np.ndarray
-        An NxN matrix, with the strips that see the lifting line as rows.
+    tuple[np.ndarray, np.ndarray]
+        Two NxN matrices, with the strips that see the lifting line as rows. The first has the weights. The second has
+        how far the other part of the lifting line stays downstream of this strip when it is made straight [m]. This
+        is not zero where a wing stands on another one, and their lifting lines pass the joint at different places,
+        such as those of a wing and a strut behind its front spar.
     """
     squared_chords = np.sum(chord_vectors**2, axis=1)
     squared_widths = 1.325**2 * np.add(_tall(squared_chords), _wide(squared_chords)) / 2
@@ -175,38 +182,71 @@ def _get_weights_along_lifting_lines(
     weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
         -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
     )
-    left_yz = left_vortex_vertices[:, 1:]
-    spans_yz = right_vortex_vertices[:, 1:] - left_yz
-    for wing, (y, z), joined in joints:
-        # Between two joined wings, go through the joint, from the closest point of one strip to that of the other
-        offsets_y, offsets_z = y - left_yz[:, 0], z - left_yz[:, 1]
+    offsets = 0 * weights
+
+    spans = right_vortex_vertices - left_vortex_vertices
+    for wing, (y, z), chord, joined in joints:
+        is_on_wing = 1.0 * (wing_indices == wing)
+        others = [i for i in range(np.length(joined)) if i != wing]
+        is_joined = sum(joined[i] * (wing_indices == i) for i in others)
+        if not np.is_casadi_type(is_joined) and np.all(is_joined == 0):
+            continue
+
+        def get_closeness(squared_distance):
+            return np.exp(-squared_distance / (0.05 * chord + 1e-6) ** 2)
+
+        # Find the point of each strip that is closest to the joint, as seen from the front
+        dy, dz = y - left_vortex_vertices[:, 1], z - left_vortex_vertices[:, 2]
         t = np.clip(
-            (offsets_y * spans_yz[:, 0] + offsets_z * spans_yz[:, 1])
-            / np.sum(spans_yz**2, axis=1),
+            (dy * spans[:, 1] + dz * spans[:, 2])
+            / (spans[:, 1] ** 2 + spans[:, 2] ** 2),
             0,
             1,
         )
-        distances = (
-            (offsets_y - t * spans_yz[:, 0]) ** 2
-            + (offsets_z - t * spans_yz[:, 1]) ** 2
-            + 1e-100
-        ) ** 0.5
-        is_on_wing = 1.0 * (wing_indices == wing)
-        is_joined = sum(  # How well the wing of each strip is joined to this one here
-            joined[i] * (wing_indices == i)
-            for i in range(np.length(joined))
-            if i != wing
+        squared_distances = (dy - t * spans[:, 1]) ** 2 + (dz - t * spans[:, 2]) ** 2
+        x = (left_vortex_vertices + _tall(t) * spans) @ wake_direction
+
+        # Find where the lifting line of each wing passes the joint, along the wake
+        x_at_joint = 0
+        for i in [wing, *others]:
+            closeness = (get_closeness(squared_distances) + 1e-30) * (wing_indices == i)
+            x_at_joint = x_at_joint + (wing_indices == i) * (
+                np.sum(closeness * x) / np.sum(closeness)
+            )
+
+        # If the two wings meet end to end, their strong vortices only cancel without an offset
+        is_end = sum(
+            (wing_indices == i)
+            * np.max(
+                np.array(
+                    [
+                        get_closeness((y - y_end) ** 2 + (z - z_end) ** 2)
+                        for i_end, (y_end, z_end), _, _ in joints
+                        if i_end == i
+                    ]
+                )
+            )
+            for i in others
         )
-        if not np.is_casadi_type(is_joined) and np.all(is_joined == 0):
-            continue
-        is_joint = np.multiply(_tall(is_on_wing), _wide(is_joined)) + np.multiply(
-            _tall(is_joined), _wide(is_on_wing)
+
+        def pair(quantity):
+            """Turn a quantity of the other wings into one of the pairs of this wing with each of these."""
+            return np.multiply(_tall(is_on_wing), _wide(quantity)) + np.multiply(
+                _tall(quantity), _wide(is_on_wing)
+            )
+
+        distances = (squared_distances + 1e-100) ** 0.5
+        weights_here = pair(is_joined) * np.exp(
+            -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
         )
-        squared_distances = np.add(_tall(distances), _wide(distances)) ** 2
-        weights = np.maximum(
-            weights, is_joint * np.exp(-np.pi * squared_distances / squared_widths)
+        offsets_here = np.add(_wide(x_at_joint), -_tall(x_at_joint)) * (
+            1 - pair(is_end)
         )
-    return weights
+        is_closer = weights_here > weights
+        weights = np.where(is_closer, weights_here, weights)
+        offsets = np.where(is_closer, offsets_here, offsets)
+
+    return weights, offsets
 
 
 def _straighten_lifting_line(
@@ -214,6 +254,7 @@ def _straighten_lifting_line(
     right_vortex_vertices: np.ndarray,
     vortex_centers: np.ndarray,
     weights: np.ndarray,
+    offsets: np.ndarray,
     wake_direction: np.ndarray,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
@@ -235,8 +276,8 @@ def _straighten_lifting_line(
         The ends of the N bound vortices, in geometry axes [m]. Nx3.
     vortex_centers : np.ndarray
         The centers of the bound vortices [m]. Nx3.
-    weights : np.ndarray
-        The output of `_get_weights_along_lifting_lines()`.
+    weights, offsets : np.ndarray
+        The output of `_find_nearby_parts_of_lifting_lines()`.
     wake_direction : np.ndarray
         The direction of the trailing vortices: a unit vector in geometry axes.
 
@@ -248,9 +289,10 @@ def _straighten_lifting_line(
     """
 
     def shift_along_wake(vertices):
-        shifts = -weights * np.add(
+        distances = np.add(
             _wide(vertices @ wake_direction), -_tall(vortex_centers @ wake_direction)
         )
+        shifts = weights * (offsets - distances)
         return [
             np.add(_wide(vertices[:, i]), shifts * wake_direction[i]) for i in range(3)
         ]

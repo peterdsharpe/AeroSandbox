@@ -24,8 +24,8 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
+    _find_nearby_parts_of_lifting_lines,
     _get_positions_along_wings,
-    _get_weights_along_lifting_lines,
     _straighten_lifting_line,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
@@ -196,9 +196,9 @@ class _SpanwiseLoads:
         """
         Forget the strips of the last lattice, and find out where the wings are joined.
 
-        This sets `_joints`: for each wing, a list of its two ends. Each has the place of the end, as (y, z) [m], and
-        an array that says how well it is joined to each wing of the airplane, from 0 to 1. For the wing itself, this
-        means its own mirror image.
+        This sets `_joints`: for each wing, a list of its two ends. Each has the cross-section at the end, as (x, y, z)
+        of its leading edge and its chord [m], and an array that says how well it is joined to each wing of the
+        airplane, from 0 to 1. For the wing itself, this means its own mirror image.
 
         An end is joined to another wing if it lies on it, such as the root of a winglet, or of a fin that stands on the
         other wing. But it is not if the first wing also runs along the other one from there, such as a strake and a
@@ -216,7 +216,7 @@ class _SpanwiseLoads:
             self._joints.append(
                 [
                     (
-                        end[1:3],
+                        end,
                         np.array(
                             [
                                 np.maximum(
@@ -388,35 +388,52 @@ class _SpanwiseLoads:
             The components of the velocity, in geometry axes [m/s per m^2/s]. Each is an N x N array, with a
             row for each control point, and a column for each vortex.
         """
-        weights = _get_weights_along_lifting_lines(
+        weights, offsets = _find_nearby_parts_of_lifting_lines(
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
             chord_vectors=chord_vectors,
             positions=positions,
             wing_indices=wing_indices,
             joints=[
-                (i, (side * y, z), joined)
+                (i, (side * y, z), chord, joined)
                 for i, ends in enumerate(self._joints)
-                for (y, z), joined in ends
+                for (_, y, z, chord), joined in ends
                 for side in ((1, -1) if self.airplane.wings[i].symmetric else (1,))
             ],
+            wake_direction=self._wake_direction,
         )
         left_vertices, right_vertices = _straighten_lifting_line(
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
             vortex_centers=vortex_centers,
             weights=weights,
+            offsets=offsets,
             wake_direction=self._wake_direction,
         )
+        spans = right_vortex_vertices - left_vortex_vertices
+        # In a real wing, the vorticity is spread over the chord. So for the wings around it, it acts like a line
+        # vortex with a core of about a quarter of the chord. This matters where two lifting lines cross. The bound
+        # vortices of the same wing are not closer than the edges of the strip, so there, nothing changes.
+        chords_squared = np.sum(chord_vectors**2, axis=1)
+        mean_chords = (
+            np.add(
+                np.reshape(chords_squared, (-1, 1)), np.reshape(chords_squared, (1, -1))
+            )
+            / 2
+        ) ** 0.5
+        is_same_wing = 1.0 * np.equal.outer(wing_indices, wing_indices)
+        bound_core_radii = np.multiply(
+            is_same_wing, self._get_solid_core_radii(spans)
+        ) + (1 - is_same_wing) * (0.25 * mean_chords)
+
         influences = calculate_induced_velocity_horseshoe(
             *[np.reshape(vortex_centers[:, i], (-1, 1)) for i in range(3)],
             *left_vertices,
             *right_vertices,
             gamma=1.0,
             trailing_vortex_direction=self._wake_direction,
-            **self._get_vortex_cores(
-                wing_indices, right_vortex_vertices - left_vortex_vertices
-            ),
+            **self._get_vortex_cores(wing_indices, spans),
+            bound_solid_core_radius=bound_core_radii,
         )
         influences_along_wake = sum(
             influence * self._wake_direction[i]
