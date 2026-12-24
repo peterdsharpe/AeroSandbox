@@ -34,7 +34,7 @@ flowchart TD
     B -->|"Invalid_Number_Detected"| C{"failed at<br/>iteration 0?"}
     C -->|"yes"| D["NaN at the initial guess.<br/>Run opti.check(), then fix<br/>the guess or the domain."]
     C -->|"no"| E["An iterate left a function's domain<br/>(sqrt, log, arcsin, division).<br/>Add domain guards or log-transform."]
-    B -->|"Infeasible_Problem_Detected"| F["Constraints conflict.<br/>Run opti.explain_infeasibility()<br/>and relax the one it names."]
+    B -->|"Infeasible_Problem_Detected"| F["Constraints conflict.<br/>Run opti.explain_infeasibility()<br/>and relax one of those it lists."]
     B -->|"Diverging_Iterates"| G["Problem is unbounded:<br/>nothing pushes back on the objective.<br/>Add the missing physics or bounds."]
     B -->|"Maximum_Iterations_Exceeded"| H["Usually poor scaling.<br/>Set scale= on every variable;<br/>check for zero initial guesses."]
     B -->|"Restoration_Failed /<br/>Error_In_Step_Computation"| I["Kink or non-smoothness<br/>near the optimum.<br/>Smooth or reformulate it."]
@@ -446,7 +446,7 @@ An object that contains optimization variables has no values to save. Save its s
 
 ### AeroSandbox doesn't know my airfoil {#sec-faq-airfoil-name}
 
-`asb.Airfoil("name")` knows all 4-digit NACA airfoils and the airfoils in its database, with or without capitals, spaces, and hyphens: `"NACA 2412"`, `"sd7037"`, and `"Clark Y"` all work. With any other name you get a warning, an airfoil without coordinates, and an error at the first analysis:
+`asb.Airfoil("name")` knows all 4-digit NACA airfoils and the airfoils in its database, with or without capitals, spaces, and hyphens: `"NACA 2412"`, `"sd7037"`, and `"Clark Y"` all work. The database uses short names: the Eppler 423 is `"e423"`, and the Selig 1223 is `"s1223"`. With any other name you get a warning, an airfoil without coordinates, and an error at the first analysis:
 
 ```{python}
 mystery = asb.Airfoil("my-airfoil-7")
