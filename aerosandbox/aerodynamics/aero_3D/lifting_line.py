@@ -588,11 +588,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         ##### Setup Operating Point
         if self.verbose:
             print("Calculating the freestream influence...")
-        steady_freestream_velocity = (
-            self.op_point.compute_freestream_velocity_geometry_axes()
-        )  # Direction the wind is GOING TO, in geometry axes coordinates
         steady_freestream_direction = (
             self.op_point.compute_freestream_direction_geometry_axes()
+        )  # Direction the wind is GOING TO, in geometry axes coordinates
+        steady_freestream_velocity = (
+            steady_freestream_direction
+            * self.op_point._get_airspeed(self.airplane.wings)
         )
 
         rotation_freestream_velocities = (

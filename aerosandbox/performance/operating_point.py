@@ -537,6 +537,19 @@ class OperatingPoint(AeroSandboxObject):
         # Computes the freestream direction (direction the wind is GOING TO) in the geometry axes
         return self.compute_rotation_matrix_wind_to_geometry() @ np.array([-1, 0, 0])
 
+    def _get_airspeed(self, wings: list) -> Vectorizable:
+        """
+        Get the airspeed, or NaN where it is negative, or where a chord of one of these wings is negative.
+
+        Such values make no sense, but the analyses would find forces for them. An optimizer that tries one would then go
+        on from there, for example with an airplane that flies backwards. With NaN, it takes a shorter step instead.
+        """
+        lowest = self.velocity
+        for wing in wings:
+            for xsec in wing.xsecs:
+                lowest = np.minimum(lowest, xsec.chord)
+        return np.where(lowest < 0, np.nan, self.velocity)
+
     def compute_freestream_velocity_geometry_axes(self):
         """
         Compute the freestream velocity vector (direction the wind is GOING TO) in geometry axes.
