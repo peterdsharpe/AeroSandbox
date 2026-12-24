@@ -81,7 +81,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
 
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
-    high, most of all for thick airfoils. Past stall, the results are rough estimates.
+    high, most of all for thick airfoils. Past stall, the results are rough estimates. To find the
+    maximum lift, compare several angles of attack: one strip after the other stalls, so the lift has
+    small jumps there, and an optimizer that maximizes it gets stuck. In an optimization, use
+    `aerosandbox.library.aerodynamics.high_lift_wing()`.
 
     The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
     a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
