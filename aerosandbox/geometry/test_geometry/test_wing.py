@@ -1,3 +1,5 @@
+import warnings
+
 import casadi as cas
 import pytest
 
@@ -369,6 +371,30 @@ def test_which_symbolic_sections_have_a_span():
     x = 1
     assert has_span((b / 2, 0), (b / 2, 0)) == [False]
     assert has_span((b / 2, 0), (b, 0)) == [True]
+
+
+def test_control_surface_without_effect_gives_a_warning():
+    """A control surface extends to the next cross-section, so one on the last cross-section alone does nothing."""
+    airfoil = asb.Airfoil("naca2412")
+    flap, aileron = [asb.ControlSurface(name=name) for name in ("Flap", "Aileron")]
+
+    def make_wing(*control_surfaces):
+        return asb.Wing(
+            name="Main Wing",
+            xsecs=[
+                asb.WingXSec([0, y, 0], airfoil=airfoil, control_surfaces=surfaces)
+                for y, surfaces in enumerate(control_surfaces)
+            ],
+        )
+
+    with pytest.warns(UserWarning, match=r"'Main Wing' has them: \['Aileron'\]") as w:
+        make_wing([flap], [flap, aileron])
+    assert w[0].filename == __file__
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        make_wing([flap], [aileron], [flap, aileron])
+        make_wing([flap], [])
 
 
 def test_translated_wing_has_its_own_control_surfaces():

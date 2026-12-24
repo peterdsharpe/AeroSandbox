@@ -36,6 +36,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - Airfoils with fewer than about 22 points no longer get absurd shapes when they are converted to a `KulfanAirfoil`, which every analysis with NeuralFoil does. A NACA 4412 with 19 points had a `CL` of 800 at zero angle of attack, and now has 0.41 (with all its points: 0.49). Fits with many weights are smooth now, too: with 12 or 40 per side, they could miss the airfoil by several chords. The airfoils in the database keep their results.
 - `.dat` files with a title of two numbers, such as "64 215", no longer take it as the first point of the airfoil.
+- `Wing` warns about a control surface that only its last cross-section has. It has no effect, since control surfaces extend to the next cross-section.
+- `NonlinearLiftingLine` gives `D_induced` and `D_profile`, like the other analyses. Its `CDp` is the profile drag in `run()`, but the derivative of `CD` by the roll rate in `run_with_stability_derivatives()`.
 - `to_kulfan_airfoil(normalize_coordinates=False)` works for repaneled airfoils. It often failed with "SVD did not converge", because of a leading edge at a slightly negative `x`. If the airfoil does not go from 0 to 1, you get a clear error.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->

@@ -211,6 +211,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'L' : the lift force [N]. Definitionally, this is in wind axes.
             - 'Y' : the side force [N]. This is in wind axes.
             - 'D' : the drag force [N]. Definitionally, this is in wind axes.
+            - 'D_induced' and 'D_profile' : its two parts [N]
             - 'l_b', the rolling moment, in body axes [Nm]. Positive is roll-right.
             - 'm_b', the pitching moment, in body axes [Nm]. Positive is pitch-up.
             - 'n_b', the yawing moment, in body axes [Nm]. Positive is nose-right.
@@ -218,7 +219,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'CY', the sideforce coefficient [-]. This is in wind axes.
             - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
             - 'CDi' the induced drag coefficient
-            - 'CDp' the profile drag coefficient
+            - 'CDp' the profile drag coefficient. In the results of
+              `run_with_stability_derivatives()`, 'CDp' is the derivative of 'CD' by the roll
+              rate instead, as in the other analyses.
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
@@ -707,6 +710,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             "M_w": moment_total_wind,
             "L": L,
             "D": D,
+            "D_induced": Di,
+            "D_profile": Dp,
             "Y": Y,
             "l_b": l_b,
             "m_b": m_b,

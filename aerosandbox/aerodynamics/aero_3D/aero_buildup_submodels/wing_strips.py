@@ -500,9 +500,11 @@ def _split_middle_section(wing: Wing) -> Wing:
         or not _are_equal(wing.xsecs[i].airfoil, wing.xsecs[i + 1].airfoil)
     ):
         return wing
+    end = wing.xsecs[i + 1].copy()
+    end.control_surfaces = []  # These belong to the next section
+    section = Wing(xsecs=[wing.xsecs[i], end]).subdivide_sections(2)
     wing = wing.copy()
-    middle = Wing(xsecs=wing.xsecs[i : i + 2]).subdivide_sections(2)
-    wing.xsecs = wing.xsecs[:i] + middle.xsecs + wing.xsecs[i + 2 :]
+    wing.xsecs = wing.xsecs[:i] + section.xsecs[:-1] + wing.xsecs[i + 1 :]
     return wing
 
 

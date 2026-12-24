@@ -93,8 +93,8 @@ class Airplane(AeroSandboxObject):
             This is more easily demonstrated / understood with an example:
 
             >>> analysis_specific_options = {
-            >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>     asb.AVL: dict(
+            >>>         profile_drag_coefficient=0.01,
             >>>     )
             >>> }
         """

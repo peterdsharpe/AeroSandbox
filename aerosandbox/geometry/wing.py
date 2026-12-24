@@ -103,8 +103,8 @@ class Wing(AeroSandboxObject):
             This is more easily demonstrated / understood with an example:
 
             >>> analysis_specific_options = {
-            >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>     asb.AVL: dict(
+            >>>         chordwise_resolution=20,
             >>>     )
             >>> }
         """
@@ -136,6 +136,19 @@ class Wing(AeroSandboxObject):
 
         if kwargs:
             _warn_about_unexpected_arguments(Wing, kwargs)
+
+        if self.xsecs:
+            *others, last = self.xsecs
+            names = {surf.name for xsec in others for surf in xsec.control_surfaces}
+            without_effect = {s.name for s in last.control_surfaces} - names
+            if without_effect:
+                import warnings
+
+                warnings.warn(
+                    f"Control surfaces extend from their cross-section to the next one. So, these have no effect, since only "
+                    f"the last cross-section of the wing '{name}' has them: {sorted(without_effect)}.",
+                    stacklevel=2,
+                )
 
     def __repr__(self) -> str:
         n_xsecs = len(self.xsecs)
@@ -2098,8 +2111,8 @@ class WingXSec(AeroSandboxObject):
             This is more easily demonstrated / understood with an example:
 
             >>> analysis_specific_options = {
-            >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>     asb.AVL: dict(
+            >>>         cl_alpha_factor=1.0,
             >>>     )
             >>> }
 
@@ -2308,8 +2321,8 @@ class ControlSurface(AeroSandboxObject):
             This is more easily demonstrated / understood with an example:
 
             >>> analysis_specific_options = {
-            >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>     "MyAnalysis": dict(
+            >>>         my_option=1,
             >>>     )
             >>> }
         """

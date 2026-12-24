@@ -1109,6 +1109,9 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     for key in ("CLa", "CDa", "Cma", "x_np", "CYb", "Cnb", "CLq", "Cmq", "Cnr"):
         assert aero[key] == pytest.approx(expected[key], rel=0.03)
 
+    # "CDp" can be the derivative by the roll rate or the profile drag, so the latter has another name, too.
+    assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
+
     # Each run solves only its own equations
     CL, n_variables = aero["CL"], analysis.opti.nx
     assert analysis.run()["CL"] == pytest.approx(CL)

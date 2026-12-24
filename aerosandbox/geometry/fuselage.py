@@ -86,7 +86,7 @@ class Fuselage(AeroSandboxObject):
 
             >>> analysis_specific_options = {
             >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>         nose_fineness_ratio=4,
             >>>     )
             >>> }
         """
@@ -965,8 +965,8 @@ class FuselageXSec(AeroSandboxObject):
             This is more easily demonstrated / understood with an example:
 
             >>> analysis_specific_options = {
-            >>>     asb.AeroBuildup: dict(
-            >>>         include_wave_drag=True,
+            >>>     "MyAnalysis": dict(
+            >>>         my_option=1,
             >>>     )
             >>> }
         """
