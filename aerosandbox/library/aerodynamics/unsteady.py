@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable
-from scipy.integrate import quad
+import scipy
 
 
 #         Welcome to the unsteady aerodynamics library!
@@ -183,7 +183,7 @@ def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> f
     semichords apart.
     """
     breaks = np.arange(2, s, 2)
-    return quad(
+    return scipy.integrate.quad(
         integrand,
         0,
         s,

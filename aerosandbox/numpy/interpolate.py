@@ -4,7 +4,7 @@ This module provides 1D and multidimensional interpolation functions that
 work with both NumPy arrays and CasADi symbolic arrays.
 """
 
-from functools import lru_cache
+from functools import lru_cache as _lru_cache
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.determine_type import is_casadi_type
@@ -24,13 +24,13 @@ from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.logicals import all, any, clip, logical_or
 from aerosandbox.numpy.typing import (
     Vectorizable,
+    Array,
     ArrayLike,
     ConcreteVector,
     ConcreteArray,
 )
 from typing import Literal, Sequence
-from scipy import interpolate as _interpolate
-from scipy import sparse as _sparse
+import scipy as _scipy  # Loads its submodules when they are used, since that is slow
 
 
 def interp(
@@ -108,7 +108,7 @@ def interp(
             index = _onp.interp(x.reshape(-1), xp, _onp.arange(len(xp)))
             weight = index - _onp.floor(index)  # Stays NaN if `x` is NaN
             index = _onp.nan_to_num(index)
-            weights = _sparse.csc_matrix(
+            weights = _scipy.sparse.csc_matrix(
                 (
                     _onp.concatenate([1 - weight, weight]),
                     (
@@ -147,7 +147,41 @@ def interp(
         return f
 
 
-@lru_cache(maxsize=16)
+def polyval(p: ArrayLike, x: ArrayLike) -> Array:
+    """Evaluate a polynomial, such as a fit from ``numpy.polyfit()``.
+
+    Parameters
+    ----------
+    p : ArrayLike
+        The coefficients of the polynomial, from that of the highest power to the constant term.
+    x : ArrayLike
+        Where to evaluate the polynomial. For NumPy types, this can also be a ``numpy.poly1d``.
+
+    Returns
+    -------
+    Array
+        The values of the polynomial, with the shape of ``x``.
+
+    See Also
+    --------
+    numpy.polyval : https://numpy.org/doc/stable/reference/generated/numpy.polyval.html
+
+    Examples
+    --------
+    >>> polyval([1, 0, 2], 3)  # 3**2 + 2
+    11
+    """
+    if not is_casadi_type([p, x], recursive=True):
+        return _onp.polyval(p, x)
+
+    p, x = _to_casadi(p), _to_casadi(x)
+    y = zeros_like(x)
+    for i in range(length(p)):
+        y = y * x + p[i]
+    return y
+
+
+@_lru_cache(maxsize=16)
 def _get_interpolator(
     method: str, points: tuple[bytes, ...], values: bytes
 ) -> _cas.Function:
@@ -170,7 +204,7 @@ def _get_interpolator(
     coefficients = values.reshape([len(axis) for axis in points], order="F")
     knots = []
     for i, axis in enumerate(points):
-        spline = _interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
+        spline = _scipy.interpolate.make_interp_spline(axis, coefficients, k=3, axis=i)
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
 
@@ -294,7 +328,7 @@ def interpn(
         not is_casadi_type([points, values, xi], recursive=True)
     ) and ((method == "linear") or (method == "nearest")):
         xi = _onp.array(xi)
-        result = _interpolate.interpn(
+        result = _scipy.interpolate.interpn(
             points=points,
             values=values,
             xi=xi.reshape((-1, len(implied_values_shape))),

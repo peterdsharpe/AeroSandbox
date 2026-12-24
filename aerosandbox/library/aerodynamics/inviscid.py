@@ -321,11 +321,11 @@ def induced_drag_ratio_from_ground_effect(
     References
     ----------
     W. F. Phillips, D. F. Hunsaker, "Lifting-Line Predictions for Induced Drag and Lift in
-    Ground Effect". Using Equation 5 from the paper, which is modified from a model from
-    Torenbeek: Torenbeek, E. "Ground Effects", 1982.
+    Ground Effect", Journal of Aircraft, 2013. Using Equation 5 from the paper, which is modified
+    from a model from Torenbeek: Torenbeek, E. "Synthesis of Subsonic Airplane Design", 1982.
     """
     h_over_b = np.softmax(h_over_b, 0, hardness=1 / 0.03)
-    return 1 - np.exp(-4.01 * (2 * h_over_b) ** 0.717)
+    return 1 - np.exp(-4.01 * h_over_b**0.717)
 
 
 if __name__ == "__main__":

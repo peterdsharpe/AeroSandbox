@@ -274,6 +274,7 @@ _NOT_OBJECTS = {
     "OptiSol",
     "OptimizationState",
     "Timer",
+    "WingStrips",
     "WingStructureGenerator",
     "WingWake",
     "XFoil.XFoilError",
@@ -394,6 +395,26 @@ def _trim(**kwargs):
     )
 
 
+def _material():
+    return asb.structures.Material(
+        elastic_modulus=71e9,
+        shear_modulus=27e9,
+        density=2810,
+        axial_strength=460e6,
+        shear_strength=270e6,
+    )
+
+
+def _section(cls):
+    return cls(
+        width=0.1,
+        height=0.05,
+        cap_thickness=np.array([2e-3, 1e-3]),
+        web_thickness=1e-3,
+        cap_material=_material(),
+    )
+
+
 def _solve_dynamics(cls):
     """
     Return the solution of an optimization problem that contains dynamics.
@@ -418,6 +439,14 @@ _EXAMPLES = {
     "AeroBuildup.AeroComponentResults": lambda: _run(
         asb.AeroBuildup, asb.OperatingPoint(velocity=12, alpha=np.linspace(0, 5, 3))
     ).results["wing_aero_components"][0],
+    "AeroelasticAnalysis": lambda: _run(
+        asb.AeroelasticAnalysis,
+        EI=1e3,
+        GJ=1e3,
+        axis_x_over_c=0.35,
+        spanwise_resolution=2,
+        chordwise_resolution=1,
+    ),
     "Airfoil": lambda: asb.Airfoil("sd7037"),
     "AirfoilInviscid": lambda: asb.AirfoilInviscid(
         asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
@@ -425,6 +454,10 @@ _EXAMPLES = {
     "Airplane": _make_airplane,
     "Atmosphere": lambda: asb.Atmosphere(altitude=np.linspace(0, 1e4, 3)),
     "BladeElementMomentum": _run_propeller,
+    "BoxSection": lambda: _section(asb.structures.BoxSection),
+    "CantileverBeam": lambda: asb.structures.CantileverBeam(
+        y=np.linspace(0, 1, 5), EI=1e3, GJ=1e3, point_masses={0.5: 1.0}
+    ),
     "ControlSurface": lambda: asb.ControlSurface(deflection=5),
     **{
         name: functools.partial(_solve_dynamics, getattr(asb, name))
@@ -433,6 +466,7 @@ _EXAMPLES = {
     },
     "Fuselage": lambda: _make_airplane().fuselages[0],
     "FuselageXSec": lambda: asb.FuselageXSec(width=1, height=2),
+    "IBeamSection": lambda: _section(asb.structures.IBeamSection),
     "IBL2": lambda: _get_class("IBL2")(np.ones(3), np.ones(3), 1e-5, 1e-3),
     "InterpolatedModel": lambda: asb.InterpolatedModel(
         {"a": np.linspace(0, 1, 4), "b": np.linspace(0, 1, 5)}, np.ones((4, 5))
@@ -443,6 +477,7 @@ _EXAMPLES = {
         _make_airplane(), asb.OperatingPoint(velocity=12, alpha=4)
     ).wing_aerodynamics(),
     "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
+    "Material": _material,
     "NonlinearLiftingLine": lambda: _run(
         asb.NonlinearLiftingLine, spanwise_resolution=2
     ),
@@ -454,10 +489,16 @@ _EXAMPLES = {
     "Propeller": _make_propeller,
     "PropellerXSec": lambda: _make_propeller().xsecs[0],
     "Propulsor": lambda: asb.Propulsor(radius=2),
+    "SkinSection": lambda: asb.structures.SkinSection(
+        asb.Airfoil("naca2412"), chord=1, skin_thickness=1e-3, material=_material()
+    ),
     "TransverseGustPitchControl": lambda: _get_class("TransverseGustPitchControl")(
         reduced_time=np.linspace(0, 10, 20), gust_profile=np.ones(20), velocity=1
     ),
     "Trim": _trim,
+    "TubeSection": lambda: asb.structures.TubeSection(
+        diameter=0.1, wall_thickness=1e-3, material=_material()
+    ),
     "TubeSparBendingStructure": lambda: _get_class("TubeSparBendingStructure")(
         length=1,
         diameter_function=0.1,

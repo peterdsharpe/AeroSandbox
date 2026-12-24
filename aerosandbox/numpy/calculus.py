@@ -14,7 +14,6 @@ from aerosandbox.numpy.determine_type import (
 from aerosandbox.numpy.arithmetic_dyadic import centered_mod as _centered_mod
 from aerosandbox.numpy.array import _to_casadi, array, asarray, concatenate, reshape
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
-from scipy.integrate import trapezoid as _scipy_trapezoid
 from typing import Any
 
 
@@ -267,7 +266,7 @@ def gradient(
                 )
 
 
-@_accepts_numpy_arguments(_scipy_trapezoid)
+@_accepts_numpy_arguments(_onp.trapezoid)
 def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
     """Compute trapezoidal integration pieces with unit spacing.
 

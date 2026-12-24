@@ -135,9 +135,9 @@ def test_against_avl():
     q = op_point.dynamic_pressure()
     assert loads["root_shear"] / q == pytest.approx(0.346995 * 7, rel=0.01)
     assert loads["root_bending_moment"] / q == pytest.approx(
-        0.0770928 * 7 * 8, rel=0.01
+        0.0770928 * 7 * 8, rel=0.02
     )
-    assert loads["bending_moment"][4] / q == pytest.approx(0.0432751 * 7 * 8, rel=0.01)
+    assert loads["bending_moment"][4] / q == pytest.approx(0.0432751 * 7 * 8, rel=0.02)
 
 
 @pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])

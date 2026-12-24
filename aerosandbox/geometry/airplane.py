@@ -1327,10 +1327,7 @@ class Airplane(AeroSandboxObject):
             fuselage geometry "BFILEs", if any) are written alongside it as `<filename>.af0`,
             `<filename>.fuse0`, etc.
         include_fuselages : bool
-            Note: this parameter currently has no effect. The AVL writer unconditionally
-            includes all of `Airplane.fuselages` in the export (as AVL BODYs, via BFILEs),
-            regardless of this value. The parameter is retained for backwards compatibility
-            only.
+            If True, includes all of `Airplane.fuselages` in the export (as AVL BODYs, via BFILEs).
 
         Returns
         -------
@@ -1342,7 +1339,12 @@ class Airplane(AeroSandboxObject):
 
         from aerosandbox.aerodynamics.aero_3D.avl import AVL
 
-        avl = AVL(airplane=self, op_point=None, xyz_ref=self.xyz_ref)
+        airplane = self
+        if not include_fuselages:
+            airplane = self.copy()
+            airplane.fuselages = []
+
+        avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
         avl.write_avl(filepath=filename)
 
     def export_XFLR(self, *args, **kwargs) -> str:

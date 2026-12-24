@@ -1,4 +1,3 @@
-import matplotlib.figure
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results, _unexpected_arguments_error
 from aerosandbox.numpy.typing import Vectorizable
@@ -12,6 +11,7 @@ from aerosandbox.library.aerodynamics import transonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import matplotlib.figure
     import plotly.graph_objects  # An optional dependency; import only for type-checking.
 
     from aerosandbox.geometry.airfoil.kulfan_airfoil import KulfanAirfoil
@@ -19,8 +19,9 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-from scipy import interpolate
+import scipy
 from typing import Any
+import functools
 import json
 from pathlib import Path
 import os
@@ -39,6 +40,22 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
                 "For a grid of points, give flattened arrays, and reshape the results."
             )
     return vectors
+
+
+@functools.lru_cache(maxsize=256)
+def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
+    """
+    Normalize an airfoil and fit Kulfan parameters to it, or return the results from before.
+
+    The coordinates (an Nx2 array of float64) are given as bytes, since those can be compared.
+    """
+    airfoil = Airfoil(coordinates=np.frombuffer(coordinates).reshape(-1, 2))
+    normalization = airfoil.normalize(return_dict=True)
+    normalization["airfoil"] = normalization["airfoil"].to_kulfan_airfoil(
+        n_weights_per_side=8,
+        normalize_coordinates=False,  # No need to redo this
+    )
+    return normalization
 
 
 class Airfoil(Polygon):
@@ -295,6 +312,15 @@ class Airfoil(Polygon):
             N1=N1,
             N2=N2,
         )
+
+    def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
+        """
+        Do the same as `normalize(return_dict=True)`, but with a KulfanAirfoil as "airfoil".
+
+        This is fast if it was done before for the same coordinates. Do not change the result.
+        """
+        self.x()  # Raises an error if there are no coordinates
+        return _normalize_and_fit(np.asarray(self.coordinates, dtype=float).tobytes())
 
     def generate_polars(
         self,
@@ -791,11 +817,8 @@ class Airfoil(Polygon):
         )
 
         ### Normalize the inputs and evaluate
-        normalization_outputs = self.normalize(return_dict=True)
-        normalized_airfoil = normalization_outputs["airfoil"].to_kulfan_airfoil(
-            n_weights_per_side=8,
-            normalize_coordinates=False,  # No need to redo this
-        )
+        normalization_outputs = self._normalize_to_kulfan_airfoil()
+        normalized_airfoil = normalization_outputs["airfoil"]
         delta_alpha = normalization_outputs["rotation_angle"]  # degrees
         x_translation_LE = normalization_outputs["x_translation"]
         y_translation_LE = normalization_outputs["y_translation"]
@@ -1212,6 +1235,11 @@ class Airfoil(Polygon):
         """
         Return a repaneled copy of the airfoil with cosine-spaced coordinates on each surface.
 
+        The new points are on a cubic spline through the old ones. If this spline is far from the
+        straight lines between the old points (by more than 1% of the length of the surface), the
+        airfoil is a polygon, such as a flat plate, and the new points are on these lines. This is also
+        so for smooth airfoils with very few points (up to about 7 on each side), as they look the same.
+
         Parameters
         ----------
         n_points_per_side : int
@@ -1252,33 +1280,35 @@ class Airfoil(Polygon):
             ([0], np.cumsum(lower_distances_between_points))
         )
 
-        try:
-            new_upper_coordinates = interpolate.CubicSpline(
-                x=upper_distances_from_TE,
-                y=old_upper_coordinates,
-                axis=0,
-                bc_type=(
-                    (2, (0, 0)),
-                    (1, (0, -1)),
-                ),
-            )(
-                spacing_function_per_side(
-                    0, upper_distances_from_TE[-1], n_points_per_side
-                )
+        def resample(coordinates, distances, bc_type):
+            new_distances = spacing_function_per_side(
+                0, distances[-1], n_points_per_side
             )
+            on_spline = scipy.interpolate.CubicSpline(
+                x=distances, y=coordinates, axis=0, bc_type=bc_type
+            )(new_distances)
+            on_lines = np.stack(
+                [
+                    np.interp(new_distances, distances, coordinates[:, i])
+                    for i in (0, 1)
+                ],
+                axis=1,
+            )
+            # At corners between few points, splines overshoot far. This limit has a wide margin: the
+            # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
+            overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
+            return on_lines if overshoot > 0.01 * distances[-1] else on_spline
 
-            new_lower_coordinates = interpolate.CubicSpline(
-                x=lower_distances_from_LE,
-                y=old_lower_coordinates,
-                axis=0,
-                bc_type=(
-                    (1, (0, -1)),
-                    (2, (0, 0)),
-                ),
-            )(
-                spacing_function_per_side(
-                    0, lower_distances_from_LE[-1], n_points_per_side
-                )
+        try:
+            new_upper_coordinates = resample(
+                old_upper_coordinates,
+                upper_distances_from_TE,
+                bc_type=((2, (0, 0)), (1, (0, -1))),
+            )
+            new_lower_coordinates = resample(
+                old_lower_coordinates,
+                lower_distances_from_LE,
+                bc_type=((1, (0, -1)), (2, (0, 0))),
             )
 
         except ValueError as e:

@@ -1,7 +1,6 @@
 import warnings
 
 import aerosandbox.numpy as np
-from scipy.optimize import elementwise
 from typing import Any
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
@@ -311,6 +310,8 @@ def motor_propeller_battery_performance(
                 BladeElementMomentum(propeller, op_point, rpm).run(), rpm
             )
             return np.array(imbalance).flat[subset]
+
+        from scipy.optimize import elementwise  # Here, as it is slow to load
 
         solution = elementwise.find_root(
             get_imbalance_of_subset,
@@ -652,19 +653,22 @@ def mass_ESC(
     """
     Estimate the mass of an ESC.
 
-    Informal correlation I did to Hobbyking ESCs in the 8S LiPo, 100A range.
+    A fit to 19 ESCs of T-Motor, from 25 A at 3S to 300 A at 24S (0.3 to 27 kW), with their cables.
+    The data are from the pages of the products at https://store.tmotor.com in December 2026. The
+    masses scatter around the fit by a factor of 1.4 (root mean square).
 
     Parameters
     ----------
     max_power
-        Maximum power [W].
+        Maximum power [W]. In the fit, this is the peak current (for 3 to 10 seconds) times the highest
+        nominal voltage of the battery (3.7 V per cell). The continuous power is about half of it.
 
     Returns
     -------
     float
         Estimated ESC mass [kg].
     """
-    return 2.38e-5 * max_power
+    return 0.0134 + 3.41e-5 * max_power
 
 
 def mass_battery_pack(

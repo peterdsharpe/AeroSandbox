@@ -333,8 +333,22 @@ def test_motor_resistance_from_no_load_current():
 
 
 def test_mass_ESC():
-    """Fitted at 8S and 100 A; Hobbyking ESCs of this size weigh roughly 70 g."""
-    assert mass_ESC(8 * 3.7 * 100) == pytest.approx(0.070, abs=0.005)
+    """
+    Against the data of the fit: ESCs of T-Motor (AT, Alpha, V and Thunder series), from the pages of the
+    products at https://store.tmotor.com. (Before, `mass_ESC()` gave 0.3 to 0.5 of the mass of ESCs up to
+    1.3 kW.)
+    """
+    data = [  # Peak current [A], highest number of cells in series, mass with cables [g]
+        *[(25, 3, 19), (40, 3, 37), (40, 6, 54.5), (60, 6, 62.8), (80, 12, 73)],
+        *[(100, 12, 110), (120, 12, 359.5), (60, 24, 360), (40, 14, 69), (60, 14, 85)],
+        *[(80, 14, 110), (130, 14, 170), (160, 14, 295), (200, 14, 470)],
+        *[(65, 24, 283.5), (135, 24, 460.5), (200, 24, 748), (220, 24, 620)],
+        (300, 24, 870),
+    ]
+    current, n_cells, mass = np.array(data).T
+    ratio = mass_ESC(current * 3.7 * n_cells) / (mass / 1000)
+    assert np.mean(np.log(ratio)) == pytest.approx(0, abs=0.03)
+    assert np.sqrt(np.mean(np.log(ratio) ** 2)) < 0.34
 
 
 def test_mass_battery_pack():

@@ -1,0 +1,878 @@
+import itertools
+
+import casadi as cas
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.library.aerodynamics import (
+    Cl_max_airfoil,
+    high_lift_airfoil,
+    high_lift_wing,
+)
+
+
+def rms(x):
+    return onp.sqrt(onp.mean(onp.square(x)))
+
+
+@pytest.fixture(scope="module")
+def get_airfoil():
+    airfoils = {}
+
+    def get(name):
+        if name not in airfoils:
+            airfoils[name] = asb.Airfoil(name)
+        return airfoils[name]
+
+    return get
+
+
+def make_wing(
+    deflection=0.0,
+    slat_deflection=0.0,
+    tip_chord=1.0,
+    airfoil="naca4415",
+    sweep=0.0,
+    dihedral=0.0,
+    semispan=5.0,
+):
+    """A wing with a flap from 10% to 60% of the semispan, and a slat along the whole span."""
+    airfoil = asb.Airfoil(airfoil)
+    slat = asb.ControlSurface(
+        name="Slat", trailing_edge=False, hinge_point=0.15, deflection=-slat_deflection
+    )
+    flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=deflection)
+    aileron = asb.ControlSurface(name="Aileron", symmetric=False, deflection=10)
+    return asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[
+                    semispan * eta * np.tand(sweep),
+                    semispan * eta,
+                    semispan * eta * np.tand(dihedral),
+                ],
+                chord=2 - (2 - tip_chord) * eta,
+                airfoil=airfoil,
+                control_surfaces=surfaces,
+            )
+            for eta, surfaces in [
+                (0, [slat]),
+                (0.1, [slat, flap]),
+                (0.6, [slat, aileron]),
+                (1, []),
+            ]
+        ],
+    )
+
+
+def make_op_point(velocity, mean_aerodynamic_chord, Re):
+    """Wind tunnels are often pressurized, so give the Reynolds number apart from the airspeed."""
+    atmosphere = asb.Atmosphere()
+    viscosity = velocity * mean_aerodynamic_chord / Re
+    density = atmosphere.density()
+    atmosphere.kinematic_viscosity = lambda: viscosity
+    atmosphere.dynamic_viscosity = lambda: viscosity * density
+    return asb.OperatingPoint(atmosphere, velocity=velocity)
+
+
+def test_Cl_max_of_airfoils_at_high_Reynolds_number(get_airfoil):
+    """
+    Measurements at a Reynolds number of 9e6, smooth: Datcom, Tables 4.1.1-A and -B, which are from
+    Abbott, von Doenhoff & Stivers, "Summary of Airfoil Data", NACA Report 824, 1945.
+    """
+    measured = {
+        "naca0006": 0.92,
+        "naca0009": 1.32,
+        "naca1412": 1.58,
+        "naca2412": 1.68,
+        "naca2418": 1.47,
+        "naca4412": 1.67,
+        "naca4415": 1.64,
+        "naca4418": 1.53,
+        "naca4421": 1.47,
+        "naca4424": 1.38,
+        "naca23012": 1.79,
+        "naca23018": 1.60,
+        "naca63209": 1.40,
+        "naca633418": 1.57,
+        "naca64206": 1.03,
+        "naca642415": 1.65,
+        "naca65210": 1.40,
+        "naca652415": 1.61,
+        "naca654421": 1.56,
+        "naca662215": 1.50,
+    }
+    errors = [
+        Cl_max_airfoil(get_airfoil(name), Re=9e6, method="datcom") / Cl_max - 1
+        for name, Cl_max in measured.items()
+    ]
+    assert rms(errors) < 0.055
+    assert abs(onp.mean(errors)) < 0.02
+
+
+def test_Cl_max_at_lower_Reynolds_numbers(get_airfoil):
+    """
+    Measurements: Loftin & Smith, "Aerodynamic Characteristics of 15 NACA Airfoil Sections at Seven
+    Reynolds Numbers from 0.7e6 to 9.0e6", NACA TN 1945, 1949, Figures 19 and 22.
+    """
+    Re = onp.array([0.7, 1, 1.5, 2, 3, 6, 9]) * 1e6
+    measured = {
+        "naca0012": [1.06, 1.16, 1.24, 1.34, 1.53, 1.595, 1.59],
+        "naca4412": [1.37, 1.385, 1.44, 1.49, 1.505, 1.63, 1.665],
+        "naca4415": [1.42, 1.395, 1.41, 1.47, 1.42, 1.57, 1.63],
+        "naca23012": [1.175, 1.30, 1.43, 1.505, 1.61, 1.745, 1.795],
+        "naca642415": [1.20, 1.245, 1.315, 1.375, 1.48, 1.615, 1.645],
+        "naca643418": [1.225, 1.255, 1.30, 1.31, 1.35, 1.485, 1.57],
+    }
+    errors = onp.array(
+        [
+            Cl_max_airfoil(get_airfoil(name), Re, method="datcom") / onp.array(Cl_max)
+            - 1
+            for name, Cl_max in measured.items()
+        ]
+    )
+    assert rms(errors) < 0.08
+    assert abs(onp.mean(errors)) < 0.03
+
+
+def test_Cl_max_of_a_modern_airfoil(get_airfoil):
+    """
+    The NASA LS(1)-0417, or GA(W)-1, has a maximum lift coefficient of 2.0 at a Reynolds number of
+    6e6: McGhee & Beasley, "Low-Speed Aerodynamic Characteristics of a 17-Percent-Thick Airfoil
+    Section Designed for General Aviation Applications", NASA TN D-7428, 1973, page 1. The charts for
+    NACA airfoils do not hold for it.
+    """
+    airfoil = get_airfoil("ls417")
+    assert Cl_max_airfoil(airfoil, Re=6e6) == pytest.approx(2.0, rel=0.08)
+    assert Cl_max_airfoil(airfoil, Re=6e6, method="datcom") < 1.6
+
+
+def test_Cl_max_falls_with_mach_number(get_airfoil):
+    Cl_max = Cl_max_airfoil(
+        get_airfoil("naca2412"),
+        Re=9e6,
+        mach=onp.array([0, 0.2, 0.5, 0.7]),
+        method="datcom",
+    )
+    assert Cl_max[1] == pytest.approx(Cl_max[0])
+    assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
+
+
+@pytest.mark.parametrize(
+    "device, tolerance, cases",
+    [
+        # Airfoil, chord fraction, deflection, increment in maximum lift: calculated in the Datcom, measured
+        (
+            "plain",
+            0.25,
+            [
+                ("naca0009", 0.25, 10, 0.27, 0.23),
+                ("naca0006", 0.30, 50, 0.91, 0.76),
+                ("naca0009", 0.20, 30, 0.56, 0.43),
+                ("naca0009", 0.30, 30, 0.64, 0.57),
+                ("naca0009", 0.40, 30, 0.66, 0.53),
+            ],
+        ),
+        (
+            "split",
+            0.16,
+            [
+                ("naca65210", 0.20, 60, 0.75, 0.78),
+                ("naca0012", 0.20, 60, 0.84, 0.69),
+                ("naca1410", 0.20, 60, 0.74, 0.82),
+                ("naca23012", 0.20, 60, 0.84, 0.98),
+                ("naca23012", 0.10, 60, 0.59, 0.75),
+                ("naca23021", 0.40, 60, 1.73, 1.54),
+            ],
+        ),
+        (
+            "slotted",
+            0.12,
+            [
+                ("naca65210", 0.25, 30, 0.79, 0.87),
+                ("naca23012", 0.30, 40, 1.24, 1.36),
+                ("naca23012", 0.2566, 30, 0.88, 1.03),
+                ("naca23012", 0.40, 40, 1.27, 1.30),
+            ],
+        ),
+        (
+            "double-slotted",
+            0.17,
+            [
+                ("naca65210", 0.312, 40, 1.20, 1.33),
+                ("naca65210", 0.312, 50, 1.47, 1.20),
+                ("naca23021", 0.32, 50, 2.30, 1.86),
+                ("naca23012", 0.30, 50, 1.65, 1.63),
+                ("naca23012", 0.40, 40, 1.82, 1.91),
+            ],
+        ),
+        (
+            "fowler",
+            0.18,
+            [
+                ("naca65210", 0.25, 35, 1.03, 1.04),
+                ("naca23012", 0.2667, 40, 1.47, 1.09),
+                ("naca23012", 0.30, 40, 1.65, 1.75),
+                ("naca23012", 0.40, 30, 1.71, 1.70),
+            ],
+        ),
+    ],
+)
+def test_maximum_lift_of_airfoils_with_flaps(get_airfoil, device, tolerance, cases):
+    """Datcom, Table 6.1.1.3-A: its own calculations, which use the same method, and measurements."""
+    calculated, datcom, measured = onp.array(
+        [
+            (
+                high_lift_airfoil(get_airfoil(name), device, deflection, chord)[
+                    "delta_Cl_max"
+                ],
+                datcom,
+                measured,
+            )
+            for name, chord, deflection, datcom, measured in cases
+        ]
+    ).T
+    assert calculated == pytest.approx(datcom, rel=0.09)
+    assert onp.mean(onp.abs(calculated / measured - 1)) < tolerance
+
+
+def test_maximum_lift_of_airfoils_with_leading_edge_devices(get_airfoil):
+    """
+    Datcom, Table 6.1.1.3-B: measurements of NACA TN 3007, TN 3040 and TN 459. The Datcom says that the
+    method is good up to 30 degrees for flaps, and 20 degrees for slats, but lists the others, too.
+    """
+    errors = [
+        high_lift_airfoil(get_airfoil(name), device, deflection, chord)["delta_Cl_max"]
+        - measured
+        for name, device, chord, deflection, measured in [
+            ("naca64a010", "leading-edge flap", 0.15, 15, 0.39),
+            ("naca64a010", "leading-edge flap", 0.15, 30, 0.56),
+            ("naca64a010", "leading-edge flap", 0.15, 45, 0.46),
+            ("naca64a010", "slat", 0.17, 15, 0.66),
+            ("naca64a010", "slat", 0.17, 25.6, 0.90),
+            ("clarky", "slat", 0.13, 11.5, 0.76),
+            ("clarky", "slat", 0.13, 14, 0.79),
+            ("clarky", "slat", 0.13, 16.5, 0.76),
+            ("clarky", "slat", 0.13, 19, 0.77),
+            ("clarky", "slat", 0.13, 21.5, 0.55),
+            ("clarky", "slat", 0.13, 24, 0.722),
+            ("clarky", "slat", 0.13, 26.5, 0.715),
+        ]
+    ]
+    assert onp.mean(onp.abs(errors)) < 0.15
+
+
+@pytest.mark.parametrize(
+    "airfoil, device, chord, Re, deflections, extensions, delta_Cl, delta_Cm, tolerance",
+    [
+        # Tables 6.1.1.1-A to -E, and 6.1.2.1-C and -E
+        ("naca0009", "plain", 0.2, 2.76e6, [10, 20, 30, 40, 50, 60], 0, [0.42, 0.74, 0.85, 0.99, 1.15, 1.24], None, 0.12),
+        ("naca0009", "plain", 0.5, 3.4e6, [10, 20, 30, 40, 45], 0, [0.80, 1.02, 1.25, 1.52, 1.65], None, 0.05),
+        ("naca23012", "split", 0.1, 3.5e6, [15, 30, 45, 60], 0, [0.37, 0.64, 0.82, 0.94], [-0.085, -0.145, -0.185, -0.195], 0.08),
+        ("naca23012", "split", 0.3, 3.5e6, [15, 30, 45, 60], 0, [0.63, 1.06, 1.37, 1.55], None, 0.08),
+        ("naca23012", "slotted", 0.257, 3.5e6, [10, 20, 30, 40, 50], [0.03, 0.05, 0.06, 0.07, 0.08], [0.48, 1.0, 1.48, 1.64, 1.59], [-0.110, -0.240, -0.355, -0.395, -0.355], 0.10),
+        ("naca65210", "slotted", 0.25, 6e6, [29.1, 39.1, 49.1], [0.075, 0.078, 0.076], [1.45, 1.78, 1.72], [-0.360, -0.420, -0.395], 0.13),
+        ("naca23012", "fowler", 0.25, 3.5e6, [40], [0.25], [1.98], [-0.62], 0.10),
+        ("naca64210", "double-slotted", 0.3125, 6e6, [55], [0.139], [2.61], [-0.633], 0.08),
+        ("naca1410", "double-slotted", 0.3125, 6e6, [50], [0.141], [2.49], [-0.606], 0.06),
+        ("naca23012", "double-slotted", 0.32, 3.5e6, [60], [0.221], [2.53], [-0.713], 0.15),
+    ],
+)  # fmt: skip
+def test_lift_and_moment_at_zero_angle_of_attack(
+    get_airfoil, airfoil, device, chord, Re, deflections, extensions, delta_Cl, delta_Cm, tolerance
+):  # fmt: skip
+    """Measurements, listed in the Datcom. The tolerances are for the mean error."""
+    result = high_lift_airfoil(
+        get_airfoil(airfoil),
+        device,
+        onp.array(deflections),
+        chord,
+        chord_extension=onp.array(extensions),
+        Re=Re,
+    )
+    errors = onp.abs(result["delta_Cl_0"] / onp.array(delta_Cl) - 1)
+    assert onp.mean(errors) < tolerance
+    if delta_Cm is not None:
+        errors = onp.abs(result["delta_Cm"] / onp.array(delta_Cm) - 1)
+        assert onp.mean(errors) < tolerance
+
+
+def test_drag_of_flaps(get_airfoil):
+    """
+    Compare with another fit to measurements: Young, "The Aerodynamic Characteristics of Flaps", ARC
+    R&M 2622, 1947, as given by McCormick, "Aerodynamics, Aeronautics, and Flight Mechanics", 1979.
+    """
+    plain, slotted = (
+        high_lift_airfoil(get_airfoil("naca23012"), device, deflections, chord)
+        for device, deflections, chord in [
+            ("plain", onp.array([20, 40, 60]), 0.2),
+            ("slotted", onp.array([20, 30, 40]), 0.25),
+        ]
+    )
+    assert plain["delta_Cd"] == pytest.approx(
+        1.7 * 0.2**1.38 * np.sind([20, 40, 60]) ** 2, abs=0.006
+    )
+    assert slotted["delta_Cd"] == pytest.approx(
+        0.9 * 0.25**1.38 * np.sind([20, 30, 40]) ** 2, abs=0.01
+    )
+
+
+def test_no_effect_without_deflection(get_airfoil):
+    for device in ["plain", "split", "slotted", "double-slotted", "fowler", "slat"]:
+        result = high_lift_airfoil(get_airfoil("naca2412"), device, 0, 0.2)
+        if device == "slat":
+            assert onp.isnan(result.pop("delta_Cd"))  # There is no method for it
+        for increment in result.values():
+            assert increment == pytest.approx(0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "taper, aspect_ratio, root, twist, Re, chord, CL_max",
+    [
+        (2.5, 8.04, "naca4416", -4.5, 4.32e6, 1.990, 1.54),
+        (2.5, 10.05, "naca4420", -3.5, 3.49e6, 1.592, 1.43),
+        (2.5, 12.06, "naca4424", -3.0, 2.87e6, 1.328, 1.27),
+        (2.5, 8.04, "naca4424", -2.4, 4.32e6, 1.990, 1.37),
+        (3.5, 8.03, "naca4415", -3.0, 4.00e6, 2.070, 1.54),
+        (3.5, 10.04, "naca4418", -3.0, 4.00e6, 1.656, 1.45),
+        (3.5, 12.06, "naca4422", -3.0, 4.00e6, 1.380, 1.33),
+    ],
+)
+def test_clean_wings_against_measurements(
+    get_airfoil, taper, aspect_ratio, root, twist, Re, chord, CL_max
+):
+    """
+    Neely, Bollech, Westrick & Graham, "Experimental and Calculated Characteristics of Several NACA
+    44-Series Wings", NACA TN 1270, 1947, Tables I and II. With measured airfoil data, the same method
+    is 0 to 0.12 low there. All wings stalled first in the inboard 60 percent of the span.
+    """
+    span = 4.572
+    root_chord = 2 * span / aspect_ratio / (1 + 1 / taper)
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([-0.25 * c, y, 0], c, twist=t, airfoil=get_airfoil(name))
+            for y, c, t, name in [
+                (0, root_chord, 0, root),
+                (span / 2, root_chord / taper, twist, "naca4412"),
+            ]
+        ],
+    )
+    result = high_lift_wing(
+        wing, make_op_point(50, chord * 0.3048, Re), Cl_max_method="datcom"
+    )
+    assert -0.12 < result["CL_max"] / CL_max - 1 < 0.02
+    assert 0.1 < result["y_stall"] / (span / 2) < 0.65
+
+
+def test_swept_wing_stalls_at_the_tip():
+    """
+    Schneider, "A Comparison of the Spanwise Loading Calculated by Various Methods with Experimental
+    Loadings Obtained on a 45 Degree Sweptback Wing of Aspect Ratio 8.02", NACA Report 1208, 1954: the
+    tip had begun to stall at a lift coefficient of 1.01 with fences, and at a lower one without.
+    """
+    airfoil = asb.Airfoil("naca64a010").blend_with_another_airfoil(
+        asb.Airfoil("naca633018"), 0.25
+    )  # Close to the NACA 63(1)A012 of the test
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([y - chord / 4, y, 0], chord, airfoil=airfoil)
+            for y, chord in [(0, 1.379), (4.01, 0.45 * 1.379)]
+        ],
+    )
+    result = high_lift_wing(
+        wing, make_op_point(60, 1.05, Re=4e6), Cl_max_method="datcom"
+    )
+    assert 0.7 < result["CL_max"] < 1.01
+    assert result["y_stall"] / 4.01 > 0.7
+
+
+def test_dihedral_and_winglets():
+    """
+    Dihedral lowers the maximum lift by its cosine only, and winglets do not change it. The force on the
+    narrow strips beside a bend must not look like a stall.
+    """
+    op_point = asb.OperatingPoint(velocity=40)
+    devices = {"Flap": "slotted"}
+
+    def analyze(wing):
+        result = high_lift_wing(wing, op_point, devices)
+        lift = {
+            key: result[key] * wing.area()
+            for key in ["CL_max", "delta_CL_0", "delta_CD"]
+        }
+        return result, lift
+
+    flat_wing = make_wing(30)
+    flat, flat_lift = analyze(flat_wing)
+    for dihedral in (5, 10):
+        result, _ = analyze(make_wing(30, dihedral=dihedral))
+        for key in ["CL_max", "delta_CL_0"]:
+            assert result[key] == pytest.approx(flat[key] * np.cosd(dihedral))
+        assert result["y_stall"] == pytest.approx(flat["y_stall"])
+
+    for y, z in [(5.05, 0.8), (5, 0.8), (5, -0.8), (4.9, 0.8)]:
+        wing = make_wing(30)
+        wing.xsecs.append(
+            asb.WingXSec([0.6, y, z], 0.5, airfoil=wing.xsecs[-1].airfoil)
+        )
+        result, lift = analyze(wing)
+        assert lift == pytest.approx(flat_lift)
+        assert result["y_stall"] == pytest.approx(flat["y_stall"])
+        # The moment about a point further aft
+        shift = wing.aerodynamic_center()[0] - flat_wing.aerodynamic_center()[0]
+        assert result["delta_CM"] * wing.area() * wing.mean_aerodynamic_chord() == (
+            pytest.approx(
+                flat["delta_CM"] * flat_wing.area() * flat_wing.mean_aerodynamic_chord()
+                + flat_lift["delta_CL_0"] * shift
+            )
+        )
+
+
+def test_winglets_with_optimization_variables():
+    """They are found if span and sweep are variables. If the angle is one, there is an error."""
+
+    def get_CL_max(semispan=5.0, sweep=0.0, dy=0.0, dz=0.8, dihedral=0.0):
+        wing = make_wing(30, semispan=semispan, sweep=sweep, dihedral=dihedral)
+        x, y, z = [wing.xsecs[-1].xyz_le[i] for i in range(3)]
+        wing.xsecs.append(
+            asb.WingXSec([x + 0.5, y + dy, z + dz], 0.5, airfoil=wing.xsecs[-1].airfoil)
+        )
+        return high_lift_wing(wing, asb.OperatingPoint(velocity=40))["CL_max"]
+
+    opti = asb.Opti()
+
+    def check(variable, value, **winglet):
+        parameter = opti.parameter(value=value)
+        result = opti.debug.value(get_CL_max(**{variable: parameter}, **winglet))
+        assert result == pytest.approx(get_CL_max(**{variable: value}, **winglet))
+
+    for winglet in [{"dy": 0}, {"dy": 0.05}, {"dy": -0.1, "dz": -0.8}]:
+        check("semispan", 5.0, **winglet)
+        check("sweep", 10.0, **winglet)
+    check("semispan", 5.0, dihedral=5)
+    check("dy", 0.6, dz=0)  # A flat extension of the tip
+    check("dz", 0.6, dy=0)  # Vertical at any height
+
+    for variable in ["dy", "dz"]:
+        with pytest.raises(ValueError, match="leave the winglet out of the wing"):
+            get_CL_max(**{"dy": 0.05, variable: opti.variable(init_guess=0.5)})
+
+
+@pytest.mark.parametrize("sweep", [-30, 0, 30])
+def test_maximum_lift_does_not_depend_on_the_strips(sweep):
+    """More cross-sections close to the root of the same wing give narrower strips there."""
+    op_point = asb.OperatingPoint(velocity=40)
+    CL_max, CL_max_with_narrow_strips = (
+        high_lift_wing(
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        [y * np.tand(sweep), y, 0], 1.6, airfoil=asb.Airfoil("naca2415")
+                    )
+                    for y in ys
+                ],
+            ),
+            op_point,
+        )["CL_max"]
+        for ys in [(0, 5), (0, 0.1, 0.3, 5)]
+    )
+    assert CL_max_with_narrow_strips == pytest.approx(CL_max, rel=0.03)
+
+
+def test_airplanes_against_measurements(get_airfoil):
+    """
+    The maximum lift of light airplanes, with flaps up, in a takeoff position, and down. They were
+    measured in the full-scale wind tunnel at NASA Langley, without propellers:
+
+    - A light single-engine low-wing airplane: Shivers, Fink & Ware, NASA TN D-5857, 1970, Fig. 4.
+    - A light twin: Fink & Freeman, NASA TN D-4983, 1969, Fig. 4. It does not say which type its flaps are.
+    - A mockup of a light twin with split flaps: Fink, Shivers & Greer, NASA TN D-6238, 1971, Fig. 8.
+    - A mockup of a light single-engine high-wing airplane: Greer, Shivers, Fink & Carter, NASA TN
+      D-7149, 1973, Fig. 5. Its flap chord is an estimate.
+
+    And, only to see if the results are plausible, that of two airliners in flight, with flaps down:
+    Rudolph, "High-Lift Systems on Commercial Subsonic Airliners", NASA CR-4746, 1996, Fig. 2.29, with a
+    maximum lift of 1.54 times that on approach (page 41). Their airfoils, taper, and some sizes of
+    flaps and slats are estimates; the other sizes and the angles are from pages 68 and 76.
+
+    Other flap spans and chords are from the drawings.
+    """
+
+    def get_CL_max(
+        span,
+        area,
+        taper,
+        airfoils,
+        flap,  # Start and end, as fractions of the semispan, chord fraction, type, chord extension
+        deflection,
+        op_point,
+        twist=-3.0,
+        sweep=0.0,
+        dihedral=0.0,
+        slat=None,  # The same, and the deflection
+        method="datcom",
+    ):
+        root_chord = 2 * area / span / (1 + taper)
+        stations = {**{eta: None for eta in flap[:2]}, **dict(airfoils)}
+        xsecs = []
+        for eta in sorted(stations):
+            chord = root_chord * (1 - (1 - taper) * eta)
+            surfaces = []
+            if flap[0] <= eta < flap[1]:
+                surfaces.append(
+                    asb.ControlSurface(
+                        name="Flap", hinge_point=1 - flap[2], deflection=deflection
+                    )
+                )
+            if slat and slat[0] <= eta < slat[1]:
+                surfaces.append(
+                    asb.ControlSurface(
+                        name="Slat",
+                        trailing_edge=False,
+                        hinge_point=slat[2],
+                        deflection=-slat[3],
+                    )
+                )
+            for (eta_a, a), (eta_b, b) in itertools.pairwise(airfoils):
+                if eta_a <= eta <= eta_b:
+                    blend = (eta - eta_a) / (eta_b - eta_a)
+                    airfoil = (
+                        get_airfoil(b)
+                        if blend == 1
+                        else get_airfoil(a)
+                        if blend == 0
+                        else get_airfoil(a).blend_with_another_airfoil(
+                            get_airfoil(b), blend
+                        )
+                    )
+            x_quarter_chord = eta * span / 2 * np.tand(sweep)
+            xsecs.append(
+                asb.WingXSec(
+                    [
+                        x_quarter_chord - chord / 4,
+                        eta * span / 2,
+                        eta * span / 2 * np.tand(dihedral),
+                    ],
+                    chord,
+                    twist=twist * eta,
+                    airfoil=airfoil,
+                    control_surfaces=surfaces,
+                )
+            )
+        devices, extensions = {"Flap": flap[3]}, {"Flap": flap[4]}
+        if slat:
+            devices["Slat"] = "slat"
+        wing = asb.Wing(symmetric=True, xsecs=xsecs)
+        return high_lift_wing(
+            wing, op_point, devices, extensions, Cl_max_method=method
+        )["CL_max"]
+
+    tunnel = asb.OperatingPoint(velocity=28)
+    approach = asb.OperatingPoint(velocity=65)
+
+    low_wing_single = {
+        "span": 10.20, "area": 16.70, "taper": 0.53, "dihedral": 7.5, "op_point": tunnel,
+        "airfoils": [(0, "naca4415"), (1, "naca6410")],
+        "flap": (0.133, 0.663, 0.20, "slotted", 0),
+    }  # fmt: skip
+    light_twin = {
+        "span": 10.97, "area": 16.50, "taper": 0.49, "dihedral": 5, "op_point": tunnel, "twist": 0,
+        "airfoils": [(0, "naca642215"), (1, "naca642215")],
+        "flap": (0.109, 0.623, 0.22, "plain", 0),
+    }  # fmt: skip
+    twin_with_split_flaps = {
+        "span": 11.26, "area": 16.65, "taper": 0.66, "dihedral": 5, "op_point": tunnel,
+        "airfoils": [(0, "naca23018"), (0.33, "naca23015"), (1, "naca23009")],
+        "flap": (0.14, 0.656, 0.29, "split", 0),
+    }  # fmt: skip
+    high_wing_single = {
+        "span": 11.20, "area": 16.25, "taper": 0.73, "dihedral": 1.5, "op_point": tunnel,
+        "airfoils": [(0, "naca642215"), (1, "naca641112")],
+        "flap": (0.109, 0.636, 0.30, "slotted", 0.05),
+    }  # fmt: skip
+    bae_146 = {
+        "span": 26.34, "area": 77.3, "taper": 0.36, "sweep": 15, "dihedral": -3, "op_point": approach, "method": "neuralfoil",
+        "airfoils": [(0, "sc20714"), (1, "sc20412")],
+        "flap": (0.136, 0.79, 0.33, "fowler", 0.32),
+    }  # fmt: skip
+    airbus_a320 = {
+        "span": 34.1, "area": 122.4, "taper": 0.24, "sweep": 25, "dihedral": 5, "op_point": approach, "method": "neuralfoil",
+        "airfoils": [(0, "sc20714"), (1, "sc20412")],
+        "flap": (0.11, 0.78, 0.25, "fowler", 0.15),
+        "slat": (0.11, 1.0, 0.17, 27),
+    }  # fmt: skip
+
+    cases = [
+        (low_wing_single, 0, 1.38),
+        (low_wing_single, 20, 1.60),
+        (low_wing_single, 30, 1.65),
+        (light_twin, 0, 1.24),
+        (light_twin, 15, 1.45),
+        (light_twin, 27, 1.60),
+        (twin_with_split_flaps, 0, 1.47),
+        (twin_with_split_flaps, 15, 1.52),
+        (twin_with_split_flaps, 35, 1.65),
+        (high_wing_single, 0, 1.57),
+        (high_wing_single, 10, 1.85),
+        (high_wing_single, 30, 2.15),
+    ]
+    datcom, neuralfoil = (
+        onp.array(
+            [
+                get_CL_max(**airplane, deflection=deflection, method=method) / CL_max
+                - 1
+                for airplane, deflection, CL_max in cases
+            ]
+        )
+        for method in ("datcom", "neuralfoil")
+    )
+    assert rms(datcom) < 0.14
+    assert onp.max(onp.abs(datcom)) < 0.25
+    # Too high for these NACA airfoils
+    assert rms(neuralfoil) < 0.2
+
+    airliners = [
+        get_CL_max(**bae_146, deflection=33) / (1.54 * 2.01) - 1,
+        get_CL_max(**airbus_a320, deflection=40) / (1.54 * 1.80) - 1,
+    ]
+    assert onp.max(onp.abs(airliners)) < 0.2
+
+
+def test_methods_for_the_maximum_lift_of_a_wing():
+    """For a thick NACA airfoil, NeuralFoil gives more lift, and only the clean wing changes."""
+    op_point = asb.OperatingPoint(velocity=40)
+    options = {"wing": make_wing(30), "op_point": op_point}
+    neuralfoil = high_lift_wing(**options)
+    datcom = high_lift_wing(**options, Cl_max_method="datcom")
+    assert 1.05 < neuralfoil["CL_max_clean"] / datcom["CL_max_clean"] < 1.35
+    assert neuralfoil["delta_CL_max"] == pytest.approx(datcom["delta_CL_max"])
+
+
+def test_wing_with_devices():
+    op_point = asb.OperatingPoint(velocity=40)
+    clean = high_lift_wing(make_wing(), op_point)
+    flapped = high_lift_wing(make_wing(35), op_point, devices={"Flap": "slotted"})
+    both = high_lift_wing(
+        make_wing(35, slat_deflection=15),
+        op_point,
+        devices={"Flap": "slotted", "Slat": "slat"},
+    )
+
+    # The aileron has no effect
+    for key in ["delta_CL_max", "delta_CL_0", "delta_CD", "delta_CM"]:
+        assert clean[key] == pytest.approx(0, abs=1e-9)
+    assert clean["CL_max"] == clean["CL_max_clean"] == flapped["CL_max_clean"]
+
+    assert flapped["CL_max"] > clean["CL_max"] + 0.3
+    assert flapped["delta_CL_0"] > 0.3
+    assert flapped["delta_CD"] > 0
+    assert flapped["delta_CM"] < 0
+    assert both["CL_max"] > flapped["CL_max"] + 0.3
+    assert both["delta_CL_0"] < flapped["delta_CL_0"]
+
+
+@pytest.mark.parametrize(
+    "sweep, semispan, is_full_span, tolerance",
+    [
+        (0, 5, False, 0.05),
+        (25, 5, False, 0.05),
+        (45, 5, False, 0.15),
+        (0, 1.5, False, 0.15),
+        (25, 5, True, 0.12),
+    ],
+)
+def test_lift_of_flaps_against_the_vortex_lattice_method(
+    get_airfoil, sweep, semispan, is_full_span, tolerance
+):
+    """
+    The lift that a flap adds to a wing, relative to what it adds to an airfoil, and where this lift acts.
+    Without viscosity, the airfoil's lift is that of thin-airfoil theory.
+    """
+    op_point = asb.OperatingPoint(velocity=40)
+
+    def make(deflection):
+        wing = make_wing(deflection, sweep=sweep, semispan=semispan)
+        if is_full_span:
+            flap = wing.xsecs[1].control_surfaces[1]
+            for xsec in wing.xsecs[:-1]:
+                xsec.control_surfaces = [flap]
+        return wing
+
+    def run(deflection):
+        return asb.VortexLatticeMethod(
+            asb.Airplane(
+                wings=[make(deflection)], xyz_ref=make(0).aerodynamic_center()
+            ),
+            op_point,
+            spanwise_resolution=8,
+        ).run()
+
+    hinge = onp.arccos(1 - 2 * 0.25)
+    inviscid = 2 * (hinge + onp.sin(hinge)) * onp.radians(5)
+    airfoil = high_lift_airfoil(
+        get_airfoil("naca4415"),
+        "plain",
+        5,
+        0.25,
+        Re=op_point.reynolds(1.65),  # At the middle of the flap
+    )
+    wing = high_lift_wing(make(5), op_point)
+
+    delta_CL = run(5)["CL"] - run(0)["CL"]
+    delta_Cm = run(5)["Cm"] - run(0)["Cm"]
+    assert wing["delta_CL_0"] / airfoil["delta_Cl_0"] == pytest.approx(
+        delta_CL / inviscid, rel=0.08
+    )
+    # Where the added lift acts, as a fraction of the mean chord
+    assert wing["delta_CM"] / wing["delta_CL_0"] == pytest.approx(
+        delta_Cm / delta_CL, abs=tolerance
+    )
+
+
+def check_gradient(function, values, steps):
+    """Compare automatic differentiation with finite differences."""
+    opti = asb.Opti()
+    parameters = [opti.parameter(value=value) for value in values]
+    result = function(*parameters)
+    assert opti.debug.value(result) == pytest.approx(function(*values))
+    gradient = opti.debug.value(
+        cas.densify(cas.jacobian(result, cas.vertcat(*parameters)))
+    )
+
+    for i, step in enumerate(steps):
+        higher, lower = list(values), list(values)
+        higher[i] += step
+        lower[i] -= step
+        difference = (function(*higher) - function(*lower)) / (2 * step)
+        assert gradient[i] == pytest.approx(difference, rel=1e-3, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "device",
+    ["plain", "split", "slotted", "double-slotted", "fowler", "leading-edge flap", "slat"],
+)  # fmt: skip
+def test_gradients_of_airfoils(get_airfoil, device):
+    """With respect to the deflection, the sizes, the Reynolds number, and the airfoil's shape."""
+    airfoil = get_airfoil("naca2412").to_kulfan_airfoil()
+
+    def function(deflection, chord_fraction, chord_extension, Re, weight):
+        weights = [weight, *airfoil.upper_weights[1:]]
+        result = high_lift_airfoil(
+            asb.KulfanAirfoil(
+                name="Shape",
+                lower_weights=airfoil.lower_weights,
+                upper_weights=np.array(weights),
+                leading_edge_weight=airfoil.leading_edge_weight,
+                TE_thickness=airfoil.TE_thickness,
+            ),
+            device,
+            deflection,
+            chord_fraction,
+            chord_extension,
+            Re,
+        )
+        return (
+            result["delta_Cl_max"]
+            + 2 * result["delta_Cl_0"]
+            + (0 if device in ("leading-edge flap", "slat") else 3 * result["delta_Cd"])
+            + result["delta_Cm"]
+        )
+
+    check_gradient(
+        function,
+        values=[18.0, 0.22, 0.1, 4e6, float(airfoil.upper_weights[0])],
+        steps=[1e-3, 1e-5, 1e-3, 1e3, 1e-5],
+    )
+
+
+def test_gradients_of_a_wing():
+    """With respect to the deflections, the wing's shape, and the airspeed."""
+
+    def function(deflection, slat_deflection, tip_chord, velocity, sweep, semispan):
+        result = high_lift_wing(
+            make_wing(
+                deflection,
+                slat_deflection,
+                tip_chord,
+                sweep=sweep,
+                dihedral=5,
+                semispan=semispan,
+            ),
+            asb.OperatingPoint(velocity=velocity),
+            devices={"Flap": "slotted", "Slat": "slat"},
+            Cl_max_method="datcom",
+        )
+        return result["CL_max"] + result["delta_CL_0"] + result["delta_CM"]
+
+    check_gradient(
+        function,
+        values=[32.0, 13.0, 1.1, 25.0, 12.0, 5.5],
+        steps=[1e-2, 1e-2, 1e-4, 1e-2, 1e-2, 1e-3],
+    )
+
+
+def test_optimize_a_flap():
+    """Find the smallest flap deflection that gives a wing the lift it needs."""
+    opti = asb.Opti()
+    deflection = opti.variable(init_guess=10, lower_bound=0, upper_bound=60)
+    result = high_lift_wing(
+        make_wing(deflection),
+        asb.OperatingPoint(velocity=40),
+        devices={"Flap": "slotted"},
+    )
+    opti.subject_to(result["CL_max"] > 1.8)
+    opti.minimize(result["delta_CD"])
+    sol = opti.solve(verbose=False)
+    assert 10 < sol(deflection) < 45
+    assert sol(result["CL_max"]) == pytest.approx(1.8, abs=1e-4)
+
+
+def test_errors(get_airfoil):
+    op_point = asb.OperatingPoint(velocity=40)
+    with pytest.raises(ValueError, match="Unknown high-lift device"):
+        high_lift_airfoil(get_airfoil("naca2412"), "Fowler flap", 30, 0.2)
+    with pytest.raises(ValueError, match="no control surfaces named"):
+        high_lift_wing(make_wing(), op_point, devices={"flap": "slotted"})
+    with pytest.raises(ValueError, match="does not fit"):
+        high_lift_wing(make_wing(), op_point, devices={"Flap": "slat"})
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        high_lift_airfoil(get_airfoil("naca2412"), "slotted", 30, chord_fraction=25)
+    with pytest.raises(ValueError, match="single operating point"):
+        high_lift_wing(make_wing(), asb.OperatingPoint(velocity=onp.array([20, 30])))
+
+    # A wing from tip to tip, one towards negative y, a vertical tail
+    for symmetric, tips in [
+        (False, [(-5, 0), (5, 0)]),
+        (True, [(0, 0), (-5, 0)]),
+        (False, [(0, 0), (0, 2)]),
+        (True, [(0, 0), (0, 2)]),
+        (True, [(0, 0), (1, 1.2)]),  # A steep V-tail
+    ]:
+        wing = asb.Wing(
+            symmetric=symmetric,
+            xsecs=[
+                asb.WingXSec([0, y, z], 1, airfoil=get_airfoil("naca2412"))
+                for y, z in tips
+            ],
+        )
+        with pytest.raises(ValueError, match="from the root to the tip"):
+            high_lift_wing(wing, op_point)
+
+    # Rounding errors are fine
+    wing = make_wing()
+    expected = high_lift_wing(wing, op_point)["CL_max"]
+    wing.xsecs[0].xyz_le = onp.array([0, -1e-17, 0])
+    assert high_lift_wing(wing, op_point)["CL_max"] == pytest.approx(expected)
+
+    with pytest.raises(ValueError, match="method for the maximum lift"):
+        high_lift_wing(make_wing(), op_point, Cl_max_method="xfoil")
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

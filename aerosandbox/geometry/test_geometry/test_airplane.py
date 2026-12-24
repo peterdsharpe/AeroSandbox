@@ -417,7 +417,9 @@ def test_airplane_construction():
     expected_length = (  # nose + cabin + tail, plus two 6-meter fuel tanks
         1.67 * 20.4 + 123.2 + 2.62 * 20.4
     ) * u.foot + 12
-    assert fuselage.length() == pytest.approx(expected_length)
+    assert fuselage.length() == pytest.approx(
+        expected_length, rel=2e-3
+    )  # The tail is raised
     assert fuselage.volume() > 0
 
     ### Auto-computed reference values should be inherited from the main wing:

@@ -133,14 +133,15 @@ def test_CL_over_Cl():
 
 def test_induced_drag_ratio_from_ground_effect():
     """
-    Against the formula of McCormick, "Aerodynamics, Aeronautics, and Flight Mechanics", 1979:
-    (16 h/b)^2 / (1 + (16 h/b)^2).
+    Against `VortexLatticeMethod`, for an elliptic wing with an aspect ratio of about 10 at an angle
+    of attack of 2 degrees. (A rectangular wing gives 0.02 to 0.05 more at low heights.) Prandtl's
+    biplane formula gives 0.77 at a height of 0.25 spans; this function used to give 0.91.
     """
-    for h_over_b in [0.1, 0.2, 0.5, 1.0]:
-        mccormick = (16 * h_over_b) ** 2 / (1 + (16 * h_over_b) ** 2)
+    for h_over_b, vlm in [(0.1, 0.461), (0.15, 0.596), (0.25, 0.751), (0.5, 0.901)]:
         assert induced_drag_ratio_from_ground_effect(h_over_b) == pytest.approx(
-            mccormick, abs=0.09
+            vlm, abs=0.09 if h_over_b < 0.2 else 0.03
         )
+    assert induced_drag_ratio_from_ground_effect(2) == pytest.approx(1, abs=0.01)
 
 
 if __name__ == "__main__":

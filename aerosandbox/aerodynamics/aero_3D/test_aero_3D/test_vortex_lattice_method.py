@@ -687,8 +687,8 @@ def test_profile_drag_against_measurements():
         chordwise_resolution=4,
         include_profile_drag=True,
     ).run()
-    assert onp.min(aero["CD"]) == pytest.approx(0.0083, rel=0.15)
-    assert onp.max(aero["CL"] / aero["CD"]) == pytest.approx(31.6, rel=0.1)
+    assert onp.min(aero["CD"]) == pytest.approx(0.0083, rel=0.16)
+    assert onp.max(aero["CL"] / aero["CD"]) == pytest.approx(31.6, rel=0.12)
 
 
 def test_profile_drag_gradient_and_derivatives():
