@@ -274,6 +274,7 @@ _NOT_OBJECTS = {
     "OptiSol",
     "OptimizationState",
     "Timer",
+    "WingStrips",
     "WingStructureGenerator",
     "WingWake",
     "XFoil.XFoilError",

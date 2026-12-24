@@ -82,6 +82,9 @@ class AeroBuildup(ExplicitAnalysis):
     >>> neutral_point = aero["x_np"]  # [m]
     """
 
+    # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
+    _wing_strips: WingStrips | None = None
+
     default_analysis_specific_options = {
         Fuselage: dict(
             E_wave_drag=2.5,  # Wave drag efficiency factor
@@ -309,7 +312,6 @@ class AeroBuildup(ExplicitAnalysis):
 
     def run(
         self,
-        _wing_strips: WingStrips | None = None,
     ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
         """
         Compute the aerodynamic forces and moments on the airplane.
@@ -367,7 +369,7 @@ class AeroBuildup(ExplicitAnalysis):
 
         ### Compute the forces on each component
         wing_aero_components = self._wings_aerodynamics(
-            self.airplane.wings, strips=_wing_strips
+            self.airplane.wings, strips=self._wing_strips
         )
         fuselage_aero_components = [
             self.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
@@ -628,8 +630,9 @@ class AeroBuildup(ExplicitAnalysis):
         }
 
         # Compute the point analysis, which returns a dictionary that we will later add key:value pairs to.
-        wing_strips = self._get_wing_strips(self.airplane.wings)
-        run_base = self.run(_wing_strips=wing_strips)
+        analysis = self.copy()
+        analysis._wing_strips = self._get_wing_strips(self.airplane.wings)
+        run_base = analysis.run()
 
         # Note for the loops below: here, "derivative numerator" and "... denominator" refer to the quantity being
         # differentiated and the variable of differentiation, respectively. In other words, in the expression df/dx,
@@ -640,15 +643,19 @@ class AeroBuildup(ExplicitAnalysis):
 
         # Each run below analyzes the operating points once for each of its variables, all together. Those of the first run
         # keep the flow symmetric, so that one side of the airplane is enough.
+        variables_of_runs = [("alpha", "q"), ("beta", "p", "r")]
+        if type(self).run is not AeroBuildup.run:
+            # The `run()` of a subclass may not expect more operating points than the user gave.
+            variables_of_runs = [(d,) for d in do_analysis]
+
         runs_incremented = {}
-        for variables in (("alpha", "q"), ("beta", "p", "r")):
+        for variables in variables_of_runs:
             variables = [d for d in variables if do_analysis[d]]
             if len(variables) == 0:
                 continue
-            results = self._run_with_increments(
+            results = analysis._run_with_increments(
                 {d: finite_difference_amounts[d] for d in variables},
                 base=run_base["CL"],
-                wing_strips=wing_strips,
             )
             runs_incremented.update(zip(variables, results))
 
@@ -704,7 +711,6 @@ class AeroBuildup(ExplicitAnalysis):
         self,
         increments: dict[str, Vectorizable],
         base: Vectorizable,
-        wing_strips: WingStrips | None,
     ) -> list[dict[str, Vectorizable]]:
         """
         Compute the force and moment coefficients after changes of the operating point, in one run.
@@ -715,8 +721,6 @@ class AeroBuildup(ExplicitAnalysis):
             For each attribute of the operating point to change, the amount to add.
         base : Vectorizable
             Any result without increments. The results here have the same shape.
-        wing_strips : WingStrips
-            The geometry of the wings.
 
         Returns
         -------
@@ -757,9 +761,9 @@ class AeroBuildup(ExplicitAnalysis):
                 value = repeat(value)
             setattr(analysis.op_point, name, value)
 
-        if wing_strips is not None:
-            wing_strips = copy.copy(wing_strips)
-            wing_strips.control_surfaces = [
+        if self._wing_strips is not None:
+            analysis._wing_strips = copy.copy(self._wing_strips)
+            analysis._wing_strips.control_surfaces = [
                 [
                     ControlSurface(
                         deflection=repeat(surf.deflection),
@@ -768,13 +772,13 @@ class AeroBuildup(ExplicitAnalysis):
                     )
                     for surf in surfs
                 ]
-                for surfs in wing_strips.control_surfaces
+                for surfs in self._wing_strips.control_surfaces
             ]
 
-        aero = analysis.run(_wing_strips=wing_strips)
+        aero = analysis.run()
         return [
             {
-                key: aero[key][
+                key: (aero[key] * np.ones(n_points * len(increments)))[
                     i if is_scalar else slice(i * n_points, (i + 1) * n_points)
                 ]
                 for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")
