@@ -1041,7 +1041,8 @@ class Opti(cas.Opti):
         max_iter : int
             [Optional] The maximum number of iterations allowed before giving up.
         max_runtime : float
-            [Optional] Gives the maximum allowable runtime before giving up.
+            [Optional] Gives the maximum allowable runtime before giving up, in seconds of processor
+            time. If several threads work at the same time, their times add up.
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1058,7 +1059,8 @@ class Opti(cas.Opti):
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
             speedups, but may also lead to unexpected behavior, and may not work on all
             platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
-            NumPy code that cannot be compiled to C++.
+            NumPy code that cannot be compiled to C++. (For the same reason, such a problem fails
+            with a compiler error if you pass `options={"jit": True}` instead.)
         detect_simple_bounds : bool
             Passed through to the CasADi solver interface as the `detect_simple_bounds`
             option.
