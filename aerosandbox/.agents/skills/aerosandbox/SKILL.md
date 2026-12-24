@@ -83,7 +83,7 @@ sol = opti.solve(verbose=False)
 print(sol(span), sol(chord), sol(speed))  # sol(x) works on numbers, lists, and whole Airplane objects
 ```
 
-Any input above, geometry included, can be a variable. Variables have no value until the solve, so in the model, use `np.where`, `np.minimum` and `np.maximum` instead of `if`, `min` and `max`. Make sure something bounds the design (without the span limit above, a bigger wing is always better). If a solve fails, `print(opti.check())` finds mistakes in the model, and `print(opti.explain_infeasibility())` names the constraints that conflict. Otherwise, improve the guesses, or log-transform positive quantities (with `scale=1` if that does not help).
+Any input above, geometry included, can be a variable. Variables have no value until the solve, so in the model, use `np.where`, `np.minimum` and `np.maximum` instead of `if`, `min` and `max`. Make sure something bounds the design (without the span limit above, a bigger wing is always better). If a solve fails, `print(opti.check())` finds mistakes in the model, and `print(opti.explain_infeasibility())` names constraints that conflict, seen from your guesses. If neither helps, improve the guesses, try many with `opti.solve_multistart()`, or log-transform positive quantities (for values between about 1 and 1000, also try them with `scale=1`).
 
 For a trajectory, make each state a variable with `n_vars=N`, time a `np.linspace(0, t_final, N)` with `t_final` a variable, and check the result with `dyn.simulate()` or a finer mesh.
 
