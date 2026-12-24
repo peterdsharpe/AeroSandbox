@@ -1,7 +1,3 @@
----
-title: "Solvers and Solutions"
----
-
 # Solvers and Solutions {#sec-solvers-and-solutions}
 
 ```{python}
@@ -104,11 +100,9 @@ ax.text(
 )
 ax.set_xlim(V_plot.min(), V_plot.max())
 ax.plot(sol(prob.V), sol(prob.P) / 1e3, "o", color="C3", zorder=5)
-ax.annotate(
-    "optimum",
-    xy=(sol(prob.V), sol(prob.P) / 1e3),
-    xytext=(sol(prob.V) + 1.2, sol(prob.P) / 1e3 + 0.4),
-    color="C3", fontweight="bold", fontsize=9, va="bottom",
+ax.text(
+    sol(prob.V), sol(prob.P) / 1e3 + 0.5, "optimum",
+    color="C3", weight="bold", ha="center",
 )
 ax.set_xlabel("Airspeed $V$ [m/s]")
 ax.set_ylabel("Power required [kW]")
@@ -583,7 +577,7 @@ ax.text(-5.05, 6.0, "$y = x^2$", color="C0", weight="bold", va="center")
 
 y2 = np.linspace(-5.2, 5.2, 300)
 ax.plot(18 - y2**2, y2, color="C1")
-ax.text(18 - 2.8**2 + 0.4, 2.8, "$y^2 = 18 - x$", color="C1", weight="bold", va="center")
+ax.text(10.5, 3.4, "$y^2 = 18 - x$", color="C1", weight="bold", va="center")
 
 for guess, result, ok in [
     ((5, 5), found[(5, 5)], True),

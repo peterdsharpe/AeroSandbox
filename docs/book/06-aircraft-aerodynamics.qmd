@@ -905,7 +905,7 @@ Quantitatively, the lift-curve slopes over ±4° come out as:
 #| output: asis
 lines = ["| Source | $C_{L_\\alpha}$ [1/rad] | vs. wind tunnel |", "|---|---|---|"]
 for name, slope in slopes.items():
-    error = "—" if name == "Wind tunnel" else f"{(slope / wt_slope - 1) * 100:+.0f}%"
+    error = "—" if name == "Wind tunnel" else f"{round((slope / wt_slope - 1) * 100):+d}%"
     lines.append(f"| {name} | {slope:.2f} | {error} |")
 print("\n".join(lines))
 ```

@@ -3,12 +3,12 @@ execute:
   warning: false
 ---
 
+# Wing Design: A Cautionary Tale {#sec-wing-design}
+
 ```{python}
 #| include: false
 import _common  # The look of the figures
 ```
-
-# Wing Design: A Cautionary Tale {#sec-wing-design}
 
 This chapter is your first real design problem: size a wing to lift a payload with as little drag as possible. We solve it twice. The first formulation is bug-free code that converges in milliseconds — to a wing with an aspect ratio of about 300 that would snap like dry spaghetti in the first gust. The second adds three pieces of honest physics (wing weight, fuselage drag, and a takeoff constraint) and lands on a thoroughly sensible airplane. The distance between those two answers is the most important lesson in design optimization: **the optimizer answers exactly the question you pose, which is not necessarily the question you meant to pose.** By the end of the chapter, you will know how to recognize a model that cannot push back against the optimizer — and how to fix one that can't.
 

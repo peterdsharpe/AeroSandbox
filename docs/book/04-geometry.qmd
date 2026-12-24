@@ -311,12 +311,11 @@ import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(figsize=(6, 4.2))
 theta = np.linspace(0, 2 * np.pi, 361)
-for s, color in zip([1, 1.5, 2, 4, 10], ["C0", "C1", "C2", "C3", "C4"]):
+for s in [1, 1.5, 2, 4, 10]:
     xsec = asb.FuselageXSec(xyz_c=[0, 0, 0], width=2, height=1.4, shape=s)
     x, y, z = xsec.get_3D_coordinates(theta=theta)
-    ax.plot(y, z, color=color, linewidth=1.6)
-    y45, z45 = np.interp(np.pi / 4, theta, y), np.interp(np.pi / 4, theta, z)
-    ax.text(y45 + 0.06, z45 + 0.05, f"shape={s}", color=color, weight="bold", va="center")
+    ax.plot(y, z, linewidth=1.6, label=f"shape={s}")
+ax.legend(loc="center")
 ax.set_aspect("equal", adjustable="datalim")
 ax.set_xlabel("$y_g$ [m]")
 ax.set_ylabel("$z_g$ [m]")

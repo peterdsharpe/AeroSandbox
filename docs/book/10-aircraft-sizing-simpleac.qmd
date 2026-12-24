@@ -3,12 +3,12 @@ execute:
   warning: false
 ---
 
+# Aircraft Sizing: SimPleAC {#sec-aircraft-sizing-simpleac}
+
 ```{python}
 #| include: false
 import _common  # The look of the figures
 ```
-
-# Aircraft Sizing: SimPleAC {#sec-aircraft-sizing-simpleac}
 
 In this chapter, we size a complete airplane — aerodynamics, wing structure, fuel volume, and mission performance, all coupled — in about 40 lines of model code that solve in milliseconds. Along the way you'll learn the single most underrated feature of optimization-native design: because the optimizer carries exact derivative information, you get the *sensitivity of your objective to every requirement and technology assumption* essentially for free, without re-solving anything. We close by cross-checking the optimum against a published solution of the same problem from geometric programming (GP) tools, and by sweeping the design across a 12× range of missions.
 

@@ -1,13 +1,9 @@
----
-title: "Atmosphere, Propulsion, and Weights"
----
+# Atmosphere, Propulsion, and Weights {#sec-atmosphere-propulsion-weights}
 
 ```{python}
 #| include: false
 import _common  # The look of the figures
 ```
-
-# Atmosphere, Propulsion, and Weights {#sec-atmosphere-propulsion-weights}
 
 An aircraft design problem is never just aerodynamics. To close a sizing loop you also need to know what air the aircraft is flying through, what flight condition it is at, how much power the propulsion system consumes to make thrust, and how much everything weighs. This chapter covers the AeroSandbox tools for each: the `asb.Atmosphere` model, the `asb.OperatingPoint` flight-condition object, the component models in `aerosandbox.library` (propellers, electric powertrains, turbofans), and the statistical weight-buildup functions (Raymer, Torenbeek) together with `asb.MassProperties` for assembling component masses into an aircraft-level mass, CG, and inertia tensor. Everything here is differentiable and works on both plain NumPy arrays and `Opti` variables, so any of these models can sit inside an optimization loop — which is exactly where they end up in the design studies of @sec-transport-aircraft-design and @sec-solar-uav-sizing.
 

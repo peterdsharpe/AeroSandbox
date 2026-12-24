@@ -26,5 +26,7 @@ site_libs/
 !**/_freeze/site_libs/**
 # Programs such as AVL, for rendering the book's chapter on external tools
 /docs/book/_tools_bin/
+# Written by the book's chapter on flight dynamics
+/docs/book/glide_3d.png
 # Local review-tracking doc (kept in working tree only)
 CODE_REVIEW_MASTER_LIST.md
