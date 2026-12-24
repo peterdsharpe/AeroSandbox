@@ -526,6 +526,7 @@ _NOT_DATA = {
     "XFoil": "runs another program",
     "FittedModel": "contains a function",
     "LinearPotentialFlow": "is not ready for use",
+    "Mission": "contains functions",
 }
 
 
