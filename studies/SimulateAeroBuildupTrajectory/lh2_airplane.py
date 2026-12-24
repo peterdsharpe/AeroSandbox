@@ -870,7 +870,8 @@ mass_props["fuel_system"] = asb.mass_properties_from_radius_of_gyration(
         * n_engines**0.5  # Assume one fuel tank per engine
         * fuel_system_mass_multiplier
     )
-    * u.lbm
+    * u.lbm,
+    x_cg=(x_fwd_tank_midpoint + x_aft_tank_midpoint) / 2,
 )
 
 # Compute empty mass

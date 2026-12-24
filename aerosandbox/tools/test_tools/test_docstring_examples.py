@@ -1,5 +1,8 @@
 """
-Runs the examples (`>>>`) in all docstrings of AeroSandbox, so that they work when a user copies them.
+Runs the examples (`>>>`) in all docstrings of AeroSandbox.
+
+They run in the namespace of their module, with an `airplane` and a few other objects that many of them
+take as given. So a user may need to import the function that an example is about, and to define these.
 """
 
 import ast

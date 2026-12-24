@@ -21,8 +21,10 @@ class AVL(ExplicitAnalysis):
     specify the path to your AVL executable using the `avl_command` argument of the constructor.
 
     AVL gives the lift, induced drag and moments of all wings, with their influence on each other, like
-    `VortexLatticeMethod`. It also includes the lift and moments of fuselages, without viscous effects,
-    so they destabilize an airplane more than in `AeroBuildup`. (AVL's manual advises caution with them.)
+    `VortexLatticeMethod`. It also includes the lift and moments of fuselages, without viscous effects.
+    They also change the flow at the wings and the tail, which can make the airplane far too unstable and
+    the induced drag far too low, such as where a wing runs through a fuselage. AVL's manual advises
+    caution with them; to check, run the analysis without fuselages, too.
 
     It leaves out stall, wave drag and propulsors, and has profile drag only if you give it one (see
     `drag_polar` and `profile_drag_coefficient` below). It takes one operating point at a time, and

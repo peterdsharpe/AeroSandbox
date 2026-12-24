@@ -10,7 +10,7 @@ Welcome to the inner workings of AeroSandbox. Come in and stay awhile - we're so
 
 ## Units
 
-All units are SI (meters, kilograms, seconds, newtons, watts, kelvin), and angles follow one rule:
+All units are SI (meters, kilograms, seconds, newtons, watts, kelvin), and angles follow one rule, except in some functions in `library`, which state their units in their docstrings:
 
 * **Degrees** for geometry (twist, sweep, dihedral, control surface deflections), for the angle of attack `alpha` and the sideslip angle `beta`, and for the angles of `asb.Trim`.
 * **Radians** for the states of the `Dynamics` classes (flight path angle `gamma`, `track`, `bank`, and the Euler angles `phi`, `theta`, `psi`), for the angular rates `p`, `q`, and `r` (in rad/s), and for functions that rotate coordinates, such as `Airfoil.rotate()` and `np.rotation_matrix_3D()`. Aerodynamic derivatives such as `CLa` are per radian, too.
