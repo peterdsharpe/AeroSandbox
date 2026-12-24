@@ -205,6 +205,31 @@ def test_lift_along_the_span_of_a_strake():
     assert ratios[0] == pytest.approx(ratios[1], rel=0.12)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.LiftingLine])
+def test_rate_derivatives_have_small_steps(AnalysisClass):
+    """
+    Compare the derivatives by the pitch rate with central differences. Drag changes with the square of the
+    lift, so `CDq` shows the size of the step: it used to be off by 32% on a light airplane.
+    """
+    airplane = make_airplane("conventional")
+    op_point = asb.OperatingPoint(velocity=40, alpha=4)
+    aero = AnalysisClass(airplane, op_point).run_with_stability_derivatives()
+
+    step = 1e-5  # Of q * c_ref / (2 * velocity)
+    ahead, behind = [
+        AnalysisClass(
+            airplane,
+            asb.OperatingPoint(
+                velocity=40, alpha=4, q=sign * step * 2 * 40 / airplane.c_ref
+            ),
+        ).run()
+        for sign in (1, -1)
+    ]
+    for coefficient in ("CL", "CD", "Cm"):
+        expected = (ahead[coefficient] - behind[coefficient]) / (2 * step)
+        assert aero[coefficient + "q"] == pytest.approx(expected, rel=0.01)
+
+
 @pytest.mark.parametrize(
     "name, CLq", [("conventional", 11.16), ("flying wing", 6.765), ("T-tail", 13.79)]
 )

@@ -73,33 +73,32 @@ class _StabilityDerivatives:
         """
         is_needed = {"alpha": alpha, "beta": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
-        units = {
-            "alpha": 1,  # [degrees]
-            "beta": 1,
+        # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
+        # c_ref / 2 from the center of rotation.
+        radians = {
+            "alpha": np.degrees(1),  # [degrees]
+            "beta": np.degrees(1),
             "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
-        step = 0.001  # Of the finite differences, in these units
+        step = np.radians(0.001)  # Of the finite differences
 
         incremented_op_points = {}
-        for name, unit in units.items():
+        for name, radian in radians.items():
             if is_needed[name]:
                 op_point = self.op_point.copy()
                 # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
-                setattr(op_point, name, getattr(op_point, name) + step * unit)
+                setattr(op_point, name, getattr(op_point, name) + step * radian)
                 incremented_op_points[name] = op_point
 
         results, incremented_results = self._run_at(incremented_op_points)
 
         for name in incremented_op_points:
             for coefficient in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
-                derivative = (
+                results[coefficient + name[0]] = (  # Such as "CLa"
                     incremented_results[name][coefficient] - results[coefficient]
                 ) / step
-                if name in ("alpha", "beta"):
-                    derivative = derivative * np.degrees(1)
-                results[coefficient + name[0]] = derivative  # Such as "CLa"
 
             if name in ("alpha", "beta"):
                 key, moment, force, length = {
