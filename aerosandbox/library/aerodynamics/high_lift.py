@@ -347,19 +347,19 @@ def _nose_and_tail(airfoil: "Airfoil") -> dict[str, Vectorizable]:
     def half_thickness(x):
         return airfoil.local_thickness(x) / 2
 
-    return dict(
-        max_thickness=max_thickness,
-        x_thickness=x_thickness,
-        max_camber=max_camber,
-        x_camber=x_camber,
-        dy=100 * (half_thickness(0.06) - half_thickness(0.0015)),
-        LE_radius=airfoil.LE_radius(),
-        TE_slope=(half_thickness(0.9) - half_thickness(0.99)) / 0.09,
-        TE_angle_upper=np.arctan2d(
+    return {
+        "max_thickness": max_thickness,
+        "x_thickness": x_thickness,
+        "max_camber": max_camber,
+        "x_camber": x_camber,
+        "dy": 100 * (half_thickness(0.06) - half_thickness(0.0015)),
+        "LE_radius": airfoil.LE_radius(),
+        "TE_slope": (half_thickness(0.9) - half_thickness(0.99)) / 0.09,
+        "TE_angle_upper": np.arctan2d(
             airfoil.upper_coordinates(0.9)[0, 1] - airfoil.upper_coordinates(1.0)[0, 1],
             0.1,
         ),
-    )
+    }
 
 
 def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
@@ -536,12 +536,15 @@ def high_lift_airfoil(
                 deflection, _NOSE_DEFLECTION_POINTS[device], _NOSE_DEFLECTION[device]
             )
         )
-        return dict(
-            delta_Cl_max=delta_Cl_max,
-            delta_Cl_0=-2 * (hinge - np.sin(hinge)) * np.radians(deflection),
-            delta_Cd=0 * delta_Cl_max,
-            delta_Cm=-np.sin(hinge) * (1 - np.cos(hinge)) / 2 * np.radians(deflection),
-        )
+        return {
+            "delta_Cl_max": delta_Cl_max,
+            "delta_Cl_0": -2 * (hinge - np.sin(hinge)) * np.radians(deflection),
+            "delta_Cd": 0 * delta_Cl_max,
+            "delta_Cm": -np.sin(hinge)
+            * (1 - np.cos(hinge))
+            / 2
+            * np.radians(deflection),
+        }
 
     ### Lift at zero angle of attack
     if device == "plain":
@@ -632,12 +635,12 @@ def high_lift_airfoil(
     # Figure 6.1.2.1-35a: the added lift acts here, as a fraction of the extended chord
     x_added_lift = 0.44 if has_slot else 0.5 - 0.25 * chord_fraction
 
-    return dict(
-        delta_Cl_max=delta_Cl_max,
-        delta_Cl_0=delta_Cl_0,
-        delta_Cd=delta_Cd,
-        delta_Cm=delta_Cl_0 * (0.25 - x_added_lift * extended_chord),
-    )
+    return {
+        "delta_Cl_max": delta_Cl_max,
+        "delta_Cl_0": delta_Cl_0,
+        "delta_Cd": delta_Cd,
+        "delta_Cm": delta_Cl_0 * (0.25 - x_added_lift * extended_chord),
+    }
 
 
 def high_lift_wing(
@@ -654,14 +657,16 @@ def high_lift_wing(
     sections does (the critical-section method). The lift of each section is from
     `VortexLatticeMethod`, and its maximum is from `Cl_max_airfoil()`, times the cosine of the sweep.
     For the seven wings of NACA TN 1270, this is 3 to 10% below the measurements, because a wing can
-    still gain some lift after its first section has stalled.
+    still gain some lift after its first section has stalled. It can gain much more if it is strongly
+    swept: then, this is where the wing tip begins to stall.
 
     The effects of flaps and slats are added to this, by the USAF Datcom (Finck, 1978), Sections
     6.1.4.1 and 6.1.4.3, from those on the airfoils (see `high_lift_airfoil()`). For four light
-    airplanes and two airliners, with flaps up and down, the maximum lift is within 20% of the
-    measurements (RMS: 11%).
+    airplanes and two airliners, with flaps up and down, the maximum lift is within 22% of the
+    measurements (RMS: 13%).
 
-    Fuselage, nacelles, propeller slipstream and the balancing load of the tail are not included.
+    Fuselage, nacelles, propeller slipstream and the balancing load of the tail are not included. The
+    increments of flaps and slats are added up, as if they did not affect each other.
 
     Parameters
     ----------
@@ -747,9 +752,8 @@ def high_lift_wing(
     stall_alphas = alphas[0] + (alphas[1] - alphas[0]) * margins[:, 0] / (
         margins[:, 0] - margins[:, 1]
     )
-    softness = (
-        0.03  # [degrees]; smooths the change from one critical section to the next
-    )
+    # Smooth the change from one critical section to the next, over this angle [degrees]
+    softness = 0.03
     first_stall_alpha = np.min(stall_alphas)
     weights = np.exp((first_stall_alpha - stall_alphas) / softness)
     stall_alpha = first_stall_alpha - softness * np.log(np.sum(weights))
@@ -800,7 +804,8 @@ def high_lift_wing(
                 Re=op_point.reynolds(section_chord),
             )
 
-            # Equation 6.1.4.3-a, and Figure 6.1.4.3-10
+            # Equation 6.1.4.3-a, and Figure 6.1.4.3-10. The Datcom uses it for flaps only; its formula for slats has
+            # neither the airfoil nor the deflection in it.
             sweep_factor = (1 - 0.08 * cos_sweep**2) * cos_sweep**0.75
             delta_CL_max = delta_CL_max + (
                 section["delta_Cl_max"] * area_ratio * sweep_factor
@@ -826,12 +831,12 @@ def high_lift_wing(
 
         y_inner = y_outer
 
-    return dict(
-        CL_max=CL_max_clean + delta_CL_max,
-        CL_max_clean=CL_max_clean,
-        delta_CL_max=delta_CL_max,
-        delta_CL_0=delta_CL_0,
-        delta_CD=delta_CD,
-        delta_CM=delta_CM,
-        y_stall=np.sum(weights * loads["y"]) / np.sum(weights),
-    )
+    return {
+        "CL_max": CL_max_clean + delta_CL_max,
+        "CL_max_clean": CL_max_clean,
+        "delta_CL_max": delta_CL_max,
+        "delta_CL_0": delta_CL_0,
+        "delta_CD": delta_CD,
+        "delta_CM": delta_CM,
+        "y_stall": np.sum(weights * loads["y"]) / np.sum(weights),
+    }
