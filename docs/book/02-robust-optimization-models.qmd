@@ -222,7 +222,7 @@ plt.show()
 
 The blend-based smoothing turned a unimodal problem into a multimodal one (@fig-convexity-trap), and the optimizer converged — cleanly, confidently, with a happy exit status — to an answer that is wrong by a factor of five. Nothing in the solver output warns you. This is why the choice of smoother matters:
 
-> **When smoothing a max-like or min-like kink, use `np.softmax`/`np.softmin` — they preserve convexity.** Reach for `np.blend` only for genuinely piecewise switches that softmax can't represent, and treat the result as potentially multimodal (e.g., try multiple initial guesses).
+> **When smoothing a max-like or min-like kink, use `np.softmax`/`np.softmin` — they preserve convexity.** Reach for `np.blend` only for genuinely piecewise switches that softmax can't represent, and treat the result as potentially multimodal: solve it from several initial guesses with `opti.solve_multistart()` (@sec-solvers-multistart).
 
 And blend *does* earn its keep on those genuine switches. The piecewise function from earlier — where the epigraph trick was powerless — smooths and solves in one line each:
 
@@ -278,7 +278,11 @@ except RuntimeError:
     print(f"Return status: {opti.debug.stats()['return_status']}")
 ```
 
-`Invalid_Number_Detected` at iteration zero almost always means exactly this: **your initial guess produces a NaN somewhere in the model.** Check the guesses first.
+`Invalid_Number_Detected` at iteration zero almost always means exactly this: **your initial guess produces a NaN somewhere in the model.** In a model with hundreds of variables, let `opti.check()` find the culprit. It evaluates the model and its derivatives at the initial guesses, and names the variable or constraint, and the file and line, where it goes wrong:
+
+```{python}
+print(opti.check())
+```
 
 Now the subtle case. Fix the initial guess and add the "obvious" constraint:
 
@@ -385,7 +389,11 @@ print(f"Closed design: mass_total = {m_closed:.1f} kg "
       f"({sol.stats()['iter_count']} iterations)")
 ```
 
-Since the solver's internal variable is $z = \ln(m)$ and your model sees $m = e^z$, no iterate can *ever* be negative — the non-integer power `mass_total**1.05` above is unconditionally NaN-safe. This little weight-closure model finds that carrying a `{python} f"{mass_payload:.0f}"` kg payload requires a `{python} f"{m_closed:.0f}"` kg vehicle. Log-transforming has a second benefit we'll meet in the next section: it automatically fixes scaling for variables that span decades, and it makes power-law models (which fill aircraft design) linear in the transformed space. Its costs: the initial guess must be positive, and expressions that were convex in $x$ aren't always convex in $\ln x$, so treat it as a tool for positive, multiplicative-flavored quantities rather than a default.
+Since the solver's internal variable is $z = \ln(m)$ and your model sees $m = e^z$, no iterate can *ever* be negative — the non-integer power `mass_total**1.05` above is unconditionally NaN-safe. This little weight-closure model finds that carrying a `{python} f"{mass_payload:.0f}"` kg payload requires a `{python} f"{m_closed:.0f}"` kg vehicle. Log-transforming has a second benefit we'll meet in the next section: it automatically fixes scaling for variables that span decades, and it makes power-law models (which fill aircraft design) linear in the transformed space.
+
+The `scale` of a log-transformed variable defaults to its initial guess, which means that the solver works with $\ln(m)$ itself: a step of 1 multiplies the mass by $e$, whatever its units. If a solve with log-transformed variables fails, `scale=1` is worth a try. Near the initial guess, a step of 1 then changes the quantity by about one of its own units, which some models tolerate better. Don't use it for large numbers: with a battery energy of $10^8$ J and `scale=1`, the gradients are so small that IPOPT can declare your initial guess the optimum, and report success.
+
+Log-transforming has costs, too: the initial guess must be positive, and expressions that were convex in $x$ aren't always convex in $\ln x$, so treat it as a tool for positive, multiplicative-flavored quantities rather than a default.
 
 ## Scaling: keep everything near 1 {#sec-robust-scaling}
 
@@ -536,9 +544,16 @@ mass_final_good = sol_good.arrays["mass"][-1]
 rel_diff_scaled_vs_good = abs(mass_final_scaled - mass_final_good) / mass_final_good
 assert rel_diff_scaled_vs_good < 1e-6, "scaled zero-guess solve should match the physics-guess solve"
 
+# Is the unscaled answer a local optimum? Restart from it, with good scales.
+sol_restart = solve_rocket(sol_naive.arrays, scales)
+iters_restart = sol_restart.stats()["iter_count"]
+assert abs(sol_restart.arrays["mass"][-1] / mass_final_good - 1) < 1e-6, "expected the restart to find the optimum"
+status_naive = sol_naive.stats()["return_status"]
+assert status_naive == "Solved_To_Acceptable_Level"
+
 propellant_naive = mass_launch - mass_final_naive
 propellant_scaled = mass_launch - mass_final_scaled
-assert propellant_naive > propellant_scaled * 1.01, "expected the unscaled solve to find a worse optimum"
+assert propellant_naive > propellant_scaled * 1.01, "expected the unscaled solve to stop short of the optimum"
 
 penalty_pct_str = f"{(propellant_naive / propellant_scaled - 1) * 100:.0f}"
 speedup_str = f"{t_naive / t_scaled:.0f}"
@@ -546,12 +561,12 @@ iter_ratio_str = f"{iters_naive / iters_scaled:.0f}"
 agreement_str = f"{rel_diff_scaled_vs_good:.0e}"
 ```
 
-Starting from the *same point in the design space*, the well-scaled problem converges in `{python} f"{iters_scaled}"` iterations versus `{python} f"{iters_naive}"` — about `{python} iter_ratio_str`× fewer — and the wall-clock speedup on this machine is roughly **`{python} speedup_str`×**. But compare the two answers, and something more disturbing than slowness appears: the trajectories *disagree*. This problem is nonconvex (thrust and mass multiply each other in the dynamics), so it admits multiple local optima — and the ill-conditioned solve didn't just crawl, it crawled into a **worse basin**, converging with a clean exit status to a trajectory that burns `{python} penalty_pct_str`% more propellant. The well-scaled solve, from the identical all-zeros start, recovers the same optimum as the physics-guessed run (relative difference: `{python} agreement_str`). @fig-rocket-convergence shows both effects from inside the solver:
+Starting from the *same point in the design space*, the well-scaled problem converges in `{python} f"{iters_scaled}"` iterations versus `{python} f"{iters_naive}"` — about `{python} iter_ratio_str`× fewer — and the wall-clock speedup on this machine is roughly **`{python} speedup_str`×**. But compare the two answers, and something more disturbing than slowness appears: the trajectories *disagree*. The ill-conditioned solve didn't just crawl, it **stopped short of the optimum**, on a trajectory that burns `{python} penalty_pct_str`% more propellant. You might suspect a local optimum, but it isn't one: restarted from this very trajectory with the scales above, the solver walks on to the better answer in `{python} f"{iters_restart}"` iterations. In badly scaled coordinates, the remaining slope was simply too small to see. The only hint was the return status, `{python} status_naive` instead of `Solve_Succeeded`, and `opti.solve()` raises no error for that. The well-scaled solve, from the identical all-zeros start, recovers the same optimum as the physics-guessed run (relative difference: `{python} agreement_str`). @fig-rocket-convergence shows both effects from inside the solver:
 
 ```{python}
 #| echo: false
 #| label: fig-rocket-convergence
-#| fig-cap: "IPOPT convergence history for the two zero-guess rocket solves — identical problem, identical start, only scale= differs. The scaled solve (blue) converges almost immediately; the unscaled solve (gray) grinds through hundreds of ill-conditioned iterations and settles into a worse local optimum (top panel)."
+#| fig-cap: "IPOPT convergence history for the two zero-guess rocket solves — identical problem, identical start, only scale= differs. The scaled solve (blue) converges almost immediately; the unscaled solve (gray) grinds through hundreds of ill-conditioned iterations and stops short of the optimum (top panel)."
 import _common
 import matplotlib.pyplot as plt
 
@@ -567,7 +582,7 @@ for sol, color in [
     ax[2].semilogy(it["inf_du"], color=color, linewidth=1.6)
 
 ax[0].annotate(
-    f"unscaled: converges to {mass_final_naive / 1e3:.0f} t (worse local optimum)",
+    f"unscaled: stops at {mass_final_naive / 1e3:.0f} t, short of the optimum",
     xy=(iters_naive, mass_final_naive / 1e3), xytext=(iters_naive * 0.98, mass_final_naive / 1e3 - 40),
     color=_common.TEXT_SECONDARY, fontsize=9, fontweight="bold", ha="right",
 )
@@ -593,12 +608,12 @@ plt.tight_layout()
 plt.show()
 ```
 
-Let that sink in: **bad scaling costs you speed at best, and answer quality at worst** — and the second failure mode is silent. Distilled into working rules:
+Let that sink in: **bad scaling costs you speed at best, and answer quality at worst** — and the second failure mode is nearly silent. If `sol.stats()["return_status"]` is `Solved_To_Acceptable_Level`, fix the scaling and solve again before you use the answer. Distilled into working rules:
 
 * **Aim for scaled magnitudes between roughly 0.01 and 100.** `scale` is a unit choice, not a precision claim — being right to within an order of magnitude captures nearly all the benefit.
-* **Give representative (nonzero!) initial guesses and auto-scaling handles the rest.** The heuristic is `scale = mean(abs(init_guess))`. It fails exactly when the guess is zero or wildly unrepresentative of the converged magnitude — those are the cases where you must pass `scale=` yourself.
+* **Give representative (nonzero!) initial guesses and auto-scaling handles the rest.** The heuristic is `scale = mean(abs(init_guess))` (for log-transformed variables, `init_guess` itself). It fails exactly when the guess is zero or wildly unrepresentative of the converged magnitude — those are the cases where you must pass `scale=` yourself.
 * **Variables are your job; functions are mostly IPOPT's.** IPOPT auto-scales the objective and constraints using their gradients at the initial guess (its default `nlp_scaling_method="gradient-based"`), but it never rescales your variables. That said, keeping constraint *residuals* near order 1 (e.g., writing a force balance in meganewtons rather than newtons, or normalizing: `opti.subject_to(L / W == 1)` instead of `L == W`) removes any dependence on that heuristic.
-* **For positive quantities spanning decades, `log_transform=True` is auto-scaling.** In log-space, a wing loading of $10^2$ and a modulus of $10^{11}$ become 4.6 and 25.3 — neighbors.
+* **For positive quantities spanning decades, `log_transform=True` is auto-scaling**, as long as you leave its `scale` alone. In log-space, a wing loading of $10^2$ and a modulus of $10^{11}$ become 4.6 and 25.3 — neighbors.
 
 ## When a solve fails: a field guide {#sec-robust-checklist}
 
@@ -606,18 +621,18 @@ Everything in this chapter compresses into a diagnostic table. When `opti.solve(
 
 | Symptom | Most likely cause | First fix to try |
 |---|---|---|
-| `Invalid_Number_Detected`, dies at iteration 0 | Initial guess produces NaN/Inf in the model | Evaluate your model by hand at the initial guesses; fix guesses or domains (@sec-robust-nans) |
+| `Invalid_Number_Detected`, dies at iteration 0 | Initial guess produces NaN/Inf in the model | `print(opti.check())` names the variable or constraint; fix guesses or domains (@sec-robust-nans) |
 | `Invalid_Number_Detected`, dies mid-solve | An iterate wandered outside a function's domain | Buffer the domain bounds; add smooth guards; `log_transform=True` (@sec-robust-nans) |
 | `Error_In_Step_Computation` / `Restoration_Failed` near an apparent optimum | Kink or infinite curvature at/near the solution | Epigraph reformulation or smoothing (@sec-robust-continuity) |
 | `Maximum_Iterations_Exceeded`, infeasibilities decaying slowly (@fig-rocket-convergence, gray) | Poor scaling | Set `scale=` on every variable; check for zero initial guesses (@sec-robust-scaling) |
-| `Infeasible_Problem_Detected` | Constraints genuinely conflict (or appear to, through bad scaling) | Inspect `opti.debug`; relax constraints one at a time — see @sec-solvers-failures |
-| Solves, but takes hundreds of iterations | Scaling, or a nearly-kinked model | `scale=`, `log_transform=True`, increase smoothing softness |
-| Solves quickly and confidently... to a suspicious answer | Multimodality (perhaps introduced by a convexity-breaking smoother) | Re-solve from several initial guesses; prefer `np.softmax` over `np.blend` (@sec-robust-convexity) |
+| `Infeasible_Problem_Detected` | Constraints genuinely conflict (or appear to, through bad scaling) | `print(opti.explain_infeasibility())` names the constraints that conflict — see @sec-solvers-failures |
+| Solves, but takes hundreds of iterations, or ends in `Solved_To_Acceptable_Level` | Scaling, or a nearly-kinked model | `scale=`, `log_transform=True`, increase smoothing softness |
+| Solves quickly and confidently... to a suspicious answer | Multimodality (perhaps introduced by a convexity-breaking smoother) | Re-solve from several initial guesses with `opti.solve_multistart()` (@sec-solvers-multistart); prefer `np.softmax` over `np.blend` (@sec-robust-convexity) |
 
 Two habits make these failures rare in the first place. **Write models that are evaluable everywhere**, not just at feasible points — buffered bounds, softmax guards, log-transformed positives. And **give every variable an honest initial guess**, which simultaneously sets the starting point and the scaling. Models built this way don't just fail less; they solve faster, because the optimizer spends its iterations on your physics instead of on numerical pathology.
 
 ## Where to go next {#sec-robust-next}
 
-* The solver itself is the subject of the next chapter: reading IPOPT's iteration log (@sec-solvers-output), adjusting solver options (@sec-solvers-options), extracting parametric sensitivities (@sec-solvers-duals), and the full `opti.debug` failure workflow (@sec-solvers-failures).
+* The solver itself is the subject of the next chapter: reading IPOPT's iteration log (@sec-solvers-output), adjusting solver options (@sec-solvers-options), extracting parametric sensitivities (@sec-solvers-duals), and the full workflow for failed solves (@sec-solvers-failures).
 * These robustness patterns pay off the moment models get physical: the wing design case study (@sec-wing-design-problem) puts them to work on real aircraft trade studies.
 * For a symptom-indexed troubleshooting list (including IPOPT return codes not covered here), see [the FAQ appendix](91-faq-troubleshooting.qmd).
