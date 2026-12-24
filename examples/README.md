@@ -4,7 +4,7 @@ Each script answers one design question with AeroSandbox, from the inputs at its
 
 | Script | Question |
 |---|---|
-| [`size_electric_uav.py`](../aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py) | How do I size a small electric fixed-wing UAV? |
+| [`size_electric_uav.py`](../aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py) | How do I size a small electric fixed-wing UAV for a given payload and flight time? |
 | [`motor_propeller_battery.py`](../aerosandbox/.agents/skills/aerosandbox/examples/motor_propeller_battery.py) | Which motor, propeller and battery does my electric airplane need? |
 | [`choose_airfoil.py`](../aerosandbox/.agents/skills/aerosandbox/examples/choose_airfoil.py) | Which airfoil should my airplane use? |
 | [`swept_wing_lift_distribution.py`](../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py) | How is the lift spread over my wing, what drag does that cause, and where does it stall? |

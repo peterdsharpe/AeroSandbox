@@ -18,22 +18,22 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 
 | Task | Use | Know this |
 |---|---|---|
-| Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is stalled or outside its range. For small airplanes (Reynolds numbers below 2e5), pass `model_size="medium"`. |
-| Lift along the span, induced drag, bending moment, where a wing stalls | `vlm = asb.VortexLatticeMethod(airplane, op_point)`, `vlm.run()`, `vlm.get_spanwise_loads(wing, include_stall_margin=True)` | Inviscid: `CD` and `D` are the induced drag only. Leaves out fuselages. |
-| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. |
+| Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is outside the range that the model knows. A high one does not rule out stall: sweep `alpha` to find it. For small airplanes (Reynolds numbers below 2e5), pass `model_size="medium"`. |
+| Lift along the span, induced drag, bending moment, where a wing stalls | `vlm = asb.VortexLatticeMethod(airplane, op_point)`, `vlm.run()`, `vlm.get_spanwise_loads(wing, include_stall_margin=True)` | Lift is inviscid. `CD` and `D` are the induced drag only, unless you pass `include_profile_drag=True`; do so to judge a winglet or a longer span. Leaves out fuselages. |
+| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. For a flying wing, pass `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)`: on swept wings, the default overstates the effect of elevons. |
 | Phugoid, short period, Dutch roll | `asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)` | Trim first; `aero` is from `AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()`. |
 | Mass, center of gravity, inertia | `airplane.mass_properties(density=, areal_density=)`, `asb.MassProperties(mass=, x_cg=, Ixx=, ...)` | Add them up with `+`. |
 | Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. |
 | Choose an airfoil | `asb.find_airfoils(CL=, Re=, min_thickness=)` | Ranks a database of 2,174 airfoils by drag, in about 20 s. |
 | Motor, propeller, battery | `motor_propeller_battery_performance(...)` in `aerosandbox.library.propulsion_electric`, with `asb.Propeller.from_diameter_and_pitch(diameter, pitch)` | Speed, current and power for a given thrust or throttle. |
-| Range, endurance, fuel | `asb.Mission(drag=, fuel_flow=)`, or `electric_power=` | Climb, cruise and descent as segments. |
-| Trajectories | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force(Fx, Fy, Fz, axes="wind")` (always name the axes: the default differs between classes) and `add_gravity_force()`, then call `constrain_derivatives(opti, time)`. Earth axes are z-down: altitude is `-z_e`. |
-| Sizing, any optimization | `asb.Opti` | Below. Everything in this table except `find_airfoils` works inside it (`asb.Trim` with `opti=opti`). |
+| Range, endurance, fuel | `asb.Mission(drag=, fuel_flow=)`, or `electric_power=` | Climb, cruise and descent as segments. Each input is a function: `drag(op_point, lift)`, `fuel_flow(op_point, thrust)`, `electric_power(op_point, thrust)`. |
+| Trajectories | `asb.DynamicsPointMass2DSpeedGamma`, `asb.DynamicsRigidBody3DBodyEuler`, ... | You supply the forces: `add_force(*aero["F_w"], axes="wind")` from an analysis, or `add_force(Fx=-drag, Fz=-lift, axes="wind")` (always name the axes: the default differs between classes), and `add_gravity_force()`. Add thrust yourself. Rigid bodies also need `add_moment(*aero["M_b"], axes="body")`, with `xyz_ref` at the center of gravity. Then call `constrain_derivatives(opti, time)`. Wind, body and Earth axes have z down, so altitude is `-z_e`. |
+| Sizing, any optimization | `asb.Opti` | Below. Almost everything in this table works inside it, but not `find_airfoils`, or the flutter and divergence speeds in `aerosandbox.structures`. Pass `opti=opti` to `asb.Trim` and `motor_propeller_battery_performance`. |
 | Atmosphere, weights, engines, structures | `asb.Atmosphere(altitude=)`, `aerosandbox.library.*`, `aerosandbox.structures.*` | |
 
 `help(asb.Trim)` and the like say what a tool includes and leaves out, with an example that runs.
 
-Results for airplanes are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. (For airfoils, the moment coefficient is `CM`.) `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). For a small airplane, whose tail flies at a Reynolds number around 1e5 or below, compare `x_np` without fuselages to that of `VortexLatticeMethod`: they can differ by 10% of the chord, and the smaller static margin is the safe one. `s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, are attributes, not methods.
+Results for airplanes are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. (For airfoils, the moment coefficient is `CM`.) `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). For a flying wing, or a small airplane whose tail flies at a Reynolds number around 1e5 or below, compare `x_np` without fuselages to that of `VortexLatticeMethod`: they can differ by 10% of the chord, and the smaller static margin is the safe one. `s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, are attributes, not methods.
 
 ## Geometry
 
@@ -93,7 +93,7 @@ The folder `examples/`, next to this file, has tested scripts. If one answers th
 
 | Script | Question it answers |
 |---|---|
-| `size_electric_uav.py` | How do I size a small electric fixed-wing UAV? |
+| `size_electric_uav.py` | How do I size a small electric fixed-wing UAV for a given payload and flight time? |
 | `motor_propeller_battery.py` | Which motor, propeller and battery does my electric airplane need? |
 | `choose_airfoil.py` | Which airfoil should my airplane use? |
 | `swept_wing_lift_distribution.py` | How is the lift spread over my wing, what drag does that cause, and where does it stall? |
