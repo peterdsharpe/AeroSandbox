@@ -143,9 +143,7 @@ class Airfoil(Polygon):
                     try:
                         array = np.asarray(coordinates, dtype=float)
                     except (TypeError, ValueError):
-                        array = (
-                            None  # Couldn't be interpreted as coordinates; warns below.
-                        )
+                        array = None  # Couldn't be interpreted as coordinates; warns below.
 
                 if array is not None:
                     shape = array.shape
@@ -2258,16 +2256,7 @@ if __name__ == "__main__":
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 
     alpha = np.linspace(-90, 90, 500)
-    sizes = [
-        "xxsmall",
-        "xsmall",
-        "small",
-        "medium",
-        "large",
-        "xlarge",
-        "xxlarge",
-        "xxxlarge",
-    ]
+    sizes = ["xsmall", "small", "medium", "large", "xlarge"]
     colors = plt.cm.rainbow(np.linspace(0, 1, len(sizes)))[::-1]
 
     for i, ms in enumerate(sizes):

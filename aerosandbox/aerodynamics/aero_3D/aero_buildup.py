@@ -190,7 +190,9 @@ class AeroBuildup(ExplicitAnalysis):
             to the airplane's xyz_ref.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
-            "medium", "large", or "xlarge". Larger models are slower and more accurate.
+            "medium", "large", or "xlarge". Larger models are slower and closer to XFoil. At low
+            Reynolds numbers, static margins then follow XFoil's nonlinear lift of thin tails, so
+            they can be farther from those of AVL.
         include_wave_drag : bool
             Whether to include wave drag in the analysis. Defaults to True.
         """

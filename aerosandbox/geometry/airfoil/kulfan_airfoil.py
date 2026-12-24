@@ -14,8 +14,8 @@ if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
 
 
-# Up to this Mach number, the transonic model in `KulfanAirfoil.get_aero_from_neuralfoil()` changes the coefficients by
-# less than 3e-5, for angles of attack from -20 to 30 degrees and deflections up to 30 degrees.
+# Up to this Mach number, the transonic model in `KulfanAirfoil.get_aero_from_neuralfoil()` typically changes the
+# coefficients by less than 3e-5, and CM by up to about 1e-3 for airfoils with a very strong suction peak.
 _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS = 0.2
 
 
