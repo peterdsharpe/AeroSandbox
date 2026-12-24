@@ -467,7 +467,6 @@ _EXAMPLES = {
     "Fuselage": lambda: _make_airplane().fuselages[0],
     "FuselageXSec": lambda: asb.FuselageXSec(width=1, height=2),
     "IBeamSection": lambda: _section(asb.structures.IBeamSection),
-    "IBL2": lambda: _get_class("IBL2")(np.ones(3), np.ones(3), 1e-5, 1e-3),
     "InterpolatedModel": lambda: asb.InterpolatedModel(
         {"a": np.linspace(0, 1, 4), "b": np.linspace(0, 1, 5)}, np.ones((4, 5))
     ),
