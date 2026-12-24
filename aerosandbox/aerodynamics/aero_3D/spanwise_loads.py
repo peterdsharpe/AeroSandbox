@@ -1,6 +1,7 @@
 import functools
 import warnings
 from collections.abc import Callable
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Literal
 
@@ -20,7 +21,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
 )
-from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry import Airfoil, ControlSurface, Wing, WingXSec
 from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -35,6 +36,57 @@ def _norm(a: list[np.ndarray]) -> np.ndarray:
     return np.sqrt(_dot(a, a) + 1e-100)  # Its gradient is finite, even in still air
 
 
+def _is_on_symmetry_plane(xsec: WingXSec) -> bool:
+    """Return whether a cross-section is where the two halves of a symmetric wing meet."""
+    y = xsec.xyz_le[1]
+    return np.is_casadi_type(y) or abs(y) < 1e-6  # [m]
+
+
+def _compute_strip_centers(
+    widths: np.ndarray, ends_are_free: tuple[bool, bool]
+) -> np.ndarray:
+    """
+    Compute where the control point of each strip of a wing should lie between its two edges.
+
+    With control points in the middle of the strips, the error of a lifting line or a vortex lattice
+    only falls with 1/N, for N strips: with 10 strips on each half of a wing, its lift is 2 to 4% too
+    high, and its induced drag 4 to 5% too low. This comes from the wing tips, where the circulation falls
+    to zero like a square root. With cosine spacing, there is a cure: put the control points in the
+    middle of the angle, and not of the strip. Then, the error nearly vanishes. AVL does this (see
+    `YCP` in its file `amake.f`), and so does C. E. Lan, "A Quasi-Vortex-Lattice Method in Thin Wing
+    Theory", Journal of Aircraft, 1974.
+
+    This function does the same for strips of any widths. It sees them as equal steps of a parameter,
+    like the angle in cosine spacing. A monotone cubic interpolation between the edges of the strips
+    then gives the place where the parameter is in the middle of its step. At a free wing tip, the
+    place does not change with the parameter at first, as in cosine spacing.
+
+    Parameters
+    ----------
+    widths : np.ndarray
+        The widths of the N strips [m], in order from one end of the wing to the other.
+    ends_are_free : tuple[bool, bool]
+        Whether the wing ends at the first and at the last edge. If not, it goes on there with its
+        mirror image.
+
+    Returns
+    -------
+    np.ndarray
+        The location of each control point: 0 is at the first edge of its strip, and 1 at the last. With
+        even spacing, it is 0.5, except for 0.625 (or 0.375) next to a wing tip.
+    """
+    # How fast the location of each edge changes with the parameter. The limit keeps the interpolation
+    # monotone: F. Fritsch and R. Carlson, SIAM Journal on Numerical Analysis, 1980.
+    a, b = widths[:-1], widths[1:]
+    slopes = np.minimum((a + b) / 2, 3 * np.minimum(a, b))
+    first, last = [
+        0 * width if is_free else width
+        for width, is_free in zip((widths[0], widths[-1]), ends_are_free)
+    ]
+    slopes = np.concatenate([np.array([first]), slopes, np.array([last])])
+    return 0.5 + (slopes[:-1] - slopes[1:]) / (8 * widths)
+
+
 class _SpanwiseLoads:
     """
     Adds `get_spanwise_loads()` to an analysis that divides wings into strips.
@@ -42,6 +94,7 @@ class _SpanwiseLoads:
     The panels must be ordered as in `Wing.mesh_thin_surface()`. `run()` must set these attributes:
 
     - `_strips`: the first and last strip (plus 1) of each half of each wing, from `_add_strips()`.
+    - `_strip_centers`: where the control point of each strip lies, also from `_add_strips()`.
     - `_panels_per_strip`: the number of panels in each strip, if it is not 1.
     - `front_left_vertices`, `back_left_vertices`, `back_right_vertices`, `front_right_vertices`,
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
@@ -52,7 +105,7 @@ class _SpanwiseLoads:
 
     def _add_strips(self, wing_index: int, wing: Wing) -> None:
         """
-        Add the strips of a wing to `_strips`, which must be an empty dictionary at first.
+        Add the strips of a wing to `_strips` and `_strip_centers`, after `_clear_strips()`.
 
         Parameters
         ----------
@@ -61,10 +114,40 @@ class _SpanwiseLoads:
         wing : Wing
             The wing, after any spanwise subdivision.
         """
-        n = sum(wing._section_has_span(i) for i in range(len(wing.xsecs) - 1))
+        widths = np.array(
+            [
+                np.linalg.norm(b.xyz_le[1:] - a.xyz_le[1:])
+                for i, (a, b) in enumerate(pairwise(wing.xsecs))
+                if wing._section_has_span(i)
+            ]
+        )
+        n = np.length(widths)
+        ends_are_free = [
+            not (wing.symmetric and _is_on_symmetry_plane(xsec))
+            for xsec in (wing.xsecs[0], wing.xsecs[-1])
+        ]
         for side in ["right", "left"] if wing.symmetric else ["right"]:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
+            self._strip_centers[wing_index, side] = _compute_strip_centers(
+                widths, ends_are_free
+            )
+
+    def _clear_strips(self) -> None:
+        """Start a new lattice."""
+        self._strips = {}
+        self._strip_centers = {}
+
+    def _get_strip_centers(self) -> np.ndarray:
+        """
+        Get where the control point of each strip lies between its left and its right edge, from 0 to 1.
+        """
+        return np.concatenate(
+            [
+                centers if side == "right" else 1 - centers  # The left side is mirrored
+                for (_, side), centers in self._strip_centers.items()
+            ]
+        )
 
     def get_spanwise_loads(
         self,
@@ -106,7 +189,8 @@ class _SpanwiseLoads:
             tip. If the operating point is vectorized, with length K, then all quantities that depend on
             it have the shape (N, K).
 
-            At the middle of each strip, on the reference axis:
+            At the control point of each strip, on the reference axis. (This point is close to the middle
+            of the strip. Next to a wing tip, it is closer to the tip.)
 
             - 'x', 'y', 'z' : the position, in geometry axes [m]
             - 'distance_from_root' : the distance from the root, measured along the span, in the y-z
@@ -185,7 +269,7 @@ class _SpanwiseLoads:
         forces = sum_over_strips(self.forces_geometry)
         moments = sum_over_strips(self.moments_geometry)
 
-        # Move the moments from the moment reference point to the middle of each strip
+        # Move the moments from the moment reference point to the control point of each strip
         moments = [m - dm for m, dm in zip(moments, _cross(strip.arms, forces))]
 
         def per_span(x):
@@ -197,19 +281,26 @@ class _SpanwiseLoads:
         force_unit = np.multiply(strip.dynamic_pressure, chord)  # Per unit of span
 
         ### Integrate from the tip to the root
-        # A cut through the middle of a strip carries all strips outboard, and the outer half of its own.
-        outboard = np.triu(np.ones((n, n)), 1) + 0.5 * np.eye(n)
+        # A cut through the control point of a strip carries all strips outboard, and the outer part of
+        # its own.
+        outer_part = np.reshape(1 - self._strip_centers[wing, side], (-1, 1))
+
+        def sum_outboard(x):
+            return np.triu(np.ones((n, n)), 1) @ x + np.multiply(outer_part, x)
+
         moments_about_origin = [
             m + dm for m, dm in zip(moments, _cross(middle, forces))
         ]
-        internal_force = [outboard @ f for f in forces]
+        internal_force = [sum_outboard(f) for f in forces]
         internal_moment = [
-            outboard @ m - dm + half
-            for m, dm, half in zip(
+            sum_outboard(m) - dm + own
+            for m, dm, own in zip(
                 moments_about_origin,
                 _cross(middle, internal_force),
-                # The center of the outer half lies halfway between the cut and the outer edge
-                _cross([(o - m) / 4 for o, m in zip(outer, middle)], forces),
+                # The center of the outer part lies halfway between the cut and the outer edge
+                _cross(
+                    [outer_part * (o - m) / 2 for o, m in zip(outer, middle)], forces
+                ),
             )
         ]
 
@@ -258,7 +349,7 @@ class _SpanwiseLoads:
             "x": np.reshape(middle[0], -1),
             "y": np.reshape(middle[1], -1),
             "z": np.reshape(middle[2], -1),
-            "distance_from_root": np.reshape(outboard.T @ width, -1),
+            "distance_from_root": np.reshape(np.sum(width) - sum_outboard(width), -1),
             "width": np.reshape(width, -1),
             "chord": np.reshape(chord, -1),
             "Re": at_strips(strip.Re),
@@ -311,8 +402,11 @@ class _SpanwiseLoads:
         right, right_chord = get_edge(
             self.front_right_vertices, self.back_right_vertices
         )
-        middle = [(a + b) / 2 for a, b in zip(left, right)]
-        chord_vector = [(a + b) / 2 for a, b in zip(left_chord, right_chord)]
+        center = np.reshape(
+            self._get_strip_centers()[strips.start : strips.stop], (-1, 1)
+        )
+        middle = [a + center * (b - a) for a, b in zip(left, right)]
+        chord_vector = [a + center * (b - a) for a, b in zip(left_chord, right_chord)]
         chord = _norm(chord_vector)
 
         # Directions along the span (to the right) and normal to the surface, both perpendicular to x
@@ -337,7 +431,7 @@ class _SpanwiseLoads:
         return SimpleNamespace(
             left=left,  # The points on the reference axis at the left and right edges of each strip
             right=right,
-            middle=middle,
+            middle=middle,  # The control point between them
             arms=arms,  # The same, relative to `xyz_ref`
             chord_vector=chord_vector,  # From the leading to the trailing edge
             chord=chord,
@@ -461,6 +555,7 @@ class _SpanwiseLoads:
             vortex_bound_leg=vortex_bound_leg,
             positions=_get_positions_along_wings(
                 strips=self._strips,
+                strip_centers=self._strip_centers,
                 chord_vectors=chord_vectors,
                 vortex_centers=np.concatenate(strip.middle, axis=1),
                 vortex_bound_leg=vortex_bound_leg,
@@ -537,7 +632,7 @@ class _SpanwiseLoads:
         follows from the lift. This also holds past stall, where the airfoil has less lift than this.
 
         The drag acts along the local freestream. It is spread evenly over the panels of each strip,
-        and applied at the middle of their bound vortices.
+        and applied at the control points of their bound vortices.
 
         Parameters
         ----------

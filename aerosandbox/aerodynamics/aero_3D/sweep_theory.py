@@ -13,6 +13,7 @@ def _wide(array):
 
 def _get_positions_along_wings(
     strips: dict[tuple[int, str], tuple[int, int]],
+    strip_centers: dict[tuple[int, str], np.ndarray],
     chord_vectors: np.ndarray,
     vortex_centers: np.ndarray,
     vortex_bound_leg: np.ndarray,
@@ -29,6 +30,8 @@ def _get_positions_along_wings(
     ----------
     strips : dict[tuple[int, str], tuple[int, int]]
         For each half of each wing, its first and last strip (plus 1); see `_SpanwiseLoads`.
+    strip_centers : dict[tuple[int, str], np.ndarray]
+        For the same halves, where the center of each strip lies between its edges; see there, too.
     chord_vectors, vortex_centers, vortex_bound_leg : np.ndarray
         As in `_compute_forward_directions()`.
 
@@ -42,9 +45,9 @@ def _get_positions_along_wings(
     widths = (np.sum(vortex_bound_leg**2, axis=1) - leg_x**2) ** 0.5
 
     positions = []
-    for (_, side), (start, stop) in strips.items():
+    for (wing, side), (start, stop) in strips.items():
         width = widths[start:stop]
-        length = np.cumsum(width) - width / 2
+        length = np.cumsum(width) - width * (1 - strip_centers[wing, side])
         y = np.abs(vortex_centers[start:stop, 1])
         position = np.where(
             y[0] <= y[-1],
