@@ -1057,7 +1057,8 @@ class Opti(cas.Opti):
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
             speedups, but may also lead to unexpected behavior, and may not work on all
-            platforms.
+            platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
+            NumPy code that cannot be compiled to C++.
         detect_simple_bounds : bool
             Passed through to the CasADi solver interface as the `detect_simple_bounds`
             option.
@@ -1171,6 +1172,8 @@ class Opti(cas.Opti):
         self._check_parametric_constraints()
 
         ### Set solver settings.
+        from aerosandbox.geometry.airfoil import _neuralfoil_block
+
         if options is None:
             options = {}
 
@@ -1186,7 +1189,7 @@ class Opti(cas.Opti):
         if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             default_options["ipopt.warm_start_init_point"] = "yes"
 
-        if jit:
+        if jit and not _neuralfoil_block.is_in_graph(cas.veccat(self.f, self.g)):
             default_options["jit"] = True
             # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
             default_options["jit_options"] = {
@@ -1237,6 +1240,7 @@ class Opti(cas.Opti):
             warnings.warn(f"Optimization failed. Returning last solution. {advice}")
             sol = OptiSol(opti=self, cas_optisol=self.debug)
         finally:
+            _neuralfoil_block.newest_runs.results.clear()  # To free their memory
             if callback is not None:
                 self.callback()  # Otherwise, later solves would call it, too.
 

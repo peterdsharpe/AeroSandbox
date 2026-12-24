@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it. The tutorial on turning back after an engine failure needs an eighth of the processor time, and optimizing an airfoil's shape with the "large" model a sixth. Results stay the same, except for rounding. One thing no longer works: saving a `casadi.Function` of the variables of an `Opti`, or generating C code from it, if it contains NeuralFoil. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
 - Airfoils with fewer than about 22 points no longer get absurd shapes when they are converted to a `KulfanAirfoil`, which every analysis with NeuralFoil does. A NACA 4412 with 19 points had a `CL` of 800 at zero angle of attack, and now has 0.41 (with all its points: 0.49). Fits with many weights are smooth now, too: with 12 or 40 per side, they could miss the airfoil by several chords. The airfoils in the database keep their results.
 - `.dat` files with a title of two numbers, such as "64 215", no longer take it as the first point of the airfoil.
 - `Wing` warns about a control surface that only its last cross-section has. It has no effect, since control surfaces extend to the next cross-section.

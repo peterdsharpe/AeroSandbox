@@ -1,0 +1,439 @@
+"""
+NeuralFoil as one block in the graph of an optimization, for speed.
+
+CasADi evaluates large matrix products slowly, and most of the time of an optimization with NeuralFoil goes into these. So
+`evaluate_neuralfoil_fast()` adds a single node to the graph: a `casadi.Callback`, which computes values, Jacobians and
+Hessians with NumPy. They equal those of the graph that NeuralFoil itself builds from CasADi variables.
+"""
+
+import functools
+import re
+import threading
+from types import SimpleNamespace
+from typing import NamedTuple
+
+import casadi as cas
+import numpy as np
+
+# The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
+N_INPUTS = 32
+OUTPUTS = [
+    "analysis_confidence",
+    "CL",
+    "CD",
+    "CM",
+    "Top_Xtr",
+    "Bot_Xtr",
+    "Cpmin",
+    "Cp_crest",
+]
+N_OUTPUTS = len(OUTPUTS)
+
+
+class _Variable(NamedTuple):
+    """Values [point, entry] in a `_Sweep`, with their slopes [point, input, entry]."""
+
+    value: np.ndarray
+    slopes: np.ndarray
+    index: int
+
+
+class _Sweep:
+    """
+    A computation in NumPy that is recorded, to get its second derivatives.
+
+    Each method takes variables and returns a new one, with its value and slopes. Then `hessian()` goes backwards through
+    these steps and sums up their curvatures.
+    """
+
+    def __init__(self):
+        self.steps = []
+        self.nbytes = 0
+
+    def _add(self, value, slopes, pull_back=None, curvatures=()) -> _Variable:
+        """
+        Record a step. `pull_back` turns sensitivities to its value into those to earlier variables, as pairs (index,
+        sensitivity). Each curvature (c, dx, dy) stands for a term c * dx * dy of the second-order change of its value.
+        """
+        self.steps.append((pull_back, curvatures))
+        self.nbytes += slopes.nbytes
+        return _Variable(value, slopes, len(self.steps) - 1)
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _Variable:
+        return self._add(value, slopes, lambda g: [])
+
+    def linear(self, x: _Variable, W: np.ndarray, b=0.0) -> _Variable:
+        """Return x @ W + b. If x has several times as many entries as W has rows, this does it for each part of x."""
+
+        def multiply(x, W):
+            shape = *x.shape[:-1], x.shape[-1] // len(W) * W.shape[1]
+            return (x.reshape(-1, len(W)) @ W).reshape(shape)
+
+        i = x.index
+        return self._add(
+            multiply(x.value, W) + b,
+            multiply(x.slopes, W),
+            lambda g: [(i, multiply(g, W.T))],
+        )
+
+    def elementwise(self, x: _Variable, y, dy, ddy) -> _Variable:
+        """Return y, an elementwise function of x with the derivatives dy and ddy."""
+        i = x.index
+        return self._add(
+            y,
+            x.slopes * dy[:, None],
+            lambda g: [(i, g * dy)],
+            [(ddy, x.slopes, x.slopes)],
+        )
+
+    def exp(self, x: _Variable) -> _Variable:
+        y = np.exp(x.value)
+        return self.elementwise(x, y, y, y)
+
+    def square(self, x: _Variable) -> _Variable:
+        return self.elementwise(x, x.value**2, 2 * x.value, 2.0)
+
+    def squareplus(self, x: _Variable) -> _Variable:
+        """Return NeuralFoil's activation function, (x + sqrt(x^2 + 1)) / 2."""
+        r = np.sqrt(x.value * x.value + 1)
+        y = 0.5 * (x.value + r)
+        return self.elementwise(x, y, y / r, 0.5 / (r * r * r))
+
+    def log_sum_exp(self, x: _Variable, n: int) -> _Variable:
+        """Return log(sum(exp(x))) of each n entries of x."""
+        top = x.value.reshape(len(x.value), -1, n).max(axis=2)
+        p = np.exp(x.value - np.repeat(top, n, axis=1))
+        total = self.linear(self.elementwise(x, p, p, p), np.ones((n, 1)))
+        t = total.value
+        return self.elementwise(total, top + np.log(t), 1 / t, -1 / t**2)
+
+    def multiply(self, x: _Variable, y: _Variable) -> _Variable:
+        return self._add(
+            x.value * y.value,
+            x.slopes * y.value[:, None] + y.slopes * x.value[:, None],
+            lambda g: [(x.index, g * y.value), (y.index, g * x.value)],
+            [(1.0, x.slopes, y.slopes), (1.0, y.slopes, x.slopes)],
+        )
+
+    def add(self, *terms: _Variable) -> _Variable:
+        indices = [x.index for x in terms]
+        return self._add(
+            sum(x.value for x in terms),
+            sum(x.slopes for x in terms),
+            lambda g: [(i, g) for i in indices],
+        )
+
+    def hessian(self, g: np.ndarray) -> np.ndarray:
+        """Return the Hessian [point, input, input] of the sum of g times the last variable."""
+        sensitivities = [0.0] * (len(self.steps) - 1) + [g]
+        H = 0.0
+        for pull_back, curvatures in reversed(self.steps):
+            g = sensitivities.pop()
+            for i, g_i in pull_back(g):
+                sensitivities[i] = sensitivities[i] + g_i
+            for c, dx, dy in curvatures:
+                H = H + np.vecdot(((g * c)[:, None] * dx)[:, :, None], dy[:, None])
+        return H
+
+
+@functools.cache
+def _load_matrices(model_size: str) -> SimpleNamespace:
+    """Return the matrices of `_run()`, for `_Sweep.linear()`."""
+    from neuralfoil import _spec
+    from neuralfoil.main import _load_model
+
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_mode_shapes
+
+    m = SimpleNamespace()
+    model = _load_model(model_size)
+    n_latent, offset = _spec.N_INPUTS, model.distribution["confidence_distance_offset"]
+
+    ### From the inputs to those of NeuralFoil, before taking functions of the angle of attack and the Reynolds number.
+    # Of the angle of attack, there is one more function, the sine. NeuralFoil's own Mach number stays zero.
+    m.select = np.zeros((N_INPUTS, n_latent + 1))
+    m.select[range(18), range(18)] = 1
+    m.select[18, [18, 19, 20, 26]] = np.pi / 180
+    m.select[[19, 20, 21, 22], [21, 23, 24, 25]] = 1
+    m.select[range(23, 31), range(8)] = m.select[range(23, 31), range(8, 16)] = 1
+    m.select[31, 16] = 1
+
+    ### From there to the scaled inputs of NeuralFoil
+    scale, shift = np.eye(n_latent + 1, n_latent), np.zeros(n_latent)
+    scale[17, 17] = _spec.TE_THICKNESS_SCALE
+    scale[21, 21], shift[21] = 1 / _spec.LN_RE_SCALE, -_spec.LN_RE_CENTER
+    scale[23, 23], shift[23] = 1 / _spec.N_CRIT_SCALE, -_spec.N_CRIT_CENTER
+    shift = shift @ scale[:-1]
+
+    ### The network. Its first half takes the airfoil, and its second half the same airfoil upside down.
+    layers = [(W.T.astype(float), np.tile(b, 2)) for W, b in model.layers]
+    (W, b), *m.hidden, (W_out, b_out) = layers
+    flip = _spec.INPUT_FLIP
+    W = np.hstack([W, W[flip.indices] * flip.signs[:, None]])
+    m.first = scale @ W, shift @ W + b
+    flip, b_out = _spec.OUTPUT_FLIP, b_out[: _spec.N_OUTPUTS].astype(float)
+    W_out = np.vstack([W_out, W_out[:, flip.indices] * flip.signs]) / 2
+    b_out = (b_out + b_out[flip.indices] * flip.signs) / 2
+
+    ### Its outputs: velocities at the stations, and scalars, which this scales as in `neuralfoil._core.decode_outputs()`
+    ue = np.r_[
+        _spec.OUTPUT_SLICES["boundary_layer", "upper", "ue_over_vinf"],
+        _spec.OUTPUT_SLICES["boundary_layer", "lower", "ue_over_vinf"],
+    ]
+    m.ue = W_out[:, ue], b_out[ue]
+    scales = [0.5, 1 / _spec.CL_SCALE, _spec.LN_CD_SCALE, 1 / _spec.CM_SCALE, 1, 1]
+    decode = np.diag(scales) @ np.eye(6, N_OUTPUTS)
+    b_out = b_out[:6] - [offset / (2 * n_latent), 0, _spec.LN_CD_SHIFT, 0, 0, 0]
+    m.scalars = W_out[:, :6] @ decode, b_out @ decode
+
+    ### The confidence is lower for inputs that are far from the training data
+    W = model.distribution["confidence_input_whitener_scaled"].T
+    mean = model.distribution["confidence_mean_inputs_scaled"]
+    m.whitener = scale @ W, (shift - mean) @ W
+    m.distance = np.ones((n_latent, 1)) * decode[:1] / (-2 * n_latent)
+
+    ### Heights of the stations of the upper side and of those of the lower side across the freestream, from the chord line
+    # to the outside: shape * cos(alpha) -+ x_c * sin(alpha). All are divided by the softness of the maximum.
+    x_c, modes = _spec.BL_X_POINTS, _kulfan_mode_shapes(_spec.BL_X_POINTS).T
+    m.shape, m.cos, m.sin = np.zeros((3, n_latent + 1, 64))
+    m.shape[:8, :32], m.shape[8:16, 32:] = modes[:8], -modes[:8]
+    m.shape[16] = np.r_[modes[8], -modes[8]]
+    m.shape[17] = np.r_[x_c, x_c] / 2
+    m.cos[19] = 1 / 0.0005
+    m.sin[26] = np.r_[-x_c, x_c] / 0.0005
+
+    m.Cpmin, m.Cp_crest = -0.01 * np.eye(N_OUTPUTS)[6:, None]
+    return m
+
+
+def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _Sweep]:
+    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the inputs."""
+    m = _load_matrices(model_size)
+    X = np.frombuffer(X).reshape(N_INPUTS, n).T
+    s = _Sweep()
+
+    ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
+    x = X @ m.select
+    y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
+    a, Re = x[:, 18], x[:, 21]
+    sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
+    y[:, 18], dy[:, 18], ddy[:, 18] = sin_2a, 2 * cos_2a, -4 * sin_2a
+    y[:, 19], dy[:, 19], ddy[:, 19] = cos, -sin, -cos
+    y[:, 20], dy[:, 20], ddy[:, 20] = sin**2, sin_2a, 2 * cos_2a
+    y[:, 21], dy[:, 21], ddy[:, 21] = np.log(Re), 1 / Re, -1 / Re**2
+    y[:, 26], dy[:, 26], ddy[:, 26] = sin, cos, -sin
+    slopes = np.repeat(m.select[None, active], n, axis=0)
+    x = s.elementwise(s.input(x, slopes), y, dy, ddy)
+
+    ### The network, as in `neuralfoil._core.hidden_layers()`
+    h = branch = s.squareplus(s.linear(x, *m.first))
+    for i in range(0, len(m.hidden), 2):
+        if i > 0:
+            branch = s.squareplus(h)
+        branch = s.squareplus(s.linear(branch, *m.hidden[i]))
+        h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
+
+    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`
+    Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
+    height = s.add(
+        s.multiply(s.linear(x, m.shape), s.linear(x, m.cos)), s.linear(x, m.sin)
+    )
+    crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
+    weight = s.exp(s.add(height, crest))
+    Cp_crests = s.linear(s.multiply(weight, Cp), np.ones((32, 1)))
+
+    ### Collect the outputs, with soft minima of the pressures
+    outputs = s.add(
+        s.linear(h, *m.scalars),
+        s.linear(s.square(s.linear(x, *m.whitener)), m.distance),
+        s.linear(s.log_sum_exp(s.linear(Cp, np.eye(64) / -0.01), 64), m.Cpmin),
+        s.linear(s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest),
+    )
+    x = outputs.value
+    y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
+    tanh = np.tanh(x[:, 0])
+    y[:, 0], dy[:, 0] = (1 + tanh) / 2, (1 - tanh**2) / 2
+    ddy[:, 0] = -tanh * (1 - tanh**2)
+    y[:, 2] = dy[:, 2] = ddy[:, 2] = np.exp(x[:, 2])
+    y[:, 4:6] = np.clip(x[:, 4:6], 0, 1)
+    dy[:, 4:6] = y[:, 4:6] == x[:, 4:6]
+    return s.elementwise(outputs, y, dy, ddy), s
+
+
+class _NewestRuns(threading.local):
+    """Results of `_run()` for its arguments, from the oldest to the newest. Each thread has its own."""
+
+    def __init__(self):
+        self.results = {}
+
+    def get(self, *key) -> tuple[_Variable, _Sweep]:
+        """
+        Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
+
+        The results take up to 500 MB, or more if a single one is larger.
+        """
+        results = self.results
+        results[key] = results.pop(key, None) or _run(*key)
+        while len(results) > 200 or (
+            len(results) > 1 and sum(s.nbytes for _, s in results.values()) > 5e8
+        ):
+            del results[next(iter(results))]
+        return results[key]
+
+
+newest_runs = _NewestRuns()
+_blocks = {}
+
+
+def _get_block(*args) -> "_Block":
+    """Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them."""
+    if args not in _blocks:
+        _blocks.setdefault(args, _Block(*args))
+    return _blocks[args]
+
+
+class _Block(cas.Callback):
+    """
+    NeuralFoil for n points as a function of CasADi: the outputs Y for the inputs X, both [point, entry].
+
+    Or, for weights g [point, output], the gradient by X of the sum of g * Y. Or, for either of these, its changes along
+    some directions dX (and dg). From these, CasADi gets the Jacobian and the Hessian of an optimization problem.
+    """
+
+    def __init__(
+        self, name, is_gradient: bool, n_directions: int, n, model_size, active
+    ):
+        super().__init__()
+        self.is_gradient, self.n_directions = is_gradient, n_directions
+        self.key = n, model_size, active
+
+        # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
+        X, Y = cas.Sparsity.dense(n, N_INPUTS), cas.Sparsity.dense(n, N_OUTPUTS)
+        no_X, no_Y = cas.Sparsity(*X.shape), cas.Sparsity(*Y.shape)
+        inputs, output, no_output = [X], Y, no_Y
+        if is_gradient:
+            inputs, output, no_output = [X, no_Y, Y], X, no_X
+        if n_directions > 0:
+            changes = [cas.repmat(s, 1, n_directions) for s in inputs]
+            inputs = [*inputs, no_output, *changes]
+            output = cas.repmat(output, 1, n_directions)
+        self._inputs, self._output = inputs, output
+        self.construct(name)
+
+    has_forward = has_jac_sparsity = has_eval_buffer = lambda self, *args: True
+
+    def has_reverse(self, nadj):
+        return nadj == 1 or self.is_gradient or self.n_directions > 0
+
+    def get_n_in(self):
+        return len(self._inputs)
+
+    def get_sparsity_in(self, i):
+        return self._inputs[i]
+
+    def get_sparsity_out(self, i):
+        return self._output
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        """Return which outputs depend on which inputs. The points do not depend on each other."""
+        if self.n_directions > 0:
+            return self._graph.jac_sparsity(oind, iind)
+        n, _, active = self.key
+        X, Y = cas.DM(1, N_INPUTS), cas.DM.ones(1, N_OUTPUTS)
+        X[0, list(active)] = 1
+        output, input = X if self.is_gradient else Y, (X, 0 * X, Y)[iind]
+        return cas.kron(cas.sparsify(output.T @ input), cas.DM.eye(n)).sparsity()
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        if self.n_directions > 0:
+            return self._graph.forward(nfwd)
+        return _get_block(name, self.is_gradient, nfwd, *self.key)
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        if self.n_directions > 0:
+            return self._graph.reverse(nadj)
+        if not self.is_gradient:
+            return _get_block(name, True, 0, *self.key)
+
+        # Second derivatives are symmetric, so these are changes along directions again: of the gradient and of the values
+        forward = self.forward(nadj)
+        inputs = [cas.MX.sym("x", forward.sparsity_in(i)) for i in range(5)]
+        X, _, g, _, dX = inputs
+        values = _get_block("neuralfoil", False, 0, *self.key)
+        dY = values.forward(nadj)(X, 0, dX)
+        results = [forward(X, 0, g, 0, dX, 0, 0), cas.MX(*dY.shape), dY]
+        return cas.Function(name, inputs, results)
+
+    @functools.cached_property
+    def _graph(self) -> cas.Function:
+        """
+        The same function as a graph of CasADi, for the still higher derivatives.
+
+        These are rare: they occur if the objective or a constraint contains a derivative.
+        """
+        from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
+
+        _, model_size, active = self.key
+        inputs = [cas.MX.sym("x", s) for s in self._inputs]
+        columns = [
+            x if i in active else cas.stop_diff(x, 1)
+            for i, x in enumerate(cas.horzsplit(inputs[0]))
+        ]
+        aero = _evaluate_neuralfoil(columns, model_size)
+        Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
+        f = cas.Function("values", inputs[:1], [Y])
+        f = f.reverse(1) if self.is_gradient else f
+        result = f.forward(self.n_directions)(*inputs)
+        return cas.Function(self.name(), inputs, [cas.densify(result)])
+
+    def eval_buffer(self, arg, res):
+        """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
+        n, _, active = self.key
+        active = list(active)
+
+        def read(i, n_columns):
+            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
+
+        with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
+            (Y, J, _), sweep = newest_runs.get(bytes(arg[0]), *self.key)
+            if self.is_gradient:
+                g = read(2, N_OUTPUTS)
+                result = np.zeros((max(self.n_directions, 1), N_INPUTS, n))
+                if self.n_directions > 0:
+                    H, dX = sweep.hessian(g[0].T), read(4, N_INPUTS)[:, active]
+                    result[:, active] = np.einsum("nij,djn->din", H, dX)
+                    g = read(6, N_OUTPUTS)  # From here on, the changes of g
+                result[:, active] += np.einsum("nio,don->din", J, g)
+            elif self.n_directions > 0:
+                result = np.einsum("nio,din->don", J, read(2, N_INPUTS)[:, active])
+            else:
+                result = Y.T
+        np.frombuffer(res[0])[:] = result.ravel()
+        return 0
+
+
+def is_in_optimization(inputs: list) -> bool:
+    """
+    Return whether these depend on variables or parameters of a `casadi.Opti`.
+
+    Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
+    them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
+    """
+    return any(isinstance(x, cas.MX) for x in inputs) and any(
+        re.match(r"opti\d+_", symbol.name())
+        for symbol in cas.symvar(cas.veccat(*inputs))
+    )
+
+
+def is_in_graph(expression: cas.MX) -> bool:
+    """Return whether this contains NeuralFoil as a block."""
+    f = cas.Function("f", cas.symvar(expression), [expression])
+    return any("neuralfoil" in function.name() for function in f.find_functions())
+
+
+def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict[str, cas.MX]:
+    """See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`."""
+    n = max(cas.MX(x).numel() for x in inputs)
+    X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
+    active = tuple(i for i, x in enumerate(inputs) if isinstance(x, cas.MX))
+    Y = _get_block("neuralfoil", False, 0, n, model_size, active)(X)
+    return dict(zip(OUTPUTS, cas.horzsplit(Y)))

@@ -1,0 +1,232 @@
+"""Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import casadi as cas
+import numpy as np
+import pytest
+
+import aerosandbox as asb
+from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
+
+FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
+
+
+def operating_points(opti, x):
+    """Many operating points, far outside of the normal range, too."""
+    n = x.shape[0] // 3
+    airfoil = asb.KulfanAirfoil("naca2412")
+    airfoil._only_forces = True
+    return airfoil.get_aero_from_neuralfoil(
+        alpha=x[:n], Re=1e6 * x[n : 2 * n], mach=x[2 * n :], model_size="xsmall"
+    )
+
+
+def one_point_with_all_outputs(opti, x):
+    aero = asb.Airfoil("e387").get_aero_from_neuralfoil(
+        alpha=x[0], Re=1e6 * x[1], mach=x[2], model_size="small"
+    )
+    return {k: aero[k] for k in (*FORCES, "Cpmin", "Top_Xtr", "Bot_Xtr", "mach_dd")}
+
+
+def known_low_mach_without_360_deg_effects(opti, x):
+    airfoil = asb.KulfanAirfoil("e387")
+    airfoil._only_forces = True
+    return airfoil.get_aero_from_neuralfoil(
+        alpha=x[:3],
+        Re=np.array([1e5, 1e6, 1e7]),
+        mach=0.1,
+        model_size="xsmall",
+        include_360_deg_effects=False,
+    )
+
+
+def transition(opti, x):
+    return asb.KulfanAirfoil("naca2412").get_aero_from_neuralfoil(
+        alpha=np.array([-3.0, 1.0, 6.0]),
+        Re=1e6,
+        n_crit=x[0],
+        xtr_upper=x[1],
+        xtr_lower=x[2],
+        model_size="xsmall",
+    )
+
+
+def shape_and_flap(opti, x):
+    airfoil = asb.KulfanAirfoil(
+        lower_weights=x[:8],
+        upper_weights=x[8:16],
+        leading_edge_weight=x[16],
+        TE_thickness=x[17],
+    )
+    return airfoil.get_aero_from_neuralfoil(
+        alpha=np.array([-2.0, 4.0]),
+        Re=1e6,
+        mach=0.5,
+        model_size="xsmall",
+        control_surfaces=[asb.ControlSurface(deflection=x[18], hinge_point=x[19])],
+    )
+
+
+def airplane(opti, x):
+    """The stack of airfoils that `AeroBuildup` uses, at two operating points."""
+    airfoils = [asb.Airfoil("naca2412"), asb.Airfoil("e387"), asb.Airfoil("naca0010")]
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=[0.1 * i, i, 0],
+            chord=x[2],
+            airfoil=airfoil,
+            control_surfaces=[asb.ControlSurface(deflection=x[3])],
+        )
+        for i, airfoil in enumerate(airfoils)
+    ]
+    aero = asb.AeroBuildup(
+        airplane=asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
+        op_point=asb.OperatingPoint(velocity=x[0], alpha=x[1] * np.array([1.0, 2.0])),
+        model_size="xsmall",
+    ).run()
+    return {k: aero[k] for k in ("CL", "CD", "Cm")}
+
+
+def derivatives_in_the_model(opti, x):
+    """If a constraint contains a derivative, then the optimizer needs third derivatives."""
+    alpha, Re = x[0] * np.ones(2), 1e6 * x[1]
+    aero = asb.KulfanAirfoil("e387").get_aero_from_neuralfoil(
+        alpha=alpha, Re=Re, model_size="xsmall"
+    )
+    return {
+        "forward": cas.jtimes(aero["CL"], x, np.array([1.0, 0.0])),
+        "reverse": cas.gradient(cas.sum(aero["CM"]), x),
+    }
+
+
+rng = np.random.default_rng(0)
+naca2412 = asb.KulfanAirfoil("naca2412")
+CASES = {
+    operating_points: np.concatenate(
+        [
+            rng.uniform(-200, 200, 12),
+            10 ** rng.uniform(-3, 2, 12),
+            rng.uniform(0, 2, 12),
+        ]
+    ),
+    one_point_with_all_outputs: np.array([5.0, 0.3, 0.4]),
+    known_low_mach_without_360_deg_effects: np.array([-4.0, 3.0, 12.0]),
+    transition: np.array([7.0, 0.3, 0.6]),
+    shape_and_flap: np.concatenate(
+        [
+            naca2412.lower_weights + rng.normal(0, 0.02, 8),
+            naca2412.upper_weights + rng.normal(0, 0.02, 8),
+            [0.1, 0.002, 8.0, 0.7],
+        ]
+    ),
+    airplane: np.array([50.0, 3.0, 0.5, 5.0]),
+    derivatives_in_the_model: np.array([3.0, 0.5]),
+}
+
+
+def differentiate(model, x_value):
+    """Return the values of a model, their Jacobian, and the Hessian of a weighted sum of them."""
+    opti = cas.Opti()
+    variable = opti.variable(len(x_value))
+    outputs = cas.veccat(*model(opti, variable).values())
+    weights = np.random.default_rng(1).normal(size=outputs.numel())
+    hessian, _ = cas.hessian(cas.dot(weights, outputs), variable)
+    expressions = [outputs, cas.jacobian(outputs, variable), hessian]
+    function = cas.Function("f", [variable], [cas.densify(e) for e in expressions])
+    return [np.array(y) for y in function(x_value)], function
+
+
+def compare(monkeypatch, model, x_value):
+    """Compare the block with the graph of NeuralFoil, and return the values, Jacobian and Hessian."""
+    results, function = differentiate(model, x_value)
+    monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    expected_results, graph = differentiate(model, x_value)
+    monkeypatch.undo()
+    assert function.n_instructions() < graph.n_instructions()
+    for result, expected in zip(results, expected_results):
+        scale = np.nanmax(np.abs(expected), axis=1, initial=1e-9, keepdims=True)
+        np.testing.assert_allclose(result / scale, expected / scale, rtol=0, atol=1e-9)
+    return results
+
+
+@pytest.mark.parametrize("model", CASES, ids=lambda model: model.__name__)
+def test_equals_graph_of_neuralfoil(monkeypatch, model):
+    results = compare(monkeypatch, model, CASES[model])
+    assert all(np.all(np.isfinite(result)) for result in results)
+
+
+def test_nan(monkeypatch):
+    """The optimizer may try bad inputs, such as NaN and Reynolds numbers of zero or less. Other points stay good."""
+    x_value = np.array([np.nan, 3, 3, 3, 1, -1, 0, 1, 0.3, 0.3, 0.3, 0.3])
+    values, _, _ = compare(monkeypatch, operating_points, x_value)
+    is_good = np.isfinite(values.reshape(len(FORCES), 4))
+    np.testing.assert_array_equal(is_good[1], [False, False, False, True])
+
+
+def make_problem():
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=12)
+    chord = opti.variable(init_guess=1, lower_bound=0.1)
+    Re = opti.parameter(1e6)
+    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(
+        alpha=alpha, Re=Re * chord, model_size="xsmall"
+    )
+    opti.minimize(aero["CD"] / aero["CL"] + 0.01 * chord + 0.001 / chord)
+    return opti, alpha, Re, aero
+
+
+def test_optimization(monkeypatch):
+    """All ways to solve a problem give the same optimum."""
+    monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    opti, alpha, _, aero = make_problem()
+    sol = opti.solve(verbose=False)
+    alpha_opt, CM_opt = sol(alpha), sol(aero["CM"])
+    monkeypatch.undo()
+
+    opti, alpha, Re, aero = make_problem()
+    assert _neuralfoil_block.is_in_graph(opti.f)
+    for options in ({}, {"expand": True}, {"jit": True}):
+        sol = opti.solve(verbose=False, **options)
+        assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-7)
+        assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-7)
+    assert opti.check()["problems"] == []
+    sweep = opti.solve_sweep({Re: np.array([5e5, 1e6])}, verbose=False)
+    assert sweep[1](alpha) == pytest.approx(alpha_opt, rel=1e-7)
+    for sol in opti.solve_multistart(n_starts=2, verbose=False):
+        assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-6)
+
+
+def test_threads():
+    model = operating_points
+    _, function = differentiate(model, CASES[model])
+    points = [CASES[model] * (1 + 0.01 * i) for i in range(40)]
+    with ThreadPoolExecutor(4) as executor:
+        results = list(executor.map(function, points))
+    for result, point in zip(results, points):
+        np.testing.assert_array_equal(result[2], function(point)[2])
+
+
+def test_memory():
+    """Problems share their blocks, and free the results of the last evaluations."""
+    for i in range(10):
+        opti, *_ = make_problem()
+        opti.solve(verbose=False)
+        if i == 0:
+            n_blocks = len(_neuralfoil_block._blocks)
+    assert len(_neuralfoil_block._blocks) == n_blocks
+    assert len(_neuralfoil_block.newest_runs.results) == 0
+
+
+def test_functions_of_users():
+    """Outside of an optimization, graphs stay graphs, so CasADi can save them and expand them to SX."""
+    alpha = cas.MX.sym("alpha")
+    aero = asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
+    function = cas.Function("CL", [alpha], [aero["CL"]])
+    copies = [
+        cas.Function.deserialize(function.serialize()),
+        function.expand(),
+        cas.Function("CL", [x := cas.SX.sym("x")], [function(x)]),
+    ]
+    for copy in copies:
+        assert float(copy(3)) == pytest.approx(float(function(3)), rel=1e-12)
