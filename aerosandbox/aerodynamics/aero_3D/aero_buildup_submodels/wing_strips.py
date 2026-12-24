@@ -228,6 +228,15 @@ class WingStrips:
         wing_taper = wing.taper_ratio()
         wing_sweep = wing.mean_sweep_angle()
 
+        xsec_quarter_chords = [
+            wing._compute_xyz_of_WingXSec(
+                index=i,
+                x_nondim=0.25,
+                z_nondim=0,
+            )
+            for i in range(len(wing.xsecs))
+        ]
+
         ##### Compute the wing span properties
         sectional_spans = wing.span(
             type="yz",
@@ -235,17 +244,11 @@ class WingStrips:
             _sectional=True,
         )
         half_span = sum(sectional_spans)
-        if len(wing.xsecs) > 0:
-            span_inboard_to_YZ_plane = np.inf
-            for i in range(len(wing.xsecs)):
-                span_inboard_to_YZ_plane = np.minimum(
-                    span_inboard_to_YZ_plane,
-                    np.abs(
-                        wing._compute_xyz_of_WingXSec(i, x_nondim=0.25, z_nondim=0)[1]
-                    ),
-                )
-        else:
-            span_inboard_to_YZ_plane = 0
+        span_inboard_to_YZ_plane = np.inf
+        for quarter_chord in xsec_quarter_chords:
+            span_inboard_to_YZ_plane = np.minimum(
+                span_inboard_to_YZ_plane, np.abs(quarter_chord[1])
+            )
 
         ##### Compute the wing area properties
         xsec_chords = [xsec.chord for xsec in wing.xsecs]
@@ -258,15 +261,6 @@ class WingStrips:
         ]
         half_area = sum(sectional_areas)
         area_inboard_to_YZ_plane = span_inboard_to_YZ_plane * wing_MAC
-
-        xsec_quarter_chords = [
-            wing._compute_xyz_of_WingXSec(
-                index=i,
-                x_nondim=0.25,
-                z_nondim=0,
-            )
-            for i in range(len(wing.xsecs))
-        ]
 
         if wing.symmetric:
             ### The two halves influence each other. This depends on the dihedral, and on whether the loads on both halves
