@@ -2,12 +2,12 @@
 
 Ranks the airfoils of AeroSandbox's database (about 2,200) by their drag in cruise and
 climb, at the lift coefficients and Reynolds numbers of your airplane. Leaves out those
-that stall too early, twist the wing too much, or are too thin to build. Many airfoils
-end up within a few percent of the least drag, which is less than the method can tell
-apart. Of these, takes the one with the highest maximum lift. The polars come from
-NeuralFoil, a neural network trained on XFoil. The check uses a panel method, the drag
-of a flat plate, and XFoil itself if you have it. Not covered: induced drag, flaps, and
-dirt or rain on the wing. Above about Mach 0.6, the drag is a rough estimate.
+that stall too early, twist the wing too much, or are too thin to build. Often, several
+airfoils end up within a few percent of the least drag, which is less than the method
+can tell apart. Of these, takes the one with the highest maximum lift. The polars come
+from NeuralFoil, a neural network trained on XFoil. The check uses a panel method, the
+drag of a flat plate, and XFoil itself if you have it. Not covered: induced drag, flaps,
+and dirt or rain on the wing. Above about Mach 0.6, the drag is a rough estimate.
 """
 
 import shutil
@@ -28,7 +28,7 @@ climb_share = 0.2  # part of the flight time spent in climb or slow flight
 
 min_thickness = 0.09  # of the chord; a thicker wing has room for a lighter spar
 max_thickness = 0.14
-min_CM = -0.10  # moment coefficient; about 0 for a flying wing without sweep
+min_CM = -0.10  # moment coefficient; 0 or more for a flying wing without sweep
 min_rear_thickness = 1.0  # mm, at 95% of the chord: what you can build
 n_crit = 9  # 9: smooth wing in calm air; 5: turbulent air or a rougher wing
 
@@ -111,7 +111,8 @@ print(f"\nChoice: {best['name']}, {best.thickness:.1%} thick, lowest CM {best.CM
 airfoil = asb.Airfoil(best["name"]).to_kulfan_airfoil().to_airfoil()
 CD = np.array([best["CD_0"], best["CD_1"]])
 
-# A panel method gives the lift without friction. Friction takes some of it away.
+# A panel method gives the lift without friction: normally a little more, but often less
+# if the trailing edge bends up. 0.5 is the lift of about 5 degrees of angle of attack.
 CL_frictionless = []
 for i in range(2):
     opti = asb.Opti()
@@ -122,7 +123,7 @@ for i in range(2):
     )
     sol = opti.solve(verbose=False)
     CL_frictionless.append(sol(panel_method.Cl) / np.sqrt(1 - mach[i] ** 2))
-lift_loss = np.array(CL_frictionless) - CL[:2]
+lift_lost_to_friction = np.array(CL_frictionless) - CL[:2]
 # The least drag that is possible: smooth flow over both sides of a flat plate.
 CD_plate = 2 * Cf_flat_plate(Re[:2], method="blasius")
 
@@ -131,7 +132,7 @@ print(f"  CL, wanted                    {CL[0]:9.3f}{CL[1]:9.3f}")
 print("  CL without friction           {:9.3f}{:9.3f}".format(*CL_frictionless))
 print(f"  CD, neural network            {CD[0]:9.4f}{CD[1]:9.4f}")
 print("  CD, laminar flat plate        {:9.4f}{:9.4f}".format(*CD_plate))
-if np.any(np.abs(lift_loss - 0.07) > 0.17) or np.any(CD < CD_plate):
+if np.any(np.abs(lift_lost_to_friction) > 0.5) or np.any(CD < CD_plate):
     print("  WARNING: this is not plausible. Check this airfoil before you use it.")
 
 CD_xfoil = np.array([np.nan, np.nan])  # Stays so if XFoil finds no solution, or fails
@@ -139,8 +140,11 @@ if shutil.which("xfoil"):
     for i in range(2):
         xfoil = asb.XFoil(airfoil, Re=Re[i], mach=mach[i], n_crit=n_crit)
         try:
-            for CD_i in xfoil.cl(CL[i])["CD"]:
-                CD_xfoil[i] = CD_i
+            # Step up to the CL, or XFoil may find the solution beyond the stall.
+            polar = xfoil.cl(CL[i] * np.array([0.6, 0.8, 1.0]))
+            for CL_xfoil, CD_i in zip(polar["CL"], polar["CD"]):
+                if np.abs(CL_xfoil - CL[i]) < 0.01:  # The last step, if it converged
+                    CD_xfoil[i] = CD_i
         except asb.XFoil.XFoilError as error:
             print(f"  XFoil failed: {error}")
     print("  CD, XFoil                     {:9.4f}{:9.4f}".format(*CD_xfoil))
