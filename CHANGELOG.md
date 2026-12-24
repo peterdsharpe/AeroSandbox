@@ -289,7 +289,7 @@ For reference: read the parts that you use.
 #### Optimization
 
 - `print(opti.check())` looks for NaN, variables without effect, and too many equations ([#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)), and names the lines of code.
-- `opti.explain_infeasibility()` also suggests a small change. `print(sol.sensitivity_report())` shows all parameters, and the constraints that drive the design ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `Opti.parameter()` accepts a `name` for it.
+- `opti.explain_infeasibility()` also suggests a small change. `print(sol.sensitivity_report())` shows the parameters and constraints that matter most ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `Opti.parameter()` accepts a `name` for it.
 - `method="hermite_simpson"` works in `constrain_derivative()`, `derivative_of()`, `dyn.constrain_derivatives()` and `np.integrate_discrete_intervals()`, and needs an odd number of points. On a test problem with 161 points, its error is 1,600 times smaller than the default's.
 - Problems with large variables with `log_transform=True`, such as an energy in joules, could report success far from the optimum. Right optima stay the same, but some problems solve more often and some less.
 - `set_initial_from_sol(sol, initialize_duals=True)` has an effect: it saves iterations close to `sol`, but can fail further away.

@@ -644,7 +644,7 @@ class KulfanAirfoil(Airfoil):
 
         It combines a compressibility correction for Cp with the Cp_sonic relation. When the corrected Cp equals 
         Cp_sonic, we have reached the critical Mach number. The correction was meant to be Laitone's rule, but has
-        1 + beta in place of 2 * beta in its denominator. This makes the result agree with the Karman-Tsien rule to within
+        1 + beta in place of beta in its denominator. This makes the result agree with the Karman-Tsien rule to within
         0.002 in Mach number, which is closer to experiments than Laitone's rule.
 
         This approach does not admit explicit solution for the Cp0 -> M_crit relation, so we instead regress a 
