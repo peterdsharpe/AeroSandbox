@@ -7,6 +7,8 @@ from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
 class _KulfanAirfoilStack(KulfanAirfoil):
     """Several normalized airfoils, stored as one with an array for each Kulfan parameter."""
 
+    _only_forces = True
+
     def __init__(self, airfoils: list[KulfanAirfoil], camber_scales: np.ndarray):
         lower_weights = [
             np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)
@@ -53,7 +55,7 @@ class _AirfoilStack(Airfoil):
     Several airfoils, whose aerodynamics are evaluated together, in one call of NeuralFoil.
 
     For the N sections of a wing, this is much faster than N calls, most of all if the inputs are
-    CasADi types. The results are the same.
+    CasADi types. The results are the same, but only "CL", "CD", "CM", "CD_wave" and "analysis_confidence".
     """
 
     def __init__(

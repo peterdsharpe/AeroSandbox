@@ -42,8 +42,9 @@ def test_stack_gives_the_same_results_as_each_airfoil():
             mach=machs[i],
             control_surfaces=control_surfaces[i],
         )
-        for key, value in expected.items():
-            assert aero[key][i] == pytest.approx(value, rel=1e-8), key
+        assert {"CL", "CD", "CM", "CD_wave", "analysis_confidence"} == aero.keys()
+        for key, value in aero.items():
+            assert value[i] == pytest.approx(expected[key], rel=1e-8), key
 
 
 def test_scaled_camber():
@@ -54,7 +55,7 @@ def test_scaled_camber():
     expected = asb.Airfoil("naca3412").get_aero_from_neuralfoil(
         alpha=2, Re=1e6, mach=0.7
     )
-    for key in ["CL", "CD", "CM", "mach_crit"]:
+    for key in ["CL", "CD", "CM"]:
         assert aero[key][1] == pytest.approx(expected[key], rel=0.03)
 
 
