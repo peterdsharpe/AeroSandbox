@@ -14,7 +14,7 @@ import _common  # noqa: F401  ...then the book's house style is applied on top, 
 
 Everything in AeroSandbox that analyzes, draws, or optimizes an aircraft starts from one data structure: the `asb.Airplane` object. An `Airplane` is a nested tree — wings, fuselages, and propulsors, each built from 2D cross-sections, which are in turn built from airfoils and a handful of scalar dimensions. Define the geometry once, and the *same object* feeds every analysis in the library: the drag buildup, the vortex-lattice solver, the stability-derivative calculator, and the AVL/XFLR5/OpenVSP/CAD exporters. Crucially, every scalar in the tree — a chord, a twist angle, a cross-section location — can be either a plain number *or* an optimization variable, which is what makes AeroSandbox geometry optimization-native rather than merely scriptable.
 
-In this chapter, we build a complete airplane — a Cessna 152-class two-seat trainer — from the ground up: airfoils, wing cross-sections, control surfaces, a fuselage, a propeller disk, and the assembled `Airplane` with its three-view drawing. Along the way we extract the derived quantities that every design calculation needs (reference area, aspect ratio, mean aerodynamic chord, wetted areas), attach mass properties, both estimated part by part and computed from the shape, and end with a five-line demonstration of geometry-in-the-optimizer.
+In this chapter, we build a complete airplane — a Cessna 152-class two-seat trainer — from the ground up: airfoils, wing cross-sections, control surfaces, a fuselage, a propeller disk, and the assembled `Airplane` with its three-view drawing. Along the way we extract the derived quantities that every design calculation needs (reference area, aspect ratio, mean aerodynamic chord, wetted areas), attach mass properties, both estimated part by part and computed from the shape, and end with a short demonstration of geometry-in-the-optimizer.
 
 ## The geometry tree and its conventions {#sec-geometry-tree}
 
@@ -53,7 +53,7 @@ af
 
 Three ways to make an airfoil, in order of decreasing convenience:
 
-* **By name.** 4-digit NACA sections (`"naca2412"`) are generated from the defining equations; anything else (`"naca23012"`, `"dae11"`, `"sd7037"`, ...) is looked up in the bundled airfoil database, which is mostly a copy of the [UIUC airfoil database](https://m-selig.ae.illinois.edu/ads/coord_database.html). Case, spaces, hyphens, and underscores make no difference: `"NACA 2412"` and `"Clark Y"` work, too. `asb.airfoil_names()` lists the whole database, and `asb.find_airfoils()` searches it by performance (@sec-airfoil-find).
+* **By name.** 4-digit NACA sections (`"naca2412"`) are generated from the defining equations; anything else (`"naca23012"`, `"dae11"`, `"sd7037"`, ...) is looked up in the bundled airfoil database, which is mostly a copy of the [UIUC airfoil database](https://m-selig.ae.illinois.edu/ads/coord_database.html). Case, spaces, hyphens, and underscores make no difference: `"NACA 2412"` and `"Clark Y"` work, too. A name that is not in the database gives only a warning, and an airfoil without coordinates, so do not ignore that warning. `asb.airfoil_names()` lists the whole database, and `asb.find_airfoils()` searches it by performance (@sec-airfoil-find).
 * **From a file:** `asb.Airfoil(name="MyFoil", coordinates="path/to/foil.dat")` reads a `.dat` file, in the Selig format (one loop around the airfoil) or the Lednicer format (upper and lower surface listed separately).
 * **From an array:** pass an `(N, 2)` NumPy array of coordinates directly.
 
@@ -505,7 +505,7 @@ def skin(parts, mass):
 
 components = {
     "Engine + propeller": asb.mass_properties_from_radius_of_gyration(
-        mass=260 * u.lbm, x_cg=-1.15, z_cg=-0.55,  # up front, under the cowl
+        mass=260 * u.lbm, x_cg=-1.15, z_cg=-1.15,  # up front, under the cowl
     ),
     "Wing": skin([wing], mass=230 * u.lbm),
     "Fuselage + landing gear": asb.mass_properties_from_radius_of_gyration(
@@ -559,7 +559,7 @@ ax.scatter([mass_props.x_cg], [0], [mass_props.z_cg],
            s=150, color=_common.SERIES[3], marker="+", linewidth=3, zorder=101)
 ax.text(mass_props.x_cg, 0, mass_props.z_cg - 0.6, "CG",
         color=_common.SERIES[3], ha="center", fontweight="bold", zorder=101)
-ax.text(components["Engine + propeller"].x_cg, 0, 0.1, "engine",
+ax.text(components["Engine + propeller"].x_cg, 0, -0.6, "engine",
         color=_common.SERIES[0], ha="center", fontsize=9, zorder=101)
 ax.text(components["Empennage"].x_cg, 0, -1.45, "empennage",
         color=_common.SERIES[0], ha="center", fontsize=9, zorder=101)
@@ -595,7 +595,7 @@ sm_geometric = (x_np_geometric - mass_props.x_cg) / airplane.c_ref
 sm_aero = (x_np_aero - mass_props.x_cg) / airplane.c_ref
 ```
 
-The CG lands ahead of the neutral point: statically stable, as it must be. But the geometric estimate credits the tail with its full area, and ignores both the downwash of the wing and the destabilizing fuselage. So it *overstates* the static margin by a lot: `{python} f"{sm_geometric:.0%}"`, against `{python} f"{sm_aero:.0%}"` with the aerodynamics included. Use it as a first guess only. @sec-aircraft-aerodynamics explains the aerodynamic one, and @sec-example-static-margin works through it.
+The CG lands ahead of the neutral point: statically stable, as it must be. But the geometric estimate counts each square meter of the tail as if it lifted as well as the wing. In fact, the tail lifts less, because its span is short and it flies in the downwash of the wing, and the fuselage is destabilizing. So the estimate *overstates* the static margin by a lot: `{python} f"{sm_geometric:.0%}"`, against `{python} f"{sm_aero:.0%}"` from `AeroBuildup`, which includes all three effects. Use the geometric one as a first guess only. The aerodynamic one is not a constant either: for this airplane, it grows by several percent of the MAC from low to high angles of attack, so check it at each end of the speed range. @sec-aircraft-aerodynamics explains it, and @sec-example-static-margin works through it.
 
 ### Mass from the shape {#sec-geometry-mass-from-shape}
 
