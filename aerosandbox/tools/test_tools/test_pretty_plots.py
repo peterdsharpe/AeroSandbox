@@ -193,5 +193,17 @@ def test_plot_smooth_with_few_points(n):
     plt.close(fig)
 
 
+@pytest.mark.parametrize("argument", ["ext", "bbox", "check_finite"])
+def test_spline_deprecated_arguments(argument):
+    from aerosandbox.tools.pretty_plots.utilities.natural_univariate_spline import (
+        NaturalUnivariateSpline,
+    )
+
+    x = np.linspace(0, 1, 10)
+    with pytest.warns(DeprecationWarning, match=argument) as record:
+        NaturalUnivariateSpline(x, x**2, **{argument: 0})
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

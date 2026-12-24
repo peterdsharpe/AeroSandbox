@@ -335,6 +335,13 @@ def test_airplane_symmetric_wing():
     assert np.isclose(airplane.s_ref, expected_area)
 
 
+def test_export_XFLR_is_deprecated(monkeypatch):
+    monkeypatch.setattr(asb.Airplane, "export_XFLR5_xml", lambda self: "xml")
+    with pytest.warns(DeprecationWarning, match="export_XFLR5_xml") as record:
+        assert asb.Airplane(s_ref=1, c_ref=1, b_ref=1).export_XFLR() == "xml"
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

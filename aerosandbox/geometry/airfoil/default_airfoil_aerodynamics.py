@@ -7,6 +7,7 @@ warnings.warn(
     "You can use `asb.Airfoil.get_aero_from_neuralfoil()` instead\n"
     "to get airfoil aerodynamics for any airfoil.",
     DeprecationWarning,
+    stacklevel=2,
 )
 
 

@@ -542,5 +542,19 @@ def test_wing_without_span_raises():
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()
 
 
+@pytest.mark.parametrize(
+    "Analysis", [asb.VortexLatticeMethod, asb.LiftingLine, asb.NonlinearLiftingLine]
+)
+@pytest.mark.parametrize("spanwise_resolution", [1, 4])
+def test_analyses_name_a_wing_without_cross_sections(Analysis, spanwise_resolution):
+    airplane = asb.Airplane(wings=[w(), Wing(name="Empty", xsecs=[])])
+    with pytest.raises(ValueError, match="Wing 'Empty' has no cross-sections"):
+        Analysis(
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha=3),
+            spanwise_resolution=spanwise_resolution,
+        ).run()
+
+
 if __name__ == "__main__":
     pytest.main()

@@ -402,5 +402,13 @@ def test_example_profiles():
     )
 
 
+def test_lift_after_step_in_pitch():
+    """After a step in the angle of attack, the lift coefficient is 2 pi alpha times Wagner's function."""
+    reduced_time = np.linspace(0, 100, 11)
+    assert calculate_lift_due_to_pitching_profile(reduced_time, 5.0) == pytest.approx(
+        2 * np.pi * np.radians(5) * wagners_function(reduced_time), rel=1e-6
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

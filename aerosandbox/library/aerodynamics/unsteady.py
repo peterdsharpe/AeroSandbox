@@ -302,8 +302,8 @@ def calculate_lift_due_to_pitching_profile(
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack(reduced_time))
 
-    def dW_ds(reduced_time):
-        return 0.1005 * np.exp(-0.3 * reduced_time) + 0.00750075 * np.exp(
+    def dW_ds(reduced_time):  # The derivative of `wagners_function()`
+        return 0.335 * 0.3 * np.exp(-0.3 * reduced_time) + 0.165 * 0.0455 * np.exp(
             -0.0455 * reduced_time
         )
 

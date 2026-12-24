@@ -385,5 +385,13 @@ def test_outer_mixed_types():
     assert np.allclose(np.array(result), expected, rtol=1e-6)
 
 
+@pytest.mark.parametrize("shape", [(3, 1), (2, 2)])
+def test_norm_invalid_order_casadi(shape, capsys):
+    with pytest.raises(ValueError, match="ord") as error:
+        norm(cas.MX.sym("x", *shape), ord="nuc")
+    assert error.value.__cause__ is not None
+    assert capsys.readouterr().out == ""
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

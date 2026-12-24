@@ -1367,7 +1367,8 @@ class Airplane(AeroSandboxObject):
             "Please update your code to use `Airplane.export_XFLR5_xml()` instead.\n"
             "\n"
             "This function will be removed in a future version of AeroSandbox.",
-            PendingDeprecationWarning,
+            DeprecationWarning,
+            stacklevel=2,
         )
         return self.export_XFLR5_xml(*args, **kwargs)
 

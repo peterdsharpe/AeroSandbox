@@ -242,6 +242,7 @@ def get_kulfan_coordinates(
             "The following arguments are deprecated and will be removed in a future version:\n"
             f"{deprecated_kwargs}",
             DeprecationWarning,
+            stacklevel=2,
         )
 
         if deprecated_kwargs.get("enforce_continuous_LE_radius", False):
