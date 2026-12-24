@@ -59,10 +59,15 @@ def eng_string(
         return format % 0
     elif np.isnan(x):
         return "NaN"
+    if np.isinf(x):
+        return sign + "inf"
 
     exp = int(np.floor(np.log10(x)))
     exp3 = exp - (exp % 3)
     x3 = x / (10**exp3)
+    if format % x3 == format % 1000:  # E.g., 999.6 rounds to 1000, which is 1k.
+        exp3 += 3
+        x3 = 1
 
     if si and exp3 >= -24 and exp3 <= 24:
         if exp3 == 0:

@@ -266,6 +266,16 @@ or [GitHub Sponsors](https://github.com/sponsors/peterdsharpe/)!
 
 Please, please report all bugs by [creating a new issue](https://github.com/peterdsharpe/AeroSandbox/issues)!
 
+### Security
+
+Loading a `.asb` file with `asb.load()` is safe, even if you do not trust its author: the file holds only data (text, in JSON format), and loading it never runs code from it. The values in it can still be wrong, or need more time or memory than you have. If you save an object from someone else again, give `save()` a filename: by default, it uses the object's name, which can be the path of one of your files.
+
+These are **not** safe with files from people that you do not trust, because they can run any code in the file:
+
+* `asb.load(filename, allow_pickle=True)`. You need it for files from AeroSandbox 4.2 and earlier, and for files saved with `save(allow_pickle=True)`. In AeroSandbox 4.2 and earlier, every call to `asb.load()` was like this.
+
+* Running someone else's Python scripts and notebooks, of course.
+
 ### Versioning
 
 AeroSandbox loosely uses [semantic versioning](https://semver.org/), which should give you an idea of whether or not you can probably expect backward-compatibility and/or new features from any given update.

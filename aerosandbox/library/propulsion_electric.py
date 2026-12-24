@@ -1,7 +1,14 @@
+import warnings
+
 import aerosandbox.numpy as np
+from scipy.optimize import elementwise
+from typing import Any
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
+from aerosandbox.optimization import Opti
 from aerosandbox.performance.operating_point import OperatingPoint
+from aerosandbox.propulsion import BladeElementMomentum, Propeller
+from aerosandbox.propulsion.blade_element_momentum import _get_initial_values
 
 
 def motor_electric_performance(
@@ -128,6 +135,269 @@ def motor_electric_performance(
     }
 
 
+def motor_propeller_battery_performance(
+    propeller: Propeller,
+    op_point: OperatingPoint,
+    battery_voltage: Vectorizable,
+    kv: Vectorizable,
+    resistance: Vectorizable,
+    no_load_current: Vectorizable,
+    throttle: Vectorizable | None = None,
+    thrust: Vectorizable | None = None,
+    battery_resistance: Vectorizable = 0.0,
+    esc_efficiency: Vectorizable = 0.98,
+    opti: Opti | None = None,
+) -> dict[str, Any]:
+    """
+    Find the operating point at which a motor, its propeller, and its battery match.
+
+    Instructions: input EXACTLY ONE of `throttle` and `thrust`. With a throttle, this gives the
+    thrust. With a thrust, it gives the throttle that you need.
+
+    The propeller is analyzed with `asb.BladeElementMomentum`, and the motor with
+    `motor_electric_performance()`. The electronic speed controller (ESC) acts like an ideal
+    transformer with a constant efficiency: it gives the motor a voltage of (throttle * battery
+    voltage).
+
+    This is for one motor with one propeller. If the battery feeds several of them, multiply the
+    battery's current and power by their number, and multiply `battery_resistance` by it as well,
+    since the voltage drops with the total current.
+
+    For a gearbox that makes the propeller turn G times slower than the motor, use kv / G.
+
+    Parameters
+    ----------
+    propeller : Propeller
+        The propeller.
+    op_point : OperatingPoint
+        The operating point: airspeed [m/s] and atmosphere. For hover, use a velocity of 0.
+    battery_voltage : Vectorizable
+        Voltage of the battery without load [volts]. About 3.7 to 3.8 per cell on average for
+        lithium-polymer batteries, and 4.2 when full.
+    kv : Vectorizable
+        Voltage constant of the motor [rpm/volt].
+    resistance : Vectorizable
+        Resistance of the motor [ohms]. May include that of the ESC and the wires to the motor.
+    no_load_current : Vectorizable
+        No-load current of the motor [amps].
+    throttle : Vectorizable | None
+        Throttle, from 0 to 1. It must be enough to turn the propeller: in hover, the current through the
+        motor at standstill, (throttle * battery_voltage / resistance), must be more than its no-load
+        current. At a high throttle, thrust depends strongly on all resistances. With
+        only the resistance from a motor's data sheet, it is typically 15 to 50% too high at full
+        throttle: published tests of small motors suggest about 0.2 ohms more, for the ESC, the wires,
+        and the battery or power supply.
+    thrust : Vectorizable | None
+        Wanted thrust of the propeller [N]. In hover, this must be positive, also as an initial guess.
+    battery_resistance : Vectorizable
+        Resistance of the battery and its wires [ohms]. Defaults to zero.
+    esc_efficiency : Vectorizable
+        Efficiency of the ESC. Defaults to 0.98, as in `electric_propeller_propulsion_analysis()`.
+        Small ones can have lower efficiencies, especially at a low throttle.
+    opti : Opti | None
+        An asb.Opti environment. Needed if any of the other inputs is an optimization variable. Then,
+        this adds the rpm and the propeller's inflow angles to it as variables, with their governing
+        equations as constraints.
+
+    Returns
+    -------
+    dict[str, Any]
+        A dictionary, with arrays as values if any input is an array:
+
+            - "rpm" : rotation speed of the propeller [rpm]
+            - "thrust" : [N]
+            - "torque" : [N m]
+            - "throttle" : if it is more than 1, the battery's voltage is too low for the wanted
+              thrust. Without `opti`, this gives a warning.
+            - "motor voltage", "motor current" : [volts], [amps]
+            - "battery voltage" : under load [volts]
+            - "battery current" : [amps]
+            - "shaft power" : from the motor to the propeller [W]
+            - "battery power" : power that the battery's cells give, including the losses in the
+              battery's own resistance [W]
+            - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
+              efficiencies here, it means nothing if the propeller brakes or windmills.
+            - "motor efficiency" : shaft power / electrical power of the motor
+            - "battery efficiency" : voltage under load / voltage without load
+            - "overall efficiency" : (thrust * airspeed) / battery power. Zero in hover.
+            - "propeller" : all outputs of `asb.BladeElementMomentum.run()`
+
+    Examples
+    --------
+    One of the four motors of a quadcopter of 1.2 kg, in hover:
+
+    >>> performance = motor_propeller_battery_performance(
+    ...     propeller=asb.Propeller.from_diameter_and_pitch(
+    ...         diameter=10 * u.inch,
+    ...         pitch=4.5 * u.inch,
+    ...         xyz_normal=[0, 0, 1],
+    ...     ),
+    ...     op_point=asb.OperatingPoint(velocity=0),
+    ...     battery_voltage=11.1,
+    ...     kv=920,
+    ...     resistance=0.12,
+    ...     no_load_current=0.5,
+    ...     thrust=1.2 * 9.81 / 4,
+    ... )
+    >>> hover_power = 4 * performance["battery power"]
+    """
+    if (throttle is None) == (thrust is None):
+        raise ValueError("You must give exactly one of `throttle` and `thrust`.")
+    if isinstance(throttle, (list, tuple)):
+        throttle = np.array(throttle)
+    if isinstance(thrust, (list, tuple)):
+        thrust = np.array(thrust)
+
+    inputs = {
+        "propeller": propeller,
+        "op_point": op_point,
+        "battery_voltage": battery_voltage,
+        "kv": kv,
+        "resistance": resistance,
+        "no_load_current": no_load_current,
+        "throttle": throttle,
+        "thrust": thrust,
+        "battery_resistance": battery_resistance,
+        "esc_efficiency": esc_efficiency,
+    }
+    motor = {"kv": kv, "no_load_current": no_load_current}
+
+    def get_imbalance(propeller_performance, rpm):
+        """
+        Get a quantity that is positive if the propeller has to turn faster.
+        """
+        if thrust is not None:
+            return thrust - propeller_performance["thrust"]
+        # Seen from the motor, the battery's resistance adds to its own
+        motor_torque = motor_electric_performance(
+            voltage=throttle * battery_voltage,
+            rpm=rpm,
+            resistance=resistance + throttle**2 * battery_resistance / esc_efficiency,
+            **motor,
+        )["torque"]
+        return motor_torque - propeller_performance["torque"]
+
+    if opti is not None:
+        initial = motor_propeller_battery_performance(
+            **_get_initial_values(inputs, opti=opti)
+        )
+        rpm = opti.variable(init_guess=initial["rpm"], log_transform=True)
+        propeller_performance = BladeElementMomentum(
+            propeller, op_point, rpm, opti=opti
+        ).run()
+        opti.subject_to(
+            get_imbalance(propeller_performance, rpm)
+            / np.mean(np.fabs(initial["torque" if thrust is None else "thrust"]))
+            == 0
+        )
+
+    else:
+        if throttle is not None and not np.all((0 <= throttle) & (throttle <= 1)):
+            raise ValueError("`throttle` must be between 0 and 1.")
+
+        ### Look for the rpm between (almost) standstill and a sonic tip speed
+        max_rpm = op_point.atmosphere.speed_of_sound() / propeller.radius * 30 / np.pi
+        max_rpm = max_rpm + 0 * sum(
+            value
+            for key, value in {**inputs, "velocity": op_point.velocity}.items()
+            if key not in ("propeller", "op_point") and value is not None
+        )  # Broadcast to the shape of the inputs
+
+        def get_imbalance_of_subset(rpm_subset, subset):
+            # The solver drops elements as they converge, but the analysis needs all of them.
+            rpm = np.array(max_rpm)
+            rpm.flat[subset] = rpm_subset
+            imbalance = get_imbalance(
+                BladeElementMomentum(propeller, op_point, rpm).run(), rpm
+            )
+            return np.array(imbalance).flat[subset]
+
+        solution = elementwise.find_root(
+            get_imbalance_of_subset,
+            (1e-3 * max_rpm, max_rpm),
+            args=(np.arange(np.size(max_rpm)).reshape(np.shape(max_rpm)),),
+        )
+        if not np.all(solution.success):
+            failed = ~np.atleast_1d(solution.success)
+            key, value = (
+                ("throttle", throttle) if thrust is None else ("thrust", thrust)
+            )
+            value = np.unique(np.broadcast_to(value, np.shape(max_rpm) or (1,))[failed])
+            raise ValueError(
+                f"Found no rpm at which the motor and the propeller match, for {key} = "
+                f"{', '.join(f'{v:.4g}' for v in value)}. "
+                + (
+                    "Either the motor's current is too low to overcome its no-load current, so the "
+                    "propeller does not turn, or the blade tips would be faster than sound."
+                    if thrust is None
+                    else "This thrust is out of the propeller's reach at this airspeed, with blade tips "
+                    "slower than sound."
+                )
+            )
+        rpm = solution.x
+        propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
+
+    ### Work back from the propeller to the battery
+    motor_performance = motor_electric_performance(
+        rpm=rpm,
+        torque=propeller_performance["torque"],
+        resistance=resistance,
+        **motor,
+    )
+    motor_voltage = motor_performance["voltage"]
+    motor_current = motor_performance["current"]
+
+    if throttle is None:
+        # Solve: throttle * (battery_voltage - battery_resistance * battery_current) == motor_voltage,
+        # where battery_current == throttle * motor_current / esc_efficiency.
+        discriminant = (
+            battery_voltage**2
+            - 4 * battery_resistance * motor_current * motor_voltage / esc_efficiency
+        )
+        if opti is None and not np.all(discriminant >= 0):
+            raise ValueError(
+                "The battery can't give the power for the wanted thrust (at least at one operating "
+                "point): its voltage is too low, or its resistance too high."
+            )
+        throttle = 2 * motor_voltage / (battery_voltage + discriminant**0.5)
+
+        if opti is None and np.any(throttle > 1):
+            import warnings
+
+            warnings.warn(
+                "The wanted thrust needs a throttle of more than 1 (at least at one operating point), "
+                "so the battery's voltage, or the motor's kv, is too low.",
+                stacklevel=2,
+            )
+
+    battery_current = throttle * motor_current / esc_efficiency
+    battery_voltage_under_load = battery_voltage - battery_resistance * battery_current
+    battery_power = battery_voltage * battery_current
+    overall_efficiency = (
+        propeller_performance["efficiency"]
+        * motor_performance["shaft power"]
+        / battery_power
+    )
+
+    return {
+        "rpm": rpm,
+        "thrust": propeller_performance["thrust"],
+        "torque": propeller_performance["torque"],
+        "throttle": throttle,
+        "motor voltage": motor_voltage,
+        "motor current": motor_current,
+        "battery voltage": battery_voltage_under_load,
+        "battery current": battery_current,
+        "shaft power": motor_performance["shaft power"],
+        "battery power": battery_power,
+        "propeller efficiency": propeller_performance["efficiency"],
+        "motor efficiency": motor_performance["efficiency"],
+        "battery efficiency": battery_voltage_under_load / battery_voltage,
+        "overall efficiency": overall_efficiency,
+        "propeller": propeller_performance,
+    }
+
+
 def electric_propeller_propulsion_analysis(
     total_thrust: float,
     n_engines: int,
@@ -171,10 +441,11 @@ def electric_propeller_propulsion_analysis(
     battery_voltage : float
         Battery voltage [volts].
     propeller_tip_mach : float
-        Mach number at the propeller tip. Defaults to 0.50. From a propulsive efficiency
-        perspective, you want this to be as high as possible while still keeping the tip speed
-        (hypotenuse of the velocity triangle) below the critical Mach number of the propeller
-        blade airfoil. This is because motor efficiency and specific power tend to be better at
+        Rotational Mach number of the propeller tip, i.e., (angular speed * radius) / (speed of
+        sound); it sets the propeller's rpm. Defaults to 0.50. From a propulsive efficiency
+        perspective, you want this to be as high as possible while still keeping the helical tip
+        speed (hypotenuse of the velocity triangle of rotational speed and airspeed) below the
+        critical Mach number of the propeller blade airfoil. This is because motor efficiency and specific power tend to be better at
         high-speed low-torque conditions, and also the propeller aerodynamics tend to be better
         at low solidity. But there may be reasons to lower this, such as propeller structural
         considerations or noise considerations (with noise being a *strong* function of tip
@@ -267,7 +538,7 @@ def electric_propeller_propulsion_analysis(
     propeller_efficiency = air_power / shaft_power
 
     ### Motor Analysis
-    motor_rpm = propeller_rpm / gearbox_ratio
+    motor_rpm = propeller_rpm * gearbox_ratio
     motor_rads_per_sec = motor_rpm * 2 * np.pi / 60
 
     motor_torque_per_motor = (
@@ -309,7 +580,9 @@ def motor_resistance_from_no_load_current(no_load_current):
     """
     Estimate the internal resistance of a motor from its no-load current.
 
-    Gates quotes R^2=0.93 for this model.
+    Gates quotes R^2=0.93 for this model, on the motors of one maker. On 146 motors of other makers,
+    it is off by a factor of 2.4 (one standard deviation). `motor_electric_constants()`, which uses
+    the kv and the maximum torque, is off by a factor of 1.5 on these.
 
     Source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass Optimization for
     Solar-Regen..."
@@ -326,6 +599,51 @@ def motor_resistance_from_no_load_current(no_load_current):
         Motor internal resistance [ohms].
     """
     return 0.0467 * no_load_current**-1.892
+
+
+def motor_electric_constants(
+    kv_rpm_volt: Vectorizable,
+    max_torque: Vectorizable,
+) -> dict[str, Vectorizable]:
+    """
+    Estimate the resistance and the no-load current of a brushless electric motor from its size.
+
+    Use this to size a motor and its propeller together, with `motor_electric_performance()`:
+
+    >>> motor_electric_performance(
+    >>>     voltage=24, torque=1.0, kv=300, **motor_electric_constants(300, max_torque=1.5)
+    >>> )
+
+    These are fits to 146 brushless outrunners with maximum torques of 0.02 to 17 N m (see
+    `studies/MotorMassFits`). The resistance falls with the square of kv, as it does when a motor of
+    a given size gets another winding. One standard deviation of the data is a factor of 1.5 for the
+    resistance, and of 1.6 for the no-load current. Outside of the data, the resistance is within
+    -50% and +10% of that of EMRAX motors with 100 to 1000 N m.
+
+    Parameters
+    ----------
+    kv_rpm_volt : Vectorizable
+        Voltage constant of the motor [rpm/volt].
+    max_torque : Vectorizable
+        Maximum torque of the motor (i.e., at its short-term maximum current) [N m]. This stands for
+        the size of the motor.
+
+    Returns
+    -------
+    dict[str, Vectorizable]
+        A dictionary with these keys, which are also the names of the inputs of
+        `motor_electric_performance()`:
+
+        * "resistance": Resistance [ohms]
+
+        * "no_load_current": No-load current [amps]
+    """
+    max_current = max_torque * kv_rpm_volt * np.pi / 30
+
+    return {
+        "resistance": 8171 * kv_rpm_volt**-2 * max_torque**-1.467,
+        "no_load_current": 0.02444 * max_current,
+    }
 
 
 def mass_ESC(
@@ -383,33 +701,58 @@ def mass_battery_pack(
 
 def mass_motor_electric(
     max_power,
-    kv_rpm_volt=1000,  # This is in rpm/volt, not rads/sec/volt!
-    voltage=20,
+    kv_rpm_volt=None,  # This is in rpm/volt, not rads/sec/volt!
+    voltage=None,
     method="hobbyking",
 ):
     r"""
     Estimate the mass of a brushless DC electric motor.
 
-    Curve fit to scraped Hobbyking BLDC motor data as of 2/24/2020.
+    The mass of a motor follows from its torque, not from its power. So, if the speed of the motor
+    is a design choice (for example, if you size a propeller that the motor drives directly), use
+    `method="ndarc"`. The default, "hobbyking", only looks at the power: it assumes that the motor
+    turns as fast as hobby motors of that power usually do. It makes slow motors many times too
+    light, and an optimizer will find that out.
 
-    Estimated range of validity: 50 < max_power < 10000
+    Example
+    -------
+    A motor that gives 600 W at 25 rpm/V and 50 V, and so has a torque of 4.6 N m:
+
+    >>> mass_motor_electric(max_power=600, kv_rpm_volt=25, voltage=50, method="ndarc")  # 0.66 kg
 
     Parameters
     ----------
     max_power : float
-        Maximum power [W].
+        Maximum power [W]. This is the short-term maximum that makers quote, and not the power that
+        the motor can sustain.
     kv_rpm_volt : float
         Voltage constant of the motor, measured in rpm/volt, not rads/sec/volt! [rpm/volt]
+        Only the "ndarc" and "astroflight" methods use this. "ndarc" requires it; the default for
+        "astroflight" is 1000.
     voltage : float
-        Operating voltage of the motor [V].
+        Operating voltage of the motor [V]. Only the "ndarc" and "astroflight" methods use this.
+        "ndarc" requires it; the default for "astroflight" is 20.
     method : str
-        Method to use. "burton", "hobbyking", or "astroflight" (increasing level of detail).
+        Method to use. One of:
 
-        * Burton source: https://dspace.mit.edu/handle/1721.1/112414
+        * "ndarc": From the maximum torque. This is the law for motors with a high ratio of torque
+          to weight in Johnson, "NDARC: NASA Design and Analysis of Rotorcraft", NASA/TP-2015-218751,
+          Section 22-4, which was fitted to 64 motors (average error: 28%). On 146 hobby and drone
+          motors from 11 g to 2 kg, it is 17% too light in the median, with a scatter of 30%; on
+          EMRAX motors from 7 to 43 kg, it is 10% to 40% too heavy (see `studies/MotorMassFits`).
+          For motors with a low ratio of torque to weight, such as industrial ones, Johnson gives
+          2.6 times this mass. The torque is that at the maximum current, max_power / voltage.
 
-        * Hobbyking source: C:\Projects\GitHub\MotorScraper,
+        * "hobbyking" (default): From the power. Curve fit to scraped Hobbyking BLDC motor data as
+          of 2/24/2020, for 50 < max_power < 10000. Use this only for motors at the usual speeds of
+          model airplanes and multirotors.
 
-        * Astroflight source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass
+        * "burton": From the power, with a constant ratio of power to mass.
+          Source: https://dspace.mit.edu/handle/1721.1/112414
+
+        * "astroflight": From the maximum current and kv, which is a torque too, with a constant of
+          0.37 kg. So, it makes small motors too heavy.
+          Source: Gates, et. al., "Combined Trajectory, Propulsion, and Battery Mass
           Optimization for Solar-Regen..."
           https://scholarsarchive.byu.edu/cgi/viewcontent.cgi?article=3932&context=facpub
 
@@ -420,13 +763,33 @@ def mass_motor_electric(
     float
         Estimated motor mass [kg].
     """
+    if method in ("burton", "hobbyking") and not (
+        kv_rpm_volt is None and voltage is None
+    ):
+        warnings.warn(
+            f"`mass_motor_electric(method={method!r})` ignores `kv_rpm_volt` and `voltage`; it only "
+            "uses `max_power`. To size a motor by its torque, use `method='ndarc'`.",
+            stacklevel=2,
+        )
+
     if method == "burton":
         return (
             max_power / 4128
         )  # Less sophisticated model. 95% CI (3992, 4263), R^2 = 0.866
     elif method == "hobbyking":
         return 10 ** (0.8205 * np.log10(max_power) - 3.155)  # More sophisticated model
+    elif method == "ndarc":
+        if kv_rpm_volt is None or voltage is None:
+            raise ValueError(
+                "`method='ndarc'` needs both `kv_rpm_volt` and `voltage`, to compute the torque."
+            )
+        max_torque = max_power / voltage * (30 / np.pi / kv_rpm_volt)
+        return 0.5382 * (max_torque / (u.lbf * u.foot)) ** 0.8129 * u.lbm
     elif method == "astroflight":
+        if kv_rpm_volt is None:
+            kv_rpm_volt = 1000
+        if voltage is None:
+            voltage = 20
         max_current = max_power / voltage
         return (
             2.464 * max_current / kv_rpm_volt + 0.368

@@ -97,10 +97,10 @@ def patch_nans(array, verbose: bool = True):
         return np.sum(np.isnan(array)) / len(array.flatten())
 
     def item(i, j):
-        if i < 0 or j < 0:  # don't allow wrapping other than what's controlled here
+        if i < 0 or j < 0:  # Don't let negative indices wrap around to the other edge
             return np.nan
         try:
-            return array[i, j % array.shape[1]]  # allow wrapping around day of year
+            return array[i, j]
         except IndexError:
             return np.nan
 

@@ -92,5 +92,21 @@ def test_generate_polars_cache_filename_without_directory(
     assert (tmp_path / "polars_cache.json").exists()
 
 
+@pytest.mark.parametrize("Re", [1e5, 2e5, 1e6])
+def test_generate_polars_at_a_single_reynolds_number(fake_xfoil, Re):
+    """
+    The standard deviation of the constant Re is not exactly zero for some values, due to rounding.
+    It must not change the scale of the alpha axis, which made CL wrong by a factor of 2 to 10.
+    """
+    af = asb.Airfoil("naca0012")
+    af.generate_polars(
+        alphas=np.linspace(-8, 12, 21),
+        Res=np.array([Re]),
+        include_compressibility_effects=False,
+    )
+    assert af.CL_function(4, Re) == pytest.approx(0.44, rel=0.01)
+    assert af.CD_function(4, Re) == pytest.approx(0.0132, rel=0.02)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

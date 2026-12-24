@@ -158,7 +158,7 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
             tau * xp_panel_end
         )
         # Calculate v_source
-        v_source_term_1 = -v_source_term_1_quantity * ln_r_2_r_1
+        v_source_term_1 = v_source_term_1_quantity * ln_r_2_r_1
         v_source_term_2 = v_source_term_2_quantity * d_theta
         v_source = v_source_term_1 + v_source_term_2
 

@@ -1,6 +1,6 @@
 import matplotlib.figure
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, _unexpected_arguments_error
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -24,6 +24,21 @@ from typing import Any
 import json
 from pathlib import Path
 import os
+
+
+def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
+    """Convert lists and tuples to arrays, and check that all arrays are 1-dimensional."""
+    vectors = [np.array(x) if isinstance(x, (list, tuple)) else x for x in inputs]
+    for x in vectors:
+        if isinstance(x, np.ndarray) and (
+            np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
+        ):
+            raise ValueError(
+                f"All operating points should be given as scalars, or as 1-dimensional arrays with at least one "
+                f"element; got an array of shape {x.shape}.\n"
+                "For a grid of points, give flattened arrays, and reshape the results."
+            )
+    return vectors
 
 
 class Airfoil(Polygon):
@@ -136,6 +151,15 @@ class Airfoil(Polygon):
 
         ### Handle deprecated keyword arguments
         if len(deprecated_keyword_arguments) > 0:
+            unexpected = deprecated_keyword_arguments.keys() - {
+                "generate_polars",
+                "CL_function",
+                "CD_function",
+                "CM_function",
+            }
+            if unexpected:
+                raise _unexpected_arguments_error(Airfoil, sorted(unexpected))
+
             import warnings
 
             warnings.warn(
@@ -762,6 +786,10 @@ class Airfoil(Polygon):
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
             all inputs are scalars, and arrays otherwise.
         """
+        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
+            alpha, Re, mach, n_crit, xtr_upper, xtr_lower
+        )
+
         ### Normalize the inputs and evaluate
         normalization_outputs = self.normalize(return_dict=True)
         normalized_airfoil = normalization_outputs["airfoil"].to_kulfan_airfoil(
@@ -1122,6 +1150,14 @@ class Airfoil(Polygon):
         return self.coordinates[: self.LE_index() + 1, :]
 
     def LE_radius(self, softness: float = 1e-6):
+        """
+        Return the leading-edge radius of the airfoil: that of a circle through its leading-edge
+        point and the points on both sides of it.
+
+        This is accurate if there are many smooth points at the leading edge. If the coordinates are
+        coarse or noisy, use `Airfoil.to_kulfan_airfoil().LE_radius()`, which fits a smooth shape to
+        all points.
+        """
         LE_index = self.LE_index()
 
         # The three points closest to the leading edge
@@ -1405,7 +1441,8 @@ class Airfoil(Polygon):
             Whether to modify the airfoil coordinates to reflect the control surface deflection.
         modify_polars : bool
             Whether to modify the airfoil's polar functions (if they exist) to reflect the
-            control surface deflection.
+            control surface deflection. The changes come from NeuralFoil, for this airfoil (or for a
+            NACA 0012, if this airfoil has no coordinates).
 
         Returns
         -------
@@ -1477,30 +1514,60 @@ class Airfoil(Polygon):
 
         if has_polar_functions:
             if modify_polars:
-                effectiveness = (
-                    1 - np.maximum(0, hinge_point_x + 1e-16) ** 2.751428551177291
+                from aerosandbox.geometry.wing import ControlSurface
+
+                # Polar functions can exist without coordinates; then, use the changes of a typical airfoil.
+                section = self if self.coordinates is not None else Airfoil("naca0012")
+                surface = ControlSurface(
+                    deflection=deflection, hinge_point=hinge_point_x
                 )
-                dalpha = deflection * effectiveness
+
+                def aero_with_and_without_deflection(alpha, Re, mach):
+                    """The aerodynamics with and without the deflection, from NeuralFoil."""
+                    inputs = [alpha, Re, mach]
+                    is_grid = any(
+                        isinstance(x, np.ndarray) and np.ndim(x) > 1 for x in inputs
+                    )
+                    if is_grid:  # NeuralFoil takes 1D arrays only
+                        inputs = np.broadcast_arrays(*inputs)
+                        shape = inputs[0].shape
+                        inputs = [np.reshape(x, -1) for x in inputs]
+
+                    aeros = [
+                        section.get_aero_from_neuralfoil(
+                            *inputs, control_surfaces=surfaces
+                        )
+                        for surfaces in ([surface], [])
+                    ]
+                    if is_grid:
+                        aeros = [
+                            {k: np.reshape(aero[k], shape) for k in ("CL", "CD", "CM")}
+                            for aero in aeros
+                        ]
+                    return aeros
 
                 def CL_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CL_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CL_function(alpha=alpha, Re=Re, mach=mach)
+                        + deflected["CL"]
+                        - clean["CL"]
                     )
 
                 def CD_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CD_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CD_function(alpha=alpha, Re=Re, mach=mach)
+                        * deflected["CD"]
+                        / clean["CD"]
                     )
 
                 def CM_function(alpha: float, Re: float, mach: float) -> float:
-                    return self.CM_function(
-                        alpha=alpha + dalpha,
-                        Re=Re,
-                        mach=mach,
+                    deflected, clean = aero_with_and_without_deflection(alpha, Re, mach)
+                    return (
+                        self.CM_function(alpha=alpha, Re=Re, mach=mach)
+                        + deflected["CM"]
+                        - clean["CM"]
                     )
 
             else:

@@ -29,12 +29,110 @@ def induced_drag(
     return lift**2 / (dynamic_pressure * np.pi * span**2 * oswalds_efficiency)
 
 
+def _inviscid_span_efficiency(
+    taper_ratio: float,
+    aspect_ratio: float,
+    sweep: float = 0.0,
+) -> float:
+    """
+    Compute the inviscid span efficiency of a planar, tapered, swept, untwisted wing [-].
+
+    This is `e_theo` of Nita and Scholz (Eq. 36 and 37; see `oswalds_efficiency()`): the span efficiency from
+    lifting-line theory. It leaves out their factor `k_e_D0`, which accounts for the growth of the viscous drag with
+    lift. Use it when the profile drag is computed at the actual lift coefficient, as with NeuralFoil or XFoil.
+    """
+    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
+
+    def f(
+        taper,
+    ):  # f(lambda), given as Eq. 36 in the Nita and Scholz paper.
+        return (
+            0.0524 * taper**4
+            - 0.15 * taper**3
+            + 0.1659 * taper**2
+            - 0.0706 * taper
+            + 0.0119
+        )
+
+    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep)
+    # Eq. 37 in Nita & Scholz.
+    # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
+    # A bit of thinking about this reveals that this omission must be erroneous.
+
+    return 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
+
+
+def _relative_aspect_ratios_of_a_vee(
+    cos_squared_dihedral: float,
+    gap: float = 0.0,
+) -> tuple[float, float]:
+    """
+    Compute the effective aspect ratio of a symmetric wing with dihedral, relative to its geometric aspect ratio.
+
+    The effective aspect ratio is that of the flat wing, without a gap, that has the same lift slope and induced drag for
+    the loads normal to its surface. It differs between loads that are equal on both halves of the wing, such as lift, and
+    loads that are opposite, such as those due to sideslip or roll rate. The geometric aspect ratio is span^2 / area, both
+    measured along the surface.
+
+    If the halves touch, this follows from the exact flow in the Trefftz plane. The function::
+
+        f(z) = C * (z - 1)^(1 - g) * (z + 1)^(1 + g) / z,   with g = dihedral / 90 deg
+
+    maps the outside of the unit circle to the outside of a V, whose halves have the length `2 * C * h`, with
+    `h^2 = (1 - g)^(1 - g) * (1 + g)^(1 + g)`. At large z, `f(z) = C * (z + 2 * g + (2 * g^2 - 1) / z + ...)`, so that the
+    apparent masses for vertical and for sideways motion of a V with halves of length `s` are::
+
+        pi * density * s^2 * (1 - g^2) / h^2   and   pi * density * s^2 * g^2 / h^2
+
+    That of a flat wing is `pi * density * s^2`. For slender wings, these give the lift (R. T. Jones, "Properties of
+    Low-Aspect-Ratio Pointed Wings at Speeds Below and Above the Speed of Sound", NACA Report 835, 1946), and for all wings
+    the smallest induced drag. For the relation between apparent mass and mapping function, see Nielsen, "Missile
+    Aerodynamics", 1960, Ch. 10.
+
+    If the halves are far apart, each is a wing by itself, with half the aspect ratio. In between, the influence between
+    the halves fades as that between the wings of a biplane (Prandtl, "Induced Drag of Multiplanes", NACA TN 182, 1924).
+    The gap of a flat wing has no effect here, since usually a fuselage fills it.
+
+    Parameters
+    ----------
+    cos_squared_dihedral : float
+        The square of the cosine of the dihedral angle [-]. For a wing with a dihedral that varies over the span, the mean.
+    gap : float
+        The distance between the roots of the two halves, divided by the length of a half [-].
+
+    Returns
+    -------
+    tuple[float, float]
+        The relative aspect ratios for equal loads (1 for a flat wing, infinite for two fins that coincide), and for
+        opposite loads (4 / pi^2 for a flat wing, 1/4 for two fins that coincide).
+    """
+    # The added number avoids 0 / 0 at 0 and 90 degrees of dihedral, and smooths a cusp at 90 degrees.
+    cos = (cos_squared_dihedral + 1e-6) ** 0.5
+    sin = (1 - cos_squared_dihedral + 1e-6) ** 0.5
+    g = np.arctan2(sin, cos) / (np.pi / 2)
+    h_squared = (1 - g) ** (1 - g) * (1 + g) ** (1 + g)
+
+    # The influence between the wings of a biplane with this gap, as a fraction of that without a gap. This agrees with
+    # Prandtl's result for elliptic loads within 0.04, and tends to 1 / (8 * G^2) for large gaps G, as it does.
+    G = gap * sin**2
+    influence = 1 / (1 + 4 * G + 8 * G**2)
+
+    return tuple(
+        1 / (influence * inverse_if_touching + (1 - influence) * 2)
+        for inverse_if_touching in (
+            h_squared * cos**2 / (1 - g**2),
+            h_squared * sin**2 / g**2,
+        )
+    )
+
+
 def oswalds_efficiency(
     taper_ratio: float,
     aspect_ratio: float,
     sweep: float = 0.0,
     fuselage_diameter_to_span_ratio: float = 0.0,
     method: Literal["nita_scholz", "kroo"] = "nita_scholz",
+    CD0: float = 0.02,
 ) -> float:
     """
     Compute the Oswald's efficiency factor for a planar, tapered, swept wing.
@@ -60,31 +158,17 @@ def oswalds_efficiency(
         correction factor [-]
     method : Literal["nita_scholz", "kroo"]
         The estimation method to use. One of "nita_scholz" (default) or "kroo".
+    CD0 : float
+        Zero-lift drag coefficient of the airplane [-]. Only the "kroo" method uses this, to
+        estimate the viscous part of the lift-dependent drag. The default of 0.02 is typical of
+        jet transports.
 
     Returns
     -------
     float
         Oswald's efficiency factor [-]
     """
-    sweep = np.clip(sweep, 0, 90)  # TODO input proper analytic continuation
-
-    def f(
-        taper,
-    ):  # f(lambda), given as Eq. 36 in the Nita and Scholz paper (see parent docstring).
-        return (
-            0.0524 * taper**4
-            - 0.15 * taper**3
-            + 0.1659 * taper**2
-            - 0.0706 * taper
-            + 0.0119
-        )
-
-    delta_lambda = -0.357 + 0.45 * np.exp(-0.0375 * sweep)
-    # Eq. 37 in Nita & Scholz.
-    # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
-    # A bit of thinking about this reveals that this omission must be erroneous.
-
-    e_theo = 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
+    e_theo = _inviscid_span_efficiency(taper_ratio, aspect_ratio, sweep)
 
     ### Correction factors, with nomenclature from Nita & Scholz
     k_e_F = 1 - 2 * (fuselage_diameter_to_span_ratio) ** 2
@@ -106,9 +190,7 @@ def oswalds_efficiency(
     elif method == "kroo":
         mach_correction_factor = 1
         Q = 1 / (e_theo * k_e_F)
-        from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
-
-        P = 0.38 * Cf_flat_plate(Re_L=1e6)
+        P = 0.38 * CD0  # Eq. 7 in Nita & Scholz
 
         e = mach_correction_factor / (Q + P * np.pi * aspect_ratio)
 

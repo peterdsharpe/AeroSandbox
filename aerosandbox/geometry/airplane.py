@@ -1,12 +1,14 @@
 import itertools
+from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
-from typing import Any, Literal, Sequence, TYPE_CHECKING
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.airfoil import Airfoil
 from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.weights.mass_properties import MassProperties
 import copy
 from pathlib import Path
@@ -426,7 +428,8 @@ class Airplane(AeroSandboxObject):
             return fig.draw(**show_kwargs)
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             fig = pv.PolyData(
                 *mesh_utils.convert_mesh_to_polydata_format(points, faces)
@@ -441,7 +444,8 @@ class Airplane(AeroSandboxObject):
             return fig
 
         elif backend == "trimesh":
-            import trimesh as tri
+            with optional_package():
+                import trimesh as tri
 
             fig = tri.Trimesh(points, faces)
             if show:
@@ -930,6 +934,60 @@ class Airplane(AeroSandboxObject):
 
         return aerodynamic_center
 
+    def mass_properties(
+        self,
+        density: Scalar = 0.0,
+        areal_density: Scalar = 0.0,
+        linear_density: Scalar = 0.0,
+    ) -> MassProperties:
+        """
+        Compute the mass, center of gravity, and inertia of an airplane made of one material.
+
+        This is the sum of `mass_properties()` of all wings and fuselages, with the same densities
+        for each. Where they overlap (e.g., a wing that passes through a fuselage), both count.
+        Propulsors are not included. If the parts have different densities, add them up instead,
+        as in the example.
+
+        Parameters
+        ----------
+        density : Scalar
+            Mass per volume of the inside of all wings and fuselages [kg/m^3], e.g., of solid foam.
+        areal_density : Scalar
+            Mass per area of their skin [kg/m^2].
+        linear_density : Scalar
+            Mass per length along the quarter-chord line of each wing, and along the center line of
+            each fuselage [kg/m].
+
+        Returns
+        -------
+        MassProperties
+            The mass properties, in geometry axes. To add other parts, use `+`.
+
+        Examples
+        --------
+        >>> airplane.mass_properties(density=20)  # An airplane of solid foam
+        >>>
+        >>> # Different densities for different parts, with a point mass for the battery
+        >>> mass_props = (
+        >>>     sum(wing.mass_properties(density=20) for wing in airplane.wings)
+        >>>     + sum(fuse.mass_properties(areal_density=0.4) for fuse in airplane.fuselages)
+        >>>     + asb.MassProperties(mass=0.3, x_cg=0.15)
+        >>> )
+        """
+        components = [*self.wings, *self.fuselages]
+        if not components:
+            raise ValueError(
+                f"Airplane '{self.name}' has no wings or fuselages to compute the mass of."
+            )
+        return sum(
+            component.mass_properties(
+                density=density,
+                areal_density=areal_density,
+                linear_density=linear_density,
+            )
+            for component in components
+        )
+
     def with_control_deflections(
         self, control_surface_deflection_mappings: dict[str, float]
     ) -> "Airplane":
@@ -1004,12 +1062,8 @@ class Airplane(AeroSandboxObject):
             A CADQuery Assembly object containing the CAD parts of the airplane as named
             parts.
         """
-        try:
+        with optional_package():
             import cadquery as cq
-        except ModuleNotFoundError:
-            raise ModuleNotFoundError(
-                "The `cadquery` library is required to use this function. Please install it with `pip install cadquery`."
-            )
 
         assembly = cq.Assembly()
 
@@ -1167,6 +1221,101 @@ class Airplane(AeroSandboxObject):
         )
         assembly.export(filename)
 
+    @classmethod
+    def from_AVL(
+        cls, path: Path | str, airfoils: Mapping[str, Airfoil] | None = None
+    ) -> "Airplane":
+        """
+        Read an airplane from an AVL input file (`.avl`).
+
+        If AeroSandbox cannot represent something in the file, one warning lists it with its line
+        numbers.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_AVL("my_airplane.avl")
+        >>> airplane.draw_three_view()
+        >>> aero = asb.VortexLatticeMethod(
+        >>>     airplane=airplane,
+        >>>     op_point=asb.OperatingPoint(velocity=20, alpha=4),
+        >>> ).run()
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.avl` file. The files that it refers to (airfoils, bodies) are looked up
+            relative to its folder.
+
+            AVL files can use any unit of length. If there is a mass file next to the `.avl` file
+            with the same name (`my_airplane.mass`), its `Lunit` is used, as in AVL, to convert the
+            airplane to meters. Otherwise, all lengths stay as they are in the file. To read the
+            masses, use `asb.MassProperties.from_AVL("my_airplane.mass")`.
+        airfoils : Mapping[str, Airfoil] | None
+            Airfoils to use instead of airfoil files, by the name of the file without its extension;
+            for example, `{"ag35": asb.Airfoil("ag35")}`. If a file is missing and not given here,
+            AeroSandbox's own airfoil of that name is used, with a warning.
+
+        Returns
+        -------
+        Airplane
+            The airplane.
+
+            * A surface with `YDUPLICATE 0` becomes one symmetric wing; one that is mirrored about
+              another plane becomes two wings. A body becomes a fuselage with circular cross-sections.
+              Sections without an airfoil become flat plates ("naca0000"), as in AVL.
+
+            * Control surfaces have the names of AVL's control variables, and no deflection. Set it
+              with `airplane.with_control_deflections({"elevator": -3})`.
+
+            * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
+              the `analysis_specific_options` for `asb.AVL`.
+        """
+        from aerosandbox.geometry.airplane_readers import read_AVL
+
+        return read_AVL(path, airfoils)
+
+    @classmethod
+    def from_XFLR5(
+        cls, path: Path | str, airfoils: Mapping[str, Airfoil] | None = None
+    ) -> "Airplane":
+        """
+        Read an airplane from an XFLR5 plane file (`.xml`).
+
+        To make such a file in XFLR5, export the plane to an XML file. (Project files, `.xfl`, can't be
+        read.)
+
+        If AeroSandbox cannot represent something in the file, one warning lists it with its line
+        numbers.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_XFLR5(
+        >>>     "my_glider.xml",
+        >>>     airfoils={"My Foil": asb.Airfoil("my_foil", coordinates="foils/my_foil.dat")},
+        >>> )
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.xml` file.
+        airfoils : Mapping[str, Airfoil] | None
+            The airfoils, by their names in XFLR5, as the file has only their names. Those that are not
+            given here are looked up in the `*.dat` files in the folder of the `.xml` file (by the name
+            of the file, or by the title in its first line), and then in AeroSandbox's database. Case,
+            spaces, hyphens and underscores make no difference.
+
+        Returns
+        -------
+        Airplane
+            The airplane, in meters. Its `xyz_ref` is the center of gravity, if the file has masses; to
+            read the masses, use `asb.MassProperties.from_XFLR5()`.
+
+            Descriptions, colors, and the numbers and distributions of panels are not read.
+        """
+        from aerosandbox.geometry.airplane_readers import read_XFLR5
+
+        return read_XFLR5(path, airfoils)[0]
+
     def export_AVL(self, filename, include_fuselages: bool = True):
         """
         Export this airplane's geometry to an AVL input file.
@@ -1279,12 +1428,11 @@ class Airplane(AeroSandboxObject):
             elevator is not None,
             fin is not None,
         ]
-        if all(wings_specified):
-            pass
-        elif any(wings_specified):
-            raise ValueError(
-                "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
-            )
+        if any(wings_specified):
+            if sum(wings_specified) < min(3, len(self.wings)):
+                raise ValueError(
+                    "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
+                )
         else:
             n_wings = len(self.wings)
 
@@ -1419,31 +1567,57 @@ class Airplane(AeroSandboxObject):
 
             sections = ET.SubElement(wingxml, "Sections")
 
+            lengths, dihedrals = [], []
+            for i in range(len(wing.xsecs) - 1):
+                if wing._section_has_span(i):
+                    _, dy, dz = quarter_chords[i + 1] - quarter_chords[i]
+                else:  # A step; XFLR5 puts the leading edges on both sides at the same y and z
+                    dy, dz = 0.0, 0.0
+                lengths.append((dy**2 + dz**2) ** 0.5)
+                if is_double_fin:  # Positive dihedral leans the fins inboard
+                    dihedrals.append(np.arctan2d(-dy, dz))
+                elif is_fin:  # Positive dihedral leans the fin to the right
+                    dihedrals.append(np.arctan2d(dy, dz))
+                else:
+                    dihedrals.append(np.arctan2d(dz, dy))
+            lengths.append(0.0)
+            dihedrals.append(0.0)
+
+            # XFLR5 twists the root about the y-axis (about the z-axis for fins), also if there is dihedral.
+            # So, it needs more twist there for the same incidence of the first panel.
+            twists = [xsec.twist for xsec in wing.xsecs]
+            i_root = next(i for i in range(len(lengths)) if wing._section_has_span(i))
+            if twists[i_root] != 0 and np.abs(np.cosd(dihedrals[i_root])) < 0.1:
+                raise ValueError(
+                    f"XFLR5 cannot twist the root of the wing '{wing.name}', as the wing is "
+                    f"{'horizontal' if is_fin else 'vertical'} there.\n"
+                    "Set its twist there to 0, or choose another role for it: see the arguments `mainwing`, "
+                    "`elevator`, and `fin`."
+                )
+            twists[i_root] = np.arctan2d(
+                np.tand(twists[i_root]) / np.cosd(dihedrals[i_root]), 1
+            )
+            sideways = abs(twists[i_root] * np.sind(dihedrals[i_root]))
+            if sideways > 1:
+                import warnings
+
+                warnings.warn(
+                    f"XFLR5 cannot twist the root of the wing '{wing.name}' about its span, as the wing has\n"
+                    "dihedral there. In XFLR5, the first panel has the same incidence, but the chord line of the\n"
+                    f"root also points {sideways:.1f} degrees sideways.",
+                    stacklevel=2,
+                )
+
             for i, xsec in enumerate(wing.xsecs):
                 sect = ET.SubElement(sections, "Section")
-
-                if i == len(wing.xsecs) - 1:
-                    length = 0.0
-                    dihedral = 0.0
-                else:
-                    _, dy, dz = quarter_chords[i + 1] - quarter_chords[i]
-                    length = (dy**2 + dz**2) ** 0.5
-                    if is_double_fin:  # Positive dihedral leans the fins inboard
-                        dihedral = np.arctan2d(-dy, dz)
-                    elif is_fin:  # Positive dihedral leans the fin to the right
-                        dihedral = np.arctan2d(dy, dz)
-                    else:
-                        dihedral = np.arctan2d(dz, dy)
 
                 for k, v in {
                     "y_position": y_position,
                     "Chord": xsec.chord,
                     "xOffset": x_offsets[i] - x_offsets[0],
-                    "Dihedral": dihedral,
+                    "Dihedral": dihedrals[i],
                     # The upper side of a single fin is on the right in XFLR5, and on the left here
-                    "Twist": -xsec.twist
-                    if is_fin and not is_double_fin
-                    else xsec.twist,
+                    "Twist": -twists[i] if is_fin and not is_double_fin else twists[i],
                     "Left_Side_FoilName": xsec.airfoil.name,
                     "Right_Side_FoilName": xsec.airfoil.name,
                     "x_number_of_panels": 8,
@@ -1453,7 +1627,7 @@ class Airplane(AeroSandboxObject):
                     subelement.text = str(v)
 
                 # XFLR5 measures y_position along the wing, not along the y-axis
-                y_position = y_position + length
+                y_position = y_position + lengths[i]
 
         ### Indents the XML file properly
         def indent(elem, level=0):

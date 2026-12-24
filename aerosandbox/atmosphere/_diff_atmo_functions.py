@@ -11,8 +11,12 @@ altitude_knot_points = np.array(
     [
         0,
         5e3,
+        8e3,
         10e3,
-        13e3,
+        10.5e3,
+        11.5e3,
+        12e3,
+        14e3,
         18e3,
         22e3,
         30e3,
@@ -46,6 +50,14 @@ interpolated_log_pressure = InterpolatedModel(
 )
 
 
+def _evaluate(model, altitude):
+    """Evaluate a 1D InterpolatedModel, which takes only vectors, at altitudes of any shape."""
+    if np.is_casadi_type(altitude) or np.ndim(altitude) < 2:
+        return model(altitude)
+    altitude = np.array(altitude)
+    return model(altitude.reshape(-1)).reshape(altitude.shape)
+
+
 def pressure_differentiable(altitude):
     """
     Compute the pressure at a given altitude with a differentiable model.
@@ -59,7 +71,7 @@ def pressure_differentiable(altitude):
     -------
     Pressure [Pa].
     """
-    return np.exp(interpolated_log_pressure(altitude))
+    return np.exp(_evaluate(interpolated_log_pressure, altitude))
 
 
 def temperature_differentiable(altitude):
@@ -75,4 +87,4 @@ def temperature_differentiable(altitude):
     -------
     Temperature [K].
     """
-    return interpolated_temperature(altitude)
+    return _evaluate(interpolated_temperature, altitude)

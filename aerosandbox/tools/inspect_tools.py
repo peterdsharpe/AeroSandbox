@@ -1,5 +1,6 @@
 import inspect
 import re
+import sys
 from typing import Any
 from pathlib import Path
 from aerosandbox.tools.string_formatting import has_balanced_parentheses
@@ -445,7 +446,13 @@ def codegen(
     indent = indent_str * _recursion_depth
     next_indent = indent_str * (_recursion_depth + 1)
 
-    if isinstance(
+    if isinstance(x, np.generic):  # A NumPy scalar, such as np.float64
+        x = x.item()
+
+    if isinstance(x, float) and not np.isfinite(x):
+        code = f"float('{x}')"
+
+    elif isinstance(
         x,
         (
             bool,
@@ -536,7 +543,14 @@ def codegen(
 
     elif isinstance(x, np.ndarray):
         _required_imports.add("import numpy as np")
-        code = f"np.{repr(x)}"
+        with np.printoptions(
+            threshold=sys.maxsize,  # Don't abbreviate long arrays
+            floatmode="unique",  # Print all digits that are needed
+            nanstr="np.nan",
+            infstr="np.inf",
+        ):
+            code = f"np.{repr(x)}"
+        code = re.sub(r"dtype=(\w+)\)$", r"dtype='\1')", code)
 
     else:  # At this point, we assume it's a class instance, and could be from any package.
         module_name = x.__class__.__module__

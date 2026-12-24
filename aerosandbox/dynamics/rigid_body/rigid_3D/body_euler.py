@@ -9,39 +9,21 @@ from typing import Literal
 
 def _sincos(x):
     """
-    Compute the sine and cosine of `x` [radians], snapping to exact values at cardinal angles.
+    Compute the sine and cosine of `x` [radians], and remove rounding errors from their zeros.
 
-    Snaps to exact values (0, ±1) when `x` is numerically at a cardinal angle. Falls back to
-    `np.sin(x)` / `np.cos(x)` otherwise (e.g., for symbolic or non-cardinal inputs).
+    For example, `np.cos(np.pi / 2)` gives 6e-17, and this gives exactly 0. (Not for CasADi types.)
 
     Returns
     -------
     tuple
         A tuple of (sin(x), cos(x)).
     """
-    try:
-        x = np.mod(x, 2 * np.pi)
-        one = np.ones_like(x)
-        zero = np.zeros_like(x)
-
-        if np.allclose(x, 0) or np.allclose(x, 2 * np.pi):
-            sin = zero
-            cos = one
-        elif np.allclose(x, np.pi / 2):
-            sin = one
-            cos = zero
-        elif np.allclose(x, np.pi):
-            sin = zero
-            cos = -one
-        elif np.allclose(x, 3 * np.pi / 2):
-            sin = -one
-            cos = zero
-        else:
-            raise ValueError()
-    except Exception:
-        sin = np.sin(x)
-        cos = np.cos(x)
-    return sin, cos
+    return tuple(
+        np.zeros_like(value)
+        if not np.is_casadi_type(value) and np.all(np.abs(value) < 1e-15)
+        else value
+        for value in (np.sin(x), np.cos(x))
+    )
 
 
 class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
@@ -420,7 +402,12 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
     @property
     def speed(self):
         """Return the speed of the object, expressed as a scalar."""
-        return (self.u_b**2 + self.v_b**2 + self.w_b**2) ** 0.5
+        return (
+            self.u_b**2
+            + self.v_b**2
+            + self.w_b**2
+            + 1e-200  # To avoid gradient singularities
+        ) ** 0.5
 
     # `alpha` and `beta` are inherited from _DynamicsRigidBodyBaseClass.
 

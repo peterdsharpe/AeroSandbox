@@ -1,8 +1,12 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import AeroSandboxObject
-from typing import Any
+from pathlib import Path
+from typing import Any, Mapping, TYPE_CHECKING
 from aerosandbox.tools.string_formatting import trim_string
 from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry.airfoil import Airfoil
 
 
 class MassProperties(AeroSandboxObject):
@@ -595,6 +599,60 @@ class MassProperties(AeroSandboxObject):
             )
             for dx, dy, dz in (A @ tetrahedron).T
         ]
+
+    @classmethod
+    def from_AVL(cls, path: Path | str) -> "MassProperties":
+        """
+        Read the mass properties from an AVL mass file (`.mass`), and add up all of its items.
+
+        The units of the file (`Lunit`, `Munit`) are converted to meters and kilograms. Gravity and
+        density are not read, as these belong in the analysis.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_AVL("my_airplane.avl")
+        >>> mass_props = asb.MassProperties.from_AVL("my_airplane.mass")
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.mass` file.
+
+        Returns
+        -------
+        MassProperties
+            The mass properties of the airplane, in geometry axes.
+        """
+        from aerosandbox.geometry.airplane_readers import read_AVL_mass
+
+        return read_AVL_mass(path)
+
+    @classmethod
+    def from_XFLR5(
+        cls, path: Path | str, airfoils: "Mapping[str, Airfoil] | None" = None
+    ) -> "MassProperties":
+        """
+        Read the mass properties from an XFLR5 plane file (`.xml`): its point masses, and the masses of
+        its wings and body, which XFLR5 spreads over the volume of the wing and the skin of the body.
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.xml` file.
+        airfoils : Mapping[str, Airfoil] | None
+            The airfoils, by their names in XFLR5; see `asb.Airplane.from_XFLR5()`.
+
+        Returns
+        -------
+        MassProperties
+            The mass properties of the airplane, in geometry axes.
+        """
+        from aerosandbox.geometry.airplane_readers import read_XFLR5
+
+        mass_properties = read_XFLR5(path, airfoils, warn=False)[1]
+        if mass_properties is None:
+            raise ValueError(f"{path}: this file has no masses.")
+        return mass_properties
 
     def export_AVL_mass_file(
         self,

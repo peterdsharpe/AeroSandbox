@@ -7,11 +7,22 @@ aerosandbox/common.py; MassProperties (in this folder) is the canonical
 concrete AeroSandboxObject used elsewhere to exercise base-class behavior.
 """
 
+import ast
+import contextlib
+import functools
 import inspect
+import json
+import pickle
+import random
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox import _data_format
+import casadi as cas
 import dill
 import pytest
 
@@ -98,7 +109,1058 @@ def test_save_and_load(tmp_path):
     with open(tmp_path / "old.asb", "wb") as f:
         dill.dump(copy_of_wing, f)
     with pytest.warns(UserWarning, match="without metadata"):
-        assert asb.load(tmp_path / "old.asb", verbose=False) == wing
+        old = asb.load(tmp_path / "old.asb", verbose=False, allow_pickle=True)
+    assert old == wing
+
+    # Saving it again converts it to the safe format
+    old.save(tmp_path / "old.asb", verbose=False)
+    assert asb.load(tmp_path / "old.asb", verbose=False) == wing
+
+
+def _save_and_load(x, tmp_path):
+    """
+    Return a copy of `x`, by way of an attribute of a Wing in a file.
+    """
+    wing = asb.Wing()
+    wing.x = x
+    wing.save(tmp_path / "x.asb", verbose=False)
+    return asb.load(tmp_path / "x.asb", verbose=False).x
+
+
+@pytest.mark.parametrize(
+    "x",
+    [
+        None,
+        True,
+        10**30,
+        0.1 + 0.2,
+        -0.0,
+        5e-324,
+        float("inf"),
+        float("nan"),
+        'Ä "quoted" \n name \ud800',
+        [1, 2.0, (3, [None])],
+        (),
+        {"a": 1, "b": {}},
+        {"$tuple": [1]},
+        {1: "a", (2, 3): "b", None: "c", asb.AVL: {"d_spacing_function": np.cosspace}},
+        np.float64(1) / 3,
+        np.float32(0.1),
+        np.int64(3),
+        np.bool_(True),
+        np.str_("a"),
+        np.array(0.1),
+        np.array([[0.1, -0.0], [np.nan, -np.inf]]),
+        np.array([0.1, 1e-45], dtype="float32"),
+        np.array([2**64 - 1], dtype="uint64"),
+        np.zeros((0, 3)),
+        np.array([[True], [False]]),
+        np.array(["a", "bcd"]),
+    ],
+    ids=repr,
+)
+def test_file_is_exact(x, tmp_path):
+    """
+    Values keep their types and all their digits in a file. (`repr()` shows both.)
+    """
+    y = _save_and_load(x, tmp_path)
+    assert type(y) is type(x)
+    assert repr(y) == repr(x)
+    if isinstance(x, np.ndarray):
+        assert y.dtype == x.dtype
+        assert y.shape == x.shape
+        assert y.tobytes() == x.tobytes()
+
+
+def test_save_airplane_and_analysis(tmp_path):
+    """
+    An airplane, and an analysis with its results, are the same after loading. An airfoil that two
+    cross-sections share is still one object, and the file is text.
+    """
+    airfoil = asb.Airfoil("naca2412")
+    airplane = asb.Airplane(
+        name="Plane",
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[0, y, 0],
+                        airfoil=airfoil,
+                        control_surfaces=[asb.ControlSurface(deflection=5)],
+                    )
+                    for y in (0, 3)
+                ],
+                analysis_specific_options={
+                    asb.VortexLatticeMethod: {"spanwise_spacing_function": np.sinspace}
+                },
+            )
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=x) for x in (0, 1)]
+            )
+        ],
+    )
+    vlm = asb.VortexLatticeMethod(
+        airplane,
+        asb.OperatingPoint(velocity=10, alpha=5),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    results = vlm.run()
+    vlm.save(tmp_path / "vlm.asb", verbose=False)
+    loaded = asb.load(tmp_path / "vlm.asb", verbose=False)
+
+    assert loaded == vlm
+    assert loaded.airplane == airplane
+    xsecs = loaded.airplane.wings[0].xsecs
+    assert xsecs[0].airfoil is xsecs[1].airfoil
+    assert loaded.run()["CL"] == results["CL"]
+    assert '"name": "Plane"' in (tmp_path / "vlm.asb").read_text()
+
+
+def test_save_interpolated_model(tmp_path):
+    model = asb.InterpolatedModel(
+        {"a": np.linspace(0, 1, 4), "b": np.linspace(0, 1, 5)},
+        np.arange(20.0).reshape(4, 5) ** 2,
+    )
+    model.save(tmp_path / "model.asb", verbose=False)
+    loaded = asb.load(tmp_path / "model.asb", verbose=False)
+    x = {"a": 0.4, "b": 0.7}
+    assert loaded(x) == model(x)
+
+
+def test_load_in_new_session(tmp_path):
+    """
+    An analysis that `import aerosandbox` does not import can be loaded in a new session of Python.
+    """
+    from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+    spar = TubeSparBendingStructure(
+        length=1,
+        diameter_function=0.1,
+        wall_thickness_function=0.01,
+        bending_distributed_force_function=1.0,
+        points_per_point_load=5,
+    )
+    spar.save(tmp_path / "spar.asb", verbose=False)
+    code = (
+        "import sys, aerosandbox as asb; "
+        "spar = asb.load(sys.argv[1], verbose=False); "
+        "print(type(spar).__name__, repr(spar.u.tolist()))"
+    )
+    output = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "spar.asb")],
+        cwd=Path(asb.__file__).parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert output.strip() == f"TubeSparBendingStructure {spar.u.tolist()!r}"
+
+
+# Public classes that are not AeroSandbox objects, so an object that has one as an attribute cannot be
+# saved as data. Only list tools here. A class that holds a design or results, such as those of an
+# analysis, should inherit from `asb.AeroSandboxObject` instead.
+_NOT_OBJECTS = {
+    "BlackBox",
+    "Figure3D",
+    "GFG",
+    "ImplicitAnalysis.ImplicitAnalysisInitError",
+    "LogAutoMinorLocator",
+    "NaturalUnivariateSpline",
+    "Opti",
+    "OptiSol",
+    "OptimizationState",
+    "Timer",
+    "WingStructureGenerator",
+    "WingWake",
+    "XFoil.XFoilError",
+    # `LinearPotentialFlow` is not ready for use
+    "LinearPotentialFlow.Elements",
+    "LinearPotentialFlow.FuselagePrescribedSourceLineElements",
+    "LinearPotentialFlow.PanelElements",
+    "LinearPotentialFlow.WingHorseshoeVortexElements",
+    "LinearPotentialFlow.WingLiftingLineElements",
+}
+
+
+def test_all_classes_are_known():
+    """
+    Each public class in the source code of AeroSandbox is either known to `_data_format`, or listed in
+    `_NOT_OBJECTS`. If this fails for a new class of AeroSandbox objects, `import aerosandbox` does not
+    import its module: add that to `_data_format._OTHER_MODULES`.
+    """
+    names = []
+
+    def find_classes(node, prefix=""):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                names.append(prefix + child.name)
+                find_classes(child, prefix=f"{prefix}{child.name}.")
+            else:
+                find_classes(child)
+
+    for file in Path(asb.__file__).parent.rglob("*.py"):
+        if not file.name.startswith("test_"):
+            find_classes(ast.parse(file.read_text(encoding="utf-8")))
+
+    assert len(names) == len(set(names)), "Files identify classes by these names."
+    known = set(_data_format._get_classes())
+    public = {name for name in names if not name.startswith("_")}
+    assert {name for name in known if not name.startswith("_")} == public - _NOT_OBJECTS
+
+
+def _make_airplane():
+    airfoil = asb.Airfoil("naca2412")
+    return asb.Airplane(
+        name="Plane",
+        wings=[
+            asb.Wing(
+                name="Wing",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=0.2, airfoil=airfoil)
+                    for y in (0, 1)
+                ],
+            ),
+            asb.Wing(
+                name="Tail",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[0.9, y, 0.1],
+                        chord=0.15,
+                        airfoil=asb.KulfanAirfoil("naca0010"),
+                        control_surfaces=[asb.ControlSurface(name="Elevator")],
+                    )
+                    for y in (0, 0.3)
+                ],
+                analysis_specific_options={asb.AVL: {"component": 2}},
+            ),
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+                    for x, r in ((-0.3, 0), (0, 0.05), (0.9, 0.02))
+                ]
+            )
+        ],
+        propulsors=[asb.Propulsor(xyz_c=[-0.3, 0, 0], radius=0.1)],
+    )
+
+
+def _make_propeller():
+    airfoil = asb.Airfoil("naca4412")
+    return asb.Propeller(
+        xsecs=[
+            asb.PropellerXSec(radius=r, chord=0.02, twist=t, airfoil=airfoil)
+            for r, t in ((0.02, 40), (0.12, 10))
+        ]
+    )
+
+
+def _run_propeller():
+    analysis = asb.BladeElementMomentum(
+        _make_propeller(),
+        asb.OperatingPoint(velocity=np.linspace(0, 12, 3)),
+        rpm=6000,
+        radial_resolution=5,
+    )
+    analysis.results = analysis.run()
+    return analysis
+
+
+def _run(analysis_class, op_point=None, **kwargs):
+    """
+    Return an analysis that has its own results as an attribute.
+    """
+    if op_point is None:
+        op_point = asb.OperatingPoint(velocity=12, alpha=4)
+    analysis = analysis_class(_make_airplane(), op_point, **kwargs)
+    analysis.results = analysis.run()
+    return analysis
+
+
+def _trim(**kwargs):
+    return asb.Trim(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=12),
+        asb.MassProperties(mass=1, x_cg=0.06),
+        controls=["Elevator"],
+        **kwargs,
+    )
+
+
+def _solve_dynamics(cls):
+    """
+    Return the solution of an optimization problem that contains dynamics.
+    """
+    opti = asb.Opti()
+    state = {
+        k: opti.variable(init_guess=np.ones(3))
+        for k in cls(asb.MassProperties(mass=2)).state
+    }
+    dynamics = cls(mass_props=asb.MassProperties(mass=2), **state)
+    opti.minimize(sum(np.sum((x - np.arange(3)) ** 2) for x in state.values()))
+    return opti.solve(verbose=False)(dynamics)
+
+
+def _get_class(name):
+    return _data_format._get_classes()[name]
+
+
+# For each public class of AeroSandbox objects, a function that makes one: solved, if it is an analysis.
+_EXAMPLES = {
+    "AeroBuildup": lambda: _run(asb.AeroBuildup),
+    "AeroBuildup.AeroComponentResults": lambda: _run(
+        asb.AeroBuildup, asb.OperatingPoint(velocity=12, alpha=np.linspace(0, 5, 3))
+    ).results["wing_aero_components"][0],
+    "Airfoil": lambda: asb.Airfoil("sd7037"),
+    "AirfoilInviscid": lambda: asb.AirfoilInviscid(
+        asb.Airfoil("naca2412").repanel(20), asb.OperatingPoint(velocity=1, alpha=3)
+    ),
+    "Airplane": _make_airplane,
+    "Atmosphere": lambda: asb.Atmosphere(altitude=np.linspace(0, 1e4, 3)),
+    "BladeElementMomentum": _run_propeller,
+    "ControlSurface": lambda: asb.ControlSurface(deflection=5),
+    **{
+        name: functools.partial(_solve_dynamics, getattr(asb, name))
+        for name in vars(asb)
+        if name.startswith("Dynamics")
+    },
+    "Fuselage": lambda: _make_airplane().fuselages[0],
+    "FuselageXSec": lambda: asb.FuselageXSec(width=1, height=2),
+    "IBL2": lambda: _get_class("IBL2")(np.ones(3), np.ones(3), 1e-5, 1e-3),
+    "InterpolatedModel": lambda: asb.InterpolatedModel(
+        {"a": np.linspace(0, 1, 4), "b": np.linspace(0, 1, 5)}, np.ones((4, 5))
+    ),
+    "KulfanAirfoil": lambda: asb.KulfanAirfoil("sd7037"),
+    "LiftingLine": lambda: _run(asb.LiftingLine),
+    "LiftingLine.AeroComponentResults": lambda: asb.LiftingLine(
+        _make_airplane(), asb.OperatingPoint(velocity=12, alpha=4)
+    ).wing_aerodynamics(),
+    "MassProperties": lambda: asb.mass_properties_of_sphere(mass=3, radius=1),
+    "NonlinearLiftingLine": lambda: _run(
+        asb.NonlinearLiftingLine, spanwise_resolution=2
+    ),
+    "OperatingPoint": lambda: asb.OperatingPoint(velocity=np.linspace(1, 2, 3)),
+    "PerfectGas": lambda: _get_class("PerfectGas")().process(
+        "isentropic", new_pressure=2e5
+    ),
+    "Polygon": lambda: _get_class("Polygon")([[0, 0], [1, 0], [0, 1]]),
+    "Propeller": _make_propeller,
+    "PropellerXSec": lambda: _make_propeller().xsecs[0],
+    "Propulsor": lambda: asb.Propulsor(radius=2),
+    "TransverseGustPitchControl": lambda: _get_class("TransverseGustPitchControl")(
+        reduced_time=np.linspace(0, 10, 20), gust_profile=np.ones(20), velocity=1
+    ),
+    "Trim": _trim,
+    "TubeSparBendingStructure": lambda: _get_class("TubeSparBendingStructure")(
+        length=1,
+        diameter_function=0.1,
+        wall_thickness_function=0.01,
+        bending_distributed_force_function=1.0,
+        bending_point_forces={0.5: 1.0},
+        points_per_point_load=5,
+    ),
+    "UniformFluid": lambda: asb.UniformFluid(
+        density=1026, dynamic_viscosity=1.22e-3, speed_of_sound=1507, pressure=111390
+    ),
+    "UnstructuredInterpolatedModel": lambda: asb.UnstructuredInterpolatedModel(
+        np.arange(5.0), np.arange(5.0) ** 2
+    ),
+    "VortexLatticeMethod": lambda: _run(
+        asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=2
+    ),
+    "Wing": lambda: _make_airplane().wings[1],
+    "WingXSec": lambda: asb.WingXSec(airfoil=asb.Airfoil("naca0012")),
+}
+
+# Classes whose objects cannot be saved as data, and why
+_NOT_DATA = {
+    "AVL": "runs another program",
+    "MSES": "runs another program",
+    "XFoil": "runs another program",
+    "FittedModel": "contains a function",
+    "LinearPotentialFlow": "is not ready for use",
+}
+
+
+def test_all_classes_have_an_example():
+    """
+    If this fails for a new class, add an example of it to `_EXAMPLES`, so that saving it is tested.
+    """
+    names = {
+        name
+        for name, cls in _data_format._get_classes().items()
+        if not name.startswith("_") and not inspect.isabstract(cls)
+    }
+    assert names == _EXAMPLES.keys() | _NOT_DATA.keys()
+
+
+@pytest.mark.parametrize("name", _EXAMPLES)
+def test_save_every_class(name, tmp_path):
+    """
+    An object of each class can be saved and loaded, and saving the loaded object gives the same
+    file. (This also compares NaN, which `==` does not.)
+    """
+    x = _EXAMPLES[name]()
+    assert type(x).__qualname__ == name
+    x.save(tmp_path / "x.asb", verbose=False)
+    y = asb.load(tmp_path / "x.asb", verbose=False)
+    assert type(y) is type(x)
+    y.save(tmp_path / "y.asb", verbose=False)
+    assert (tmp_path / "x.asb").read_text() == (tmp_path / "y.asb").read_text()
+
+    if isinstance(x, asb.ImplicitAnalysis):  # The optimization environment is not saved
+        for key in ("_opti", "sol"):
+            x.__dict__.pop(key, None)
+            y.__dict__.pop(key, None)
+    if not isinstance(x, asb.InterpolatedModel):  # Its `fill_value` is NaN
+        assert x == y
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        asb.AeroBuildup,
+        asb.LiftingLine,
+        functools.partial(
+            asb.VortexLatticeMethod,
+            spanwise_resolution=2,
+            chordwise_spacing_function=np.linspace,
+        ),
+    ],
+    ids=["AeroBuildup", "LiftingLine", "VortexLatticeMethod with options"],
+)
+def test_save_trim(analysis, tmp_path):
+    """
+    A trim can be saved, also as an attribute of an airplane, and can still be used after loading.
+    """
+    airplane = _make_airplane()
+    airplane.trim = trim = _trim(analysis=analysis)
+    airplane.save(tmp_path / "airplane.asb", verbose=False)
+    loaded = asb.load(tmp_path / "airplane.asb", verbose=False).trim
+
+    assert loaded.static_margin == trim.static_margin
+    if isinstance(analysis, functools.partial):
+        assert loaded.analysis.func is analysis.func
+        assert loaded.analysis.args == analysis.args
+        assert loaded.analysis.keywords == analysis.keywords
+    else:
+        assert loaded.analysis is analysis
+
+    for x in (loaded, trim):  # Compare everything else
+        del x._opti, x.analysis
+    assert loaded == trim
+
+
+def test_save_trim_with_other_analysis(tmp_path):
+    """
+    `Trim.analysis` can only be saved as data if a file with it can be loaded.
+    """
+    trim = _trim()
+    model = asb.InterpolatedModel(np.arange(3.0), np.arange(3.0))
+    for analysis in (
+        asb.AVL,
+        asb.Airfoil,
+        functools.partial(asb.AVL, avl_command="avl"),
+        functools.partial(model),
+        functools.partial(asb.LiftingLine, asb.AeroBuildup),
+        lambda **kwargs: None,
+    ):
+        trim.analysis = analysis
+        with pytest.raises(TypeError, match=r"`Trim\.analysis"):
+            trim.save(tmp_path / "trim.asb")
+
+
+def test_save_results_in_airplane(tmp_path):
+    """
+    An airplane can carry the results of several analyses, whose components keep their own class.
+    """
+    airplane = _make_airplane()
+    op_point = asb.OperatingPoint(velocity=12, alpha=4)
+    airplane.buildup = asb.AeroBuildup(airplane, op_point).run()
+    airplane.lifting_line = asb.LiftingLine(airplane, op_point).run()
+    airplane.save(tmp_path / "airplane.asb", verbose=False)
+    loaded = asb.load(tmp_path / "airplane.asb", verbose=False)
+    assert loaded == airplane
+    for component, cls in [
+        (loaded.buildup["wing_aero_components"][0], asb.AeroBuildup),
+        (loaded.lifting_line["wing_aero"], asb.LiftingLine),
+    ]:
+        assert type(component) is cls.AeroComponentResults
+        assert component.L > 0
+
+
+def test_text_format(tmp_path):
+    """
+    Short lists are on one line, and long ones have one item per line, so that files are easy to
+    read and to compare.
+    """
+    x = {"a": [1, 2.5], "b": [["é, [", None, True]] * 9, "c": list(range(99)), "d": []}
+    text = _data_format._to_text(x)
+    assert json.loads(text) == x
+    lines = text.splitlines()
+    assert lines[1] == ' "a": [1, 2.5],'
+    assert lines[3] == '  ["\\u00e9, [", null, true],'
+    assert lines[-5:] == ["  97,", "  98", " ],", ' "d": []', "}"]
+
+
+def test_save_object_that_contains_itself(tmp_path):
+    wing = asb.Wing()
+    wing.xsecs = [asb.WingXSec()]
+    wing.xsecs[0].wing = wing
+    wing.save(tmp_path / "wing.asb", verbose=False)
+    loaded = asb.load(tmp_path / "wing.asb", verbose=False)
+    assert loaded.xsecs[0].wing is loaded
+
+
+def test_format_version_1_can_be_read(tmp_path):
+    """
+    Files in format version 1, which AeroSandbox 4.3.0 introduced, must stay readable in all later
+    versions. Do not change this file. If a new version changes the format, add a new test.
+    """
+    file = tmp_path / "v1.asb"
+    file.write_text(
+        """{
+ "format": "AeroSandbox",
+ "format_version": 1,
+ "asb_version": "4.3.0",
+ "python_version": "3.12.13",
+ "object": {
+  "$object": "Wing",
+  "name": "Main Wing",
+  "xsecs": [
+   {
+    "$object": "WingXSec",
+    "xyz_le": {"$array": [0.0, 0.5, 0.0], "dtype": "float64", "shape": [3]},
+    "chord": {"$scalar": 0.25, "dtype": "float64"},
+    "airfoil": {"$object": "KulfanAirfoil", "name": "af", "TE_thickness": 0.0, "$id": 1},
+    "tip_airfoil": {"$ref": 1}
+   }
+  ],
+  "color": {"$tuple": [1, 0, 0]},
+  "fill_value": NaN,
+  "analysis_specific_options": {
+   "$dict": [
+    [{"$class": "AVL"}, {"component": 1}],
+    [{"$class": "VortexLatticeMethod"}, {"spanwise_spacing_function": {"$function": "cosspace"}}]
+   ]
+  }
+ }
+}
+"""
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # The version of AeroSandbox differs
+        wing = asb.load(file, verbose=False)
+    assert type(wing) is asb.Wing
+    assert wing.name == "Main Wing"
+    xsec = wing.xsecs[0]
+    assert type(xsec) is asb.WingXSec
+    assert xsec.xyz_le.tolist() == [0, 0.5, 0]
+    assert type(xsec.chord) is np.float64 and xsec.chord == 0.25
+    assert type(xsec.airfoil) is asb.KulfanAirfoil
+    assert xsec.tip_airfoil is xsec.airfoil
+    assert wing.color == (1, 0, 0)
+    assert np.isnan(wing.fill_value)
+    assert wing.analysis_specific_options == {
+        asb.AVL: {"component": 1},
+        asb.VortexLatticeMethod: {"spanwise_spacing_function": np.cosspace},
+    }
+
+
+_audit_log = None  # A list, while `observe_loading()` is active
+
+
+def _audit_hook(event, args):
+    if _audit_log is not None and not event.startswith("object."):
+        _audit_log.append((event, str(args)))
+
+
+@contextlib.contextmanager
+def observe_loading(file):
+    """
+    List what happens within this context, except for opening `file` once: the constructors of
+    AeroSandbox classes that run, and Python's audit events (e.g., opening files, importing, `exec()`).
+    """
+    global _audit_log
+    if _audit_hook not in _installed_hooks:  # A hook cannot be removed
+        sys.addaudithook(_audit_hook)
+        _installed_hooks.append(_audit_hook)
+
+    actions = []
+
+    def observe(cls, init):
+        def observed(self, *args, **kwargs):
+            actions.append(("constructor", cls.__name__))
+            return init(self, *args, **kwargs)
+
+        return observed
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for cls in _data_format._get_classes().values():
+            if "__init__" in vars(cls):
+                monkeypatch.setattr(cls, "__init__", observe(cls, cls.__init__))
+        _audit_log = []
+        try:
+            yield actions
+        finally:
+            events, _audit_log = _audit_log, None
+            opened = [e for e in events if e[0] == "open" and repr(str(file)) in e[1]]
+            assert len(opened) == 1
+            actions.extend(e for e in events if e not in opened)
+
+
+_installed_hooks = []
+
+
+class _Gadget:
+    """
+    A pickle of this creates a file when it is loaded, as in https://github.com/peterdsharpe/AeroSandbox/issues/199
+    """
+
+    def __init__(self, path):
+        self.path = path
+
+    def __reduce__(self):
+        return open, (str(self.path), "w")
+
+
+@pytest.mark.parametrize("protocol", range(6))
+def test_load_refuses_files_that_can_run_code(tmp_path, protocol):
+    (tmp_path / "evil.asb").write_bytes(
+        pickle.dumps(_Gadget(tmp_path / "proof"), protocol=protocol)
+    )
+    with pytest.raises(ValueError, match="can run any code"):
+        asb.load(tmp_path / "evil.asb")
+    assert not (tmp_path / "proof").exists()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"$object": "Popen", "args": "touch proof"}',
+        '{"$object": "subprocess.Popen"}',
+        '{"$object": "AeroSandboxObject"}',  # Abstract
+        '{"$object": "MyExplicitAnalysis"}',  # Not from the package
+        '{"$object": "aerosandbox.numpy"}',
+        '{"$object": ["Wing"]}',
+        # These would run a program that the file names
+        '{"$object": "AVL", "avl_command": "touch"}',
+        '{"$object": "Airplane", "wings": [{"$object": "XFoil", "xfoil_command": "touch"}]}',
+        '{"$object": "MSES", "mses_command": "touch"}',
+        # Only spacing functions, and classes that run no program
+        '{"$object": "FittedModel", "model": {"$function": "eval"}}',
+        '{"$object": "FittedModel", "model": {"$function": "fromfile"}}',
+        '{"$object": "FittedModel", "model": {"$class": "AVL"}}',
+        '{"$object": "Wing", "x": {"$dict": [[{"$class": "Popen"}, 1]]}}',
+        '{"$object": "Trim", "analysis": {"$class": "subprocess.Popen"}}',
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$class": "AVL"}, "args": [], '
+            '"keywords": {"avl_command": "touch"}}}'
+        ),
+        # Options only for analyses. This airfoil would run XFoil
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$class": "Airfoil"}, "args": [], '
+            '"keywords": {"generate_polars": true}}}'
+        ),
+        (
+            '{"$object": "Trim", "analysis": {"$partial": {"$function": "cosspace"}, "args": [], '
+            '"keywords": {}}}'
+        ),
+        # Damaged files
+        '{"$object": "Wing", "x": {"$array": [0], "dtype": "object", "shape": [1]}}',
+        '{"$object": "Wing", "x": {"$array": [0], "dtype": "float64", "shape": [2]}}',
+        '{"$object": "Wing", "x": {"$scalar": "abc", "dtype": "float64"}}',
+        '{"$object": "Wing", "x": {"$tuple": [1], "extra": 1}}',
+        '{"$object": "Wing", "x": {"$unknown": 1}}',
+        '{"$object": "Wing", "x": {"$ref": 1}}',
+        '{"$object": "Wing", "$unknown": 1}',
+        '{"$function": "cosspace"}',
+        "[" * 100_000 + "]" * 100_000,
+        "{}",
+        "1, 2",
+    ],
+    ids=lambda text: text[:80],
+)
+def test_load_refuses_malicious_and_damaged_data(tmp_path, text):
+    file = tmp_path / "evil.asb"
+    file.write_text(
+        f'{{"format": "AeroSandbox", "format_version": 1, "object": {text}}}'
+    )
+    with observe_loading(file) as actions, pytest.raises(ValueError, match="evil.asb"):
+        asb.load(file)
+    assert actions == []
+
+
+def test_load_does_not_run_methods(tmp_path, monkeypatch):
+    """
+    Loading calls no constructor, no `repr()`, and no property setter, and an attribute can't replace
+    a method or a property, neither when loading nor when saving.
+    """
+
+    def fail(*args, **kwargs):
+        raise AssertionError("Loading a file ran a method.")
+
+    monkeypatch.setattr(asb.KulfanAirfoil, "__init__", fail)
+    monkeypatch.setattr(asb.KulfanAirfoil, "coordinates", property(fail, fail))
+    file = tmp_path / "airfoil.asb"
+    text = (
+        '{"format": "AeroSandbox", "format_version": 1, "object": '
+        '{"$object": "KulfanAirfoil", "name": "a"}}'
+    )
+    file.write_text(text)
+    with pytest.warns(UserWarning, match="AeroSandbox None"):
+        airfoil = asb.load(file)  # It has no weights, so `repr()` or `==` would fail
+    assert vars(airfoil).keys() == {"name", "_asb_metadata"}
+
+    for name in ("coordinates", "repanel", "__class__", "__eq__", "_repr_html_"):
+        file.write_text(text.replace('"name"', f'"{name}"'))
+        with pytest.raises(ValueError, match=f"{name}.* is not a valid attribute"):
+            asb.load(file)
+        airfoil.__dict__[name] = 1
+        with pytest.raises(TypeError, match=f"KulfanAirfoil.{name}` is not"):
+            airfoil.save(file)
+        del airfoil.__dict__[name]
+
+
+def _call(name, /, *args, **keywords):
+    """
+    Return the entry for a class with options in a file.
+    """
+    return {"$partial": {"$class": name}, "args": list(args), "keywords": keywords}
+
+
+def _open_file(path):
+    """
+    Return the entry for a function that opens a file if it is called, by way of two constructors.
+    """
+    model = {
+        "$object": "FittedModel",
+        "model": {"$class": "Airfoil"},
+        "parameters": path,
+    }
+    return _call("TubeSparBendingStructure", 1.0, model)
+
+
+def _memory(address):
+    """
+    Return the entry for an object that NumPy takes for an array at any address in memory.
+    """
+    return {
+        "$object": "Polygon",
+        "__array_interface__": {
+            "data": {"$tuple": [address, False]},
+            "shape": {"$tuple": [3]},
+            "typestr": "<f8",
+            "version": 3,
+        },
+    }
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+@pytest.mark.parametrize(
+    "attack",
+    [
+        # Python calls `keys()` of an object after `**`
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": [],
+                "keywords": {
+                    "$object": "OperatingPoint",
+                    "keys": {"$class": "Airplane"},
+                },
+            },
+        },
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": [],
+                "keywords": {"$object": "OperatingPoint", "keys": _open_file(path)},
+            },
+        },
+        # A class smuggled in as the key of a dictionary
+        lambda path: {
+            "$object": "Trim",
+            "analysis": {
+                "$partial": {"$class": "LiftingLine"},
+                "args": {"$dict": [[{"$class": "AVL"}, 1]]},
+                "keywords": {},
+            },
+        },
+        # `repr()` calls `input_names()`
+        lambda path: {"$object": "InterpolatedModel", "input_names": _open_file(path)},
+        # Callables in the wrong place, or as part of the options of an analysis
+        lambda path: {"$object": "Wing", "x": _open_file(path)},
+        lambda path: {"$object": "Wing", "analysis": {"$class": "AeroBuildup"}},
+        lambda path: {
+            "$object": "Trim",
+            "aero": {"analysis": {"$class": "AeroBuildup"}},
+        },
+        lambda path: {"$object": "Trim", "analysis": {"$class": "Airfoil"}},
+        lambda path: {
+            "$object": "Trim",
+            "analysis": _call("LiftingLine", {"$class": "AVL"}),
+        },
+        lambda path: {
+            "$object": "Trim",
+            "analysis": _call("LiftingLine", xyz_ref={"$class": "AeroBuildup"}),
+        },
+        lambda path: {"$object": "Wing", "x": {"$function": "cosspace"}},
+        # Reading memory
+        lambda path: _memory(4096),
+        lambda path: {"$object": "OperatingPoint", "velocity": _memory(4096)},
+        lambda path: {
+            "$object": "Wing",
+            "xsecs": [{"$object": "WingXSec", "xyz_le": _memory(4096)}],
+        },
+        # Hashing and comparing
+        lambda path: {"$object": "Wing", "x": {"$dict": [[{"$object": "Wing"}, 1]]}},
+        lambda path: {"$object": "Wing", "x": {"$dict": [[[], 1]]}},
+    ],
+)
+def test_load_refuses_attacks(tmp_path, attack, verbose):
+    """
+    Attacks that a reviewer found on an earlier version of the format, and variants of them.
+    """
+    secret = tmp_path / "secret.dat"
+    asb.Airfoil("naca0012").write_dat(secret)
+    file = tmp_path / "evil.asb"
+    contents = {
+        "format": "AeroSandbox",
+        "format_version": 1,
+        "asb_version": asb.__version__,
+        "object": attack(str(secret)),
+    }
+    file.write_text(json.dumps(contents))
+    with observe_loading(file) as actions, pytest.raises(ValueError, match="evil.asb"):
+        asb.load(file, verbose=verbose)
+    assert actions == []
+
+
+def _random_entry(rng, path):
+    """
+    Return a random entry of a file, which often is hostile.
+    """
+    if rng.random() < 0.3:
+        return rng.choice([1, -0.5, None, True, "naca0012", path, [], {}, [[1, 2]]])
+
+    def entry():
+        return _random_entry(rng, path)
+
+    class_name = rng.choice(["Airplane", "AeroBuildup", "AVL", "Airfoil", "Wing"])
+    something_to_call = rng.choice(
+        [
+            {"$class": class_name},
+            _call(class_name),
+            _open_file(path),
+            {"$function": rng.choice(["cosspace", "eval"])},
+        ]
+    )
+    if rng.random() < 0.3:
+        return something_to_call
+    if (
+        rng.random() < 0.5
+    ):  # An object with an attribute that Python, NumPy, or a method may use
+        name = rng.choice(
+            ["keys"] * 4
+            + ["items", "name", "xsecs", "wings", "_opti", "analysis", "$id", "$ref"]
+            + ["x_spacing_function", "__array_interface__", "__class__"]
+        )
+        value = something_to_call if rng.random() < 0.5 else entry()
+        return {"$object": class_name, name: value}
+    return rng.choice(
+        [
+            lambda: _call(class_name, entry(), xyz_ref=entry()),
+            lambda: {"$partial": entry(), "args": entry(), "keywords": entry()},
+            lambda: {"$dict": [[entry(), entry()]]},
+            lambda: {"$dict": entry()},
+            lambda: {"$tuple": entry()},
+            lambda: {"$tuple": [entry(), entry()]},
+            lambda: {"$ref": rng.choice([1, 2, 99, [], "1"])},
+            lambda: {"$array": entry(), "dtype": "float64", "shape": entry()},
+            lambda: {"$scalar": entry(), "dtype": rng.choice(["str", "int8"])},
+        ]
+    )()
+
+
+def _find_callables(x, name="", seen=None):
+    """
+    Return the names of everything within `x` that could run code: functions and classes as values,
+    and attributes that replace a method or that Python or NumPy look for.
+    """
+    seen = {} if seen is None else seen
+    if id(x) in seen:
+        return []
+    seen[id(x)] = x
+    if isinstance(x, asb.AeroSandboxObject):
+        found = [
+            f"{name}.{k}"
+            for k in vars(x)
+            if k.startswith("__") or callable(getattr(type(x), k, None))
+        ]
+        return found + _find_callables(vars(x), name, seen)
+    if isinstance(x, dict):
+        return [
+            y for k, v in x.items() for y in _find_callables(v, f"{name}.{k}", seen)
+        ]
+    if isinstance(x, (list, tuple)):
+        return [y for v in x for y in _find_callables(v, name, seen)]
+    if isinstance(x, functools.partial):
+        inner = _find_callables([x.func, x.args, x.keywords], name, seen)
+        return inner or [name]
+    return [name] if callable(x) else []
+
+
+def test_load_altered_files(tmp_path):
+    """
+    Files with random entries that are replaced or added either raise a ValueError, or load as data that
+    can be saved again. Neither runs a constructor, opens another file, or imports anything.
+    """
+    airplane = _make_airplane()
+    airplane.wings[0].xsecs[0].airfoil = airplane.wings[1].xsecs[0].airfoil  # Smaller
+    airplane.wings[0].xsecs[1].airfoil = airplane.wings[1].xsecs[0].airfoil
+    airplane.trim = asb.Trim(
+        airplane,
+        asb.OperatingPoint(velocity=12),
+        asb.MassProperties(mass=1, x_cg=0.06),
+        controls=["Elevator"],
+        analysis=functools.partial(
+            asb.VortexLatticeMethod,
+            spanwise_resolution=2,
+            chordwise_spacing_function=np.linspace,
+        ),
+    )
+    file = tmp_path / "airplane.asb"
+    airplane.save(file, verbose=False)
+    original = file.read_text()
+
+    def find_places(x):
+        """Return all lists and dictionaries within `x`, with each of their keys."""
+        if not isinstance(x, (dict, list)):
+            return []
+        places = [(x, k) for k in (x if isinstance(x, dict) else range(len(x)))]
+        return places + [place for _, k in places for place in find_places(x[k])]
+
+    secret = tmp_path / "secret.dat"
+    asb.Airfoil("naca0012").write_dat(secret)
+
+    rng = random.Random(0)
+    n_loaded = 0
+    n_files = 500
+    for _ in range(n_files):
+        contents = json.loads(original)
+
+        places = find_places(contents["object"])
+        # Most often, change the entries that may be callables, and their options
+        analysis = contents["object"]["trim"]["analysis"]
+        likely_places = [(analysis, k) for k in analysis]
+        likely_places += [(contents["object"]["trim"], "analysis")]
+        for _ in range(rng.choice([1, 1, 1, 3])):
+            container, key = rng.choice(
+                rng.choice([places, likely_places, likely_places])
+            )
+            if isinstance(container, dict) and rng.random() < 0.3:
+                key = rng.choice(["keys", "analysis", "repr", "__len__", "__array__"])
+            container[key] = _random_entry(rng, str(secret))
+
+        file.write_text(json.dumps(contents))
+        loaded = None
+        with observe_loading(file) as actions:
+            try:
+                loaded = asb.load(file, verbose=True)
+            except ValueError as e:
+                assert str(file) in str(e)
+        assert actions == [], json.dumps(contents)
+        if loaded is not None:
+            n_loaded += 1
+            assert all(
+                name.endswith((".analysis", "_spacing_function"))
+                for name in _find_callables(loaded)
+            ), json.dumps(contents)
+            _data_format.dumps(loaded, {})
+    assert 0.05 * n_files < n_loaded < 0.95 * n_files  # Tests both outcomes
+
+
+def test_analyses_that_run_programs_are_not_data():
+    """
+    The list of these analyses is complete, so a file cannot name a program that an analysis then runs.
+    """
+    for name, cls in _data_format._get_classes().items():
+        if name not in _data_format._CLASSES_THAT_RUN_PROGRAMS:
+            source = inspect.getsource(sys.modules[cls.__module__])
+            assert "subprocess" not in source and "os.system" not in source, name
+
+
+def test_load_file_from_newer_version(tmp_path):
+    file = tmp_path / "new.asb"
+    file.write_text(
+        '{"format": "AeroSandbox", "format_version": 2, "asb_version": "9.0.0", "object": {"$new": 1}}'
+    )
+    with pytest.raises(ValueError, match="AeroSandbox 9.0.0.*Update AeroSandbox"):
+        asb.load(file)
+
+
+def test_save_what_is_not_data(tmp_path):
+    """
+    Saving something that is not data raises an error that names the attribute, and keeps the file
+    that was there. `allow_pickle=True` saves it anyway.
+    """
+    file = tmp_path / "wing.asb"
+    wing = asb.Wing(xsecs=[asb.WingXSec(airfoil=asb.Airfoil("naca0012"))])
+    wing.save(file, verbose=False)
+    before = file.read_bytes()
+
+    wing.xsecs[0].airfoil.CL_function = lambda alpha: 2 * alpha
+    with pytest.raises(
+        TypeError,
+        match=r"`Wing\.xsecs\[0\]\.airfoil\.CL_function` is a function(.|\n)*allow_pickle=True",
+    ):
+        wing.save(file, verbose=False)
+    assert file.read_bytes() == before
+
+    wing.save(file, verbose=False, allow_pickle=True)
+    with pytest.raises(ValueError, match="allow_pickle=True"):
+        asb.load(file)
+    loaded = asb.load(file, verbose=False, allow_pickle=True)
+    assert loaded.xsecs[0].airfoil.CL_function(3) == 6
+
+    with pytest.raises(TypeError, match="`MyExplicitAnalysis`, which is not one of"):
+        MyExplicitAnalysis().save(file)
+    with pytest.raises(TypeError, match="runs another program"):
+        asb.XFoil(asb.Airfoil("naca0012")).save(file)
+    with pytest.raises(TypeError, match=r"`Wing\.x\['a'\]` has the NumPy data type"):
+        _save_and_load({"a": np.array([None])}, tmp_path)
+
+
+def test_save_optimization_variables(tmp_path):
+    """
+    An object with optimization variables cannot be saved as data, but its solution can.
+    """
+    opti = asb.Opti()
+    wing = asb.Wing(xsecs=[asb.WingXSec(chord=opti.variable(init_guess=1))])
+    opti.minimize((wing.xsecs[0].chord - 2) ** 2)
+    with pytest.raises(ValueError, match=r"`Wing\.xsecs\[0\]\.chord` is a CasADi"):
+        wing.save(tmp_path / "wing.asb")
+
+    # CasADi has its own way to pickle them
+    with cas.global_pickle_context():
+        wing.save(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
+    with cas.global_unpickle_context():
+        symbolic = asb.load(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
+    assert isinstance(symbolic.xsecs[0].chord, cas.MX)
+
+    solved = opti.solve(verbose=False)(wing)
+    solved.save(tmp_path / "wing.asb", verbose=False)
+    assert asb.load(tmp_path / "wing.asb", verbose=False) == solved
 
 
 def test_save_implicit_analysis(tmp_path):
@@ -148,6 +1210,42 @@ def test_docs_opens_hosted_documentation(monkeypatch):
     asb.docs()
 
     assert opened_urls == ["https://peterdsharpe.github.io/AeroSandbox/"]
+
+
+@pytest.mark.parametrize(
+    "cls, options, valid",
+    [
+        (asb.Airplane, {"S_ref": 1.0}, "s_ref"),
+        (asb.Wing, {"chord": 1.0}, "xsecs"),
+        (asb.WingXSec, {"tw_dihedral": 1.0, "airfoil": asb.Airfoil("sd7037")}, "twist"),
+        (asb.ControlSurface, {"angle": 1.0}, "deflection"),
+        (asb.Fuselage, {"length": 1.0}, "xsecs"),
+        (asb.FuselageXSec, {"x_c": 1.0}, "xyz_c"),
+        (asb.Propulsor, {"diameter": 1.0}, "radius"),
+        (asb.Airfoil, {"name": "sd7037", "thickness": 0.1}, "coordinates"),
+        (asb.KulfanAirfoil, {"name": "sd7037", "thickness": 0.1}, "TE_thickness"),
+        (asb.OperatingPoint, {"airspeed": 1.0}, "velocity"),
+    ],
+)
+def test_unexpected_argument_names_the_valid_ones(cls, options, valid):
+    wrong = next(name for name in options if name not in ("name", "airfoil"))
+    with pytest.raises(
+        TypeError, match=rf"'{wrong}'.* Its arguments are: .*\b{valid}\b"
+    ):
+        cls(**options)
+
+
+def test_subclass_with_more_arguments():
+    """A subclass can pass arguments on, and unexpected ones still raise the error."""
+
+    class MyWing(asb.Wing):
+        def __init__(self, my_argument, **kwargs):
+            super().__init__(**kwargs)
+            self.my_argument = my_argument
+
+    assert MyWing(my_argument=1, name="My wing").copy().my_argument == 1
+    with pytest.raises(TypeError, match="Its arguments are: name, xsecs"):
+        MyWing(my_argument=1, nam="My wing")
 
 
 if __name__ == "__main__":

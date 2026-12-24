@@ -1,4 +1,6 @@
+from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis
+from aerosandbox.common import _float_results
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -10,7 +12,9 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
+    _get_single_operating_point,
 )
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
@@ -45,7 +49,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class NonlinearLiftingLine(ImplicitAnalysis):
+class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -222,6 +226,10 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             NonlinearLiftingLine.airplane object.
         """
 
+        self.op_point = _get_single_operating_point(
+            self.op_point, "NonlinearLiftingLine"
+        )
+
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
 
@@ -236,6 +244,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
+        self._strips = {}
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -245,6 +254,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
                     ratio=self.spanwise_resolution,
                     spacing_function=self.spanwise_spacing_function,
                 )
+
+            self._add_strips(i, wing)
 
             points, faces = wing.mesh_thin_surface(
                 method="quad",
@@ -527,10 +538,14 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             right_vortex_vertices=right_vortex_vertices,
             left_trailing_edge_vertices=back_left_vertices,
             right_trailing_edge_vertices=back_right_vertices,
-            vortex_strengths=self.vortex_strengths,
+            vortex_strengths=tall(self.vortex_strengths),
         )
-        forces_inviscid_geometry = forces_inviscid_geometry + leg_forces_geometry
-        moments_inviscid_geometry = moments_inviscid_geometry + leg_moments_geometry
+        forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
+            leg_forces_geometry, axis=1
+        )
+        moments_inviscid_geometry = moments_inviscid_geometry + np.concatenate(
+            leg_moments_geometry, axis=1
+        )
 
         # Calculate total forces and moments
         force_inviscid_geometry = np.sum(forces_inviscid_geometry, axis=0)
@@ -645,6 +660,14 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             + moment_pitching_geometry
         )
 
+        # The whole load on each panel, for `get_spanwise_loads()`
+        self.forces_geometry = forces_inviscid_geometry + forces_profile_geometry
+        self.moments_geometry = (
+            moments_inviscid_geometry
+            + moments_profile_geometry
+            + moments_pitching_geometry
+        )
+
         moment_total_body = np.array(
             self.op_point.convert_axes(
                 moment_total_geometry[0],
@@ -690,7 +713,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
 
         self.CL_over_CD = np.where(self.CD == 0, 0, np.array(self.CL / self.CD))
 
-        return {
+        results = {
             "residuals": residuals,
             "F_g": force_total_geometry,
             "F_b": force_total_body,
@@ -714,6 +737,7 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             "Cm": self.Cm,
             "Cn": self.Cn,
         }
+        return _float_results(results)
 
     def _get_initial_guess(self) -> np.ndarray:
         """
@@ -1050,7 +1074,8 @@ class NonlinearLiftingLine(ImplicitAnalysis):
             )
 
         elif backend == "pyvista":
-            import pyvista as pv
+            with optional_package():
+                import pyvista as pv
 
             plotter = pv.Plotter()
             plotter.title = "ASB NonlinearLiftingLine"

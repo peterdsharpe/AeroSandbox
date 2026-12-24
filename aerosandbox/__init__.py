@@ -18,6 +18,8 @@ from aerosandbox.geometry import (
     reflect_over_XZ_plane,
     Airfoil,
     KulfanAirfoil,
+    airfoil_names,
+    find_airfoils,
     Wing,
     WingXSec,
     ControlSurface,
@@ -26,7 +28,7 @@ from aerosandbox.geometry import (
     Airplane,
     Propulsor,
 )
-from aerosandbox.atmosphere import Atmosphere
+from aerosandbox.atmosphere import Atmosphere, UniformFluid
 from aerosandbox.weights import (
     MassProperties,
     mass_properties_from_radius_of_gyration,
@@ -36,6 +38,11 @@ from aerosandbox.weights import (
     mass_properties_of_cube,
 )
 from aerosandbox.performance import OperatingPoint
+from aerosandbox.propulsion import (
+    Propeller,
+    PropellerXSec,
+    BladeElementMomentum,
+)
 from aerosandbox.dynamics import (
     DynamicsPointMass1DHorizontal,
     DynamicsPointMass1DVertical,
@@ -45,6 +52,9 @@ from aerosandbox.dynamics import (
     DynamicsPointMass3DSpeedGammaTrack,
     DynamicsRigidBody2DBody,
     DynamicsRigidBody3DBodyEuler,
+    get_linearized_dynamics,
+    get_modes,
+    Trim,
 )
 from aerosandbox.aerodynamics import (
     AirfoilInviscid,

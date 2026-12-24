@@ -1,1 +1,2 @@
 from aerosandbox.atmosphere.atmosphere import Atmosphere
+from aerosandbox.atmosphere.uniform_fluid import UniformFluid

@@ -66,6 +66,48 @@ def test_spline_is_fitted_only_once():
     assert other({"a": 0.3, "b": 0.4}) == pytest.approx(2 * first)
 
 
+@pytest.mark.parametrize("method", ["bspline", "linear"])
+def test_scalar_variable_and_vector(method):
+    """A symbolic scalar next to a vector used to raise an error, although NumPy scalars worked."""
+    import casadi as cas
+
+    x = np.linspace(0, 10, 11)
+    model = InterpolatedModel(
+        x_data_coordinates={"a": x, "b": x},
+        y_data_structured=np.reshape(x, (-1, 1)) + x,
+        method=method,
+    )
+    b = np.array([1.0, 2.0, 5.5])
+    result = model({"a": cas.MX(1.0), "b": b})
+    assert cas.evalf(result).full().flatten() == pytest.approx(1 + b)
+    assert model({"a": 1.0, "b": b}) == pytest.approx(1 + b)
+
+
+def test_pickle_and_deepcopy():
+    import copy
+    import pickle
+
+    x = np.linspace(0, 10, 11)
+    model = InterpolatedModel(
+        x_data_coordinates={"a": x, "b": x},
+        y_data_structured=np.reshape(x, (-1, 1)) + x,
+    )
+    for model_copy in [copy.deepcopy(model), pickle.loads(pickle.dumps(model))]:
+        assert model_copy({"a": 1.5, "b": 2.0}) == pytest.approx(3.5)
+
+
+def test_nearest_with_casadi_says_what_to_do():
+    import casadi as cas
+
+    x = np.linspace(0, 10, 11)
+    model = InterpolatedModel(
+        x_data_coordinates=x, y_data_structured=x**2, method="nearest"
+    )
+    assert model(np.array([3.2]))[0] == pytest.approx(9)
+    with pytest.raises(TypeError, match="not differentiable"):
+        model(cas.MX(3.2))
+
+
 if __name__ == "__main__":
     test_interpolated_model_at_scalar()
     test_interpolated_model_at_vector()

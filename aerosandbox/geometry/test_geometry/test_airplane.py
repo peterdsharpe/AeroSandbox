@@ -1,3 +1,5 @@
+import sys
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
@@ -422,6 +424,48 @@ def test_airplane_construction():
     assert airplane.s_ref == pytest.approx(main_wing.area())
     assert airplane.b_ref == pytest.approx(main_wing.span())
     assert airplane.c_ref == pytest.approx(main_wing.mean_aerodynamic_chord())
+
+
+@pytest.mark.parametrize(
+    "package, use",
+    [
+        ("pyvista", lambda airplane: airplane.draw(backend="pyvista", show=False)),
+        ("trimesh", lambda airplane: airplane.draw(backend="trimesh", show=False)),
+        ("plotly", lambda airplane: airplane.draw(backend="plotly", show=False)),
+        ("cadquery", lambda airplane: airplane.generate_cadquery_geometry()),
+        (
+            "plotly",
+            lambda airplane: airplane.wings[0].xsecs[0].airfoil.draw(backend="plotly"),
+        ),
+        (
+            "shapely",
+            lambda airplane: airplane.wings[0].xsecs[0].airfoil.as_shapely_polygon(),
+        ),
+    ],
+)
+def test_missing_optional_package(monkeypatch, package, use):
+    """The error says how to install the optional packages."""
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], airfoil=asb.Airfoil("naca0012"))
+                    for y in [0, 1]
+                ]
+            )
+        ]
+    )
+    for module in [m for m in sys.modules if m.split(".")[0] == package]:
+        monkeypatch.setitem(sys.modules, module, None)  # Makes its import fail
+    monkeypatch.setitem(sys.modules, package, None)
+    for module in ["plotly", "plotly_Figure3D"]:  # Import these again
+        monkeypatch.delitem(
+            sys.modules, f"aerosandbox.visualization.{module}", raising=False
+        )
+
+    with pytest.raises(ModuleNotFoundError, match=package) as error:
+        use(airplane)
+    assert 'pip install "aerosandbox[full]"' in str(error.value)
 
 
 if __name__ == "__main__":

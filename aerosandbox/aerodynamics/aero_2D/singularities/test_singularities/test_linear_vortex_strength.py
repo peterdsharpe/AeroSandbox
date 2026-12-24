@@ -53,6 +53,27 @@ def test_source_limit():
     assert v == pytest.approx(0, abs=eps**0.5)
 
 
+@pytest.mark.parametrize("gamma, sigma", [([-1, 2], [0, 0]), ([0, 0], [-1, 2])])
+def test_linearly_varying_strength(gamma, sigma):
+    """Compare with the summed influence of many point vortices or sources along the panel."""
+    x_field, y_field = 0.3, 0.7
+    u, v = calculate_induced_velocity_line_singularities(
+        x_field=x_field,
+        y_field=y_field,
+        x_panels=[0, 1],
+        y_panels=[0, 0],
+        gamma=gamma,
+        sigma=sigma,
+    )
+    x = (np.arange(10000) + 0.5) / 10000
+    dx, dy = x_field - x, y_field
+    g = gamma[0] + (gamma[1] - gamma[0]) * x
+    s = sigma[0] + (sigma[1] - sigma[0]) * x
+    scale = 1 / (2 * pi * (dx**2 + dy**2))
+    assert u == pytest.approx(np.mean((s * dx + g * dy) * scale), abs=1e-7)
+    assert v == pytest.approx(np.mean((s * dy - g * dx) * scale), abs=1e-7)
+
+
 def test_zero_length_case():
     u, v = calculate_induced_velocity_line_singularities(
         x_field=1,

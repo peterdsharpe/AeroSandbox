@@ -326,5 +326,18 @@ def test_process_invalid_inputs():
         air.process("not_a_process", new_pressure=2e5)
 
 
+def test_defaults_agree_with_the_standard_atmosphere():
+    """C_p - C_v must equal R. The old defaults, 1006 and 717, gave 289 instead of 287.05 J/(kg*K)."""
+    from aerosandbox import Atmosphere
+
+    air = PerfectGas()
+    assert (
+        air.specific_heat_constant_pressure - air.specific_heat_constant_volume
+    ) == pytest.approx(air.specific_gas_constant, rel=1e-5)
+    assert air.speed_of_sound == pytest.approx(
+        Atmosphere(altitude=0, method="isa").speed_of_sound(), rel=1e-5
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

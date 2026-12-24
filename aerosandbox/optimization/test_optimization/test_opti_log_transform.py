@@ -1,4 +1,5 @@
 import aerosandbox as asb
+import aerosandbox.numpy as np
 import pytest
 
 
@@ -43,6 +44,31 @@ def test_zero_lower_bound_still_works():
     sol = opti.solve(verbose=False)
 
     assert sol(x) == pytest.approx(2)
+
+
+@pytest.mark.parametrize("size", [1e-9, 1e-3, 1, 1e4, 1.8e8, 1e12])
+def test_optimum_does_not_depend_on_units(size):
+    """
+    `size / x + x / size` has its minimum at x == size. With the scale of 1 that used to be the default, the solver
+    stopped at the initial guess for large sizes, and reported success.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=3 * size, log_transform=True)
+    opti.minimize(size / x + x / size)
+    assert opti.solve(verbose=False)(x) == pytest.approx(size, rel=1e-3)
+
+
+def test_vector_with_elements_of_different_sizes():
+    sizes = np.array([1e-6, 1, 1e9])
+
+    opti = asb.Opti()
+    x = opti.variable(
+        init_guess=sizes * np.array([10, 3, 0.1]),
+        log_transform=True,
+        lower_bound=sizes * np.array([1e-3, 2, 1e-3]),
+    )
+    opti.minimize(np.sum(sizes / x + x / sizes))
+    assert opti.solve(verbose=False)(x) / sizes == pytest.approx([1, 2, 1], rel=1e-3)
 
 
 if __name__ == "__main__":
