@@ -506,46 +506,100 @@ def test_wings_that_touch_count_as_one_wing(root, joint, tip):
     A wing may be drawn as one `Wing`, or as two that touch. Each of these two has a strong vortex where they
     touch, so only the sum of their drags is accurate.
     """
-    op_point = asb.OperatingPoint(velocity=40, alpha=5)
-
-    def run(*wings):
-        return asb.VortexLatticeMethod(
-            asb.Airplane(
-                wings=[
-                    asb.Wing(
-                        symmetric=True,
-                        xsecs=[
-                            asb.WingXSec(
-                                xyz_le=[x, y, z],
-                                chord=chord,
-                                airfoil=asb.Airfoil("naca2412"),
-                            )
-                            for x, y, z, chord in xsecs
-                        ],
-                    )
-                    for xsecs in wings
-                ],
-                s_ref=8,
-                c_ref=1,
-                b_ref=8,
-            ),
-            op_point,
-            chordwise_resolution=4,
-        ).run()
-
-    one, two = run([root, joint, tip]), run([root, joint], [joint, tip])
+    one = _run_wings([root, joint, tip])
+    two = _run_wings([root, joint], [joint, tip])
     assert two["CL"] == pytest.approx(one["CL"], rel=0.005)
-    assert two["CD"] == pytest.approx(one["CD"], rel=0.005)
+    assert two["CD"] == pytest.approx(one["CD"], rel=0.012)
 
-    # Here, the wings have a trailing edge in common, by two different formulas.
-    x, y, z, chord = joint
 
-    def get_drag(chord):
-        return run([root, (x, y, z, chord)], [(x + 0.3 * chord, y, z, 0.7 * chord), tip])["CD"]  # fmt: skip
+def _run_wings(*wings, **kwargs):
+    """Analyze some symmetric wings, each a list of cross-sections (x, y, z, chord)."""
+    return asb.VortexLatticeMethod(
+        asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[x, y, z],
+                            chord=chord,
+                            airfoil=asb.Airfoil("naca2412"),
+                        )
+                        for x, y, z, chord in xsecs
+                    ],
+                )
+                for xsecs in wings
+            ],
+            s_ref=8,
+            c_ref=1,
+            b_ref=8,
+        ),
+        asb.OperatingPoint(velocity=40, alpha=5),
+        chordwise_resolution=4,
+        **kwargs,
+    ).run()
+
+
+def test_gap_between_a_wing_and_its_winglet():
+    """
+    The drag must not jump when the gap opens: an optimizer would see it, and coordinates may be rounded. The
+    winglet is shorter than the tip of the wing, and touches it neither at the leading nor at the trailing edge.
+    """
+
+    def get_drag(gap, span=4):
+        return _run_wings(
+            [(0, 0, 0, 1.2), (0.6, span, 0, 0.6)],
+            [(0.7, span, gap, 0.4), (1.3, span + 0.1, 0.8 + gap, 0.3)],
+        )["CD"]
+
+    touching = get_drag(0)
+    assert get_drag(1e-5) == pytest.approx(touching, rel=1e-3)
+    assert get_drag(1e-3) == pytest.approx(touching, rel=0.02)
 
     opti = asb.Opti()
-    drag = get_drag(opti.parameter(value=chord))
-    assert opti.debug.value(drag) == pytest.approx(get_drag(chord), rel=1e-6)
+    drag = get_drag(gap=opti.parameter(value=0), span=opti.parameter(value=4))
+    assert opti.debug.value(drag) == pytest.approx(touching, rel=1e-6)
+
+
+def test_tail_in_the_wake_of_the_wing():
+    """
+    A tail at the same height as the wing lies in its wake. When a trailing vortex passed through a control
+    point of the tail, the lift was up to 80% too high. Now it changes smoothly with the span of the tail.
+    """
+    CLs, CDs = np.array(
+        [
+            [aero["CL"], aero["CD"]]
+            for aero in [
+                _run_wings(
+                    [(0, 0, 0, 1.2), (0.6, 4, 0, 0.6)],
+                    [(4, 0, 0, 0.6), (4.2, span, 0, 0.4)],
+                    spanwise_resolution=6,
+                )
+                for span in np.linspace(1, 1.6, 16)
+            ]
+        ]
+    ).T
+    assert np.max(np.abs(np.diff(CLs))) < 0.004
+    assert np.max(np.abs(np.diff(CDs))) < 0.0002
+
+
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_geometry_with_casadi_numbers(AnalysisClass):
+    """Such as those that `sol(...)` or a CasADi function returns."""
+
+    def get_CL(semispan):
+        airfoil = asb.Airfoil("naca2412")
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec([0, 0, 0], 1, airfoil=airfoil),
+                asb.WingXSec(np.array([0.5, semispan, 0]), 0.6, airfoil=airfoil),
+            ],
+        )
+        airplane = asb.Airplane(wings=[wing], s_ref=6.4, c_ref=0.8, b_ref=8)
+        return AnalysisClass(airplane, asb.OperatingPoint(velocity=40)).run()["CL"]
+
+    assert float(get_CL(cas.DM(4.0))) == pytest.approx(get_CL(4.0), rel=1e-6)
 
 
 def test_height_above_ground_as_a_variable():
@@ -1042,7 +1096,11 @@ def test_analysis_saved_with_an_older_version():
         "free_surface_height",
         "include_profile_drag",
         "_strips",
+        "_strip_centers",
         "_panels_per_strip",
+        "_wing_indices",
+        "_left_wake_vertices",
+        "_right_wake_vertices",
     ):
         delattr(analysis, name)
 

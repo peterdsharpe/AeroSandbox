@@ -58,7 +58,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
     The loads come from the forces on the vortices, with one exception: the total of the induced drag
     that a wing causes by itself comes from its wake far downstream (the "Trefftz plane"), which is more
-    accurate. Wings that touch, such as a wing and its winglet, count as one wing here.
+    accurate.
+
+    A wing may consist of several `Wing` objects that touch, such as a wing and its winglet. But wings that
+    overlap in the same plane, such as a strake just ahead of a wing, give poor results. Draw these as one
+    `Wing`, or move one of them up or down by a few percent of the chord.
 
     It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
     wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
@@ -137,6 +141,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             The number of spanwise panels that each wing section is subdivided into. To optimize the
             shape of a wing, use at least 2 or 3. With 1, the lattice does not see it if twist or chord
             alternate from one cross-section to the next, so the optimizer can return such a wing.
+            And the pitching moment of a swept wing with a single strip per side can be 40% off.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
@@ -162,7 +167,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             widens downstream, so even 1% of the chord gives wrong results.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
-            they extend in the +x (geometry axes) direction.
+            they extend in the +x (geometry axes) direction. The latter gives a more accurate lift: with
+            aligned vortices, it is about 2% too high at an angle of attack of 10 degrees, and 5% at 15.
         ground_effect : bool
             If True, models ground effect, as `asb.AVL` does: with a mirror image of the airplane
             below the ground.
