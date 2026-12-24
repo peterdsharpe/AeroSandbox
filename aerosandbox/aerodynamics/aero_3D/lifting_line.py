@@ -113,16 +113,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         airplane: Airplane,
         op_point: OperatingPoint,
         xyz_ref: list[float] | None = None,
-        model_size: Literal[
-            "xxsmall",
-            "xsmall",
-            "small",
-            "medium",
-            "large",
-            "xlarge",
-            "xxlarge",
-            "xxxlarge",
-        ] = "medium",
+        model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "small",
         run_symmetric_if_possible: bool = False,
         verbose: bool = False,
         spanwise_resolution: int = 4,
@@ -145,7 +136,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
-            "xxsmall", "xsmall", "small", "medium", "large", "xlarge", "xxlarge", or "xxxlarge".
+            "xsmall", "small", "medium", "large", or "xlarge".
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing

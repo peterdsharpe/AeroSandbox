@@ -33,7 +33,7 @@ wheels = [
 
 [[package]]
 name = "aerosandbox"
-version = "4.2.12"
+version = "4.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "casadi" },
@@ -95,7 +95,7 @@ requires-dist = [
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2025.9.25" },
     { name = "matplotlib", specifier = ">=3.8.4" },
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
-    { name = "neuralfoil", specifier = ">=0.3.0,<0.4.0" },
+    { name = "neuralfoil", specifier = ">=0.4.0" },
     { name = "numpy", specifier = ">=2.0.0" },
     { name = "openpyxl", marker = "extra == 'test'", specifier = ">=3.1.5" },
     { name = "pandas", specifier = ">=2.2.2" },
@@ -1979,15 +1979,15 @@ wheels = [
 
 [[package]]
 name = "neuralfoil"
-version = "0.3.2"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aerosandbox" },
     { name = "numpy" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/23/83/0525d68d885e80730855e469957f7f1a50e085ecda1a1a2586ea4ef3c6b3/neuralfoil-0.3.2.tar.gz", hash = "sha256:baf1f2ad3cdbe56d4ff4c8bc8de219c6822571b16314a1e25a074d80ebe7d7dc", size = 7578718, upload-time = "2025-03-26T00:52:25.746Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/dd/7a/1861fc30e964e7d9a1e47b5bacd3b76207aaf1df56db80d49059365f6796/neuralfoil-0.4.0.tar.gz", hash = "sha256:ba00615efd2464b20ef8fccc456ce87c0c4e7885af0f157f26e1de677ad6cd2d", size = 6755948, upload-time = "2026-12-24T08:45:18.589Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/65/42/ec7ef51df2dd50f9183c770e759b4ea7b7e9306dce0822d01fd6a84b2454/neuralfoil-0.3.2-py3-none-any.whl", hash = "sha256:e0067af2c748997e04b1afa2befc684895e9afe093a8967fa08aad49e9022cde", size = 7555355, upload-time = "2025-03-26T00:52:23.735Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/b2/481ece58ae809010a5224d2e5e9a07c4b6e5e456f24c1cd0cc24ba9b1926/neuralfoil-0.4.0-py3-none-any.whl", hash = "sha256:7c4689e6e373f3999d2d6464804859329e1683207bcc35f5a5762bce1442eeb4", size = 6744567, upload-time = "2026-12-24T08:45:17.102Z" },
 ]
 
 [[package]]

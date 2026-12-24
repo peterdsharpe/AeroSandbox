@@ -358,7 +358,7 @@ def test_solves_everywhere():
     for pitch in [0.02, 0.2, 1.0]:
         propeller = make_propeller(pitch)
         aero = asb.BladeElementMomentum(
-            propeller, asb.OperatingPoint(velocity=velocity), rpm, model_size="xxsmall"
+            propeller, asb.OperatingPoint(velocity=velocity), rpm, model_size="xsmall"
         ).run()
         assert all(np.all(np.isfinite(aero[k])) for k in ("thrust", "power", "alpha"))
 

@@ -772,7 +772,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 airplane=self.airplane,
                 op_point=self.op_point,
                 xyz_ref=self.xyz_ref,
-                model_size="large",
+                model_size="medium",
                 spanwise_resolution=self.spanwise_resolution,
                 spanwise_spacing_function=self.spanwise_spacing_function,
                 vortex_core_radius=self.vortex_core_radius,

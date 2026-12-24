@@ -25,14 +25,14 @@ aeros["NeuralFoil Undeflected"] = af.get_aero_from_neuralfoil(
     alpha=alpharange,
     Re=Re,
     mach=mach,
-    model_size="xxxlarge",
+    model_size="xlarge",
 )
 aeros["NeuralFoil Undeflected"]["alpha"] = alpharange
 aeros["NeuralFoil Deflected"] = af_deflected.get_aero_from_neuralfoil(
     alpha=alpharange,
     Re=Re,
     mach=mach,
-    model_size="xxxlarge",
+    model_size="xlarge",
 )
 aeros["NeuralFoil Deflected"]["alpha"] = alpharange
 

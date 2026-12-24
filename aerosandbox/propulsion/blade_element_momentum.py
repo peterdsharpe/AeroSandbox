@@ -121,7 +121,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         rpm: Vectorizable,
         radial_resolution: int | None = None,
         n_crit: float = 9.0,
-        model_size: str = "large",
+        model_size: str = "medium",
     ):
         """
         Set up a blade element momentum analysis. Use `run()` to get its results.
