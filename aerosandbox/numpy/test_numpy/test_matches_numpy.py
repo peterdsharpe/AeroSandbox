@@ -497,8 +497,7 @@ def test_all_names_of_numpy_are_available():
     for name in [*onp.__all__, "odeint", "simpson"]:
         assert hasattr(np, name), name
     assert "testing" in dir(np)
-    with pytest.raises(AttributeError):
-        np.not_a_function
+    assert not hasattr(np, "not_a_function")
 
 
 def test_import_does_not_load_slow_packages():

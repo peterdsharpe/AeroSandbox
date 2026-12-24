@@ -1002,12 +1002,6 @@ def test_optimization_of_a_fuselage_that_does_not_contract():
     assert optimize([0.1, 0.5, 0.5, 0.5]) == pytest.approx(closed, abs=1e-3)
 
 
-if __name__ == "__main__":
-    test_aero_buildup()
-    test_symmetric_wing_lateral_quantities_are_zero()
-    # pytest.main()
-
-
 def make_airplane_with_control_surfaces(
     aileron=0, slat=0, elevator=0, rudder=0, fin_airfoil="naca0012"
 ):
@@ -1187,3 +1181,51 @@ def test_symbolic_geometry_at_many_operating_points(airfoils):
             2 * step
         )
         assert jacobian[:, i] == pytest.approx(difference, rel=2e-4, abs=2e-3)
+
+
+def test_many_operating_points(monkeypatch):
+    """
+    For NumPy arrays, NeuralFoil gets the analyses in blocks: all in one call would need gigabytes of memory for some
+    thousand operating points. The results are the same.
+    """
+    import neuralfoil as nf
+
+    original = nf.get_aero_from_kulfan_parameters
+    cases = []
+
+    def counted(*args, **kwargs):
+        cases.append(np.length(kwargs["alpha"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+
+    def run(alpha, elevator):
+        airplane = make_airplane_with_control_surfaces(elevator=elevator)
+        op_point = asb.OperatingPoint(velocity=30, alpha=alpha, beta=2)
+        return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
+
+    n = 1003
+    alpha, elevator = np.linspace(-5, 10, n), np.linspace(5, -5, n)
+    many = run(alpha, elevator)
+    assert sum(cases) > 100 * n
+    assert max(cases) <= 2000
+
+    few = [0, 500, n - 1]
+    aero = run(alpha[few], elevator[few])
+    for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cnb", "Clp", "Cmq", "x_np"):
+        assert many[key][few] == pytest.approx(aero[key], rel=1e-6, abs=1e-6), key
+
+
+def test_grid_of_operating_points():
+    alpha, beta = np.meshgrid(np.linspace(0, 4, 3), np.linspace(0, 2, 2))
+    analysis = asb.AeroBuildup(
+        make_wing_airplane(), asb.OperatingPoint(velocity=30, alpha=alpha, beta=beta)
+    )
+    with pytest.raises(ValueError, match="give flattened arrays"):
+        analysis.run()
+
+
+if __name__ == "__main__":
+    test_aero_buildup()
+    test_symmetric_wing_lateral_quantities_are_zero()
+    # pytest.main()

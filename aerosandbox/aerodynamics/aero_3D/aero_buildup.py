@@ -14,6 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynami
     fuselage_form_factor,
     munk_apparent_mass_factor,
 )
+from aerosandbox.geometry.airfoil.airfoil import _as_vectors
 from aerosandbox.library.aerodynamics import transonic
 import aerosandbox.library.aerodynamics as aerolib
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree import (
@@ -22,9 +23,68 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.softmax_scalefree i
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_strips import (
     WingStrips,
 )
-from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _stack_control_surfaces
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    _AirfoilStack,
+    _stack_control_surfaces,
+)
 from dataclasses import dataclass, field
 from typing import Literal
+
+
+def _take_control_surfaces(control_surfaces: list[ControlSurface], indices):
+    """Select from control surfaces whose deflections and hinge points are arrays, with one value for each analysis."""
+    return [
+        ControlSurface(
+            deflection=surf.deflection[indices],
+            hinge_point=surf.hinge_point[indices],
+            trailing_edge=surf.trailing_edge,
+        )
+        for surf in control_surfaces
+    ]
+
+
+def _analyze_airfoils(
+    airfoils: _AirfoilStack,
+    indices: np.ndarray,
+    alpha: np.ndarray,
+    Re: np.ndarray,
+    mach: np.ndarray,
+    control_surfaces: list[ControlSurface],
+    model_size: str,
+) -> dict[str, np.ndarray]:
+    """
+    Analyze many airfoils with NeuralFoil, each at its own operating point. `indices` selects them from the stack.
+
+    NeuralFoil needs about 10 kB for each analysis, most of it for outputs that are not used here. So for NumPy arrays,
+    this takes blocks of analyses that fit into the cache of a processor. CasADi gets one block, for a small graph.
+    """
+    n = len(indices)
+    is_symbolic = np.is_casadi_type(
+        [
+            alpha,
+            Re,
+            mach,
+            airfoils._normalize_to_kulfan_airfoil(),
+            airfoils._normalize_to_kulfan_airfoil()["airfoil"].kulfan_parameters,
+            [surf.__dict__ for surf in control_surfaces],
+        ]
+    )
+    block_size = n if is_symbolic else 2000
+
+    results = []
+    for start in range(0, n, block_size):
+        block = slice(start, start + block_size)
+        aero = airfoils.take(indices[block]).get_aero_from_neuralfoil(
+            alpha=alpha[block],
+            Re=Re[block],
+            mach=mach[block],
+            control_surfaces=_take_control_surfaces(control_surfaces, block),
+            model_size=model_size,
+        )
+        keys = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
+        results.append({key: aero[key] for key in keys})
+
+    return {key: np.concatenate([r[key] for r in results]) for key in results[0]}
 
 
 class AeroBuildup(ExplicitAnalysis):
@@ -644,8 +704,11 @@ class AeroBuildup(ExplicitAnalysis):
         # Each run below analyzes the operating points once for each of its variables, all together. Those of the first run
         # keep the flow symmetric, so that one side of the airplane is enough.
         variables_of_runs = [("alpha", "q"), ("beta", "p", "r")]
-        if type(self).run is not AeroBuildup.run:
-            # The `run()` of a subclass may not expect more operating points than the user gave.
+        if type(self).run is not AeroBuildup.run or (
+            not np.is_casadi_type(run_base["CL"]) and np.length(run_base["CL"]) > 1000
+        ):
+            # The `run()` of a subclass may not expect more operating points than the user gave. And for many points with
+            # numbers, one run for all variables is not faster, but needs more memory.
             variables_of_runs = [(d,) for d in do_analysis]
 
         runs_incremented = {}
@@ -936,11 +999,16 @@ class AeroBuildup(ExplicitAnalysis):
 
         ##### Set up the cases
         deflections = [
-            surf.deflection for surfs in strips.control_surfaces for surf in surfs
+            value
+            for surfs in strips.control_surfaces
+            for surf in surfs
+            for value in (surf.deflection, surf.hinge_point)
         ]
+        n_deflections = max((np.length(x) for x in deflections), default=1)
         xyz_ref = [self.xyz_ref[i] for i in range(3)]
         inputs = [density, op_point.mach(), *velocity_g, *rotation_g, *xyz_ref]
-        n_points = max(np.length(x) for x in [*inputs, *deflections])
+        _as_vectors(*inputs, *deflections)  # Checks that these are not grids
+        n_points = max(n_deflections, *(np.length(x) for x in inputs))
         is_scalar = not any(
             np.is_casadi_type(x) or np.ndim(x) > 0 for x in [*inputs, *deflections]
         )
@@ -990,28 +1058,32 @@ class AeroBuildup(ExplicitAnalysis):
 
         ##### Compute the zero-lift angle of attack, by extrapolation from alpha = 0 with the lift slope of thin-airfoil
         # theory. This is done once for each group of strips with the same airfoil and flaps.
-        CL_at_zero = np.zeros(n_points)  # For strips without camber
+        Re = op_point.reynolds(1)
+        # One point is enough if the Reynolds number and the deflections are the same at all points.
+        n_zero_lift = n_points if np.length(Re) > 1 or n_deflections > 1 else 1
+        CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
         n_groups = len(strips.zero_lift_strips)
         if n_groups > 0:
-            group = np.repeat(np.arange(n_groups), n_points)
-            Re = op_point.reynolds(1)
+            group = np.repeat(np.arange(n_groups), n_zero_lift)
             if np.length(Re) > 1:
-                Re = Re[np.tile(np.arange(n_points), n_groups)]
-            airfoil_aero = strips.airfoils.take(
-                strips.zero_lift_strips[group]
-            ).get_aero_from_neuralfoil(
+                Re = Re[np.tile(np.arange(n_zero_lift), n_groups)]
+            airfoil_aero = _analyze_airfoils(
+                strips.airfoils,
+                indices=strips.zero_lift_strips[group],
                 alpha=np.zeros(len(group)),
                 # An index array turns a CasADi array of length 1 into a row, so this turns it back.
                 Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
+                mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],
-                    n_points,
+                    n_zero_lift,
                 ),
                 model_size=self.model_size,
             )
             CL_at_zero = np.concatenate([airfoil_aero["CL"], CL_at_zero])
         alpha_zero_lift = -np.degrees(CL_at_zero / (2 * np.pi))[
-            strips.zero_lift_group[strip_of_case] * n_points + point_of_case
+            strips.zero_lift_group[strip_of_case] * n_zero_lift
+            + point_of_case % n_zero_lift
         ]
 
         ##### Compute the velocity that each strip sees, without the influence of the wings.
@@ -1124,25 +1196,18 @@ class AeroBuildup(ExplicitAnalysis):
             analysis_of_case = np.where(
                 analyze, analysis_of_case, analysis_of_case[mirrored_cases]
             )
-            airfoil_aero = strips.airfoils.take(
-                strip_of_case[cases]
-            ).get_aero_from_neuralfoil(
+            airfoil_aero = _analyze_airfoils(
+                strips.airfoils,
+                indices=strip_of_case[cases],
                 alpha=alpha[cases],
                 Re=Re[cases],
-                mach=mach_normal[cases] if self.include_wave_drag else 0.0,
-                control_surfaces=[
-                    ControlSurface(
-                        deflection=surf.deflection[cases],
-                        hinge_point=surf.hinge_point[cases],
-                        trailing_edge=surf.trailing_edge,
-                    )
-                    for surf in control_surfaces
-                ],
+                mach=mach_normal[cases] * self.include_wave_drag,
+                control_surfaces=_take_control_surfaces(control_surfaces, cases),
                 model_size=self.model_size,
             )
             airfoil_aero = {
-                key: np.concatenate([airfoil_aero[key], np.zeros(1)])[analysis_of_case]
-                for key in ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
+                key: np.concatenate([values, np.zeros(1)])[analysis_of_case]
+                for key, values in airfoil_aero.items()
             }
             airfoil_aero["CL"] = (
                 airfoil_aero["CL"] * CL_max_factor * sideslip_lift_factor

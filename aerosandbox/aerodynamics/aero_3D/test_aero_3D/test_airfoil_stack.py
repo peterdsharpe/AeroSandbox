@@ -90,10 +90,6 @@ def test_unsupported_airfoil():
         _AirfoilStack([airfoil])
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
-
-
 def test_leading_edge_control_surfaces():
     """These used to act as trailing-edge ones in the lifting-line methods."""
     airfoil = asb.Airfoil("naca2412")
@@ -113,3 +109,7 @@ def test_leading_edge_control_surfaces():
         )
         for key in ("CL", "CD", "CM"):
             assert together[key][i] == pytest.approx(alone[key], rel=1e-6, abs=1e-9)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])

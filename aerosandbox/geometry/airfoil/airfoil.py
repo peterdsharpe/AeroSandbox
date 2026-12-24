@@ -319,6 +319,7 @@ class Airfoil(Polygon):
 
         This is fast if it was done before for the same coordinates. Do not change the result.
         """
+        self.x()  # Raises an error if there are no coordinates
         return _normalize_and_fit(np.asarray(self.coordinates, dtype=float).tobytes())
 
     def generate_polars(
