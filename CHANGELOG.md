@@ -34,6 +34,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
+
+-----
+
+# Latest (master / release), and previous versions
+
+## 4.3.0
+
 This version covers more of an aircraft design: trim, missions, propellers and engines, flexible wings, flaps and slats, and masses from the geometry. It also corrects many existing models, most of all `AeroBuildup`, control surfaces, and the vortex-lattice and lifting-line methods. Most scripts for 4.2.12 run unchanged, but **many results change**. The largest changes are in `AeroBuildup`: airplanes with a tail have a smaller static margin, and induced drag is about 16% lower.
 
 To finish a project with the old numbers, stay on the old version: `pip install aerosandbox==4.2.12`.
@@ -360,12 +368,6 @@ With NumPy types, too:
 - AeroSandbox needs NeuralFoil 0.4 or newer, and Python 3.11 or newer, as before.
 - Older versions of the other packages work, too, such as NumPy 2.0, SciPy 1.15, pandas 2.2.2 and Matplotlib 3.8.4.
 - With CasADi 3.8, most analyses failed if you gave them a number in CasADi's own format (`cas.DM`), such as the output of a `cas.Function`. AeroSandbox's objects now store it as a float or a NumPy array.
-
-<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
-
------
-
-# Latest (master / release), and previous versions
 
 ## 4.2.12
 
