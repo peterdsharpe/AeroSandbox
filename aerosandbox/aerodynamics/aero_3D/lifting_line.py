@@ -24,6 +24,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
+import casadi as cas
 import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -49,6 +50,17 @@ def wide(array):
     Reshape an array into a wide (1xN) row vector.
     """
     return np.reshape(array, (1, -1))
+
+
+def _stop_derivatives(x: cas.MX) -> cas.MX:
+    """
+    Return the same values, but with zero derivatives.
+
+    `cas.stop_diff(x, 1)` alone would do this too, but it evaluates everything that `x` depends on once
+    more.
+    """
+    symbol = cas.MX.sym("x", *x.shape)
+    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
 class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
@@ -839,8 +851,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         left_vertices_seen, right_vertices_seen = [
             _straighten_lifting_line(
                 vortex_vertices=vertices,
-                forward_directions=local_forward_direction,
-                cos_sweeps=cos_sweeps,
                 chord_vectors=chord_vectors,
                 vortex_centers=vortex_centers,
                 wing_indices=wing_indices,
@@ -888,34 +898,44 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         )  # From the Kutta-Joukowski theorem
 
         # Solve for the vortex strengths that give each section the lift coefficient of its airfoil
-        # at its own angle of attack, with Newton's method. A fixed number of steps keeps the results
-        # smooth, for optimization.
-        def get_vortex_strengths(CLs, CLas, alphas_induced):
-            """Solve the equations, linearized about the given lift coefficients and slopes."""
-            return np.linalg.solve(
-                np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix,
-                CLs - CLas * alphas_induced,
-            )
+        # at its own angle of attack, with Newton's method.
+        def get_residuals(vortex_strengths):
+            """Compute by how much the lift coefficients differ, and the slopes of the airfoils' ones."""
+            alphas = alpha_geometrics + alpha_influence_matrix @ vortex_strengths
+            CLs = get_section_aerodynamics(alphas)["CL"]
+            CLas = (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
+            return CL_per_vortex_strength * vortex_strengths - CLs, CLas
+
+        def get_jacobian(CLas):
+            return np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
-        vortex_strengths = get_vortex_strengths(
-            CLs=get_section_aerodynamics(alpha_geometrics)["CL"],
-            CLas=thin_airfoil_CLas,
-            alphas_induced=np.zeros(self.n_panels),
+        vortex_strengths = np.linalg.solve(
+            get_jacobian(thin_airfoil_CLas),
+            get_section_aerodynamics(alpha_geometrics)["CL"],
         )
-        # In attached flow, a few steps are enough. Past stall, where the slope is zero or negative, a
-        # minimum slope damps the steps. Without it, the vortex strengths would oscillate wildly,
-        # most of all on narrow strips. This does not change the equations that are solved.
-        for _ in range(12):
-            alphas_induced = alpha_influence_matrix @ vortex_strengths
-            alphas = alpha_geometrics + alphas_induced
-            CLs = get_section_aerodynamics(alphas)["CL"]
-            CLas = (get_section_aerodynamics(alphas + 0.1)["CL"] - CLs) / 0.1
-            vortex_strengths = get_vortex_strengths(
-                CLs=CLs,
-                CLas=np.maximum(CLas, thin_airfoil_CLas / 4),
-                alphas_induced=alphas_induced,
+        is_symbolic = np.is_casadi_type(vortex_strengths)
+        for _ in range(12 if is_symbolic else 50):
+            residuals, CLas = get_residuals(vortex_strengths)
+            if not is_symbolic and np.max(np.abs(residuals)) < 1e-10:
+                break
+            # Past stall, the slope is zero or negative. A small positive one keeps the steps short.
+            vortex_strengths = vortex_strengths - np.linalg.solve(
+                get_jacobian(np.maximum(CLas, thin_airfoil_CLas / 10)), residuals
             )
+
+        if isinstance(vortex_strengths, cas.MX):
+            # Don't differentiate through these steps, which would be slow, but take the derivatives from
+            # the equations that they solve. For this, add Newton steps whose value is zero, but not
+            # their derivatives: one for right first derivatives, and another for the second ones.
+            vortex_strengths = _stop_derivatives(vortex_strengths)
+            _, CLas = get_residuals(vortex_strengths)
+            jacobian = _stop_derivatives(get_jacobian(CLas))
+            for _ in range(2):
+                residuals, _ = get_residuals(vortex_strengths)
+                vortex_strengths = vortex_strengths - np.linalg.solve(
+                    jacobian, residuals - _stop_derivatives(residuals)
+                )
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects

@@ -409,8 +409,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         left_vertices_seen, right_vertices_seen = [
             _straighten_lifting_line(
                 vortex_vertices=vertices,
-                forward_directions=local_forward_direction,
-                cos_sweeps=cos_sweeps,
                 chord_vectors=chord_vectors,
                 vortex_centers=vortex_centers,
                 wing_indices=wing_indices,

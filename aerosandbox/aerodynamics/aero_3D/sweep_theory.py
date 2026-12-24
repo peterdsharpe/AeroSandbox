@@ -11,22 +11,20 @@ def _wide(array):
     return np.reshape(array, (1, -1))
 
 
-def _get_offsets_and_squared_distances(
+def _get_offsets(
     points: np.ndarray, vortex_centers: np.ndarray, chord_directions: np.ndarray
-) -> tuple[list[np.ndarray], np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """
     Find where M points (columns) lie, seen from the centers of N bound vortices (rows).
 
-    Returns the x, y and z components of the offsets [m], and the squares of the distances
-    perpendicular to the chord at the vortex center [m^2]. All are NxM.
+    Returns the offsets along the chord at the vortex center [m], and the squares of the distances
+    perpendicular to this chord [m^2]. Both are NxM.
     """
     offsets = [
         np.add(_wide(points[:, i]), -_tall(vortex_centers[:, i])) for i in range(3)
     ]
-    offsets_along_chord = sum(
-        offsets[i] * _tall(chord_directions[:, i]) for i in range(3)
-    )
-    return offsets, sum(offset**2 for offset in offsets) - offsets_along_chord**2
+    along_chord = sum(offsets[i] * _tall(chord_directions[:, i]) for i in range(3))
+    return along_chord, sum(offset**2 for offset in offsets) - along_chord**2
 
 
 def _compute_forward_directions(
@@ -78,7 +76,7 @@ def _compute_forward_directions(
     leg_y = np.sum(vortex_bound_leg * span_directions, axis=1)
 
     ### Find the distances between all strips (rows: where it is felt, columns: where it is swept)
-    _, squared_distances = _get_offsets_and_squared_distances(
+    _, squared_distances = _get_offsets(
         vortex_centers, vortex_centers, chord_directions
     )
 
@@ -101,8 +99,6 @@ def _compute_forward_directions(
 
 def _straighten_lifting_line(
     vortex_vertices: np.ndarray,
-    forward_directions: np.ndarray,
-    cos_sweeps: np.ndarray,
     chord_vectors: np.ndarray,
     vortex_centers: np.ndarray,
     wing_indices: np.ndarray,
@@ -110,24 +106,28 @@ def _straighten_lifting_line(
     """
     Compute the shape of the lifting line, as each strip of a wing sees it.
 
-    The velocity that a bent vortex line induces on itself is infinite. On a mesh, it grows as the
-    strips near the bend get narrower, so that the lift of a swept wing would not converge. But a
-    real wing spreads its vorticity over the chord. So near each strip, within about half of its
-    chord, the lifting line is made straight here, along the direction that the strip feels (see
-    `_compute_forward_directions()`). For this, its vertices are shifted along the chord. A straight
+    The velocity that a vortex line induces on itself is infinite where it bends, and where its
+    circulation changes and it is not at right angles to its trailing vortices. On a mesh, it grows
+    with the logarithm of the number of strips. So near each strip, the lifting line is made straight
+    here, at right angles to the chord. For this, its vertices are shifted along the chord. An unswept
     lifting line does not change.
 
     J. Reid and D. Hunsaker, "General Approach to Lifting-Line Theory, Applied to Wings with Sweep",
-    Journal of Aircraft, 2021, also remove the curvature of the lifting line at each control point,
-    but in addition they make the trailing vortices leave it at right angles, which is not done here.
-    So some dependence on the mesh remains where the lift changes along a swept span.
+    Journal of Aircraft, 2021, solve this problem in a similar way: they remove the curvature of the
+    lifting line at each control point, and make the trailing vortices leave it at right angles.
+
+    The width of the straight part follows from thin-airfoil theory, for small sweep angles. In a
+    real wing, the vorticity is spread over the chord as on a flat plate, and a section weighs its
+    downwash as in reverse flow (M. Munk, "The Reversal Theorem of Linearized Supersonic Airfoil
+    Theory", Journal of Applied Physics, 1950). The mean logarithm of the distance between the two
+    then replaces the infinite velocity of a line by that of a line which is cut off at exp(1.5) / 8 =
+    0.56 chords. The Gaussian weights here cut it off at the same distance if their total width is
+    exp(1.5 + Euler's constant / 2) * sqrt(pi) / 8 = 1.325 chords.
 
     Parameters
     ----------
     vortex_vertices : np.ndarray
         The ends of the N bound vortices on one side, in geometry axes [m]. Nx3.
-    forward_directions, cos_sweeps : np.ndarray
-        The results of `_compute_forward_directions()`.
     chord_vectors, vortex_centers, wing_indices : np.ndarray
         As in `_compute_forward_directions()`.
 
@@ -139,20 +139,17 @@ def _straighten_lifting_line(
     """
     chords = np.linalg.norm(chord_vectors, axis=1)
     chord_directions = chord_vectors / _tall(chords)
-    offsets, squared_distances = _get_offsets_and_squared_distances(
+    along_chord, squared_distances = _get_offsets(
         vortex_vertices, vortex_centers, chord_directions
     )
     weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
-        -np.pi * squared_distances / _tall(chords**2 / 4)
-    )
-    # The distances along the chord to the straight line
-    shifts = (
-        weights
-        * sum(offsets[i] * _tall(forward_directions[:, i]) for i in range(3))
-        / _tall(cos_sweeps)
+        -np.pi * squared_distances / _tall((1.325 * chords) ** 2)
     )
     return [
-        np.add(_wide(vortex_vertices[:, i]), shifts * _tall(chord_directions[:, i]))
+        np.add(
+            _wide(vortex_vertices[:, i]),
+            -weights * along_chord * _tall(chord_directions[:, i]),
+        )
         for i in range(3)
     ]
 
