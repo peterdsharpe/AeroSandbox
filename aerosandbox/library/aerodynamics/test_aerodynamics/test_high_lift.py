@@ -94,7 +94,7 @@ def test_Cl_max_of_airfoils_at_high_Reynolds_number(get_airfoil):
         "naca662215": 1.50,
     }
     errors = [
-        Cl_max_airfoil(get_airfoil(name), Re=9e6) / Cl_max - 1
+        Cl_max_airfoil(get_airfoil(name), Re=9e6, method="datcom") / Cl_max - 1
         for name, Cl_max in measured.items()
     ]
     assert rms(errors) < 0.055
@@ -117,7 +117,8 @@ def test_Cl_max_at_lower_Reynolds_numbers(get_airfoil):
     }
     errors = onp.array(
         [
-            Cl_max_airfoil(get_airfoil(name), Re) / onp.array(Cl_max) - 1
+            Cl_max_airfoil(get_airfoil(name), Re, method="datcom") / onp.array(Cl_max)
+            - 1
             for name, Cl_max in measured.items()
         ]
     )
@@ -125,9 +126,24 @@ def test_Cl_max_at_lower_Reynolds_numbers(get_airfoil):
     assert abs(onp.mean(errors)) < 0.03
 
 
+def test_Cl_max_of_a_modern_airfoil(get_airfoil):
+    """
+    The NASA LS(1)-0417, or GA(W)-1, has a maximum lift coefficient of 2.0 at a Reynolds number of
+    6e6: McGhee & Beasley, "Low-Speed Aerodynamic Characteristics of a 17-Percent-Thick Airfoil
+    Section Designed for General Aviation Applications", NASA TN D-7428, 1973, page 1. The charts for
+    NACA airfoils do not hold for it.
+    """
+    airfoil = get_airfoil("ls417")
+    assert Cl_max_airfoil(airfoil, Re=6e6) == pytest.approx(2.0, rel=0.08)
+    assert Cl_max_airfoil(airfoil, Re=6e6, method="datcom") < 1.6
+
+
 def test_Cl_max_falls_with_mach_number(get_airfoil):
     Cl_max = Cl_max_airfoil(
-        get_airfoil("naca2412"), Re=9e6, mach=onp.array([0, 0.2, 0.5, 0.7])
+        get_airfoil("naca2412"),
+        Re=9e6,
+        mach=onp.array([0, 0.2, 0.5, 0.7]),
+        method="datcom",
     )
     assert Cl_max[1] == pytest.approx(Cl_max[0])
     assert Cl_max[0] > Cl_max[2] > Cl_max[3] > 0.5
@@ -326,7 +342,9 @@ def test_clean_wings_against_measurements(
             ]
         ],
     )
-    result = high_lift_wing(wing, make_op_point(50, chord * 0.3048, Re))
+    result = high_lift_wing(
+        wing, make_op_point(50, chord * 0.3048, Re), Cl_max_method="datcom"
+    )
     assert -0.12 < result["CL_max"] / CL_max - 1 < 0.02
     assert 0.1 < result["y_stall"] / (span / 2) < 0.65
 
@@ -347,7 +365,9 @@ def test_swept_wing_stalls_at_the_tip():
             for y, chord in [(0, 1.379), (4.01, 0.45 * 1.379)]
         ],
     )
-    result = high_lift_wing(wing, make_op_point(60, 1.05, Re=4e6))
+    result = high_lift_wing(
+        wing, make_op_point(60, 1.05, Re=4e6), Cl_max_method="datcom"
+    )
     assert 0.7 < result["CL_max"] < 1.01
     assert result["y_stall"] / 4.01 > 0.7
 
@@ -366,8 +386,8 @@ def test_airplanes_against_measurements(get_airfoil):
 
     The last two are from flight: Rudolph, "High-Lift Systems on Commercial Subsonic Airliners", NASA
     CR-4746, 1996, Fig. 2.29, with a maximum lift of 1.54 times that on approach (page 41). The angles
-    and sizes of flaps and slats are from pages 68 and 76. Their airfoils are not public; those here
-    have about the same thickness.
+    and sizes of flaps and slats are from pages 68 and 76. Their airfoils are not public; those here are
+    supercritical ones of about the same thickness.
 
     Flap spans and chords are from the drawings.
     """
@@ -383,6 +403,7 @@ def test_airplanes_against_measurements(get_airfoil):
         twist=-3.0,
         sweep=0.0,
         slat=None,  # The same, and the deflection
+        method="datcom",
     ):
         root_chord = 2 * area / span / (1 + taper)
         stations = {**{eta: None for eta in flap[:2]}, **dict(airfoils)}
@@ -431,7 +452,9 @@ def test_airplanes_against_measurements(get_airfoil):
         if slat:
             devices["Slat"] = "slat"
         wing = asb.Wing(symmetric=True, xsecs=xsecs)
-        return high_lift_wing(wing, op_point, devices, extensions)["CL_max"]
+        return high_lift_wing(
+            wing, op_point, devices, extensions, Cl_max_method=method
+        )["CL_max"]
 
     tunnel = asb.OperatingPoint(velocity=28)
     approach = asb.OperatingPoint(velocity=65)
@@ -457,13 +480,13 @@ def test_airplanes_against_measurements(get_airfoil):
         "flap": (0.109, 0.636, 0.30, "slotted", 0.05),
     }  # fmt: skip
     bae_146 = {
-        "span": 26.34, "area": 77.3, "taper": 0.36, "sweep": 15, "op_point": approach,
-        "airfoils": [(0, "naca642415"), (1, "naca642415")],
+        "span": 26.34, "area": 77.3, "taper": 0.36, "sweep": 15, "op_point": approach, "method": "neuralfoil",
+        "airfoils": [(0, "sc20714"), (1, "sc20412")],
         "flap": (0.136, 0.79, 0.33, "fowler", 0.32),
     }  # fmt: skip
     airbus_a320 = {
-        "span": 34.1, "area": 122.4, "taper": 0.24, "sweep": 25, "op_point": approach,
-        "airfoils": [(0, "naca642415"), (1, "naca642415")],
+        "span": 34.1, "area": 122.4, "taper": 0.24, "sweep": 25, "op_point": approach, "method": "neuralfoil",
+        "airfoils": [(0, "sc20714"), (1, "sc20412")],
         "flap": (0.11, 0.78, 0.25, "fowler", 0.15),
         "slat": (0.11, 1.0, 0.17, 27),
     }  # fmt: skip
@@ -490,9 +513,19 @@ def test_airplanes_against_measurements(get_airfoil):
         ]
     )
 
-    assert rms(errors) < 0.14
+    assert rms(errors) < 0.13
     assert abs(onp.mean(errors)) < 0.05
     assert onp.max(onp.abs(errors)) < 0.25
+
+
+def test_methods_for_the_maximum_lift_of_a_wing():
+    """For a thick NACA airfoil, NeuralFoil gives more lift, and only the clean wing changes."""
+    op_point = asb.OperatingPoint(velocity=40)
+    options = {"wing": make_wing(30), "op_point": op_point}
+    neuralfoil = high_lift_wing(**options)
+    datcom = high_lift_wing(**options, Cl_max_method="datcom")
+    assert 1.05 < neuralfoil["CL_max_clean"] / datcom["CL_max_clean"] < 1.35
+    assert neuralfoil["delta_CL_max"] == pytest.approx(datcom["delta_CL_max"])
 
 
 def test_wing_with_devices():
@@ -620,6 +653,7 @@ def test_gradients_of_a_wing():
             make_wing(deflection, slat_deflection, tip_chord),
             asb.OperatingPoint(velocity=velocity),
             devices={"Flap": "slotted", "Slat": "slat"},
+            Cl_max_method="datcom",
         )
         return result["CL_max"] + result["delta_CL_0"] + result["delta_CM"]
 
@@ -652,6 +686,8 @@ def test_errors(get_airfoil):
         high_lift_wing(make_wing(), op_point, devices={"flap": "slotted"})
     with pytest.raises(ValueError, match="does not fit"):
         high_lift_wing(make_wing(), op_point, devices={"Flap": "slat"})
+    with pytest.raises(ValueError, match="method for the maximum lift"):
+        high_lift_wing(make_wing(), op_point, Cl_max_method="xfoil")
 
 
 if __name__ == "__main__":

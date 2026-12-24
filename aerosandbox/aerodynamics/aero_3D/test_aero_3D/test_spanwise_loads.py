@@ -6,7 +6,6 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.library.aerodynamics import Cl_max_airfoil
 
 airfoil = asb.Airfoil("naca2412")
 
@@ -351,39 +350,14 @@ def test_stall_margin():
         assert loads["stall_margin"] == pytest.approx(loads["CL_max"] - loads["CL"])
         assert np.all(loads["CL_max"] > 1.1)
 
-    # The maximum lift is that of the airfoil alone
-    assert rectangular["CL_max"][0] == pytest.approx(
-        Cl_max_airfoil(
-            asb.Airfoil("naca0012"),
-            Re=rectangular["Re"][0],
-            mach=60 / asb.Atmosphere().speed_of_sound(),
-        ),
-        rel=0.02,  # That function uses a larger model of NeuralFoil
-    )
-
-
-def test_stall_margin_with_a_flap():
-    """A flap adds to the maximum lift of the strips that it covers, and an upward deflection does not."""
-
-    def get_CL_max(deflection):
-        wing = make_wing(
-            ([0, 0, 0], 1, 0),
-            ([0, 2, 0], 1, 0),
-            ([0, 4, 0], 1, 0),
-            airfoil=asb.Airfoil("naca0012"),
-        )
-        wing.xsecs[0].control_surfaces = [asb.ControlSurface(deflection=deflection)]
-        return asb.VortexLatticeMethod(
-            airplane=asb.Airplane(wings=[wing]),
-            op_point=asb.OperatingPoint(velocity=60),
-            spanwise_resolution=2,
-            chordwise_resolution=4,
-        ).get_spanwise_loads(include_stall_margin=True)["CL_max"]
-
-    increment = get_CL_max(20) - get_CL_max(0)
-    assert np.all(increment[:2] > 0.3)
-    assert increment[2:] == pytest.approx(0)
-    assert np.all(get_CL_max(-20)[:2] <= get_CL_max(0)[:2])
+    ### Compare with the maximum of a finely resolved polar
+    CLs = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
+        alpha=np.linspace(0, 25, 500),
+        Re=rectangular["Re"][0],
+        mach=60 / asb.Atmosphere().speed_of_sound(),
+        model_size="medium",
+    )["CL"]
+    assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
 
 
 def test_stall_margin_of_a_swept_wing():

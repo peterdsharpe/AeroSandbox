@@ -324,6 +324,13 @@ def _check_device(device: str) -> None:
         )
 
 
+def _check_Cl_max_method(method: str) -> None:
+    if method not in ("neuralfoil", "datcom"):
+        raise ValueError(
+            f'The method for the maximum lift must be "neuralfoil" or "datcom", but it is {method!r}.'
+        )
+
+
 def _nose_and_tail(airfoil: "Airfoil") -> dict[str, Vectorizable]:
     """Get the dimensions of an airfoil that the charts use, as fractions of its chord, except angles."""
     from aerosandbox.geometry import KulfanAirfoil
@@ -390,18 +397,10 @@ def Cl_max_airfoil(
     airfoil: "Airfoil",
     Re: Vectorizable,
     mach: Vectorizable = 0.0,
+    method: Literal["neuralfoil", "datcom"] = "neuralfoil",
 ) -> Vectorizable:
     """
     Compute the maximum lift coefficient of an airfoil without flaps.
-
-    At Reynolds numbers above 3e6, this is much closer to measurements than the maximum of the
-    lift from `Airfoil.get_aero_from_neuralfoil()`, or from XFoil: for 55 NACA airfoils at a Reynolds
-    number of 9e6, the RMS error is 4.5% here, and 20% there.
-
-    It uses the charts of the USAF Datcom, Section 4.1.1.4 (Finck, 1978), which are based on tests of
-    smooth NACA airfoils at Reynolds numbers of 3e6 to 25e6. NeuralFoil adds the loss of lift at lower
-    Reynolds numbers and at high Mach numbers. The charts end at a camber of 6% of the chord, so the
-    result is too low for airfoils with more.
 
     Parameters
     ----------
@@ -411,6 +410,15 @@ def Cl_max_airfoil(
         Reynolds number, based on the chord [-].
     mach : Vectorizable
         Mach number [-].
+    method : str
+        - "neuralfoil": the maximum of the lift from NeuralFoil. Use this for modern airfoils, such as
+          those by NASA, Selig, Eppler or Wortmann, and for Reynolds numbers below about 5e5. For the
+          older NACA airfoils it is too high, as XFoil is: for 55 of them at a Reynolds number of 9e6,
+          the RMS error is 20%.
+        - "datcom": charts for NACA 4-digit, 5-digit and 6-series airfoils, based on tests of them at
+          Reynolds numbers of 3e6 to 25e6 (USAF Datcom, Section 4.1.1.4; Finck, 1978). For the same
+          airfoils, the RMS error is 4.5%. NeuralFoil adds the loss of lift at lower Reynolds numbers
+          and at high Mach numbers. Do not use this for modern airfoils: it is up to 30% too low.
 
     Returns
     -------
@@ -419,8 +427,10 @@ def Cl_max_airfoil(
 
     Examples
     --------
-    >>> Cl_max_airfoil(asb.Airfoil("naca2412"), Re=9e6)  # NACA Report 824 has 1.68
+    >>> Cl_max_airfoil(asb.Airfoil("sd7037"), Re=2e5)
+    >>> Cl_max_airfoil(asb.Airfoil("naca2412"), Re=9e6, method="datcom")  # Measured: 1.68
     """
+    _check_Cl_max_method(method)
     n = max(np.length(Re), np.length(mach))
     alphas = np.arange(26)
 
@@ -434,11 +444,11 @@ def Cl_max_airfoil(
         )["CL"]
         return np.max(np.reshape(CLs, (n, 26)), axis=1)
 
-    Re_charts = np.maximum(Re, 3e6)
-    ratio = get_Cl_max_from_neuralfoil(Re, mach) / get_Cl_max_from_neuralfoil(
-        Re_charts, 0
-    )
-    Cl_max = _Cl_max_from_charts(airfoil, Re_charts) * np.minimum(ratio, 1)
+    Cl_max = get_Cl_max_from_neuralfoil(Re, mach)
+    if method == "datcom":
+        Re_charts = np.maximum(Re, 3e6)
+        ratio = Cl_max / get_Cl_max_from_neuralfoil(Re_charts, 0)
+        Cl_max = _Cl_max_from_charts(airfoil, Re_charts) * np.minimum(ratio, 1)
     return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
 
 
@@ -648,6 +658,7 @@ def high_lift_wing(
     op_point: "OperatingPoint",
     devices: dict[str, HighLiftDevice] | None = None,
     chord_extensions: dict[str, Vectorizable] | None = None,
+    Cl_max_method: Literal["neuralfoil", "datcom"] = "neuralfoil",
 ) -> dict[str, Vectorizable]:
     """
     Compute the maximum lift of a wing, with its flaps and slats as they are deflected now, and what
@@ -656,14 +667,16 @@ def high_lift_wing(
     Without flaps, the wing reaches its maximum lift at the angle of attack where the first of its
     sections does (the critical-section method). The lift of each section is from
     `VortexLatticeMethod`, and its maximum is from `Cl_max_airfoil()`, times the cosine of the sweep.
-    For the seven wings of NACA TN 1270, this is 3 to 10% below the measurements, because a wing can
+    For the seven wings of NACA TN 1270, with `Cl_max_method="datcom"`, this is 3 to 10% below the
+    measurements, because a wing can
     still gain some lift after its first section has stalled. It can gain much more if it is strongly
     swept: then, this is where the wing tip begins to stall.
 
     The effects of flaps and slats are added to this, by the USAF Datcom (Finck, 1978), Sections
     6.1.4.1 and 6.1.4.3, from those on the airfoils (see `high_lift_airfoil()`). For four light
     airplanes and two airliners, with flaps up and down, the maximum lift is within 22% of the
-    measurements (RMS: 13%).
+    measurements (RMS: 12%), with "datcom" for the NACA airfoils of the light airplanes and
+    "neuralfoil" for the airliners.
 
     Fuselage, nacelles, propeller slipstream and the balancing load of the tail are not included. The
     increments of flaps and slats are added up, as if they did not affect each other.
@@ -683,6 +696,9 @@ def high_lift_wing(
     chord_extensions : dict[str, Vectorizable] | None
         How much each one makes the chord longer, as a fraction of the wing's chord, by name. The
         default is 0. For example, `{"Flap": 0.2}`.
+    Cl_max_method : str
+        Where the maximum lift of the airfoils without flaps comes from: "neuralfoil" or "datcom". Use
+        "datcom" for NACA airfoils at Reynolds numbers above about 5e5. See `Cl_max_airfoil()`.
 
     Returns
     -------
@@ -724,6 +740,7 @@ def high_lift_wing(
         )
     for device in devices.values():
         _check_device(device)
+    _check_Cl_max_method(Cl_max_method)
 
     area = wing.area()
     chord = wing.mean_aerodynamic_chord()
@@ -747,8 +764,11 @@ def high_lift_wing(
         chordwise_resolution=4,
     )
     CLs = vlm.run()["CL"]
-    loads = vlm.get_spanwise_loads(include_stall_margin=True)
-    margins = loads["stall_margin"]
+    loads = vlm.get_spanwise_loads()
+    margins = (
+        vlm._compute_CL_max(range(*vlm._strips[0, "right"]), Cl_max_method)
+        - loads["CL"]
+    )
     stall_alphas = alphas[0] + (alphas[1] - alphas[0]) * margins[:, 0] / (
         margins[:, 0] - margins[:, 1]
     )
