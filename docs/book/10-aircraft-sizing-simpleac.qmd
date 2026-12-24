@@ -330,13 +330,13 @@ Is it the *global* optimum? Neither solver can certify that. A geometric program
 sols = opti.solve_multistart(n_starts=20)
 ```
 
-Every solve that converges ends at the same airplane. That is good evidence, although not a proof.
+Every solve that converges ends at the same airplane, but these guesses are all within a factor of 1.7 of ours. With `spread=2` (up to a factor of 7), a few solves stop at a second point, which burns almost a fifth more fuel and has practically no fuselage tank. It is not a real optimum: a slightly larger tank would save fuel. But the solver sees the *logarithm* of the volume, and near zero volume, the slope with respect to it vanishes. This is a price of `log_transform=True`, and a reason to start such variables from sensible values. So we have good evidence that our airplane is the best one, although not a proof.
 
 It's worth being precise about what each approach buys you, since "GP vs. NLP" is a recurring design decision in this field:
 
 * **Speed:** comparable, and both are effectively instant at this scale (milliseconds). The AD approach also solved a *smaller* problem here, since intermediate quantities didn't need to be decision variables.
 * **Guarantees:** GP certifies global optimality — *of a GP-compatible model*. If your true physics isn't GP-compatible (transonic drag rise, stall, tabulated engine decks, ...), you must either approximate it with GP-compatible surrogates — at which point the certificate applies to the approximation, not your problem — or abandon the guarantee via signomial programming, as SimPleAC does for a single constraint. The AD approach never had the certificate, but it also never restricted what you're allowed to write: any differentiable model, including everything in the rest of this book, is fair game.
-* **Robustness:** A pure GP needs no initial guess; the AD approach converges reliably given order-of-magnitude guesses (ours were off by up to 2× and it did not matter), but can fail if guesses are wildly wrong. Engineering intuition is usually more than sufficient.
+* **Robustness:** A pure GP needs no initial guess; the AD approach converges reliably given order-of-magnitude guesses (two of ours were off by about 3×, and one by 16×, and it did not matter), but can fail if guesses are wildly wrong. Engineering intuition is usually more than sufficient.
 
 In short: when a problem *is* GP-compatible, both methods find the same answer at the same speed; when it isn't, only one of them can express it. For a fuller treatment of solver behavior and failure modes, see [Solvers and Solutions](03-solvers-and-solutions.qmd).
 
@@ -382,7 +382,7 @@ sens = {  # d(ln J*) / d(ln p) for each parameter p
 }
 ```
 
-To read them all at once, print the report. It finds the parameters' names in your code, sorts them by importance, and adds what each tight constraint costs:
+To read them all at once, print the report. It finds the parameters' names in your code, sorts them by importance, and adds what each tight constraint costs. (The last column says where each one is declared. In a notebook, that is the temporary name of a cell, and the line in it.)
 
 ```{python}
 print(sol.sensitivity_report())
