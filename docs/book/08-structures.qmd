@@ -5,7 +5,7 @@ execute:
 
 # Structures {#sec-structures}
 
-This chapter shows how to size aircraft structure from physics, inside the same optimization problem as everything else. You'll learn to solve Euler–Bernoulli beam bending directly with `asb.Opti`, to size a minimum-mass composite wing spar with `TubeSparBendingStructure`, to guard a design against buckling with the checks in `aerosandbox.structures.buckling`, and finally to distill a physics model into a reusable scaling law — the same process that produced the structural mass models in `aerosandbox.library`. This matters because structural weight is the counterweight to nearly every aerodynamic desire: span, aspect ratio, and load factor are all cheap until the structure has to pay for them. The fidelity of your structural model largely determines *where* the optimizer pushes your design (see @sec-wing-design-pushback for what happens when it pushes back too weakly).
+This chapter shows how to size aircraft structure from physics, inside the same optimization problem as everything else. You'll learn to solve Euler–Bernoulli beam bending directly with `asb.Opti`, to size a minimum-mass composite wing spar with `TubeSparBendingStructure`, to guard a design against buckling with the checks in `aerosandbox.structures.buckling`, to compose spars from real sections and laminates, and finally to distill a physics model into a reusable scaling law — the same process that produced the structural mass models in `aerosandbox.library`. This matters because structural weight is the counterweight to nearly every aerodynamic desire: span, aspect ratio, and load factor are all cheap until the structure has to pay for them. The fidelity of your structural model largely determines *where* the optimizer pushes your design (see @sec-wing-design-pushback for what happens when it pushes back too weakly).
 
 ## Why physics-based structures? {#sec-structures-why}
 
@@ -34,7 +34,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 
 L = 10.0   # Beam length [m]
-E = 228e9  # Elastic modulus [Pa] (unidirectional carbon fiber, typical)
+E = 228e9  # Elastic modulus [Pa] (carbon fibers alone, without the resin)
 I = 1e-6   # Area moment of inertia of the cross-section [m^4]
 q = 100.0  # Uniform distributed load, pointing up [N/m]
 
@@ -106,7 +106,7 @@ Here is the motivating case for the rest of the chapter, borrowed from human-pow
 
 `TubeSparBendingStructure` (in `aerosandbox.structures`) builds exactly this problem. It is an `ImplicitAnalysis`: you hand it your `Opti` instance, and it adds its own state variables (the deflection chain from @sec-structures-beam) and physics constraints to your problem. Geometry parameters can be numbers, functions of span, or `None` — where `None` means "make this a design variable at every station." For a thin-walled tube of mean diameter $d$ and wall thickness $t$, it uses $I = \frac{\pi}{8} d^3 t$, and it reports the extreme-fiber axial stress $\sigma(y) = E \, u''(y) \, d_\mathrm{outer}/2$ at every station.
 
-We size the structure at the *ultimate* load case: level-flight lift scaled by an ultimate load factor $n_\mathrm{ult} = 1.75$ (the Daedalus design value), distributed elliptically over the span. Two constraints bound the design from below: an allowable stress of 500 MPa (a conservative working value for unidirectional carbon, with knockdowns for joints and fatigue baked in), and a minimum manufacturable wall gauge of 0.2 mm.
+We size the structure at the *ultimate* load case: level-flight lift scaled by an ultimate load factor $n_\mathrm{ult} = 1.75$ (the Daedalus design value), distributed elliptically over the span. Two constraints bound the design from below: an allowable stress of 500 MPa (a working value for unidirectional carbon, well below what undamaged coupons carry), and a minimum manufacturable wall gauge of 0.2 mm.
 
 ```{python}
 import aerosandbox.tools.units as u  # Unit conversion constants (all to SI)
@@ -115,7 +115,7 @@ from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
 span = 34.0        # Total wingspan [m]
 mass_total = 104.0 # Gross mass the wing must lift [kg]
 n_ult = 1.75       # Ultimate load factor [-]
-E = 228e9          # Elastic modulus, unidirectional carbon [Pa]
+E = 228e9          # Elastic modulus of carbon fibers alone [Pa]: optimistic, see below
 rho = 1600.0       # Density of carbon laminate [kg/m^3]
 stress_allowable = 500e6  # Allowable axial stress [Pa]
 
@@ -128,7 +128,7 @@ def elliptical_lift_distribution(y):
     return (lift / span) * (4 / np.pi) * (1 - (y / half_span) ** 2) ** 0.5
 
 
-def make_spar_problem():
+def make_spar_problem(**kwargs):
     opti = asb.Opti()
     beam = TubeSparBendingStructure(
         opti=opti,
@@ -138,6 +138,7 @@ def make_spar_problem():
         points_per_point_load=50,
         bending_distributed_force_function=elliptical_lift_distribution,
         elastic_modulus_function=E,
+        **kwargs,
     )
     opti.subject_to([
         beam.stress_axial <= stress_allowable,
@@ -199,18 +200,18 @@ Read the middle two panels together and you can see the optimizer's logic. Over 
 ::: {.callout-note}
 ## Simplifications in this model
 
-This is a conceptual-sizing model, and it leaves things out deliberately: no relief from the wing's own weight (conservative), a single symmetric pull-up load case, no torsion or sweep effects, no joint/fitting mass, and a thin-wall approximation for the tube (error $\sim (t/d)^2$, well under 1% here). The point of a physics-based model is that each of these is a visible, removable assumption — not an artifact buried in a regression.
+This is a conceptual-sizing model, and it leaves things out deliberately: no relief from the wing's own weight (conservative), a single symmetric pull-up load case, no torsion or sweep effects, no joint/fitting mass, the modulus of dry fibers instead of a laminate (@sec-structures-sections removes this one and the first), and a thin-wall approximation for the tube (error $\sim (t/d)^2$, well under 1% here). The point of a physics-based model is that each of these is a visible, removable assumption — not an artifact buried in a regression.
 :::
 
 ### The failure mode we forgot {#sec-structures-spar-crippling}
 
-Step on an empty soda can: long before the aluminum itself crushes, the thin wall wrinkles and collapses. Thin-walled tubes in compression fail the same way — a local instability called *crippling* — and the compression side of a bent spar is loaded exactly like that can. The classical design allowable (Raymer eq. 14.33, also in the Air Force Stress Manual) is
+Step on an empty soda can: long before the aluminum itself crushes, the thin wall wrinkles and collapses. Thin-walled tubes in compression fail the same way — a local instability called *crippling* — and the compression side of a bent spar is loaded exactly like that can. For a perfect tube, theory gives
 
 $$
-\sigma_\mathrm{crippling} = 0.3 \, \frac{E\,t}{r}
+\sigma_\mathrm{crippling} = 0.605 \, \frac{E\,t}{r}
 $$
 
-which *shrinks* as the wall gets thinner relative to the tube radius. Our optimizer just spent its whole effort making walls thin. Did it walk into this failure mode? Let's check, using `aerosandbox.structures.buckling`:
+which *shrinks* as the wall gets thinner relative to the tube radius. Real tubes are dented and slightly out of round, and wrinkle well before that, the more so the thinner their wall is. A common design rule replaces 0.605 by 0.3 (Raymer eq. 14.33), but that is only safe up to $r/t$ of about 170, and at minimum gauge, our tube has an $r/t$ above 200. So we multiply by a lower bound on test data from NASA SP-8007, $1 - 0.901\,(1 - e^{-\sqrt{r/t}/16})$. Our optimizer just spent its whole effort making walls thin. Did it walk into this failure mode? Let's check, using `aerosandbox.structures.buckling`:
 
 ```{python}
 from aerosandbox.structures.buckling import (
@@ -220,13 +221,16 @@ from aerosandbox.structures.buckling import (
 
 def crippling_allowable_stress(beam):
     """Compressive stress [Pa] at which the tube wall locally wrinkles."""
+    radius_over_thickness = beam.diameter / 2 / beam.wall_thickness
+    knockdown = 1 - 0.901 * (1 - np.exp(-(radius_over_thickness**0.5) / 16))
     crippling_load = thin_walled_tube_crippling_buckling_critical_load(
         elastic_modulus=beam.elastic_modulus,
         wall_thickness=beam.wall_thickness,
         radius=beam.diameter / 2,
+        use_recommended_design_values=False,  # Since we apply our own knockdown
     )
     tube_section_area = np.pi * beam.diameter * beam.wall_thickness
-    return crippling_load / tube_section_area
+    return knockdown * crippling_load / tube_section_area
 
 
 # Margin = allowable / actual, at every station except the zero-stress free tip:
@@ -269,7 +273,7 @@ for ax, b in zip(axs, [beam_a, beam_b]):
     ax.set_ylabel("Stress [MPa]")
 
 _common.label_line(axs[0], beam_a.y[35], np.array(beam_a.stress_axial)[35] / 1e6,
-                   "actual stress", _common.SERIES[0], dy=-90)
+                   "actual stress", _common.SERIES[0], dx=-3.2, dy=-120)
 _common.label_line(axs[0], beam_a.y[38],
                    np.array(crippling_allowable_stress(beam_a))[38] / 1e6,
                    "crippling allowable", _common.SERIES[3], dy=95)
@@ -280,7 +284,21 @@ plt.tight_layout()
 plt.show()
 ```
 
-The repaired design weighs `{python} f"{mass_b:.2f}"` kg — only `{python} f"{(mass_b - mass_a) * 1e3:.0f}"` grams more (@fig-structures-crippling). That's the usual shape of this story: the *mass* cost of a forgotten failure mode is often tiny, but only the version of the design that knows about it is buildable. The general principle: **any check you would run after the solve should become a constraint the moment it can fail** — and because AeroSandbox models are differentiable end-to-end, promoting a check to a constraint is one `subject_to()` call, not a re-architecture.
+The repaired design weighs `{python} f"{mass_b:.2f}"` kg — only `{python} f"{(mass_b / mass_a - 1) * 100:.1f}"`% more (@fig-structures-crippling). That's the usual shape of this story: the *mass* cost of a forgotten failure mode is often tiny, but only the version of the design that knows about it is buildable. The general principle: **any check you would run after the solve should become a constraint the moment it can fail** — and because AeroSandbox models are differentiable end-to-end, promoting a check to a constraint is one `subject_to()` call, not a re-architecture.
+
+### Loads at a point {#sec-structures-point-loads}
+
+Batteries, engines and booms hang on the wing at one point, and `bending_point_forces` takes them as a dictionary of `{position [m]: upward force [N]}`. Positions and forces can also be optimization variables. Suppose we move a 5 kg battery pod from the fuselage out to $y = 6$ m on each side. The wing's lift stays the same, but the pod's weight, at the same load factor, now pulls the wing down where the lift pushes it up:
+
+```{python}
+opti, beam, spar_mass = make_spar_problem(bending_point_forces={6.0: -n_ult * 5 * 9.81})
+opti.subject_to(beam.stress_axial <= crippling_allowable_stress(beam))
+sol = opti.solve(verbose=False)
+mass_pods = sol(spar_mass)
+print(f"Spar mass with pods on the wing: {mass_pods:.2f} kg")
+```
+
+The spar gets `{python} f"{(1 - mass_pods / mass_b) * 100:.0f}"`% lighter. This *load relief* is why airliners carry their fuel and engines in and on their wings. (Check the landing, too: on the ground, the pods bend an unlifted wing down.)
 
 ### The price of stiffness {#sec-structures-spar-stiffness}
 
@@ -324,7 +342,7 @@ where $K$ encodes the end conditions. `column_buckling_critical_load()` implemen
 
 : Effective-length factors used by `column_buckling_critical_load()` {#tbl-structures-K}
 
-For the crippling mode, `thin_walled_tube_crippling_buckling_critical_load()` uses $\sigma_\mathrm{crippling} = 0.3\,E t / r$ as above (pass `use_recommended_design_values=False` for the less conservative theoretical constant, 0.605).
+For the crippling mode, `thin_walled_tube_crippling_buckling_critical_load()` uses the constant 0.3 by default, which is safe up to $r/t \approx 170$; `use_recommended_design_values=False` gives the theoretical 0.605.
 
 The interesting engineering question is which mode *governs*, and the answer flips as the geometry changes. Take a concrete case: a carbon lift strut, 1.2 m long and pinned at both ends, whose cross-sectional area — and therefore mass — is fixed at 60 mm². How should we shape that fixed amount of material? Sweep the tube radius, letting the wall thin as the tube fattens:
 
@@ -417,11 +435,92 @@ sigma_cr = {bc: P / (panel_width * panel_thickness) for bc, P in P_cr.items()}
 
 Simply supported, the panel buckles at just `{python} f"{sigma_cr['pin-pin'] / 1e6:.0f}"` MPa — a small fraction of aluminum's strength, which is why thin skins visibly wrinkle on parked aircraft and why compression-side skins need stringers at all. Fully clamping the edges raises that to `{python} f"{sigma_cr['clamp-clamp'] / 1e6:.0f}"` MPa (`{python} f"{sigma_cr['clamp-clamp'] / sigma_cr['pin-pin']:.2f}"`$\times$), and since real riveted or bonded joints fall between the two idealizations, the pin-pin value is the conservative design choice. Note the long-plate assumption: the returned load is independent of `length` and is conservative for panels shorter than a few widths.
 
+## Sections, laminates, and beams without unknowns {#sec-structures-sections}
+
+The tube spar above is a deliberately simple model. For real spars, `aerosandbox.structures` has building blocks that you can combine:
+
+- **Materials.** `Material` holds stiffnesses, strengths and density. `laminate()` builds one from carbon plies: a fraction along the span, which carries bending, and a fraction at ±45°, which carries shear and torsion.
+- **Sections.** `TubeSection`, `BoxSection`, `IBeamSection`, and `SkinSection` (an airfoil's skin, such as a D-box) give `EI`, `GJ` and `mass_per_length`. `get_failure_indices()` checks strength *and* buckling for given internal loads; each index must be at most 1.
+- **A beam.** `CantileverBeam` returns shear, bending moment, torque, deflection and twist under distributed loads, point loads and the beam's own weight. In a cantilever, the internal loads follow from the loads outboard alone, so it adds no variables or constraints to an `Opti` problem.
+
+Here is our spar again, with free taper, a realistic laminate, relief from its own weight, and the battery pods from @sec-structures-point-loads:
+
+```{python}
+from aerosandbox.structures import CantileverBeam, TubeSection, laminate
+
+carbon = laminate(fraction_0=0.7, fraction_45=0.3, allowable_strain=0.004)
+
+opti = asb.Opti()
+y_beam = np.linspace(0, half_span, 40)
+d_root = opti.variable(init_guess=0.2, lower_bound=0.03)  # Diameters [m]
+d_tip = opti.variable(init_guess=0.1, lower_bound=0.03)
+section = TubeSection(
+    diameter=d_root + (d_tip - d_root) * y_beam / half_span,
+    wall_thickness=opti.variable(init_guess=1e-3 * np.ones(40), lower_bound=0.5e-3),
+    material=carbon,
+)
+beam = CantileverBeam(
+    y=y_beam,
+    EI=section.EI,
+    force_per_length=elliptical_lift_distribution(y_beam),  # At the ultimate load
+    mass_per_length=section.mass_per_length + 0.3,  # Spar, plus ribs and skin [kg/m]
+    point_masses={6.0: 5},  # The battery pod [kg]
+    load_factor=n_ult,  # Multiplies all weights
+)
+failure_indices = section.get_failure_indices(
+    bending_moment=beam.bending_moment, shear=beam.shear
+)
+opti.subject_to([index <= 1 for index in failure_indices.values()])
+opti.subject_to(beam.heave[-1] <= 0.1 * half_span)
+
+spar_mass = 2 * np.trapezoid(section.mass_per_length, y_beam)
+opti.minimize(spar_mass)
+sol = opti.solve(verbose=False)
+mass_laminate = sol(spar_mass)
+
+print(f"Elastic modulus of the laminate: {carbon.elastic_modulus / 1e9:.0f} GPa")
+print(f"Spar mass: {mass_laminate:.1f} kg")
+for name, index in sol(failure_indices).items():
+    print(f"  Highest {name} index: {np.max(index):.2f}")
+```
+
+Compare the modulus with the 228 GPa that we have used so far, a common figure for dry carbon fibers. Resin and the ±45° plies more than halve it, and around the tube, where stiffness resists wrinkling, the laminate is softer still. Both matter, because the indices show what governs: not strength, but buckling, along with the deflection limit. So before you trust any spar mass, ask which stiffness it assumes. `CantileverBeam` holds for small deflections, up to about 10% of the length; for wings that bend more, or whose loads change as they twist, use `asb.AeroelasticAnalysis` (@sec-aerostructural-wing-library).
+
+### Where the load factor comes from {#sec-structures-load-factor}
+
+Every number in this chapter scales with the ultimate load factor, which we took from *Daedalus*. For a light airplane, the certification rules prescribe it: the highest load factor from maneuvers, which depends on the category and the design weight, or from gusts, which throw a *light* airplane about more. `flight_envelope()` computes both, after 14 CFR Part 23 (2017):
+
+```{python}
+#| label: fig-structures-flight-envelope
+#| fig-cap: "Flight envelope (V-n diagram) of a two-seat light airplane at its lightest flying weight."
+from aerosandbox.library.regulations.far_part_23 import flight_envelope, plot_flight_envelope
+
+for mass in [600, 450]:  # Maximum takeoff weight, and nearly empty [kg]
+    envelope = flight_envelope(
+        mass=mass, design_mass_TOGW=600,
+        wing_area=10, mean_geometric_chord=1,
+        CL_max=1.45, CL_min=-1, CLa=5.0,  # From AeroBuildup, for example
+        V_cruise_EAS=55, V_dive_EAS=77,  # Equivalent airspeeds [m/s]
+    )
+    print(f"{mass} kg: {envelope['n_min']:.2f} to {envelope['n_max']:.2f} g")
+
+plot_flight_envelope(envelope, show=False);
+```
+
+```{python}
+#| echo: false
+import importlib
+import _common
+_ = importlib.reload(_common)  # restore house style after plot_flight_envelope
+```
+
+These are *limit* loads; multiply by 1.5 for the ultimate load. The highest load factor belongs to the lighter airplane, while the highest *lift* may belong to the heavier one, so check both, and several altitudes. For transports, `far_part_25.limit_load_factors()` gives the maneuver limits only, since their gust loads need a dynamic analysis. All of these are smooth functions, so an `Opti` problem can size the spar for `envelope["n_max"]` while the wing area changes.
+
 ## From a physics model to a scaling law {#sec-structures-scaling}
 
 Now let's release the diameter, as promised in @sec-structures-spar-stiffness, and put everything from this chapter into one function: strength, crippling, stiffness, and gauge constraints, with the optimizer choosing a linearly tapered diameter (root and tip values — a manufacturable shape) plus the full wall-thickness distribution.
 
-Three implementation details matter here, all instances of the robust-modeling discipline from @sec-robust-scaling. First, every variable gets a `scale=` matching its expected magnitude — wall thicknesses live near $10^{-3}$ m, diameters near $10^{-1}$ m. Second, every variable gets generous physical *bounds*: the upper bounds below never bind at the optimum, but without them the optimizer wanders through absurd intermediate designs (40-meter-diameter tubes) on its way there, and convergence becomes slow and fragile. Third, we pass `EI_guess`: when the cross-section is unknown a priori, `TubeSparBendingStructure` cannot infer the magnitude of the bending stiffness it should scale its internal deflection variables by, and its fallback heuristic can be off by orders of magnitude. With these three lines of hygiene, every solve in this section converges in a few dozen iterations; without them, roughly one solve in ten stalls.
+Two implementation details matter here, both instances of the robust-modeling discipline from @sec-robust-scaling. First, every variable gets a `scale=` matching its expected magnitude — wall thicknesses live near $10^{-3}$ m, diameters near $10^{-1}$ m. Second, every variable gets a physical lower bound: the tip carries no bending moment, so without one the optimizer would shrink the tube there toward nothing.
 
 ```{python}
 def solve_spar(span, mass_total=104.0, n_ult=1.75, N=40):
@@ -434,15 +533,15 @@ def solve_spar(span, mass_total=104.0, n_ult=1.75, N=40):
     opti = asb.Opti()
     d_root = opti.variable(
         init_guess=d_guess, scale=d_guess,
-        lower_bound=1e-3, upper_bound=0.02 * span,  # Generous sanity bounds
+        lower_bound=1e-3,
     )
     d_tip = opti.variable(
         init_guess=d_guess / 2, scale=d_guess,
-        lower_bound=1e-3, upper_bound=0.02 * span,
+        lower_bound=1e-3,
     )
     wall_thickness = opti.variable(
         init_guess=t_guess * np.ones(N), scale=t_guess,
-        lower_bound=0.2e-3, upper_bound=0.02,
+        lower_bound=0.2e-3,
     )
 
     beam = TubeSparBendingStructure(
@@ -454,7 +553,6 @@ def solve_spar(span, mass_total=104.0, n_ult=1.75, N=40):
         bending_distributed_force_function=lambda y: (lift / span)
         * (4 / np.pi) * (1 - (y / half_span) ** 2) ** 0.5,
         elastic_modulus_function=E,
-        EI_guess=E * np.pi / 8 * d_guess**3 * t_guess,  # Scales internal variables
     )
     opti.subject_to([
         beam.stress_axial <= stress_allowable,
@@ -475,9 +573,9 @@ print(f"Spar mass with free taper: {mass_free:.2f} kg "
       f"tip {beam_free.diameter[-1] * 1e3:.0f} mm)")
 ```
 
-At our 34-m design case, freeing the diameter drops the stiffness-constrained spar from `{python} f"{mass_stiff:.2f}"` kg to `{python} f"{mass_free:.2f}"` kg — `{python} f"{mass_stiff / mass_free:.1f}"`$\times$ lighter than the fixed-diameter version, and even `{python} f"{(1 - mass_free / mass_b) * 100:.0f}"`% lighter than the strength-only design that ignored stiffness entirely. The optimizer chose a `{python} f"{beam_free.diameter[0] * 1e3:.0f}"` mm root diameter: exactly the "fat tube, thin wall" logic of @fig-structures-buckling-envelope, held back from going fatter still by the crippling constraint and the gauge floor.
+At our 34-m design case, freeing the diameter drops the stiffness-constrained spar from `{python} f"{mass_stiff:.2f}"` kg to `{python} f"{mass_free:.2f}"` kg — `{python} f"{mass_stiff / mass_free:.1f}"`$\times$ lighter than the fixed-diameter version, and even `{python} f"{(1 - mass_free / mass_b) * 100:.0f}"`% lighter than the strength-only design that ignored stiffness entirely. The optimizer chose a `{python} f"{beam_free.diameter[0] * 1e3:.0f}"` mm root diameter: exactly the "fat tube, thin wall" logic of @fig-structures-buckling-envelope, held back from going fatter still by the crippling constraint and the gauge floor. (These masses still assume the stiffness of dry fibers in all directions. The laminate spar of @sec-structures-sections weighs `{python} f"{mass_laminate / mass_free:.1f}"` times as much, even with load relief. The *trends* below are what to take away.)
 
-Because each solve takes well under a second, we can afford to ask a broader question: *how does optimal spar mass scale with span?* This is precisely the kind of relationship a conceptual sizing study needs, and rather than assuming an exponent, we can measure it from physics:
+Because each solve is cheap, we can afford to ask a broader question: *how does optimal spar mass scale with span?* This is precisely the kind of relationship a conceptual sizing study needs, and rather than assuming an exponent, we can measure it from physics:
 
 ```{python}
 import time
@@ -538,7 +636,7 @@ plt.show()
 
 All `{python} f"{len(spans)}"` optimizations ran in `{python} f"{sweep_time:.0f}"` seconds, and @fig-structures-spar-scaling shows they collapse onto a nearly perfect power law with exponent `{python} f"{e_span:.2f}"`: spar mass grows distinctly *superlinearly* with span. That exponent is the structural half of the classic induced-drag-versus-weight trade — span is aerodynamically precious ($C_{D,i} \propto 1/b^2$) but structurally expensive ($m_\mathrm{spar} \propto b^{1.8}$ here), and a sizing optimizer settles where those slopes balance (@sec-wing-design-practical).
 
-The gray line is `aerosandbox.library.mass_structural.mass_wing_spar()`, a fitted model with a span exponent of 1.62 that ships with AeroSandbox — and it was built by exactly this workflow (the `MultiBoomSparMass_v2` study in the AeroSandbox repository), just under different design rules: a fixed 0.6 mm wall with free per-station diameter, a local dihedral-angle limit instead of our tip-deflection cap, and a 570 MPa allowable. The two models agree on the *structure* of the relationship — power laws with similar exponents — but the library model runs `{python} f"{(np.min(cruz_over_physics) - 1) * 100:.0f}"`–`{python} f"{(np.max(cruz_over_physics) - 1) * 100:.0f}"`% heavier across this range, precisely because its constraint set is different. That gap is a healthy reminder that *there is no such thing as "the" spar mass* — only the spar mass under a stated set of design rules, which is why a mass model you built, whose assumptions you can enumerate, beats one you borrowed. When your configuration matches the library model's assumptions, use it directly (its multi-boom variants, `n_booms=1..3`, were generated with the legacy `TubeBeam1` beam model, which also supports point loads); when it doesn't, you now know how to build your own in an afternoon. Formal tooling for the curve-fitting step — including fits in log-space with `asb.FittedModel`, exactly as used for the library model — is covered in @sec-16-surrogate-modeling-fitting.
+The gray line is `aerosandbox.library.mass_structural.mass_wing_spar()`, a fitted model with a span exponent of 1.62 that ships with AeroSandbox — and it was built by exactly this workflow (the `MultiBoomSparMass_v2` study in the AeroSandbox repository), just under different design rules: a fixed 0.6 mm wall with free per-station diameter, a local dihedral-angle limit instead of our tip-deflection cap, and a 570 MPa allowable. The two models agree on the *structure* of the relationship — power laws with similar exponents — but the library model runs `{python} f"{(np.min(cruz_over_physics) - 1) * 100:.0f}"`–`{python} f"{(np.max(cruz_over_physics) - 1) * 100:.0f}"`% heavier across this range, precisely because its constraint set is different. That gap is a healthy reminder that *there is no such thing as "the" spar mass* — only the spar mass under a stated set of design rules, which is why a mass model you built, whose assumptions you can enumerate, beats one you borrowed. When your configuration matches the library model's assumptions, use it directly (it has multi-boom variants, `n_booms=1..3`); when it doesn't, you now know how to build your own in an afternoon. Formal tooling for the curve-fitting step — including fits in log-space with `asb.FittedModel`, exactly as used for the library model — is covered in @sec-16-surrogate-modeling-fitting.
 
 ## Where to go next {#sec-structures-next}
 
