@@ -1257,13 +1257,11 @@ def test_docs_opens_hosted_documentation(monkeypatch):
     "cls, options, valid",
     [
         (asb.Airplane, {"S_ref": 1.0}, "s_ref"),
-        (asb.Wing, {"chord": 1.0}, "xsecs"),
         (asb.WingXSec, {"tw_dihedral": 1.0, "airfoil": asb.Airfoil("sd7037")}, "twist"),
         (asb.ControlSurface, {"angle": 1.0}, "deflection"),
         (asb.Fuselage, {"length": 1.0}, "xsecs"),
         (asb.FuselageXSec, {"x_c": 1.0}, "xyz_c"),
         (asb.Propulsor, {"diameter": 1.0}, "radius"),
-        (asb.Airfoil, {"name": "sd7037", "thickness": 0.1}, "coordinates"),
         (asb.KulfanAirfoil, {"name": "sd7037", "thickness": 0.1}, "TE_thickness"),
         (asb.OperatingPoint, {"airspeed": 1.0}, "velocity"),
     ],
@@ -1276,17 +1274,36 @@ def test_unexpected_argument_names_the_valid_ones(cls, options, valid):
         cls(**options)
 
 
+@pytest.mark.parametrize(
+    "cls, options, valid",
+    [
+        (asb.Wing, {"name": "Main", "spanwise_panels": 30}, "xsecs"),
+        (asb.Airfoil, {"name": "sd7037", "thickness": 0.1}, "coordinates"),
+    ],
+)
+def test_unexpected_arguments_that_were_ignored(cls, options, valid):
+    """Before 4.3.0, these two classes ignored such arguments. So old scripts have to run on, but with a warning."""
+    wrong = list(options)[1]
+    with pytest.warns(
+        FutureWarning,
+        match=rf"'{wrong}'.* Its arguments are: .*\b{valid}\b.* no effect",
+    ) as record:
+        obj = cls(**options)
+    assert [w.filename for w in record] == [__file__]
+    assert obj == cls(name=options["name"])
+
+
 def test_subclass_with_more_arguments():
     """A subclass can pass arguments on, and unexpected ones still raise the error."""
 
-    class MyWing(asb.Wing):
+    class MyFuselage(asb.Fuselage):
         def __init__(self, my_argument, **kwargs):
             super().__init__(**kwargs)
             self.my_argument = my_argument
 
-    assert MyWing(my_argument=1, name="My wing").copy().my_argument == 1
+    assert MyFuselage(my_argument=1, name="Mine").copy().my_argument == 1
     with pytest.raises(TypeError, match="Its arguments are: name, xsecs"):
-        MyWing(my_argument=1, nam="My wing")
+        MyFuselage(my_argument=1, nam="Mine")
 
 
 if __name__ == "__main__":

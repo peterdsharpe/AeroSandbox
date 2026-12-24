@@ -122,5 +122,145 @@ def test_leading_edge_control_surfaces():
             assert together[key][i] == pytest.approx(alone[key], rel=1e-6, abs=1e-9)
 
 
+class TrippedAirfoil(asb.Airfoil):
+    def get_aero_from_neuralfoil(self, *args, **kwargs):
+        kwargs.update(xtr_upper=0.05, xtr_lower=0.05)
+        return super().get_aero_from_neuralfoil(*args, **kwargs)
+
+
+def trip(airfoil):
+    """Replace a method of this one airfoil, which is another way to do the same."""
+    original = airfoil.get_aero_from_neuralfoil
+    airfoil.get_aero_from_neuralfoil = lambda **kwargs: original(
+        **{**kwargs, "xtr_upper": 0.05, "xtr_lower": 0.05}
+    )
+    return airfoil
+
+
+class AirfoilWithTable(asb.Airfoil):
+    """NeuralFoil can't handle it, since it has no coordinates. Its method takes only scalars."""
+
+    def __init__(self, name="From a table", **more_results):
+        with pytest.warns(UserWarning, match="no coordinates"):
+            super().__init__(name)
+        self.more_results = more_results
+
+    def get_aero_from_neuralfoil(self, alpha, Re, mach, **kwargs):
+        if alpha > 20:
+            raise ValueError("Too high.")
+        return {"CL": 0.1 * alpha, "CD": 0.01, "CM": -0.05, **self.more_results}
+
+
+def test_airfoils_with_their_own_method():
+    stack = [
+        asb.Airfoil("naca4412"),
+        TrippedAirfoil("naca2412"),
+        AirfoilWithTable(),
+        trip(asb.KulfanAirfoil("e216")),
+    ]
+    aero = _AirfoilStack(stack).get_aero_from_neuralfoil(
+        alpha=alphas - 5,
+        Re=Res,
+        mach=machs,
+        control_surfaces=_stack_control_surfaces(control_surfaces),
+    )
+    for i, airfoil in enumerate(stack):
+        inputs = {
+            "alpha": alphas[i] - 5,
+            "Re": Res[i],
+            "mach": machs[i],
+            "control_surfaces": control_surfaces[i],
+        }
+        expected = {
+            "CD_wave": 0,
+            "analysis_confidence": 1,
+            **airfoil.get_aero_from_neuralfoil(**inputs),
+        }
+        assert aero.keys() == {"CL", "CD", "CM", "CD_wave", "analysis_confidence"}
+        for key in aero:
+            assert aero[key][i] == pytest.approx(expected[key], rel=1e-8), key
+
+
+def test_wrong_results_of_an_airfoils_own_method():
+    def analyze(airfoil):
+        return _AirfoilStack([airfoil] * 3).get_aero_from_neuralfoil(
+            alpha=np.array([1.0, 2.0, 3.0]), Re=1e6
+        )
+
+    with pytest.raises(ValueError, match="returned 4 values of 'CL' for 1 operating"):
+        analyze(AirfoilWithTable(CL=np.array([1.0, 2.0, 3.0, 4.0])))
+
+    airfoil = asb.Airfoil("naca2412")
+    airfoil.get_aero_from_neuralfoil = lambda **kwargs: {"CL": 1.0, "CD": 0.01}
+    with pytest.raises(ValueError, match="'naca2412' must return 'CM'"):
+        analyze(airfoil)
+
+
+def test_what_the_method_of_an_airfoil_gets():
+    """As before AeroSandbox 4.3: one call for each section, and only its own control surfaces, as numbers."""
+    calls = []
+
+    class Recording(asb.Airfoil):
+        def get_aero_from_neuralfoil(self, **kwargs):
+            calls.append(kwargs)
+            return super().get_aero_from_neuralfoil(**kwargs)
+
+    indices = np.array([0, 1, 1, 1, 0, 2])
+    surfaces = _stack_control_surfaces([control_surfaces[i] for i in (2, 0, 1)])
+    for surf in surfaces:
+        surf.deflection = surf.deflection[indices]
+        surf.hinge_point = surf.hinge_point[indices]
+    _AirfoilStack(
+        [asb.Airfoil("naca0012"), Recording("naca2412"), Recording("naca4412")]
+    ).take(indices).get_aero_from_neuralfoil(
+        alpha=np.arange(6.0), Re=1e6, control_surfaces=surfaces, model_size="small"
+    )
+    first, second = calls
+    assert first["alpha"].tolist() == [1, 2, 3]
+    assert first["Re"] == 1e6
+    assert first["model_size"] == "small"
+    (surf,) = first["control_surfaces"]
+    assert (surf.deflection, surf.hinge_point) == (5, 0.7)
+    assert type(surf.deflection) is float
+    assert np.ndim(second["alpha"]) == 0 and second["alpha"] == 5
+    assert second["control_surfaces"] == []
+
+
+@pytest.mark.parametrize(
+    "analysis", [asb.LiftingLine, asb.NonlinearLiftingLine, asb.VortexLatticeMethod]
+)
+def test_own_method_in_analyses_that_blend_airfoils(analysis):
+    """If both ends of a section have the same airfoil, there is no blend, so its own method counts."""
+
+    def get_CD(root, tip):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil)
+                for y, airfoil in [(0, root), (4, tip)]
+            ],
+        )
+        kwargs = {}
+        if analysis is asb.VortexLatticeMethod:
+            kwargs = {"include_profile_drag": True}
+        return analysis(
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=20, alpha=2),
+            spanwise_resolution=1,
+            **kwargs,
+        ).run()["CD"]
+
+    clean, tripped = asb.Airfoil("naca2412"), TrippedAirfoil("naca2412")
+    airfoil_CDs = [
+        af.get_aero_from_neuralfoil(alpha=1, Re=1.36e6)["CD"] for af in (clean, tripped)
+    ]
+    extra_drag = airfoil_CDs[1] - airfoil_CDs[0]
+    assert extra_drag > 0.003
+    CD = get_CD(clean, clean)
+    assert get_CD(tripped, tripped) - CD == pytest.approx(extra_drag, rel=0.1)
+    with pytest.warns(UserWarning, match="ignored between two cross-sections"):
+        assert get_CD(clean, tripped) == pytest.approx(CD, rel=1e-2)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
