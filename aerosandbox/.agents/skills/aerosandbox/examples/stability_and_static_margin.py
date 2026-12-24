@@ -4,9 +4,10 @@ What are my airplane's stability derivatives, neutral point and static margin?
 AeroBuildup analyzes the whole airplane at once. It includes the downwash that the wing
 leaves at the tail, and the fuselage, which makes an airplane less stable. The result
 holds for small angles in attached flow, with the controls fixed; propeller effects are
-not included. Expect the static margin to be right within a few percent of the chord. The
-yaw stability (Cnb) usually comes out too low, because the wing and the fuselage affect
-each other in ways that are not modeled.
+not included. Expect the static margin to be right within a few percent of the chord. For
+small airplanes, with a tail at a Reynolds number around 100,000 or below, it can be wrong
+by 10%: see the check at the end. The yaw stability (Cnb) usually comes out too low,
+because the wing and the fuselage affect each other in ways that are not modeled.
 """
 
 import aerosandbox as asb
@@ -89,7 +90,8 @@ for name, stable_sign, meaning in [
     print(f"  {name}{aero[name]:9.3f}  {verdict:9} {meaning}")
 
 ### Check: the neutral point of the wing and the tails, without the fuselage, compared with
-### a vortex lattice, which has no model of fuselages.
+### a vortex lattice, which has no model of fuselages. If the difference is positive, subtract
+### it from the static margin to be safe.
 airplane_without_fuselage = asb.Airplane(wings=airplane.wings, xyz_ref=airplane.xyz_ref)
 x_np_buildup, x_np_lattice = [
     method(airplane_without_fuselage, op_point).run_with_stability_derivatives()["x_np"]
