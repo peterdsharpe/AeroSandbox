@@ -166,8 +166,8 @@ fuel_ref = solve_rocket_trapezoidal(N_ref=2000)
 err_manual = fuel_manual - fuel_ref
 err_engine = fuel_engine - fuel_ref
 print(f"Refined-grid reference fuel burn:  {fuel_ref / 1e3:.1f} tons")
-print(f"Error, manual Euler at N={N}:      {err_manual / 1e3:+.1f} tons ({err_manual / fuel_ref:+.1%})")
-print(f"Error, trapezoidal at N={N}:       {err_engine / 1e3:+.1f} tons ({err_engine / fuel_ref:+.1%})")
+for name, error in [("manual Euler", err_manual), ("trapezoidal", err_engine)]:
+    print(f"{f'Error, {name} at N={N}:':34} {error / 1e3:+.1f} tons ({error / fuel_ref:+.1%})")
 ```
 
 At identical grid resolution, the trapezoidal answer lands roughly `{python} f"{abs(err_manual / err_engine):.0f}"`× closer to the refined-grid reference. That's the "for free" part: the dynamics engine doesn't just save typing, it defaults you into a better discretization. (For the systematic way to run refinement studies like this, see @sec-optimal-control.)
@@ -848,9 +848,6 @@ One feature of these plots is *not* physics: the wobble after the zoom climb. Th
 For a qualitative look at the whole trajectory, every `Dynamics` instance has a `draw()` method that renders the vehicle along its path in 3D (using PyVista), complete with a drape that shows its altitude:
 
 ```{python}
-#| label: fig-12-glide-3d
-#| fig-cap: "The glide trajectory rendered by `dyn.draw()`, viewed side-on: the airplane model is drawn at intervals along the path (auto-scaled for visibility), with a gray drape below it indicating height above the ground. For point-mass classes, `draw()` points the airplane along its flight path and leaves out the angle of attack."
-#| fig-alt: "Side-view 3D rendering of the Cessna glide: seven airplane models spaced along a long, shallow descending flight path, each aligned with the path, with a translucent gray surface connecting the path down to the ground."
 import pyvista as pv
 
 pv.OFF_SCREEN = True  # render headless (no interactive window) for this book
@@ -871,7 +868,13 @@ plotter.camera.azimuth = 180
 plotter.camera.zoom(3.6)
 plotter.screenshot("glide_3d.png")
 plotter.close()
+```
 
+```{python}
+#| echo: false
+#| label: fig-12-glide-3d
+#| fig-cap: "The glide trajectory rendered by `dyn.draw()`, viewed side-on: the airplane model is drawn at intervals along the path (auto-scaled for visibility), with a gray drape below it indicating height above the ground. For point-mass classes, `draw()` points the airplane along its flight path and leaves out the angle of attack."
+#| fig-alt: "Side-view 3D rendering of the Cessna glide: seven airplane models spaced along a long, shallow descending flight path, each aligned with the path, with a translucent gray surface connecting the path down to the ground."
 from IPython.display import Image
 
 Image("glide_3d.png")

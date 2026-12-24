@@ -319,33 +319,23 @@ print(f"Drag-divergence Mach number: {mach_dd:.3f}")
 
 ```{python}
 #| code-fold: true
-#| code-summary: "Show reference-data loading code (XFoil v6, MSES, SU2 sweeps stored in the AeroSandbox repo)"
-import json
-from pathlib import Path
+#| code-summary: "Show the code that loads the results of XFoil v6, MSES and SU2"
+import pandas as pd
 
-# These reference sweeps live in the AeroSandbox repository (tutorial assets).
-# If you installed from PyPI they may be absent; the figure then simply omits them.
-repo_root = Path(asb.__file__).parent.parent
-ref_dir = (
-    repo_root / "tutorial" / "06 - Aerodynamics"
-    / "02 - AeroSandbox 2D Aerodynamics Tools"
-    / "assets" / "RAE2822_alpha_1deg_Re_6500000"
+data_url = (  # A folder of AeroSandbox's repository
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/tutorial/"
+    "06%20-%20Aerodynamics/02%20-%20AeroSandbox%202D%20Aerodynamics%20Tools/assets/"
 )
-
-def load_reference_polar(filename):
-    with open(filename) as f:
-        records = [json.loads(line) for line in f]
-    data = {k: np.array([r[k] for r in records]) for k in records[0]}
-    order = np.argsort(data["mach"])
-    return {k: v[order] for k, v in data.items()}
-
-reference_codes = {}
-if ref_dir.exists():
-    reference_codes = {
-        "XFoil v6 (Karman-Tsien)": load_reference_polar(ref_dir / "xfoil6.csv"),
-        "MSES (Euler + IBL)": load_reference_polar(ref_dir / "mses.csv"),
-        "SU2 (RANS)": load_reference_polar(ref_dir / "su2.csv"),
-    }
+reference_codes = {
+    name: pd.read_json(
+        data_url + f"RAE2822_alpha_1deg_Re_6500000/{file}", lines=True
+    ).sort_values("mach")
+    for name, file in [
+        ("XFoil v6 (Karman-Tsien)", "xfoil6.csv"),
+        ("MSES (Euler + IBL)", "mses.csv"),
+        ("SU2 (RANS)", "su2.csv"),
+    ]
+}
 ```
 
 ```{python}
@@ -371,7 +361,7 @@ for label, data in reference_codes.items():
 
 ax.plot(machs, aero_m["CD"], color="C0", zorder=4)
 ax.text(
-    1.03, float(np.interp(1.03, machs, aero_m["CD"])) * 1.4, "ASB + NeuralFoil",
+    1.03, 1.4 * np.interp(1.03, machs, aero_m["CD"]), "ASB + NeuralFoil",
     color="C0", weight="bold", va="center",
 )
 
@@ -487,7 +477,7 @@ else:
             print(f"{a:11.1f} | {xfoil_aero['CL'][i]:10.3f} | {nf_aero['CL'][i]:7.3f}"
                   f" | {xfoil_aero['CD'][i]:10.5f} | {nf_aero['CD'][i]:7.5f}")
     except asb.XFoil.XFoilError:
-        print("XFoil is installed but crashed -- some packaged builds abort on floating-point traps.")
+        print("XFoil is installed but crashed: some packaged builds do.")
         print("This unreliability is, itself, part of the argument for NeuralFoil in design loops.")
 ```
 
@@ -761,17 +751,18 @@ How good is this, really? Drela's paper provides two exacting benchmarks for the
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
 
+drela_opt6 = pd.read_csv(
+    data_url + "drela_opt6_90_dof.dat", sep=r"\s+", skiprows=1, header=None
+).to_numpy()
+
 comparison_airfoils = {
     "Initial guess (NACA 0012)": (initial_af, "0.65", "--"),
     "NeuralFoil-optimized": (af_hpa, "C0", "-"),
     "Expert-designed (DAE-11)": (asb.Airfoil("dae11"), "C3", "-"),
+    "XFoil/LINDOP-optimized (Drela)": (
+        asb.Airfoil(name="Drela opt6", coordinates=drela_opt6), "C1", "-"
+    ),
 }
-drela_dat = ref_dir.parent / "drela_opt6_90_dof.dat"  # In-repo asset; skip if absent
-if drela_dat.exists():
-    comparison_airfoils["XFoil/LINDOP-optimized (Drela)"] = (
-        asb.Airfoil(name="Drela opt6", coordinates=str(drela_dat)),
-        "C1", "-",
-    )
 
 fig, ax = plt.subplots(
     2, 1, figsize=(7, 7.5), gridspec_kw={"height_ratios": [1, 2.2]}

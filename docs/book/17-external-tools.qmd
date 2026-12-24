@@ -209,8 +209,9 @@ if xfoil_present:
     ax[1].set_ylim(0, 0.008)  # Clip the stagnation-point spike near the LE
     ax[1].text(0.55, 0.0068, "upper surface", color="C0", weight="bold", va="center")
     ax[1].text(0.55, 0.0018, "lower surface", color="C2", weight="bold", va="center")
-    ax[1].axvline(float(point["Top_Xtr"][0]), color="gray", linewidth=0.8, linestyle="--")
-    ax[1].text(float(point["Top_Xtr"][0]), ax[1].get_ylim()[1], " upper-surface transition", color="gray", va="top", size=8)
+    x_transition = float(point["Top_Xtr"][0])
+    ax[1].axvline(x_transition, color="gray", linewidth=0.8, linestyle="--")
+    ax[1].text(x_transition, 0.008, " upper-surface transition", color="gray", va="top", size=8)
     ax[1].set_xlabel(r"Chordwise position $x/c$ [-]")
     ax[1].set_ylabel(r"Skin friction $c_f$ [-]")
 

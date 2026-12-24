@@ -85,8 +85,7 @@ ax[0].set_title("Flux on a horizontal panel (35° N, summer solstice)")
 days = np.arange(1, 366, 3)
 t_col = t[:, None]  # broadcast: (time, day) grid
 dt = np.diff(t)[:, None]
-for lat_i, color in [(0, "C1"), (35, "C0"),
-                     (60, "C4")]:
+for lat_i, color in [(0, "C1"), (35, "C0"), (60, "C4")]:
     flux = solar.solar_flux(lat_i, days[None, :], time=t_col, altitude=20e3)
     daily_energy = np.sum((flux[1:] + flux[:-1]) / 2 * dt, axis=0)  # [J/m^2]
     ax[1].plot(days, daily_energy / (u.kilo * u.hour), color=color)
@@ -134,8 +133,7 @@ from aerosandbox.library import mass_structural as structure
 
 fig, ax = plt.subplots(figsize=(7, 3.6))
 spans_plot = np.geomspace(10, 80, 100)
-for m_supported, color in [(1000, "C3"), (300, "C0"),
-                           (100, "C1")]:
+for m_supported, color in [(1000, "C3"), (300, "C0"), (100, "C1")]:
     spar_mass = structure.mass_wing_spar(span=spans_plot, mass_supported=m_supported)
     ax.loglog(spans_plot, spar_mass, color=color)
     ax.text(

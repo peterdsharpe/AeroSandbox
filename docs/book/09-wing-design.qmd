@@ -341,7 +341,10 @@ ax.annotate(
     color="C0", fontweight="bold", fontsize=9,
 )
 ax.axvline(V_stall, color="gray", linewidth=0.8, linestyle="--")
-ax.text(V_stall, ax.get_ylim()[1], f" stall at CL_max ({V_stall:.0f} m/s)", color="gray", va="top", size=8)
+ax.text(
+    V_stall, ax.get_ylim()[1], f" stall at CL_max ({V_stall:.0f} m/s)",
+    color="gray", va="top", size=8,
+)
 ax.set_xlim(20, 76)
 ax.set_xlabel("Cruise airspeed [m/s]")
 ax.set_ylabel("Drag [N]")

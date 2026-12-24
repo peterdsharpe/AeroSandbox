@@ -138,7 +138,9 @@ airplane = asb.Airplane(
             symmetric=True,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, 0, 0], chord=0.8 * chord, airfoil=tail_airfoil),
-                asb.WingXSec(xyz_le=[0.1 * chord, 0.17 * span, 0], chord=0.5 * chord, airfoil=tail_airfoil),
+                asb.WingXSec(
+                    xyz_le=[0.1 * chord, 0.17 * span, 0], chord=0.5 * chord, airfoil=tail_airfoil
+                ),
             ],
         ).translate([x_nose + 0.85 * fuselage_length, 0, 0.03 * chord]),
         asb.Wing(
@@ -146,7 +148,9 @@ airplane = asb.Airplane(
             symmetric=False,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, 0, 0], chord=0.9 * chord, airfoil=tail_airfoil),
-                asb.WingXSec(xyz_le=[0.4 * chord, 0, 0.11 * span], chord=0.45 * chord, airfoil=tail_airfoil),
+                asb.WingXSec(
+                    xyz_le=[0.4 * chord, 0, 0.11 * span], chord=0.45 * chord, airfoil=tail_airfoil
+                ),
             ],
         ).translate([x_nose + 0.80 * fuselage_length, 0, 0.05 * chord]),
     ],
@@ -198,7 +202,7 @@ Three conventions appear in every chapter, and in essentially all AeroSandbox co
 2. **Everything is in base SI units** (m, kg, s, N, Pa, W, J) unless a variable name says otherwise (e.g., `endurance_hours`). Since SI is a coherent unit system, quantities combine without conversion factors. For inputs and outputs in other units, use `aerosandbox.tools.units` as multiplicative conversion factors: `airspeed = 100 * u.knot`.
 3. **Angles are in degrees for geometry, and in radians for dynamics.** Twist, sweep, control deflections, the angle of attack `alpha`, and the sideslip angle `beta` are in degrees. The states of the `Dynamics` classes (such as the flight-path angle `gamma`) and the angular rates `p`, `q`, and `r` are in radians. The docstrings state the unit of every argument (see @sec-api-reference-conventions).
 
-To run a chapter's code yourself, copy its blocks in order, folded ones included: each builds on those above it. Your figures will have other colors and fonts, because the book sets its own style.
+To run a chapter's code yourself, copy its blocks in order, folded ones included: each builds on those above it. The code is written for a notebook, which shows the value of a block's last line; in a script, print it. Your figures will have other colors and fonts, because the book sets its own style.
 
 ## How this book is organized {#sec-index-map}
 

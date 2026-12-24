@@ -59,9 +59,11 @@ def make_wing(heave=None, twist=None) -> asb.Wing:
 
     xsecs = []
     for i in range(N):
-        xyz_le = np.array([-chords[i] * x_ea_over_chord, ys[i], 0])  # jig leading edge; elastic axis at x = 0
-        xyz_le = np.rotation_matrix_3D(angle=np.radians(twist[i]), axis="y") @ xyz_le  # twist about the elastic axis
-        xyz_le += np.array([0, 0, heave[i]])  # then displace vertically
+        # Leading edge of the jig shape, with the elastic axis at x = 0
+        xyz_le = np.array([-chords[i] * x_ea_over_chord, ys[i], 0])
+        # Twist about the elastic axis, then displace vertically
+        xyz_le = np.rotation_matrix_3D(angle=np.radians(twist[i]), axis="y") @ xyz_le
+        xyz_le += np.array([0, 0, heave[i]])
 
         xsecs.append(
             asb.WingXSec(
@@ -187,7 +189,8 @@ u_panel = (u[1:] + u[:-1]) / 2  # height of the elastic axis at each panel [m]
 tau = vlm.moments_geometry[: N - 1, 1] - u_panel * Fx  # panel torques about the elastic axis [N m]
 y_panel = vlm.vortex_centers[: N - 1, 1]  # panel load locations [m]
 
-outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)  # [i, j]: 1 if panel j is outboard of station i
+# outboard[i, j] is 1 if panel j is outboard of station i
+outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)
 
 S = outboard @ Fz  # shear at each station [N]
 M = outboard @ (Fz * y_panel) - ys * S  # bending moment at each station [N m]
@@ -230,7 +233,7 @@ amp_cruise = CL_flex / CL_rigid
 print(f"Converged in {n_iters} iterations ({opti.nx} unknowns, {opti.ng} equations)")
 print(f"Tip twist:  {tip_twist:+.2f} deg (nose-up: wash-in, as predicted)")
 print(f"Tip heave:  {tip_heave:.3f} m ({tip_heave / (span / 2) * 100:.1f}% of semispan)")
-print(f"Lift:       {L_flex:.1f} N flexible vs. {L_rigid:.1f} N rigid ({(amp_cruise - 1) * 100:+.1f}%)")
+print(f"Lift:       {L_flex:.1f} N flexible vs. {L_rigid:.1f} N rigid ({amp_cruise - 1:+.1%})")
 ```
 
 Read that iteration count again. IPOPT solved the fully-coupled aeroelastic system — a `{python} f"{opti.nx}"`-unknown nonlinear root-find where every residual depends on a vortex-lattice solve — in `{python} f"{n_iters}"` Newton steps, because it has exact derivatives of everything with respect to everything. There is no "aeroelastic iteration" anywhere in the code above.
@@ -384,7 +387,10 @@ ax[1].text(
 )
 ax[1].set_ylim(0, None)
 ax[1].axvline(V_div, color="gray", linewidth=0.8, linestyle="--")
-ax[1].text(V_div, ax[1].get_ylim()[1], f" $V_\\mathrm{{div}}$ = {V_div:.1f} m/s", color="gray", va="top", size=8)
+ax[1].text(
+    V_div, ax[1].get_ylim()[1], f" $V_\\mathrm{{div}}$ = {V_div:.1f} m/s",
+    color="gray", va="top", size=8,
+)
 ax[1].set_ylabel("Lift amplification $L_\\mathrm{flex}/L_\\mathrm{rigid}$ [-]")
 ax[1].set_xlabel("Airspeed $V$ [m/s]")
 ax[1].set_title("Lift amplification follows the divergence law")

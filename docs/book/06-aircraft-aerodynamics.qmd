@@ -648,10 +648,10 @@ The lift is nearly the same; the drag is lower, mostly because this method leave
 
 ```{python}
 #| code-fold: true
+#| output: asis
 #| label: tbl-aero-includes
 #| tbl-cap: "What each method includes, measured. ΔCm is about the quarter chord of the wing. AVL's numbers are from AVL 3.40, run once. LiftingLine did not fully converge at Mach 0.8 and at 20°, so these two values are rough."
 import functools
-from IPython.display import Markdown
 
 
 def make_airplane(wing=True, tail=True, fuselage=False, flap=0):
@@ -700,9 +700,9 @@ def compare(method):
 
 
 columns = {
-    "": ["Fuselage (ΔCD, ΔCm)", "Downwash on the tail (ΔCL)", "Wing CD", "Wing CL, Mach 0.15 to 0.6",
-         "Wing CD at Mach 0.8", "Wing CL at 12°, 20°", "Flap by 10° (ΔCL, ΔCm)",
-         "Supersonic", "Arrays of operating points", "Inside `Opti`"],
+    "": ["Fuselage (ΔCD, ΔCm)", "Downwash on the tail (ΔCL)", "Wing CD",
+         "Wing CL, Mach 0.15 to 0.6", "Wing CD at Mach 0.8", "Wing CL at 12°, 20°",
+         "Flap by 10° (ΔCL, ΔCm)", "Supersonic", "Arrays of operating points", "Inside `Opti`"],
     "AeroBuildup": compare(asb.AeroBuildup) + ["yes", "yes", "yes"],
     "LiftingLine": compare(asb.LiftingLine) + ["yes", "no", "yes"],
     "NonlinearLiftingLine": compare(functools.partial(
@@ -711,10 +711,8 @@ columns = {
     "AVL": ["lift and moment", "-0.019", "0.009", "0.52 to 0.61", "0.019",
             "1.18, 1.80", "+0.327, -0.067", "no", "no", "no"],
 }
-rows = list(zip(*columns.values()))
-Markdown("\n".join(
-    "| " + " | ".join(row) + " |" for row in [tuple(columns), ("---",) * len(columns), *rows]
-))
+for row in [columns.keys(), ["---"] * len(columns), *zip(*columns.values())]:
+    print("| " + " | ".join(row) + " |")
 ```
 
 Three gaps matter most. By default, the VLM and AVL count only induced drag, little more than half of the wing's drag here; their lift still climbs in a straight line at 20°, where the airfoil nears its maximum; and at Mach 0.8 they miss the shock waves that dominate the drag. No method includes propellers or jets, and only AVL includes the influence of a fuselage on the main wing (AeroBuildup includes its end-plate effect on a fin). So choose by question:

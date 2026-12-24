@@ -214,7 +214,10 @@ ax[1].plot(climb_altitudes / 1e3, climb_ops.mach(), color="C3")
 ax[1].axhline(0.78, color="gray", linewidth=0.8, linestyle="--")
 ax[1].text(1.0, 0.805, "Mach limit 0.78", color="gray", weight="bold", va="center")
 ax[1].axvline(crossover_altitude / 1e3, color="gray", linewidth=0.8, linestyle="--")
-ax[1].text(crossover_altitude / 1e3, ax[1].get_ylim()[1], " crossover", color="gray", va="top", size=8)
+ax[1].text(
+    crossover_altitude / 1e3, ax[1].get_ylim()[1], " crossover",
+    color="gray", va="top", size=8,
+)
 ax[1].set_ylabel("Mach number [-]")
 ax[1].set_xlabel("Altitude [km]")
 plt.show()

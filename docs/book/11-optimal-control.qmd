@@ -517,8 +517,9 @@ ax.text(
 )
 ax.text(
     55, error_effort[0] * (55 / intervals[0]) ** -2.0 / 4 * 1.75, "slope $-2$",
-    color="gray", weight="bold", va="center", ha="center", rotation=-35,
-)  # rotated parallel to the guide line
+    color="gray", weight="bold", va="center", ha="center",
+    rotation=-35,  # parallel to the guide line
+)
 
 ax.set_xlim(right=intervals[-1] * 8)
 ax.set_xlabel("Number of time intervals $N-1$ [–]")

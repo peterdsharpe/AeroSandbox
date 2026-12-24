@@ -282,8 +282,7 @@ Because total fuel equals (fuel per distance) × (range), the optimizer minimize
 SimPleAC's authors solved this problem with GPKit, which works with geometric programs: problems whose constraints become convex when written in the logarithms of the variables. That printed solution gives us a rare thing in design optimization: an independent answer to compare against.
 
 ```{python}
-from IPython.display import Markdown
-
+#| output: asis
 # GPKit's solution, transcribed from the original SimPleAC run
 # (github.com/convexengineering/gplibrary, SP/SimPleAC; printed to 3-4 sig. figs):
 comparison = [
@@ -309,14 +308,10 @@ comparison = [
     ("... skin",          "N",    sol(W_w_surf),          849.2),
 ]
 
-Markdown(
-    "| Quantity | Unit | AeroSandbox | GPKit | Rel. difference |\n"
-    "|:---|:---|---:|---:|---:|\n"
-    + "\n".join(
-        f"| {name} | {unit} | {asb_val:.6g} | {gp_val:.4g} | {asb_val / gp_val - 1:+.2e} |"
-        for name, unit, asb_val, gp_val in comparison
-    )
-)
+print("| Quantity | Unit | AeroSandbox | GPKit | Rel. difference |")
+print("|:---|:---|---:|---:|---:|")
+for name, unit, asb_val, gp_val in comparison:
+    print(f"| {name} | {unit} | {asb_val:.6g} | {gp_val:.4g} | {asb_val / gp_val - 1:+.2e} |")
 ```
 
 ```{python}

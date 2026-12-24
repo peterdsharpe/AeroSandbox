@@ -322,7 +322,8 @@ for name, exponent in exponents.items():
     P_minus = prob.opti.solve(parameter_mapping={param: value - h}, verbose=False)(prob.P)
     prob.opti.set_value(param, value)  # restore the nominal value
     finite_difference = (P_plus - P_minus) / (2 * h) * value / sol(prob.P)
-    print(f"{name:8}{sol.sensitivity(param, normalized=True):13.4f}{finite_difference:15.4f}{exponent:8}")
+    sensitivity = sol.sensitivity(param, normalized=True)
+    print(f"{name:8}{sensitivity:13.4f}{finite_difference:15.4f}{exponent:8}")
 ```
 
 All three agree, and unlike `sol(dual)`, the sensitivities are *signed*: denser air and more wing both cut minimum power. On a problem with thousands of parameters, the report still costs no extra solve. Two caveats:
@@ -391,11 +392,11 @@ P_tangent = sol(prob.P) + sol(prob.lift_dual) * (W_range - sol(prob.W))
 axs[0].plot(W_range, P_tangent / 1e3, "--", color="C3", linewidth=1.5)
 axs[0].plot(sol(prob.W), sol(prob.P) / 1e3, "o", color="C3", zorder=5)
 axs[0].text(
-    W_range[-1] + 150, P_opt[-1] / 1e3 + 0.4, "sweep of\noptima",
+    W_range[-1] + 150, P_opt[-1] / 1e3 + 1.2, "sweep of\noptima",
     color="C0", weight="bold", va="center",
 )
 axs[0].text(
-    W_range[-1] + 150, P_tangent[-1] / 1e3 - 2.2, "tangent from\nshadow price",
+    W_range[-1] + 150, P_tangent[-1] / 1e3 - 3, "tangent from\nshadow price",
     color="C3", weight="bold", va="center",
 )
 axs[0].set_xlim(right=W_range[-1] + 1900)

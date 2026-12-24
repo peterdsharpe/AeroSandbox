@@ -137,10 +137,9 @@ variants["LE weight + 0.5"] = asb.KulfanAirfoil(
     upper_weights=base.upper_weights,
     leading_edge_weight=base.leading_edge_weight + 0.5,
 )
-for (name, k_af), color in zip(variants.items(), ["C0", "C1", "C2"]):
+for (name, k_af), color, dy in zip(variants.items(), ["C0", "C1", "C2"], [-0.02, 0.05, 0.12]):
     c = k_af.coordinates
     ax.plot(c[:, 0], c[:, 1], color=color, linewidth=1.5)
-    dy = {"NACA 2412 (baseline)": -0.02, "upper weights + 0.15": 0.05, "LE weight + 0.5": 0.12}[name]
     ax.text(1.02, c[0, 1] + dy, name, color=color, weight="bold", va="center")
 ax.set_title("Perturbing CST weights")
 ax.set_xlim(-0.05, 1.75)
