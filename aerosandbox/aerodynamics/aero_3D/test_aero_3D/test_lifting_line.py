@@ -765,6 +765,42 @@ def test_induced_drag_is_that_of_the_wake(xsecs, spanwise_resolution, monkeypatc
     assert drag == pytest.approx(drag_of_wake, rel=0.03)
 
 
+@pytest.mark.parametrize(
+    "wings",
+    [
+        [[(0, 0, 0, 1), (0.4, 4, 0, 0.6), (0.8, 4.05, 0.8, 0.3)]],  # A winglet
+        [[(0, 0, 0, 1), (0.2, 3, 3, 0.7)]],  # A root with 45 degrees of dihedral
+        [[(0, 0, 0, 1), (0, 2, 0, 1), (0, 4, 0, 1)], [(0, 2, 0, 1), (0, 2, 1, 1)]],
+    ],
+    ids=["winglet", "dihedral", "fin on a wing"],
+)
+@pytest.mark.parametrize("beta", [0, 5])
+def test_drag_converges_at_corners(wings, beta):
+    """With 32 strips, the drag of the fin on a wing used to be 50% higher than with 4."""
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                    for x, y, z, chord in xsecs
+                ],
+            )
+            for xsecs in wings
+        ]
+    )
+    coarse, fine = [
+        asb.LiftingLine(
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha=5, beta=beta),
+            spanwise_resolution=n,
+        ).run()
+        for n in (4, 24)
+    ]
+    for key in ("CL", "CD"):
+        assert coarse[key] == pytest.approx(fine[key], rel=0.02)
+
+
 def test_angles_of_attack_do_not_wind_around(monkeypatch):
     """
     At the corners of a joined wing, whose halves are connected by a section of only 5 cm, the induced velocity on narrow

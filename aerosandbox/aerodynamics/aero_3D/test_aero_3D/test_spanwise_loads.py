@@ -6,6 +6,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _compute_strip_centers
 
 airfoil = asb.Airfoil("naca2412")
 
@@ -73,6 +74,18 @@ def test_loads_add_up_to_the_totals_of_the_airplane(AnalysisClass):
 
     assert force == pytest.approx(onp.array(aero["F_g"]), rel=1e-9, abs=1e-9)
     assert moment == pytest.approx(onp.array(aero["M_g"]), rel=1e-9, abs=1e-9)
+
+
+def test_control_points_of_strips():
+    """With cosine spacing, they lie in the middle of the angle. With even spacing, only the tip is special."""
+    angles = np.linspace(0, np.pi, 21)
+    edges, middles = -np.cos(angles), -np.cos((angles[1:] + angles[:-1]) / 2)
+    assert _compute_strip_centers(np.diff(edges), contacts=(0, 0)) == pytest.approx(
+        (middles - edges[:-1]) / np.diff(edges), abs=0.005
+    )
+    assert _compute_strip_centers(np.ones(4), contacts=(1, 0)) == pytest.approx(
+        [0.5, 0.5, 0.5, 0.625]
+    )
 
 
 def test_internal_loads_of_an_elliptic_wing():
