@@ -133,6 +133,7 @@ class _StabilityDerivatives:
             analysis = self.copy()
             analysis.op_point = op_point
             # Past stall, there can be several solutions. So start from the one that was found.
-            analysis._initial_vortex_strengths = self.vortex_strengths
+            # (The `run()` of a subclass may not have any.)
+            analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
             incremented_results[name] = analysis.run()
         return results, incremented_results

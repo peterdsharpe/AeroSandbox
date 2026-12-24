@@ -73,6 +73,10 @@ def _analyze_airfoils(
         ]
     )
     block_size = n if is_symbolic else 2000
+    if airfoils._own_aerodynamics:
+        # An airfoil's own method needs all operating points in one call. All airfoils have the same number of these.
+        n_points = np.sum(indices == indices[0])
+        block_size = int(np.ceil(block_size / n_points)) * n_points
 
     results = []
     for start in range(0, n, block_size):
@@ -595,11 +599,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # Each run below analyzes the operating points once for each of its variables, all together. Those of the first run
         # keep the flow symmetric, so that one side of the airplane is enough.
         variables_of_runs = [("alpha", "q"), ("beta", "p", "r")]
-        if type(self).run is not AeroBuildup.run or (
-            not np.is_casadi_type(results["CL"]) and np.length(results["CL"]) > 1000
+        if (
+            type(self).run is not AeroBuildup.run
+            or (analysis._wing_strips and analysis._wing_strips.needs_all_points)
+            or (
+                not np.is_casadi_type(results["CL"]) and np.length(results["CL"]) > 1000
+            )
         ):
-            # The `run()` of a subclass may not expect more operating points than the user gave. And for many points with
-            # numbers, one run for all variables is not faster, but needs more memory.
+            # The `run()` of a subclass, or an airfoil's own method, may not expect more operating points than the user
+            # gave. And for many points with numbers, one run for all variables is not faster, but needs more memory.
             variables_of_runs = [(name,) for name in incremented_op_points]
 
         incremented_results = {}
@@ -905,7 +913,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # theory. This is done once for each group of strips with the same airfoil and flaps.
         Re = op_point.reynolds(1)
         # One point is enough if the Reynolds number and the deflections are the same at all points.
-        n_zero_lift = n_points if np.length(Re) > 1 or n_deflections > 1 else 1
+        n_zero_lift = (
+            n_points
+            if np.length(Re) > 1 or n_deflections > 1 or strips.needs_all_points
+            else 1
+        )
         CL_at_zero = np.zeros(n_zero_lift)  # For strips without camber
         n_groups = len(strips.zero_lift_strips)
         if n_groups > 0:

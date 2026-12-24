@@ -85,6 +85,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>> analysis.draw()
     """
 
+    # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
+    ground_effect = False
+    ground_effect_height = None
+    free_surface_height = None
+    include_profile_drag = False
+
     def __init__(
         self,
         airplane: Airplane,
@@ -969,7 +975,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         Solve for all operating points together, since they share one influence matrix. (If the trailing
         vortices follow the wind, they don't.) See `_StabilityDerivatives`.
         """
-        if self.align_trailing_vortices_with_wind:
+        uses_run_of_subclass = type(self).run is not VortexLatticeMethod.run
+        if uses_run_of_subclass or self.align_trailing_vortices_with_wind:
             return super()._run_at(incremented_op_points)
 
         self._make_lattice()

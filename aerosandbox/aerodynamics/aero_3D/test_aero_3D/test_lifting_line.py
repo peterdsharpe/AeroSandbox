@@ -939,5 +939,31 @@ def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
         analysis.run_with_stability_derivatives()
 
 
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
+@pytest.mark.parametrize("trailing_edge", [True, False])
+def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
+    """A surface at the leading edge lowers the lift. AeroBuildup finds the lift in another way."""
+    surface = asb.ControlSurface(
+        deflection=10, hinge_point=0.15, trailing_edge=trailing_edge
+    )
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0, y, 0],
+                chord=1,
+                airfoil=asb.Airfoil("naca2412"),
+                control_surfaces=[surface],
+            )
+            for y in (0, 4)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=20, alpha=4)
+    CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
+    expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
+    assert CL == pytest.approx(expected, rel=0.1)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
