@@ -383,14 +383,14 @@ ax.plot(r_mm, P_crippling / 1e3, color=_common.SERIES[3], linewidth=1.2)
 ax.plot(r_mm, P_material / 1e3, color=_common.TEXT_SECONDARY, linewidth=1.2, linestyle="--")
 ax.plot(r_mm, P_capacity / 1e3, color="black", linewidth=3, alpha=0.65)
 
-_common.label_line(ax, 17, np.interp(17e-3, r, P_euler) / 1e3, "column buckling",
-                   _common.SERIES[0], dx=-1, dy=4, ha="right")
+_common.label_line(ax, 34, np.interp(34e-3, r, P_euler) / 1e3, "column buckling",
+                   _common.SERIES[0], dx=1, dy=-1.5)
 _common.label_line(ax, 43, np.interp(43e-3, r, P_crippling) / 1e3, "wall crippling",
                    _common.SERIES[3], dx=2, dy=4)
 _common.label_line(ax, 50, P_material[0] / 1e3, "material strength",
                    _common.TEXT_SECONDARY, dy=2.5)
-_common.label_line(ax, 29, np.interp(29e-3, r, P_capacity) / 1e3, "usable capacity",
-                   "black", dy=-4.5)
+_common.label_line(ax, 30.5, np.interp(30.5e-3, r, P_capacity) / 1e3, "usable capacity",
+                   "black", dy=-4.5, ha="center")
 
 ax.set_xlabel("Tube radius $r$ [mm]")
 ax.set_ylabel("Critical compressive load [kN]")

@@ -389,7 +389,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-At the top of our sweep — well below $V_\text{div}$ — the deformation is anything but subtle:
+At the top of our sweep, still well below $V_\text{div}$, the deformation is anything but subtle:
 
 ```{python}
 #| label: fig-aerostructural-deformation
