@@ -1311,15 +1311,15 @@ class Opti(cas.Opti):
             **solve_kwargs,
         }
 
-        # Split parameter_mappings up so that it can be passed into run() via np.vectorize
+        # Split parameter_mappings up so that it can be passed into run()
         keys: tuple[cas.MX] = tuple(parameter_mapping.keys())
-        values: tuple[np.ndarray] = tuple(parameter_mapping.values())
+        values: tuple[np.ndarray] = np.broadcast_arrays(*parameter_mapping.values())
 
         # Display an output
         if verbose:
             print("Running optimization sweep in serial...")
 
-        n_runs = np.broadcast(*values).size
+        n_runs = values[0].size
         run_number = 1
 
         def run(*args: tuple[float]) -> "OptiSol | None":
@@ -1387,9 +1387,10 @@ class Opti(cas.Opti):
 
                 return None
 
-        run_vectorized = np.vectorize(run, otypes="O")  # object output
-
-        sols = run_vectorized(*values)
+        # (Not with `np.vectorize()`, which shows a warning if CasADi divides by zero during a solve.)
+        sols = np.empty(values[0].shape, dtype=object)
+        for index in np.ndindex(sols.shape):
+            sols[index] = run(*[v[index] for v in values])
 
         if return_callable:
 
@@ -1460,7 +1461,9 @@ class Opti(cas.Opti):
             The distinct local optima, with the best one first. Solves that fail are left out;
             if all of them fail, this raises a RuntimeError. Two solutions count as the same
             optimum if all variables agree within 0.1% of their `scale` or of their value (or for
-            log-transformed variables, within 0.001 or 0.1% of their logarithm).
+            log-transformed variables, within 0.001 or 0.1% of their logarithm). If the objectives
+            also agree within 0.1%, log-transformed variables only need to agree within 0.1% of
+            their initial guess, since at an optimum at zero, the logarithm can stop anywhere.
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -1486,13 +1489,15 @@ class Opti(cas.Opti):
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
         symbols = problem.active_symvar(cas.OPTI_VAR)
-        sizes = []
+        sizes, is_log = [], []
         for symbol in symbols:
             first_index = self._variable_declarations.keys()[problem.get_meta(symbol).i]
+            is_log += [first_index in self._log_scales] * symbol.numel()
             sizes.append(
                 1 / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
             )
         sizes = np.concatenate(sizes)
+        is_log = np.array(is_log)
         variable_of_element = np.repeat(
             np.arange(len(symbols)), [symbol.numel() for symbol in symbols]
         )
@@ -1534,24 +1539,39 @@ class Opti(cas.Opti):
 
         ### Merge the solutions that agree, starting with the best one.
         sols.sort(key=lambda sol: sol._sol.value(self.f))
-        optima = []  # Elements are [solution, value of x, number of starts that lead here]
+        optima = []  # Elements are [solution, value of x, number of starts that lead here, ratios]
         for sol in sols:
             x_value = np.atleast_1d(sol._sol.value(x)) / sizes
+            # Log-transformed variables, relative to their initial guesses
+            ratios = np.exp(np.where(is_log, x_value - initial_x / sizes, 0))
             for optimum in optima:
-                if np.allclose(x_value, optimum[1], rtol=1e-3, atol=1e-3):
+                is_as_good = np.isclose(
+                    sol._objective,
+                    optimum[0]._objective,
+                    rtol=1e-3,
+                    atol=1e-7,  # About what IPOPT's tolerance leaves
+                )
+                if np.all(
+                    np.isclose(x_value, optimum[1], rtol=1e-3, atol=1e-3)
+                    | (
+                        is_as_good
+                        & is_log
+                        & np.isclose(ratios, optimum[3], rtol=0, atol=1e-3)
+                    )
+                ):
                     optimum[2] += 1
                     break
             else:
-                optima.append([sol, x_value, 1])
+                optima.append([sol, x_value, 1, ratios])
 
         if verbose:
             print(
                 f"{len(sols)} of {n_starts} solves converged, to {_count(len(optima), 'local optimum', 'local optima')}:"
             )
-            for sol, _, n in optima:
+            for sol, _, n, _ in optima:
                 print(f"  Objective: {sol._objective:.6g} ({_count(n, 'start')})")
 
-        return [sol for sol, _, _ in optima]
+        return [sol for sol, *_ in optima]
 
     ### Debugging Methods
     def _describe_variables(self, indices: Sequence[int]) -> list[str]:
@@ -1673,7 +1693,9 @@ class Opti(cas.Opti):
         * Changes of a limit of zero have no relative size, so they count in the units of the
           constraint (or for bounds, relative to the `scale` of the variable).
 
-        * For nonconvex problems, the solver finds a local optimum near the initial guess.
+        * For nonconvex problems, the solver finds a local optimum near the initial guess. So, the
+          constraints may conflict only there: for `x ** 3 - 3 * x >= 5` with an initial guess of
+          -1.2, this reports a conflict, although x = 3 is a solution.
 
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
         Computational Methods", Springer, 2008 (on "elastic" constraints).
@@ -1686,7 +1708,8 @@ class Opti(cas.Opti):
 
             * "feasible": True if this found a point where all constraints hold after all.
 
-            * "conflict": A list of descriptions of the constraints that conflict.
+            * "conflict": A list of descriptions of the constraints that conflict near the initial
+              guess.
 
             * "changes": A list with one dictionary for each constraint that has to give, with
               the keys "constraint" (its description), "relative" (the change of the limit, as a
@@ -1842,7 +1865,7 @@ class Opti(cas.Opti):
                 "for another reason. Try other initial guesses, and look for mistakes with `print(opti.check())`.",
             ]
         else:
-            lines = ["These constraints conflict:"]
+            lines = ["Near the initial guess, these constraints conflict:"]
             lines += [f"    {description}" for description in conflict[:max_rows]]
             if len(conflict) > max_rows:
                 lines.append(f"    ... and {len(conflict) - max_rows} more")
@@ -1859,6 +1882,8 @@ class Opti(cas.Opti):
             lines += [
                 "",
                 "These changes are small relative to the limits at the initial guess. Other changes can work, too.",
+                "If the problem is nonconvex, there can also be a solution far from this guess, without any changes.",
+                "To look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
             ]
 
         return _Report(

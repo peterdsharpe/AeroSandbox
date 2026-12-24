@@ -527,6 +527,19 @@ class MassProperties(AeroSandboxObject):
 
         return not any(impossible_conditions)
 
+    def _check_that_it_has_inertia(self) -> None:
+        """
+        Raise an error if a moment of inertia is zero, so that a moment would give infinite rates.
+        """
+        for name in ("Ixx", "Iyy", "Izz"):
+            inertia = getattr(self, name)
+            if not np.is_casadi_type(inertia) and np.any(inertia == 0):
+                raise ValueError(
+                    f"`{name}` of the `mass_props` is zero, but the rotation of a rigid body depends on it. Give "
+                    "`Ixx`, `Iyy` and `Izz` to `asb.MassProperties`, or estimate them with "
+                    "`asb.mass_properties_from_radius_of_gyration()`."
+                )
+
     def is_point_mass(self) -> bool:
         """
         Return True if this MassProperties object corresponds to a point mass, False otherwise.

@@ -241,6 +241,11 @@ class AVL(ExplicitAnalysis):
             within the OPER menu. All of the inputs indicated in the constructor have been set
             already, but you can override them here (for this run only) if you want.
 
+            The control variables "d1", "d2", ... are those of the keys "d01", "d02", ... below. For
+            example, if a wing has a flap on its first section and an aileron on its second one, an
+            elevator on the tail is "d3", and "d3 pm 0" trims the airplane with it. This multiplies the
+            deflection that the elevator has in `airplane`, so that must not be zero.
+
         Returns
         -------
         dict[str, float]
@@ -251,6 +256,12 @@ class AVL(ExplicitAnalysis):
             "Cl", "Cm", "Cn" and their derivatives are in body axes. The derivatives are with
             respect to alpha ("a") and beta ("b") [1/rad]; the body-axis rates p*b/2V, q*c/2V and
             r*b/2V ("p", "q", "r"); and AVL's control variables ("d01", "d02", ...).
+
+            "CLd01" is how much "CL" changes if you double the deflection of the control surfaces
+            that have AVL's first control variable, and so on. The numbers follow the order of
+            the control surfaces in `airplane.wings`. Each wing has its own variables, but on a wing with
+            more than three sections, every third section shares one. If the airplane needs more
+            than the 30 variables of AVL, those of all wings are shared, too.
 
             AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
             "Cl'" and "Cn'" (moments in stability axes).
@@ -545,22 +556,16 @@ class AVL(ExplicitAnalysis):
         # Each surface's own deflection is the gain of its CONTROL card in the .avl file (see
         # write_avl()), so setting every AVL control variable (d1, d2, ...) to 1 deflects each
         # surface by its user-specified amount.
-        control_variables = {
-            self._control_variable_name(section=i, surface=j)
-            for wing in self.airplane.wings
-            for i, xsec in enumerate(wing.xsecs[:-1])
-            for j in range(len(xsec.control_surfaces))
-        }
+        control_variables = set(self._get_control_variable_names().values())
         run_file_contents += [
             f"d{n} d{n} 1" for n in range(1, len(control_variables) + 1)
         ]
 
         return run_file_contents
 
-    @staticmethod
-    def _control_variable_name(section: int, surface: int) -> str:
+    def _get_control_variable_names(self) -> dict[tuple[int, int, int], str]:
         """
-        Name the AVL control variable of a control surface.
+        Name the AVL control variable of each control surface.
 
         AVL applies a control variable between two neighboring sections if both of them have a
         CONTROL card for it, and reads only the last such card on each section. A control surface
@@ -568,19 +573,34 @@ class AVL(ExplicitAnalysis):
         between them, need different variables. Cycling through three names does this for any
         number of sections. (One name per surface would not: AVL has room for 30 variables.)
 
-        Parameters
-        ----------
-        section : int
-            The index of the wing section (i.e., of its inboard WingXSec) with the control surface.
-        surface : int
-            The index of the control surface in that WingXSec's `control_surfaces`.
+        Each wing has its own three names, so that the control derivatives of, for example, a flap
+        and an elevator are separate. If this takes more than 30 variables, all wings share them.
 
         Returns
         -------
-        str
-            The name of the control variable.
+        dict[tuple[int, int, int], str]
+            The names of the control variables. The keys are the index of the wing, that of the wing
+            section (i.e., of its inboard WingXSec), and that of the control surface in this WingXSec's
+            `control_surfaces`.
         """
-        return f"deflections_{section % 3}_{surface}"
+        surfaces = [
+            (w, i, j)
+            for w, wing in enumerate(self.airplane.wings)
+            for i, xsec in enumerate(wing.xsecs[:-1])
+            for j in range(len(xsec.control_surfaces))
+        ]
+        wings = [w for w, _, _ in surfaces]
+        names = {
+            (w, i, j): (
+                f"deflections_{i % 3}_{j}"
+                if w == wings[0]
+                else f"deflect_{w}_{i % 3}_{j}"  # AVL confuses names of more than 15 letters
+            )
+            for w, i, j in surfaces
+        }
+        if len(set(names.values())) > 30:
+            names = {(w, i, j): f"deflections_{i % 3}_{j}" for w, i, j in surfaces}
+        return names
 
     def write_avl(
         self,
@@ -650,8 +670,9 @@ class AVL(ExplicitAnalysis):
         )
 
         airfoil_counter = 0
+        control_variable_names = self._get_control_variable_names()
 
-        for wing in airplane.wings:
+        for wing_index, wing in enumerate(airplane.wings):
             wing_options = self.get_options(wing)
 
             spacing_line = f"{wing_options['chordwise_resolution']}   {spacing(wing_options['chordwise_spacing'])}"
@@ -736,7 +757,7 @@ class AVL(ExplicitAnalysis):
                         f"""\
                         CONTROL
                         #name, gain, Xhinge, XYZhvec, SgnDup
-                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}  # {surf.name}
+                        {control_variable_names[wing_index, i, j]} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}  # {surf.name}
                         """
                     )
 

@@ -404,7 +404,10 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Use this to check an optimized trajectory. There, the equations of motion hold only
         between the discrete points of `time`, by the rule that `constrain_derivatives()` uses,
         and an optimizer likes to exploit the error of this. If the simulated trajectory is far
-        from the optimized one, use more points, or a more accurate `method`.
+        from the optimized one, use more points, or a more accurate `method`, such as
+        "hermite_simpson". If the objective is an integral, use the same `method` for it:
+        `np.sum(np.integrate_discrete_intervals(f, time, method=method))`. Otherwise, the optimizer
+        exploits the difference between the two methods.
 
         This is an open-loop simulation: nothing steers the vehicle back to the optimized
         trajectory. So, if the vehicle is unstable, the two move apart even if the optimized
@@ -812,18 +815,13 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 for k, v in control_interpolators.items():
                     setattr(dyn, k, float(v(i)))
 
-                try:
-                    phi = dyn.phi
-                except AttributeError:
-                    phi = dyn.bank
-                try:
-                    theta = dyn.theta
-                except AttributeError:
-                    theta = dyn.gamma
-                try:
-                    psi = dyn.psi
-                except AttributeError:
-                    psi = dyn.track
+                # The body axes, in Earth axes, as the columns of a rotation matrix
+                rot = np.array(
+                    [
+                        dyn.convert_axes(*axis, from_axes="body", to_axes="earth")
+                        for axis in np.eye(3)
+                    ]
+                ).T
 
                 x_cg_b, y_cg_b, z_cg_b = dyn.convert_axes(
                     dyn.mass_props.x_cg,  # TODO fix this and make this per-point
@@ -843,9 +841,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     inplace=True,
                 )
                 this_vehicle.points *= scale_vehicle_model
-                this_vehicle.rotate_x(np.degrees(phi), inplace=True)
-                this_vehicle.rotate_y(np.degrees(theta), inplace=True)
-                this_vehicle.rotate_z(np.degrees(psi), inplace=True)
+                this_vehicle.points = this_vehicle.points @ rot.T
                 this_vehicle.translate(
                     [
                         dyn.x_e,
@@ -866,7 +862,6 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     specular_power=15,
                 )
                 if draw_axes:
-                    rot = np.rotation_matrix_from_euler_angles(phi, theta, psi)
                     axes_scale = 0.5 * np.max(
                         np.diff(np.array(this_vehicle.bounds).reshape((3, -1)), axis=1)
                     )

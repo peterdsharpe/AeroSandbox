@@ -168,20 +168,64 @@ def test_control_surface_deflections_written_to_avl_file():
     avl_string = analysis.write_avl()  # String mode; no files written
 
     control_lines = [
-        line for line in avl_string.split("\n") if line.startswith("deflections_")
+        line for line in avl_string.split("\n") if line.startswith("deflect")
     ]
 
     # Each control surface writes its CONTROL card to both bounding sections.
     # Aileron: gain = 5, antisymmetric (SgnDup = -1)
     assert control_lines.count("deflections_0_0 5 0.75 0 0 0 -1  # Aileron") == 2
     # Elevator: gain = -10.5, symmetric (SgnDup = +1)
-    assert control_lines.count("deflections_0_0 -10.5 0.75 0 0 0 1  # Elevator") == 2
+    assert control_lines.count("deflect_1_0_0 -10.5 0.75 0 0 0 1  # Elevator") == 2
     assert len(control_lines) == 4
 
     # The keystrokes must set the control variable to exactly 1, so that each surface
     # deflects by (gain * 1) = its own user-specified deflection.
     keystrokes = analysis._default_keystroke_file_contents()
-    assert [k for k in keystrokes if k.startswith("d1 ")] == ["d1 d1 1"]
+    assert [k for k in keystrokes if k.startswith("d")][1:] == ["d1 d1 1", "d2 d2 1"]
+
+
+@pytest.mark.parametrize("n_wings, n_variables", [(2, 6), (10, 30), (11, 3)])
+def test_each_wing_has_its_own_control_variables(n_wings, n_variables):
+    """
+    The derivatives by the deflections of a flap and an elevator used to be one sum. (AVL has room
+    for 30 variables; an airplane that needs more shares them, as before.)
+    """
+    [wing] = make_wing_airplane(*[[asb.ControlSurface(deflection=1)]] * 4).wings
+    plain_wing = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0]) for y in (0, 1)])
+    analysis = asb.AVL(
+        airplane=asb.Airplane(wings=[plain_wing] + [wing] * n_wings),
+        op_point=asb.OperatingPoint(velocity=10),
+    )
+    names = [
+        line.split()[0]
+        for line in analysis.write_avl().split("\n")
+        if line.startswith("deflect")
+    ]
+    assert len(set(names)) == n_variables
+    assert names[0] == "deflections_0_0"
+    assert max(len(name) for name in names) <= 15  # AVL confuses longer ones
+    keystrokes = analysis._default_keystroke_file_contents()
+    assert f"d{n_variables} d{n_variables} 1" in keystrokes
+    assert f"d{n_variables + 1} d{n_variables + 1} 1" not in keystrokes
+
+
+@requires_avl
+def test_control_derivatives_of_each_wing():
+    """Each derivative is about the change of the coefficient by the deflection of that surface."""
+
+    def run(**deflections):
+        return asb.AVL(
+            airplane=make_flapped_wing_airplane(**deflections),
+            op_point=asb.OperatingPoint(velocity=10, alpha=3),
+            timeout=120,
+        ).run()
+
+    both = run(aileron_deflection=5, elevator_deflection=-10)
+    aileron = run(aileron_deflection=5, elevator_deflection=0)
+    elevator = run(aileron_deflection=0, elevator_deflection=-10)
+    assert both["Cmd02"] == pytest.approx(both["Cm"] - aileron["Cm"], rel=0.05)
+    assert both["Cld01"] == pytest.approx(both["Cl"] - elevator["Cl"], rel=0.05)
+    assert abs(both["Cmd01"]) < 0.01 * abs(both["Cmd02"])
 
 
 def make_wing_airplane(*control_surfaces: list[asb.ControlSurface]) -> asb.Airplane:

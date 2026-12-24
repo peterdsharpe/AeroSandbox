@@ -706,7 +706,9 @@ def _build_AVL_surface(
             gains = np.array([gain, gain_outer]) * direction
             deflection = 0.0
             surface_name = name
-            if re.fullmatch(r"deflections_\d+_\d+|all_deflections", name):
+            if re.fullmatch(
+                r"deflections_\d+_\d+|deflect_\d+_\d+_\d+|all_deflections", name
+            ):
                 # A file that `AVL.write_avl()` wrote, with the deflections as gains
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name

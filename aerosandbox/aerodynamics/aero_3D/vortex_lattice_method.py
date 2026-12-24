@@ -127,6 +127,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
+
+            If you use a `spanwise_resolution` of more than about 10 for a swept wing, use
+            `np.linspace`. Where the sweep changes, such as at the center, strips that are much
+            narrower than the chordwise panels get a wrong lift: too much with forward sweep, and
+            too little with backward sweep. `np.cosspace` makes such strips, and the error grows
+            with the resolution. For 35 degrees of sweep and an aspect ratio of 8.6, the lift
+            of the center strip is right within 2% with 10 cosine-spaced strips, but 7% too low with
+            50, and the induced drag of the whole wing is 5% too high. AVL does the same.
+            (The stall margin of `get_spanwise_loads()` is an average, so narrow strips do no harm.)
         chordwise_resolution : int
             The number of chordwise panels that each wing is subdivided into.
         chordwise_spacing_function : Callable[[float, float, int], np.ndarray]
@@ -158,7 +167,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         include_profile_drag : bool
             If True, adds the profile drag (friction and pressure drag) of the wings: that of the
             airfoil of each strip, from NeuralFoil, at the strip's own angle of attack. Stall raises
-            this drag and gives a warning, but does not change the lift. By default, the drag is only the induced drag.
+            this drag and gives a warning, but does not change the lift. (Nor does a low Reynolds number,
+            where airfoils can have much less lift than in inviscid flow.) For highly cambered airfoils such
+            as the S1223, this drag is up to about 30% too high at Reynolds numbers above 2e5, and much
+            more below. By default, the drag is only the induced drag.
         """
         super().__init__()
 

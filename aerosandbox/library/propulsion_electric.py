@@ -317,6 +317,7 @@ def motor_propeller_battery_performance(
             get_imbalance_of_subset,
             (1e-3 * max_rpm, max_rpm),
             args=(np.arange(np.size(max_rpm)).reshape(np.shape(max_rpm)),),
+            tolerances={"xrtol": 1e-9},
         )
         if not np.all(solution.success):
             failed = ~np.atleast_1d(solution.success)

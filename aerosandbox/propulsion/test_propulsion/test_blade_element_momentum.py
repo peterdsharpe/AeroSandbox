@@ -526,5 +526,24 @@ def test_bad_inputs_fail_loudly():
         ).run()
 
 
+def test_many_operating_points_at_once():
+    """The result for an operating point does not depend on the others. (Large arrays are solved in parts.)"""
+
+    def run(velocity):
+        return asb.BladeElementMomentum(
+            propeller=asb.Propeller.from_diameter_and_pitch(0.25, 0.2),
+            op_point=asb.OperatingPoint(velocity=velocity),
+            rpm=6000,
+            model_size="xxsmall",
+        ).run()
+
+    velocities = np.linspace(0, 20, 60)
+    together = run(velocities)
+    for i in (0, 30, 59):
+        alone = run(velocities[i])
+        assert together["thrust"][i] == pytest.approx(alone["thrust"], rel=1e-6)
+        assert together["phi"][:, i] == pytest.approx(alone["phi"], abs=1e-6)
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

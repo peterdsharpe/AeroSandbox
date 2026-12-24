@@ -94,7 +94,9 @@ def integrate_discrete_intervals(
         it needs an odd number of points (at least 3) but no special treatment of the
         endpoints. As a collocation method (see `Opti.constrain_derivative()`), it is
         the separated form of Hermite-Simpson collocation, which is fourth-order
-        accurate; "simpson" and "cubic" are not, because of their endpoints.
+        accurate; "simpson" and "cubic" are not, because of their endpoints. If the
+        dynamics use this method, use it for an objective that is an integral, too. With
+        another one, such as `np.trapezoid()`, the optimizer exploits the difference.
 
         The fourth order needs the middle point of each group to be at its center, or
         nearly so, as on evenly spaced grids; otherwise, it drops to second order.
