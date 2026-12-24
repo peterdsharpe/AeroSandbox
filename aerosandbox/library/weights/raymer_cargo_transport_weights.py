@@ -112,7 +112,8 @@ def mass_hstab(
     Parameters
     ----------
     hstab : asb.Wing
-        The horizontal stabilizer object.
+        The horizontal stabilizer object. An all-moving stabilizer is 14.3% heavier. To model one,
+        give it a `ControlSurface` with `hinge_point=0`, which covers the whole chord.
     design_mass_TOGW : float
         The design take-off gross weight of the entire airplane [kg].
     ultimate_load_factor : float
@@ -140,14 +141,11 @@ def mass_hstab(
     area = hstab.area()
 
     ### Determine if the hstab is all-moving or not
-    all_moving = True
-    for xsec in hstab.xsecs:
-        for control_surface in xsec.control_surfaces:
-            if (control_surface.trailing_edge and control_surface.hinge_point > 0) or (
-                not control_surface.trailing_edge and control_surface.hinge_point < 1
-            ):
-                all_moving = False
-                break
+    control_surfaces = [cs for xsec in hstab.xsecs for cs in xsec.control_surfaces]
+    all_moving = len(control_surfaces) > 0 and all(
+        cs.hinge_point <= 0 if cs.trailing_edge else cs.hinge_point >= 1
+        for cs in control_surfaces
+    )
 
     return (
         0.0379

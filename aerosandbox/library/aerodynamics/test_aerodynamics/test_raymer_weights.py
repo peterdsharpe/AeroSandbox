@@ -405,9 +405,13 @@ def test_general_aviation_hydraulics():
     # The default K_h is a fit to Raymer's values.
     for mach, K_h in [(0.25, 0.05), (0.5, 0.11), (0.75, 0.12)]:
         op_point = asb.OperatingPoint(atmosphere, mach * atmosphere.speed_of_sound())
-        assert raymer_ga.mass_hydraulics(1.07, op_point) == pytest.approx(
-            raymer_ga.mass_hydraulics(1.07, op_point, K_h=K_h), rel=0.2
+        kwargs = {"design_mass_TOGW": 2450 * u.lbm}
+        assert raymer_ga.mass_hydraulics(1.07, op_point, **kwargs) == pytest.approx(
+            raymer_ga.mass_hydraulics(1.07, op_point, K_h=K_h, **kwargs), rel=0.2
         )
+
+    with pytest.warns(UserWarning, match="design_mass_TOGW"):
+        assert raymer_ga.mass_hydraulics(1.07, op_point) < 0.2
 
 
 def test_general_aviation_lifting_surfaces():
@@ -598,6 +602,23 @@ def test_cargo_transport_systems():
         ),
     ]:
         assert actual / lb == pytest.approx(expected, rel=1e-3)
+
+
+def test_cargo_transport_all_moving_hstab():
+    """Raymer Eq. 15.26: K_uht is 1.143 for an all-moving horizontal tail, and 1 for all others."""
+
+    def mass(*control_surfaces):
+        hstab = make_wing(350, 6, control_surfaces)
+        mass = raymer_ct.mass_hstab(hstab, 68e3, 3.75, 17, 2)
+        return mass / (1 + hstab.control_surface_area() / hstab.area()) ** 0.1
+
+    plain = mass()
+    assert mass(asb.ControlSurface("elevator", hinge_point=0.75)) == pytest.approx(
+        plain
+    )
+    assert mass(asb.ControlSurface("stabilator", hinge_point=0)) == pytest.approx(
+        1.143 * plain
+    )
 
 
 if __name__ == "__main__":
