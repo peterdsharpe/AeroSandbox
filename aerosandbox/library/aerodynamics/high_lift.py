@@ -876,21 +876,12 @@ def high_lift_wing(
     )
     CLs = vlm.run()["CL"]
     loads = vlm.get_spanwise_loads()
-    margins = (
-        vlm._compute_CL_max(range(*vlm._strips[0, "right"]), Cl_max_method)
-        - loads["CL"]
+    strips = range(*vlm._strips[0, "right"])
+    margins = vlm._average_over_half_a_chord(
+        vlm._compute_CL_max(strips, Cl_max_method) - loads["CL"],
+        vlm._describe_strips(strips),
+        symmetric=True,
     )
-    # The lift of a narrow strip beside a bend of the wing, such as at the root of a swept wing, grows without limit as
-    # the strips get narrower. The flow can't follow such a change within much less than a chord, so average over about
-    # half a chord.
-    y, y_others = np.reshape(loads["y"], (-1, 1)), np.reshape(loads["y"], (1, -1))
-    local_chord = np.reshape(loads["chord"], (-1, 1))
-    averaging = np.multiply(
-        np.exp(-(np.multiply(np.add(y, -y_others), 2 / local_chord) ** 2))
-        + np.exp(-(np.multiply(np.add(y, y_others), 2 / local_chord) ** 2)),
-        np.reshape(loads["width"], (1, -1)),
-    )
-    margins = (averaging @ margins) / np.reshape(np.sum(averaging, axis=1), (-1, 1))
 
     margin_slopes = (margins[:, 1] - margins[:, 0]) / (alphas[1] - alphas[0])
     if not np.is_casadi_type(margin_slopes) and np.any(margin_slopes >= 0):

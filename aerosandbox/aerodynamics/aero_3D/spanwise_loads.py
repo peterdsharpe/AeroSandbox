@@ -179,7 +179,8 @@ class _SpanwiseLoads:
         include_stall_margin : bool
             If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
             lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
-            is 'CL_max' minus 'CL'. The wing begins to stall where this margin first reaches zero.
+            is 'CL_max' minus 'CL', averaged over about half a chord along the span. The wing begins to
+            stall where this margin first reaches zero.
             NeuralFoil's maximum lift is often 10 to 30% too high for NACA airfoils. `high_lift_wing()`
             in `aerosandbox.library.aerodynamics` has a better method for these.
             Only stall at positive lift is considered.
@@ -378,7 +379,13 @@ class _SpanwiseLoads:
         if include_stall_margin:
             CL_max = self._compute_CL_max(strips)
             loads["CL_max"] = at_strips(CL_max)
-            loads["stall_margin"] = at_strips(CL_max - lift_per_span / force_unit)
+            loads["stall_margin"] = at_strips(
+                self._average_over_half_a_chord(
+                    CL_max - lift_per_span / force_unit,
+                    strip,
+                    symmetric=wings[wing].symmetric,
+                )
+            )
 
         return loads
 
@@ -447,6 +454,38 @@ class _SpanwiseLoads:
             Re=np.multiply(density / viscosity, np.multiply(speed, chord)),
             mach=np.multiply(1 / speed_of_sound, speed),
         )
+
+    @staticmethod
+    def _get_weights_of_neighbors(
+        strip: SimpleNamespace, mirrored: bool = False
+    ) -> np.ndarray:
+        """
+        Get how much each strip (or its mirror image; columns) counts in an average over about half a
+        chord along the span around each strip (rows), per unit of its width.
+        """
+        _, y, z = strip.middle
+        y_others = -y if mirrored else y
+        distances = [
+            np.multiply(np.add(a, -np.reshape(b, (1, -1))), 2 / strip.chord)
+            for a, b in ((y, y_others), (z, z))
+        ]
+        return np.exp(-(distances[0] ** 2) - distances[1] ** 2)
+
+    def _average_over_half_a_chord(
+        self, values: np.ndarray, strip: SimpleNamespace, symmetric: bool
+    ) -> np.ndarray:
+        """
+        Average a quantity along the span of one side of a wing: an n x K array, for n strips.
+
+        In a vortex lattice, the lift of a narrow strip beside a bend of the wing, such as at the root of a
+        swept wing, grows without limit as the strips get narrower. The flow can't follow such a
+        change within much less than a chord.
+        """
+        weights = self._get_weights_of_neighbors(strip)
+        if symmetric:
+            weights = weights + self._get_weights_of_neighbors(strip, mirrored=True)
+        weights = np.multiply(weights, np.reshape(strip.width, (1, -1)))
+        return (weights @ values) / np.reshape(np.sum(weights, axis=1), (-1, 1))
 
     def _sum_over_strips(
         self, vectors: list[np.ndarray], strips: range
@@ -630,7 +669,8 @@ class _SpanwiseLoads:
 
         In a vortex lattice, as in thin-airfoil theory, the lift coefficient of a strip is 2 pi times
         its angle of attack relative to its zero-lift line, with the downwash included. So the angle
-        follows from the lift. This also holds past stall, where the airfoil has less lift than this.
+        follows from the lift. This also holds past stall, and at low Reynolds numbers, where the airfoil has
+        less lift than this.
 
         The drag acts along the local freestream. It is spread evenly over the panels of each strip,
         and applied at the control points of their bound vortices.
@@ -652,17 +692,20 @@ class _SpanwiseLoads:
         CLs = _dot(self._sum_over_strips(forces, strips), strip.lift_direction)
         CLs = (CLs / force_unit).T
 
-        look_up, cos_sweeps = self._get_section_aerodynamics(
-            strips,
-            Re=np.multiply(strip.Re, np.ones(CLs.T.shape)).T,
-            mach=np.multiply(strip.mach, np.ones(CLs.T.shape)).T,
-        )
+        Re = np.multiply(strip.Re, np.ones(CLs.T.shape)).T
+        mach = np.multiply(strip.mach, np.ones(CLs.T.shape)).T
+        look_up, cos_sweeps = self._get_section_aerodynamics(strips, Re, mach)
 
-        # Find the angle of zero lift, with a fixed number of steps, which keeps the results smooth
+        # Find the angle of zero lift, with a fixed number of steps, which keeps the results smooth. The vortex
+        # lattice has no boundary layer, so use a high Reynolds number: at a low one, this angle can be 2 degrees
+        # higher.
+        look_up_at_high_Re, _ = self._get_section_aerodynamics(
+            strips, 1e7 * np.ones(Re.shape), mach
+        )
         alphas_zero_lift = np.zeros(CLs.shape)
         for _ in range(5):
             alphas_zero_lift = alphas_zero_lift - np.degrees(
-                look_up(alphas_zero_lift)[0] / cos_sweeps / (2 * np.pi)
+                look_up_at_high_Re(alphas_zero_lift)[0] / cos_sweeps / (2 * np.pi)
             )
 
         machs = np.reshape(_wide(self.op_point.mach(), self.op_point), (-1, 1))
@@ -673,13 +716,16 @@ class _SpanwiseLoads:
         )
 
         if not np.is_casadi_type(CLs):
-            CL_excess = np.max(np.abs(CLs - section_CLs))
-            if CL_excess > 0.2:
+            worst = np.argmax(np.abs(CLs - section_CLs))
+            CL, section_CL = CLs.flat[worst], section_CLs.flat[worst]
+            if np.abs(CL - section_CL) > 0.2:
                 warnings.warn(
-                    f"The lift coefficient of a wing section is off by {CL_excess:.2g} from that of its airfoil at the "
-                    "same angle of attack.\nSo part of the wing is probably stalled. This analysis can't model that: "
-                    "the lift is too high, and the profile drag is a rough estimate.\nTo see where the wing stalls, use "
-                    "`get_spanwise_loads(wing, include_stall_margin=True)`.",
+                    f"A wing section has a lift coefficient of {CL:.2f}, but its airfoil has {section_CL:.2f} at the "
+                    f"same angle of attack and Reynolds number ({Re.flat[worst]:.2g}).\nEither this part of the wing is "
+                    "stalled, or its Reynolds number is so low that the airfoil lifts less than in inviscid flow.\nThis "
+                    "analysis can't model that, so the lift is off, and the profile drag is an estimate. Use "
+                    "`asb.LiftingLine` instead.\nTo see where the wing stalls, use `get_spanwise_loads(wing, "
+                    "include_stall_margin=True)`.",
                     stacklevel=4,
                 )
 

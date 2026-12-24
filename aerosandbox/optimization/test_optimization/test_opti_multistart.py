@@ -91,6 +91,25 @@ def test_multistart_separates_optima_of_any_size(size, log_transform):
     assert [sol(x) / size for sol in sols] == pytest.approx([0.4, 2.5], abs=0.01)
 
 
+def test_multistart_counts_an_optimum_at_zero_once():
+    """The logarithm of a log-transformed variable can stop anywhere on its way to minus infinity."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, log_transform=True)
+    opti.minimize((x - 1) ** 2 * (x + 0.1))
+    sols = opti.solve_multistart(spread=4, verbose=False)
+    assert [sol(x) for sol in sols] == pytest.approx([1, 0], abs=1e-4)
+
+
+def test_multistart_separates_small_optima():
+    """Two optima of a log-transformed variable that are both far below its initial guess."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, log_transform=True)
+    distances = [np.log(x) - np.log(optimum) for optimum in (1e-4, 5e-4)]
+    opti.minimize((distances[0] * distances[1]) ** 2 + 0.3 * np.log(x) + 5)
+    sols = opti.solve_multistart(spread=10, verbose=False)
+    assert [sol(x) for sol in sols] == pytest.approx([9.5e-5, 4.7e-4], rel=0.01)
+
+
 def test_multistart_raises_if_all_solves_fail():
     opti = asb.Opti()
     x = opti.variable(init_guess=1)

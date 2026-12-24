@@ -183,6 +183,17 @@ def test_explain_infeasibility_of_equalities():
     assert change["absolute"] == pytest.approx(2, abs=1e-6)
 
 
+def test_explain_infeasibility_says_that_it_is_local():
+    """This constraint holds at x = 3, but the solver stays at the local maximum at x = -1."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=-1.2)
+    opti.subject_to(x**3 - 3 * x >= 5)
+    report = opti.explain_infeasibility()
+    assert report["changes"][0]["absolute"] == pytest.approx(3, abs=1e-4)
+    assert str(report).startswith("Near the initial guess, these constraints conflict:")
+    assert "solve_multistart" in str(report)
+
+
 def test_explain_infeasibility_of_feasible_problem():
     opti = asb.Opti()
     x = opti.variable(init_guess=5)

@@ -178,6 +178,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         L = self.Mx_b
         M = self.My_b
         N = self.Mz_b
+        self.mass_props._check_that_it_has_inertia()
         mass = self.mass_props.mass
         Ixx = self.mass_props.Ixx
         Iyy = self.mass_props.Iyy

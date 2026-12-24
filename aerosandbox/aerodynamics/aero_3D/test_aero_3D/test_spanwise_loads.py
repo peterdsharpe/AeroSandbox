@@ -347,7 +347,9 @@ def test_stall_margin():
     assert np.argmin(rectangular["stall_margin"]) == 0
     assert 0.5 < tapered["y"][np.argmin(tapered["stall_margin"])] / 4 < 0.9
     for loads in [rectangular, tapered, stepped]:
-        assert loads["stall_margin"] == pytest.approx(loads["CL_max"] - loads["CL"])
+        margins = loads["CL_max"] - loads["CL"]  # Averaged over half a chord:
+        assert np.all(loads["stall_margin"] >= np.min(margins))
+        assert np.all(loads["stall_margin"] <= np.max(margins))
         assert np.all(loads["CL_max"] > 1.1)
 
     ### Compare with the maximum of a finely resolved polar
@@ -373,6 +375,35 @@ def test_stall_margin_of_a_swept_wing():
         for sweep in (0, 40)
     ]
     assert CL_max[1] == pytest.approx(CL_max[0] * np.cosd(40), rel=0.01)
+
+
+def test_stall_margin_does_not_depend_on_narrow_strips():
+    """
+    A forward-swept wing with an additional cross-section that does not change its shape. In a vortex
+    lattice, the lift of narrow strips at the root of a swept wing grows without limit. So this wing
+    used to stall at the root, at 10 degrees instead of 17.
+    """
+
+    def get_stall(*y):
+        loads = asb.VortexLatticeMethod(
+            airplane=asb.Airplane(
+                wings=[
+                    make_wing(
+                        *[([-y / 4, y, 0], 2 - y / 5, 0) for y in y],
+                        airfoil=asb.Airfoil("naca2412"),
+                    )
+                ]
+            ),
+            op_point=asb.OperatingPoint(velocity=40, alpha=np.array([10.0, 17.0])),
+            chordwise_resolution=6,
+        ).get_spanwise_loads(include_stall_margin=True)
+        critical = np.argmin(loads["stall_margin"][:, 1])
+        return np.min(loads["stall_margin"], axis=0), loads["y"][critical]
+
+    margins, y_stall = get_stall(0, 6)
+    margins_with_narrow_strips, y_stall_with_narrow_strips = get_stall(0, 0.1, 6)
+    assert margins_with_narrow_strips == pytest.approx(margins, abs=0.01)
+    assert y_stall_with_narrow_strips == pytest.approx(y_stall, abs=0.3)
 
 
 def test_maximum_lift_at_the_root_of_a_swept_wing():

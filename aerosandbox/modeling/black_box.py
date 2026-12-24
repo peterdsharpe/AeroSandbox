@@ -55,8 +55,12 @@ def black_box(
         `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
-        if not specified, CasADi's default is used. This is an absolute step, so the function
-        is also evaluated slightly outside of the bounds of its inputs.
+        if not specified, CasADi's default is used, about 6e-6 times the `scale` of the variable. A
+        step that you give is absolute. The function is also evaluated slightly outside of the
+        bounds of its inputs. For second derivatives, it
+        is evaluated many steps away: up to about 15 steps for a step of 1e-3 and a variable of
+        order 1, 100 for 1e-6, and 1,000 for 1e-9, and twice as far with "smoothing". For a variable
+        with a `scale` below 1, these distances are multiplied by the `scale`.
     fd_step_iter : bool | None, optional
         Whether the finite-differencing step size should be iteratively refined. Maps to the
         CasADi `fd_options["h_iter"]` option; if not specified, CasADi's default is used.
@@ -228,9 +232,67 @@ def black_box(
             _callbacks.append(_Jacobian(name))
             return _callbacks[-1]
 
+    class _WithFixedStep(cas.Callback):
+        """
+        A function with finite-difference derivatives, but with steps that do not grow with the seeds.
+
+        For a directional derivative, CasADi moves the inputs by `fd_step * seeds`. The seeds are, for
+        example, the `scale` of a variable. So, if the largest one is more than 1, this divides them by
+        it, and multiplies the derivative by it. Smaller seeds stay: small variables need small steps.
+        """
+
+        def __init__(self, name, f: cas.Function):
+            cas.Callback.__init__(self)
+            self.f = f
+            _callbacks.extend([self, f])
+            self.construct(name, {"enable_reverse": False})  # This uses the Jacobian
+
+        def get_n_in(self):
+            return self.f.n_in()
+
+        def get_n_out(self):
+            return self.f.n_out()
+
+        def get_sparsity_in(self, i):
+            return self.f.sparsity_in(i)
+
+        def get_sparsity_out(self, i):
+            return self.f.sparsity_out(i)
+
+        def eval(self, args):
+            return self.f.call(args)
+
+        def has_jacobian(self):
+            return True
+
+        def get_jacobian(self, name, inames, onames, opts):
+            return _WithFixedStep(name, self.f.jacobian())
+
+        def has_forward(self, nfwd):
+            return nfwd == 1  # One at a time, as each direction has its own size
+
+        def get_forward(self, nfwd, name, inames, onames, opts):
+            forward = self.f.forward(nfwd)
+            args = [
+                cas.MX.sym(f"x{i}", forward.sparsity_in(i))
+                for i in range(forward.n_in())
+            ]
+            n = self.f.n_in() + self.f.n_out()  # After these come the seeds
+            size = cas.norm_inf(cas.vertcat(*[cas.densify(x) for x in args[n:]]))
+            size = cas.fmax(size, 1)
+            derivatives = forward.call(args[:n] + [x / size for x in args[n:]])
+            return cas.Function(
+                name, args, [x * size for x in derivatives], inames, onames, opts
+            )
+
     # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.
     wrapped_function = BlackBox()
-    _callbacks.append(wrapped_function)
+    if (
+        fd_step is None
+    ):  # CasADi's default is so small that large variables need the larger steps
+        _callbacks.append(wrapped_function)
+    else:
+        wrapped_function = _WithFixedStep("BlackBox", wrapped_function)
 
     def wrapped_function_with_kwargs_support(*args, **kwargs):
         """

@@ -513,3 +513,12 @@ def test_modes_in_an_optimization_problem():
     A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"]
     fastest = max(onp.linalg.eigvals(A), key=abs)
     assert -fastest.real / abs(fastest) == pytest.approx(0.6)
+
+
+def test_modes_without_inertia_raise_an_error():
+    """These used to be NaN, with only NumPy's warnings about a division by zero."""
+    inputs = make_random_airplanes(1)
+    inputs["mass_props"] = asb.MassProperties(mass=1, Ixx=1, Izz=1)
+    for function in (asb.get_modes, asb.get_linearized_dynamics):
+        with pytest.raises(ValueError, match="`Iyy` of the `mass_props` is zero"):
+            function(**inputs)

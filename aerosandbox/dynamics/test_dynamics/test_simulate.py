@@ -142,5 +142,12 @@ def test_simulate_errors():
         dyn.simulate(np.linspace(0, 5, 5), add_forces)
 
 
+def test_simulate_without_inertia_raises_an_error():
+    """This used to fail with "float division by zero"."""
+    dyn = asb.DynamicsRigidBody3DBodyEuler(mass_props=asb.MassProperties(mass=1))
+    with pytest.raises(ValueError, match="`Ixx` of the `mass_props` is zero"):
+        dyn.simulate(np.linspace(0, 1, 3), lambda dyn: dyn.add_gravity_force())
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

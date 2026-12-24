@@ -66,6 +66,7 @@ This version covers more of an aircraft design: trim, missions, propellers and e
 - **Constraints on parameters:** `opti.solve()` raises a `RuntimeError` if a constraint or bound that depends only on parameters and frozen variables is violated; `opti.solve_sweep()` counts that run as failed. To ignore them, use `Opti(ignore_violated_parametric_constraints=True)`.
 - **Defaults in `Opti`:** the `scale` of a variable with `log_transform=True` is now its initial guess. If a solve that worked now fails, first try `scale=1` for these variables, which gives the old behavior. `set_initial_from_sol()` now has `initialize_duals=False`, which does what all calls did before.
 - **`asb.AVL` results** have the axes of the other analyses: remove your own conversions. `CY_b` has the old `CY`. To run an exported `.avl` file yourself, start AVL in its folder.
+- **AVL's control variables** (`d1`, `d2`, etc. in a `run_command`, and `CLd01`, `Cmd01`, etc. in the results) are separate for each wing. Before, `d1` moved the first control surface of every wing. For a wing with a flap and an aileron, and an elevator on the tail, `"d1 pm 0"` becomes `"d3 pm 0"`. Nothing changes if only one wing has control surfaces.
 - **`aerosandbox.numpy` with optimization variables:** `np.array([a, b])` makes each vector a row (to join them end to end, use `np.concatenate`), `np.interp` no longer extrapolates, and `np.dot`, `np.diff` and others follow NumPy. `np.integrate.solve_ivp` needs `y_variables` if there is more than one state.
 - **Your own corrections:** remove them if you corrected the results of `thrust_turbofan`, `sears_haack_drag` or `AirfoilInviscid`, or inverted a `gearbox_ratio`.
 - **Control surfaces:** `Wing.translate()` copies them, so your own `ControlSurface` no longer changes the translated wing. Use `Airplane.with_control_deflections()`. On a leading-edge surface (`trailing_edge=False`), a positive deflection turns the edge up.
@@ -213,7 +214,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `Airfoil.add_control_surface()` also changes the moment and drag of polar functions (without coordinates, as for a NACA 0012). `generate_polars()` accepts lists.
 - `Cl_max_airfoil()` and `high_lift_airfoil()` give the maximum lift of airfoils. For NACA 4-digit, 5-digit and 6-series airfoils at high Reynolds numbers, choose `method="datcom"` in the first: over 55 airfoils, the RMS error is 4.5%, against 20% with NeuralFoil, the default. For modern airfoils, these charts are up to 30% too low.
 - `high_lift_wing(wing, op_point, devices={"Flap": "slotted"})["CL_max"]` takes plain, split, slotted, double-slotted and Fowler flaps, and leading-edge flaps and slats, by the USAF Datcom. With `Cl_max_method="datcom"`, for older NACA airfoils, seven wings in NACA TN 1270 are 3% to 10% too low, and four light airplanes have an RMS error of 13%; with the default, 5% to 25% too high, and 18%.
-- `AirfoilInviscid` no longer changes your airfoil. `calculate_induced_velocity_line_singularities()` had a sign error for sources that vary along the panel. `asb.MSES` uses `mset_alpha`, which it ignored.
+- `AirfoilInviscid` no longer changes your airfoil, or prints the log of the solver. `calculate_induced_velocity_line_singularities()` had a sign error for sources that vary along the panel. `asb.MSES` uses `mset_alpha`, which it ignored.
 
 **AVL, XFLR5, and CAD files**
 
@@ -239,6 +240,7 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 **Flight dynamics, trim, and loads**
 
 - `asb.Trim` also climbs, glides and turns, for arrays of speeds. It runs with `AeroBuildup` (the default), `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine` and `AVL`. With the first three, it can be part of an optimization (`opti=`).
+- `asb.get_modes()` and the rigid-body `Dynamics` classes raise a clear error if a moment of inertia is zero, as in `asb.MassProperties(mass=1)`; modes were NaN. `dyn.draw()` shows the angle of attack of point masses.
 - `asb.get_modes()` is more accurate if `aero` has all derivatives, as from `run_with_stability_derivatives()`. Unlike AVL, it leaves out the mass of the surrounding air, which matters for light gliders. `asb.get_linearized_dynamics()` gives the system matrices for control design.
 - `plot_flight_envelope()`, `gust_load_factors()`, `design_gust_velocity()`, and `far_part_25.limit_load_factors()` for transports are in `aerosandbox.library.regulations`. `airplane_response_to_gust()` in `aerosandbox.library.aerodynamics.unsteady` gives the load factor over time.
 - `dyn.simulate()` works for all `Dynamics` classes ([#139](https://github.com/peterdsharpe/AeroSandbox/discussions/139)). `dyn[i]` and `for d in dyn` keep the forces and moments that you applied. Rigid-body classes no longer round small negative angles to zero.
@@ -278,11 +280,12 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `opti.variable()` without an initial guess starts within its bounds.
 - `opti.subject_to()` accepts generators, which it dropped, and is about 10 times faster for many separate constraints.
 - `opti.derivative_of()` works with arrays as `derivative_scale`. The functions for derivatives accept values that are the same at all points.
-- `opti.solve_sweep()` raises an error for an invalid problem. `parameter_mapping` accepts lists, and `return_callable=True` works for vectors.
+- `opti.solve_sweep()` raises an error for an invalid problem, and no longer lets NumPy's warnings through, such as "divide by zero". `parameter_mapping` accepts lists, and `return_callable=True` works for vectors.
 - `save_to_cache_on_solve=True` saves only solutions. A `callback` is called only in its own solve. `find_variable_declaration()` finds the right variable if some are unused.
 - A loop over many solutions no longer fills the memory: each solution whose values you read stayed there for a long time (18 MB each for a small vortex-lattice problem).
 - `sol(x)` no longer crashes Python on arrays of strings. It converts frozen dataclasses, named tuples and arrays of objects, and leaves arrays of integers and booleans as they are.
 - `black_box()` takes and returns vectors (`n_in=[5, 1]`, `n_out`), and uses your own derivatives (`jacobian=`), such as from an adjoint CFD code ([#145](https://github.com/peterdsharpe/AeroSandbox/issues/145)). A problem with 7 variables took 65 calls and 283 of `jacobian`, instead of 78,000.
+- The `fd_step` of `black_box()` no longer grows with the `scale` of a variable. For second derivatives, which `Opti` uses by default, a step of 0.001 and a scale of 10,000 called your function up to 1,000 units away from the point, instead of 0.1.
 - `black_box()` can wrap a function inside your own model function, and `fd_method="smoothed"` works. `"forward"` and `"backward"` need `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
 
 **Interpolation and fitting**

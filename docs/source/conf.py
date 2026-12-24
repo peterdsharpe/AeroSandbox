@@ -45,6 +45,36 @@ autodoc_typehints = "description"
 exclude_patterns = []
 
 autoapi_ignore = ["*/test_*.py", "*/ignore/*", "*_derivations/*"]
+autoapi_options = [
+    "members",
+    "inherited-members",  # But see `skip_member()`
+    "undoc-members",
+    "private-members",
+    "show-inheritance",
+    "show-module-summary",
+    "special-members",
+    "imported-members",
+]
+
+
+def skip_member(app, what, name, obj, skip, options):
+    """
+    On the page of a class, show only those inherited methods that users could not find elsewhere: public ones from a
+    private base class, such as `LiftingLine.run_with_stability_derivatives()`.
+    """
+    if obj.inherited:
+        # AutoAPI looks for this line in the file of the subclass. Without the number, it makes no "[source]" link.
+        obj.obj.pop("from_line_no", None)
+        return skip or not (
+            obj.obj["inherited_from"]["name"].startswith("_")
+            and not obj.short_name.startswith("_")
+        )
+    return skip
+
+
+def setup(app):
+    app.connect("autoapi-skip-member", skip_member)
+
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output

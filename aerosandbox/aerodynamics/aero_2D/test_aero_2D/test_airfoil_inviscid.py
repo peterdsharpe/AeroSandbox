@@ -31,6 +31,14 @@ def test_airfoil_with_TE_gap():
     assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
 
 
+def test_does_not_print_the_log_of_the_solver(capfd):
+    asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("naca0012").repanel(20),
+        op_point=asb.OperatingPoint(velocity=1, alpha=0),
+    )
+    assert capfd.readouterr().out == ""
+
+
 def test_airfoil_is_not_modified():
     """
     The analysis leaves the airfoil of the caller as it is. (Before, it attached its unknowns to
