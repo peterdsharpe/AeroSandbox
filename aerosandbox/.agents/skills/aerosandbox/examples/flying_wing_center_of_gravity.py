@@ -6,10 +6,13 @@ body or nose pod if it has one, and places the center of gravity ahead of it by 
 chosen static margin. Then `asb.Trim` finds the angle of attack and the elevon
 deflection for level flight, at cruise and near the stall. Both use `asb.AeroBuildup`,
 because it includes bodies, the stall, and the friction on the airfoil. A vortex
-lattice includes none of these, and on a small wing its elevon deflection can be wrong
-by several degrees. Expect the neutral point to be right within about 4% of the mean
-chord, and the elevons within about 3 degrees. Winglets and the propeller are left
-out, and so is the effect of a body on the flow over the wing.
+lattice includes none of these. The neutral point is an average over the useful range
+of lift. At a single speed it can be 5% of the mean chord or more away from there, so
+look at the static margin at each speed too. The elevon deflection is a rough estimate:
+on the example wing at cruise, `asb.LiftingLine` differs by 4 degrees. Below a Reynolds
+number of about 150,000 (chord times speed below about 2 m^2/s), or near the stall, it
+can be wrong by 10 degrees or more. Winglets and the propeller are left out, and so is
+the effect of a body on the flow over the wing.
 """
 
 import aerosandbox as asb
@@ -22,7 +25,7 @@ velocity = 15.0  # cruise speed [m/s]
 span = 1.4  # m
 root_chord = 0.30  # m
 tip_chord = 0.18  # m
-sweep = 25.0  # of the leading edge [deg]
+sweep = 25.0  # of the leading edge [deg]; a negative sweep needs elevons at the root
 washout = 2.0  # the tip is turned nose-down by this much, relative to the root [deg]
 airfoil = asb.Airfoil("mh60")  # reflexed: it has almost no nose-down pitching moment
 elevon_start = 0.4  # inboard end of the elevons, as a fraction of the half-span
@@ -91,10 +94,8 @@ print(f"Mean aerodynamic chord               {1000 * chord:6.0f} mm")
 ### Trim: the lift carries the weight, with no moment about the center of gravity.
 density = asb.Atmosphere(altitude=0).density()
 stall_speed = (2 * mass * 9.81 / (density * airplane.s_ref * CL_max)) ** 0.5
-print(
-    "\nLevel flight          Speed  Lift coefficient  Angle of attack    Elevons [deg],"
-)
-print("                      [m/s]                   of the root [deg]  trailing edge")
+print("\nLevel flight       Speed      Lift  Angle of attack  Elevons [deg],  Static")
+print("                   [m/s]  coeff.  of the root [deg]   trailing edge  margin")
 for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_speed)]:
     try:
         trim = asb.Trim(
@@ -104,12 +105,13 @@ for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_spee
             controls=["Elevon"],
         )
     except RuntimeError as error:  # there is no such state; the second line says why
-        print(f"{name:17}{speed:10.1f}  NO TRIM. {str(error).splitlines()[1]}")
+        print(f"{name:17}{speed:7.1f}  NO TRIM. {str(error).splitlines()[1]}")
         continue
     CL, alpha, elevon = trim.aero["CL"], trim.op_point.alpha, trim.deflections["Elevon"]
     direction = "up" if elevon < 0 else "down"
     print(
-        f"{name:17}{speed:10.1f}{CL:18.2f}{alpha:19.1f}{abs(elevon):13.1f} {direction}"
+        f"{name:17}{speed:7.1f}{CL:8.2f}{alpha:19.1f}{abs(elevon):11.1f} {direction:4}"
+        f"{trim.static_margin:8.1%}"
     )
 
 ### Check of the neutral point, for the wing alone: a vortex lattice, and a rule of
