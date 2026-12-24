@@ -214,7 +214,7 @@ A few practical notes on constraints:
 * **You can pass a list.** `opti.subject_to([x >= 0, x <= 5])` declares both constraints at once; this often makes model code read like a specification.
 * **Declaration order is free.** Variables, constraints, and the objective can be declared in any order, as long as everything is in place before `opti.solve()`.
 * **`opti.maximize(f)` exists too** — it's simply sugar for `opti.minimize(-f)`.
-* **If a solve fails, ask the model why.** `print(opti.check())` looks for mistakes such as a division by zero, and names the line of code. `print(opti.explain_infeasibility())` lists the constraints that contradict each other. @sec-solvers-failures shows both at work.
+* **If a solve fails, ask the model why.** `print(opti.check())` looks for mistakes such as a division by zero, and names the line of code. `print(opti.explain_infeasibility())` lists the constraints that seem to contradict each other, seen from your initial guess. @sec-solvers-failures shows both at work.
 
 ## Vectorized variables {#sec-optimization-basics-vectorized}
 
