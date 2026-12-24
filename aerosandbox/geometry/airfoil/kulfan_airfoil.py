@@ -443,6 +443,9 @@ class KulfanAirfoil(Airfoil):
             The size of the NeuralFoil model to use: "xsmall", "small", "medium", "large", or
             "xlarge". Larger models are slower and more accurate: the mean difference in drag from
             XFoil is 3.9%, 2.3%, 1.6%, 1.1% and 0.9%, at angles of attack from -4 to 12 degrees.
+            If an optimization at Reynolds numbers below about 200,000 takes many steps, or ends in
+            different designs from different initial guesses, solve it with "xsmall" first, and start
+            the larger model from that solution.
         control_surfaces : list["ControlSurface"] | None
             Control surfaces to apply to the airfoil before analysis. They bend the camber line of
             the airfoil at the hinge, without a gap. All coefficients still refer to the chord

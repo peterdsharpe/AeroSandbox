@@ -51,10 +51,9 @@ measured_propellers = [
 
 def test_from_diameter_and_pitch_against_wind_tunnel():
     """
-    Propellers of the same size differ, so `from_diameter_and_pitch` can only be right on average. These 8 are every
-    third of the 24 propellers that it was compared with. For all 24, the median errors are 11% and 9% for the static CT
-    and CP, and 17% and 15% at half of the best advance ratio. The worst are the slow-flyer propellers (apcsf, gwssf),
-    with thin wide blades, and the smallest one (gwsdd_5x4.3), where thrust comes out 30 to 50% too low.
+    Propellers of the same size differ, so `from_diameter_and_pitch` can only be right on average. These 8 are a sample;
+    its docstring gives the errors for 77. The worst are the slow-flyer propellers (apcsf, gwssf), with thin wide blades,
+    and the smallest one (gwsdd_5x4.3), where thrust comes out 30 to 50% too low.
     """
     errors = []
     for _, diameter, pitch, rpm, CT_0, CP_0, J, CT, CP in measured_propellers:
