@@ -196,9 +196,9 @@ class _SpanwiseLoads:
         """
         Forget the strips of the last lattice, and find out where the wings are joined.
 
-        This sets `_joints`: for each wing, a list of its two ends. Each has the cross-section at the end, as (x, y, z)
-        of its leading edge and its chord [m], and an array that says how well it is joined to each wing of the
-        airplane, from 0 to 1. For the wing itself, this means its own mirror image.
+        This sets `_joints`: for each wing, a list of its two ends. Each has the two places from `_get_ends()`, and an
+        array that says how well the end is joined to each wing of the airplane, from 0 to 1. For the wing itself, this
+        means its own mirror image.
 
         An end is joined to another wing if it lies on it, such as the root of a winglet, or of a fin that stands on the
         other wing. But it is not if the first wing also runs along the other one from there, such as a strake and a
@@ -217,6 +217,7 @@ class _SpanwiseLoads:
                 [
                     (
                         end,
+                        further,
                         np.array(
                             [
                                 np.maximum(
@@ -255,7 +256,7 @@ class _SpanwiseLoads:
             start = max((stop for _, stop in self._strips.values()), default=0)
             self._strips[wing_index, side] = (start, start + n)
             self._strip_centers[wing_index, side] = _compute_strip_centers(
-                widths, [np.max(joined) for _, joined in self._joints[wing_index]]
+                widths, [np.max(joined) for *_, joined in self._joints[wing_index]]
             )
 
     def _get_strip_centers(self) -> np.ndarray:
@@ -294,7 +295,7 @@ class _SpanwiseLoads:
         joints = np.array(
             [
                 [
-                    1.0 if i == j else np.max(np.array([x[j] for _, x in ends]))
+                    1.0 if i == j else np.max(np.array([x[j] for *_, x in ends]))
                     for j in range(len(self._joints))
                 ]
                 for i, ends in enumerate(self._joints)
@@ -395,9 +396,16 @@ class _SpanwiseLoads:
             positions=positions,
             wing_indices=wing_indices,
             joints=[
-                (i, (side * y, z), chord, joined)
+                (
+                    i,
+                    (side * end[1], end[2]),
+                    (side * (further[1] - end[1]) / step, (further[2] - end[2]) / step),
+                    end[3],
+                    joined,
+                )
                 for i, ends in enumerate(self._joints)
-                for (_, y, z, chord), joined in ends
+                for end, further, joined in ends
+                for step in [0.2 * end[3] + 1e-12]
                 for side in ((1, -1) if self.airplane.wings[i].symmetric else (1,))
             ],
             wake_direction=self._wake_direction,

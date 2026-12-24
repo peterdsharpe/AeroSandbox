@@ -21,7 +21,6 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _dot,
     _get_closeness,
-    _get_ends,
     _get_sections,
     _SpanwiseLoads,
 )
@@ -510,7 +509,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         wings = self.airplane.wings
         overlapping_wings, wings_with_gap = set(), set()
         for i, (wing, joints) in enumerate(zip(wings, self._joints)):
-            for (end, further), (_, joined) in zip(_get_ends(wing), joints):
+            for end, further, joined in joints:
                 for j, other in enumerate(wings):
                     pair = (min(i, j), max(i, j))
                     sections = _get_sections(
