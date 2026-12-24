@@ -1,5 +1,5 @@
 from aerosandbox._optional_packages import optional_package
-from aerosandbox import ImplicitAnalysis
+from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import _float_results
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -16,6 +16,9 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _StabilityDerivatives,
+)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
@@ -50,7 +53,7 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
+class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -230,6 +233,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
+        if self.solve and not self.opti_provided:
+            self.opti = Opti()  # Without the equations of earlier runs
 
         if self.verbose:
             print("Meshing...")
@@ -740,6 +745,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         }
         return _float_results(results)
 
+    def _run_at(
+        self, incremented_op_points: dict[str, OperatingPoint]
+    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+        """See `_StabilityDerivatives`."""
+        if self.opti_provided:
+            raise ValueError(
+                "`NonlinearLiftingLine.run_with_stability_derivatives()` does not work within an optimization\n"
+                "problem. Use `LiftingLine`, or do not pass `opti`."
+            )
+        return super()._run_at(incremented_op_points)
+
     def _get_initial_guess(self) -> np.ndarray:
         """
         Get an initial guess for the vortex strengths.
@@ -747,6 +763,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         If everything is numeric, this is the solution of `LiftingLine`. From there, the solver needs
         few steps, and also finds solutions near stall. Otherwise, it is zero.
         """
+        if self._initial_vortex_strengths is not None:
+            return self._initial_vortex_strengths
         if self.solve:
             lifting_line = LiftingLine(
                 airplane=self.airplane,

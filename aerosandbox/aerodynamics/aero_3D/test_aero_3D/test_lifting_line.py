@@ -870,3 +870,36 @@ def test_viscous_radius_of_a_point_source():
         r, 0, 0, 0, 0, 0, viscous_radius=0.01
     )
     assert u * 4 * np.pi * r**2 == pytest.approx([0, 0.5, 1, 1, 1], abs=0.005)
+
+
+def test_stability_derivatives_of_nonlinear_lifting_line():
+    """Both lifting lines solve the same equations, so their derivatives agree."""
+    airplane = make_wing_and_tail_airplane()
+    airplane.wings[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
+    kwargs = dict(
+        airplane=airplane,
+        op_point=asb.OperatingPoint(velocity=15, alpha=5, beta=2),
+        spanwise_resolution=2,
+    )
+    analysis = asb.NonlinearLiftingLine(**kwargs)
+    aero = analysis.run_with_stability_derivatives(p=False)
+    expected = asb.LiftingLine(
+        model_size="large", **kwargs
+    ).run_with_stability_derivatives(p=False)
+
+    assert "CLp" not in aero
+    for key in ("CLa", "CDa", "Cma", "x_np", "CYb", "Cnb", "CLq", "Cmq", "Cnr"):
+        assert aero[key] == pytest.approx(expected[key], rel=0.03)
+
+    # Each run solves only its own equations
+    CL, n_variables = aero["CL"], analysis.opti.nx
+    assert analysis.run()["CL"] == pytest.approx(CL)
+    assert analysis.opti.nx == n_variables
+
+
+def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
+    analysis = asb.NonlinearLiftingLine(
+        make_wing_and_tail_airplane(), make_op_point(), opti=asb.Opti()
+    )
+    with pytest.raises(ValueError, match="Use `LiftingLine`"):
+        analysis.run_with_stability_derivatives()

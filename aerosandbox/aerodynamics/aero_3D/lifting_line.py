@@ -16,6 +16,9 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _StabilityDerivatives,
+)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
@@ -64,7 +67,7 @@ def _stop_derivatives(x: cas.MX) -> cas.MX:
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
-class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
+class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
     An implicit aerodynamics analysis based on lifting line theory.
 
@@ -104,10 +107,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     >>> )
     >>> outputs = analysis.run()
     """
-
-    _initial_vortex_strengths = (
-        None  # Where the solver starts. By default, it makes a guess.
-    )
 
     def __init__(
         self,
@@ -439,204 +438,6 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         # output["D_induced"] = D_induced
 
         return _float_results(output)
-
-    def run_with_stability_derivatives(
-        self,
-        alpha=True,
-        beta=True,
-        p=True,
-        q=True,
-        r=True,
-    ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
-        """
-        Compute the aerodynamic forces and moments on the airplane, and the stability derivatives.
-
-        Arguments essentially determine which stability derivatives are computed. If a stability
-        derivative is not needed, leaving it False will speed up the computation.
-
-        Parameters
-        ----------
-        alpha : bool
-            If True, compute the stability derivatives with respect to the angle of attack
-            (alpha).
-        beta : bool
-            If True, compute the stability derivatives with respect to the sideslip angle (beta).
-        p : bool
-            If True, compute the stability derivatives with respect to the body-axis roll rate
-            (p).
-        q : bool
-            If True, compute the stability derivatives with respect to the body-axis pitch rate
-            (q).
-        r : bool
-            If True, compute the stability derivatives with respect to the body-axis yaw rate
-            (r).
-
-        Returns
-        -------
-        dict[str, float | np.ndarray | list[float | np.ndarray]]
-            A dictionary with keys:
-
-            - 'F_g' : an [x, y, z] list of forces in geometry axes [N]
-            - 'F_b' : an [x, y, z] list of forces in body axes [N]
-            - 'F_w' : an [x, y, z] list of forces in wind axes [N]
-            - 'M_g' : an [x, y, z] list of moments about geometry axes [Nm]
-            - 'M_b' : an [x, y, z] list of moments about body axes [Nm]
-            - 'M_w' : an [x, y, z] list of moments about wind axes [Nm]
-            - 'L'   : the lift force [N]. Definitionally, this is in wind axes.
-            - 'Y'   : the side force [N]. This is in wind axes.
-            - 'D'   : the drag force [N]. Definitionally, this is in wind axes.
-            - 'l_b' : the rolling moment, in body axes [Nm]. Positive is roll-right.
-            - 'm_b' : the pitching moment, in body axes [Nm]. Positive is pitch-up.
-            - 'n_b' : the yawing moment, in body axes [Nm]. Positive is nose-right.
-            - 'CL'  : the lift coefficient [-]. Definitionally, this is in wind axes.
-            - 'CY'  : the sideforce coefficient [-]. This is in wind axes.
-            - 'CD'  : the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'Cl'  : the rolling coefficient [-], in body axes
-            - 'Cm'  : the pitching coefficient [-], in body axes
-            - 'Cn'  : the yawing coefficient [-], in body axes
-
-            Along with additional keys, depending on the value of the `alpha`, `beta`, `p`, `q`,
-            and `r` arguments. For example, if `alpha=True`, then the following additional keys
-            will be present:
-
-                - 'CLa' : the lift coefficient derivative with respect to alpha [1/rad]
-                - 'CDa' : the drag coefficient derivative with respect to alpha [1/rad]
-                - 'CYa' : the sideforce coefficient derivative with respect to alpha [1/rad]
-                - 'Cla' : the rolling moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cma' : the pitching moment coefficient derivative with respect to alpha [1/rad]
-                - 'Cna' : the yawing moment coefficient derivative with respect to alpha [1/rad]
-                - 'x_np': the neutral point location in the x direction [m]
-
-            Nondimensional values are nondimensionalized using reference values in the
-            LiftingLine.airplane object.
-
-            The operating point must be a single one. For arrays of them, make a loop.
-        """
-        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
-
-        do_analysis: dict[str, bool] = {
-            "alpha": alpha,
-            "beta": beta,
-            "p": p,
-            "q": q,
-            "r": r,
-        }
-
-        abbreviations: dict[str, str] = {
-            "alpha": "a",
-            "beta": "b",
-            "p": "p",
-            "q": "q",
-            "r": "r",
-        }
-        finite_difference_amounts: dict[str, float] = {
-            "alpha": 0.001,
-            "beta": 0.001,
-            "p": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": 0.001 * (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": 0.001 * (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-        scaling_factors: dict[str, float] = {
-            "alpha": np.degrees(1),
-            "beta": np.degrees(1),
-            "p": (2 * self.op_point.velocity) / self.airplane.b_ref,
-            "q": (2 * self.op_point.velocity) / self.airplane.c_ref,
-            "r": (2 * self.op_point.velocity) / self.airplane.b_ref,
-        }
-
-        # Compute the point analysis, which returns a dictionary that we will later add key:value pairs to.
-        run_base = self.run()
-
-        # Note for the loops below: here, "derivative numerator" and "... denominator" refer to the quantity being
-        # differentiated and the variable of differentiation, respectively. In other words, in the expression df/dx,
-        # the "numerator" is f, and the "denominator" is x. I realize that this would make a mathematician cry (as a
-        # partial derivative is not a fraction), but the reality is that there seems to be no commonly-accepted name
-        # for these terms. (Curiously, this contrasts with integration, where there is an "integrand" and a "variable
-        # of integration".)
-
-        for d in do_analysis.keys():
-            if not do_analysis[
-                d
-            ]:  # Basically, if the parameter from the function input is not True,
-                continue  # Skip this run.
-                # This way, you can (optionally) speed up this routine if you only need static derivatives,
-                # or longitudinal derivatives, etc.
-
-            # These lines make a copy of the original operating point, incremented by the finite difference amount
-            # along the variable defined by derivative_denominator.
-            # Don't increment in place (`+=`): the copy is shallow, so this would change the user's arrays.
-            incremented_op_point = self.op_point.copy()
-            if d == "alpha":
-                incremented_op_point.alpha = (
-                    incremented_op_point.alpha + finite_difference_amounts["alpha"]
-                )
-            elif d == "beta":
-                incremented_op_point.beta = (
-                    incremented_op_point.beta + finite_difference_amounts["beta"]
-                )
-            elif d == "p":
-                incremented_op_point.p = (
-                    incremented_op_point.p + finite_difference_amounts["p"]
-                )
-            elif d == "q":
-                incremented_op_point.q = (
-                    incremented_op_point.q + finite_difference_amounts["q"]
-                )
-            elif d == "r":
-                incremented_op_point.r = (
-                    incremented_op_point.r + finite_difference_amounts["r"]
-                )
-            else:
-                raise ValueError(f"Invalid value of d: {d}!")
-
-            aerobuildup_incremented = self.copy()
-            aerobuildup_incremented.op_point = incremented_op_point
-            # Past stall, there can be several solutions. So start from the one that was found.
-            aerobuildup_incremented._initial_vortex_strengths = self.vortex_strengths
-            run_incremented = aerobuildup_incremented.run()
-
-            for derivative_numerator in [
-                "CL",
-                "CD",
-                "CY",
-                "Cl",
-                "Cm",
-                "Cn",
-            ]:
-                derivative_name = derivative_numerator + abbreviations[d]  # Gives "CLa"
-                run_base[derivative_name] = (
-                    (  # Finite-difference out the derivatives
-                        run_incremented[derivative_numerator]
-                        - run_base[derivative_numerator]
-                    )
-                    / finite_difference_amounts[d]
-                    * scaling_factors[d]
-                )
-
-            ### Try to compute and append neutral point, if possible
-            if d == "alpha":
-                Cma = run_base["Cma"]
-                CLa = np.where(
-                    run_base["CLa"] == 0,
-                    np.nan,
-                    run_base["CLa"],
-                )
-
-                run_base["x_np"] = self.xyz_ref[0] - (Cma / CLa * self.airplane.c_ref)
-
-            if d == "beta":
-                Cnb = run_base["Cnb"]
-                CYb = np.where(
-                    run_base["CYb"] == 0,
-                    np.nan,
-                    run_base["CYb"],
-                )
-
-                run_base["x_np_lateral"] = self.xyz_ref[0] - (
-                    Cnb / CYb * self.airplane.b_ref
-                )
-
-        return _float_results(run_base)
 
     def wing_aerodynamics(self) -> AeroComponentResults:
         """

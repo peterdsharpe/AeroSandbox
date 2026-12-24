@@ -270,6 +270,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - New `Wing.deform(displacements, twist, axis_x_over_c)`: moves and twists the cross-sections of a wing about an axis along it, such as its spar.
 - **Bugfix:** at zero airspeed, the gradients of `LiftingLine` are zero in an optimization, instead of NaN. For airplanes with fuselages, this also holds for `AeroBuildup`, and the forces of `LiftingLine` are now zero there, too.
 - **Changes numeric output:** `calculate_induced_velocity_point_source()` now smooths the flow within `viscous_radius`, as documented, instead of within its square root. The results of the analyses do not change.
+- New `NonlinearLiftingLine.run_with_stability_derivatives()`, as in the other aerodynamics analyses. So `asb.Trim` also gives the static margin with `NonlinearLiftingLine`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
