@@ -621,6 +621,36 @@ def test_supersonic_flow_raises_an_error():
         ).run()
 
 
+def test_profile_drag_at_low_Reynolds_numbers():
+    """
+    At a Reynolds number of 55,000, the SD7037 has no lift at -0.7 degrees, but in inviscid flow (and so in
+    a vortex lattice), at -3.3 degrees. This used to give the wrong angle of attack, and so too much
+    drag here. The drag should be that of the airfoil at the angle of attack that the downwash gives.
+    """
+    airfoil = asb.Airfoil("sd7037")
+    op_point = asb.OperatingPoint(velocity=10, alpha=6)
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec([0, y, 0], chord=0.08, airfoil=airfoil) for y in (0, 8)
+                ]
+            )
+        ]
+    )  # Almost two-dimensional
+    vlm = asb.VortexLatticeMethod(airplane, op_point, include_profile_drag=True)
+    aero = vlm.run()
+    downwash = aero["D_induced"] / aero["L"]
+    expected = airfoil.get_aero_from_neuralfoil(
+        alpha=6 - np.degrees(downwash),
+        Re=op_point.reynolds(0.08),
+        mach=op_point.mach(),
+        model_size=vlm.model_size,
+    )["CD"]
+    qS = op_point.dynamic_pressure() * airplane.s_ref
+    assert aero["D_profile"] / qS == pytest.approx(expected, rel=0.03)
+
+
 def test_profile_drag_without_lift():
     """A symmetric wing without lift has the drag of its airfoil at zero angle of attack."""
     op_point = asb.OperatingPoint(velocity=30)
@@ -735,6 +765,21 @@ def test_profile_drag_warns_at_stall():
             asb.OperatingPoint(velocity=20, alpha=20),
             spanwise_resolution=4,
             chordwise_resolution=2,
+            include_profile_drag=True,
+        ).run()
+
+
+def test_profile_drag_warns_at_low_Reynolds_numbers():
+    """This wing is not stalled, but has more lift than its airfoil at this Reynolds number."""
+    airfoil = asb.Airfoil("sd7037")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec([0, y, 0], chord=0.08, airfoil=airfoil) for y in (0, 1)],
+    )
+    with pytest.warns(UserWarning, match=r"Reynolds number \(5.5e\+04\)"):
+        asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=10, alpha=1),
             include_profile_drag=True,
         ).run()
 

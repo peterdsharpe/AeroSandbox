@@ -552,7 +552,8 @@ class _SpanwiseLoads:
 
         In a vortex lattice, as in thin-airfoil theory, the lift coefficient of a strip is 2 pi times
         its angle of attack relative to its zero-lift line, with the downwash included. So the angle
-        follows from the lift. This also holds past stall, where the airfoil has less lift than this.
+        follows from the lift. This also holds past stall, and at low Reynolds numbers, where the airfoil has
+        less lift than this.
 
         The drag acts along the local freestream. It is spread evenly over the panels of each strip,
         and applied at the middle of their bound vortices.
@@ -574,17 +575,20 @@ class _SpanwiseLoads:
         CLs = _dot(self._sum_over_strips(forces, strips), strip.lift_direction)
         CLs = (CLs / force_unit).T
 
-        look_up, cos_sweeps = self._get_section_aerodynamics(
-            strips,
-            Re=np.multiply(strip.Re, np.ones(CLs.T.shape)).T,
-            mach=np.multiply(strip.mach, np.ones(CLs.T.shape)).T,
-        )
+        Re = np.multiply(strip.Re, np.ones(CLs.T.shape)).T
+        mach = np.multiply(strip.mach, np.ones(CLs.T.shape)).T
+        look_up, cos_sweeps = self._get_section_aerodynamics(strips, Re, mach)
 
-        # Find the angle of zero lift, with a fixed number of steps, which keeps the results smooth
+        # Find the angle of zero lift, with a fixed number of steps, which keeps the results smooth. The vortex
+        # lattice has no boundary layer, so use a high Reynolds number: at a low one, this angle can be 2 degrees
+        # higher.
+        look_up_at_high_Re, _ = self._get_section_aerodynamics(
+            strips, 1e7 * np.ones(Re.shape), mach
+        )
         alphas_zero_lift = np.zeros(CLs.shape)
         for _ in range(5):
             alphas_zero_lift = alphas_zero_lift - np.degrees(
-                look_up(alphas_zero_lift)[0] / cos_sweeps / (2 * np.pi)
+                look_up_at_high_Re(alphas_zero_lift)[0] / cos_sweeps / (2 * np.pi)
             )
 
         machs = np.reshape(_wide(self.op_point.mach(), self.op_point), (-1, 1))
@@ -595,13 +599,16 @@ class _SpanwiseLoads:
         )
 
         if not np.is_casadi_type(CLs):
-            CL_excess = np.max(np.abs(CLs - section_CLs))
-            if CL_excess > 0.2:
+            worst = np.argmax(np.abs(CLs - section_CLs))
+            CL, section_CL = CLs.flat[worst], section_CLs.flat[worst]
+            if np.abs(CL - section_CL) > 0.2:
                 warnings.warn(
-                    f"The lift coefficient of a wing section is off by {CL_excess:.2g} from that of its airfoil at the "
-                    "same angle of attack.\nSo part of the wing is probably stalled. This analysis can't model that: "
-                    "the lift is too high, and the profile drag is a rough estimate.\nTo see where the wing stalls, use "
-                    "`get_spanwise_loads(wing, include_stall_margin=True)`.",
+                    f"A wing section has a lift coefficient of {CL:.2f}, but its airfoil has {section_CL:.2f} at the "
+                    f"same angle of attack and Reynolds number ({Re.flat[worst]:.2g}).\nEither this part of the wing is "
+                    "stalled, or its Reynolds number is so low that the airfoil lifts less than in inviscid flow.\nThis "
+                    "analysis can't model that, so the lift is off, and the profile drag is an estimate. Use "
+                    "`asb.LiftingLine` instead.\nTo see where the wing stalls, use `get_spanwise_loads(wing, "
+                    "include_stall_margin=True)`.",
                     stacklevel=4,
                 )
 

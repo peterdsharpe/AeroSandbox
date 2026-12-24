@@ -287,6 +287,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `get_spanwise_loads(include_stall_margin=True)` now averages the stall margin over about half a chord along the span. Before, `VortexLatticeMethod` could show stall at the root of a forward-swept wing far too early, if the strips there were narrow: in one case at 10 degrees, instead of 17. For wings with little or backward sweep, the angle of stall changes by about 0.1 degrees.
 - **Bugfix:** `opti.solve_multistart()` no longer counts one optimum several times if a log-transformed variable goes to zero there.
 - `asb.BladeElementMomentum` and `motor_propeller_battery_performance()` now call NeuralFoil less than half as often. For several operating points at once, they take about half the time.
+- **Changes numeric output:** `VortexLatticeMethod(..., include_profile_drag=True)` now takes the drag of cambered airfoils and flaps at low Reynolds numbers at the right angle of attack. For a wing with an SD7037 airfoil and a chord of 0.08 m at 10 m/s, the profile drag was up to 45% too high, and now agrees with `LiftingLine` within 6%. The warning about sections with a wrong lift now names low Reynolds numbers as a possible cause, not only stall.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

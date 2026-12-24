@@ -159,7 +159,8 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         include_profile_drag : bool
             If True, adds the profile drag (friction and pressure drag) of the wings: that of the
             airfoil of each strip, from NeuralFoil, at the strip's own angle of attack. Stall raises
-            this drag and gives a warning, but does not change the lift. By default, the drag is only the induced drag.
+            this drag and gives a warning, but does not change the lift. (Nor does a low Reynolds number,
+            where airfoils can have much less lift than in inviscid flow.) By default, the drag is only the induced drag.
         """
         super().__init__()
 
