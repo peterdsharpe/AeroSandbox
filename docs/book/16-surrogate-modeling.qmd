@@ -248,7 +248,7 @@ sol = opti.solve(verbose=False)
 print(f"Best L/D of {sol(CL / np.polyval(polar, CL)):.1f}, at CL = {sol(CL):.2f}")
 ```
 
-The fit is within `{python} f"{polar_error * 100:.1f}"`% of every data point here, but check that yourself each time: a degree that is too low misses the shape, and one that is too high wiggles between the points. Outside of the data, a polynomial goes anywhere at all, so bound the variable to the range you fitted. And this polar holds for one airspeed only; if speed or size vary, so does the Reynolds number, and you are better off with the analysis itself inside the optimization (@sec-aircraft-aero-aerobuildup).
+The fit is within `{python} f"{polar_error * 100:.1f}"`% of every data point here, but check that yourself each time: a degree that is too low misses the shape, and one that is too high wiggles between the points. Use only angles of attack below stall: beyond it, the same $C_L$ occurs at two different drags, which no polynomial of $C_L$ can describe. Outside of the data, a polynomial goes anywhere at all, so bound the variable to the range you fitted. And this polar holds for one airspeed only; if speed or size vary, so does the Reynolds number, and you are better off with the analysis itself inside the optimization (@sec-aircraft-aero-aerobuildup).
 
 ### A real fit: continental-U.S. wind speeds {#sec-16-surrogate-modeling-wind-fit}
 
@@ -608,11 +608,11 @@ print(f"Full 3,441-point gridded table:          {wind_table(query):.1f} m/s")
 difference = np.abs(  # NaN outside of the range of the samples
     wind_from_scatter({"latitude": lats_flat, "altitude": alts_flat}) - speeds_flat
 )
-print(f"Over the whole grid: {np.sqrt(np.nanmean(difference**2)):.1f} m/s off (RMS), "
+print(f"Over the range of the samples: {np.sqrt(np.nanmean(difference**2)):.1f} m/s off (RMS), "
       f"{np.nanmax(difference):.1f} m/s at worst")
 ```
 
-The reconstruction is good in the middle of the data, but its worst errors are several times larger than the typical one: with few samples nearby, in the corners of the domain and where the wind changes quickly, interpolation is guesswork. For scattered data of modest size, also weigh the alternative: an `asb.FittedModel` with a physics-informed form (as in @sec-16-surrogate-modeling-wind-fit) often extracts more truth from fewer scattered points than any generic interpolant can.
+The reconstruction is good in the middle of the data, but its worst errors are several times larger than the typical one. They lie along the lower edge, near the ground, where samples are few and the wind changes quickly with altitude. Outside of the range of the samples, the model returns NaN. For scattered data of modest size, also weigh the alternative: an `asb.FittedModel` with a physics-informed form (as in @sec-16-surrogate-modeling-wind-fit) often extracts more truth from fewer scattered points than any generic interpolant can.
 
 ## Wrapping black-box functions {#sec-16-surrogate-modeling-black-box}
 
@@ -685,7 +685,7 @@ print(f"Minimum-wind altitude: {altitude_native / 1e3:.2f} km "
       f"({iters_native} iterations, {t_native * 1e3:.0f} ms)")
 ```
 
-Same answer (to within `{python} f"{abs(altitude_blackbox - altitude_native):.1f}"`&nbsp;m), but the black-box route took `{python} f"{iters_blackbox}"` iterations versus `{python} f"{iters_native}"`. The culprit is the finite-difference step. By default it is a fixed number, about $10^{-5}$ in the units of the input, and moving an airplane by a hundredth of a millimeter changes the wind so little that round-off makes the derivative noisy, compared with the solver's tight tolerance. So **give a black box inputs of order 1**. With the altitude in kilometers, the same function has useful derivatives:
+Same answer (to within `{python} f"{abs(altitude_blackbox - altitude_native):.1f}"`&nbsp;m), but the black-box route took `{python} f"{iters_blackbox}"` iterations versus `{python} f"{iters_native}"`. The culprit is the finite-difference step. By default, it is less than $10^{-4}$ in the units of the input, however large the input is, and moving an airplane by less than a tenth of a millimeter changes the wind so little that round-off makes the derivative noisy, compared with the solver's tight tolerance. So **give a black box inputs of order 1**. With the altitude in kilometers, the same function has useful derivatives:
 
 ```{python}
 wind_speed_bb_km = asb.black_box(
@@ -729,13 +729,13 @@ for name, jacobian in {"finite differences": None, "own derivatives": mean_wind_
     print(f"{name:18}: altitudes {np.round(sol(altitudes_km), 2)} km, {calls} calls")
 ```
 
-Both find the same altitudes, but with its own derivatives, the function needs far fewer calls, and the gap widens with every additional input. (The remaining calls are mostly for second derivatives, which come from finite differences of your Jacobian.) Mistakes in hand-written derivatives make a solve fail, or converge to a wrong optimum, so compare them with finite differences first; the docstring of `asb.black_box` shows how.
+Both find the same altitudes, but with its own derivatives, the function needs far fewer calls, and the gap per iteration widens with every additional input. (The remaining calls are mostly for second derivatives, which come from finite differences of your Jacobian.) Mistakes in hand-written derivatives make a solve fail, or converge to a wrong optimum, so compare them with finite differences first; the docstring of `asb.black_box` shows how.
 
 ::: {.callout-warning}
 ## Black boxes: the honest fine print
 `asb.black_box` is a pragmatic escape hatch, not a free lunch. Know what you're signing up for:
 
-* **Cost scales with input count.** Central differencing costs about $2n$ extra function evaluations per gradient of an $n$-input function, and on the order of $n^2$ for the second derivatives — per constraint or objective, per iteration. Exact-AD gradients via `aerosandbox.numpy` cost as much as a few evaluations, regardless of $n$.
+* **Cost scales with input count.** Central differencing costs about $4n$ extra function evaluations per gradient of an $n$-input function (it tries two step sizes), and about $16n^2$ for the second derivatives — per constraint or objective, per iteration. Exact-AD gradients via `aerosandbox.numpy` cost as much as a few evaluations, regardless of $n$.
 * **Finite differences amplify noise.** If the function has any internal noise (iterative solvers with loose tolerances, mesh regeneration, file round-trips), differencing turns small output jitter into large gradient garbage — typically visible as IPOPT grinding without converging. The function must be smooth *underneath*, even though you can't see inside it.
 * **The step is absolute.** It ignores bounds, so your function is also evaluated slightly outside of them, and it is wrong for inputs far from order 1. Rescale the inputs, as above, before you reach for `fd_step=`.
 * **No sparsity.** Every output is assumed to depend on every input, and every evaluation is a round-trip through a Python callback.
