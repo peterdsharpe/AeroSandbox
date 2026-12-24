@@ -21,6 +21,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import scipy
 from typing import Any
+import functools
 import json
 from pathlib import Path
 import os
@@ -39,6 +40,22 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
                 "For a grid of points, give flattened arrays, and reshape the results."
             )
     return vectors
+
+
+@functools.lru_cache(maxsize=256)
+def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
+    """
+    Normalize an airfoil and fit Kulfan parameters to it, or return the results from before.
+
+    The coordinates (an Nx2 array of float64) are given as bytes, since those can be compared.
+    """
+    airfoil = Airfoil(coordinates=np.frombuffer(coordinates).reshape(-1, 2))
+    normalization = airfoil.normalize(return_dict=True)
+    normalization["airfoil"] = normalization["airfoil"].to_kulfan_airfoil(
+        n_weights_per_side=8,
+        normalize_coordinates=False,  # No need to redo this
+    )
+    return normalization
 
 
 class Airfoil(Polygon):
@@ -295,6 +312,14 @@ class Airfoil(Polygon):
             N1=N1,
             N2=N2,
         )
+
+    def _normalize_to_kulfan_airfoil(self) -> dict[str, Any]:
+        """
+        Do the same as `normalize(return_dict=True)`, but with a KulfanAirfoil as "airfoil".
+
+        This is fast if it was done before for the same coordinates. Do not change the result.
+        """
+        return _normalize_and_fit(np.asarray(self.coordinates, dtype=float).tobytes())
 
     def generate_polars(
         self,
@@ -791,11 +816,8 @@ class Airfoil(Polygon):
         )
 
         ### Normalize the inputs and evaluate
-        normalization_outputs = self.normalize(return_dict=True)
-        normalized_airfoil = normalization_outputs["airfoil"].to_kulfan_airfoil(
-            n_weights_per_side=8,
-            normalize_coordinates=False,  # No need to redo this
-        )
+        normalization_outputs = self._normalize_to_kulfan_airfoil()
+        normalized_airfoil = normalization_outputs["airfoil"]
         delta_alpha = normalization_outputs["rotation_angle"]  # degrees
         x_translation_LE = normalization_outputs["x_translation"]
         y_translation_LE = normalization_outputs["y_translation"]

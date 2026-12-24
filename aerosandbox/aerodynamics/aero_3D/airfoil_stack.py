@@ -27,7 +27,8 @@ class _KulfanAirfoilStack(KulfanAirfoil):
             * np.array([af.leading_edge_weight for af in airfoils]),
             TE_thickness=np.array([af.TE_thickness for af in airfoils]),
         )
-        self._max_thickness = np.array([af.max_thickness() for af in airfoils])
+        thicknesses = {id(af): af.max_thickness() for af in airfoils}
+        self._max_thickness = np.array([thicknesses[id(af)] for af in airfoils])
 
     def to_kulfan_airfoil(self, **kwargs) -> "_KulfanAirfoilStack":
         return self
@@ -75,14 +76,7 @@ class _AirfoilStack(Airfoil):
         normalizations = {}
         for af in airfoils:
             if id(af) not in normalizations:
-                normalization = af.normalize(return_dict=True)
-                if not isinstance(af, KulfanAirfoil):
-                    normalization["airfoil"] = normalization[
-                        "airfoil"
-                    ].to_kulfan_airfoil(
-                        n_weights_per_side=8,
-                        normalize_coordinates=False,  # No need to redo this
-                    )
+                normalization = af._normalize_to_kulfan_airfoil()
                 self._validate(normalization["airfoil"])
                 normalizations[id(af)] = normalization
         normalizations = [normalizations[id(af)] for af in airfoils]
@@ -115,10 +109,8 @@ class _AirfoilStack(Airfoil):
                 "N1 = 0.5 and N2 = 1.0."
             )
 
-    def normalize(self, return_dict: bool = False):
-        if return_dict:
-            return self._normalization
-        return self._normalization["airfoil"]
+    def _normalize_to_kulfan_airfoil(self) -> dict:
+        return self._normalization
 
     def take(self, indices: np.ndarray) -> "_AirfoilStack":
         """Return a stack with the airfoils at these indices, which can repeat (e.g., for many operating points)."""

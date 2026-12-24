@@ -340,6 +340,9 @@ class KulfanAirfoil(Airfoil):
                 "rotation_angle": 0,
             }
 
+    def _normalize_to_kulfan_airfoil(self) -> dict:
+        return self.normalize(return_dict=True)
+
     def draw(self, *args, draw_markers=False, **kwargs):
         """
         Draw the airfoil object. See `Airfoil.draw()` for arguments and details.
