@@ -284,6 +284,98 @@ def test_fast_vibrations_do_not_grow():
         assert speed == pytest.approx(41, rel=0.03)
 
 
+def test_flutter_with_point_masses():
+    """
+    Regression test: a point mass between two elements moves as one body. When each element carried a
+    part of it, there was extra inertia, and this wing with two heavy pods fluttered at 76.8 m/s with 16
+    strips, but at 55.6 m/s with 19.
+    """
+    semispan, chord, taper, axis = 1.04, 0.108, 0.965, 0.252
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[y * np.tand(0.41) - axis * c, y, y * np.tand(12.4)],
+                chord=c,
+                airfoil=symmetric_airfoil,
+            )
+            for y, c in [(0, chord), (semispan, taper * chord)]
+        ],
+    )
+    pods = [
+        asb.MassProperties(
+            mass=0.0867,
+            x_cg=-0.0178,
+            y_cg=0.709,
+            z_cg=0.122,
+            Ixx=1.03e-6,
+            Iyy=4.41e-5,
+            Izz=1.305e-4,
+        ),
+        asb.MassProperties(
+            mass=0.1079,
+            x_cg=-0.0447,
+            y_cg=0.5262,
+            z_cg=0.072,
+            Ixx=5.46e-5,
+            Iyy=2.397e-4,
+            Izz=2.344e-4,
+        ),
+    ]
+    speeds = [
+        asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=20),
+            EI=18.03,
+            GJ=1.214,
+            axis_x_over_c=axis,
+            mass_per_length=0.0571,
+            mass_x_over_c=0.532,
+            pitch_inertia_per_length=2.53e-5,
+            point_masses=pods,
+            spanwise_resolution=n,
+            chordwise_resolution=2,
+        ).get_flutter_speed()
+        for n in (16, 19)
+    ]
+    assert speeds[0] == pytest.approx(speeds[1], rel=0.03)
+
+
+def test_point_masses_at_root_and_tip():
+    """
+    With dihedral, a mass below the root or above the tip lies a bit beyond the ends of the wing. It
+    still counts, but one on the left half does not.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0.1 * y], chord=0.5, airfoil=symmetric_airfoil)
+            for y in (0, 5)
+        ],
+    )
+
+    def analyze(point_masses):
+        return asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing]),
+            op_point=asb.OperatingPoint(velocity=30, alpha=2),
+            EI=1e4,
+            GJ=1e4,
+            axis_x_over_c=0.3,
+            point_masses=point_masses,
+            chordwise_resolution=1,
+        ).run()
+
+    root_shear = analyze([])["shear"][0]
+    for y, z in [(0, -0.1), (5, 0.6)]:
+        mass = asb.MassProperties(mass=1, x_cg=0.1, y_cg=y, z_cg=z)
+        change = analyze([mass])["shear"][0] - root_shear
+        assert change == pytest.approx(-9.81, rel=0.05)
+
+    for y in (-0.1, 7):
+        with pytest.raises(ValueError, match="not on the flexible wing"):
+            analyze([asb.MassProperties(mass=1, y_cg=y)])
+
+
 def test_flutter_needs_masses():
     """
     Without a mass, its location along the chord, or an inertia, there is an error. A mass far forward

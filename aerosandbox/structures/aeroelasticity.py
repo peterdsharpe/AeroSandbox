@@ -383,8 +383,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         for mass_props in self.point_masses:
             location = np.array(mass_props.xyz_cg)
             s = along_span(location)
-            if not np.is_casadi_type([s, points[-1]], recursive=True) and not (
-                -1e-9 <= s <= along_span(points[-1]) * (1 + 1e-9)
+            # It may hang below the root or stand above the tip, which with dihedral is a bit beyond them
+            margin = np.linalg.norm(span_direction) * wing.xsecs[0].chord
+            if not np.is_casadi_type([s, margin], recursive=True) and (
+                not -margin <= s <= along_span(points[-1]) + margin
+                or (wing.symmetric and location[1] < 0)
             ):
                 raise ValueError(
                     f"The point mass at {location} m is not on the flexible wing. For a symmetric "
@@ -900,14 +903,30 @@ class AeroelasticAnalysis(ImplicitAnalysis):
 
         ### Find the natural modes
         mass_matrix = np.zeros((2 * n, 2 * n))
-        for mass in beam.masses:
-            for i in range(n):
-                motion = (
-                    middle_displacements[i]
-                    + np.cross(middle_turns[i].T, mass.offsets[i]).T
+        for j, mass in enumerate(beam.masses):
+            motions = [
+                displacement + np.cross(turn.T, offset).T
+                for displacement, turn, offset in zip(
+                    middle_displacements, middle_turns, mass.offsets
                 )
-                mass_matrix += mass.mass[i] * motion.T @ motion
-                mass_matrix += middle_turns[i].T @ mass.inertias[i] @ middle_turns[i]
+            ]
+            if j == 0:  # The mass of the wing itself: each element has its own
+                bodies = zip(mass.mass, mass.inertias, motions, middle_turns)
+            else:  # A point mass is one body, which moves with the mean of the elements that share it
+                total_mass = np.sum(mass.mass)
+                if total_mass == 0:
+                    continue
+                shares = mass.mass / total_mass
+                bodies = [
+                    (
+                        total_mass,
+                        sum(mass.inertias),
+                        np.tensordot(shares, motions, axes=1),
+                        np.tensordot(shares, middle_turns, axes=1),
+                    )
+                ]
+            for m, inertia, motion, turn in bodies:
+                mass_matrix += m * motion.T @ motion + turn.T @ inertia @ turn
         # With the inverse of the stiffness, the lowest modes are the largest eigenvalues
         scale = np.sqrt(flexibilities)
         eigenvalues, modes = linalg.eigh(scale[:, None] * mass_matrix * scale)
