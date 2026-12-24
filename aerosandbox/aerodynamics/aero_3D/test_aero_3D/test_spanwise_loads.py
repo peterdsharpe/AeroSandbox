@@ -177,6 +177,24 @@ def test_lifting_lines_name_the_cause_if_the_operating_point_has_arrays(Analysis
         analysis.run()
 
 
+@pytest.mark.parametrize("name", ["velocity", "alpha"])
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_lifting_lines_take_arrays_of_length_1(AnalysisClass, name):
+    state = {"velocity": 20.0, "alpha": 3.0}
+
+    def get_CL(state):
+        return AnalysisClass(
+            asb.Airplane(wings=[make_wing(([0, 0, 0], 1, 0), ([0, 4, 0], 1, 0))]),
+            asb.OperatingPoint(**state),
+            spanwise_resolution=3,
+        ).run()["CL"]
+
+    CL = get_CL({**state, name: np.array([state[name]])})
+    assert CL == pytest.approx(get_CL(state))
+    with pytest.warns(DeprecationWarning):
+        assert CL[0] == CL  # This worked for an array of length 1 in `velocity`
+
+
 def test_signs_and_sides():
     """Lift bends both tips up. A fin bends towards the upper side of its airfoil."""
     airplane = make_airplane()
@@ -303,6 +321,7 @@ def test_measured_span_loading():
     assert loading == pytest.approx(measured, rel=0.035)
 
 
+@pytest.mark.filterwarnings("ignore:The chord or the twist")
 def test_stall_margin():
     """
     A rectangular wing stalls first at its root, and a strongly tapered one far outboard. A step in
@@ -354,3 +373,18 @@ def test_stall_margin_of_a_swept_wing():
         for sweep in (0, 40)
     ]
     assert CL_max[1] == pytest.approx(CL_max[0] * np.cosd(40), rel=0.01)
+
+
+def test_loads_of_a_saved_analysis(tmp_path):
+    """An analysis can be saved as data after it has run, and still gives its loads."""
+    analysis = analyze(
+        asb.VortexLatticeMethod,
+        make_airplane(),
+        asb.OperatingPoint(velocity=20, alpha=np.array([0.0, 4.0])),
+    )
+    analysis.run()
+    analysis.save(tmp_path / "analysis.asb", verbose=False)
+    loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
+    assert loaded.get_spanwise_loads()["root_torque"] == pytest.approx(
+        analysis.get_spanwise_loads()["root_torque"]
+    )

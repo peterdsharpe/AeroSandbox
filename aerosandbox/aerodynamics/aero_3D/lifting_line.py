@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
+from aerosandbox.common import _float_results
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -11,8 +12,8 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    _check_for_single_operating_point,
     _compute_chordwise_leg_loads,
+    _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
@@ -334,9 +335,9 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            The operating point must be a single one, without arrays. For many, make a loop.
+            The operating point must be a single one. For arrays of them, make a loop.
         """
-        _check_for_single_operating_point(self.op_point, "LiftingLine")
+        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
 
         aerobuildup = AeroBuildup(
             airplane=self.airplane,
@@ -410,7 +411,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
         # ])
         # output["D_induced"] = D_induced
 
-        return output
+        return _float_results(output)
 
     def run_with_stability_derivatives(
         self,
@@ -482,8 +483,10 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             Nondimensional values are nondimensionalized using reference values in the
             LiftingLine.airplane object.
 
-            The operating point must be a single one, without arrays. For many, make a loop.
+            The operating point must be a single one. For arrays of them, make a loop.
         """
+        self.op_point = _get_single_operating_point(self.op_point, "LiftingLine")
+
         do_analysis: dict[str, bool] = {
             "alpha": alpha,
             "beta": beta,
@@ -604,7 +607,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
                     Cnb / CYb * self.airplane.b_ref
                 )
 
-        return run_base
+        return _float_results(run_base)
 
     def wing_aerodynamics(self) -> AeroComponentResults:
         """

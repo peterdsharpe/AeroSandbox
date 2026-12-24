@@ -36,7 +36,7 @@ class _SpanwiseLoads:
 
     The panels must be ordered as in `Wing.mesh_thin_surface()`. `run()` must set these attributes:
 
-    - `_strips`: the range of strips of each half of each wing, which `_add_strips()` makes.
+    - `_strips`: the first and last strip (plus 1) of each half of each wing, from `_add_strips()`.
     - `_panels_per_strip`: the number of panels in each strip, if it is not 1.
     - `front_left_vertices`, `back_left_vertices`, `back_right_vertices`, `front_right_vertices`,
       `vortex_centers`, `forces_geometry` and `moments_geometry`, for all panels.
@@ -58,8 +58,8 @@ class _SpanwiseLoads:
         """
         n = sum(wing._section_has_span(i) for i in range(len(wing.xsecs) - 1))
         for side in ["right", "left"] if wing.symmetric else ["right"]:
-            start = sum(len(strips) for strips in self._strips.values())
-            self._strips[wing_index, side] = range(start, start + n)
+            start = max((stop for _, stop in self._strips.values()), default=0)
+            self._strips[wing_index, side] = (start, start + n)
 
     def get_spanwise_loads(
         self,
@@ -72,7 +72,8 @@ class _SpanwiseLoads:
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
 
-        Runs the analysis first, if it has not been run yet.
+        Runs the analysis first, if it has not been run yet. If you change the analysis afterwards,
+        such as its `op_point`, call `run()` again before this.
 
         Parameters
         ----------
@@ -160,7 +161,7 @@ class _SpanwiseLoads:
             raise ValueError(f'`side` must be "right" or "left", but it is {side!r}.')
         if not wings[wing].symmetric:
             side = "right"
-        strips = self._strips[wing, side]
+        strips = range(*self._strips[wing, side])
         n = len(strips)
 
         strip = self._describe_strips(strips, axis_x_over_c)
@@ -438,9 +439,7 @@ class _SpanwiseLoads:
                             surf = surf.copy()
                             surf.deflection = -surf.deflection
                         control_surfaces[-1].append(surf)
-                strips = range(
-                    self._strips[i, "right"].start, self._strips[i, side].stop
-                )
+                strips = range(self._strips[i, "right"][0], self._strips[i, side][1])
 
             # The flow can't follow a bend of the quarter-chord line that is much shorter than the
             # chord, such as at a step in chord. So average the slope over about half a chord.
@@ -501,7 +500,7 @@ class _SpanwiseLoads:
         tuple[list[np.ndarray], list[np.ndarray]]
             The force [N] on each panel and its moment about `xyz_ref` [Nm], in the same form.
         """
-        n_strips = sum(len(strips) for strips in self._strips.values())
+        n_strips = max(stop for _, stop in self._strips.values())
         strips = range(n_strips)
         strip = self._describe_strips(strips)
         force_unit = np.multiply(strip.dynamic_pressure, strip.chord * strip.width)

@@ -7,11 +7,11 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    _check_for_single_operating_point,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
     _compute_freestream_velocities,
+    _get_single_operating_point,
     _is_vectorized,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
@@ -130,11 +130,14 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             attack. So if the tail of a pitched airplane comes much closer to the ground, pitch the
             geometry instead of changing `alpha`.
         free_surface_height : float | None
-            The z-location of the water surface above a hydrofoil, in geometry axes [m]. (Give the
-            `op_point` an atmosphere with the properties of water.) The surface is modeled as a
-            plane of constant pressure, with the opposite image of that of the ground. This holds
-            for fast hydrofoils: the Froude number `velocity / (9.81 * depth) ** 0.5` should be
-            above about 3 to 4. By default, there is no surface.
+            The z-location of the water surface above a hydrofoil, in geometry axes [m]. By default,
+            there is no surface. For the water, use `asb.UniformFluid` as the atmosphere of the
+            `op_point`. The surface is modeled as a plane of constant pressure, with the opposite
+            image of that of the ground. This leaves out the waves, as holds in the limit of high
+            speed. In two dimensions, a vortex of strength Gamma makes waves with an amplitude of
+            `2 * Gamma / velocity * exp(-9.81 * depth / velocity**2)`. Their upwash costs a foil at
+            most a fraction of `pi * 9.81 * chord / velocity**2` of its lift: 3% for a chord of 0.1 m
+            at 10 m/s.
         include_profile_drag : bool
             If True, adds the profile drag (friction and pressure drag) of the wings: that of the
             airfoil of each strip, from NeuralFoil, at the strip's own angle of attack. Stall raises
@@ -162,6 +165,8 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         self.free_surface_height = free_surface_height
         self.include_profile_drag = include_profile_drag
 
+        if ground_effect_height is not None and not ground_effect:
+            raise ValueError("`ground_effect_height` needs `ground_effect=True`.")
         if ground_effect and ground_effect_height is None:
             raise ValueError(
                 "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
@@ -242,12 +247,6 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
-        if self.align_trailing_vortices_with_wind and _is_vectorized(self.op_point):
-            raise ValueError(
-                "With `align_trailing_vortices_with_wind=True`, `op_point` can't have arrays: each operating point has "
-                "its own influence matrix. Run them in a loop, or leave the trailing vortices along the x-axis."
-            )
-
         self._make_lattice()
         [solution] = self._solve([self.op_point])
         return self._save_solution(solution)
@@ -348,17 +347,31 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         right_collocation_points = get_points(0.75, *right_vertices)
         collocation_points = (left_collocation_points + right_collocation_points) / 2
 
-        # A step in chord that is drawn as a very short section has such lines.
         spanwise_directions = right_collocation_points - left_collocation_points
-        if not np.is_casadi_type(spanwise_directions) and np.any(
-            np.abs(spanwise_directions[:, 0])
-            > 50 * np.linalg.norm(spanwise_directions[:, 1:], axis=1)
-        ):
-            warnings.warn(
-                "Part of a wing is swept by more than 89 degrees, so the results may be badly wrong.\nIf this is a "
-                "sudden step in the chord, put its two cross-sections at the same place along the span.",
-                stacklevel=3,
+
+        ### Check for steps in chord or twist that are drawn as a very short section
+        # There, vortices come much closer to collocation points than the size of the panels. Within these
+        # limits, drag and lift agree with AVL within about 5%, which has no trouble with steps.
+        leading_edges, trailing_edges = [
+            right[panels, :] - left[panels, :]
+            for left, right, panels in [
+                (front_left_vertices, front_right_vertices, first_panels),
+                (back_left_vertices, back_right_vertices, last_panels),
+            ]
+        ]
+        if not np.is_casadi_type([leading_edges, trailing_edges], recursive=True):
+            spans = np.linalg.norm(leading_edges[:, 1:], axis=1)
+            sweeps = np.maximum(
+                np.abs(leading_edges[:, 0]), np.abs(trailing_edges[:, 0])
             )
+            twists = np.linalg.norm((trailing_edges - leading_edges)[:, 1:], axis=1)
+            if np.any(sweeps > 5 * spans) or np.any(twists > 0.3 * spans):
+                warnings.warn(
+                    "The chord or the twist of a wing changes within a very short span, so the results may be badly "
+                    "wrong, most of all the drag.\nIf this is a step in the chord, put its two cross-sections at the "
+                    "same place along the span. If the twist changes, too, make the transition longer.",
+                    stacklevel=3,
+                )
 
         ### Compute the normal vectors
         # The flow is tangent to the camber line at the collocation point, at 3/4 of the panel's
@@ -604,6 +617,10 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         B = np.sqrt(1 - mach**2)
 
         if self.align_trailing_vortices_with_wind:
+            op_point = _get_single_operating_point(
+                op_point,
+                "With `align_trailing_vortices_with_wind=True`, VortexLatticeMethod",
+            )
             wake = op_point.compute_freestream_direction_geometry_axes()
             wake = np.array([wake[0] / B, wake[1], wake[2]])
             wake = wake / np.linalg.norm(wake)
@@ -1050,14 +1067,14 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         np.ndarray
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
-        _check_for_single_operating_point(
+        op_point = _get_single_operating_point(
             self.op_point, "The velocity field of VortexLatticeMethod"
         )
         return np.concatenate(
             [
                 influence @ tall(self.vortex_strengths)
                 for influence in self._compute_influences(
-                    points, self.op_point, self.op_point.mach()
+                    points, op_point, op_point.mach()
                 )
             ],
             axis=1,
@@ -1080,14 +1097,11 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         """
         V_induced = self.get_induced_velocity_at_points(points)
 
-        rotation_freestream_velocities = (
-            self.op_point.compute_rotation_velocity_geometry_axes(
-                np.add(points, -wide(np.array(self.xyz_ref)))
-            )
-        )
-
-        freestream_velocities = np.add(
-            wide(self.steady_freestream_velocity), rotation_freestream_velocities
+        freestream_velocities = np.concatenate(
+            _compute_freestream_velocities(
+                self.op_point, np.add(points, -wide(np.array(self.xyz_ref)))
+            ),
+            axis=1,
         )
 
         V = V_induced + freestream_velocities
@@ -1189,13 +1203,13 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
         Note: Must be called on a SOLVED AeroProblem object. To solve an AeroProblem, use
         opti.solve(). To substitute a solved solution, use ap = sol(ap).
         """
-        _check_for_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
+        _get_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
 
         if show_kwargs is None:
             show_kwargs = {}
 
         if c is None:
-            c = self.vortex_strengths
+            c = np.reshape(self.vortex_strengths, -1)
             colorbar_label = "Vortex Strengths"
 
         if draw_streamlines:

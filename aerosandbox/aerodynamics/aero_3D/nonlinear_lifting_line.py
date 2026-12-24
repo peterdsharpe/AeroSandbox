@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis
+from aerosandbox.common import _float_results
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -10,8 +11,8 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
-    _check_for_single_operating_point,
     _compute_chordwise_leg_loads,
+    _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
@@ -213,7 +214,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
             NonlinearLiftingLine.airplane object.
         """
 
-        _check_for_single_operating_point(self.op_point, "NonlinearLiftingLine")
+        self.op_point = _get_single_operating_point(
+            self.op_point, "NonlinearLiftingLine"
+        )
 
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
@@ -681,7 +684,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
         self.CL_over_CD = np.where(self.CD == 0, 0, np.array(self.CL / self.CD))
 
-        return {
+        results = {
             "residuals": residuals,
             "F_g": force_total_geometry,
             "F_b": force_total_body,
@@ -705,6 +708,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
             "Cm": self.Cm,
             "Cn": self.Cn,
         }
+        return _float_results(results)
 
     def _get_initial_guess(self) -> np.ndarray:
         """

@@ -40,13 +40,21 @@ def _is_vectorized(op_point: OperatingPoint) -> bool:
     )
 
 
-def _check_for_single_operating_point(op_point: OperatingPoint, subject: str) -> None:
-    """Raise an error if an operating point has arrays. `subject` says what can't handle this."""
-    if _is_vectorized(op_point):
+def _get_single_operating_point(
+    op_point: OperatingPoint, subject: str
+) -> OperatingPoint:
+    """
+    Get an operating point without arrays. Arrays of length 1 become scalars, and longer ones raise
+    an error. `subject` says what can't handle these.
+    """
+    if not _is_vectorized(op_point):
+        return op_point
+    if len(op_point) > 1:
         raise ValueError(
             f"{subject} can't handle arrays in `op_point`, but only a single operating point. Take one of them, such "
             "as `op_point[0]`, or make a loop over them."
         )
+    return op_point[0]
 
 
 def _compute_freestream_velocities(

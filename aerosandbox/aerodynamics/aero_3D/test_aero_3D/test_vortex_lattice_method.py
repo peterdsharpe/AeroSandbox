@@ -3,6 +3,7 @@ import aerosandbox.numpy as np
 import casadi as cas
 import numpy as onp
 import pytest
+import warnings
 
 
 def _control_surface_airplane(control_surfaces):
@@ -331,8 +332,35 @@ def test_vectorized_operating_point_errors():
         vlm.get_velocity_at_points(onp.zeros((1, 3)))
 
     vlm.align_trailing_vortices_with_wind = True
-    with pytest.raises(ValueError, match="align_trailing_vortices_with_wind"):
-        vlm.run()
+    for run in [vlm.run, vlm.run_with_stability_derivatives]:
+        with pytest.raises(ValueError, match="align_trailing_vortices_with_wind"):
+            run()
+
+
+@pytest.mark.parametrize("name", ["velocity", "alpha", "p"])
+@pytest.mark.parametrize("align_trailing_vortices_with_wind", [False, True])
+def test_operating_point_with_an_array_of_length_1(
+    name, align_trailing_vortices_with_wind
+):
+    """The results are arrays of length 1, and the flow field works as for a scalar."""
+    state = {"velocity": 20.0, "alpha": 5.0, "p": 0.1}
+
+    def analyze(state):
+        vlm = asb.VortexLatticeMethod(
+            _airplane_with_tail(),
+            asb.OperatingPoint(**state),
+            spanwise_resolution=1,
+            chordwise_resolution=2,
+            align_trailing_vortices_with_wind=align_trailing_vortices_with_wind,
+        )
+        aero = vlm.run_with_stability_derivatives(beta=False, q=False, r=False)
+        return aero, vlm.get_velocity_at_points(onp.array([[1, 2, 3], [4, 5, 6]]))
+
+    aero, velocities = analyze(state)
+    array_aero, array_velocities = analyze({**state, name: onp.array([state[name]])})
+    for key in ["CL", "CD", "Cma", "x_np"]:
+        assert array_aero[key] == pytest.approx(onp.array([aero[key]]))
+    assert array_velocities == pytest.approx(velocities)
 
 
 def test_stability_derivatives_share_one_influence_matrix(monkeypatch):
@@ -505,6 +533,8 @@ def test_ground_and_free_surface_errors():
         asb.VortexLatticeMethod(
             ground_effect=True, ground_effect_height=0.1, **options
         ).run()
+    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
+        asb.VortexLatticeMethod(ground_effect_height=-1, **options)
     with pytest.raises(ValueError, match="`free_surface_height`"):
         asb.VortexLatticeMethod(free_surface_height=1, **options).run()
     with pytest.raises(ValueError, match="together"):
@@ -626,7 +656,8 @@ def test_profile_drag_against_measurements():
     an aspect ratio of 10, 3.5 degrees of washout, and airfoils from NACA 4420 to 4412. It had a
     minimum drag coefficient of 0.0083 and a maximum lift-to-drag ratio of 31.6.
 
-    NeuralFoil's 2D drag is somewhat low here.
+    NeuralFoil's 2D drag is low here: with measured section data, the same table has a calculated
+    minimum of 0.0083, too.
     """
     chord = 1.0  # At the root; the Reynolds number is 3.49e6 at the mean chord of 0.743
     velocity = 3.49e6 / 0.743 * asb.Atmosphere().kinematic_viscosity()
@@ -708,8 +739,8 @@ def test_profile_drag_warns_at_stall():
         ).run()
 
 
-def _run_wing_with_step(width):
-    """A cambered wing whose chord steps from 1 to 0.7 m, over a given width."""
+def _run_wing_with_step(width, x_le=0.0, chord=0.7, twist=0, airfoil="naca4412"):
+    """A wing with a chord of 1 m, whose shape changes over a given width, 2 m from the root."""
     return asb.VortexLatticeMethod(
         asb.Airplane(
             wings=[
@@ -717,30 +748,53 @@ def _run_wing_with_step(width):
                     symmetric=True,
                     xsecs=[
                         asb.WingXSec(
-                            xyz_le=[x, y, 0], chord=c, airfoil=asb.Airfoil("naca4412")
+                            xyz_le=[x, y, 0],
+                            chord=c,
+                            twist=t,
+                            airfoil=asb.Airfoil(airfoil),
                         )
-                        for x, y, c in [
-                            (0, 0, 1),
-                            (0.3, 2, 1),
-                            (0.3, 2 + width, 0.7),
-                            (0.9, 4, 0.4),
+                        for x, y, c, t in [
+                            (0, 0, 1, 0),
+                            (0, 2, 1, 0),
+                            (x_le, 2 + width, chord, twist),
+                            (x_le, 4, chord, twist),
                         ]
                     ],
                 )
-            ]
+            ],
+            s_ref=7.2,
         ),
         asb.OperatingPoint(velocity=40, alpha=4),
-        spanwise_resolution=4,
-        chordwise_resolution=4,
-    ).run()["CL"]
+    ).run()
 
 
+@pytest.mark.filterwarnings("ignore:The chord or the twist")
 def test_step_in_the_chord_of_a_cambered_wing():
-    """A step that is drawn with a short transition used to give wild results, here CL = -327."""
-    assert _run_wing_with_step(0.01) == pytest.approx(_run_wing_with_step(0), rel=0.05)
+    """A step that is drawn with a transition of 1 cm used to give CLs in the hundreds."""
+    aero = _run_wing_with_step(0.01)
+    assert aero["CL"] == pytest.approx(_run_wing_with_step(0)["CL"], rel=0.06)
 
-    with pytest.warns(UserWarning, match="89 degrees"):
-        _run_wing_with_step(0.001)
+
+@pytest.mark.parametrize("airfoil", ["naca0012", "naca4412"])
+@pytest.mark.parametrize("width", [0.001, 0.003, 0.005, 0.006, 0.02])
+def test_very_short_transitions_warn(width, airfoil):
+    """With a change in twist, these give wild lift or drag."""
+    with pytest.warns(UserWarning, match="within a very short span"):
+        _run_wing_with_step(width, x_le=0.1, chord=0.8, twist=-3, airfoil=airfoil)
+    with pytest.warns(UserWarning, match="within a very short span"):
+        _run_wing_with_step(width, airfoil=airfoil)  # At the trailing edge alone
+
+
+def test_short_transition_without_warning_matches_avl():
+    """
+    Just within the limits of the warning, from an AVL 3.40 run with a uniform lattice of 10 x 10
+    panels on each section (CLAF = 1).
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        aero = _run_wing_with_step(0.2, x_le=0.1, chord=0.8, twist=-3)
+    assert aero["CL"] == pytest.approx(0.60829, rel=0.01)
+    assert aero["CD"] == pytest.approx(0.01337, rel=0.01)
 
 
 def test_cambered_swept_wing_in_sideslip_matches_avl():
