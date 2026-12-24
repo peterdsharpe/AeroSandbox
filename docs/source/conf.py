@@ -63,6 +63,8 @@ def skip_member(app, what, name, obj, skip, options):
     private base class, such as `LiftingLine.run_with_stability_derivatives()`.
     """
     if obj.inherited:
+        # AutoAPI looks for this line in the file of the subclass. Without the number, it makes no "[source]" link.
+        obj.obj.pop("from_line_no", None)
         return skip or not (
             obj.obj["inherited_from"]["name"].startswith("_")
             and not obj.short_name.startswith("_")
