@@ -558,3 +558,87 @@ def test_analyses_name_a_wing_without_cross_sections(Analysis, spanwise_resoluti
 
 if __name__ == "__main__":
     pytest.main()
+
+
+half_wings = {  # Leading edge and chord of each cross-section
+    "swept, tapered": [([0, 0, 0], 1), ([2.8, 4, 0], 0.4)],
+    "swept forward, dihedral": [([0, 0, 0], 1), ([-1, 4, 0.7], 0.7)],
+    "cranked, winglet": [
+        ([0, 0, 0], 1.2),
+        ([0.3, 1, 0], 1),
+        ([1.5, 4, 0.2], 0.5),
+        ([1.9, 4, 1], 0.3),
+    ],
+}
+
+
+@pytest.mark.parametrize("has_center_section", [False, True])
+@pytest.mark.parametrize("name", half_wings)
+def test_wing_given_from_tip_to_tip(name, has_center_section):
+    """
+    A wing can be given as one half with `symmetric=True`, or from tip to tip. The sweep, taper and dihedral used to
+    compare the two tips in the second case, so the sweep was always 0.
+    """
+    half = half_wings[name]
+    left = [([x, -y, z], chord) for (x, y, z), chord in half[:0:-1]]
+
+    def make_wing(xsecs, symmetric):
+        return asb.Wing(
+            symmetric=symmetric,
+            xsecs=[asb.WingXSec(xyz_le=xyz, chord=chord) for xyz, chord in xsecs],
+        )
+
+    if (
+        has_center_section
+    ):  # A straight part from y = -1 to 1, without a cross-section at the root
+        half = [(half[0][0], half[0][1])] + [
+            ([x, y + 1, z], chord) for (x, y, z), chord in half
+        ]
+        left = [([x, -y, z], chord) for (x, y, z), chord in half[:0:-1]]
+        full = left + half[1:]
+    else:
+        full = left + half
+    reference = make_wing(half, symmetric=True)
+
+    for xsecs in (full, full[::-1]):
+        wing = make_wing(xsecs, symmetric=False)
+        assert wing.taper_ratio() == pytest.approx(reference.taper_ratio())
+        for angle in ("mean_sweep_angle", "mean_dihedral_angle"):
+            assert getattr(wing, angle)() == pytest.approx(
+                getattr(reference, angle)(), abs=1e-9
+            )
+
+
+def test_sweep_of_wings_that_are_not_symmetric():
+    def get_sweep(*points):
+        return asb.Wing(
+            xsecs=[asb.WingXSec(xyz_le=xyz, chord=1) for xyz in points]
+        ).mean_sweep_angle()
+
+    assert get_sweep([0, 0, 0], [1, 0, 1]) == pytest.approx(45)  # A fin
+    assert get_sweep([0, -1, 0], [1, -2, 0]) == pytest.approx(45)  # A left half
+    assert get_sweep([0, -2, 0], [4, 2, 0]) == pytest.approx(45)  # An oblique wing
+    assert get_sweep([1, -1, 0], [0, 0, 0], [0, 1, 0]) == pytest.approx(22.5)
+
+
+def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
+    opti = asb.Opti()
+    span = opti.variable(init_guess=4)
+
+    def get_values(y_first, y_last):
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec(xyz_le=[1, y_first, 0], chord=0.5),
+                asb.WingXSec(xyz_le=[0, 0, 0], chord=1),
+                asb.WingXSec(xyz_le=[2, y_last, 0], chord=0.25),
+            ]
+        )
+        return np.array(
+            [wing.mean_sweep_angle(), wing.taper_ratio(), wing.mean_dihedral_angle()]
+        )
+
+    for ends in [(-1, 1), (0.5, 1)]:  # In the second case, all of it is on one side
+        symbolic = get_values(*[span / 2 * end for end in ends])
+        assert opti.debug.value(symbolic, opti.initial()) == pytest.approx(
+            np.array(get_values(*[2 * end for end in ends]), dtype=float), abs=1e-9
+        )

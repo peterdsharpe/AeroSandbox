@@ -168,6 +168,7 @@ The changes to airfoils, sideslip, rotation rates, and wings with taper and twis
 - **`Fuselage.length()`, `area_projected()`, `x_centroid_projected()`:** Work in any direction. A vertical pod had a length of 0.
 - **Reference span `b_ref`:** A wing that is not symmetric, given from tip to tip, had 1.5 times its span.
 - **`Wing.span(type="z")`, `Wing.area(type="xy")`, etc.:** Always positive. The two sides of a V-shaped wing canceled.
+- **Wings given from tip to tip** (`symmetric=False`, with cross-sections on both sides of the airplane): `mean_sweep_angle()`, `taper_ratio()` and `mean_dihedral_angle()` compared the two tips, so the sweep was 0. `AeroBuildup` gave such a wing 11% too much lift at 35 degrees of sweep; now its results are those of the same wing with `symmetric=True`.
 - **`Airfoil.repanel()`:** Keeps the straight edges of polygons, such as flat plates, which got up to 13 times their area. Smooth airfoils with 7 points per side or fewer lose up to 10%: give them more points.
 - **`AirfoilInviscid`:** `Cl` was right only at 1 m/s and a chord of 1 m. With open or cusped trailing edges, lift was up to 6% too low.
 - **`KulfanAirfoil`:** `TE_angle()` was too large for thick trailing edges, and `LE_radius()` too small (NACA 23012: 0.0019, now 0.017).

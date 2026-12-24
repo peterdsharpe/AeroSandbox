@@ -115,6 +115,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
+    - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
+      swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
+      0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
     - The influence of fuselages on symmetric wings, of wings on fuselages, and of the tailplane as an end plate for the
       fin. For airplanes with a fuselage, `Cnb` is therefore too low, by 38% to 73% for the four airplanes that we
       checked.
