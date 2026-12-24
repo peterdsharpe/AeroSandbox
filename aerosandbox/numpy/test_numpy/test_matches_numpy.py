@@ -74,6 +74,7 @@ CASES = [
         ONE,
     ),
     ("interp period", lambda np, x: np.interp(40 * x, X, TABLE, period=5), ONE),
+    ("polyval", lambda np, p, x: np.polyval(p, x), [(V, S), (V, V), (V3, V), (V, M)]),
     ("interp fp", lambda np, fp: np.interp([-1, 0.7, 3, 9], X, fp), [(V,)]),
     ("interp xp", lambda np, dx: np.interp([-1, 0.7, 3, 9], X + dx, TABLE), [(V,)]),
     # Elementwise functions of two inputs

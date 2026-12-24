@@ -1212,6 +1212,11 @@ class Airfoil(Polygon):
         """
         Return a repaneled copy of the airfoil with cosine-spaced coordinates on each surface.
 
+        The new points are on a cubic spline through the old ones. If this spline is far from the
+        straight lines between the old points (by more than 1% of the length of the surface), the
+        airfoil is a polygon, such as a flat plate, and the new points are on these lines. This is also
+        so for smooth airfoils with very few points (up to about 7 on each side), as they look the same.
+
         Parameters
         ----------
         n_points_per_side : int
@@ -1252,33 +1257,35 @@ class Airfoil(Polygon):
             ([0], np.cumsum(lower_distances_between_points))
         )
 
-        try:
-            new_upper_coordinates = interpolate.CubicSpline(
-                x=upper_distances_from_TE,
-                y=old_upper_coordinates,
-                axis=0,
-                bc_type=(
-                    (2, (0, 0)),
-                    (1, (0, -1)),
-                ),
-            )(
-                spacing_function_per_side(
-                    0, upper_distances_from_TE[-1], n_points_per_side
-                )
+        def resample(coordinates, distances, bc_type):
+            new_distances = spacing_function_per_side(
+                0, distances[-1], n_points_per_side
             )
+            on_spline = interpolate.CubicSpline(
+                x=distances, y=coordinates, axis=0, bc_type=bc_type
+            )(new_distances)
+            on_lines = np.stack(
+                [
+                    np.interp(new_distances, distances, coordinates[:, i])
+                    for i in (0, 1)
+                ],
+                axis=1,
+            )
+            # At corners between few points, splines overshoot far. This limit has a wide margin: the
+            # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
+            overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
+            return on_lines if overshoot > 0.01 * distances[-1] else on_spline
 
-            new_lower_coordinates = interpolate.CubicSpline(
-                x=lower_distances_from_LE,
-                y=old_lower_coordinates,
-                axis=0,
-                bc_type=(
-                    (1, (0, -1)),
-                    (2, (0, 0)),
-                ),
-            )(
-                spacing_function_per_side(
-                    0, lower_distances_from_LE[-1], n_points_per_side
-                )
+        try:
+            new_upper_coordinates = resample(
+                old_upper_coordinates,
+                upper_distances_from_TE,
+                bc_type=((2, (0, 0)), (1, (0, -1))),
+            )
+            new_lower_coordinates = resample(
+                old_lower_coordinates,
+                lower_distances_from_LE,
+                bc_type=((1, (0, -1)), (2, (0, 0))),
             )
 
         except ValueError as e:

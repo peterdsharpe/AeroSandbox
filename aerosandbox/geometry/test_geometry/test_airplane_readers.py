@@ -326,6 +326,7 @@ def test_AVL_round_trip(tmp_path):
             for old_surface, new_surface in zip(
                 old_xsec.control_surfaces, new_xsec.control_surfaces, strict=True
             ):
+                assert new_surface.name == old_surface.name
                 for attribute in (
                     *("symmetric", "deflection", "hinge_point"),
                     "trailing_edge",
@@ -337,6 +338,14 @@ def test_AVL_round_trip(tmp_path):
     assert len(new.xsecs) == len(old.xsecs)
     assert np.isclose(new.volume(), old.volume(), rtol=1e-3)
     assert np.allclose(new.xsecs[2].xyz_c, old.xsecs[2].xyz_c)
+
+
+def test_AVL_export_without_fuselages(tmp_path):
+    airplane = make_airplane()
+    airplane.export_AVL(tmp_path / "airplane.avl", include_fuselages=False)
+    assert "BODY" not in (tmp_path / "airplane.avl").read_text()
+    assert len(list(tmp_path.glob("*.fuse*"))) == 0
+    assert len(airplane.fuselages) == 1  # Not changed
 
 
 def run_AVL(folder: Path, name: str) -> dict[str, float]:

@@ -725,7 +725,7 @@ class AVL(ExplicitAnalysis):
                         f"""\
                         CONTROL
                         #name, gain, Xhinge, XYZhvec, SgnDup
-                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}
+                        {self._control_variable_name(section=i, surface=j)} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}  # {surf.name}
                         """
                     )
 
@@ -748,9 +748,10 @@ class AVL(ExplicitAnalysis):
                 af_filepath = Path(str(filepath) + f".af{airfoil_counter}")
                 airfoil_counter += 1
                 if filepath is not None:
-                    xsec.airfoil.repanel(50).write_dat(
-                        filepath=af_filepath, include_name=True
-                    )
+                    airfoil = xsec.airfoil
+                    if len(airfoil.coordinates) > 300:  # AVL has no room for more
+                        airfoil = airfoil.repanel(100)
+                    airfoil.write_dat(filepath=af_filepath, include_name=True)
 
                 avl_file += clean(
                     f"""\

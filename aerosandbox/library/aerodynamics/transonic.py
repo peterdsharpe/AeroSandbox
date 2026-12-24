@@ -8,7 +8,10 @@ def sears_haack_drag(radius_max: float, length: float) -> float:
     """
     Compute the idealized drag area (denoted CDA, or equivalently, D/q) of a Sears-Haack body.
 
-    Assumes linearized supersonic (Prandtl-Glauert) flow.
+    Assumes linearized supersonic (Prandtl-Glauert) flow, and a slender body: use it for fineness
+    ratios (length / diameter) of about 5 and more. For short bodies, such as engine nacelles, it is
+    far too high: 2.8 times the frontal area at a fineness ratio of 2. Also, the air that flows
+    through a nacelle does not have to flow around it.
 
     https://en.wikipedia.org/wiki/Sears%E2%80%93Haack_body
 
