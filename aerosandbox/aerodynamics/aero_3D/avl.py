@@ -20,6 +20,15 @@ class AVL(ExplicitAnalysis):
     such that it can be called with the command `avl`. If this is not the case, you need to
     specify the path to your AVL executable using the `avl_command` argument of the constructor.
 
+    AVL gives the lift, induced drag and moments of all wings, with their influence on each other, like
+    `VortexLatticeMethod`. It also includes the lift and moments of fuselages, without viscous effects,
+    so they destabilize an airplane more than in `AeroBuildup`. (AVL's manual advises caution with them.)
+
+    It leaves out stall, wave drag and propulsors, and has profile drag only if you give it one (see
+    `drag_polar` and `profile_drag_coefficient` below). It takes one operating point at a time, and
+    can't be used inside an optimization. Use `VortexLatticeMethod` for that, and `AeroBuildup` or
+    `LiftingLine` for stall and drag.
+
     Examples
     --------
     >>> avl = asb.AVL(

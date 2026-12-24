@@ -47,7 +47,7 @@ More detail:
 4. Install AeroSandbox by typing the following into your terminal:
 
     ```shell
-    pip install aerosandbox[full]
+    pip install "aerosandbox[full]"
     ```
  
     If all goes well, you should see a bunch of output as it first downloads & installs dependencies, then downloads & installs the latest version of AeroSandbox.
@@ -92,10 +92,10 @@ If you get any failing tests, that is considered a bug, and we hope you'll repor
 
 If you get any permissions issues, try the following:
 
-1. Windows: [Run Command Prompt as Administrator](https://www.howtogeek.com/194041/how-to-open-the-command-prompt-as-administrator-in-windows-8.1/) and try again. If that still doesn't work, try also adding the `--user` flag to the installation command, so:
+1. Windows: Run Command Prompt as Administrator (search for `cmd` in the Start menu, right-click it, and choose "Run as administrator") and try again. If that still doesn't work, try also adding the `--user` flag to the installation command, so:
        
     ```shell
-    pip install --user aerosandbox[full] 
+    pip install --user "aerosandbox[full]"
     ```
 2. Mac/Linux: Do not use `sudo` with `pip` - modern Linux distributions block installs into the system Python ([PEP 668](https://peps.python.org/pep-0668/)), and it can break system packages. Instead, install into a [virtual environment](https://docs.python.org/3/library/venv.html):
 
@@ -119,7 +119,7 @@ Execute the following commands in your terminal:
 
 ```shell
 >>> conda activate base
->>> pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org aerosandbox[full]
+>>> pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org "aerosandbox[full]"
 ```
 
 The first command explicitly [puts you into a Conda environment](https://docs.conda.io/projects/conda/en/latest/user-guide/getting-started.html) called "base", which is the default environment - basically, this will ensure that whatever you install is accessible anytime you use Python on your system.

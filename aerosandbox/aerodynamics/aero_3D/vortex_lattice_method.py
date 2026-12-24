@@ -42,6 +42,14 @@ class VortexLatticeMethod(_SpanwiseLoads, ExplicitAnalysis):
     """
     An explicit (linear) vortex-lattice-method aerodynamics analysis.
 
+    It gives the lift, induced drag and moments of all wings, with their influence on each other, such
+    as the downwash of the wing on the tail. It also models control surfaces, rotation rates, ground
+    effect, and, with `include_profile_drag=True`, profile drag. It takes arrays of operating points,
+    and can be used inside an optimization.
+
+    It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
+    wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
+
     Compressibility is included with the Prandtl-Glauert equation, as in AVL. This holds for thin
     wings without shock waves: above a Mach number of about 0.7 (more if the wing is swept), the
     results are too optimistic. Supersonic flow raises an error.
