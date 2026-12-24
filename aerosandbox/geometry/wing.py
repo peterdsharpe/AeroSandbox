@@ -1696,23 +1696,28 @@ class Wing(AeroSandboxObject):
         if not isinstance(span_squared, (cas.MX, cas.SX)):
             return bool(span_squared > 1e-16)
 
-        ### Expand both to scalar expressions, since those can be compared
+        def is_same(a, b):
+            return cas.is_equal(a, b, 5)  # Also if the same formula was written twice
+
+        if all(is_same(yz_a[i], yz_b[i]) for i in range(2)):
+            return False
+
+        ### Expand both to scalar expressions, which are simplified
         symbols = cas.symvar(cas.vertcat(yz_a, yz_b))
         expand = cas.Function("yz", symbols, [yz_a, yz_b])
         try:
             yz_a, yz_b = expand.call([cas.SX.sym("x", *s.shape) for s in symbols])
-        except (
-            RuntimeError
-        ):  # They contain something that has no such expression (a black box)
+        except RuntimeError:
+            # They contain something that has no such expression, such as an interpolation
             return True
 
-        def is_same(a, b):
+        def is_same_scalar(a, b):
             difference = a - b
             if difference.is_constant():
                 return abs(float(difference)) <= 1e-8
-            return cas.is_equal(a, b, 5)  # Also if the same formula was written twice
+            return is_same(a, b)
 
-        return not all(is_same(yz_a[i], yz_b[i]) for i in range(2))
+        return not all(is_same_scalar(yz_a[i], yz_b[i]) for i in range(2))
 
     def _compute_frame_of_WingXSec(
         self, index: int

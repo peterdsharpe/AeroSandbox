@@ -239,6 +239,9 @@ class Fuselage(AeroSandboxObject):
         """
         Return the area of the fuselage as projected onto one of the principal planes.
 
+        The cross-sections must run from one end to the other. If they fold back, as in a nacelle that
+        is drawn with its inner duct, the inner part counts twice.
+
         Parameters
         ----------
         type : Literal["XY", "XZ"]
