@@ -460,7 +460,7 @@ def test_measured_vee_tail():
     dihedral. (NeuralFoil's lift slope is much higher than the measured one at this Reynolds number, 200,000.)
 
     From: Purser and Campbell, "Experimental Verification of a Simplified Vee-Tail Theory and Analysis of Available Data on
-    Complete Models with Vee Tails", NACA Report 823, 1945, Fig. 5. It is 16% too high here, and was 70% too high.
+    Complete Models with Vee Tails", NACA Report 823, 1945, Fig. 5. It is 20% too high here, and was 70% too high.
     """
 
     def run(dihedral, **kwargs):

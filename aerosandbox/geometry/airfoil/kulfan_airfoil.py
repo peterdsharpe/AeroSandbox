@@ -150,9 +150,8 @@ class KulfanAirfoil(Airfoil):
 
     TE_thickness: float = 0.0  # Kulfan parameter; replaces `Airfoil.TE_thickness()`
 
-    _only_forces: bool = (
-        False  # Leave out all other results of NeuralFoil, to save time
-    )
+    # Whether to return only the coefficients of the forces and the confidence, to save time
+    _only_forces: bool = False
 
     def __init__(
         self,
@@ -193,9 +192,7 @@ class KulfanAirfoil(Airfoil):
         if (
             lower_weights is None and upper_weights is None
         ):  # Try to fall back on parameters from the coordinate airfoil, if it's something from the UIUC database
-            with (
-                warnings.catch_warnings()
-            ):  # Restores the caller's warning filters on exit.
+            with warnings.catch_warnings():  # Restores the caller's warning filters on exit.
                 warnings.simplefilter("ignore", category=UserWarning)
                 coordinate_airfoil = Airfoil(name)
 
@@ -536,7 +533,7 @@ class KulfanAirfoil(Airfoil):
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
         import neuralfoil as nf
 
-        # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil about as long as all
+        # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
         # else. So, leave them out if only the forces are needed, at Mach numbers that are known to be low.
         include_boundary_layer = (
             not self._only_forces
