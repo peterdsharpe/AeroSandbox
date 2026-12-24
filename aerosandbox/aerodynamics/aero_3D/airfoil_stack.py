@@ -7,24 +7,16 @@ from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
 class _KulfanAirfoilStack(KulfanAirfoil):
     """Several normalized airfoils, stored as one with an array for each Kulfan parameter."""
 
-    def __init__(self, airfoils: list[KulfanAirfoil], camber_scales: np.ndarray):
-        lower_weights = [
-            np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)
-        ]
-        upper_weights = [
-            np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)
-        ]
-        # To scale the camber alone, shift both surfaces by the same amount.
-        shifts = [
-            (camber_scales - 1) * (lower + upper) / 2
-            for lower, upper in zip(lower_weights, upper_weights)
-        ]
+    def __init__(self, airfoils: list[KulfanAirfoil]):
         super().__init__(
             name="Airfoil stack",
-            lower_weights=[w + shift for w, shift in zip(lower_weights, shifts)],
-            upper_weights=[w + shift for w, shift in zip(upper_weights, shifts)],
-            leading_edge_weight=camber_scales
-            * np.array([af.leading_edge_weight for af in airfoils]),
+            lower_weights=[
+                np.array([af.lower_weights[i] for af in airfoils]) for i in range(8)
+            ],
+            upper_weights=[
+                np.array([af.upper_weights[i] for af in airfoils]) for i in range(8)
+            ],
+            leading_edge_weight=np.array([af.leading_edge_weight for af in airfoils]),
             TE_thickness=np.array([af.TE_thickness for af in airfoils]),
         )
         distinct_airfoils = {id(af): af for af in airfoils}
@@ -56,9 +48,7 @@ class _AirfoilStack(Airfoil):
     CasADi types. The results are the same.
     """
 
-    def __init__(
-        self, airfoils: list[Airfoil], camber_scales: np.ndarray | None = None
-    ):
+    def __init__(self, airfoils: list[Airfoil]):
         """
         Stack airfoils.
 
@@ -66,13 +56,7 @@ class _AirfoilStack(Airfoil):
         ----------
         airfoils : list[Airfoil]
             The N airfoils.
-        camber_scales : np.ndarray | None
-            Factors, by which to scale the camber of each airfoil, but not its thickness. By
-            default, 1.
         """
-        if camber_scales is None:
-            camber_scales = np.ones(len(airfoils))
-
         ### Normalize each distinct airfoil only once, since fitting Kulfan parameters is slow
         normalizations = {}
         for af in airfoils:
@@ -87,13 +71,11 @@ class _AirfoilStack(Airfoil):
 
         self.name = "Airfoil stack"
         self._normalization = {
-            "airfoil": _KulfanAirfoilStack(
-                [n["airfoil"] for n in normalizations], camber_scales=camber_scales
-            ),
+            "airfoil": _KulfanAirfoilStack([n["airfoil"] for n in normalizations]),
             "x_translation": stack("x_translation"),
-            "y_translation": stack("y_translation") * camber_scales,
+            "y_translation": stack("y_translation"),
             "scale_factor": stack("scale_factor"),
-            "rotation_angle": stack("rotation_angle") * camber_scales,
+            "rotation_angle": stack("rotation_angle"),
         }
 
     @staticmethod

@@ -16,6 +16,12 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
+from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
+    _compute_forward_directions,
+    _get_positions_along_wings,
+    _get_swept_section_aerodynamics,
+    _straighten_lifting_line,
+)
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
@@ -50,12 +56,16 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 
-    Nonlinear, and includes viscous effects based on 2D data.
+    Nonlinear, and includes viscous effects based on 2D data: profile drag, wave drag, and stall, also
+    with control surfaces and rotation rates. Fuselages and propulsors are left out.
 
-    The sections of a swept wing follow simple sweep theory. Don't rely on it where the quarter-chord
-    line is swept by more than about 60 degrees, as on a strake or a slender delta wing: the lift is
-    then not that of attached flow over airfoils, and the drag can be far too high, even at small
-    angles of attack.
+    It takes one operating point at a time: use `AeroBuildup` or `VortexLatticeMethod` for arrays.
+
+    The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
+    a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
+    also with up to 60 degrees of sweep or strakes, and more for low aspect ratios (see `LiftingLine`). The
+    lift of the vortices over a sharp, highly swept leading edge is not included. At rounded wing tips that curve
+    back, such as with a straight trailing edge, the solver may find no solution. Use `LiftingLine` there.
 
     Examples
     --------
@@ -319,8 +329,19 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
             front_left_vertices + front_right_vertices
         ) / 2
         chords = np.linalg.norm(chord_vectors, axis=1)
-        wing_directions = vortex_bound_leg / tall(vortex_bound_leg_norm)
-        local_forward_direction = np.cross(normal_directions, wing_directions)
+        positions_along_wings = _get_positions_along_wings(
+            strips=self._strips,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            vortex_bound_leg=vortex_bound_leg,
+        )
+        local_forward_direction, cos_sweeps = _compute_forward_directions(
+            normal_directions=normal_directions,
+            chord_vectors=chord_vectors,
+            vortex_bound_leg=vortex_bound_leg,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
 
         ### Set the vortex core radii
         if self.vortex_core_radius is None:
@@ -389,16 +410,24 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         # Find velocities
+        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
+            left_vortex_vertices=left_vortex_vertices,
+            right_vortex_vertices=right_vortex_vertices,
+            chord_vectors=chord_vectors,
+            vortex_centers=vortex_centers,
+            positions=positions_along_wings,
+            wing_indices=wing_indices,
+        )
         influences = calculate_induced_velocity_horseshoe(
             x_field=tall(vortex_centers[:, 0]),
             y_field=tall(vortex_centers[:, 1]),
             z_field=tall(vortex_centers[:, 2]),
-            x_left=wide(left_vortex_vertices[:, 0]),
-            y_left=wide(left_vortex_vertices[:, 1]),
-            z_left=wide(left_vortex_vertices[:, 2]),
-            x_right=wide(right_vortex_vertices[:, 0]),
-            y_right=wide(right_vortex_vertices[:, 1]),
-            z_right=wide(right_vortex_vertices[:, 2]),
+            x_left=left_vertices_seen[0],
+            y_left=left_vertices_seen[1],
+            z_left=left_vertices_seen[2],
+            x_right=right_vertices_seen[0],
+            y_right=right_vertices_seen[1],
+            z_right=right_vertices_seen[2],
             trailing_vortex_direction=(
                 steady_freestream_direction
                 if self.align_trailing_vortices_with_wind
@@ -417,7 +446,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
         velocities = get_control_point_velocities(vortex_strengths)
 
-        ### Find the flow at each section, in the plane perpendicular to the bound leg
+        ### Find the flow at each section, in the plane perpendicular to the lifting line
         # Rotation rates curve the flow along the chord. By thin-airfoil theory, the lift is that of
         # the angle of attack at 3/4 of the chord.
         velocity_changes_along_half_chord = (
@@ -429,18 +458,14 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         V_aft = np.sum(velocities * -local_forward_direction, axis=1)
         V_perpendicular = (V_normal**2 + V_aft**2) ** 0.5
 
-        alphas = np.arctan2d(V_normal, V_aft)
+        alphas = np.arctan2d(V_normal * cos_sweeps, V_aft)  # Along the chord
         machs = V_perpendicular / self.op_point.atmosphere.speed_of_sound()
         Res = V_perpendicular * chords / self.op_point.atmosphere.kinematic_viscosity()
 
-        # Perpendicular to the bound leg, the chord is shorter than along the stream, but the height
-        # of the camber line is the same. The thickness ratio stays that along the stream: it hardly
-        # changes the lift, and the profile drag is mostly friction, which acts along the stream.
-        cos_sweeps = np.sum(chord_vectors * -local_forward_direction, axis=1) / chords
-        aero = _AirfoilStack(
-            airfoils, camber_scales=1 / cos_sweeps
-        ).get_aero_from_neuralfoil(
-            alpha=alphas,
+        aero = _get_swept_section_aerodynamics(
+            _AirfoilStack(airfoils),
+            alphas=alphas,
+            cos_sweeps=cos_sweeps,
             Re=Res,
             mach=machs,
             control_surfaces=_stack_control_surfaces(control_surfaces),
@@ -454,19 +479,24 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
         self.CMs = CMs
         self.alphas = alphas
 
-        residuals = (
-            vortex_strengths * 2 * vortex_bound_leg_norm / V_perpendicular / areas - CLs
-        )
+        residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
         if self.solve:
             self.opti.subject_to([residuals == 0])
 
-            self.sol = self.opti.solve(
-                verbose=False,
-                max_iter=100,  # Solutions take 3 to 20 steps
-                # Second derivatives don't help to solve equations, and take most of the run time.
-                options={"ipopt.hessian_approximation": "limited-memory"},
-            )
+            try:
+                self.sol = self.opti.solve(
+                    verbose=False,
+                    max_iter=100,  # Solutions take 3 to 20 steps
+                    # Second derivatives don't help to solve equations, and take most of the run time.
+                    options={"ipopt.hessian_approximation": "limited-memory"},
+                )
+            except RuntimeError as e:
+                raise RuntimeError(
+                    "NonlinearLiftingLine found no solution. This happens past stall, and at rounded wing tips\n"
+                    "that curve back. `LiftingLine` finds a solution more often. `VortexLatticeMethod`\n"
+                    "always has a solution, but does not include stall or profile drag."
+                ) from e
             self.vortex_strengths = self.sol(vortex_strengths)
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)

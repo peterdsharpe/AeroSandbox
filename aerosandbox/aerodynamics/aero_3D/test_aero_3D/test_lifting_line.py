@@ -1,6 +1,11 @@
+import warnings
+
+import casadi as cas
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
+from aerosandbox.aerodynamics.aero_3D import lifting_line
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -280,8 +285,12 @@ def test_default_vortex_core_barely_affects_an_ordinary_airplane():
 
 
 @pytest.mark.parametrize("scale", [0.1, 10])
+@pytest.mark.filterwarnings("error:LiftingLine did not converge")
 def test_default_vortex_core_barely_affects_touching_wings(scale):
-    """Checks a small and a large wing with a kink, built from two `Wing` objects that touch."""
+    """
+    Checks a small and a large wing with a kink, built from two `Wing` objects that touch. At the low Reynolds
+    number of the small one, the lift curve of the airfoil has a kink, which full Newton steps can't settle on.
+    """
     root, kink, tip = [
         asb.WingXSec(
             xyz_le=scale * np.array(xyz_le), chord=0.25 * scale, airfoil=airfoil
@@ -437,29 +446,144 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
         assert aero["CL"] == pytest.approx(CL, rel=0.17)
 
 
-def test_lifting_line_warns_if_it_did_not_converge():
-    """Far past stall, on a fine mesh, the equations of lifting-line theory may have no solution."""
+def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
+    """With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution."""
+
+    def get_aerodynamics(airfoil_stack, alphas, **kwargs):
+        zeros = np.zeros(len(alphas))
+        return {"CL": np.where(alphas > 4, 1, 0), "CD": zeros, "CM": zeros}
+
+    monkeypatch.setattr(
+        lifting_line, "_get_swept_section_aerodynamics", get_aerodynamics
+    )
+    with pytest.warns(UserWarning, match="did not converge"):
+        asb.LiftingLine(
+            airplane=make_rectangular_wing_airplane(), op_point=make_op_point()
+        ).run()
+
+
+def make_wing_with_a_step_in_chord(width) -> asb.Airplane:
+    """The chord falls from 1 m to 0.7 m within `width` [m]."""
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=chord, airfoil=airfoil)
+                    for y, chord in [(0, 1), (2, 1), (2 + width, 0.7), (4, 0.5)]
+                ],
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("width", [0.0003, 0.01, 0.1])
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_step_in_chord(AnalysisClass, width):
+    """
+    The quarter-chord line is swept by 37 to 90 degrees at the step, but a wing does not feel this
+    if the step is much shorter than the chord. The lift is that of `VortexLatticeMethod`.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = AnalysisClass(
+            airplane=make_wing_with_a_step_in_chord(width),
+            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+            spanwise_resolution=4,
+        ).run()
+    assert aero["CL"] == pytest.approx(0.354, rel=0.04)
+    assert aero["CD"] == pytest.approx(0.0105, rel=0.04)  # As with a width of 0.1 m
+
+
+def test_gradient_with_respect_to_the_width_of_a_step():
+    def get_CL(width):
+        return asb.LiftingLine(
+            airplane=make_wing_with_a_step_in_chord(width),
+            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+        ).run()["CL"]
+
+    opti = asb.Opti()
+    width = opti.parameter(value=0.05)
+    CL = opti.variable(init_guess=0.3)
+    expression = get_CL(width)
+    opti.subject_to(CL == expression)
+    sol = opti.solve(verbose=False)
+
+    assert sol(CL) == pytest.approx(get_CL(0.05), rel=1e-6)
+    assert sol(cas.jacobian(expression, width)) == pytest.approx(
+        (get_CL(0.0501) - get_CL(0.0499)) / 0.0002, rel=1e-3
+    )
+
+
+def test_sweep_that_the_strips_feel():
+    """
+    On a long swept wing, all strips feel its sweep, except near the root. There, the smoothed lifting
+    line lies behind the quarter-chord line by tan(sweep) / (2 * pi) chords: see Eq. 61 in
+    Küchemann, ARC R&M 2935, 1952, with tan(sweep) instead of the sweep angle.
+    """
+    chord, tan_sweep = 2, 0.5
     airplane = asb.Airplane(
         wings=[
             asb.Wing(
                 symmetric=True,
                 xsecs=[
                     asb.WingXSec(
-                        xyz_le=[y / 4, y, 0],
-                        chord=chord,
-                        airfoil=asb.Airfoil("naca4412"),
+                        xyz_le=[tan_sweep * y, y, 0], chord=chord, airfoil=airfoil
                     )
-                    for y, chord in [(0, 1.5), (4, 0.6)]
+                    for y in (0, 4, 20)
                 ],
             )
         ]
     )
-    with pytest.warns(UserWarning, match="did not converge"):
-        asb.LiftingLine(
-            airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=50, alpha=30),
-            spanwise_resolution=15,
-        ).run()
+    analysis = asb.LiftingLine(
+        airplane=airplane, op_point=make_op_point(), spanwise_resolution=20
+    )
+    analysis.wing_aerodynamics()
+
+    x, y, _ = analysis.local_forward_direction.T
+    tan_sweeps = y / -x
+    y_strips = analysis.vortex_centers[:, 1]
+    assert tan_sweeps[y_strips > chord] == pytest.approx(tan_sweep, rel=1e-4)
+    assert tan_sweeps[y_strips < -chord] == pytest.approx(-tan_sweep, rel=1e-4)
+
+    is_right = y_strips > 0
+    shift = np.sum(
+        (tan_sweep - tan_sweeps) * analysis.vortex_bound_leg[:, 1] * is_right
+    )
+    assert shift == pytest.approx(chord * tan_sweep / (2 * np.pi), rel=0.02)
+
+
+def test_maximum_lift_of_a_swept_wing():
+    """
+    It falls with cos(sweep): D. Raymer, "Aircraft Design: A Conceptual Approach", 5th ed., 2012,
+    Eq. 12.15. Near the root, the wing feels less sweep, so it is a little higher.
+    """
+
+    def get_CL_max(sweep):
+        airplane = asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[y * np.tand(sweep), y, 0],
+                            chord=1,
+                            airfoil=asb.Airfoil("naca2412"),
+                        )
+                        for y in (0, 4)
+                    ],
+                )
+            ]
+        )
+        return max(
+            asb.LiftingLine(
+                airplane=airplane,
+                op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            ).run()["CL"]
+            for alpha in (14, 16, 18)
+        )
+
+    assert get_CL_max(45) / get_CL_max(0) == pytest.approx(np.cosd(45), rel=0.08)
 
 
 @pytest.mark.parametrize("alpha, beta", [(90, 0), (100, 0), (180, 0), (5, 90)])
@@ -480,6 +604,204 @@ def test_lifting_line_without_airspeed():
         op_point=asb.OperatingPoint(velocity=0, alpha=3),
     ).wing_aerodynamics()
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
+
+
+def make_wing_with_a_round_tip() -> asb.Airplane:
+    """The trailing edge is straight, so the quarter-chord line curves back at the tip."""
+    angles = np.linspace(17, 87, 6)
+    xsecs = [(0, 0, 1), (0, 3.5, 1)] + [
+        (1 - np.cosd(angle), 3.5 + 0.5 * np.sind(angle), np.cosd(angle))
+        for angle in angles
+    ]
+    return asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[x, y, 0], chord=chord, airfoil=asb.Airfoil("naca2412")
+                    )
+                    for x, y, chord in xsecs
+                ],
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize("spanwise_resolution", [4, 16])
+@pytest.mark.parametrize("alpha, CL", [(4, 0.534), (8, 0.876)])
+def test_round_wing_tip(alpha, CL, spanwise_resolution):
+    """
+    The quarter-chord line is swept by up to 80 degrees at the tip. The expected lift is that of
+    `VortexLatticeMethod`, and the derivatives are close to those of the same wing without rounding.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = asb.LiftingLine(
+            airplane=make_wing_with_a_round_tip(),
+            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            spanwise_resolution=spanwise_resolution,
+        ).run_with_stability_derivatives(beta=False, q=False, r=False)
+    assert aero["CL"] == pytest.approx(CL, rel=0.06)
+    assert aero["CD"] == pytest.approx({4: 0.017, 8: 0.040}[alpha], rel=0.05)
+    assert aero["CLa"] == pytest.approx(5.0, rel=0.05)
+    assert aero["x_np"] == pytest.approx(0.255, abs=0.02)
+    assert aero["Clp"] == pytest.approx(-0.6, rel=0.1)
+
+
+def test_solution_past_stall():
+    """
+    Past stall, the steps of the solver used to overshoot. The expected values are the solution of
+    the same equations, from 200 steps of 40% of the size.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[x, y, 0], chord=chord, airfoil=asb.Airfoil("naca2412")
+                    )
+                    for x, y, chord in [(0, 0, 2), (1.96, 1.13, 0.04)]
+                ],
+            )
+        ]
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = asb.LiftingLine(
+            airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
+        ).run()
+    assert aero["CL"] == pytest.approx(0.892, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.409, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    "xsecs",
+    [
+        [(0, 0, 0, 1.5), (1.8, 1.5, 0, 1), (3, 4.5, 0, 0.5)],  # A crank
+        [(0, 0, 0, 3), (1.8, 0.4, 0, 1.2), (2.2, 3, 0, 0.6)],  # A strake
+        [(0, 0, 0, 1), (1.2, 4, 0.3, 0.4)],  # Taper, sweep and dihedral
+    ],
+)
+def test_induced_drag_is_that_of_the_wake(xsecs, monkeypatch):
+    """
+    The induced drag from the velocities at the lifting line must be that from the wake far downstream (in
+    the Trefftz plane). This holds only if each strip sees another one as the other one sees it; without that,
+    the drag was up to 30% too low.
+    """
+
+    def get_flat_plate_aerodynamics(*args, alphas, **kwargs):
+        return {"CL": 2 * np.pi * np.sind(alphas), "CD": 0 * alphas, "CM": 0 * alphas}
+
+    monkeypatch.setattr(
+        lifting_line, "_get_swept_section_aerodynamics", get_flat_plate_aerodynamics
+    )
+    analysis = asb.LiftingLine(
+        airplane=asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(xyz_le=[x, y, z], chord=chord, airfoil=airfoil)
+                        for x, y, z, chord in xsecs
+                    ],
+                )
+            ]
+        ),
+        op_point=make_op_point(),
+        spanwise_resolution=12,
+    )
+    drag = analysis.run()["D"]
+
+    left, right = [
+        np.array(vertices)[:, 1:]  # y and z
+        for vertices in (analysis.left_vortex_vertices, analysis.right_vortex_vertices)
+    ]
+    centers = (left + right) / 2
+    normal_force = 0  # Of the velocities that the trailing vortices induce there, on the bound vortices
+    for vertices, sign in ((left, 1), (right, -1)):
+        dy, dz = [centers[:, [i]] - vertices[:, i] for i in range(2)]
+        v, w = [
+            sign * (d / (dy**2 + dz**2)) @ analysis.vortex_strengths / (2 * np.pi)
+            for d in (dz, -dy)
+        ]
+        widths = right - left
+        normal_force = normal_force + w * widths[:, 0] - v * widths[:, 1]
+    density = analysis.op_point.atmosphere.density()
+    drag_of_wake = -density / 2 * np.sum(analysis.vortex_strengths * normal_force)
+
+    assert drag == pytest.approx(drag_of_wake, rel=0.03)
+
+
+def test_wing_that_folds_back_over_itself():
+    """
+    A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as
+    separate wings. Its halves are close to each other, but far from each other along the lifting line.
+    """
+    root, tip, upper_tip, upper_root = [
+        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
+        for xyz_le, chord in [
+            ([0, 0, 0], 1),
+            ([0.3, 3, 0], 0.8),
+            ([1.6, 3, 0.2], 0.8),
+            ([1.3, 0, 0.2], 1),
+        ]
+    ]
+
+    def get_CL(*wings):
+        return asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[asb.Wing(symmetric=True, xsecs=xsecs) for xsecs in wings],
+                s_ref=5.4,
+            ),
+            op_point=make_op_point(),
+        ).run()["CL"]
+
+    CL = get_CL([root, tip, upper_tip, upper_root])
+    CL_of_parts = get_CL([root, tip], [upper_tip, upper_root], [tip, upper_tip])
+    assert CL == pytest.approx(CL_of_parts, rel=0.05)
+
+
+@pytest.mark.parametrize("alpha", [5, 13])
+def test_derivatives_of_the_converged_solution(alpha):
+    """
+    With optimization variables, the derivatives come from the equations, instead of from the steps
+    of the solver. Compare them with finite differences, also close to stall.
+    """
+
+    def get_CL(alpha):
+        return asb.LiftingLine(
+            airplane=make_wing_with_a_step_in_chord(0.01),
+            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+        ).run()["CL"]
+
+    symbol = cas.MX.sym("alpha")
+    CL = get_CL(symbol)
+    second, first = cas.hessian(CL, symbol)
+    function = cas.Function("f", [symbol], [CL, first, second])
+    value, first, second = [float(x) for x in function(alpha)]
+
+    assert value == pytest.approx(get_CL(alpha), rel=1e-6)
+    h = 1e-3
+    assert first == pytest.approx(
+        (get_CL(alpha + h) - get_CL(alpha - h)) / (2 * h), rel=1e-5
+    )
+    first_above, first_below = [float(function(alpha + d)[1]) for d in (h, -h)]
+    assert second == pytest.approx((first_above - first_below) / (2 * h), rel=1e-2)
+
+
+def test_nonlinear_lifting_line_without_a_solution(monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("Solver failed.")
+
+    monkeypatch.setattr(asb.Opti, "solve", fail)
+    with pytest.raises(RuntimeError, match="VortexLatticeMethod"):
+        asb.NonlinearLiftingLine(
+            airplane=make_rectangular_wing_airplane(),
+            op_point=make_op_point(),
+            spanwise_resolution=1,
+        ).run()
 
 
 def test_nonlinear_lifting_line_past_stall():
