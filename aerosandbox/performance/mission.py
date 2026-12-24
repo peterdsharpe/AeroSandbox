@@ -33,7 +33,7 @@ class Mission(AeroSandboxObject):
     Examples
     --------
     How much fuel does a Boeing 737-800 need for a trip of 1,500 nautical miles, with 15 tonnes of payload, and
-    with reserves for a diversion of 200 nautical miles and 30 minutes of holding?
+    with reserves for a diversion (with a cruise of 200 nautical miles) and 30 minutes of holding?
 
     >>> import aerosandbox as asb
     >>> import aerosandbox.numpy as np
