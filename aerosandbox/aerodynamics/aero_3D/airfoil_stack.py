@@ -1,7 +1,40 @@
 import copy
+import warnings
 
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
+
+
+def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
+    """
+    Return whether an airfoil has its own `get_aero_from_neuralfoil()`.
+
+    Users write one, in a subclass or on the instance, to change the results of NeuralFoil: for
+    example, to trip the boundary layer or to add drag.
+    """
+    method = getattr(
+        airfoil.get_aero_from_neuralfoil, "__func__", airfoil.get_aero_from_neuralfoil
+    )
+    return method not in (
+        Airfoil.get_aero_from_neuralfoil,
+        KulfanAirfoil.get_aero_from_neuralfoil,
+    )
+
+
+def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
+    """Return the airfoil halfway between two cross-sections of a wing."""
+    if a is b or a == b:
+        return a
+    airfoil = a.blend_with_another_airfoil(b, blend_fraction=0.5)
+    if (
+        _has_own_aerodynamics(a) or _has_own_aerodynamics(b)
+    ) and not _has_own_aerodynamics(airfoil):
+        warnings.warn(
+            "The `get_aero_from_neuralfoil()` that you wrote for an airfoil is ignored between two "
+            "cross-sections with different airfoils, since the blend of the two does not have it.",
+            stacklevel=3,
+        )
+    return airfoil
 
 
 class _KulfanAirfoilStack(KulfanAirfoil):
@@ -46,6 +79,8 @@ class _AirfoilStack(Airfoil):
 
     For the N sections of a wing, this is much faster than N calls, most of all if the inputs are
     CasADi types. The results are the same.
+
+    Airfoils with their own `get_aero_from_neuralfoil()` are evaluated by that, one at a time.
     """
 
     def __init__(self, airfoils: list[Airfoil]):
@@ -77,6 +112,10 @@ class _AirfoilStack(Airfoil):
             "scale_factor": stack("scale_factor"),
             "rotation_angle": stack("rotation_angle"),
         }
+        self._indices = np.arange(len(airfoils))  # In the original list, see `take()`
+        self._own_aerodynamics = {
+            i: af for i, af in enumerate(airfoils) if _has_own_aerodynamics(af)
+        }
 
     @staticmethod
     def _validate(airfoil: KulfanAirfoil) -> None:
@@ -102,7 +141,77 @@ class _AirfoilStack(Airfoil):
             k: v.take(indices) if k == "airfoil" else v[indices]
             for k, v in self._normalization.items()
         }
+        new._indices = self._indices[indices]
         return new
+
+    def get_aero_from_neuralfoil(
+        self, alpha, Re, mach=0.0, control_surfaces=None, **kwargs
+    ) -> dict[str, np.ndarray]:
+        """
+        See `Airfoil.get_aero_from_neuralfoil()`.
+
+        An array has a value for each airfoil. The arguments in `kwargs` are the same for all of them.
+        """
+        aero = super().get_aero_from_neuralfoil(
+            alpha=alpha, Re=Re, mach=mach, control_surfaces=control_surfaces, **kwargs
+        )
+        if len(self._own_aerodynamics) == 0:
+            return aero
+
+        def take(values, cases):
+            """Select the values for one airfoil. A single one is a scalar, as its method may expect that."""
+            if np.length(values) > 1:
+                values = values[cases]
+            if len(cases) == 1 and not np.is_casadi_type(values):
+                return np.max(values)
+            return values
+
+        n = len(self._indices)
+        own_results = []
+        for i, airfoil in self._own_aerodynamics.items():
+            cases = np.flatnonzero(self._indices == i)
+            if len(cases) == 0:
+                continue
+
+            surfaces = []
+            for surf in control_surfaces or []:
+                deflection, hinge_point = [
+                    x
+                    if np.is_casadi_type(x) or np.any(x != np.max(x))
+                    else float(np.max(x))
+                    for x in (
+                        take(surf.deflection, cases),
+                        take(surf.hinge_point, cases),
+                    )
+                ]
+                if np.is_casadi_type(deflection) or np.any(deflection != 0):
+                    surfaces.append(
+                        ControlSurface(
+                            deflection=deflection,
+                            hinge_point=hinge_point,
+                            trailing_edge=surf.trailing_edge,
+                        )
+                    )
+
+            own_aero = airfoil.get_aero_from_neuralfoil(
+                alpha=take(alpha, cases),
+                Re=take(Re, cases),
+                mach=take(mach, cases),
+                control_surfaces=surfaces,
+                **kwargs,
+            )
+            own_results.append((cases, own_aero))
+
+        ### Put these in the place of the others. If a method leaves out some results, NeuralFoil's stay.
+        for key in aero:
+            values, index, length = [aero[key] * np.ones(n)], np.arange(n), n
+            for cases, own_aero in own_results:
+                if key in own_aero:
+                    values.append(own_aero[key] * np.ones(len(cases)))
+                    index[cases] = length + np.arange(len(cases))
+                    length += len(cases)
+            aero[key] = np.concatenate(values)[index]
+        return aero
 
 
 def _stack_control_surfaces(

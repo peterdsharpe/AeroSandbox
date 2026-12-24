@@ -6,7 +6,10 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     tall,
     wide,
 )
-from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _AirfoilStack
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
+    _AirfoilStack,
+    _has_own_aerodynamics,
+)
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
@@ -420,6 +423,7 @@ def _is_uncambered(airfoil: Airfoil, control_surfaces: list[ControlSurface]) -> 
     return (
         all(_is_zero(surf.deflection) for surf in control_surfaces)
         and not np.is_casadi_type(airfoil.__dict__)
+        and not _has_own_aerodynamics(airfoil)  # That may have lift anyway
         and np.allclose(airfoil.local_camber(), 0)
     )
 
