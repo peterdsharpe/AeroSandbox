@@ -1461,7 +1461,8 @@ class Opti(cas.Opti):
             The distinct local optima, with the best one first. Solves that fail are left out;
             if all of them fail, this raises a RuntimeError. Two solutions count as the same
             optimum if all variables agree within 0.1% of their `scale` or of their value (or for
-            log-transformed variables, within 0.001 or 0.1% of their logarithm).
+            log-transformed variables, within 0.1% of their initial guess, or 0.001 or 0.1% of
+            their logarithm).
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -1487,13 +1488,15 @@ class Opti(cas.Opti):
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
         symbols = problem.active_symvar(cas.OPTI_VAR)
-        sizes = []
+        sizes, is_log = [], []
         for symbol in symbols:
             first_index = self._variable_declarations.keys()[problem.get_meta(symbol).i]
+            is_log += [first_index in self._log_scales] * symbol.numel()
             sizes.append(
                 1 / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
             )
         sizes = np.concatenate(sizes)
+        is_log = np.array(is_log)
         variable_of_element = np.repeat(
             np.arange(len(symbols)), [symbol.numel() for symbol in symbols]
         )
@@ -1535,24 +1538,30 @@ class Opti(cas.Opti):
 
         ### Merge the solutions that agree, starting with the best one.
         sols.sort(key=lambda sol: sol._sol.value(self.f))
-        optima = []  # Elements are [solution, value of x, number of starts that lead here]
+        optima = []  # Elements are [solution, value of x, number of starts that lead here, ratios]
         for sol in sols:
             x_value = np.atleast_1d(sol._sol.value(x)) / sizes
+            # Log-transformed variables, relative to their initial guesses. (Where the optimum is at zero, the logarithm
+            # can stop anywhere.)
+            ratios = np.exp(np.where(is_log, x_value - initial_x / sizes, 0))
             for optimum in optima:
-                if np.allclose(x_value, optimum[1], rtol=1e-3, atol=1e-3):
+                if np.all(
+                    np.isclose(x_value, optimum[1], rtol=1e-3, atol=1e-3)
+                    | (is_log & np.isclose(ratios, optimum[3], rtol=0, atol=1e-3))
+                ):
                     optimum[2] += 1
                     break
             else:
-                optima.append([sol, x_value, 1])
+                optima.append([sol, x_value, 1, ratios])
 
         if verbose:
             print(
                 f"{len(sols)} of {n_starts} solves converged, to {_count(len(optima), 'local optimum', 'local optima')}:"
             )
-            for sol, _, n in optima:
+            for sol, _, n, _ in optima:
                 print(f"  Objective: {sol._objective:.6g} ({_count(n, 'start')})")
 
-        return [sol for sol, _, _ in optima]
+        return [sol for sol, *_ in optima]
 
     ### Debugging Methods
     def _describe_variables(self, indices: Sequence[int]) -> list[str]:
