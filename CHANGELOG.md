@@ -3,7 +3,7 @@ AeroSandbox Changelog
 
 This log keeps track of any major or breaking changes to AeroSandbox. It is not intended to be a comprehensive log of all changes (for that, see [the commit history](https://github.com/peterdsharpe/AeroSandbox/commits/master)), but attempts to catalog all highlights major changes that practical industry users might care about. For this reason, patch versions might have no changelog entries at all.
 
-#### Guidance for writing code that doesn't break
+## Guidance for writing code that doesn't break
 
 Note that AeroSandbox development makes a good effort to adhere to [semantic versioning](https://semver.org/), so significant breaking changes will be accompanied by a major version bump (e.g., 3.x.x -> 4.x.x). If a breaking change is extremely minor, it might only be accompanied by a minor version bump (e.g., 4.0.x -> 4.1.x). Every effort will be made to keep breaking changes out of patch version (e.g., 4.0.0 -> 4.0.1), but this is impossible to guarantee, especially since Python is dynamically typed and lets you do whatever you want with it. So, it's recommended that serious industrial users write a test or two and run them after updating AeroSandbox. (If you find a breaking change, please [open an issue on GitHub](https://github.com/peterdsharpe/AeroSandbox/issues)!)
 
@@ -34,12 +34,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
-This version covers more of an aircraft design: trim, missions, propellers and engines, flexible wings, flaps and slats, and masses from the geometry. It also corrects many existing models, most of all `AeroBuildup`, control surfaces, and the vortex-lattice and lifting-line methods. Most scripts for 4.2.12 run unchanged, but **many results change**.
+This version covers more of an aircraft design: trim, missions, propellers and engines, flexible wings, flaps and slats, and masses from the geometry. It also corrects many existing models, most of all `AeroBuildup`, control surfaces, and the vortex-lattice and lifting-line methods. Most scripts for 4.2.12 run unchanged, but **many results change**. The largest changes are in `AeroBuildup`: airplanes with a tail have a smaller static margin, and induced drag is about 16% lower.
 
-##### What is new
+To finish a project with the old numbers, stay on the old version: `pip install aerosandbox==4.2.12`.
 
-- **Trim:** `asb.Trim(airplane, op_point, mass_props, controls=["Elevator"])` finds the angle of attack, control deflections and thrust for steady flight, and the static margin.
-- **Missions:** `asb.Mission` flies an airplane through climbs, cruises, descents and loiters, and gives its fuel or battery energy, time and range. `mission.payload_range()` gives the payload-range diagram.
+### What is new
+
+- **Trim:** `asb.Trim(airplane, op_point, mass_props, controls=["Elevator"])` finds the angle of attack, control deflections and thrust for steady flight, and the static margin. It solves at once, without `.run()`: read `trim.op_point.alpha`, `trim.deflections["Elevator"]`, `trim.thrust` and `trim.static_margin`.
+- **Missions:** `asb.Mission` takes two or three functions of yours, for the drag and the engine, and gives the fuel or battery energy, time and range for climbs, cruises, descents and loiters. `mission.payload_range()` gives the payload-range diagram.
 - **Airplanes from other programs:** `asb.Airplane.from_AVL("my_airplane.avl")` and `asb.Airplane.from_XFLR5("my_airplane.xml")`.
 - **Loads along the span:** `get_spanwise_loads(wing)` in the vortex-lattice and lifting-line methods gives the local lift, shear, bending moment and torque.
 - **`VortexLatticeMethod`** takes arrays of operating points, and models compressibility, ground effect, a water surface, and profile drag.
@@ -55,63 +57,79 @@ This version covers more of an aircraft design: trim, missions, propellers and e
 - **NeuralFoil 0.4:** its new neural networks are closer to XFoil, most of all for airfoils with flaps.
 - **Any fluid:** `asb.UniformFluid` replaces the `Atmosphere`, for hydrofoils, wind tunnels, or Mars.
 
-##### What to check in your code
+### What to check in your code
 
-- **Floats instead of arrays of length 1.** For scalar inputs, `AeroBuildup` and `get_aero_from_neuralfoil()` return floats, so `float(aero["CL"])` works with NumPy 2.4. `aero["CL"][0]` still works, with a `DeprecationWarning`; `(aero["CL"] / aero["CD"])[0]` fails, as do an index on wing or fuselage components or on results of `get_modes()`, `len(CL)`, a loop over it, `max(CL)`, `np.concatenate([CL1, CL2])`, and `CL.tolist()[0]`. Where you need an array, use `np.atleast_1d(aero["CL"])`; for a table, `pd.DataFrame([aero])`. Results that you collect from several runs have shape `(n,)` instead of `(n, 1)`. Forces and moments, such as `np.array(aero["F_g"])`, now have shape `(3,)`, and `LiftingLine.vortex_strengths` has `(n,)`.
-- **`.asb` files from 4.2 or earlier** need `asb.load(filename, allow_pickle=True)`. Such files can run code, so do this only if you trust them, and save them again. Older versions cannot read new files. For functions, your own subclasses, and `AVL`, `MSES` and `XFoil` analyses, use `.save(allow_pickle=True)`; `.save()` raises an error.
+- **Floats instead of arrays of length 1.** For one operating point, `AeroBuildup` and `get_aero_from_neuralfoil()` now return floats, so `float(aero["CL"])` works with NumPy 2.4, too. Remove `[0]` after results:
+  - `aero["CL"][0]` still works, with a `DeprecationWarning`. `(aero["CL"] / aero["CD"])[0]` fails, and so does `[0]` on results of wing or fuselage components and of `get_modes()`.
+  - `len()`, `max()`, `.tolist()[0]`, `np.concatenate()`, `pd.DataFrame({"CL": aero["CL"]})` and loops fail on a float. Use `np.atleast_1d(aero["CL"])` where you need an array, and `pd.DataFrame([aero])` for a table.
+  - Shapes lose the axis of length 1: `CL` collected from `n` runs is `(n,)` instead of `(n, 1)`, `np.array(aero["F_g"])` is `(3,)`, and `LiftingLine.vortex_strengths` is `(n,)`.
+- **`.asb` files from 4.2 or earlier:** convert each file once, with `asb.load("plane.asb", allow_pickle=True).save("plane.asb")`. Do this only with files that you trust, since old files can run code. AeroSandbox 4.2 cannot read the new files. For functions, your own subclasses, and `AVL`, `MSES` and `XFoil` analyses, use `.save(allow_pickle=True)`; `.save()` raises an error.
 - **Misspelled arguments** of `Wing` and `Airfoil` give a `FutureWarning`, and will be an error in a later version. As before, they have no effect. Unknown states in `get_new_instance_with_state()` raise a `ValueError`; they used to be ignored.
-- **Airfoils with your own `get_aero_from_neuralfoil()`**, such as one that trips the boundary layer, still work in `AeroBuildup`. The lifting lines and the profile drag of `VortexLatticeMethod` use it, too, except between two different airfoils, where you get a warning. With optimization variables, and always in `NonlinearLiftingLine`, your method gets CasADi expressions, so one that takes only numbers raises an error (before, the lifting lines ignored it).
-- **`model_size`:** NeuralFoil now has five sizes, "xsmall" to "xlarge". The old names "xxsmall", "xxlarge" and "xxxlarge" still work, but change them to "xsmall", "large" and "xlarge". The defaults are one size smaller than before, and at least as accurate. For small airplanes, with Reynolds numbers below about 200,000, give `AeroBuildup` `model_size="medium"`: the lift of an airfoil at a Reynolds number of 50,000 is then within 0.014 of XFoil (RMS), instead of 0.05. In an optimization, it takes 3 to 4 times as long.
+- **Small airplanes** (Reynolds numbers below about 200,000): use `asb.AeroBuildup(airplane, op_point, model_size="medium")`. At a Reynolds number of 50,000, the RMS error of `CL` for airfoils, against XFoil, is then 0.014, instead of 0.05 with the default size. An optimization takes about 3 times as long.
+- **`model_size`:** NeuralFoil now has the sizes "xsmall", "small", "medium", "large" and "xlarge". Change "xxsmall" to "xsmall", "xxlarge" to "large", and "xxxlarge" to "xlarge"; the old names still work for now. The defaults are one size smaller than before, and at least as accurate.
+- **Airfoil classes with your own `get_aero_from_neuralfoil()`**, such as one that trips the boundary layer, still work in `AeroBuildup`. The lifting lines, which ignored your method, now use it, and so does the profile drag of `VortexLatticeMethod`. Your method must accept CasADi expressions in every optimization, and always in `NonlinearLiftingLine`. Between two different airfoils, it is not used, and you get a warning.
 - **`VortexLatticeMethod` at Mach 1 and above** raises an error. Use `AeroBuildup`.
-- **Constraints on parameters:** `opti.solve()` raises a `RuntimeError` if a constraint or bound that depends only on parameters and frozen variables is violated; `opti.solve_sweep()` counts that run as failed. To ignore them, use `Opti(ignore_violated_parametric_constraints=True)`.
-- **Defaults in `Opti`:** the `scale` of a variable with `log_transform=True` is now its initial guess. If a solve that worked now fails, first try `scale=1` for these variables, which gives the old behavior. `set_initial_from_sol()` now has `initialize_duals=False`, which does what all calls did before.
-- **`asb.AVL` results** have the axes of the other analyses: remove your own conversions. `CY_b` has the old `CY`. To run an exported `.avl` file yourself, start AVL in its folder.
-- **AVL's control variables** (`d1`, `d2`, etc. in a `run_command`, and `CLd01`, `Cmd01`, etc. in the results) are separate for each wing. Before, `d1` moved the first control surface of every wing. For a wing with a flap and an aileron, and an elevator on the tail, `"d1 pm 0"` becomes `"d3 pm 0"`. Nothing changes if only one wing has control surfaces.
-- **`aerosandbox.numpy` with optimization variables:** `np.array([a, b])` makes each vector a row (to join them end to end, use `np.concatenate`), `np.interp` no longer extrapolates, and `np.dot`, `np.diff` and others follow NumPy. `np.integrate.solve_ivp` needs `y_variables` if there is more than one state.
-- **Your own corrections:** remove them if you corrected the results of `thrust_turbofan`, `sears_haack_drag` or `AirfoilInviscid`, or inverted a `gearbox_ratio`.
-- **Control surfaces:** `Wing.translate()` copies them, so your own `ControlSurface` no longer changes the translated wing. Use `Airplane.with_control_deflections()`. On a leading-edge surface (`trailing_edge=False`), a positive deflection turns the edge up.
-- **All-moving tails** in Raymer's transport weights need a `ControlSurface` with `hinge_point=0`.
+- **Constraints that the solver cannot change**, because they contain only parameters and frozen variables: `opti.solve()` now checks them with the current values, and raises a `RuntimeError` if one is violated; `opti.solve_sweep()` counts that run as failed. To solve anyway, use `asb.Opti(ignore_violated_parametric_constraints=True)`.
+- **Variables with `log_transform=True`** are now scaled by their initial guess. If 4.2.12 solved your problem and 4.3.0 does not, first give these variables `scale=1`, as before.
+- **`asb.AVL` results** now use the axes of the other analyses: wind axes for `CL`, `CD` and `CY`, body axes for `Cl`, `Cm` and `Cn`, and the same for their derivatives. If your code converts them, remove that. The old `CY`, in body axes, is now `CY_b`. To run an exported `.avl` file yourself, start AVL in its folder.
+- **AVL's control variables** (`d1` in a `run_command`, `CLd01` in the results) now belong to one wing each. Take a wing with a flap and an aileron, and a tail with an elevator. Before, `d1` moved the flap and the elevator together. Now, the flap is `d1`, the aileron `d2`, and the elevator `d3`, so you trim with `"d3 pm 0"`. Nothing changes if only one wing has control surfaces.
+- **`aerosandbox.numpy` with optimization variables:** `np.array([a, b])` makes each vector a row, so `np.array([0, x, 1])` with a vector `x` raises an error (to join them end to end, use `np.concatenate([0, x, 1])`), `np.interp` no longer extrapolates, and `np.dot`, `np.diff` and others follow NumPy. If you give `np.integrate.solve_ivp` an expression instead of a function, and its states are separate variables, add `y_variables=[x, v]`, in the order of `y0`: their order could be wrong before, without an error.
+- **Workarounds:** `thrust_turbofan`, `sears_haack_drag`, `AirfoilInviscid` and `gearbox_ratio` had errors that are now fixed. If your code corrects for them, remove that.
+- **Control surfaces of a translated wing:** `Wing.translate()` now copies them. If you change your `ControlSurface` afterwards, the translated wing keeps the old deflection. Use `airplane = airplane.with_control_deflections({"Elevator": 5})`.
+- **Leading-edge surfaces** (`trailing_edge=False`): a positive deflection turns the edge up, so a drooped slat has a negative one. Before, `AeroBuildup` and the lifting lines treated them as trailing-edge surfaces.
+- **All-moving tails** in Raymer's transport weights need `asb.ControlSurface(hinge_point=0)` in their cross-sections. Without it, `mass_hstab` is that of a conventional tail, 12.5% lighter.
 - **`black_box()`** passes scalars to your function as floats: remove `x.full()` and `x[0]`.
-- **`TubeSparBendingStructure`:** `stress_axial <= 500e6` alone does nothing for downward loads. Limit both signs.
+- **`TubeSparBendingStructure`:** `beam.stress_axial <= 500e6` limits the stress for upward loads only, as before. Our old example had only this line. Add `beam.stress_axial >= -500e6` for downward loads.
 - **Subclasses of `AeroBuildup`:** `run()` no longer calls `wing_aerodynamics()`. Override `run()`.
 - **Removed:** `aerodynamics.aero_2D.IBL2`, an empty class, and `aerodynamics.aero_2D.airfoil_optimizer`, a script that no longer ran. See the tutorial "NeuralFoil Optimization".
+- **NeuralFoil's version** has no upper limit any more, so `pip` can install a later one, which can change your results. To keep them, fix the versions of both packages in your project.
 - **New warnings** about old code that still works: `Airplane.export_XFLR()` (now `export_XFLR5_xml()`), `peak_sun_hours_per_day_on_horizontal()`, and old arguments of `Airfoil()` and `get_kulfan_coordinates()`.
 
-##### Numbers that change
+### Numbers that change
 
-Check again what you calibrated with earlier results. We compare with AVL, a widely used vortex-lattice program. `Clb` and `Cnb` are the roll and yaw due to sideslip, `Clp` and `Cmq` the roll and pitch damping, `Clr` the roll due to yaw rate, and `Cnp` the yaw due to roll rate.
+Check again what you calibrated with earlier results. "Before" means 4.2.12. We compare with AVL, a widely used vortex-lattice program.
 
-**`AeroBuildup`.** An airplane that you trimmed or balanced earlier will have less stability, and needs other tail settings.
+`Clb` is the change of the roll coefficient `Cl` with sideslip. The last letter tells what changes: `a` is the angle of attack, `b` the sideslip, and `p`, `q` and `r` are the roll, pitch and yaw rates. Derivatives are per radian. An airplane is stable with negative `Cma` and `Clb`, and positive `Cnb`.
+
+#### `AeroBuildup`
+
+An airplane with a tail is less stable in pitch than 4.2.12 said. Check its center of gravity, and trim it again.
 
 | What | Change | Accuracy |
 |---|---|---|
-| Static margin with a tail | Lower: the wings now feel each other's flow, such as the downwash on the tail. | 36 random airplanes: the median difference from AVL falls from 14% to 2% of the chord, the largest from 21% to 9%. It is larger with a gap at the fuselage, and for tails at low Reynolds numbers. |
-| Induced drag | 16% lower; some viscous drag counted twice. | Plain wings: 2% to 12% from AVL (before: 21% to 35%). |
-| Induced drag of several wings | From the lift of each wing. A biplane with a gap of half the span has 40% less; a tail with much lift or down-force adds up to 54%. | Within 14% of AVL. |
+| Static margin with a tail | Lower: the wings now feel each other's flow, such as the downwash on the tail. | 36 random airplanes: the median difference from AVL falls from 14% to 2% of the chord, the largest from 21% to 9%. Expect larger differences if the wing has a gap at the fuselage, or the tail has a low Reynolds number. |
+| Induced drag | 16% lower. Before, it included some viscous drag, which was then counted twice. | Plain wings: 2% to 12% from AVL (before: 21% to 35%). |
+| Induced drag of several wings | From the lift of each wing. At the same lift, a biplane with a gap of half the span has about half of before, including the 16% above; a tail with much lift or down-force adds up to 54%. | Within 14% of AVL. |
 | Lift from camber and control surfaces | Lower: it now gets the finite-wing correction. NACA 4412, aspect ratio 8, zero angle of attack: `CL` = 0.38 (before: 0.47). | AVL: 0.36. With a flap at 5 degrees, within 6% of AVL (before: 19% to 40% too high). |
 | `Cm` | Includes the moment of the induced drag: up to 0.05, if the reference point is 2 chords above or below the wing. | |
 | `Clb` from sweep | Was missing. Aspect ratio 8, 30 degrees of sweep, 4 degrees angle of attack: -0.046. | AVL: -0.069. |
 | `Clb` from dihedral | Weaker; it was up to 95% too strong. | Within 13% of AVL, and 17% of five wings that NACA measured. |
 | V-tails | They had up to 39% too little lift slope, and 45% to 90% too much side force. | Within 9% of AVL, up to 60 degrees of dihedral. |
 | Roll from ailerons | Smaller; it was at least 33% too high. | 19% below to 10% above AVL. |
-| `Clp` | 20% to 50% smaller for wings drawn with many sections. With one section and taper ratios of 0.5 to 1: -25% at an aspect ratio of 3, 0% at 8, +7% to +14% at 12. More taper adds up to 14%. | |
+| `Clp` (roll damping) | Wings drawn with many sections: 20% to 50% less damping. Wings drawn with one section and without taper: 30% less at an aspect ratio of 3, 3% less at 8, and 7% more at 12. A taper ratio of 0.5 adds about 10 percentage points, and one of 0.3 about 20. | |
 | `Clr`, `Cnp` | Larger for wings drawn with one section, which lost 25% to 30% of `Clr` and a third of `Cnp`. | 18 random airplanes: median difference from AVL of 0.005. |
 | Tapered wings drawn with one section | As with many sections. For a NACA 2412 at 3 degrees and a taper ratio of 0.5, `Cm` changes by -0.002, `CL` by up to -0.2%, and `CD` by up to -0.5%; at 0.1, by -0.012, -1.3%, and -2.5%. | |
 | Winglets | A vertical winglet of 10% of the half span saves 10% of the induced drag (before: 16%), one of 20% saves 19% (before: 27%). At low lift, it can raise the total drag. | AVL: 11% and 19%. |
 | Induced drag of rolling wings, and of toed or cambered twin fins | Was missing. | |
 | Derivatives by `p`, `q` and `r` | A finer step. `CDq` of a light airplane was 32% off, the others by up to 1.5%. The same in the vortex-lattice and lifting-line methods. | Within 0.6% of central differences. |
-| Fuselages and fins | More stable in yaw: fuselages destabilized about 50% too much. About the middle of the body, their pitching moment falls by 40% to 70%; about a point far from it, such as the nose, it can change much more, since the flow now separates at the tail, which then makes lift. A fin on a fuselage (with `symmetric=False`) makes about 50% more side force. Fuselages in `LiftingLine` change, too. | Boeing 747: `Cnb` from -0.03 to 0.08 (measured: 0.15), `Cma` from -3.16 to -1.81 (measured: -1.26). On four airplanes, `Cnb` is still 38% to 72% too low. |
+| Fuselages, also in `LiftingLine` | They destabilize less. In yaw, the effect was about 50% too large. In pitch, the moment around the middle of the body falls by 40% to 70%; around a point far away, such as the nose, it can change much more. | Boeing 747: `Cma` = -1.81 (before: -3.16; measured: -1.26). |
+| Fins on a fuselage (`symmetric=False`) | About 50% more side force, so more stability in yaw. | Boeing 747, with both changes: `Cnb` = 0.08 (before: -0.03; measured: 0.15). On four airplanes, it is still 38% to 72% too low. |
 
-**Airfoils:** `get_aero_from_neuralfoil()`, and so `AeroBuildup` and the lifting lines
+Also in `AeroBuildup`: `run_with_stability_derivatives()` was wrong for arrays of operating points (`Cnb` by up to 80%), and changed your arrays.
 
-- **NeuralFoil 0.4:** for 12 airfoils at Reynolds numbers of 100,000 to 6 million and up to 8 degrees, `CL` changes by up to 0.006 and `CD` by up to 1.4% (medians). With flaps, the RMS error against XFoil falls from 0.050 to 0.042 in `CL`, and from 12% to 10% in `CD`. At Reynolds numbers below about a million, the lift curve of thin airfoils is as uneven near zero lift as that of XFoil, so stability derivatives can change a lot there, and with `model_size`.
+#### Airfoils
+
+Most of these are changes of `get_aero_from_neuralfoil()`, and so also of `AeroBuildup` and the lifting lines.
+
+- **Airfoil files in the Lednicer format**, as many on the UIUC website, were read in the wrong order, without an error. Repeat analyses with such files.
+- **NeuralFoil 0.4:** for 12 airfoils at Reynolds numbers of 100,000 to 6 million and up to 8 degrees, the median change is at most 0.006 in `CL` and 1.4% in `CD`. With flaps, the RMS error against XFoil falls from 0.050 to 0.042 in `CL`, and from 12% to 10% in `CD`. At Reynolds numbers below about a million, the lift curve of thin airfoils is as uneven near zero lift as that of XFoil, so stability derivatives can change a lot there, and with `model_size`.
 - **Control surfaces** now change the pitching moment, and no longer give far too much drag ([#170](https://github.com/peterdsharpe/AeroSandbox/issues/170)), since a deflection bends the camber line. For a NACA 0012 at 2 degrees and a Reynolds number of 1e6, 10 degrees of a 30%-chord flap change `CM` by -0.104 (before: -0.004; XFoil: -0.099), and `CD` is 0.0113 (before: 0.0177; XFoil: 0.0115). Leading-edge surfaces used to act as trailing-edge ones.
 - **Lift due to control surfaces** changes, too: it rises by up to about 20% at small deflections (54% for a flap of 10% of the chord), and falls by up to 11% at large ones. In 14 cases (NACA 0012, NACA 2412 and SD7037; -10 to 20 degrees), it is within 11% of XFoil, and mostly within 4% (before: 35% too low to 23% too high).
 - **Transonic flow**, from about Mach 0.5, and at high lift from Mach 0.35: more lift and much less drag above about 1.5 degrees. For the NACA 0012 at Mach 0.5 to 0.8, the RMS error against NASA's measurements falls from 0.24 to 0.03 in `CL`, and from 0.032 to 0.008 in `CD`. Two cases are worse, so check designs there with another tool: for the SC1095 and SC1095-R8 airfoils above a lift coefficient of 0.5, the drag rises at a Mach number about 0.09 too high (before: 0.01), and for the RAE 2822 at 1 degree and Mach 0.77, `CD` is 0.0073 (before: 0.0157; the CFD code SU2: 0.0168).
 - **Subsonic lift and pitching moment** are 0.45% higher, since the compressibility correction was not exactly 1 at Mach 0.
 - **Supersonic drag** includes the wave drag due to lift. At Mach 1.5 and 2 degrees, a NACA 0012 has 0.0049 more `CD` than at 0 degrees (before: 0.0002; linear theory: 0.0044).
 
-**`VortexLatticeMethod`**
+#### `VortexLatticeMethod`
 
 - **Compressibility**, by the Prandtl-Glauert equation, as in AVL: for an unswept wing with a tail, `CL` rises by 3.5% at Mach 0.3, 17% at Mach 0.6, and 42% at Mach 0.8 (27% with 35 degrees of sweep), within 0.3% of AVL.
 - **Camber:** a share of the lift of about 1/`chordwise_resolution` was lost. For a NACA 4412 wing with an aspect ratio of 8 at zero angle of attack, `CL` is 0.357, as in AVL (before: 0.319). With `chordwise_resolution=1`, the lift of cambered airfoils can more than double: it was far too low. Now it can be too high, by about 17% for a DAE11 wing at 4 degrees, so use 4 panels or more.
@@ -120,7 +138,9 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - **Rotation rates** (`p`, `q`, `r`) turn the airplane about `xyz_ref`, instead of the origin. For 40 random airplanes, `CLq` was off by 9.7 and `Cmq` by 5.4 (medians against AVL), and now by 0.02 and 0.04.
 - **Wings with taper and twist** in one section keep their shape when they are divided into strips. With 3 degrees of washout and a taper ratio of 0.47, `CL` rises by about 0.03; with 10 degrees and 0.2, by about 0.2 (from 0.50 to 0.70; AVL: 0.69). For another distribution of twist, add cross-sections.
 
-**`LiftingLine` and `NonlinearLiftingLine`.** The changes to airfoils, sideslip, rotation rates, and wings with taper and twist apply here, too. In addition:
+#### `LiftingLine` and `NonlinearLiftingLine`
+
+The changes to airfoils, sideslip, rotation rates, and wings with taper and twist apply here, too. In addition:
 
 - **Swept wings** have the right lift, by simple sweep theory. With an aspect ratio of 8 and 40 degrees of sweep, at 4 degrees, `CL` is 0.280 (before: 0.214; AVL: 0.272). Maximum lift falls with the cosine of the sweep: with 45 degrees, a NACA 2412 wing reaches 1.19 (before: 0.66). Near stall, `NonlinearLiftingLine` gives up to 5% more lift with little sweep.
 - **Steps in chord and strakes** work. A step from 1 m to 0.7 m within 1 mm gave a `CL` of 4.54, and now 0.364 (vortex lattice: 0.354). Above 60 degrees of sweep, these methods are less accurate.
@@ -130,68 +150,63 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - **Rotation rates in `LiftingLine`** change the angle of attack of each section. `Clp`, `Cmq` and `Cnr` were at most 4% of AVL's.
 - **Pitch and yaw rates** act at 3/4 of the chord, as thin-airfoil theory says. `CLq` of a rectangular wing with an aspect ratio of 8 is 5.2 (before: 0; vortex lattice: 4.8).
 
-**`asb.AVL`**
+#### `asb.AVL`
 
-- Results are in wind axes for `CL`, `CD`, `CY` and their derivatives, and in body axes for `Cl`, `Cm`, `Cn` and theirs. For a typical airplane at 7 degrees, `Cnp` and `Clr` change by up to 0.07. `F_b` and `F_g` were off in sideslip.
+- With the new axes (see above), `Cnp` and `Clr` of a typical airplane at 7 degrees change by up to 0.07. `F_b` and `F_g` were wrong in sideslip.
+- With a relative `working_directory`, or a very long path, AVL used flat airfoils and no fuselages, without an error. Repeat such runs.
 - Files have the airfoils as they are, up to 300 points, instead of a spline through 99. `CL`, `CD` and `Cm` change by up to 2%.
 
-**Other analyses and geometry**
+#### Other analyses and geometry
 
-| What | Change |
-|---|---|
-| `get_modes()` | Exact eigenvalues, instead of approximations that were often off by a factor of 1.5 to 2. Within 1% of published data for the Boeing 747 and the Navion. |
-| `Atmosphere` (default) | Closer to the standard atmosphere: the temperature was up to 3.2 K off, and is within 0.2 K below 18 km (1 K near 11 km). The density error falls from 1.4% to 0.5%. |
-| `indicated_airspeed()` | Includes compressibility. It was 0.5% too high at Mach 0.2, and 2% at Mach 0.78 at 35,000 ft. |
-| `density_altitude()` | Right above 11 km. It gave 15,591 m at 15,000 m. |
-| `PerfectGas` | Specific heats that agree with the gas constant: 1004.685 and 717.632 J/(kg K). Work and heat change by up to 0.7%. |
-| `Fuselage.area_wetted()` | Includes the slope of the skin and flat ends: +0.9% for an airliner (+0.8% fuselage drag in `AeroBuildup`), +4% for a pod 3 diameters long, up to +30% for blunt bodies. Raymer's and Torenbeek's fuselages get heavier. |
-| `Fuselage.volume()` | Was up to 21% too low if width and height change by different ratios. Rounded boxes change by up to 0.6%, also in drag. |
-| `Fuselage.length()`, `area_projected()`, `x_centroid_projected()` | Work in any direction. A vertical pod had a length of 0. |
-| Reference span `b_ref` | A wing that is not symmetric, given from tip to tip, had 1.5 times its span. |
-| `Wing.span(type="z")`, `Wing.area(type="xy")`, etc. | Always positive. The two sides of a V-shaped wing canceled. |
-| `Airfoil.repanel()` | Keeps the straight edges of polygons, such as flat plates, which got up to 13 times their area. Smooth airfoils with 7 points per side or fewer lose up to 10%: give them more points. |
-| `AirfoilInviscid` | `Cl` was right only at 1 m/s and a chord of 1 m. With open or cusped trailing edges, lift was up to 6% too low. |
-| `KulfanAirfoil` | `TE_angle()` was too large for thick trailing edges, and `LE_radius()` too small (NACA 23012: 0.0019, now 0.016). |
-| Airfoils `naca23021`, `mh112` | Their coordinates in the database were broken. |
+- **`get_modes()`:** Exact eigenvalues, instead of approximations that were often off by a factor of 1.5 to 2. Within 1% of published data for the Boeing 747 and the Navion.
+- **`Atmosphere` (default):** Closer to the standard atmosphere: the temperature was up to 3.2 K off, and is within 0.2 K below 18 km (1 K near 11 km). The density error falls from 1.4% to 0.5%.
+- **`indicated_airspeed()`:** Includes compressibility. It was 0.5% too high at Mach 0.2, and 2% at Mach 0.78 at 35,000 ft.
+- **`density_altitude()`:** Right above 11 km. It gave 15,591 m at 15,000 m.
+- **`PerfectGas`:** Specific heats that agree with the gas constant: 1004.685 and 717.632 J/(kg K). Work and heat change by up to 0.7%.
+- **`Fuselage.area_wetted()`:** Includes the slope of the skin and flat ends: +0.9% for an airliner (+0.8% fuselage drag in `AeroBuildup`), +4% for a pod 3 diameters long, up to +30% for blunt bodies. Raymer's and Torenbeek's fuselages get heavier.
+- **`Fuselage.volume()`:** Was too low if width and height change by different ratios: by up to a third for a body that ends in an edge. Rounded boxes change by up to 0.6%, also in drag.
+- **`Fuselage.length()`, `area_projected()`, `x_centroid_projected()`:** Work in any direction. A vertical pod had a length of 0.
+- **Reference span `b_ref`:** A wing that is not symmetric, given from tip to tip, had 1.5 times its span.
+- **`Wing.span(type="z")`, `Wing.area(type="xy")`, etc.:** Always positive. The two sides of a V-shaped wing canceled.
+- **`Airfoil.repanel()`:** Keeps the straight edges of polygons, such as flat plates, which got up to 13 times their area. Smooth airfoils with 7 points per side or fewer lose up to 10%: give them more points.
+- **`AirfoilInviscid`:** `Cl` was right only at 1 m/s and a chord of 1 m. With open or cusped trailing edges, lift was up to 6% too low.
+- **`KulfanAirfoil`:** `TE_angle()` was too large for thick trailing edges, and `LE_radius()` too small (NACA 23012: 0.0019, now 0.017).
+- **Airfoils `naca23021`, `mh112`:** Their coordinates in the database were broken.
 
-**Library functions**
+#### Library functions
 
-| Function | Change |
-|---|---|
-| `thrust_turbofan` | 168 times lower (a unit error). |
-| `electric_propeller_propulsion_analysis` | A `gearbox_ratio` of 5 means that the motor turns 5 times faster than the propeller, as documented. It was the other way around. |
-| `mass_ESC` | New fit: 54 g for 1.2 kW (before: 29 g). |
-| Torenbeek's `mass_propeller` | 35% lighter with 2 blades, 57% with 4. |
-| Raymer's transport weights | Without `ControlSurface` objects, `mass_wing`, `mass_flight_controls` and `mass_hydraulics` assume typical ones (before: 0 kg), and `mass_hstab` a conventional tail (12.5% lighter). Tails that already have an all-moving surface are 6.7% lighter, and `mass_nacelles` of a 737 is 7% heavier. A flap over two sections counts once. |
-| Raymer's general aviation weights | Fixed landing gear saves 1.4% of the takeoff mass (before: 0.7%). `mass_vstab` changes by about 1%. |
-| `Cf_flat_plate` | 2% lower at a Reynolds number of 1e6, 6% at 1e8, 12% at 1e9. `"hybrid-sharpe-nonconvex"`: 8% lower at 5e5, 19% at 1e9. |
-| `Cd_cylinder` | About 4 times higher at supersonic crossflow and Reynolds numbers above 300,000, also for fuselages in `AeroBuildup`. |
-| `sears_haack_drag` | Returns the drag area, as documented. |
-| `induced_drag_ratio_from_ground_effect` | At a height of 0.25 spans, 77% of the induced drag remains (before: 91%; vortex lattice: 75%). |
-| `oswalds_efficiency(method="kroo")` | New input `CD0`, by default 0.02: about 0.13 lower for a jet transport. |
-| `solar_flux`, `airmass` | Less light when the sun is low: a horizontal panel at 18 km and 40° N gets 12% less energy per day in winter, 3% less in summer; at sea level, 11% less in winter. With a high sun, up to 4% more at sea level. At altitude, the sun sets later (4.3° below the horizontal at 18 km). |
-| Unsteady lift | The added-mass lift doubles, as in Theodorsen's theory (`added_mass_due_to_pitching`, `pitching_through_transverse_gust`, `TransverseGustPitchControl`). `TransverseGustPitchControl` is right for uneven time steps. `calculate_lift_due_to_pitching_profile`: less than 0.02%. |
-| `plate_buckling_critical_load` | `"free-free"` is for a plate with both sides free. It gave the load for one pinned side, 12 times too high for 1 m x 0.2 m; for that case, use `"pin-free"`. |
-| `slug`, `lbf`, `psi`, `psf`, `horsepower` | Exact values in `tools.units`; they were off by a factor of 2e-7. |
+- **`thrust_turbofan`:** 168 times lower (a unit error).
+- **`electric_propeller_propulsion_analysis`:** A `gearbox_ratio` of 5 means that the motor turns 5 times faster than the propeller, as documented. It was the other way around.
+- **`mass_ESC`:** New fit: 54 g for 1.2 kW (before: 29 g).
+- **Torenbeek's `mass_propeller`:** 35% lighter with 2 blades, 57% with 4.
+- **Raymer's transport weights:** Without `ControlSurface` objects, `mass_wing`, `mass_flight_controls` and `mass_hydraulics` assume typical ones (before: 0 kg), and `mass_hstab` a conventional tail (12.5% lighter). Tails that already have an all-moving surface are 6.7% lighter, and `mass_nacelles` of a 737 is 7% heavier. A flap over several sections counts once: `mass_flight_controls` gets 20% lighter with 2 sections, and 40% with 4.
+- **Raymer's general aviation weights:** Fixed landing gear saves 1.4% of the takeoff mass (before: 0.7%). `mass_vstab` changes by about 1%.
+- **`Cf_flat_plate`:** 2% lower at a Reynolds number of 1e6, 6% at 1e8, 12% at 1e9. `"hybrid-sharpe-nonconvex"`: 8% lower at 5e5, 19% at 1e9.
+- **`Cd_cylinder`:** Higher at supersonic crossflow and Reynolds numbers above 300,000: about 4 times at 500,000, and 1.6 times above 10 million, also for fuselages in `AeroBuildup`.
+- **`sears_haack_drag`:** Returns the drag area, as documented.
+- **`induced_drag_ratio_from_ground_effect`:** At a height of 0.25 spans, 77% of the induced drag remains (before: 91%; vortex lattice: 75%).
+- **`oswalds_efficiency(method="kroo")`:** New input `CD0`, by default 0.02: about 0.13 lower for a jet transport.
+- **`solar_flux`, `airmass`:** Less light when the sun is low: a horizontal panel at 18 km and 40° N gets 12% less energy per day in winter, 3% less in summer; at sea level, 11% less in winter. With a high sun, up to 4% more at sea level. At altitude, the sun sets later (4.3° below the horizontal at 18 km).
+- **Unsteady lift:** The added-mass lift doubles, as in Theodorsen's theory (`added_mass_due_to_pitching`, `pitching_through_transverse_gust`, `TransverseGustPitchControl`). `TransverseGustPitchControl` is right for uneven time steps.
+- **`plate_buckling_critical_load`:** `"free-free"` is for a plate with both sides free. It gave the load for one pinned side, 12 times too high for 1 m x 0.2 m; for that case, use `"pin-free"`.
 
-**Interpolation and `aerosandbox.numpy`**
+#### Interpolation and `aerosandbox.numpy`
 
 - `UnstructuredInterpolatedModel` no longer depends on the units of its inputs. With Mach and Reynolds number, it was useless, and now has an error of about 0.1%. In polars from `Airfoil.generate_polars()`, lift and drag change by up to about 1% at 4 degrees.
-- Many functions of `aerosandbox.numpy` now match NumPy for optimization variables; see the list below.
 - `np.softmax_scalefree` and `np.softmin_scalefree` set the softness for each element of an array by itself.
 
-##### All changes by area
+### All changes by area
 
-**`AeroBuildup`**
+For reference: read the parts that you use.
 
-- New physics and corrections: see the table above.
-- `run_with_stability_derivatives()` was wrong for arrays of operating points (`Cnb` by up to 80%), and changed your arrays.
+#### `AeroBuildup`
+
 - New results: the wave drag `D_wave` (part of `D_profile`), and `analysis_confidence`, NeuralFoil's lowest confidence in any airfoil.
 - At high Mach numbers, in sideslip or with roll or yaw rates, the drag of a swept wing no longer depends on the side of the wind.
 - Pointed wing tips work, forces are 0 at zero airspeed (coefficients stay undefined), and gradients are finite with flow normal to a wing. All were NaN.
 - Draw C-wings and box wings as separate wings; as one `Wing`, they get 20% to 35% too much lift. For vertical pods, use only the drag.
 
-**Vortex lattice and lifting lines**
+#### Vortex lattice and lifting lines
 
 - `VortexLatticeMethod` takes arrays, such as `alpha=np.linspace(-5, 10, 50)`, much faster than a loop. Stability derivatives are about 5 times faster.
 - `ground_effect=True, ground_effect_height=-3` puts the ground 3 m below the origin of the geometry, as in `asb.AVL`. For fast hydrofoils, `free_surface_height=0.5` puts a water surface 0.5 m above it. Both agree with AVL within 1%.
@@ -204,28 +219,26 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - Errors are clear for wings without cross-sections, and for arrays of operating points in the lifting lines.
 - `calculate_induced_velocity_point_source()` smooths the flow within its `viscous_radius`; it used to do so within the square root of it.
 
-**Airfoils**
+#### Airfoils
 
 - `Airfoil` finds names in any case, with or without spaces, hyphens and underscores, such as `"Clark Y"`. An unknown one raises a clear `ValueError` when you analyze it.
-- `Airfoil` reads `*.dat` files in the Lednicer format, as many on the UIUC website. It read them in the wrong order, without an error.
 - `asb.find_airfoils()` can limit the thickness, the moment, and NeuralFoil's confidence. `asb.airfoil_names()` lists all 2,174 airfoils.
-- NeuralFoil 0.4 can also take a Mach number, as XFoil does, but AeroSandbox keeps its own correction: below the critical Mach number of an RAE 2822, the more advanced codes MSES and XFoil 7 give a constant drag, as AeroSandbox does, while that of XFoil 6 and NeuralFoil rises by 10%.
+- AeroSandbox keeps its own correction for compressibility, and does not use NeuralFoil's new input for the Mach number: up to the critical Mach number, its drag is closer to that of MSES and XFoil 7.
 - `get_aero_from_neuralfoil()` returns the wave drag `CD_wave` (part of `CD`), and takes lists. Wave drag now begins at a fixed distance below `mach_dd`; `mach_crit` keeps its meaning.
 - `Airfoil.add_control_surface()` also changes the moment and drag of polar functions (without coordinates, as for a NACA 0012). `generate_polars()` accepts lists.
 - `Cl_max_airfoil()` and `high_lift_airfoil()` give the maximum lift of airfoils. For NACA 4-digit, 5-digit and 6-series airfoils at high Reynolds numbers, choose `method="datcom"` in the first: over 55 airfoils, the RMS error is 4.5%, against 20% with NeuralFoil, the default. For modern airfoils, these charts are up to 30% too low.
 - `high_lift_wing(wing, op_point, devices={"Flap": "slotted"})["CL_max"]` takes plain, split, slotted, double-slotted and Fowler flaps, and leading-edge flaps and slats, by the USAF Datcom. With `Cl_max_method="datcom"`, for older NACA airfoils, seven wings in NACA TN 1270 are 3% to 10% too low, and four light airplanes have an RMS error of 13%; with the default, 5% to 25% too high, and 18%.
 - `AirfoilInviscid` no longer changes your airfoil, or prints the log of the solver. `calculate_induced_velocity_line_singularities()` had a sign error for sources that vary along the panel. `asb.MSES` uses `mset_alpha`, which it ignored.
 
-**AVL, XFLR5, and CAD files**
+#### AVL, XFLR5, and CAD files
 
 - `asb.MassProperties.from_AVL()` and `from_XFLR5()` read masses. A warning lists what AeroSandbox cannot represent.
 - `asb.AVL` returns the derivatives of `CD`, such as `CDa`. Vortex spacings in `analysis_specific_options` can be AVL's own numbers, such as `-1.1`.
-- AVL finds its airfoil and fuselage files in every `working_directory`. With a relative or very long path, it used flat airfoils and no fuselages, without an error.
 - `.avl` files name the control surfaces in comments. `export_AVL(include_fuselages=False)` has an effect. Long, non-ASCII airplane names work. AVL no longer reads `Iyz` as 0 from `export_AVL_mass_file()`.
 - `export_XFLR5_xml()` gives the right shape of wings with dihedral, winglets, twist, or a gap at the center, and makes a mirrored pair of fins a double fin. It changes the root twist of wings with dihedral, because XFLR5 twists the root about the y-axis (with 37° of dihedral, -4° becomes -5.0°), and warns if this turns the root chord sideways by more than 1°.
 - `export_cadquery_geometry()` (STEP files) gives closed solids, also with pointed tips, and right shapes at winglets and tilted fuselage sections. It includes control deflections and propulsors. A wing with a step becomes several solids.
 
-**Airplanes and geometry**
+#### Airplanes and geometry
 
 - Wings may start at a pointed tip, and may have a step in chord (two cross-sections at the same place), also with optimization variables. A wing without any span raises a clear error, instead of giving NaN.
 - Tilted `FuselageXSec` and `Propulsor` objects have the right size; they shrank.
@@ -235,18 +248,17 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `Airplane.aerodynamic_center()` uses its `chord_fraction`. `Wing.get_control_surface_names()` lists each name once. The faces of `Wing.mesh_body()` all point outward. `WingXSec.translate()` copies control surfaces, too.
 - If you misspell an argument of most classes, the error names those that exist.
 - Nosecone shapes can be imported from `aerosandbox.geometry.nosecone_shapes`.
-- The projected area of a nacelle drawn with its inner duct counts the duct twice. It used to subtract it; neither is right.
 
-**Flight dynamics, trim, and loads**
+#### Flight dynamics, trim, and loads
 
 - `asb.Trim` also climbs, glides and turns, for arrays of speeds. It runs with `AeroBuildup` (the default), `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine` and `AVL`. With the first three, it can be part of an optimization (`opti=`).
 - `asb.get_modes()` and the rigid-body `Dynamics` classes raise a clear error if a moment of inertia is zero, as in `asb.MassProperties(mass=1)`; modes were NaN. `dyn.draw()` shows the angle of attack of point masses.
 - `asb.get_modes()` is more accurate if `aero` has all derivatives, as from `run_with_stability_derivatives()`. Unlike AVL, it leaves out the mass of the surrounding air, which matters for light gliders. `asb.get_linearized_dynamics()` gives the system matrices for control design.
-- `plot_flight_envelope()`, `gust_load_factors()`, `design_gust_velocity()`, and `far_part_25.limit_load_factors()` for transports are in `aerosandbox.library.regulations`. `airplane_response_to_gust()` in `aerosandbox.library.aerodynamics.unsteady` gives the load factor over time.
+- `plot_flight_envelope()`, `gust_load_factors()` and `design_gust_velocity()` are in `aerosandbox.library.regulations.far_part_23`, and `limit_load_factors()` for transports is in `far_part_25`. `airplane_response_to_gust()` in `aerosandbox.library.aerodynamics.unsteady` gives the load factor over time.
 - `dyn.simulate()` works for all `Dynamics` classes ([#139](https://github.com/peterdsharpe/AeroSandbox/discussions/139)). `dyn[i]` and `for d in dyn` keep the forces and moments that you applied. Rigid-body classes no longer round small negative angles to zero.
 - `DynamicsPointMass3DCartesian`, `DynamicsRigidBody2DBody` and `DynamicsRigidBody3DBodyEuler` solve from initial guesses of zero, without "Invalid_Number_Detected".
 
-**Propulsion**
+#### Propulsion
 
 - `asb.Propeller` consists of blade cross-sections (`asb.PropellerXSec`), or comes from `from_diameter_and_pitch()`. It can be part of an `Airplane`. `asb.BladeElementMomentum` gives thrust, torque, power, efficiency and blade loads, from hover to windmilling.
 - `motor_propeller_battery_performance()` in `aerosandbox.library.propulsion_electric` takes a throttle or a thrust, and gives rpm, current, voltage and efficiencies.
@@ -254,23 +266,22 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - `mass_motor_electric(method="ndarc")` sizes a motor by its torque. The default makes slow, large motors many times too light. `"hobbyking"` and `"burton"` warn about a `kv_rpm_volt` or `voltage`, which they ignore.
 - `motor_electric_constants()` estimates a motor's resistance and no-load current. `propeller_shaft_power_from_thrust` and `electric_propeller_propulsion_analysis` work at zero airspeed.
 
-**Structures and masses**
+#### Structures and masses
 
 - `CantileverBeam` bends in both directions and twists, under distributed loads, point loads, and its own weight.
 - `TubeSection`, `BoxSection`, `IBeamSection` and `SkinSection` (an airfoil's skin, or a D-box) in `aerosandbox.structures` give mass, stiffness, stresses, and margins to breaking and buckling. `laminate()` gives the properties of carbon fiber with plies at 0, 45 and 90 degrees.
 - `asb.AeroelasticAnalysis` uses `VortexLatticeMethod`, and works inside an `Opti` problem and as the `analysis` of `asb.Trim`. `get_divergence_speed()` and `get_flutter_speed()` (a first estimate) give the critical speeds. For the Pazy wing, a wind-tunnel benchmark that bends by up to 46% of its span, the deflection is within 2% of the nonlinear code SHARPy, and 6% to 9% below the measurements.
 - `TubeSparBendingStructure` takes point loads, such as `bending_point_forces={1.5: -200}` (location [m]: force [N]), and optimization variables for loads and length. It solves much more often, above all for spars under 1 m, and also with a net force of zero. If diameter and wall thickness are both free, set a minimum diameter.
 - `mass_properties()` takes a `density` [kg/m³], an `areal_density` for the skin [kg/m²], and a `linear_density` for a spar [kg/m]. `aerosandbox.library.mass_structural` has typical `material_densities` and `material_areal_densities`.
-- `MassProperties.is_physically_possible()` allows for round-off. `generate_possible_set_of_point_masses()` works for every real body, with another, equivalent set of masses. Iterating over a scalar object ends.
 - New inputs for weight models: `thickness_to_chord` (Raymer's wings and tails), `control_surface_area` (his transport `mass_wing`), `gear_load_factor` (his landing gears), `design_mass_TOGW` and `K_h` (his general aviation `mass_hydraulics`, which is almost nothing without them, and warns), and `k_e` (Torenbeek's `mass_wing`).
 
-**Missions and costs**
+#### Missions and costs
 
 - `asb.Mission` takes the drag and the engine as functions: any analysis, a fitted polar, or a constant lift-to-drag ratio. `mission.run(mass_final=..., distance=...)` gives the fuel for a range. It works inside `Opti`. For a Boeing 737-800, the range is within 5% of Boeing's payload-range diagram.
 - `jet_transport_direct_operating_cost_analysis()` in `aerosandbox.library.costs` gives the cost of an airliner's flight, by NASA's method of 1995.
 - `field_length_analysis_torenbeek` gives NaN for designs that cannot climb, and an error only if none can. Like `field_length_analysis`, it accepts arrays of `n_engines`.
 
-**Optimization**
+#### Optimization
 
 - `print(opti.check())` looks for NaN, variables without effect, and too many equations ([#154](https://github.com/peterdsharpe/AeroSandbox/issues/154)), and names the lines of code.
 - `opti.explain_infeasibility()` also suggests a small change. `print(sol.sensitivity_report())` shows all parameters, and the constraints that drive the design ([#126](https://github.com/peterdsharpe/AeroSandbox/discussions/126)). `Opti.parameter()` accepts a `name` for it.
@@ -288,14 +299,14 @@ Check again what you calibrated with earlier results. We compare with AVL, a wid
 - The `fd_step` of `black_box()` no longer grows with the `scale` of a variable. For second derivatives, which `Opti` uses by default, a step of 0.001 and a scale of 10,000 called your function up to 1,000 units away from the point, instead of 0.1.
 - `black_box()` can wrap a function inside your own model function, and `fd_method="smoothed"` works. `"forward"` and `"backward"` need `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
 
-**Interpolation and fitting**
+#### Interpolation and fitting
 
 - `InterpolatedModel` and `np.interpn` with `method="bspline"` fit the spline once, so `wind_speed_world_95` takes milliseconds instead of 10 s. Results change only for three or more very unevenly spaced axes.
 - `InterpolatedModel` takes an optimization variable together with an array, and can be copied. With `method="linear"` and `fill_value=None`, it extrapolates, as documented.
 - `UnstructuredInterpolatedModel` no longer mixes up axes if `x_data_resample` has another order.
 - `FittedModel(put_residuals_in_logspace=True)` raises an error if the model is not positive; it returned your guesses. `residual_norm_type="Linf"` works for large datasets, and `x_data` can be a pandas `Series`.
 
-**`aerosandbox.numpy`**
+#### `aerosandbox.numpy`
 
 With CasADi types, such as optimization variables:
 
@@ -313,35 +324,34 @@ With NumPy types, too:
 - Functions accept all arguments of NumPy's, like `np.sum(x, keepdims=True)`. `np.hypot` and `np.remainder` have no `.reduce()` any more.
 - `np.integrate_discrete_intervals()` supports `method_endpoints="periodic"`, and `method="cubic"` for two points. `np.integrate_discrete_squared_curvature` raises an error for fewer than three points.
 
-**Atmosphere and wind**
+#### Atmosphere and wind
 
 - `Atmosphere` warns above 80 km and below -5 km, and takes 2D arrays. `density_altitude(method="exact")` works.
 - `wind_speed_world_95` raises an error if all altitudes are below 9,126 m, where its data start.
 - The docs of `asb.UniformFluid` show how to check for cavitation.
 - The integrals over gusts in the unsteady library no longer miss short gusts, and accept integer arrays. `calculate_reduced_time` accepts NumPy scalars.
 
-**Saving and loading**
+#### Saving and loading
 
 - **Security:** `asb.load()` no longer runs code from a file ([#199](https://github.com/peterdsharpe/AeroSandbox/issues/199)). Files now contain only data, as text (JSON) that you can read and compare.
 - `PerfectGas`, results of `AeroBuildup` and `LiftingLine`, and solved `NonlinearLiftingLine` and `AirfoilInviscid` analyses can be saved.
-- An object stays equal to its copies when you save it, or if `analysis_specific_options` has arrays. Files without metadata can be loaded.
 
-**Plots and tools**
+#### Plots and tools
 
 - Plotly drawings no longer make all later figures open in a browser tab. To get that back, set `plotly.io.renderers.default = "browser"`.
 - `show_plot()` puts the legend on axes with labels. `contour(X, Y, Z, levels)` works, and `plot_smooth()` with 2 or 3 points. `patch_nans()` no longer copies values from the left edge to the right. `spy()` no longer changes your matrix.
 - `eng_string(999.6, unit="N")` gives "1 kN", and infinity works. `codegen()` keeps full precision, NumPy scalars, and NaN. `read_webplotdigitizer_csv()` accepts blank lines.
 - `lazy_import()` returns a module that is already loaded. If a drawing or CAD export needs a missing package, the error says how to install it.
 
-**Speed and documentation**
+#### Speed and documentation
 
 - `import aerosandbox` takes 0.4 s instead of 2.6 s.
 - For a light airplane, `AeroBuildup` takes half as long as in 4.2.12, and a fifth with stability derivatives. A sweep of 10,000 points takes 20% less time, but 40% more above Mach 0.2. An optimization with 100 points takes up to 30% longer (for a single wing, half as long), and 1.4 to 2.2 times as long with stability derivatives, since sideslip, roll and yaw now need both sides of each wing.
 - The docstring examples run. `aerosandbox/README.md` says which angles are in degrees and which in radians.
 
-**Dependencies**
+#### Dependencies
 
-- AeroSandbox needs NeuralFoil 0.4 or newer, without an upper limit, so you also get later versions of it, which can change your results. To keep them, fix the versions of both packages.
+- AeroSandbox needs NeuralFoil 0.4 or newer, and Python 3.11 or newer, as before.
 - Older versions of the other packages work, too, such as NumPy 2.0, SciPy 1.15, pandas 2.2.2 and Matplotlib 3.8.4.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
@@ -350,7 +360,7 @@ With NumPy types, too:
 
 # Latest (master / release), and previous versions
 
-#### 4.2.12
+## 4.2.12
 
 **Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):
 
@@ -360,7 +370,7 @@ With NumPy types, too:
 
 - AeroSandbox now needs Python 3.11 or newer, since [Python 3.10 has reached its end of life](https://devguide.python.org/versions/). On Python 3.10, `pip` keeps installing AeroSandbox 4.2.11.
 
-#### 4.2.11
+## 4.2.11
 
 **Fixes that change numeric outputs** (if you've calibrated against previous values, re-check):
 
@@ -384,7 +394,7 @@ With NumPy types, too:
 
 - With CasADi 3.8 and later, using `aerosandbox.numpy` functions on optimization variables no longer prints a CasADi `FutureWarning`: importing AeroSandbox now switches CasADi from its default NumPy mode, 0, to -1, which gives the same results without the warning. This applies to the whole Python process. To see the warning in your own CasADi code, call `casadi.GlobalOptions.setNumpyMode(0)` after you import AeroSandbox.
 
-#### 4.2.10
+## 4.2.10
 
 This release includes the results of a systematic, test-verified audit of the whole library (~200 fixes, each with a regression test), plus all-new documentation. Highlights that practical users should know about:
 
@@ -420,36 +430,36 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Fixes to `aerosandbox.tools.pretty_plots.formatting.show_plot()`, to allow for more flexible labeling of axes; assorted `pretty_plots` fixes (matplotlib ≥3.12 compatibility, `legend_inline`, `pie`).
 - Dependency pin updates.
 
-#### 4.2.9
+## 4.2.9
 - Fixed over 1500 ruff errors and warnings.
 - Modernized type hints throughout the codebase
 - Better error handling and messages throughout
 - Minor change in CadQuery exports to export via assemblies rathr than individual parts
 - Switched over to `pyproject.toml` for package management from `setup.py`. Totally `uv`-compatible now! :)
 
-#### 4.2.8
+## 4.2.8
 
 - Fixes minor bug that could occur with various functions in `aerosandbox.tools.inspect_tools`, where having `stacklevel` too high could cause the frame to pop off the top of the stack.
 
-#### 4.2.7
+## 4.2.7
 
 - Fixes an AVL bug found by @JohannesKimphove.
 - Adds version compatibility with NeuralFoil 0.3.0, which offers large speed improvements using caching of neural network parameters.
 - Drops support for Python 3.8, to allow better typing and f-strings.
 
-#### 4.2.6
+## 4.2.6
 
 - Verified compatibility with NumPy 2.0.0+; version pin removed.
 - Converted formatting to Black, for improved readability.
 - Fixed a bunch of minor things using Ruff; removed dead code branches.
 
-#### 4.2.5
+## 4.2.5
 
 - Improvements to AeroSandbox plotting tools (`aerosandbox.tools.pretty_plots`)
 - New features in AeroSandbox profiling tools (`aerosandbox.tools.code_benchmarking`)
 - In tutorials, added new validation studies for aerodynamics solvers including wind tunnel data
 
-#### 4.2.4
+## 4.2.4
 
 - Fixed a bug in `aerosandbox.numpy.gradient` which resulted in inconsistent answers with `numpy.gradient` (dropped an argument). Added fix for the `period` argument.
 - Adds a new tutorial on visualizing flight test data.
@@ -460,11 +470,11 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Adds `softplus` and `swish` functions to support neural surrogate modeling.
 - Adds preparations for NumPy 2.0 by fixing soon-to-be-deprecated calls.
 
-#### 4.2.3
+## 4.2.3
 
 - Synchronized update: ASB 4.2.3 and NeuralFoil 0.2.0.
 
-#### 4.2.2
+## 4.2.2
 
 - Added Python 3.12 support, after completing investigation of small floating-point math differences between Python 3.11 and 3.12 (caused by backend changes in NumPy 1.24.3 and 1.25.0).
 - Updated version pins in `requirements.txt` to match those used in local pre-commit testing.
@@ -473,13 +483,13 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Increased the default `asb.XFoil` paneling resolution to 320 points when `xfoil_repanel=True` is given.
 - Fixed gimbal lock singularity issues in the solar energy library (`aerosandbox.library.power_solar`), which could cause optimization to fail when the sun is directly overhead.
 
-#### 4.2.1
+## 4.2.1
 
 - Added ability to extract boundary layer data from XFoil via the `asb.XFoil` interface. See `asb.XFoil.alpha(alpha, include_bl_data=True)` for details. This is useful for boundary layer analysis, especially for high-lift devices.
 - Added geometry export capabilities to OpenVSP using the *.vspscript interface. Accessible via `asb.Airplane.export_OpenVSP_vspscript(filename="/path/to/my/file.vspscript")`. To import into OpenVSP, use this function to generate a VSPscript file, and then import it via File -> Run Script... in OpenVSP.
 - Overhaul of the airfoil database at `aerosandbox.geometry.airfoil.airfoil_database`. This includes the addition of around 500 new high-quality airfoils, the removal of around 15 exceptionally-low-quality airfoils from the UIUC database, the correction of some airfoil coordinates for transcription errors, and fixes for file encodings that caused errors on Linux.
 
-#### 4.2.0
+## 4.2.0
 
 - Fixed I/O error with XFoil. XFoil outputs may have mislabeled columns if both CP and hinge moments are requested. This is a bug in XFoil, but AeroSandbox now detects and corrects for it.
 - Added `Atmosphere.density_altitude()`, which returns the density altitude.
@@ -498,42 +508,42 @@ This release includes the results of a systematic, test-verified audit of the wh
 
 -----
 
-#### 4.1.7
+## 4.1.7
 
 - Minimal changes; mostly more documentation and backend upgrades (e.g., new PyPI upload process).
 - Minor refactoring of `np.reshape` methods from array methods to functions, for clarity.
 - Exploring reasons why NumPy 1.25.0 seems to have different optimization behavior than versions preceding. Currently ASB is pinned to NumPy<1.25.0a0; hoping to release pin in upcoming version.
 
-#### 4.1.6
+## 4.1.6
 
 - Fixed I/O error with AVL, where too many digits of precision would cause AVL to read .mass files incorrectly
 - Added `asb.Opti.maximize()`, a convenience function that is a simple pass-through to `.minimize(-1 * x)`. Improves readability for users who are less familiar with optimization.
 - Added support for the `keepdims` argument in aerosandbox.numpy.linalg.norm().
 - Added optimization benchmarks in the tutorials, in `/tutorials/01 - Optimization and Math/01 - Optimization Benchmark Problems/`
 
-#### 4.1.5
+## 4.1.5
 
 - PENDING DEPRECATION added: `asb.Airplane.export_XFLR()` has been renamed to `asb.Airplane.export_XFLR5_xml()`. This clarifies that the output is an XFLR5 XML file (which needs to be imported through the Plane menu in XFLR5), not an XFLR5 .xfl file - a point of user confusion. For now, both will work, but the old name will trigger a warning, and eventually will be removed.
 - Added improvements to `asb.LiftingLine` to ensure mixed-backend compatibility.
 
-#### 4.1.4
+## 4.1.4
 
 - Public release of `asb.NonlinearLiftingLine`, which is a new 3D aerodynamics analysis method implemented by Yashil Choony (@yashil99) at Politecnico di Milano. It is implicitly solved (i.e., by iteration), subclassing `asb.ImplicitAnalysis`. This is a nonlinear lifting line theory method (with sweep and dihedral accounting), where the CL(alpha) function used to drive the nonlinear closure loop is taken from NeuralFoil. Fuselage influences can be optionally handled using a source-line (i.e. nonlifting) method. Preliminary testing on full-aircraft configurations indicates good agreement with other solvers, but production use should likely wait until more testing is performed in future versions.
 - Added `asb.LiftingLine`, which is an experimental new 3D aerodynamics analysis method. It is explicitly solved by linearizing about the "naive" incidence angle on each surface, then doing a linear solve. Basic method is a lifting line theory method (with sweep and dihedral accounting), where the linearized sectional data is taken from NeuralFoil results for improved accuracy. Fuselage modeling is handled through a semi-empirical method (essentially, falling back on `asb.AeroBuildup`). Preliminary testing on full-aircraft configurations indicates good agreement with other solvers, but production use should likely wait until more testing is performed in future versions. Stability derivatives with respect to alpha and beta appear accurate, but rate derivatives (p, q, r) are not yet tested.
 - Added save/load capabilities for AeroSandboxObjects (parent class of Airplane, Wing, Airfoil, etc.) via `AeroSandboxObject.save()` and `asb.load()`.
 
-#### 4.1.3
+## 4.1.3
 
 - Various plotting-related syntax changes to address deprecation warnings in Matplotlib 3.8.0.
 
-#### 4.1.2
+## 4.1.2
 
 - Added cost modeling capabilities for electric aircraft, in `aerosandbox.library.costs`.
 - Rework of fuselage aerodynamics calculation to be much more accurate in moment prediction (and stability derivative prediction). This involves a much more precise moment integration based on slender body theory (potential flow around a line-source-doublet), and removing various unnecessary coordinate system conversions.
 - Added deprecation warning on `/aerosandbox/geometry/airfoil/default_airfoil_aerodynamics.py`, which is superseded by `asb.Airfoil.get_aero_from_neuralfoil()`.
 - BREAKING: In aircraft cost model (the DAPCA IV model in `/aerosandbox/library/costs.py`, adjusted key names on the dictionary output to be consistent with each other. This is a breaking change, but because this is a relatively new feature and buried very deep into the cost library, it's expected that this will affect very few users.
 
-#### 4.1.1
+## 4.1.1
 
 - Added `asb.KulfanAirfoil`, which is a new subclass of `asb.Airfoil` with the underlying parameterization as Kulfan (CST) parameters rather than a coordinate array. Useful for design optimization, as CST parameters can be optimized through, but raw coordinate arrays cannot.
 - Added transonic airfoils from TASOPT to the AeroSandbox airfoil database. See them, for example, with `asb.Airfoil("tasopt-c090")`.
@@ -542,7 +552,7 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Begin work on a unified potential flow model for 3D aerodynamics, which will allow easy switching between different modeling assumptions.
 - Added an improvement to Airplane geometry export to STEP thanks to @Zcaic, which now makes a leading-edge line part of each Wing. Improves STEP accuracy.
 
-#### 4.1.0
+## 4.1.0
 
 - In general, uses NeuralFoil throughout instead of XFoil. `asb.Airfoil` no longer needs to have its `generate_polars()` method called before assembling an airplane object. In general, the old "polar functions" of `Airfoil` (e.g., `Airfoil.CL_function()`) are no longer used.
 - Added `asb.Airfoil.get_aero_from_neuralfoil()`, which is the standard rapid airfoil aerodynamics analysis method in AeroSandbox now.
@@ -552,20 +562,20 @@ This release includes the results of a systematic, test-verified audit of the wh
 
 -----
 
-#### 4.0.11
+## 4.0.11
 
 - Fixed a bug in `asb.Airfoil.add_control_surface()` that resulted in duplicated leading-edge nodes.
 - Added new ability to draw shaded 3D renderings of airplanes with Matplotlib backend, using Matplotlib 3.7.0 features. Available through `asb.Airplane.draw_three_view()` or `asb.Airplane.draw(backend="matplotlib", ...)`.
 - Recast the Kulfan airfoil parameterization problem as a least-squares problem, resulting in a 20x speedup in converting an airfoil coordinate set to CST parameters. Available in `aerosandbox.geometry.airfoil.airfoil_families` in `get_kulfan_parameters()`. New behavior is added as the default, but the old behavior is still available as `get_kulfan_parameters(method="opti")` (as opposed to `"least_squares"`).
 
-#### 4.0.10
+## 4.0.10
 
 - Added lots of new tools and refinements to support airfoil conversion between raw coordinates and Kulfan (CST) coefficients, in `aerosandbox/geometry/airfoil/airfoil_families.py`. Conversions are now bidirectional to/from coordinates and CST coefficients.
 - Lots of modifications to the airfoil database stored in `aerosandbox/geometry/airfoil/airfoil_database`. A few (<5) particularly unusable airfoils were removed. With many others (~50), airfoil coordinates were tweaked to prevent self-intersection (i.e., parts of the airfoil where the upper and lower surfaces cross each other). Generally, modifications were near the trailing edge, and on the lower surface when possible (less sensitive boundary layer), and no more than 0.1% of the chord. Several airfoils with duplicated coordinates had these removed. Several airfoils that were egregiously not normalized (e.g., scaled for x/c from 0 to 100, not 0 to 1) were rescaled appropriately. Added new unit tests for airfoil database validity.
 - Reworked the `asb.Airfoil.repanel()` method to use `scipy.interpolate.CubicSpline` rather than `PChipInterpolator`. This allows for more precise control over LE/TE boundary conditions, so that it is less likely (but not impossible) to produce self-intersecting geometries when repaneling very-low-resolution airfoils. Upsampled airfoils will be ever-so-slightly different, which may have miniscule but nonzero changes on existing code. Also rewrote code for better readability.
 - Improved the plate buckling structural model in `aerosandbox/structures/buckling.py` to take into account Poisson ratio.
 
-#### 4.0.9
+## 4.0.9
 
 - Added turboshaft modeling capabilities in `aerosandbox.library.power_turboshaft`. Added turbine engine database in `aerosandbox/library/datasets/turbine_engines`.
 - Added tools for uncertainty quantification of time-series datasets.
@@ -573,7 +583,7 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Added turbofan/turbojet modeling capabilities in `aerosandbox.library.power_turbofan`.
 - Better docs throughout.
 
-#### 4.0.8
+## 4.0.8
 
 - Added first experimental ability to support black-box functions in optimization, available in `aerosandbox.modeling.black_box`. This is a very early prototype, and the API is subject to change.
 - Fixed a bug in `asb.Airplane` auto-generation of s_ref, c_ref, and b_ref that would cause hard-coded s_ref values in the constructor to not be applied to the Airplane instance. Also, adds the capability for auto-generation of reference values from fuselages, if no wing is present.
@@ -581,7 +591,7 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Fixed Torenbeek wing weight model to use a simpler model for speedbrake / spoiler weight. This resolves a (possible?) error in the wing weight model due to an ambiguity in the source text (Torenbeek's "Synthesis of Subsonic Airplane Design", Appendix C) about what area they were referring to.
 - Fixed a bug with uncertainty bootstrapping in `aerosandbox.tools.pretty_plots`, when normalizing input data.
 
-#### 4.0.7
+## 4.0.7
 
 - BREAKING: Critical bugfix in `asb.OperatingPoint.compute_rotation_matrix_wind_to_geometry()`, which in turn affects `asb.OperatingPoint.compute_freestream_direction_geometry_axes()`: A sign was reversed in the rotation matrix calculation for the sideslip angle beta. This resulted in the sign convention for beta (sideslip) being flipped, ultimately causing a sign error. In practice, this bug affected `asb.VortexLatticeMethod` analyses with nonzero beta, causing flipped signs for `CY, Cn`, etc. This bug was introduced in AeroSandbox v4.0.0, and was present in all versions of AeroSandbox v4.0.0-v4.0.6. This bug did not affect `asb.AeroBuildup` or any other aerodynamics analysis methods. (Thanks to @carlitador for catching this.)
 - Added `asb.AVL.open_interactive()`, to interactively launch an AVL session.
@@ -592,18 +602,18 @@ This release includes the results of a systematic, test-verified audit of the wh
 - Added an optional `color` attribute to `Wing`, `Fuselage`, and `Propulsor` objects, which can be set during instantiation or manually set afterwards. This will control the color that the component is drawn with during visualization; currently only works with the `Airplane.draw_wireframe()` and `Airplane.draw_three_view()` methods, but will be extended to others later.
 - Updated pinned CasADi version to 3.6.1. Note that CasADi MUST be v3.6.0 or higher, otherwise automatic differentiation errors may occur due to undefined primitives. This shouldn't be an issue, as this is now pinned in ASB's setup.py.
 
-#### 4.0.6
+## 4.0.6
 
 - Better documentation. Added a hotfix to support CasADi 3.6.0, which made a breaking change by removing `casadi.mod`.
 
-#### 4.0.5
+## 4.0.5
 
 - Better documentation only, improved README, etc.
 
-#### 4.0.4
+## 4.0.4
 
 - Baseline version for changelog (started tracking here)
 
-#### 4.0.2
+## 4.0.2
 
 - [Online-hosted documentation](https://aerosandbox.readthedocs.io/en/master/) set up
