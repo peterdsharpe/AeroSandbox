@@ -384,6 +384,54 @@ def test_translated_wing_has_its_own_control_surfaces():
     assert wing.subdivide_sections(2).color == "red"
 
 
+def test_deform():
+    """
+    The points on the axis move by the displacements, and the sections twist about them, in the plane
+    normal to the deformed axis.
+    """
+    wing = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(
+                xyz_le=[0.1 * y, y, 0.05 * y],
+                chord=1 - 0.1 * y,
+                twist=2,
+                airfoil=Airfoil("naca0012"),
+                control_surfaces=[ControlSurface(name="Flap")],
+            )
+            for y in np.linspace(0, 5, 6)
+        ],
+    )
+    axis = 0.35
+    y = np.linspace(0, 5, 6)
+    heave, twist = 0.1 * y**2, -y
+    deformed = wing.deform([0.01 * y, 0, heave], twist=twist, axis_x_over_c=axis)
+
+    for i in range(6):
+        before = wing._compute_xyz_of_WingXSec(i, axis, 0)
+        after = deformed._compute_xyz_of_WingXSec(i, axis, 0)
+        assert after == pytest.approx(
+            before + np.array([0.01 * y[i], 0, heave[i]]), abs=5e-3
+        )
+        assert deformed.xsecs[i].twist == 2 + twist[i]
+        assert deformed.xsecs[i].chord == wing.xsecs[i].chord
+    assert deformed.symmetric
+
+    # The original wing stays as it is, and no change gives the same wing
+    deformed.set_control_surface_deflections({"Flap": 10})
+    assert wing.xsecs[0].control_surfaces[0].deflection == 0
+    assert wing.xsecs[-1].twist == 2
+    for a, b in zip(wing.deform().xsecs, wing.xsecs):
+        assert a.xyz_le == pytest.approx(b.xyz_le)
+
+    # Heave alone, the same everywhere, is a translation
+    for a, b in zip(wing.deform([0, 0, 1]).xsecs, wing.translate([0, 0, 1]).xsecs):
+        assert a.xyz_le == pytest.approx(b.xyz_le)
+
+    with pytest.raises(ValueError, match="6 cross-sections"):
+        wing.deform(twist=[1, 2])
+
+
 def test_deflected_shape():
     """
     The shape for drawings and exports has its control surfaces deflected. Its trailing edge is

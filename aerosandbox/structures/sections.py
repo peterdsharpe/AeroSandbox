@@ -1,0 +1,812 @@
+from dataclasses import dataclass
+
+import aerosandbox.numpy as np
+from aerosandbox.common import AeroSandboxObject
+from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.structures.buckling import (
+    thin_walled_tube_crippling_buckling_critical_load,
+)
+
+
+# (Without `eq=False`, `==` would fail for arrays.)
+@dataclass(eq=False)
+class Material(AeroSandboxObject):
+    """
+    A material, isotropic by default.
+
+    Attributes
+    ----------
+    elastic_modulus : float
+        The elastic modulus along the span, E [Pa].
+    shear_modulus : float
+        The shear modulus, G [Pa].
+    density : float
+        The density [kg/m^3].
+    axial_strength : float
+        The allowable stress along the span, in tension and compression [Pa]. Safety factors are up
+        to you.
+    shear_strength : float
+        The allowable shear stress [Pa].
+    transverse_modulus : float | None
+        The elastic modulus across the span, for buckling [Pa]. By default, the same as along it.
+    poissons_ratio : float
+        Poisson's ratio, for buckling: the strain across the span due to stress along the span [-].
+
+    Examples
+    --------
+    Aluminum 7075-T6, with yield strengths:
+
+    >>> aluminum = Material(
+    >>>     elastic_modulus=71e9, shear_modulus=27e9, density=2810,
+    >>>     axial_strength=460e6, shear_strength=270e6, poissons_ratio=0.33,
+    >>> )
+    """
+
+    elastic_modulus: float
+    shear_modulus: float
+    density: float
+    axial_strength: float
+    shear_strength: float
+    transverse_modulus: float | None = None
+    poissons_ratio: float = 0.3
+
+    def __post_init__(self):
+        if self.transverse_modulus is None:
+            self.transverse_modulus = self.elastic_modulus
+
+    @property
+    def _poissons_ratio_squared(self) -> float:
+        """The product of the two Poisson's ratios. Their ratio is that of the two moduli."""
+        return self.poissons_ratio**2 * self.transverse_modulus / self.elastic_modulus
+
+    def _get_plate_buckling_stresses(
+        self, width: Vectorizable, thickness: Vectorizable
+    ) -> dict[str, Vectorizable]:
+        """
+        Get the stresses at which a long plate buckles, with its sides along the span [Pa].
+
+        The plies are taken to be spread evenly through the thickness. For an isotropic material, these
+        are those of `plate_buckling_critical_load()`.
+
+        Parameters
+        ----------
+        width : Vectorizable
+            The width of the plate [m].
+        thickness : Vectorizable
+            Its thickness [m].
+
+        Returns
+        -------
+        dict[str, Vectorizable]
+            With both sides simply supported:
+
+            - 'compression' and 'shear' : from Stroud and Agranoff, "Minimum-Mass Design of Filamentary
+              Composite Panels Under Combined Loads", NASA TN D-8257, 1976, Table III, Eqs. 24 to 27.
+            - 'bending' : the largest stress, for bending in the plane of the plate. For an isotropic
+              plate, this is 23.9 / 4 times that in compression (Timoshenko and Gere, "Theory of Elastic
+              Stability", 2nd ed., 1961, Section 9.6). For laminates, we use the same ratio.
+
+            With one side simply supported and the other one free:
+
+            - 'compression_with_free_side' : 12 * D66 / width^2, as a force per width. The plate then
+              twists without bending.
+        """
+        # The bending stiffnesses are D11 = Q11 * thickness^3 / 12, etc.
+        Q11 = self.elastic_modulus / (1 - self._poissons_ratio_squared)
+        Q22 = self.transverse_modulus / (1 - self._poissons_ratio_squared)
+        Q12 = self.poissons_ratio * Q22
+        Q66 = self.shear_modulus
+
+        theta = np.sqrt(Q11 * Q22) / (Q12 + 2 * Q66)
+        shear = np.where(
+            theta > 1,
+            (Q11 * Q22**3) ** 0.25 * (8.125 + 5.045 / theta),
+            np.sqrt(Q22 * (Q12 + 2 * Q66)) * (11.7 + 0.532 * theta + 0.938 * theta**2),
+        )
+        compression = 2 * np.pi**2 * (np.sqrt(Q11 * Q22) + Q12 + 2 * Q66)
+        return {
+            name: coefficient / 12 * (thickness / width) ** 2
+            for name, coefficient in {
+                "compression": compression,
+                "bending": 23.9 / 4 * compression,
+                "shear": 4 * shear,
+                "compression_with_free_side": 12 * Q66,
+            }.items()
+        }
+
+    @property
+    def _shell_buckling_modulus(self) -> float:
+        """
+        The modulus of the isotropic tube that buckles at the same axial stress.
+
+        For an orthotropic shell, E is replaced by the geometric mean of the two moduli, times a
+        factor of at most 1 for a low shear modulus (Vinson and Sierakowski, "The Behavior of
+        Structures Composed of Composite Materials", 2nd ed., 2002, Chapter 5).
+        """
+        mean_modulus = np.sqrt(self.elastic_modulus * self.transverse_modulus)
+        shear_ratio = (
+            2
+            * self.shear_modulus
+            * (1 + np.sqrt(self._poissons_ratio_squared))
+            / mean_modulus
+        )
+        return mean_modulus * np.sqrt(np.fmin(1, shear_ratio))
+
+
+def laminate(
+    fraction_0: float,
+    fraction_45: float,
+    allowable_strain: float,
+    E1: float = 126e9,
+    E2: float = 11e9,
+    G12: float = 6.6e9,
+    nu12: float = 0.28,
+    density: float = 1600.0,
+) -> Material:
+    """
+    Get the equivalent material of a laminate of unidirectional plies, such as carbon fiber.
+
+    The plies lie along the span (0 degrees), at 45 and -45 degrees in equal numbers, and across the
+    span (90 degrees), and are spread evenly through the thickness. The stiffnesses follow from
+    classical laminate theory (e.g., Jones, "Mechanics of Composite Materials", 2nd ed., 1999,
+    Chapter 4). The default ply is AS4/3501-6 carbon/epoxy, with the stiffnesses in Table 1 of
+    Soden, Hinton and Kaddour, "Lamina properties, lay-up configurations and loading conditions for a
+    range of fibre-reinforced composite laminates", Composites Science and Technology 58, 1998.
+
+    Parameters
+    ----------
+    fraction_0 : float
+        The fraction of the plies that lie along the span. These carry bending. [-]
+    fraction_45 : float
+        The fraction of the plies that lie at 45 or -45 degrees. These carry shear and torsion. The
+        plies that remain lie at 90 degrees. [-]
+    allowable_strain : float
+        The largest strain in the fibers [-]. Undamaged coupons of carbon fiber break at about 0.010
+        to 0.015, but designs use much less, often 0.003 to 0.005, to allow for impact damage, holes,
+        heat and moisture.
+    E1, E2, G12 : float
+        The elastic moduli of a ply along and across its fibers, and its shear modulus [Pa].
+    nu12 : float
+        The Poisson's ratio of a ply: the strain across the fibers due to stress along them [-].
+    density : float
+        The density [kg/m^3].
+
+    Returns
+    -------
+    Material
+        The equivalent material. The shear strength is that at which the fibers at 45 degrees reach
+        the allowable strain, where the strain along the fibers is half of the shear strain.
+
+    Examples
+    --------
+    >>> laminate(fraction_0=0.6, fraction_45=0.3, allowable_strain=0.004)
+    """
+    fraction_90 = 1 - fraction_0 - fraction_45
+    if not np.is_casadi_type([fraction_0, fraction_45]) and (
+        min(fraction_0, fraction_45, fraction_90) < -1e-9
+    ):
+        raise ValueError(
+            "`fraction_0` and `fraction_45` must not be negative, nor add up to more than 1."
+        )
+
+    ### Stiffnesses of a ply
+    nu21 = nu12 * E2 / E1
+    Q11 = E1 / (1 - nu12 * nu21)
+    Q22 = E2 / (1 - nu12 * nu21)
+    Q12 = nu12 * Q22
+    Q66 = G12
+
+    ### Average over the plies. Those at 45 and -45 degrees cancel each other's coupling terms.
+    Qxx_45 = (Q11 + Q22 + 2 * Q12) / 4 + Q66
+    Qxy_45 = (Q11 + Q22 + 2 * Q12) / 4 - Q66
+    Qss_45 = (Q11 + Q22 - 2 * Q12) / 4
+
+    Axx = fraction_0 * Q11 + fraction_90 * Q22 + fraction_45 * Qxx_45
+    Ayy = fraction_0 * Q22 + fraction_90 * Q11 + fraction_45 * Qxx_45
+    Axy = (fraction_0 + fraction_90) * Q12 + fraction_45 * Qxy_45
+    Ass = (fraction_0 + fraction_90) * Q66 + fraction_45 * Qss_45
+
+    elastic_modulus = Axx - Axy**2 / Ayy
+
+    return Material(
+        elastic_modulus=elastic_modulus,
+        shear_modulus=Ass,
+        density=density,
+        axial_strength=elastic_modulus * allowable_strain,
+        shear_strength=Ass * 2 * allowable_strain,
+        transverse_modulus=Ayy - Axy**2 / Axx,
+        poissons_ratio=Axy / Ayy,
+    )
+
+
+class _Section(AeroSandboxObject):
+    """
+    A cross-section of a spar or a wing. Its dimensions can be arrays, with one value per station.
+
+    Attributes
+    ----------
+    area : Vectorizable
+        The area of the material [m^2].
+    mass_per_length : Vectorizable
+        The mass per length [kg/m].
+    EI, EI_chordwise : Vectorizable
+        The stiffness in up-and-down and in fore-and-aft bending [N m^2].
+    GJ : Vectorizable
+        The stiffness in torsion [N m^2].
+    """
+
+    area: Vectorizable
+    mass_per_length: Vectorizable
+    EI: Vectorizable
+    EI_chordwise: Vectorizable
+    GJ: Vectorizable
+
+    def get_stresses(
+        self,
+        bending_moment: Vectorizable = 0.0,
+        shear: Vectorizable = 0.0,
+        torque: Vectorizable = 0.0,
+        chordwise_bending_moment: Vectorizable = 0.0,
+    ) -> dict[str, Vectorizable]:
+        """
+        Compute the largest stresses in the section, under given loads.
+
+        Parameters
+        ----------
+        bending_moment : Vectorizable
+            The moment in up-and-down bending [Nm].
+        shear : Vectorizable
+            The vertical shear force [N].
+        torque : Vectorizable
+            The torque [Nm].
+        chordwise_bending_moment : Vectorizable
+            The moment in fore-and-aft bending [Nm].
+
+        Returns
+        -------
+        dict[str, Vectorizable]
+            The magnitudes of the largest stresses along the span and of the largest shear stresses
+            [Pa]. The keys depend on the type of section.
+        """
+        raise NotImplementedError
+
+    def get_failure_indices(
+        self,
+        bending_moment: Vectorizable = 0.0,
+        shear: Vectorizable = 0.0,
+        torque: Vectorizable = 0.0,
+        chordwise_bending_moment: Vectorizable = 0.0,
+    ) -> dict[str, Vectorizable]:
+        """
+        Compute how close the section is to each way of failing, under given loads.
+
+        Each index must be at most 1. To include a safety factor, multiply the loads by it. The
+        parameters are those of `get_stresses()`.
+
+        Returns
+        -------
+        dict[str, Vectorizable]
+            The stresses divided by the strengths, and an index for each buckling mode. The keys
+            depend on the type of section. In all buckling formulas, the walls are taken to be long.
+        """
+        raise NotImplementedError
+
+
+class TubeSection(_Section):
+    """
+    A round tube.
+
+    Attributes
+    ----------
+    area, mass_per_length, EI, EI_chordwise, GJ : Vectorizable
+        The area [m^2], mass per length [kg/m], and stiffnesses [N m^2].
+
+    Examples
+    --------
+    >>> section = TubeSection(diameter=0.1, wall_thickness=1e-3, material=aluminum)
+    >>> section.EI, section.GJ, section.mass_per_length
+    >>> section.get_failure_indices(bending_moment=1000, torque=200)
+    """
+
+    def __init__(
+        self,
+        diameter: Vectorizable,
+        wall_thickness: Vectorizable,
+        material: Material,
+    ):
+        """
+        Define a tube.
+
+        Parameters
+        ----------
+        diameter : Vectorizable
+            The mean of the inner and outer diameter [m], as in `TubeSparBendingStructure`.
+        wall_thickness : Vectorizable
+            The wall thickness [m].
+        material : Material
+            The material.
+        """
+        self.diameter = diameter
+        self.wall_thickness = wall_thickness
+        self.material = material
+
+        self.area = np.pi * diameter * wall_thickness
+        moment_of_inertia = self.area * (diameter**2 + wall_thickness**2) / 8
+        self.mass_per_length = material.density * self.area
+        self.EI = material.elastic_modulus * moment_of_inertia
+        self.EI_chordwise = self.EI
+        self.GJ = material.shear_modulus * 2 * moment_of_inertia
+
+    def get_stresses(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        outer_radius = (self.diameter + self.wall_thickness) / 2
+        moment_of_inertia = self.EI / self.material.elastic_modulus
+        moment = np.sqrt(bending_moment**2 + chordwise_bending_moment**2 + 1e-12)
+        return {
+            "axial": moment * outer_radius / moment_of_inertia,
+            "shear": np.abs(torque) * outer_radius / (2 * moment_of_inertia)
+            + 2 * np.abs(shear) / self.area,
+        }
+
+    def get_failure_indices(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        stresses = self.get_stresses(
+            bending_moment, shear, torque, chordwise_bending_moment
+        )
+        material = self.material
+        radius = self.diameter / 2
+        # The thinner the wall, the earlier real tubes buckle. For thin walls, the lower bound on test
+        # data in NASA SP-8007, "Buckling of Thin-Walled Circular Cylinders", 1968, Eqs. 4 and 5, is
+        # below the recommended value of the function.
+        thin_wall_factor = 1 - 0.901 * (
+            1 - np.exp(-np.sqrt(radius / self.wall_thickness) / 16)
+        )
+        axial_buckling_stress = (
+            thin_walled_tube_crippling_buckling_critical_load(
+                elastic_modulus=material._shell_buckling_modulus,
+                wall_thickness=self.wall_thickness,
+                radius=radius,
+            )
+            / self.area
+            * np.fmin(1, 0.605 / 0.3 * thin_wall_factor)
+        )
+        # Torsion of a long tube: NASA SP-8007, Eqs. 27 and 28. Shorter tubes hold more. The tube
+        # becomes oval, which bends its wall around the tube, and stretches it a bit along the tube. So
+        # in a laminate, both moduli matter, but the transverse one matters most: minimizing Donnell's
+        # equation for long waves gives these exponents.
+        shear_buckling_stress = (
+            0.67
+            * (material.elastic_modulus * material.transverse_modulus**3) ** 0.25
+            / (3 * np.sqrt(2) * (1 - material._poissons_ratio_squared) ** 0.75)
+            * (self.wall_thickness / radius) ** 1.5
+        )
+        return {
+            "axial_strength": stresses["axial"] / material.axial_strength,
+            "shear_strength": stresses["shear"] / material.shear_strength,
+            # The interaction is linear, as for axial compression and torsion in NASA SP-8007, Eq. 32
+            "buckling": stresses["axial"] / axial_buckling_stress
+            + stresses["shear"] / shear_buckling_stress,
+        }
+
+
+class _CapsAndWebsSection(_Section):
+    """Two horizontal caps, connected by one web (an I-beam) or two (a box)."""
+
+    _n_webs: int
+
+    def __init__(
+        self,
+        width: Vectorizable,
+        height: Vectorizable,
+        cap_thickness: Vectorizable,
+        web_thickness: Vectorizable,
+        cap_material: Material,
+        web_material: Material | None = None,
+    ):
+        """
+        Define the section.
+
+        Parameters
+        ----------
+        width : Vectorizable
+            The width of the caps, that is, of the whole section [m].
+        height : Vectorizable
+            The height of the whole section, with the caps [m].
+        cap_thickness : Vectorizable
+            The thickness of each cap [m]. In an optimization, bound it to less than half of the
+            height.
+        web_thickness : Vectorizable
+            The thickness of each web [m].
+        cap_material : Material
+            The material of the caps, e.g., a laminate with most plies along the span.
+        web_material : Material | None
+            The material of the webs, e.g., a laminate with most plies at 45 degrees. By default,
+            that of the caps.
+        """
+        if web_material is None:
+            web_material = cap_material
+
+        self.width = width
+        self.height = height
+        self.cap_thickness = cap_thickness
+        self.web_thickness = web_thickness
+        self.cap_material = cap_material
+        self.web_material = web_material
+
+        n = self._n_webs
+        E_cap, E_web = cap_material.elastic_modulus, web_material.elastic_modulus
+        web_height = height - 2 * cap_thickness
+
+        self.area = 2 * width * cap_thickness + n * web_height * web_thickness
+        self.mass_per_length = (
+            cap_material.density * 2 * width * cap_thickness
+            + web_material.density * n * web_height * web_thickness
+        )
+        self.EI = (
+            E_cap * width * (height**3 - web_height**3) / 12
+            + E_web * n * web_thickness * web_height**3 / 12
+        )
+        # The webs of a box are flush with the sides of its caps
+        web_offset = (width - web_thickness) / 2 if n == 2 else 0
+        self.EI_chordwise = E_cap * 2 * cap_thickness * width**3 / 12 + (
+            E_web
+            * n
+            * web_height
+            * web_thickness
+            * (web_thickness**2 / 12 + web_offset**2)
+        )
+        self.GJ = self._get_GJ()
+
+    def _get_GJ(self) -> Vectorizable:
+        raise NotImplementedError
+
+    def _get_shear_stresses_from_torsion(self, torque: Vectorizable):
+        """Get the shear stress in the caps and in the webs [Pa]."""
+        raise NotImplementedError
+
+    def _get_web_strains(self, bending_moment, chordwise_bending_moment):
+        """
+        Get the largest strains along the webs: from up-and-down bending, which bends each web in its
+        own plane, and from fore-and-aft bending, which compresses the whole of one web of a box.
+        """
+        web_height = self.height - 2 * self.cap_thickness
+        return (
+            np.abs(bending_moment) / self.EI * web_height / 2,
+            np.abs(chordwise_bending_moment) / self.EI_chordwise * self.width / 2
+            if self._n_webs == 2
+            else 0,
+        )
+
+    def get_stresses(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        E_cap = self.cap_material.elastic_modulus
+        E_web = self.web_material.elastic_modulus
+        web_height = self.height - 2 * self.cap_thickness
+
+        curvature = np.abs(bending_moment) / self.EI
+        chordwise_strain = (
+            np.abs(chordwise_bending_moment) / self.EI_chordwise * self.width / 2
+        )
+
+        # The shear stress in the webs is largest at the middle (V * Q / (I * t), with moduli)
+        EQ = (
+            E_cap
+            * self.width
+            * self.cap_thickness
+            * (self.height - self.cap_thickness)
+            / 2
+            + E_web * self._n_webs * self.web_thickness * web_height**2 / 8
+        )
+        cap_shear, web_shear = self._get_shear_stresses_from_torsion(np.abs(torque))
+        return {
+            "cap_axial": E_cap * (curvature * self.height / 2 + chordwise_strain),
+            "web_axial": E_web
+            * sum(self._get_web_strains(bending_moment, chordwise_bending_moment)),
+            "cap_shear": cap_shear,
+            "web_shear": web_shear
+            + np.abs(shear) * EQ / (self.EI * self._n_webs * self.web_thickness),
+        }
+
+    def get_failure_indices(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        stresses = self.get_stresses(
+            bending_moment, shear, torque, chordwise_bending_moment
+        )
+
+        ### Buckling. The stresses combine as in Eqs. 23 and 28 of NASA TN D-8257; see `Material`.
+        if self._n_webs == 2:  # The webs support the caps at both sides
+            critical = self.cap_material._get_plate_buckling_stresses(
+                width=self.width, thickness=self.cap_thickness
+            )
+            cap_buckling = (
+                stresses["cap_axial"] / critical["compression"]
+                + (stresses["cap_shear"] / critical["shear"]) ** 2
+            )
+        else:  # The web supports each half of a cap at one side
+            critical = self.cap_material._get_plate_buckling_stresses(
+                width=self.width / 2, thickness=self.cap_thickness
+            )
+            cap_buckling = (
+                stresses["cap_axial"] / critical["compression_with_free_side"]
+            )
+
+        E_web = self.web_material.elastic_modulus
+        critical = self.web_material._get_plate_buckling_stresses(
+            width=self.height - 2 * self.cap_thickness, thickness=self.web_thickness
+        )
+        bending_strain, compression_strain = self._get_web_strains(
+            bending_moment, chordwise_bending_moment
+        )
+        web_buckling = (
+            E_web * compression_strain / critical["compression"]
+            + (E_web * bending_strain / critical["bending"]) ** 2
+            + (stresses["web_shear"] / critical["shear"]) ** 2
+        )
+
+        return {
+            "cap_axial_strength": stresses["cap_axial"]
+            / self.cap_material.axial_strength,
+            "web_axial_strength": stresses["web_axial"]
+            / self.web_material.axial_strength,
+            "cap_shear_strength": stresses["cap_shear"]
+            / self.cap_material.shear_strength,
+            "web_shear_strength": stresses["web_shear"]
+            / self.web_material.shear_strength,
+            "cap_buckling": cap_buckling,
+            "web_buckling": web_buckling,
+        }
+
+
+class BoxSection(_CapsAndWebsSection):
+    """
+    A rectangular box, with a cap at the top and the bottom, and a web at the front and the back.
+
+    Bending and vertical shear are those of a solid section with two materials, and torsion follows
+    Bredt's formula for thin-walled cells.
+
+    Attributes
+    ----------
+    area, mass_per_length, EI, EI_chordwise, GJ : Vectorizable
+        The area [m^2], mass per length [kg/m], and stiffnesses [N m^2].
+
+    Examples
+    --------
+    >>> section = BoxSection(
+    >>>     width=0.1, height=0.05, cap_thickness=2e-3, web_thickness=1e-3,
+    >>>     cap_material=laminate(fraction_0=0.8, fraction_45=0.2, allowable_strain=0.004),
+    >>>     web_material=laminate(fraction_0=0, fraction_45=1, allowable_strain=0.004),
+    >>> )
+    >>> section.get_failure_indices(bending_moment=1000, shear=500)["cap_buckling"]
+    """
+
+    _n_webs = 2
+
+    def _get_enclosed_area(self):
+        return (self.width - self.web_thickness) * (self.height - self.cap_thickness)
+
+    def _get_GJ(self):
+        flexibility = 2 * (self.width - self.web_thickness) / (
+            self.cap_thickness * self.cap_material.shear_modulus
+        ) + 2 * (self.height - self.cap_thickness) / (
+            self.web_thickness * self.web_material.shear_modulus
+        )
+        return 4 * self._get_enclosed_area() ** 2 / flexibility
+
+    def _get_shear_stresses_from_torsion(self, torque):
+        shear_flow = torque / (2 * self._get_enclosed_area())
+        return shear_flow / self.cap_thickness, shear_flow / self.web_thickness
+
+
+class IBeamSection(_CapsAndWebsSection):
+    """
+    An I-beam: a cap at the top and the bottom, and a web between them.
+
+    An open section like this is very soft in torsion, so the wing's skin must carry the torque.
+
+    Attributes
+    ----------
+    area, mass_per_length, EI, EI_chordwise, GJ : Vectorizable
+        The area [m^2], mass per length [kg/m], and stiffnesses [N m^2].
+
+    Examples
+    --------
+    >>> section = IBeamSection(
+    >>>     width=0.05, height=0.05, cap_thickness=2e-3, web_thickness=1e-3, cap_material=aluminum
+    >>> )
+    """
+
+    _n_webs = 1
+
+    def _get_GJ(self):
+        web_height = self.height - 2 * self.cap_thickness
+        return (
+            self.cap_material.shear_modulus * 2 * self.width * self.cap_thickness**3
+            + self.web_material.shear_modulus * web_height * self.web_thickness**3
+        ) / 3
+
+    def _get_shear_stresses_from_torsion(self, torque):
+        twist_rate = torque / self.GJ
+        return (
+            twist_rate * self.cap_material.shear_modulus * self.cap_thickness,
+            twist_rate * self.web_material.shear_modulus * self.web_thickness,
+        )
+
+
+class SkinSection(_Section):
+    """
+    A closed cell, formed by the skin of an airfoil: the whole airfoil, or a part of it, such as a
+    D-box in front of the spar.
+
+    The walls are thin. Torsion follows Bredt's formula for a single cell, and the stresses are those
+    of bending and torsion; the vertical shear is left to the spar.
+
+    To combine a skin with a spar, add their stiffnesses and masses. Each then carries a share of the
+    bending moment in proportion to its `EI`, and a share of the torque in proportion to its `GJ`.
+
+    Attributes
+    ----------
+    area, mass_per_length, EI, EI_chordwise, GJ : Vectorizable
+        The area of the material [m^2], mass per length [kg/m], and stiffnesses [N m^2].
+    enclosed_area : Vectorizable
+        The area inside the cell [m^2].
+
+    Examples
+    --------
+    A D-box, with a skin of 0.5 mm:
+
+    >>> section = SkinSection(
+    >>>     airfoil=asb.Airfoil("naca2412"), chord=1.0, skin_thickness=0.5e-3, material=aluminum,
+    >>>     x_over_c_end=0.3,
+    >>> )
+    """
+
+    def __init__(
+        self,
+        airfoil: Airfoil,
+        chord: Vectorizable,
+        skin_thickness: Vectorizable,
+        material: Material,
+        x_over_c_start: float = 0.0,
+        x_over_c_end: float = 1.0,
+        web_thickness: Vectorizable | None = None,
+        panel_width: Vectorizable | None = None,
+    ):
+        """
+        Define the cell.
+
+        Parameters
+        ----------
+        airfoil : Airfoil
+            The airfoil. Unlike the other parameters, its shape can't be an optimization variable.
+        chord : Vectorizable
+            The chord of the airfoil [m].
+        skin_thickness : Vectorizable
+            The thickness of the skin [m].
+        material : Material
+            The material of the skin and the webs.
+        x_over_c_start, x_over_c_end : float
+            Where along the chord the cell starts and ends, as fractions of the chord. Unless this is
+            at the leading or the trailing edge, there is a vertical web there.
+        web_thickness : Vectorizable | None
+            The thickness of these webs [m]. By default, that of the skin.
+        panel_width : Vectorizable | None
+            The distance between the lines that hold the skin, such as stringers, for buckling [m].
+            By default, the whole length of the cell along the chord. The curvature of the skin is
+            ignored, which is on the safe side. The webs are not checked for buckling.
+        """
+        if not 0 <= x_over_c_start < x_over_c_end <= 1:
+            raise ValueError(
+                "`x_over_c_start` and `x_over_c_end` must be between 0 and 1, in this order."
+            )
+        if web_thickness is None:
+            web_thickness = skin_thickness
+        if panel_width is None:
+            panel_width = (x_over_c_end - x_over_c_start) * chord
+
+        self.airfoil = airfoil
+        self.chord = chord
+        self.skin_thickness = skin_thickness
+        self.material = material
+        self.web_thickness = web_thickness
+        self.panel_width = panel_width
+
+        ### Draw the cell, for a chord of 1. Its walls run around it: along the top, down the rear web,
+        ### along the bottom, and up the front web.
+        x = x_over_c_start + (x_over_c_end - x_over_c_start) * np.cosspace(0, 1, 101)
+        airfoil_x = np.concatenate(
+            [airfoil.upper_coordinates()[::-1, 0], airfoil.lower_coordinates()[:, 0]]
+        )
+        x = np.clip(x, np.min(airfoil_x), np.max(airfoil_x))
+        top = np.stack([x, airfoil.local_camber(x) + airfoil.local_thickness(x) / 2], 1)
+        bottom = np.stack(
+            [x, airfoil.local_camber(x) - airfoil.local_thickness(x) / 2], 1
+        )
+
+        def get_wall_integrals(*lines):
+            """Get the length of some lines, and the first and second moments along them."""
+            starts = np.concatenate([line[:-1] for line in lines])
+            ends = np.concatenate([line[1:] for line in lines])
+            lengths = np.linalg.norm(ends - starts, axis=1)
+            first = np.sum(lengths[:, None] * (starts + ends) / 2, axis=0)
+            second = np.sum(
+                lengths[:, None] * (starts**2 + starts * ends + ends**2) / 3, axis=0
+            )
+            return np.sum(lengths), first, second
+
+        skin_length, skin_first, skin_second = get_wall_integrals(top, bottom)
+        web_length, web_first, web_second = get_wall_integrals(
+            np.stack([top[0], bottom[0]]), np.stack([top[-1], bottom[-1]])
+        )
+
+        ### Integrate over the walls
+        self.area = chord * (skin_length * skin_thickness + web_length * web_thickness)
+        self.mass_per_length = material.density * self.area
+
+        def get_second_moment(axis):
+            """Get the moment of inertia, and the centroid [m]."""
+            first = chord**2 * (
+                skin_first[axis] * skin_thickness + web_first[axis] * web_thickness
+            )
+            second = chord**3 * (
+                skin_second[axis] * skin_thickness + web_second[axis] * web_thickness
+            )
+            centroid = first / self.area
+            return second - first * centroid, centroid
+
+        moment_of_inertia, z_centroid = get_second_moment(1)
+        chordwise_moment_of_inertia, x_centroid = get_second_moment(0)
+        self.EI = material.elastic_modulus * moment_of_inertia
+        self.EI_chordwise = material.elastic_modulus * chordwise_moment_of_inertia
+
+        self.enclosed_area = chord**2 * np.trapezoid(top[:, 1] - bottom[:, 1], x)
+        self.GJ = (
+            4
+            * self.enclosed_area**2
+            * material.shear_modulus
+            / chord
+            / (skin_length / skin_thickness + web_length / web_thickness)
+        )
+
+        ### Find the distances from the centroid to the farthest points
+        self._z_max = np.fmax(
+            np.max(top[:, 1]) * chord - z_centroid,
+            z_centroid - np.min(bottom[:, 1]) * chord,
+        )
+        self._x_max = np.fmax(x[-1] * chord - x_centroid, x_centroid - x[0] * chord)
+
+    def get_stresses(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        E = self.material.elastic_modulus
+        return {
+            "axial": E
+            * (
+                np.abs(bending_moment) / self.EI * self._z_max
+                + np.abs(chordwise_bending_moment) / self.EI_chordwise * self._x_max
+            ),
+            "shear": np.abs(torque)
+            / (2 * self.enclosed_area)
+            / np.fmin(self.skin_thickness, self.web_thickness),
+        }
+
+    def get_failure_indices(
+        self, bending_moment=0.0, shear=0.0, torque=0.0, chordwise_bending_moment=0.0
+    ):
+        stresses = self.get_stresses(
+            bending_moment, shear, torque, chordwise_bending_moment
+        )
+        critical = self.material._get_plate_buckling_stresses(
+            width=self.panel_width, thickness=self.skin_thickness
+        )
+        return {
+            "axial_strength": stresses["axial"] / self.material.axial_strength,
+            "shear_strength": stresses["shear"] / self.material.shear_strength,
+            # As for compression and shear together in NASA TN D-8257, Eq. 28
+            "buckling": stresses["axial"] / critical["compression"]
+            + (stresses["shear"] / critical["shear"]) ** 2,
+        }
