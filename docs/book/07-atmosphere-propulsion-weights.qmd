@@ -113,16 +113,13 @@ water = asb.UniformFluid(
     pressure=101325 + 1026 * 9.81 * 1,  # [Pa]
 )
 foil_op_point = asb.OperatingPoint(atmosphere=water, velocity=10, alpha=3)
-foil_aero = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
-    alpha=foil_op_point.alpha, Re=foil_op_point.reynolds(0.12), mach=foil_op_point.mach()
-)
 
-# Water boils (cavitates) where its pressure falls below the vapor pressure:
+# Water boils (cavitates) where its pressure falls below the vapor pressure, 1,700 Pa:
 Cp_cavitation = (1700 - water.pressure()) / foil_op_point.dynamic_pressure()
-print(f"Lowest Cp on the foil: {float(foil_aero['Cpmin']):.2f}; cavitates below {Cp_cavitation:.2f}")
+print(f"This hydrofoil cavitates where Cp is below {Cp_cavitation:.2f}")
 ```
 
-Such a fluid has no altitude and no temperature, so the few methods that need them, such as `OperatingPoint.total_temperature()`, raise an error.
+Compare that with `Cpmin` from `Airfoil.get_aero_from_neuralfoil()`. Methods that need an altitude or a temperature, such as `OperatingPoint.total_temperature()`, raise an error for such a fluid.
 
 ## Flight conditions: `OperatingPoint` {#sec-apw-operating-point}
 
@@ -277,7 +274,7 @@ plt.show()
 
 ### Propellers: an actual blade
 
-The actuator disk knows only the diameter. Blade element momentum theory also gives the rotation speed and the torque, which you need to choose a motor or an engine: it splits the blade into stations, and balances the lift and drag of each section with the momentum that they give to the air. In AeroSandbox, that is `asb.BladeElementMomentum`. The sections use NeuralFoil at their own Reynolds and Mach numbers. The blade is an `asb.Propeller`: either cross-sections that you measured (radius, chord, twist, airfoil), or a typical blade from the two numbers on every small propeller, its diameter and its pitch:
+The actuator disk knows only the diameter. To choose a motor, you also need the rotation speed and the torque. `asb.BladeElementMomentum` computes them: it splits the blade into stations, and balances the lift and drag of each section (from NeuralFoil) with the momentum given to the air. The blade is an `asb.Propeller`: either cross-sections that you measured (radius, chord, twist, airfoil), or a typical blade from the two numbers on every small propeller, its diameter and its pitch:
 
 ```{python}
 prop_9x6 = asb.Propeller.from_diameter_and_pitch(diameter=9 * u.inch, pitch=6 * u.inch)
@@ -361,7 +358,7 @@ pd.DataFrame(
 
 The overall battery-to-air efficiency is the product of the stage efficiencies — `{python} f"{powertrain['overall_efficiency']:.1%}"` here, dominated by the propeller's `{python} f"{powertrain['propeller_efficiency']:.1%}"`. When an electric aircraft design disappoints, look at the propeller first, not the motor: motors are already `{python} f"{powertrain['motor_efficiency']:.0%}"`-class efficient, so there is far more recoverable margin in disk loading than in copper.
 
-Two more functions answer the next questions. `motor_propeller_battery_performance()` finds the rotation speed at which an actual motor, propeller, and battery match, for a given thrust or a given throttle:
+`motor_propeller_battery_performance()` finds the rotation speed at which an actual motor, propeller, and battery match, for a given thrust or a given throttle:
 
 ```{python}
 matched = lib_electric.motor_propeller_battery_performance(
@@ -376,9 +373,9 @@ for key in ["rpm", "throttle", "battery power", "propeller efficiency", "motor e
     print(f"{key:>20}: {matched[key]:.4g}")
 ```
 
-Be careful with thrust at full throttle: with only the resistance from the motor's data sheet, it comes out 15 to 50% too high, because the speed controller, the wires and the battery have resistance too. @sec-example-motor-propeller-battery chooses all three parts for a small airplane.
+With only the resistance from the motor's data sheet, the thrust at full throttle comes out 15 to 50% too high, because the speed controller, the wires and the battery have resistance too. @sec-example-motor-propeller-battery chooses all three parts for a small airplane.
 
-And if you don't have a motor yet, estimate one from its size. What a motor weighs follows from its *torque*, not its power, so an optimizer that may choose the rotation speed needs `method="ndarc"`. The default method only sees the power, and makes slow motors look almost free:
+If you don't have a motor yet, estimate one from its size. What a motor weighs follows from its *torque*, not its power, so an optimizer that may choose the rotation speed needs `method="ndarc"`. The default method only sees the power, and makes slow motors look almost free:
 
 ```{python}
 kv, voltage, max_power = 25, 50, 600  # a slow, direct-drive motor: [rpm/V], [V], [W]
@@ -388,14 +385,12 @@ mass_by_torque = lib_electric.mass_motor_electric(
     max_power, kv_rpm_volt=kv, voltage=voltage, method="ndarc"
 )
 mass_by_power = lib_electric.mass_motor_electric(max_power)
-constants = lib_electric.motor_electric_constants(kv, max_torque=max_torque)
-
 print(f"Mass by torque: {mass_by_torque:.2f} kg;  by power alone: {mass_by_power:.2f} kg")
-print(f"Resistance: {constants['resistance']:.2f} ohms;  "
-      f"no-load current: {constants['no_load_current']:.2f} A")
+
+lib_electric.motor_electric_constants(kv, max_torque=max_torque)
 ```
 
-Expect about 30% of scatter in the mass, and a factor of about 1.5 in the two constants. `mass_ESC()` and `mass_battery_pack()` complete the list.
+Real motors scatter around these estimates by about 30% in mass, and by a factor of about 1.5 in resistance and no-load current. `mass_ESC()` and `mass_battery_pack()` complete the list.
 
 ### Turbofans
 
@@ -439,7 +434,7 @@ bypass_ratio = np.linspace(0.5, 12, 300)
 fig, ax = plt.subplots(figsize=(7, 4))
 for engine_mass, label, color, label_dy in [
     (2366, "CFM56-class (2,366 kg)", _common.SERIES[0], 0.05),
-    (7550, "GE90-class (7,550 kg)", _common.SERIES[2], -0.05),
+    (7550, "GE90-class (7,550 kg)", _common.SERIES[2], -0.07),
 ]:
     tsfc = lib_turbofan.thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=engine_mass,
@@ -475,7 +470,7 @@ print(f"Static, sea level: {at_takeoff['thrust'] / 1e3:5.1f} kN, {tsfc(at_takeof
 print(f"Cruise, 35,000 ft: {in_cruise['thrust'] / 1e3:5.1f} kN, {tsfc(in_cruise):.2f} lb/lbf/hr")
 ```
 
-In cruise, `{python} f"{in_cruise['thrust'] / at_takeoff['thrust']:.0%}"` of the thrust is left, and each newton costs `{python} f"{tsfc(in_cruise) / tsfc(at_takeoff):.1f}"` times the fuel. Real engines scatter around the model by about 14% in cruise thrust and 9% in fuel consumption, so if you know the cruise thrust, scale the rating to match it. `throttle` is a fraction of the thrust that is available at the same point: to get the fuel flow for a given thrust, first ask for `thrust_available` and divide.
+In cruise, `{python} f"{in_cruise['thrust'] / at_takeoff['thrust']:.0%}"` of the thrust is left, and each newton costs `{python} f"{tsfc(in_cruise) / tsfc(at_takeoff):.1f}"` times the fuel. Real engines scatter around the model by about 14% in cruise thrust and 9% in fuel consumption, so if you know the cruise thrust, scale the rating to match it. `throttle` is a fraction of the thrust available at the same point, so for a given thrust, divide it by `thrust_available` first. @sec-transport-mission flies a whole airplane with this model.
 
 Shaft engines have the same kind of function, with power in place of thrust:
 
