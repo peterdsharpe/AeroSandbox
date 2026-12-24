@@ -44,7 +44,7 @@ def _as_numpy(x: Any) -> Any:
     Convert numbers of CasADi (a `cas.DM`), such as the output of a `cas.Function`, to a float or a NumPy array.
 
     Anything else stays as it is. With CasADi 3.8, NumPy's functions convert a `cas.DM` to an array with one column, which
-    does not combine with 1D arrays. So objects should not store one.
+    does not combine with 1D arrays. So no `AeroSandboxObject` stores one.
     """
     if not isinstance(x, cas.DM):
         return x
@@ -128,6 +128,10 @@ class AeroSandboxObject(ABC):
     def __init__(self):
         """Initialize the AeroSandboxObject (abstract method)."""
         pass
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set an attribute, but store numbers of CasADi as NumPy arrays or floats."""
+        super().__setattr__(name, _as_numpy(value))
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.

@@ -32,6 +32,21 @@ class MyExplicitAnalysis(asb.ExplicitAnalysis):
         pass
 
 
+def test_objects_store_numbers_of_casadi_as_numpy():
+    """
+    With CasADi 3.8, NumPy's functions convert a `cas.DM` to an array with one column, which breaks calculations with 1D
+    arrays. So objects store it as a float or a 1D array.
+    """
+    op_point = asb.OperatingPoint(velocity=cas.DM(40), alpha=cas.DM([1, 2, 3]))
+    assert isinstance(op_point.velocity, float)
+    assert op_point.alpha.tolist() == [1, 2, 3]
+
+    airfoil = asb.Airfoil("naca2412")
+    CL = airfoil.get_aero_from_neuralfoil(alpha=op_point.alpha, Re=1e6)["CL"]
+    aero = airfoil.get_aero_from_neuralfoil(alpha=cas.DM([1, 2, 3]), Re=cas.DM(1e6))
+    assert aero["CL"].tolist() == CL.tolist()
+
+
 def test_get_options_returns_a_copy_of_geometry_options():
     """
     get_options() should never return the geometry object's stored options

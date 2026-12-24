@@ -1,5 +1,9 @@
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results, _warn_about_unexpected_arguments
+from aerosandbox.common import (
+    _as_numpy,
+    _float_results,
+    _warn_about_unexpected_arguments,
+)
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -28,8 +32,10 @@ import os
 
 
 def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
-    """Convert lists and tuples to arrays, and check that all arrays are 1-dimensional."""
-    vectors = [np.array(x) if isinstance(x, (list, tuple)) else x for x in inputs]
+    """Convert lists, tuples and numbers of CasADi to arrays, and check that all arrays are 1-dimensional."""
+    vectors = [
+        _as_numpy(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
+    ]
     for x in vectors:
         if isinstance(x, np.ndarray) and (
             np.size(x) == 0 or max(x.shape, default=1) < np.size(x)

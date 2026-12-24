@@ -358,6 +358,7 @@ With NumPy types, too:
 
 - AeroSandbox needs NeuralFoil 0.4 or newer, and Python 3.11 or newer, as before.
 - Older versions of the other packages work, too, such as NumPy 2.0, SciPy 1.15, pandas 2.2.2 and Matplotlib 3.8.4.
+- With CasADi 3.8, most analyses failed if you gave them a number in CasADi's own format (`cas.DM`), such as the output of a `cas.Function`. AeroSandbox's objects now store it as a float or a NumPy array.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

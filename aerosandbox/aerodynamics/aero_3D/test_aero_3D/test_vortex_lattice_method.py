@@ -648,9 +648,11 @@ def test_inputs_as_casadi_numbers(AnalysisClass):
     Numbers of CasADi, such as those that a CasADi function returns, must work like floats. With CasADi 3.8, NumPy's
     functions convert them to arrays with one column, which does not combine with 1D arrays.
     """
-    inputs = dict(semispan=4.0, chord=0.6, twist=1.0, velocity=40.0, alpha=3.0)
+    inputs = dict(
+        semispan=4.0, chord=0.6, twist=1.0, x_ref=0.2, velocity=40.0, alpha=3.0
+    )
 
-    def get_CL(semispan, chord, twist, velocity, alpha):
+    def get_Cm(semispan, chord, twist, x_ref, velocity, alpha):
         airfoil = asb.Airfoil("naca2412")
         tip = np.array([0.5, semispan, 0])
         wing = asb.Wing(
@@ -660,14 +662,16 @@ def test_inputs_as_casadi_numbers(AnalysisClass):
                 asb.WingXSec(tip, chord, twist, airfoil=airfoil),
             ],
         )
-        airplane = asb.Airplane(wings=[wing], s_ref=6.4, c_ref=0.8, b_ref=8)
+        airplane = asb.Airplane(
+            wings=[wing], xyz_ref=[x_ref, 0, 0], s_ref=6.4, c_ref=0.8, b_ref=8
+        )
         op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
-        return AnalysisClass(airplane, op_point).run()["CL"]
+        return AnalysisClass(airplane, op_point).run()["Cm"]
 
-    expected = get_CL(**inputs)
+    expected = get_Cm(**inputs)
     for name, value in inputs.items():
-        CL = get_CL(**{**inputs, name: cas.DM(value)})
-        assert CL == pytest.approx(expected, rel=1e-6)
+        Cm = get_Cm(**{**inputs, name: cas.DM(value)})
+        assert Cm == pytest.approx(expected, rel=1e-6)
 
 
 def test_height_above_ground_as_a_variable():
