@@ -47,7 +47,7 @@ the full problem we will pose:
 | | cruise angle of attack $\alpha$ | bounded ±few degrees |
 | | cruise lift-to-drag handle $(L/D)$ | log-transformed helper variable |
 | **Subject to** | mass buildup $\leq m_\text{TOGW}$ | weight closure |
-| | lift $\geq$ weight at mid-cruise | vertical force balance |
+| | lift $=$ weight at mid-cruise | vertical force balance |
 | | Breguet range $\geq$ mission range | fuel closure (NaN-safe form) |
 | | $(L/D) \cdot C_D \leq C_L$ | ties the handle to the aero analysis |
 | | approach speed $\leq$ 145 kn | field performance |
@@ -508,12 +508,15 @@ sized to:
 opti.subject_to(mass_TOGW / design_mass_TOGW <= 1)
 ```
 
-**Lift equals weight,** evaluated at the mid-cruise weight (half the fuel burned):
+**Lift equals weight,** evaluated at the mid-cruise weight (half the fuel burned). This one must
+be an equality. With `>=`, the optimizer would fly at more lift than it needs, because this
+wing's $L/D$ improves with $C_L$, and the range equation would then count on a cruise that
+does not happen:
 
 ```{python}
 mass_mid_cruise = design_mass_TOGW - 0.5 * m["fuel"]
 opti.subject_to(
-    aero["L"] / (g * design_mass_TOGW) >= mass_mid_cruise / design_mass_TOGW
+    aero["L"] / (g * design_mass_TOGW) == mass_mid_cruise / design_mass_TOGW
 )
 ```
 
@@ -686,8 +689,9 @@ Markdown(header + "\n".join(f"| {a} | {b} | {c} |" for a, b, c in rows))
 Read this table in two halves. The *shape* of the airplane is right: the span slams into
 the 65 m gate-limit bound exactly as Boeing's did (the follow-on 777-9 has more span,
 and folds its wingtips at the gate: the same escape our optimizer would take if we
-relaxed the bound), and the empty-mass *fraction* is close to the reference. The aspect
-ratio is higher only because the wing area is smaller, and that follows from the mass.
+relaxed the bound). The aspect ratio is higher only because the wing area is smaller, and
+that follows from the mass. The empty-mass *fraction* matches too, but partly by luck: both
+the empty mass and the fuel are too low.
 
 The *absolute* mass is `{python} f"{1 - out_jeta['TOGW'] / 1e3 / ref['MTOW']:.0%}"` too
 low. A model with an answer key deserves an autopsy, and the first question is which
@@ -735,14 +739,15 @@ for parameter, value in as_sized.items():
 Those two corrections close
 `{python} f"{(sol_i(design_mass_TOGW) - out_jeta['TOGW']) / (ref['MTOW'] * 1e3 - out_jeta['TOGW']):.0%}"`
 of the gap to the 777's `{python} f"{ref['MTOW']:.0f}"` t. (The factor is a rough guess here, since our
-cabin interior comes from TASOPT and not from Raymer.) The rest has more modest suspects:
-our cruise $L/D$ is better than the real airplane's, since the drag
-model knows only a clean airplane plus 5%, and a single criterion each sizes the engines
-(engine-out climb) and the wing (approach speed), where real ones must also meet takeoff
-field lengths and climb times. A conceptual model's absolute weights are only as good as its
+cabin interior comes from TASOPT and not from Raymer.) The largest remaining suspect is the
+cruise $L/D$, which is better than the real airplane's, since the drag model knows only a
+clean airplane plus 5%. With enough extra drag for an $L/D$ of 19, the corrected airplane comes
+out about as heavy as the 777. Also, a single criterion sizes the engines (engine-out climb),
+and the approach speed does not limit the wing at all, where real airplanes must also meet
+takeoff field lengths and climb times. A conceptual model's absolute weights are only as good as its
 calibration and its mission definition; its *trends* are what we use it for. So we keep
-the uncalibrated airplane for the rest of this chapter: calibrate before you believe a mass,
-not before you compare two designs from the same model.
+the uncalibrated airplane for the rest of this chapter. But calibrate before you believe a
+mass, or a small difference between two designs.
 
 Post-solve sanity checks — the things a design review would ask about first:
 
@@ -861,12 +866,13 @@ cruise_tsfc = (
 ```
 
 The airplane that we sized for 7,500 nautical miles falls
-`{python} f"{mission_shortfall:.0%}"` short of them. The climb takes extra
-fuel. The reserves come to `{python} f"{reserve_share:.0%}"` of the tank instead of 5%. And at a
-fixed altitude, the lift coefficient falls as the fuel burns off, so $L/D$ is at its best
-only in the middle of the cruise. The engine is not to blame: the model burns
-`{python} f"{cruise_tsfc:.2f}"` lb/(lbf hr) in cruise, close to the
-`{python} f"{ref_engine['TSFC_lb_lb_hr']:.2f}"` that we assumed. But it shows how small our
+`{python} f"{mission_shortfall:.0%}"` short of them. Four causes of similar size add up. The engine model burns
+`{python} f"{cruise_tsfc:.2f}"` lb/(lbf hr) at the start of the cruise, and slightly more
+later, when it is throttled back. That is not far from the
+`{python} f"{ref_engine['TSFC_lb_lb_hr']:.2f}"` that we assumed, but over such a distance, a few
+percent count. The reserves come to `{python} f"{reserve_share:.0%}"` of the tank instead of
+5%. At a fixed altitude, the lift coefficient falls as the fuel burns off, and $L/D$ falls with
+it toward the end of the cruise. And the climb takes extra fuel. The mission also shows how small our
 engines are: with full tanks, the start of the cruise takes
 `{python} f"{cruise_throttle:.0%}"` of the thrust that they have up there.
 
@@ -962,7 +968,7 @@ Markdown(header + "\n".join(f"| {a} | {b} | {c} |" for a, b, c in rows))
 
 ```{python}
 #| echo: false
-#| fig-cap: "Component mass budgets for the two fuels. Hydrogen cuts the fuel line item by roughly two-thirds; the repayment shows up in the fuel containment & system group, which grows several-fold, and in a fuselage whose weight savings from the lighter airplane are partly eaten by the tank stretch."
+#| fig-cap: "Component mass budgets for the two fuels. Hydrogen cuts the fuel line item by roughly two-thirds; the repayment shows up in the fuel containment & system group, which grows more than tenfold, and in a fuselage whose weight savings from the lighter airplane are partly eaten by the tank stretch."
 import _common
 import matplotlib.pyplot as plt
 
@@ -999,17 +1005,14 @@ plt.show()
 d_togw = (1 - out_lh2["TOGW"] / out_jeta["TOGW"]) * 100
 d_energy = (out_lh2["fuel_energy"] / out_jeta["fuel_energy"] - 1) * 100
 d_fuse = out_lh2["fuse_length"] - out_jeta["fuse_length"]
-energy_verdict = (
-    f"carries {abs(d_energy):.0f}% {'less' if d_energy < 0 else 'more'} onboard energy"
-)
 ```
 
 The verdict at this design range: the hydrogen airplane takes off
-`{python} f"{d_togw:.0f}"`% lighter — kerosene's fuel mass simply dwarfs hydrogen's —
-and `{python} energy_verdict`. The catch is visible in the geometry: the fuselage
+`{python} f"{d_togw:.0f}"`% lighter, since kerosene's fuel mass simply dwarfs hydrogen's. But it carries
+`{python} f"{1 + d_energy / 100:.2f}"` times the energy, so it saves next to none. The catch is visible in the geometry: the fuselage
 stretches by `{python} f"{d_fuse:.0f}"` m to swallow the cryogenic tanks, and the
-tankage-plus-fuel-system group grows several-fold, clawing back part of the energy
-win as drag and structure. (Whether the trade is *good* also depends on how the
+tankage-plus-fuel-system group grows more than tenfold. That drag and weight use up what
+the light fuel saves. (Whether the trade is *good* also depends on how the
 hydrogen is made — a question outside this model's boundary.)
 
 ## Tradeoff sweeps {#sec-transport-sweeps}
@@ -1040,7 +1043,7 @@ for fuel_name in fuels:
 
 ```{python}
 #| echo: false
-#| fig-cap: "Design range sweeps. Top: gross weight grows super-linearly for kerosene as fuel-to-carry-fuel compounds, while hydrogen's small fuel mass keeps TOGW nearly linear. Bottom: at short range hydrogen pays an energy premium for its tankage and fuselage stretch; at long range the weight compounding reverses the verdict."
+#| fig-cap: "Design range sweeps. Top: gross weight grows super-linearly for kerosene as fuel-to-carry-fuel compounds, while hydrogen's small fuel mass keeps TOGW nearly linear. Bottom: at short range hydrogen pays an energy premium for its tankage and fuselage stretch; at long range the weight compounding and the span limit reverse the verdict."
 import _common
 import matplotlib.pyplot as plt
 
@@ -1068,13 +1071,12 @@ plt.tight_layout()
 plt.show()
 ```
 
-The physics behind the crossing trends: kerosene fuel mass compounds — fuel burned
-late in cruise must itself be carried for hours first, so TOGW grows
-super-linearly with design range. Hydrogen's fuel mass is small enough that this
-compounding barely bites; its penalty is instead a fixed-rate tax of tank mass and
-fuselage stretch per unit fuel volume. A compounding cost versus a linear one:
-hydrogen's case strengthens as the design range grows, which is exactly Brewer's
-classic 1970s result recovered by a model you can read in one sitting.
+Two things drive these trends. Kerosene's fuel mass compounds: fuel burned late in cruise
+must itself be carried for hours first. And the heavier kerosene airplane reaches the 65 m
+gate limit first. From there on, its wing cannot grow in span, and its $L/D$ improves less.
+Hydrogen's penalty is instead tank mass and fuselage length per unit of fuel volume. So its
+case strengthens as the design range grows, but slowly: without the span limit, hydrogen's
+energy would only just catch up with kerosene's at the longest ranges here.
 
 ## What we simplified {#sec-transport-limitations}
 
@@ -1095,7 +1097,9 @@ roughly in order of how much each would matter for a real study:
   at the top of the climb: a constraint on `turbofan_performance()` at that point
   belongs in the next version.
 - **Uncalibrated weights.** The empty mass is the plain sum of the regressions, which
-  is too light for real airliners (@sec-transport-results).
+  is too light for real airliners (@sec-transport-results). This matters for the choice of
+  fuel too: with the factor of 1.25, the kerosene airplane meets the span limit at a shorter
+  range, and at 7,500 nmi, hydrogen saves almost a tenth of the energy.
 - **Fuselage fuel tanks for both fuels.** Physically right for LH2, conservative for
   Jet A (real kerosene transports use integral wing tanks).
 
