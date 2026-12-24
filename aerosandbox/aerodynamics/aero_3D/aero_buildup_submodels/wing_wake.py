@@ -13,6 +13,20 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
+def interpolation_matrix(x, nodes):
+    """
+    Return the matrix M with which `M @ values` interpolates linearly between the values at the nodes, which are in
+    ascending order. Beyond the first and the last node, the value is that of the nearest node.
+    """
+    distances = np.add(tall(x), -wide(nodes[:-1]))
+    widths = wide(nodes[1:] - nodes[:-1]) + 1e-100
+    fractions = np.clip(np.multiply(distances, 1 / widths), 0, 1)
+    edge = np.ones((np.length(x), 1))
+    return np.concatenate([edge, fractions], axis=1) - np.concatenate(
+        [fractions, 0 * edge], axis=1
+    )
+
+
 class WingWake:
     """
     The vortex wake of a wing, to find how this wing influences the other wings of an airplane.
@@ -25,8 +39,8 @@ class WingWake:
 
     AeroBuildup computes only one lift for each section, so the wake needs an assumption about the distribution of lift
     over the span. As in Schrenk's method, this is the mean of the distribution over the sections and an ellipse, with
-    the same total lift. Any difference between the left and the right side of a symmetric wing (e.g., when it rolls) is
-    left out: with one lift for each section, its position is too uncertain to improve the agreement with AVL.
+    the same total lift. Any difference between the left and the right half of a wing (e.g., when it rolls) is left out:
+    with one lift for each section, its position is too uncertain to improve the agreement with AVL.
 
     Reference: Schrenk, O. "A Simple Approximation Method for Obtaining the Spanwise Lift Distribution". NACA TM 948.
     1940.
@@ -38,7 +52,9 @@ class WingWake:
             i for i in range(len(wing.xsecs) - 1) if wing._section_has_span(i)
         ]
         n_sections = len(section_ids)
-        n = int(np.ceil(8 / n_sections))  # Vortices per section and side
+        has_two_halves = wing._has_two_halves()  # From tip to tip, with symmetric=False
+        # Vortices per section and side
+        n = int(np.ceil((8 if has_two_halves is False else 16) / n_sections))
         fractions = np.linspace(0, 1, n + 1)
 
         quarter_chords = [
@@ -100,6 +116,11 @@ class WingWake:
         sections_mean = np.kron(
             np.eye(n_sections), np.ones((len(sides) * n, len(sides))) / len(sides)
         )
+        if has_two_halves is not False:
+            mirrored = interpolation_matrix(-position, position) @ sections
+            sections_mean = np.where(
+                has_two_halves, (sections + mirrored) / 2, sections
+            )
         # The mean over the vortices of each section
         self.averaging = sections.T / n
 

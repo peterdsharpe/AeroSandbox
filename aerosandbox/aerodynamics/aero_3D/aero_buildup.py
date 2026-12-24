@@ -262,6 +262,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         sectional_loads: list[tuple[list, list]]
         # The force of each strip [N], and its point of application relative to `xyz_ref` [m], in geometry axes. A wing
         # has two strips per section, inner and outer, each on the right side and then on the left side if it is symmetric.
+        # If it is given from tip to tip without a cross-section in the middle, its middle section counts as two.
         sectional_circulations: list = field(default_factory=list)
         # For wings, the bound circulation of each strip [m^2/s], in the same order
         sectional_alphas_zero_lift: list = field(default_factory=list)
@@ -897,6 +898,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """Multiply the values of all strips at each operating point with a matrix."""
             return np.reshape(table(values) @ matrix.T, -1, order="F")
 
+        def on_other_side(values):
+            """Go from the values of all cases to those at the mirrored strips."""
+            if strips.other_side is None:
+                return values[mirrored_cases]
+            return influence(strips.other_side, values)
+
         ##### Find the airfoil analyses that are needed. In symmetric flow, both sides of the airplane are the same.
         is_symmetric_point = np.ones(n_points, dtype=bool) & strips.is_symmetric
         for x in (op_point.beta, op_point.p, op_point.r):
@@ -992,7 +999,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # AR_3D_factor. Despite this being a tuned heuristic, it is surprisingly accurate! (<20% lift coefficient error
         # against wind tunnel experiment, even at as low as AR = 0.5.)
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
-        # The loads that are equal on both sides of a symmetric wing, and those that are opposite, shed different wakes.
+        # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
         AR_3D_factor, AR_3D_factor_opposite = [
             aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
@@ -1038,15 +1045,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             alpha_lift = np.degrees(np.sind(2 * (alpha - alpha_zero_lift)) / 2)
 
             downwash_equal = (
-                downwash_per_alpha_lift * (alpha_lift + alpha_lift[mirrored_cases]) / 2
+                downwash_per_alpha_lift * (alpha_lift + on_other_side(alpha_lift)) / 2
             )
             # The circulation is proportional to the normal component of the velocity. Sweep in sideslip does not change
             # that, but only the lift for a given circulation, so the sideslip factor is left out here.
             circulation = speed * (alpha_lift - downwash_equal)
             downwash_opposite = (
                 downwash_per_alpha_lift_opposite
-                * (circulation - circulation[mirrored_cases])
-                / (speed + speed[mirrored_cases])
+                * (circulation - on_other_side(circulation))
+                / (speed + on_other_side(speed))
             )
             alpha = alpha - downwash_equal - downwash_opposite
 

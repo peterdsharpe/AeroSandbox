@@ -1497,30 +1497,262 @@ if __name__ == "__main__":
     # pytest.main()
 
 
-def test_wing_given_from_tip_to_tip():
+def make_wing_both_ways(right_half, deflections, has_root=True):
     """
-    A swept wing given from tip to tip (`symmetric=False`) must give the same results as one half with `symmetric=True`.
-    It used to be analyzed as an unswept one, with 17% more lift.
+    Make a wing as one half with `symmetric=True`, and from tip to tip.
+
+    `right_half` has the leading edge, chord, twist and airfoil of each cross-section, and `deflections` those of the
+    control surfaces of each section, on the right and on the left side. These are equal or opposite.
     """
-    airfoil = asb.Airfoil("naca2412")
-    root = asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil)
-    left, right = [
-        asb.WingXSec(xyz_le=[2.8, y, 0], chord=0.4, airfoil=airfoil) for y in (-4, 4)
+    deflections = [*deflections, (0, 0)]
+
+    def make_xsec(i, side, section, symmetric):
+        (x, y, z), chord, twist, airfoil = right_half[i]
+        right, left = deflections[section]
+        return asb.WingXSec(
+            xyz_le=[x, side * y, z],
+            chord=chord,
+            twist=twist,
+            airfoil=asb.Airfoil(airfoil),
+            control_surfaces=[
+                asb.ControlSurface(
+                    deflection=right if side == 1 else left, symmetric=symmetric
+                )
+            ],
+        )
+
+    n = len(right_half)
+    half = [
+        make_xsec(i, side=1, section=i, symmetric=right == left)
+        for i, (right, left) in enumerate(deflections)
     ]
+    # A control surface belongs to the section after its cross-section, which is the next one inwards on the left side
+    full = [make_xsec(i, -1, section=i - 1, symmetric=True) for i in range(1, n)][::-1]
+    full += [make_xsec(i, 1, section=i, symmetric=True) for i in range(n)]
+    if not has_root:
+        del full[n - 1]
+    return asb.Wing(symmetric=True, xsecs=half), asb.Wing(xsecs=full)
+
+
+@pytest.mark.parametrize("has_tail", [False, True])
+@pytest.mark.parametrize(
+    "right_half, deflections, has_root",
+    [
+        (
+            [([0, 0, 0], 1, 0, "naca2412"), ([2.8, 4, 0], 0.4, 0, "naca2412")],
+            [(5, -5)],
+            True,
+        ),
+        (
+            [([0, 0, 0], 1, 0, "naca2412"), ([1, 4, 1.4], 0.6, -2, "naca0012")],
+            [(3, 3)],
+            True,
+        ),
+        (
+            [
+                ([0, 0, 0], 1, 0, "naca2412"),
+                ([1, 4, 0], 0.6, 1, "sd7037"),
+                ([1.2, 4, 1], 0.4, 0, "naca0012"),
+            ],
+            [(4, 4), (6, -6)],
+            True,
+        ),
+        (  # A C-wing with a straight middle section that is not split at the root
+            [
+                ([0, 0, 0], 1, 1, "naca2412"),
+                ([0, 1, 0], 1, 1, "naca2412"),
+                ([1, 4, 0.3], 0.6, 0, "naca2412"),
+                ([1.2, 4, 1], 0.4, 0, "naca0012"),
+                ([1.4, 3, 1], 0.3, 0, "naca0012"),
+            ],
+            [(2, 2), (5, -5), (0, 0), (0, 0)],
+            False,
+        ),
+        (  # A single section from tip to tip
+            [([0, 0, 0], 1, 1, "naca2412"), ([0, 4, 0], 1, 1, "naca2412")],
+            [(0, 0)],
+            False,
+        ),
+    ],
+    ids=["swept", "dihedral", "winglets", "C-wing", "one section"],
+)
+def test_wing_given_from_tip_to_tip(right_half, deflections, has_root, has_tail):
+    """
+    A wing given from tip to tip (`symmetric=False`) must give the same results as one half with `symmetric=True`. It used
+    to be analyzed as an unswept one, and then as one that is flattened out, with 10% too little drag with winglets, and
+    30% too much roll damping and side force.
+    """
+    others, fuselages = [], []
+    if has_tail:
+        airfoil = asb.Airfoil("naca0012")
+        others = [
+            asb.Wing(
+                symmetric=symmetric,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[6, 0, 0.3], chord=0.6, airfoil=airfoil),
+                    asb.WingXSec(xyz_le=tip, chord=0.4, airfoil=airfoil),
+                ],
+            )
+            for symmetric, tip in [(True, [6.2, 1.5, 0.3]), (False, [6.4, 0, 1.6])]
+        ]
+        fuselages = [
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius)
+                    for x, radius in [(-2, 0.05), (-1, 0.4), (3, 0.4), (7, 0.1)]
+                ]
+            )
+        ]
+
     half, full = [
         asb.AeroBuildup(
             asb.Airplane(
-                wings=[asb.Wing(symmetric=symmetric, xsecs=xsecs)],
+                wings=[wing, *others],
+                fuselages=fuselages,
                 s_ref=5.6,
                 c_ref=0.75,
                 b_ref=8,
             ),
-            asb.OperatingPoint(velocity=50, alpha=4),
-        ).run()
-        for symmetric, xsecs in [(True, [root, right]), (False, [left, root, right])]
+            asb.OperatingPoint(
+                velocity=50,
+                alpha=np.array([4, 4, 3, 14]),
+                beta=np.array([0, 5, -4, 0]),
+                p=np.array([0, 0, 0.5, 0]),
+                q=np.array([0, 0, 0.3, 0]),
+                r=np.array([0, 0, 0.2, 0]),
+            ),
+        ).run_with_stability_derivatives()
+        for wing in make_wing_both_ways(right_half, deflections, has_root)
     ]
-    for key in ("CL", "CD", "Cm"):
-        assert full[key] == pytest.approx(half[key], rel=1e-6)
+    coefficients = ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+    for key in coefficients:
+        assert full[key] == pytest.approx(half[key], rel=1e-9, abs=1e-12)
+    for key in [k + v for k in coefficients for v in "abpqr"]:
+        assert full[key] == pytest.approx(half[key], rel=1e-6, abs=1e-7)
+
+
+@pytest.mark.parametrize("has_root", [True, False])
+def test_wing_given_from_tip_to_tip_in_optimization(has_root):
+    """
+    With variables in the geometry, nobody can tell that both halves are mirror images. The results and their gradients
+    must be the same anyway.
+    """
+    y, z, x = [cas.MX.sym(name) for name in "yzx"]
+    variables = cas.vertcat(y, z, x)
+    x0 = np.array([4, 0.8, 0.7])
+
+    def make_function(wing):
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=[wing], s_ref=5, c_ref=1, b_ref=8),
+            asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2, r=0.1),
+        ).run()
+        outputs = cas.vertcat(*[aero[k] for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
+        hessian, _ = cas.hessian(aero["CD"], variables)
+        return cas.Function(
+            "f", [y, z, x], [outputs, cas.jacobian(outputs, variables), hessian]
+        )
+
+    half, full = [
+        make_function(wing)
+        for wing in make_wing_both_ways(
+            [
+                ([0, 0, 0], 1, 0, "naca2412"),
+                ([0, 0.3 * y, 0], 1, 0, "naca2412"),
+                ([x, y, z], 0.5, 0, "naca2412"),
+            ],
+            deflections=[(0, 0), (3, -3)],
+            has_root=has_root,
+        )
+    ]
+    for a, b in zip(full(*x0), half(*x0)):
+        assert np.array(a) == pytest.approx(np.array(b), rel=1e-7, abs=1e-10)
+
+    for i, step in enumerate(1e-5 * np.eye(3)):
+        difference = np.array(full(*(x0 + step))[0] - full(*(x0 - step))[0]) / 2e-5
+        assert np.array(full(*x0)[1][:, i]) == pytest.approx(
+            difference, rel=1e-3, abs=1e-6
+        )
+
+
+@pytest.mark.parametrize("ends", [(-4, 3), (0.5, 4)], ids=["two halves", "one side"])
+def test_wing_with_variables_on_both_or_one_side(ends):
+    """
+    If the y coordinates of both tips are variables, the wing can be on both sides of the airplane or on one. The results
+    follow the values. (On one side, the wake of a wing has twice as many vortices then as without variables.)
+    """
+    opti = asb.Opti()
+
+    def analyze(y_first, y_last):
+        airfoil = asb.Airfoil("naca2412")
+        return asb.AeroBuildup(
+            asb.Airplane(
+                wings=[
+                    asb.Wing(
+                        xsecs=[
+                            asb.WingXSec(xyz_le=xyz_le, chord=1, airfoil=airfoil)
+                            for xyz_le in ([0, y_first, 0], [0.5, y_last, 0.4])
+                        ]
+                    ),
+                    asb.Wing(
+                        symmetric=True,
+                        xsecs=[
+                            asb.WingXSec(xyz_le=[6, y, 0.3], chord=0.6, airfoil=airfoil)
+                            for y in (0, 1)
+                        ],
+                    ),
+                ],
+                s_ref=8,
+                c_ref=1,
+                b_ref=8,
+            ),
+            asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2),
+        ).run()
+
+    symbolic = analyze(*[opti.variable(init_guess=end) for end in ends])
+    numeric = analyze(*ends)
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        value = opti.debug.value(symbolic[key], opti.initial())
+        assert value == pytest.approx(numeric[key], rel=0.02, abs=2e-4)
+
+
+@pytest.mark.parametrize(
+    "points, chords, CD_induced, Cl",
+    [
+        ([(-2.31, -4, 0), (2.31, 4, 0)], [0.8, 0.8], 0.0031, -0.0370),
+        ([(0, -5, 0), (0, 0, 0), (0, 3, 0)], [1, 1, 1], 0.0032, -0.0232),
+        ([(0, -4, 0), (0, 0, 0), (0, 3.6, 1.7)], [1, 1, 1], 0.0042, -0.0386),
+        ([(0, -4, 0), (0, 4, 0), (0.3, 4.1, 1.2)], [1, 1, 0.7], 0.0046, -0.0562),
+        ([(0, -4, -1.5), (0, 4, 1.5)], [1, 1], 0.0049, -0.0522),
+    ],
+    ids=["oblique", "longer left", "dihedral right", "winglet right", "banked"],
+)
+def test_roll_damping_of_wings_whose_halves_differ(points, chords, CD_induced, Cl):
+    """
+    The rolling moment and the induced drag of wings that roll, from AVL 3.40 (with `cl_alpha_factor=1`, from the
+    Trefftz plane). AeroBuildup gives up to 21% more, as for symmetric wings. It gave up to 100% more moment, and only 34%
+    to 62% of the induced drag, when it did not tell the equal and the opposite loads of the two halves apart.
+    """
+    airfoil = asb.Airfoil("naca0012")
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+                    for xyz_le, chord in zip(points, chords)
+                ]
+            )
+        ],
+        xyz_ref=[0.25, 0, 0],
+        s_ref=8,
+        c_ref=1,
+        b_ref=8,
+    )
+    op_point = asb.OperatingPoint(velocity=50, alpha=3, p=1)
+    aero = asb.AeroBuildup(airplane, op_point).run()
+    assert aero["Cl"] == pytest.approx(1.1 * Cl, rel=0.12)
+    assert aero["D_induced"] / op_point.dynamic_pressure() / 8 == pytest.approx(
+        CD_induced, rel=0.1
+    )
 
 
 @pytest.mark.parametrize(
