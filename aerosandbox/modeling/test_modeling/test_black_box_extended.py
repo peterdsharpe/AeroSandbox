@@ -173,6 +173,27 @@ def test_black_box_step_does_not_depend_on_scale(scale, with_jacobian):
     assert np.max(np.abs(np.array(points) - 20)) < 0.2
 
 
+@pytest.mark.parametrize("log_transform", [False, True])
+def test_black_box_of_a_small_variable(log_transform):
+    """
+    Finite differences must not leave the domain of a function of a small variable, such as the
+    thickness of a skin. The optimum is at 0.1 mm.
+    """
+
+    def function(thickness):
+        assert thickness > 0
+        return thickness / 1e-4 + 2 * (1e-4 / thickness) ** 0.5
+
+    opti = asb.Opti()
+    thickness = opti.variable(
+        init_guess=2e-4,
+        lower_bound=None if log_transform else 5e-6,
+        log_transform=log_transform,
+    )
+    opti.minimize(black_box(function)(thickness))
+    assert opti.solve(verbose=False)(thickness) == pytest.approx(1e-4, rel=1e-3)
+
+
 def test_black_box_without_reference_to_wrapper():
     """
     The wrapped function used to be deleted while the optimization problem still needed it, with

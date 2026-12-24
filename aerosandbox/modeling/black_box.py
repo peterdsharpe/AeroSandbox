@@ -56,8 +56,10 @@ def black_box(
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
         if not specified, CasADi's default is used. This is an absolute step, so the function
-        is also evaluated slightly outside of the bounds of its inputs: by up to about 1 step for
-        first derivatives, and up to about 100 steps for second derivatives.
+        is also evaluated slightly outside of the bounds of its inputs. For second derivatives, it
+        is evaluated many steps away: up to about 15 steps for a step of 1e-3 and a variable of
+        order 1, 100 for 1e-6, and 1,000 for 1e-9, and twice as far with "smoothing". For a variable
+        with a `scale` below 1, these distances are multiplied by the `scale`.
     fd_step_iter : bool | None, optional
         Whether the finite-differencing step size should be iteratively refined. Maps to the
         CasADi `fd_options["h_iter"]` option; if not specified, CasADi's default is used.
@@ -234,8 +236,8 @@ def black_box(
         A function with finite-difference derivatives, but with steps that do not grow with the seeds.
 
         For a directional derivative, CasADi moves the inputs by `fd_step * seeds`. The seeds are, for
-        example, the `scale` of a variable. So, this divides them by the largest one, and multiplies
-        the derivative by it.
+        example, the `scale` of a variable. So, if the largest one is more than 1, this divides them by
+        it, and multiplies the derivative by it. Smaller seeds stay: small variables need small steps.
         """
 
         def __init__(self, name, f: cas.Function):
@@ -276,7 +278,7 @@ def black_box(
             ]
             n = self.f.n_in() + self.f.n_out()  # After these come the seeds
             size = cas.norm_inf(cas.vertcat(*[cas.densify(x) for x in args[n:]]))
-            size = cas.if_else(size == 0, 1, size)
+            size = cas.fmax(size, 1)
             derivatives = forward.call(args[:n] + [x / size for x in args[n:]])
             return cas.Function(
                 name, args, [x * size for x in derivatives], inames, onames, opts
