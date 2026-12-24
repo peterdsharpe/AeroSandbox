@@ -1461,8 +1461,9 @@ class Opti(cas.Opti):
             The distinct local optima, with the best one first. Solves that fail are left out;
             if all of them fail, this raises a RuntimeError. Two solutions count as the same
             optimum if all variables agree within 0.1% of their `scale` or of their value (or for
-            log-transformed variables, within 0.1% of their initial guess, or 0.001 or 0.1% of
-            their logarithm).
+            log-transformed variables, within 0.001 or 0.1% of their logarithm). If the objectives
+            also agree within 0.1%, log-transformed variables only need to agree within 0.1% of
+            their initial guess, since at an optimum at zero, the logarithm can stop anywhere.
 
             Afterwards, the initial guesses are as they were before. The solutions are not
             saved to the cache file.
@@ -1541,13 +1542,22 @@ class Opti(cas.Opti):
         optima = []  # Elements are [solution, value of x, number of starts that lead here, ratios]
         for sol in sols:
             x_value = np.atleast_1d(sol._sol.value(x)) / sizes
-            # Log-transformed variables, relative to their initial guesses. (Where the optimum is at zero, the logarithm
-            # can stop anywhere.)
+            # Log-transformed variables, relative to their initial guesses
             ratios = np.exp(np.where(is_log, x_value - initial_x / sizes, 0))
             for optimum in optima:
+                is_as_good = np.isclose(
+                    sol._objective,
+                    optimum[0]._objective,
+                    rtol=1e-3,
+                    atol=1e-7,  # About what IPOPT's tolerance leaves
+                )
                 if np.all(
                     np.isclose(x_value, optimum[1], rtol=1e-3, atol=1e-3)
-                    | (is_log & np.isclose(ratios, optimum[3], rtol=0, atol=1e-3))
+                    | (
+                        is_as_good
+                        & is_log
+                        & np.isclose(ratios, optimum[3], rtol=0, atol=1e-3)
+                    )
                 ):
                     optimum[2] += 1
                     break
