@@ -377,6 +377,53 @@ def test_place_in_space_does_not_matter():
     assert results[2] == pytest.approx(results[0], rel=1e-6)
 
 
+def test_fin():
+    """A swept wing at an angle of attack and the same wing as a fin in sideslip behave the same."""
+
+    def analyze(op_point, make_point):
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=make_point(0.2 * s, s),
+                    chord=1 - 0.05 * s,
+                    airfoil=symmetric_airfoil,
+                )
+                for s in (0, 2.5, 5)
+            ]
+        )
+        engine = make_point(0.3, 2)
+        analysis = asb.AeroelasticAnalysis(
+            airplane=asb.Airplane(wings=[wing], s_ref=5, c_ref=1, b_ref=5),
+            op_point=op_point,
+            EI=2e4,
+            GJ=2e4,
+            EI_chordwise=1e6,
+            axis_x_over_c=0.4,
+            mass_per_length=4,
+            mass_x_over_c=0.5,
+            point_masses=[
+                asb.MassProperties(
+                    mass=5, x_cg=engine[0], y_cg=engine[1], z_cg=engine[2]
+                )
+            ],
+            g=0,
+            chordwise_resolution=1,
+        )
+        aero = analysis.run()
+        return [
+            aero["twist"][-1],
+            aero["bending_moment"][0],
+            aero["chordwise_bending_moment"][0],
+            aero["torque"][0],
+            aero["shear"][0],
+            analysis.get_flutter_speed(),
+        ]
+
+    flat = analyze(asb.OperatingPoint(velocity=30, alpha=4), lambda x, s: [x, s, 0])
+    fin = analyze(asb.OperatingPoint(velocity=30, beta=4), lambda x, s: [x, 0, s])
+    assert fin == pytest.approx(flat, rel=1e-6)
+
+
 def test_in_optimization():
     """
     With `opti`, the equations join a larger problem: here, the angle of attack for a given lift, with
