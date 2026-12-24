@@ -261,7 +261,11 @@ def make_cylinder(direction, radius=0.2, length=3, start=(2, 0, 1)):
 
 
 @pytest.mark.parametrize(
-    "direction", [[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [1, 0, 1], [1, -2, 0]]
+    "direction",
+    [
+        *[[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [1, 0, 1], [1, -2, 0]],
+        *[[0, 1, 1], [0, 0.05, 1], [1, -2, 0.5]],
+    ],
 )
 def test_length_and_projections_of_a_cylinder_in_any_direction(direction):
     """
@@ -279,6 +283,25 @@ def test_length_and_projections_of_a_cylinder_in_any_direction(direction):
             2 * 0.2 * 3 * in_plane + np.pi * 0.2**2 * abs(normal), rel=1e-9
         )
         assert fuselage.x_centroid_projected(type) == pytest.approx(2 + 1.5 * x)
+
+
+@pytest.mark.parametrize("direction", [[0, 1, 1], [0.2, 0.3, 1], [1, 1, 1]])
+def test_projections_of_an_elliptic_cylinder(direction):
+    """Against the convex hull of the projected points of its surface."""
+    from scipy.spatial import ConvexHull
+
+    fuselage = make_cylinder(direction)
+    for xsec in fuselage.xsecs:
+        xsec.width, xsec.height = 0.4, 0.6
+    points = np.concatenate(
+        [
+            np.stack(xsec.get_3D_coordinates(np.linspace(0, 2 * np.pi, 361)), axis=1)
+            for xsec in fuselage.xsecs
+        ]
+    )
+    for type, axes in [("XY", [0, 1]), ("XZ", [0, 2])]:
+        hull = ConvexHull(points[:, axes])
+        assert fuselage.area_projected(type) == pytest.approx(hull.volume, rel=1e-3)
 
 
 def test_projected_area_of_a_cone():

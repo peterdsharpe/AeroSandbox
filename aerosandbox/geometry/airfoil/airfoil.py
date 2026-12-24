@@ -1214,7 +1214,8 @@ class Airfoil(Polygon):
 
         The new points are on a cubic spline through the old ones. If this spline is far from the
         straight lines between the old points (by more than 1% of the length of the surface), the
-        airfoil is a polygon, such as a flat plate, and the new points are on these lines.
+        airfoil is a polygon, such as a flat plate, and the new points are on these lines. This is also
+        so for smooth airfoils with very few points (up to about 7 on each side), as they look the same.
 
         Parameters
         ----------

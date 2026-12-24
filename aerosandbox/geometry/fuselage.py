@@ -262,8 +262,8 @@ class Fuselage(AeroSandboxObject):
         Compute the area projected onto a principal plane, and its first moment about x = 0.
 
         The area is that of the side plus that of the end that faces the plane. This is exact for
-        straight cylinders (for "XZ", if they are parallel to one of the principal planes). For
-        other shapes, the end is the largest projection of any cross-section.
+        straight cylinders of elliptical cross-section, in any direction. For other shapes, the end is
+        the largest projection of any cross-section.
 
         Parameters
         ----------
@@ -276,23 +276,26 @@ class Fuselage(AeroSandboxObject):
             A tuple of (area, x_moment).
         """
         if type == "XY":
-            j, normal, size = 1, 2, "width"  # `j` is the axis across the fuselage
+            normal = 2
         elif type == "XZ":
-            j, normal, size = 2, 1, "height"
+            normal = 1
         else:
             raise ValueError("Bad value of `type`!")
 
         frames = [xsec.compute_frame() for xsec in self.xsecs]
+
+        def triangle_area(xsec, frame, step):
+            """Half of the parallelogram of a step along the fuselage and the visible width there."""
+            width = xsec.width * np.cross(step, frame[1])[normal]
+            height = xsec.height * np.cross(step, frame[2])[normal]
+            return (width**2 + height**2 + 1e-100) ** 0.5 / 2
 
         side_area = 0
         side_x_moment = 0
         for i in range(len(self.xsecs) - 1):
             step = self.xsecs[i + 1].xyz_c - self.xsecs[i].xyz_c
             triangle_a, triangle_b = [
-                getattr(self.xsecs[k], size)
-                * (step[0] * frames[k][j][j] - step[j] * frames[k][j][0])
-                / 2
-                for k in (i, i + 1)
+                triangle_area(self.xsecs[k], frames[k], step) for k in (i, i + 1)
             ]
             area = triangle_a + triangle_b
             side_area += area
@@ -300,8 +303,6 @@ class Fuselage(AeroSandboxObject):
                 self.xsecs[i].xyz_c[0] * area
                 + step[0] * (triangle_a + 2 * triangle_b) / 3
             )
-        # The area is negative if the cross-sections go from back to front.
-        sign = np.where(side_area < 0, -1, 1)
 
         ends = [
             np.fabs(xsec.xsec_area() * frame[0][normal])
@@ -314,7 +315,7 @@ class Fuselage(AeroSandboxObject):
             sum(ends) + 1e-100
         )
 
-        return sign * side_area + end_area, sign * side_x_moment + end_area * end_x
+        return side_area + end_area, side_x_moment + end_area * end_x
 
     def area_base(self) -> float:
         """

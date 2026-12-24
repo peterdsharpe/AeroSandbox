@@ -1285,7 +1285,7 @@ def _build_XFLR5_body(
             half_area = abs(np.sum(y * np.roll(z, -1) - z * np.roll(y, -1))) / 2
             fraction = np.clip(2 * half_area / (width * height), 0.5, 0.99)
             shape = brentq(
-                lambda s: (
+                lambda s, fraction=fraction: (
                     FuselageXSec(width=1, height=1, shape=s).xsec_area() - fraction
                 ),
                 0.5,

@@ -1524,10 +1524,12 @@ class Wing(AeroSandboxObject):
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
-        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
+        for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
+            has_span = self._section_has_span(i)
+
             for s in span_fractions_along_section:
                 if s == 0:
-                    new_xsecs.append(xsec_a)
+                    new_xsecs.append(copy.copy(xsec_a))
                     continue
 
                 a_weight = 1 - s
@@ -1548,9 +1550,13 @@ class Wing(AeroSandboxObject):
                     for function in (np.cosd, np.sind)
                 ]
 
+                xyz_le = xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight
+                if not has_span:  # Keep the same expressions, so that it still has none
+                    xyz_le = np.array([xyz_le[0], xsec_a.xyz_le[1], xsec_a.xyz_le[2]])
+
                 new_xsecs.append(
                     WingXSec(
-                        xyz_le=xsec_a.xyz_le * a_weight + xsec_b.xyz_le * b_weight,
+                        xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist=np.arctan2d(chord_z, chord_x),
                         airfoil=blended_airfoil,
@@ -1559,7 +1565,7 @@ class Wing(AeroSandboxObject):
                     )
                 )
 
-        new_xsecs.append(self.xsecs[-1])
+        new_xsecs.append(copy.copy(self.xsecs[-1]))
 
         return Wing(
             name=self.name,
@@ -1672,8 +1678,8 @@ class Wing(AeroSandboxObject):
         Return whether a section has a span, i.e., whether its two xsecs differ in y or z.
 
         A section without one is a step in the wing (e.g., in chord). It has no area, so analyses
-        skip it. For symbolic geometry, a section has no span if it has none for arbitrary values of
-        the variables, e.g., if both xsecs are at the same expression for the semispan.
+        skip it. For symbolic geometry, a section has no span only if y and z are the same
+        expressions in both xsecs. If they can differ for some values of the variables, it has one.
 
         Parameters
         ----------
@@ -1685,18 +1691,28 @@ class Wing(AeroSandboxObject):
         bool
             Whether the section has a span.
         """
-        vector = self.xsecs[index + 1].xyz_le - self.xsecs[index].xyz_le
-        span_squared = vector[1] ** 2 + vector[2] ** 2
-        if is_casadi_type(span_squared):
-            symbols = cas.symvar(span_squared)
-            values = [  # Arbitrary, and different for each symbol
-                cas.DM(1.1 + 0.123 * k + 0.0345 * np.arange(symbol.numel())).reshape(
-                    symbol.shape
-                )
-                for k, symbol in enumerate(symbols)
-            ]
-            span_squared = float(cas.Function("f", symbols, [span_squared])(*values))
-        return not span_squared <= 1e-16  # In this form, NaN counts as a span
+        yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
+        span_squared = np.sum((yz_b - yz_a) ** 2)
+        if not isinstance(span_squared, (cas.MX, cas.SX)):
+            return bool(span_squared > 1e-16)
+
+        ### Expand both to scalar expressions, since those can be compared
+        symbols = cas.symvar(cas.vertcat(yz_a, yz_b))
+        expand = cas.Function("yz", symbols, [yz_a, yz_b])
+        try:
+            yz_a, yz_b = expand.call([cas.SX.sym("x", *s.shape) for s in symbols])
+        except (
+            RuntimeError
+        ):  # They contain something that has no such expression (a black box)
+            return True
+
+        def is_same(a, b):
+            difference = a - b
+            if difference.is_constant():
+                return abs(float(difference)) <= 1e-8
+            return cas.is_equal(a, b, 5)  # Also if the same formula was written twice
+
+        return not all(is_same(yz_a[i], yz_b[i]) for i in range(2))
 
     def _compute_frame_of_WingXSec(
         self, index: int

@@ -1,6 +1,9 @@
-from aerosandbox import Wing, WingXSec, Airfoil, ControlSurface
-import aerosandbox.numpy as np
+import casadi as cas
 import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox import Airfoil, ControlSurface, Wing, WingXSec
 
 
 def w() -> Wing:
@@ -108,8 +111,6 @@ def test_aerodynamic_center_with_symbolic_geometry():
     optimization variables (regression test: the twist-axis validity check used
     a numeric branch, which raised 'Can only determine truth value of a numeric
     MX' for symbolic spans)."""
-    import aerosandbox as asb
-
     opti = asb.Opti()
     half_span = opti.variable(init_guess=3, lower_bound=1)
     wing = asb.Wing(
@@ -177,8 +178,6 @@ def test_centerline_distance_only_applies_to_symmetric_wings():
     A wing that is given from tip to tip, without a cross-section at the center, has no
     fictitious center section. (Before, its reference span was 9 instead of 6.)
     """
-    import aerosandbox as asb
-
     wing = make_simple_wing(([0, -3, 0], 1), ([0, 3, 0], 1))
     assert wing.span(include_centerline_distance=True) == pytest.approx(6)
     assert wing.area(include_centerline_distance=True) == pytest.approx(6)
@@ -225,8 +224,6 @@ def test_wing_with_a_step_in_chord():
     Two cross-sections at the same place make a step in the chord. (Before, the area, span, and
     all forces were NaN.)
     """
-    import aerosandbox as asb
-
     wing = make_simple_wing(
         ([0, 0, 0], 1), ([0, 2, 0], 1), ([0.25, 2, 0], 0.5), ([0.25, 4, 0], 0.5)
     )
@@ -256,8 +253,6 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
     Optimizes a wing with a step in chord, whose span and chord are variables, and compares gradients
     with finite differences. (Before, the frame at the step, and so the forces and the mass, were NaN.)
     """
-    import aerosandbox as asb
-    import casadi as cas
 
     def make_wing(semispan, chord):
         return make_simple_wing(
@@ -304,6 +299,76 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
     sol = opti.solve(verbose=False)
     assert sol(wing.span()) == pytest.approx(10, rel=1e-3)
     assert sol(wing.xsecs[0].chord) == pytest.approx(0.8, rel=1e-3)
+
+
+@pytest.mark.parametrize("init_guess", [4, 8])
+def test_symbolic_section_that_can_have_a_span_is_not_a_step(init_guess):
+    """
+    The outer panel of this wing begins at the end of the center section, which is at most 5 m long. It has
+    no span at an initial guess of 4 m, but the solution is at 8 m, and must contain its lift.
+    """
+    opti = asb.Opti()
+    semispan = opti.variable(init_guess=init_guess, lower_bound=1, upper_bound=12)
+    wing = make_simple_wing(
+        ([0, 0, 0], 1), ([0, np.minimum(semispan, 5), 0], 1), ([0, semispan, 0], 0.4)
+    )
+
+    def get_CL(wing):
+        airplane = asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10)
+        op_point = asb.OperatingPoint(velocity=20, alpha=5)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    CL = get_CL(wing)
+    opti.minimize((semispan - 8) ** 2)
+    sol = opti.solve(verbose=False)
+    assert sol(CL) == pytest.approx(get_CL(sol(wing)), rel=1e-6)
+
+
+def test_which_symbolic_sections_have_a_span():
+    """Only a section whose cross-sections have the same expressions for y and z is a step."""
+    x, b = cas.MX.sym("x"), cas.MX.sym("b")
+
+    def has_span(yz_a, yz_b, transform=lambda wing: wing):
+        wing = make_simple_wing(([0, *yz_a], 1), ([x, *yz_b], 1))
+        wing = transform(wing)
+        return [wing._section_has_span(i) for i in range(len(wing.xsecs) - 1)]
+
+    steps = {
+        "numbers": [(2, 0.3), (2, 0.1 + 0.2)],
+        "the same formula, written twice": [
+            (b / 2, b * np.sind(5)),
+            (b / 2, b * np.sind(5)),
+        ],
+    }
+    for name, step in steps.items():
+        assert has_span(*step) == [False], name
+        assert has_span(*step, lambda wing: wing.translate([1, 2, 3])) == [False], name
+        assert has_span(*step, lambda w: w.subdivide_sections(3)) == [False] * 3, name
+
+    with_span = {
+        "numbers": [(2, 0), (2.1, 0)],
+        "a symbol": [(b, 0), (2 * b, 0)],
+        "a span only above 5": [(np.minimum(b, 5), 0), (b, 0)],
+        "a span only between 3 and 4": [(b, 0), (b, np.fmax(0, (b - 3) * (4 - b)))],
+    }
+    for name, section in with_span.items():
+        assert has_span(*section) == [True], name
+
+    class BlackBox(cas.Callback):
+        def __init__(self):
+            cas.Callback.__init__(self)
+            self.construct("black_box", {})
+
+        def eval(self, arg):
+            return [2 * arg[0]]
+
+    black_box = BlackBox()
+    assert has_span((b, 0), (black_box(b), 0)) == [True]
+
+    b = cas.SX.sym("b")
+    x = 1
+    assert has_span((b / 2, 0), (b / 2, 0)) == [False]
+    assert has_span((b / 2, 0), (b, 0)) == [True]
 
 
 def test_translated_wing_has_its_own_control_surfaces():
@@ -406,7 +471,9 @@ def test_subdivided_wing_keeps_its_shape():
     assert subdivided.xsecs[4].chord == 0.4
     assert subdivided.xsecs[4].twist == -2
 
-    import aerosandbox as asb
+    for xsec in subdivided.xsecs:  # These do not belong to the original
+        xsec.twist = 99
+    assert [xsec.twist for xsec in wing.xsecs] == [8, -2]
 
     aero = asb.VortexLatticeMethod(
         asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha=2)
