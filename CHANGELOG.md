@@ -34,6 +34,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
+
+-----
+
+# Latest (master / release), and previous versions
+
+## 4.3.1
+
 - **Changes numeric output:** `AeroBuildup` now gives a wing from tip to tip (`symmetric=False`, with cross-sections on both sides of the airplane) the results of the same wing with `symmetric=True`. In 4.3.0, that was only true for flat wings with the same lift on both sides. Wings with `symmetric=True`, and wings on one side of the airplane, such as fins, keep their results. In our checks:
   - `CD` rises by 2% with 10 degrees of dihedral, by 7% with 20 degrees, and by 11% with winglets of a quarter of the half span. `CL` changes by less than 1%.
   - The side force in sideslip, the roll damping, and the roll from ailerons get 18% to 27% smaller.
@@ -42,12 +50,6 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - If the root has both twist and dihedral, lift and drag agree within 0.2%, since the two ways to draw the wing give slightly different shapes there.
   - In an optimization, write the y coordinate of the left tip as `-y`, not as a variable of its own. Otherwise, the wing is divided more coarsely, which changed `Cm` by up to 2%, and the small `Cn` in a roll by up to 8%.
 - The agent skill says more about the limits of its tools: how to find stall, which drag the vortex lattice leaves out, how to trim flying wings, which moments a rigid body needs, and what needs `opti=opti`.
-
-<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
-
------
-
-# Latest (master / release), and previous versions
 
 ## 4.3.0
 
