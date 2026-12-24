@@ -791,6 +791,33 @@ def test_derivatives_of_the_converged_solution(alpha):
     assert second == pytest.approx((first_above - first_below) / (2 * h), rel=1e-2)
 
 
+@pytest.mark.parametrize("analysis", [asb.LiftingLine, asb.NonlinearLiftingLine])
+@pytest.mark.parametrize("trailing_edge", [True, False])
+def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
+    """A surface at the leading edge lowers the lift. AeroBuildup finds the lift in another way."""
+    surface = asb.ControlSurface(
+        deflection=10, hinge_point=0.15, trailing_edge=trailing_edge
+    )
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0, y, 0],
+                chord=1,
+                airfoil=asb.Airfoil("naca2412"),
+                control_surfaces=[surface],
+            )
+            for y in (0, 4)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=20, alpha=4)
+    CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
+    assert CL == pytest.approx(
+        asb.AeroBuildup(airplane, op_point).run()["CL"], rel=0.06
+    )
+
+
 def test_nonlinear_lifting_line_without_a_solution(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("Solver failed.")
