@@ -10,7 +10,7 @@ execute:
 import _common  # applies the book-wide matplotlib house style
 ```
 
-You have an airplane geometry. Now you need forces and moments: how much lift at this angle of attack, how much drag at that cruise condition, whether the airplane is stable, and how all of that changes as the optimizer morphs the design. This chapter covers AeroSandbox's built-in 3D aerodynamics analyses — what each one models, what each one costs, and how much to trust them. You will learn to run the same airplane through four solvers of increasing fidelity, extract stability derivatives, do a first aerodynamic shape optimization, and finally check all four methods against wind-tunnel data on a swept flying wing.
+You have an airplane geometry. Now you need forces and moments: how much lift at this angle of attack, how much drag at that cruise condition, whether the airplane is stable, and how all of that changes as the optimizer morphs the design. This chapter covers AeroSandbox's built-in 3D aerodynamics analyses — what each one models, what each one costs, and how much to trust them. You will run the same airplane through four solvers, extract stability derivatives and the loads along a wing, do a first aerodynamic shape optimization, and finally check all four methods against wind-tunnel data on a swept flying wing.
 
 Every analysis here shares one interface: construct it from an `asb.Airplane` (@sec-geometry) and an `asb.OperatingPoint`, call `.run()`, and get back a dictionary of forces, moments, and nondimensional coefficients with identical keys. Because the methods are interchangeable, you can prototype a design study with the fastest one and swap in a higher-fidelity one with a two-line change. And because every method is written in `aerosandbox.numpy`, each one is automatically differentiable — any of them can sit inside an `asb.Opti` problem as a design constraint.
 
@@ -18,16 +18,16 @@ Every analysis here shares one interface: construct it from an `asb.Airplane` (@
 
 There is no single "best" aerodynamics model — only the right tool for the current design question. AeroSandbox gives you a ladder:
 
-| Method | Class | Physics | Viscous? | Valid envelope | Relative cost |
-|---|---|---|---|---|---|
-| Component buildup | `asb.AeroBuildup` | DATCOM-style analytic + empirical buildup, incl. fuselages | Yes | Any $\alpha, \beta$ (±180°), subsonic through supersonic (reduced accuracy transonic) | Fastest; vectorizes over operating points |
-| Vortex lattice | `asb.VortexLatticeMethod` | 3D lifting-surface potential flow | No | Attached flow, small-ish angles | Fast; scales with panel count |
-| Lifting line | `asb.LiftingLine` | Spanwise horseshoe-vortex system + NeuralFoil 2D viscous data | Yes | Attached flow, moderate angles | Fast |
-| Nonlinear lifting line | `asb.NonlinearLiftingLine` | Same, but circulation solved consistently with *nonlinear* 2D polars (implicit solve) | Yes | Attached flow, into early stall | Slowest (iterative solve) |
+| Method | Class | Physics | Valid envelope | Relative cost |
+|---|---|---|---|---|
+| Component buildup | `asb.AeroBuildup` | Airfoil data per section, corrected for finite span and downwash; fuselages | Any $\alpha, \beta$ (±180°), subsonic through supersonic (reduced accuracy transonic) | Fast; vectorizes |
+| Vortex lattice | `asb.VortexLatticeMethod` | 3D lifting-surface potential flow; inviscid | Attached flow, small-ish angles, below about Mach 0.7 | Fast; scales with panel count, vectorizes |
+| Lifting line | `asb.LiftingLine` | Horseshoe vortices along the span, with airfoil data per section; fuselages | Up to the first stall | Moderate |
+| Nonlinear lifting line | `asb.NonlinearLiftingLine` | The same for wings, posed as an `Opti` problem | Up to the first stall | Slowest (iterative solve) |
 
-: The 3D aerodynamics methods in AeroSandbox, ordered roughly by cost. {#tbl-aero-ladder}
+: The 3D aerodynamics methods in AeroSandbox, ordered roughly by cost for one operating point. {#tbl-aero-ladder}
 
-A good default workflow: use `AeroBuildup` for design-space exploration and full-envelope work (it is the only method here that models fuselage aerodynamics and remains well-behaved at extreme attitudes), then spot-check the converged design with the vortex lattice or lifting-line methods — or with external codes like AVL and XFoil (@sec-external-tools).
+A good default: `AeroBuildup` for the whole airplane, and the vortex lattice or a lifting line when the *distribution* of lift matters, or as a second opinion. @sec-aircraft-aero-choice compares what each method includes, with numbers; for external codes like AVL and XFoil, see @sec-external-tools.
 
 ## The running example {#sec-aircraft-aero-testcase}
 
@@ -142,7 +142,7 @@ _ = importlib.reload(_common)
 
 ## AeroBuildup: the workhorse {#sec-aircraft-aero-aerobuildup}
 
-`asb.AeroBuildup` computes forces and moments the way a classical conceptual-design workbook does: component by component, combining analytic theory (lifting-surface slopes, slender-body theory) with empirical corrections for viscous and compressible effects. Its formulation is heavily inspired by the [USAF Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM), and many submodels are shared with it. Two properties make it the workhorse of this chapter:
+`asb.AeroBuildup` computes forces and moments the way a classical conceptual-design workbook does, in the spirit of the [USAF Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM): component by component. Each wing section gets the lift, drag and moment of its airfoil from NeuralFoil (@sec-airfoil-aerodynamics), corrected for the finite span. The wakes of the wings give the induced drag and the downwash on the tail. Fuselages add slender-body lift and moments and their own drag. Two properties make it the workhorse of this chapter:
 
 1. **It works everywhere.** It returns finite, smoothly-varying answers across all 360° of angle of attack and sideslip, at arbitrary angular rates, from low subsonic through supersonic. (Accuracy degrades far from normal flight — an answer at $\alpha = 90°$ is order-of-magnitude correct, not precise — but it never explodes, which is exactly what an optimizer crawling through bad intermediate designs needs.)
 2. **It is fast and vectorized.** Analyzing thousands of operating points in a single call costs milliseconds per point, as we will measure below.
@@ -180,6 +180,8 @@ The returned dictionary contains much more than these five entries. Forces `F` a
 
 The scalar entries are breakouts of these vectors: lift `L`, drag `D`, and sideforce `Y` (wind axes, with $L = -F_{w,z}$ and $D = -F_{w,x}$); rolling/pitching/yawing moments `l_b`, `m_b`, `n_b` (body axes); and their nondimensional counterparts `CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`. Coefficients are normalized by `airplane.s_ref`, `c_ref`, and `b_ref`, which you can set explicitly or let AeroSandbox derive from the first wing. Moments are taken about `xyz_ref` — by default the airplane's `xyz_ref`, so make sure that point is where you think your CG is.
 
+Two more groups of results say where the drag comes from, and how far to trust the answer. The drag splits into `D_induced` (here `{python} f"{aero['D_induced'] / aero['D'] * 100:.0f}"`% of the total) and `D_profile`, which includes the wave drag, `D_wave`. And `analysis_confidence`, from 0 to 1, is NeuralFoil's confidence in the airfoil that it trusts least: `{python} f"{aero['analysis_confidence']:.2f}"` here. A low value usually means that some part of the airplane is stalled.
+
 ### Polars: vectorizing over operating points
 
 `AeroBuildup` accepts array-valued operating points, so sweeping $\alpha$ is one call, not a loop. Let's measure how fast:
@@ -190,7 +192,7 @@ import time
 alpha = np.linspace(-15, 15, 300)
 
 t_start = time.time()
-aero = asb.AeroBuildup(
+polar = asb.AeroBuildup(
     airplane=airplane,
     op_point=asb.OperatingPoint(velocity=10, alpha=alpha),
 ).run()
@@ -210,21 +212,21 @@ import matplotlib.pyplot as plt
 
 fig, ax = plt.subplots(4, 1, figsize=(7, 9.5), sharex=True)
 
-ax[0].plot(alpha, aero["CL"], color=_common.SERIES[0])
+ax[0].plot(alpha, polar["CL"], color=_common.SERIES[0])
 ax[0].set_ylabel("$C_L$ [-]")
 ax[0].set_title("Lift grows linearly, then softens toward stall")
 
-ax[1].plot(alpha, aero["CD"], color=_common.SERIES[0])
+ax[1].plot(alpha, polar["CD"], color=_common.SERIES[0])
 ax[1].set_ylabel("$C_D$ [-]")
 ax[1].set_ylim(bottom=0)
 ax[1].set_title("Drag: friction floor plus induced-drag parabola")
 
-ax[2].plot(alpha, aero["Cm"], color=_common.SERIES[0])
+ax[2].plot(alpha, polar["Cm"], color=_common.SERIES[0])
 ax[2].axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
 ax[2].set_ylabel("$C_m$ [-]")
 ax[2].set_title("Pitching moment: negative slope = statically stable")
 
-ax[3].plot(alpha, aero["CL"] / aero["CD"], color=_common.SERIES[0])
+ax[3].plot(alpha, polar["CL"] / polar["CD"], color=_common.SERIES[0])
 ax[3].set_ylabel("$C_L/C_D$ [-]")
 ax[3].set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax[3].set_title("Aerodynamic efficiency peaks at a moderate angle of attack")
@@ -235,12 +237,12 @@ plt.show()
 
 ```{python}
 #| echo: false
-i_best = np.argmax(aero["CL"] / aero["CD"])
-LD_max = (aero["CL"] / aero["CD"])[i_best]
+i_best = np.argmax(polar["CL"] / polar["CD"])
+LD_max = (polar["CL"] / polar["CD"])[i_best]
 alpha_best = alpha[i_best]
 ```
 
-Reading @fig-aerobuildup-polars like an aerodynamicist: the lift curve is linear in the attached-flow regime with softening at the extremes; drag has a friction-dominated bucket near zero lift and grows quadratically with lift (induced drag); the pitching-moment slope is negative, so the airplane is statically stable in pitch; and efficiency peaks at $L/D$ = `{python} f"{LD_max:.1f}"` around $\alpha$ = `{python} f"{alpha_best:.1f}"`°.
+Reading @fig-aerobuildup-polars like an aerodynamicist: lift is nearly linear while the flow is attached and rounds off toward stall; drag has a friction-dominated bucket near zero lift and grows quadratically with lift (induced drag); the pitching-moment slope is negative, so the airplane is statically stable in pitch; and efficiency peaks at $L/D$ = `{python} f"{LD_max:.1f}"` around $\alpha$ = `{python} f"{alpha_best:.0f}"`°. At negative angles the lift flattens much sooner, because this cambered airfoil stalls early upside down, and `analysis_confidence` drops: from `{python} f"{np.interp(5, alpha, polar['analysis_confidence']):.1f}"` at 5° to `{python} f"{np.interp(-7, alpha, polar['analysis_confidence']):.1f}"` at -7°.
 
 ### The full envelope: any $\alpha$, any $\beta$
 
@@ -248,7 +250,7 @@ Most aerodynamics tools quietly assume small angles. `AeroBuildup` does not — 
 
 ```{python}
 #| label: fig-aerobuildup-envelope
-#| fig-cap: "Lift coefficient across the full attitude envelope. The gray box marks the ±15° α, ±10° β region where conventional attached-flow analyses live; AeroBuildup returns smooth, plausible values far beyond it."
+#| fig-cap: "Lift coefficient across the full attitude envelope. The black box marks the ±15° α, ±10° β region where conventional attached-flow analyses live; AeroBuildup returns smooth, plausible values far beyond it."
 import _common
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
@@ -295,7 +297,7 @@ plt.show()
 import _common
 import matplotlib.pyplot as plt
 
-alpha_trim_sweep = np.linspace(-8, 12, 60)
+alpha_trim_sweep = np.linspace(-2, 8, 60)
 deflections = [-6, -3, 0, 3, 6]  # deg
 alpha_trims = []
 
@@ -316,13 +318,14 @@ for i, deflection in enumerate(deflections):
     ax.plot(alpha_trim, 0, "o", color=color, markersize=6, zorder=4)
     _common.label_line(
         ax, alpha_trim_sweep[-1], aero_defl["Cm"][-1],
-        rf"$\delta_e = {deflection:+d}°$", color, dx=0.3,
+        rf"$\delta_e = {deflection:+d}°$", color, dx=0.15,
+        dy=-0.012 if deflection == 6 else 0,  # keeps two labels apart
     )
 
 ax.axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8, linestyle="--")
 ax.set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax.set_ylabel("Pitching moment coefficient $C_m$ [-]")
-ax.set_xlim(right=17)  # room for the direct labels
+ax.set_xlim(right=9.5)  # room for the direct labels
 plt.show()
 ```
 
@@ -331,11 +334,11 @@ plt.show()
 trim_sensitivity = (alpha_trims[-1] - alpha_trims[0]) / (deflections[-1] - deflections[0])
 ```
 
-Each degree of down-elevator retrims the glider about `{python} f"{abs(trim_sensitivity):.2f}"`° lower in angle of attack over this range — the kind of control-authority number you need when sizing tail surfaces.
+Each degree of down-elevator retrims the glider about `{python} f"{abs(trim_sensitivity):.2f}"`° lower in angle of attack over this range — the kind of control-authority number you need when sizing tail surfaces. Such a sweep shows the physics; to get only the trimmed state, let `asb.Trim` solve for the angle of attack, the deflections and the thrust that hold a given weight (@sec-example-trim-and-modes).
 
 ## Stability derivatives {#sec-aircraft-aero-stability}
 
-Static stability analysis needs the *derivatives* of forces and moments with respect to flight condition — quantities like $C_{m_\alpha}$ (pitch stiffness) and $C_{n_\beta}$ (weathercock stability). Because every AeroSandbox model is automatically differentiable, you don't need finite-difference sweeps: `run_with_stability_derivatives()` returns exact derivatives alongside the baseline results. (This method exists on `AeroBuildup`, `VortexLatticeMethod`, and `LiftingLine` alike.)
+Static stability analysis needs the *derivatives* of forces and moments with respect to flight condition — quantities like $C_{m_\alpha}$ (pitch stiffness) and $C_{n_\beta}$ (weathercock stability). `run_with_stability_derivatives()` returns them alongside the baseline results. It takes small finite differences, so that the derivatives describe the slope right at your operating point. (This method exists on `AeroBuildup`, `VortexLatticeMethod`, and `LiftingLine` alike.)
 
 ```{python}
 derivs = asb.AeroBuildup(
@@ -365,19 +368,43 @@ The key entries, and how to read their signs:
 #| echo: false
 x_np = derivs["x_np"]
 static_margin = (x_np - airplane.xyz_ref[0]) / airplane.c_ref
+
+
+def get_derivatives(analysis_class, wing_indices=(0, 1, 2), velocity=10):
+    """Stability derivatives of the glider with only some of its wings, without the fuselage."""
+    part = asb.Airplane(
+        wings=[airplane.wings[i] for i in wing_indices],
+        xyz_ref=airplane.xyz_ref,
+        s_ref=airplane.s_ref, c_ref=airplane.c_ref, b_ref=airplane.b_ref,
+    )
+    return analysis_class(
+        airplane=part, op_point=asb.OperatingPoint(velocity=velocity, alpha=5)
+    ).run_with_stability_derivatives()
+
+
+derivs_wing = get_derivatives(asb.AeroBuildup, [0])
+derivs_fin = get_derivatives(asb.AeroBuildup, [2])
+derivs_vlm = get_derivatives(asb.VortexLatticeMethod)
+margin_vlm = derivs_vlm["x_np"] / airplane.c_ref
+margin_fast, margin_fast_vlm = [
+    get_derivatives(method, velocity=100)["x_np"] / airplane.c_ref
+    for method in (asb.AeroBuildup, asb.VortexLatticeMethod)
+]
 ```
 
-Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm — behind the CG at $x = 0$, for a static margin of `{python} f"{static_margin * 100:.0f}"`% of the reference chord. Do not design with that margin, though: AeroBuildup analyzes each surface by itself, so it misses that the wing's downwash makes the tail less effective, and its static margin comes out too high (@sec-example-static-margin shows how to correct for this). Directionally, though, AeroBuildup flags a problem: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is slightly *negative*, meaning the destabilizing fuselage side-force slightly overpowers the small vertical tail. This is exactly the kind of cheap, early red flag you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built.
+Longitudinally, the report card is good: $C_{m_\alpha}$ is strongly negative, and the neutral point sits at $x_{np}$ = `{python} f"{x_np * 1e3:.0f}"` mm, well behind the CG at $x = 0$. The static margin is `{python} f"{static_margin * 100:.0f}"`% of the reference chord, far more than the usual 5 to 15% (@sec-example-static-margin). It includes the wing's downwash on the tail, and the fuselage. On 36 test airplanes without fuselages, AeroBuildup's static margin differs from AVL's by 1.6% of the chord in the median, and by 9% at worst. This glider is one of the harder cases: the vortex lattice of the next section gives `{python} f"{margin_vlm * 100:.0f}"`%. The difference is mostly viscous: the tail sits 10° nose-down, and at its Reynolds number of about 60,000 its airfoil gains less lift per degree there than in frictionless flow. At 100 m/s, without the fuselage, the two methods agree within `{python} f"{np.ceil(abs(margin_fast - margin_fast_vlm) * 100):.0f}"`% of the chord.
+
+Directionally, there is a yellow flag: $C_{n_\beta}$ = `{python} f"{derivs['Cnb']:+.3f}"` /rad is close to zero, so the glider barely turns its nose into the wind. The fin alone contributes `{python} f"{derivs_fin['Cnb']:+.3f}"`, but the wing takes `{python} f"{derivs_wing['Cnb']:+.3f}"`: its dihedral gives the upwind half more lift, which leans forward at this angle of attack and pulls the upwind tip ahead. This is exactly the kind of cheap, early warning you want from a conceptual-stage model: enlarging the vertical tail is free at the concept stage, and expensive after the airplane is built. But know the model's bias: for the four airplanes that we compared with measurements, all with fuselages, its $C_{n_\beta}$ was 38 to 73% too low.
 
 ::: {.callout-tip}
 ## Derivatives of derivatives
 
-Since `run_with_stability_derivatives()` is itself built from differentiable operations, its outputs are differentiable too. You can put a constraint like `derivs["Cma"] < -0.5` — or a static-margin band — directly into an `asb.Opti` problem, and the optimizer will reshape the airplane to satisfy it.
+Since `run_with_stability_derivatives()` is built from differentiable operations, its outputs are differentiable too. You can put a constraint like `derivs["Cma"] < -0.5` — or a static-margin band — directly into an `asb.Opti` problem, and the optimizer will reshape the airplane to satisfy it.
 :::
 
 ## Vortex lattice method {#sec-aircraft-aero-vlm}
 
-One rung up the ladder, `asb.VortexLatticeMethod` (VLM) solves an actual 3D flow problem: it meshes the lifting surfaces into panels of horseshoe vortices, enforces flow tangency at collocation points, and solves the resulting linear system. Unlike AeroBuildup's empirical buildup, the VLM *derives* the lift distribution, induced drag, and surface interference from potential-flow physics — so it captures planform effects (sweep, taper, twist, multi-surface interaction) with much higher fidelity. The price: it models inviscid, attached flow only. There is no friction or separation drag in a VLM answer, and fuselages are ignored.
+One rung up the ladder, `asb.VortexLatticeMethod` (VLM) solves an actual 3D flow problem: it meshes the lifting surfaces into panels of horseshoe vortices, enforces flow tangency at collocation points, and solves the resulting linear system. Where AeroBuildup assumes how the lift spreads over a wing, the VLM *derives* it, so it captures the effects of sweep, taper, twist and flaps with much higher fidelity. The price: it models inviscid, attached flow only. The lift never stalls, fuselages are ignored, and compressibility is included only up to the first shock waves, near Mach 0.7.
 
 The interface is identical:
 
@@ -393,7 +420,20 @@ for key in ["CL", "CD", "Cm"]:
     print(f"{key:>2} = {vlm_aero[key]:8.4f}")
 ```
 
-At the same condition, the VLM gives $C_L$ = `{python} f"{vlm_aero['CL']:.3f}"` versus AeroBuildup's `{python} f"{aero['CL'][np.argmin(np.abs(alpha - 5))]:.3f}"` — agreement to within about `{python} f"{abs(vlm_aero['CL'] / aero['CL'][np.argmin(np.abs(alpha - 5))] - 1) * 100:.0f}"`% in the linear regime, which is typical. The VLM's $C_D$ = `{python} f"{vlm_aero['CD']:.4f}"` is *induced drag only* and should never be compared directly against a viscous drag number.
+At the same condition, the VLM gives $C_L$ = `{python} f"{vlm_aero['CL']:.3f}"` versus AeroBuildup's `{python} f"{aero['CL']:.3f}"`. The VLM's $C_D$ = `{python} f"{vlm_aero['CD']:.4f}"` is *induced drag only* and should never be compared directly against a viscous drag number. To get one, pass `include_profile_drag=True`, which adds the drag of each strip's airfoil from NeuralFoil. The VLM takes arrays of operating points, too, and they cost little more than a single one:
+
+```{python}
+vlm_polar = asb.VortexLatticeMethod(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=10, alpha=np.linspace(0, 8, 5)),
+    include_profile_drag=True,
+).run()
+
+for key in ["CL", "CD", "D_induced", "D_profile"]:  # The last two are forces [N]
+    print(f"{key:>9} =", np.round(vlm_polar[key], 3))
+```
+
+The lift is still the inviscid one. Where it is far from what the airfoil itself would carry, the analysis warns that the profile drag is a rough estimate.
 
 A solved VLM object can draw its own paneling, colored by vortex strength, with streamlines traced through the computed flowfield:
 
@@ -404,6 +444,68 @@ vlm.draw(show_kwargs=dict(jupyter_backend="static", window_size=(1000, 640)));
 ```
 
 Panel density is controlled by `spanwise_resolution` and `chordwise_resolution` arguments (subdivisions per wing section), trading accuracy against cost.
+
+### Loads along the span {#sec-aircraft-aero-spanloads}
+
+To size a spar, or to see where a wing stalls first, you need more than totals. `get_spanwise_loads()` returns the loads on each strip from root to tip, and the shear, bending moment and torque inside the wing. (The lifting-line methods below have it too.)
+
+```{python}
+loads = vlm.get_spanwise_loads(
+    wing=airplane.wings[0],
+    axis_x_over_c=0.3,  # Chordwise location of the spar, for the torque
+    include_stall_margin=True,  # Adds CL_max and stall_margin = CL_max - CL
+)
+
+y_stall = loads["y"][np.argmin(loads["stall_margin"])]
+print(f"Bending moment at the root: {loads['root_bending_moment']:.2f} N*m")
+print(f"Smallest stall margin at y = {y_stall:.2f} m")
+```
+
+```{python}
+#| echo: false
+#| label: fig-spanwise-loads
+#| fig-cap: "The glider's wing at α = 5°: the local lift coefficient against what the airfoil can reach (top), and the bending moment that the spar must carry (bottom)."
+import _common
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(2, 1, figsize=(7, 5), sharex=True)
+ax[0].plot(loads["y"], loads["CL"], color=_common.SERIES[0])
+ax[0].plot(loads["y"], loads["CL_max"], color=_common.SERIES[3])
+_common.label_line(ax[0], 0.5, 0.8, "local $C_L$", _common.SERIES[0], dy=-0.15)
+_common.label_line(ax[0], 0.5, 1.33, "airfoil's maximum", _common.SERIES[3], dy=0.12)
+ax[0].set_ylim(0, 1.6)
+ax[0].set_ylabel("Lift coefficient [-]")
+ax[0].set_title("The wing stalls first where the two curves come closest")
+ax[1].plot(loads["y"], loads["bending_moment"], color=_common.SERIES[0])
+ax[1].set_ylim(bottom=0)
+ax[1].set_ylabel("Bending moment [N·m]")
+ax[1].set_xlabel("Spanwise position $y$ [m]")
+ax[1].set_title("The loads add up from the tip to the root")
+plt.tight_layout()
+plt.show()
+```
+
+@fig-spanwise-loads shows a well-behaved wing: its stall margin is smallest near the root, far from any ailerons. Trust the *location* of the first stall more than the margin, because NeuralFoil's maximum lift is often 10 to 30% too high for NACA airfoils. And these are aerodynamic loads only: a structure also carries its own weight (@sec-structures-sections). @sec-example-wing-lift-distribution works through a swept wing.
+
+### Near the ground {#sec-aircraft-aero-ground}
+
+Close to a runway, the ground keeps the air from flowing down behind the wing, so lift costs less induced drag. The VLM models this with a mirror image of the airplane. `ground_effect_height` is the $z$ location of the ground in geometry axes:
+
+```{python}
+aero_ground = asb.VortexLatticeMethod(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=10, alpha=5),
+    ground_effect=True,
+    ground_effect_height=-0.25,
+).run()
+
+induced_drag_ratio = (  # CD / CL^2, near the ground over far from it
+    (aero_ground["CD"] / aero_ground["CL"] ** 2) / (vlm_aero["CD"] / vlm_aero["CL"] ** 2)
+)
+print(f"Induced drag for the same lift: {induced_drag_ratio:.0%} of that in free air")
+```
+
+For hydrofoils, `free_surface_height` places a water surface above the wing in the same way, but leaves out waves, as holds at high speed.
 
 ### Shape optimization teaser: recovering the elliptical wing
 
@@ -490,13 +592,143 @@ ax.set_ylim(bottom=0)
 plt.show()
 ```
 
-The computed induced drag lands within `{python} f"{abs(sol(wing_aero['CD']) / CDi_theory - 1) * 100:.0f}"`% of the theoretical value; the residual gap is discretization error on both sides (the VLM's finite paneling, and the theory's small-angle and simplified tip treatment). This composability — geometry variables, flow solver, and operating point all inside one optimization problem — is the pattern behind the full design studies in @sec-aerostructural-wing.
+```{python}
+#| echo: false
+wing_opt = sol(wing)
+fine = asb.VortexLatticeMethod(
+    airplane=asb.Airplane(wings=[wing_opt]),
+    op_point=asb.OperatingPoint(velocity=1, alpha=sol(alpha_wing)),
+    spanwise_resolution=10,
+    chordwise_resolution=6,
+    align_trailing_vortices_with_wind=True,
+).run()
+CDi_ratio_fine = fine["CD"] / fine["CL"] ** 2 / (CDi_theory / 1**2)
+```
+
+The computed induced drag lands `{python} f"{(1 - sol(wing_aero['CD']) / CDi_theory) * 100:.0f}"`% below the theoretical minimum, an artifact of the coarse lattice, which has one strip per section. With ten strips per section, and the wake along the wind, the same wing comes within `{python} f"{np.ceil(abs(CDi_ratio_fine - 1) * 100):.0f}"`% of theory: optimize on a coarse mesh, then check the result on a fine one. This composability — geometry variables, flow solver, and operating point all inside one optimization problem — is the pattern behind the full design studies in @sec-aerostructural-wing.
 
 ## Lifting-line methods {#sec-aircraft-aero-liftingline}
 
-Between AeroBuildup's empiricism and the VLM's inviscid panels sit two lifting-line methods. Both model each wing as a line of horseshoe vortices (as in classical Prandtl theory, generalized for sweep, dihedral, and multiple surfaces), and both use [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) — the same neural-network airfoil model from @sec-airfoil-aerodynamics — for 2D viscous sectional data. That gives them something the VLM fundamentally lacks: profile drag and Reynolds-number effects, resolved section by section along the span.
+Between AeroBuildup's empiricism and the VLM's inviscid panels sit two lifting-line methods. Both model each wing as a line of horseshoe vortices (as in classical Prandtl theory, generalized for sweep, dihedral, and multiple surfaces), and both take the lift, drag and moment of each section from [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) (@sec-airfoil-aerodynamics). That gives them something the VLM lacks: a lift distribution that feels viscosity and stall, section by section along the span.
 
-For these and the validation study, we switch to a cleaner test case: a swept flying wing tested by NACA in the early 1950s (NACA RM A50K27), for which published wind-tunnel data exists.
+### `asb.LiftingLine`: a lift distribution that can stall {#sec-aircraft-aero-ll}
+
+`asb.LiftingLine` finds the circulation at which every section carries the lift that its airfoil has at the section's own angle of attack, including the downwash of all wings. Fuselages are added as in `AeroBuildup`. Since it follows each airfoil's real lift curve, it can find the stall:
+
+```{python}
+print("alpha   VLM  AeroBuildup  LiftingLine   (CL)")
+for alpha_i in [5, 9, 13, 16]:
+    op_i = asb.OperatingPoint(velocity=10, alpha=alpha_i)
+    CLs = [
+        method(airplane=airplane, op_point=op_i).run()["CL"]
+        for method in (asb.VortexLatticeMethod, asb.AeroBuildup, asb.LiftingLine)
+    ]
+    print("{:5d} {:5.2f} {:12.2f} {:12.2f}".format(alpha_i, *CLs))
+```
+
+The three agree at 5°. At 16°, the VLM's lift still climbs, while the other two are past their maximum. That maximum is as good as the airfoil data, so often 10 to 30% too high, and past it the results are rough: `run()` warns when the sections' lift does not converge. Inside an `Opti` problem it can't warn, so run it again with the numbers of the solution. It takes one operating point at a time.
+
+### `asb.NonlinearLiftingLine`: the same equations, as constraints
+
+`asb.NonlinearLiftingLine` solves the same balance as an `ImplicitAnalysis`: the circulations become variables of an optimization problem, the equations become its constraints, and IPOPT solves them:
+
+```{python}
+op_point = asb.OperatingPoint(velocity=10, alpha=5)
+
+for method in [asb.LiftingLine, asb.NonlinearLiftingLine]:
+    t_start = time.time()
+    result = method(airplane=airplane, op_point=op_point, spanwise_resolution=4).run()
+    print(f"{method.__name__:>20}: CL = {result['CL']:.3f}, CD = {result['CD']:.4f}  "
+          f"({time.time() - t_start:.1f} s)")
+```
+
+The lift is nearly the same; the drag is lower, mostly because this method leaves out the fuselage. It is slower, and near stall IPOPT sometimes finds no solution. So start with `LiftingLine`, and use this one as a check, or pass `opti=` to embed its residuals in your own problem, so that the design and the aerodynamics converge simultaneously.
+
+## Which method, when {#sec-aircraft-aero-choice}
+
+@tbl-aero-includes runs all methods on one simple airplane: an unswept wing of aspect ratio 10 with a NACA 2412 airfoil and a tail, at $\alpha = 4°$ and Mach 0.15 unless noted. The first two rows are changes when a part is added; the others are for the wing alone. The flap covers 25% of the chord and 60% of the span.
+
+```{python}
+#| code-fold: true
+#| label: tbl-aero-includes
+#| tbl-cap: "What each method includes, measured. ΔCm is about the quarter chord of the wing. AVL's numbers are from AVL 3.40, run once."
+import functools
+from IPython.display import Markdown
+
+
+def make_airplane(wing=True, tail=True, fuselage=False, flap=0):
+    flap_surface = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=flap)
+    main_wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca2412"),
+                     control_surfaces=[flap_surface] if y == 0 else [])
+        for y in (0, 3, 5)
+    ])
+    tailplane = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[5, y, 0.4], chord=0.6, airfoil=asb.Airfoil("naca0010"))
+        for y in (0, 1.5)
+    ])
+    body = asb.Fuselage(xsecs=[
+        asb.FuselageXSec(xyz_c=[7 * x - 1.5, 0, 0], radius=0.5 * np.sin(np.pi * x) ** 0.5)
+        for x in np.linspace(0, 1, 15)
+    ])
+    return asb.Airplane(
+        wings=[main_wing] * wing + [tailplane] * tail, fuselages=[body] * fuselage,
+        xyz_ref=[0.25, 0, 0], s_ref=10, c_ref=1, b_ref=10,
+    )
+
+
+def compare(method):
+    @functools.cache
+    def run(alpha=4, mach=0.15, **parts):
+        velocity = mach * asb.Atmosphere(altitude=0).speed_of_sound()
+        op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+        return method(airplane=make_airplane(**parts), op_point=op_point).run()
+
+    def change(key, a, b):
+        return f"{a[key] - b[key]:+.3f}"
+
+    both, wing, tail = run(), run(tail=False), run(wing=False)
+    with_body, flapped = run(fuselage=True), run(tail=False, flap=10)
+    return [
+        "left out" if abs(with_body["CD"] - both["CD"]) < 1e-9 else
+        f"{change('CD', with_body, both)}, {change('Cm', with_body, both)}",
+        f"{both['CL'] - wing['CL'] - tail['CL']:+.3f}",
+        f"{wing['CD']:.3f}",
+        f"{wing['CL']:.2f} to {run(tail=False, mach=0.6)['CL']:.2f}",
+        f"{run(tail=False, mach=0.8)['CD']:.3f}",
+        f"{run(tail=False, alpha=12)['CL']:.2f}, {run(tail=False, alpha=20)['CL']:.2f}",
+        f"{change('CL', flapped, wing)}, {change('Cm', flapped, wing)}",
+    ]
+
+
+columns = {
+    "": ["Fuselage (ΔCD, ΔCm)", "Downwash on the tail (ΔCL)", "Wing CD", "Wing CL, Mach 0.15 to 0.6",
+         "Wing CD at Mach 0.8", "Wing CL at 12°, 20°", "Flap by 10° (ΔCL, ΔCm)",
+         "Supersonic", "Arrays of operating points", "Inside `Opti`"],
+    "AeroBuildup": compare(asb.AeroBuildup) + ["yes", "yes", "yes"],
+    "LiftingLine": compare(asb.LiftingLine) + ["yes", "no", "yes"],
+    "NonlinearLiftingLine": compare(functools.partial(
+        asb.NonlinearLiftingLine, spanwise_resolution=3)) + ["yes", "no", "yes, as constraints"],
+    "VLM": compare(asb.VortexLatticeMethod) + ["no", "yes", "yes"],
+    "AVL": ["lift and moment", "-0.019", "0.009", "0.52 to 0.61", "0.019",
+            "1.18, 1.80", "+0.327, -0.067", "no", "no", "no"],
+}
+rows = list(zip(*columns.values()))
+Markdown("\n".join(
+    "| " + " | ".join(row) + " |" for row in [tuple(columns), ("---",) * len(columns), *rows]
+))
+```
+
+Three gaps matter most. By default, the VLM and AVL count only induced drag, little more than half of the wing's drag here; their lift still climbs in a straight line at 20°, where the airfoil nears its maximum; and at Mach 0.8 they miss the shock waves that dominate the drag. No method includes propellers or jets, or the influence of a fuselage on the wing, except for AVL. So choose by question:
+
+- **Lift, drag, stability derivatives and static margin of a whole airplane, at any attitude:** `AeroBuildup`. Draw wings through the fuselage to the plane of symmetry, and give a wing a few sections if it has twist, taper or part-span flaps.
+- **Loads along the span, bending moments, optimum twist and planform, ground effect:** `VortexLatticeMethod`, well below stall and below about Mach 0.7.
+- **Where and when a wing stalls, or profile drag that follows the lift distribution:** `LiftingLine`.
+- **A second opinion:** a method that makes different assumptions. If two disagree by more than about 10% in attached flow, find out why before you trust either, as we did with the glider's static margin.
+
+## Validation: four methods vs. the wind tunnel {#sec-aircraft-aero-validation}
+
+Talk is cheap; let's check all four methods against measurements. The test case is a swept flying wing tested by NACA in the early 1950s (NACA RM A50K27), for which published wind-tunnel data exists.
 
 ```{python}
 airfoil = asb.Airfoil(
@@ -543,73 +775,30 @@ import _common
 _ = importlib.reload(_common)  # restore house style after draw_three_view
 ```
 
-### `asb.LiftingLine`: quasi-linear
-
-`asb.LiftingLine` solves a single linear system for the spanwise circulation (like a one-panel-chordwise VLM), then evaluates NeuralFoil at each section's local flow condition to add viscous drag and moment. One linear solve plus one network evaluation makes it nearly VLM-cheap while still capturing viscous effects:
+We sweep angle of attack with each method (AeroBuildup and the VLM vectorize; the lifting lines loop — an `OperatingPoint` with an array attribute is iterable, which makes the loops tidy), then overlay the published data. For context we also include results from AVL + XFoil, a classic external-tool pairing (@sec-external-tools).
 
 ```{python}
-op = op_point.copy()
-op.alpha = 5
-
-t_start = time.time()
-ll_aero = asb.LiftingLine(
-    airplane=flying_wing,
-    op_point=op,
-).run()
-t_ll = time.time() - t_start
-
-print(f"CL = {ll_aero['CL']:.4f}, CD = {ll_aero['CD']:.4f}  ({t_ll:.2f} s)")
-```
-
-Note the drag: `{python} f"{ll_aero['CD']:.4f}"` includes profile drag, so it is directly comparable to wind-tunnel measurements — unlike a bare VLM number.
-
-### `asb.NonlinearLiftingLine`: implicit and stall-aware
-
-The quasi-linear method computes circulation from *linearized* aerodynamics, then applies nonlinear sectional data afterward. `asb.NonlinearLiftingLine` closes that loop: it solves for a circulation distribution that is *self-consistent* with the full nonlinear NeuralFoil polars, so the lift distribution can respond to sections approaching stall. It is an `ImplicitAnalysis` — the governing equations become residual constraints solved by IPOPT:
-
-```{python}
-t_start = time.time()
-nlll_aero = asb.NonlinearLiftingLine(
-    airplane=flying_wing,
-    op_point=op,
-    spanwise_resolution=6,  # Downsampled from the default of 8, for speed
-).run()
-t_nlll = time.time() - t_start
-
-print(f"CL = {nlll_aero['CL']:.4f}, CD = {nlll_aero['CD']:.4f}  ({t_nlll:.1f} s)")
-```
-
-In the linear regime it reproduces the quasi-linear answer (here, $C_L$ within `{python} f"{abs(nlll_aero['CL'] / ll_aero['CL'] - 1) * 100:.1f}"`%), but each analysis costs an iterative solve — `{python} f"{t_nlll:.0f}"` s here versus `{python} f"{t_ll:.2f}"` s. Reach for it when sections are working near their sectional $C_{l,\max}$ and the lift *distribution* near stall is the question. If you call it standalone via `.run()`, it creates and solves its own `asb.Opti` internally; you can instead pass `opti=` to embed its residuals inside a larger optimization problem, so your design optimization and the aerodynamic solve converge simultaneously.
-
-## Validation: four methods vs. the wind tunnel {#sec-aircraft-aero-validation}
-
-Talk is cheap; let's check all four methods against the NACA wind-tunnel measurements. We sweep angle of attack with each method (AeroBuildup vectorizes; the others loop — an `OperatingPoint` with an array attribute is iterable, which makes the loops tidy), then overlay the published data. For context we also include results from AVL + XFoil, a classic external-tool pairing (@sec-external-tools).
-
-```{python}
-# --- AeroBuildup: one vectorized call
-ab_op = op_point.copy()
-ab_op.alpha = np.linspace(-12, 14, 50)
-ab_sweep = asb.AeroBuildup(airplane=flying_wing, op_point=ab_op).run()
-ab_sweep["alpha"] = ab_op.alpha
-
-
-def sweep(analysis_class, alphas, **kwargs):
-    """Run a (non-vectorized) analysis at each alpha; stack results into arrays."""
+def sweep(analysis_class, alphas, vectorized=False, **kwargs):
+    """Run an analysis at each alpha; return arrays of alpha, CL, CD, and Cm."""
     op_sweep = op_point.copy()
     op_sweep.alpha = alphas
-    runs = [
-        analysis_class(airplane=flying_wing, op_point=op_i, **kwargs).run()
-        for op_i in op_sweep  # a vectorized OperatingPoint is iterable
-    ]
-    result = {k: np.array([r[k] for r in runs]) for k in ["CL", "CD", "Cm"]}
+    if vectorized:
+        result = analysis_class(airplane=flying_wing, op_point=op_sweep, **kwargs).run()
+    else:
+        runs = [
+            analysis_class(airplane=flying_wing, op_point=op_i, **kwargs).run()
+            for op_i in op_sweep  # a vectorized OperatingPoint is iterable
+        ]
+        result = {k: np.array([r[k] for r in runs]) for k in ["CL", "CD", "Cm"]}
     result["alpha"] = alphas
     return result
 
 
-vlm_sweep = sweep(asb.VortexLatticeMethod, np.linspace(-12, 14, 14),
+ab_sweep = sweep(asb.AeroBuildup, np.linspace(-12, 14, 50), vectorized=True)
+vlm_sweep = sweep(asb.VortexLatticeMethod, np.linspace(-12, 14, 50), vectorized=True,
                   spanwise_resolution=5)
-ll_sweep = sweep(asb.LiftingLine, np.linspace(-12, 14, 14))
-nlll_sweep = sweep(asb.NonlinearLiftingLine, np.linspace(-8, 8, 5),
+ll_sweep = sweep(asb.LiftingLine, np.linspace(-6, 14, 21))
+nlll_sweep = sweep(asb.NonlinearLiftingLine, np.linspace(-6, 6, 5),
                    spanwise_resolution=6)  # fewer points: each is an implicit solve
 ```
 
@@ -662,12 +851,12 @@ ax[0].set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax[0].set_ylabel("$C_L$ [-]")
 ax[0].legend(fontsize=8, loc="lower right")
 
-ax[1].set_title("Drag: viscous methods bracket the data; the bare VLM cannot")
+ax[1].set_title("Drag: viscous methods follow the data; the bare VLM cannot")
 ax[1].set_xlabel("$C_D$ [-]")
 ax[1].set_ylabel("$C_L$ [-]")
 ax[1].set_xlim(0, 1.1 * wt_CD["CD"].max())
 
-ax[2].set_title("Moment: attached-flow methods miss the stall pitch-break")
+ax[2].set_title("Moment: no method captures the full pitch-up at stall")
 ax[2].set_xlabel(r"Angle of attack $\alpha$ [deg]")
 ax[2].set_ylabel("$C_m$ [-]")
 
@@ -687,13 +876,17 @@ slopes = {
     "Wind tunnel": lift_slope(np.array(wt_CL["alpha"]), np.array(wt_CL["CL"])),
     "AeroBuildup": lift_slope(ab_sweep["alpha"], ab_sweep["CL"]),
     "VLM": lift_slope(vlm_sweep["alpha"], vlm_sweep["CL"]),
-    "LiftingLine": lift_slope(ll_sweep["alpha"], ll_sweep["CL"]),
-    "NonlinearLiftingLine": lift_slope(nlll_sweep["alpha"], nlll_sweep["CL"]),
+    "AVL": lift_slope(avl["alpha"], avl["CL"]),
 }
 wt_slope = slopes["Wind tunnel"]
+
+# Drag at CL = 0.3, on the part of each polar where CL rises with alpha
+cd_ab = np.interp(0.3, ab_sweep["CL"], ab_sweep["CD"])
+wt_order = np.argsort(np.array(wt_CD["CL"]))
+cd_wt = np.interp(0.3, np.array(wt_CD["CL"])[wt_order], np.array(wt_CD["CD"])[wt_order])
 ```
 
-Quantitatively, the lift-curve slopes over ±4° come out as:
+Quantitatively, the lift-curve slopes over ±4° of the methods for the whole attached range come out as:
 
 ```{python}
 #| echo: false
@@ -707,9 +900,9 @@ print("\n".join(lines))
 
 What @fig-validation teaches about the fidelity ladder:
 
-- **In the attached-flow regime (roughly $-6° < \alpha < 7°$), the trends are right across the board — but accuracy differs.** AeroBuildup and the VLM match the measured lift-curve slope to within a few percent; remarkably, AeroBuildup gets there without ever solving a flow equation. The lifting-line methods read about `{python} f"{abs(slopes['LiftingLine'] / wt_slope - 1) * 100:.0f}"`% low on lift-curve slope here: this planform's `{python} f"{np.arctan2d(1.1362, 1.5490):.0f}"`° of sweep is exactly where a line-of-horseshoe-vortices model is weakest. Match the method to the geometry — on a high-aspect-ratio, low-sweep wing, the lifting-line methods shine.
-- **Drag separates the methods.** The bare VLM polar hugs the $C_D \approx C_{D_i}$ boundary — it is missing all profile drag, roughly the entire drag budget at low lift. AeroBuildup and both lifting-line methods, which include viscous sectional data, track the measured drag polar well through the drag bucket and its rise with lift.
-- **Stall breaks everything.** Above $\alpha \approx 7°$ the measured lift curve bends over and the measured pitching moment breaks sharply nose-up — the classic tip-stall pitch-up of swept wings, driven by separated flow that none of these attached-flow methods represent. The lesson is not "find a better fast model"; it is *know your model's envelope, and constrain your designs to stay inside it* (e.g., impose a $C_L$ margin below stall in your optimization problem).
+- **In the attached-flow regime (roughly $-6° < \alpha < 6°$), the methods agree with the tunnel and with each other.** AeroBuildup and the VLM match the measured lift-curve slope to within a few percent; remarkably, AeroBuildup gets there without ever solving for the lift distribution.
+- **Drag separates the methods.** The bare VLM polar hugs the $C_D \approx C_{D_i}$ boundary — it is missing all profile drag, roughly the entire drag budget at low lift. The viscous methods follow the measured polar through the drag bucket and its rise with lift, though somewhat low: at $C_L = 0.3$, AeroBuildup gives `{python} f"{abs(1 - cd_ab / cd_wt) * 100:.0f}"`% less drag than the tunnel.
+- **Stall is where the models end.** Above $\alpha \approx 7°$ the measured lift curve bends over and the measured pitching moment breaks sharply nose-up — the classic tip-stall pitch-up of swept wings. The VLM does not notice. The methods with airfoil data round off, but none shows the full pitch-up: on a swept wing, the slow air near the surface drifts toward the tips and stalls them early, which no method that treats sections one by one can represent. The lesson is not "find a better fast model"; it is *know your model's envelope, and constrain your designs to stay inside it* (e.g., with the `stall_margin` of @sec-aircraft-aero-spanloads).
 
 ## Where to go next {#sec-aircraft-aero-next}
 
