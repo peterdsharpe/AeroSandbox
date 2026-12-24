@@ -605,6 +605,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             print("Calculating forces on each panel...")
 
         wake_drag_influences = self._compute_wake_drag_influences()
+        shares_of_area = self._is_on_same_wing * tall(self.areas)
+        shares_of_area = shares_of_area / wide(np.sum(shares_of_area, axis=0))
 
         solutions = []
         stop = 0
@@ -622,7 +624,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 induced_velocities=[x[:, start:stop] for x in induced_velocities],
             )
 
-            # Replace the drag that each wing causes by itself with that from its wake far downstream
+            # The drag that each wing causes by itself is more accurate in its wake far downstream. But
+            # this only holds for its sum: on a swept wing, the drag acts closer to the root than the
+            # wake suggests. So spread the difference between the two sums evenly over the wing.
             wake_drag = np.multiply(strengths, wake_drag_influences @ strengths)
             near_field_drag_vectors = _cross(
                 [x[:, start:stop] for x in own_induced_velocities],
@@ -639,7 +643,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
             drag_change = np.multiply(
                 _wide(op_point.atmosphere.density(), op_point),
-                wake_drag - near_field_drag,
+                shares_of_area @ (wake_drag - near_field_drag),
             )
             force_changes = [np.multiply(drag_change, x) for x in drag_direction]
             arms = np.add(self.vortex_centers, -wide(np.array(self.xyz_ref)))
