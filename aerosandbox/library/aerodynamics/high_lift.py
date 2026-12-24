@@ -1,0 +1,837 @@
+from typing import TYPE_CHECKING, Literal, get_args
+
+import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Vectorizable
+
+if TYPE_CHECKING:  # These modules import this library
+    from aerosandbox.geometry import Airfoil, Wing
+    from aerosandbox.performance import OperatingPoint
+
+"""
+Maximum lift of airfoils and wings, and the effects of flaps and slats.
+
+The methods and the charts are those of the USAF Stability and Control Datcom:
+
+    Finck, R.D., "USAF Stability and Control Datcom", AFWAL-TR-83-3048, 1978 (DTIC ADB072483).
+    https://archive.org/details/DTIC_ADB072483
+
+The comments give the number of each figure. Many of the numbers were read from the charts by the authors of
+Digital Datcom (Williams & Vukelich, AFFDL-TR-79-3032, 1979), whose tables are in the public domain.
+"""
+
+HighLiftDevice = Literal[
+    "plain",
+    "split",
+    "slotted",
+    "double-slotted",
+    "fowler",
+    "leading-edge flap",
+    "slat",
+]
+_LEADING_EDGE_DEVICES = ("leading-edge flap", "slat")
+
+##### Charts for the maximum lift of airfoils without flaps
+
+# Figure 4.1.1.4-5: uncambered airfoils, at a Reynolds number of 9e6. (Here and below, the parts of the charts for
+# dy < 1%, or airfoils thinner than about 4%, are left out.)
+_BASE_POINTS = (
+    np.array([1, 1.1, 1.25, 1.5, 2, 2.25, 2.5, 3, 3.5, 4, 4.5, 5]),  # dy [%]
+    np.array([0.30, 0.35, 0.40, 0.45]),  # Position of maximum thickness [x/c]
+)
+_BASE = np.array([
+    [0.8, 0.81, 0.85, 0.98, 1.2, 1.31, 1.43, 1.58, 1.59, 1.55, 1.47, 1.42],
+    [0.8, 0.81, 0.85, 0.98, 1.2, 1.31, 1.43, 1.51, 1.52, 1.48, 1.41, 1.41],
+    [0.8, 0.81, 0.85, 0.98, 1.2, 1.31, 1.39, 1.44, 1.45, 1.43, 1.35, 1.35],
+    [0.8, 0.81, 0.85, 0.98, 1.2, 1.29, 1.33, 1.35, 1.35, 1.35, 1.35, 1.35],
+]).T  # fmt: skip
+
+# Figure 4.1.1.4-6: the increment due to camber
+_CAMBER_POINTS = (
+    np.array([1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]),  # dy [%]
+    np.array([0, 0.02, 0.04, 0.06]),  # Camber [y/c]
+    np.array([0.15, 0.30, 0.40, 0.50]),  # Position of maximum camber [x/c]
+)
+_CAMBER = np.array([
+    [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0.12, 0.23, 0.32, 0.23, 0.12, 0.07, 0.07, 0.06, 0.03],
+        [0.27, 0.36, 0.40, 0.30, 0.16, 0.10, 0.10, 0.10, 0.06],
+        [0.27, 0.36, 0.40, 0.30, 0.16, 0.10, 0.10, 0.10, 0.06],
+    ],
+    [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0.17, 0.22, 0.25, 0.15, 0.08, 0.06, 0.08, 0.02],
+        [0.15, 0.27, 0.40, 0.33, 0.18, 0.08, 0.06, 0.07, 0.01],
+        [0.53, 0.64, 0.56, 0.38, 0.22, 0.10, 0.06, 0.06, 0],
+    ],
+    [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0.05, 0.19, 0.23, 0.14, 0.07, 0.06, 0.06, 0.02],
+        [0.16, 0.27, 0.37, 0.34, 0.19, 0.10, 0.07, 0.09, 0.05],
+        [0.39, 0.50, 0.50, 0.40, 0.25, 0.13, 0.10, 0.13, 0.09],
+    ],
+    [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [0, 0.04, 0.10, 0.15, 0.14, 0.09, 0.07, 0.10, 0.08],
+        [0.10, 0.19, 0.27, 0.30, 0.22, 0.15, 0.13, 0.18, 0.12],
+        [0.26, 0.36, 0.43, 0.45, 0.30, 0.21, 0.20, 0.23, 0.20],
+    ],
+]).transpose(2, 1, 0)  # fmt: skip
+
+# Figure 4.1.1.4-7a: a correction to the increment due to camber, for a maximum thickness aft of 30% of the chord
+_THICKNESS_POSITION_POINTS = (
+    np.array([1, 1.75, 2, 2.75, 3, 3.5, 4, 4.5]),  # dy [%]
+    np.array([0.30, 0.35, 0.40, 0.45]),  # Position of maximum thickness [x/c]
+)
+_THICKNESS_POSITION = np.array([
+    [0, 0, 0, 0, 0, 0, 0, 0],
+    [0.19, 0.20, 0.18, 0.08, 0.05, -0.01, -0.03, -0.04],
+    [0.19, 0.20, 0.18, 0.08, 0.05, 0.03, 0.04, 0.02],
+    [0.19, 0.20, 0.18, 0.08, 0.08, 0.10, 0.12, 0.08],
+]).T  # fmt: skip
+
+# Figure 4.1.1.4-7b: the increment due to the Reynolds number
+_REYNOLDS_POINTS = (
+    np.array([1, 1.5, 2, 2.5, 3, 3.5, 4]),  # dy [%]
+    np.log(np.array([3e6, 6e6, 9e6, 25e6])),
+)
+_REYNOLDS = np.array([
+    [-0.09, -0.13, -0.13, -0.09, -0.11, -0.20, -0.24],
+    [0, -0.08, -0.07, -0.03, -0.03, -0.07, -0.10],
+    [0, 0, 0, 0, 0, 0, 0],
+    [0.12, 0.14, 0.07, 0.01, 0.11, 0.18, 0.20],
+]).T  # fmt: skip
+
+##### Charts for the lift of flaps and slats
+
+
+def _with_fourth_row(rows: list) -> np.ndarray:
+    """Add a row between the first two of three evenly spaced rows, since a spline needs four."""
+    a, b, c = np.array(rows)
+    return np.array([a, 0.375 * a + 0.75 * b - 0.125 * c, b, c])
+
+
+# Figure 4.1.1.2-8a: the lift slope of airfoils, divided by its value in inviscid flow
+_LIFT_SLOPE_POINTS = (
+    np.array([6, 6.5, 7, 8]),  # Logarithm of the Reynolds number
+    np.linspace(
+        0, 0.2, 11
+    ),  # Half of the thickness at 90% minus that at 99% of the chord, / 0.09
+)
+_LIFT_SLOPE = _with_fourth_row([
+    [0.9, 0.878, 0.858, 0.836, 0.815, 0.794, 0.772, 0.75, 0.728, 0.708, 0.685],
+    [0.95, 0.938, 0.924, 0.907, 0.894, 0.878, 0.86, 0.842, 0.822, 0.802, 0.78],
+    [0.966, 0.957, 0.947, 0.936, 0.924, 0.91, 0.896, 0.88, 0.862, 0.842, 0.822],
+])  # fmt: skip
+
+# Figure 6.1.1.1-39b: the lift of plain flaps, divided by its value in inviscid flow
+_PLAIN_FLAP_POINTS = (
+    np.linspace(0.7, 1, 16),  # The ratio from the figure above
+    np.array([0.05, 0.1, 0.15, 0.2, 0.25, 0.5]),  # Flap chord / chord
+)
+_PLAIN_FLAP = np.array([
+    [0.356, 0.382, 0.409, 0.431, 0.452, 0.548],
+    [0.399, 0.426, 0.452, 0.477, 0.498, 0.583],
+    [0.442, 0.471, 0.499, 0.523, 0.543, 0.619],
+    [0.485, 0.521, 0.548, 0.569, 0.589, 0.659],
+    [0.530, 0.569, 0.594, 0.613, 0.630, 0.693],
+    [0.578, 0.614, 0.639, 0.657, 0.671, 0.729],
+    [0.619, 0.655, 0.678, 0.692, 0.709, 0.761],
+    [0.659, 0.696, 0.713, 0.733, 0.746, 0.793],
+    [0.700, 0.734, 0.750, 0.765, 0.778, 0.819],
+    [0.742, 0.771, 0.789, 0.800, 0.810, 0.850],
+    [0.784, 0.809, 0.824, 0.838, 0.843, 0.875],
+    [0.826, 0.843, 0.860, 0.865, 0.873, 0.900],
+    [0.865, 0.885, 0.895, 0.900, 0.903, 0.921],
+    [0.910, 0.921, 0.928, 0.931, 0.933, 0.938],
+    [0.951, 0.962, 0.964, 0.966, 0.967, 0.968],
+    [1.000, 1.000, 1.000, 1.000, 1.000, 1.000],
+])  # fmt: skip
+
+# Figure 6.1.1.1-40: the loss of lift at large deflections of plain flaps
+_PLAIN_FLAP_LARGE_POINTS = (
+    np.array([0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5]),  # Flap chord / chord
+    np.array([0, 10, 12, 14, 16, 18, 20, 23, 27, 30, 35, 40, 50, 60]),  # Deflection [deg]
+)  # fmt: skip
+_PLAIN_FLAP_LARGE = np.array([
+    [1, 1, 0.994, 0.989, 0.970, 0.938, 0.900, 0.829, 0.755, 0.722, 0.672, 0.641, 0.596, 0.562],
+    [1, 1, 0.994, 0.989, 0.970, 0.937, 0.890, 0.809, 0.737, 0.698, 0.650, 0.618, 0.569, 0.531],
+    [1, 1, 0.994, 0.989, 0.968, 0.936, 0.870, 0.783, 0.710, 0.673, 0.630, 0.595, 0.542, 0.500],
+    [1, 1, 0.994, 0.989, 0.965, 0.935, 0.850, 0.740, 0.677, 0.644, 0.600, 0.569, 0.518, 0.480],
+    [1, 1, 0.994, 0.989, 0.963, 0.905, 0.800, 0.700, 0.643, 0.610, 0.570, 0.541, 0.496, 0.461],
+    [1, 1, 0.993, 0.969, 0.924, 0.860, 0.750, 0.656, 0.606, 0.579, 0.540, 0.513, 0.471, 0.440],
+    [1, 1, 0.981, 0.943, 0.880, 0.790, 0.695, 0.625, 0.571, 0.542, 0.512, 0.490, 0.450, 0.423],
+])  # fmt: skip
+
+# Figure 6.1.1.1-47: split flaps; the change in the angle of zero lift, per degree of deflection
+_SPLIT_FLAP_POINTS = (
+    np.array([0.1, 0.2, 0.3, 0.4]),  # Flap chord / chord
+    np.array([5, 10, 15, 20, 30, 40, 50, 60, 70, 75]),  # Deflection [deg]
+)
+_SPLIT_FLAP = np.array([
+    [0.360, 0.295, 0.240, 0.220, 0.195, 0.180, 0.170, 0.155, 0.140, 0.130],
+    [0.435, 0.370, 0.320, 0.290, 0.260, 0.245, 0.230, 0.215, 0.195, 0.185],
+    [0.570, 0.480, 0.415, 0.375, 0.330, 0.305, 0.280, 0.270, 0.255, 0.250],
+    [0.600, 0.545, 0.480, 0.440, 0.378, 0.350, 0.325, 0.300, 0.275, 0.260],
+])  # fmt: skip
+
+# Figure 6.1.1.1-43a: the lift of slotted flaps, divided by its value in inviscid flow
+_SLOTTED_FLAP_POINTS = (
+    np.array(
+        [0.1, 0.25, 0.4, 0.55]
+    ),  # Flap chord / chord; above 0.4, there is no change
+    np.array(
+        [15, 20, 30, 40, 50, 60, 70]
+    ),  # Deflection + slope of the flap's upper side [deg]
+)
+_SLOTTED_FLAP = np.array([
+    [0.66, 0.66, 0.645, 0.595, 0.500, 0.400, 0.350],
+    [0.73, 0.73, 0.700, 0.645, 0.550, 0.430, 0.380],
+    [0.78, 0.78, 0.745, 0.680, 0.585, 0.475, 0.400],
+    [0.78, 0.78, 0.745, 0.680, 0.585, 0.475, 0.400],
+])  # fmt: skip
+
+# Figure 6.1.7-22: the profile drag of plain and split flaps
+_PLAIN_FLAP_DRAG_POINTS = (
+    np.array([0, 10, 20, 30, 40, 50, 60, 75]),  # Deflection [deg]
+    np.array([0, 0.1, 0.2, 0.28, 0.36, 0.42]),  # Flap chord / chord
+)
+_PLAIN_FLAP_DRAG = np.array([
+    [0, 0, 0, 0, 0, 0],
+    [0, 0.002, 0.004, 0.008, 0.016, 0.025],
+    [0, 0.009, 0.020, 0.032, 0.048, 0.070],
+    [0, 0.019, 0.043, 0.069, 0.110, 0.151],
+    [0, 0.033, 0.071, 0.117, 0.187, 0.247],
+    [0, 0.048, 0.104, 0.170, 0.264, 0.337],
+    [0, 0.065, 0.140, 0.238, 0.366, 0.462],
+    [0, 0.090, 0.199, 0.345, 0.520, 0.658],
+])  # fmt: skip
+
+# Figure 6.1.7-23: the profile drag of slotted flaps
+_SLOTTED_FLAP_DRAG_POINTS = (
+    np.array([0, 10, 20, 30, 40, 50]),  # Deflection [deg]
+    np.array([0, 0.1, 0.23, 0.36, 0.4]),  # Flap chord / chord
+)
+_SLOTTED_FLAP_DRAG = np.array([
+    [0, 0, 0, 0, 0],
+    [0, 0.002, 0.004, 0.009, 0.012],
+    [0, 0.004, 0.010, 0.018, 0.023],
+    [0, 0.011, 0.029, 0.050, 0.058],
+    [0, 0.020, 0.057, 0.101, 0.117],
+    [0, 0.031, 0.088, 0.171, 0.205],
+])  # fmt: skip
+
+# Figure 6.1.1.3-12a: the largest increments in maximum lift, with a flap chord of 25% of the chord
+_THICKNESSES = np.array([0, 0.05, 0.08, 0.10, 0.12, 0.14, 0.16, 0.17, 0.18, 0.19, 0.20])
+_FLAP_BASE = {
+    "plain": np.array([1, 0.95, 0.82, 0.82, 0.91, 1.09, 1.31, 1.43, 1.51, 1.57, 1.60]),
+    "slotted": np.array([1, 1, 1.08, 1.17, 1.30, 1.47, 1.67, 1.71, 1.73, 1.72, 1.68]),
+    "fowler": np.array([1, 1.04, 1.13, 1.23, 1.37, 1.54, 1.73, 1.77, 1.80, 1.82, 1.82]),
+}  # fmt: skip
+
+# Figure 6.1.1.3-12b: the effect of the flap chord, on plain, split and slotted flaps. For Fowler and double-slotted
+# flaps, it is a straight line.
+_FLAP_CHORD_POINTS = np.array([0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.16, 0.2, 0.24, 0.28, 0.3])  # fmt: skip
+_FLAP_CHORD = np.array([0, 0.2, 0.34, 0.47, 0.57, 0.65, 0.72, 0.78, 0.83, 0.92, 0.99, 1.04, 1.06])  # fmt: skip
+
+# Figures 6.1.1.3-13a and -13b: the effect of the deflection. The second one depends on the ratio to a reference angle.
+_DEFLECTIONS = np.array([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60])
+_FLAP_DEFLECTION = {
+    "plain": np.array([0, 0.17, 0.33, 0.46, 0.57, 0.67, 0.76, 0.83, 0.87, 0.92, 0.95, 1]),
+    "slotted": np.array([0.18, 0.33, 0.47, 0.59, 0.70, 0.79, 0.87, 0.93, 0.97, 1, 1, 1]),
+    "fowler": np.array([0.4, 0.5, 0.61, 0.71, 0.79, 0.87, 0.94, 0.98, 1, 1, 1, 1]),
+    "double-slotted": np.array([0.18, 0.32, 0.44, 0.56, 0.66, 0.76, 0.84, 0.90, 0.95, 0.99, 1, 1]),
+}  # fmt: skip
+_REFERENCE_DEFLECTIONS = {"slotted": 45, "fowler": 40, "double-slotted": 50}
+_FLAP_MOTION_POINTS = np.array([0, 0.2, 0.3, 0.4, 0.45, 0.55, 0.6, 0.8, 1])
+_FLAP_MOTION = {
+    "slotted": np.array([0, 0.26, 0.39, 0.50, 0.57, 0.66, 0.70, 0.87, 1]),
+    "double-slotted": np.array([0, 0.11, 0.23, 0.40, 0.52, 0.66, 0.70, 0.87, 1]),
+}
+
+# Figure 6.1.1.3-15: the maximum lift of leading-edge devices, divided by that of thin-airfoil theory. For slats, the
+# figure has a gap at 0.077, between older and newer tests; this curve goes through its middle.
+_NOSE_POINTS = {  # Leading-edge radius / thickness
+    "leading-edge flap": np.array([0, 0.04, 0.07, 0.087, 0.1, 0.12, 0.16, 0.2]),
+    "slat": np.array([0, 0.04, 0.065, 0.09, 0.1, 0.12, 0.14, 0.2]),
+}
+_NOSE = {
+    "leading-edge flap": np.array([0.56, 0.80, 0.98, 1.045, 0.97, 0.78, 0.39, 0]),
+    "slat": np.array([0.56, 1.00, 1.28, 1.75, 1.73, 1.57, 1.38, 0.80]),
+}
+
+# Figure 6.1.1.3-16: the loss of maximum lift at large deflections of leading-edge devices
+_NOSE_DEFLECTION_POINTS = {
+    "leading-edge flap": np.array([0, 10, 22.5, 25, 30, 35, 40, 47.5]),
+    "slat": np.array([0, 7.5, 15, 20, 25, 30, 35, 39]),
+}
+_NOSE_DEFLECTION = {
+    "leading-edge flap": np.array([1, 1, 1, 0.97, 0.82, 0.65, 0.46, 0.15]),
+    "slat": np.array([1, 1, 1, 0.92, 0.77, 0.58, 0.40, 0.25]),
+}
+
+# Figure 6.1.4.1-15: the share of the lift of a full-span flap that a flap has which begins at the middle of the wing
+_FLAP_SPAN_POINTS = (
+    np.array([0, 0.25, 0.5, 1]),  # Taper ratio
+    np.array(
+        [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85, 0.9, 1]
+    ),  # Fraction of the semispan
+)
+_FLAP_SPAN = _with_fourth_row([
+    [0, 0.160, 0.305, 0.440, 0.560, 0.670, 0.772, 0.860, 0.930, 0.960, 0.981, 1],
+    [0, 0.140, 0.270, 0.400, 0.515, 0.630, 0.735, 0.830, 0.912, 0.947, 0.972, 1],
+    [0, 0.125, 0.255, 0.370, 0.490, 0.600, 0.705, 0.800, 0.885, 0.921, 0.955, 1],
+])  # fmt: skip
+
+
+def _look_up(points: tuple, values: np.ndarray, *x: Vectorizable) -> Vectorizable:
+    """
+    Look up a chart, with cubic splines, at some scalars or vectors of length n. Outside the chart,
+    its edge is held.
+    """
+    is_scalar = all(np.length(x_i) == 1 for x_i in x)
+    n = max(np.length(x_i) for x_i in x)
+    result = np.interpn(
+        points=points,
+        values=values,
+        xi=np.concatenate(
+            [
+                np.reshape(
+                    np.clip(x_i, float(np.min(axis)), float(np.max(axis))) * np.ones(n),
+                    (-1, 1),
+                )
+                for x_i, axis in zip(x, points)
+            ],
+            axis=1,
+        ),
+        method="bspline",
+        bounds_error=False,
+        fill_value=None,
+    )
+    return np.reshape(result, -1)[0] if is_scalar else np.reshape(result, -1)
+
+
+def _look_up_curve(x: Vectorizable, xp: np.ndarray, fp: np.ndarray) -> Vectorizable:
+    """Look up a curve of a chart, in the same way."""
+    return _look_up((xp,), fp, x)
+
+
+def _check_device(device: str) -> None:
+    devices = get_args(HighLiftDevice)
+    if device not in devices:
+        raise ValueError(
+            f"Unknown high-lift device {device!r}. Choose one of: {', '.join(map(repr, devices))}."
+        )
+
+
+def _nose_and_tail(airfoil: "Airfoil") -> dict[str, Vectorizable]:
+    """Get the dimensions of an airfoil that the charts use, as fractions of its chord, except angles."""
+    from aerosandbox.geometry import KulfanAirfoil
+
+    if not isinstance(airfoil, KulfanAirfoil):
+        airfoil = airfoil.normalize().to_kulfan_airfoil()
+
+    x = np.sinspace(0, 1, 101)
+    thickness = airfoil.local_thickness(x)
+    camber = airfoil.local_camber(x)
+
+    def smooth_maximum(y):
+        """Get the maximum and its position, as averages over the points close to the maximum."""
+        weights = np.exp((y - np.max(y)) / 0.0002)
+        weights = weights / np.sum(weights)
+        return np.sum(weights * y), np.sum(weights * x)
+
+    max_thickness, x_thickness = smooth_maximum(thickness)
+    max_camber, x_camber = smooth_maximum(camber)
+
+    def half_thickness(x):
+        return airfoil.local_thickness(x) / 2
+
+    return dict(
+        max_thickness=max_thickness,
+        x_thickness=x_thickness,
+        max_camber=max_camber,
+        x_camber=x_camber,
+        dy=100 * (half_thickness(0.06) - half_thickness(0.0015)),
+        LE_radius=airfoil.LE_radius(),
+        TE_slope=(half_thickness(0.9) - half_thickness(0.99)) / 0.09,
+        TE_angle_upper=np.arctan2d(
+            airfoil.upper_coordinates(0.9)[0, 1] - airfoil.upper_coordinates(1.0)[0, 1],
+            0.1,
+        ),
+    )
+
+
+def _Cl_max_from_charts(airfoil: "Airfoil", Re: Vectorizable) -> Vectorizable:
+    """
+    Compute the maximum lift coefficient of an airfoil by Datcom Section 4.1.1.4.
+
+    It holds for smooth airfoils at low speed and Reynolds numbers of 3e6 to 25e6.
+    """
+    shape = _nose_and_tail(airfoil)
+    return (
+        _look_up(_BASE_POINTS, _BASE, shape["dy"], shape["x_thickness"])
+        + _look_up(
+            _CAMBER_POINTS, _CAMBER, shape["dy"], shape["max_camber"], shape["x_camber"]
+        )
+        + _look_up(
+            _THICKNESS_POSITION_POINTS,
+            _THICKNESS_POSITION,
+            shape["dy"],
+            shape["x_thickness"],
+        )
+        # This is a correction to the effect of camber, so it must vanish without camber
+        * np.clip(shape["max_camber"] / 0.01, 0, 1)
+        + _look_up(_REYNOLDS_POINTS, _REYNOLDS, shape["dy"], np.log(Re))
+    )
+
+
+def Cl_max_airfoil(
+    airfoil: "Airfoil",
+    Re: Vectorizable,
+    mach: Vectorizable = 0.0,
+) -> Vectorizable:
+    """
+    Compute the maximum lift coefficient of an airfoil without flaps.
+
+    At Reynolds numbers above 3e6, this is much closer to measurements than the maximum of the
+    lift from `Airfoil.get_aero_from_neuralfoil()`, or from XFoil: for 55 NACA airfoils at a Reynolds
+    number of 9e6, the RMS error is 4.5% here, and 20% there.
+
+    It uses the charts of the USAF Datcom, Section 4.1.1.4 (Finck, 1978), which are based on tests of
+    smooth NACA airfoils at Reynolds numbers of 3e6 to 25e6. NeuralFoil adds the loss of lift at lower
+    Reynolds numbers and at high Mach numbers. The charts end at a camber of 6% of the chord, so the
+    result is too low for airfoils with more.
+
+    Parameters
+    ----------
+    airfoil : Airfoil
+        The airfoil.
+    Re : Vectorizable
+        Reynolds number, based on the chord [-].
+    mach : Vectorizable
+        Mach number [-].
+
+    Returns
+    -------
+    Vectorizable
+        The maximum lift coefficient [-].
+
+    Examples
+    --------
+    >>> Cl_max_airfoil(asb.Airfoil("naca2412"), Re=9e6)  # NACA Report 824 has 1.68
+    """
+    n = max(np.length(Re), np.length(mach))
+    alphas = np.arange(26)
+
+    def get_Cl_max_from_neuralfoil(Re, mach):
+        CLs = airfoil.get_aero_from_neuralfoil(
+            alpha=np.tile(alphas, n),
+            Re=np.reshape(np.ones((1, 26)) * np.reshape(Re * np.ones(n), (-1, 1)), -1),
+            mach=np.reshape(
+                np.ones((1, 26)) * np.reshape(mach * np.ones(n), (-1, 1)), -1
+            ),
+        )["CL"]
+        return np.max(np.reshape(CLs, (n, 26)), axis=1)
+
+    Re_charts = np.maximum(Re, 3e6)
+    ratio = get_Cl_max_from_neuralfoil(Re, mach) / get_Cl_max_from_neuralfoil(
+        Re_charts, 0
+    )
+    Cl_max = _Cl_max_from_charts(airfoil, Re_charts) * np.minimum(ratio, 1)
+    return Cl_max if n > 1 else np.reshape(Cl_max, -1)[0]
+
+
+def high_lift_airfoil(
+    airfoil: "Airfoil",
+    device: HighLiftDevice,
+    deflection: Vectorizable,
+    chord_fraction: Vectorizable,
+    chord_extension: Vectorizable = 0.0,
+    Re: Vectorizable = 9e6,
+) -> dict[str, Vectorizable]:
+    """
+    Compute what a flap or a slat adds to the lift, drag and moment of an airfoil.
+
+    The methods are those of the USAF Datcom (Finck, 1978), Sections 6.1.1.1 (lift), 6.1.1.3 (maximum
+    lift), 6.1.2.1 (moment) and 6.1.7 (drag).
+
+    On average, the increments differ from the measurements that the Datcom lists by 14% in maximum lift,
+    and by 5% (slotted flaps) to 11% (plain and split flaps) in lift at zero angle of attack. The
+    maximum lift with leading-edge devices is off by about 0.1.
+
+    Parameters
+    ----------
+    airfoil : Airfoil
+        The airfoil without the device.
+    device : str
+        One of:
+
+        - "plain": a hinged flap, without a gap.
+        - "split": a flap on the lower side only.
+        - "slotted": a flap behind one slot, which moves aft only a little.
+        - "double-slotted": a flap with a vane ahead of it. This assumes that the chord of the vane is
+          30% of that of the main flap, and that the vane turns by half of the deflection.
+        - "fowler": a slotted flap that moves aft by most of its chord.
+        - "leading-edge flap": a hinged nose, without a gap.
+        - "slat": a slotted leading edge.
+    deflection : Vectorizable
+        The deflection of the device [degrees]. Positive turns the trailing edge down, or the leading
+        edge down. (This differs from the sign of a `ControlSurface` at the leading edge.) The charts
+        end at 60 degrees for flaps (50 for the drag of slotted ones), and at about 40 degrees at the
+        leading edge.
+    chord_fraction : Vectorizable
+        The chord of the device, divided by the airfoil's chord [-]. The charts end at about 0.4 for
+        flaps, and at 0.3 at the leading edge.
+    chord_extension : Vectorizable
+        How much the device makes the chord longer when it is deflected, divided by the airfoil's
+        chord [-]. For example, 0.03 to 0.1 for slotted flaps, and up to 0.3 for Fowler flaps.
+    Re : Vectorizable
+        Reynolds number, based on the chord [-]. This matters for the lift of plain flaps only.
+
+    Returns
+    -------
+    dict[str, Vectorizable]
+        The increments, all based on the chord of the airfoil without extension:
+
+        - 'delta_Cl_max' : in the maximum lift coefficient [-]
+        - 'delta_Cl_0' : in the lift coefficient at zero angle of attack [-]. It is slightly negative
+          for leading-edge devices.
+        - 'delta_Cd' : in the profile drag coefficient [-]. For leading-edge devices, there is no
+          method, and this is zero.
+        - 'delta_Cm' : in the pitching moment coefficient about the quarter-chord point, at zero angle
+          of attack [-]
+
+    Examples
+    --------
+    >>> flap = high_lift_airfoil(
+    >>>     asb.Airfoil("naca23012"), "slotted", deflection=40, chord_fraction=0.25
+    >>> )
+    >>> flap["delta_Cl_max"]
+    """
+    _check_device(device)
+    shape = _nose_and_tail(airfoil)
+    is_flap = device not in _LEADING_EDGE_DEVICES
+    extended_chord = 1 + chord_extension
+
+    def lift_of_thin_airfoil(chord_fraction):
+        """Get the lift per radian of deflection of a hinged flap, by thin-airfoil theory."""
+        angle = np.arccos(1 - 2 * chord_fraction)
+        return 2 * (angle + np.sin(angle))
+
+    if not is_flap:
+        hinge = np.arccos(1 - 2 * chord_fraction)
+        # The nose sees the same flow as before if the lift rises by this much
+        delta_Cl_max = (
+            2
+            * np.sin(hinge)
+            * np.radians(deflection)
+            * extended_chord
+            * _look_up_curve(
+                shape["LE_radius"] / shape["max_thickness"],
+                _NOSE_POINTS[device],
+                _NOSE[device],
+            )
+            * _look_up_curve(
+                deflection, _NOSE_DEFLECTION_POINTS[device], _NOSE_DEFLECTION[device]
+            )
+        )
+        return dict(
+            delta_Cl_max=delta_Cl_max,
+            delta_Cl_0=-2 * (hinge - np.sin(hinge)) * np.radians(deflection),
+            delta_Cd=0 * delta_Cl_max,
+            delta_Cm=-np.sin(hinge) * (1 - np.cos(hinge)) / 2 * np.radians(deflection),
+        )
+
+    ### Lift at zero angle of attack
+    if device == "plain":
+        lift_slope_ratio = _look_up(
+            _LIFT_SLOPE_POINTS, _LIFT_SLOPE, np.log10(Re), shape["TE_slope"]
+        )
+        delta_Cl_0 = (
+            lift_of_thin_airfoil(chord_fraction)
+            # The effect of thickness; this fits the curves of Figure 6.1.1.1-39a within 1%
+            * (1 + 1.9 * chord_fraction**0.75 * shape["max_thickness"])
+            * _look_up(
+                _PLAIN_FLAP_POINTS, _PLAIN_FLAP, lift_slope_ratio, chord_fraction
+            )
+            * _look_up(
+                _PLAIN_FLAP_LARGE_POINTS, _PLAIN_FLAP_LARGE, chord_fraction, deflection
+            )
+            * np.radians(deflection)
+        )
+    elif device == "split":
+        delta_Cl_0 = (
+            2
+            * np.pi
+            * _look_up(_SPLIT_FLAP_POINTS, _SPLIT_FLAP, chord_fraction, deflection)
+            * np.radians(deflection)
+        )
+    else:
+
+        def lift_of_slotted_flap(chord_fraction, deflection):
+            return (
+                lift_of_thin_airfoil(chord_fraction)
+                * _look_up(
+                    _SLOTTED_FLAP_POINTS,
+                    _SLOTTED_FLAP,
+                    chord_fraction,
+                    deflection + shape["TE_angle_upper"],
+                )
+                * np.radians(deflection)
+            )
+
+        if device == "double-slotted":
+            # The vane and the main flap overlap a little
+            vane, main = 0.24 * chord_fraction, 0.8 * chord_fraction
+            delta_Cl_0 = (
+                lift_of_slotted_flap(vane, deflection / 2) * (1 + vane)
+                + lift_of_slotted_flap(main, deflection) * extended_chord
+            )
+        else:
+            delta_Cl_0 = lift_of_slotted_flap(chord_fraction, deflection)
+            delta_Cl_0 = delta_Cl_0 * extended_chord
+
+    ### Maximum lift
+    if device in ("fowler", "double-slotted"):
+        effect_of_chord = chord_fraction / 0.25
+    else:
+        effect_of_chord = _look_up_curve(
+            chord_fraction, _FLAP_CHORD_POINTS, _FLAP_CHORD
+        )
+
+    base = {"split": "plain", "double-slotted": "fowler"}.get(device, device)
+    delta_Cl_max = (
+        effect_of_chord
+        * _look_up_curve(shape["max_thickness"], _THICKNESSES, _FLAP_BASE[base])
+        * _look_up_curve(
+            deflection,
+            _DEFLECTIONS,
+            _FLAP_DEFLECTION["plain" if device == "split" else device],
+        )
+    )
+    if device in _REFERENCE_DEFLECTIONS:
+        delta_Cl_max = delta_Cl_max * _look_up_curve(
+            deflection / _REFERENCE_DEFLECTIONS[device],
+            _FLAP_MOTION_POINTS,
+            _FLAP_MOTION["slotted" if device == "fowler" else device],
+        )
+
+    ### Drag and moment
+    has_slot = device in ("slotted", "double-slotted", "fowler")
+    delta_Cd = (
+        _look_up(
+            _SLOTTED_FLAP_DRAG_POINTS, _SLOTTED_FLAP_DRAG, deflection, chord_fraction
+        )
+        if has_slot
+        else _look_up(
+            _PLAIN_FLAP_DRAG_POINTS, _PLAIN_FLAP_DRAG, deflection, chord_fraction
+        )
+    )
+
+    # Figure 6.1.2.1-35a: the added lift acts here, as a fraction of the extended chord
+    x_added_lift = 0.44 if has_slot else 0.5 - 0.25 * chord_fraction
+
+    return dict(
+        delta_Cl_max=delta_Cl_max,
+        delta_Cl_0=delta_Cl_0,
+        delta_Cd=delta_Cd,
+        delta_Cm=delta_Cl_0 * (0.25 - x_added_lift * extended_chord),
+    )
+
+
+def high_lift_wing(
+    wing: "Wing",
+    op_point: "OperatingPoint",
+    devices: dict[str, HighLiftDevice] | None = None,
+    chord_extensions: dict[str, Vectorizable] | None = None,
+) -> dict[str, Vectorizable]:
+    """
+    Compute the maximum lift of a wing, with its flaps and slats as they are deflected now, and what
+    these add to its lift, drag and moment.
+
+    Without flaps, the wing reaches its maximum lift at the angle of attack where the first of its
+    sections does (the critical-section method). The lift of each section is from
+    `VortexLatticeMethod`, and its maximum is from `Cl_max_airfoil()`, times the cosine of the sweep.
+    For the seven wings of NACA TN 1270, this is 3 to 10% below the measurements, because a wing can
+    still gain some lift after its first section has stalled.
+
+    The effects of flaps and slats are added to this, by the USAF Datcom (Finck, 1978), Sections
+    6.1.4.1 and 6.1.4.3, from those on the airfoils (see `high_lift_airfoil()`). For four light
+    airplanes and two airliners, with flaps up and down, the maximum lift is within 20% of the
+    measurements (RMS: 11%).
+
+    Fuselage, nacelles, propeller slipstream and the balancing load of the tail are not included.
+
+    Parameters
+    ----------
+    wing : Wing
+        The wing. Its control surfaces give the place, the chord and the deflection of the flaps and
+        slats. Those with `symmetric=False`, such as ailerons, are ignored.
+    op_point : OperatingPoint
+        Gives a single airspeed and the atmosphere, for the Reynolds and Mach numbers. Its angles and
+        rates are ignored.
+    devices : dict[str, str] | None
+        The type of each flap and slat, by the name of its `ControlSurface`: for example,
+        `{"Flap": "slotted", "Slat": "slat"}`. See `high_lift_airfoil()` for the types. Those not given
+        are "plain" at the trailing edge, and "leading-edge flap" at the leading edge.
+    chord_extensions : dict[str, Vectorizable] | None
+        How much each one makes the chord longer, as a fraction of the wing's chord, by name. The
+        default is 0. For example, `{"Flap": 0.2}`.
+
+    Returns
+    -------
+    dict[str, Vectorizable]
+        All coefficients are based on `wing.area()` and `wing.mean_aerodynamic_chord()`:
+
+        - 'CL_max' : the maximum lift coefficient [-]
+        - 'CL_max_clean' : the same without flaps and slats [-]
+        - 'delta_CL_max' : the difference [-]
+        - 'delta_CL_0' : the lift coefficient that flaps and slats add at zero angle of attack [-]
+        - 'delta_CD' : the profile drag coefficient that they add [-]. The induced drag changes too.
+        - 'delta_CM' : the pitching moment coefficient that they add at zero angle of attack [-], about
+          `wing.aerodynamic_center()`
+        - 'y_stall' : the y-location where the wing without flaps stalls first [m]
+
+    Examples
+    --------
+    >>> flap = asb.ControlSurface(name="Flap", hinge_point=0.7, deflection=35)
+    >>> wing = asb.Wing(
+    >>>     symmetric=True,
+    >>>     xsecs=[
+    >>>         asb.WingXSec([0, 0, 0], 1.6, airfoil=airfoil, control_surfaces=[flap]),
+    >>>         asb.WingXSec([0, 3, 0], 1.6, airfoil=airfoil),  # The flap ends here
+    >>>         asb.WingXSec([0.1, 5, 0], 1.2, airfoil=airfoil),
+    >>>     ],
+    >>> )
+    >>> landing = high_lift_wing(wing, asb.OperatingPoint(velocity=30), devices={"Flap": "slotted"})
+    >>> landing["CL_max"]
+    """
+    import aerosandbox as asb
+
+    devices = devices or {}
+    chord_extensions = chord_extensions or {}
+    unknown = {*devices, *chord_extensions} - set(wing.get_control_surface_names())
+    if unknown:
+        raise ValueError(
+            f"The wing has no control surfaces named {sorted(unknown)}. "
+            f"It has {wing.get_control_surface_names()}."
+        )
+    for device in devices.values():
+        _check_device(device)
+
+    area = wing.area()
+    chord = wing.mean_aerodynamic_chord()
+
+    ### Find the angle of attack where the first section stalls. The lift of each is almost linear in this angle.
+    clean_wing = wing.copy()
+    clean_wing.xsecs = [xsec.copy() for xsec in wing.xsecs]
+    for xsec in clean_wing.xsecs:
+        xsec.control_surfaces = []
+
+    alphas = np.array([5.0, 15.0])
+    clean_op_point = asb.OperatingPoint(
+        atmosphere=op_point.atmosphere, velocity=op_point.velocity, alpha=alphas
+    )
+    vlm = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(
+            wings=[clean_wing], s_ref=area, c_ref=chord, b_ref=wing.span()
+        ),
+        op_point=clean_op_point,
+        spanwise_resolution=int(np.ceil(24 / (len(wing.xsecs) - 1))),
+        chordwise_resolution=4,
+    )
+    CLs = vlm.run()["CL"]
+    loads = vlm.get_spanwise_loads(include_stall_margin=True)
+    margins = loads["stall_margin"]
+    stall_alphas = alphas[0] + (alphas[1] - alphas[0]) * margins[:, 0] / (
+        margins[:, 0] - margins[:, 1]
+    )
+    softness = (
+        0.03  # [degrees]; smooths the change from one critical section to the next
+    )
+    first_stall_alpha = np.min(stall_alphas)
+    weights = np.exp((first_stall_alpha - stall_alphas) / softness)
+    stall_alpha = first_stall_alpha - softness * np.log(np.sum(weights))
+    CL_slope = (CLs[1] - CLs[0]) / (alphas[1] - alphas[0])  # [1/degrees]
+    CL_max_clean = CLs[0] + CL_slope * (stall_alpha - alphas[0])
+
+    ### Add the flaps and slats
+    delta_CL_max = delta_CL_0 = delta_CD = delta_CM = 0
+    spans = wing.span(_sectional=True)
+    areas = wing.area(_sectional=True)
+    aerodynamic_centers = wing.aerodynamic_center(_sectional=True)
+    x_aerodynamic_center = wing.aerodynamic_center()[0]
+    y_inner = 0
+    for i, (a, b) in enumerate(zip(wing.xsecs[:-1], wing.xsecs[1:])):
+        if not wing._section_has_span(i):  # A step in chord
+            continue
+        y_outer = y_inner + spans[i] / sum(spans)
+        area_ratio = areas[i] / sum(areas)
+        section_chord = (a.chord + b.chord) / 2
+
+        dx = (b.xyz_le[0] + b.chord / 4) - (a.xyz_le[0] + a.chord / 4)
+        width_squared = (b.xyz_le[1] - a.xyz_le[1]) ** 2 + (
+            b.xyz_le[2] - a.xyz_le[2]
+        ) ** 2
+        cos_sweep = (width_squared / (width_squared + dx**2 + 1e-100)) ** 0.5
+
+        for surf in a.control_surfaces:
+            if not surf.symmetric:
+                continue
+
+            device = devices.get(
+                surf.name, "plain" if surf.trailing_edge else "leading-edge flap"
+            )
+            if surf.trailing_edge == (device in _LEADING_EDGE_DEVICES):
+                raise ValueError(
+                    f"The device {device!r} does not fit the control surface {surf.name!r}, whose "
+                    f"`trailing_edge` is {surf.trailing_edge}."
+                )
+
+            section = high_lift_airfoil(
+                a.airfoil,
+                device,
+                deflection=surf.deflection if surf.trailing_edge else -surf.deflection,
+                chord_fraction=1 - surf.hinge_point
+                if surf.trailing_edge
+                else surf.hinge_point,
+                chord_extension=chord_extensions.get(surf.name, 0.0),
+                Re=op_point.reynolds(section_chord),
+            )
+
+            # Equation 6.1.4.3-a, and Figure 6.1.4.3-10
+            sweep_factor = (1 - 0.08 * cos_sweep**2) * cos_sweep**0.75
+            delta_CL_max = delta_CL_max + (
+                section["delta_Cl_max"] * area_ratio * sweep_factor
+            )
+
+            # Section 6.1.4.1
+            span_factor = _look_up(
+                _FLAP_SPAN_POINTS, _FLAP_SPAN, wing.taper_ratio(), y_outer
+            ) - _look_up(_FLAP_SPAN_POINTS, _FLAP_SPAN, wing.taper_ratio(), y_inner)
+            section_CL_0 = (
+                section["delta_Cl_0"] * np.degrees(CL_slope) / (2 * np.pi) * span_factor
+            )
+            delta_CL_0 = delta_CL_0 + section_CL_0
+            delta_CD = delta_CD + section["delta_Cd"] * area_ratio
+            delta_CM = (
+                delta_CM
+                + (
+                    section["delta_Cm"] * area_ratio * section_chord
+                    - section_CL_0 * (aerodynamic_centers[i][0] - x_aerodynamic_center)
+                )
+                / chord
+            )
+
+        y_inner = y_outer
+
+    return dict(
+        CL_max=CL_max_clean + delta_CL_max,
+        CL_max_clean=CL_max_clean,
+        delta_CL_max=delta_CL_max,
+        delta_CL_0=delta_CL_0,
+        delta_CD=delta_CD,
+        delta_CM=delta_CM,
+        y_stall=np.sum(weights * loads["y"]) / np.sum(weights),
+    )

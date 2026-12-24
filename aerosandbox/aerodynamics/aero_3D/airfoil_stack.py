@@ -25,7 +25,9 @@ class _KulfanAirfoilStack(KulfanAirfoil):
             * np.array([af.leading_edge_weight for af in airfoils]),
             TE_thickness=np.array([af.TE_thickness for af in airfoils]),
         )
-        self._max_thickness = np.array([af.max_thickness() for af in airfoils])
+        distinct_airfoils = {id(af): af for af in airfoils}
+        max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
+        self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
 
     def to_kulfan_airfoil(self, **kwargs) -> "_KulfanAirfoilStack":
         return self

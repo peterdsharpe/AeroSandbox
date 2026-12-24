@@ -17,6 +17,10 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _wide,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.library.aerodynamics.high_lift import (
+    _Cl_max_from_charts,
+    high_lift_airfoil,
+)
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -88,10 +92,10 @@ class _SpanwiseLoads:
             precisely, its elastic axis).
         include_stall_margin : bool
             If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
-            lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
-            is 'CL_max' minus 'CL'. The wing begins to stall where this margin first reaches zero.
-            NeuralFoil's maximum lift is often 10 to 30% too high, most of all for thick airfoils.
-            Only stall at positive lift is considered.
+            lift coefficient of the airfoil at each strip, and 'stall_margin', which is 'CL_max' minus
+            'CL'. The wing begins to stall where this margin first reaches zero. 'CL_max' is from
+            `aerosandbox.library.aerodynamics.high_lift.Cl_max_airfoil()`; deflected control surfaces
+            add to it as plain flaps do. Only stall at positive lift is considered.
 
         Returns
         -------
@@ -459,22 +463,65 @@ class _SpanwiseLoads:
     def _compute_CL_max(self, strips: range) -> np.ndarray:
         """
         Compute the maximum lift coefficient of the airfoil at each strip [-]: an n x K array.
+
+        See `Cl_max_airfoil()` for the method. Deflected control surfaces count as plain flaps.
         """
         strip = self._describe_strips(strips)
         Re = np.multiply(strip.Re, np.ones((1, len(self.op_point)))).T
         mach = np.multiply(strip.mach, np.ones((1, len(self.op_point)))).T
-        n_points = Re.shape[0]
+        Re_charts = np.maximum(Re, 3e6)
+        n_points, n = Re.shape
 
+        ### The loss of maximum lift at low Reynolds numbers and at high Mach numbers, from NeuralFoil
         alphas = np.arange(26)
-        look_up, _ = self._get_section_aerodynamics(
+        look_up, cos_sweeps = self._get_section_aerodynamics(
             strips,
-            Re=np.concatenate([Re] * len(alphas)),
-            mach=np.concatenate([mach] * len(alphas)),
+            Re=np.concatenate([Re] * len(alphas) + [Re_charts] * len(alphas)),
+            mach=np.concatenate([mach] * len(alphas) + [0 * mach] * len(alphas)),
         )
-        CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
-        return functools.reduce(
-            np.fmax,
-            [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
+        CLs, _ = look_up(
+            np.kron(
+                np.reshape(np.concatenate([alphas, alphas]), (-1, 1)),
+                np.ones(Re.shape),
+            )
+        )
+        CL_max, CL_max_charts = (
+            functools.reduce(
+                np.fmax,
+                [
+                    CLs[i * n_points : (i + 1) * n_points, :]
+                    for i in range(start, start + len(alphas))
+                ],
+            )
+            for start in (0, len(alphas))
+        )
+        ratio = np.minimum(CL_max / CL_max_charts, 1)
+
+        ### The maximum lift at low speed, from charts
+        airfoils, control_surfaces, _ = self._describe_sections()
+        columns = []
+        for i in range(n):
+            airfoil = airfoils[strips.start + i]
+            column = _Cl_max_from_charts(airfoil, np.reshape(Re_charts[:, i], -1))
+            for surf in control_surfaces[strips.start + i]:
+                column = (
+                    column
+                    + high_lift_airfoil(
+                        airfoil,
+                        "plain" if surf.trailing_edge else "leading-edge flap",
+                        deflection=surf.deflection
+                        if surf.trailing_edge
+                        else -surf.deflection,
+                        chord_fraction=1 - surf.hinge_point
+                        if surf.trailing_edge
+                        else surf.hinge_point,
+                    )["delta_Cl_max"]
+                )
+            columns.append(np.reshape(column * np.ones(n_points), (-1, 1)))
+
+        return np.multiply(
+            np.multiply(np.concatenate(columns, axis=1), cos_sweeps[:n_points, :]),
+            ratio,
         ).T
 
     def _compute_profile_drag(
