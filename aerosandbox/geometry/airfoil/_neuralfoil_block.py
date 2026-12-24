@@ -30,6 +30,30 @@ OUTPUTS = [
 N_OUTPUTS = len(OUTPUTS)
 
 
+def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """
+    Return x @ W along the last axis of x. If this is several times as long as W, multiply each part of it with W.
+
+    This takes small blocks of rows and columns, for which OpenBLAS does not start threads (up to 2^18 multiplications). In
+    these short products, threads would mostly wait for each other. That costs processor time, which IPOPT limits.
+    """
+    n_in, n_out = W.shape
+    rows = x.reshape(-1, n_in)
+    result = np.empty((len(rows), n_out))
+    n_columns = 64
+    n_rows = max(1, 2**18 // (n_in * n_columns))
+    n = len(rows) // n_rows * n_rows  # The rows in full blocks
+    for i in range(0, n_out, n_columns):
+        columns = slice(i, i + n_columns)
+        np.matmul(
+            rows[:n].reshape(-1, n_rows, n_in),
+            W[:, columns],
+            out=result[:n].reshape(-1, n_rows, n_out)[:, :, columns],
+        )
+        np.matmul(rows[n:], W[:, columns], out=result[n:, columns])
+    return result.reshape(*x.shape[:-1], x.shape[-1] // n_in * n_out)
+
+
 class _Variable(NamedTuple):
     """Values [point, entry] in a `_Sweep`, with their slopes [point, input, entry]."""
 
@@ -63,17 +87,12 @@ class _Sweep:
         return self._add(value, slopes, lambda g: [])
 
     def linear(self, x: _Variable, W: np.ndarray, b=0.0) -> _Variable:
-        """Return x @ W + b. If x has several times as many entries as W has rows, this does it for each part of x."""
-
-        def multiply(x, W):
-            shape = *x.shape[:-1], x.shape[-1] // len(W) * W.shape[1]
-            return (x.reshape(-1, len(W)) @ W).reshape(shape)
-
+        """Return x @ W + b, or this for each part of x, see `_multiply()`."""
         i = x.index
         return self._add(
-            multiply(x.value, W) + b,
-            multiply(x.slopes, W),
-            lambda g: [(i, multiply(g, W.T))],
+            _multiply(x.value, W) + b,
+            _multiply(x.slopes, W),
+            lambda g: [(i, _multiply(g, W.T))],
         )
 
     def elementwise(self, x: _Variable, y, dy, ddy) -> _Variable:
@@ -212,7 +231,7 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     s = _Sweep()
 
     ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
-    x = X @ m.select
+    x = _multiply(X, m.select)
     y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
     a, Re = x[:, 18], x[:, 21]
     sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
