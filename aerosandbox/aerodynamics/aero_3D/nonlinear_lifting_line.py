@@ -57,17 +57,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
 
     Nonlinear, and includes viscous effects based on 2D data.
 
-    The sections of a swept wing follow simple sweep theory, and feel the sweep averaged over half a
-    chord. This also works for steps in chord and strakes. Limits:
-
-    * With up to 60 degrees of sweep, the lift is within 10% of that of `VortexLatticeMethod`, also for
-      strakes and delta wings. With 75 degrees, it is up to 25% too high. The lift of the vortices over
-      a sharp, highly swept leading edge is not included.
-    * With 16 instead of 4 strips per section, the lift of a wing that is swept back falls by 3 to 6%,
-      but that of a wing with 30 degrees of forward sweep by 7%, and it keeps falling. The lift of
-      delta wings rises by up to 12%.
-    * At a rounded wing tip, keep the quarter-chord line straight. If the tip curves back, such as with
-      a straight trailing edge, the solver often finds no solution, and raises an error.
+    The sections of a swept wing follow simple sweep theory. With up to 60 degrees of sweep, the lift is
+    within 10% of that of `VortexLatticeMethod`, also for strakes and delta wings. The lift of the
+    vortices over a sharp, highly swept leading edge is not included. At rounded wing tips that curve
+    back, such as with a straight trailing edge, the solver may find no solution. Use `LiftingLine` there.
 
     Examples
     --------
@@ -491,7 +484,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, ImplicitAnalysis):
             except RuntimeError as e:
                 raise RuntimeError(
                     "NonlinearLiftingLine found no solution. This happens past stall, and at rounded wing tips\n"
-                    "that curve back. `LiftingLine` still gives a rough estimate there. `VortexLatticeMethod`\n"
+                    "that curve back. `LiftingLine` finds a solution more often. `VortexLatticeMethod`\n"
                     "always has a solution, but does not include stall or profile drag."
                 ) from e
             self.vortex_strengths = self.sol(vortex_strengths)

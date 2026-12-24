@@ -75,19 +75,9 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     The maximum lift is thus about as accurate as that of NeuralFoil's 2D data, which is often too
     high, most of all for thick airfoils. Past stall, the results are rough estimates.
 
-    The sections of a swept wing follow simple sweep theory, and feel the sweep averaged over half a
-    chord. This also works for steps in chord and strakes. Limits:
-
-    * With up to 60 degrees of sweep, the lift is within 10% of that of `VortexLatticeMethod`, also for
-      strakes and delta wings. With 75 degrees, it is up to 25% too high. The lift of the vortices over
-      a sharp, highly swept leading edge is not included.
-    * With 16 instead of 4 strips per section, the lift of a wing that is swept back falls by 3 to 6%,
-      but that of a wing with 30 degrees of forward sweep by 7%, and it keeps falling. The lift of
-      delta wings rises by up to 12%.
-    * At a rounded wing tip, keep the quarter-chord line straight. If the tip curves back, such as with
-      a straight trailing edge, the solution at the tip does not converge, and `run()` warns. Up to an
-      angle of attack of 8 degrees, the lift of the wing is still within about 10% of that of
-      `VortexLatticeMethod`, but the drag can be 60% too high.
+    The sections of a swept wing follow simple sweep theory. With up to 60 degrees of sweep, the lift is
+    within 10% of that of `VortexLatticeMethod`, also for strakes, delta wings, and any shape of the wing
+    tips. The lift of the vortices over a sharp, highly swept leading edge is not included.
 
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
@@ -107,6 +97,10 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
     >>> )
     >>> outputs = analysis.run()
     """
+
+    _initial_vortex_strengths = (
+        None  # Where the solver starts. By default, it makes a guess.
+    )
 
     def __init__(
         self,
@@ -590,6 +584,8 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
 
             aerobuildup_incremented = self.copy()
             aerobuildup_incremented.op_point = incremented_op_point
+            # Past stall, there can be several solutions. So start from the one that was found.
+            aerobuildup_incremented._initial_vortex_strengths = self.vortex_strengths
             run_incremented = aerobuildup_incremented.run()
 
             for derivative_numerator in [
@@ -910,18 +906,20 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             return np.diag(CL_per_vortex_strength) - tall(CLas) * alpha_influence_matrix
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
-        vortex_strengths = np.linalg.solve(
-            get_jacobian(thin_airfoil_CLas),
-            get_section_aerodynamics(alpha_geometrics)["CL"],
-        )
-        is_symbolic = np.is_casadi_type(vortex_strengths)
+        vortex_strengths = self._initial_vortex_strengths
+        if vortex_strengths is None:
+            vortex_strengths = np.linalg.solve(
+                get_jacobian(thin_airfoil_CLas),
+                get_section_aerodynamics(alpha_geometrics)["CL"],
+            )
+        is_symbolic = np.is_casadi_type(alpha_influence_matrix @ vortex_strengths)
         for _ in range(12 if is_symbolic else 50):
             residuals, CLas = get_residuals(vortex_strengths)
             if not is_symbolic and np.max(np.abs(residuals)) < 1e-10:
                 break
             # Past stall, the slope is zero or negative. A small positive one keeps the steps short.
             vortex_strengths = vortex_strengths - np.linalg.solve(
-                get_jacobian(np.maximum(CLas, thin_airfoil_CLas / 10)), residuals
+                get_jacobian(np.maximum(CLas, 0.15 * thin_airfoil_CLas)), residuals
             )
 
         if isinstance(vortex_strengths, cas.MX):
@@ -952,8 +950,7 @@ class LiftingLine(_SpanwiseLoads, ExplicitAnalysis):
             if CL_error > 0.02:
                 warnings.warn(
                     f"LiftingLine did not converge: the lift coefficient of a wing section is off by {CL_error:.2g}.\n"
-                    "This happens past stall, and at rounded wing tips that curve back. There, lifting-line\n"
-                    "theory may have several solutions, or none.\n"
+                    "This happens past stall, where lifting-line theory may have several solutions, or none.\n"
                     "Treat these results as rough estimates.",
                     stacklevel=2,
                 )

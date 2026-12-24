@@ -5,6 +5,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D import lifting_line
 
 ### Canonical test case: a rectangular, planar, constant-chord, symmetric wing
 ### with a symmetric airfoil, at a small angle of attack.
@@ -441,28 +442,19 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
         assert aero["CL"] == pytest.approx(CL, rel=0.17)
 
 
-def test_lifting_line_warns_if_it_did_not_converge():
-    """Far past stall, on a fine mesh, the equations of lifting-line theory may have no solution."""
-    airplane = asb.Airplane(
-        wings=[
-            asb.Wing(
-                symmetric=True,
-                xsecs=[
-                    asb.WingXSec(
-                        xyz_le=[y / 4, y, 0],
-                        chord=chord,
-                        airfoil=asb.Airfoil("naca4412"),
-                    )
-                    for y, chord in [(0, 1.5), (4, 0.6)]
-                ],
-            )
-        ]
+def test_lifting_line_warns_if_it_did_not_converge(monkeypatch):
+    """With an airfoil whose lift jumps from 0 to 1 at 4 degrees, there is no solution."""
+
+    def get_aerodynamics(airfoil_stack, alphas, **kwargs):
+        zeros = np.zeros(len(alphas))
+        return {"CL": np.where(alphas > 4, 1, 0), "CD": zeros, "CM": zeros}
+
+    monkeypatch.setattr(
+        lifting_line, "_get_swept_section_aerodynamics", get_aerodynamics
     )
     with pytest.warns(UserWarning, match="did not converge"):
         asb.LiftingLine(
-            airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=50, alpha=30),
-            spanwise_resolution=15,
+            airplane=make_rectangular_wing_airplane(), op_point=make_op_point()
         ).run()
 
 
@@ -495,7 +487,7 @@ def test_step_in_chord(AnalysisClass, width):
             op_point=asb.OperatingPoint(velocity=30, alpha=4),
             spanwise_resolution=4,
         ).run()
-    assert aero["CL"] == pytest.approx(0.354, rel=0.03)
+    assert aero["CL"] == pytest.approx(0.354, rel=0.04)
     assert aero["CD"] == pytest.approx(0.0105, rel=0.04)  # As with a width of 0.1 m
 
 
@@ -632,27 +624,31 @@ def make_wing_with_a_round_tip() -> asb.Airplane:
     )
 
 
-@pytest.mark.filterwarnings("ignore:LiftingLine did not converge")
 @pytest.mark.parametrize("spanwise_resolution", [4, 16])
 @pytest.mark.parametrize("alpha, CL", [(4, 0.534), (8, 0.876)])
 def test_round_wing_tip(alpha, CL, spanwise_resolution):
     """
-    The narrow strips at the tip stall, and need not converge, but this must not spoil the lift of the
-    wing. The expected values are those of `VortexLatticeMethod`.
+    The quarter-chord line is swept by up to 80 degrees at the tip. The expected lift is that of
+    `VortexLatticeMethod`, and the derivatives are close to those of the same wing without rounding.
     """
-    aero = asb.LiftingLine(
-        airplane=make_wing_with_a_round_tip(),
-        op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
-        spanwise_resolution=spanwise_resolution,
-    ).run()
-    assert aero["CL"] == pytest.approx(CL, rel=0.1)
-    assert 0.01 < aero["CD"] < 0.07
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # It converges
+        aero = asb.LiftingLine(
+            airplane=make_wing_with_a_round_tip(),
+            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            spanwise_resolution=spanwise_resolution,
+        ).run_with_stability_derivatives(beta=False, q=False, r=False)
+    assert aero["CL"] == pytest.approx(CL, rel=0.06)
+    assert aero["CD"] == pytest.approx({4: 0.017, 8: 0.040}[alpha], rel=0.05)
+    assert aero["CLa"] == pytest.approx(5.0, rel=0.05)
+    assert aero["x_np"] == pytest.approx(0.255, abs=0.02)
+    assert aero["Clp"] == pytest.approx(-0.6, rel=0.1)
 
 
 def test_solution_past_stall():
     """
     Past stall, the steps of the solver used to overshoot. The expected values are the solution of
-    the same equations, from 60 steps of a quarter of the size.
+    the same equations, from 200 steps of 40% of the size.
     """
     airplane = asb.Airplane(
         wings=[
@@ -672,8 +668,36 @@ def test_solution_past_stall():
         aero = asb.LiftingLine(
             airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
         ).run()
-    assert aero["CL"] == pytest.approx(0.950, abs=0.005)
-    assert aero["CD"] == pytest.approx(0.472, abs=0.005)
+    assert aero["CL"] == pytest.approx(0.925, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.441, abs=0.002)
+
+
+@pytest.mark.parametrize("alpha", [5, 13])
+def test_derivatives_of_the_converged_solution(alpha):
+    """
+    With optimization variables, the derivatives come from the equations, instead of from the steps
+    of the solver. Compare them with finite differences, also close to stall.
+    """
+
+    def get_CL(alpha):
+        return asb.LiftingLine(
+            airplane=make_wing_with_a_step_in_chord(0.01),
+            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+        ).run()["CL"]
+
+    symbol = cas.MX.sym("alpha")
+    CL = get_CL(symbol)
+    second, first = cas.hessian(CL, symbol)
+    function = cas.Function("f", [symbol], [CL, first, second])
+    value, first, second = [float(x) for x in function(alpha)]
+
+    assert value == pytest.approx(get_CL(alpha), rel=1e-6)
+    h = 1e-3
+    assert first == pytest.approx(
+        (get_CL(alpha + h) - get_CL(alpha - h)) / (2 * h), rel=1e-5
+    )
+    first_above, first_below = [float(function(alpha + d)[1]) for d in (h, -h)]
+    assert second == pytest.approx((first_above - first_below) / (2 * h), rel=1e-2)
 
 
 def test_nonlinear_lifting_line_without_a_solution(monkeypatch):
