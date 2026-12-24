@@ -10,7 +10,8 @@ from aerosandbox.structures.buckling import (
 )
 
 
-@dataclass
+# (Without `eq=False`, `==` would fail for arrays.)
+@dataclass(eq=False)
 class Material(AeroSandboxObject):
     """
     A material, isotropic by default.

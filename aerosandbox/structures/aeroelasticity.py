@@ -27,7 +27,8 @@ def _get_rotation_matrix(rotation_vector: np.ndarray) -> np.ndarray:
     return np.eye(3) + 2 / (1 + x**2 + y**2 + z**2) * (skew + skew @ skew)
 
 
-@dataclass
+# (Without `eq=False`, `==` would fail for arrays.)
+@dataclass(eq=False)
 class _Mass(AeroSandboxObject):
     """
     A mass on a wing, such as an engine, or the distributed mass of the wing itself.
@@ -41,7 +42,7 @@ class _Mass(AeroSandboxObject):
     inertias: list[np.ndarray]
 
 
-@dataclass
+@dataclass(eq=False)
 class _Beam(AeroSandboxObject):
     """
     The undeformed beam: its `n` elements, and its `n + 1` stations at their ends.
@@ -86,7 +87,7 @@ class _Beam(AeroSandboxObject):
     masses: list[_Mass]
 
 
-@dataclass
+@dataclass(eq=False)
 class _Shape(AeroSandboxObject):
     """
     The shape of the deformed beam.
@@ -806,7 +807,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         - Transonic flow.
 
         For the Goland wing, a common benchmark, this is 5% below published results with 3D
-        aerodynamics, and for the Pazy wing, 7% above those of the code SHARPy. Swept wings have not been
+        aerodynamics, and for the Pazy wing, 7 to 9% above those of the code SHARPy. Swept wings have not been
         compared with anything. So keep a large margin, and check a real airplane with other tools and
         with tests.
 
