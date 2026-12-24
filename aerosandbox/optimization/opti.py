@@ -1311,15 +1311,15 @@ class Opti(cas.Opti):
             **solve_kwargs,
         }
 
-        # Split parameter_mappings up so that it can be passed into run() via np.vectorize
+        # Split parameter_mappings up so that it can be passed into run()
         keys: tuple[cas.MX] = tuple(parameter_mapping.keys())
-        values: tuple[np.ndarray] = tuple(parameter_mapping.values())
+        values: tuple[np.ndarray] = np.broadcast_arrays(*parameter_mapping.values())
 
         # Display an output
         if verbose:
             print("Running optimization sweep in serial...")
 
-        n_runs = np.broadcast(*values).size
+        n_runs = values[0].size
         run_number = 1
 
         def run(*args: tuple[float]) -> "OptiSol | None":
@@ -1387,9 +1387,10 @@ class Opti(cas.Opti):
 
                 return None
 
-        run_vectorized = np.vectorize(run, otypes="O")  # object output
-
-        sols = run_vectorized(*values)
+        # (Not with `np.vectorize()`, which shows a warning if CasADi divides by zero during a solve.)
+        sols = np.empty(values[0].shape, dtype=object)
+        for index in np.ndindex(sols.shape):
+            sols[index] = run(*[v[index] for v in values])
 
         if return_callable:
 

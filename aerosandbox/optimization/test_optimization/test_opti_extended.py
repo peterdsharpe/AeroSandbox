@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import warnings
 from collections import namedtuple
 from dataclasses import dataclass
 
@@ -529,6 +530,24 @@ def test_solve_sweep():
         {p: np.linspace(1, 3, 3)}, verbose=False, return_callable=True
     )
     assert get_vals(x) == pytest.approx([1, 2, 3])
+
+
+def test_solve_sweep_without_numpy_warnings():
+    """
+    IPOPT may try points where a constraint is infinite, also in a solve that succeeds. This gave the
+    warning "divide by zero encountered in run (vectorized)".
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1, lower_bound=0)
+    p = opti.parameter(value=1)
+    opti.minimize(x + p / x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sols = opti.solve_sweep({p: [[1, 4], [9, 16]]}, verbose=False)
+    assert [[sol(x) for sol in row] for row in sols] == [
+        pytest.approx([1, 2]),
+        pytest.approx([3, 4]),
+    ]
 
 
 @pytest.fixture
