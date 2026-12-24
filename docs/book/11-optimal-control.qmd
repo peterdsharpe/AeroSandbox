@@ -554,11 +554,12 @@ dyn = asb.DynamicsPointMass1DHorizontal(
     u_e=opti.variable(init_guess=1, n_vars=21),  # velocity [m/s]
 )
 add_forces(dyn, force)
-dyn.constrain_derivatives(opti, time)  # trapezoidal, unless you pass `method=`
+method = "trapezoidal"  # or "hermite_simpson"
+dyn.constrain_derivatives(opti, time, method=method)
 
 opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0,
                  dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
-opti.minimize(np.trapezoid(force**2, time))
+opti.minimize(np.sum(np.integrate_discrete_intervals(force**2, time, method=method)))
 sol = opti.solve(verbose=False)
 
 optimized = sol(dyn)
@@ -567,7 +568,7 @@ miss = simulated.x_e[-1] - optimized.x_e[-1]
 print(f"The block ends up {abs(miss) * 1e3:.1f} mm from its target.")
 ```
 
-If the miss is too large for your purpose, use more points or a more accurate method: the optimizer may be exploiting the gaps between your samples. Two limits: between samples, the simulation interpolates the controls linearly, so a small difference remains even for a good trajectory; and nothing steers the vehicle back on course, so the two trajectories of an *unstable* vehicle drift apart even if the optimum is right.
+If the miss is too large for your purpose, use more points or, if the solution is smooth, a more accurate method: the optimizer may be exploiting the gaps between your samples. Always change the method of the dynamics and of the objective together, as `method` does above. If they differ, the optimizer can exploit the difference, and the miss can grow instead. If the final time is a variable, pass `sol(time)` to `simulate()`. Two limits: between samples, the simulation interpolates the controls linearly, so a small difference remains even for a good trajectory; and nothing steers the vehicle back on course, so the two trajectories of an *unstable* vehicle drift apart even if the optimum is right.
 
 ## The recipe {#sec-optimal-control-recipe}
 
