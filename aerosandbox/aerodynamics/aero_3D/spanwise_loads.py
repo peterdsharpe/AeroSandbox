@@ -38,9 +38,10 @@ def _norm(a: list[np.ndarray]) -> np.ndarray:
 
 
 def _is_on_symmetry_plane(xsec: WingXSec) -> bool:
-    """Return whether a cross-section is where the two halves of a symmetric wing meet."""
-    y = xsec.xyz_le[1]
-    return np.is_casadi_type(y) or abs(y) < 1e-6  # [m]
+    """Return whether the two halves of a symmetric wing meet at a cross-section."""
+    x, y, z = [xsec.xyz_le[i] for i in range(3)]
+    image = WingXSec(xyz_le=[x, -y, z], chord=xsec.chord, airfoil=xsec.airfoil)
+    return not Wing(xsecs=[xsec, image])._section_has_span(0)
 
 
 def _compute_strip_centers(

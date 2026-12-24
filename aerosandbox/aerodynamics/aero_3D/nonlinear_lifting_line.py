@@ -130,9 +130,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         vortex_core_radius : float | None
             The regularization radius of each vortex core [m]. By default, 1e-8 m, except for the
             influence of one wing's wake on another wing (e.g., on the tail), where it is 1% of
-            the mean length of the bound legs. Otherwise, the results can be badly wrong when a
-            trailing vortex of one wing passes close to a control point of another. The wider
-            core is used only to solve the governing equations, not in `get_velocity_at_points()`.
+            the length of the bound leg that it influences. Otherwise, the results can be badly
+            wrong when a trailing vortex of one wing passes close to a control point of another. The
+            wider core is used only to solve the governing equations, not in `get_velocity_at_points()`.
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -375,11 +375,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         ### Set the vortex core radii
         if self.vortex_core_radius is None:
             vortex_core_radius = 1e-8
-            # Widen the wake of each wing where it influences other wings. The radius is the same for
-            # all vortices, so that the adjacent trailing legs of neighboring vortices still cancel.
+            # Widen the wake of each wing where it influences other wings. At each control point, the
+            # radius is the same for all vortices, so that the adjacent trailing legs of neighboring
+            # vortices still cancel.
             is_on_other_wing = tall(wing_indices) != wide(wing_indices)
             trailing_vortex_core_radius = 1e-8 + is_on_other_wing * (
-                0.01 * np.mean(vortex_bound_leg_norm)
+                0.01 * tall(vortex_bound_leg_norm)
             )  # Control points are rows, and vortices are columns
         else:
             vortex_core_radius = self.vortex_core_radius

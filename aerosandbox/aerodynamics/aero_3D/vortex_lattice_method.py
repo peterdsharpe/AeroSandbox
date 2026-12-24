@@ -321,6 +321,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         middle_right_vertices = []
         is_trailing_edge = []
         control_surface_deflections = []
+        leading_edge_vertices, trailing_edge_vertices = {}, {}  # Of the strips
+        for edge in ("left", "right"):
+            leading_edge_vertices[edge], trailing_edge_vertices[edge] = [], []
         self._clear_strips()
         self._panels_per_strip = self.chordwise_resolution
 
@@ -332,6 +335,15 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 )
 
             self._add_strips(i, wing)
+
+            # The edges of the strips, without camber
+            points, faces = wing.mesh_thin_surface(
+                method="quad", chordwise_resolution=1, add_camber=False
+            )
+            leading_edge_vertices["left"].append(points[faces[:, 0], :])
+            trailing_edge_vertices["left"].append(points[faces[:, 1], :])
+            trailing_edge_vertices["right"].append(points[faces[:, 2], :])
+            leading_edge_vertices["right"].append(points[faces[:, 3], :])
 
             # Mesh the front and rear halves of each panel as separate faces
             points, faces = wing.mesh_thin_surface(
@@ -374,8 +386,6 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         x = self.chordwise_spacing_function(0, 1, self.chordwise_resolution + 1)
         n_strips = len(is_trailing_edge) // self.chordwise_resolution
         strip = np.repeat(np.arange(n_strips), self.chordwise_resolution)
-        first_panels = strip * self.chordwise_resolution
-        last_panels = first_panels + self.chordwise_resolution - 1
 
         self.wake_direction = np.array([1, 0, 0])
         if self.align_trailing_vortices_with_wind:
@@ -384,14 +394,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 "With `align_trailing_vortices_with_wind=True`, VortexLatticeMethod",
             ).compute_freestream_direction_geometry_axes()
 
-        def get_points(x_over_c, front_vertices, back_vertices):
-            """Get a point on the left or right edge of each panel, at a fraction of the whole chord."""
-            return _get_points_on_strip(
-                x_over_c,
-                leading_edge_vertices=front_vertices[first_panels, :],
-                trailing_edge_vertices=back_vertices[last_panels, :],
-                wake_direction=self.wake_direction,
-            )
+        def get_points(x_over_c):
+            """Get a point on the left and right edge of each panel, at a fraction of the whole chord."""
+            return [
+                _get_points_on_strip(
+                    x_over_c,
+                    np.concatenate(leading_edge_vertices[edge])[strip, :],
+                    np.concatenate(trailing_edge_vertices[edge])[strip, :],
+                    self.wake_direction,
+                )
+                for edge in ("left", "right")
+            ]
 
         def get_x_over_c(panel_fraction):
             return tall(
@@ -406,16 +419,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             """Get the point between two others where the flow counts."""
             return left_points + strip_centers * (right_points - left_points)
 
-        left_vertices = (front_left_vertices, back_left_vertices)
-        right_vertices = (front_right_vertices, back_right_vertices)
-
-        left_vortex_vertices = get_points(get_x_over_c(0.25), *left_vertices)
-        right_vortex_vertices = get_points(get_x_over_c(0.25), *right_vertices)
+        left_vortex_vertices, right_vortex_vertices = get_points(get_x_over_c(0.25))
         vortex_centers = get_center(left_vortex_vertices, right_vortex_vertices)
         vortex_bound_leg = right_vortex_vertices - left_vortex_vertices
 
-        left_collocation_points = get_points(get_x_over_c(0.75), *left_vertices)
-        right_collocation_points = get_points(get_x_over_c(0.75), *right_vertices)
+        left_collocation_points, right_collocation_points = get_points(
+            get_x_over_c(0.75)
+        )
         collocation_points = get_center(
             left_collocation_points, right_collocation_points
         )
@@ -462,8 +472,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.vortex_centers = vortex_centers
         self.vortex_bound_leg = vortex_bound_leg
         self.collocation_points = collocation_points
-        self._left_wake_vertices = get_points(1, *left_vertices)
-        self._right_wake_vertices = get_points(1, *right_vertices)
+        self._left_wake_vertices, self._right_wake_vertices = get_points(1)
         self._is_on_same_wing = tall(wing_indices) == wide(wing_indices)
 
         ### Check that the wings are on the right side of the ground or the water surface
@@ -705,7 +714,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
 
         # The circulation of a strip is the sum of those of its panels
-        return np.kron(influences, np.ones((n, n))) * self._is_on_same_wing
+        is_in_strip = np.kron(np.eye(left_vertices.shape[0]), np.ones((1, n)))
+        return (is_in_strip.T @ influences @ is_in_strip) * self._is_on_same_wing
 
     def _compute_influences(
         self,
