@@ -302,7 +302,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         if not all(wing._section_has_span(i) for i in range(n)):
             raise ValueError(
                 "The flexible wing has two cross-sections at the same place along the span (a step). "
-                "Make the transition at least a fifth as long as the change in chord."
+                "Make the transition at least a 50th as long as the change in chord."
             )
 
         def at_elements(x, name):
@@ -570,7 +570,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         AIC = sum(
             influence * normal
             for influence, normal in zip(
-                vlm._compute_influences(vlm.collocation_points, self.op_point, mach),
+                vlm._compute_influences_on_panels(vlm.collocation_points, mach),
                 _components(vlm.normal_directions),
             )
         )
@@ -816,7 +816,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         - Motions of the whole airplane, and flutter of control surfaces and tails.
         - Transonic flow.
 
-        For the Goland wing, a common benchmark, this is 8% below published results with 3D
+        For the Goland wing, a common benchmark, this is 7% below published results with 3D
         aerodynamics, and for the Pazy wing, within 2% of those of the code SHARPy. Swept wings have not
         been compared with published results. So keep a large margin, and check a real airplane with
         other tools and with tests.

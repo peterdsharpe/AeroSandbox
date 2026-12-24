@@ -14,6 +14,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _compute_chordwise_leg_loads,
+    _get_points_on_strip,
     _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
@@ -24,7 +25,6 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
-    _straighten_lifting_line,
 )
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
@@ -93,6 +93,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     aspect ratio of 4 and up to 30% at 2. It is also 20% for biplanes with a gap of one chord. The lift of
     the vortices over a sharp, highly swept leading edge is not included.
 
+    A wing may consist of several `Wing` objects that touch, such as a wing and its winglet. But if one of these
+    has more than about 75 degrees of sweep, such as the short fin between the two halves of a box wing, draw them
+    as one `Wing`. Otherwise, the drag is too high. For a wing with struts that begin ahead of its quarter chord,
+    use a `spanwise_resolution` of 8 or more.
+
     If the lift of the sections does not converge, `run()` warns. It can't do so if the inputs are
     optimization variables, so run the analysis again with the numbers of the solution to check.
 
@@ -124,7 +129,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         spanwise_spacing_function: Callable[
             [float, float, int], np.ndarray
         ] = np.cosspace,
-        vortex_core_radius: float | None = None,
+        vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
     ):
         """
@@ -148,18 +153,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into. Use 8 or more
-            for the drag of wings with some sections that are much shorter than the others, such as a
-            blended winglet. With 4, its induced drag can be up to 30% too low.
+            The number of spanwise panels that each wing section is subdivided into. With the
+            default of 4, the lift of most wings is within 1% of that on a fine mesh, and the induced
+            drag within 3%. With 1 or 2, the induced drag of a swept wing can be far too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
-        vortex_core_radius : float | None
-            The regularization radius of each vortex core [m]. By default, 1e-8 m, except for the
-            influence of one wing's wake on another wing (e.g., on the tail), where it is 1% of
-            the mean length of the bound legs. Otherwise, the results can be badly wrong when a
-            trailing vortex of one wing passes close to a control point of another. The wider
-            core is used only to solve the governing equations, not in `get_velocity_at_points()`.
+        vortex_core_radius : float
+            The regularization radius of each vortex core [m].
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -456,7 +457,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
-        self._strips = {}
+        self._start_lattice()
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -467,13 +468,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     spacing_function=self.spanwise_spacing_function,
                 )
 
-            self._add_strips(i, wing)
-
             points, faces = wing.mesh_thin_surface(
                 method="quad",
                 chordwise_resolution=1,
                 add_camber=False,
             )
+            self._add_strips(i, wing)
 
             front_left_vertices.append(points[faces[:, 0], :])
             back_left_vertices.append(points[faces[:, 1], :])
@@ -531,17 +531,30 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         areas = cross_norm / 2
 
         # Compute the location of points of interest on each panel
-        left_vortex_vertices = 0.75 * front_left_vertices + 0.25 * back_left_vertices
-        right_vortex_vertices = 0.75 * front_right_vertices + 0.25 * back_right_vertices
-        vortex_centers = (left_vortex_vertices + right_vortex_vertices) / 2
+        edges = [  # Left and right
+            (front_left_vertices, back_left_vertices),
+            (front_right_vertices, back_right_vertices),
+        ]
+        left_vortex_vertices, right_vortex_vertices = [
+            _get_points_on_strip(0.25, front, back, self._wake_direction)
+            for front, back in edges
+        ]
+        left_wake_vertices, right_wake_vertices = [
+            _get_points_on_strip(1, front, back, self._wake_direction)
+            for front, back in edges
+        ]
+        vortex_centers = self._get_control_points(
+            left_vortex_vertices, right_vortex_vertices
+        )
         vortex_bound_leg = right_vortex_vertices - left_vortex_vertices
-        vortex_bound_leg_norm = np.linalg.norm(vortex_bound_leg, axis=1)
-        chord_vectors = (back_left_vertices + back_right_vertices) / 2 - (
-            front_left_vertices + front_right_vertices
-        ) / 2
+        chord_vectors = self._get_control_points(
+            back_left_vertices - front_left_vertices,
+            back_right_vertices - front_right_vertices,
+        )
         chords = np.linalg.norm(chord_vectors, axis=1)
         positions_along_wings = _get_positions_along_wings(
             strips=self._strips,
+            strip_centers=self._strip_centers,
             chord_vectors=chord_vectors,
             vortex_centers=vortex_centers,
             vortex_bound_leg=vortex_bound_leg,
@@ -553,19 +566,6 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             positions=positions_along_wings,
             wing_indices=wing_indices,
         )
-
-        ### Set the vortex core radii
-        if self.vortex_core_radius is None:
-            vortex_core_radius = 1e-8
-            # Widen the wake of each wing where it influences other wings. The radius is the same for
-            # all vortices, so that the adjacent trailing legs of neighboring vortices still cancel.
-            is_on_other_wing = tall(wing_indices) != wide(wing_indices)
-            trailing_vortex_core_radius = 1e-8 + is_on_other_wing * (
-                0.01 * np.mean(vortex_bound_leg_norm)
-            )  # Control points are rows, and vortices are columns
-        else:
-            vortex_core_radius = self.vortex_core_radius
-            trailing_vortex_core_radius = self.vortex_core_radius
 
         ### Save things to the instance for later access
         self.front_left_vertices = front_left_vertices
@@ -652,33 +652,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         if self.verbose:
             print("Calculating the collocation influence matrix...")
 
-        left_vertices_seen, right_vertices_seen = _straighten_lifting_line(
-            left_vortex_vertices=left_vortex_vertices,
-            right_vortex_vertices=right_vortex_vertices,
-            chord_vectors=chord_vectors,
-            vortex_centers=vortex_centers,
-            positions=positions_along_wings,
-            wing_indices=wing_indices,
-        )
         u_centers_unit, v_centers_unit, w_centers_unit = (
-            calculate_induced_velocity_horseshoe(
-                x_field=tall(vortex_centers[:, 0]),
-                y_field=tall(vortex_centers[:, 1]),
-                z_field=tall(vortex_centers[:, 2]),
-                x_left=left_vertices_seen[0],
-                y_left=left_vertices_seen[1],
-                z_left=left_vertices_seen[2],
-                x_right=right_vertices_seen[0],
-                y_right=right_vertices_seen[1],
-                z_right=right_vertices_seen[2],
-                trailing_vortex_direction=(
-                    steady_freestream_direction
-                    if self.align_trailing_vortices_with_wind
-                    else np.array([1, 0, 0])
-                ),
-                gamma=1.0,
-                vortex_core_radius=vortex_core_radius,
-                trailing_vortex_core_radius=trailing_vortex_core_radius,
+            self._compute_lifting_line_influences(
+                left_vortex_vertices=left_vortex_vertices,
+                right_vortex_vertices=right_vortex_vertices,
+                vortex_centers=vortex_centers,
+                chord_vectors=chord_vectors,
+                positions=positions_along_wings,
+                wing_indices=wing_indices,
             )
         )
 
@@ -822,8 +803,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             xyz_ref=self.xyz_ref,
             left_vortex_vertices=left_vortex_vertices,
             right_vortex_vertices=right_vortex_vertices,
-            left_trailing_edge_vertices=back_left_vertices,
-            right_trailing_edge_vertices=back_right_vertices,
+            left_trailing_edge_vertices=left_wake_vertices,
+            right_trailing_edge_vertices=right_wake_vertices,
             vortex_strengths=tall(self.vortex_strengths),
         )
         forces_inviscid_geometry = forces_inviscid_geometry + np.concatenate(
@@ -839,11 +820,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         if self.verbose:
             print("Calculating profile forces and moments...")
+        # Like the lift and moment coefficients, those of drag are based on the speed of the freestream.
+        # (With the local speed, the drag would grow without limit next to a strong trailing vortex.)
         forces_profile_geometry = (
             0.5
             * self.op_point.atmosphere.density()
+            * tall(np.sum(freestream_velocities**2, axis=1))
             * velocities
-            * tall(velocity_magnitudes)
+            / tall(velocity_magnitudes)
             * tall(CDs)
             * tall(areas)
         )
@@ -936,15 +920,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             x_right=wide(self.right_vortex_vertices[:, 0]),
             y_right=wide(self.right_vortex_vertices[:, 1]),
             z_right=wide(self.right_vortex_vertices[:, 2]),
-            trailing_vortex_direction=(
-                self.steady_freestream_direction
-                if self.align_trailing_vortices_with_wind
-                else np.array([1, 0, 0])
-            ),
+            trailing_vortex_direction=self._wake_direction,
             gamma=wide(vortex_strengths),
-            vortex_core_radius=(
-                1e-8 if self.vortex_core_radius is None else self.vortex_core_radius
-            ),
+            vortex_core_radius=self.vortex_core_radius,
         )
         u_induced = np.sum(u_induced, axis=1)
         v_induced = np.sum(v_induced, axis=1)

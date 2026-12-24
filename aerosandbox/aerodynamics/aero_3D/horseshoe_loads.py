@@ -1,4 +1,7 @@
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _get_solid_core_factor,
+)
 from aerosandbox.performance import OperatingPoint
 
 # In this file, a vector quantity at N points and K operating points is a list of its [x, y, z]
@@ -57,6 +60,40 @@ def _get_single_operating_point(
     return op_point[0]
 
 
+def _get_points_on_strip(
+    x_over_c: float | np.ndarray,
+    leading_edge_vertices: np.ndarray,
+    trailing_edge_vertices: np.ndarray,
+    wake_direction: np.ndarray,
+) -> np.ndarray:
+    """
+    Get points on the edges of flat strips that lie along their own trailing vortices.
+
+    As in AVL, the lattice does not follow the twist (or the camber) of the wing, which only turns the
+    normal vectors. This is the standard linearization for thin wings. If vortices lay on the twisted
+    surface, their trailing legs would pass above or below the rest of their strip. Narrow strips,
+    such as those at a wing tip, then give wild results. And if a wing has dihedral and twist at its
+    root, its two halves would not meet there, since each twists about its own spanwise axis.
+
+    Parameters
+    ----------
+    x_over_c : float | np.ndarray
+        Where the points lie along the chord. A scalar, or Nx1.
+    leading_edge_vertices, trailing_edge_vertices : np.ndarray
+        The leading and trailing edges of the wing at N strip edges, in geometry axes [m]. Nx3.
+    wake_direction : np.ndarray
+        The direction of the trailing vortices: a unit vector in geometry axes.
+
+    Returns
+    -------
+    np.ndarray
+        The points, in geometry axes [m]. Nx3.
+    """
+    chords = np.linalg.norm(trailing_edge_vertices - leading_edge_vertices, axis=1)
+    distances = x_over_c * np.reshape(chords, (-1, 1))
+    return leading_edge_vertices + distances @ np.reshape(wake_direction, (1, -1))
+
+
 def _compute_freestream_velocities(
     op_point: OperatingPoint, arms: np.ndarray
 ) -> list[np.ndarray]:
@@ -95,7 +132,8 @@ def _compute_filament_loads(
     start: np.ndarray,
     end: np.ndarray,
     vortex_strengths: np.ndarray,
-    velocities: list[np.ndarray] | None = None,
+    centers: np.ndarray | None = None,
+    induced_velocities: list[np.ndarray] | None = None,
 ) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """
     Compute the loads on straight vortex filaments, by the Kutta-Joukowski theorem.
@@ -111,18 +149,24 @@ def _compute_filament_loads(
         to `end`. Nx3.
     vortex_strengths : np.ndarray
         The strength of each filament [m^2/s]. NxK.
-    velocities : list[np.ndarray] | None
-        The velocities at the middle of each filament, in geometry axes [m/s]. Defaults to those of
-        the freestream and the rotation, without any induced velocity.
+    centers : np.ndarray | None
+        The point on each filament whose velocity counts, and where the force acts, in geometry axes
+        [m]. Nx3. Defaults to the middle.
+    induced_velocities : list[np.ndarray] | None
+        The velocities at `centers`, in geometry axes [m/s], in addition to those of the freestream
+        and the rotation. Defaults to zero.
 
     Returns
     -------
     tuple[list[np.ndarray], list[np.ndarray]]
         The force [N] on each filament and its moment about `xyz_ref` [Nm], in geometry axes.
     """
-    arms = np.add((start + end) / 2, -np.reshape(np.array(xyz_ref), (1, -1)))
-    if velocities is None:
-        velocities = _compute_freestream_velocities(op_point, arms)
+    if centers is None:
+        centers = (start + end) / 2
+    arms = np.add(centers, -np.reshape(np.array(xyz_ref), (1, -1)))
+    velocities = _compute_freestream_velocities(op_point, arms)
+    if induced_velocities is not None:
+        velocities = [a + b for a, b in zip(velocities, induced_velocities)]
     strengths = np.multiply(
         _wide(op_point.atmosphere.density(), op_point), vortex_strengths
     )
@@ -192,3 +236,67 @@ def _compute_chordwise_leg_loads(
         [left + right for left, right in zip(left_forces, right_forces)],
         [left + right for left, right in zip(left_moments, right_moments)],
     )
+
+
+def _compute_wake_drag_influences(
+    left_vertices: np.ndarray,
+    right_vertices: np.ndarray,
+    centers: np.ndarray,
+    left_wake_vertices: np.ndarray,
+    right_wake_vertices: np.ndarray,
+    wake_direction: np.ndarray,
+    vortex_core_radius: float,
+    solid_core_radius: np.ndarray,
+) -> np.ndarray:
+    """
+    Compute the induced drag that the wakes of some strips cause on others, far downstream.
+
+    Far downstream (in the "Trefftz plane"), the wake of each strip is a pair of straight vortices.
+    By the conservation of energy, the induced drag of a strip is that of its circulation in half of
+    the velocity that all of these pairs induce there. This is much more accurate than the drag from
+    the velocities at the wing itself, which converge very slowly with the number of strips where the
+    vortices bend, such as at the root of a swept wing. AVL's manual, too, calls this drag "generally
+    more reliable" (Drela & Youngren, https://web.mit.edu/drela/Public/web/avl/).
+
+    Parameters
+    ----------
+    left_vertices, right_vertices : np.ndarray
+        The left and right ends of the trailing edge of the M strips whose drag we want, in geometry
+        axes [m]. Mx3.
+    centers : np.ndarray
+        The point between these two whose velocity counts, in geometry axes [m]. Mx3.
+    left_wake_vertices, right_wake_vertices : np.ndarray
+        Where the trailing vortices of the N strips that cause the drag begin, in geometry axes [m]. Nx3.
+    wake_direction : np.ndarray
+        The direction of the trailing vortices: a unit vector in geometry axes.
+    vortex_core_radius, solid_core_radius : float, np.ndarray
+        The radii of the vortex cores [m], as in `calculate_induced_velocity_horseshoe()`. The second is an
+        Mx1 array, for the M strips.
+
+    Returns
+    -------
+    np.ndarray
+        An MxN matrix A [-]. If the N strips have the circulations `gammas_wake`, and the M strips
+        `gammas`, then `density * gammas * (A @ gammas_wake)` is the drag of each of the M strips [N].
+    """
+
+    def project(vectors):
+        """Get the components of vectors in the Trefftz plane, as a list of columns."""
+        along_wake = np.reshape(vectors @ wake_direction, (-1, 1))
+        return _components(vectors - along_wake @ np.reshape(wake_direction, (1, -1)))
+
+    spans, centers = project(right_vertices - left_vertices), project(centers)
+
+    def compute(vertices):
+        offsets = [
+            np.add(center, -np.reshape(vertex, (1, -1)))
+            for center, vertex in zip(centers, project(vertices))
+        ]
+        distance_squared = sum(offset**2 for offset in offsets)
+        return (
+            sum(offset * span for offset, span in zip(offsets, spans))
+            / (distance_squared + vortex_core_radius**2)
+            * _get_solid_core_factor(distance_squared, solid_core_radius)
+        )
+
+    return (compute(left_wake_vertices) - compute(right_wake_vertices)) / (4 * np.pi)

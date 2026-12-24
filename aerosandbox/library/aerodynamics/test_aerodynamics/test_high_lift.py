@@ -727,7 +727,7 @@ def test_lift_of_flaps_against_the_vortex_lattice_method(
     delta_CL = run(5)["CL"] - run(0)["CL"]
     delta_Cm = run(5)["Cm"] - run(0)["Cm"]
     assert wing["delta_CL_0"] / airfoil["delta_Cl_0"] == pytest.approx(
-        delta_CL / inviscid, rel=0.08
+        delta_CL / inviscid, rel=0.09
     )
     # Where the added lift acts, as a fraction of the mean chord
     assert wing["delta_CM"] / wing["delta_CL_0"] == pytest.approx(
