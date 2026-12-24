@@ -194,6 +194,19 @@ def test_black_box_of_a_small_variable(log_transform):
     assert opti.solve(verbose=False)(thickness) == pytest.approx(1e-4, rel=1e-3)
 
 
+def test_black_box_of_a_large_variable():
+    """
+    CasADi's default step has to grow with a large variable, such as a pressure. Otherwise, the second
+    derivatives drown in rounding errors, and this takes 34 iterations.
+    """
+    opti = asb.Opti()
+    pressure = opti.variable(init_guess=3e5, lower_bound=5e3)
+    opti.minimize(black_box(lambda p: math.log(p / 1e5) ** 2)(pressure))
+    sol = opti.solve(verbose=False)
+    assert sol(pressure) == pytest.approx(1e5, rel=1e-3)
+    assert sol.stats()["iter_count"] < 15
+
+
 def test_black_box_without_reference_to_wrapper():
     """
     The wrapped function used to be deleted while the optimization problem still needed it, with

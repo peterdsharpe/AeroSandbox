@@ -55,8 +55,9 @@ def black_box(
         `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
-        if not specified, CasADi's default is used. This is an absolute step, so the function
-        is also evaluated slightly outside of the bounds of its inputs. For second derivatives, it
+        if not specified, CasADi's default is used, about 6e-6 times the `scale` of the variable. A
+        step that you give is absolute. The function is also evaluated slightly outside of the
+        bounds of its inputs. For second derivatives, it
         is evaluated many steps away: up to about 15 steps for a step of 1e-3 and a variable of
         order 1, 100 for 1e-6, and 1,000 for 1e-9, and twice as far with "smoothing". For a variable
         with a `scale` below 1, these distances are multiplied by the `scale`.
@@ -285,7 +286,13 @@ def black_box(
             )
 
     # `wrapped_function` is a function with the same call signature as the original function, but with all arguments as positional arguments.
-    wrapped_function = _WithFixedStep("BlackBox", BlackBox())
+    wrapped_function = BlackBox()
+    if (
+        fd_step is None
+    ):  # CasADi's default is so small that large variables need the larger steps
+        _callbacks.append(wrapped_function)
+    else:
+        wrapped_function = _WithFixedStep("BlackBox", wrapped_function)
 
     def wrapped_function_with_kwargs_support(*args, **kwargs):
         """
