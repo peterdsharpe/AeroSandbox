@@ -126,9 +126,7 @@ class Mission(AeroSandboxObject):
             >>> def drag(op_point, lift):
             >>>     qS = op_point.dynamic_pressure() * airplane.s_ref
             >>>     CL = lift / qS
-            >>>     return qS * sum(c * CL**i for i, c in enumerate(polar[::-1]))
-
-            (`np.polyval()` does not work with optimization variables.)
+            >>>     return qS * np.polyval(polar, CL)
 
             From `asb.Trim`, which runs `asb.AeroBuildup` (or another analysis) at each point. This
             also works if the airplane has optimization variables; then, give it `opti=opti`:

@@ -24,6 +24,7 @@ from aerosandbox.numpy.conditionals import where
 from aerosandbox.numpy.logicals import all, any, clip, logical_or
 from aerosandbox.numpy.typing import (
     Vectorizable,
+    Array,
     ArrayLike,
     ConcreteVector,
     ConcreteArray,
@@ -145,6 +146,40 @@ def interp(
 
         ### Return
         return f
+
+
+def polyval(p: ArrayLike, x: ArrayLike) -> Array:
+    """Evaluate a polynomial, such as a fit from ``numpy.polyfit()``.
+
+    Parameters
+    ----------
+    p : ArrayLike
+        The coefficients of the polynomial, from that of the highest power to the constant term.
+    x : ArrayLike
+        Where to evaluate the polynomial. For NumPy types, this can also be a ``numpy.poly1d``.
+
+    Returns
+    -------
+    Array
+        The values of the polynomial, with the shape of ``x``.
+
+    See Also
+    --------
+    numpy.polyval : https://numpy.org/doc/stable/reference/generated/numpy.polyval.html
+
+    Examples
+    --------
+    >>> polyval([1, 0, 2], 3)  # 3**2 + 2
+    11
+    """
+    if not is_casadi_type([p, x], recursive=True):
+        return _onp.polyval(p, x)
+
+    p, x = _to_casadi(p), _to_casadi(x)
+    y = zeros_like(x)
+    for i in range(length(p)):
+        y = y * x + p[i]
+    return y
 
 
 @lru_cache(maxsize=16)

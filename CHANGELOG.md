@@ -252,6 +252,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Bugfix, changes numeric output:** `Airfoil.repanel()` now keeps the straight edges of airfoils that are polygons, such as a flat plate cut from sheet, or a diamond or stepped airfoil. Before, splines through their few points gave them up to 13 times their area. This also concerns drawings and STL files of wings, and `Airfoil.blend_with_another_airfoil()`, and so analyses of wings with several such airfoils. All airfoils in the database stay the same.
 - **Changes numeric output:** the area of fuselage cross-sections with a `shape` other than 1 or 2, such as rounded boxes, is now accurate to 0.02%, instead of 0.6%. This changes `Fuselage.volume()` and the drag of such fuselages by up to 0.6%.
 - **Bugfix:** wings with a step in chord (two cross-sections at the same `y` and `z`) now also work if their geometry has optimization variables. Before, `LiftingLine`, `VortexLatticeMethod`, `AeroBuildup`, `Wing.mass_properties()` and `Wing.aerodynamic_center()` returned NaN for them, and the gradients of `Wing.span()` and `Wing.volume()` were NaN.
+- New `np.polyval()` in `aerosandbox.numpy`: it evaluates a polynomial, such as a drag polar from `np.polyfit()`, also with optimization variables.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

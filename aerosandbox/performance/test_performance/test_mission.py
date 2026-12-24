@@ -379,7 +379,7 @@ def test_drag_from_fitted_polar():
     def drag(op_point, lift):
         qS = op_point.dynamic_pressure() * 10
         CL = lift / qS
-        return qS * sum(c * CL**i for i, c in enumerate(polar[::-1]))
+        return qS * np.polyval(polar, CL)
 
     def get_energy(mass, velocity):
         mission = asb.Mission(
