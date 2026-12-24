@@ -270,29 +270,31 @@ def test_trailing_vortex_close_to_a_tail_control_point(AnalysisClass):
     assert CL_inside == pytest.approx(CL_outside, abs=0.01)
 
 
-def test_default_vortex_core_barely_affects_an_ordinary_airplane():
-    """
-    Where no trailing vortex passes close to a control point of the tail, the wider vortex core
-    should not matter. (It does if each vortex has its own core radius: then, the adjacent
-    trailing legs of neighboring vortices no longer cancel.)
-    """
-    default, tiny_core = [
-        asb.LiftingLine(
+class LiftingLineWithoutWakeCore(asb.LiftingLine):
+    """The trailing vortices are line vortices, even where they run across a strip of another wing."""
+
+    def _get_vortex_cores(self, wing_indices, spans):
+        return dict(vortex_core_radius=self.vortex_core_radius)
+
+
+def test_wake_core_barely_affects_an_ordinary_airplane():
+    """Where no trailing vortex passes close to a control point of the tail, the core should not matter."""
+    with_core, without_core = [
+        AnalysisClass(
             airplane=make_wing_and_tail_airplane(tail_span=0.64),
             op_point=asb.OperatingPoint(velocity=15, alpha=3),
             spanwise_resolution=8,
-            **kwargs,
         ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
-        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+        for AnalysisClass in (asb.LiftingLine, LiftingLineWithoutWakeCore)
     ]
 
-    assert default["CL"] == pytest.approx(tiny_core["CL"], rel=0.01)
-    assert default["x_np"] == pytest.approx(tiny_core["x_np"], abs=0.02 * 0.25)
+    assert with_core["CL"] == pytest.approx(without_core["CL"], rel=0.01)
+    assert with_core["x_np"] == pytest.approx(without_core["x_np"], abs=0.02 * 0.25)
 
 
 @pytest.mark.parametrize("scale", [0.1, 10])
 @pytest.mark.filterwarnings("error:LiftingLine did not converge")
-def test_default_vortex_core_barely_affects_touching_wings(scale):
+def test_wing_built_from_two_wings(scale):
     """
     Checks a small and a large wing with a kink, built from two `Wing` objects that touch. At the low Reynolds
     number of the small one, the lift curve of the airfoil has a kink, which full Newton steps can't settle on.
@@ -303,26 +305,30 @@ def test_default_vortex_core_barely_affects_touching_wings(scale):
         )
         for xyz_le in ([0, 0, 0], [0, 0.5, 0], [0.3, 1, 0.2])
     ]
-    airplane = asb.Airplane(
-        wings=[
-            asb.Wing(symmetric=True, xsecs=[root, kink]),
-            asb.Wing(symmetric=True, xsecs=[kink, tip]),
-        ]
-    )
-    CL, CL_tiny_core = [
-        asb.LiftingLine(
-            airplane=airplane,
+    one, two, two_without_core = [
+        AnalysisClass(
+            airplane=asb.Airplane(
+                wings=[asb.Wing(symmetric=True, xsecs=xsecs) for xsecs in wings],
+                s_ref=scale**2,
+                c_ref=scale,
+                b_ref=scale,
+            ),
             op_point=make_op_point(),
             spanwise_resolution=8,
-            **kwargs,
-        ).run()["CL"]
-        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+        ).run()
+        for AnalysisClass, wings in (
+            (asb.LiftingLine, [[root, kink, tip]]),
+            (asb.LiftingLine, [[root, kink], [kink, tip]]),
+            (LiftingLineWithoutWakeCore, [[root, kink], [kink, tip]]),
+        )
     ]
 
-    assert CL == pytest.approx(CL_tiny_core, rel=0.01)
+    for key in ("CL", "CD", "Cm"):
+        assert two[key] == pytest.approx(one[key], rel=0.01)
+        assert two[key] == pytest.approx(two_without_core[key], rel=1e-6)
 
 
-def test_default_vortex_core_does_not_affect_a_single_wing():
+def test_wake_core_does_not_affect_a_single_wing():
     """Checks a wing with narrow strips, where a wide vortex core would do the most harm."""
     airplane = asb.Airplane(
         wings=[
@@ -335,17 +341,17 @@ def test_default_vortex_core_does_not_affect_a_single_wing():
             )
         ]
     )
-    default, tiny_core = [
-        asb.LiftingLine(airplane=airplane, op_point=make_op_point(), **kwargs).run()
-        for kwargs in ({}, {"vortex_core_radius": 1e-8})
+    with_core, without_core = [
+        AnalysisClass(airplane=airplane, op_point=make_op_point()).run()
+        for AnalysisClass in (asb.LiftingLine, LiftingLineWithoutWakeCore)
     ]
 
     for key in ("CL", "CD", "Cm"):
-        assert default[key] == pytest.approx(tiny_core[key], rel=1e-9)
+        assert with_core[key] == pytest.approx(without_core[key], rel=1e-9)
 
 
 def test_geometry_as_optimization_variable():
-    """The default vortex core depends on the geometry, which may be an optimization variable."""
+    """The cores of the wake depend on the geometry, which may be an optimization variable."""
     opti = asb.Opti()
     wing_span = opti.variable(init_guess=2, lower_bound=1, upper_bound=3)
 
@@ -702,8 +708,8 @@ def test_solution_past_stall():
         aero = asb.LiftingLine(
             airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
         ).run()
-    assert aero["CL"] == pytest.approx(0.875, abs=0.002)
-    assert aero["CD"] == pytest.approx(0.3905, abs=0.002)
+    assert aero["CL"] == pytest.approx(0.8713, abs=0.002)
+    assert aero["CD"] == pytest.approx(0.3654, abs=0.002)
 
 
 @pytest.mark.parametrize(
@@ -771,12 +777,13 @@ def test_induced_drag_is_that_of_the_wake(xsecs, spanwise_resolution, monkeypatc
         [[(0, 0, 0, 1), (0.4, 4, 0, 0.6), (0.8, 4.05, 0.8, 0.3)]],  # A winglet
         [[(0, 0, 0, 1), (0.2, 3, 3, 0.7)]],  # A root with 45 degrees of dihedral
         [[(0, 0, 0, 1), (0, 2, 0, 1), (0, 4, 0, 1)], [(0, 2, 0, 1), (0, 2, 1, 1)]],
+        [[(0, 0, 0, 1), (0, 4, 0, 1)], [(0, 2, 0, 1), (0, 2, 1, 1)]],
     ],
-    ids=["winglet", "dihedral", "fin on a wing"],
+    ids=["winglet", "dihedral", "fin on a wing", "fin between two cross-sections"],
 )
 @pytest.mark.parametrize("beta", [0, 5])
 def test_drag_converges_at_corners(wings, beta):
-    """With 32 strips, the drag of the fin on a wing used to be 50% higher than with 4."""
+    """With 24 strips, the drag of the fin on a wing was once 15% higher than with 4, and rising."""
     airplane = asb.Airplane(
         wings=[
             asb.Wing(
@@ -799,6 +806,31 @@ def test_drag_converges_at_corners(wings, beta):
     ]
     for key in ("CL", "CD"):
         assert coarse[key] == pytest.approx(fine[key], rel=0.02)
+
+
+def test_swept_winglet_as_a_wing_of_its_own():
+    """
+    The winglet has 67 degrees of sweep. The strong vortices of the two wings at the joint only cancel if each
+    strip sees the lifting lines of both as straight there. Otherwise, the drag was up to 80% too high.
+    """
+    root, tip, winglet_tip = [
+        asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=airfoil)
+        for xyz_le, chord in [([0, 0, 0], 1), ([0.3, 3, 0], 0.8), ([1.5, 3, 0.5], 0.8)]
+    ]
+    one, two = [
+        asb.LiftingLine(
+            airplane=asb.Airplane(
+                wings=[asb.Wing(symmetric=True, xsecs=xsecs) for xsecs in wings],
+                s_ref=5.4,
+                c_ref=0.9,
+                b_ref=6,
+            ),
+            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+        ).run()
+        for wings in ([[root, tip, winglet_tip]], [[root, tip], [tip, winglet_tip]])
+    ]
+    for key in ("CL", "CD", "Cm"):
+        assert two[key] == pytest.approx(one[key], rel=0.03)
 
 
 def test_angles_of_attack_do_not_wind_around(monkeypatch):
@@ -839,7 +871,8 @@ def test_angles_of_attack_do_not_wind_around(monkeypatch):
 def test_wing_that_folds_back_over_itself():
     """
     A joined wing whose halves are only 0.2 m apart, drawn as one wing, has the lift of its parts, drawn as
-    separate wings. Its halves are close to each other, but far from each other along the lifting line.
+    separate wings. Its halves are close to each other, but far from each other along the lifting line. The
+    fin between them has 81 degrees of sweep, so this needs a finer mesh than the default.
     """
     root, tip, upper_tip, upper_root = [
         asb.WingXSec(xyz_le=xyz_le, chord=chord, airfoil=asb.Airfoil("naca2412"))
@@ -858,6 +891,7 @@ def test_wing_that_folds_back_over_itself():
                 s_ref=5.4,
             ),
             op_point=make_op_point(),
+            spanwise_resolution=8,
         ).run()["CL"]
 
     CL = get_CL([root, tip, upper_tip, upper_root])

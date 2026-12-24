@@ -67,9 +67,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
     The sections of a swept wing follow simple sweep theory. At small angles of attack, the lift is usually
     a little higher than that of `VortexLatticeMethod`: by up to about 10% for aspect ratios of 6 or more,
-    also with up to 60 degrees of sweep or strakes, and more for low aspect ratios (see `LiftingLine`). The
-    lift of the vortices over a sharp, highly swept leading edge is not included. At rounded wing tips that curve
-    back, such as with a straight trailing edge, the solver may find no solution. Use `LiftingLine` there.
+    also with up to 60 degrees of sweep or strakes, and more for low aspect ratios (see `LiftingLine`, which
+    also has a hint for joints with strongly swept surfaces). The lift of the vortices over a sharp, highly
+    swept leading edge is not included. At rounded wing tips that curve back, such as with a straight trailing
+    edge, the solver may find no solution. Use `LiftingLine` there.
 
     Examples
     --------
@@ -99,7 +100,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         spanwise_spacing_function: Callable[
             [float, float, int], np.ndarray
         ] = np.cosspace,
-        vortex_core_radius: float | None = None,
+        vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
     ):
         """
@@ -126,12 +127,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.
-        vortex_core_radius : float | None
-            The regularization radius of each vortex core [m]. By default, 1e-8 m, except for the
-            influence of one wing's wake on another wing (e.g., on the tail), where it is 1% of
-            the length of the bound leg that it influences. Otherwise, the results can be badly
-            wrong when a trailing vortex of one wing passes close to a control point of another. The
-            wider core is used only to solve the governing equations, not in `get_velocity_at_points()`.
+        vortex_core_radius : float
+            The regularization radius of each vortex core [m].
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
@@ -250,7 +247,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         airfoils: list[Airfoil] = []
         control_surfaces: list[list[ControlSurface]] = []
         wing_indices = []  # For each panel, which wing it belongs to
-        self._clear_strips()
+        self._start_lattice()
 
         for i, wing in enumerate(
             self.airplane.wings
@@ -805,9 +802,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             z_right=wide(self.right_vortex_vertices[:, 2]),
             trailing_vortex_direction=self._wake_direction,
             gamma=wide(vortex_strengths),
-            vortex_core_radius=(
-                1e-8 if self.vortex_core_radius is None else self.vortex_core_radius
-            ),
+            vortex_core_radius=self.vortex_core_radius,
         )
         u_induced = np.sum(u_induced, axis=1)
         v_induced = np.sum(v_induced, axis=1)

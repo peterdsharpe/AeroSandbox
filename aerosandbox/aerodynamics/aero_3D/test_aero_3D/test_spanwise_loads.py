@@ -80,10 +80,10 @@ def test_control_points_of_strips():
     """With cosine spacing, they lie in the middle of the angle. With even spacing, only the tip is special."""
     angles = np.linspace(0, np.pi, 21)
     edges, middles = -np.cos(angles), -np.cos((angles[1:] + angles[:-1]) / 2)
-    assert _compute_strip_centers(np.diff(edges), contacts=(0, 0)) == pytest.approx(
+    assert _compute_strip_centers(np.diff(edges), joints=(0, 0)) == pytest.approx(
         (middles - edges[:-1]) / np.diff(edges), abs=0.005
     )
-    assert _compute_strip_centers(np.ones(4), contacts=(1, 0)) == pytest.approx(
+    assert _compute_strip_centers(np.ones(4), joints=(1, 0)) == pytest.approx(
         [0.5, 0.5, 0.5, 0.625]
     )
 

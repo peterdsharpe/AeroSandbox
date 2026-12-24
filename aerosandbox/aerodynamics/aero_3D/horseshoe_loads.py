@@ -1,4 +1,7 @@
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
+    _get_solid_core_factor,
+)
 from aerosandbox.performance import OperatingPoint
 
 # In this file, a vector quantity at N points and K operating points is a list of its [x, y, z]
@@ -243,6 +246,7 @@ def _compute_wake_drag_influences(
     right_wake_vertices: np.ndarray,
     wake_direction: np.ndarray,
     vortex_core_radius: float,
+    solid_core_radius: np.ndarray,
 ) -> np.ndarray:
     """
     Compute the induced drag that the wakes of some strips cause on others, far downstream.
@@ -265,8 +269,9 @@ def _compute_wake_drag_influences(
         Where the trailing vortices of the N strips that cause the drag begin, in geometry axes [m]. Nx3.
     wake_direction : np.ndarray
         The direction of the trailing vortices: a unit vector in geometry axes.
-    vortex_core_radius : float
-        The radius of the vortex cores [m].
+    vortex_core_radius, solid_core_radius : float, np.ndarray
+        The radii of the vortex cores [m], as in `calculate_induced_velocity_horseshoe()`. The second is an
+        Mx1 array, for the M strips.
 
     Returns
     -------
@@ -287,8 +292,11 @@ def _compute_wake_drag_influences(
             np.add(center, -np.reshape(vertex, (1, -1)))
             for center, vertex in zip(centers, project(vertices))
         ]
-        return sum(offset * span for offset, span in zip(offsets, spans)) / (
-            sum(offset**2 for offset in offsets) + vortex_core_radius**2
+        distance_squared = sum(offset**2 for offset in offsets)
+        return (
+            sum(offset * span for offset, span in zip(offsets, spans))
+            / (distance_squared + vortex_core_radius**2)
+            * _get_solid_core_factor(distance_squared, solid_core_radius)
         )
 
     return (compute(left_wake_vertices) - compute(right_wake_vertices)) / (4 * np.pi)

@@ -125,26 +125,20 @@ def _compute_forward_directions(
     return forward_directions, cos_sweeps
 
 
-def _straighten_lifting_line(
+def _get_weights_along_lifting_lines(
     left_vortex_vertices: np.ndarray,
     right_vortex_vertices: np.ndarray,
     chord_vectors: np.ndarray,
-    vortex_centers: np.ndarray,
     positions: np.ndarray,
     wing_indices: np.ndarray,
-) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    joints: list[tuple],
+) -> np.ndarray:
     """
-    Compute the shape of the lifting line, as each strip of a wing sees it.
+    Compute how much of the lifting line each strip of a wing sees as straight, because it is so close.
 
-    The velocity that a vortex line induces on itself is infinite where it bends, and where its
-    circulation changes and it is not at right angles to its trailing vortices. On a mesh, it grows
-    with the logarithm of the number of strips. So near each strip, the lifting line is made straight
-    here, at right angles to the chord. For this, its vertices are shifted along the chord. An unswept
-    lifting line does not change.
-
-    J. Reid and D. Hunsaker, "General Approach to Lifting-Line Theory, Applied to Wings with Sweep",
-    Journal of Aircraft, 2021, solve this problem in a similar way: they remove the curvature of the
-    lifting line at each control point, and make the trailing vortices leave it at right angles.
+    These are Gaussian weights, from 1 next to a strip to 0 far from it, along the lifting line. Where wings are
+    joined, such as a wing and its winglet, the lifting line goes on in the other wing. Each of the two has a strong
+    vortex there. These only cancel if a strip next to the joint sees both lines as straight.
 
     The width of the straight part follows from thin-airfoil theory, for small sweep angles. In a
     real wing, the vorticity is spread over the chord as on a flat plate, and a section weighs its
@@ -166,8 +160,77 @@ def _straighten_lifting_line(
         The ends of the N bound vortices, in geometry axes [m]. Nx3.
     chord_vectors, positions, wing_indices : np.ndarray
         As in `_compute_forward_directions()`.
+    joints : list[tuple]
+        The ends of the wings that may be joined to another wing. Each is a tuple of the index of the wing, the
+        (y, z) coordinates of its end [m], and how well this is joined to each of the wings, from 0 to 1.
+
+    Returns
+    -------
+    np.ndarray
+        An NxN matrix, with the strips that see the lifting line as rows.
+    """
+    squared_chords = np.sum(chord_vectors**2, axis=1)
+    squared_widths = 1.325**2 * np.add(_tall(squared_chords), _wide(squared_chords)) / 2
+
+    weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
+        -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
+    )
+    for wing, (y, z), joined in joints:
+        # Between two joined wings, go through the joint, from the nearer edge of one strip to that of the other
+        distances = np.minimum(
+            *[
+                ((vertices[:, 1] - y) ** 2 + (vertices[:, 2] - z) ** 2 + 1e-100) ** 0.5
+                for vertices in (left_vortex_vertices, right_vortex_vertices)
+            ]
+        )
+        is_on_wing = 1.0 * (wing_indices == wing)
+        is_joined = sum(  # How well the wing of each strip is joined to this one here
+            joined[i] * (wing_indices == i)
+            for i in range(np.length(joined))
+            if i != wing
+        )
+        if not np.is_casadi_type(is_joined) and np.all(is_joined == 0):
+            continue
+        is_joint = np.multiply(_tall(is_on_wing), _wide(is_joined)) + np.multiply(
+            _tall(is_joined), _wide(is_on_wing)
+        )
+        squared_distances = np.add(_tall(distances), _wide(distances)) ** 2
+        weights = np.maximum(
+            weights, is_joint * np.exp(-np.pi * squared_distances / squared_widths)
+        )
+    return weights
+
+
+def _straighten_lifting_line(
+    left_vortex_vertices: np.ndarray,
+    right_vortex_vertices: np.ndarray,
+    chord_vectors: np.ndarray,
+    vortex_centers: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """
+    Compute the shape of the lifting line, as each strip of a wing sees it.
+
+    The velocity that a vortex line induces on itself is infinite where it bends, and where its
+    circulation changes and it is not at right angles to its trailing vortices. On a mesh, it grows
+    with the logarithm of the number of strips. So near each strip, the lifting line is made straight
+    here, at right angles to the chord. For this, its vertices are shifted along the chord. An unswept
+    lifting line does not change.
+
+    J. Reid and D. Hunsaker, "General Approach to Lifting-Line Theory, Applied to Wings with Sweep",
+    Journal of Aircraft, 2021, solve this problem in a similar way: they remove the curvature of the
+    lifting line at each control point, and make the trailing vortices leave it at right angles.
+
+    Parameters
+    ----------
+    left_vortex_vertices, right_vortex_vertices : np.ndarray
+        The ends of the N bound vortices, in geometry axes [m]. Nx3.
+    chord_vectors : np.ndarray
+        As in `_compute_forward_directions()`.
     vortex_centers : np.ndarray
         The centers of the bound vortices [m]. Nx3.
+    weights : np.ndarray
+        The output of `_get_weights_along_lifting_lines()`.
 
     Returns
     -------
@@ -175,13 +238,7 @@ def _straighten_lifting_line(
         The x, y and z coordinates of the left and of the right vertices [m]. These are NxN: each row has
         the vertices as the strip of this row sees them.
     """
-    chords = np.linalg.norm(chord_vectors, axis=1)
-    chord_directions = chord_vectors / _tall(chords)
-
-    squared_widths = 1.325**2 * np.add(_tall(chords**2), _wide(chords**2)) / 2
-    weights = (_tall(wing_indices) == _wide(wing_indices)) * np.exp(
-        -np.pi * np.add(_tall(positions), -_wide(positions)) ** 2 / squared_widths
-    )
+    chord_directions = chord_vectors / _tall(np.linalg.norm(chord_vectors, axis=1))
 
     def shift_along_chord(vertices):
         offsets_along_chord = sum(
