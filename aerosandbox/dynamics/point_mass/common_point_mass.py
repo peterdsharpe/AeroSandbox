@@ -404,7 +404,10 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Use this to check an optimized trajectory. There, the equations of motion hold only
         between the discrete points of `time`, by the rule that `constrain_derivatives()` uses,
         and an optimizer likes to exploit the error of this. If the simulated trajectory is far
-        from the optimized one, use more points, or a more accurate `method`.
+        from the optimized one, use more points, or a more accurate `method`, such as
+        "hermite_simpson". If the objective is an integral, use the same `method` for it:
+        `np.sum(np.integrate_discrete_intervals(f, time, method=method))`. Otherwise, the optimizer
+        exploits the difference between the two methods.
 
         This is an open-loop simulation: nothing steers the vehicle back to the optimized
         trajectory. So, if the vehicle is unstable, the two move apart even if the optimized
