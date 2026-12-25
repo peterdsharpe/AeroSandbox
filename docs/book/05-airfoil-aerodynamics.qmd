@@ -323,7 +323,7 @@ print(f"Drag-divergence Mach number: {mach_dd:.3f}")
 import pandas as pd
 
 data_url = (  # A folder of AeroSandbox's repository
-    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/tutorial/"
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/tutorial/"
     "06%20-%20Aerodynamics/02%20-%20AeroSandbox%202D%20Aerodynamics%20Tools/assets/"
 )
 reference_codes = {

@@ -87,7 +87,7 @@ from the center, and its quarter point lies $\bar y \tan \Lambda + \bar c / 4$ b
 
 ## The script
 
-Copy it from here, or download [`flying_wing_center_of_gravity.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`flying_wing_center_of_gravity.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
 
 ```{.python filename="flying_wing_center_of_gravity.py"}
 {{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py >}}

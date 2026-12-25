@@ -52,7 +52,7 @@ At each altitude, the jet flies a little faster than the speed with the highest 
 
 ## The script
 
-Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
 
 ```{.python filename="minimum_time_climb.py"}
 {{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py >}}
