@@ -221,7 +221,7 @@ These modules are in `aerosandbox.library.weights`:
 | Module | For |
 |---|---|
 | `raymer_general_aviation_weights` | light airplanes, as above |
-| `raymer_cargo_transport_weights` | airliners and cargo airplanes; the [airliner study](../examples/transport-aircraft-design.qmd#sec-transport-weights) uses most of it |
+| `raymer_cargo_transport_weights` | airliners and cargo airplanes; the [airliner study](../examples/transport-aircraft-design.qmd#sec-transport-weights) uses them for the main parts |
 | `torenbeek_weights` | wings and fuselages in more detail, with flaps, spoilers, and flutter |
 | `nicolai_weights_light_metal_utility` | landing gear of light metal airplanes |
 | `raymer_miscellaneous` | seats and lavatories |
