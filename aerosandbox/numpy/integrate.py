@@ -227,7 +227,9 @@ def solve_ivp(
             )
 
     # Make a single step of the integration. It depends on `y0`, `t0`, `tf`, and the unknowns in the rates.
-    unknowns = [x for x in _unsolved.get_inputs(rates) if x.node not in (t.node, y.node)]
+    unknowns = [
+        x for x in _unsolved.get_inputs(rates) if x.node not in (t.node, y.node)
+    ]
 
     def compute(y0, t0, tf, *values):
         given = {x.node: value for x, value in zip(unknowns, values)}
@@ -289,23 +291,30 @@ def quad(
         The integral of ``func`` from ``a`` to ``b``, and SciPy's estimate of the absolute error.
     """
     a_value, b_value = get_value(a), get_value(b)
-    if library_of([a, b, func((a_value + b_value) / 2, *args)]) is None:
+    value = func((a_value + b_value) / 2, *args)
+    if library_of([a, b, value]) is None:
         return _scipy.integrate.quad(func, a, b, args, **kwargs)
-
-    kwargs["full_output"] = True
-    _, error, info, *_ = _scipy.integrate.quad(
-        lambda t: get_value(func(t, *args)), a_value, b_value, **kwargs
-    )
-    if "alist" not in info or not _onp.isfinite(b_value - a_value):
+    if _onp.isinf(b_value - a_value):
         raise NotImplementedError(
-            f"Within an optimization, or with arrays of other libraries than NumPy, `quad()` needs finite limits, and does "
-            f"not take all arguments; got limits {a_value} and {b_value}, and {list(kwargs)}."
+            "With arrays of other libraries than NumPy, the limits must be finite."
         )
-    starts, stops = (info[k][: info["last"]] for k in ("alist", "blist"))
-    if a_value == b_value:
-        starts, stops = _onp.zeros(1), _onp.ones(1)  # As fractions of the interval
-    else:
-        starts, stops = [(t - a_value) / (b_value - a_value) for t in (starts, stops)]
+
+    ### Get the intervals into which SciPy divides this one, as fractions of it
+    starts, stops, error = _onp.zeros(1), _onp.ones(1), _onp.nan
+    if (
+        not _onp.isnan(get_value(value)) and a_value != b_value
+    ):  # It is NaN while JAX traces a function
+        _, error, info, *_ = _scipy.integrate.quad(
+            lambda t: get_value(func(t, *args)),
+            a_value,
+            b_value,
+            full_output=True,
+            **kwargs,
+        )
+        starts, stops = (
+            (info[key][: info["last"]] - a_value) / (b_value - a_value)
+            for key in ("alist", "blist")
+        )
     nodes, weights = _onp.polynomial.legendre.leggauss(21)
     integral = 0.0
     for start, stop in zip(starts, stops):

@@ -548,9 +548,10 @@ def get_kulfan_parameters(
         x = coordinates[:, 0]
         y = coordinates[:, 1]
 
-        if np.any(np.min(x) < -0.01) or np.any(np.max(x) > 1.01):
+        x_min, x_max = np.get_value(np.min(x)), np.get_value(np.max(x))
+        if x_min < -0.01 or x_max > 1.01:
             raise ValueError(
-                f"The airfoil goes from x = {np.min(x):.3g} to x = {np.max(x):.3g}, but should go from 0 to 1. Use "
+                f"The airfoil goes from x = {x_min:.3g} to x = {x_max:.3g}, but should go from 0 to 1. Use "
                 "`normalize_coordinates=True`."
             )
 
@@ -609,7 +610,7 @@ def get_kulfan_parameters(
         trailing_edge_thickness = x[-1]
 
         # If you got a negative trailing-edge thickness, then resolve the problem with a TE_thickness = 0 constraint.
-        if np.any(trailing_edge_thickness < 0):
+        if np.get_value(trailing_edge_thickness) < 0:
             x, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=1e-4)
 
             lower_weights = x[:n_weights_per_side]

@@ -148,7 +148,9 @@ class Airfoil(Polygon):
                     try:
                         array = np.asarray(coordinates, dtype=float)
                     except (TypeError, ValueError):
-                        array = None  # Couldn't be interpreted as coordinates; warns below.
+                        array = (
+                            None  # Couldn't be interpreted as coordinates; warns below.
+                        )
 
                 if array is not None:
                     shape = array.shape
@@ -1717,7 +1719,8 @@ class Airfoil(Polygon):
             Amount to scale in the y-direction. Scaling by a negative y-value will result in
             coordinates being re-ordered such that the order of the coordinates is still correct
             (i.e., starts from the upper-surface trailing edge, continues along the upper surface
-            to the nose, then continues along the lower surface to the trailing edge).
+            to the nose, then continues along the lower surface to the trailing edge). For an
+            optimization variable, the sign of its initial guess counts.
 
         Returns
         -------
@@ -1727,12 +1730,12 @@ class Airfoil(Polygon):
         x = self.x() * scale_x
         y = self.y() * scale_y
 
-        if np.any(scale_x < 0):
+        if np.get_value(scale_x) < 0:
             TE_index = np.argmax(x)
             x = np.concatenate([x[TE_index::-1], x[-2 : TE_index - 1 : -1]])
             y = np.concatenate([y[TE_index::-1], y[-2 : TE_index - 1 : -1]])
 
-        if np.any(scale_y < 0):
+        if np.get_value(scale_y) < 0:
             x = x[::-1]
             y = y[::-1]
 

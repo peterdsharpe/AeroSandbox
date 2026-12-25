@@ -336,7 +336,9 @@ def solve_ode(
     fraction, state = cas.MX.sym("fraction"), cas.MX.sym("state", y.size)
     t.node.translation, y.node.translation = t0 + (tf - t0) * fraction, state
     ode = to_casadi(rates) * (tf - t0)
-    ode = ode + 1e-100 * state  # If the rates do not depend on the state, CasADi 3.8 crashes
+    ode = (
+        ode + 1e-100 * state
+    )  # If the rates do not depend on the state, CasADi 3.8 crashes
     parameters = [
         x
         for x in cas.symvar(ode)

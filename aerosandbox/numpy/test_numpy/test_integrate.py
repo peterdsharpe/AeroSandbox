@@ -52,7 +52,7 @@ def test_quad_of_unknowns():
     value, _ = np.integrate.quad(lambda t: np.fabs(t - x), 0, 1, epsabs=1e-10)
     assert opti.value(value) == pytest.approx((0.3**2 + 0.7**2) / 2, rel=1e-6)
 
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="finite"):
         np.integrate.quad(lambda t: np.exp(-k * t), 0, np.inf)
 
 

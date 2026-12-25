@@ -12,6 +12,7 @@ import operator
 
 import numpy as np
 
+from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._dispatch import _libraries, library_of
 
 
@@ -200,6 +201,13 @@ def record(fn, *args, **kwargs):
             value = fn(*value_of(args), **value_of(kwargs))
         except np.linalg.LinAlgError:  # Singular at the initial guess
             value = np.full(np.shape(value_of(args[-1])), np.nan)
+        except (TypeError, RuntimeError) as error:
+            if {"torch", "jax"} & {library_of(x) for x in args}:
+                raise TypeError(
+                    "The variables of an `Opti` do not work together with arrays of PyTorch or JAX. Pass numbers, such as "
+                    "from `aerosandbox.numpy.get_value(x)`."
+                ) from error
+            raise
     if fn in ONLY_SHAPE:
         return value
     node = Node(value, fn, node_of(args), node_of(kwargs))
@@ -392,8 +400,10 @@ def get_inputs(outputs) -> list[Unsolved]:
     return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
 
 
-def evaluate(outputs, value_of_input):
-    """Compute `outputs` again with NumPy, with new values for the inputs."""
+def evaluate(
+    outputs, value_of_input, apply=lambda fn, args, kwargs: fn(*args, **kwargs)
+):
+    """Compute `outputs` again, with new values for the inputs. `apply` computes each step, by default with NumPy."""
     done = {}
     get = functools.partial(
         tree,
@@ -408,7 +418,7 @@ def evaluate(outputs, value_of_input):
             done[id(node)] = (
                 value_of_input(node)
                 if node.fn is None
-                else node.fn(*get(node.args), **get(node.kwargs))
+                else apply(node.fn, get(node.args), get(node.kwargs))
             )
     return get(outputs)
 
@@ -418,8 +428,19 @@ def evaluate(outputs, value_of_input):
 
 # NumPy's protocols hand over calls with arrays, but not with lists that contain them, except for these functions
 _JOINS = {"stack", "concatenate", "vstack", "hstack", "dstack", "column_stack"}
+
+
+def _array(x, dtype=None):
+    if dtype is None or np.dtype(dtype) != object:
+        return as_array(x).copy()
+    result = np.empty(len(x), dtype=object)
+    for i, item in enumerate(x):
+        result[i] = item
+    return result
+
+
 _CONVERSIONS = {  # NumPy never hands these over
-    "array": lambda x, dtype=None: as_array(x).copy(),
+    "array": _array,
     "asarray": lambda x, dtype=None: as_array(x),
     "asanyarray": lambda x, dtype=None: as_array(x),
     "full": lambda shape, x, dtype=None: np.ones(shape) * x,
@@ -427,13 +448,14 @@ _CONVERSIONS = {  # NumPy never hands these over
 
 
 def call(path: str, *args, **kwargs):
+    if path in _CONVERSIONS:
+        return _CONVERSIONS[path](*args, **kwargs)
     if path in _JOINS:
         args = ([as_array(x) for x in args[0]], *args[1:])
     else:
         args = [as_array(x) for x in args]
     kwargs = {k: as_array(v) for k, v in kwargs.items()}
-    function = _CONVERSIONS.get(path) or operator.attrgetter(path)(np)
-    return function(*args, **kwargs)
+    return operator.attrgetter(path)(np)(*args, **kwargs)
 
 
 def is_symbolic(x) -> bool:
@@ -456,7 +478,8 @@ def adopt(x) -> Unsolved | np.ndarray:
 def try_values(x, n: int = 8):
     """See `aerosandbox.numpy.try_values()`. This computes them one by one, when they are needed."""
     x = as_array(x)
-    yield value_of(x)
+    if not np.any(np.isnan(value_of(x))):  # Expressions of CasADi have no initial guess
+        yield value_of(x)
     for seed in range(n):
         rng = np.random.default_rng(seed)
         values = {}
@@ -479,5 +502,8 @@ def _stop_derivatives_in_casadi(x):
 
 
 stop_derivatives = Operation(
-    "stop_derivatives", lambda x: x, _stop_derivatives_in_casadi
+    "stop_derivatives",
+    lambda x: x,
+    _stop_derivatives_in_casadi,
+    _dispatch.stop_derivatives,
 )

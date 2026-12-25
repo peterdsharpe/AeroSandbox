@@ -8,7 +8,7 @@ import torch
 
 
 class Array(torch.Tensor):
-    """A tensor that also works with NumPy arrays in operators: they become tensors of its device and precision.
+    """A tensor that also works together with NumPy arrays: they become tensors of its device and precision.
 
     A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
     """
@@ -26,28 +26,30 @@ class Array(torch.Tensor):
                     result.precision = _get_precision(_find(args))
         return result
 
-    __array_ufunc__ = (
-        None  # So that `ndarray * tensor` calls `tensor.__rmul__(ndarray)`
-    )
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
+        """NumPy calls this for `ndarray * tensor`."""
+        kwargs.pop(
+            "out", None
+        )  # For `a += x`, with a NumPy array `a`: Python then binds `a` to the result
+        if method != "__call__":
+            raise TypeError(f"np.{ufunc.__name__}.{method}() does not work on tensors.")
+        return call(ufunc.__name__, *inputs, **kwargs)
 
 
 for (
     _name
 ) in "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and or".split():
-    for _full_name in (f"__{_name}__", f"__r{_name}__"):
-        if _original := getattr(torch.Tensor, _full_name, None):
 
-            def _operator(self, other, _original=_original):
-                if isinstance(other, np.ndarray):
-                    other = _tensor(other, self)
-                    if (
-                        "matmul" in _original.__name__
-                    ):  # PyTorch does not multiply matrices of integers and floats
-                        self, other = _promote([self, other])
-                return _original(self, other)
+    def _operator(self, other, _original=getattr(torch.Tensor, f"__{_name}__")):
+        if isinstance(other, (np.ndarray, np.generic)):
+            other = _tensor(other, self)
+            if (
+                _original.__name__ == "__matmul__"
+            ):  # PyTorch does not multiply matrices of integers and floats
+                self, other = _promote([self, other])
+        return _original(self, other)
 
-            setattr(Array, _full_name, _operator)
-
+    setattr(Array, f"__{_name}__", _operator)
 
 for _name in "add sub mul truediv pow".split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
@@ -123,10 +125,13 @@ def _promote(tensors):
 
 
 def _reduction(function):
-    def reduce(x, axis=None, **kwargs):
+    def reduce(x, axis=None, keepdims=False):
         if x.dtype == torch.bool and function not in (torch.any, torch.all):
             x = x.long()
-        return function(x, **kwargs) if axis is None else function(x, axis, **kwargs)
+        if axis is None:
+            result = function(x)
+            return result.reshape([1] * x.ndim) if keepdims else result
+        return function(x, axis, keepdim=keepdims)
 
     return reduce
 
@@ -170,15 +175,15 @@ def _linspace(start, stop, num=50):
     return start + (stop - start) * t
 
 
+def _transpose(x, axes=None):
+    return torch.permute(x, axes or tuple(range(x.ndim))[::-1])
+
+
 def _reshape(x, shape, order="C"):
     shape = (shape,) if isinstance(shape, int) else tuple(int(i) for i in shape)
     if order != "F":
         return x.reshape(shape)
-    return (
-        x.permute(*range(x.ndim)[::-1])
-        .reshape(shape[::-1])
-        .permute(*range(len(shape))[::-1])
-    )
+    return _transpose(_transpose(x).reshape(shape[::-1]))
 
 
 def _unique(x, return_inverse=False):
@@ -224,7 +229,7 @@ _FUNCTIONS = dict(
     size=lambda x, axis=None: x.numel() if axis is None else x.shape[axis],
     reshape=_reshape,
     ravel=lambda x, order="C": _reshape(x, -1, order),
-    transpose=lambda x, axes=None: x.permute(axes or tuple(range(x.ndim))[::-1]),
+    transpose=_transpose,
     tile=lambda x, reps: torch.tile(
         x, (reps,) if isinstance(reps, int) else tuple(reps)
     ),
@@ -276,6 +281,7 @@ _FUNCTIONS = dict(
     dot=lambda a, b: a * b if a.ndim == 0 or b.ndim == 0 else a @ b,
     cross=_cross,
     fabs=torch.abs,
+    equal=torch.eq,
     asanyarray=lambda x: x,
     flatnonzero=lambda x: torch.nonzero(x.reshape(-1))[:, 0],
     polyval=lambda p, x: sum(c * x ** (len(p) - 1 - i) for i, c in enumerate(p)),
