@@ -262,6 +262,40 @@ def test_quad_casadi_limits():
         np.integrate.quad(np.exp(-t), 0, np.inf)
 
 
+@pytest.mark.parametrize("function", ["decay", "bell curve", "resonance"])
+def test_quad_casadi_long_tails(function):
+    """
+    A far limit must not lose the part near the other one. With 10 equal intervals, this was 7% to 100% off, and an
+    optimization got a wrong optimum without an error.
+    """
+    t = cas.MX.sym("t")
+    func, exact = {
+        "decay": (np.exp(-t), 1),
+        "bell curve": (np.exp(-(t**2) / 2), np.sqrt(np.pi / 2)),
+        "resonance": (1 / (1 + t**2), np.pi / 2),
+    }[function]
+    for a, b in [(0, 1e4), (-1e4, 0)]:
+        value, error = np.integrate.quad(cas.substitute(func, t, np.abs(t)), a, b)
+        tail = 1e-4 if function == "resonance" else 0  # Beyond the limit
+        assert float(value) == pytest.approx(exact - tail, rel=1e-8)
+
+    ### The substitution that the error message for an infinite limit recommends
+    x = cas.MX.sym("x")
+    transformed = cas.substitute(func, t, x / (1 - x)) / (1 - x) ** 2
+    value, error = np.integrate.quad(transformed, 0, 1)
+    assert float(value) == pytest.approx(exact, rel=1e-10)
+
+
+def test_quad_casadi_estimate_of_unresolved_functions():
+    """The rule does not resolve these functions, and the estimated error must say so."""
+    t = cas.MX.sym("t")
+    for func, b in [(np.sin(1000 * t) + 1, 1), (np.sin(100 * t) ** 2, 10)]:
+        value, error = np.integrate.quad(func, 0, b)
+        exact = scipy.integrate.quad(cas.Function("f", [t], [func]), 0, b, limit=2000)
+        assert abs(float(value) - exact[0]) > 1e-3 * exact[0]
+        assert float(error) > abs(float(value) - exact[0])
+
+
 def test_quad_casadi_error_estimate():
     """The estimate is close to zero for a smooth function, and not below the error for one with a kink."""
     x = cas.MX.sym("x")
@@ -272,8 +306,7 @@ def test_quad_casadi_error_estimate():
     value, error, info = np.integrate.quad(np.abs(x - 0.43), 0, 1, full_output=True)
     exact = (0.43**2 + 0.57**2) / 2
     assert 0 < abs(float(value) - exact) < float(error) < 1e-3
-    interval = int(np.argmax(info["elist"].full()))  # The one with the kink
-    assert float(info["alist"][interval]) < 0.43 < float(info["blist"][interval])
+    assert info == {"neval": 16 * 21}
 
 
 def test_cumulative_trapezoid_checks_the_length_of_x():

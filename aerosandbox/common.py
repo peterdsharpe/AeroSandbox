@@ -213,7 +213,8 @@ class AeroSandboxObject(ABC):
             Default is True.
         automatically_add_extension : bool, optional
             If True, automatically add the ``.asb`` extension to the filename
-            if it doesn't already have it. Default is True.
+            if it has none. A ``filename`` with a dot, such as "wing v1.2", counts
+            as having one, and stays as it is. Default is True.
         allow_pickle : bool, optional
             What to do if the object contains something that is not data, such as
             a function. If False (the default), raise an error. If True, save the

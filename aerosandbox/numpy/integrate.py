@@ -49,16 +49,25 @@ def quad(
     """Compute a definite integral, analogous to scipy.integrate.quad.
 
     If ``func`` is a CasADi expression, it is integrated with a fixed Gauss-Legendre
-    rule: 10 equal intervals with 21 points each. So the result has exact
-    derivatives, which an optimization needs. Otherwise, the call is passed through
-    to scipy.integrate.quad.
+    rule, on 16 intervals with 21 points each, which get finer toward both limits. So
+    the result has exact derivatives, which an optimization needs. Otherwise, the call
+    is passed through to scipy.integrate.quad.
 
-    This rule is accurate to about 6 digits or better if ``func`` is smooth, and its
-    peaks and waves are wider than about 1% of the interval. With a jump, such as from
-    ``np.where``, the error can be 0.3% of the height of the jump times ``b - a``. With a
-    kink, such as from ``np.maximum``, the integral is accurate to about 4 digits, but its
-    derivatives can also be wrong by about 0.5%. To avoid this, add up the integrals from
-    both sides of the jump or kink.
+    Unlike SciPy, this rule does not adapt to ``func``. It resolves details near the
+    limits, such as a decay within a millionth of the range. But the result can be far
+    off for:
+
+    - more than about 100 waves in the range.
+    - a narrow peak away from the limits, if the standard deviation of a bell curve
+      would be less than about 0.5% of the range.
+    - a jump, such as from ``np.where``: by up to 0.4% of its height times ``b - a``.
+    - the derivatives of a function with a kink, such as from ``np.maximum``: by up to a
+      few percent. The integral itself has about 4 digits.
+
+    If so, add up the integrals of several parts of the range, with limits at the peak,
+    jump or kink. If the estimated error, the second output, is not small compared with
+    the result, do not trust the result. (It cannot show a peak that lies between the
+    points.)
 
     Parameters
     ----------
@@ -87,10 +96,9 @@ def quad(
         is returned as a third element.
 
         For CasADi types, the error is the difference to a less accurate rule that uses
-        every second point, so for a smooth ``func`` the actual error is much smaller.
-        The additional output is a dictionary with the number of evaluations ``neval``,
-        and for each of the intervals its limits ``alist`` and ``blist``, its integral
-        ``rlist`` and its error ``elist``, named as in scipy.integrate.quad.
+        every second point. For a smooth ``func``, the actual error is much smaller, but
+        this is not a bound. The additional output is a dictionary with the number of
+        evaluations, ``neval``.
 
     See Also
     --------
@@ -120,47 +128,44 @@ def quad(
         for limit in (a, b):
             if not np.is_casadi_type(limit) and not np.isfinite(limit):
                 raise ValueError(
-                    "For a CasADi-type `func`, the limits of integration must be finite."
+                    "For a CasADi-type `func`, the limits of integration must be finite. For an integral of f(t) from "
+                    "a to infinity, substitute t = a + x / (1 - x): integrate f(t) / (1 - x)**2 over x from 0 to 1."
                 )
 
         # A fixed rule, and not CVODES: the adaptive steps of CVODES differ between an integral and
         # its derivatives, so that optimizations converge slowly, or not at all.
-        n_intervals, order = 10, 21
-        x, weights = _onp.polynomial.legendre.leggauss(order)  # On the interval (-1, 1)
-        coarse_weights = _onp.zeros(order)  # These use every second point
-        coarse_weights[::2] = _onp.linalg.solve(
-            _onp.polynomial.legendre.legvander(x[::2], order // 2).T,
-            2 * _onp.eye(order // 2 + 1)[0],  # The integrals of Legendre polynomials
+        x, weights = _onp.polynomial.legendre.leggauss(21)  # From -1 to 1
+        coarse_weights = _onp.zeros(21)  # These use every second point
+        coarse_weights[::2] = _onp.linalg.solve(  # Exact for polynomials of degree 10
+            _onp.polynomial.legendre.legvander(x[::2], 10).T, 2 * _onp.eye(11)[0]
         )
 
-        width = (b - a) / n_intervals
-        starts = a + width * _cas.DM(range(n_intervals)).T
-        points = _cas.repmat(starts, order, 1) + width * _cas.repmat(
-            (x + 1) / 2, 1, n_intervals
-        )
-        n_points = points.numel()
+        # From 0 to 1: 10 equal intervals, but the first and the last are divided further, since
+        # details are often near a limit, such as a decay with a far upper limit.
+        fine = _onp.array([0, 1e-4, 1e-3, 1e-2])
+        edges = _onp.concatenate([fine, _onp.linspace(0.1, 0.9, 9), 1 - fine[::-1]])
+        widths = _onp.diff(edges)
+        points = (edges[:-1] + widths * (x[:, None] + 1) / 2).reshape(1, -1, order="F")
+        n_points = points.size
+
         integrand = _cas.Function(
             "integrand", [variable_of_integration, *parameters], [func]
         ).map(n_points)
         values = integrand(
-            _cas.vec(points).T, *[_cas.repmat(p, 1, n_points) for p in parameters]
+            a + (b - a) * _cas.DM(points),
+            *[_cas.repmat(p, 1, n_points) for p in parameters],
         )
-        values = _cas.reshape(values, order, n_intervals)  # A column for each interval
-        integrals = width / 2 * (_cas.DM(weights).T @ values)
-        errors = _cas.fabs(width / 2 * (_cas.DM(weights - coarse_weights).T @ values))
-        result = _cas.sum2(integrals), _cas.sum2(errors)
+        values = _cas.reshape(values, len(x), len(widths))  # A column for each interval
+        scale = (b - a) / 2 * _cas.DM(widths)
+        result = _cas.DM(weights).T @ values @ scale
+        error = _cas.fabs(_cas.DM(weights - coarse_weights).T @ values) @ _cas.fabs(
+            scale
+        )
 
         if full_output:
-            info = {
-                "neval": n_points,
-                "alist": starts,
-                "blist": starts + width,
-                "rlist": integrals,
-                "elist": errors,
-            }
-            return *result, info
+            return result, error, {"neval": n_points}
         else:
-            return result
+            return result, error
 
     else:
         return _scipy.integrate.quad(
