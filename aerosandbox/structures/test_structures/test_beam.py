@@ -80,6 +80,11 @@ def test_point_loads():
             P * a**2 * (3 * L - a) / (6 * EI), rel=2e-3
         )
 
+    # At the root, a load only loads the clamp
+    beam = CantileverBeam(y=y, EI=EI, point_forces={0: P})
+    assert beam.shear == pytest.approx(P * (y == 0))
+    assert np.all(beam.heave == 0)
+
     for a in (-1, L + 1):
         with pytest.raises(ValueError, match="not on the beam"):
             CantileverBeam(y=y, EI=EI, point_forces={a: P})

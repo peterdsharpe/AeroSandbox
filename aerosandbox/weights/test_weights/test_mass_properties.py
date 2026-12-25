@@ -173,6 +173,12 @@ def test_real_bodies_are_physically_possible(kind):
         assert mp.allclose(sum(point_masses), rtol=1e-6, atol=1e-6)
 
 
+def test_rods_along_the_axes_are_physically_possible():
+    for inertias in itertools.permutations((0, 1, 1)):
+        rod = asb.MassProperties(mass=1, **dict(zip(["Ixx", "Iyy", "Izz"], inertias)))
+        assert rod.is_physically_possible()
+
+
 def test_impossible_bodies():
     for inertias in [
         *itertools.permutations((1, 1, 2.01)),
