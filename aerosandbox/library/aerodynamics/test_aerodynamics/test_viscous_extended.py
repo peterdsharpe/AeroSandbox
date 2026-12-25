@@ -1,274 +1,86 @@
+import warnings
+
+import pytest
+
 import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics import viscous
 from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
-import pytest
 
 
-def test_Cd_cylinder_low_reynolds():
-    """Test cylinder drag at low Reynolds number (Stokes flow regime)."""
-    Re_D = 1.0
-    Cd = Cd_cylinder(Re_D, mach=0.0)
-
-    ### At very low Re, Cd should be very high (> 10)
-    assert Cd > 5.0
-    assert not np.isnan(Cd)
-
-
-def test_Cd_cylinder_moderate_reynolds():
-    """Test cylinder drag at moderate Reynolds number."""
-    Re_D = 1e4
-    Cd = Cd_cylinder(Re_D, mach=0.0)
-
-    ### Typical Cd for cylinder at Re ~ 1e4 is around 1.0-1.2
-    assert 0.5 < Cd < 2.0
-    assert not np.isnan(Cd)
-
-
-def test_Cd_cylinder_high_reynolds():
-    """Test cylinder drag at high Reynolds number (supercritical)."""
-    Re_D = 1e6
-    Cd = Cd_cylinder(Re_D, mach=0.0)
-
-    ### At high Re (supercritical), Cd drops significantly (drag crisis)
-    assert Cd < 1.0
-    assert not np.isnan(Cd)
-
-
-def test_Cd_cylinder_subcritical_only():
-    """Test cylinder drag with subcritical_only flag."""
-    Re_D = 1e5
-    Cd_full = Cd_cylinder(Re_D, subcritical_only=False)
-    Cd_subcritical = Cd_cylinder(Re_D, subcritical_only=True)
-
-    ### Both should be positive and reasonable
-    assert Cd_full > 0
-    assert Cd_subcritical > 0
-    assert not np.isnan(Cd_full)
-    assert not np.isnan(Cd_subcritical)
-
-
-def test_Cd_cylinder_with_mach_effects():
-    """Test cylinder drag with Mach number effects."""
-    Re_D = 1e5
-    Cd_low_mach = Cd_cylinder(Re_D, mach=0.3, include_mach_effects=True)
-    Cd_high_mach = Cd_cylinder(Re_D, mach=0.8, include_mach_effects=True)
-
-    ### Higher Mach should generally increase drag (compressibility)
-    assert Cd_high_mach > Cd_low_mach
-    assert not np.isnan(Cd_low_mach)
-    assert not np.isnan(Cd_high_mach)
-
-
-def test_Cd_cylinder_mach_effects_disabled():
-    """Test that disabling Mach effects gives same result for different Mach."""
-    Re_D = 1e5
-    Cd_mach_03 = Cd_cylinder(Re_D, mach=0.3, include_mach_effects=False)
-    Cd_mach_08 = Cd_cylinder(Re_D, mach=0.8, include_mach_effects=False)
-
-    ### Without Mach effects, Cd should be the same
-    assert np.isclose(Cd_mach_03, Cd_mach_08)
-
-
-def test_Cd_cylinder_reynolds_sweep():
-    """Test cylinder drag over a range of Reynolds numbers for monotonicity issues."""
-    Re_range = np.logspace(1, 6, 50)
-    Cd_values = [Cd_cylinder(Re, subcritical_only=False) for Re in Re_range]
-
-    ### All values should be positive
-    assert all(Cd > 0 for Cd in Cd_values)
-    ### No NaN values
-    assert not any(np.isnan(Cd) for Cd in Cd_values)
-
-
-def test_Cd_cylinder_zero_reynolds_handling():
-    """Test that very small Reynolds numbers don't cause issues."""
-    Re_D = 1e-10
-    Cd = Cd_cylinder(Re_D)
-
-    ### Should still return a finite positive value
-    assert Cd > 0
-    assert np.isfinite(Cd)
-
-
-def test_Cf_flat_plate_blasius():
-    """Test flat plate skin friction with Blasius solution (laminar)."""
-    Re_L = 1e5
-
-    Cf = Cf_flat_plate(Re_L, method="blasius")
-
-    ### Blasius solution: Cf = 1.328 / sqrt(Re_L)
-    expected = 1.328 / np.sqrt(Re_L)
-    assert np.isclose(Cf, expected, rtol=0.01)
-
-
-def test_Cf_flat_plate_turbulent():
-    """Test flat plate skin friction for turbulent flow."""
-    Re_L = 1e7
-
-    Cf = Cf_flat_plate(Re_L, method="turbulent")
-
-    ### Turbulent correlation uses 0.074 / Re^(1/5)
-    expected = 0.074 / Re_L ** (1 / 5)
-    assert np.isclose(Cf, expected)
-    assert Cf > 0
-
-
-def test_Cf_flat_plate_hybrid_cengel():
-    """Test flat plate skin friction with hybrid (mixed laminar-turbulent) model."""
-    Re_L = 1e6
-
-    Cf = Cf_flat_plate(Re_L, method="hybrid-cengel")
-
-    ### Hybrid-cengel uses: 0.074 / Re^(1/5) - 1742 / Re
-    expected = 0.074 / Re_L ** (1 / 5) - 1742 / Re_L
-    assert np.isclose(Cf, expected)
-    assert Cf > 0
-
-
-def test_Cf_flat_plate_hybrid_schlichting():
-    """Test flat plate skin friction with hybrid-schlichting method."""
-    Re_L = 1e6
-
-    Cf = Cf_flat_plate(Re_L, method="hybrid-schlichting")
-
-    ### Schlichting's model: 0.02666 * Re^(-0.139)
-    expected = 0.02666 * Re_L**-0.139
-    assert np.isclose(Cf, expected)
-    assert not np.isnan(Cf)
-
-
-def test_Cf_flat_plate_hybrid_sharpe_convex():
-    """Test flat plate skin friction with hybrid-sharpe-convex method."""
-    Re_L = 1e6
-
-    Cf = Cf_flat_plate(Re_L, method="hybrid-sharpe-convex")
-
-    ### Should be positive and reasonable
-    assert 0 < Cf < 0.01
-    assert not np.isnan(Cf)
-
-
-def test_Cf_flat_plate_low_reynolds():
-    """Test skin friction at low Reynolds number."""
-    Re_L = 1e3
-
-    Cf = Cf_flat_plate(Re_L, method="blasius")
-
-    ### At low Re, Cf should be high
-    assert Cf > 0.01
-    assert not np.isnan(Cf)
-
-
-def test_Cf_flat_plate_high_reynolds():
-    """Test skin friction at high Reynolds number."""
-    Re_L = 1e9
-
-    Cf = Cf_flat_plate(Re_L, method="turbulent")
-
-    ### At high Re, Cf should be small
-    assert Cf < 0.005
-    assert Cf > 0
-
-
-def test_Cf_flat_plate_reynolds_sweep():
-    """Test skin friction over Reynolds number range."""
-    Re_range = np.logspace(3, 9, 50)
-    Cf_values = [Cf_flat_plate(Re, method="hybrid-sharpe-convex") for Re in Re_range]
-
-    ### All values should be positive
-    assert all(Cf > 0 for Cf in Cf_values)
-    ### Cf should decrease with increasing Re
-    assert all(Cf_values[i] > Cf_values[i + 1] for i in range(len(Cf_values) - 1))
-
-
-def test_Cf_flat_plate_method_comparison():
-    """Compare different methods at the same Reynolds number."""
-    Re_L = 1e6
-
-    Cf_blasius = Cf_flat_plate(Re_L, method="blasius")
-    Cf_schlichting = Cf_flat_plate(Re_L, method="hybrid-schlichting")
-    Cf_hybrid_convex = Cf_flat_plate(Re_L, method="hybrid-sharpe-convex")
-
-    ### All should be positive
-    assert Cf_blasius > 0
-    assert Cf_schlichting > 0
-    assert Cf_hybrid_convex > 0
-
-    ### Hybrid should be smooth blend, somewhere between methods
-    assert Cf_hybrid_convex > 0
-
-
-def test_Cd_cylinder_array_input():
-    """Test cylinder drag with array of Reynolds numbers."""
-    Re_array = np.array([1e3, 1e4, 1e5, 1e6])
-    Cd_array = Cd_cylinder(Re_array)
-
-    assert len(Cd_array) == len(Re_array)
-    assert all(Cd > 0 for Cd in Cd_array)
-    assert not any(np.isnan(Cd) for Cd in Cd_array)
-
-
-def test_Cf_flat_plate_array_input():
-    """Test flat plate skin friction with array of Reynolds numbers."""
-    Re_array = np.array([1e4, 1e5, 1e6, 1e7])
-    Cf_array = Cf_flat_plate(Re_array, method="hybrid-sharpe-convex")
-
-    assert len(Cf_array) == len(Re_array)
-    assert all(Cf > 0 for Cf in Cf_array)
-    assert not any(np.isnan(Cf) for Cf in Cf_array)
-
-
-def test_Cd_cylinder_negative_reynolds_handling():
-    """Test that negative Reynolds numbers are handled (via absolute value)."""
-    Re_D = -1e5
-    Cd = Cd_cylinder(Re_D)
-
-    ### Should handle as positive Re (via abs in the function)
-    Cd_positive = Cd_cylinder(abs(Re_D))
-    assert np.isclose(Cd, Cd_positive)
-
-
-def test_Cf_flat_plate_invalid_method():
-    """Test that invalid method raises ValueError."""
-    Re_L = 1e5
-
-    with pytest.raises(ValueError, match="method="):
-        Cf_flat_plate(Re_L, method="invalid_method")
-
-
-def test_Cd_cylinder_critical_reynolds_region():
-    """Test cylinder drag in the critical Reynolds number region (drag crisis)."""
-    ### Reynolds numbers around the drag crisis (2e5 to 5e5)
-    Re_before = 2e5
-    Re_during = 3e5
-    Re_after = 5e5
-
-    Cd_before = Cd_cylinder(Re_before, subcritical_only=False)
-    Cd_during = Cd_cylinder(Re_during, subcritical_only=False)
-    Cd_after = Cd_cylinder(Re_after, subcritical_only=False)
-
-    ### Drag should decrease through the critical region
-    assert Cd_during < Cd_before
-    ### All should be positive
-    assert all(Cd > 0 for Cd in [Cd_before, Cd_during, Cd_after])
-
-
-def test_Cl_flat_plate_Re_c_deprecation_warning():
-    """The Re_c deprecation should be a DeprecationWarning pointing at the caller."""
-    from aerosandbox.library.aerodynamics.viscous import Cl_flat_plate
-
-    with pytest.warns(DeprecationWarning, match="Re_c"):
-        Cl_flat_plate(5, Re_c=1e6)
-
-
-def test_Cl_flat_plate_no_warning_without_Re_c():
-    import warnings
-    from aerosandbox.library.aerodynamics.viscous import Cl_flat_plate
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        Cl = Cl_flat_plate(5)
-    assert Cl == pytest.approx(2 * np.pi * np.deg2rad(5))
+def test_Cd_cylinder_against_measurements():
+    """
+    From creeping flow to past the drag crisis. Medians of the measurements collected in Panton, "Incompressible
+    Flow", 4th Ed., as digitized in `studies/CylinderDragFits`.
+    """
+    Re_D, Cd, tolerance = np.array(
+        [
+            (1, 11.8, 0.05),
+            (10, 3.07, 0.05),
+            (1e2, 1.33, 0.05),
+            (1e3, 0.97, 0.1),
+            (1e4, 1.11, 0.06),
+            (1e5, 1.14, 0.05),
+            (10**5.7, 0.294, 0.06),
+            (1e6, 0.345, 0.06),
+            (10**6.5, 0.69, 0.15),
+            (1e7, 0.74, 0.12),
+        ]
+    ).T
+    model = Cd_cylinder(Re_D)
+    assert np.all(np.abs(model / Cd - 1) < tolerance)
+    assert Cd_cylinder(-Re_D) == pytest.approx(model)
+
+    # Without the drag crisis
+    subcritical = Cd_cylinder(Re_D, subcritical_only=True)
+    assert subcritical[:6] == pytest.approx(model[:6], rel=0.01)
+    assert np.all(subcritical[6:] > 1.1)
+
+
+def test_Cd_cylinder_against_mach_number():
+    """
+    Medians of the measurements in Jorgensen, NASA TR R-474, 1977, Fig. 1, as digitized in the same study, for
+    a cylinder below the drag crisis.
+    """
+    mach = np.array([0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 1.2, 1.5, 2.0, 4.0])
+    Cd = np.array([1.20, 1.24, 1.32, 1.58, 1.75, 1.99, 1.68, 1.53, 1.42, 1.29])
+    assert Cd_cylinder(1e5, mach=mach) == pytest.approx(Cd, rel=0.11)
+    # The same as without any Mach number
+    assert Cd_cylinder(1e5, mach=mach, include_mach_effects=False) == pytest.approx(
+        Cd_cylinder(1e5), rel=1e-3
+    )
+
+
+def test_Cd_cylinder_at_rest():
+    """Drag is Cd times Re^2, times a constant. It must be finite, and vanish, at rest."""
+    for Re_D in [0, 1e-10]:
+        Cd = Cd_cylinder(Re_D)
+        assert np.isfinite(Cd)
+        assert Cd * Re_D**2 == pytest.approx(0, abs=1e-6)
+
+
+def test_Cf_flat_plate_methods():
+    """
+    At a Reynolds number of 1e6. Blasius' solution, and the turbulent and mixed formulas: Cengel & Cimbala,
+    "Fluid Mechanics", Table 10-4. Schlichting, "Boundary Layer Theory", 7th Ed., p. 644: 0.02666 * Re^-0.139.
+    """
+    for method, Cf in {
+        "blasius": 0.001328,
+        "turbulent": 0.004669,
+        "hybrid-cengel": 0.002927,
+        "hybrid-schlichting": 0.003907,
+    }.items():
+        assert Cf_flat_plate(1e6, method=method) == pytest.approx(Cf, rel=1e-3)
+        assert Cf_flat_plate(-1e6, method=method) == pytest.approx(Cf, rel=1e-3)
+
+    with pytest.raises(ValueError, match="hybrid-cengel"):
+        Cf_flat_plate(1e6, method="laminar")
+
+
+def test_Cf_flat_plate_falls_with_reynolds_number():
+    """The default model is convex on logarithmic scales, as it says, without the rise at transition."""
+    Cf = Cf_flat_plate(np.geomspace(1e3, 1e9, 50))
+    assert np.all(np.diff(Cf) < 0)
+    assert np.all(np.diff(np.log(Cf), n=2) > -1e-9)
 
 
 @pytest.mark.parametrize("Re_D", [1e5, 3e5, 1e6])
@@ -290,6 +102,16 @@ def test_Cd_cylinder_drag_crisis_stays_at_low_mach():
     assert Cd_cylinder(1e6, mach=0.3) == pytest.approx(
         Cd_cylinder(1e6) * Cd_cylinder(1e4, mach=0.3) / Cd_cylinder(1e4), rel=0.01
     )
+
+
+def test_Cl_flat_plate():
+    """Thin-airfoil theory. Only the deprecated `Re_c` gives a warning, which points at the caller."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert viscous.Cl_flat_plate(5) == pytest.approx(2 * np.pi * np.radians(5))
+    with pytest.warns(DeprecationWarning, match="Re_c") as record:
+        viscous.Cl_flat_plate(5, Re_c=1e6)
+    assert record[0].filename == __file__
 
 
 @pytest.mark.parametrize("Re_L", [1e6, 1e7, 1e8, 1e9])
@@ -319,12 +141,8 @@ def test_Cf_flat_plate_hybrids_tend_to_their_branches():
         )
 
 
-def test_flat_plate_forces():
-    """
-    Thin-airfoil theory: Cl = 2 pi alpha. Normal to the flow, an infinite plate has a drag
-    coefficient of about 2 (Hoerner, "Fluid Dynamic Drag": 1.98; the model uses 2.2, from LES).
-    """
-    assert viscous.Cl_flat_plate(5) == pytest.approx(2 * np.pi * np.radians(5))
+def test_Cd_flat_plate_normal():
+    """Hoerner, "Fluid Dynamic Drag": 1.98 for an infinite plate. The model uses 2.2, from LES."""
     assert viscous.Cd_flat_plate_normal() == pytest.approx(1.98, rel=0.12)
 
 
@@ -347,6 +165,27 @@ def test_deprecated_airfoil_fits_against_xfoil(airfoil, Cl, Cd):
 
 
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_deprecated_fits_stay_the_same():
+    """Values of version 4.3, in laminar and in turbulent flow."""
+    for airfoil, alpha, Re, Cl, Cd in [
+        ("2412", -3, 3e4, -0.123162, 0.0251517),
+        ("2412", 9, 3e5, 1.178742, 0.0184246),
+        ("e216", -3, 3e4, -0.233204, 0.0285072),
+        ("e216", 9, 3e5, 1.534906, 0.0239065),
+        ("rae2822", -3, 3e4, -0.213927, 0.0248686),
+        ("rae2822", 9, 3e5, 1.042937, 0.0419786),
+    ]:
+        assert getattr(viscous, f"Cl_{airfoil}")(alpha, Re) == pytest.approx(
+            Cl, rel=1e-5
+        )
+        assert getattr(viscous, f"Cd_profile_{airfoil}")(alpha, Re) == pytest.approx(
+            Cd, rel=1e-5
+        )
+    assert viscous.Cd_wave_e216(0.3, 0.75) == pytest.approx(0.0452862, rel=1e-5)
+    assert viscous.Cd_wave_rae2822(0.7, 0.78) == pytest.approx(0.0194933, rel=1e-5)
+
+
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_deprecated_wave_drag_fits():
     """
     RAE 2822 in the wind tunnel (Cook et al., AGARD AR-138, 1979): at Mach 0.73 and Cl = 0.75, the
@@ -365,7 +204,3 @@ def test_deprecated_wave_drag_fits():
     assert viscous.Cd_wave_rae2822(0.5, 0.9, sweep=30) == pytest.approx(
         viscous.Cd_wave_rae2822(0.5 / cos**2, 0.9 * cos)
     )
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])

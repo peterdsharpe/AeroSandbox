@@ -1,5 +1,7 @@
+import casadi as cas
 import pytest
 
+import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics import transonic
 from aerosandbox.library.aerodynamics.normal_shock_relations import (
@@ -27,22 +29,37 @@ def test_sears_haack_drag(radius, length):
 def test_mach_crit_Korn():
     """
     Korn's equation: M_dd = kappa / cos - (t/c) / cos^2 - CL / (10 cos^3), and
-    M_crit = M_dd - (0.1 / 80)^(1/3). For kappa = 0.95, t/c = 0.12, CL = 0.5, no sweep:
-    M_dd = 0.78, and M_crit = 0.672.
+    M_crit = M_dd - (0.1 / 80)^(1/3), with the last term 0.1077 (Mason, "Configuration Aerodynamics", Ch. 7). For
+    kappa = 0.95, t/c = 0.12, CL = 0.5: M_dd = 0.78 without sweep, and 0.8600 with 30 degrees.
     """
-    assert transonic.mach_crit_Korn(
-        CL=0.5, t_over_c=0.12, sweep=0, kappa_A=0.95
-    ) == pytest.approx(0.672, abs=1e-3)
+    kwargs = {"CL": 0.5, "t_over_c": 0.12, "kappa_A": 0.95}
+    assert transonic.mach_crit_Korn(**kwargs) == pytest.approx(0.6723, abs=1e-4)
+    assert transonic.mach_crit_Korn(**kwargs, sweep=30) == pytest.approx(
+        0.7523, abs=1e-4
+    )
+    # Lift in either direction costs the same
+    kwargs["CL"] = -0.5
+    assert transonic.mach_crit_Korn(**kwargs) == pytest.approx(0.6723, abs=1e-4)
 
 
-def test_normal_shock_at_mach_2():
+def test_normal_shock():
     """NACA Report 1135, "Equations, Tables, and Charts for Compressible Flow", Table II."""
-    assert mach_number_after_normal_shock(2.0) == pytest.approx(0.5774, abs=1e-4)
-    assert pressure_ratio_across_normal_shock(2.0) == pytest.approx(4.500, abs=1e-3)
-    assert density_ratio_across_normal_shock(2.0) == pytest.approx(2.667, abs=1e-3)
-    assert temperature_ratio_across_normal_shock(2.0) == pytest.approx(1.687, abs=1e-3)
-    assert total_pressure_ratio_across_normal_shock(2.0) == pytest.approx(
-        0.7209, abs=1e-4
+    for function, at_mach_1, at_mach_2, at_mach_3 in [
+        (mach_number_after_normal_shock, 1, 0.5774, 0.4752),
+        (pressure_ratio_across_normal_shock, 1, 4.500, 10.33),
+        (density_ratio_across_normal_shock, 1, 2.667, 3.857),
+        (temperature_ratio_across_normal_shock, 1, 1.687, 2.679),
+        (total_pressure_ratio_across_normal_shock, 1, 0.7209, 0.3283),
+    ]:
+        assert function(np.array([1.0, 2.0, 3.0])) == pytest.approx(
+            [at_mach_1, at_mach_2, at_mach_3], rel=5e-4
+        )
+
+    # For another gas, the limit of the density ratio is (gamma + 1) / (gamma - 1), and the ideal gas law holds
+    assert density_ratio_across_normal_shock(1e4, gamma=5 / 3) == pytest.approx(4)
+    assert pressure_ratio_across_normal_shock(3, gamma=1.3) == pytest.approx(
+        density_ratio_across_normal_shock(3, gamma=1.3)
+        * temperature_ratio_across_normal_shock(3, gamma=1.3)
     )
 
 
@@ -65,5 +82,36 @@ def test_wave_drag():
         ) == pytest.approx(0.02 * ratio, rel=0.01, abs=1e-6)
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_transonic_drag_rise_is_smooth():
+    """The pieces of `approximate_CD_wave` have the same value and the same slope where they meet."""
+    mach = cas.MX.sym("mach")
+    CD = transonic.approximate_CD_wave(mach, 0.7, CD_wave_at_fully_supersonic=1)
+    get_value_and_slope = cas.Function("f", [mach], [CD, cas.gradient(CD, mach)])
+    mach_dd = 0.7 + (0.1 / 80) ** (1 / 3)
+    for joint in [0.7, mach_dd, 1.05, 1.2]:
+        below, above = (
+            np.array([float(x) for x in get_value_and_slope(joint + step)])
+            for step in (-1e-7, 1e-7)
+        )
+        assert above == pytest.approx(below, abs=2e-3)
+    # The slope that defines the drag-divergence Mach number
+    assert float(get_value_and_slope(mach_dd)[1]) == pytest.approx(0.1, abs=1e-3)
+
+
+def test_optimize_cruise_mach_number():
+    """The best compromise between a drag that falls with speed and the drag rise."""
+
+    def get_CD(mach):
+        return 0.1 / mach + transonic.approximate_CD_wave(
+            mach, mach_crit=0.7, CD_wave_at_fully_supersonic=1
+        )
+
+    opti = asb.Opti()
+    mach = opti.variable(init_guess=0.8)
+    opti.minimize(get_CD(mach))
+    sol = opti.solve(verbose=False)
+
+    grid = np.linspace(0.5, 1.5, 100_001)
+    best = grid[np.argmin(get_CD(grid))]
+    assert sol(mach) == pytest.approx(best, abs=1e-4)
+    assert 0.8 < best < 0.85

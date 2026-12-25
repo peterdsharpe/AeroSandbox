@@ -3,6 +3,7 @@ import pytest
 import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.inviscid import (
     CL_over_Cl,
+    _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
     induced_drag,
     induced_drag_ratio_from_ground_effect,
@@ -11,15 +12,18 @@ from aerosandbox.library.aerodynamics.inviscid import (
 )
 
 
-def test_oswalds_efficiency_valid_methods():
-    for method in ["nita_scholz", "kroo"]:
-        e = oswalds_efficiency(
-            taper_ratio=0.5,
-            aspect_ratio=8,
-            sweep=10,
-            method=method,
-        )
-        assert 0 < e <= 1
+def test_oswalds_efficiency_of_nita_scholz():
+    """
+    Nita & Scholz, "Estimating the Oswald Factor from Basic Aircraft Geometrical Parameters", 2012: the span
+    efficiency of the wing, times 0.836 for viscous drag, times 1 - 2 (d / b)^2 for the fuselage.
+    """
+    kwargs = {"taper_ratio": 0.4, "aspect_ratio": 8}
+    e = oswalds_efficiency(**kwargs)
+    assert e == pytest.approx(0.8232, abs=1e-4)
+    assert _inviscid_span_efficiency(**kwargs) == pytest.approx(e / 0.83625)
+    assert oswalds_efficiency(
+        **kwargs, fuselage_diameter_to_span_ratio=0.2
+    ) == pytest.approx(e * (1 - 2 * 0.2**2))
 
 
 def test_oswalds_efficiency_invalid_method_raises_value_error():
@@ -120,6 +124,15 @@ def test_optimal_taper_ratio():
     assert optimal_taper_ratio(0) == pytest.approx(0.45)
     assert optimal_taper_ratio(30) == pytest.approx(0.146, abs=1e-3)
 
+    # It is where the span efficiency is highest
+    taper = np.linspace(0, 1, 1001)
+    for sweep in [0, 15, 30]:
+        e = _inviscid_span_efficiency(taper, aspect_ratio=8, sweep=sweep)
+        assert taper[np.argmax(e)] == pytest.approx(
+            optimal_taper_ratio(sweep), abs=0.02
+        )
+        assert 0.96 < np.max(e) < 1
+
 
 def test_CL_over_Cl():
     """
@@ -129,6 +142,18 @@ def test_CL_over_Cl():
     assert CL_over_Cl(1e4) == pytest.approx(1, abs=1e-2)
     assert CL_over_Cl(0.05) == pytest.approx(0.05 / 4, rel=0.01)
     assert CL_over_Cl(8) == pytest.approx(8 / (2 + (4 + 8**2) ** 0.5), rel=0.02)
+
+    # A long swept wing: simple sweep theory. Compressibility: the Prandtl-Glauert rule.
+    assert CL_over_Cl(1e4, sweep=30) == pytest.approx(np.cosd(30), rel=0.01)
+    assert CL_over_Cl(1e4, mach=0.6, Cl_is_compressible=False) == pytest.approx(
+        1 / 0.8, rel=0.02
+    )
+    assert CL_over_Cl(1e4, mach=0.6) == pytest.approx(1, rel=0.01)
+    # It has little effect on slender wings, and passes smoothly through Mach 1
+    assert CL_over_Cl(0.05, mach=0.6, Cl_is_compressible=False) == pytest.approx(
+        0.05 / 4, rel=0.01
+    )
+    assert np.all(np.isfinite(CL_over_Cl(8, mach=np.array([0.99, 1, 1.01]))))
 
 
 def test_induced_drag_ratio_from_ground_effect():
@@ -143,6 +168,7 @@ def test_induced_drag_ratio_from_ground_effect():
         )
     assert induced_drag_ratio_from_ground_effect(2) == pytest.approx(1, abs=0.01)
 
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+    # Phillips & Hunsaker, "Lifting-Line Predictions for Induced Drag and Lift in Ground Effect", 2013, Eq. 5
+    assert induced_drag_ratio_from_ground_effect(0.5) == pytest.approx(0.9128, abs=1e-4)
+    # Smoothed close to the ground, so that a model never gets lift without drag
+    assert 0.1 < induced_drag_ratio_from_ground_effect(0) < 0.3
