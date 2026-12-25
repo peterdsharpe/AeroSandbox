@@ -177,7 +177,10 @@ reference:
             - geometry.airfoil.airfoil_families.get_kulfan_coordinates
             - geometry.airfoil.airfoil_families.get_kulfan_parameters
         - library.airfoils.diamond_airfoil
-        - aerodynamics.aero_2D.airfoil_polar_functions.airfoil_coefficients_post_stall
+        - kind: page
+          path: aerodynamics.aero_2D.airfoil_polar_functions
+          summary: {name: aerodynamics.aero_2D.airfoil_polar_functions, desc: "Lift, drag and moment of an airfoil far beyond stall."}
+          contents: [aerodynamics.aero_2D.airfoil_polar_functions.airfoil_coefficients_post_stall]
 
     - title: Propulsion and power
       desc: Propellers, engines, motors, batteries and solar panels.
@@ -363,7 +366,10 @@ reference:
             - library.weights.raymer_fudge_factors.flying_boat_hull
             - library.weights.raymer_fudge_factors.carrier_based_fuselage
             - library.weights.raymer_fudge_factors.carrier_based_landing_gear
-        - library.weights.nicolai_weights_light_metal_utility.mass_landing_gear
+        - kind: page
+          path: library.weights.nicolai_weights_light_metal_utility
+          summary: {name: library.weights.nicolai_weights_light_metal_utility, desc: "Landing gear of light utility airplanes, from Nicolai's textbook."}
+          contents: [library.weights.nicolai_weights_light_metal_utility.mass_landing_gear]
         - library.landing_gear.tire_size
         - kind: page
           path: library.mass_structural
@@ -394,7 +400,10 @@ reference:
         - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
         - {name: DynamicsRigidBody2DBody, include_inherited: true}
         - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
-        - dynamics.utilities.lti_systems.peak_of_harmonic_oscillation
+        - kind: page
+          path: dynamics.utilities.lti_systems
+          summary: {name: dynamics.utilities.lti_systems, desc: "The largest speed or acceleration of an oscillation."}
+          contents: [dynamics.utilities.lti_systems.peak_of_harmonic_oscillation]
 
     - title: Missions, rules and costs
       desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.
@@ -706,7 +715,10 @@ reference:
           contents:
             - tools.statistics.time_series_uncertainty_quantification.estimate_noise_standard_deviation
             - tools.statistics.time_series_uncertainty_quantification.bootstrap_fits
-        - tools.webplotdigitizer_reader.read_webplotdigitizer_csv
+        - kind: page
+          path: tools.webplotdigitizer_reader
+          summary: {name: tools.webplotdigitizer_reader, desc: "Read data that you took from a picture of a plot."}
+          contents: [tools.webplotdigitizer_reader.read_webplotdigitizer_csv]
         - kind: page
           path: tools.python
           summary: {name: tools.python, desc: "Run scripts, convert notebooks to scripts, and import modules late."}

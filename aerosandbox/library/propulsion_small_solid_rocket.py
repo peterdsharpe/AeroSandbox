@@ -49,7 +49,7 @@ def burn_rate_coefficient(oxamide_fraction):
     """
     Model the propellant burn rate coefficient as a function of oxamide content.
 
-    Valid from 0% to 15% oxamide. # TODO IMPLEMENT THIS
+    Valid from 0% to 15% oxamide. (This function does not check it.)
 
     Parameters
     ----------
@@ -70,7 +70,7 @@ def c_star(oxamide_fraction):
     """
     Model the characteristic velocity as a function of oxamide content.
 
-    Valid from 0% to 20% oxamide. # TODO IMPLEMENT THIS
+    Valid from 0% to 20% oxamide. (This function does not check it.)
 
     Parameters
     ----------
