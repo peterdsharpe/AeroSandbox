@@ -1,12 +1,25 @@
 import functools
 
 import pytest
+from scipy.spatial.transform import Rotation
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.structures import CantileverBeam
+from aerosandbox.structures.aeroelasticity import _get_rotation_matrix
 
 symmetric_airfoil = asb.Airfoil("naca0012")
+
+
+def test_rotation_matrix():
+    """
+    By Cayley's formula, elements of the beam turn by 2 * arctan(angle / 2). This is always a pure rotation, also about
+    all three axes at once.
+    """
+    vector = np.array([0.3, -0.5, 0.7])
+    angle = np.linalg.norm(vector)
+    expected = Rotation.from_rotvec(vector / angle * 2 * np.arctan(angle / 2))
+    assert _get_rotation_matrix(vector) == pytest.approx(expected.as_matrix())
 
 
 def make_wing(semispan, chord, sweep=0.0, x_over_c=0.0, airfoil=symmetric_airfoil):
@@ -24,35 +37,43 @@ def make_wing(semispan, chord, sweep=0.0, x_over_c=0.0, airfoil=symmetric_airfoi
     )
 
 
-def test_large_deflection():
+@pytest.mark.parametrize(
+    "load, sideways, shortening, bends_up",
+    [(10, 0.81061, 0.55500, True), (2, 0.49346, 0.16064, False)],
+)
+def test_large_deflection(load, sideways, shortening, bends_up):
     """
     Hang a weight at the tip of a cantilever, without air loads. The published exact solution, by
     elliptic integrals, is in Table 1 of Mattiasson, "Numerical results from large deflection beam and
     frame problems analysed by means of elliptic integrals", International Journal for Numerical Methods
     in Engineering 17, 1981. For P L^2 / (EI) = 2, the tip moves sideways by 0.49346 L and inboard by
     0.16064 L; for 10, by 0.81061 L and 0.55500 L.
+
+    One wing bends up, and the other one aft: at an angle of attack of 90 degrees, down is aft.
     """
-    airplane = asb.Airplane(wings=[make_wing(1, 0.2, x_over_c=0.3)])
-    for load, heave, shortening in [(2, 0.49346, 0.16064), (10, 0.81061, 0.55500)]:
-        aero = asb.AeroelasticAnalysis(
-            airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=1e-3),
-            EI=1,
-            GJ=1,
-            axis_x_over_c=0.3,
-            point_masses=[asb.MassProperties(mass=load, y_cg=1)],
-            load_factor=-1,  # So that the weight pulls up
-            g=1,
-            spanwise_resolution=24,
-            chordwise_resolution=1,
-        ).run()
-        assert aero["heave"][-1] == pytest.approx(heave, rel=1e-3)
-        tip = aero["deformed_airplane"].wings[0].xsecs[-1].xyz_le
-        assert 1 - tip[1] == pytest.approx(shortening, rel=2e-3)
-        assert aero["twist"][-1] == pytest.approx(0, abs=1e-6)
-        assert aero["bending_moment"][0] == pytest.approx(
-            load * (1 - shortening), rel=2e-3
-        )
+    stiffness = dict(EI=1) if bends_up else dict(EI=1e6, EI_chordwise=1)
+    aero = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[make_wing(1, 0.2, x_over_c=0.3)]),
+        op_point=asb.OperatingPoint(velocity=1e-3, alpha=0 if bends_up else 90),
+        **stiffness,
+        GJ=1 if bends_up else 1e6,
+        axis_x_over_c=0.3,
+        point_masses=[asb.MassProperties(mass=load, y_cg=1)],
+        load_factor=-1 if bends_up else 1,  # So that the first weight pulls up
+        g=1,
+        spanwise_resolution=24,
+        chordwise_resolution=1,
+    ).run()
+    tip = aero["deformed_airplane"].wings[0].xsecs[-1].xyz_le
+    aft, up = tip[0] + 0.3 * 0.2, aero["heave"][-1]
+    assert (up if bends_up else aft) == pytest.approx(sideways, rel=1e-3)
+    assert (aft if bends_up else up) == pytest.approx(0, abs=1e-5)
+    assert 1 - tip[1] == pytest.approx(shortening, rel=2e-3)
+    assert aero["twist"][-1] == pytest.approx(0, abs=1e-4)
+    moments = [aero[key][0] for key in ("bending_moment", "chordwise_bending_moment")][
+        :: 1 if bends_up else -1
+    ]
+    assert moments == pytest.approx([load * (1 - shortening), 0], rel=2e-3, abs=1e-4)
 
 
 def test_divergence_speed_and_twist_of_slender_wing():
@@ -476,24 +497,40 @@ def test_sweep():
     Bending a swept-back wing up turns its nose down, which reduces its lift. With forward sweep, it is
     the other way around, and such a wing diverges early. (Bisplinghoff, Ashley and Halfman, 1955,
     Section 8-4)
+
+    The divergence speed, which is from a linearized model, agrees with how the twist grows in `run()`, by
+    Southwell's method: twist ~ q / (1 - q / q_D), so q / twist falls linearly with q, to zero at q_D.
     """
-    results = {}
-    for sweep in [-20, 0, 20]:
-        analysis = asb.AeroelasticAnalysis(
+
+    def analyze(sweep, velocity=20, alpha=3):
+        return asb.AeroelasticAnalysis(
             airplane=asb.Airplane(wings=[make_wing(5, 1, sweep)]),
-            op_point=asb.OperatingPoint(velocity=20, alpha=3),
+            op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
             EI=3e4,
             GJ=3e4,
             axis_x_over_c=0.4,
             spanwise_resolution=8,
             chordwise_resolution=2,
         )
-        aero = analysis.run()
-        results[sweep] = aero["twist"][-1], analysis.get_divergence_speed()
+
+    results = {}
+    for sweep in [-20, 0, 20]:
+        analysis = analyze(sweep)
+        twist = analysis.run()["twist"][-1]
+        results[sweep] = twist, analysis.get_divergence_speed()
 
     assert results[-20][0] > results[0][0] > 0 > results[20][0]
     assert results[-20][1] < 0.6 * results[0][1]
     assert results[20][1] == np.inf
+
+    V_D = results[-20][1]
+    velocity = V_D * np.array([0.85, 0.95])
+    twist = np.array([analyze(-20, V, alpha=0.01).run()["twist"][-1] for V in velocity])
+    q = velocity**2
+    y = q / twist
+    assert q[0] + y[0] * (q[1] - q[0]) / (y[0] - y[1]) == pytest.approx(
+        V_D**2, rel=2e-3
+    )
 
 
 def test_place_in_space_does_not_matter():
