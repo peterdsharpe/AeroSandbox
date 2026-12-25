@@ -398,15 +398,14 @@ class _Block(cas.Callback):
         """
         from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-        _, model_size, active = self.key
+        n, model_size, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [
-            x if i in active else cas.stop_diff(x, 1)
-            for i, x in enumerate(cas.horzsplit(inputs[0]))
-        ]
+        columns = [cas.MX.sym("x", n) for _ in range(N_INPUTS)]
         aero = _evaluate_neuralfoil(columns, model_size)
         Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
-        f = cas.Function("values", inputs[:1], [Y])
+        is_active = [i in active for i in range(N_INPUTS)]
+        f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
+        f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
         f = f.reverse(1) if self.is_gradient else f
         result = f.forward(self.n_directions)(*inputs)
         return cas.Function(self.name(), inputs, [cas.densify(result)])
