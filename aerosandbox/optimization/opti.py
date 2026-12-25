@@ -1262,7 +1262,7 @@ class Opti(cas.Opti):
         """
         call = (name, dict(options or {}), args)
         if call != self._solver_call:
-            super().solver(*call[:2], *args)
+            super().solver(name, options or {}, *args)
             self._solver_call = call
 
     def solve_sweep(
