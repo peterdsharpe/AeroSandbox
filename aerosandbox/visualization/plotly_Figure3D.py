@@ -277,6 +277,19 @@ class Figure3D:
             The assembled figure.
         """
         # Draw faces
+        if any(self.intensity_face):
+            color = dict(
+                intensity=self.intensity_face,
+                colorbar=dict(title=colorbar_title),
+                colorscale=colorscale,
+                showscale=colorbar_title is not None,
+            )
+        else:  # A shape alone, so show it by light and shade
+            color = dict(
+                color="cornflowerblue",
+                lighting=dict(ambient=0.45, diffuse=0.7, specular=0.2, roughness=0.6),
+                lightposition=dict(x=-1e4, y=1e4, z=1e5),
+            )
         self.fig.add_trace(
             go.Mesh3d(
                 x=self.x_face,
@@ -285,11 +298,7 @@ class Figure3D:
                 i=self.i_face,
                 j=self.j_face,
                 k=self.k_face,
-                flatshading=False,
-                intensity=self.intensity_face,
-                colorbar=dict(title=colorbar_title),
-                colorscale=colorscale,
-                showscale=colorbar_title is not None,
+                **color,
             ),
         )
 

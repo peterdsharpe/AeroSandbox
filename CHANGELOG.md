@@ -50,6 +50,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - The estimated error of `quad` comes from a comparison of two rules, and `full_output=True` gives only the number of evaluations, no longer CasADi's outputs. `quad` no longer takes an array of upper limits, which worked by accident.
   - `solve_ivp` gives the same solutions as before; only the derivatives change. If no state had an influence on the right-hand side, they were random numbers with CasADi 3.7.
 - **Changes numeric output:** `library.costs.electric_aircraft_direct_operating_cost_analysis()` takes $1.20 of landing fees per 1000 lb, as US airports do, not per 1000 kg. For a 9-seat airplane, this adds about 1.5% to the total cost.
+- `draw(backend="plotly")` shows an airplane or a wing with light and shade, not as a mesh of black lines beside a color bar without a meaning. `draw_three_view()` works with Matplotlib's constrained layout, too.
 - About 200 docstrings are clearer or corrected, for `help()` and for the API reference on the documentation site.
 - `opti.solve(verbose=False)` prints nothing. It still printed warnings if a step of the solver went too far, for example to the logarithm of a negative number, although the solver recovers from that.
 - `asb.black_box()` functions raise an error for unknown keyword arguments. They ignored them, so a typing error in a name silently left the default value.
