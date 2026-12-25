@@ -1,0 +1,800 @@
+"""
+Tensors of PyTorch go into every part of AeroSandbox, and results with the right derivatives come out.
+
+Each case is a function of a list of numbers, such as the span and the chords of a wing. For tensors, it must give the values
+that it gives for floats, and its derivative along a random direction must match finite differences. `NOT_YET` lists the
+cases that do not work, all because they contain a solver or an integrator.
+
+The physics itself is tested with NumPy elsewhere. To cover a new function, add a case here.
+"""
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.library.aerodynamics as lib_aero
+import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_2D.airfoil_inviscid import AirfoilInviscid
+from aerosandbox.dynamics.flight_dynamics.airplane import get_modes
+from aerosandbox.geometry.polygon import Polygon
+from aerosandbox.library import (
+    airfoils,
+    costs,
+    field_lengths,
+    landing_gear,
+    mass_structural,
+    power_gas,
+    power_human,
+    power_solar,
+    power_turboshaft,
+    propulsion_electric,
+    propulsion_propeller,
+    propulsion_small_solid_rocket,
+    propulsion_turbofan,
+    winds,
+)
+from aerosandbox.library.aerodynamics import (
+    components,
+    high_lift,
+    inviscid,
+    normal_shock_relations,
+    transonic,
+    unsteady,
+    viscous,
+)
+from aerosandbox.library.gust_pitch_control import TransverseGustPitchControl
+from aerosandbox.library.regulations import far_part_23, far_part_25
+from aerosandbox.library.weights import (
+    raymer_cargo_transport_weights,
+    raymer_general_aviation_weights,
+    torenbeek_weights,
+)
+from aerosandbox.modeling.splines import bezier, hermite
+from aerosandbox.structures import buckling, sections
+from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+from aerosandbox.weights import mass_properties_of_shapes as shapes
+
+torch = pytest.importorskip("torch")
+
+CASES = {}
+NOT_YET = {
+    "AirfoilInviscid",
+    "Airfoil.repanel",
+    "NonlinearLiftingLine, operating point",
+    "NonlinearLiftingLine, geometry",
+    "NonlinearLiftingLine, airfoil",
+    "NonlinearLiftingLine, flap",
+    "NonlinearLiftingLine, stability derivatives",
+    "TransverseGustPitchControl",
+    "Trim",
+    "TubeSparBendingStructure",
+    "black_box",
+    "calculate_lift_due_to_transverse_gust",
+    "simulate",
+    "solve_ivp",
+}
+
+
+def case(x0: list[float], name: str | None = None):
+    """Add a function to `CASES`, with the values `x0` of its inputs."""
+
+    def add(function):
+        CASES[name or function.__name__] = function, x0
+        return function
+
+    return add
+
+
+def add_function(function, x0: list[float], *args, **kwargs):
+    """Add a function whose first arguments are `x0`."""
+    case(x0, function.__name__)(lambda x: function(*x, *args, **kwargs))
+
+
+##### Atmosphere and operating point
+
+
+@case([3000, 5])
+def atmosphere(x):
+    atmo = asb.Atmosphere(altitude=x[0], temperature_deviation=x[1])
+    return [
+        atmo.pressure(),
+        atmo.density(),
+        atmo.speed_of_sound(),
+        atmo.dynamic_viscosity(),
+        atmo.density_altitude(),
+    ]
+
+
+@case([3000, 12500])
+def atmosphere_at_a_vector(x):
+    atmo = asb.Atmosphere(altitude=np.array(x))
+    return [atmo.pressure(), atmo.temperature(), atmo.kinematic_viscosity()]
+
+
+@case([3000, 12500])
+def isa_atmosphere(x):
+    atmo = asb.Atmosphere(altitude=np.array(x), method="isa")
+    return [atmo.pressure(), atmo.temperature(), atmo.density()]
+
+
+def make_op_point(x, **kwargs):
+    atmo = asb.Atmosphere(altitude=x[0])
+    return asb.OperatingPoint(atmo, velocity=x[1], alpha=x[2], **kwargs)
+
+
+OPERATING_POINT = [1500, 40, 3]
+
+
+@case([*OPERATING_POINT, 2])
+def operating_point(x):
+    op_point = make_op_point(x, beta=x[3], p=0.1, q=0.05, r=0.02)
+    points = np.array([[1.0, 2, 3], [4, 5, 6]])
+    return [
+        op_point.dynamic_pressure(),
+        op_point.mach(),
+        op_point.reynolds(1),
+        op_point.total_pressure(),
+        op_point.total_temperature(),
+        op_point.indicated_airspeed(),
+        op_point.energy_altitude(),
+        op_point.compute_freestream_direction_geometry_axes(),
+        op_point.compute_rotation_velocity_geometry_axes(points),
+        op_point.convert_axes(1, x[2], 3, "wind", "body"),
+    ]
+
+
+##### Airfoils
+
+NACA2412 = asb.KulfanAirfoil("naca2412")
+COORDINATES = asb.Airfoil("naca2412").coordinates
+
+
+def make_airfoil(upper=1.0, lower=1.0) -> asb.KulfanAirfoil:
+    return asb.KulfanAirfoil(
+        upper_weights=np.multiply(NACA2412.upper_weights, upper),
+        lower_weights=np.multiply(NACA2412.lower_weights, lower),
+        leading_edge_weight=NACA2412.leading_edge_weight,
+        TE_thickness=0.002 * upper,
+    )
+
+
+def make_airfoil_from_coordinates(thickness) -> asb.Airfoil:
+    y = np.multiply(COORDINATES[:, 1], thickness)
+    return asb.Airfoil(coordinates=np.stack([COORDINATES[:, 0], y], axis=1))
+
+
+@case([3, 1e6, 0.2, 1.05, 7])
+def neuralfoil(x):
+    flap = asb.ControlSurface(deflection=x[4], hinge_point=0.7)
+    return make_airfoil(x[3]).get_aero_from_neuralfoil(
+        alpha=x[0], Re=x[1], mach=x[2], model_size="xsmall", control_surfaces=[flap]
+    )
+
+
+@case([3, 1e6])
+def neuralfoil_at_a_vector(x):
+    return asb.Airfoil("naca2412").get_aero_from_neuralfoil(
+        alpha=np.array([x[0], 5]), Re=x[1], mach=0.1, model_size="xsmall"
+    )
+
+
+@case([1.05, 0.8])
+def kulfan_airfoil(x):
+    airfoil = make_airfoil(*x)
+    return [
+        airfoil.coordinates,
+        airfoil.max_thickness(),
+        airfoil.max_camber(),
+        airfoil.area(),
+        airfoil.LE_radius(),
+        airfoil.local_thickness(0.3),
+        airfoil.scale(1, x[1]).coordinates,
+        airfoil.normalize().upper_weights,
+    ]
+
+
+@case([1.05, 0.1, 0.05])
+def airfoil_from_coordinates(x):
+    airfoil = make_airfoil_from_coordinates(x[0])
+    airfoil = airfoil.translate(x[1], x[2]).rotate(x[1]).scale(x[0], 1)
+    return [
+        airfoil.coordinates,
+        airfoil.area(),
+        airfoil.centroid(),
+        airfoil.Ixx(),
+        airfoil.max_thickness(),
+        airfoil.TE_angle(),
+        airfoil.TE_thickness(),
+    ]
+
+
+case([1.05], "Airfoil.to_kulfan_airfoil")(
+    lambda x: make_airfoil_from_coordinates(x[0]).to_kulfan_airfoil(8).upper_weights
+)
+case([1.05], "Airfoil.repanel")(
+    lambda x: make_airfoil_from_coordinates(x[0]).repanel(40).coordinates
+)
+case([5], "AirfoilInviscid")(
+    lambda x: AirfoilInviscid(
+        airfoil=asb.Airfoil("naca2412").repanel(30),
+        op_point=asb.OperatingPoint(velocity=1, alpha=x[0]),
+    ).Cl
+)
+
+##### Geometry
+
+AIRPLANE = [9, 1.2, 0.8, 0.3, 0.4, -2, 4.5, -1]
+
+
+def make_airplane(x, airfoil=NACA2412, flap_deflection=None) -> asb.Airplane:
+    span, root_chord, tip_chord, x_tip, z_tip, twist, x_tail, tail_incidence = x
+    flaps = []
+    if flap_deflection is not None:
+        flaps = [asb.ControlSurface("flap", True, flap_deflection)]
+    tail_airfoil = asb.KulfanAirfoil("naca0010")
+    return asb.Airplane(
+        xyz_ref=[0.3, 0, 0],
+        wings=[
+            asb.Wing(
+                name="Wing",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec([0, 0, 0], root_chord, 0, airfoil, flaps),
+                    asb.WingXSec([x_tip, span / 2, z_tip], tip_chord, twist, airfoil),
+                ],
+            ),
+            asb.Wing(
+                name="Tail",
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec([x_tail, 0, 0.3], 0.5, tail_incidence, tail_airfoil),
+                    asb.WingXSec(
+                        [x_tail + 0.1, 1.2, 0.3], 0.35, tail_incidence, tail_airfoil
+                    ),
+                ],
+            ),
+        ],
+        fuselages=[
+            asb.Fuselage(
+                name="Fuselage",
+                xsecs=[
+                    asb.FuselageXSec([s * (x_tail + 0.5) - 1, 0, 0], radius=radius)
+                    for s, radius in ((0, 0), (0.2, 0.25), (0.6, 0.25), (1, 0.05))
+                ],
+            )
+        ],
+    )
+
+
+@case(AIRPLANE)
+def wing(x):
+    wing = make_airplane(x).wings[0]
+    return [
+        wing.span(),
+        wing.area(),
+        wing.area("wetted"),
+        wing.mean_aerodynamic_chord(),
+        wing.mean_twist_angle(),
+        wing.mean_sweep_angle(),
+        wing.mean_dihedral_angle(),
+        wing.aerodynamic_center(),
+        wing.taper_ratio(),
+        wing.volume(),
+    ]
+
+
+@case(AIRPLANE)
+def wing_mesh(x):
+    wing = make_airplane(x).wings[0]
+    return [
+        wing.mesh_body(chordwise_resolution=6)[0],
+        wing.mesh_thin_surface(chordwise_resolution=4)[0],
+        wing.mesh_line(x_nondim=0.25),
+        wing.subdivide_sections(3).xsecs[1].chord,
+        wing.translate([x[0], 0, 1]).xsecs[0].xyz_le,
+    ]
+
+
+@case(AIRPLANE)
+def wing_mass_properties(x):
+    mass_props = make_airplane(x).wings[0].mass_properties(density=100)
+    return [mass_props.mass, mass_props.xyz_cg, mass_props.inertia_tensor]
+
+
+@case(AIRPLANE)
+def fuselage(x):
+    fuselage = make_airplane(x).fuselages[0]
+    mass_props = fuselage.mass_properties(density=50)
+    return [
+        fuselage.volume(),
+        fuselage.area_wetted(),
+        fuselage.area_projected(),
+        fuselage.fineness_ratio(),
+        fuselage.x_centroid_projected(),
+        mass_props.inertia_tensor,
+        fuselage.mesh_body(tangential_resolution=6)[0],
+        fuselage.subdivide_sections(2).volume(),
+    ]
+
+
+@case(AIRPLANE)
+def airplane(x):
+    airplane = make_airplane(x)
+    points, _ = airplane.mesh_body()
+    references = [airplane.s_ref, airplane.c_ref, airplane.b_ref]
+    return [references, airplane.aerodynamic_center(), np.sum(points)]
+
+
+@case([1.2, 0.5])
+def polygon(x):
+    corners = [[0, 0], [x[0], 0], [x[0], x[1]], [0, 2 * x[1]]]
+    polygon = Polygon(coordinates=np.array(corners))
+    return [
+        polygon.area(),
+        polygon.perimeter(),
+        polygon.centroid(),
+        polygon.Ixx(),
+        polygon.Ixy(),
+        polygon.J(),
+    ]
+
+
+##### Aerodynamics of airplanes
+
+
+def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
+    name = analysis.__name__
+    sideslip = asb.OperatingPoint(velocity=40, alpha=3, beta=2, p=0.05, q=0.02, r=0.03)
+
+    def run(airplane, op_point=sideslip):
+        aero = analysis(airplane, op_point, **options).run()
+        return [aero[key] for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
+
+    case([*OPERATING_POINT, 1, 0.05], f"{name}, operating point")(
+        lambda x: run(make_airplane(AIRPLANE), make_op_point(x[:3], beta=x[3], p=x[4]))
+    )
+    case(AIRPLANE, f"{name}, geometry")(lambda x: run(make_airplane(x)))
+    case([1.05], f"{name}, airfoil")(
+        lambda x: run(make_airplane(AIRPLANE, airfoil=make_airfoil(x[0])))
+    )
+    case([5], f"{name}, flap")(
+        lambda x: run(make_airplane(AIRPLANE, flap_deflection=x[0]))
+    )
+
+    @case(AIRPLANE, f"{name}, stability derivatives")
+    def _(x):
+        aero = analysis(
+            make_airplane(x), sideslip, **options
+        ).run_with_stability_derivatives()
+        return [aero[key] for key in ("CLa", "Cma", "Cnb", "Clp", "x_np")]
+
+    if n_operating_points > 1:
+
+        @case([30, 2], f"{name}, {n_operating_points} operating points")
+        def _(x):
+            velocity, alpha = np.array([x[0], 40, 50]), np.array([x[1], 3, 4])
+            return run(
+                make_airplane(AIRPLANE),
+                asb.OperatingPoint(velocity=velocity, alpha=alpha),
+            )
+
+
+add_analysis(asb.AeroBuildup, model_size="xsmall")
+add_analysis(asb.VortexLatticeMethod, spanwise_resolution=3, chordwise_resolution=3)
+add_analysis(asb.LiftingLine, 1, model_size="xsmall", spanwise_resolution=3)
+add_analysis(asb.NonlinearLiftingLine, 1, spanwise_resolution=2)
+
+##### Mass properties and dynamics
+
+
+@case([2, 0.3, 1.1, 0.4])
+def mass_properties(x):
+    mass_props = asb.MassProperties(x[0], x_cg=x[1], Ixx=x[2], Iyy=2, Izz=3, Ixz=0.1)
+    mass_props += 2 * asb.mass_properties_from_radius_of_gyration(
+        mass=x[3], x_cg=1, radius_of_gyration_x=0.2
+    )
+    return [
+        mass_props.xyz_cg,
+        mass_props.inertia_tensor,
+        mass_props.inv_inertia_tensor(),
+        mass_props.get_inertia_tensor_about_point(x=x[1]),
+    ]
+
+
+@case([2, 0.3, 0.4])
+def mass_properties_of_solids(x):
+    solids = [
+        shapes.mass_properties_of_ellipsoid(*x, 0.5),
+        shapes.mass_properties_of_sphere(x[0], x[1]),
+        shapes.mass_properties_of_rectangular_prism(*x, 1),
+    ]
+    return [solid.inertia_tensor for solid in solids]
+
+
+def add_dynamics(name: str, **state: float) -> None:
+    @case([2, *state.values()], name)
+    def _(x):
+        mass_props = asb.MassProperties(mass=x[0], Ixx=1, Iyy=2, Izz=3, Ixz=0.1)
+        dyn = getattr(asb, name)(mass_props, **dict(zip(state, x[1:])))
+        dyn.add_gravity_force()
+        if "1D" in name:
+            dyn.add_force(x[1])
+            return list(dyn.state_derivatives().values())
+        dyn.add_force(
+            x[1], **({"Fz": 2} if "2D" in name else {"Fy": 2, "Fz": 3}), axes="wind"
+        )
+        if "3DBody" in name:
+            dyn.add_moment(1, x[1], 2, axes="stability")
+        return [
+            *dyn.state_derivatives().values(),
+            dyn.altitude,
+            dyn.op_point.mach(),
+            dyn.kinetic_energy,
+            dyn.potential_energy,
+        ]
+
+
+add_dynamics("DynamicsPointMass1DHorizontal", u_e=10)
+add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0.1, alpha=2, z_e=-100)
+add_dynamics("DynamicsPointMass2DCartesian", u_e=10, w_e=1, alpha=2, z_e=-100)
+add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0.1, track=0.2, bank=0.3, alpha=2)  # fmt: skip
+add_dynamics("DynamicsPointMass3DCartesian", u_e=10, v_e=1, w_e=2, bank=0.3, alpha=2)
+add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=1, theta=0.1, q=0.2)
+add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=1, w_b=2, phi=0.3, theta=0.1, p=0.2, q=0.1)  # fmt: skip
+
+
+@case([10, 0.1])
+def simulate(x):
+    def add_forces(dyn):
+        dyn.add_gravity_force()
+        dyn.add_force(-0.01 * dyn.speed**2, 0, axes="wind")
+
+    dyn = asb.DynamicsPointMass2DSpeedGamma(
+        asb.MassProperties(1), speed=x[0], gamma=x[1]
+    )
+    return dyn.simulate(np.linspace(0, 1, 5), add_forces=add_forces).x_e
+
+
+MASS_PROPS = asb.MassProperties(mass=300, x_cg=0.35, Ixx=400, Iyy=500, Izz=800)
+
+
+@case(AIRPLANE)
+def flight_dynamics_modes(x):
+    airplane, op_point = make_airplane(x), asb.OperatingPoint(velocity=40, alpha=3)
+    analysis = asb.AeroBuildup(airplane, op_point, model_size="xsmall")
+    aero = analysis.run_with_stability_derivatives()
+    return get_modes(airplane, op_point, MASS_PROPS, aero=aero)
+
+
+case(AIRPLANE, "Trim")(
+    lambda x: asb.Trim(
+        make_airplane(x, flap_deflection=0.0),
+        asb.OperatingPoint(velocity=40),
+        MASS_PROPS,
+        controls=["flap"],
+        analysis=asb.AeroBuildup,
+    ).op_point.alpha
+)
+
+##### Propulsion and structures
+
+
+@case([0.25, 0.12, 6000, 8])
+def blade_element_momentum(x):
+    diameter, pitch, rpm, velocity = x
+    propeller = asb.Propeller.from_diameter_and_pitch(diameter, pitch)
+    op_point = asb.OperatingPoint(velocity=velocity)
+    analysis = asb.BladeElementMomentum(propeller, op_point, rpm, model_size="xsmall")
+    aero = analysis.run()
+    return [aero["thrust"], aero["torque"], aero["power"]]
+
+
+@case([0.05, 0.002, 1000, 50])
+def tube_section(x):
+    tube = asb.structures.TubeSection(
+        diameter=x[0], wall_thickness=x[1], material=sections.laminate(0.5, 0.3, 0.004)
+    )
+    indices = tube.get_failure_indices(bending_moment=x[2], shear=x[3])
+    return [tube.EI, tube.GJ, tube.mass_per_length, *indices.values()]
+
+
+@case([2e4, 1e4, 100, 50])
+def cantilever_beam(x):
+    y = np.linspace(0, 6, 21)
+    beam = asb.structures.CantileverBeam(
+        y=y,
+        EI=np.multiply(1 - y / 10, x[0]),
+        GJ=x[1],
+        force_per_length=x[2],
+        torque_per_length=5 * x[2],
+        point_forces={3.0: x[3]},
+    )
+    return [beam.heave, beam.slope, beam.twist, beam.bending_moment, beam.shear]
+
+
+@case([2e5, 1e5, 3])
+def aeroelastic_analysis(x):
+    analysis = asb.AeroelasticAnalysis(
+        make_airplane(AIRPLANE),
+        asb.OperatingPoint(velocity=40, alpha=x[2]),
+        EI=x[0],
+        GJ=x[1],
+        axis_x_over_c=0.35,
+        mass_per_length=3,
+        spanwise_resolution=5,
+        chordwise_resolution=2,
+    ).run()
+    return [analysis["CL"], analysis["heave"], analysis["twist"]]
+
+
+case([10, 0.1], "TubeSparBendingStructure")(
+    lambda x: TubeSparBendingStructure(
+        length=x[0],
+        diameter_function=x[1],
+        wall_thickness_function=1e-3,
+        bending_distributed_force_function=10,
+    ).volume()
+)
+add_function(buckling.column_buckling_critical_load, [70e9, 1e-7, 2])
+add_function(buckling.thin_walled_tube_crippling_buckling_critical_load, [70e9, 0.002, 0.1])  # fmt: skip
+add_function(buckling.plate_buckling_critical_load, [2, 0.1, 0.002, 70e9])
+
+##### Models
+
+
+def make_table(method: str) -> asb.InterpolatedModel:
+    a, b = np.linspace(0, 1, 6), np.linspace(1, 2, 7)
+    return asb.InterpolatedModel(
+        {"a": a, "b": b}, np.outer(np.sin(3 * a), b**2), method=method
+    )
+
+
+for method in ("bspline", "linear"):
+    case([0.3, 1.4], f"InterpolatedModel, {method}")(
+        lambda x, method=method: make_table(method)({"a": x[0], "b": x[1]})
+    )
+
+
+@case([0.3])
+def fitted_model(x):
+    t = np.linspace(0, 1, 20)
+    model = asb.FittedModel(
+        model=lambda x, p: p["a"] * x**2 + p["b"],
+        x_data=t,
+        y_data=3 * t**2 + 1,
+        parameter_guesses={"a": 1, "b": 0},
+        verbose=False,
+    )
+    return model(x[0])
+
+
+@case([0.3, 0.5])
+def splines(x):
+    return [
+        hermite.cubic_hermite_patch(x[0], 0, 1, x[1], 2, 0, 1),
+        hermite.cosine_hermite_patch(x[0], 0, 1, x[1], 2, 0, 1),
+        hermite.linear_hermite_patch(x[0], 0, 1, x[1], 2),
+        *bezier.quadratic_bezier_patch_from_tangents(x[0], 0, 1, 0, x[1], 1, 0),
+    ]
+
+
+case([0.3], "black_box")(lambda x: asb.black_box(lambda v: v**2 + 1)(x[0]))
+case([0.3, 1], "solve_ivp")(
+    lambda x: np.solve_ivp(lambda t, y: -y * x[0], (0, 1), np.array([x[1]])).y
+)
+case([0.3, 1], "quad")(lambda x: np.quad(lambda t: t**2 * x[0], 0, x[1])[0])
+
+
+##### Library
+
+
+@case([9, 1.2, 1000])
+def weights_of_raymer_general_aviation(x):
+    lib, op_point = raymer_general_aviation_weights, asb.OperatingPoint(velocity=60)
+    airplane = make_airplane([*x[:2], *AIRPLANE[2:]], flap_deflection=5)
+    (wing, tail), (fuselage,) = airplane.wings, airplane.fuselages
+    return [
+        lib.mass_wing(wing, x[2], 5, 100, op_point),
+        lib.mass_hstab(tail, x[2], 5, op_point),
+        lib.mass_vstab(tail, x[2], 5, op_point),
+        lib.mass_fuselage(fuselage, x[2], 5, 12, op_point, 3),
+        lib.mass_main_landing_gear(x[0] / 9, x[2]),
+        lib.mass_nose_landing_gear(x[0] / 9, x[2]),
+        lib.mass_fuel_system(x[1], 2, 1),
+        lib.mass_flight_controls(airplane, x[2], 5, main_wing=wing),
+    ]
+
+
+@case([9, 1.2, 1000])
+def weights_of_raymer_cargo_transport(x):
+    lib = raymer_cargo_transport_weights
+    airplane = make_airplane([*x[:2], *AIRPLANE[2:]], flap_deflection=5)
+    (wing, tail), (fuselage,) = airplane.wings, airplane.fuselages
+    return [
+        lib.mass_wing(wing, x[2], 5, control_surface_area=1),
+        lib.mass_hstab(tail, x[2], 5, 3, 0.2),
+        lib.mass_vstab(tail, x[2], 5, 3),
+        lib.mass_fuselage(fuselage, x[2], 5, 12, wing),
+        lib.mass_main_landing_gear(x[0] / 9, 30, x[2]),
+        lib.mass_nacelles(1, x[1], 1, 5, 100, 2),
+        lib.mass_hydraulics(airplane, fuselage, wing),
+        lib.mass_flight_controls(airplane, x[2]),
+        lib.mass_electrical(x[2], 5, 2),
+    ]
+
+
+@case([9, 1.2, 1000])
+def weights_of_torenbeek(x):
+    lib = torenbeek_weights
+    airplane = make_airplane([*x[:2], *AIRPLANE[2:]], flap_deflection=5)
+    wing = airplane.wings[0]
+    return [
+        lib.mass_wing_simple(wing, x[2], 5, 800),
+        lib.mass_wing(wing, x[2], 5, 800, 80, 40),
+        lib.mass_wing_high_lift_devices(wing, 40),
+        lib.mass_fuselage_simple(airplane.fuselages[0], 80, 3),
+        lib.mass_propeller(x[1], x[2], 3),
+    ]
+
+
+@case([8, 11])
+def motor_propeller_battery(x):
+    performance = propulsion_electric.motor_propeller_battery_performance(
+        asb.Propeller.from_diameter_and_pitch(0.25, 0.12),
+        asb.OperatingPoint(velocity=x[0]),
+        battery_voltage=x[1],
+        kv=900,
+        resistance=0.05,
+        no_load_current=0.5,
+        throttle=0.9,
+    )
+    return [performance["thrust"], performance["rpm"]]
+
+
+@case([100, 1, 15])
+def electric_propeller_propulsion(x):
+    results = propulsion_electric.electric_propeller_propulsion_analysis(
+        x[0], 2, x[1], asb.OperatingPoint(velocity=x[2]), 150, 0.5, 0.05, 0.01, 48
+    )
+    return [result for result in results.values() if not callable(result)]
+
+
+case([*OPERATING_POINT, 1e5], "piston_engine_performance")(
+    lambda x: power_gas.piston_engine_performance(make_op_point(x), x[3])
+)
+case([*OPERATING_POINT, 1e5], "turbofan_performance")(
+    lambda x: propulsion_turbofan.turbofan_performance(make_op_point(x), x[3], 6)
+)
+case([1e6], "Cl_max_airfoil")(lambda x: high_lift.Cl_max_airfoil(NACA2412, x[0]))
+case([20, 0.25], "high_lift_airfoil")(
+    lambda x: high_lift.high_lift_airfoil(NACA2412, "plain", *x)
+)
+case([1, 10], "calculate_lift_due_to_transverse_gust")(
+    lambda x: unsteady.calculate_lift_due_to_transverse_gust(
+        np.linspace(0, 5, 9), lambda s: x[0] * np.ones_like(s), x[1]
+    )
+)
+case([1], "TransverseGustPitchControl")(
+    lambda x: TransverseGustPitchControl(
+        np.linspace(0, 5, 9), np.multiply(np.linspace(0, 1, 9), x[0]), 10
+    ).angles_of_attack
+)
+case([0.1], "diamond_airfoil")(lambda x: airfoils.diamond_airfoil(x[0]).coordinates)
+case([3000, 150], "modified_DAPCA_IV_production_cost_analysis")(
+    lambda x: costs.modified_DAPCA_IV_production_cost_analysis(
+        *x,
+        n_airplanes_produced=100,
+        n_engines_per_aircraft=2,
+        cost_per_engine=1e5,
+        cost_avionics_per_airplane=1e5,
+        n_pax=10,
+    )
+)
+
+add_function(lib_aero.Cf_flat_plate, [1e6])
+add_function(viscous.Cd_cylinder, [1e5, 0.3])
+add_function(viscous.Cd_profile_2412, [3, 1e6])
+add_function(components.CDA_control_surface_gaps, [1, 2])
+add_function(transonic.sears_haack_drag, [1, 10])
+add_function(transonic.Cd_wave_Korn, [0.5, 0.12, 0.75])
+add_function(transonic.approximate_CD_wave, [0.75, 0.7, 0.1])
+add_function(unsteady.wagners_function, [2])
+add_function(unsteady.kussners_function, [2])
+add_function(inviscid.induced_drag, [1e3, 10, 500])
+add_function(inviscid.oswalds_efficiency, [0.5, 8, 10])
+add_function(inviscid.CL_over_Cl, [8, 0.3, 20])
+add_function(normal_shock_relations.total_pressure_ratio_across_normal_shock, [1.5])
+add_function(mass_structural.mass_hpa_wing, [30, 1, 100, 40])
+add_function(mass_structural.mass_wing_spar, [30, 100])
+add_function(mass_structural.mass_surface_balsa_monokote_cf, [1, 10])
+add_function(power_turboshaft.power_turboshaft, [100])
+add_function(power_turboshaft.thermal_efficiency_turboshaft, [100])
+add_function(power_gas.mass_gas_engine, [1e5])
+add_function(landing_gear.tire_size, [500])
+add_function(propulsion_turbofan.thrust_turbofan, [2000])
+add_function(propulsion_turbofan.mass_turbofan, [500, 30, 8, 2])
+add_function(winds.wind_speed_conus_summer_99, [10000, 40])
+add_function(winds.wind_speed_world_95, [10000, 40, 100])
+add_function(winds.tropopause_altitude, [40, 100])
+add_function(power_solar.solar_flux, [40, 100, 3600], 1000, panel_tilt_angle=10)
+add_function(power_solar.solar_azimuth_angle, [40, 100, 3600])
+add_function(power_solar.length_day, [40, 100])
+add_function(power_solar.airmass, [40, 100])
+add_function(power_solar.mass_MPPT, [1000])
+add_function(power_human.power_human, [60])
+add_function(field_lengths.field_length_analysis_torenbeek, [1000, 3000, 12, 1.8, 15], 1)  # fmt: skip
+add_function(field_lengths.field_length_analysis, [1000, 3000, 12, 1.8, 15], 2, 30)
+add_function(propulsion_electric.motor_electric_performance, [10, 5], kv=900)
+add_function(propulsion_electric.motor_electric_constants, [900, 1])
+add_function(propulsion_electric.mass_motor_electric, [1000])
+add_function(propulsion_electric.mass_wires, [3, 20, 0.5])
+add_function(propulsion_electric.mass_battery_pack, [500])
+add_function(propulsion_propeller.mass_gearbox, [1e4, 8000, 2000])
+add_function(propulsion_propeller.propeller_shaft_power_from_thrust, [100, 1, 15, 1.2])
+add_function(propulsion_small_solid_rocket.expansion_ratio_from_pressure, [5e6, 1e5, 1.2, 0.1])  # fmt: skip
+add_function(propulsion_small_solid_rocket.thrust_coefficient, [5e6, 1e5, 1.2])
+add_function(costs.jet_transport_direct_operating_cost_analysis, [7e4, 6e4, 4e4, 8e7], 2, 1e5, 1e7, 150, 7200, 5000, 1500)  # fmt: skip
+add_function(far_part_23.gust_load_factors, [1000, 15, 1.5, 5, 60, 15])
+add_function(far_part_23.limit_load_factors, [1000])
+add_function(far_part_25.limit_load_factors, [30000])
+
+
+def get_arrays(result) -> list:
+    """Return all numbers and arrays in lists and dictionaries of results, in a fixed order."""
+    if isinstance(result, dict):
+        result = list(result.values())
+    if isinstance(result, (list, tuple)):
+        return [array for item in result for array in get_arrays(item)]
+    return [result] if hasattr(result, "shape") or isinstance(result, float) else []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, marks=pytest.mark.xfail(strict=True))
+        if name in NOT_YET
+        else name
+        for name in CASES
+    ],
+)
+@pytest.mark.filterwarnings("ignore")
+def test_tensors(name):
+    function, x0 = CASES[name]
+    x0 = onp.array(x0, dtype=float)
+
+    def evaluate(x) -> onp.ndarray:
+        arrays = get_arrays(function([float(xi) for xi in x]))
+        return onp.concatenate([onp.ravel(array) for array in arrays]).astype(float)
+
+    expected = evaluate(x0)
+    x = torch.tensor(x0, requires_grad=True)
+    results = torch.cat(
+        [torch.as_tensor(array).reshape(-1) for array in get_arrays(function(list(x)))]
+    )
+    assert results.requires_grad
+    scale = onp.max(onp.abs(expected[onp.isfinite(expected)]))
+    assert results.detach().numpy() == pytest.approx(
+        expected, rel=1e-8, abs=1e-9 * scale, nan_ok=True
+    )
+
+    ### Compare the derivative of a sum of all results, where each has a random weight, and they all are of order 1
+    rng = onp.random.default_rng(0)
+    is_finite = onp.isfinite(expected)
+    weights = rng.uniform(0.5, 1, len(expected)) / (onp.abs(expected) + 1e-3 * scale)
+    total = results[is_finite] @ torch.as_tensor(weights[is_finite])
+    (gradient,) = torch.autograd.grad(total, x)
+    direction = rng.uniform(0.5, 1, len(x0)) * onp.maximum(onp.abs(x0), 0.1)
+
+    def get_total(step: float) -> float:
+        return evaluate(x0 + step * direction)[is_finite] @ weights[is_finite]
+
+    h = 1e-5  # With a formula of fourth order
+    slope = (
+        8 * (get_total(h) - get_total(-h)) - (get_total(2 * h) - get_total(-2 * h))
+    ) / (12 * h)
+    size = onp.sum(onp.abs(gradient.numpy() * direction))
+    assert gradient.numpy() @ direction == pytest.approx(slope, abs=1e-5 * size + 1e-7)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__])
