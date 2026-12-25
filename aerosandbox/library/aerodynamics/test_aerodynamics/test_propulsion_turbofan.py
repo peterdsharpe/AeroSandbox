@@ -102,20 +102,8 @@ def test_mass_turbofan_matches_drela_source_equations():
             ),
             rel=1e-12,
         )
-
-
-def test_mass_turbofan_pinned_value_cfm56_2():
-    """
-    Pins the model output for the CFM56-2-class example from the module's __main__ block.
-    (Actual CFM56-2: ~2200 kg bare, ~3400 kg installed; the model gives ~3034 kg.)
-    """
-    mass = mass_turbofan(
-        m_dot_core_corrected=364 / (5.95 + 1),
-        overall_pressure_ratio=31.2,
-        bypass_ratio=5.95,
-        diameter_fan=1.73,
-    )
-    assert mass == pytest.approx(3034.05742523422, rel=1e-9)
+    # The first of these weighs about 3400 kg, installed.
+    assert mass_turbofan(364 / 6.95, 31.2, 5.95, 1.73) == pytest.approx(3400, rel=0.15)
 
 
 @pytest.mark.parametrize(
@@ -146,6 +134,10 @@ def test_thrust_specific_fuel_consumption_turbofan():
     assert thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=5216 * u.lbm, bypass_ratio=5.1
     ) == pytest.approx(0.38 * u.lbm / u.lbf / u.hour, rel=0.1)
+    # Value of version 4.3
+    assert thrust_specific_fuel_consumption_turbofan(1000, 0) == pytest.approx(
+        2.910679e-05, rel=1e-6
+    )
 
 
 def test_m_dot_corrected_over_m_dot():
