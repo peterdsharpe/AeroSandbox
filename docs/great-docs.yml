@@ -1,0 +1,84 @@
+# Settings of the documentation site. `python docs/build.py` builds it: see there.
+# All options: https://posit-dev.github.io/great-docs/user-guide/configuration.html
+
+module: aerosandbox
+display_name: AeroSandbox
+repo: https://github.com/peterdsharpe/AeroSandbox
+site_url: https://peterdsharpe.github.io/AeroSandbox/
+source: {branch: main}
+
+# Look
+logo: {light: assets/kingfisher.png, show_title: true}
+favicon: assets/favicon.png
+accent_color: {light: "#0b6e99", dark: "#56bce0"}  # The blue of the kingfisher
+navbar_color: {light: "#ffffff", dark: "#12191d"}
+social_cards: {image: assets/social-card.jpg, twitter_card: summary_large_image}
+wide_layout: {default: wide, content_scale: 1.15, sidebar_scale: 1.1, min_viewport: 1280}
+hero: false  # The front page has its own
+show_homepage_metadata: false
+show_release_badge: false
+package_info_page: false
+keyboard_nav: false
+attribution: false
+quarto:
+  format:
+    html:
+      theme: [flatly, style.scss]
+      toc-title: On this page
+      lightbox: true
+      fig-width: 8
+      fig-height: 4.5
+      fig-dpi: 150
+  website:
+    page-footer:
+      left: "AeroSandbox by [Peter Sharpe](https://peterdsharpe.github.io), MIT license"
+      center: "&nbsp;"
+      right: "[Questions](https://github.com/peterdsharpe/AeroSandbox/discussions) · [Bugs](https://github.com/peterdsharpe/AeroSandbox/issues) · [PyPI](https://pypi.org/project/AeroSandbox/)"
+
+# Pages
+site_root:
+  files: [tutorials/*.png, notebooks/*.ipynb]
+sections:
+  - title: Get started
+    dir: get-started
+    sidebar_groups:
+      - {section: Get started, contents: [installation.qmd, units-and-axes.qmd, ai-agents.qmd]}
+  - title: Tutorials
+    dir: tutorials
+  - title: Guides
+    dir: guides
+    sidebar_groups:
+      - section: Optimization
+        contents: [optimization-basics.qmd, robust-optimization-models.qmd, solvers-and-solutions.qmd, troubleshooting.qmd]
+      - section: Airplanes
+        contents: [geometry.qmd, airfoil-aerodynamics.qmd, aircraft-aerodynamics.qmd, atmosphere-propulsion-weights.qmd, structures.qmd]
+      - section: Trajectories
+        contents: [optimal-control.qmd, flight-dynamics.qmd]
+      - section: Design studies
+        contents: [wing-design.qmd, aircraft-sizing.qmd, aerostructural-wing.qmd, transport-aircraft-design.qmd, solar-uav-sizing.qmd]
+      - section: Data and other programs
+        contents: [surrogate-modeling.qmd, external-tools.qmd, api-overview.qmd]
+  - title: Examples
+    dir: examples
+navbar_order: [Get started, Tutorials, Guides, Examples, API reference]
+skill: {file: ../aerosandbox/.agents/skills/aerosandbox/SKILL.md}
+
+# API reference
+interlinks:
+  aliases: [asb]
+  sources:
+    numpy: {url: "https://numpy.org/doc/stable/", aliases: [np]}
+members_on_same_page: true
+reference:
+  title: API reference
+  desc: Public classes and functions, by task. Units are SI, and angles are in degrees unless the text says otherwise.
+  sections:
+    - title: Optimization
+      desc: Declare variables and constraints, and solve.
+      contents: [Opti]
+    - title: Geometry
+      desc: Airplanes and their parts.
+      contents: [Airplane, Airfoil]
+    - title: Aerodynamics
+      desc: Forces, moments and stability derivatives of a whole airplane.
+      contents: [AeroBuildup]

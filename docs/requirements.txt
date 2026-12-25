@@ -1,0 +1,5 @@
+# What `python docs/build.py` needs. The pages run with this AeroSandbox from PyPI, not with the one in this repository.
+aerosandbox[full]
+great-docs==0.18.*
+ipykernel
+nbclient

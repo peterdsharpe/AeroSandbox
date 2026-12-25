@@ -1,0 +1,144 @@
+---
+pagetitle: "AeroSandbox: design and optimize airplanes in Python"
+description: "Design and optimize airplanes in Python: aerodynamics, structures, propulsion and flight paths in one model, with an optimizer that knows all derivatives."
+page-layout: custom
+toc: false
+body-classes: front-page
+---
+
+```{=html}
+<header class="hero">
+  <picture>
+    <source media="(max-width: 767px)" srcset="assets/sacos-first-flight-phone.jpg">
+    <img src="assets/sacos-first-flight.jpg" alt="The solar airplane SACOS takes off at sunrise, seen from behind" fetchpriority="high">
+  </picture>
+  <div class="hero-text">
+    <p><b>AeroSandbox</b></p>
+    <h1>Design and optimize airplanes in&nbsp;Python</h1>
+    <p>Describe the airplane, say what must hold and what should be best. AeroSandbox finds the wing, the speed and the flight path that fit together.</p>
+    <p class="actions">
+      <a class="btn btn-primary" href="get-started/installation.html">Get started</a>
+      <a class="btn btn-light" href="tutorials/index.html">Tutorials</a>
+      <button class="btn btn-dark" title="Copy" onclick="navigator.clipboard.writeText('pip install aerosandbox'); this.lastElementChild.className = 'bi bi-check2'"><code>pip install aerosandbox</code> <i class="bi bi-copy"></i></button>
+    </p>
+  </div>
+  <p class="credit">First flight of <a href="https://www.electra.aero/news/sacos-first-flight">SACOS</a>, a solar airplane first sketched in AeroSandbox</p>
+</header>
+```
+
+:::::: {.band .example}
+::::: {}
+## Nobody told it about ellipses
+
+Find the wing with the least drag for its span, area and lift. The solver may choose the chord at 20 stations between root and tip.
+
+```{python}
+#| echo: false
+#| output: asis
+import _front_page_animation as front_page
+
+print(f'```{{.python filename="wing.py"}}\n{front_page.CODE}```')
+```
+:::::
+
+::::: {}
+```{python}
+#| echo: false
+from IPython.display import HTML, Markdown
+
+HTML(front_page.SVG)
+```
+
+```{python}
+#| echo: false
+first, last = front_page.history[0], front_page.history[-1]
+Markdown(f"""
+**After {len(front_page.history) - 1} iterations, it arrives at the ellipse** that Ludwig Prandtl derived in 1918. Its induced drag is {last["drag"]:.4f} N, only {last["excess"]:.2f}% above the least that is possible. With 20 stations, the tips stay a little blunt.
+
+[\\*Prandtl's least drag for the lift at that iteration. The first guess lifts {first["lift"]:.1f} N, not the 10 N that we asked for.]{{.small}}
+""")
+```
+:::::
+::::::
+
+::: {.band}
+```{=html}
+<div class="cards doors">
+<a href="tutorials/index.html"><b>Learn</b><span>Tutorials of 5 to 15 minutes, from the first optimization to whole airplanes</span></a>
+<a href="examples/index.html"><b>Solve a task</b><span>Complete scripts: size a drone, place the center of gravity, choose a propeller</span></a>
+<a href="reference/index.html"><b>Look up</b><span>Public classes and functions, with units, equations and source</span></a>
+<a href="guides/aircraft-aerodynamics.html#sec-aircraft-aero-validation"><b>Check the accuracy</b><span>Each method against the wind tunnel and other programs</span></a>
+</div>
+```
+:::
+
+::: {.band}
+## What people do with it
+
+```{=html}
+<div class="cards">
+<a href="tutorials/flow-solver.html"><img src="tutorials/flow-solver.png" alt="Streamlines of the air in a room" loading="lazy"><b>Write a flow solver in 50 lines</b></a>
+<a href="tutorials/glider-performance.html"><img src="tutorials/glider-performance.png" alt="Glide distance over speed" loading="lazy"><b>See how far a glider goes</b></a>
+<a href="guides/aircraft-aerodynamics.html"><img class="photo" src="assets/vortex-lattice.jpg" alt="Vortex-lattice solution of a glider with deflected ailerons" loading="lazy"><b>See the lift on every panel</b></a>
+<a href="guides/flight-dynamics.html"><img src="guides/flight-dynamics_files/figure-html/fig-12-quad-flip-output-1.png" alt="A quadcopter in twelve positions during a flip" loading="lazy"><b>Flip a quadcopter in under a second</b></a>
+<a href="examples/minimum-time-climb.html"><img src="examples/minimum-time-climb_files/figure-html/fig-example-minimum-time-climb-output-1.png" alt="The fastest climb on a map of excess power" loading="lazy"><b>Climb as fast as possible</b></a>
+<a href="guides/aircraft-sizing.html"><img src="guides/aircraft-sizing_files/figure-html/fig-simpleac-tornado-output-1.png" alt="Bar chart: which inputs drive the fuel burn" loading="lazy"><b>Find what drives the fuel burn</b></a>
+</div>
+```
+:::
+
+::: {.band}
+## What it can do
+
+- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables in seconds: you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each input is worth](guides/solvers-and-solutions.qmd#sec-solvers-duals).
+- **[Geometry](guides/geometry.qmd):** wings, fuselages and whole airplanes, with drawings, areas, mass and inertia, as [STEP, AVL, XFLR5 and OpenVSP files](guides/external-tools.qmd), too.
+- **[Airfoils](guides/airfoil-aerodynamics.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or a shape of your own.
+- **[Aerodynamics of airplanes](guides/aircraft-aerodynamics.qmd):** a buildup with viscous drag, a vortex lattice and lifting lines, [stability derivatives](examples/static-margin.qmd), [trim and dynamic modes](examples/trim-and-modes.qmd).
+- **[Propulsion](guides/atmosphere-propulsion-weights.qmd):** [propellers with motors and batteries](examples/motor-propeller-battery.qmd), turbofans, turboshafts and piston engines over altitude and speed.
+- **[Structures](guides/structures.qmd) and weights:** spars, laminates, buckling, [wings that bend and twist](guides/aerostructural-wing.qmd), and statistical weights from light airplanes to airliners.
+- **Flight:** the atmosphere, [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd) and [flight dynamics](guides/flight-dynamics.qmd), simulated or optimized.
+- **[Your own models](guides/surrogate-modeling.qmd):** fit data, interpolate tables, or wrap any Python function. Or leave out the airplane, and use `asb.Opti` for any problem.
+:::
+
+::: {.band}
+## Airplanes designed with AeroSandbox
+
+```{=html}
+<div class="cards">
+<a href="https://github.com/peterdsharpe/DawnDesignTool"><img class="photo" src="assets/dawn.jpg" alt="SACOS over the runway" loading="lazy"><b>Dawn, later SACOS</b><span>Solar airplane for climate science, first flown in 2022 by Electra.aero</span></a>
+<a href="https://github.com/peterdsharpe/solar-seaplane-preliminary-sizing"><img class="photo" src="assets/seaway-mini.jpg" alt="Rendering of SEAWAY-Mini" loading="lazy"><b>SEAWAY-Mini</b><span>Solar-electric seaplane with a span of 13 feet</span></a>
+<a href="https://github.com/peterdsharpe/Feather-RC-Glider"><img src="assets/feather.png" alt="Drawing of Feather" loading="lazy"><b>Feather</b><span>Motor glider with a span of 1 meter and a mass of 62 grams</span></a>
+</div>
+```
+:::
+
+:::::: {.band .example}
+::::: {}
+## For AI agents
+
+Give your coding agent [the AeroSandbox skill](get-started/ai-agents.qmd): one page on when and how to use the library, with eleven tested scripts.
+
+``` {.bash}
+npx skills add peterdsharpe/AeroSandbox -g
+```
+
+Every page here also exists as Markdown: replace `.html` by `.md`.
+:::::
+
+::::: {}
+## Cite AeroSandbox
+
+It is free, under the [MIT license](https://github.com/peterdsharpe/AeroSandbox/blob/main/LICENSE.txt). In a paper, please cite [Peter Sharpe's thesis](https://dspace.mit.edu/handle/1721.1/157809), which also explains the theory:
+
+``` {.bibtex}
+@phdthesis{aerosandbox,
+  title  = {Accelerating Practical Engineering Design
+            Optimization with Computational Graph
+            Transformations},
+  author = {Sharpe, Peter D.},
+  school = {Massachusetts Institute of Technology},
+  year   = {2024}
+}
+```
+:::::
+::::::

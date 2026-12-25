@@ -1,0 +1,59 @@
+---
+title: Installation
+description: "Install AeroSandbox for Python with pip or uv, with or without the packages for 3D drawings and CAD files, and what to do if something goes wrong."
+---
+
+You need Python 3.11 or newer. Then type this in a terminal:
+
+```bash
+pip install "aerosandbox[full]"
+```
+
+If you use [uv](https://docs.astral.sh/uv/), it is `uv add "aerosandbox[full]"`. In a notebook, such as in Google Colab, put `%pip install "aerosandbox[full]"` into the first cell.
+
+`[full]` adds what you need for 3D drawings (PyVista, Plotly) and CAD files (CadQuery). `pip install aerosandbox` is smaller. It has everything else: the optimizer, all models, and 2D plots.
+
+To see whether it works, run:
+
+```{python}
+import aerosandbox as asb
+
+print(asb.__version__)
+print(asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=5, Re=1e6)["CL"])
+```
+
+The code on this site ran with version `{python} asb.__version__`. To get the newest one, type `pip install --upgrade aerosandbox`.
+
+**Next:** [the wing that was too good to be true](../tutorials/wing-optimization.html), your first optimization in 15 minutes, or [how well does my glider fly?](../tutorials/glider-performance.html) if you would rather build an airplane first.
+
+## You don't have Python yet
+
+[Install uv](https://docs.astral.sh/uv/getting-started/installation/), which also installs Python. Then make a folder for your project, and open a terminal in it:
+
+```bash
+uv init
+uv add "aerosandbox[full]"
+uv run main.py
+```
+
+The last line runs the file `main.py`, where you write your code. [Visual Studio Code](https://code.visualstudio.com/) and [PyCharm](https://www.jetbrains.com/pycharm/) are good editors for it. Without any installation, you can try the tutorials in your browser: each one has a button "Open in Colab".
+
+## If something goes wrong
+
+**"externally-managed-environment", or no permission.** Your system protects its own Python. Don't use `sudo`. Make a virtual environment for your project, and install AeroSandbox there:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate    # on Windows: .venv\Scripts\activate
+pip install "aerosandbox[full]"
+```
+
+**"no matches found: aerosandbox[full]".** Your shell needs the quotes around the name.
+
+**"No matching distribution found".** Often, your Python is older than 3.11. `python --version` shows it.
+
+**A certificate error in the network of a company.** Ask your IT department for the certificate, or, if you trust the network, add `--trusted-host pypi.org --trusted-host files.pythonhosted.org` to the command.
+
+**`No module named 'aerosandbox'`, although you installed it.** `pip` and `python` belong to different installations. `python -m pip install "aerosandbox[full]"` always installs for the Python that you call.
+
+To test the whole installation, type `pip install "aerosandbox[full,test]"`, and in Python `import aerosandbox as asb; asb.run_tests()`. It takes some minutes. A failed test is a bug: please [report it](https://github.com/peterdsharpe/AeroSandbox/issues). For questions, there are the [discussions](https://github.com/peterdsharpe/AeroSandbox/discussions).

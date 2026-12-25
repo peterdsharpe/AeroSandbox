@@ -15,18 +15,18 @@ docs/build
 .coverage
 .cursor/
 
-# Quarto render artifacts (book source + _freeze/ are committed; rendered output is not)
-_book/
+# The documentation site: docs/build.py writes these
+/docs/_cache/
+/docs/_freeze/
+/docs/_quarto/
+/docs/_site/
+/docs/.cache/
+/docs/notebooks/
+/docs/tutorials/
 .quarto/
-*.html
-*_files/
 *.quarto_ipynb
-site_libs/
-!**/_freeze/site_libs/
-!**/_freeze/site_libs/**
-# Programs such as AVL, for rendering the book's chapter on external tools
-/docs/book/_tools_bin/
-# Written by the book's chapter on flight dynamics
-/docs/book/glide_3d.png
+*_files/
+# Written by the guide to flight dynamics
+glide_3d.png
 # Local review-tracking doc (kept in working tree only)
 CODE_REVIEW_MASTER_LIST.md

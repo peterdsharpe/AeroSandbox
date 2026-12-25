@@ -1,0 +1,24 @@
+# The gallery of tutorials, in the order of the site. Each entry is a notebook tutorial/<topic>.ipynb without stored
+# results. Its first cell says its title, question, minutes and what readers must know: see docs/build.py.
+# An old notebook has its path here, and keeps its stored results, until its new version comes.
+
+header:
+  title: Tutorials
+  description: Each one answers a question in 5 to 15 minutes. Read it here, open it in Colab, or download the notebook.
+
+sections:
+  - title: Optimization
+    text: Ask the optimizer good questions. You know some Python, and need no experience with optimization.
+    tutorials:
+      wing-optimization:
+
+  - title: Airplanes
+    text: Build an airplane, and find out how it flies.
+    tutorials:
+      glider-performance:
+      airfoil-shape-optimization: tutorial/06 - Aerodynamics/02 - AeroSandbox 2D Aerodynamics Tools/02 - NeuralFoil Optimization.ipynb
+
+  - title: Beyond airplanes
+    text: Everything that you can write as an optimization problem.
+    tutorials:
+      flow-solver: tutorial/06 - Aerodynamics/04 - Easily Writing Custom Flow Solvers/01 - Internal Flow in a Room.ipynb

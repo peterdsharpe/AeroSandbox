@@ -1,0 +1,268 @@
+/* The look of the site, on top of Great Docs. Everything else comes from there. */
+
+/*-- scss:defaults --*/
+$font-family-sans-serif: "Inter", system-ui, sans-serif;
+$primary: #0b6e99;
+
+/*-- scss:rules --*/
+@font-face {
+  font-family: "Inter";
+  src: url("assets/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --accent: #0b6e99;
+  --muted: #566a74;
+  --line: #dfe6ea;
+  --card: #f5f8fa;
+}
+
+body.quarto-dark {
+  --accent: #56bce0;
+  --muted: #9fb0b9;
+  --line: #2a363d;
+  --card: #1a2329;
+  --gd-bg-primary: #12191d;
+  --gd-sidebar-bg: #12191d;
+  --gd-code-bg: #1a2329;
+}
+
+/* Great Docs sets its fonts and the orange of active links element by element, hence !important */
+body, p, h1, h2, h3, h4, .navbar, .navbar .menu-text, .navbar-title, .sidebar-item-text, #TOC a, .btn {
+  font-family: "Inter", system-ui, sans-serif !important;
+}
+
+body {
+  --gd-active-link: var(--accent) !important;
+  --gd-accent-blue: var(--accent) !important;
+}
+
+h1, h2, h3 {
+  font-weight: 650 !important;
+  letter-spacing: -0.02em;
+}
+
+.navbar-title {
+  border: 0 !important;
+}
+
+/* Plots have a light background: turn them dark in dark mode, and keep their hues */
+body.quarto-dark :is(main img:not(.photo), main video, .js-plotly-plot) {
+  filter: invert(0.91) hue-rotate(180deg);
+}
+
+main :is(img, video) {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Labels of folded code */
+details > summary {
+  color: var(--muted) !important;
+}
+
+/* Cards: the gallery and the front page */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 1.1rem;
+
+  a {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 1rem;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    color: inherit;
+    text-decoration: none !important;
+
+    &:hover {
+      border-color: var(--accent);
+    }
+  }
+
+  img {
+    width: 100%;
+    aspect-ratio: 3 / 2;
+    object-fit: contain;
+    background: white;
+
+    &.photo {
+      object-fit: cover;
+    }
+  }
+
+  b, span, small {
+    margin: 0.8rem 1rem 0;
+  }
+
+  span, small {
+    margin-top: 0.25rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+}
+
+.doors b {
+  color: var(--accent);
+  font-size: 1.1rem;
+}
+
+/* Tutorials: what you need, and the buttons */
+.tutorial-bar p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.facts {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+/* Front page */
+.front-page {
+  #quarto-content, main {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .band {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 4rem 1.5rem 0 !important;
+  }
+
+  h2 {
+    margin-top: 0;
+    border: 0;
+    font-size: 1.75rem;
+  }
+}
+
+.example {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+  gap: 2.5rem;
+}
+
+.hero {
+  position: relative;
+  height: clamp(600px, 78vh, 820px);
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 80%;
+  }
+}
+
+.hero-text {
+  position: absolute;
+  inset: 0 0 auto;
+  padding: clamp(1.8rem, 6vh, 4rem) 1.25rem 0;
+  color: #10242e;
+  font-size: 1.12rem;
+  text-align: center;
+
+  h1 {
+    font-size: clamp(2.15rem, 4.6vw, 3.9rem);
+    line-height: 1.06;
+  }
+
+  p {
+    max-width: 37em;
+    margin: 0.7rem auto;
+  }
+
+  .btn {
+    margin: 0.2rem;
+  }
+
+  code {
+    background: none;
+    color: inherit;
+  }
+}
+
+.credit {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.7rem;
+  margin: 0 0 0 1rem;
+  font-size: 0.8rem;
+
+  &, a {
+    color: white !important;
+  }
+}
+
+body.quarto-dark .hero {
+  img {
+    filter: brightness(0.5);
+  }
+
+  .hero-text {
+    color: white;
+  }
+}
+
+/* The wing on the front page (_front_page_animation.py) */
+svg.wing {
+  width: 100%;
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  fill: var(--muted);
+  font-size: 12px;
+
+  .planform, circle { fill: var(--accent); }
+  .guess, .ellipse { fill: none; stroke: var(--muted); }
+  .grid { stroke: var(--line); }
+  .ellipse, .least { stroke: #e07a2c; stroke-dasharray: 5 4; }
+  .value { fill: currentColor; font-size: 20px; font-weight: 650; }
+  .ellipse-note { fill: #d2691e; }
+  .still { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  svg.wing .moving { display: none; }
+  svg.wing .still { display: inline; }
+}
+
+/* Phones: the header in one row instead of two, and pages that never scroll sideways */
+@media (max-width: 991.98px) {
+  .navbar .navbar-toggler {
+    position: static;
+  }
+
+  .navbar .navbar-brand-container.mx-auto {
+    flex: 1 1 0;
+    margin: 0 !important;
+    justify-content: flex-start;
+  }
+
+  .navbar .quarto-navbar-tools {
+    flex: 0 0 auto;
+  }
+
+  #quarto-content {
+    overflow-x: clip;
+  }
+
+  main :not(pre) > code {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .katex-display {
+    overflow: auto hidden;
+  }
+}
