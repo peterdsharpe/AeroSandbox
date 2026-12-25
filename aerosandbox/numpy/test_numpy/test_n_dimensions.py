@@ -1,0 +1,148 @@
+"""Unknowns with any number of dimensions behave as NumPy's arrays: values, shapes, and first derivatives."""
+
+import casadi as cas
+import numpy as onp
+import pytest
+from numpy.lib.stride_tricks import sliding_window_view
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.numpy.test_numpy.test_matches_numpy import test_matches_numpy as check
+
+T, M, V, S = (2, 3, 4), (3, 4), (4,), ()
+STACK, SQ, POINTS = (2, 5, 3, 3), (3, 3), (5, 3)
+MASK = onp.arange(24).reshape(T) % 3 == 0
+
+
+def _set(np, x):
+    x = np.array(x)
+    x[:, 1, ::2] = x[:, 0, 1:3]
+    x[1, [0, 2]] *= 2
+    return x
+
+
+CASES = {
+    "slices": (lambda np, x: x[..., None, ::-2], T),
+    "index lists": (lambda np, x: x[[1, 0], :, [2, 0]], T),
+    "mask": (lambda np, x: x[MASK], T),
+    "set elements": (_set, T),
+    "reshape": (lambda np, x: x.reshape(-1, 4), T),
+    "reshape, order=F": (lambda np, x: x.reshape(4, 6, order="F"), T),
+    "transpose": (lambda np, x: np.transpose(x, (1, 2, 0)), T),
+    "swapaxes": (lambda np, x: np.swapaxes(x, 0, 1), T),
+    "broadcast, new axes at both ends": (
+        lambda np, x, y: x[:, None, :, None] * y,
+        (3, 4),
+        (2, 3, 5, 4, 2),
+    ),
+    "broadcast, short last axis": (
+        lambda np, x: x[..., None] * onp.ones(3),
+        (6, 5),
+    ),
+    "pairs of points": (
+        lambda np, x, y: x[:, None, :] - y[None, :, :],
+        POINTS,
+        POINTS,
+    ),
+    "sum, two axes": (lambda np, x: np.sum(x, axis=(0, 2)), STACK),
+    "sum, short last axis": (lambda np, x: np.sum(x, axis=-1), (4, 5, 3)),
+    "max, middle axis": (lambda np, x: np.max(x, axis=1, keepdims=True), T),
+    "prod": (lambda np, x: np.prod(x, axis=(1, 2)), T),
+    "sum of nothing": (lambda np, x: np.sum(x[:, :0], axis=1) + x[:, 0], T),
+    "cumsum": (lambda np, x: np.cumsum(x, axis=1), T),
+    "cumprod": (lambda np, x: np.cumprod(x, axis=0), T),
+    "maximum.accumulate": (lambda np, x: np.maximum.accumulate(x, axis=1), T),
+    "stack": (lambda np, x, y: np.stack([x, y], axis=1), T, T),
+    "concatenate": (lambda np, x, y: np.concatenate([x, y], axis=2), T, (2, 3, 1)),
+    "block": (lambda np, x, y: np.block([[x, y], [y, x]]), M, M),
+    "matmul, stacks": (lambda np, a, b: a @ b, STACK, (5, 3, 2)),
+    "matmul, one matrix": (lambda np, a, b: a @ b, SQ, (5, 3, 2)),
+    "matmul, vector": (lambda np, a, b: a @ b, T, V),
+    "solve": (
+        lambda np, a, b: np.linalg.solve(a + 3 * onp.eye(3), b[..., None]),
+        STACK,
+        POINTS,
+    ),
+    "inv": (lambda np, a: np.linalg.inv(a + 3 * onp.eye(3)), STACK),
+    "det": (lambda np, a: np.linalg.det(a), STACK),
+    "det of a large matrix": (lambda np, a: np.linalg.det(2 * a), (12, 12)),
+    "tensordot": (lambda np, a, b: np.tensordot(a, b, 2), T, M),
+    "dot": (lambda np, a, b: np.dot(a, b), M, (2, 4, 3)),
+    "inner": (lambda np, a, b: np.inner(a, b), T, M),
+    "kron": (lambda np, a, b: np.kron(a, b), (2, 3), T),
+    "sort": (lambda np, x: np.sort(x, axis=1), (2, 7, 2)),
+    "quantile": (lambda np, x: np.quantile(x, [0.2, 0.9], axis=(0, 2)), T),
+    "median": (lambda np, x: np.median(x, axis=1), T),
+    "take_along_axis": (
+        lambda np, x: np.take_along_axis(x, onp.zeros((2, 1, 4), int), axis=1),
+        T,
+    ),
+    "sliding windows": (lambda np, x: sliding_window_view(x, 2, axis=1), T),
+    "apply_along_axis": (lambda np, x: np.apply_along_axis(np.cumsum, 1, x), T),
+    **{
+        f"einsum {subscripts}": (
+            lambda np, *args, subscripts=subscripts: np.einsum(subscripts, *args),
+            *shapes,
+        )
+        for subscripts, *shapes in [
+            ("ijk,jk->i", T, M),
+            ("ijk->kji", T),
+            ("aii->a", (2, 3, 3)),
+            ("...ij,...j", STACK, POINTS),
+            ("ij,jk,kl->il", M, (4, 2), (2, 3)),
+            ("i,j", V, V),
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_n_dimensions(name):
+    function, *shapes = CASES[name]
+    check(onp, function, shapes)
+
+
+def test_opti_with_n_dimensions():
+    opti = asb.Opti()
+    goal = onp.linspace(-2, 2, 24).reshape(T)
+    lower, upper = onp.array([[-1.5], [-1], [-0.5]]), onp.full(T, 1.2)
+    p = opti.parameter(value=goal)
+    x = opti.variable(
+        init_guess=onp.zeros(T),
+        scale=onp.arange(1, 25).reshape(T),
+        lower_bound=lower,
+        upper_bound=upper,
+    )
+    dual = opti.subject_to(x[:, 1] <= 0.3)
+    opti.minimize(np.sum((x - p) ** 2))
+
+    def check_solution(sol, goal):
+        expected = onp.clip(goal, lower, upper)
+        expected[:, 1] = onp.minimum(expected[:, 1], 0.3)
+        result = sol(x)
+        assert result == pytest.approx(expected, abs=1e-5)
+        assert result.flags.c_contiguous and result.flags.owndata
+        slopes = onp.where(expected[:, 1] == 0.3, 2 * (goal[:, 1] - 0.3), 0)
+        assert sol(dual) == pytest.approx(slopes, abs=1e-4)
+
+    check_solution(opti.solve(verbose=False), goal)
+    opti.set_value(p, goal[::-1])
+    check_solution(opti.solve(verbose=False), goal[::-1])
+
+
+def test_errors_say_what_to_write():
+    x = asb.Opti().variable(init_guess=onp.ones(T))
+    with pytest.raises(TypeError, match=r"known only after `opti.solve\(\)`.*np.max"):
+        np.argmax(x, axis=1)
+    with pytest.raises(TypeError, match="np.where"):
+        x[x > 0]
+
+
+def test_whole_axes_need_no_lists_of_numbers():
+    """Lists would need as much memory as the arrays, again in each derivative."""
+    x = asb.Opti().variable(init_guess=onp.ones((40, 40)))
+    y = np.sum(np.moveaxis(x[:, None, :] * onp.ones((30, 1)), -1, 0), axis=1)
+    f = cas.Function("f", cas.symvar(y.__MX__()), [y.__MX__()])
+    steps = f.str(True).split("Algorithm:")[1]
+    assert "repmat" in steps and "repsum" in steps
+    assert "[" not in steps.replace("input[0][0]", "").replace("output[0][0]", "")

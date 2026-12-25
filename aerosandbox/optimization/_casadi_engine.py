@@ -1,13 +1,20 @@
 """
 Turn unsolved arrays into a graph of CasADi.
 
-Each array becomes one column, with its elements in the order in which CasADi stores a matrix (Fortran's). So changing
-between the column and the matrix costs nothing, and the graph is the same as if CasADi's own matrices were used. NumPy
-itself says which element goes where when an array is reshaped, indexed or joined: it moves the numbers of the elements.
+Each array becomes one column, with its elements in the order of NumPy: the last axis changes fastest. So an array can have
+any number of dimensions, and its shape is only known here, not to CasADi. NumPy itself says which element goes where when
+an array is reshaped or indexed: it moves the numbers of the elements.
+
+A list of such numbers takes as much memory as the array, again in each derivative by each group of variables. So steps along
+whole axes use matrices of CasADi instead, which store one column after the other: `cas.reshape(column, n, -1)` has the last
+`n` elements of the array next to each other. An axis is an exception if it is short, such as the one with x, y and z. The
+matrix would then have many columns, and CasADi needs memory for each of them in each derivative that contains zeros.
 """
 
 import collections
 import functools
+import itertools
+import math
 import operator
 
 import casadi as cas
@@ -22,9 +29,9 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 u.Unsolved.reported_class = cas.MX
 
 MOVES = set(
-    "getitem put reshape ravel transpose moveaxis swapaxes squeeze expand_dims stack concatenate vstack hstack dstack "
-    "column_stack broadcast_to broadcast_arrays tile repeat roll flip flipud fliplr rot90 diag diagonal tril triu "
-    "atleast_1d atleast_2d split array_split copy take meshgrid delete".split()
+    "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
+    "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
+    "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
 )
 
 
@@ -59,7 +66,7 @@ ELEMENTWISE = {
 
 def _constant(x):
     x = np.asarray(x)
-    return float(x.item()) if x.size == 1 else cas.DM(np.asarray(x, float).ravel("F"))
+    return float(x.item()) if x.size == 1 else cas.DM(np.asarray(x, float).ravel())
 
 
 def _shape(x):
@@ -76,61 +83,137 @@ def _matrix(x):
         return cas.DM(np.asarray(x, float)) if np.ndim(x) else float(x)
     shape = _shape(x)
     if len(shape) > 2:
-        raise ValueError(f"CasADi has no arrays with {len(shape)} dimensions.")
-    return cas.reshape(x.translation, *shape) if len(shape) == 2 else x.translation
+        raise ValueError(
+            f"CasADi has no arrays with {len(shape)} dimensions, such as {shape}. Pass it `x.reshape({shape[0]}, -1)`, "
+            "or one matrix after the other."
+        )
+    return cas.reshape(x.translation, *shape[::-1]).T if len(shape) == 2 else _column(x)
 
 
-def _spread(x, shape):  # Broadcast. CasADi does it itself for single numbers.
+def flatten(x):
+    """Return a matrix of CasADi as a column, in the order of NumPy."""
+    return cas.vec(x if 1 in x.shape else x.T)
+
+
+def _is_short(n, before):
+    """Return whether an axis with `n` elements is so short that a matrix with `before` columns needs too much memory."""
+    return n * n < before
+
+
+def _get_slices(column, before, sizes, after):
+    """
+    Cut an array of shape (before, sum(sizes), after) along its second axis.
+
+    CasADi finds out itself that each list of numbers is a regular slice, and then keeps only its start, step and end.
+    """
+    places = np.arange(column.numel()).reshape(before, -1, after)
+    ends = np.cumsum([0, *sizes])
+    return [_take(column, places[:, i:j].ravel()) for i, j in zip(ends, ends[1:])]
+
+
+def _spread(x, shape):
+    """Broadcast an array, except for a single number: CasADi's formulas do it themselves."""
+    return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
+
+
+def _broadcast(x, shape=None):
+    """Return an array as a column with all elements of its own, or of another shape."""
     own = _shape(x)
-    if own == shape or np.prod(own) == 1:
-        return _column(x)
     if type(x) is not u.Node:
-        return _constant(np.broadcast_to(x, shape))
-    if (
-        len(shape) == 2
-    ):  # Without a list of numbers, which would need as much memory as a result, in each derivative
-        if own[-1:] == shape[1:]:  # A row
-            return cas.vec(cas.repmat(x.translation, 1, shape[0]).T)
-        return cas.vec(cas.repmat(x.translation, 1, shape[1]))
-    return _take(x.translation, np.broadcast_to(_numbers(own), shape).ravel("F"))
+        x = np.broadcast_to(x, own if shape is None else shape)
+        return cas.DM(np.asarray(x, float).ravel())
+    if shape is None or own == shape:
+        return cas.densify(x.translation)
+    own = (1,) * (len(shape) - len(own)) + own
+    column = x.translation
+    for is_new, axes in itertools.groupby(range(len(shape)), lambda a: own[a] != shape[a]):  # fmt: skip
+        if is_new:  # Repeat each block of the elements that follow
+            axes = list(axes)
+            after = math.prod(own[axes[-1] + 1 :])
+            before = column.numel() // after
+            times = math.prod(shape[a] for a in axes)
+            if before == 1:
+                column = cas.vec(cas.repmat(column, 1, times))
+            elif _is_short(times, before):
+                places = np.arange(before * after).reshape(before, 1, after)
+                column = _take(column, np.repeat(places, times, axis=1).ravel())
+            else:
+                blocks = cas.reshape(column, after, before)
+                column = cas.vec(cas.repmat(blocks.T, 1, times).T)
+    return column
 
 
-def _take(column, numbers):  # (CasADi returns a row if the column has one element.)
-    return cas.vec(column[numbers.tolist()])
+def _take(column, numbers):
+    """Return some elements of a column."""
+    n = column.numel()
+    step = int(numbers[1]) if len(numbers) == n > 1 else 0
+    if step > 1 and n % step == 0 and not _is_short(*sorted([step, n // step])):
+        columns = np.arange(n).reshape(-1, step)
+        if np.array_equal(numbers, columns.ravel("F")):  # The transpose of a matrix
+            return cas.vec(cas.reshape(column, step, -1).T)
+    return cas.vec(column[numbers.tolist()])  # (A row if the column has one element.)
 
 
 def _numbers(shape, start=0):
-    return np.arange(start, start + int(np.prod(shape))).reshape(shape, order="F")
+    return np.arange(start, start + math.prod(shape)).reshape(shape)
+
+
+def _lookup(table, index):
+    """Read a table at an index that depends on variables."""
+    index = index if isinstance(index, tuple) else (index,)
+    shape = _shape(table)
+    kinds = [type(i) is u.Node or np.asarray(i).dtype.kind == "i" for i in index]
+    if len(index) != len(shape) or not all(kinds):
+        raise NotImplementedError(
+            f"To read an array of shape {shape} at an index that depends on variables, give one number for each axis, such "
+            "as `x[i, j]`. Slices, `None` and `...` do not work there."
+        )
+    out = np.broadcast_shapes(*map(_shape, index))
+    number = 0
+    for i, n in zip(index, shape):
+        if type(i) is not u.Node:
+            i = np.where(np.less(i, 0), np.add(i, n), i)
+        number = number * n + _spread(i, out)
+    return cas.vec(cas.MX(_broadcast(table))[number])
+
+
+def _put(x, index, new):
+    x_shape, n = _shape(x), math.prod(_shape(x))
+    numbers = u.put(_numbers(x_shape), index, _numbers(_shape(new), n)).astype(int)
+    changed = np.flatnonzero(numbers.ravel() >= n)
+    column, values = _broadcast(x), _broadcast(new)
+    column = type(values if type(column) is cas.DM else column)(column)  # A copy
+    if len(changed):
+        column[changed.tolist()] = _take(values, numbers.ravel()[changed] - n)
+    return column
 
 
 def _move(fn, args, kwargs):
     name = fn.__name__
     if name == "getitem" and u.nodes_of(args[1]):  # The index is computed, too
-        if len(_shape(args[0])) != 1 or type(args[1]) is not u.Node:
-            raise NotImplementedError(
-                "Only 1D tables can be read at an index that depends on variables."
-            )
-        return cas.MX(_column(args[0]))[args[1].translation]
+        return _lookup(*args)
+    if fn is u.put:
+        return _put(*args)
     columns, start = [], [1]
 
     def number(x):
         """Number the elements of all arrays, from 1. Zero stands for zeros that functions such as `np.diag` add."""
-        columns.append(_column(x))
-        start.append(start[-1] + int(np.prod(_shape(x))))
+        columns.append(_broadcast(x))
+        start.append(start[-1] + math.prod(_shape(x)))
         return _numbers(_shape(x), start[-2])
 
-    if fn is u.put:
-        index = u.put(number(args[0]), args[1], number(args[2])).astype(int)
-    elif name in ("broadcast_arrays", "meshgrid"):
-        index = fn(*map(number, args), **kwargs)
-    elif name in u._dispatch.JOINS:
+    if name in u._dispatch.JOINS:
         index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
+    elif name.startswith("atleast"):
+        index = fn(*map(number, args))
+    elif name == "insert":
+        index = fn(number(args[0]), args[1], number(args[2]), *args[3:], **kwargs)
     else:
         index = fn(number(args[0]), *args[1:], **kwargs)
     everything = columns[0] if len(columns) == 1 else cas.vertcat(*columns)
 
     def read(numbers):
-        numbers = np.ravel(numbers, "F")
+        numbers = np.ravel(numbers).astype(int)
         if np.array_equal(numbers, np.arange(1, start[-1])):
             return everything  # Only the shape changes
         if numbers.size and numbers.min() == 0:
@@ -141,40 +224,129 @@ def _move(fn, args, kwargs):
 
 
 def _matmul(a, b):
-    if max(len(_shape(a)), len(_shape(b))) > 2:
-        raise NotImplementedError("Products of stacked matrices")
-    a, b = (_matrix(a).T if len(_shape(a)) == 1 else _matrix(a)), _matrix(b)
-    return cas.vec(a @ b)
+    (*_, n), (m, *_) = _shape(a), _shape(b)
+    b, a = cas.reshape(_broadcast(b), -1, m), cas.reshape(_broadcast(a), n, -1)
+    return cas.vec(b @ a)  # The transpose of the product, as CasADi stores columns
 
 
-def _reduce(x, axis, along):
-    """Apply `along`, which works on each column of a matrix, along one or more axes."""
-    shape = _shape(x)
-    n = len(shape)
-    if axis is None or n <= 1:
-        return along(_column(x))
-    axes = [a % n for a in (axis if isinstance(axis, tuple) else (axis,))]
-    if n == 2 and axes == [0]:
-        return along(_matrix(x)).T
-    order = axes + [a for a in range(n) if a not in axes]
-    index = _numbers(shape).transpose(order).ravel("F")
-    return along(
-        cas.reshape(
-            _take(_column(x), index), int(np.prod([shape[a] for a in axes])), -1
+def _each_matrix(f):
+    """Apply a function of matrices of CasADi to each matrix of a stack."""
+
+    def apply(*args):
+        shapes = [_shape(x) if len(_shape(x)) > 1 else (*_shape(x), 1) for x in args]
+        stack = np.broadcast_shapes(*[shape[:-2] for shape in shapes])
+        if math.prod(stack) == 1:
+            return flatten(cas.densify(f(*[cas.reshape(cas.MX(_broadcast(x)), *s[:-3:-1]).T for x, s in zip(args, shapes)])))  # fmt: skip
+        symbols = [cas.MX.sym("x", *shape[:-3:-1]) for shape in shapes]
+        result = cas.densify(f(*[x.T for x in symbols])).T
+        columns = [
+            _broadcast(x, stack + shape[-2:])
+            if len(_shape(x)) > 1
+            else cas.repmat(_broadcast(x), math.prod(stack), 1)
+            for x, shape in zip(args, shapes)
+        ]
+        each = cas.Function("each", symbols, [result]).map(math.prod(stack))
+        return cas.vec(
+            each(*[cas.reshape(c, shape[-1], -1) for c, shape in zip(columns, shapes)])
         )
-    ).T
+
+    return apply
 
 
-def _each_column(f):
-    return lambda x: cas.horzcat(*map(f, cas.horzsplit(x)))
+def _by_elements(f):
+    """Write a function of a matrix as formulas for its elements."""
+
+    def apply(A):
+        symbol = cas.SX.sym("A", *A.shape)
+        return cas.Function("f", [symbol], [cas.densify(f(cas.SX(symbol)))])(A)
+
+    return _each_matrix(apply)
+
+
+def _det(A):
+    """
+    Eliminate one row after the other until three are left. CasADi's own formula has as many terms as a matrix with n rows
+    has permutations: with 10 rows, it needs gigabytes.
+    """
+    factor = 1
+    for n in range(A.shape[0], 3, -1):
+        for i in range(1, n):  # Bring the largest number of the first column to the top
+            top, row = A[0, :], A[i, :]
+            swap = cas.fabs(row[0]) > cas.fabs(top[0])
+            A[0, :], A[i, :] = cas.if_else(swap, row, top), cas.if_else(swap, top, row)
+            factor *= cas.if_else(swap, -1, 1)
+        factor *= A[0, 0]
+        A = A[1:, 1:] - A[1:, 0] @ A[0, 1:] / A[0, 0]
+    return factor * cas.det(A)
+
+
+def _reduce(x, axis, fold):
+    """Reduce an array along some axes with `fold`, which does this along one of the three axes of an array."""
+    shape = _shape(x)
+    if axis is None:
+        axes = range(len(shape))
+    else:
+        axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
+    column, after = _column(x), 1
+    for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
+        n = math.prod(shape[a] for a in group)
+        if is_reduced:
+            column = cas.vec(fold(column, n, after))
+        else:
+            after *= n
+    return column
+
+
+def _sum(column, n, after):
+    before = column.numel() // (n * after)
+    if _is_short(n, before):
+        return sum(_get_slices(column, before, [1] * n, after))
+    if after == 1:
+        return cas.sum1(cas.reshape(column, n, -1)).T
+    return cas.repsum(cas.reshape(column, n * after, -1).T, 1, n).T
+
+
+def _halve(operate, of_column=None):
+    """Combine the first half of an array with the second one, until one element is left."""
+
+    def fold(column, n, after):
+        if of_column and column.numel() == n:
+            return of_column(column)
+        before, rest = column.numel() // (n * after), []
+        while n > 1:
+            n, odd = divmod(n, 2)
+            first, second, *last = _get_slices(column, before, [n, n] + [1] * odd, after)
+            column = operate(first, second)
+            rest += last
+        return functools.reduce(operate, rest, column)
+
+    return fold
 
 
 REDUCTIONS = {
-    "sum": cas.sum1, "max": _each_column(cas.mmax), "amax": _each_column(cas.mmax),
-    "min": _each_column(cas.mmin), "amin": _each_column(cas.mmin),
-    "prod": _each_column(lambda x: functools.reduce(operator.mul, cas.vertsplit(x))),
-    "any": lambda x: cas.sum1(x != 0) > 0, "all": lambda x: cas.sum1(x == 0) == 0,
+    "sum": _sum, "prod": _halve(operator.mul),
+    "max": _halve(_maximum, cas.mmax), "amax": _halve(_maximum, cas.mmax),
+    "min": _halve(_minimum, cas.mmin), "amin": _halve(_minimum, cas.mmin),
+    "any": lambda x, *n: _sum(x != 0, *n) > 0, "all": lambda x, *n: _sum(x == 0, *n) == 0,
 }  # fmt: skip
+
+
+def _accumulate(operate):
+    def apply(x, axis=None):
+        shape = _shape(x) if axis is not None else (math.prod(_shape(x)),)
+        axis = (axis or 0) % len(shape)
+        n, before = shape[axis], math.prod(shape[:axis])
+        # One column for each place along the axis
+        rows = cas.reshape(_column(x), -1, before).T
+        so_far, new = [cas.MX.sym(name, rows.numel() // n) for name in ("a", "b")]
+        total = operate(so_far, new)
+        steps = cas.reshape(rows, -1, n)
+        if n > 1:
+            run = cas.Function("add", [so_far, new], [total, total]).mapaccum(n - 1)
+            steps = cas.horzcat(steps[:, 0], run(steps[:, 0], steps[:, 1:])[1])
+        return cas.vec(cas.reshape(steps, before, -1).T)
+
+    return apply
 
 
 def _interp(x, xp, fp):
@@ -190,7 +362,7 @@ def _interp(x, xp, fp):
     # interpolates the index of the data points.
     import scipy.sparse
 
-    index = np.interp(np.ravel(x, "F"), xp, np.arange(len(xp)))
+    index = np.interp(np.ravel(x), xp, np.arange(len(xp)))
     weight = index - np.floor(index)  # Stays NaN if `x` is NaN
     index = np.nan_to_num(index)
     rows = np.tile(np.arange(len(index)), 2)
@@ -202,25 +374,17 @@ def _interp(x, xp, fp):
     return cas.DM(weights) @ _column(fp)
 
 
-def _cumsum(x, axis=None):
-    n = len(_shape(x))
-    if axis is None and n > 1:
-        return cas.cumsum(_column(x)[_numbers(_shape(x)).ravel("C").tolist()])
-    return cas.vec(cas.cumsum(_matrix(x), 0 if axis is None else axis % n))
-
-
-def _det(A):
-    symbol = cas.SX.sym("A", *_shape(A))
-    return cas.Function("det", [symbol], [cas.det(symbol)])(_matrix(A))
-
-
 OTHERS = {
     "matmul": _matmul,
-    "solve": lambda a, b: cas.vec(cas.solve(cas.MX(_matrix(a)), cas.MX(_matrix(b)))),
-    "inv": lambda a: cas.vec(cas.inv(_matrix(a))),
-    "pinv": lambda a: cas.vec(cas.pinv(_matrix(a))),
-    "det": _det,
-    "cumsum": _cumsum,
+    "solve": _each_matrix(lambda a, b: cas.solve(cas.MX(a), cas.MX(b))),
+    "inv": _each_matrix(cas.inv),
+    "pinv": _each_matrix(cas.pinv),
+    "det": _by_elements(_det),
+    "cholesky": _by_elements(lambda a: cas.chol(a).T),
+    "cumsum": _accumulate(operator.add),
+    "cumprod": _accumulate(operator.mul),
+    "accumulate_max": _accumulate(_maximum),
+    "accumulate_min": _accumulate(_minimum),
     "_interp_plain": _interp,
 }
 
@@ -232,8 +396,7 @@ def _translate(node):
         get = functools.partial(
             u.tree, lambda x: _matrix(x) if type(x) is u.Node else x
         )
-        result = fn.to_casadi(*get(args), **get(kwargs))
-        return cas.vec(result)
+        return flatten(fn.to_casadi(*get(args), **get(kwargs)))
     if (
         name == "getitem"
         and type(args[0]) is u.Node
@@ -245,12 +408,20 @@ def _translate(node):
         raise NotImplementedError(
             f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
         )
+    if isinstance(node.value, (list, tuple)) and name in MOVES:  # As from `np.split()`
+        return _move(fn, args, kwargs)
+    shape = () if isinstance(node.value, (list, tuple)) else np.shape(node.value)
+    if 0 in shape:
+        return cas.DM(0, 1)
+    if all(0 in _shape(n) for n in u.nodes_of(args)):  # Such as the sum of no elements
+        return _broadcast(node.value)
     if name in ELEMENTWISE:
-        shape = np.shape(node.value)
         if name == "add" and np.asarray(node.value).dtype == bool:
             name = "logical_or"  # In NumPy, True + True is True
         return ELEMENTWISE[name](*[_spread(x, shape) for x in args])
-    if name in MOVES:
+    if name == "broadcast_to":
+        return _broadcast(args[0], shape)
+    if name in MOVES | u._dispatch.JOINS:
         return _move(fn, args, kwargs)
     if name in REDUCTIONS:
         return _reduce(
@@ -350,7 +521,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
         cas.SX.set_max_depth(depth)
     if not column.is_constant():
         return None
-    return cas.DM(column).full().reshape(x.shape, order="F").astype(x.dtype)[()]
+    return cas.DM(column).full().reshape(x.shape).astype(x.dtype)[()]
 
 
 def _is_simple(node: u.Node) -> bool:
@@ -358,9 +529,10 @@ def _is_simple(node: u.Node) -> bool:
     if node.fn is None or isinstance(node.fn, u.Operation):
         return False
     name = node.fn.__name__
-    if name in MOVES:
+    if name in MOVES | u._dispatch.JOINS:
         return not (name == "getitem" and u.nodes_of(node.args[1]))
-    others = ELEMENTWISE.keys() | REDUCTIONS.keys() | {"matmul", "cumsum"}
+    others = ELEMENTWISE.keys() | REDUCTIONS.keys()
+    others |= {"matmul", "cumsum", "broadcast_to"}
     return name in others and node.kwargs.keys() <= {"axis", "keepdims"}
 
 
@@ -389,7 +561,7 @@ def from_casadi(expression, value, name=None) -> u.Unsolved:
         u.Node(
             np.array(value, float)[()],
             name=name,
-            translation=cas.vec(cas.MX(expression)),
+            translation=flatten(cas.MX(expression)),
         )
     )
 

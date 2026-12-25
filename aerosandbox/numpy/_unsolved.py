@@ -13,8 +13,10 @@ keeps its elements when `x` changes later.
 
 import functools
 import hashlib
+import inspect
 import math
 import operator
+import string
 import weakref
 
 import numpy as np
@@ -70,6 +72,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
             return record(REDUCTIONS[ufunc], *inputs, **kwargs)
+        if method == "accumulate" and ufunc in ACCUMULATIONS:
+            kwargs.setdefault("axis", 0)
+            return record(ACCUMULATIONS[ufunc], *inputs, **kwargs)
         if method != "__call__":
             raise TypeError(
                 f"np.{ufunc.__name__}.{method}() does not work on unsolved arrays."
@@ -157,10 +162,14 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     size = property(lambda self: np.size(self.node.value))
     dtype = property(lambda self: np.asarray(self.node.value).dtype)
     T = property(lambda self: np.transpose(self))
+    mT = property(lambda self: np.matrix_transpose(self))
     flat = property(lambda self: iter(np.ravel(self)))
 
 
-for _name in "sum mean max min prod cumsum transpose ravel squeeze dot all any round std var".split():
+for _name in (
+    "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
+    "std var argmax argmin argsort"
+).split():
     setattr(
         Unsolved, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k)
     )
@@ -301,6 +310,8 @@ def _key(x):
 def record(fn, *args, **kwargs):
     """Return the result of a step as an unsolved array. If the same step was recorded before, it is the same node."""
     args = _dispatch.with_list_first(fn.__name__, args, kwargs)
+    if not args:  # As in `np.sum(a=x)`
+        args = (kwargs.pop(next(iter(inspect.signature(fn).parameters))),)
     key = fn, _key(args), _key(kwargs)
     node = _steps.get(key)
     if node is None:
@@ -310,7 +321,9 @@ def record(fn, *args, **kwargs):
             return node
         _steps[key] = node
     if isinstance(node.value, (list, tuple)):
-        return type(node.value)(_get_part(node, i) for i in range(len(node.value)))
+        parts = [_get_part(node, i) for i in range(len(node.value))]
+        kind = type(node.value)
+        return kind(*parts) if hasattr(kind, "_fields") else kind(parts)
     return Unsolved(node)
 
 
@@ -334,15 +347,27 @@ def _record_new(fn, args, kwargs):
         raise TypeError(
             f"`np.{fn.__name__}()` cannot write its result into an array here. Use what it returns, or `x[i] = ...`."
         )
+    if fn in INDICES:
+        raise TypeError(
+            f"`np.{fn.__name__}()` gives positions, which are known only after `opti.solve()` and have no derivatives. For "
+            "the position at the solution, use `sol(x)` as its input. For values, use `np.max()`, `np.min()`, `np.sort()`, "
+            "`np.where()` or `np.interp()`."
+        )
     if fn in COMPOSITES:
-        return COMPOSITES[fn](*map(as_array, args), **kwargs)
+        if fn not in LISTS:
+            args = [as_array(x) for x in args]
+        result = COMPOSITES[fn](*args, **kwargs)
+        if result is not NotImplemented:
+            return result
     if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
         _check_shapes(args)
     with np.errstate(all="ignore"):
         try:
             value = fn(*value_of(args), **value_of(kwargs))
         except np.linalg.LinAlgError:  # Singular at the initial guess
-            value = np.full(np.shape(value_of(args[-1])), np.nan)
+            matrix, *others = value_of(args)
+            regular = np.broadcast_to(np.eye(*np.shape(matrix)[-2:]), np.shape(matrix))
+            value = fn(regular, *others) * np.nan
     if fn in ONLY_SHAPE:
         return value
     return Node(value, fn, node_of(args), node_of(kwargs))
@@ -374,6 +399,29 @@ REDUCTIONS = {
     np.fmin: np.min,
 }
 
+
+LISTS = {np.block, np.select, np.linalg.multi_dot}  # Their arguments stay lists
+
+
+def accumulate_max(x, axis):
+    return np.maximum.accumulate(x, axis)
+
+
+def accumulate_min(x, axis):
+    return np.minimum.accumulate(x, axis)
+
+
+ACCUMULATIONS = {
+    np.add: np.cumsum,
+    np.multiply: np.cumprod,
+    np.maximum: accumulate_max,
+    np.minimum: accumulate_min,
+}
+INDICES = {
+    np.argmax, np.argmin, np.argsort, np.argpartition, np.lexsort, np.nonzero, np.flatnonzero, np.argwhere, np.unique,
+    np.unique_all, np.unique_counts, np.unique_inverse, np.unique_values, np.nanargmax, np.nanargmin,
+}  # fmt: skip
+
 # Functions that are written with others, once, so that no engine has to know them.
 
 
@@ -394,7 +442,14 @@ def _norm(x, ord=None, axis=None, keepdims=False):
     return (np.max if ord > 0 else np.min)(sizes, axis=axes, keepdims=keepdims)
 
 
-def _diff(a, n=1, axis=-1):
+def _diff(a, n=1, axis=-1, prepend=None, append=None):
+    ends = [np.shape(a)[i] if i != axis % np.ndim(a) else 1 for i in range(np.ndim(a))]
+    parts = [
+        np.broadcast_to(x, ends) if np.ndim(x) == 0 else x
+        for x in (prepend, a, append)
+        if x is not None
+    ]
+    a = np.concatenate(parts, axis=axis) if len(parts) > 1 else a
     a = np.moveaxis(a, axis, 0) if np.ndim(a) > 1 else a
     for _ in range(n):
         a = a[1:] - a[:-1]
@@ -421,7 +476,268 @@ def _clip(a, a_min=None, a_max=None, **kw):
 
 
 def _dot(a, b):
-    return a * b if np.ndim(a) == 0 or np.ndim(b) == 0 else np.matmul(a, b)
+    if np.ndim(a) == 0 or np.ndim(b) == 0:
+        return a * b
+    return np.tensordot(a, b, (-1, -2)) if np.ndim(b) > 2 else np.matmul(a, b)
+
+
+def _matmul(a, b):
+    if np.ndim(b) <= 2:  # One product of two matrices
+        return NotImplemented
+    if np.ndim(a) == 1:
+        return np.matmul(a[None, :], b)[..., 0, :]
+    return np.sum(a[..., None] * b[..., None, :, :], axis=-2)
+
+
+def _einsum(subscripts, *operands, optimize=None):
+    if not isinstance(subscripts, str):  # `np.einsum(a, [0, 1], b, [1, 2], [0, 2])`
+        items = [subscripts, *operands]
+        *terms, output = [
+            "".join("..." if i is Ellipsis else string.ascii_letters[i] for i in x)
+            for x in items[1::2] + [items[-1]] * (len(items) % 2)
+        ] + ["?"] * (1 - len(items) % 2)
+        subscripts = ",".join(terms) + ("" if output == "?" else f"->{output}")
+        operands = items[: len(items) // 2 * 2 : 2]
+    terms, arrow, output = subscripts.replace(" ", "").partition("->")
+    terms = terms.split(",")
+
+    ### Give the axes that "..." stands for letters, too
+    spare = [c for c in string.ascii_letters if c not in subscripts]
+    n_more = [np.ndim(x) - len(t) + 3 for x, t in zip(operands, terms) if "..." in t]
+    more = "".join(spare[: max(n_more, default=0)])
+    terms = [
+        t.replace("...", more[len(more) - (np.ndim(x) - len(t) + 3) :])
+        for x, t in zip(operands, terms)
+    ]
+    if not arrow:
+        used = "".join(terms)
+        output = "..." + "".join(
+            sorted(c for c in {*used} if used.count(c) == 1 and c not in more)
+        )
+    output = output.replace("...", more)
+
+    ### Multiply the arrays one after the other. Sum along an axis as soon as nothing else needs it.
+    result, letters = None, ""
+    for i, (x, term) in enumerate(zip(operands, terms)):
+        while repeated := [c for c in term if term.count(c) > 1]:
+            first, second = [n for n, c in enumerate(term) if c == repeated[0]][:2]
+            x = np.diagonal(x, axis1=first, axis2=second)
+            term = term[:first] + term[first + 1 : second] + term[second + 1 :]
+            term += repeated[0]
+        later = output + "".join(terms[i + 1 :])
+        x, term = _sum_letters(x, term, letters + later)
+        if result is None:
+            result, letters = x, term
+            continue
+        result, letters = _sum_letters(result, letters, term + later)
+        result, letters = _contract(result, letters, x, term, later)
+    result, letters = _sum_letters(result, letters, output)
+    return np.transpose(result, [letters.index(c) for c in output])
+
+
+def _sum_letters(x, letters, needed):
+    axes = tuple(i for i, c in enumerate(letters) if c not in needed)
+    if not axes:
+        return x, letters
+    return np.sum(x, axis=axes), "".join(c for c in letters if c in needed)
+
+
+def _contract(a, a_letters, b, b_letters, needed):
+    """Multiply two arrays whose axes have letters, and sum along the axes that both have and that are not needed later."""
+    size = dict(zip(a_letters + b_letters, np.shape(a) + np.shape(b)))
+    both = [c for c in a_letters if c in b_letters]
+    gone = [c for c in both if c not in needed]
+    a_own, b_own = ([c for c in t if c not in both] for t in (a_letters, b_letters))
+    a_shape = dict(zip(a_letters, np.shape(a)))
+    if gone and gone == both and all(a_shape[c] == size[c] for c in both):
+        a = np.transpose(a, [a_letters.index(c) for c in a_own + gone])
+        b = np.transpose(b, [b_letters.index(c) for c in gone + b_own])
+        rows, n, columns = (math.prod(size[c] for c in t) for t in (a_own, gone, b_own))
+        product = np.matmul(np.reshape(a, (rows, n)), np.reshape(b, (n, columns)))
+        letters = a_own + b_own
+        return np.reshape(product, [size[c] for c in letters]), "".join(letters)
+    letters = [c for c in needed if c in a_letters + b_letters]
+    letters = [*dict.fromkeys(letters), *gone]
+    a, b = (
+        np.transpose(x, [t.index(c) for c in letters if c in t])[
+            tuple(slice(None) if c in t else None for c in letters)
+        ]
+        for x, t in ((a, a_letters), (b, b_letters))
+    )
+    return _sum_letters(a * b, "".join(letters), needed)
+
+
+def _tensordot(a, b, axes=2):
+    n, m = np.ndim(a), np.ndim(b)
+    if np.ndim(axes) == 0:
+        axes = range(n - axes, n), range(axes)
+    pairs = zip(*(np.atleast_1d(i) for i in axes))
+    b_letters = list(range(n, n + m))
+    for i, j in pairs:
+        b_letters[j] = range(n)[i]
+    kept = [i for i in range(n + m) if (i < n) != (i in b_letters)]
+    return _einsum(a, range(n), b, b_letters, kept)
+
+
+def _kron(a, b):
+    n = max(np.ndim(a), np.ndim(b))
+    a, b = (np.reshape(x, (1,) * (n - np.ndim(x)) + np.shape(x)) for x in (a, b))
+    a_shape = [i for size in np.shape(a) for i in (size, 1)]
+    b_shape = [i for size in np.shape(b) for i in (1, size)]
+    return np.reshape(
+        np.reshape(a, a_shape) * np.reshape(b, b_shape),
+        [i * j for i, j in zip(np.shape(a), np.shape(b))],
+    )
+
+
+def _sort(a, axis=-1, **kw):
+    """
+    Sort by comparing pairs in a fixed order (Batcher's network), so that the formula is right for any values.
+
+    The derivatives are those of the elements that end up at each place. They jump where two elements are equal.
+    """
+    x = np.ravel(a) if axis is None else np.moveaxis(a, axis, 0)
+    n = len(x)
+    p = top = 2 ** math.ceil(math.log2(max(n, 2))) // 2
+    while p > 0:
+        q, r, d = top, 0, p
+        while True:
+            low = np.array([i for i in range(n - d) if i & p == r], int)
+            if len(low):
+                others = np.setdiff1d(np.arange(n), [low, low + d])
+                a, b = x[low], x[low + d]
+                x = np.concatenate([np.minimum(a, b), np.maximum(a, b), x[others]])
+                x = x[np.argsort(np.concatenate([low, low + d, others]))]
+            if q == p:
+                break
+            d, q, r = q - p, q // 2, p
+        p //= 2
+    return x if axis is None else np.moveaxis(x, 0, axis)
+
+
+def _quantile(a, q, axis=None, keepdims=False):
+    axes = range(np.ndim(a)) if axis is None else np.atleast_1d(axis) % np.ndim(a)
+    kept = [i for i in range(np.ndim(a)) if i not in axes]
+    shape = [np.shape(a)[i] for i in kept]
+    n = math.prod(np.shape(a)[i] for i in axes)
+    x = np.reshape(np.transpose(a, [*axes, *kept]), (n, *shape))
+    x = _sort(x, axis=0)
+    place = np.asarray(q) * (len(x) - 1)
+    below = np.floor(place).astype(int)
+    weight = (place - below).reshape(np.shape(q) + (1,) * len(kept))
+    result = (1 - weight) * x[below] + weight * x[np.ceil(place).astype(int)]
+    if keepdims:
+        shape = [1 if i in axes else n for i, n in enumerate(np.shape(a))]
+        result = np.reshape(result, (*np.shape(q), *shape))
+    return result
+
+
+def _apply_along_axis(func1d, axis, arr, *args, **kwargs):
+    x = np.moveaxis(arr, axis, 0)
+    columns = np.reshape(x, (len(x), -1))
+    results = [
+        as_array(func1d(columns[:, i], *args, **kwargs))
+        for i in range(columns.shape[1])
+    ]
+    shape = np.shape(results[0])
+    result = np.reshape(np.stack(results, axis=-1), shape + np.shape(x)[1:])
+    axis = axis % np.ndim(arr)
+    return np.moveaxis(result, range(len(shape)), range(axis, axis + len(shape)))
+
+
+def _average(a, axis=None, weights=None, *, keepdims=False):
+    if weights is None:
+        return _mean(a, axis, keepdims)
+    if np.shape(weights) != np.shape(a):
+        weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
+    total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
+    return np.sum(a * weights, axis=axis, keepdims=keepdims) / total
+
+
+def _convolve(a, v, mode="full"):
+    n, m = np.size(a), np.size(v)
+    numbers = np.arange(n + m - 1)[:, None] - np.arange(n)
+    inside = (numbers >= 0) & (numbers < m)
+    result = np.where(inside, np.ravel(v)[np.clip(numbers, 0, m - 1)], 0) @ np.ravel(a)
+    length = {"full": n + m - 1, "same": max(n, m), "valid": abs(n - m) + 1}[mode]
+    start = (n + m - 1 - length) // 2
+    return result[start : start + length]
+
+
+def _cumulative(function, first):
+    def apply(x, *, axis=None, include_initial=False):
+        axis = 0 if axis is None else axis
+        result = function(x, axis=axis)
+        if not include_initial:
+            return result
+        start = first * np.ones_like(np.take(value_of(x), [0], axis=axis))
+        return np.concatenate([start, result], axis=axis)
+
+    return apply
+
+
+def _unwrap(p, discont=None, axis=-1, *, period=2 * np.pi):
+    p = np.moveaxis(p, axis, 0)
+    steps = p[1:] - p[:-1]
+    small = np.mod(steps + period / 2, period) - period / 2
+    small = np.where((small == -period / 2) & (steps > 0), period / 2, small)
+    limit = period / 2 if discont is None else discont
+    jumps = np.cumsum(np.where(np.abs(steps) < limit, 0, small - steps), axis=0)
+    return np.moveaxis(np.concatenate([p[:1], p[1:] + jumps]), 0, axis)
+
+
+def _select(condlist, choicelist, default=0):
+    for condition, choice in list(zip(condlist, choicelist))[::-1]:
+        default = np.where(condition, choice, default)
+    return default
+
+
+def _meshgrid(*xi, copy=True, sparse=False, indexing="xy"):
+    order = list(range(len(xi)))
+    if indexing == "xy":
+        order[:2] = order[:2][::-1]
+    shapes = [[1] * len(xi) for _ in xi]
+    for x, shape, i in zip(xi, shapes, order):
+        shape[i] = np.size(x)
+    result = [np.reshape(x, shape) for x, shape in zip(xi, shapes)]
+    return result if sparse else _broadcast_arrays(*result)
+
+
+def _broadcast_arrays(*args, subok=False):
+    shape = np.broadcast_shapes(*map(np.shape, args))
+    return tuple(np.broadcast_to(x, shape) for x in args)
+
+
+def _block(arrays):
+    def depth(x):
+        return 1 + depth(x[0]) if isinstance(x, list) else 0
+
+    def leaves(x):
+        return [leaf for i in x for leaf in leaves(i)] if isinstance(x, list) else [x]
+
+    n = max(depth(arrays), *(np.ndim(x) for x in leaves(arrays)))
+
+    def join(x, axis):
+        if isinstance(x, list):
+            return np.concatenate([join(i, axis + 1) for i in x], axis=axis)
+        return np.reshape(x, (1,) * (n - np.ndim(x)) + np.shape(x))
+
+    return join(arrays, n - depth(arrays))
+
+
+def _matrix_power(a, n):
+    if n < 0:
+        a, n = np.linalg.inv(a), -n
+    if n == 0:
+        return np.broadcast_to(np.eye(np.shape(a)[-1]), np.shape(a))
+    half = _matrix_power(a, n // 2) if n > 1 else None
+    square = a if half is None else half @ half
+    return square @ a if n > 1 and n % 2 else square
+
+
+def _slogdet(a):
+    det = np.linalg.det(a)
+    return np.sign(det), np.log(np.abs(det))
 
 
 def _interp_plain(x, xp, fp):
@@ -454,17 +770,17 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
     return f if right is None else np.where(x > xp[-1], right, f)
 
 
-def _linspace(start, stop, num=50, **kw):
+def _linspace(start, stop, num=50, endpoint=True, **kw):
     if kw:
         raise NotImplementedError(f"np.linspace() with {list(kw)}")
     start, stop = np.expand_dims(start, 0), np.expand_dims(stop, 0)
-    f = np.linspace(0, 1, num).reshape(-1, *[1] * (max(start.ndim, stop.ndim) - 1))
+    f = np.linspace(0, 1, num, endpoint).reshape(-1, *[1] * (max(start.ndim, stop.ndim) - 1))
     return (1 - f) * start + f * stop
 
 
 def _mean(a, axis=None, keepdims=False):
     total = np.sum(a, axis=axis, keepdims=keepdims)
-    return total / (np.size(a) / np.size(total))
+    return total / (np.size(a) / max(np.size(total), 1))
 
 
 def _trapezoid(y, x=None, dx=1.0, axis=-1):
@@ -491,7 +807,7 @@ def _isclose(a, b, rtol=1e-05, atol=1e-08):
 
 def _var(a, axis=None, ddof=0, keepdims=False):
     total = np.sum((a - _mean(a, axis, True)) ** 2, axis=axis, keepdims=keepdims)
-    return total / (np.size(a) / np.size(total) - ddof)
+    return total / (np.size(a) / max(np.size(total), 1) - ddof)
 
 
 def _pad(a, pad_width, mode="constant", constant_values=0):
@@ -518,11 +834,42 @@ COMPOSITES = {
     np.logspace: lambda a, b, num=50: 10 ** _linspace(a, b, num),
     np.geomspace: lambda a, b, num=50: np.exp(_linspace(np.log(a), np.log(b), num)),
     np.linalg.norm: _norm, np.diff: _diff, np.cross: _cross, np.clip: _clip, np.dot: _dot, np.interp: _interp,
-    np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, np.round: _round, np.trapezoid: _trapezoid,
+    np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, np.round: _round, np.around: _round, np.trapezoid: _trapezoid,
     np.isclose: _isclose, np.allclose: lambda *a, **k: np.all(_isclose(*a, **k)),
     np.var: _var, np.std: lambda *a, **k: _var(*a, **k) ** 0.5,
     np.outer: lambda a, b: np.reshape(a, (-1, 1)) * np.reshape(b, (1, -1)),
-    np.inner: lambda a, b: np.matmul(a, np.transpose(b)) if np.ndim(b) > 1 else np.matmul(a, b),
+    np.inner: lambda a, b: a * b if np.ndim(a) == 0 or np.ndim(b) == 0 else _tensordot(a, b, (-1, -1)),
+    np.matmul: _matmul, np.einsum: _einsum, np.tensordot: _tensordot, np.kron: _kron,
+    np.vdot: lambda a, b: np.sum(np.ravel(a) * np.ravel(b)),
+    np.vecdot: lambda a, b, axis=-1: np.sum(np.moveaxis(a, axis, -1) * np.moveaxis(b, axis, -1), axis=-1),
+    np.matvec: lambda a, b: np.matmul(a, b[..., None])[..., 0], np.vecmat: lambda a, b: np.matmul(a[..., None, :], b)[..., 0, :],
+    np.trace: lambda a, offset=0, axis1=0, axis2=1: np.sum(np.diagonal(a, offset, axis1, axis2), axis=-1),
+    np.sort: _sort, np.quantile: _quantile, np.percentile: lambda a, q, *args, **k: _quantile(a, np.asarray(q) / 100, *args, **k),
+    np.median: lambda a, axis=None, keepdims=False: _quantile(a, 0.5, axis, keepdims),
+    np.ptp: lambda a, axis=None, keepdims=False: np.max(a, axis=axis, keepdims=keepdims) - np.min(a, axis=axis, keepdims=keepdims),
+    np.average: _average, np.convolve: _convolve, np.unwrap: _unwrap,
+    np.correlate: lambda a, v, mode="valid": _convolve(a, np.ravel(v)[::-1], mode),
+    np.cumulative_sum: _cumulative(np.cumsum, 0), np.cumulative_prod: _cumulative(np.cumprod, 1),
+    np.apply_along_axis: _apply_along_axis, np.meshgrid: _meshgrid, np.broadcast_arrays: _broadcast_arrays,
+    np.select: _select, np.compress: lambda condition, a, axis=None: np.take(a, np.flatnonzero(condition), axis=axis),
+    np.extract: lambda condition, a: np.ravel(a)[np.flatnonzero(condition)],
+    np.count_nonzero: lambda a, axis=None, *, keepdims=False: np.sum(a != 0, axis=axis, keepdims=keepdims),
+    np.ediff1d: lambda a, to_end=None, to_begin=None: np.concatenate([np.ravel(x) for x in (to_begin, _diff(np.ravel(a)), to_end) if x is not None]),
+    np.nan_to_num: lambda x, copy=True, nan=0.0: np.where(np.isnan(x), nan, x),
+    np.nansum: lambda a, **k: np.sum(np.where(np.isnan(a), 0, a), **k),
+    np.divmod: lambda a, b: (np.floor_divide(a, b), np.mod(a, b)), np.heaviside: lambda x, h: np.where(x > 0, 1, np.where(x < 0, 0, h)),
+    np.copysign: lambda x, y: np.abs(x) * np.where(y < 0, -1, 1), **dict.fromkeys([np.trunc, np.fix], lambda x: np.sign(x) * np.floor(np.abs(x))),
+    np.isinf: lambda x: np.abs(x) == np.inf, np.array_equal: lambda a, b: np.shape(a) == np.shape(b) and np.all(a == b),
+    np.vander: lambda x, N=None, increasing=False: x[:, None] ** (np.arange(np.size(x) if N is None else N)[None, :: 1 if increasing else -1]),
+    np.real: lambda x: x, np.conjugate: lambda x: x, np.rint: _round, np.block: _block,
+    np.digitize: lambda x, bins, right=False: _searchsorted(bins, x, "left" if right else "right"),
+    np.linalg.matrix_power: _matrix_power, np.linalg.slogdet: _slogdet,
+    np.linalg.multi_dot: lambda arrays: functools.reduce(np.matmul, arrays),
+    np.linalg.matmul: np.matmul, np.linalg.tensordot: np.tensordot, np.linalg.cross: np.cross, np.linalg.outer: np.outer,
+    np.linalg.vecdot: lambda a, b, axis=-1: np.vecdot(a, b, axis=axis),
+    np.linalg.diagonal: lambda a, offset=0: np.diagonal(a, offset, -2, -1), np.linalg.trace: lambda a, offset=0: np.trace(a, offset, -2, -1),
+    np.linalg.matrix_norm: lambda a, ord="fro", keepdims=False: _norm(a, ord, (-2, -1), keepdims),
+    np.linalg.vector_norm: lambda a, axis=None, ord=2, keepdims=False: _norm(np.ravel(a) if axis is None else a, ord, axis, keepdims),
     np.append: lambda a, b, axis=None: np.concatenate([np.ravel(a), np.ravel(b)] if axis is None else [a, b], axis=axis or 0),
     np.logaddexp: lambda a, b: np.maximum(a, b) + np.log1p(np.exp(-np.abs(a - b))),
     np.log2: lambda x: np.log(x) / np.log(2), np.exp2: lambda x: 2.0**x,
@@ -603,12 +950,15 @@ _CONVERSIONS = {  # NumPy never hands these over
 def call(path: str, *args, **kwargs):
     if path in _CONVERSIONS:
         return _CONVERSIONS[path](*args, **kwargs)
+    function = operator.attrgetter(path)(np)
+    if function in LISTS:
+        return function(*args, **kwargs)
     if path in _dispatch.JOINS:
         args = ([as_array(x) for x in args[0]], *args[1:])
     else:
         args = [as_array(x) for x in args]
     kwargs = {k: as_array(v) for k, v in kwargs.items()}
-    return operator.attrgetter(path)(np)(*args, **kwargs)
+    return function(*args, **kwargs)
 
 
 def is_symbolic(x) -> bool:

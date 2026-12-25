@@ -396,7 +396,7 @@ def _evaluate(function, inputs) -> onp.ndarray:
     """All results of the function as one long vector."""
     return onp.concatenate(
         [
-            onp.asarray(result, dtype=float).ravel(order="F")
+            onp.asarray(result, dtype=float).ravel()
             for result in _as_list(function(*inputs))
         ]
     )
@@ -408,10 +408,10 @@ def _finite_differences(function, inputs, i: int, step: float = 1e-6) -> onp.nda
     for j in range(inputs[i].size):
         sides = []
         for sign in (1, -1):
-            flat = inputs[i].ravel(order="F").copy()
+            flat = inputs[i].ravel().copy()
             flat[j] += sign * step
             moved = list(inputs)
-            moved[i] = flat.reshape(inputs[i].shape, order="F")
+            moved[i] = flat.reshape(inputs[i].shape)
             sides.append(_evaluate(function, moved))
         columns.append((sides[0] - sides[1]) / (2 * step))
     return onp.stack(columns, axis=1)
@@ -464,7 +464,7 @@ def test_matches_numpy(module, function, shapes):
             "f", symbols, [vector, *[cas.jacobian(vector, s) for s in symbols]]
         )
         value, *jacobians = evaluate.call(
-            [cas.DM(inputs[i].ravel(order="F")) for i in selection]
+            [cas.DM(inputs[i].ravel()) for i in selection]
         )
         assert value.full()[:, 0] == pytest.approx(
             _evaluate(reference_function, inputs), rel=1e-9, abs=1e-9
@@ -496,10 +496,10 @@ def test_pytorch_matches_numpy(module, function, shapes):
     weights = [_make_input(onp.shape(x), seed=i) for i, x in enumerate(references)]
     total = sum(np.sum(result * w) for result, w in zip(results, weights))
     gradients = torch.autograd.grad(total, tensors, materialize_grads=True)
-    weights = onp.concatenate([w.ravel(order="F") for w in weights])
+    weights = onp.concatenate([w.ravel() for w in weights])
     for i, gradient in enumerate(gradients):
         expected = weights @ _finite_differences(reference_function, inputs, i)
-        assert np.get_value(gradient).ravel(order="F") == pytest.approx(
+        assert np.get_value(gradient).ravel() == pytest.approx(
             expected, rel=1e-5, abs=1e-5
         )
 
@@ -532,7 +532,7 @@ def test_unknown_matrix_with_1D_array(name, shape, matrix_first):
     expected = function(np, *((matrix, row) if matrix_first else (row, matrix)))
     result = function(np, *((unknown, row) if matrix_first else (row, unknown)))
     result = to_casadi(result)
-    value = cas.Function("f", [symbol], [result])(matrix.ravel(order="F"))
+    value = cas.Function("f", [symbol], [result])(matrix.ravel())
     assert value.shape == expected.shape
     assert value.full() == pytest.approx(expected)
 
@@ -557,7 +557,7 @@ NUMPY_ONLY_CALLS = {
     "geomspace": lambda np, x: np.geomspace(1, 2, 5, endpoint=False),
     "diff": lambda np, x: np.diff(x, prepend=0),
     "array": lambda np, x: np.array(x, ndmin=3),
-    "asarray": lambda np, x: np.asarray(x, order="F"),
+    "asarray": lambda np, x: np.asarray(x),
     "concatenate": lambda np, x: np.concatenate((x, x), axis=None, dtype=float),
     "stack": lambda np, x: np.stack((x, x), dtype=float),
     "logical_and": lambda np, x: np.logical_and(x, x, dtype=bool),
@@ -608,7 +608,7 @@ def test_pad(shape, width, kwargs):
     expected = onp.pad(value, width, **kwargs)
     assert result.shape == expected.shape
     assert onp.reshape(
-        evaluate(value.ravel("F")), expected.shape, order="F"
+        evaluate(value.ravel()), expected.shape, order="F"
     ) == pytest.approx(expected)
 
 

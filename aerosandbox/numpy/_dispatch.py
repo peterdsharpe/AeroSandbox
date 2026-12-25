@@ -61,7 +61,7 @@ def _module(library: str) -> types.ModuleType:
 
 
 # These take a list of arrays as their first argument
-JOINS = {"stack", "concatenate", "vstack", "hstack", "dstack", "column_stack"}
+JOINS = {"stack", "concatenate", "concat", "vstack", "hstack", "dstack", "column_stack"}
 
 
 def with_list_first(name: str, args: tuple, kwargs: dict) -> tuple:

@@ -26,7 +26,7 @@ def _get_column(x: Unsolved) -> cas.MX:
 
 def _reshape(value, shape: tuple) -> float | np.ndarray:
     """Give the value of a column of CasADi the shape of the array that the column belongs to."""
-    value = np.reshape(value, shape, order="F")
+    value = np.array(np.reshape(value, shape))  # A copy, since CasADi keeps a part of what it returns in its own order
     return float(value) if value.ndim == 0 else value
 
 
@@ -50,7 +50,7 @@ def _flat(x, shape=None):
         return x
     if shape is not None:  # A list with one number also stands for that number
         x = np.broadcast_to(x if np.size(x) > 1 else np.reshape(x, ()), shape)
-    return to_casadi(x, flat=True) if is_unsolved(x) else np.ravel(x, order="F")
+    return to_casadi(x, flat=True) if is_unsolved(x) else np.ravel(x)
 
 
 def _get_shape(x) -> tuple | None:
@@ -587,7 +587,7 @@ class Opti(cas.Opti):
             _stacklevel=_stacklevel + 1,
         )
         if type(var) is not cas.MX:  # It is frozen, with `freeze_style="float"`
-            return float(var) if shape == () else np.reshape(var, shape, order="F")
+            return float(var) if shape == () else np.reshape(var, shape)
         if init_guess is None:
             init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
         return from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
@@ -3264,7 +3264,7 @@ class OptiSol:
 
         if shape is not None:
             return (
-                np.reshape(sensitivity, shape, order="F")
+                np.reshape(sensitivity, shape)
                 if shape
                 else float(sensitivity[0])
             )
