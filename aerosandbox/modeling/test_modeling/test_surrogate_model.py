@@ -1,11 +1,8 @@
 import aerosandbox.numpy as np
 from aerosandbox.modeling.surrogate_model import SurrogateModel
 from aerosandbox.modeling.interpolation import InterpolatedModel
+import matplotlib.pyplot as plt
 import pytest
-
-import matplotlib
-
-matplotlib.use("Agg")  # Non-interactive backend, so that plot tests don't block.
 
 
 def test_call_works_without_x_data():
@@ -59,40 +56,29 @@ def test_call_type_checking_still_works():
         model_1D({"x": 5.0})  # Should be a float/array, since x_data is an array
 
 
-def test_plot_1D_dict_x_data(monkeypatch):
-    """
-    Regression test: plot() used to crash with "'dict_keys' object is not subscriptable"
-    for any 1D model with dict x_data.
-    """
-    import matplotlib.pyplot as plt
-
-    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: None)
-
+@pytest.mark.parametrize("name", ["speed", None])
+def test_plot(name):
+    """This used to crash if `x_data` was a dict."""
     x = np.linspace(0, 10, 11)
     model = InterpolatedModel(
-        x_data_coordinates={"x": x},
-        y_data_structured=x**2,
+        x_data_coordinates=x if name is None else {name: x}, y_data_structured=x**2
     )
+    model.plot(resolution=21)
 
-    model.plot()
-    plt.close("all")
+    ax = plt.gca()
+    data, fit = ax.get_lines()
+    assert np.array_equal(data.get_xydata(), np.stack([x, x**2], axis=1))
+    x_fit = np.linspace(0, 10, 21)
+    assert fit.get_xdata() == pytest.approx(x_fit)
+    assert fit.get_ydata() == pytest.approx(x_fit**2)
+    assert ax.get_xlabel() == (name or "x")
 
 
-def test_plot_1D_array_x_data(monkeypatch):
-    """plot() with plain-array x_data should also work."""
-    import matplotlib.pyplot as plt
-
-    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: None)
-
+def test_description():
     x = np.linspace(0, 10, 11)
-    model = InterpolatedModel(
-        x_data_coordinates=x,
-        y_data_structured=x**2,
-    )
-
-    model.plot()
-    plt.close("all")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    model = InterpolatedModel({"mach": x, "alpha": x}, np.outer(x, x))
+    assert model.input_names() == ["mach", "alpha"]
+    assert model.input_dimensionality() == 2
+    assert "['mach', 'alpha']" in repr(model)
+    assert InterpolatedModel(x, x).input_names() is None
+    assert InterpolatedModel(x, x).input_dimensionality() == 1
