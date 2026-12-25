@@ -67,7 +67,11 @@ def quad(
     If so, add up the integrals of several parts of the range, with limits at the peak,
     jump or kink. If the estimated error, the second output, is not small compared with
     the result, do not trust the result. (It cannot show a peak that lies between the
-    points.)
+    points, and rarely it also misses unresolved waves.)
+
+    ``func`` is evaluated at each of the 336 points separately. If it contains an analysis
+    of an airplane or an airfoil, it is much faster to run that once with a vector of
+    values, and to use ``np.trapezoid``.
 
     Parameters
     ----------
