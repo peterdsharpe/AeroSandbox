@@ -74,6 +74,7 @@ ConcreteScalar = _PythonScalar | _NumPyScalar
 """A concrete scalar value: Python int/float or numpy scalar. No CasADi.
 
 Use for:
+
 - External tool inputs (XFoil, AVL, MSES)
 - File I/O
 - Matplotlib plotting
@@ -90,6 +91,7 @@ ConcreteArray = _onp.ndarray
 """A concrete NumPy array. No CasADi.
 
 Use for:
+
 - External tool inputs/outputs
 - Interpolation lookup tables (points, values in interpn)
 - File I/O
@@ -103,6 +105,7 @@ The NumPy-only equivalent of Vectorizable. Use for external tool parameters
 that accept either scalars or arrays but cannot accept CasADi types.
 
 Examples:
+
 - MSES: alpha, Re, mach parameters
 - Any external tool that broadcasts over multiple operating points
 """

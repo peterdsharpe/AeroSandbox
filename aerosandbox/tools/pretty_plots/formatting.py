@@ -37,9 +37,10 @@ def show_plot(
     One argument in particular, `show` (a boolean), controls whether the plot is displayed.
 
     Note on `None` vs `""` for string parameters (title, xlabel, ylabel, zlabel):
-        - `None` (default): The label is not touched; any existing label is preserved.
-        - `""` (empty string): The label is explicitly set to an empty string, clearing any
-          existing label.
+
+    - `None` (default): The label is not touched; any existing label is preserved.
+    - `""` (empty string): The label is explicitly set to an empty string, clearing any
+      existing label.
 
     Parameters
     ----------
@@ -133,7 +134,7 @@ def show_plot(
     --------
     For multi-subplot figures with different labels per axes, set labels on each axes manually
     and use `label_current_axes_only=True` or pass `xlabel=None, ylabel=None` to preserve
-    existing labels::
+    existing labels:
 
         fig, axes = plt.subplots(2, 1, sharex=True)
 

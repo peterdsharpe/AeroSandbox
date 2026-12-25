@@ -248,8 +248,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         index : int | slice
             The index that is being called; e.g.,:
 
-                >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
-                >>> first_dyn = dyn[0]
+            >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
+            >>> first_dyn = dyn[0]
 
         Returns
         -------

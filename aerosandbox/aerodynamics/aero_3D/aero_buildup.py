@@ -97,10 +97,10 @@ def _analyze_airfoils(
 
 class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     """
-    A workbook-style aerodynamics buildup.
+    A fast estimate of the viscous forces and moments on a whole airplane, built up from its parts.
 
-    This is a fast estimate of the viscous forces and moments on a whole airplane. It works at any angle of attack and
-    sideslip, takes arrays of operating points, and can be used inside an optimization.
+    It works at any angle of attack and sideslip, takes arrays of operating points, and can be used inside an
+    optimization.
 
     What it includes:
 

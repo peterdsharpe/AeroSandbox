@@ -9,8 +9,8 @@ class Timer(object):
 
     Use it like this:
 
-        with Timer("My timer"):  # You can optionally give it a name
-            # Do stuff
+    >>> with Timer("My timer"):  # You can optionally give it a name
+    >>>     pass  # Do stuff
 
     Results are printed to stdout. You can access the runtime (in seconds) directly by
     instantiating the object:

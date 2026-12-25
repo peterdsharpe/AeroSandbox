@@ -189,17 +189,17 @@ def airmass(
 
     Therefore:
 
-        * Outer space has a (relative) airmass of 0 (regardless of solar elevation angle).
+    * Outer space has a (relative) airmass of 0 (regardless of solar elevation angle).
 
-        * Sea level with the sun directly overhead has a (relative) airmass of 1.
+    * Sea level with the sun directly overhead has a (relative) airmass of 1.
 
-        * Sea level with the sun at the horizon has a (relative) airmass of ~31.7. (Not infinity,
-          since the Earth is spherical, so the ray eventually reaches outer space.) Some models
-          will say that this relative airmass at the horizon should be ~38; that is only true if
-          one uses the *apparent* solar elevation angle, rather than the *true* (geometric) one.
-          The discrepancy comes from the fact that light refracts (curves) as it passes through
-          the atmosphere's density gradient, with the difference between true and apparent
-          elevation angles reaching a maximum of 0.56 degrees at the horizon.
+    * Sea level with the sun at the horizon has a (relative) airmass of ~31.7. (Not infinity,
+      since the Earth is spherical, so the ray eventually reaches outer space.) Some models
+      will say that this relative airmass at the horizon should be ~38; that is only true if
+      one uses the *apparent* solar elevation angle, rather than the *true* (geometric) one.
+      The discrepancy comes from the fact that light refracts (curves) as it passes through
+      the atmosphere's density gradient, with the difference between true and apparent
+      elevation angles reaching a maximum of 0.56 degrees at the horizon.
 
     Solar elevation angle is the angle between the Sun's position and the horizon.
     (Solar elevation angle) = 90 deg - (solar zenith angle)
@@ -216,8 +216,8 @@ def airmass(
 
     Sources:
 
-        Young model: Young, A. T. 1994. Air mass and refraction. Applied Optics. 33:1108–1110.
-        doi: 10.1364/AO.33.001108. Reproduced at https://en.wikipedia.org/wiki/Air_mass_(astronomy)
+    Young model: Young, A. T. 1994. Air mass and refraction. Applied Optics. 33:1108–1110.
+    doi: 10.1364/AO.33.001108. Reproduced at https://en.wikipedia.org/wiki/Air_mass_(astronomy)
 
     Parameters
     ----------
@@ -312,11 +312,11 @@ def solar_flux(
 
     Source for atmospheric absorption:
 
-        * Planning and installing photovoltaic systems: a guide for installers, architects and
-          engineers, 2nd Ed. (2008), Table 1.1, Earthscan with the International Institute for
-          Environment and Development, Deutsche Gesellschaft für Sonnenenergie.
-          ISBN 1-84407-442-0., accessed via
-          https://en.wikipedia.org/wiki/Air_mass_(solar_energy)
+    * Planning and installing photovoltaic systems: a guide for installers, architects and
+      engineers, 2nd Ed. (2008), Table 1.1, Earthscan with the International Institute for
+      Environment and Development, Deutsche Gesellschaft für Sonnenenergie.
+      ISBN 1-84407-442-0., accessed via
+      https://en.wikipedia.org/wiki/Air_mass_(solar_energy)
 
     Parameters
     ----------

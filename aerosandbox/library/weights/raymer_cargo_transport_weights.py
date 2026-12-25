@@ -758,9 +758,9 @@ def mass_electrical(
 
         Typical values:
 
-            * Transport airplane: 40,000 - 60,000 W
+        * Transport airplane: 40,000 - 60,000 W
 
-            * Fighter/bomber airplane: 110,000 - 160,000 W
+        * Fighter/bomber airplane: 110,000 - 160,000 W
     electrical_routing_distance : float
         The electrical routing distance, generators to avionics to cockpit [meters].
     n_engines : int

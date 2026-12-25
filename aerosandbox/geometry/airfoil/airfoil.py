@@ -66,7 +66,15 @@ def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
 
 class Airfoil(Polygon):
     """
-    An airfoil. See constructor docstring for usage details.
+    An airfoil, given by its name (such as "naca2412" or "sd7037"), its coordinates, or a file.
+
+    To get its lift, drag and moment, use `get_aero_from_neuralfoil()`.
+
+    Examples
+    --------
+    >>> airfoil = asb.Airfoil("naca2412")
+    >>> aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6, mach=0)
+    >>> CL, CD, CM = aero["CL"], aero["CD"], aero["CM"]
     """
 
     def __init__(
@@ -92,15 +100,15 @@ class Airfoil(Polygon):
             these are used as-is. Points are expected to be provided in standard airfoil order,
             or in the opposite one, which is then turned around:
 
-                * Points should start on the upper surface at the trailing edge, continue forward
-                  over the upper surface, wrap around the nose, continue aft over the lower
-                  surface, and then end at the trailing edge on the lower surface.
+            * Points should start on the upper surface at the trailing edge, continue forward
+              over the upper surface, wrap around the nose, continue aft over the lower
+              surface, and then end at the trailing edge on the lower surface.
 
-                * The trailing edge need not be closed, but many analyses implicitly assume that
-                  this gap is small.
+            * The trailing edge need not be closed, but many analyses implicitly assume that
+              this gap is small.
 
-                * Take care to ensure that the point at the leading edge of the airfoil, usually
-                  (0, 0), is not duplicated.
+            * Take care to ensure that the point at the leading edge of the airfoil, usually
+              (0, 0), is not duplicated.
 
             If `coordinates` is provided as a string, it is assumed to be the filepath to a *.dat
             file containing the coordinates; we attempt to load coordinates from this.
@@ -109,13 +117,13 @@ class Airfoil(Polygon):
             attempt to auto-populate the coordinates based on the `name` parameter provided, in
             the following order of priority:
 
-                * If `name` is a 4-digit NACA airfoil (e.g., "naca2412"), coordinates will be
-                  created based on the analytical equation.
+            * If `name` is a 4-digit NACA airfoil (e.g., "naca2412"), coordinates will be
+              created based on the analytical equation.
 
-                * If `name` is the name of an airfoil in the UIUC airfoil database (e.g., "s1223",
-                  "e216", "dae11"), coordinates will be loaded from that. The name of the *.dat
-                  file is matched without regard to case, spaces, hyphens and underscores, so
-                  "SD7037" and "Clark Y" work too.
+            * If `name` is the name of an airfoil in the UIUC airfoil database (e.g., "s1223",
+              "e216", "dae11"), coordinates will be loaded from that. The name of the *.dat
+              file is matched without regard to case, spaces, hyphens and underscores, so
+              "SD7037" and "Clark Y" work too.
         """
         ### Handle the airfoil name
         self.name = name
@@ -338,9 +346,9 @@ class Airfoil(Polygon):
         In other words, when this function is run, the following functions will be added (or
         overwritten) on the instance:
 
-            * Airfoil.CL_function(alpha, Re, mach)
-            * Airfoil.CD_function(alpha, Re, mach)
-            * Airfoil.CM_function(alpha, Re, mach)
+        * Airfoil.CL_function(alpha, Re, mach)
+        * Airfoil.CD_function(alpha, Re, mach)
+        * Airfoil.CM_function(alpha, Re, mach)
 
         Where alpha is in degrees.
 
@@ -1345,9 +1353,9 @@ class Airfoil(Polygon):
 
         The new coordinates are such that:
 
-            - The leading edge (LE) is at (0, 0)
-            - The trailing edge (TE) is at (1, 0)
-            - The chord length is equal to 1
+        - The leading edge (LE) is at (0, 0)
+        - The trailing edge (TE) is at (1, 0)
+        - The chord length is equal to 1
 
         The trailing-edge (TE) point is defined as the midpoint of the line segment connecting
         the first and last coordinate points (the upper- and lower-surface TE points,

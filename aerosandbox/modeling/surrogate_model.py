@@ -7,7 +7,7 @@ class SurrogateModel(AeroSandboxObject):
     """
     An abstract class for a surrogate model, which is effectively a callable.
 
-    A SurrogateModel only has the __call__ method, and all subclasses must explicitly overwrite
+    A SurrogateModel only has the `__call__` method, and all subclasses must explicitly overwrite
     this. The only reason it is not a callable is that you want to be able to save it to disk
     (via pickling) while also having the capability to save associated data (for example,
     constants associated with a particular model, or underlying data).

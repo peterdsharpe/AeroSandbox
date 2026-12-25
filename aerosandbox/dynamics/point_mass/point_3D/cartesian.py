@@ -19,22 +19,25 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
     * with velocity parameterized in Cartesian coordinates
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        y_e: y-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        u_e: x-velocity, in Earth axes. [m/s]
-        v_e: y-velocity, in Earth axes. [m/s]
-        w_e: z-velocity, in Earth axes. [m/s]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `y_e`: y-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `u_e`: x-velocity, in Earth axes. [m/s]
+    * `v_e`: y-velocity, in Earth axes. [m/s]
+    * `w_e`: z-velocity, in Earth axes. [m/s]
 
     Indirect control variables:
-        alpha: Angle of attack. [degrees]
-        beta: Sideslip angle. [degrees]
-        bank: Bank angle. [radians]
+
+    * `alpha`: Angle of attack. [degrees]
+    * `beta`: Sideslip angle. [degrees]
+    * `bank`: Bank angle. [radians]
 
     Control variables:
-        Fx_e: Force along the Earth-x axis. [N]
-        Fy_e: Force along the Earth-y axis. [N]
-        Fz_e: Force along the Earth-z axis. [N]
+
+    * `Fx_e`: Force along the Earth-x axis. [N]
+    * `Fy_e`: Force along the Earth-y axis. [N]
+    * `Fz_e`: Force along the Earth-z axis. [N]
     """
 
     def __init__(

@@ -127,12 +127,12 @@ class AVL(ExplicitAnalysis):
             Note that AVL is not on your PATH by default. To tell if AVL is on your system PATH,
             open up a terminal and type "avl".
 
-                * If the AVL menu appears, it's on your PATH.
+            * If the AVL menu appears, it's on your PATH.
 
-                * If you get something like "'avl' is not recognized as an internal or external
-                  command..." or "Command 'avl' not found, did you mean...", then it is not on
-                  your PATH and you'll need to specify the location of your AVL executable as a
-                  string.
+            * If you get something like "'avl' is not recognized as an internal or external
+              command..." or "Command 'avl' not found, did you mean...", then it is not on
+              your PATH and you'll need to specify the location of your AVL executable as a
+              string.
 
             To add AVL to your path, modify your system's environment variables. (Google how to
             do this for your OS.)
@@ -254,8 +254,8 @@ class AVL(ExplicitAnalysis):
             These use the same axes as the other aerodynamics analyses, such as
             `VortexLatticeMethod`: "CL", "CD", "CY" and their derivatives are in wind axes, and
             "Cl", "Cm", "Cn" and their derivatives are in body axes. The derivatives are with
-            respect to alpha ("a") and beta ("b") [1/rad]; the body-axis rates p*b/2V, q*c/2V and
-            r*b/2V ("p", "q", "r"); and AVL's control variables ("d01", "d02", ...).
+            respect to alpha ("a") and beta ("b") [1/rad]; the body-axis rates `p*b/2V`, `q*c/2V`
+            and `r*b/2V` ("p", "q", "r"); and AVL's control variables ("d01", "d02", ...).
 
             "CLd01" is how much "CL" changes if you double the deflection of the control surfaces
             that have AVL's first control variable, and so on. The numbers follow the order of

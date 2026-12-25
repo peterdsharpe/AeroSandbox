@@ -51,7 +51,7 @@ def wide(array):
 
 class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
-    An explicit (linear) vortex-lattice-method aerodynamics analysis.
+    A vortex lattice method, which gives the lift distribution and the induced drag of wings.
 
     It gives the lift, induced drag and moments of all wings, with their influence on each other, such
     as the downwash of the wing on the tail. It also models control surfaces, rotation rates, ground

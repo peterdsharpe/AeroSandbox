@@ -8,9 +8,7 @@ import copy
 
 class Propulsor(AeroSandboxObject):
     """
-    Definition for a Propulsor, which could be a propeller, a rotor, or a jet engine.
-
-    Assumes a disk- or cylinder-shaped propulsor.
+    A propeller, a rotor or a jet engine, in the shape of a disk or a cylinder.
     """
 
     def __init__(

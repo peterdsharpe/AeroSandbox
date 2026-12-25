@@ -16,17 +16,20 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
     * with velocity parameterized in speed-gamma space.
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        speed: Speed; equivalent to u_w, the x-velocity in wind axes. [m/s]
-        gamma: Flight path angle. [rad]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `speed`: Speed; equivalent to u_w, the x-velocity in wind axes. [m/s]
+    * `gamma`: Flight path angle. [rad]
 
     Indirect control variables:
-        alpha: Angle of attack. [degrees]
+
+    * `alpha`: Angle of attack. [degrees]
 
     Control variables:
-        Fx_w: Force along the wind-x axis. [N]
-        Fz_w: Force along the wind-z axis. [N]
+
+    * `Fx_w`: Force along the wind-x axis. [N]
+    * `Fz_w`: Force along the wind-z axis. [N]
 
     At zero speed, the direction of motion is undefined, and the equations of motion divide by zero. So, give
     the speed an initial guess that is not zero. For trajectories that start or end at rest, use
