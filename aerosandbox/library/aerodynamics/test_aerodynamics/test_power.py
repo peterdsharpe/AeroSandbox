@@ -99,9 +99,10 @@ def test_mass_gas_engine():
     )
 
 
-def test_po210_specific_power_is_not_implemented():
-    with pytest.raises(NotImplementedError):
-        po210_specific_power()
+def test_po210_specific_power():
+    """Pure Polonium-210 gives 144 W/g, and half of this after its half-life."""
+    assert po210_specific_power() == pytest.approx(144e3, rel=0.01)
+    assert po210_specific_power(138.376) == pytest.approx(po210_specific_power() / 2)
 
 
 psfc_unit = u.lbm / u.hp / u.hour

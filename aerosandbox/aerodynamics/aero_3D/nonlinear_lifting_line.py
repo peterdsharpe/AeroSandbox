@@ -121,8 +121,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into. With the
-            default of 4, the lift of most wings is within 1% of that on a fine mesh, and the induced
+            The number of spanwise panels that each wing section is subdivided into. With 4,
+            the lift of most wings is within 1% of that on a fine mesh, and the induced
             drag within 3%. With 1 or 2, the induced drag of a swept wing can be far too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
