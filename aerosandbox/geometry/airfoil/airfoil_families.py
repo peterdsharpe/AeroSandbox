@@ -361,11 +361,19 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
     )
     cut = slope * spare / (curvature * spare + smallest / 0.02**2 + 1e-20)
     distance *= 1 - np.clip(cut, 0, 1)
+    LE = get_leading_edge(distance)
+
+    # The ends of a blunt trailing edge lie above each other. If one is behind the other instead, a piece is missing.
+    chord, end = TE - LE, points[0, :2] - TE
+    behind, above = np.abs(end @ chord), np.abs(end[0] * chord[1] - end[1] * chord[0])
+    if behind > np.maximum(0.01 * chord @ chord, 2 * above):
+        raise ValueError(
+            "The points of an airfoil must go around it, from trailing edge to trailing edge, but the first "
+            "and the last one are far apart along the chord."
+        )
 
     airfoil = airfoil.copy()
-    airfoil.coordinates = np.insert(
-        points[:, :2], i + (distance > 0), get_leading_edge(distance), axis=0
-    )
+    airfoil.coordinates = np.insert(points[:, :2], i + (distance > 0), LE, axis=0)
     return airfoil
 
 

@@ -129,6 +129,15 @@ def test_leading_edge_at_a_point(n_points_per_side):
         assert fit[key] == pytest.approx(value, abs=1e-6), key
 
 
+def test_outline_with_a_gap():
+    """Without the last 5% of the lower side, lift was 19% off, without a warning."""
+    airfoil = Airfoil("naca2412")
+    coordinates = airfoil.coordinates
+    is_missing = (coordinates[:, 0] > 0.95) & (np.arange(len(coordinates)) > 200)
+    with pytest.raises(ValueError, match="far apart along the chord"):
+        Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
+
+
 def test_get_kulfan_parameters_without_normalization():
     """
     The spline of `repanel()` can move the leading edge to an x of about -1e-5, whose square root is NaN. This gave the
