@@ -1,6 +1,10 @@
+import warnings
+
+import numpy as onp
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
 
 
 def test_dyn_indexing():
@@ -68,5 +72,36 @@ def test_new_state_with_a_typo():
         op_point.get_new_instance_with_state({"alhpa": 3})
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_state_as_a_vector():
+    """`unpack_state()` and `pack_state()` are inverse to each other. A vector of the wrong length is an error."""
+    dyn = asb.DynamicsPointMass2DSpeedGamma(x_e=1, z_e=2, speed=3, gamma=4)
+    assert dyn.unpack_state() == (1, 2, 3, 4)
+    assert dyn.pack_state([5, 6, 7, 8]) == dict(x_e=5, z_e=6, speed=7, gamma=8)
+    assert dyn.pack_state() == dyn.state
+    with pytest.raises(ValueError, match="differing number of elements"):
+        dyn.pack_state([1, 2, 3])
+
+
+def test_states_of_different_lengths_raise_an_error():
+    dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.zeros(3), u_e=np.zeros(4))
+    with pytest.raises(ValueError, match="different lengths"):
+        len(dyn)
+
+
+def test_repr():
+    dyn = asb.DynamicsPointMass2DCartesian(x_e=12.5)
+    dyn.add_force(Fz=-3.25)
+    text = repr(dyn)
+    for part in ["DynamicsPointMass2DCartesian", "x_e: 12.5", "Fz_e: -3.25"]:
+        assert part in text
+
+
+def test_array_conversion():
+    """NumPy 2 passes `copy` to `__array__()`, and warns if that does not accept it."""
+    dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.arange(10), u_e=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        array = onp.array(dyn)
+    assert array.shape == ()
+    assert array.item() is dyn
+    assert dyn.__array__(dtype="O", copy=True).item() is dyn

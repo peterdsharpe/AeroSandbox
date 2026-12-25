@@ -1,34 +1,25 @@
-import aerosandbox as asb
-import aerosandbox.numpy as np
 import pytest
 
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
 pv = pytest.importorskip("pyvista")
-pv.OFF_SCREEN = True  # Ensure no GUI window is needed (headless-safe)
 
-# Off-screen VTK rendering still requires a working GL context; on a headless
-# machine without one, VTK aborts the whole process (SIGABRT) rather than
-# raising, so no in-test guard can catch it. Start a virtual framebuffer if
-# available, and otherwise skip the module entirely.
-import os
-import shutil
+# These tests do not render anything. Still, without a display, VTK before 9.4 aborts the process.
+if pv.vtk_version_info < (9, 4):
+    pytest.skip("Needs VTK 9.4 to work without a display", allow_module_level=True)
 
-if os.name == "posix" and not os.environ.get("DISPLAY"):
-    if shutil.which("Xvfb"):
-        try:
-            pv.start_xvfb()
-        except Exception as e:
-            pytest.skip(
-                f"Could not start Xvfb for pyvista rendering tests: {e}",
-                allow_module_level=True,
-            )
-    else:
-        pytest.skip(
-            "No display and no Xvfb available; skipping pyvista rendering tests.",
-            allow_module_level=True,
-        )
+rod = pv.Line([0, 0, 0], [1, 0, 0])  # Along the x-axis of the body
 
 
-def make_dyn(n_points: int) -> asb.DynamicsPointMass3DCartesian:
+def get_rods(plotter):
+    """Get where the rods start, and their vectors from start to end, in Earth axes."""
+    points = np.array([mesh.points for mesh in plotter.meshes if mesh.n_points == 2])
+    return points[:, 0], points[:, 1] - points[:, 0]
+
+
+def make_flight(n_points):
+    """A climb to the north-east, with speeds as arrays."""
     return asb.DynamicsPointMass3DCartesian(
         mass_props=asb.MassProperties(mass=1),
         x_e=np.linspace(0, 100, n_points),
@@ -40,40 +31,113 @@ def make_dyn(n_points: int) -> asb.DynamicsPointMass3DCartesian:
     )
 
 
-def test_draw_autoscales_vehicle_on_multipoint_trajectory():
-    """
-    On NumPy >= 2.0, `float()` on the 1-element array returned by `np.diff()`
-    raised a TypeError when auto-computing `scale_vehicle_model`.
-    """
-    dyn = make_dyn(10)
-    plotter = dyn.draw(show=False)
-    assert plotter is not None
+nothing_else = {
+    f"draw_{name}": False
+    for name in [
+        "axes", "global_axes", "global_grid", "trajectory_line", "altitude_drape",
+        "ground_plane", "wingtip_ribbon",
+    ]
+}  # fmt: skip
 
 
-def test_draw_with_str_filepath_vehicle_model():
-    """
-    Passing `vehicle_model` as a str filepath used to discard the `pv.read()`
-    result, then crash with AttributeError ('str' object has no attribute
-    'bounds').
-    """
-    stl_path = str(
-        asb._asb_root / "dynamics" / "visualization" / "default_assets" / "talon.stl"
+def test_vehicles():
+    """The vehicles are where the trajectory says, with their center of gravity there, to scale, and point forward."""
+    time = np.linspace(0, 1, 9)
+    dyn = asb.DynamicsRigidBody3DBodyEuler(
+        mass_props=asb.MassProperties(mass=1, x_cg=-0.25),  # In geometry axes
+        x_e=3 * time,
+        y_e=4 * time,
+        z_e=-10,
+        u_b=5,
+        theta=0.4 * time,
+        psi=np.arctan2(4, 3),
     )
-    dyn = make_dyn(10)
-    plotter = dyn.draw(vehicle_model=stl_path, show=False)
-    assert plotter is not None
+    plotter = dyn.draw(rod, n_vehicles_to_draw=3, show=False, **nothing_else)
+    assert len(plotter.meshes) == 3
+    start, direction = get_rods(plotter)
+
+    # By default, all vehicles together are half as long as the trajectory, which is 5 m long
+    length = 5 / 2 / 3
+    assert np.linalg.norm(direction, axis=1) == pytest.approx(length)
+    assert "0.83x scale" in plotter.title
+    theta = np.array([0, 0.2, 0.4])
+    expected = np.stack([0.6 * np.cos(theta), 0.8 * np.cos(theta), -np.sin(theta)], 1)
+    assert direction == pytest.approx(length * expected, abs=1e-6)
+    center = np.array([[0, 0, -10], [1.5, 2, -10], [3, 4, -10]])
+    assert start + 0.25 * direction == pytest.approx(center, abs=1e-6)
+    assert plotter.camera.up == (0, 0, -1)
+
+    plotter = dyn.draw(rod, scale_vehicle_model=2, show=False, **nothing_else)
+    start, direction = get_rods(plotter)
+    assert len(start) == 10
+    assert np.linalg.norm(direction, axis=1) == pytest.approx(2)
 
 
-@pytest.mark.parametrize("n_points", [1, 2, 3, 4])
-def test_draw_short_trajectories(n_points):
+def test_airplane_as_vehicle():
+    """The nose of the airplane points forward, its right wing to the right, and its fin up."""
+
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le, chord=1, airfoil=asb.Airfoil("naca0010"))
+                    for xyz_le in ([0, 0, 0], tip)
+                ]
+            )
+            for tip in ([0, 5, 0], [4, 0, 2])
+        ]
+    )
+    dyn = asb.DynamicsPointMass1DHorizontal(asb.MassProperties(mass=1), u_e=1)
+    plotter = dyn.draw(airplane, n_vehicles_to_draw=1, show=False, **nothing_else)
+    (vehicle,) = plotter.meshes
+    assert np.array(vehicle.bounds) == pytest.approx(
+        [-5, 0, -0.05, 5, -2, 0.05], abs=0.01
+    )
+
+
+def test_trajectory():
+    """The line follows the trajectory, the ribbon has the span of the vehicle, and the drape reaches the ground."""
+    dyn = make_flight(6)
+    options = nothing_else | dict(
+        vehicle_model=pv.Box((-1, 1, -3, 2, 0, 1)), scale_vehicle_model=2, show=False
+    )
+    vehicles = len(dyn.draw(**options).meshes)
+
+    def draw(name):
+        return dyn.draw(**options | {f"draw_{name}": True}).meshes[vehicles:]
+
+    (line,) = draw("trajectory_line")
+    assert line.points[[0, -1]] == pytest.approx(np.array([[0, 0, 0], [100, 10, -50]]))
+    (drape,) = draw("altitude_drape")
+    assert np.array(drape.bounds) == pytest.approx([0, 100, 0, 10, -50, 0])
+    (ground,) = draw("ground_plane")
+    assert np.array(ground.bounds) == pytest.approx([0, 100, 0, 10, 0, 0])
+    left, right, ribbon = draw("wingtip_ribbon")
+    to_the_right = np.array([-1, 10, 0]) / 101**0.5
+    assert left.points[0] == pytest.approx(-6 * to_the_right)
+    assert right.points[0] == pytest.approx(4 * to_the_right)
+    assert ribbon.n_cells == 5
+
+
+@pytest.mark.parametrize("n_points", [1, 2, 4])
+def test_short_trajectories(n_points):
     """
-    Trajectories with 1-3 time points used to crash in draw(): the spline
-    degree k was set equal to the number of points, but scipy's
-    InterpolatedUnivariateSpline requires (number of points) > k.
+    With all defaults. Trajectories with 1 to 3 points used to crash, since the degree of the spline was too high, and
+    longer ones with NumPy 2, when finding the scale.
     """
-    dyn = make_dyn(n_points)
+    dyn = make_flight(n_points)
     plotter = dyn.draw(show=False)
-    assert plotter is not None
+    # 10 vehicles with 3 axes each, and for more than 1 point also a line, a drape, the ground, and 3 for the ribbon
+    assert len(plotter.meshes) == (40 if n_points == 1 else 46)
+
+
+@pytest.mark.xfail(strict=True, raises=ValueError)
+def test_wingtip_ribbon_in_a_level_turn():
+    """Fails now: in a level turn without bank, the z-component of the span is one number, but the others are arrays."""
+    dyn = asb.DynamicsPointMass3DSpeedGammaTrack(
+        asb.MassProperties(mass=1), x_e=np.arange(6), speed=10, track=np.arange(6) / 5
+    )
+    dyn.draw(rod, show=False)
 
 
 @pytest.mark.parametrize("bank", [0, np.radians(60)])
@@ -87,19 +151,23 @@ def test_draw_shows_the_angle_of_attack(bank):
         alpha=alpha,
         bank=bank,
     )
-    rod = pv.Line([0, 0, 0], [1, 0, 0])  # Along the x-axis of the body
-    plotter = dyn.draw(vehicle_model=rod, draw_axes=False, show=False)
-    mesh = next(m for m in plotter.meshes if m.n_points == 2)
-    direction = mesh.points[1] - mesh.points[0]
+    plotter = dyn.draw(vehicle_model=rod, show=False, **nothing_else)
+    direction = get_rods(plotter)[1][0]
     expected = -np.sind(3) * np.cosd(alpha) + np.cosd(3) * np.sind(alpha) * np.cos(bank)
     assert -direction[2] == pytest.approx(expected, abs=1e-6)  # z points down
 
 
-def test_draw_with_invalid_str_vehicle_model_raises_valueerror():
-    dyn = make_dyn(10)
-    with pytest.raises(ValueError):
+def test_vehicle_model_from_a_file(tmp_path):
+    """A path used to crash, since the mesh was read but not used."""
+    dyn = make_flight(3)
+    path = tmp_path / "rod.vtp"
+    rod.save(path)
+    plotter = dyn.draw(str(path), show=False, **nothing_else)
+    assert len(get_rods(plotter)[0]) == 10
+
+    with pytest.raises(ValueError, match="vehicle_model"):
         dyn.draw(vehicle_model="not_a_real_file.stl", show=False)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+    with pytest.raises(TypeError, match="vehicle_model"):
+        dyn.draw(vehicle_model=3, show=False)
+    with pytest.raises(NotImplementedError, match="pyvista"):
+        dyn.draw(backend="plotly")
