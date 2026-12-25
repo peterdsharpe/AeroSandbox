@@ -99,7 +99,7 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
     r_2 = ((xp_field - xp_panel_end) ** 2 + yp_field**2) ** 0.5
 
     ### Regularize
-    is_on_endpoint = (r_1 == 0) | (r_2 == 0)
+    is_on_endpoint = np.logical_or(r_1 == 0, r_2 == 0)
     r_1 = np.where(
         r_1 == 0,
         1,
@@ -332,13 +332,41 @@ def calculate_induced_velocity_line_singularities(
     tuple[Vectorizable, Vectorizable]
         The 2D velocity components (u, v) in the global coordinate system (x, y).
     """
+    u_field = 0.0
+    v_field = 0.0
+
+    if np.is_casadi_type([gamma, sigma]) and not np.is_casadi_type(
+        [x_field, y_field, x_panels, y_panels]
+    ):
+        ### Only the strengths are variables, and the velocities are linear in them. So, compute the coefficients of all
+        # panels with NumPy, and leave only a matrix product to the optimizer.
+        x_nodes, y_nodes = np.asarray(x_panels), np.asarray(y_panels)
+        gamma, sigma = np.array(gamma), np.array(sigma)
+
+        for name, strength in {
+            "gamma_start": gamma[:-1],
+            "gamma_end": gamma[1:],
+            "sigma_start": sigma[:-1],
+            "sigma_end": sigma[1:],
+        }.items():
+            u, v = _calculate_induced_velocity_line_singularity(
+                x_field=np.reshape(x_field, (-1, 1)),
+                y_field=np.reshape(y_field, (-1, 1)),
+                x_panel_start=x_nodes[:-1],
+                y_panel_start=y_nodes[:-1],
+                x_panel_end=x_nodes[1:],
+                y_panel_end=y_nodes[1:],
+                **{name: 1},
+            )  # Matrices, with a row for each field point and a column for each panel
+            u_field += np.dot(u, strength)
+            v_field += np.dot(v, strength)
+
+        return u_field, v_field
+
     try:
         N = len(x_panels)
     except TypeError:
         N = x_panels.shape[0]
-
-    u_field = 0.0
-    v_field = 0.0
 
     for i in range(N - 1):
         u, v = _calculate_induced_velocity_line_singularity(

@@ -81,6 +81,8 @@ class AirfoilInviscid(ImplicitAnalysis):
     @staticmethod
     def _has_sharp_trailing_edge(airfoil: Airfoil) -> bool:
         """Whether the trailing-edge gap is negligible. (The threshold is that of XFoil.)"""
+        if np.is_casadi_type(airfoil.coordinates):
+            return False  # The shape is variable, so this is not known
         # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
         return Airfoil.TE_thickness(airfoil) < 1e-4 * AirfoilInviscid._get_chord(
             airfoil

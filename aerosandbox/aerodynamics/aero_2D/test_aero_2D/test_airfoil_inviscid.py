@@ -145,6 +145,27 @@ def test_kulfan_airfoil():
     )
 
 
+def test_the_shape_and_the_position_can_be_variables():
+    """An error about the operator `|`, and later one about truth values, used to prevent this."""
+    airfoil = asb.Airfoil("naca4412").repanel(6)
+
+    def analyze(camber_scale, x_flap, **kwargs):
+        x, y = airfoil.x(), airfoil.y()
+        main = asb.Airfoil("Main", np.stack([x, y * camber_scale], axis=1))
+        flap = asb.Airfoil("Flap", np.stack([x_flap + 0.3 * x, 0.3 * y - 0.05], axis=1))
+        op_point = asb.OperatingPoint(velocity=20, alpha=5)
+        return asb.AirfoilInviscid([main, flap], op_point, **kwargs)
+
+    opti = asb.Opti()
+    camber_scale, x_flap = opti.variable(init_guess=1), opti.variable(init_guess=1.1)
+    analysis = analyze(camber_scale, x_flap, opti=opti)
+    opti.subject_to([analysis.Cl == 1.6, x_flap == 1.05])
+    sol = opti.solve(verbose=False)
+
+    assert sol(analysis.Cl) == pytest.approx(1.6)
+    assert analyze(sol(camber_scale), 1.05).Cl == pytest.approx(1.6, rel=1e-6)
+
+
 if __name__ == "__main__":
     # pass
     pytest.main()
