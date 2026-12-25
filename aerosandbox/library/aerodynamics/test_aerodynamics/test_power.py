@@ -59,26 +59,28 @@ def test_turboshaft_regressions():
 
 
 @pytest.mark.parametrize(
-    "dataset, data",
+    "dataset, tolerance, data",
     [
-        ("Healthy Men", {0.102: 732, 1.14: 352, 7.74: 294, 73.7: 176, 604: 70.9}),
+        ("Healthy Men", 0.09, {0.102: 732, 1.14: 352, 7.74: 294, 73.7: 176, 604: 70.9}),
         (
             "First-Class Athletes",
+            0.09,
             {0.101: 1011, 1.36: 483, 15.9: 375, 208: 312, 1106: 237},
         ),
         (
             "World-Class Athletes",
+            0.04,
             {0.113: 1653, 0.964: 896, 16.8: 527, 443: 403, 3477: 316},
         ),
     ],
 )
-def test_power_human(dataset, data):
+def test_power_human(dataset, tolerance, data):
     """
     Minutes and watts, read from Wilson, "Bicycling Science", 2004, Fig. 2.4 (`studies/HumanPower`),
     up to the longest duration there.
     """
     for minutes, power in data.items():
-        assert power_human(minutes * 60, dataset) == pytest.approx(power, rel=0.1)
+        assert power_human(minutes * 60, dataset) == pytest.approx(power, rel=tolerance)
 
 
 def test_power_human_bad_dataset_raises():

@@ -18,16 +18,21 @@ from aerosandbox.library.propulsion_electric import (
 )
 
 
-def test_mass_motor_electric_known_methods():
-    assert mass_motor_electric(1000, method="burton") == pytest.approx(
-        0.24224806201550386
-    )
-    assert mass_motor_electric(1000, method="hobbyking") == pytest.approx(
-        0.2025349606824973
-    )
+def test_mass_motor_electric_fits():
+    """
+    Burton (4128 W/kg), and Gates et al. (2.464 kg for each A/(rpm/V), plus 0.368 kg), by hand, for 1
+    kW; the fit to Hobbyking's motors, against version 4.3. The defaults of Gates' method are 1000
+    rpm/V and 20 V.
+    """
+    assert mass_motor_electric(1000, method="burton") == pytest.approx(1000 / 4128)
+    assert mass_motor_electric(1000) == pytest.approx(0.20253496, rel=1e-6)
+    assert mass_motor_electric(1000, method="hobbyking") == mass_motor_electric(1000)
     assert mass_motor_electric(
-        1000, kv_rpm_volt=1000, voltage=20, method="astroflight"
-    ) == pytest.approx(0.49119999999999997)
+        1000, kv_rpm_volt=200, voltage=40, method="astroflight"
+    ) == pytest.approx(2.464 * 25 / 200 + 0.368)
+    assert mass_motor_electric(1000, method="astroflight") == pytest.approx(
+        2.464 * 50 / 1000 + 0.368
+    )
 
 
 def test_mass_motor_electric_bad_method_raises():
@@ -39,36 +44,64 @@ def test_mass_motor_electric_bad_method_raises():
         mass_motor_electric(1000, method="hobby_king")  # [sic]: typo'd method
 
 
-def test_electric_propeller_propulsion_analysis_documented_keys():
+def test_electric_propeller_propulsion_analysis_by_hand():
     """
-    The function returns locals(); check that the keys called out in the
-    docstring are actually present.
+    From thrust to battery: momentum theory with 90% of its efficiency, a propeller tip at half the
+    speed of sound, the motor (as in `test_motor_electric_performance`), an ESC with 98%, wires with
+    I^2 R, and a battery with 98.5%.
     """
+    thrust, V, diameter, battery_voltage = 1000, 50, 2.0, 400
+    atmosphere = asb.Atmosphere(altitude=2000)
     result = electric_propeller_propulsion_analysis(
-        total_thrust=1000,
+        total_thrust=thrust,
         n_engines=2,
-        propeller_diameter=2.0,
-        op_point=asb.OperatingPoint(velocity=50),
+        propeller_diameter=diameter,
+        op_point=asb.OperatingPoint(atmosphere, velocity=V),
         motor_kv=100,
         motor_no_load_current=1,
         motor_resistance=0.05,
-        wire_resistance=0.01,
-        battery_voltage=400,
+        wire_resistance=0.4,
+        battery_voltage=battery_voltage,
+        gearbox_ratio=3,
+        gearbox_efficiency=0.97,
     )
-    for key in [
-        "air_power",
-        "shaft_power",
-        "motor_electrical_power",
-        "esc_electrical_power",
-        "battery_power",
-        "battery_current",
-        "propeller_efficiency",
-        "motor_efficiency",
-        "wire_efficiency",
-        "overall_efficiency",
-    ]:
-        assert key in result
-        assert result[key] > 0
+    ### Propellers
+    area = 2 * np.pi / 4 * diameter**2
+    V_wake = (V**2 + 2 * thrust / (atmosphere.density() * area)) ** 0.5
+    shaft_power = thrust * (V + V_wake) / 2 / 0.90
+    rpm = 0.5 * atmosphere.speed_of_sound() / (np.pi * diameter) * 60
+
+    ### Motors, of which each drives a propeller
+    omega = 3 * rpm * np.pi / 30
+    kv = 100 * np.pi / 30
+    torque = shaft_power / 2 / 0.97 / omega
+    current = torque * kv + 1
+    motor_power = 2 * current * (omega / kv + current * 0.05)
+
+    ### Wires and battery
+    esc_power = motor_power / 0.98
+    wire_loss = (esc_power / battery_voltage) ** 2 * 0.4
+    battery_power = (esc_power + wire_loss) / 0.985
+    expected = {
+        "air_power": thrust * V,
+        "propeller_wake_velocity": V_wake,
+        "propeller_wake_dynamic_pressure": atmosphere.density() * V_wake**2 / 2,
+        "shaft_power": shaft_power,
+        "propeller_rpm": rpm,
+        "propeller_advance_ratio": V / (0.5 * atmosphere.speed_of_sound()),
+        "motor_rpm": 3 * rpm,
+        "motor_torque_per_motor": torque,
+        "motor_electrical_power": motor_power,
+        "esc_electrical_power": esc_power,
+        "wire_power_loss": wire_loss,
+        "battery_power": battery_power,
+        "battery_current": battery_power / battery_voltage,
+        "propeller_efficiency": thrust * V / shaft_power,
+        "motor_efficiency": shaft_power / motor_power,
+        "wire_efficiency": 1 - wire_loss / (esc_power + wire_loss),
+        "overall_efficiency": thrust * V / battery_power,
+    }
+    assert {key: result[key] for key in expected} == pytest.approx(expected)
 
 
 motor_and_battery = {
@@ -78,6 +111,19 @@ motor_and_battery = {
     "no_load_current": 0.5,
     "battery_resistance": 0.05,
 }
+
+
+class SimpleAirfoil(asb.Airfoil):
+    """
+    An airfoil with a polar in closed form, which is much faster than NeuralFoil. For tests of how
+    motor, propeller, and battery match, for which any polar will do.
+    """
+
+    def get_aero_from_neuralfoil(self, alpha, **kwargs):
+        return {
+            "CL": 2 * np.sind(2 * (alpha + 4)),
+            "CD": 0.02 + 2 * np.sind(alpha) ** 2,
+        }
 
 
 def test_motor_propeller_battery_against_motor_test():
@@ -108,7 +154,7 @@ def test_motor_propeller_battery_consistency():
     """
     inputs = {
         "propeller": asb.Propeller.from_diameter_and_pitch(
-            9 * u.inch, 6 * u.inch, airfoil=asb.KulfanAirfoil("naca4412")
+            9 * u.inch, 6 * u.inch, airfoil=SimpleAirfoil("naca4412")
         ),
         "op_point": asb.OperatingPoint(velocity=np.array([0, 15])),
         **motor_and_battery,
@@ -143,7 +189,7 @@ def test_motor_propeller_battery_in_opti():
     pitch = opti.variable(init_guess=6 * u.inch, lower_bound=2 * u.inch)
     throttle = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=1)
     propeller = asb.Propeller.from_diameter_and_pitch(
-        diameter, pitch, airfoil=asb.KulfanAirfoil("naca4412")
+        diameter, pitch, airfoil=SimpleAirfoil("naca4412")
     )
     performance = motor_propeller_battery_performance(
         propeller, op_point, throttle=throttle, opti=opti, **motor_and_battery
@@ -155,24 +201,27 @@ def test_motor_propeller_battery_in_opti():
     def analyze(diameter, pitch):
         return motor_propeller_battery_performance(
             asb.Propeller.from_diameter_and_pitch(
-                diameter, pitch, airfoil=asb.KulfanAirfoil("naca4412")
+                diameter, pitch, airfoil=SimpleAirfoil("naca4412")
             ),
             op_point,
             thrust=2,
             **motor_and_battery,
         )
 
-    # The station next to the hub has two solutions here, with different stall, so the results differ by 0.1%
     check = analyze(sol(diameter), sol(pitch))
-    assert check["throttle"] == pytest.approx(sol(throttle), rel=2e-3)
+    assert check["throttle"] == pytest.approx(sol(throttle), rel=1e-5)
     assert check["battery power"] == pytest.approx(
-        sol(performance["battery power"]), rel=2e-3
+        sol(performance["battery power"]), rel=1e-5
     )
+    # Propellers of a slightly different size, at the same thrust, take more power.
+    for a, b in [(1, 0.95), (1, 1.05), (0.95, 1), (1.05, 1)]:
+        neighbor = analyze(a * sol(diameter), b * sol(pitch))
+        assert neighbor["battery power"] > check["battery power"]
 
 
 def test_motor_propeller_battery_bad_inputs():
     propeller = asb.Propeller.from_diameter_and_pitch(
-        9 * u.inch, 6 * u.inch, airfoil=asb.KulfanAirfoil("naca4412")
+        9 * u.inch, 6 * u.inch, airfoil=SimpleAirfoil("naca4412")
     )
     op_point = asb.OperatingPoint(velocity=0)
 
@@ -321,9 +370,19 @@ def test_motor_electric_performance():
     assert result["waste heat"] == pytest.approx(200 * (1 - 0.8775))
 
     # Any two inputs give the same operating point.
-    for inputs in [("voltage", "rpm"), ("voltage", "torque"), ("rpm", "torque")]:
+    for inputs in [
+        ("voltage", "rpm"),
+        ("voltage", "torque"),
+        ("rpm", "torque"),
+        ("rpm", "current"),
+    ]:
         same = motor_electric_performance(**{k: result[k] for k in inputs}, **kwargs)
         assert same == pytest.approx(result)
+
+    with pytest.raises(ValueError, match="exactly two"):
+        motor_electric_performance(voltage=10)
+    with pytest.raises(ValueError, match="current and torque"):
+        motor_electric_performance(current=20, torque=0.2)
 
 
 def test_motor_resistance_from_no_load_current():
@@ -358,21 +417,45 @@ def test_mass_battery_pack():
 
 def test_mass_wires():
     """
-    10 m of bare copper with a drop of 1 V at 100 A: area = rho L I / V = 16.78 mm^2 (AWG 5),
-    and so 1.503 kg. Insulation adds to that.
+    The mass of a bare wire is (density * resistivity) * length^2 * current / voltage drop. This
+    product decides which metal is best; it is, in g mOhm/m^2, from Wikipedia, "Electrical
+    resistivity and conductivity", section "Resistivity-density product".
     """
-    kwargs = {
-        "wire_length": 10,
-        "max_current": 100,
-        "allowable_voltage_drop": 1,
-        "material": "copper",
-    }
-    bare = mass_wires(**kwargs, insulated=False)
-    assert bare == pytest.approx(10 * 16.78e-6 * 8960)
+    kwargs = {"wire_length": 10, "max_current": 100, "allowable_voltage_drop": 1}
+    for material, product in {
+        "sodium": 46,
+        "lithium": 49,
+        "calcium": 52,
+        "potassium": 64,
+        "beryllium": 66,
+        "aluminum": 72,
+        "magnesium": 76.3,
+        "copper": 150,
+        "silver": 166,
+        "gold": 427,
+        "iron": 757,
+    }.items():
+        mass = mass_wires(**kwargs, material=material, insulated=False)
+        assert mass == pytest.approx(product * 1e-6 * 10**2 * 100, rel=0.01), material
+    with pytest.raises(ValueError, match="material"):
+        mass_wires(**kwargs, material="wood")
 
-    # A layer of silicone rubber of 0.2 mm around a conductor with a diameter of 4.62 mm
+    # Copper: 16.78 mm^2 (AWG 5), and so 1.503 kg. A layer of silicone rubber of 0.2 mm around this
+    # conductor of 4.62 mm in diameter adds to that.
+    bare = mass_wires(**kwargs, material="copper", insulated=False)
+    assert bare == pytest.approx(10 * 16.78e-6 * 8960)
     insulation = np.pi * 4.82e-3 * 0.2e-3 * 10 * 1700
-    assert mass_wires(**kwargs) == pytest.approx(bare + insulation, rel=0.02)
+    insulated = mass_wires(**kwargs, material="copper", return_dict=True)
+    assert insulated["mass_total"] == pytest.approx(bare + insulation, rel=0.02)
+
+    # At 6 kV, it has to be 2 mm thick, for a safety factor of 4 on the dielectric strength.
+    insulated = mass_wires(
+        **kwargs, material="copper", max_voltage=6000, return_dict=True
+    )
+    assert insulated["insulator_thickness"] == pytest.approx(2e-3, rel=1e-3)
+    assert insulated["mass_insulator"] == pytest.approx(
+        np.pi * 6.62e-3 * 2e-3 * 10 * 1700, rel=2e-3
+    )
 
 
 if __name__ == "__main__":
