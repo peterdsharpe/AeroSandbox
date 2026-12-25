@@ -234,7 +234,7 @@ A solve evaluates the model and its first and second derivatives in each iterati
 
 ## Good to know
 
-- `opti.solve(max_runtime=60)` stops after 60 seconds (before AeroSandbox 4.4, [only processor time counts](solver-output-and-settings.qmd#sec-solvers-options)), and `max_iter=100` after 100 iterations.
+- `opti.solve(max_runtime=60)` stops after 60 seconds (before AeroSandbox 4.4, [only processor time counts](solver-output-and-settings.qmd#sec-solvers-options)), and `max_iter=100` after 100 iterations. Both then raise an error, and you have no solution. If you want the last iteration instead, add `behavior_on_failure="return_last"`.
 - IPOPT copes well with many variables. A thousand of them in vectors are no reason to simplify your problem.
 
 ## Related pages

@@ -53,7 +53,7 @@ exact = np.sqrt(weight / (0.5 * 1.225 * wing_area) / best_CL)
 
 The formula itself gives `{python} f"{exact:.2f}"` m/s. So nine points are enough here, although none of them is at the best airspeed.
 
-The bounds are important. Outside of the table, the model returns NaN ("not a number"), because nobody knows what happens there, and [NaN stops a solve](invalid-numbers.qmd).
+The bounds are important. Outside of the table, the model returns NaN ("not a number"), because nobody knows what happens there, and [NaN stops a solve](invalid-numbers.qmd). If the best value can be at the edge of the table, keep the bounds slightly inside, such as 6.01 and 29.99 here: the solver may pass a bound by a tiny amount, and then you get warnings about NaN.
 
 ## Why not straight lines?
 
@@ -169,7 +169,6 @@ for i in [0, 46, 92]:
 
 ```{python}
 #| label: fig-calm
-#| classes: keep-colors
 #| fig-cap: "Wind speed that is exceeded 1% of the time in summer. The line is the solution of one optimization with 93 variables."
 #| code-fold: true
 #| code-summary: "Show plotting code"

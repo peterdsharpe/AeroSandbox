@@ -73,14 +73,33 @@ The lift differs by less than 10%, but the vortex lattice reports much less drag
 
 All methods compute the *downwash*: the air behind a wing flows downward, which changes the lift of the tail.
 
-| Method | How it works | Where it is valid | Time |
-|:-------|:------------------|:----------------|:-------------|
-| `asb.AeroBuildup` | Airfoil data for each section, corrected for the finite span and the downwash. With fuselages. | Any angle of attack and sideslip, subsonic to supersonic. Less accurate at [transonic speeds](../guides/transonic-airfoils.qmd), near Mach 1. | Fast. Takes arrays of flight conditions. |
-| `asb.VortexLatticeMethod` | Computes the flow around thin surfaces, without friction. | Attached flow at small angles, below about Mach 0.7. | Fast. Takes arrays. In an optimization, use [few panels](../guides/vortex-lattice-and-lifting-lines.qmd). |
-| `asb.LiftingLine` | A row of vortices along the span, with airfoil data for each strip. With fuselages. | Up to the first stall, with less than about 60° of sweep. | Fast, but one flight condition at a time. |
-| `asb.NonlinearLiftingLine` | The same for wings only, as an optimization problem. | As `asb.LiftingLine`. | Slow: seconds for each condition. |
+```{python}
+#| include: false
+import time
 
-You can use all four inside an [optimization](../guides/optimization-basics.qmd). AVL and XFoil are separate programs, which you can run from Python, but not inside an optimization.
+
+def duration(method, alpha=4, **settings):
+    """Time of one run for the wing above, the shortest of three, as text."""
+    times = []
+    for _ in range(3):
+        start = time.perf_counter()
+        method(airplane, asb.OperatingPoint(velocity=50, alpha=alpha), **settings).run()
+        times.append(time.perf_counter() - start)
+    seconds = float(f"{min(times):.1g}")  # One digit: machines differ by more
+    return f"{seconds:g} s" if seconds >= 1 else f"{1000 * seconds:.0f} ms"
+
+
+many = np.linspace(0, 10, 100)  # flight conditions
+```
+
+| Method | How it works | Where it is valid | Time for this wing |
+|:-------|:------------------|:----------------|:-------------|
+| `asb.AeroBuildup` | Airfoil data for each section, corrected for the finite span and the downwash. With fuselages. | Any angle of attack and sideslip, subsonic to supersonic. Less accurate at [transonic speeds](../guides/transonic-airfoils.qmd), near Mach 1. | about `{python} duration(asb.AeroBuildup)` for one flight condition, `{python} duration(asb.AeroBuildup, many)` for 100 in one call |
+| `asb.VortexLatticeMethod` | Computes the flow around thin surfaces, without friction. | Attached flow at small angles, below about Mach 0.7. | about `{python} duration(asb.VortexLatticeMethod)` for one, `{python} duration(asb.VortexLatticeMethod, many)` for 100 in one call; in an optimization, use [few panels](../guides/vortex-lattice-and-lifting-lines.qmd) |
+| `asb.LiftingLine` | A row of vortices along the span, with airfoil data for each strip. With fuselages. | Up to the first stall, with less than about 60° of sweep. | about `{python} duration(asb.LiftingLine)` for each flight condition |
+| `asb.NonlinearLiftingLine` | The same for wings only, as an optimization problem. | As `asb.LiftingLine`. | about `{python} duration(asb.NonlinearLiftingLine)` for each flight condition |
+
+The times were measured when this page was built, on one of GitHub's machines. You can use all four inside an [optimization](../guides/optimization-basics.qmd). AVL and XFoil are separate programs, which you can run from Python, but not inside an optimization.
 
 ## The differences in numbers
 
