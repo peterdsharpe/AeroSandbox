@@ -580,7 +580,7 @@ def test_induced_drag_of_a_biplane(gap, avl):
             marks=pytest.mark.xfail(
                 strict=True,
                 reason="The vortex that bridges the gap of the outer wing at its root runs through the inner wing, "
-                "a few centimeters from its quarter-chord line: CL is -0.18.",
+                "a few centimeters from its quarter-chord line: CL is -0.28 instead of 0.36.",
             ),
         ),
     ],
