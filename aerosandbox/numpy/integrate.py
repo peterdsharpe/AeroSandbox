@@ -2,8 +2,8 @@
 
 This module provides quadrature and ODE-integration functions that work with
 both NumPy inputs (via scipy.integrate) and CasADi symbolic expressions (via
-CasADi's CVODES integrator). Attributes not defined here fall back to
-scipy.integrate.
+Gauss-Legendre quadrature, and CasADi's CVODES integrator for ODEs). Attributes
+not defined here fall back to scipy.integrate.
 """
 
 import aerosandbox.numpy as np
@@ -40,26 +40,33 @@ def __getattr__(name: str):
 
 def quad(
     func: Callable | _cas.MX,
-    a: float,
-    b: float,
+    a: float | _cas.MX,
+    b: float | _cas.MX,
     full_output: bool = False,
     variable_of_integration: _cas.MX | None = None,
     **kwargs,
 ) -> tuple[float, float] | tuple[float, float, dict]:
     """Compute a definite integral, analogous to scipy.integrate.quad.
 
-    If ``func`` is a CasADi expression, it is integrated using CasADi's CVODES
-    integrator (allowing symbolic differentiation through the result); otherwise,
-    the call is passed through to scipy.integrate.quad.
+    If ``func`` is a CasADi expression, it is integrated with a fixed Gauss-Legendre
+    rule: 10 equal intervals with 21 points each. So the result has exact
+    derivatives, which an optimization needs. Otherwise, the call is passed through
+    to scipy.integrate.quad.
+
+    This rule is accurate to about 6 digits or better if ``func`` is smooth, and its
+    peaks and waves are wider than about 1% of the interval. If it has a jump (such as
+    from ``np.where``), the error can be 0.2% of the integral, and with a kink 0.003%.
+    To avoid this, add up the integrals from both sides of the jump.
 
     Parameters
     ----------
     func : Callable | casadi.MX
         The integrand: either a Python callable (as in scipy.integrate.quad) or a
         CasADi expression.
-    a : float
-        Lower limit of integration.
-    b : float
+    a : float | casadi.MX
+        Lower limit of integration. If ``func`` is a CasADi expression, the limits must be
+        finite, and can be optimization variables.
+    b : float | casadi.MX
         Upper limit of integration.
     full_output : bool, optional
         If True, also return additional integrator output. Default is False.
@@ -77,9 +84,11 @@ def quad(
         absolute error. If ``full_output`` is True, additional integrator output
         is returned as a third element.
 
-        For CasADi types, the error is only what the integrator's tolerances allow for
-        each of its steps. It is not a bound: the actual error can be much larger, for
-        example if ``func`` oscillates.
+        For CasADi types, the error is the difference to a less accurate rule that uses
+        every second point, so for a smooth ``func`` the actual error is much smaller.
+        The additional output is a dictionary with the number of evaluations ``neval``,
+        and for each of the intervals its limits ``alist`` and ``blist``, its integral
+        ``rlist`` and its error ``elist``, named as in scipy.integrate.quad.
 
     See Also
     --------
@@ -106,32 +115,50 @@ def quad(
             var for var in all_vars if not _cas.is_equal(var, variable_of_integration)
         ]
 
-        integrator = _cas.integrator(
-            "integrator",
-            "cvodes",
-            {
-                "x": _cas.MX.sym("dummy_variable"),
-                "p": _cas.vertcat(*parameters),
-                "t": variable_of_integration,
-                "ode": func,
-            },
-            a,  # t0
-            b,  # tf
-            {  # Options
-                "abstol": 1e-8,
-                "reltol": 1e-6,
-            },
+        for limit in (a, b):
+            if not np.is_casadi_type(limit) and not np.isfinite(limit):
+                raise ValueError(
+                    "For a CasADi-type `func`, the limits of integration must be finite."
+                )
+
+        # A fixed rule, and not CVODES: the adaptive steps of CVODES differ between an integral and
+        # its derivatives, so that optimizations converge slowly, or not at all.
+        n_intervals, order = 10, 21
+        x, weights = _onp.polynomial.legendre.leggauss(order)  # On the interval (-1, 1)
+        coarse_weights = _onp.zeros(order)  # These use every second point
+        coarse_weights[::2] = _onp.linalg.solve(
+            _onp.polynomial.legendre.legvander(x[::2], order // 2).T,
+            2 * _onp.eye(order // 2 + 1)[0],  # The integrals of Legendre polynomials
         )
-        res = integrator(
-            x0=0,
-            p=_cas.vertcat(*parameters),
+
+        width = (b - a) / n_intervals
+        starts = a + width * _cas.DM(range(n_intervals)).T
+        points = _cas.repmat(starts, order, 1) + width * _cas.repmat(
+            (x + 1) / 2, 1, n_intervals
         )
-        tol = 1e-8 + 1e-6 * _cas.fabs(res["xf"])  # From the tolerances given above
+        n_points = points.numel()
+        integrand = _cas.Function(
+            "integrand", [variable_of_integration, *parameters], [func]
+        ).map(n_points)
+        values = integrand(
+            _cas.vec(points).T, *[_cas.repmat(p, 1, n_points) for p in parameters]
+        )
+        values = _cas.reshape(values, order, n_intervals)  # A column for each interval
+        integrals = width / 2 * (_cas.DM(weights).T @ values)
+        errors = _cas.fabs(width / 2 * (_cas.DM(weights - coarse_weights).T @ values))
+        result = _cas.sum2(integrals), _cas.sum2(errors)
 
         if full_output:
-            return res["xf"], tol, res
+            info = {
+                "neval": n_points,
+                "alist": starts,
+                "blist": starts + width,
+                "rlist": integrals,
+                "elist": errors,
+            }
+            return *result, info
         else:
-            return res["xf"], tol
+            return result
 
     else:
         return _scipy.integrate.quad(
@@ -544,13 +571,20 @@ def solve_ivp(
                 "p": parameters,
                 "t": t_variable,
                 "ode": ode,
-                "quad": 1,
             },
             0,
             simtime_eval,
             {  # Options
                 "abstol": 1e-8,
                 "reltol": 1e-6,
+                # The derivatives by the parameters are quadratures. By default, CVODES does not
+                # control their error, and they are wrong if `ode` depends on time.
+                "quad_err_con": True,
+                # Without the states in `ode`, there is nothing to correct, and CasADi crashes.
+                "second_order_correction": _cas.jtimes(
+                    ode, y_variables, _cas.MX.ones(y_variables.shape)
+                ).nnz()
+                > 0,
             },
         )
         res = integrator(
@@ -559,7 +593,7 @@ def solve_ivp(
         )
 
         return _scipy.integrate._ivp.ivp.OdeResult(
-            t=t0 + (tf - t0) * res["qf"],
+            t=t0 + (tf - t0) * _cas.DM(simtime_eval).T,
             y=res["xf"],
             t_events=None,
             y_events=None,

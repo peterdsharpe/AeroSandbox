@@ -168,10 +168,6 @@ def test_racecar():
     assert onp.min(sol(speed_limit - v)) == pytest.approx(0, abs=1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CVODES does not control the error of the gradient if the ODE depends on time.",
-)
 def test_optimal_control_through_an_adaptive_integrator():
     """
     Move a block by a distance of 1 from rest to rest in a time T, at a cost of T plus the integral of the squared

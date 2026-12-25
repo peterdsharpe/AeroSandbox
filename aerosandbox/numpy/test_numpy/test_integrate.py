@@ -53,14 +53,9 @@ def test_quad_casadi_backend():
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("function", ["quad", "solve_ivp"])
-def test_derivatives_of_integrals(function, reverse, request):
-    """The integral of k * t**2 from 0 to 1 has the derivative 1/3. An optimization needs it in reverse mode."""
-    if reverse:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True, reason="CVODES does not control the error of this integral."
-            )
-        )
+def test_derivatives_of_integrals(function, reverse):
+    """The integral of k * t**2 from 0 to 1 has the derivative 1/3. An optimization needs it in reverse mode, where
+    it was 0.15."""
     t, k = cas.MX.sym("t"), cas.MX.sym("k")
     if function == "quad":
         value, _ = np.integrate.quad(k * t**2, 0, 1, variable_of_integration=t)
@@ -227,12 +222,58 @@ def test_solve_ivp_free_final_time():
     assert opti.solve(verbose=False)(t_final) == pytest.approx(np.log(5), abs=1e-4)
 
 
+@pytest.mark.parametrize("function", ["quad", "solve_ivp"])
+def test_optimization_of_an_integral(function):
+    """
+    The line through t**2 with the least squared error between 0 and 1 is t - 1/6. With two variables, and an
+    integrand that does not contain the state of an ODE, this crashed Python.
+    """
+    import aerosandbox as asb
+
+    opti = asb.Opti()
+    a, b = opti.variable(init_guess=1), opti.variable(init_guess=1)
+
+    def squared_error(t, y=None):
+        return (a + b * t - t**2) ** 2
+
+    if function == "quad":
+        t = cas.MX.sym("t")
+        value, _ = np.integrate.quad(squared_error(t), 0, 1, variable_of_integration=t)
+    else:
+        value = np.solve_ivp(squared_error, (0, 1), [0]).y[0, -1]
+    opti.minimize(value)
+    sol = opti.solve(verbose=False)
+    assert sol([a, b]) == pytest.approx([-1 / 6, 1], abs=1e-4)
+    if function == "quad":  # Its derivatives are exact, and the problem is quadratic.
+        assert sol.stats()["iter_count"] == 1
+
+
+def test_quad_casadi_limits():
+    """The limits can be variables: the integral of 3 t**2 from a to b is b**3 - a**3."""
+    t, a, b = cas.MX.sym("t"), cas.MX.sym("a"), cas.MX.sym("b")
+    value, _ = np.integrate.quad(3 * t**2, a, b)
+    x = cas.vertcat(a, b)
+    f = cas.Function("f", [a, b], [value, cas.gradient(value, x)])
+    value, gradient = f(3, 2)
+    assert float(value) == pytest.approx(-19)
+    assert gradient.full().flatten() == pytest.approx([-27, 12])
+
+    with pytest.raises(ValueError, match="finite"):
+        np.integrate.quad(np.exp(-t), 0, np.inf)
+
+
 def test_quad_casadi_error_estimate():
-    """The estimate must follow the integrator's tolerances; it used to be 1e-8 always."""
+    """The estimate is close to zero for a smooth function, and not below the error for one with a kink."""
     x = cas.MX.sym("x")
     value, error = np.integrate.quad(np.exp(x), 0, 5)
-    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-5)
-    assert float(error) == pytest.approx(1e-6 * np.exp(5), rel=0.01)
+    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-12)
+    assert float(error) < 1e-10
+
+    value, error, info = np.integrate.quad(np.abs(x - 0.43), 0, 1, full_output=True)
+    exact = (0.43**2 + 0.57**2) / 2
+    assert 0 < abs(float(value) - exact) < float(error) < 1e-3
+    interval = int(np.argmax(info["elist"].full()))  # The one with the kink
+    assert float(info["alist"][interval]) < 0.43 < float(info["blist"][interval])
 
 
 def test_cumulative_trapezoid_checks_the_length_of_x():
