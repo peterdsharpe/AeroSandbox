@@ -1,6 +1,6 @@
 ---
 title: "Speed up a slow optimization"
-description: "Why an optimization in Python is slow, how to measure where the time goes, and what helps: vectors instead of loops, better initial guesses and scaling, parameters, and cheaper models."
+description: "Why an optimization in Python is slow, how to measure it, and what helps: vectors instead of loops, better guesses and scaling, parameters, several processes, and cheaper models."
 execute:
   warning: false
 ---
@@ -66,7 +66,7 @@ Evaluating the model and its derivatives is only a small part here. The rest of 
 | Building takes longest | A Python loop makes many small expressions | [Vectors](#use-vectors) |
 | Hundreds of iterations | Bad scaling, poor initial guesses, or kinks | [Fewer iterations](#fewer-iterations) |
 | Few iterations, but each is slow, or a long wait before the first | An expensive model | [A cheaper model](#cheaper-model) |
-| Each solve is fast, but you need many | You build the problem again each time | [Parameters](#build-once) |
+| Each solve is fast, but you need many | You build the problem again each time, or use one processor core | [Parameters](#build-once), or [several processes](#several-processes) |
 
 : {tbl-colwidths="[38,36,26]"}
 
@@ -171,14 +171,13 @@ If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and 
 
 ## Build once, solve often {#build-once}
 
-To solve for several values of an input, make it a parameter with `opti.parameter()`. Then `opti.solve_sweep()` solves the problem again and again without building it again:
+To solve for several values of an input, make it a parameter with `opti.parameter()`. Then `opti.solve_sweep()` builds the problem once, and solves it for each value:
 
 ```{python}
 opti, altitude, slope_limit = plan_flight(200)
 limits = np.array([0.05, 0.10, 0.15, 0.20])
 solutions = opti.solve_sweep(
     {slope_limit: limits},
-    update_initial_guesses_between_solves=True,
     verbose=False,
     return_callable=True,
 )
@@ -186,26 +185,56 @@ for limit, altitudes in zip(limits, solutions(altitude)):
     print(f"Slope limit {limit:.0%}: mean altitude {np.mean(altitudes):.0f} m")
 ```
 
-With `update_initial_guesses_between_solves=True`, each solve starts from the last solution (a *warm start*). Its main benefit is that hard problems converge more often. It saves few iterations, because IPOPT moves the start away from the limits first.
+Each solve can also start from the solution before it. [Design sweeps](design-sweeps.qmd) says when this helps.
 
-If two problems are nearly the same, `opti.set_initial_from_sol(sol, initialize_duals=True)` can save more iterations, since it also keeps the prices of the constraints ([dual variables](sensitivities.qmd)). If they differ more, the solve can fail, or end in a worse optimum. More on sweeps is in [Design sweeps](design-sweeps.qmd).
+## Solve in several processes {#several-processes}
+
+A sweep runs its solves one after another. 1,000 solves of the small problem below took 9 seconds in our test, and 3.5 seconds with four processes. Each process gets some of the inputs, and a function that builds and solves the problem:
+
+```{.python filename="many_designs.py"}
+from concurrent.futures import ProcessPoolExecutor
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def least_power(weight):  # N, result in W
+    opti = asb.Opti()
+    airspeed = opti.variable(init_guess=30, log_transform=True)  # m/s
+    pressure = 0.5 * 1.225 * airspeed**2  # Pa
+    CL = weight / (pressure * 10)  # wing area 10 m²
+    CD = 0.030 + CL**2 / (np.pi * 8 * 0.9)
+    power = pressure * 10 * CD * airspeed  # W
+    opti.minimize(power)
+    return opti.solve(verbose=False)(power)
+
+
+if __name__ == "__main__":  # Needed, since each process imports this file
+    weights = np.linspace(5000, 12000, 1000)  # N
+    with ProcessPoolExecutor(max_workers=4) as executor:
+        powers = list(executor.map(least_power, weights, chunksize=20))
+    print(f"{min(powers):.0f} to {max(powers):.0f} W")
+```
+
+Save this as a file and run it with `python many_designs.py`. In a notebook, the other processes often cannot find your function. The function must return numbers: a solution cannot be sent from one process to another.
 
 ## Use a cheaper model {#cheaper-model}
 
 A solve evaluates the model and its first and second derivatives in each iteration. So what costs a little in one analysis costs a lot in an optimization:
 
 - **Take the simplest method that answers the question.** In an optimization, `asb.AeroBuildup` is much faster than `asb.LiftingLine`. [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd) compares them.
-- **Start with a small neural network.** The `model_size` of `AeroBuildup` is `"xsmall"` by default, and `"xlarge"` takes several times as long. Below a Reynolds number of 200,000, use `"medium"`.
+- **Give a vortex lattice few panels.** Inside an optimization, `spanwise_resolution=4, chordwise_resolution=4` was more than ten times faster than the default of 10 by 10 for a small glider, with nearly the same drag. Its pitching moment changed more, so check the result with more panels.
+- **Take the smallest neural network that is good enough.** `AeroBuildup` uses `model_size="xsmall"` by default. That is right for whole airplanes with given airfoils above a Reynolds number of 200,000. Use `"medium"` below that, and always if the shape of the airfoil is a variable. `"xlarge"` takes several times as long.
 - **Avoid finite differences.** `asb.black_box` runs your function many times for each derivative. [Give it your own derivatives](black-box-functions.qmd#sec-16-surrogate-modeling-black-box-jacobian), or fit [a smooth function](fit-models-to-data.qmd) to its results.
 
 ## Good to know
 
-- `opti.solve(max_runtime=60)` stops after 60 seconds of processor time, and `max_iter` limits the iterations.
+- `opti.solve(max_runtime=60)` stops after 60 seconds, and `max_iter=100` after 100 iterations.
 - IPOPT copes well with many variables. A thousand of them in vectors are no reason to simplify your problem.
 
 ## Related pages
 
 - [Scaling](scaling.qmd): the most common reason for hundreds of iterations.
-- [Design sweeps](design-sweeps.qmd): carpet plots and several starting points.
+- [Design sweeps](design-sweeps.qmd): carpet plots, warm starts, and several starting points.
 - [Optimal control](optimal-control.qmd): whole trajectories as vectors.
 - [When a solve fails](when-a-solve-fails.qmd): if it stops at the limit of iterations or time.

@@ -53,18 +53,34 @@ print(f"CD: {vlm_aero['CD']:.4f} (induced drag only)")
 
 ```{python}
 #| label: fig-vlm-mesh
-#| fig-cap: "The panels of the glider. The vortices are strongest where they are yellow, and the purple lines are streamlines."
+#| fig-cap: "The panels of the glider. The vortices are strongest where they are dark red, and the purple lines are streamlines behind the wing."
+#| classes: keep-colors
 #| code-fold: true
 #| code-summary: "Show plotting code"
 vlm.calculate_streamlines(length=1.2)  # m
-plotter = vlm.draw(show=False)
+vlm.streamlines = vlm.streamlines[:40:3]  # The first 40 start at the wing
+plotter = vlm.draw(
+    c=np.maximum(vlm.vortex_strengths, 0),
+    cmap="YlOrRd",
+    colorbar_label="",
+    show=False,
+)
 plotter.remove_bounds_axes()
-plotter.remove_scalar_bar()
-plotter.camera_position = [(2.6, 1.6, 1.3), (0.6, 0.05, 0), (0, 0, 1)]
+plotter.hide_axes()
+bar = plotter.scalar_bar
+bar.SetLabelFormat("%.2f")
+bar.SetNumberOfLabels(4)
+bar.SetPosition(0.03, 0.77)
+bar.SetWidth(0.3)
+bar.SetHeight(0.12)
+plotter.add_text(
+    "Vortex strength [m²/s]", position=(0.03, 0.89), viewport=True, font_size=11
+)
+plotter.camera_position = [(2.4, 1.5, 1.2), (0.5, 0.05, 0), (0, 0, 1)]
 plotter.show(jupyter_backend="static", window_size=(1000, 520))
 ```
 
-A VLM includes sweep, taper, twist, flaps, and the downwash of the wing on the tail. It leaves out these things:
+A VLM includes sweep, taper, twist, flaps, and the downwash (the air behind a wing flows downward, which changes the angle of attack of the tail). It leaves out these things:
 
 - **Friction.** By default, the drag is only the induced drag, which comes with lift. With `include_profile_drag=True`, the method adds the drag of the airfoil of each strip, from NeuralFoil.
 - **Stall.** The lift keeps rising with the angle of attack. At low Reynolds numbers, airfoils can also have less lift than the lattice gives them. If you ask for the profile drag and the lift is far from what the airfoil itself would carry, you get a warning. Then the profile drag is a rough estimate.
@@ -98,7 +114,7 @@ This example gives the warning about the lift, because the tail flies at a Reyno
 
 ## Loads along the span {#sec-aircraft-aero-spanloads}
 
-`get_spanwise_loads()` returns the loads on each strip from the root to the tip, and the shear force, bending moment, and torque inside the wing. You need these to [size a spar](wing-spar.qmd). The lifting lines below have this function, too.
+`get_spanwise_loads()` returns the loads on each strip from the root to the tip, and the shear force, bending moment, and torque inside the wing. You need these to [size a spar](wing-spar.qmd). The lifting lines below have this function, too, but `AeroBuildup` does not.
 
 ```{python}
 loads = vlm.get_spanwise_loads(
@@ -113,7 +129,7 @@ print(f"Bending moment at the root: {loads['root_bending_moment']:.2f} N*m")
 print(f"First stall near y = {loads['y'][weakest]:.2f} m")
 ```
 
-`include_stall_margin=True` compares the lift of each strip with the highest lift that its airfoil can reach. The difference is the `stall_margin`, and the wing stalls first where it is smallest.
+`include_stall_margin=True` compares the lift coefficient of each strip with the maximum lift coefficient of its airfoil. The difference is the `stall_margin`, and the wing stalls first where it is smallest.
 
 ```{python}
 #| label: fig-spanwise-loads
@@ -123,14 +139,14 @@ print(f"First stall near y = {loads['y'][weakest]:.2f} m")
 import matplotlib.pyplot as plt
 
 fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 5.4), sharex=True)
-top.plot(loads["y"], loads["CL"], color="C0")
-top.plot(loads["y"], loads["CL_max"], color="C3")
-top.text(0.5, 0.6, "lift of the strip", color="C0", weight="bold")
-top.text(0.5, 1.42, "highest lift of its airfoil", color="C3", weight="bold")
+top.plot(loads["y"], loads["CL"], color="C1")
+top.plot(loads["y"], loads["CL_max"], color="C0")
+top.text(0.5, 0.6, "strip", color="C1", weight="bold")
+top.text(0.5, 1.42, "maximum of its airfoil", color="C0", weight="bold")
 top.set_ylim(0, 1.65)
 top.set_ylabel("Lift coefficient [-]")
 top.set_title("The gap is smallest near the root, so the wing stalls there first")
-bottom.plot(loads["y"], loads["bending_moment"], color="C0")
+bottom.plot(loads["y"], loads["bending_moment"], color="C1")
 bottom.set_ylim(bottom=0)
 bottom.set_xlabel("Distance from the root [m]")
 bottom.set_ylabel("Bending moment [N m]")
@@ -139,7 +155,9 @@ plt.tight_layout()
 plt.show()
 ```
 
-The wing of the glider stalls first near its root, far away from any ailerons (@fig-spanwise-loads). That is good, because the pilot can still control the roll. Trust the place of the first stall more than the size of the margin: NeuralFoil's highest lift is often 10 to 30% too high for NACA airfoils. And these are only the loads from the air. The weight of the wing itself reduces the bending in flight.
+The wing of the glider stalls first near its root, far away from any ailerons (@fig-spanwise-loads). That is good, because the pilot can still control the roll. Trust the place of the first stall more than the size of the margin: NeuralFoil's maximum lift coefficient is often 10 to 30% too high for NACA airfoils.
+
+These loads are for one flight condition. For the strength of the spar, multiply the loads of level flight by the [load factor](laminates-and-load-factors.qmd) that the wing must survive. They are also only the loads from the air: the weight of the wing itself reduces the bending in flight.
 
 ## Near the ground {#sec-aircraft-aero-ground}
 
@@ -179,9 +197,10 @@ for alpha in [4, 8, 12, 16]:  # degrees
 
 At 4°, the two agree. At 16°, the lift of the VLM still climbs, while the lifting line is past its maximum. This method has limits, too:
 
-- **The maximum lift** is only as good as the data of the airfoil, so it is often 10 to 30% too high. Past the maximum, the results are rough.
+- **The maximum lift coefficient** is only as good as the data of the airfoil, so it is often 10 to 30% too high. Past the maximum, the results are rough.
+- **At low Reynolds numbers,** below about 200,000, pass `model_size="medium"`, as above. The default is `"small"`.
 - **Convergence:** if the lift of the strips does not converge, `run()` warns you. This also happens at transonic speeds. Inside an optimization, it cannot warn. So run it once more with the numbers of the solution.
-- **Don't let an optimizer search for the maximum lift** with this method. One strip after another stalls, so the lift goes up and down in small steps, and the optimizer gets stuck in them. Take the highest value of a sweep like the one above, or use [`high_lift_wing()`](high-lift-and-post-stall.qmd).
+- **Don't let an optimizer search for the maximum lift** with this method. One strip after another stalls, so the lift goes up and down in small steps, and the optimizer gets stuck in them. Take the maximum of a sweep like the one above, or use [`high_lift_wing()`](high-lift-and-post-stall.qmd).
 - **One operating point at a time.** Use a loop, as above.
 
 `asb.NonlinearLiftingLine` solves the same balance in another way: as constraints of an optimization problem. It leaves out fuselages, takes seconds rather than a fraction of a second, and near the stall it sometimes finds no solution. Start with `LiftingLine`. Use the nonlinear one as a check, or pass it your own `opti=`, so that the design and the flow are solved together.
@@ -232,13 +251,13 @@ print(f"Prandtl's theory:         {1 / (np.pi * 2**2 / 0.25):.4f}")
 y_fine = np.linspace(0, 1, 300)
 fig, ax = plt.subplots(figsize=(7, 3.6))
 ax.plot(y_fine, 0.5 / np.pi * np.sqrt(1 - y_fine**2), color="0.6")
-ax.plot(y, sol(chords), ".", color="C0", markersize=10)
+ax.plot(y, sol(chords), ".", color="C1", markersize=10)
 ax.text(0.3, 0.125, "ellipse", color="0.45", weight="bold")
-ax.text(0.5, 0.147, "optimizer", color="C0", weight="bold")
+ax.text(0.5, 0.147, "optimizer", color="C1", weight="bold")
 ax.set_ylim(0, 0.18)
 ax.set_xlabel("Distance from the root [m]")
 ax.set_ylabel("Chord [m]")
-ax.set_title("The optimizer finds Prandtl's ellipse by itself")
+ax.set_title("The best wing has the outline of an ellipse")
 plt.show()
 ```
 

@@ -58,6 +58,8 @@ print("Lift coefficient:", np.round(value_of(CL), 2))
 
 The heavier airplane flies faster, at the same lift coefficient. At 14,000 N, there is no solution, because the motor is too weak. `solve_sweep()` writes `nan` (not a number) there, and continues with the next value.
 
+A sweep runs its solves one after another. For thousands of them, use [several processes](speed-up-a-solve.qmd#several-processes).
+
 ## Sweep two inputs: the carpet plot
 
 Several arrays are combined by the broadcasting rules of NumPy. So for a grid, make one of them a row and the other a column:
@@ -129,7 +131,7 @@ print("Iterations from the last solution:  ", count_iterations(warm))
 saving = 100 * (1 - count_iterations(warm) / count_iterations(cold))
 ```
 
-The saving is `{python} f"{saving:.0f}"`% here, in a problem with two variables that takes milliseconds anyway. It is worth more in large problems, such as trajectories: there, the solves at the far end of a sweep may converge only if they start from a neighbor.
+The saving is `{python} f"{saving:.0f}"`% here, in a problem that takes milliseconds anyway. It is often small, because IPOPT first moves the start away from the limits. Warm starts are worth more in large problems, such as trajectories: there, the solves at the far end of a sweep may converge only if they start from a neighbor.
 
 There is a risk. If the problem has several local optima, a warm-started sweep can follow one of them past the point where another becomes better. So solve a few points again from other guesses.
 

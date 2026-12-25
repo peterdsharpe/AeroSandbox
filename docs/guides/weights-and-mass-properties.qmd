@@ -10,13 +10,13 @@ execute:
 import _common  # The look of the figures
 ```
 
-There are two ways to estimate the weight of the parts of a new airplane: equations fitted to existing airplanes, or, for known materials, the volume and the surface of the part. When each part has a mass and a place, `asb.MassProperties` adds them up to the mass, center of gravity, and moments of inertia of the whole airplane.
+There are two ways to estimate the mass of a part: equations fitted to existing airplanes, or its shape and the density of its material. `asb.MassProperties` then adds up the parts to the mass, center of gravity, and moments of inertia of the whole airplane. For five real airplanes, the equations are 7 to 22% off in the empty mass, unless you calibrate them with a similar airplane.
 
-The example is a two-seat training airplane similar to a Cessna 152. That airplane weighs about 490 kg empty, so we can check the result.
+The example is a two-seat training airplane similar to a Cessna 152, which weighs about 490 kg empty.
 
 ## Weight from statistics {#sec-apw-weights}
 
-Textbooks by Raymer, Torenbeek, and Nicolai give a formula for each part of an airplane: the wing, the landing gear, the seats. `aerosandbox.library.weights` contains many of them. The functions take the airplane's [geometry](airplane-geometry.qmd), and read areas, spans, and sweep from it:
+Textbooks by Raymer, Torenbeek, and Nicolai give a formula for each part of an airplane. `aerosandbox.library.weights` contains many of them. They take the airplane's [geometry](airplane-geometry.qmd), and read areas, spans, and sweep from it:
 
 ```{python}
 import aerosandbox as asb
@@ -66,7 +66,7 @@ fuselage = asb.Fuselage(
 airplane = asb.Airplane(wings=[wing, tailplane, fin], fuselages=[fuselage])
 ```
 
-Besides the shape, the formulas need the largest takeoff mass, the load that the structure must carry, and the cruise condition. The *ultimate load factor* is the largest acceleration in flight, in multiples of gravity (g), times a safety factor of 1.5. For a trainer of the utility category, that is 4.4 times 1.5. The lift-to-drag ratio, the lengths of the landing gear, and the mass of the avionics are our estimates.
+The formulas also need the largest takeoff mass, the cruise condition, and the *ultimate load factor*. This is the largest acceleration in flight, in multiples of gravity (g), times a safety factor of 1.5. For a trainer of the utility category, it is 4.4 times 1.5. The lift-to-drag ratio, the lengths of the landing gear, and the mass of the avionics are our estimates.
 
 First, the structure:
 
@@ -117,7 +117,7 @@ masses["Engine, installed"] = raymer.mass_engines_installed(
 )
 ```
 
-And finally the systems and the furnishings:
+Finally, the systems and the furnishings:
 
 ```{python}
 masses["Fuel system"] = raymer.mass_fuel_system(
@@ -150,7 +150,7 @@ import matplotlib.pyplot as plt
 names = sorted(masses, key=masses.get)
 largest = names[-3:]
 
-fig, ax = plt.subplots(figsize=(8, 4))
+fig, ax = plt.subplots(figsize=(7, 4))
 ax.barh(
     names,
     [masses[name] for name in names],
@@ -158,21 +158,21 @@ ax.barh(
 )
 for i, name in enumerate(names):
     ax.text(masses[name] + 2, i, f"{masses[name]:.0f}", va="center")
-share = sum(masses[name] for name in largest) / empty_mass
-ax.set_title(f"The three heaviest parts make up {share:.0%} of the empty mass")
+ratio = sum(masses[name] for name in largest) / empty_mass
+ax.set_title(f"The three heaviest parts make up {ratio:.0%} of the empty mass")
 ax.set_xlabel("Mass [kg]")
 ax.grid(axis="y", visible=False)
 plt.show()
 ```
 
-@fig-weight-buildup shows where a better estimate is worth your time. The mass of the installed engine contains the propeller and the mounts, which the 113 kg of the bare engine do not. If you know the masses of these parts, add them up instead. A small system may be wrong by half without much effect.
+Improve the estimates of the heaviest parts first (@fig-weight-buildup): a small system may be wrong by half without much effect. The installed engine includes the propeller and the mounts, which the 113 kg of the bare engine do not. If you know these masses, add them up instead.
 
 ### How accurate is this?
 
-The estimate for the trainer is `{python} f"{empty_mass / 490 - 1:.0%}"` too high. For airliners, the sum is too low instead, although some parts are too heavy. This table compares `raymer_cargo_transport_weights` with the published weights of four of them (from the course AA241 at Stanford):
+The estimate for the trainer is `{python} f"{empty_mass / 490 - 1:.0%}"` too high. For airliners, the sum is 7 to 22% too low, although some parts are too heavy:
 
-| Estimated / published mass | DC-9-30 | 737-200 | DC-10-10 | 747-100 |
-|---|---|---|---|---|
+| Estimated / published | DC-9-30 | 737-200 | DC-10-10 | 747-100 |
+|:---|---:|---:|---:|---:|
 | **Empty mass** | **0.84** | **0.81** | **0.78** | **0.93** |
 | Wing | 0.77 | 0.74 | 1.02 | 1.19 |
 | Landing gear | 1.09 | 1.15 | 1.16 | 1.25 |
@@ -181,13 +181,17 @@ The estimate for the trainer is `{python} f"{empty_mass / 490 - 1:.0%}"` too hig
 | Propulsion, without engines | 0.27 | 0.37 | 0.21 | 0.27 |
 | Hydraulics | 0.31 | 0.26 | 0.09 | 0.09 |
 
-Besides, a published *operating empty weight* contains things that the equations leave out, such as the crew, galleys, water, emergency equipment, unusable fuel, and paint.
+: Masses from `raymer_cargo_transport_weights`, divided by the published ones (from Stanford's course AA241). {#tbl-airliner-weights}
+
+One reason: a published *operating empty weight* contains things that the equations leave out, such as the crew, galleys, water, emergency equipment, unusable fuel, and paint.
 
 - **Calibrate.** Run the equations for an existing airplane of the same kind, and multiply your estimates by its (real mass) / (estimated mass). For an airliner without a comparable airplane, a factor of 1.25 is a fair first guess.
-- **Vary the masses** in your design study, for example by ±20%, and see whether your conclusions stay the same.
-- **Get a second opinion.** Torenbeek's method also counts the flaps, and is likely more accurate for wings:
+- **Vary the masses** by ±20%, and see whether your conclusions stay the same.
+- **Get a second opinion.** Torenbeek's method also counts the flaps, and is likely more accurate for wings. For our wing:
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Show the calculation with Torenbeek's method"
 from aerosandbox.library.weights import torenbeek_weights as torenbeek
 
 # All control surfaces count as flaps here, so leave out the ailerons
@@ -208,11 +212,13 @@ print(f"Wing, Raymer:    {masses['Wing']:.0f} kg")
 print(f"Wing, Torenbeek: {wing_mass_torenbeek:.0f} kg")
 ```
 
-The two differ by `{python} f"{wing_mass_torenbeek / masses['Wing'] - 1:.0%}"`, so the mass of the wing is uncertain by at least that much.
+The two differ by `{python} f"{wing_mass_torenbeek / masses['Wing'] - 1:.0%}"`, so expect at least this uncertainty.
 
 ### Which equations to use
 
-| Module in `aerosandbox.library.weights` | For |
+These modules are in `aerosandbox.library.weights`:
+
+| Module | For |
 |---|---|
 | `raymer_general_aviation_weights` | light airplanes, as above |
 | `raymer_cargo_transport_weights` | airliners and cargo airplanes; the [airliner study](../examples/transport-aircraft-design.qmd#sec-transport-weights) uses most of it |
@@ -220,145 +226,13 @@ The two differ by `{python} f"{wing_mass_torenbeek / masses['Wing'] - 1:.0%}"`, 
 | `nicolai_weights_light_metal_utility` | landing gear of light metal airplanes |
 | `raymer_miscellaneous` | seats and lavatories |
 
-All of them use kilograms and meters, although the books use pounds and feet. They were fitted to mostly metal airplanes. For a composite structure, pass `use_advanced_composites=True`, which takes off about 13% from the wing and 8% from the fuselage.
+All of them use kilograms and meters, unlike the books. They were fitted to mostly metal airplanes. For a composite structure, pass `use_advanced_composites=True`, which takes off about 13% from the wing and 8% from the fuselage.
 
-The formulas are smooth functions, so they work with optimization variables. The gross mass is both an input and a result. In an optimization, make it a variable and add a constraint that both are equal, as in [Aircraft sizing](../examples/aircraft-sizing.qmd).
+The formulas work with optimization variables. The takeoff mass is both an input and a result, so make it a variable and add a constraint that both are equal, as in [Aircraft sizing](../examples/aircraft-sizing.qmd).
 
-## Add up mass, center of gravity, and inertia {#sec-geometry-mass}
+## Weight from the shape {#sec-geometry-mass-from-shape}
 
-[]{#sec-apw-mass-properties}
-
-An `asb.MassProperties` holds a mass, its center of gravity (CG), and its moments of inertia about that point. You can add them: the sum has the total mass, the common CG, and the common inertia, including the parallel axis terms for parts far from the CG. Multiplying by a number scales the mass and the inertia.
-
-For small, heavy parts, a mass and a position are enough. Wings and fuselages can spread their mass over their skin with `mass_properties(areal_density=...)`. We only need its distribution, so we take 1 kg/m² and then scale the result:
-
-```{python}
-def on_skin(part, mass):
-    """Spread a mass evenly over the skin of a wing or a fuselage."""
-    skin = part.mass_properties(areal_density=1)
-    return skin * (mass / skin.mass)
-
-parts = {
-    "Wing": on_skin(wing, masses["Wing"]),
-    "Tailplane": on_skin(tailplane, masses["Tailplane"]),
-    "Fin": on_skin(fin, masses["Fin"]),
-    "Fuselage": on_skin(fuselage, masses["Fuselage"]),
-}
-```
-
-The other parts are points at estimated positions:
-
-```{python}
-positions = {  # x (aft) and z (up) from the leading edge of the wing [m]
-    "Main landing gear": (0.95, -1.9),
-    "Nose landing gear": (-1.1, -1.9),
-    "Engine, installed": (-1.0, -1.2),
-    "Fuel system": (0.7, 0.0),
-    "Flight controls": (1.5, -0.8),
-    "Avionics": (-0.3, -0.8),
-    "Electrical system": (-0.2, -1.0),
-    "Furnishings": (0.7, -1.0),
-}
-for name, (x, z) in positions.items():
-    parts[name] = asb.MassProperties(mass=masses[name], x_cg=x, z_cg=z)
-
-calibration = 490 / empty_mass  # The real mass over the estimated one
-empty = sum(parts.values()) * calibration
-```
-
-The last lines scale all masses, so that the sum agrees with the 490 kg of the real airplane. To load the airplane, add people and fuel. Then you see how far the CG moves. Handbooks often give it in percent of the mean aerodynamic chord (MAC) of the wing, from the leading edge of that chord:
-
-```{python}
-fuel = asb.MassProperties(mass=fuel_mass, x_cg=0.7, z_cg=0.05)
-person = asb.MassProperties(mass=77, x_cg=0.55, z_cg=-0.7)
-
-loadings = {
-    "Empty": empty,
-    "Pilot, little fuel": empty + person + 0.2 * fuel,
-    "Two people, full fuel": empty + 2 * person + fuel,
-}
-mean_chord = wing.mean_aerodynamic_chord()  # m
-chord_start = wing.aerodynamic_center()[0] - 0.25 * mean_chord  # x [m]
-
-for name, loaded in loadings.items():
-    print(
-        f"{name:22} {loaded.mass:4.0f} kg, CG at x = {loaded.x_cg:.2f} m, "
-        f"or {(loaded.x_cg - chord_start) / mean_chord:.0%} of the MAC"
-    )
-
-full = loadings["Two people, full fuel"]
-print(f"\nMoments of inertia with two people and full fuel [kg m²]:")
-print(f"Ixx = {full.Ixx:.0f}, Iyy = {full.Iyy:.0f}, Izz = {full.Izz:.0f}")
-print(f"Ixz = {full.Ixz:.0f}")
-```
-
-`Ixx` resists roll, `Iyy` pitch, and `Izz` yaw. `Ixy` and `Iyz` are zero, because the left and the right side are the same. `Ixz` is not: the engine sits low in front, and the tail high in the back. [Dynamic simulations](dynamics-classes.qmd) need this term, too.
-
-```{python}
-#| label: fig-geometry-cg
-#| fig-cap: "The parts of the empty airplane from the side. The area of each circle is proportional to the mass."
-#| code-fold: true
-#| code-summary: "Show plotting code"
-fig, ax = plt.subplots(figsize=(8, 4))
-
-x = [xsec.xyz_c[0] for xsec in fuselage.xsecs]
-bottom = [xsec.xyz_c[2] - xsec.height / 2 for xsec in fuselage.xsecs]
-top = [xsec.xyz_c[2] + xsec.height / 2 for xsec in fuselage.xsecs]
-ax.fill_between(x, bottom, top, color="0.93")
-root, tip = fin.xsecs
-x_root, x_tip = root.xyz_le[0], tip.xyz_le[0]  # of the leading edge
-ax.fill(
-    [x_root, x_tip, x_tip + tip.chord, x_root + root.chord],
-    [root.xyz_le[2], tip.xyz_le[2], tip.xyz_le[2], root.xyz_le[2]],
-    color="0.88",
-)
-ax.fill(*(1.63 * naca2412.coordinates.T), color="0.75")
-
-for name, part in parts.items():
-    ax.scatter(part.x_cg, part.z_cg, s=6 * part.mass, color="C0", alpha=0.5)
-for name, dz in [("Engine, installed", 0.62), ("Wing", 0.3), ("Fuselage", 0.42)]:
-    ax.text(parts[name].x_cg, parts[name].z_cg + dz, name, color="C0", ha="center")
-ax.text(1.17, -1.95, "Landing gear", color="C0")
-ax.text(4.3, -0.2, "Tail", color="C0", ha="right")
-ax.plot(empty.x_cg, empty.z_cg, "P", color="C3", markersize=13)
-ax.text(empty.x_cg, empty.z_cg - 0.45, "CG", color="C3", weight="bold", ha="center")
-ax.set_xlim(left=-2)
-ax.set_ylim(bottom=-2.3)
-ax.set_aspect("equal")
-ax.set_xlabel("x, aft of the leading edge of the wing [m]")
-ax.set_ylabel("z, up [m]")
-ax.set_title("The engine pulls the CG of the empty airplane forward")
-plt.show()
-```
-
-### Is the airplane stable?
-
-In a stable airplane, the CG is in front of the *neutral point*. The distance between them, divided by the mean aerodynamic chord, is the *static margin*. First, tell the airplane where its CG is, since analyses give moments about `xyz_ref`:
-
-```{python}
-airplane.xyz_ref = full.xyz_cg
-
-aero = asb.AeroBuildup(
-    airplane, asb.OperatingPoint(velocity=50, alpha=np.array([0, 8]))
-).run_with_stability_derivatives()
-
-neutral_points = {  # m
-    "From areas only": airplane.aerodynamic_center()[0],
-    "AeroBuildup, alpha = 0°": aero["x_np"][0],
-    "AeroBuildup, alpha = 8°": aero["x_np"][1],
-}
-for method, x_np in neutral_points.items():
-    margin = (x_np - full.x_cg) / mean_chord
-    print(f"{method:24} x = {x_np:.2f} m, static margin {margin:.0%}")
-```
-
-`airplane.aerodynamic_center()` weights the quarter-chord point of each surface by its area. This gives far too high a margin, because a square meter of tail lifts less than one of the wing (its span is short, and it flies in the downwash of the wing), and because the fuselage is destabilizing. Use it as a first guess only.
-
-The margin from `AeroBuildup` is not constant either. It grows with the angle of attack, because the CG of this airplane is well below its wing. So check it at both ends of the speed range. [Stability derivatives and static margin](stability-derivatives.qmd) has more.
-
-## Mass from the shape {#sec-geometry-mass-from-shape}
-
-The equations above do not fit model airplanes and small drones, but you know what these are made of. From that, `mass_properties()` of a wing or a fuselage calculates the mass as the sum of up to three parts:
+The equations do not fit model airplanes and small drones, but you know what these are made of. From that, `mass_properties()` of a wing or a fuselage calculates the mass as the sum of up to three parts:
 
 - `density` [kg/m³] fills the inside, like foam;
 - `areal_density` [kg/m²] covers the skin, like film;
@@ -389,12 +263,149 @@ glider_wing_mass = glider_wing.mass_properties(
     linear_density=material_densities["carbon laminate"] * tube_area,
 )
 print(f"Mass: {1000 * glider_wing_mass.mass:.0f} g")
-print(f"CG:   {1000 * glider_wing_mass.x_cg:.0f} mm behind the leading edge")
+print(f"CG:   {1000 * glider_wing_mass.x_cg:.0f} mm aft of the leading edge")
 ```
 
 The two dictionaries have typical values with sources for foams, balsa, laminates, printed plastics, and films. Real materials vary, so weigh a sample.
 
-`airplane.mass_properties()` applies the same densities to all wings and fuselages. All of this works with optimization variables, too.
+`airplane.mass_properties()` applies the same densities to all wings and fuselages. For the main spar, you can also [calculate the material that the loads need](wing-spar.qmd).
+
+## Add up mass, center of gravity, and inertia {#sec-geometry-mass}
+
+[]{#sec-apw-mass-properties}
+
+Back to the training airplane. An `asb.MassProperties` holds a mass, its center of gravity (CG), and its moments of inertia about that point. You can add them: the sum has the total mass, the common CG, and the common inertia, including the parallel axis terms for parts far from the CG. Multiplying by a number scales the mass and the inertia.
+
+For small, heavy parts, a mass and a position are enough. The mass of wings and fuselages is spread over their skin. We only need its distribution, so we take 1 kg/m² and then scale the result:
+
+```{python}
+def on_skin(part, mass):
+    """Spread a mass evenly over the skin of a wing or a fuselage."""
+    skin = part.mass_properties(areal_density=1)
+    return skin * (mass / skin.mass)
+
+parts = {
+    "Wing": on_skin(wing, masses["Wing"]),
+    "Tailplane": on_skin(tailplane, masses["Tailplane"]),
+    "Fin": on_skin(fin, masses["Fin"]),
+    "Fuselage": on_skin(fuselage, masses["Fuselage"]),
+}
+```
+
+The other parts are points at estimated positions:
+
+```{python}
+positions = {  # x (aft) and z (up) from the leading edge of the wing root [m]
+    "Main landing gear": (0.95, -1.9),
+    "Nose landing gear": (-1.1, -1.9),
+    "Engine, installed": (-1.0, -1.2),
+    "Fuel system": (0.7, 0.0),
+    "Flight controls": (1.5, -0.8),
+    "Avionics": (-0.3, -0.8),
+    "Electrical system": (-0.2, -1.0),
+    "Furnishings": (0.7, -1.0),
+}
+for name, (x, z) in positions.items():
+    parts[name] = asb.MassProperties(mass=masses[name], x_cg=x, z_cg=z)
+
+calibration = 490 / empty_mass  # The real mass over the estimated one
+empty = sum(parts.values()) * calibration
+```
+
+The last lines scale all masses to the 490 kg of the real airplane. Now add people and fuel, and see how far the CG moves. Handbooks often give it in percent of the mean aerodynamic chord (MAC) of the wing, from the leading edge of that chord:
+
+```{python}
+fuel = asb.MassProperties(mass=fuel_mass, x_cg=0.7, z_cg=0.05)
+person = asb.MassProperties(mass=77, x_cg=0.55, z_cg=-0.7)
+
+loadings = {
+    "Empty": empty,
+    "Pilot, little fuel": empty + person + 0.2 * fuel,
+    "Two people, full fuel": empty + 2 * person + fuel,
+}
+mean_chord = wing.mean_aerodynamic_chord()  # m
+chord_start = wing.aerodynamic_center()[0] - 0.25 * mean_chord  # x [m]
+
+for name, loaded in loadings.items():
+    print(
+        f"{name:22} {loaded.mass:4.0f} kg, CG at x = {loaded.x_cg:.2f} m, "
+        f"or {(loaded.x_cg - chord_start) / mean_chord:.0%} of the MAC"
+    )
+
+full = loadings["Two people, full fuel"]
+print(f"\nMoments of inertia with two people and full fuel [kg m²]:")
+print(f"Ixx = {full.Ixx:.0f}, Iyy = {full.Iyy:.0f}, Izz = {full.Izz:.0f}")
+print(f"Ixz = {full.Ixz:.0f}")
+```
+
+`Ixx` resists roll, `Iyy` pitch, and `Izz` yaw. `Ixy` and `Iyz` are zero, because the left and right sides are the same. `Ixz` is not: the engine sits low at the nose, and the tail high at the aft end. [Simulations](dynamics-classes.qmd) need this term, too.
+
+```{python}
+#| label: fig-geometry-cg
+#| fig-cap: "The parts of the empty airplane from the side. The area of each circle is proportional to its mass."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7, 4))
+
+x = [xsec.xyz_c[0] for xsec in fuselage.xsecs]
+bottom = [xsec.xyz_c[2] - xsec.height / 2 for xsec in fuselage.xsecs]
+top = [xsec.xyz_c[2] + xsec.height / 2 for xsec in fuselage.xsecs]
+ax.fill_between(x, bottom, top, color="0.93")
+root, tip = fin.xsecs
+x_root, x_tip = root.xyz_le[0], tip.xyz_le[0]  # of the leading edge
+ax.fill(
+    [x_root, x_tip, x_tip + tip.chord, x_root + root.chord],
+    [root.xyz_le[2], tip.xyz_le[2], tip.xyz_le[2], root.xyz_le[2]],
+    color="0.88",
+)
+ax.fill(*(1.63 * naca2412.coordinates.T), color="0.75")
+
+labels = {  # Text, and its offset from the center of the circle [m]
+    "Engine, installed": ("Engine", 0, 0.5),
+    "Wing": ("Wing", 0, 0.32),
+    "Fuselage": ("Fuselage", 0, -0.42),
+    "Main landing gear": ("Main landing gear", 0, -0.37),
+    "Nose landing gear": ("Nose landing gear", 0, -0.32),
+    "Tailplane": ("Tailplane", 0, -0.35),
+    "Fin": ("Fin", 0.15, -0.06),
+}
+for name, part in parts.items():
+    color = "C0" if name in labels else "0.35"
+    ax.scatter(part.x_cg, part.z_cg, s=5 * part.mass, color=color, alpha=0.5)
+    if name in labels:
+        text, dx, dz = labels[name]
+        ax.text(
+            part.x_cg + dx, part.z_cg + dz, text,
+            color="C0", ha="left" if dx else "center",
+        )
+ax.text(2.5, -2.05, "gray: fuel system, flight controls,\navionics, electrics, furnishings", color="0.35")
+ax.plot(empty.x_cg, empty.z_cg, "P", color="C3", markersize=13)
+ax.text(empty.x_cg, empty.z_cg - 0.45, "CG", color="C3", weight="bold", ha="center")
+ax.set_xlim(left=-2)
+ax.set_ylim(bottom=-2.5)
+ax.set_aspect("equal")
+ax.set_xlabel("x, aft of the leading edge of the wing [m]")
+ax.set_ylabel("z, up [m]")
+ax.set_title("The engine pulls the CG of the empty airplane forward")
+plt.show()
+```
+
+### Use the result in an analysis
+
+Aerodynamic analyses give moments about the point `airplane.xyz_ref`. By default, this is the origin, here the leading edge of the wing root. Set it to the CG before you use a moment:
+
+```{python}
+flight = asb.OperatingPoint(velocity=50, alpha=2)  # m/s, degrees
+
+for name, point in [("origin", [0, 0, 0]), ("CG", full.xyz_cg)]:
+    airplane.xyz_ref = point  # m
+    aero = asb.AeroBuildup(airplane, flight).run()  # m_b > 0: nose up
+    print(f"Pitching moment about the {name}: {aero['m_b']:.0f} N m")
+```
+
+`asb.Trim`, `asb.get_modes()`, and the classes for [simulations](dynamics-classes.qmd) take the whole result as `mass_props=full`.
+
+The airplane is stable if its CG is ahead of the *neutral point*. [Stability derivatives and static margin](stability-derivatives.qmd) shows how to calculate the distance between the two.
 
 ## Good to know
 
@@ -407,5 +418,4 @@ The two dictionaries have typical values with sources for foams, balsa, laminate
 ## Related pages
 
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): a small airplane whose weight, wing, and fuel are solved together.
-- [Size a wing spar](wing-spar.qmd): the mass of the main structure from its loads instead of statistics.
 - [Trim and dynamic modes](trim-and-dynamic-modes.qmd): how the airplane moves, given its mass and inertia.

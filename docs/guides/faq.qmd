@@ -1,8 +1,9 @@
 ---
 title: "Frequently asked questions"
-description: "Short answers to common questions about AeroSandbox: installation, initial guesses, results, gradients, frozen variables, old files, airfoil names, citation, and where to ask for help."
+description: "Short answers to common questions about AeroSandbox: installation, versions, PyTorch and GPUs, initial guesses, results, gradients, frozen variables, old files, airfoil names, and help."
 execute:
   warning: false
+card: "?"
 ---
 
 ```{python}
@@ -21,21 +22,19 @@ These questions have a page of their own:
 - **Why can't I use `if` with a variable?** Because a variable has no value until the problem is solved: [What to write instead](aerosandbox-numpy.qmd#sec-faq-no-if).
 - **Can I optimize through XFoil, AVL, or my own program?** Not directly, but there are three ways around it: [Use your own code](black-box-functions.qmd#sec-faq-external).
 
-## Installation
+## Installation and versions
 
 ### Why does the installation or an import fail? {#sec-faq-install}
 
-Install AeroSandbox with this command. You need Python 3.11 or newer. With an older one, `pip` finds only old versions of AeroSandbox.
+[Installation](../get-started/01-installation.qmd) has the commands, and a list of errors with their causes. Two of them are frequent: your Python is older than 3.11, or the quotation marks in `pip install "aerosandbox[full]"` are missing.
 
-```bash
-pip install "aerosandbox[full]"
-```
+XFoil and AVL are separate programs, and AeroSandbox does not install them. Put them on your PATH, or give `asb.XFoil()` an `xfoil_command="/path/to/xfoil"`, and `asb.AVL()` an `avl_command`. More is in [Run XFoil and MSES](xfoil-and-mses.qmd) and [Run AVL](avl.qmd).
 
-- **"no matches found"**: keep the quotation marks. Without them, the shell of macOS (zsh) reads the brackets as a search pattern.
-- **A module for 3D drawings or CAD is missing**, such as Plotly, PyVista, or CadQuery: the part `[full]` installs them. Without it, you get all analyses and optimization, but only 2D plots.
-- **XFoil or AVL is not found**: they are separate programs, and AeroSandbox does not install them. Put them on your PATH, or give `asb.XFoil()` an `xfoil_command="/path/to/xfoil"`, and `asb.AVL()` an `avl_command`. NeuralFoil, `AeroBuildup`, and the vortex lattice method need no other program. More is in [Run XFoil and MSES](xfoil-and-mses.qmd) and [Run AVL](avl.qmd).
+### Does it work with PyTorch or JAX, or on a GPU?
 
-### Which version do I have, and how do I update it?
+No. AeroSandbox computes with NumPy and CasADi, on the processor (CPU). You can call a PyTorch or JAX model in an optimization through [`asb.black_box`](black-box-functions.qmd), with its own derivatives.
+
+### Which version do I have, and can an update break my code? {#sec-api-reference-versioning}
 
 ```{python}
 import aerosandbox as asb
@@ -43,7 +42,12 @@ import aerosandbox as asb
 print(asb.__version__)
 ```
 
-`pip install --upgrade aerosandbox` installs the newest one. Read the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) first, because old code may need changes. More is in [Versions and deprecations](api-overview.qmd#sec-api-reference-versioning).
+`pip install --upgrade aerosandbox` installs the newest version. AeroSandbox tries to follow [semantic versioning](https://semver.org/), and the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) lists all changes that matter to users.
+
+- **Large breaking changes come only with a new major version**, such as 4 to 5. A very small one can come with a minor version, such as 4.3 to 4.4. Patch releases should have none.
+- **You get a warning first.** For at least one version before a breaking change, the old way still works and tells you what to use instead.
+- **Use keyword arguments**, as in `my_function(a=1, b=2)`. New or reordered keyword arguments do not count as breaking changes, so `my_function(1, 2)` can break.
+- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
 
 ## Optimization
 
@@ -119,6 +123,7 @@ New files contain only data as text (JSON), so files from others are safe to ope
 `asb.Airfoil("name")` knows all 4-digit NACA airfoils and a database of about 2,000 others. Capitals, spaces, and hyphens don't matter: `"NACA 2412"`, `"sd7037"`, and `"Clark Y"` all work. But the database has short names: the Eppler 423 is `"e423"`, and the Selig 1223 is `"s1223"`. With an unknown name, you get a warning, and an error at the first analysis. Search for the right one:
 
 ```{python}
+#| classes: wrap
 print([name for name in asb.airfoil_names() if "clark" in name])
 ```
 

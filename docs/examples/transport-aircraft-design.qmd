@@ -685,4 +685,4 @@ All of these can be added to the same `opti` problem.
 - [Aircraft sizing (SimPleAC)](aircraft-sizing.qmd): the same method with seven unknowns.
 - [A solar airplane that never lands](solar-uav-sizing.qmd): energy from the sun instead of a tank.
 - [Weights and mass properties](../guides/weights-and-mass-properties.qmd): more weight formulas, and the center of gravity.
-- [Propellers, motors, and jet engines](../guides/propulsion.qmd): the engine model of this page.
+- [Propellers, motors, and jet engines](../guides/propellers-and-motors.qmd): the engine model of this page.

@@ -12,9 +12,9 @@ import _common  # The look of the figures
 
 []{#sec-aircraft-aero-stability}
 
-Does your airplane return to its angle of attack after a gust, or does the nose keep going up? The **static margin** tells you: it is the distance by which you could still move the center of gravity back before the airplane becomes unstable, as a fraction of the wing's mean chord. A usual choice is 5 to 15%. One call gives you this margin, and the slopes that describe stability in roll and yaw.
+Does your airplane return to its angle of attack after a gust, or does the nose keep going up? The **static margin** tells you: it is the distance by which you could still move the center of gravity aft before the airplane becomes unstable, as a fraction of the wing's mean chord. A usual choice is 5 to 15%. One call gives you this margin, and the slopes that describe stability in roll and yaw.
 
-## The static margin
+## The static margin and the center of gravity
 
 Our example is a small glider with a span of 2 m. Its center of gravity is 7 cm behind the leading edge of the wing. (Lengths are in meters, angles in degrees. [Define an airplane](airplane-geometry.qmd) explains the classes.)
 
@@ -64,7 +64,13 @@ print(f"Static margin: {static_margin:.0%}")
 
 The **neutral point** `x_np` is the place where a change of the angle of attack adds lift, but no pitching moment. If the center of gravity is ahead of it, the extra lift of a gust pushes the nose down again. The computed neutral point includes the downwash (the air behind the wing flows downward, so the tail feels only a part of a change of the angle of attack) and the effect of the fuselage. Both make an airplane less stable.
 
-The neutral point does not depend on where the center of gravity is. So you can also work backward: for a margin of 10%, the center of gravity belongs `{python} f"{100 * (aero['x_np'] - 0.1 * glider.c_ref):.1f}"` cm behind the leading edge.
+The neutral point does not depend on where the center of gravity is. So you can choose the margin first, and compute where the center of gravity belongs:
+
+```{python}
+x_cg_for_10_percent = aero["x_np"] - 0.10 * glider.c_ref
+print(f"Center of gravity: {100 * x_cg_for_10_percent:.1f} cm behind "
+      "the leading edge")
+```
 
 ## Read the derivatives
 
@@ -115,11 +121,11 @@ for airspeed in [10, 40, 100]:  # m/s
     print(f"{airspeed:3d} m/s {margins[0]:12.0%} {margins[1]:15.0%}")
 ```
 
-Here, the two agree at 100 m/s, but not at 10 or 40 m/s. The main reason is the tail. At its low Reynolds numbers (size times speed, divided by the viscosity of the air), friction bends the lift curve of a thin airfoil (@fig-low-reynolds, right). Where the curve is flatter than the lattice assumes, the tail stabilizes less. Where it is steeper, the tail stabilizes more. So the margin can change a lot within a few degrees.
+Here, the two agree at 100 m/s, but not at 10 or 40 m/s. The main reason is the tail. At its low Reynolds numbers (speed times chord, divided by the kinematic viscosity of the air), friction bends the lift curve of a thin airfoil (@fig-low-reynolds, bottom). Where the curve is flatter than the lattice assumes, the tail stabilizes less. Where it is steeper, the tail stabilizes more. So the margin can change a lot within a few degrees.
 
 ```{python}
 #| label: fig-low-reynolds
-#| fig-cap: "Left: the glider without its fuselage. Right: the airfoil of the tail, at its Reynolds numbers at 10 and 40 m/s, and at a higher one."
+#| fig-cap: "Top: the glider without its fuselage. Bottom: the airfoil of the tail, at its Reynolds numbers at 10 and 40 m/s, and at a higher one."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
@@ -137,30 +143,30 @@ margin_slow = margin_of(asb.AeroBuildup, slow, model_size="medium")
 margin_fast = margin_of(asb.AeroBuildup, fast, model_size="medium")
 margin_lattice = margin_of(asb.VortexLatticeMethod, slow)
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(9, 4))
-for margins, color in [
-    (margin_slow, "C0"), (margin_fast, "C2"), (margin_lattice, "C1")
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 7.5))
+for margins, color, style in [
+    (margin_slow, "C0", "-"), (margin_fast, "C0", "--"), (margin_lattice, "C1", "-")
 ]:
-    left.plot(alpha, 100 * margins, color=color)
-left.text(2.2, 6, "AeroBuildup, 10 m/s", color="C0", weight="bold")
-left.text(3.4, 50, "AeroBuildup, 40 m/s", color="C2", weight="bold", ha="center")
-left.text(2.2, 23.5, "vortex lattice", color="C1", weight="bold")
-left.set_ylim(0, 55)
-left.set_xlabel("Angle of attack of the glider [°]")
-left.set_ylabel("Static margin [%]")
-left.set_title("The margin depends on angle and speed")
+    top.plot(alpha, 100 * margins, style, color=color)
+top.text(2.2, 6, "AeroBuildup, 10 m/s", color="C0", weight="bold")
+top.text(3.4, 50, "AeroBuildup, 40 m/s", color="C0", weight="bold", ha="center")
+top.text(2.2, 23.5, "vortex lattice", color="C1", weight="bold")
+top.set_ylim(0, 55)
+top.set_xlabel("Angle of attack of the glider [°]")
+top.set_ylabel("Static margin [%]")
+top.set_title("The margin depends on angle and speed")
 
-for reynolds, color in [(7e4, "C0"), (2.8e5, "C2"), (1e6, "0.5")]:
+for reynolds, color, style in [(7e4, "C0", "-"), (2.8e5, "C0", "--"), (1e6, "0.5", "-")]:
     airfoil = naca0008.get_aero_from_neuralfoil(
         alpha=alpha, Re=reynolds, model_size="medium"
     )
-    right.plot(alpha, airfoil["CL"], color=color)
-right.text(1.7, 0.06, "Reynolds number 70,000", color="C0", weight="bold")
-right.text(1.4, 0.3, "280,000", color="C2", weight="bold", ha="right")
-right.text(5.4, 0.66, "1,000,000", color="0.4", weight="bold", ha="right")
-right.set_xlabel("Angle of attack of the airfoil [°]")
-right.set_ylabel("Lift coefficient [-]")
-right.set_title("Friction bends the lift curve of the tail")
+    bottom.plot(alpha, airfoil["CL"], style, color=color)
+bottom.text(1.7, 0.06, "Reynolds number 70,000", color="C0", weight="bold")
+bottom.text(1.4, 0.3, "280,000", color="C0", weight="bold", ha="right")
+bottom.text(5.4, 0.66, "1,000,000", color="0.4", weight="bold", ha="right")
+bottom.set_xlabel("Angle of attack of the airfoil [°]")
+bottom.set_ylabel("Lift coefficient [-]")
+bottom.set_title("Friction bends the lift curve of the tail")
 plt.tight_layout()
 plt.show()
 ```
@@ -223,10 +229,13 @@ Cnb_fin = Cnb(asb.AeroBuildup, [fin], model_size="medium")
 Cnb_wing = Cnb(asb.AeroBuildup, [wing], model_size="medium")
 Cnb_buildup = Cnb(asb.AeroBuildup, [wing, tail, fin], model_size="medium")
 Cnb_lattice = Cnb(asb.VortexLatticeMethod, [wing, tail, fin])
+Cnb_end_plate = Cnb_lattice - Cnb(asb.VortexLatticeMethod, [wing, fin])
 ```
 
-- **`Cnb` from `AeroBuildup` is too low for airplanes with a fuselage.** For the four airplanes that we compared with measurements, it was 38 to 73% too low. So if it comes out near zero, ask a second method before you enlarge the fin. For our glider without its fuselage, `AeroBuildup` gives `{python} f"{Cnb_buildup:+.3f}"`, and the vortex lattice gives `{python} f"{Cnb_lattice:+.3f}"`.
+- **`Cnb` from `AeroBuildup` is too low for airplanes with a fuselage.** For the four airplanes that we compared with measurements, it was 38 to 73% too low. So if it comes out near zero, ask a second method before you enlarge the fin.
+- **`AeroBuildup` also leaves out what a tailplane does for the fin.** It keeps the air from flowing around the lower end of the fin, so the fin works better. For our glider without its fuselage, the vortex lattice gives a `Cnb` of `{python} f"{Cnb_lattice:+.3f}"`, and `{python} f"{Cnb_end_plate:.3f}"` of it comes from this effect. `AeroBuildup` gives only `{python} f"{Cnb_buildup:+.3f}"`, also because friction weakens the small fin at 10 m/s.
 - **A wing with dihedral works against the fin.** In a sideslip, the half that meets the wind first gets more lift. At a positive angle of attack, this lift leans forward and pulls that half ahead, out of the wind. Here, the fin alone gives a `Cnb` of `{python} f"{Cnb_fin:+.3f}"`, and the wing alone `{python} f"{Cnb_wing:+.3f}"`.
+- **`airplane.aerodynamic_center()` is not the neutral point.** It is the mean of the quarter-chord points of all surfaces, weighted by their areas. With a tail, it lies far too far aft, since a square meter of tail lifts less than one of the wing.
 - **Close to the stall,** do not rely on any of these derivatives.
 - **Propellers are not included.** A propeller ahead of the center of gravity makes an airplane less stable.
 

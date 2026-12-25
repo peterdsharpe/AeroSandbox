@@ -46,7 +46,7 @@ sol = opti.solve()
 
 The first part counts the variables and the constraints. It is a quick check that the problem is the one that you wanted to write. "Nonzeros" are the entries of the derivative matrices that can differ from zero. The fewer there are, the faster each iteration is.
 
-Then comes the table, with one row per iteration (scroll sideways to see its last columns):
+Then comes the table, with one row per iteration (on a phone, scroll sideways):
 
 | Column | Meaning |
 |---|--------|
@@ -90,9 +90,9 @@ The most useful settings are arguments of `opti.solve()`:
 
 | Argument | Default | What it does |
 |---|---|--------|
-| `verbose` | `True` | `False` turns the log off. |
+| `verbose` | `True` | `False` turns off the output, that is, the log. |
 | `max_iter` | `1000` | The largest number of iterations. |
-| `max_runtime` | `1e20` | The longest CPU time, in seconds. |
+| `max_runtime` | `1e20` | Time limit in seconds. Before AeroSandbox 4.4, only processor time counts, so a model that waits for another program needs `options={"ipopt.max_wall_time": 60}`. |
 | `behavior_on_failure` | `"raise"` | What a failed solve does: raise an error, or, with `"return_last"`, give a warning and return the last iteration. |
 | `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
 | `callback` | `None` | A function that is called at each iteration (see below). |

@@ -1,5 +1,5 @@
 ---
-title: "Use a derivative in a constraint or an objective"
+title: "Derivatives of your own functions, in a constraint or an objective"
 description: "How to take the derivative (gradient) of your own Python function by automatic differentiation, and use it as a constraint or an objective in an optimization."
 execute:
   warning: false
@@ -42,7 +42,7 @@ There are two steps:
 1. Call your function with a symbol, and differentiate the result with `cas.gradient()`.
 2. Make a function of it with `cas.Function()`. Its arguments are a name, the list of inputs, and the list of outputs.
 
-You can call `slope()` with an optimization variable, or with a number. The detour through the symbol `s` is necessary: `cas.gradient(f(x), x)` raises an error for most optimization variables. AeroSandbox scales them, so `x` is already an expression, and CasADi differentiates only with respect to pure symbols.
+You can call `slope()` with an optimization variable, as here, or with a number, without any optimization: `float(slope(2.0))` is 32. (`float()` is needed because CasADi returns its own type of number.) The detour through the symbol `s` is necessary: `cas.gradient(f(x), x)` raises an error for most optimization variables. AeroSandbox scales them, so `x` is already an expression, and CasADi differentiates only with respect to pure symbols.
 
 ## An airplane: the slowest speed that is easy to hold
 
@@ -183,7 +183,7 @@ print(f"Finite difference: {difference:.5f} per degree")
 ## Good to know
 
 - `cas.gradient()` is for an output that is a single number. For several outputs, use `cas.jacobian()`, which returns a matrix.
-- If your function works on each element of a vector, as `drag()` does, make its derivative with a single symbol as above, and call it with the vector: `drag_slope(speeds)` returns the slope at each speed.
+- If your function works on each element of a vector, as `drag()` does, make its derivative with a single symbol as above, and call it with the vector: `drag_slope(speeds)` returns the slope at each speed. `np.array(drag_slope(speeds)).flatten()` makes a normal array of it.
 - A function with a kink (from `abs()`, `max()`, or linear interpolation) has a slope that jumps, and an optimizer cannot handle jumps well. [Smooth the function](kinks-and-smoothing.qmd) first, so that its slope has no kinks either.
 - A derivative inside a problem makes each iteration slower, because the solver differentiates it two more times.
 - Do not use this for the rate of change of a variable over *time*. For that, there are `opti.derivative_of()` and `opti.constrain_derivative()`, which [optimal control](optimal-control.qmd) uses.

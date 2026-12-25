@@ -143,12 +143,12 @@ import matplotlib.pyplot as plt
 angles = np.linspace(-4, 8, 7)  # degrees
 points = asb.OperatingPoint(velocity=30, alpha=angles)
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(angles, asb.AeroBuildup(airplane, points).run()["Cm"], color="C1")
+ax.plot(angles, asb.AeroBuildup(airplane, points).run()["Cm"], color="C0")
 ax.text(8.2, asb.AeroBuildup(airplane, points).run()["Cm"][-1], "AeroBuildup",
-        color="C1", weight="bold", va="center")
+        color="C0", weight="bold", va="center")
 if avl_found:
-    for plane, color, name in [
-        (airplane, "C3", "AVL"), (no_fuselage, "C0", "AVL, wings only")
+    for plane, style, name in [
+        (airplane, "o:", "AVL"), (no_fuselage, "o--", "AVL, wings only")
     ]:
         moments = [
             asb.AVL(
@@ -156,8 +156,8 @@ if avl_found:
             ).run()["Cm"]
             for angle in angles
         ]
-        ax.plot(angles, moments, "o-", color=color, markersize=4)
-        ax.text(8.2, moments[-1], name, color=color, weight="bold", va="center")
+        ax.plot(angles, moments, style, color="0.4", markersize=4)
+        ax.text(8.2, moments[-1], name, color="0.4", weight="bold", va="center")
 ax.set_xlim(-4, 11)
 ax.set_xlabel("Angle of attack [°]")
 ax.set_ylabel("Pitching moment coefficient [-]")

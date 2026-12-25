@@ -48,8 +48,28 @@ print(f"Reynolds number: {reynolds / 1e6:.1f} million")
 
 ```{python}
 #| label: fig-flying-wing
-#| fig-cap: "The model that was tested."
-flying_wing.draw_three_view();
+#| fig-cap: "The model that was tested, from above."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+front = [xsec.xyz_le[0] for xsec in wing.xsecs]
+back = [xsec.xyz_le[0] + xsec.chord for xsec in wing.xsecs]
+tip = wing.xsecs[-1].xyz_le[1]
+fig, ax = plt.subplots(figsize=(7, 3.7))
+ax.fill(
+    [-tip, 0, tip, tip, 0, -tip],
+    [front[1], front[0], front[1], back[1], back[0], back[1]],
+    facecolor="0.88",
+    edgecolor="0.4",
+)
+ax.text(0.95, 0.5, "sweep: 36°", color="0.3", weight="bold")
+ax.set_aspect("equal")
+ax.invert_yaxis()  # The nose is at the top
+ax.set_xlabel("Distance from the centerline [m]")
+ax.set_ylabel("Distance aft of the nose [m]")
+ax.set_title("A flying wing with a span of 3.1 m")
+plt.show()
 ```
 
 ## Run the four methods
@@ -134,7 +154,7 @@ avl = {
 import matplotlib.pyplot as plt
 
 curves = [  # angles [°], results, color
-    (avl["alpha"], avl, "0.6"),
+    (avl["alpha"], avl, "0.4"),
     (alpha, lattice, "C1"),
     (alpha_line, line, "C2"),
     (alpha, buildup, "C0"),
@@ -146,14 +166,14 @@ dots = dict(color="black", linestyle="", marker="o", markersize=4, zorder=5)
 
 fig, ax = plt.subplots(figsize=(7.5, 4.6))
 for angles, results, color in curves:
-    ax.plot(angles, results["CL"], color=color)
+    ax.plot(angles, results["CL"], "--" if results is avl else "-", color=color)
 ax.plot(alpha_nonlinear, nonlinear["CL"], **squares)
 ax.plot(wt_CL["alpha"], wt_CL["CL"], **dots)
 for x, y, text, color, side in [
     (14.2, 1.36, "vortex lattice", "C1", "left"),
     (14.2, 1.26, "AeroBuildup", "C0", "left"),
     (14.2, 1.14, "LiftingLine", "C2", "left"),
-    (5.0, 0.93, "AVL + XFoil", "0.45", "right"),
+    (5.0, 0.93, "AVL + XFoil", "0.4", "right"),
     (10.5, 0.8, "wind tunnel", "black", "left"),
     (-3.8, -0.02, "NonlinearLiftingLine", "C4", "left"),
 ]:
@@ -165,7 +185,7 @@ ax.set_title("Up to about 6°, the lift agrees")
 plt.show()
 ```
 
-Up to about 6°, the air follows the surface of the wing, and the four methods of AeroSandbox are close to the measured lift (@fig-validation-lift). The lift of AVL rises a little too fast. Here are the slopes of the lift between -4° and 4°:
+Up to about 6°, the air follows the surface of the wing, and the four methods of AeroSandbox are close to the measured lift (@fig-validation-lift). The lift of AVL rises 7% too fast, because AVL adds lift for the thickness of the airfoil ([you can switch this off](../guides/avl.qmd)). Here are the slopes of the lift between -4° and 4°:
 
 ```{python}
 #| code-fold: true
@@ -220,14 +240,15 @@ Above about 7°, the measured lift rises more slowly, because the wing begins to
 #| code-summary: "Show plotting code"
 fig, ax = plt.subplots(figsize=(7.5, 4.6))
 for _, results, color in curves:
-    ax.plot(results["CD"], results["CL"], color=color)
+    style = "--" if results is avl else "-"
+    ax.plot(results["CD"], results["CL"], style, color=color)
 ax.plot(nonlinear["CD"], nonlinear["CL"], **squares)
 ax.plot(wt_CD["CD"], wt_CD["CL"], **dots)
 for x, y, text, color, side in [
     (0.036, 1.18, "vortex lattice", "C1", "right"),
     (0.068, 1.25, "AeroBuildup", "C0", "left"),
     (0.073, 1.16, "LiftingLine", "C2", "left"),
-    (0.046, 0.73, "AVL + XFoil", "0.45", "left"),
+    (0.046, 0.73, "AVL + XFoil", "0.4", "left"),
     (0.105, 0.94, "wind tunnel", "black", "left"),
     (0.012, -0.09, "NonlinearLiftingLine", "C4", "left"),
 ]:
@@ -283,14 +304,14 @@ missing = [
 #| code-summary: "Show plotting code"
 fig, ax = plt.subplots(figsize=(7.5, 4.6))
 for angles, results, color in curves:
-    ax.plot(angles, results["Cm"], color=color)
+    ax.plot(angles, results["Cm"], "--" if results is avl else "-", color=color)
 ax.plot(alpha_nonlinear, nonlinear["Cm"], **squares)
 ax.plot(wt_Cm["alpha"], wt_Cm["Cm"], **dots)
 for x, y, text, color, side in [
     (14.2, -0.136, "vortex lattice", "C1", "left"),
     (14.2, -0.111, "AeroBuildup", "C0", "left"),
     (14.2, -0.066, "LiftingLine", "C2", "left"),
-    (6.5, -0.118, "AVL + XFoil", "0.45", "left"),
+    (5.9, -0.108, "AVL + XFoil", "0.4", "right"),
     (11.6, 0.011, "wind tunnel", "black", "right"),
     (-6, -0.091, "NonlinearLiftingLine", "C4", "left"),
 ]:

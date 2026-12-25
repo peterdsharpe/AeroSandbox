@@ -1,6 +1,6 @@
 ---
 title: "Trim and dynamic modes of a light airplane"
-description: "Find the elevator deflection that trims an airplane at each speed, and its dynamic modes (phugoid, short period, Dutch roll, roll, spiral), in Python with AeroSandbox. A complete, tested script for a light airplane."
+description: "Find the elevator deflection that trims an airplane at each speed, and its dynamic modes (phugoid, short period, Dutch roll, roll, spiral): a complete Python script for light aircraft."
 execute:
   warning: false
 ---
@@ -22,14 +22,6 @@ elevator = np.array([trim.deflections["Elevator"] for trim in ex.trims])
 
 def up_or_down(deflection):
     return f"{abs(deflection):.1f} degrees {'up' if deflection < 0 else 'down'}"
-
-
-def period(name):
-    return duration(2 * np.pi / modes[name]["eigenvalue_imag"])
-
-
-def damping(name):
-    return f"{modes[name]['damping_ratio']:.2f}"
 
 
 # The trim without the fuselage, near the stall, with each of two methods
@@ -92,30 +84,22 @@ print(printed)
 
 ## The five motions
 
-After a small disturbance, almost every airplane with a tail moves in a mix of five ways, its **dynamic modes**. Some swing back and forth. Their **damping ratio** says how fast the swing dies out: at 0 it goes on forever, and near 1 it is gone before a full swing. The others fade or grow without a swing. Their **time constant** is the time in which they fade to about a third.
+After a small disturbance, almost every airplane with a tail moves in a mix of the five ways that the script prints, its [**dynamic modes**](../guides/trim-and-dynamic-modes.qmd#sec-dynamics-stack-modes). Some swing back and forth. Their **damping ratio** says how fast the swing dies out: at 0 it goes on forever, and near 1 it is gone before a full swing. The others fade or grow without a swing. Their **time constant** is the time in which they fade to about a third.
 
-| Mode | What the pilot feels | This airplane |
-|---|---|---|
-| Phugoid | The nose slowly rises and sinks, while speed turns into height and back. | period `{python} period("phugoid")`, damping ratio `{python} damping("phugoid")` |
-| Short period | A quick nod after a gust, or after a pull on the stick. | period `{python} period("short_period")`, damping ratio `{python} damping("short_period")` |
-| Dutch roll | The nose swings left and right, and the wings rock with it. | period `{python} period("dutch_roll")`, damping ratio `{python} damping("dutch_roll")` |
-| Roll subsidence | A roll stops once the ailerons are back to neutral. A short time feels crisp. | time constant `{python} duration(-1 / modes["roll_subsidence"]["eigenvalue_real"])` |
-| Spiral | A small bank slowly levels out, or slowly grows into a turn that gets tighter. | slow; too uncertain for a number (see the limits below) |
-
-A slowly growing spiral is common and no fault, as long as the pilot has time to correct it.
+A slowly growing spiral is common and no fault, as long as the pilot has time to correct it. Its number is the least certain of the five (see the limits below).
 
 ## How it works
 
 **The weights** of the parts give the mass, the center of gravity, and the **inertia**, which says how hard it is to make the airplane rotate. **The trim** comes from `asb.Trim`, which finds the angle of attack and the elevator deflection at each speed. The forces come from AeroBuildup, AeroSandbox's fast method for a whole airplane. A second method, a vortex lattice, gives nearly the same trim: at `{python} slow` m/s, for the wings and tails alone, it puts the elevator `{python} up_or_down(elevator_lattice)`, and AeroBuildup `{python} up_or_down(elevator_buildup)`.
 
-**The modes** come from `asb.get_modes`. It takes the change of each force with speed, angle, and rate of rotation, and solves the equations of motion for small disturbances. The script checks the period of the phugoid by hand. Lanchester's formula, $\pi\sqrt{2}\, V / g$, holds only for an airplane that is very stable in pitch. Corrected for the **static margin**, the distance from the center of gravity back to the neutral point (where added lift causes no pitching moment) in mean chords, it differs from `asb.get_modes` by `{python} f"{abs(ex.period_by_hand / ex.period - 1):.1%}"`.
+**The modes** come from `asb.get_modes`. It takes the change of each force with speed, angle, and rate of rotation, and solves the equations of motion for small disturbances. The script checks the period of the phugoid by hand. Lanchester's formula, $\pi\sqrt{2}\, V / g$, holds only for an airplane that is very stable in pitch. Corrected for the **static margin**, the distance from the center of gravity aft to the neutral point (where added lift causes no pitching moment) in mean chords, it differs from `asb.get_modes` by `{python} f"{abs(ex.period_by_hand / ex.period - 1):.1%}"`.
 
 ## Use it for your own airplane
 
 1. **Enter the shape,** as explained in [Static margin of a light airplane](static-margin.qmd). `controls` holds the name of the control surface that trims the airplane.
 2. **Enter the weights.** Heavy parts far from the center, such as an engine in the nose or fuel in the wings, matter most for the inertia. If you know the mass, center of gravity, and inertia, give them directly. The motions need all three inertias.
 3. **Look at the static margin first.** If it is negative, the airplane is unstable: move the center of gravity forward.
-4. **If the table says "NO TRIM",** it also says why. Either the airplane flies too slowly for its weight, or the elevator is too small, or the center of gravity is too far forward or back.
+4. **If the table says "NO TRIM",** it also says why. Either the airplane flies too slowly for its weight, or the elevator is too small, or the center of gravity is too far forward or aft.
 5. **Know the limits.** The motions hold for small disturbances, well below the stall and the speed of sound. The script leaves out the propeller, and the drag of parts such as a landing gear, so the real phugoid dies out faster. With a fuselage, AeroBuildup finds too little yaw stability. The real Dutch roll is then faster and less damped, and the real spiral is less stable: where the script gives many minutes, or says that it settles, the bank may double in less than a minute.
 
-For more on both steps, see [Trim and dynamic modes of an airplane](../guides/trim-and-dynamic-modes.qmd). To fly an airplane through larger maneuvers, see [Dynamics classes](../guides/dynamics-classes.qmd).
+For more on both steps, and for the motion after a step of the elevator, see [Trim and dynamic modes of an airplane](../guides/trim-and-dynamic-modes.qmd). To fly an airplane through larger maneuvers, see [Dynamics classes](../guides/dynamics-classes.qmd).

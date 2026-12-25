@@ -55,9 +55,9 @@ airfoil = asb.Airfoil("naca2412")
 if xfoil_found:
     xfoil = asb.XFoil(airfoil=airfoil, Re=1e6)
 
-    at_5_degrees = xfoil.alpha(5)
-    print(f"At 5 degrees: CL = {at_5_degrees['CL'][0]:.3f}, "
-          f"CD = {at_5_degrees['CD'][0]:.5f}")
+    at_4_degrees = xfoil.alpha(4)
+    print(f"At 4 degrees: CL = {at_4_degrees['CL'][0]:.3f}, "
+          f"CD = {at_4_degrees['CD'][0]:.5f}")
 
     at_CL = xfoil.cl(0.8)
     print(f"At CL = 0.8:  alpha = {at_CL['alpha'][0]:.2f} degrees")
@@ -113,12 +113,12 @@ import matplotlib.pyplot as plt
 
 if xfoil_found:
     fig, (left, right) = plt.subplots(1, 2, figsize=(7.5, 4), sharey=True)
-    left.plot(angles, neuralfoil["CL"], color="C1")
-    left.plot(polar["alpha"], polar["CL"], ".", color="C0")
-    right.plot(neuralfoil["CD"], neuralfoil["CL"], color="C1")
-    right.plot(polar["CD"], polar["CL"], ".", color="C0")
-    right.text(0.0125, 0.95, "XFoil (dots)", color="C0", weight="bold")
-    right.text(0.0125, 0.80, "NeuralFoil (line)", color="C1", weight="bold")
+    left.plot(angles, neuralfoil["CL"], color="C0")
+    left.plot(polar["alpha"], polar["CL"], ".", color="C3")
+    right.plot(neuralfoil["CD"], neuralfoil["CL"], color="C0")
+    right.plot(polar["CD"], polar["CL"], ".", color="C3")
+    right.text(0.0125, 0.95, "XFoil (dots)", color="C3", weight="bold")
+    right.text(0.0125, 0.80, "NeuralFoil (line)", color="C0", weight="bold")
     left.set_xlabel("Angle of attack [°]")
     left.set_ylabel("Lift coefficient [-]")
     right.set_xlabel("Drag coefficient [-]")
@@ -128,7 +128,7 @@ if xfoil_found:
     plt.show()
 ```
 
-They agree closely until the flow separates near the highest lift. This does not show that both are right, because NeuralFoil learned from XFoil. How far you can trust both of them, compared with a wind tunnel, is on [the page about the accuracy of NeuralFoil](../accuracy/neuralfoil.qmd).
+They agree closely until the flow separates near the maximum lift coefficient. This does not show that both are right, because NeuralFoil learned from XFoil. How far you can trust both of them, compared with a wind tunnel, is on [the page about the accuracy of NeuralFoil](../accuracy/neuralfoil.qmd).
 
 ## Look into the boundary layer
 
@@ -137,7 +137,7 @@ With `include_bl_data=True`, each point also brings a table (a pandas `DataFrame
 ```{python}
 if xfoil_found:
     xfoil = asb.XFoil(airfoil=airfoil, Re=1e6, include_bl_data=True)
-    details = xfoil.alpha(5)
+    details = xfoil.alpha(4)
     table = details["bl_data"][0]  # One table for each point
     surface = table[table["x"] <= 1]  # Without the wake
     nose = surface["x"].argmin()
@@ -147,18 +147,19 @@ if xfoil_found:
 
 ```{python}
 #| label: fig-boundary-layer
-#| fig-cap: "Skin friction on the NACA 2412 at 5 degrees and a Reynolds number of 1 million."
+#| fig-cap: "Skin friction on the NACA 2412 at 4 degrees and a Reynolds number of 1 million."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 if xfoil_found:
     fig, ax = plt.subplots(figsize=(7, 3.6))
-    ax.plot(upper["x"], upper["cf"], color="C0")
-    ax.plot(lower["x"], lower["cf"], color="C2")
+    ax.plot(upper["x"], upper["cf"], color="C3")
+    ax.plot(lower["x"], lower["cf"], color="C4")
     transition = details["Top_Xtr"][0]
     ax.axvline(transition, color="gray", linestyle="--", linewidth=1)
     ax.text(transition + 0.01, 0.0076, "upper side becomes turbulent", color="gray")
-    ax.text(0.66, 0.0051, "upper side", color="C0", weight="bold")
-    ax.text(0.55, 0.0014, "lower side", color="C2", weight="bold")
+    ax.text(0.66, 0.0051, "upper side", color="C3", weight="bold")
+    ax.text(0.55, 0.0014, "lower side", color="C4", weight="bold")
+    ax.set_xlim(0, 1)
     ax.set_ylim(0, 0.008)  # The peak at the nose is higher
     ax.set_xlabel("Position along the chord [-]")
     ax.set_ylabel("Skin friction coefficient [-]")
@@ -170,11 +171,11 @@ if xfoil_found:
 
 | Argument | Meaning |
 |---|-------|
-| `Re` | Reynolds number. With 0, the default, there is no friction at all. |
+| `Re` | Reynolds number: airspeed times chord, divided by the kinematic viscosity of the air. With 0, the default, there is no friction at all. |
 | `mach` | Mach number, below 1. XFoil's correction for compressible flow is wrong as soon as the flow is supersonic somewhere on the airfoil. |
 | `n_crit` | How calm the air is: 12 to 14 for sailplanes, 11 to 13 for motor gliders, 10 to 12 for a clean wind tunnel, 9 for an average one (the default), 4 to 8 for a dirty one. |
 | `xtr_upper`, `xtr_lower` | Make the flow turbulent at this fraction of the chord, like a trip strip, dirt, or rain. 1, the default, means no trip. |
-| `max_iter` | Highest number of iterations, 100 by default. More can help near stall. |
+| `max_iter` | Maximum number of iterations, 100 by default. More can help near stall. |
 | `timeout` | Seconds until XFoil is stopped, 30 by default, for the whole list of angles. |
 
 XFoil starts each point from the one before, which helps near stall. So the order matters. If a list has values on both sides of `start_at` (0 by default), `alpha()` and `cl()` go up from there, and then down from there. Any other list runs in your order, so begin with the easiest point. The results are always sorted by angle.
@@ -184,6 +185,7 @@ XFoil starts each point from the one before, which helps near stall. So the orde
 - **Many points missing on one side:** perhaps XFoil had no time to finish. If the list has angles on both sides of 0, the lowest ones run last, so they are missing first. AeroSandbox then gives a warning, and the points so far. Raise `timeout`, or switch it off with `None`.
 - **No result at all:** use `verbose=True` to see what XFoil prints. With `working_directory="my_folder"`, the input and output files stay on your disk, and you can run XFoil by hand with them.
 - **"The output file is malformed", or a crash in every case:** suspect your copy of XFoil. Even copies of the same version can print different columns, and some crash. Try an official one.
+- **Wrong numbers in the boundary layer table:** AeroSandbox 4.3.3 and older misread the tables of XFoil 6.99. Update AeroSandbox.
 - On Windows, `xfoil.open_interactive()` opens XFoil in a window, with your airfoil.
 
 ## MSES: airfoils with shock waves {#sec-external-mses}

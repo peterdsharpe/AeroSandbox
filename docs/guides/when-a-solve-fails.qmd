@@ -3,6 +3,7 @@ title: "When a solve fails: find the cause"
 description: "IPOPT reports Infeasible_Problem_Detected, Invalid_Number_Detected, Restoration_Failed, or too many iterations? What each message means, and how to find the line that causes it."
 execute:
   warning: false
+card: "Infeasible_Problem_Detected"
 ---
 
 ```{python}
@@ -23,7 +24,14 @@ If `opti.solve()` fails, look near the end of the error message for the status, 
 ```{=html}
 <style>
 td code { font-size: 0.75em; }
-@media (max-width: 800px) { td code { white-space: normal; overflow-wrap: anywhere; } }
+@media (max-width: 800px) { /* Each row is a block: message, cause, first step */
+  main .table colgroup, main .table thead { display: none; }
+  main .table, main .table tbody { display: block; width: 100%; }
+  main .table tr { display: block; padding: 0.7rem 0; border-bottom: 1px solid var(--line, #dfe6ea); }
+  main .table td { display: block; min-width: 0; padding: 0.15rem 0; border: 0; }
+  main .table td code { font-size: 0.85em; white-space: normal; overflow-wrap: anywhere; }
+  main .table td:nth-child(3)::before { content: "First step: "; font-weight: 650; }
+}
 </style>
 ```
 
@@ -34,7 +42,7 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 | `Infeasible_Problem_Detected`: *Converged to a point of local infeasibility* | No design near the initial guess meets all constraints. Bad scaling can look the same. | [`opti.explain_infeasibility()`](#find-conflicts), then [other initial guesses](design-sweeps.qmd#sec-solvers-multistart) |
 | `Invalid_Number_Detected`: *Invalid number in NLP function or derivative detected* | The model gives NaN ("not a number") or infinity: a square root or logarithm of a negative number, an arcsine beyond 1, a division by zero. | [`opti.check()`](#sec-faq-nan-forensics). If it finds nothing, the solver left the valid range on its way: [keep the model inside its domain](invalid-numbers.qmd). |
 | `Maximum_Iterations_Exceeded`: *Maximum Number of Iterations Exceeded* | Bad scaling, most of the time. Otherwise, [a kink](kinks-and-smoothing.qmd), a poor initial guess, or a strongly nonlinear model. | Give each variable a realistic, nonzero `init_guess`, or a `scale`: [scaling](scaling.qmd). |
-| `Maximum_CpuTime_Exceeded`: *Maximum CPU time exceeded* | The solve reached your `max_runtime`. | As above, or [speed up the solve](speed-up-a-solve.qmd). |
+| `Maximum_CpuTime_Exceeded`: *Maximum CPU time exceeded* (or `Maximum_WallTime_Exceeded`) | The solve reached your [time limit](solver-output-and-settings.qmd#sec-solvers-options). | As above, or [speed up the solve](speed-up-a-solve.qmd). |
 | `Diverging_Iterates`: *Iterates diverging; problem might be unbounded* | The objective improves without end, because nothing limits a variable. | Add the [missing physics or a limit](before-you-trust-an-optimum.qmd). |
 | `Error_In_Step_Computation`: *Error in step computation* | A kink or an infinite slope at the best design, for example from `abs()`, `max()`, or a square root at zero. | [Rewrite or smooth the kink](kinks-and-smoothing.qmd). |
 | `Restoration_Failed`: *Restoration Failed* | The solver could not get back to a point that meets the constraints. Kinks, invalid numbers nearby, bad scaling, or conflicting constraints can cause this. | `opti.check()`, then `opti.explain_infeasibility()`, then [smooth the kinks](kinks-and-smoothing.qmd). |
@@ -45,7 +53,7 @@ After each status, in italics, is the sentence that IPOPT prints at the end of i
 
 These statuses count as success, so you get a solution and no error. You find them in `sol.stats()["return_status"]`:
 
-| Status | What it means | Next step |
+| Status | What it means | First step |
 |:-----------|:-----------|:-----------|
 | `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
 | `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
@@ -55,6 +63,7 @@ These statuses count as success, so you get a solution and no error. You find th
 A light airplane must fly as slowly as 25 m/s, fit into a hangar 12 m wide, and have an aspect ratio of at least 15. We look for the smallest wing that does all this:
 
 ```{python}
+#| classes: wrap
 import aerosandbox as asb
 import aerosandbox.numpy as np
 
@@ -80,6 +89,7 @@ except RuntimeError as error:
 `opti.explain_infeasibility()` names the constraints that conflict, and a small change that lets all of them hold. It needs no earlier solve.
 
 ```{python}
+#| classes: wrap
 print(opti.explain_infeasibility())
 ```
 
@@ -117,6 +127,7 @@ In a script that must go on after a failure, use `opti.solve(behavior_on_failure
 `opti.check()` looks for mistakes in the model without solving it. Here, a small electric airplane should climb as fast as possible, but at an angle of at most 30°:
 
 ```{python}
+#| classes: wrap
 opti = asb.Opti()
 airspeed = opti.variable(init_guess=18)  # m/s
 

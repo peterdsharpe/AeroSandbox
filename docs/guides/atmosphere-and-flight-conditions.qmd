@@ -204,5 +204,5 @@ The foil cavitates at 15 m/s, but not at 10 m/s.
 ## Related pages
 
 - [AeroBuildup](aerobuildup.qmd): lift and drag of an airplane at an `OperatingPoint`.
-- [Propellers, electric motors, and jet engines](propulsion.qmd): how much thrust and power are left at altitude.
+- [Jet engines, piston engines, and turboprops](jet-and-piston-engines.qmd): how much thrust and power are left at altitude.
 - [Minimum-time climb](../examples/minimum-time-climb.qmd): the best climb of an airplane through this atmosphere.

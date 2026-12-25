@@ -1,6 +1,6 @@
 ---
-title: "Transonic airfoils and drag rise"
-description: "Compute the critical Mach number, the drag-divergence Mach number, and the wave drag of an airfoil in Python, and see how they compare with XFoil, MSES, and SU2."
+title: "Transonic airfoils and wings: drag rise"
+description: "Compute the critical Mach number, the drag-divergence Mach number, and the wave drag of an airfoil or a swept wing in Python, and see how accurate they are."
 execute:
   warning: false
 ---
@@ -68,11 +68,14 @@ others = {
 
 fig, ax = plt.subplots(figsize=(7, 4.8))
 for name, color, x, y in [
-    ("XFoil", "0.55", 0.83, 0.0040),
-    ("MSES", "C2", 0.30, 0.0053),
-    ("SU2", "C3", 0.30, 0.0092),
+    ("XFoil", "C3", 0.83, 0.0051),
+    ("MSES", "C2", 0.50, 0.0040),
+    ("SU2", "C4", 0.30, 0.0098),
 ]:
-    ax.plot(others[name]["mach"], others[name]["CD"], color=color, linewidth=1.4)
+    style = dict(linestyle="", marker=".", markevery=4) if name == "XFoil" else {}
+    ax.plot(
+        others[name]["mach"], others[name]["CD"], color=color, linewidth=1.4, **style
+    )
     ax.text(x, y, name, color=color, weight="bold")
 ax.plot(mach, aero["CD"], color="C0")
 ax.text(1.03, 0.19, "AeroSandbox\nwith NeuralFoil", color="C0", weight="bold")
@@ -99,7 +102,7 @@ plt.show()
 
 ## How accurate is it? {#accuracy}
 
-The model was fitted to the NACA 0012 and to NASA's supercritical SC(2) airfoils. Its errors in the drag-divergence Mach number are:
+The model was fitted to the NACA 0012 and to NASA's supercritical SC(2) airfoils. Its errors in the drag-divergence Mach number are given as RMS (root mean square), which is the typical size of an error:
 
 | Airfoils | Lift | Error in the Mach number |
 |---|---|---|
@@ -118,12 +121,42 @@ So there are two weak spots:
 NeuralFoil predicts the pressure along the surface without the effects of Mach number, and AeroSandbox adds these.
 
 - **Critical Mach number:** where the point of lowest pressure becomes sonic, with a pressure correction close to that of Kármán and Tsien.
-- **Drag divergence:** depends on the pressure at the *crest*, the point where the surface is parallel to the oncoming air. Behind the crest, the surface faces aft. When the supersonic region reaches there, its suction pulls the airfoil backward, and that is drag.
+- **Drag divergence:** depends on the pressure at the *crest*, the point where the surface is parallel to the oncoming air. Behind the crest, the surface faces aft. When the supersonic region reaches there, its suction pulls the airfoil aft, and that is drag.
 - **Wave drag:** an empirical formula, which begins slightly below the drag-divergence Mach number.
 - **Lift:** drops when the shocks separate the flow (buffet).
 
 All of this is smooth, so an optimizer can cross the whole range.
 :::
+
+## A whole wing
+
+[`AeroBuildup`](aerobuildup.qmd) uses the same model for each section of a wing, with the part of the Mach number that is perpendicular to the wing. So sweep delays the drag rise. It returns the wave drag as `D_wave`, in newtons, which is already part of the drag. Here is the wing of a small airliner with a span of 30 m, at Mach 0.8 and a lift coefficient of 0.4:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+rae2822 = asb.Airfoil("rae2822")
+air = asb.Atmosphere(altitude=10e3)  # m
+op_point = asb.OperatingPoint(
+    atmosphere=air,
+    velocity=0.8 * air.speed_of_sound(),
+    alpha=np.linspace(0, 5, 51),  # degrees
+)
+for sweep in [0, 15, 30]:  # degrees, at the leading edge
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([y * np.tand(sweep), y, 0], chord=chord, airfoil=rae2822)
+        for y, chord in [(0, 5), (15, 2)]  # m
+    ])
+    aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+    CD_wave = aero["D_wave"] / (op_point.dynamic_pressure() * wing.area())
+    CD = np.interp(0.4, aero["CL"], aero["CD"])
+    CD_wave = np.interp(0.4, aero["CL"], CD_wave)
+    print(f"Sweep {sweep:2}°: CD = {CD:.4f}, "
+          f"of which wave drag: {CD_wave:.4f}")
+```
+
+**On a swept transonic wing, expect too little lift and drag.** We compared a well-known test case, the ONERA M6 wing with 30° of sweep at Mach 0.84, with [the results of three RANS codes](https://tmbwg.github.io/turbmodels/onerawingnumerics_val_sa.html). At the same angle of attack, `AeroBuildup` gives 28% less lift. At the same lift coefficient of 0.27, it gives 20 to 30% less drag, depending on the neural network. [`LiftingLine`](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) is closer: 6% less lift and about 20% less drag at the same angle. So use these methods to compare designs, and leave a margin to the drag rise.
 
 ## Optimize an airfoil for Mach 0.8
 

@@ -264,6 +264,10 @@
    "sec-api-reference-full-docs": "Where the full reference lives",
    "sec-api-reference-conventions": "Reading docstrings and type hints",
    "sec-api-reference-versioning": "Versioning and deprecation policy"
+  },
+  "moved": {
+   "sec-api-reference-top-level": "reference/index.html",
+   "sec-api-reference-map": "reference/index.html"
   }
  },
  "91-faq-troubleshooting.html": {

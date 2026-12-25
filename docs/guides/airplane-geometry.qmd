@@ -242,7 +242,7 @@ propeller = asb.Propulsor(
 print(f"Disk area: {propeller.xsec_area():.2f} m²")
 ```
 
-The disk area sets how much power a given thrust needs, as [Propellers, electric motors, and jet engines](propulsion.qmd) explains. If you know the blades, use `asb.Propeller` instead, which also has a chord, a twist, and an airfoil along the radius.
+The disk area sets how much power a given thrust needs, as [Propellers, electric motors, and batteries](propellers-and-motors.qmd) explains. If you know the blades, use `asb.Propeller` instead, which also has a chord, a twist, and an airfoil along the radius.
 
 ## The complete airplane {#sec-geometry-airplane}
 

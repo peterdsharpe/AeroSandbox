@@ -149,7 +149,7 @@ def limits(airfoil):
     ]
 ```
 
-The first three are the limits that Drela used for the Daedalus. The others belong in every airfoil optimization:
+The first three are the limits that Drela used for the Daedalus. For an airfoil that is at least 12% thick at its thickest place, use `airfoil.max_thickness() >= 0.12`. The others belong in every airfoil optimization:
 
 - **No crossing sides:** weights can describe a shape whose upper side is below its lower side. NeuralFoil gives numbers for that, too.
 - **A round nose:** a sharp one is hard to build, and good only at one angle of attack.
@@ -213,36 +213,7 @@ saving = 1 - drag(one_point, 1.25) / drag(dae11, 1.25)
 penalty = drag(one_point, 1.35) / drag(dae11, 1.35)
 ```
 
-At a lift coefficient of 1.25, the new airfoil has `{python} f"{saving:.0%}"` less drag than the DAE-11. But look at the other lift coefficients:
-
-```{python}
-#| label: fig-one-point
-#| fig-cap: "Drag of the airfoil that was optimized for one lift coefficient, and of the DAE-11."
-#| code-fold: true
-#| code-summary: "Show plotting code"
-import matplotlib.pyplot as plt
-
-fig, ax = plt.subplots(figsize=(7, 4.2))
-for airfoil, color, name, x, y in [
-    (one_point, "C0", "optimized for\none point", 0.0245, 1.17),
-    (dae11, "C3", "DAE-11", 0.0135, 1.62),
-]:
-    result = airfoil.get_aero_from_neuralfoil(
-        alpha=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
-    )
-    ax.plot(result["CD"], result["CL"], color=color)
-    ax.text(x, y, name, color=color, weight="bold", va="top")
-ax.axhline(1.25, color="0.6", linewidth=0.8, linestyle="--")
-ax.text(0.0395, 1.23, "design point", color="0.4", ha="right", va="top")
-ax.set_xlim(0, 0.04)
-ax.set_ylim(0, 1.8)
-ax.set_xlabel("Drag coefficient [-]")
-ax.set_ylabel("Lift coefficient [-]")
-ax.set_title("Best at one point, and much worse right above it")
-plt.show()
-```
-
-At 1.35, only a little above the design point, it has `{python} f"{penalty:.1f}"` times the drag of the DAE-11. A small gust would be enough. The optimizer did what we asked: it found the best airfoil for exactly one point.
+At a lift coefficient of 1.25, the new airfoil has `{python} f"{saving:.0%}"` less drag than the DAE-11. But at 1.35, only a little above the design point, it has `{python} f"{penalty:.1f}"` times the drag of the DAE-11 (gray in @fig-multipoint). A small gust would be enough. The optimizer did what we asked: it found the best airfoil for exactly one point.
 
 ## Several operating points {#sec-airfoil-multipoint}
 
@@ -274,7 +245,7 @@ lindop = asb.Airfoil(name="LINDOP", coordinates=points)
 
 fig, (top, ax) = plt.subplots(2, 1, figsize=(7, 7), height_ratios=[1, 2.6])
 for airfoil, color, name, x, y in [
-    (one_point, "0.6", "one point", 0.0245, 1.33),
+    (one_point, "0.55", "one point", 0.0245, 1.33),
     (dae11, "C3", "DAE-11, by hand", 0.0200, 1.77),
     (lindop, "C2", "LINDOP with XFoil", 0.0142, 0.62),
     (six_points, "C0", "six points", 0.0165, 1.52),

@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-dynamics-stack}
 
-The `Dynamics` classes of AeroSandbox contain the equations of motion of a vehicle. You say which forces act on it, in the axes that suit each force. Then use the object for a [trajectory optimization](optimal-control.qmd), or step it forward in time with an ODE solver. This page shows how they work, and lists the classes, states, axes, and units.
+The `Dynamics` classes of AeroSandbox contain the equations of motion of a vehicle. You say which forces act on it, in the axes that suit each force. Then use the object for a [trajectory optimization](optimal-control.qmd), or step it forward in time with an ODE solver.
 
 ## Example: a rocket to 100 km
 
@@ -72,7 +72,7 @@ print(f"Top speed: {np.max(rocket.speed):.0f} m/s")
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(8, 3))
+fig, (left, right) = plt.subplots(1, 2, figsize=(7, 3))
 left.plot(time, sol(thrust) / 1e6, color="C0")
 left.set_ylabel("Thrust [MN]")
 right.plot(time, rocket.altitude / 1000, color="C0")
@@ -114,7 +114,7 @@ for name in names:
     axes = inspect.signature(cls.add_force).parameters["axes"].default
     choices = " ".join(f"`{k}`" for k in choices) or "–"
     print(f"| `asb.Dynamics{name}` | {states} | {choices} | `{axes}` |")
-print("\n: The eight classes. {tbl-colwidths=\"[40,28,16,16]\"}")
+print("\n: The eight classes. {#tbl-dynamics-classes tbl-colwidths=\"[40,28,16,16]\"}")
 ```
 
 :::
@@ -134,7 +134,9 @@ The name says how the class describes the velocity: by its components along the 
 | `p` `q` `r` | Rates of roll, pitch, and yaw, about the axes of the vehicle | rad/s |
 | `alpha` `beta` | Angle of attack and sideslip angle | **degrees** |
 
-: States and other inputs. Forces are in N, and moments in N m. {tbl-colwidths="[22,63,15]"}
+: States and other inputs. Forces are in N, and moments in N m. {#tbl-dynamics-states tbl-colwidths="[22,63,15]"}
+
+[Units, axes, and names](../get-started/02-units-and-axes.qmd) lists the units in the rest of the library.
 
 For a point mass, `alpha`, `beta`, and `bank` have no equation of motion. You choose them, or the optimizer does, as controls. A rigid body turns only through moments, and computes `alpha` and `beta` from its velocity.
 
@@ -150,10 +152,11 @@ For a point mass, `alpha`, `beta`, and `bank` have no equation of motion. You ch
 #| echo: false
 #| label: fig-axes
 #| fig-cap: "Earth, body, and wind axes in side view. All three z-axes point down."
-#| fig-alt: "An airplane fuselage that climbs, with its nose above the direction of flight. The body axis x_b points along the nose, the wind axis x_w along the direction of flight, and the Earth axis x_e to the north. The angle gamma is between the horizon and x_w, and alpha is between x_w and x_b."
-from matplotlib.patches import Arc, Ellipse
+#| fig-alt: "An airplane that climbs, with its nose above the direction of flight. The body axis x_b points along the nose, the wind axis x_w along the direction of flight, and the Earth axis x_e to the north. The angle gamma is between the horizon and x_w, and alpha is between x_w and x_b."
+from matplotlib.patches import Arc, Polygon
+from matplotlib.transforms import Affine2D
 
-fig, ax = plt.subplots(figsize=(8, 4))
+fig, ax = plt.subplots(figsize=(7, 3.5))
 gamma, theta = 15, 37  # degrees
 gray = _common.TEXT_SECONDARY
 
@@ -167,13 +170,22 @@ def arrow(x, y, angle, length, color, label, dx=0.05, dy=0.0):
 
 ax.plot([-0.6, 1.5], [0, 0], "--", color=_common.GRID, linewidth=1)
 ax.text(1.52, 0, "horizon", color=gray, va="center")
-ax.add_patch(Ellipse((0, 0), 0.75, 0.1, angle=theta, color="#bbbbbb"))
+tilt = Affine2D().rotate_deg(theta) + ax.transData
+for outline, shade in [  # A light airplane from the side, with its nose to the right
+    ([(-0.44, 0.03), (-0.47, 0.17), (-0.40, 0.17), (-0.28, 0.04)], "#bbbbbb"),  # Fin
+    ([(0.42, 0.01), (0.40, 0.04), (0.22, 0.055), (0.14, 0.12), (-0.02, 0.12), (-0.16, 0.05),
+      (-0.45, 0.035), (-0.45, 0.01), (-0.1, -0.05), (0.25, -0.055), (0.40, -0.03)], "#cccccc"),
+    ([(0.14, 0.055), (0.12, 0.105), (0.0, 0.105), (-0.07, 0.055)], "white"),  # Window
+    ([(0.15, -0.015), (0.13, 0.002), (-0.09, -0.02), (0.13, -0.03)], "#888888"),  # Wing
+    ([(-0.34, 0.035), (-0.36, 0.045), (-0.48, 0.03), (-0.36, 0.025)], "#888888"),  # Tail
+]:
+    ax.add_patch(Polygon(outline, color=shade, linewidth=0, transform=tilt))
 arrow(0, 0, theta, 1.15, "C0", "$x_b$: along the nose")
 arrow(0, 0, theta - 90, 0.45, "C0", "$z_b$")
 arrow(0, 0, gamma, 1.45, "C1", "$x_w$: direction of flight")
 arrow(0, 0, gamma - 90, 0.45, "C1", "$z_w$", dx=-0.02, dy=-0.07)
 arrow(-1.2, 0.35, 0, 0.4, gray, "$x_e$: north")
-arrow(-1.2, 0.35, -90, 0.4, gray, "$z_e$: down", dx=0.03, dy=0.03)
+arrow(-1.2, 0.35, -90, 0.4, gray, "$z_e$: down", dx=0.08)
 for radius, start, end, label, color in [
     (0.62, 0, gamma, r"$\gamma$", "C1"),
     (0.78, gamma, theta, r"$\alpha$", "C0"),
@@ -197,9 +209,9 @@ plt.show()
 | `"body"` | out of the nose | right wing | down | thrust of a fixed engine |
 | `"wind"` | direction of flight | right | down | lift is `Fz=-lift`, drag is `Fx=-drag` |
 | `"stability"` | like wind axes, but without the sideslip angle | right | down | stability derivatives from other programs |
-| `"geometry"` | **backward** | right wing | **up** | positions on an `asb.Airplane` |
+| `"geometry"` | **aft** | right wing | **up** | positions on an `asb.Airplane` |
 
-: The axes that `add_force()`, `add_moment()`, and `convert_axes()` know. {tbl-colwidths="[15,27,14,12,32]"}
+: The axes that `add_force()`, `add_moment()`, and `convert_axes()` know. {#tbl-dynamics-axes tbl-colwidths="[15,27,14,12,32]"}
 
 The Earth is flat here, and the air stands still.
 
@@ -217,7 +229,7 @@ The moments are about `airplane.xyz_ref`, so set this to the center of gravity, 
 
 ::: {style="overflow-x: auto"}
 
-| | |
+| Code | Result |
 |:--|:--|
 | `dyn.altitude`, `dyn.speed` | Altitude [m] and speed [m/s] of every class |
 | `dyn.op_point` | An `asb.OperatingPoint` with the [atmosphere](atmosphere-and-flight-conditions.qmd) at this altitude. For a point mass, its rotation rates are zero |
@@ -228,7 +240,7 @@ The moments are about `airplane.xyz_ref`, so set this to the center of gravity, 
 | `dyn[0]`, `dyn[-1]`, `len(dyn)` | One point in time, the number of points |
 | `dyn.draw(vehicle_model=airplane)` | The flight in 3D, with your airplane or a file such as STL |
 
-: Functions of every `Dynamics` object. {tbl-colwidths="[45,55]"}
+: What every `Dynamics` object can do. {#tbl-dynamics-functions tbl-colwidths="[45,55]"}
 
 :::
 
@@ -283,7 +295,7 @@ You can fill an object with measured data in the same way. Put the position, the
 ## Good to know
 
 - **Down is positive.** For an altitude of 1000 m, `z_e` is −1000. Use `dyn.altitude` to avoid mistakes with the sign.
-- **Pass `axes=` always.** The default depends on the class, as the first table shows.
+- **Pass `axes=` always.** The default depends on the class, as @tbl-dynamics-classes shows.
 - **A rigid body needs `Ixx`, `Iyy`, and `Izz`**, even in 2D, where only `Iyy` has an effect. If you do not know them, estimate them with `asb.mass_properties_from_radius_of_gyration()`. See [Weights and mass properties](weights-and-mass-properties.qmd).
 - **`add_moment()` takes moments about the center of gravity.** A force that acts elsewhere also needs its moment.
 - **Two classes fail in vertical flight.** Near a pitch angle of ±90°, the rates of `phi` and `psi` in `asb.DynamicsRigidBody3DBodyEuler` grow without limit. At exactly ±90°, they can come out as zero, without a warning. In `asb.DynamicsPointMass3DSpeedGammaTrack`, the rate of `track` grows without limit near a flight path angle of ±90°. The 2D classes do not have this limit.
@@ -295,4 +307,4 @@ You can fill an object with measured data in the same way. Put the position, the
 - [Optimal control](optimal-control.qmd): how the equations become constraints, and how to check a trajectory.
 - [Quadcopter flip](../examples/quadcopter-flip.qmd): a rigid body in 2D.
 - [Engine-out glide](../examples/engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
-- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): steady flight, without a trajectory.
+- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): steady flight, and the response to an elevator step, with a rigid body in 2D.

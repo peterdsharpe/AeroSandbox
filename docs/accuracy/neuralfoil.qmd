@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-airfoil-trust}
 
-[NeuralFoil](../guides/airfoil-polars.qmd) has learned from XFoil, so at best it is as good as XFoil. That is good for airfoils with one element, below the stall and below transonic speeds: there, the largest networks match XFoil about as well as XFoil matches a wind tunnel. Near the stall, both often predict too much lift, and the confidence that NeuralFoil reports often does not warn you.
+[NeuralFoil](../guides/airfoil-polars.qmd) has learned from XFoil, so at best it is as good as XFoil. For airfoils with one element, below the stall and below transonic speeds, the largest networks differ from XFoil by about 1% in drag. Near the stall, both often predict too high a maximum lift coefficient (CLmax), and the confidence that NeuralFoil reports often does not warn you.
 
 ## Agreement with XFoil
 
@@ -20,13 +20,13 @@ NeuralFoil has five networks, which you choose with `model_size`. This table com
 
 | `model_size` | Mean difference in drag | Mean difference in lift coefficient | Use it for |
 |---|---|---|----|
-| `"xsmall"` | 3.9% | 0.012 | very large optimizations, above a Reynolds number of 200,000 |
+| `"xsmall"` | 3.9% | 0.012 | whole airplanes with given airfoils, above a Reynolds number of 200,000 |
 | `"small"` | 2.3% | 0.008 | the same |
-| `"medium"` | 1.6% | 0.005 | the default: most analyses and optimizations |
-| `"large"` | 1.1% | 0.004 | optimizations that need more accuracy |
+| `"medium"` | 1.6% | 0.005 | most analyses, Reynolds numbers below 200,000, and always if the shape of the airfoil is a variable |
+| `"large"` | 1.1% | 0.004 | given airfoils, if you need more accuracy |
 | `"xlarge"` | 0.9% | 0.003 | final polars, and checking a result |
 
-At low Reynolds numbers, the small networks get worse. At 50,000, the typical error in the lift coefficient is 0.05 with `"xsmall"`, and 0.014 with `"medium"`. [AeroBuildup](../guides/aerobuildup.qmd), which uses NeuralFoil for whole airplanes, has `"xsmall"` as its default, so choose a larger network there if your Reynolds number is below about 200,000.
+The default is `"medium"` for an airfoil, `"small"` for [`asb.LiftingLine`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll), and `"xsmall"` for [`asb.AeroBuildup`](../guides/aerobuildup.qmd). (If you call the package `neuralfoil` directly, it is `"large"`.) At low Reynolds numbers, the small networks get worse: at 50,000, the typical error in the lift coefficient is 0.05 with `"xsmall"`, and 0.014 with `"medium"`. So below about 200,000, pass `model_size="medium"` to `AeroBuildup` and `LiftingLine`.
 
 Here is one airfoil, the NACA 4412, at a Reynolds number of 2 million:
 
@@ -39,7 +39,7 @@ alpha = np.linspace(-4, 18, 89)  # degrees
 aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=2e6)
 
 i = np.argmax(aero["CL"])
-print(f"Highest CL: {aero['CL'][i]:.2f} at {alpha[i]:.1f} degrees")
+print(f"Maximum CL: {aero['CL'][i]:.2f} at {alpha[i]:.1f} degrees")
 print(f"Confidence: {aero['analysis_confidence'][i]:.2f}")
 ```
 
@@ -87,7 +87,7 @@ right.set_title("But the wind tunnel gave less lift")
 for ax in (left, right):
     ax.axhline(1.49, color="0.5", linestyle="--", linewidth=1)
 right.text(
-    0.064, 1.46, "highest lift in the wind tunnel", color="0.4", ha="right", va="top"
+    0.064, 1.46, "maximum lift in the wind tunnel", color="0.4", ha="right", va="top"
 )
 plt.tight_layout()
 plt.show()
@@ -113,7 +113,7 @@ The next figure shows the first point. It compares the maximum lift of 20 NACA a
 
 ```{python}
 #| label: fig-stall
-#| fig-cap: "Highest lift coefficient of 20 NACA airfoils at a Reynolds number of 9 million. Measurements: NACA Report 824, from the USAF Datcom."
+#| fig-cap: "Maximum lift coefficient of 20 NACA airfoils at a Reynolds number of 9 million. Measurements: NACA Report 824, from the USAF Datcom."
 #| code-fold: true
 #| code-summary: "Show the measurements, and the plotting code"
 import matplotlib.pyplot as plt
@@ -173,8 +173,8 @@ ax.text(1.06, 1.56, "below 0.9", color="C0")
 ax.set_xlim(0.85, 1.95)
 ax.set_ylim(0.85, 1.95)
 ax.set_aspect("equal")
-ax.set_xlabel("Highest lift coefficient, measured [-]")
-ax.set_ylabel("Highest lift coefficient, NeuralFoil [-]")
+ax.set_xlabel("Maximum lift coefficient, measured [-]")
+ax.set_ylabel("Maximum lift coefficient, NeuralFoil [-]")
 ax.set_title("Too much lift, with high confidence")
 plt.show()
 ```
@@ -186,7 +186,7 @@ errors = {n: computed[n] / measured[n] - 1 for n in measured}
 worst_sure = max(errors[n] for n in measured if confidence[n] > 0.9)
 ```
 
-The two largest errors, of thin airfoils, come with a confidence below 0.9. But for `{python} f"{n_sure}"` of the 20 airfoils, it is above 0.9, and yet the lift can be `{python} f"{worst_sure:.0%}"` too high. So for the stall speed of an airplane with a NACA airfoil, use [the method `"datcom"`](../guides/high-lift-and-post-stall.qmd#sec-airfoil-high-lift), whose error is 4.5% (RMS). For modern airfoils, NeuralFoil is the better choice.
+The two largest errors, of thin airfoils, come with a confidence below 0.9. But for `{python} f"{n_sure}"` of the 20 airfoils, it is above 0.9, and yet the lift can be `{python} f"{worst_sure:.0%}"` too high. So for the stall speed of an airplane with a NACA airfoil, use [the method `"datcom"`](../guides/high-lift-and-post-stall.qmd#sec-airfoil-high-lift), whose typical error (RMS, root mean square) is 4.5%. For modern airfoils, NeuralFoil is the better choice.
 
 ## Where it fails
 

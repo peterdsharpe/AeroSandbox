@@ -1,6 +1,6 @@
 ---
 title: "Lookup tables in an optimization"
-description: "Interpolate tables in one or more dimensions, or scattered points, with smooth derivatives in Python, so that a gradient-based optimizer can use them."
+description: "Interpolate tables from CFD, wind tunnels, or CSV files, with one or more inputs, or scattered points, with smooth derivatives in Python, so that an optimizer can use them."
 execute:
   warning: false
 ---
@@ -169,6 +169,7 @@ for i in [0, 46, 92]:
 
 ```{python}
 #| label: fig-calm
+#| classes: keep-colors
 #| fig-cap: "Wind speed that is exceeded 1% of the time in summer. The line is the solution of one optimization with 93 variables."
 #| code-fold: true
 #| code-summary: "Show plotting code"
@@ -185,9 +186,54 @@ ax.set_title("Above the jet stream lies a calm layer")
 plt.show()
 ```
 
+## A table from a file {#table-from-a-file}
+
+A program for computational fluid dynamics (CFD) often writes one line for each run. Here are 16 runs of an airplane, with made-up numbers. For your own file, write `pd.read_csv("drag.csv")`.
+
+```{python}
+from io import StringIO
+
+import pandas as pd
+
+file = StringIO("""mach,alpha,CD
+0.60,0,0.0189
+0.60,2,0.0228
+0.60,4,0.0296
+0.60,6,0.0393
+0.70,0,0.0189
+0.70,2,0.0234
+0.70,4,0.0316
+0.70,6,0.0436
+0.75,0,0.0189
+0.75,2,0.0240
+0.75,4,0.0333
+0.75,6,0.0477
+0.80,0,0.0190
+0.80,2,0.0263
+0.80,4,0.0465
+0.80,6,0.0914
+""")
+runs = pd.read_csv(file)
+```
+
+`InterpolatedModel` needs the values as a grid, with one row for each Mach number and one column for each angle of attack. `pivot()` makes it, and sorts both axes. `to_numpy()` turns the pandas columns into arrays:
+
+```{python}
+grid = runs.pivot(index="mach", columns="alpha", values="CD")
+
+drag_model = asb.InterpolatedModel(
+    {"mach": grid.index.to_numpy(), "alpha": grid.columns.to_numpy()},
+    grid.to_numpy(),
+)
+CD = drag_model({"mach": 0.72, "alpha": 3})
+print(f"CD at Mach 0.72 and 3°: {CD:.4f}")
+```
+
+The default method needs **at least 4 points along each axis**. It also needs a complete grid: if one run is missing, `pivot()` writes NaN there, and the model raises an error. For an incomplete grid, use `asb.UnstructuredInterpolatedModel` (next section) with `runs["mach"].to_numpy()` and the other columns.
+
 ## Scattered points {#sec-16-surrogate-modeling-interp-unstructured}
 
-Often, the points are not on a grid, for example if they come from a flight test, or from CFD runs with random inputs. Then use `asb.UnstructuredInterpolatedModel`. It first estimates the values on a grid (with radial basis functions), and then continues as above. Here, it sees only 500 random points of the wind field:
+Points from a flight test, or from CFD runs with random inputs, are not on a grid. Then use `asb.UnstructuredInterpolatedModel`. It first estimates the values on a grid (with radial basis functions), and then continues as above. Here, it sees only 500 random points of the wind field:
 
 ```{python}
 random = np.random.default_rng(0)

@@ -1,0 +1,155 @@
+---
+title: "Jet engines, piston engines, and turboprops"
+description: "Calculate the thrust and fuel flow (TSFC) of a turbofan, and the power of piston engines and turboprops, at any altitude and speed in Python, with the accuracy of each model."
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+```{python}
+#| include: false
+# The numbers of the opening
+import aerosandbox as asb
+from aerosandbox.library import power_gas, propulsion_turbofan
+
+cruise_air = asb.Atmosphere(altitude=35000 * 0.3048)
+jet = [
+    propulsion_turbofan.turbofan_performance(
+        op_point, thrust_static=121.4e3, bypass_ratio=5.1
+    )
+    for op_point in [
+        asb.OperatingPoint(velocity=0),
+        asb.OperatingPoint(cruise_air, velocity=0.785 * cruise_air.speed_of_sound()),
+    ]
+]
+thrust_left = jet[1]["thrust"] / jet[0]["thrust"]
+piston_left = power_gas.piston_engine_performance(
+    asb.OperatingPoint(asb.Atmosphere(altitude=5500), velocity=60), power_static=1
+)["power"]
+```
+
+In cruise at 35,000 ft, the engine of an airliner has only `{python} f"{thrust_left:.0%}"` of its takeoff thrust left. A piston engine without a turbocharger has `{python} f"{piston_left:.0%}"` of its power left at 5.5 km. These functions calculate thrust or shaft power, and the fuel flow, at any altitude, speed, and throttle:
+
+| Engine | Function | You give |
+| --- | ---- | --- |
+| turbofan | `turbofan_performance()` | takeoff thrust and bypass ratio |
+| piston engine | `piston_engine_performance()` | rated power |
+| turboprop, turboshaft | `turboshaft_performance()` | rated power |
+
+They take arrays and optimization variables, so you can size the engine together with the airplane. They are for early design, from simple physics and fits to real engines. The documentation of each function names its sources.
+
+## Turbofans
+
+A turbofan is rated by its thrust at sea level, standing still. Its *bypass ratio* is the air that flows around the core, divided by the air through it. This is a CFM56-7B, the engine of the Boeing 737-800, at takeoff and in cruise:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+from aerosandbox.library import propulsion_turbofan
+
+cfm56 = dict(thrust_static=121.4e3, bypass_ratio=5.1)  # The thrust is in N
+air = asb.Atmosphere(altitude=35000 * u.foot)
+conditions = {
+    "Takeoff": asb.OperatingPoint(velocity=0),
+    "Cruise": asb.OperatingPoint(air, velocity=0.785 * air.speed_of_sound()),
+}
+available, fuel_per_thrust = {}, {}
+for name, op_point in conditions.items():
+    engine = propulsion_turbofan.turbofan_performance(op_point, **cfm56)
+    available[name] = engine["thrust"] / 1000  # kN
+    # Fuel flow per thrust [mg/(N s)]
+    fuel_per_thrust[name] = 1e6 * engine["fuel_flow"] / engine["thrust"]
+    print(
+        f"{name}: {available[name]:4.0f} kN, "
+        f"{engine['fuel_flow']:.2f} kg/s of fuel, "
+        f"or {fuel_per_thrust[name]:.1f} mg/s per newton"
+    )
+```
+
+In cruise, each newton costs `{python} f"{fuel_per_thrust['Cruise'] / fuel_per_thrust['Takeoff']:.1f}"` times as much fuel as at takeoff. The fuel flow per thrust is called *thrust-specific fuel consumption* (TSFC). In the units of data sheets, the cruise value is `{python} f"{fuel_per_thrust['Cruise'] * 1e-6 / (u.lbm / u.lbf / u.hour):.2f}"` lb/(lbf h).
+
+- **Valid for** subsonic turbofans without afterburner, up to about Mach 0.9, with bypass ratios of about 0.7 to 13.
+- **Accuracy:** real engines scatter around the model by 14% in cruise thrust and 9% in fuel consumption. If you know the cruise thrust of your engine, scale `thrust_static` until it agrees.
+- **Part throttle:** `throttle` is a fraction of the thrust available at the same flight condition. For a given thrust, first call the function at full throttle, and then divide the thrust that you need by its `thrust_available`.
+
+### Mass and fuel consumption of a new engine
+
+Two functions estimate an engine that does not exist yet, for example while an optimizer chooses the bypass ratio:
+
+```{python}
+mass = propulsion_turbofan.mass_turbofan(
+    m_dot_core_corrected=349 / (5.1 + 1),  # Air through the core [kg/s]
+    overall_pressure_ratio=32.7,
+    bypass_ratio=5.1,
+    diameter_fan=1.55,  # m
+)
+tsfc_unit = u.lbm / u.lbf / u.hour
+print(f"Mass with nacelle and pylon: {mass:.0f} kg")
+
+for bypass_ratio in [1, 5.1, 11]:
+    tsfc = propulsion_turbofan.thrust_specific_fuel_consumption_turbofan(
+        mass_turbofan=2366, bypass_ratio=bypass_ratio  # Bare engine [kg]
+    )
+    print(f"Bypass ratio {bypass_ratio:4}: {tsfc / tsfc_unit:.2f} lb/(lbf h)")
+```
+
+With its housing (the nacelle) and its mount (the pylon), the engine is heavier than the 2,366 kg of the bare one. The fuel consumption is static, at sea level. At the real bypass ratio of 5.1, it is within about 10% of the 0.38 lb/(lbf h) usually quoted. A high bypass ratio saves fuel for the same reason as a [large propeller](propellers-and-motors.qmd): more air, and a slower jet.
+
+## Piston engines and turboprops
+
+For engines with a shaft, the functions give power in place of thrust. With a rated power of 1, the result is the fraction that is left:
+
+```{python}
+from aerosandbox.library.power_gas import piston_engine_performance
+from aerosandbox.library.power_turboshaft import turboshaft_performance
+
+altitudes = np.linspace(0, 9000, 91)  # m
+climb = asb.OperatingPoint(asb.Atmosphere(altitudes), velocity=60)
+
+power_left = {
+    "piston": piston_engine_performance(climb, power_static=1)["power"],
+    "piston with turbocharger": piston_engine_performance(
+        climb, power_static=1, critical_altitude=5500  # m
+    )["power"],
+    "turboprop": turboshaft_performance(climb, power_static=1)["power"],
+}
+```
+
+```{python}
+#| label: fig-engine-altitude
+#| fig-cap: "Power at full throttle at 60 m/s, as a fraction of the rated power at sea level."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 4))
+labels = {  # Position and color of each label
+    "piston": (3.2, 0.52, "C0"),
+    "piston with turbocharger": (5.6, 1.02, "C1"),
+    "turboprop": (4.6, 0.69, "C3"),
+}
+for name, (x, y, color) in labels.items():
+    ax.plot(altitudes / 1000, power_left[name], color=color)
+    ax.text(x, y, name, color=color, weight="bold")
+ax.set_ylim(0, 1.1)
+ax.set_xlabel("Altitude [km]")
+ax.set_ylabel("Power left [-]")
+ax.set_title("A turbocharger keeps the full power up to its critical altitude")
+plt.show()
+```
+
+- The *critical altitude* is the highest one at which the turbocharger can hold the rated power. Without a turbocharger, the model is valid up to about 15 km.
+- The turboprop starts slightly above 1, because the oncoming air is already compressed a little at the intake.
+- **The gearbox limits many turboprops** to less than their turbine could give. Pass the power of the turbine as `power_static`, and apply the limit yourself. With the rated power, the power at altitude comes out too low.
+- **Accuracy:** the power of the piston engine was within 3% of the rated power in flight tests up to 12,000 ft. For a turboprop in an altitude wind tunnel, the power was within 13%.
+
+To get the thrust, multiply the power by the efficiency of the [propeller](propellers-and-motors.qmd), and divide by the airspeed.
+
+## Related pages
+
+- [Range and fuel](../examples/range-and-fuel.qmd): how far a piston airplane flies at each altitude.
+- [Long-range airliner](../examples/transport-aircraft-design.qmd): the turbofan model over a whole mission.
+- [Atmosphere and flight conditions](atmosphere-and-flight-conditions.qmd): the `Atmosphere` and `OperatingPoint` that these functions take.

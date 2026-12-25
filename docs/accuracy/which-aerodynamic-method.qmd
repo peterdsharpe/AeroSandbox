@@ -47,10 +47,12 @@ The lift differs by less than 10%, but the vortex lattice reports much less drag
 
 ## What each method computes {#sec-aircraft-aero-ladder}
 
+All methods compute the *downwash*: the air behind a wing flows downward, which changes the lift of the tail.
+
 | Method | How it works | Where it is valid | Time |
 |:-------|:------------------|:----------------|:-------------|
-| `asb.AeroBuildup` | Airfoil data for each section, corrected for the finite span and the downwash. With fuselages. | Any angle of attack and sideslip, subsonic to supersonic. Less accurate at transonic speeds, near Mach 1. | Fast. Takes arrays of flight conditions. |
-| `asb.VortexLatticeMethod` | Computes the flow around thin surfaces, without friction. | Attached flow at small angles, below about Mach 0.7. | Fast. Takes arrays. More panels take longer. |
+| `asb.AeroBuildup` | Airfoil data for each section, corrected for the finite span and the downwash. With fuselages. | Any angle of attack and sideslip, subsonic to supersonic. Less accurate at [transonic speeds](../guides/transonic-airfoils.qmd), near Mach 1. | Fast. Takes arrays of flight conditions. |
+| `asb.VortexLatticeMethod` | Computes the flow around thin surfaces, without friction. | Attached flow at small angles, below about Mach 0.7. | Fast. Takes arrays. In an optimization, use [few panels](../guides/vortex-lattice-and-lifting-lines.qmd). |
 | `asb.LiftingLine` | A row of vortices along the span, with airfoil data for each strip. With fuselages. | Up to the first stall, with less than about 60° of sweep. | Fast, but one flight condition at a time. |
 | `asb.NonlinearLiftingLine` | The same for wings only, as an optimization problem. | As `asb.LiftingLine`. | Slow: seconds for each condition. |
 
@@ -58,14 +60,14 @@ You can use all four inside an [optimization](../guides/optimization-basics.qmd)
 
 ## The differences in numbers
 
-@tbl-aero-includes compares the methods on one airplane: the wing from above and a tail, at an angle of attack of 4° and Mach 0.15 unless noted. The first two rows are changes when a part is added, and the others are for the wing alone. The flap covers 25% of the chord and 60% of the span. ΔCm is about the quarter chord of the wing. At 20°, the lifting line is past the stall, so this value is rough. `asb.NonlinearLiftingLine` gives almost the same numbers as `asb.LiftingLine`, but it leaves out the fuselage.
+@tbl-aero-includes compares the methods on one airplane: the wing from above and a tail, at an angle of attack of 4° and Mach 0.15 unless noted. The first two rows are changes when a part is added, and the others are for the wing alone. The flap covers 25% of the chord and 60% of the span. ΔCm is about the quarter chord of the wing. The values of `asb.AeroBuildup` and `asb.LiftingLine` are rough at Mach 0.8, far beyond the drag rise. So is that of `asb.LiftingLine` at 20°, past the stall. `asb.NonlinearLiftingLine` gives almost the same numbers as `asb.LiftingLine`, but it leaves out the fuselage.
 
 ```{python}
 #| code-fold: true
 #| code-summary: "Show the code of this table"
 #| output: asis
 #| label: tbl-aero-includes
-#| tbl-cap: "What each method includes, in numbers. Those of AVL are from AVL 3.40, run once."
+#| tbl-cap: "What each method includes, in numbers. Those of AVL are from AVL 3.40, without its correction for the thickness of the airfoil (`cl_alpha_factor=1`). With it, the default, AVL gives about 10% more lift here."
 import functools
 
 
@@ -139,7 +141,7 @@ Three differences matter most (@fig-method-gaps):
 
 ```{python}
 #| label: fig-method-gaps
-#| fig-cap: "The wing alone, with two methods. Left: at Mach 0.15. Right: at an angle of attack of 4°."
+#| fig-cap: "The wing alone, with two methods. Top: at Mach 0.15. Bottom: at an angle of attack of 4°."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
@@ -148,24 +150,24 @@ speed_of_sound = asb.Atmosphere(altitude=0).speed_of_sound()  # m/s
 angles = np.linspace(-4, 24, 57)  # degrees
 mach = np.linspace(0.15, 0.85, 29)
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(9, 4))
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 7.5))
 for method, color in [(asb.AeroBuildup, "C0"), (asb.VortexLatticeMethod, "C1")]:
     by_angle = asb.OperatingPoint(velocity=0.15 * speed_of_sound, alpha=angles)
     by_mach = asb.OperatingPoint(velocity=mach * speed_of_sound, alpha=4)
-    left.plot(angles, method(airplane, by_angle).run()["CL"], color=color)
-    right.plot(mach, method(airplane, by_mach).run()["CD"], color=color)
+    top.plot(angles, method(airplane, by_angle).run()["CL"], color=color)
+    bottom.plot(mach, method(airplane, by_mach).run()["CD"], color=color)
 
-left.text(21, 2.0, "vortex lattice", color="C1", weight="bold", ha="right")
-left.text(24, 0.95, "AeroBuildup", color="C0", weight="bold", ha="right")
-left.set_xlabel("Angle of attack [°]")
-left.set_ylabel("Lift coefficient [-]")
-left.set_title("Without friction, a wing never stalls")
-right.text(0.45, 0.022, "AeroBuildup", color="C0", weight="bold", ha="center")
-right.text(0.45, 0.004, "vortex lattice", color="C1", weight="bold", ha="center")
-right.set_ylim(bottom=0)
-right.set_xlabel("Mach number [-]")
-right.set_ylabel("Drag coefficient [-]")
-right.set_title("Above Mach 0.7, shock waves add drag")
+top.text(21, 2.0, "vortex lattice", color="C1", weight="bold", ha="right")
+top.text(24, 0.95, "AeroBuildup", color="C0", weight="bold", ha="right")
+top.set_xlabel("Angle of attack [°]")
+top.set_ylabel("Lift coefficient [-]")
+top.set_title("Without friction, a wing never stalls")
+bottom.text(0.45, 0.022, "AeroBuildup", color="C0", weight="bold", ha="center")
+bottom.text(0.45, 0.004, "vortex lattice", color="C1", weight="bold", ha="center")
+bottom.set_ylim(bottom=0)
+bottom.set_xlabel("Mach number [-]")
+bottom.set_ylabel("Drag coefficient [-]")
+bottom.set_title("Above Mach 0.7, shock waves add drag")
 plt.tight_layout()
 plt.show()
 ```
@@ -173,7 +175,7 @@ plt.show()
 ## Good to know
 
 - **Propellers and jets** are in none of the methods.
-- **A fuselage changes the flow over the wing.** Only AVL includes this. `asb.AeroBuildup` includes one such effect: a fuselage acts as an end plate for a fin that stands on it.
+- **A fuselage changes the flow over the wing.** Only AVL includes this, but don't trust it where a wing runs through the fuselage ([why](../guides/avl.qmd)). `asb.AeroBuildup` includes one such effect: a fuselage acts as an end plate for a fin that stands on it.
 - **Short, wide wings:** at small angles, `asb.LiftingLine` gives up to 15% more lift than the vortex lattice for an unswept wing with an aspect ratio of 4, and up to 30% more at 2.
 - **Friction in a vortex lattice:** set `include_profile_drag=True` to add the drag of the airfoils.
 - **Geometry for `asb.AeroBuildup`:** draw wings through the fuselage to the middle of the airplane. Give a wing a few sections if it has twist, taper, or flaps on a part of its span.

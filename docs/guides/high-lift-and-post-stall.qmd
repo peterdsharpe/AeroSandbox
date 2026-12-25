@@ -1,6 +1,6 @@
 ---
 title: "Maximum lift, flaps, slats, and stall"
-description: "Estimate the maximum lift coefficient and the stall speed of a wing with flaps and slats in Python, and the lift and drag of an airfoil at any angle, up to 180 degrees."
+description: "Estimate the maximum lift coefficient (CLmax), the stall speed, and the takeoff and landing distance of an airplane with flaps in Python, and airfoil lift and drag beyond the stall."
 execute:
   warning: false
 ---
@@ -12,11 +12,11 @@ import _common  # The look of the figures
 
 []{#sec-airfoil-high-lift}
 
-The maximum lift coefficient sets the stall speed, and with it the length of the runway. AeroSandbox estimates it for an airfoil, for flaps and slats, and for a complete wing. It is one of the hardest numbers to predict, with typical errors from 5% to 20%. Far beyond the stall, up to 180°, you get lift and drag, too.
+The maximum lift coefficient (CLmax) sets the stall speed, and with it the length of the runway. AeroSandbox estimates it for an airfoil, for flaps and slats, and for a complete wing. It is one of the hardest numbers to predict, with typical errors from 5% to 20%. Far beyond the stall, up to 180°, you get lift and drag, too.
 
 ## The airfoil without flaps
 
-The example is a light airplane of 1,000 kg with the NACA 2412. In a wind tunnel, at a Reynolds number of 9 million, this airfoil reached a maximum lift coefficient of 1.68. Two methods estimate it:
+The example is a light airplane of 1,000 kg with the NACA 2412. In a wind tunnel, at a Reynolds number (airspeed times chord, divided by the kinematic viscosity of the air) of 9 million, this airfoil reached a maximum lift coefficient of 1.68. Two methods estimate it:
 
 ```{python}
 import aerosandbox as asb
@@ -29,7 +29,7 @@ for method in ["neuralfoil", "datcom"]:
     print(f"{method:12}{Cl_max:.2f}")
 ```
 
-Both are close here, but not for every airfoil. Choose the method by the kind of airfoil. The errors are for 55 NACA airfoils at a Reynolds number of 9 million:
+Both are close here, but not for every airfoil. Choose the method by the kind of airfoil. The errors are for 55 NACA airfoils at a Reynolds number of 9 million. RMS (root mean square) is the typical size of an error:
 
 | Method | Where it comes from | Use it for | Error (RMS) |
 |--|---|---|---|
@@ -134,6 +134,53 @@ The fuselage, the air behind the propeller, and the load on the tail are not par
 ## The sign of a slat
 `high_lift_airfoil()` counts a slat that is turned down as positive. On a wing, a slat is a `ControlSurface` with `trailing_edge=False`, and turned down it has a **negative** deflection.
 :::
+
+## Takeoff and landing distance
+
+`field_length_analysis_torenbeek()` turns the maximum lift coefficient into the length of runway that an airplane needs, with formulas from the textbook by Torenbeek. Our example is the Cessna 172S, because its [published distances](https://cessna.txtav.com/en/piston/cessna-skyhawk) can serve as a check:
+
+```{python}
+from aerosandbox.library.field_lengths import field_length_analysis_torenbeek
+
+
+def distances(CL_max):
+    return field_length_analysis_torenbeek(
+        design_mass_TOGW=1157,  # kg
+        thrust_at_liftoff=2350,  # N, fits the published rate of climb
+        lift_over_drag_climb=9,  # Assumed
+        CL_max=CL_max,
+        s_ref=16.2,  # m²
+        n_engines=1,
+        obstacle_height=15.2,  # m, or 50 feet
+    )
+
+
+takeoff = distances(CL_max=1.7)  # Flaps at 10°, assumed
+landing = distances(CL_max=1.9)  # Full flaps: the published stall speed
+print("                       computed   published")
+for name, result, key, published in [
+    ("Takeoff, on the ground", takeoff, "takeoff_ground_roll_distance", 293),
+    ("Takeoff, over 15 m", takeoff, "takeoff_total_distance", 497),
+    ("Landing, on the ground", landing, "landing_ground_roll_distance", 175),
+    ("Landing, over 15 m", landing, "landing_total_distance", 407),
+]:
+    print(f"{name:23}{result[key]:6.0f} m{published:10d} m")
+```
+
+```{python}
+#| echo: false
+less_thrust = field_length_analysis_torenbeek(
+    design_mass_TOGW=1157, thrust_at_liftoff=0.9 * 2350, lift_over_drag_climb=9,
+    CL_max=1.7, s_ref=16.2, n_engines=1, obstacle_height=15.2,
+)["takeoff_ground_roll_distance"]
+longer = less_thrust / takeoff["takeoff_ground_roll_distance"] - 1
+too_long = landing["landing_ground_roll_distance"] / 175 - 1
+```
+
+- **Takeoff** agrees within 10%, but only because we chose the thrust that fits the published rate of climb. With 10% less thrust, the airplane rolls `{python} f"{longer:.0%}"` further.
+- **Landing** takes `{python} f"{too_long:.0%}"` more distance on the ground than the published value. The function assumes a normal landing: it touches down at about 1.2 times the stall speed, and two seconds pass before it brakes. Published distances are usually for the shortest landing, with full braking.
+- The distances are for sea level and a dry, hard runway. For another airport, give `atmosphere=asb.Atmosphere(altitude=1500)`, and for short grass, `friction_coefficient=0.045`.
+- With two or more engines, `"balanced_field_length"` is the runway that you need if one engine fails during the takeoff.
 
 ## Beyond the stall: lift and drag at any angle {#sec-airfoil-post-stall}
 
