@@ -284,7 +284,7 @@ class MassProperties(AeroSandboxObject):
 
     def __sub__(self, other: "MassProperties") -> "MassProperties":
         """
-        Subtract one MassProperties object from another. (Opposite of __add__().)
+        Subtract one MassProperties object from another. (Opposite of `__add__()`.)
         """
         return self.__add__(-other)
 

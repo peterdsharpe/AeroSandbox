@@ -46,6 +46,7 @@ NOT_SHOWN = {
     "numpy.integrate_discrete": "Parts of `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself.",
     "tools.inspect_tools": "Behind the names in the messages of `Opti`.",
     "tools.pretty_plots.labellines.utils": "Behind `labelLines()`.",
+    "tools.pretty_plots.threedim.preset_view_angles": "`set_preset_3d_view_angle()` says which names it has.",
     "tools.pretty_plots.utilities": "Behind `plot_smooth()` and `plot_with_bootstrapped_uncertainty()`.",
     "tools.sympy_interactive": "Two helpers for derivations; needs SymPy, which AeroSandbox does not install.",
     "tools.webplotdigitizer_reader.remove_nan_rows": "A part of `read_webplotdigitizer_csv()`, like the next one.",

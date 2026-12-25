@@ -460,6 +460,7 @@ reference:
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
         below. They take numbers and arrays as well as the variables of an optimization.
     - subtitle: What NumPy does not have
+      desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
       package: aerosandbox.numpy
       contents:
         - kind: page
@@ -676,7 +677,6 @@ reference:
             - tools.pretty_plots.figure3d
             - tools.pretty_plots.ax_is_3d
             - tools.pretty_plots.set_preset_3d_view_angle
-            - tools.pretty_plots.threedim.preset_view_angles
             - tools.pretty_plots.palettes
             - tools.pretty_plots.get_discrete_colors_from_colormap
             - tools.pretty_plots.get_last_line_color

@@ -85,7 +85,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         resampling_interpolator : object, optional
             Indicates the interpolator to use in order to resample the unstructured data onto a
             structured grid. By default, this is scipy.interpolate.RBFInterpolator; any other should
-            have the same __init__ and __call__ syntax. See reference here:
+            have the same `__init__` and `__call__` syntax. See reference here:
 
             * https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.RBFInterpolator.html
 

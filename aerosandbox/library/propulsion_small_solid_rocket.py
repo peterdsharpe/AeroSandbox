@@ -59,7 +59,7 @@ def burn_rate_coefficient(oxamide_fraction):
     Returns
     -------
     a
-        Propellant burn rate coefficient [units: pascal**(-n) meter second**-1].
+        Propellant burn rate coefficient [units: `pascal**(-n) meter second**-1`].
     """
     oxamide_fraction = np.fmax(oxamide_fraction, 0)
 
