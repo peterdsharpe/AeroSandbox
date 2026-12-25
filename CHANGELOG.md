@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`.
 - Solving the same `Opti` problem again, with other values of its parameters or from another initial guess, is faster, and so is `Opti.solve_sweep()`: `Opti` keeps its solver while the problem and the settings stay the same. For an airplane with `AeroBuildup`, each further solve takes 0.2 s instead of 0.7 s.
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.

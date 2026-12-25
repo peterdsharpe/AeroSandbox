@@ -82,6 +82,30 @@ def test_coordinates_list_input(naca4412):
     assert np.allclose(af.coordinates, naca4412.coordinates)
 
 
+def test_coordinates_in_the_opposite_order(e216, tmp_path):
+    """Points that start on the lower surface gave a negative thickness, and wrong lift and drag."""
+    points = e216.coordinates
+    path = tmp_path / "reversed.dat"
+    path.write_text("\n".join(["E216", *[f"{x} {y}" for x, y in points[::-1]]]))
+    for reversed_points in (points[::-1], points[::-1].tolist(), path):
+        np.testing.assert_allclose(
+            Airfoil("Reversed", coordinates=reversed_points).coordinates, points
+        )
+
+    upside_down = Airfoil("Upside down", coordinates=points * np.array([1, -1]))
+    np.testing.assert_allclose(upside_down.coordinates, e216.scale(1, -1).coordinates)
+    assert upside_down.max_thickness() == pytest.approx(e216.max_thickness())
+    assert upside_down.local_camber(0.5) == pytest.approx(-e216.local_camber(0.5))
+
+    # The shape of variables is not known, so they stay as they are
+    scale_y = cas.MX.sym("scale_y")
+    variable = Airfoil(
+        "Variable", coordinates=np.stack([e216.x(), e216.y() * scale_y], axis=1)
+    )
+    coordinates = cas.Function("f", [scale_y], [variable.coordinates])(-1)
+    np.testing.assert_allclose(coordinates.full(), points * np.array([1, -1]))
+
+
 def test_coordinates_invalid_shape_input():
     """
     Arrays that can't be interpreted as [x, y] coordinates should raise an explicit ValueError.
