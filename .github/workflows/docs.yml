@@ -55,14 +55,20 @@ jobs:
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Load the results of earlier runs
         if: env.publish == 'false'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: |
+          path: &results |
             docs/_freeze
             docs/_cache
-          key: docs-${{ hashFiles('docs/**', 'tutorial/*.ipynb') }}
+          key: docs-none  # No such key, so it takes the newest one that starts with:
           restore-keys: docs-
       - run: python docs/build.py
+      - name: Keep the results, even if a check fails
+        if: env.publish == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: *results
+          key: docs-${{ github.run_id }}
       - run: python docs/check.py
       - uses: actions/upload-pages-artifact@v4
         with:

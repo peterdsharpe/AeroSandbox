@@ -29,4 +29,4 @@ An agent can write a wrong model as fluently as a right one. Three questions fin
 
 ## This site for agents
 
-Each page also exists as Markdown: replace `.html` by `.md` in its address. [llms.txt](https://peterdsharpe.github.io/AeroSandbox/llms.txt) is an index of the API reference. In Python, `help(asb.Trim)` and the like say what a class includes and leaves out, with an example that runs.
+Each page also exists as Markdown: replace `.html` by `.md` in its address. [llms.txt](../llms.txt) is an index of the API reference. In Python, `help(asb.Trim)` and the like say what a class includes and leaves out, with an example that runs.
