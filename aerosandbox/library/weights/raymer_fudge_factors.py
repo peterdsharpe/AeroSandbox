@@ -13,7 +13,7 @@ advanced_composites = {
 advanced_composites = {  # Here, we convert this to a dictionary of average values.
     k: (v[0] + v[1]) / 2 for k, v in advanced_composites.items()
 }
-"""Factors on the mass of components that are made of advanced composites, by component."""
+"""Factors on the mass of components that are made of advanced composites, by component: the middle of Raymer's ranges."""
 
 braced_wing = 0.82
 """Factor on the mass of a wing with struts or wires."""

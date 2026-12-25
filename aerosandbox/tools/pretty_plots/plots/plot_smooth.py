@@ -67,7 +67,9 @@ def plot_smooth(
 
     Examples
     --------
+    >>> import matplotlib.pyplot as plt
     >>> import aerosandbox.numpy as np
+    >>> from aerosandbox.tools.pretty_plots import plot_smooth
     >>>
     >>> t = np.linspace(0, 1, 12)  # Parametric variable
     >>> x = np.cos(2 * np.pi * t)

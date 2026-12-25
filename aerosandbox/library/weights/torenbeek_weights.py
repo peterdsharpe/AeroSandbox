@@ -87,7 +87,7 @@ def mass_wing_high_lift_devices(
 
         * 1.0 for single-slotted; double-slotted, fixed hinge
 
-        * 1.15 for double: slotted, 4-bar movement; single-slotted Fowler
+        * 1.15 for double-slotted, 4-bar movement; single-slotted Fowler
 
         * 1.3 for double-slotted Fowler
 

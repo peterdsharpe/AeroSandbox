@@ -13,7 +13,7 @@ def reflect_over_XZ_plane(input_vector):
 
     Returns
     -------
-    np.ndarray
+    Array
         Vector with flipped sign on y-coordinate.
     """
     if not is_casadi_type(input_vector):

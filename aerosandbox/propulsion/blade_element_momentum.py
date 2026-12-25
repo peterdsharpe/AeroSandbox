@@ -126,7 +126,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         model_size: str = "small",
     ):
         """
-        Set up a blade element momentum analysis. Use `run()` to get its results.
+        Set up a blade element momentum analysis.
+
+        Use `run()` to get its results.
 
         Parameters
         ----------

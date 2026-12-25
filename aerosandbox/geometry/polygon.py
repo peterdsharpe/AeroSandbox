@@ -226,12 +226,13 @@ class Polygon(AeroSandboxObject):
 
     def Ixx(self):
         """
-        Return the nondimensionalized Ixx moment of inertia, taken about the centroid.
+        Return the Ixx moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
         float
-            The nondimensionalized Ixx moment of inertia, taken about the centroid.
+            The Ixx moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -256,12 +257,13 @@ class Polygon(AeroSandboxObject):
 
     def Iyy(self):
         """
-        Return the nondimensionalized Iyy moment of inertia, taken about the centroid.
+        Return the Iyy moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
         float
-            The nondimensionalized Iyy moment of inertia, taken about the centroid.
+            The Iyy moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -286,12 +288,13 @@ class Polygon(AeroSandboxObject):
 
     def Ixy(self):
         """
-        Return the nondimensionalized product of inertia, taken about the centroid.
+        Return the product of inertia of the area, taken about the centroid.
 
         Returns
         -------
         float
-            The nondimensionalized product of inertia, taken about the centroid.
+            The product of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -316,12 +319,13 @@ class Polygon(AeroSandboxObject):
 
     def J(self):
         """
-        Return the nondimensionalized polar moment of inertia, taken about the centroid.
+        Return the polar moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
         float
-            The nondimensionalized polar moment of inertia, taken about the centroid.
+            The polar moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         return self.Ixx() + self.Iyy()
 

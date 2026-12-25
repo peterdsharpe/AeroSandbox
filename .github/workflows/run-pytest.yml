@@ -11,6 +11,9 @@ on:
     branches:
       - '**'
 
+env:
+  MALLOC_PERTURB_: 165  # Fills new memory with garbage, so that code that reads it unset fails always, not at random
+
 jobs:
   build:
 

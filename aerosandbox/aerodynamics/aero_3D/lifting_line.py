@@ -70,7 +70,7 @@ def _stop_derivatives(x: cas.MX) -> cas.MX:
 
 class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
-    A lifting line analysis, which gives the lift distribution and the viscous drag of wings, also in stall.
+    A lifting line analysis of wings, which gives their lift distribution and their induced and viscous drag, also in stall.
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 

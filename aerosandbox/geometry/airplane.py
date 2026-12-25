@@ -202,6 +202,8 @@ class Airplane(AeroSandboxObject):
         """
         Return a surface mesh of the Airplane, in (points, faces) format.
 
+        This is the shape without control deflections, as the analyses use it. (`draw()` and the exports show them.)
+
         For reference on this format, see the documentation in
         `aerosandbox.geometry.mesh_utilities`.
 
@@ -889,12 +891,14 @@ class Airplane(AeroSandboxObject):
 
     def is_entirely_symmetric(self):
         """
-        Return whether the airplane is geometrically entirely symmetric across the XZ-plane.
+        Return whether all wings of the airplane are symmetric across the XZ-plane, with their control deflections.
+
+        Fuselages and propulsors are not checked.
 
         Returns
         -------
         bool
-            Whether the airplane is entirely symmetric. [boolean]
+            Whether all wings are entirely symmetric.
         """
         for wing in self.wings:
             if not wing.is_entirely_symmetric():

@@ -90,7 +90,7 @@ def thermal_efficiency_turboshaft(
     Based on data for both civilian and military turboshafts, available in:
     `aerosandbox/library/datasets/turbine_engines/data.xlsx`
 
-    See studies in `/AeroSandbox/studies/TurboshaftStudies/make_turboshaft_fits.py` for model
+    See studies in `/AeroSandbox/studies/TurboshaftStudies/make_fit_thermal_efficiency.py` for model
     details.
 
     Thermal efficiency knockdown at partial power is based on:

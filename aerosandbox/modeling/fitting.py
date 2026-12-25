@@ -9,6 +9,8 @@ class FittedModel(SurrogateModel):
     """
     A formula of your choice, fitted to data with any number of inputs and one output.
 
+    An optimization finds the parameters of the formula, so write it with `aerosandbox.numpy`.
+
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
     >>> x_data = np.linspace(1, 10, 50)

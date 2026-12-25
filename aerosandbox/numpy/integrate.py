@@ -555,6 +555,11 @@ def solve_ivp(
             *[var for var in all_vars if not variable_is_t_or_y(var)]
         )
 
+        # If no state or no parameter has an influence on `ode`, CasADi reads memory that nobody has set,
+        # or crashes. So the first state and the last parameter get one, too small to change a result.
+        inputs = _cas.veccat(y_variables, parameters)
+        ode[0] += 1e-100 * (inputs[0] + inputs[-1])
+
         if t_eval is None:
             simtime_eval = np.linspace(0, 1, 100)
         else:
@@ -592,11 +597,6 @@ def solve_ivp(
                 # The derivatives by the parameters are quadratures. By default, CVODES does not
                 # control their error, and they are wrong if `ode` depends on time.
                 "quad_err_con": True,
-                # Without the states in `ode`, there is nothing to correct, and CasADi crashes.
-                "second_order_correction": _cas.jtimes(
-                    ode, y_variables, _cas.MX.ones(y_variables.shape)
-                ).nnz()
-                > 0,
             },
         )
         res = integrator(

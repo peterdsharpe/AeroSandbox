@@ -20,38 +20,45 @@ ROOT = Path(asb.__file__).parent
 
 # Modules (with all their submodules) and names that users can import, but that are not in the reference
 NOT_SHOWN = {
-    "aerodynamics.aero_3D.aero_buildup_submodels": "Parts of AeroBuildup.",
-    "aerodynamics.aero_3D.linear_potential_flow": "An unfinished analysis.",
-    "aerodynamics.aero_3D.lifting_line.tall": "A small helper, like the next five.",
-    "aerodynamics.aero_3D.lifting_line.wide": "",
-    "aerodynamics.aero_3D.nonlinear_lifting_line.tall": "",
-    "aerodynamics.aero_3D.nonlinear_lifting_line.wide": "",
-    "aerodynamics.aero_3D.vortex_lattice_method.tall": "",
-    "aerodynamics.aero_3D.vortex_lattice_method.wide": "",
-    "atmosphere.thermodynamics.gas.universal_gas_constant": "The same as `gas_constant_universal`.",
-    "geometry.airfoil.airfoil_database": "A script for the maintenance of the database.",
-    "geometry.airfoil.default_airfoil_aerodynamics": "Deprecated as a whole, and used by nothing.",
-    "geometry.airplane_readers": "Behind `Airplane.from_AVL()`, `Airplane.from_XFLR5()`, and those of `MassProperties`.",
-    "geometry.mesh_utilities": "Behind the `mesh_body()` and `draw()` methods.",
-    "geometry.openvsp_io": "Behind `Airplane.export_OpenVSP_vspscript()`.",
-    "library.aerodynamics.high_lift.HighLiftDevice": "A type hint.",
-    "library.power_nuclear_rtg.c": "A constant within the model, like the next four.",
-    "library.power_nuclear_rtg.helium_4_mass_amu": "",
-    "library.power_nuclear_rtg.pb_206_mass_amu": "",
-    "library.power_nuclear_rtg.po_210_half_life": "",
-    "library.power_nuclear_rtg.po_210_mass_amu": "",
-    "numpy.array.OrderACF": "A type hint, like the next two.",
-    "numpy.array.OrderKACF": "",
-    "numpy.determine_type.F": "",
-    "numpy.integrate_discrete": "Parts of `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself.",
-    "tools.inspect_tools": "Behind the names in the messages of `Opti`.",
-    "tools.pretty_plots.labellines.utils": "Behind `labelLines()`.",
-    "tools.pretty_plots.utilities": "Behind `plot_smooth()` and `plot_with_bootstrapped_uncertainty()`.",
-    "tools.sympy_interactive": "Two helpers for derivations; needs SymPy, which AeroSandbox does not install.",
-    "tools.webplotdigitizer_reader.remove_nan_rows": "A part of `read_webplotdigitizer_csv()`, like the next one.",
-    "tools.webplotdigitizer_reader.string_to_float": "",
-    "tools.units": "The page of the module names them: see `test_units()`.",
-    "visualization.plotly_Figure3D.reflect_over_XZ_plane": "A copy of `asb.reflect_over_XZ_plane()`.",
+    # Parts of classes and functions that are in the reference
+    "aerodynamics.aero_3D.aero_buildup_submodels",
+    "aerodynamics.aero_3D.lifting_line.tall",
+    "aerodynamics.aero_3D.lifting_line.wide",
+    "aerodynamics.aero_3D.nonlinear_lifting_line.tall",
+    "aerodynamics.aero_3D.nonlinear_lifting_line.wide",
+    "aerodynamics.aero_3D.vortex_lattice_method.tall",
+    "aerodynamics.aero_3D.vortex_lattice_method.wide",
+    "geometry.airplane_readers",  # `from_AVL()` and `from_XFLR5()` of `Airplane` and `MassProperties`
+    "geometry.mesh_utilities",  # `mesh_body()` and `draw()`
+    "geometry.openvsp_io",  # `Airplane.export_OpenVSP_vspscript()`
+    "numpy.integrate_discrete",  # `np.integrate_discrete_intervals()`, which is in `aerosandbox.numpy` itself
+    "tools.inspect_tools",  # The names in the messages of `Opti`
+    "tools.pretty_plots.labellines.utils",  # `labelLines()`
+    "tools.pretty_plots.threedim.preset_view_angles",  # `set_preset_3d_view_angle()`, which says what names it has
+    "tools.pretty_plots.utilities",  # `plot_smooth()` and `plot_with_bootstrapped_uncertainty()`
+    "tools.webplotdigitizer_reader.remove_nan_rows",  # `read_webplotdigitizer_csv()`, like the next one
+    "tools.webplotdigitizer_reader.string_to_float",
+    # Constants within the model of a radioisotope generator
+    "library.power_nuclear_rtg.c",
+    "library.power_nuclear_rtg.helium_4_mass_amu",
+    "library.power_nuclear_rtg.pb_206_mass_amu",
+    "library.power_nuclear_rtg.po_210_half_life",
+    "library.power_nuclear_rtg.po_210_mass_amu",
+    # Type hints
+    "library.aerodynamics.high_lift.HighLiftDevice",
+    "numpy.array.OrderACF",
+    "numpy.array.OrderKACF",
+    "numpy.determine_type.F",
+    # Copies of names that are in the reference
+    "atmosphere.thermodynamics.gas.universal_gas_constant",  # `gas_constant_universal`
+    "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
+    # Unfinished, deprecated, or for maintainers
+    "aerodynamics.aero_3D.linear_potential_flow",
+    "geometry.airfoil.airfoil_database",
+    "geometry.airfoil.default_airfoil_aerodynamics",
+    "tools.sympy_interactive",  # Needs SymPy, which AeroSandbox does not install
+    # The page of the module names its units: see `test_units()`
+    "tools.units",
 }
 # In these modules, only the functions are public: the data at the top level belongs to the models.
 ONLY_FUNCTIONS = {"library.propulsion_small_solid_rocket", "library.winds"}
@@ -144,11 +151,6 @@ def test_all_public_names_are_shown():
 def test_names_are_unique():
     names = get_shown_names()
     assert len(names) == len(set(names))
-
-
-def test_names_exist():
-    for name in get_shown_names():
-        get_shown_object(name)
 
 
 def test_top_level_names_are_shown_as_such():

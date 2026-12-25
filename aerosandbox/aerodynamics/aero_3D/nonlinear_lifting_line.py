@@ -53,7 +53,7 @@ def wide(array):
 
 class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
     """
-    A lifting line analysis like `LiftingLine`, but solved as an optimization problem of its own, which is slower.
+    A lifting line analysis like `LiftingLine`, but solved by an optimizer, which is slower, and without fuselages.
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 

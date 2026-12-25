@@ -1134,6 +1134,9 @@ class Wing(AeroSandboxObject):
         """
         Mesh the outer mold line surface of the wing.
 
+        This is the shape without control deflections, as the analyses use it. (`Airplane.draw()` and the exports show
+        them.)
+
         Uses the `(points, faces)` standard mesh format. For reference on this format, see the
         documentation in `aerosandbox.geometry.mesh_utilities`.
 

@@ -211,6 +211,15 @@ def test_solve_ivp_casadi_expression_with_a_state_that_is_not_in_it():
     assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx([2, 2], abs=1e-4)
 
 
+def test_solve_ivp_of_a_constant():
+    """If no state and no parameter has an influence on the ODE, CasADi reads memory that nobody has set, so this failed
+    at random. (On GitHub, `MALLOC_PERTURB_` fills such memory with garbage.)"""
+    start = cas.MX.sym("start")
+    end = np.solve_ivp(lambda t, y: [3], (0, 2), [start]).y[0, -1]
+    f = cas.Function("f", [start], [end, cas.gradient(end**2, start)])
+    assert [float(value) for value in f(1)] == pytest.approx([7, 14])
+
+
 def test_solve_ivp_free_final_time():
     """A symbolic `t_span` with a numeric `y0` used to raise an error."""
     import aerosandbox as asb
