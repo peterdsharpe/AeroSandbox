@@ -16,6 +16,7 @@ jobs:
 
     name: ${{ matrix.tests.name }}, Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

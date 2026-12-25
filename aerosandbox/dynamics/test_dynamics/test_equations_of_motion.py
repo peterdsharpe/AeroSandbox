@@ -209,7 +209,7 @@ def test_momentum_of_a_tumbling_body():
     a moment, the kinetic energy stays constant too. (The rotors keep their speed relative to the body.)
     """
     mass_props = asb.MassProperties(
-        mass=2, Ixx=1.0, Iyy=2.0, Izz=2.5, Ixy=0.2, Iyz=-0.3, Ixz=0.4
+        mass=2, Ixx=1.0, Iyy=2.0, Izz=2.5, Ixy=-0.2, Iyz=0.3, Ixz=0.4
     )
     inertia = get_inertia_in_body_axes(mass_props)
     rotors = np.array([0.5, -0.7, 0.3])
