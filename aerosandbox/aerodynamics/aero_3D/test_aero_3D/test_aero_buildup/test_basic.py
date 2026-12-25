@@ -577,14 +577,31 @@ def test_induced_drag_of_a_biplane(gap, avl):
     assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
 
 
-def test_induced_drag_of_a_wing_in_two_pieces():
-    """The inner and the outer half of a wing must have about the same induced drag together as the whole wing."""
+@pytest.mark.parametrize(
+    "tip_chord",
+    [
+        1,
+        pytest.param(
+            0.6,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="The two wings induce far too large velocities on each other, where they meet: CL is -0.18.",
+            ),
+        ),
+    ],
+)
+def test_wing_in_two_pieces(tip_chord):
+    """The inner and the outer half of a wing must have about the same lift and drag together as the whole wing."""
 
     def make_wing(ys):
         return asb.Wing(
             symmetric=True,
             xsecs=[
-                asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca0012"))
+                asb.WingXSec(
+                    xyz_le=[0, y, 0],
+                    chord=1 - (1 - tip_chord) * y / 4,
+                    airfoil=asb.Airfoil("naca0012"),
+                )
                 for y in ys
             ],
         )
@@ -596,9 +613,8 @@ def test_induced_drag_of_a_wing_in_two_pieces():
         ).run()
         for wings in ([make_wing([0, 4])], [make_wing([0, 2]), make_wing([2, 4])])
     ]
-    assert pieces["D_induced"] / pieces["CL"] ** 2 == pytest.approx(
-        whole["D_induced"] / whole["CL"] ** 2, rel=0.15
-    )
+    assert pieces["CL"] == pytest.approx(whole["CL"], rel=0.05)
+    assert pieces["D_induced"] == pytest.approx(whole["D_induced"], rel=0.15)
 
 
 def make_wing_and_tail(x_tail, z_tail, scale=1):

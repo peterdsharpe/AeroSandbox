@@ -5,6 +5,7 @@ import pytest
 
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _get_airfoil_between,
     _stack_control_surfaces,
 )
 
@@ -93,9 +94,10 @@ def test_stack_with_casadi_inputs():
     assert gradient == pytest.approx((CL_high - CL_low) / 0.02, abs=1e-6)
 
 
-def test_unsupported_airfoil():
+@pytest.mark.parametrize("n_lower, n_upper", [(6, 6), (8, 6), (6, 8)])
+def test_unsupported_airfoil(n_lower, n_upper):
     airfoil = asb.KulfanAirfoil(
-        lower_weights=-0.1 * np.ones(6), upper_weights=0.1 * np.ones(6)
+        lower_weights=-0.1 * np.ones(n_lower), upper_weights=0.1 * np.ones(n_upper)
     )
     with pytest.raises(NotImplementedError, match="8 weights per side"):
         _AirfoilStack([airfoil])
@@ -262,5 +264,9 @@ def test_own_method_in_analyses_that_blend_airfoils(analysis):
         assert get_CD(clean, tripped) == pytest.approx(CD, rel=1e-2)
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_airfoil_between_two_cross_sections():
+    """It is halfway between them. An airfoil that both share stays what it is, also with its own method."""
+    airfoil = _get_airfoil_between(asb.Airfoil("naca0006"), asb.Airfoil("naca0018"))
+    assert airfoil.max_thickness() == pytest.approx(0.12, abs=1e-3)
+    tripped = TrippedAirfoil("naca2412")
+    assert _get_airfoil_between(tripped, tripped) is tripped
