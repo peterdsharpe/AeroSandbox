@@ -69,7 +69,7 @@ From `{python} f"{low['altitude']:,.0f}"` to `{python} f"{high['altitude']:,.0f}
 
 ## The script
 
-Copy it from here, or download [`range_and_fuel.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`range_and_fuel.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
 
 ```{.python filename="range_and_fuel.py"}
 {{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py >}}

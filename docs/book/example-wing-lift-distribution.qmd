@@ -73,7 +73,7 @@ plt.show()
 
 ## The script
 
-Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
 
 ```{.python filename="swept_wing_lift_distribution.py"}
 {{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py >}}
