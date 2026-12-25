@@ -13,9 +13,8 @@ class Array(torch.Tensor):
     A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
     """
 
-    precision = (
-        None  # For masks and indices: the type of the floats that they were made from
-    )
+    # For masks and indices: the type of the floats that they were made from
+    precision: torch.dtype | None = None
 
     @classmethod
     def __torch_function__(cls, function, types, args=(), kwargs=None):
@@ -35,16 +34,15 @@ class Array(torch.Tensor):
         return call(ufunc.__name__, *inputs, **kwargs)
 
 
-for (
-    _name
-) in "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and or".split():
+_OPERATORS = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and or"
+
+for _name in _OPERATORS.split():
 
     def _operator(self, other, _original=getattr(torch.Tensor, f"__{_name}__")):
         if isinstance(other, (np.ndarray, np.generic)):
             other = _tensor(other, self)
-            if (
-                _original.__name__ == "__matmul__"
-            ):  # PyTorch does not multiply matrices of integers and floats
+            # PyTorch does not multiply matrices of integers and floats
+            if _original.__name__ == "__matmul__":
                 self, other = _promote([self, other])
         return _original(self, other)
 
@@ -53,9 +51,9 @@ for (
 for _name in "add sub mul truediv pow".split():
     # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
     setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
-Array.__deepcopy__ = lambda self, memo: (
-    self.clone()
-)  # PyTorch refuses to copy a result of a calculation
+
+# PyTorch refuses to copy the result of a calculation
+Array.__deepcopy__ = lambda self, memo: self.clone()
 
 
 def _getitem(self, index):
@@ -269,6 +267,7 @@ _FUNCTIONS = dict(
     cbrt=lambda x: torch.sign(x) * torch.abs(x) ** (1 / 3),
     invert=torch.logical_not,
     interp=_interp,
+    full=lambda shape, x: x * torch.ones(shape, dtype=x.dtype, device=x.device),
     linspace=_linspace,
     logspace=lambda start, stop, num=50: 10 ** _linspace(start, stop, num),
     geomspace=lambda start, stop, num=50: torch.exp(
@@ -312,7 +311,7 @@ _SAME_TYPE = {
     "linalg.inv",
 }
 # How many of the arguments are arrays, if not all: the others are shapes, axes, or numbers of repetitions
-_N_ARRAYS = {"linspace": 2, "logspace": 2, "geomspace": 2} | dict.fromkeys(
+_N_ARRAYS = {"full": 0, "linspace": 2, "logspace": 2, "geomspace": 2} | dict.fromkeys(
     "reshape tile transpose roll expand_dims sum mean prod any all max min argmax argmin cumsum std var sort diff round flip "
     "moveaxis swapaxes diag repeat take squeeze broadcast_to rot90 tril triu ravel size shape linalg.norm".split(),
     1,
