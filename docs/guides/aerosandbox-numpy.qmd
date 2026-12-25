@@ -92,6 +92,7 @@ The other branch would also be lost: the optimizer must know both, since it may 
 | `opti.subject_to(0 <= x <= 1)` | `opti.subject_to([x >= 0, x <= 1])` |
 | `math.sin(x)` | `np.sin(x)` |
 | `y[i] = x`, with a NumPy array `y` | Collect the values in a list, then `np.array(values)` |
+| `y[1:]`, for the rows of a matrix `y` | `y[1:, :]`. With one index, a matrix of variables gives single numbers, column by column. |
 | `for value in x`, `len(x)` | `for i in range(np.length(x))` with `x[i]`, or array operations |
 | `while error > 1e-6: ...` | [A constraint](solve-equations.qmd): `opti.subject_to(error == 0)` |
 | `float(x)`, `f"{x:.2f}"` | `sol(x)` after the solve |
