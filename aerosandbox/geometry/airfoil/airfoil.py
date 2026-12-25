@@ -141,17 +141,10 @@ class Airfoil(Polygon):
             try:  # If coordinates is a string, assume it's a filepath to a .dat file
                 self.coordinates = get_file_coordinates(filepath=coordinates)
             except (OSError, FileNotFoundError, TypeError, UnicodeDecodeError):
-                if hasattr(
-                    coordinates, "shape"
-                ):  # Handles NumPy arrays, CasADi types, etc.
-                    array = coordinates
-                else:  # Try to coerce other array-likes (e.g., a list of [x, y] pairs) to an array.
-                    try:
-                        array = np.asarray(coordinates, dtype=float)
-                    except (TypeError, ValueError):
-                        array = (
-                            None  # Couldn't be interpreted as coordinates; warns below.
-                        )
+                try:  # Handles all array-likes, such as a list of [x, y] pairs. Variables stay.
+                    array = np.asarray(coordinates, dtype=float)
+                except (TypeError, ValueError):
+                    array = None  # Couldn't be interpreted as coordinates; warns below.
 
                 if array is not None:
                     shape = array.shape
@@ -173,7 +166,7 @@ class Airfoil(Polygon):
                 UserWarning,
                 stacklevel=2,
             )
-        elif not np.is_symbolic(self.coordinates) and self.area() < 0:
+        elif not np.is_symbolic(self.coordinates) and super().area() < 0:
             self.coordinates = self.coordinates[::-1]  # Start on the upper surface
 
         ### Handle deprecated keyword arguments

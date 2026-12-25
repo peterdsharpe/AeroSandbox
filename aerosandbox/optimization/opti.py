@@ -4,6 +4,7 @@ import ast
 import functools
 import json
 import linecache
+import types
 import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.tools import inspect_tools
@@ -18,15 +19,29 @@ def _is_unknown(x) -> bool:
     return isinstance(x, (Unsolved, cas.MX, cas.DM, cas.SX))
 
 
+def _get_column(x: Unsolved) -> cas.MX:
+    column = to_casadi(x, flat=True)
+    return column if column.is_dense() else cas.densify(column)
+
+
+def _reshape(value, shape: tuple) -> float | np.ndarray:
+    """Give the value of a column of CasADi the shape of the array that the column belongs to."""
+    value = np.reshape(value, shape, order="F")
+    return float(value) if value.ndim == 0 else value
+
+
 def _get_value(evaluate: Callable, x, *args):
     """Evaluate something that may contain unsolved arrays, with a function for expressions of CasADi."""
     if type(x) is Unsolved:
-        value = evaluate(cas.densify(to_casadi(x, flat=True)), *args)
-        value = np.reshape(value, x.shape, order="F")
-        return float(value) if value.ndim == 0 else value
+        return _reshape(evaluate(_get_column(x), *args), x.shape)
     if isinstance(x, (list, tuple)) and is_unsolved(x):
         return type(x)(_get_value(evaluate, i, *args) for i in x)
     return evaluate(x, *args)
+
+
+def _get_key(x):
+    """Return something that is the same for two arrays or expressions of CasADi only if their formula is the same."""
+    return x.node if type(x) is Unsolved else hash(x)
 
 
 def _flat(x, shape=None):
@@ -2815,6 +2830,26 @@ class Opti(cas.Opti):
         return duals
 
 
+# `OptiSol.value()` returns these as they are.
+_TYPES_WITHOUT_VARIABLES = (
+    bool,
+    str,
+    int,
+    float,
+    complex,
+    range,
+    type(None),
+    bytes,
+    bytearray,
+    memoryview,
+    type,
+    types.ModuleType,
+    np.generic,
+    cas.Opti,
+    cas.OptiSol,
+)
+
+
 class OptiSol:
     """
     A solution to an optimization problem, as produced by `Opti.solve()`.
@@ -2907,17 +2942,51 @@ class OptiSol:
         """
         return _get_value(self._sol.value, x)
 
-    def _values_together(self, arrays: list[Unsolved]) -> list[float | np.ndarray]:
-        """Get the values of many arrays as fast as that of one."""
-        columns = cas.densify(cas.vertcat(*[to_casadi(x, flat=True) for x in arrays]))
-        values = np.split(
-            np.reshape(self._value_scalar(columns), -1),
-            np.cumsum([np.size(x) for x in arrays])[:-1],
-        )
-        return [
-            float(v[0]) if np.ndim(x) == 0 else v.reshape(x.shape, order="F").copy()
-            for x, v in zip(arrays, values)
-        ]
+    def _values_together(self, x: Any) -> dict[Any, cas.DM]:
+        """
+        Get the values of all expressions in a data structure, with one pass through the model instead of one for each.
+
+        The keys are from `_get_key()`. The result is empty if this is not worth it, or not possible.
+        """
+        expressions = {}
+        seen = set()
+        stack = [x]
+        while stack:
+            i = stack.pop()
+            if isinstance(i, _TYPES_WITHOUT_VARIABLES) or id(i) in seen:
+                continue
+            seen.add(id(i))
+            if isinstance(i, cas.MX):
+                expressions[_get_key(i)] = i
+            elif isinstance(i, dict):
+                stack.extend(i.keys())
+                stack.extend(i.values())
+            elif isinstance(i, (list, tuple, set, frozenset)):
+                stack.extend(i)
+            elif isinstance(i, np.ndarray):
+                if i.dtype == object:
+                    stack.extend(i.flat)
+            else:
+                stack.extend(getattr(i, "__dict__", {}).values())
+
+        is_overridden = type(self)._value_scalar is not OptiSol._value_scalar
+        if len(expressions) < 2 or is_overridden:
+            return {}
+
+        # This does not use `self._sol.value()` for the expressions, since CasADi would keep every new one in memory.
+        try:
+            outputs = [
+                _get_column(i) if type(i) is Unsolved else i
+                for i in expressions.values()
+            ]
+            symbols = cas.Function("f", [], outputs, {"allow_free": True}).free_mx()
+            values = cas.Function("f", symbols, outputs).call(
+                [cas.DM(self._value_scalar(symbol)) for symbol in symbols]
+            )
+        except (RuntimeError, NotImplementedError, ValueError):
+            # One by one, the error says which expression it is about
+            return {}
+        return dict(zip(expressions, values))
 
     def value(
         self,
@@ -2966,10 +3035,12 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
-            if type(x) is Unsolved or type(x) is cas.MX and x.is_dense():
-                return evaluate(as_array(x))
             if _is_unknown(x):
-                return self._value_scalar(x)
+                value = values.get(_get_key(x))
+                if value is None:
+                    return self._value_scalar(x)
+                value = self._value_scalar(value)
+                return _reshape(value, x.shape) if type(x) is Unsolved else value
 
             t = type(x)
 
@@ -2995,26 +3066,7 @@ class OptiSol:
                         new_x[index] = convert(item)
                 return new_x
 
-            # Skip certain types: Python's, NumPy's, and CasADi's
-            if issubclass(
-                t,
-                (
-                    bool,
-                    str,
-                    int,
-                    float,
-                    complex,
-                    range,
-                    type(None),
-                    bytes,
-                    bytearray,
-                    memoryview,
-                    type,
-                    np.generic,
-                    cas.Opti,
-                    cas.OptiSol,
-                ),
-            ):
+            if issubclass(t, _TYPES_WITHOUT_VARIABLES):
                 return x
 
             # If it's any other type, try converting its attribute dictionary, if it has one:
@@ -3053,22 +3105,8 @@ class OptiSol:
 
             return x
 
-        # Each evaluation goes through the whole model. So first collect all expressions in `x`, then evaluate them together.
-        expressions = []
-
-        def evaluate(x):
-            expressions.append(x)
-            return x
-
+        values = self._values_together(x)
         result = convert(x)
-        if expressions:
-            values = iter(self._values_together(expressions))
-            converted.clear()
-
-            def evaluate(x):
-                return next(values)
-
-            result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
         from aerosandbox.geometry.airfoil import _neuralfoil_block
 
