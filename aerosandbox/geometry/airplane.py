@@ -1219,7 +1219,7 @@ class Airplane(AeroSandboxObject):
             minimum_airfoil_TE_thickness=minimum_airfoil_TE_thickness,
             split_leading_edge=split_leading_edge,
         )
-        assembly.export(filename)
+        assembly.export(str(filename))
 
     @classmethod
     def from_AVL(

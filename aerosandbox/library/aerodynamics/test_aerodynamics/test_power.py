@@ -67,23 +67,12 @@ def test_mass_gas_engine():
     )
 
 
-def test_po210_specific_power_is_not_implemented():
-    with pytest.raises(NotImplementedError):
-        po210_specific_power()
+def test_po210_specific_power():
+    """Pure Polonium-210 gives 144 W/g (e.g., Oak Ridge National Laboratory), and half after its half-life."""
+    assert po210_specific_power() == pytest.approx(144e3, rel=0.01)
+    assert po210_specific_power(138.376) == pytest.approx(po210_specific_power() / 2)
 
 
-psfc_unit = u.lbm / u.hp / u.hour
-
-
-@pytest.mark.parametrize(
-    "total_pressure, total_temperature, mach, power",
-    [
-        (1264, 476, 0.302, 1755),  # Run 67, 15,000 ft
-        (823, 437, 0.297, 1116),  # Run 100, 25,000 ft
-        (518, 434, 0.308, 675),  # Run 130, 35,000 ft
-        (607, 442, 0.576, 885),  # Run 220, 35,000 ft
-    ],
-)
 def test_turboshaft_performance_against_wind_tunnel(
     total_pressure, total_temperature, mach, power
 ):

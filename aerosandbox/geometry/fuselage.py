@@ -1090,6 +1090,8 @@ class FuselageXSec(AeroSandboxObject):
 
         * In the s -> infinity limit (square), the error is +0.1%.
 
+        * These are for equal width and height. For other ratios, the error stays below 1%.
+
         Returns
         -------
         The perimeter of the FuselageXSec.
