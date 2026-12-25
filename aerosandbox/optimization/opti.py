@@ -4,6 +4,7 @@ import ast
 import functools
 import json
 import linecache
+import types
 import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.tools import inspect_tools
@@ -2657,6 +2658,26 @@ class Opti(cas.Opti):
         return duals
 
 
+# `OptiSol.value()` returns these as they are.
+_TYPES_WITHOUT_VARIABLES = (
+    bool,
+    str,
+    int,
+    float,
+    complex,
+    range,
+    type(None),
+    bytes,
+    bytearray,
+    memoryview,
+    type,
+    types.ModuleType,
+    np.generic,
+    cas.Opti,
+    cas.OptiSol,
+)
+
+
 class OptiSol:
     """
     A solution to an optimization problem, as produced by `Opti.solve()`.
@@ -2749,18 +2770,50 @@ class OptiSol:
         """
         return self._sol.value(x)
 
-    def _values_together(self, expressions: list[cas.MX]) -> list[float | np.ndarray]:
-        """Get the values of many expressions (without structural zeros) as fast as that of one."""
-        values = np.reshape(self._value_scalar(cas.veccat(*expressions)), -1)
-        values = np.split(values, np.cumsum([x.numel() for x in expressions])[:-1])
-        return [
-            float(v[0])
-            if x.is_scalar()
-            else v.copy()
-            if x.is_vector()
-            else v.reshape(x.shape, order="F")
-            for x, v in zip(expressions, values)
-        ]
+    def _values_together(self, x: Any) -> dict[int, cas.DM]:
+        """
+        Get the values of all expressions in a data structure, with one pass through the model instead of one for each.
+
+        The keys are the hashes of the expressions. The result is empty if this is not worth it, or not possible.
+        """
+        expressions = {}
+        seen = set()
+        stack = [x]
+        while stack:
+            i = stack.pop()
+            if isinstance(i, _TYPES_WITHOUT_VARIABLES) or id(i) in seen:
+                continue
+            seen.add(id(i))
+            if isinstance(i, cas.MX):
+                expressions[hash(i)] = i
+            elif isinstance(i, dict):
+                stack.extend(i.keys())
+                stack.extend(i.values())
+            elif isinstance(i, (list, tuple, set, frozenset)):
+                stack.extend(i)
+            elif isinstance(i, np.ndarray):
+                if i.dtype == object:
+                    stack.extend(i.flat)
+            else:
+                stack.extend(getattr(i, "__dict__", {}).values())
+
+        is_overridden = type(self)._value_scalar is not OptiSol._value_scalar
+        if len(expressions) < 2 or is_overridden:
+            return {}
+
+        # This does not use `self._sol.value()` for the expressions, since CasADi would keep every new one in memory.
+        outputs = [*expressions.values()]
+        try:
+            symbols = cas.Function("f", [], outputs, {"allow_free": True}).free_mx()
+            values = cas.Function("f", symbols, outputs).call(
+                [cas.DM(self._value_scalar(symbol)) for symbol in symbols]
+            )
+        except (
+            RuntimeError,
+            NotImplementedError,
+        ):  # One by one, the error says which expression it is about.
+            return {}
+        return dict(zip(expressions, values))
 
     def value(
         self,
@@ -2809,9 +2862,9 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
-            if isinstance(x, cas.MX) and x.is_dense():
-                return evaluate(x)
             if np.is_casadi_type(x, recursive=False):
+                if isinstance(x, cas.MX):
+                    x = values.get(hash(x), x)
                 return self._value_scalar(x)
 
             t = type(x)
@@ -2838,26 +2891,7 @@ class OptiSol:
                         new_x[index] = convert(item)
                 return new_x
 
-            # Skip certain types: Python's, NumPy's, and CasADi's
-            if issubclass(
-                t,
-                (
-                    bool,
-                    str,
-                    int,
-                    float,
-                    complex,
-                    range,
-                    type(None),
-                    bytes,
-                    bytearray,
-                    memoryview,
-                    type,
-                    np.generic,
-                    cas.Opti,
-                    cas.OptiSol,
-                ),
-            ):
+            if issubclass(t, _TYPES_WITHOUT_VARIABLES):
                 return x
 
             # If it's any other type, try converting its attribute dictionary, if it has one:
@@ -2896,22 +2930,8 @@ class OptiSol:
 
             return x
 
-        # Each evaluation goes through the whole model. So first collect all expressions in `x`, then evaluate them together.
-        expressions = []
-
-        def evaluate(x):
-            expressions.append(x)
-            return x
-
+        values = self._values_together(x)
         result = convert(x)
-        if expressions:
-            values = iter(self._values_together(expressions))
-            converted.clear()
-
-            def evaluate(x):
-                return next(values)
-
-            result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
         from aerosandbox.geometry.airfoil import _neuralfoil_block
 
