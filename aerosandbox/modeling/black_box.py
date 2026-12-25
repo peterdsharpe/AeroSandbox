@@ -322,6 +322,10 @@ def black_box(
                 f"Takes from {n_required_args} to {n_args} positional arguments but {len(args)} were given"
             )
 
+        for name in kwargs:
+            if name not in signature.parameters:
+                raise TypeError(f"Got an unexpected keyword argument '{name}'")
+
         for i, (name, parameter) in enumerate(signature.parameters.items()):
             if i < len(args):
                 input = args[i]

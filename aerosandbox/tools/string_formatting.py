@@ -216,6 +216,8 @@ def has_balanced_parentheses(string: str, left="(", right=")") -> bool:
             parenthesis_level += 1
         elif char == right:
             parenthesis_level -= 1
+            if parenthesis_level < 0:  # It closes one that was never opened
+                return False
 
     return parenthesis_level == 0
 

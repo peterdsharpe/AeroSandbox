@@ -2228,7 +2228,7 @@ class Opti(cas.Opti):
                 f"The constraint index exceeds the number of declared constraints ({self._constraint_index_counter})!"
             )
 
-        index_of_first_element = self._constraint_declarations.iloc[
+        index_of_first_element = self._constraint_declarations.keys()[
             self._constraint_declarations.bisect_right(index) - 1
         ]
 

@@ -84,6 +84,8 @@ def test_tables_with_wrong_shapes():
         InterpolatedModel({"x": np.ones((6, 2))}, x)
     with pytest.raises(ValueError, match="4 points"):  # Too few for a cubic spline
         InterpolatedModel(x[:3], np.ones(3))(0.0)
+    with pytest.raises(TypeError, match="should be a dict with: keys"):
+        InterpolatedModel({"x": x}, x)(0.5)
 
 
 @pytest.mark.parametrize("method", ["bspline", "linear"])

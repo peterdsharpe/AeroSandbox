@@ -251,6 +251,8 @@ class AeroSandboxObject(ABC):
                 filename = self.name
             except AttributeError:
                 filename = "untitled"
+            if automatically_add_extension and Path(filename).suffix != ".asb":
+                filename = f"{filename}.asb"  # Also if the name contains a dot
 
         filename = Path(filename)
 
