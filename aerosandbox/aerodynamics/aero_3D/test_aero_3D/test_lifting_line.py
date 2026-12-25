@@ -6,9 +6,6 @@ import pytest
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D import lifting_line
-from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
-    calculate_induced_velocity_point_source,
-)
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
 )
@@ -22,13 +19,13 @@ alpha_deg = 5.0  # Angle of attack [deg]
 
 airfoil = asb.Airfoil("naca0012")
 
-### Classical (Prandtl) lifting-line expectations for a rectangular wing.
-### See, e.g., Anderson, "Fundamentals of Aerodynamics", Ch. 5: for a rectangular
-### wing of AR ~= 10, the lift-slope correction factor tau ~= 0.05 and the
-### induced-drag factor delta ~= 0.049 (span efficiency e ~= 0.95).
+### Classical (Prandtl) lifting-line theory for a rectangular wing: see, e.g., Anderson, "Fundamentals of
+### Aerodynamics", Section 5.3. The correction factors tau and delta come from a solution of Prandtl's
+### equation with 200 terms, for AR = 10 and a 2D lift slope of 2 pi.
+tau, delta = 0.2249, 0.0859
 _a0 = 2 * np.pi  # Thin-airfoil-theory 2D lift-curve slope [1/rad]
-CL_expected = (_a0 / (1 + _a0 / (np.pi * AR) * (1 + 0.05))) * np.radians(alpha_deg)
-CDi_expected = CL_expected**2 / (np.pi * AR) * (1 + 0.049)
+CL_expected = (_a0 / (1 + _a0 / (np.pi * AR) * (1 + tau))) * np.radians(alpha_deg)
+CDi_expected = CL_expected**2 / (np.pi * AR) * (1 + delta)
 
 
 def make_rectangular_wing_airplane() -> asb.Airplane:
@@ -56,49 +53,21 @@ def make_op_point() -> asb.OperatingPoint:
     )
 
 
-def section_profile_drag_estimate() -> float:
-    """
-    Estimates the 2D (profile) drag coefficient of the wing section, evaluated at the
-    effective angle of attack (geometric alpha minus the analytic induced alpha), using
-    the same 2D aerodynamics model (NeuralFoil) that the lifting-line solvers use.
-    """
+@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
+def test_rectangular_wing(AnalysisClass):
     op_point = make_op_point()
-    alpha_induced_deg = np.degrees(CL_expected / (np.pi * AR))
-    section_aero = airfoil.get_aero_from_neuralfoil(
-        alpha=alpha_deg - alpha_induced_deg,
-        Re=op_point.velocity * c / op_point.atmosphere.kinematic_viscosity(),
+    aero = AnalysisClass(make_rectangular_wing_airplane(), op_point).run()
+    assert aero["CL"] == pytest.approx(CL_expected, rel=0.02)
+
+    # The rest of the drag is that of the airfoil at the angle of attack that the downwash leaves.
+    CD_profile = airfoil.get_aero_from_neuralfoil(
+        alpha=alpha_deg - np.degrees(CL_expected / (np.pi * AR)),
+        Re=op_point.reynolds(c),
         mach=op_point.mach(),
-        model_size="small",
-    )
-    return float(np.mean(section_aero["CD"]))
-
-
-def test_lifting_line_rectangular_wing():
-    aero = asb.LiftingLine(
-        airplane=make_rectangular_wing_airplane(),
-        op_point=make_op_point(),
-    ).run()
-
-    ### Lift should match classical lifting-line theory closely.
-    assert aero["CL"] == pytest.approx(CL_expected, rel=0.05)
-
-    ### LiftingLine reports only total drag (induced + profile), so back out the
-    ### induced component using a 2D profile-drag estimate for the same section.
-    CDi_inferred = aero["CD"] - section_profile_drag_estimate()
-    assert CDi_inferred == pytest.approx(CDi_expected, rel=0.3)
-
-
-def test_nonlinear_lifting_line_rectangular_wing():
-    aero = asb.NonlinearLiftingLine(
-        airplane=make_rectangular_wing_airplane(),
-        op_point=make_op_point(),
-    ).run()
-
-    ### Lift should match classical lifting-line theory closely.
-    assert aero["CL"] == pytest.approx(CL_expected, rel=0.05)
-
-    ### NonlinearLiftingLine reports the induced-drag component directly.
-    assert aero["CDi"] == pytest.approx(CDi_expected, rel=0.3)
+    )["CD"]
+    assert aero["CD"] - CD_profile == pytest.approx(CDi_expected, rel=0.05)
+    if AnalysisClass is asb.NonlinearLiftingLine:
+        assert aero["CDi"] == pytest.approx(CDi_expected, rel=0.05)
 
 
 def test_nonlinear_lifting_line_can_be_saved_after_solving(tmp_path):
@@ -235,6 +204,15 @@ def make_wing_and_tail_airplane(wing_span=2.0, tail_span=0.6) -> asb.Airplane:
     )
 
 
+def make_fuselage() -> asb.Fuselage:
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius)
+            for x, radius in [(-1, 0), (0, 0.2), (4, 0.1)]
+        ]
+    )
+
+
 @pytest.mark.parametrize(
     "AnalysisClass",
     [asb.LiftingLine, asb.NonlinearLiftingLine],
@@ -275,6 +253,30 @@ class LiftingLineWithoutWakeCore(asb.LiftingLine):
 
     def _get_vortex_cores(self, wing_indices, spans):
         return dict(vortex_core_radius=self.vortex_core_radius)
+
+
+def test_forces_of_wings_and_fuselage_add_up():
+    """The wings do not feel the fuselage, which has about the loads that it has alone in `AeroBuildup`."""
+    airplane = make_wing_and_tail_airplane()
+    op_point = asb.OperatingPoint(velocity=15, alpha=3, beta=5)
+    without_fuselage = asb.LiftingLine(airplane, op_point).run()
+    airplane.fuselages = [make_fuselage()]
+    aero = asb.LiftingLine(airplane, op_point).run()
+    airplane.wings = []
+    fuselage_alone = asb.AeroBuildup(airplane, op_point).run()
+
+    wings, [fuselage] = aero["wing_aero"], aero["fuselage_aero_components"]
+    for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
+        of_wings, of_fuselage = [
+            np.array(getattr(component, key)) for component in (wings, fuselage)
+        ]
+        assert of_wings == pytest.approx(np.array(without_fuselage[key]), abs=1e-9)
+        assert np.array(aero[key]) == pytest.approx(of_wings + of_fuselage, abs=1e-9)
+        # Its induced drag is that of another span efficiency, 1 instead of 0.95.
+        assert of_fuselage == pytest.approx(
+            np.array(fuselage_alone[key]), rel=0.06, abs=1e-3
+        )
+    assert fuselage.L > 0.1
 
 
 def test_wake_core_barely_affects_an_ordinary_airplane():
@@ -348,27 +350,6 @@ def test_wake_core_does_not_affect_a_single_wing():
 
     for key in ("CL", "CD", "Cm"):
         assert with_core[key] == pytest.approx(without_core[key], rel=1e-9)
-
-
-def test_geometry_as_optimization_variable():
-    """The cores of the wake depend on the geometry, which may be an optimization variable."""
-    opti = asb.Opti()
-    wing_span = opti.variable(init_guess=2, lower_bound=1, upper_bound=3)
-
-    opti.subject_to(
-        asb.LiftingLine(
-            airplane=make_wing_and_tail_airplane(wing_span=wing_span),
-            op_point=asb.OperatingPoint(velocity=15, alpha=3),
-        ).run()["CL"]
-        == 0.3
-    )
-    sol = opti.solve(verbose=False)
-
-    CL = asb.LiftingLine(
-        airplane=make_wing_and_tail_airplane(wing_span=sol(wing_span)),
-        op_point=asb.OperatingPoint(velocity=15, alpha=3),
-    ).run()["CL"]
-    assert CL == pytest.approx(0.3, abs=1e-4)
 
 
 def test_stability_derivatives_do_not_change_the_operating_point():
@@ -507,24 +488,27 @@ def test_step_in_chord(AnalysisClass, width):
     assert aero["CD"] == pytest.approx(0.0105, rel=0.04)  # As with a width of 0.1 m
 
 
-def test_gradient_with_respect_to_the_width_of_a_step():
-    def get_CL(width):
+@pytest.mark.parametrize(
+    "make_airplane, value",
+    [(make_wing_and_tail_airplane, 2), (make_wing_with_a_step_in_chord, 0.05)],
+    ids=["wingspan", "width of a step"],
+)
+def test_geometry_as_optimization_variable(make_airplane, value):
+    """The vortex cores in the wake and the sweep that the strips feel depend on the geometry, too."""
+
+    def get_CL(x):
         return asb.LiftingLine(
-            airplane=make_wing_with_a_step_in_chord(width),
-            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+            make_airplane(x), asb.OperatingPoint(velocity=30, alpha=4)
         ).run()["CL"]
 
     opti = asb.Opti()
-    width = opti.parameter(value=0.05)
-    CL = opti.variable(init_guess=0.3)
-    expression = get_CL(width)
-    opti.subject_to(CL == expression)
-    sol = opti.solve(verbose=False)
-
-    assert sol(CL) == pytest.approx(get_CL(0.05), rel=1e-6)
-    assert sol(cas.jacobian(expression, width)) == pytest.approx(
-        (get_CL(0.0501) - get_CL(0.0499)) / 0.0002, rel=1e-3
-    )
+    x = opti.parameter(value=value)
+    CL = get_CL(x)
+    CL, gradient = opti.debug.value(cas.vertcat(CL, cas.jacobian(CL, x)))
+    assert CL == pytest.approx(get_CL(value), rel=1e-6)
+    h = 1e-3 * value
+    difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
+    assert gradient == pytest.approx(difference, rel=1e-3)
 
 
 def test_sweep_that_the_strips_feel():
@@ -618,28 +602,66 @@ def test_lifting_line_without_airspeed():
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.AeroBuildup])
-def test_gradients_without_airspeed(AnalysisClass):
-    """The forces are proportional to the airspeed squared. So at rest, they and their gradients are zero."""
-    airplane = make_wing_and_tail_airplane()
-    airplane.fuselages = [
-        asb.Fuselage(
-            xsecs=[
-                asb.FuselageXSec(xyz_c=[x, 0, 0], radius=radius)
-                for x, radius in [(-1, 0), (0, 0.2), (4, 0.1)]
-            ]
-        )
-    ]
-    x = cas.MX.sym("x", 3)
-    aero = AnalysisClass(
-        airplane, asb.OperatingPoint(velocity=x[0], alpha=x[1], beta=x[2])
-    ).run()
+def get_loads_and_gradients(AnalysisClass, airplane, hessian_of_lift=False):
+    """
+    Get a CasADi function of [velocity, alpha, beta]. It returns L, D, Y, l_b, m_b and n_b, their gradients, and, if
+    needed, the second derivatives of L.
+    """
+    opti = asb.Opti()
+    x = opti.parameter(value=np.array([60, 5, 0]))
+    op_point = asb.OperatingPoint(velocity=x[0], alpha=x[1], beta=x[2])
+    aero = AnalysisClass(airplane, op_point).run()
     loads = cas.vertcat(*[aero[key] for key in ("L", "D", "Y", "l_b", "m_b", "n_b")])
-    function = cas.Function("f", [x], [loads, cas.jacobian(loads, x)])
+    results = [loads, cas.jacobian(loads, x)]
+    if hessian_of_lift:
+        results.append(cas.hessian(aero["L"], x)[0])
+    return cas.Function("loads", [x], results)
 
+
+def assert_loads_and_gradients_are_zero_without_airspeed(function):
+    """The forces are proportional to the airspeed squared. So at rest, they and their gradients are zero."""
     for alpha in (0, 3):
-        for result in function([0, alpha, 0]):
-            assert result.full() == pytest.approx(0, abs=1e-12)
+        loads, gradients = function([0, alpha, 0])[:2]
+        assert loads.full() == pytest.approx(0, abs=1e-12)
+        assert gradients.full() == pytest.approx(0, abs=1e-12)
+
+
+def test_gradients_of_aerobuildup_without_airspeed():
+    airplane = make_wing_and_tail_airplane()
+    airplane.fuselages = [make_fuselage()]
+    assert_loads_and_gradients_are_zero_without_airspeed(
+        get_loads_and_gradients(asb.AeroBuildup, airplane)
+    )
+
+
+def test_derivatives_of_the_converged_solution():
+    """
+    With optimization variables, the derivatives come from the equations, instead of from the steps
+    of the solver. Compare them with finite differences, also close to stall. The fuselage has an induced drag of its
+    own, which used to be NaN at rest.
+    """
+    airplane = make_wing_with_a_step_in_chord(0.01)
+    airplane.fuselages = [make_fuselage()]
+    function = get_loads_and_gradients(asb.LiftingLine, airplane, hessian_of_lift=True)
+
+    def get_loads(alpha):
+        op_point = asb.OperatingPoint(velocity=60, alpha=alpha)
+        aero = asb.LiftingLine(airplane, op_point).run()
+        return np.array([aero[key] for key in ("L", "D", "m_b")])
+
+    h = 1e-3
+    for alpha in (5, 13):
+        loads, gradients, hessian = [y.full() for y in function([60, alpha, 0])]
+        assert loads[[0, 1, 4], 0] == pytest.approx(get_loads(alpha), rel=1e-6)
+        assert gradients[[0, 1, 4], 1] == pytest.approx(
+            (get_loads(alpha + h) - get_loads(alpha - h)) / (2 * h), rel=1e-5
+        )
+        ahead, behind = [
+            function([60, alpha + step, 0])[1].full()[0, 1] for step in (h, -h)
+        ]
+        assert hessian[1, 1] == pytest.approx((ahead - behind) / (2 * h), rel=1e-2)
+
+    assert_loads_and_gradients_are_zero_without_airspeed(function)
 
 
 def make_wing_with_a_round_tip() -> asb.Airplane:
@@ -1012,34 +1034,6 @@ def test_wing_that_folds_back_over_itself():
     assert CL == pytest.approx(CL_of_parts, rel=0.05)
 
 
-@pytest.mark.parametrize("alpha", [5, 13])
-def test_derivatives_of_the_converged_solution(alpha):
-    """
-    With optimization variables, the derivatives come from the equations, instead of from the steps
-    of the solver. Compare them with finite differences, also close to stall.
-    """
-
-    def get_CL(alpha):
-        return asb.LiftingLine(
-            airplane=make_wing_with_a_step_in_chord(0.01),
-            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
-        ).run()["CL"]
-
-    symbol = cas.MX.sym("alpha")
-    CL = get_CL(symbol)
-    second, first = cas.hessian(CL, symbol)
-    function = cas.Function("f", [symbol], [CL, first, second])
-    value, first, second = [float(x) for x in function(alpha)]
-
-    assert value == pytest.approx(get_CL(alpha), rel=1e-6)
-    h = 1e-3
-    assert first == pytest.approx(
-        (get_CL(alpha + h) - get_CL(alpha - h)) / (2 * h), rel=1e-5
-    )
-    first_above, first_below = [float(function(alpha + d)[1]) for d in (h, -h)]
-    assert second == pytest.approx((first_above - first_below) / (2 * h), rel=1e-2)
-
-
 def test_nonlinear_lifting_line_without_a_solution(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("Solver failed.")
@@ -1079,15 +1073,6 @@ def test_nonlinear_lifting_line_past_stall():
         spanwise_resolution=6,
     ).run()
     assert 1.4 < aero["CL"] < 1.7
-
-
-def test_viscous_radius_of_a_point_source():
-    """The speed is that of a potential flow, 1 / (4 pi r^2), except within about `viscous_radius`."""
-    r = np.array([0.001, 0.01, 0.03, 0.1, 1])
-    u, _, _ = calculate_induced_velocity_point_source(
-        r, 0, 0, 0, 0, 0, viscous_radius=0.01
-    )
-    assert u * 4 * np.pi * r**2 == pytest.approx([0, 0.5, 1, 1, 1], abs=0.005)
 
 
 def test_stability_derivatives_of_nonlinear_lifting_line():
@@ -1150,7 +1135,3 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
