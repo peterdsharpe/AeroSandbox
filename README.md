@@ -95,19 +95,19 @@ Use AeroSandbox as a pure aerodynamics toolkit:
 	<tr>
 		<td width="33%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/master/tutorial/06%20-%20Aerodynamics/01%20-%20AeroSandbox%203D%20Aerodynamics%20Tools/01%20-%20Vortex%20Lattice%20Method/01%20-%20Vortex%20Lattice%20Method.ipynb">VLM simulation of a glider, aileron deflections of +-30°</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/06%20-%20Aerodynamics/01%20-%20AeroSandbox%203D%20Aerodynamics%20Tools/01%20-%20Vortex%20Lattice%20Method/01%20-%20Vortex%20Lattice%20Method.ipynb">VLM simulation of a glider, aileron deflections of +-30°</a>
 			</p>
 			<img src="./media/images/vlm3_with_control_surfaces.png" alt="VLM simulation">
 		</td>
 		<td width="33%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/master/tutorial/06%20-%20Aerodynamics/01%20-%20AeroSandbox%203D%20Aerodynamics%20Tools/01%20-%20Vortex%20Lattice%20Method/01%20-%20Vortex%20Lattice%20Method.ipynb">Aerodynamic shape optimization of a wing planform, using an arbitrary objective and constraints</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/06%20-%20Aerodynamics/01%20-%20AeroSandbox%203D%20Aerodynamics%20Tools/01%20-%20Vortex%20Lattice%20Method/01%20-%20Vortex%20Lattice%20Method.ipynb">Aerodynamic shape optimization of a wing planform, using an arbitrary objective and constraints</a>
 			</p>
 			<img src="./media/images/wing_optimization.png" alt="Wing optimization">
 		</td>
 		<td width="33%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/master/tutorial/06%20-%20Aerodynamics/02%20-%20AeroSandbox%202D%20Aerodynamics%20Tools/02%20-%20NeuralFoil%20Optimization.ipynb">Optimize airfoil shapes with aerodynamic, structural, and manufacturing considerations</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/06%20-%20Aerodynamics/02%20-%20AeroSandbox%202D%20Aerodynamics%20Tools/02%20-%20NeuralFoil%20Optimization.ipynb">Optimize airfoil shapes with aerodynamic, structural, and manufacturing considerations</a>
 			</p>
 			<img src="./media/images/airfoil_optimization.png" alt="Airfoil optimization">
 		</td>
@@ -126,7 +126,7 @@ Among many other disciplines:
 		</td>
 		<td width="50%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/master/aerosandbox/library/propulsion_electric.py">Electric motor analysis for propeller matching</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/main/aerosandbox/library/propulsion_electric.py">Electric motor analysis for propeller matching</a>
 			</p>
 			<img src="./media/images/motor_perf.png" alt="Motor performance">
 		</td>
@@ -140,7 +140,7 @@ Among many other disciplines:
 		</td>
 		<td>
 			<p align="center" valign="top">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/tree/master/aerosandbox/library/weights">Detailed weights estimation for aircraft ranging from micro-UAVs to airliners</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/tree/main/aerosandbox/library/weights">Detailed weights estimation for aircraft ranging from micro-UAVs to airliners</a>
 			</p>
 			<img src="https://github.com/peterdsharpe/transport-aircraft/raw/master/figures/mass_budget.png" alt="Mass Budget">
 		</td>
@@ -181,13 +181,13 @@ Or, throw all the airplane-design-specific code out entirely, and use AeroSandbo
 	<tr>
 		<td width="50%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/master/tutorial/01%20-%20Optimization%20and%20Math/01%20-%202D%20Rosenbrock.ipynb">Optimize the 2D Rosenbrock function</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/01%20-%20Optimization%20and%20Math/01%20-%202D%20Rosenbrock.ipynb">Optimize the 2D Rosenbrock function</a>
 			</p>
 			<img src="./media/images/optimization.png" alt="Optimization">
 		</td>
 		<td width="50%" valign="top">
 			<p align="center">
-				<a href="https://github.com/peterdsharpe/AeroSandbox/tree/master/tutorial/03%20-%20Trajectory%20Optimization%20and%20Optimal%20Control/01%20-%20Solving%20ODEs%20with%20AeroSandbox">Specify the Falkner Skan ODE (nonlinear, 3rd-order BVP) and let AeroSandbox automatically take care of the discretization, solution, and even inverse solving.</a>
+				<a href="https://github.com/peterdsharpe/AeroSandbox/tree/main/tutorial/03%20-%20Trajectory%20Optimization%20and%20Optimal%20Control/01%20-%20Solving%20ODEs%20with%20AeroSandbox">Specify the Falkner Skan ODE (nonlinear, 3rd-order BVP) and let AeroSandbox automatically take care of the discretization, solution, and even inverse solving.</a>
 			</p>
 			<img src="./media/images/falkner-skan.png" alt="FS ODE">
 		</td>
