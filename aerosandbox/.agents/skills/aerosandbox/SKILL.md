@@ -89,7 +89,7 @@ For a trajectory, make each state a variable with `n_vars=N`, time a `np.linspac
 
 ## Complete examples
 
-The folder `examples/`, next to this file, has tested scripts. If one answers the question at hand, read it first, then change its inputs:
+The folder `examples/`, next to this file, has tested scripts. If it is missing, find them in the installed package: `python -c "import aerosandbox; print(aerosandbox.__path__[0] + '/.agents/skills/aerosandbox/examples')"`. If one answers the question at hand, read it first, then change its inputs:
 
 | Script | Question it answers |
 |---|---|
