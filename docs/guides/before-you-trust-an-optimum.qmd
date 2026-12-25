@@ -1,0 +1,178 @@
+---
+title: "Before you trust an optimum"
+description: "The solver succeeded, but is the optimal design real? A checklist of the signs of missing physics, and a wing whose best aspect ratio is 390 in one model and 8.5 in a better one."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-faq-absurd}
+
+`Solve_Succeeded` means that the solver found a local optimum of the model that you wrote. It does not mean that the model is right. If your model is wrong somewhere, the optimizer tends to go exactly there, because the error looks like an advantage. So an absurd design is rarely a bug in the solver. It is a sign of something that the model leaves out.
+
+## The checklist
+
+1. **What holds each variable back?** For each design variable, name something that gets worse if it grows, and something that gets worse if it shrinks. If the answer is "nothing", the variable runs to a limit or to infinity, or its value means nothing.
+2. **Does a variable sit on a limit that you invented?** Then this limit does the work of missing physics, and the design depends on a number that you made up.
+3. **Is the result better than the best in the world?** Then suspect the model first.
+4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
+5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
+
+The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.ipynb) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
+
+## Two models of the same wing {#sec-wing-design-pushback}
+
+Which wing carries a small airplane of 4,940 N with the least drag? The first model has the friction of a smooth plate and the drag due to lift (*induced drag*). Its wing weighs nothing. The aspect ratio, the span divided by the chord, is a parameter here, so that we can try many values.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+simple = asb.Opti()
+aspect_ratio_1 = simple.parameter(10)
+area = simple.variable(init_guess=10, log_transform=True)  # m²
+airspeed = simple.variable(init_guess=50, log_transform=True)  # m/s
+
+pressure = 0.5 * 1.23 * airspeed**2  # Pa
+Re = 1.23 * airspeed * (area / aspect_ratio_1) ** 0.5 / 1.78e-5  # Reynolds number
+CL = 4940 / (pressure * area)  # lift = weight
+CD = 2 * 1.328 / Re**0.5 + CL**2 / (np.pi * 0.95 * aspect_ratio_1)
+drag_1 = pressure * area * CD  # N
+
+simple.subject_to(CL <= 1.2)  # or the wing stalls
+simple.minimize(drag_1)
+```
+
+The second model adds what the first one leaves out: the weight of the wing (an [estimate for small airplanes](https://doi.org/10.2514/1.J052732)), a fuselage, turbulent friction, and a takeoff at 22 m/s.
+
+```{python}
+better = asb.Opti()
+aspect_ratio_2 = better.parameter(10)
+area_2 = better.variable(init_guess=16, log_transform=True)  # m²
+airspeed_2 = better.variable(init_guess=40, log_transform=True)  # m/s
+weight = better.variable(init_guess=7000, log_transform=True)  # N
+
+skin = 45.24 * area_2  # N
+spar_factor = 8.71e-5 * 3.8 / 0.12  # 1/m, for a load factor of 3.8, 12% thick
+spar = spar_factor * aspect_ratio_2**1.5 * (4940 * weight * area_2) ** 0.5  # N
+better.subject_to(weight == 4940 + skin + spar)
+better.subject_to(0.5 * 1.23 * 22**2 * area_2 * 1.5 >= weight)  # takeoff
+
+pressure = 0.5 * 1.23 * airspeed_2**2  # Pa
+Re = 1.23 * airspeed_2 * (area_2 / aspect_ratio_2) ** 0.5 / 1.78e-5
+CL = weight / (pressure * area_2)
+# Form factor * wetted area / wing area * turbulent friction + induced drag:
+CD = 1.2 * 2.05 * 0.074 / Re**0.2 + CL**2 / (np.pi * 0.95 * aspect_ratio_2)
+drag_2 = pressure * (area_2 * CD + 0.031)  # N, with 0.031 m² for the fuselage
+better.minimize(drag_2)
+```
+
+Now we solve both for many aspect ratios. The optimizer chooses everything else.
+
+```{python}
+ratios_1 = np.geomspace(4, 4000, 200)
+drags_1 = simple.solve_sweep(
+    {aspect_ratio_1: ratios_1}, verbose=False, return_callable=True
+)(drag_1)  # N
+
+ratios_2 = np.arange(3, 24, 0.25)
+drags_2 = better.solve_sweep(
+    {aspect_ratio_2: ratios_2},
+    update_initial_guesses_between_solves=True,
+    verbose=False,
+    return_callable=True,
+    solve_kwargs={"options": {"show_eval_warnings": False}},
+)(drag_2)  # N, or NaN where the solver finds no design
+
+best_1 = ratios_1[np.nanargmin(drags_1)]
+best_2 = ratios_2[np.nanargmin(drags_2)]
+print(f"Best aspect ratio, simple model: about {round(best_1, -1):.0f}")
+print(f"Best aspect ratio, better model: about {best_2:.1f}")
+```
+
+```{python}
+#| echo: false
+near = ratios_1[drags_1 <= 1.1 * np.min(drags_1)]
+good = ~np.isnan(drags_2)
+doubled = np.interp(2 * best_2, ratios_2[good], drags_2[good]) / np.nanmin(drags_2) - 1
+```
+
+In the better model, no wing with a very high aspect ratio exists at all. You can find the limit by hand. At takeoff, each square meter lifts a fixed weight, so a heavier airplane needs more area, and more area needs a heavier spar. Above some aspect ratio, each additional newton of lift needs more than one newton of additional wing. Then no wing can lift the airplane:
+
+```{python}
+lift_per_area = 0.5 * 1.23 * 22**2 * 1.5  # N/m², at takeoff
+skin_share = 45.24 / lift_per_area  # weight of the skin / total weight
+spar_share = spar_factor * (4940 / lift_per_area) ** 0.5  # at aspect ratio 1
+limit = ((1 - skin_share) / spar_share) ** (2 / 3)
+print(f"No airplane exists above an aspect ratio of {limit:.1f}")
+```
+
+```{python}
+#| label: fig-two-models
+#| fig-cap: "The least drag for each aspect ratio, relative to the best design of the same model. The dots are the optima."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7.5, 4.2))
+ax.semilogx(ratios_1, drags_1 / np.min(drags_1), color="C3")
+ax.semilogx(ratios_2, drags_2 / np.nanmin(drags_2), color="C0")
+ax.plot(best_1, 1, "o", color="C3")
+ax.plot(best_2, 1, "o", color="C0")
+ax.axvline(limit, ymin=0.15, color="gray", linestyle="--", linewidth=1)
+ax.text(limit * 1.05, 2.9, f"no airplane beyond {limit:.1f}", color="gray", va="top")
+style = dict(weight="bold", ha="center", va="top")
+ax.text(best_2, 0.93, f"better model: {best_2:.1f}", color="C0", **style)
+ax.text(best_1, 0.93, f"simple model: {round(best_1, -1):.0f}", color="C3", **style)
+ticks = [3, 10, 30, 100, 300, 1000, 3000]
+ax.set_xticks(ticks, [f"{tick:,}" for tick in ticks])
+ax.minorticks_off()
+ax.set_ylim(0.75, 3)
+ax.set_xlabel("Aspect ratio [-]")
+ax.set_ylabel("Least drag / drag of the best design [-]")
+ax.set_title("The simple model has a flat optimum, the better one a sharp one")
+plt.show()
+```
+
+@fig-two-models shows two signs of a weak model. The optimum of the simple model is absurd, and it is also vague: every aspect ratio from about `{python} f"{round(near[0], -1):.0f}"` to `{python} f"{round(near[-1], -2):,.0f}"` comes within 10% of the least drag. In the better model, an aspect ratio twice as high as the best one costs `{python} f"{100 * doubled:.0f}"`% more drag.
+
+## What holds each variable back
+
+This is the first question of the checklist, answered for our wing:
+
+| Variable | Growing costs | Shrinking costs | In the simple model |
+|:----|:------|:------|:-------|
+| Aspect ratio | a heavier spar | more induced drag | Growing costs almost nothing: only a little friction, since the chord gets narrower. |
+| Wing area | more friction, more skin | more induced drag, the takeoff | Nothing, if the airspeed changes with it: a smaller, faster wing has the same drag. |
+| Airspeed | more friction, more fuselage drag | more induced drag | Nothing, if the wing area changes with it. |
+
+An effect helps only if it depends on the right variable. If you take the spar out of the better model and keep the skin, the best aspect ratio is infinite, because a slender wing then weighs no more than a stubby one of the same area.
+
+## Test for designs that are equally good
+
+In the simple model, the drag does not depend on the airspeed. If you solve it from several initial guesses, you get as many "optima":
+
+```{python}
+simple.set_value(aspect_ratio_1, 10)
+for sol in simple.solve_multistart(n_starts=5, verbose=False):
+    print(f"{sol(drag_1):.3f} N at {sol(airspeed):5.1f} m/s with {sol(area):6.1f} m²")
+```
+
+The drag is the same to the last digit, but the wings are very different. If you see this, don't pick one. Ask what is missing in the model: here, the fuselage and the weight of the wing.
+
+## Good to know
+
+- **"Infeasible" is sometimes the right answer.** Above the limit, the solver fails because no airplane exists. But it can also fail below, from a poor initial guess. So we started each solve of the better model from the last solution. Without that, some of them fail, although a design exists.
+- **A better model is still a model.** It has no tail, and its friction is that of a flat plate, so its lift-to-drag ratio is too good. Check the final design with a method that the optimizer did not use.
+- **Sensitivities show missing physics, too.** If a requirement that should matter has a [sensitivity](sensitivities.qmd) of zero, find out why.
+
+## Related pages
+
+- [The wing that was too good to be true](../tutorials/wing-optimization.ipynb): the tutorial that adds one fact after the other.
+- [Aircraft sizing](../examples/aircraft-sizing.qmd): the same wing model in a complete airplane with fuel and range.
+- [Several starting points](design-sweeps.qmd#sec-solvers-multistart): more on `opti.solve_multistart()`.
+- [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd): replace the simple formulas with real aerodynamics.

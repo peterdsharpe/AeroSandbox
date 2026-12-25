@@ -1,0 +1,218 @@
+---
+title: "Run XFoil and MSES from Python"
+description: "Run XFoil from Python with AeroSandbox: polars, boundary layer data, and a comparison with NeuralFoil. And MSES, for airfoils in transonic flow."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+`asb.XFoil` writes the input for XFoil, starts it, and returns the results as arrays. You don't need to know XFoil's commands. `asb.MSES` does the same for MSES, the program for airfoils with shock waves.
+
+## Design with AeroSandbox, check with XFoil {#sec-external-tools}
+
+An external program communicates through text files and starts again for every run. So it is much slower than the analyses in AeroSandbox, and an optimizer gets no derivatives from it. This division of work is good:
+
+1. Design with the analyses in AeroSandbox, such as [NeuralFoil](airfoil-polars.qmd).
+2. Check the finished design with an independent program.
+3. If they disagree, find out why. If the external program is right, [fit a correction](fit-models-to-data.qmd) to its results, and optimize again.
+
+| Program | What it does | In AeroSandbox |
+|---|---|---|
+| [XFoil](https://web.mit.edu/drela/Public/web/xfoil/) | airfoils, at speeds without shock waves | `asb.XFoil` |
+| [MSES](https://web.mit.edu/drela/Public/web/mses/) | airfoils with shock waves | `asb.MSES` |
+| [AVL](https://web.mit.edu/drela/Public/web/avl/) | airplanes: vortex lattice, stability | [`asb.AVL`](avl.qmd) |
+| [XFLR5](https://www.xflr5.tech/) | airfoils and airplanes, with a graphical interface | [export and import](export-and-import.qmd) |
+| [OpenVSP](https://openvsp.org/) | airplane geometry | [export](export-and-import.qmd) |
+
+## Install XFoil {#sec-external-guard}
+
+XFoil is not part of AeroSandbox. Get it from [its web page](https://web.mit.edu/drela/Public/web/xfoil/), and put it into a folder of your `PATH`, or give its place with `asb.XFoil(..., xfoil_command="/path/to/xfoil")`.
+
+On Debian and Ubuntu, don't use `apt install xfoil`. That version crashes in every analysis if it runs without its windows, which is what AeroSandbox does. Build XFoil from its source code.
+
+This cell checks whether Python finds it. The cells below run only if it does, which is also a good habit for scripts that you share:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from shutil import which
+
+xfoil_found = which("xfoil") is not None
+print("XFoil is ready." if xfoil_found else "XFoil not found.")
+```
+
+## Run a polar {#sec-external-xfoil}
+
+You give the airfoil and the Reynolds number once. Then `alpha()` runs XFoil at one or more angles of attack, and `cl()` at one or more lift coefficients:
+
+```{python}
+airfoil = asb.Airfoil("naca2412")
+
+if xfoil_found:
+    xfoil = asb.XFoil(airfoil=airfoil, Re=1e6)
+
+    at_5_degrees = xfoil.alpha(5)
+    print(f"At 5 degrees: CL = {at_5_degrees['CL'][0]:.3f}, "
+          f"CD = {at_5_degrees['CD'][0]:.5f}")
+
+    at_CL = xfoil.cl(0.8)
+    print(f"At CL = 0.8:  alpha = {at_CL['alpha'][0]:.2f} degrees")
+```
+
+The result is a dictionary of arrays:
+
+| Key | Meaning |
+|---|-------|
+| `"alpha"`, `"CL"`, `"CD"`, `"CM"` | angle of attack [degrees], and the coefficients of lift, drag, and moment |
+| `"CDp"` | the part of the drag that comes from pressure |
+| `"Cpmin"` | lowest pressure coefficient |
+| `"Top_Xtr"`, `"Bot_Xtr"` | where the flow becomes turbulent, on the upper and lower side, as a fraction of the chord |
+| `"Chinge"` | hinge moment of a flap with its hinge at `hinge_point_x` (0.75 of the chord) |
+
+::: {.callout-warning}
+## You may get fewer points than you asked for
+XFoil can't solve every case. Points that do not converge are missing in the result, without a message. So always plot and compare with the angles in `result["alpha"]`, and never with your own list.
+:::
+
+```{python}
+if xfoil_found:
+    result = xfoil.alpha([3, 5, 60])  # 60 degrees is far beyond stall
+    print(f"Asked for 3 points, got {result['alpha']}")
+```
+
+## Compare with NeuralFoil
+
+NeuralFoil was trained on XFoil's results, so the two should agree. Here is the same airfoil in both, from -8 to 16 degrees:
+
+```{python}
+angles = np.linspace(-8, 16, 49)  # degrees
+neuralfoil = airfoil.get_aero_from_neuralfoil(alpha=angles, Re=1e6)
+
+if xfoil_found:
+    polar = asb.XFoil(airfoil=airfoil, Re=1e6, timeout=120).alpha(angles)
+    print(f"XFoil solved {len(polar['alpha'])} of {len(angles)} points.")
+
+    print("Average difference between -5 and 10 degrees:")
+    before_stall = (polar["alpha"] > -5) & (polar["alpha"] < 10)
+    for key in ["CL", "CD"]:
+        same_angles = np.interp(polar["alpha"], angles, neuralfoil[key])
+        difference = np.abs(polar[key] - same_angles)[before_stall]
+        print(f"  {key}: {np.mean(difference):.5f}")
+```
+
+```{python}
+#| label: fig-polar
+#| fig-cap: "Lift and drag of the NACA 2412 at a Reynolds number of 1 million."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+if xfoil_found:
+    fig, (left, right) = plt.subplots(1, 2, figsize=(7.5, 4), sharey=True)
+    left.plot(angles, neuralfoil["CL"], color="C1")
+    left.plot(polar["alpha"], polar["CL"], ".", color="C0")
+    right.plot(neuralfoil["CD"], neuralfoil["CL"], color="C1")
+    right.plot(polar["CD"], polar["CL"], ".", color="C0")
+    right.text(0.0125, 0.95, "XFoil (dots)", color="C0", weight="bold")
+    right.text(0.0125, 0.80, "NeuralFoil (line)", color="C1", weight="bold")
+    left.set_xlabel("Angle of attack [degrees]")
+    left.set_ylabel("Lift coefficient [-]")
+    right.set_xlabel("Drag coefficient [-]")
+    right.set_xlim(0, 0.03)
+    right.set_xticks([0, 0.01, 0.02, 0.03])
+    left.set_title("The two agree, except near stall")
+    plt.show()
+```
+
+They agree closely until the flow separates near the highest lift. This does not show that both are right, because NeuralFoil learned from XFoil. How far you can trust both of them, compared with a wind tunnel, is on [the page about the accuracy of NeuralFoil](../accuracy/neuralfoil.qmd).
+
+## Look into the boundary layer
+
+With `include_bl_data=True`, each point also brings a table (a pandas `DataFrame`) of the flow along the surface and the wake: pressure (`"Cp"`), skin friction (`"cf"`), thicknesses, and shape factor. The table begins at the trailing edge, and goes over the upper side, the nose, and the lower side.
+
+```{python}
+if xfoil_found:
+    xfoil = asb.XFoil(airfoil=airfoil, Re=1e6, include_bl_data=True)
+    details = xfoil.alpha(5)
+    table = details["bl_data"][0]  # One table for each point
+    surface = table[table["x"] <= 1]  # Without the wake
+    nose = surface["x"].argmin()
+    upper, lower = surface.iloc[: nose + 1], surface.iloc[nose:]
+    print(f"Upper side: turbulent from x/c = {details['Top_Xtr'][0]:.2f}")
+```
+
+```{python}
+#| label: fig-boundary-layer
+#| fig-cap: "Skin friction on the NACA 2412 at 5 degrees and a Reynolds number of 1 million."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+if xfoil_found:
+    fig, ax = plt.subplots(figsize=(7, 3.6))
+    ax.plot(upper["x"], upper["cf"], color="C0")
+    ax.plot(lower["x"], lower["cf"], color="C2")
+    transition = details["Top_Xtr"][0]
+    ax.axvline(transition, color="gray", linestyle="--", linewidth=1)
+    ax.text(transition + 0.01, 0.0076, "upper side becomes turbulent", color="gray")
+    ax.text(0.66, 0.0051, "upper side", color="C0", weight="bold")
+    ax.text(0.55, 0.0014, "lower side", color="C2", weight="bold")
+    ax.set_ylim(0, 0.008)  # The peak at the nose is higher
+    ax.set_xlabel("Position along the chord [-]")
+    ax.set_ylabel("Skin friction coefficient [-]")
+    ax.set_title("Where the flow becomes turbulent, friction jumps up")
+    plt.show()
+```
+
+## Settings of `asb.XFoil`
+
+| Argument | Meaning |
+|---|-------|
+| `Re` | Reynolds number. With 0, the default, there is no friction at all. |
+| `mach` | Mach number, below 1. XFoil's correction for compressible flow is wrong as soon as the flow is supersonic somewhere on the airfoil. |
+| `n_crit` | How calm the air is: 12 to 14 for sailplanes, 11 to 13 for motor gliders, 10 to 12 for a clean wind tunnel, 9 for an average one (the default), 4 to 8 for a dirty one. |
+| `xtr_upper`, `xtr_lower` | Make the flow turbulent at this fraction of the chord, like a trip strip, dirt, or rain. 1, the default, means no trip. |
+| `max_iter` | Highest number of iterations, 100 by default. More can help near stall. |
+| `timeout` | Seconds until XFoil is stopped, 30 by default, for the whole list of angles. |
+
+XFoil starts each point from the one before, which helps near stall. So the order matters. If a list has values on both sides of `start_at` (0 by default), `alpha()` and `cl()` go up from there, and then down from there. Any other list runs in your order, so begin with the easiest point. The results are always sorted by angle.
+
+## If a run fails
+
+- **Many points missing on one side:** perhaps XFoil had no time to finish. If the list has angles on both sides of 0, the lowest ones run last, so they are missing first. AeroSandbox then gives a warning, and the points so far. Raise `timeout`, or switch it off with `None`.
+- **No result at all:** use `verbose=True` to see what XFoil prints. With `working_directory="my_folder"`, the input and output files stay on your disk, and you can run XFoil by hand with them.
+- **"The output file is malformed", or a crash in every case:** suspect your copy of XFoil. Even copies of the same version can print different columns, and some crash. Try an official one.
+- On Windows, `xfoil.open_interactive()` opens XFoil in a window, with your airfoil.
+
+## MSES: airfoils with shock waves {#sec-external-mses}
+
+At high subsonic speeds, the flow over an airfoil becomes supersonic, and a shock wave forms. This is beyond XFoil. MSES, also by Mark Drela, solves the Euler equations on a grid, together with the boundary layer. It consists of three programs, and `asb.MSES` runs all three.
+
+MSES is not a public download. Universities can ask the Technology Licensing Office of MIT for it. If you have it, this gives the drag of a transonic airfoil at seven Mach numbers:
+
+```{python}
+mses_found = all(which(command) for command in ["mset", "mses", "mplot"])
+
+if mses_found:
+    mses = asb.MSES(airfoil=asb.Airfoil("rae2822"))
+    result = mses.run(alpha=1, Re=6.5e6, mach=np.linspace(0.60, 0.78, 7))
+    for mach, CD in zip(result["mach"], result["CD"]):
+        print(f"Mach {mach:.2f}: CD = {CD:.5f}")
+else:
+    print("MSES not found.")
+```
+
+- **Points can be missing here, too.** After a point that does not converge, MSES starts again with a new grid. With `behavior_after_unconverged_run="terminate"`, it stops there.
+- **MSES wants to open windows.** On a computer without a screen, install `Xvfb`, a screen that exists only in software. AeroSandbox finds and uses it. Without a screen and without `Xvfb`, the first program fails.
+- **Each program has its own time limit:** `timeout_mset` (10 s), `timeout_mses` (60 s), and `timeout_mplot` (10 s).
+- `asb.MSES` handles airfoils of one part. For a wing with slats and flaps, run MSES by hand.
+
+Without MSES, [transonic airfoils](transonic-airfoils.qmd) shows what NeuralFoil can do at these speeds.
+
+## Related pages
+
+- [Airfoil polars with NeuralFoil](airfoil-polars.qmd): the fast way, which you can also use inside an optimization.
+- [Run AVL](avl.qmd): the same kind of check for a whole airplane.
+- [Use your own code or program](black-box-functions.qmd): how to connect other programs, and how to optimize with them.

@@ -1,0 +1,219 @@
+---
+title: "Composite laminates, spar sections, and load factors"
+description: "How strong a wing must be, and how to size its spar in Python: load factors of FAR Part 23 (V-n diagram), carbon laminates, and box, I-beam, and tube sections."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+To size a wing spar, you need three inputs: the load, the material, and the shape of the cross-section. AeroSandbox has a model for each: the load factors of the FAR Part 23 rules, `laminate()` for carbon fiber, and sections such as `BoxSection`, which compute their stiffness and check strength and buckling. At the end of this page, they give the lightest spar for a light airplane.
+
+## How much load? {#sec-structures-load-factor}
+
+The *load factor* is the lift divided by the weight: 1 in level flight, 2 in a level turn with 60° of bank. Our example is a two-seat airplane with a mass of up to 600 kg. The numbers for such airplanes come from 14 CFR Part 23, the American rules for light airplanes, in the edition of 2017. (Later editions no longer prescribe numbers.) They cover two causes:
+
+- **Maneuvers:** the load factor depends on the category of the airplane and on its takeoff mass.
+- **Gusts:** the load factor depends on the mass in flight. A gust accelerates a light airplane more than a heavy one.
+
+`flight_envelope()` computes both, and limits them by the stall:
+
+```{python}
+#| label: fig-flight-envelope
+#| fig-cap: "The flight envelope (V-n diagram) of the airplane at 450 kg, almost empty."
+from aerosandbox.library.regulations.far_part_23 import (
+    flight_envelope,
+    plot_flight_envelope,
+)
+
+load_factors = {}
+for mass in [600, 450]:  # kg, full and almost empty
+    envelope = flight_envelope(
+        mass=mass,
+        design_mass_TOGW=600,  # kg, the highest takeoff mass
+        wing_area=10,  # m²
+        mean_geometric_chord=1,  # m
+        CL_max=1.45,
+        CL_min=-1,  # where the wing stalls upside down
+        CLa=5.0,  # 1/rad, the slope of the lift, for example from AeroBuildup
+        V_cruise_EAS=55,  # m/s, equivalent airspeed
+        V_dive_EAS=77,  # m/s
+    )
+    load_factors[mass] = envelope["n_max"]
+    lift = envelope["n_max"] * mass * 9.81 / 1000  # kN
+    print(f"{mass} kg: {envelope['n_min']:.2f} to {envelope['n_max']:.2f}, "
+          f"highest lift {lift:.1f} kN")
+
+plot_flight_envelope(envelope, show=False)
+```
+
+In @fig-flight-envelope, $V_S$ is the stall speed. Below $V_A$, the wing stalls before a pull-up can overload it, and below $V_B$, before a gust can. $V_C$ and $V_D$ are the cruise and dive speeds that you gave.
+
+The almost empty airplane has the higher load factor, and the full one has the higher lift. The first number counts for whatever the airplane carries, such as an engine mount, and the second one for the wing. So check both masses, and several altitudes, because gusts change with altitude, too.
+
+These are *limit loads*: the highest that you expect in service. The structure must hold 1.5 times as much, the *ultimate load*.
+
+`limit_load_factors()` in the same module gives the maneuvers alone, for the categories `"normal"`, `"utility"`, `"acrobatic"`, and `"commuter"`. For airliners, use the function of that name in `far_part_25`. It has no gusts, because their rules demand a dynamic analysis for them. All these load factors are smooth, so an optimizer can change the wing area and the load factor follows. Don't constrain `V_n_max` and `V_n_min`, the speeds at which the highest and lowest load factors occur: they jump.
+
+## Which material? {#sec-structures-sections}
+
+A sheet of carbon fibers in resin, a *ply*, is stiff along the fibers and soft across them. A laminate is a stack of plies in several directions. Plies along the span (0°) carry bending. Plies at ±45° carry shear and torsion. `laminate()` computes the properties of the stack:
+
+```{python}
+from aerosandbox.structures import laminate
+
+print("  0°   ±45°   along the span   across it   shear   strength along the span")
+for fraction_0, fraction_45 in [(1, 0), (0.8, 0.2), (0.7, 0.3), (0.5, 0.5), (0, 1)]:
+    stack = laminate(fraction_0, fraction_45, allowable_strain=0.004)
+    print(
+        f"{fraction_0:4.0%} {fraction_45:5.0%}"
+        f"{stack.elastic_modulus / 1e9:12.0f} GPa"
+        f"{stack.transverse_modulus / 1e9:9.0f} GPa"
+        f"{stack.shear_modulus / 1e9:5.0f} GPa"
+        f"{stack.axial_strength / 1e6:12.0f} MPa"
+    )
+```
+
+Three things matter here:
+
+- **The stiffness is far below that of the fibers.** Data sheets give about 230 GPa for dry carbon fibers. A useful laminate has less than half of that.
+- **No stack is good at everything.** So spars use most fibers along the span in the parts that carry bending, and all fibers at ±45° in the parts that carry shear.
+- **You choose the allowable strain.** New test pieces break at a strain of 0.010 to 0.015. Designs use 0.003 to 0.005, because real parts have holes, impact damage, heat, and moisture.
+
+If the two fractions add up to less than 1, the rest are plies across the span (90°). The default ply is AS4/3501-6, a common carbon and epoxy. For other plies, pass their stiffnesses as `E1`, `E2`, `G12`, and `nu12`. For metals, use `Material`:
+
+```{python}
+from aerosandbox.structures import Material
+
+aluminum = Material(  # 7075-T6
+    elastic_modulus=71e9, shear_modulus=27e9, density=2810,  # Pa, Pa, kg/m³
+    axial_strength=460e6, shear_strength=270e6, poissons_ratio=0.33,  # Pa, Pa, -
+)
+```
+
+## Which shape?
+
+Here are three spars, all 100 mm high, with almost the same mass:
+
+```{python}
+from aerosandbox.structures import BoxSection, IBeamSection, TubeSection
+
+caps = laminate(fraction_0=0.8, fraction_45=0.2, allowable_strain=0.004)
+webs = laminate(fraction_0=0, fraction_45=1, allowable_strain=0.004)
+
+size = dict(width=0.060, height=0.100, cap_thickness=0.0037)  # m
+sections = {
+    "tube": TubeSection(diameter=0.098, wall_thickness=0.002, material=caps),
+    "box": BoxSection(
+        web_thickness=0.001, cap_material=caps, web_material=webs, **size
+    ),
+    "I-beam": IBeamSection(
+        web_thickness=0.002, cap_material=caps, web_material=webs, **size
+    ),
+}
+print("            mass      bending EI    torsion GJ")
+for name, section in sections.items():
+    print(f"{name:8}{section.mass_per_length:6.2f} kg/m"
+          f"{section.EI:10,.0f} N m²{section.GJ:9,.0f} N m²")
+```
+
+The box and the I-beam have their material in the *caps*, far above and below the middle, so they are about `{python} f"{sections['box'].EI / sections['tube'].EI - 1:.0%}"` stiffer in bending than the tube. The *webs* between the caps carry the shear. The I-beam has almost no stiffness in torsion, because it is not closed. It needs a wing skin that carries the torque.
+
+There is also `SkinSection`, for the skin of an airfoil or a part of it, such as a D-box (the closed nose of the wing in front of the spar). To combine it with a spar, add the stiffnesses. Each part then carries bending in proportion to its `EI`, and torsion in proportion to its `GJ`.
+
+All sections have `get_failure_indices()`. It takes the loads and returns a number for each way to fail, for strength and for buckling. Each number must be at most 1:
+
+```{python}
+indices = sections["box"].get_failure_indices(bending_moment=5000, shear=2000)
+for name, index in indices.items():
+    print(f"{name:20}{index:.2f}")
+```
+
+All are below 1, so this box holds. To include a safety factor, multiply the loads by it.
+
+## Size the spar
+
+Now we put the parts together: the ultimate loads of both masses, the two laminates, and a box that fits into the wing. `CantileverBeam` computes the shear, the bending moment, and the deflection along a beam that is clamped at one end. The optimizer chooses the thickness of the caps and the webs at 30 points along each half of the wing.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.structures import CantileverBeam
+
+opti = asb.Opti()
+y = np.linspace(0, 5, 30)  # m, from the root to the tip
+cap = opti.variable(init_guess=5e-3 * np.ones(30), lower_bound=0.5e-3, upper_bound=0.04)
+web = opti.variable(init_guess=1e-3 * np.ones(30), lower_bound=0.5e-3)  # m
+section = BoxSection(0.080, 0.110, cap, web, cap_material=caps, web_material=webs)
+
+cases = {}
+for mass, limit_load_factor in load_factors.items():
+    n = 1.5 * limit_load_factor  # ultimate
+    beam = CantileverBeam(
+        y=y,
+        EI=section.EI,
+        force_per_length=n * mass * 9.81 / 10 * 4 / np.pi * (1 - (y / 5) ** 2) ** 0.5,
+        mass_per_length=section.mass_per_length + 2,  # kg/m, with 2 for ribs and skin
+        load_factor=n,  # multiplies the weight of the wing, which relieves the lift
+    )
+    indices = section.get_failure_indices(beam.bending_moment, beam.shear)
+    opti.subject_to([index <= 1 for index in indices.values()])
+    opti.subject_to(beam.heave[-1] <= 0.5)  # m, a tenth of the length
+    cases[mass] = beam, indices
+
+spar_mass = 2 * np.trapezoid(section.mass_per_length, y)  # kg, both halves
+opti.minimize(spar_mass)
+sol = opti.solve(verbose=False)
+print(f"Spar mass: {sol(spar_mass):.1f} kg")
+for mass, (beam, _) in cases.items():
+    print(f"Tip deflection at {mass} kg: {sol(beam.heave[-1]):.2f} m")
+```
+
+```{python}
+#| label: fig-box-spar
+#| fig-cap: "The lightest box spar (top), and how close it is to each failure when the full airplane reaches its ultimate load (bottom)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(2, 1, figsize=(7, 5.6), sharex=True)
+ax[0].plot(y, sol(cap) * 1000, color="C0")
+ax[0].plot(y, sol(web) * 1000, color="C1")
+ax[0].text(1.4, 10, "caps", color="C0", weight="bold")
+ax[0].text(0.6, 2.2, "webs", color="C1", weight="bold")
+ax[0].set_ylim(bottom=0)
+ax[0].set_ylabel("Thickness [mm]")
+ax[0].set_title("The caps get thinner as the bending moment falls")
+beam, indices = sol(cases[600])
+for name, color, x, z in [
+    ("cap_axial_strength", "C0", 0.1, 0.45),
+    ("cap_buckling", "C3", 3.35, 0.8),
+    ("web_buckling", "C1", 0.1, 1.05),
+]:
+    ax[1].plot(y, indices[name], color=color)
+    ax[1].text(x, z, name, color=color, weight="bold")
+ax[1].set_ylim(0, 1.2)
+ax[1].set_ylabel("Failure index [-]")
+ax[1].set_xlabel("Distance from the root [m]")
+plt.tight_layout()
+plt.show()
+```
+
+The strength of the carbon decides nothing here (@fig-box-spar). Near the root, the limit on the deflection sets the caps (the full airplane reaches the 0.5 m), and near the tip, their buckling. The webs are at their buckling limit almost everywhere. So a stronger carbon would save nothing, and a stiffer one would. This is common in light structures.
+
+## Good to know
+
+- **Two load cases are too few.** Also check the downward loads if the section is not the same at the top and the bottom, and a hard landing without lift. The weight of the wing relieves the lift, so with a pull-up alone, the optimizer can put useless material near the tip as ballast.
+- **Engines, batteries, and fuel** go into `CantileverBeam` as `point_masses={position in m: mass in kg}`. Torsion and forces along the chord are possible, too, with `GJ`, `torque_per_length`, and `chordwise_force_per_length`.
+- **`CantileverBeam` holds for small deflections**, up to about 10% of the length. If the wing bends more, or if its twist changes the lift, use [`asb.AeroelasticAnalysis`](../examples/aerostructural-wing.qmd#sec-aerostructural-wing-library).
+- **It adds no variables or constraints to your problem.** The loads inside a cantilever follow from the loads farther out alone.
+- **In all buckling formulas, the walls are taken to be long.** Holes, joints, and points where loads enter, such as fittings, are not included.
+
+## Related pages
+
+- [Size a wing spar](wing-spar.qmd): the same steps for a round tube, one failure at a time, and the mass for other spans.
+- [Buckling of struts, tubes, and panels](buckling.qmd): the formulas behind the buckling indices.
+- [Loads along the span](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-spanloads): the lift distribution of a real wing instead of an ellipse.

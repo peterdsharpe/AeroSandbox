@@ -1,0 +1,138 @@
+---
+title: "Frequently asked questions"
+description: "Short answers to common questions about AeroSandbox: installation, initial guesses, results, gradients, frozen variables, old files, airfoil names, citation, and where to ask for help."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-faq-questions}
+
+These questions have a page of their own:
+
+- **My solve fails.** Look up the message in [When a solve fails](when-a-solve-fails.qmd).
+- **My solve takes minutes.** Measure where the time goes: [Speed up a slow optimization](speed-up-a-solve.qmd).
+- **The optimal design is absurd.** The model probably misses something: [Before you trust an optimum](before-you-trust-an-optimum.qmd).
+- **Why do I need `aerosandbox.numpy`?** Because many functions of normal NumPy fail with optimization variables: [Why `aerosandbox.numpy`](aerosandbox-numpy.qmd).
+- **Why can't I use `if` with a variable?** Because a variable has no value until the problem is solved: [What to write instead](aerosandbox-numpy.qmd#sec-faq-no-if).
+- **Can I optimize through XFoil, AVL, or my own program?** Not directly, but there are three ways around it: [Use your own code](black-box-functions.qmd#sec-faq-external).
+
+## Installation
+
+### Why does the installation or an import fail? {#sec-faq-install}
+
+Install AeroSandbox with this command. You need Python 3.11 or newer. With an older one, `pip` finds only old versions of AeroSandbox.
+
+```bash
+pip install "aerosandbox[full]"
+```
+
+- **"no matches found"**: keep the quotation marks. Without them, the shell of macOS (zsh) reads the brackets as a search pattern.
+- **A module for 3D drawings or CAD is missing**, such as Plotly, PyVista, or CadQuery: the part `[full]` installs them. Without it, you get all analyses and optimization, but only 2D plots.
+- **XFoil or AVL is not found**: they are separate programs, and AeroSandbox does not install them. Put them on your PATH, or give `asb.XFoil()` an `xfoil_command="/path/to/xfoil"`, and `asb.AVL()` an `avl_command`. NeuralFoil, `AeroBuildup`, and the vortex lattice method need no other program. More is in [Run XFoil and MSES](xfoil-and-mses.qmd) and [Run AVL](avl.qmd).
+
+### Which version do I have, and how do I update it?
+
+```{python}
+import aerosandbox as asb
+
+print(asb.__version__)
+```
+
+`pip install --upgrade aerosandbox` installs the newest one. Read the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) first, because old code may need changes. More is in [Versions and deprecations](api-overview.qmd#sec-api-reference-versioning).
+
+## Optimization
+
+### Does the initial guess matter? {#sec-faq-init-guess}
+
+Yes, for three reasons:
+
+- **It decides which optimum you find**, if there are several. [`opti.solve_multistart()`](design-sweeps.qmd#sec-solvers-multistart) tries many guesses.
+- **It sets the scale of the variable**, unless you give a `scale`. A guess of zero has no size, so the scale becomes 1. See [Scaling](scaling.qmd).
+- **The model must give finite numbers there.** Otherwise, the solver stops before its first step. See [Invalid numbers](invalid-numbers.qmd).
+
+A rough but realistic value is enough. Without one, you get a warning, and the guess is 0, or the closest value between `lower_bound` and `upper_bound`.
+
+### How do I get results out of a solution? {#sec-faq-extract}
+
+Call the solution like a function. It takes variables, expressions, and whole lists, dictionaries, or airplanes:
+
+```{python}
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+width = opti.variable(init_guess=1, lower_bound=0)  # m
+length = opti.variable(init_guess=1, lower_bound=0)  # m
+opti.subject_to(width * length == 12)
+opti.minimize(width + length)
+sol = opti.solve(verbose=False)
+
+print(f"Width:    {sol(width):.2f} m")
+print(f"Diagonal: {sol(np.sqrt(width**2 + length**2)):.2f} m")
+```
+
+To start the next solve from this solution, call `opti.set_initial_from_sol(sol)`. [`opti.solve_sweep()`](design-sweeps.qmd) can do this for a whole series of solves.
+
+### Do I need to supply gradients or Hessians? {#sec-faq-gradients}
+
+No. AeroSandbox computes exact first and second derivatives by itself, with automatic differentiation (by CasADi). The exception is code that it cannot look into, such as an external program. Wrap that with [`asb.black_box`](black-box-functions.qmd), which uses finite differences or your own derivatives.
+
+### How do I keep part of a design fixed? {#sec-faq-freeze}
+
+Suppose that the wing is built, and you want the best airspeed for it. Give the variables categories, and freeze one of them. Its variables then keep their initial guess:
+
+```{python}
+opti = asb.Opti(variable_categories_to_freeze=["geometry"])
+wing_area = opti.variable(init_guess=10, category="geometry")  # m², frozen
+airspeed = opti.variable(init_guess=30, category="operations")  # m/s
+
+pressure = 0.5 * 1.225 * airspeed**2  # Pa
+CL = 8000 / (pressure * wing_area)  # for a weight of 8000 N
+opti.minimize(pressure * wing_area * (0.03 + 0.05 * CL**2))  # drag, N
+sol = opti.solve(verbose=False)
+print(f"{sol(airspeed):.1f} m/s with a wing area of {sol(wing_area):.0f} m²")
+```
+
+- For a single variable, use `opti.variable(init_guess=10, freeze=True)`.
+- To freeze an earlier result, first give `asb.Opti()` the arguments `cache_filename="design.json"` and `save_to_cache_on_solve=True`, and solve. Then build the same model again, with the same `cache_filename`, `load_frozen_variables_from_cache=True`, and `variable_categories_to_freeze=["geometry"]`.
+- If a constraint contains only frozen variables and does not hold, you get an error, from `subject_to()` or from `solve()`. To skip such constraints, give `asb.Opti()` the argument `ignore_violated_parametric_constraints=True`.
+
+## Files and airfoils
+
+### Why can't I load my old `.asb` file? {#sec-faq-load}
+
+Because files from AeroSandbox 4.2 and earlier can contain code, which would run when you load them. (They are Python *pickles*.) So `asb.load()` refuses them. If you made the file yourself, or trust its author, allow it once, and save it in the new format:
+
+```python
+airplane = asb.load("old_plane.asb", allow_pickle=True)
+airplane.save("old_plane.asb")  # From now on, asb.load("old_plane.asb") works
+```
+
+New files contain only data as text (JSON), so files from others are safe to open. An airplane with optimization variables has no values to save. Save the solved one: `sol(airplane).save("plane.asb")`. More is in [Export and import](export-and-import.qmd#sec-geometry-save).
+
+### Why doesn't AeroSandbox know my airfoil? {#sec-faq-airfoil-name}
+
+`asb.Airfoil("name")` knows all 4-digit NACA airfoils and a database of about 2,000 others. Capitals, spaces, and hyphens don't matter: `"NACA 2412"`, `"sd7037"`, and `"Clark Y"` all work. But the database has short names: the Eppler 423 is `"e423"`, and the Selig 1223 is `"s1223"`. With an unknown name, you get a warning, and an error at the first analysis. Search for the right one:
+
+```{python}
+print([name for name in asb.airfoil_names() if "clark" in name])
+```
+
+If yours is not there, give its coordinates: `asb.Airfoil("mine", coordinates="mine.dat")`. If you have no favorite, `asb.find_airfoils()` ranks the database for your lift coefficients and Reynolds numbers: [Find the best airfoil](airfoil-polars.qmd#sec-airfoil-find).
+
+## Help and citation
+
+### Where can I ask for help? {#sec-faq-help}
+
+- **Questions**: search the [issues](https://github.com/peterdsharpe/AeroSandbox/issues?q=is%3Aissue) first, also the closed ones, since many questions have been asked before. Then ask in the [discussions](https://github.com/peterdsharpe/AeroSandbox/discussions).
+- **Bugs**: please report every bug as a [new issue](https://github.com/peterdsharpe/AeroSandbox/issues).
+
+A good report has the versions of AeroSandbox and Python, and the shortest code that shows the problem. (Shortening it often reveals the cause.) If a solve fails, add its [status](when-a-solve-fails.qmd) and the whole log that you get with `opti.solve(verbose=True)`.
+
+### How do I cite AeroSandbox?
+
+Please cite the author's PhD thesis: Peter D. Sharpe, [*Accelerating Practical Engineering Design Optimization with Computational Graph Transformations*](https://dspace.mit.edu/handle/1721.1/157809), Massachusetts Institute of Technology, 2024. The [README](https://github.com/peterdsharpe/AeroSandbox#citation--commercial-use) lists this and the Master's thesis on AeroSandbox, with BibTeX.

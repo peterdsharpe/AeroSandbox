@@ -1,0 +1,368 @@
+---
+title: "Aircraft sizing with weight, fuel, and range (SimPleAC)"
+description: "Size a small airplane for least fuel in Python: wing, fuel, speed, and weight in one optimization problem, checked against a published solution, with sensitivities and a sweep."
+execute:
+  warning: false
+---
+
+[]{#sec-aircraft-sizing-simpleac}
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+
+ahead = _common.solve_ahead("aircraft-sizing.qmd")  # For the numbers in the opening
+first = ahead["sol"]
+```
+
+A light airplane must carry 640 kg (cabin, engine, and payload) over 1,000 km, and it must be able to fly as slowly as 25 m/s. The airplane that needs the least fuel for this has a span of `{python} f"{first(ahead['aspect_ratio'] * ahead['wing_area']) ** 0.5:.1f}"` m, cruises at `{python} f"{first(ahead['airspeed']):.0f}"` m/s, and burns `{python} f"{first(ahead['fuel_weight']) / 9.81:.0f}"` kg of fuel. This page finds it with about 60 lines of Python, compares it with a published solution, and asks what each requirement costs.
+
+## The problem {#sec-simpleac-problem}
+
+In aircraft sizing, everything depends on everything else. Fuel has weight, weight needs lift, lift needs a wing, and the wing adds weight and drag, which take more fuel. The classic method guesses a weight and goes around this loop until the numbers stop changing. In an optimization problem, you write each relation as a constraint, and the solver finds the airplane that meets all of them and needs the least fuel.
+
+The problem is known as SimPleAC ("simple aircraft"). Warren Hoburg proposed it, and Berk Öztürk refined it in his [thesis at MIT](https://dspace.mit.edu/handle/1721.1/115595) as an example for [GPkit](https://github.com/convexengineering/gpkit), a tool for geometric programming. So there is [a solution from another program](https://github.com/convexengineering/gplibrary/tree/master/gpkitmodels/SP/SimPleAC) to compare with.
+
+## The model {#sec-simpleac-model}
+
+### Inputs
+
+All inputs are parameters, made with `opti.parameter()`. The solver treats them as fixed numbers, but afterwards, it can tell you what each of them is worth.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+
+opti = asb.Opti()
+
+# Requirements
+mission_range = opti.parameter(1000e3, name="Range [m]")
+stall_speed = opti.parameter(25, name="Stall speed [m/s]")
+fixed_weight = opti.parameter(6250, name="Fixed weight [N]")
+
+# Technology
+fuel_rate = opti.parameter(0.6 / u.hour, name="Fuel consumption [1/s]")
+CL_max = opti.parameter(1.6, name="Highest lift coefficient")
+span_efficiency = opti.parameter(0.92, name="Span efficiency")
+form_factor = opti.parameter(1.17, name="Form factor of the wing")
+wetted_ratio = opti.parameter(2.075, name="Wetted area / wing area")
+thickness = opti.parameter(0.12, name="Thickness / chord")
+```
+
+```{python}
+# Weight of the wing
+load_factor = opti.parameter(3.3, name="Ultimate load factor")
+bending_coefficient = opti.parameter(2e-5, name="Bending coefficient [1/m]")
+skin_coefficient = opti.parameter(60, name="Skin weight per area [Pa]")
+
+# Air and fuel
+g = opti.parameter(9.81, name="Gravity [m/s²]")
+air_density = opti.parameter(1.23, name="Air density [kg/m³]")
+air_viscosity = opti.parameter(1.775e-5, name="Air viscosity [Pa s]")
+fuel_density = opti.parameter(817, name="Fuel density [kg/m³]")
+```
+
+### Unknowns
+
+The solver chooses seven numbers. The initial guesses can be rough: the one for the fuselage tank is wrong by a factor of 16.
+
+```{python}
+aspect_ratio = opti.variable(init_guess=10, log_transform=True)
+wing_area = opti.variable(init_guess=10, log_transform=True)  # m²
+airspeed = opti.variable(init_guess=100, log_transform=True)  # m/s, in cruise
+gross_weight = opti.variable(init_guess=10000, log_transform=True)  # N
+CL = opti.variable(init_guess=1, log_transform=True)  # in cruise
+fuel_weight = opti.variable(init_guess=3000, log_transform=True)  # N
+fuselage_tank = opti.variable(init_guess=1, log_transform=True)  # m³
+```
+
+With `log_transform=True`, the solver works with the logarithm of a variable. So the variable is always positive, and it needs no [scale](../guides/scaling.qmd). Everything else, such as the drag or the flight time, is computed from these seven.
+
+### Weight and lift
+
+The wing has a skin, whose weight grows with the area, and a structure that carries the bending. The weight of the structure $W_\text{bend}$ grows fast with the aspect ratio $A$, because a slender wing is a long lever:
+
+$$
+W_\text{bend} = \frac{k_\text{bend} \, n_\text{ult}}{t/c} \; A^{3/2} \sqrt{(W_\text{fixed} + W_\text{fuselage fuel}) \; W S}
+$$
+
+with the coefficient $k_\text{bend}$, the ultimate load factor $n_\text{ult}$, the relative thickness $t/c$, the gross weight $W$, and the wing area $S$. Only the fuel in the fuselage is in this formula. Fuel in the wing sits where the lift is, so it does not bend the wing.
+
+```{python}
+#| output: false
+skin_weight = skin_coefficient * wing_area  # N
+fuselage_load = fixed_weight + fuselage_tank * fuel_density * g  # N
+bending_weight = (
+    bending_coefficient / thickness * load_factor * aspect_ratio**1.5
+    * np.sqrt(fuselage_load * gross_weight * wing_area)
+)  # N
+empty_weight = fixed_weight + skin_weight + bending_weight  # N, without fuel
+
+lift = 0.5 * air_density * airspeed**2 * wing_area * CL
+lift_at_stall = 0.5 * air_density * stall_speed**2 * wing_area * CL_max
+opti.subject_to([
+    (empty_weight + fuel_weight) / gross_weight <= 1,
+    (empty_weight + 0.5 * fuel_weight) / lift <= 1,  # in the middle of the cruise
+    gross_weight / lift_at_stall <= 1,
+])
+```
+
+Each constraint says that what is needed is at most what is there, as a share of 1. With logarithms, this form is more robust than `lift >= weight`: a variable that gets far too small makes the share very large, and the solver turns around.
+
+### Drag, fuel, and tanks
+
+The wing has friction drag, as a turbulent flat plate with a form factor, and induced drag. The drag of the fuselage grows with its tank: 1 m³ of fuel adds a drag area of 0.1 m². The fuel burned is the drag, times the flight time, times the fuel consumption of the engine (the weight of fuel per thrust and time).
+
+```{python}
+#| output: false
+mean_chord = np.sqrt(wing_area / aspect_ratio)  # m
+reynolds = air_density * airspeed * mean_chord / air_viscosity
+CD_friction = 0.074 / reynolds**0.2 * form_factor * wetted_ratio
+CD_induced = CL**2 / (np.pi * aspect_ratio * span_efficiency)
+CD_fuselage = 0.1 * fuselage_tank / wing_area
+CD = CD_friction + CD_induced + CD_fuselage
+
+drag = 0.5 * air_density * airspeed**2 * wing_area * CD  # N
+flight_time = mission_range / airspeed  # s
+opti.subject_to(fuel_rate * flight_time * drag / fuel_weight <= 1)
+
+wing_tank = 0.03 * thickness * wing_area**1.5 / aspect_ratio**0.5  # m³
+fuel_volume = fuel_weight / (g * fuel_density)  # m³
+opti.subject_to(fuel_volume / (wing_tank + fuselage_tank) <= 1)
+```
+
+The drag is that of the middle of the cruise, with half of the fuel burned. For as little fuel as here, this differs from the Breguet equation by only about 0.1%.
+
+## The best airplane {#sec-simpleac-results}
+
+```{python}
+opti.minimize(fuel_weight)
+sol = opti.solve(verbose=False)
+
+print(f"Span:             {sol(np.sqrt(aspect_ratio * wing_area)):.1f} m")
+print(f"Aspect ratio:     {sol(aspect_ratio):.1f}")
+print(f"Wing area:        {sol(wing_area):.1f} m²")
+print(f"Gross mass:       {sol(gross_weight / g):.0f} kg")
+print(f"Fuel:             {sol(fuel_weight / g):.0f} kg")
+print(f"  in the wing:      {sol(wing_tank) * 1000:.0f} L")
+print(f"  in the fuselage:  {sol(fuselage_tank) * 1000:.0f} L")
+print(f"Cruise speed:     {sol(airspeed):.0f} m/s")
+print(f"Lift coefficient: {sol(CL):.2f}")
+print(f"Lift-to-drag:     {sol(CL / CD):.1f}")
+```
+
+The solver needs a few hundredths of a second. Three things are worth a look:
+
+- **The stall speed sizes the wing.** At 25 m/s, the wing can carry the gross weight and nothing more. (Airplanes land faster than that, usually by about 30%.) For the cruise, it is larger than necessary, so the lift coefficient there is only `{python} f"{sol(CL):.2f}"`.
+- **The wing tank is full.** It costs no drag and does not bend the wing, so the fuel goes there first. The rest needs a tank in the fuselage.
+- **The airplane flies faster than its best glide.** The best glide has the least drag. But the trip gets shorter as the speed grows, so the least fuel per kilometer is at a higher speed (@fig-simpleac-speed).
+
+```{python}
+#| label: fig-simpleac-speed
+#| fig-cap: "Fuel per kilometer of the finished airplane in the middle of its cruise, flown at other speeds."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+speeds = np.linspace(38, 85, 400)  # m/s
+pressure = 0.5 * sol(air_density) * speeds**2  # Pa
+CL_level = sol(empty_weight + 0.5 * fuel_weight) / (pressure * sol(wing_area))
+friction = sol(CD_friction) * (sol(airspeed) / speeds) ** 0.2
+induced = sol(CD_induced) * (CL_level / sol(CL)) ** 2
+drags = pressure * sol(wing_area) * (friction + induced + sol(CD_fuselage))  # N
+fuel_per_km = sol(fuel_rate / g) * drags / speeds * 1000  # kg/km
+
+glide = np.argmin(drags)
+best = np.argmin(fuel_per_km)
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.plot(speeds, fuel_per_km, color="C0")
+ax.plot(speeds[glide], fuel_per_km[glide], "o", color="gray")
+ax.text(speeds[glide] + 0.5, fuel_per_km[glide] + 0.002, "best glide", color="gray")
+ax.plot(speeds[best], fuel_per_km[best], "o", color="C3")
+ax.text(
+    speeds[best], fuel_per_km[best] - 0.003, "cruise: least fuel per kilometer",
+    color="C3", weight="bold", ha="center", va="top",
+)
+ax.set_ylim(0.08, 0.13)
+ax.set_xlabel("Airspeed [m/s]")
+ax.set_ylabel("Fuel per distance [kg/km]")
+ax.set_title("The best cruise is faster than the best glide")
+plt.show()
+```
+
+The curve has its minimum at `{python} f"{speeds[best]:.0f}"` m/s, and the optimizer chose `{python} f"{sol(airspeed):.0f}"` m/s, although nothing in the model mentions this rule. At the best glide, `{python} f"{speeds[glide]:.0f}"` m/s, the lift-to-drag ratio would be `{python} f"{sol(empty_weight + 0.5 * fuel_weight) / drags[glide]:.1f}"`.
+
+## Another method finds the same airplane {#sec-simpleac-gpkit}
+
+GPkit solves geometric programs: problems that become convex when you write them with the logarithms of the variables. Its published solution of SimPleAC has three to four digits, and all of them agree:
+
+```{python}
+#| output: asis
+#| code-fold: true
+#| code-summary: "Show the comparison"
+# GPkit's solution: github.com/convexengineering/gplibrary, gpkitmodels/SP/SimPleAC
+comparison = [
+    ("Aspect ratio", sol(aspect_ratio), 12.1),
+    ("Wing area [m²]", sol(wing_area), 14.15),
+    ("Cruise speed [m/s]", sol(airspeed), 57.11),
+    ("Gross weight [N]", sol(gross_weight), 8705),
+    ("Wing weight [N]", sol(skin_weight + bending_weight), 1517),
+    ("Fuel weight [N]", sol(fuel_weight), 937.8),
+    ("Lift coefficient", sol(CL), 0.2901),
+    ("Lift-to-drag ratio", sol(CL / CD), 25.63),
+    ("Wing tank [m³]", sol(wing_tank), 0.0551),
+    ("Fuselage tank [m³]", sol(fuselage_tank), 0.0619),
+]
+print("| Quantity | AeroSandbox | GPkit | Difference |")
+print("|:---|---:|---:|---:|")
+for name, ours, theirs in comparison:
+    print(f"| {name} | {ours:.4g} | {theirs:.4g} | {ours / theirs - 1:+.3%} |")
+```
+
+::: {.callout-note collapse="true"}
+## Is this the best of all airplanes? And which method is better?
+
+A geometric program has only one optimum. SimPleAC is almost one, except for the tank constraint, where the available volume is a *sum*. That makes it a signomial program. GPkit solves it as a series of geometric programs that ends at a local optimum, like AeroSandbox's solver IPOPT. So neither program proves that there is no better airplane.
+
+You can look for one with `opti.solve_multistart(n_starts=20)`, which solves from 20 random initial guesses, and always finds this airplane. If the guesses are very far apart (`spread=3`), a few solves can stop at a second point without a fuselage tank, which burns almost a fifth more fuel. It is not a real optimum, because a slightly larger tank would save fuel. But the solver sees the logarithm of the volume, and near zero volume, the slope with respect to the logarithm is zero. So start log-transformed variables from sensible values.
+
+Both methods solve a problem of this size in milliseconds. If your model is a true geometric program, GPkit proves that its optimum is the best one and needs no initial guess. But your model must have that form, and drag rise, stall, or engine tables do not. AeroSandbox takes any smooth model, needs guesses of the right order of magnitude, and proves only a local optimum.
+:::
+
+## What does each requirement cost? {#sec-simpleac-sensitivities}
+
+The solution also contains the *sensitivity* of the fuel to every input: by how many percent the fuel changes if you raise the input by 1% and design the airplane again. This needs no further solve ([Sensitivities](../guides/sensitivities.qmd) explains why). `print(sol.sensitivity_report())` shows them as a table, and `sol.sensitivity()` returns one of them:
+
+```{python}
+per_range = sol.sensitivity(mission_range, normalized=True)
+print(f"1% more range costs {per_range:.2f}% more fuel")
+```
+
+```{python}
+#| label: fig-simpleac-tornado
+#| fig-cap: "Change of the fuel burned, in percent, if an input grows by 1% and the airplane is designed again."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+inputs = sol.sensitivity_report()["parameters"][::-1]  # The largest one goes to the top
+labels = [entry["parameter"].split(" [")[0] for entry in inputs]
+changes = [entry["normalized"] for entry in inputs]
+
+fig, ax = plt.subplots(figsize=(7, 5.2))
+ax.barh(labels, changes, color=["C3" if change > 0 else "C0" for change in changes])
+for row, change in enumerate(changes):
+    side = 1 if change > 0 else -1
+    ax.text(
+        change + 0.03 * side, row, f"{change:+.2f}",
+        va="center", ha="left" if side > 0 else "right", fontsize=8,
+    )
+ax.text(1.6, 1, "more fuel", color="C3", weight="bold", ha="right")
+ax.text(-1.6, 1, "less fuel", color="C0", weight="bold")
+ax.set_xlim(-1.65, 1.65)
+ax.set_xlabel("Change of the fuel per 1% more of the input [%]")
+ax.set_title("The stall speed matters more than the engine")
+ax.grid(axis="y", visible=False)
+plt.show()
+```
+
+```{python}
+#| include: false
+value = {
+    name: sol.sensitivity(p, normalized=True)
+    for name, p in dict(
+        stall=stall_speed, CL_max=CL_max, range=mission_range,
+        fixed=fixed_weight, friction=form_factor, g=g,
+    ).items()
+}
+```
+
+- **The stall speed is the most expensive requirement.** An airplane that may stall at a speed 1% higher needs `{python} f"{-value['stall']:.1f}"`% less fuel, because its wing can be smaller. Better flaps, which raise the highest lift coefficient, help for the same reason.
+- **Range and fuel consumption cost more than 1:1**, because the additional fuel must be carried, too.
+- **Fixed weight and friction** cost almost the same: `{python} f"{value['fixed']:.2f}"`% and `{python} f"{value['friction']:.2f}"`% per percent. So you know how much weight a change that lowers the friction may add.
+- **Inputs that appear only as a product** have equal sensitivities, such as range and fuel consumption.
+- **More gravity saves fuel?** A strange sign shows an assumption that is easy to forget. Here, the fixed load is a *weight*, so it does not grow with gravity. Only the fuel gets smaller in volume, and with it the fuselage tank.
+
+A sensitivity is easy to check: change the input a little, and solve again.
+
+```{python}
+longer = opti.solve(parameter_mapping={mission_range: 1020e3}, verbose=False)
+change = np.log(longer(fuel_weight) / sol(fuel_weight)) / np.log(1.02)
+print(f"By solving again: {change:.2f}% per 1%")
+```
+
+## Airplanes for other ranges {#sec-simpleac-sweeps}
+
+A sensitivity holds only near the solution. For the whole picture, solve the problem for many ranges. `solve_sweep()` does this. The first solve starts from our airplane, and each further one from the solution before it. The sweep goes from long ranges to short ones: the short trips need no fuselage tank, and from a tank volume of zero, the solver may not find its way back (the note above says why).
+
+```{python}
+ranges = np.linspace(3000e3, 250e3, 111)  # m, every 25 km
+opti.set_initial_from_sol(sol)
+sweep = opti.solve_sweep(
+    {mission_range: ranges},
+    update_initial_guesses_between_solves=True,
+    return_callable=True,
+    verbose=False,
+)
+fuels = sweep(fuel_weight / g)  # kg, one value for each range
+print(f"Fuel for {ranges[0] / 1000:.0f} km: {fuels[0]:.0f} kg")
+```
+
+```{python}
+#| label: fig-simpleac-sweep
+#| fig-cap: "The best airplane for each range. Top: its fuel, and what the sensitivity at 1,000 km predicts. Bottom: how the design changes."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+ranges_km = ranges / 1000
+predicted = sol(fuel_weight / g) * (ranges_km / 1000) ** per_range
+tank_starts = ranges_km[sweep(fuselage_tank) > 1e-4].min()  # km
+
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7, 6.8), sharex=True)
+ax1.plot(ranges_km, fuels, color="C0")
+ax1.plot(ranges_km, predicted, "--", color="C2", linewidth=1.5)
+ax1.plot(1000, sol(fuel_weight / g), "o", color="C3")
+for x, y, label, color in [
+    (1050, sol(fuel_weight / g) - 20, "our airplane", "C3"),
+    (3040, fuels[0], "designed\nfor this range", "C0"),
+    (3040, predicted[0], "predicted from\n1,000 km", "C2"),
+]:
+    ax1.text(x, y, label, color=color, weight="bold", va="center")
+ax1.set_ylim(bottom=0)
+ax1.set_ylabel("Fuel [kg]")
+ax1.set_title("A sensitivity predicts well only nearby")
+
+for quantity, label, color, style, offset in [
+    (gross_weight, "gross weight", "C4", "-", 0.03),
+    (wing_area, "wing area", "C1", "--", -0.04),
+    (aspect_ratio, "aspect ratio", "gray", "-", 0),
+    (airspeed, "cruise speed", "C3", "-", 0),
+]:
+    relative = sweep(quantity) / sol(quantity)
+    ax2.plot(ranges_km, relative, style, color=color)
+    ax2.text(3040, relative[0] + offset, label, color=color, weight="bold", va="center")
+ax2.axvline(tank_starts, color="gray", linewidth=0.8, linestyle=":")
+ax2.text(tank_starts + 30, 1.4, "from here on, with\na fuselage tank", color="gray")
+ax2.set_xlabel("Range [km]")
+ax2.set_ylabel("Relative to our airplane [-]")
+ax2.set_title("More range takes a larger and slower airplane")
+fig.subplots_adjust(right=0.8, hspace=0.3)
+plt.show()
+```
+
+- **Far away, the prediction fails.** At 3,000 km, the sensitivity from 1,000 km predicts `{python} f"{1 - predicted[0] / fuels[0]:.0%}"` too little fuel, because each further kilometer costs more than the one before it.
+- **Wing area and gross weight lie on one curve.** The stall speed sizes the wing at every range, so all these airplanes have the same wing loading, `{python} f"{sol(gross_weight / wing_area):.0f}"` Pa.
+- **There is a kink between `{python} f"{tank_starts - 25:.0f}"` and `{python} f"{tank_starts:.0f}"` km**, where the fuel begins to need a fuselage tank. A kink in a sweep shows that another limit has taken over, so find out which one.
+
+## What this model leaves out
+
+- **There is no tail, no propeller, and no cooling air**, and a fuselage without fuel has no drag. So the lift-to-drag ratio of `{python} f"{sol(CL / CD):.0f}"` is that of a motor glider. A Cessna 172 glides at about 9, so expect a real airplane of this kind to need much more fuel.
+- **The fuel consumption is a fixed number**, whatever the speed and the thrust.
+- **There is no climb and no reserve** of fuel, and the air has sea-level density.
+- **The weights are two rough formulas.** Do not use their coefficients for another kind of airplane without checking them.
+
+## Related pages
+
+- [Sensitivities](../guides/sensitivities.qmd): how to read them, and when they mislead.
+- [Design sweeps](../guides/design-sweeps.qmd): sweeps over two inputs, and solves that fail on the way.
+- [A long-range airliner](transport-aircraft-design.qmd): the same method with about 20 parts, a scaled real engine, and the aerodynamics of AeroBuildup.
+- [Range and fuel](range-and-fuel.qmd): the fuel of a given airplane, with climb, descent, and reserve.

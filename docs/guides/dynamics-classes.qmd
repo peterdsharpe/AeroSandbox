@@ -1,0 +1,298 @@
+---
+title: "Dynamics classes: point masses and rigid bodies"
+description: "Equations of motion for airplanes, rockets, and quadcopters in 1, 2, or 3 dimensions: which class to take, its states, axes, and units, and how to simulate."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-dynamics-stack}
+
+The `Dynamics` classes of AeroSandbox contain the equations of motion of a vehicle. You say which forces act on it, in the axes that suit each force. Then use the object for a [trajectory optimization](optimal-control.qmd), or step it forward in time with an ODE solver. This page shows how they work, and lists the classes, states, axes, and units.
+
+## Example: a rocket to 100 km
+
+A rocket of 500 tons must reach a height of 100 km after 100 seconds, with the least fuel. Its engine gives at most 15 MN, about three times the weight. We leave out the drag of the air. The rocket moves only up and down, so one class with two states is enough:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+time = np.linspace(0, 100, 100)  # s
+mass = opti.variable(init_guess=500e3, n_vars=100, lower_bound=0)  # kg
+
+dyn = asb.DynamicsPointMass1DVertical(
+    mass_props=asb.MassProperties(mass=mass),
+    z_e=opti.variable(init_guess=np.linspace(0, -100e3, 100)),  # m, down!
+    w_e=opti.variable(init_guess=-1000, n_vars=100),  # m/s, down!
+)
+
+thrust = opti.variable(  # N
+    init_guess=5e6, n_vars=100, lower_bound=0, upper_bound=15e6
+)
+dyn.add_force(Fz=-thrust, axes="earth")  # Negative: up
+dyn.add_gravity_force()
+
+dyn.constrain_derivatives(opti, time)  # The equations of motion
+```
+
+These are the steps for every class:
+
+1. **Make an object** of the class. Its states are variables, one value per point in time, or numbers.
+2. **Add forces** with `add_force()`, and for rigid bodies also moments with `add_moment()`.
+3. **Call `constrain_derivatives()`**. It ties each state to its derivative. By default, it uses the trapezoidal rule. For other rules, pass `method=`, such as [`"hermite_simpson"`](optimal-control.qmd#sec-optimal-control-hermite-simpson).
+
+The mass is not a state of these classes. If it changes, add its equation yourself. Then set the start, the end, and the goal:
+
+```{python}
+exhaust_speed = 300 * 9.81  # m/s, for a specific impulse of 300 s
+opti.constrain_derivative(
+    -thrust / exhaust_speed, variable=mass, with_respect_to=time
+)
+
+opti.subject_to([dyn.altitude[0] == 0, dyn.w_e[0] == 0, mass[0] == 500e3])
+opti.subject_to(dyn.altitude[-1] == 100e3)
+opti.maximize(mass[-1])
+sol = opti.solve(verbose=False)
+
+rocket = sol(dyn)  # The same object, with numbers
+print(f"Fuel: {(500e3 - rocket.mass_props.mass[-1]) / 1000:.0f} tons")
+print(f"Top speed: {np.max(rocket.speed):.0f} m/s")
+```
+
+```{python}
+#| label: fig-rocket
+#| fig-cap: "The ascent with the least fuel. The rocket burns at full thrust, then it coasts."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(8, 3))
+left.plot(time, sol(thrust) / 1e6, color="C0")
+left.set_ylabel("Thrust [MN]")
+right.plot(time, rocket.altitude / 1000, color="C0")
+right.set_ylabel("Altitude [km]")
+left.set_title("Burn early, then coast")
+for ax in (left, right):
+    ax.set_xlabel("Time [s]")
+plt.tight_layout()
+plt.show()
+```
+
+Without drag, it is best to burn early (@fig-rocket): as long as the rocket burns, part of its thrust only carries its weight.
+
+## All classes and their states {#sec-dynamics-stack-family}
+
+::: {style="overflow-x: auto"}
+
+```{python}
+#| echo: false
+#| output: asis
+import inspect
+
+names = [
+    "PointMass1DHorizontal",
+    "PointMass1DVertical",
+    "PointMass2DCartesian",
+    "PointMass2DSpeedGamma",
+    "PointMass3DCartesian",
+    "PointMass3DSpeedGammaTrack",
+    "RigidBody2DBody",
+    "RigidBody3DBodyEuler",
+]
+print("| Class | States | You also choose | Default axes of `add_force()` |")
+print("|:--|:--|:--|:--|")
+for name in names:
+    cls = getattr(asb, "Dynamics" + name)
+    choices = [k for k in cls().control_variables if k in ("alpha", "beta", "bank")]
+    states = " ".join(f"`{k}`" for k in cls().state)
+    axes = inspect.signature(cls.add_force).parameters["axes"].default
+    choices = " ".join(f"`{k}`" for k in choices) or "–"
+    print(f"| `asb.Dynamics{name}` | {states} | {choices} | `{axes}` |")
+print("\n: The eight classes. {tbl-colwidths=\"[40,28,16,16]\"}")
+```
+
+:::
+
+The name says how the class describes the velocity: by its components along the axes of the Earth ("Cartesian"), by speed and direction ("SpeedGamma", "SpeedGammaTrack"), or by its components along the axes of the vehicle ("Body").
+
+| Symbol | Meaning | Unit |
+|:--|:--|:--|
+| `x_e` `y_e` `z_e` | Position to the north, to the east, and **down** | m |
+| `u_e` `v_e` `w_e` | Velocity to the north, to the east, and down | m/s |
+| `u_b` `v_b` `w_b` | Velocity forward, to the right, and down, as seen from the vehicle | m/s |
+| `speed` | Speed through the air | m/s |
+| `gamma` | Flight path angle, positive for a climb | **rad** |
+| `track` | Direction of flight: 0 is north, π/2 is east | **rad** |
+| `bank` | Bank angle, positive with the right wing down | **rad** |
+| `phi` `theta` `psi` | Roll, pitch, and yaw angle (Euler angles, in the order yaw, pitch, roll) | **rad** |
+| `p` `q` `r` | Rates of roll, pitch, and yaw, about the axes of the vehicle | rad/s |
+| `alpha` `beta` | Angle of attack and sideslip angle | **degrees** |
+
+: States and other inputs. Forces are in N, and moments in N m. {tbl-colwidths="[22,63,15]"}
+
+For a point mass, `alpha`, `beta`, and `bank` have no equation of motion. You choose them, or the optimizer does, as controls. A rigid body turns only through moments, and computes `alpha` and `beta` from its velocity.
+
+## Which class do you need? {#sec-dynamics-stack-fidelity}
+
+- **Point mass**, for minutes to hours: climb, cruise, glide, range. An airplane settles in pitch, roll, and yaw within seconds, so you can leave out these motions. (You can [compute how fast they settle](trim-and-dynamic-modes.qmd#sec-dynamics-stack-modes).) For flight in a vertical plane, take `asb.DynamicsPointMass2DSpeedGamma`. For turns, take `asb.DynamicsPointMass3DSpeedGammaTrack`.
+- **Rigid body**, for seconds: when the rotation itself matters, as in the [flip of a quadcopter](quadcopter-flip.qmd), an abrupt pull-up, or a spin.
+- **Cartesian**, for a point mass that starts or ends at rest. The two "SpeedGamma" classes divide by the speed, so they need a speed above zero, also as initial guess.
+
+## Axes {#sec-dynamics-stack-frames}
+
+```{python}
+#| echo: false
+#| label: fig-axes
+#| fig-cap: "Earth, body, and wind axes in side view. All three z-axes point down."
+#| fig-alt: "An airplane fuselage that climbs, with its nose above the direction of flight. The body axis x_b points along the nose, the wind axis x_w along the direction of flight, and the Earth axis x_e to the north. The angle gamma is between the horizon and x_w, and alpha is between x_w and x_b."
+from matplotlib.patches import Arc, Ellipse
+
+fig, ax = plt.subplots(figsize=(8, 4))
+gamma, theta = 15, 37  # degrees
+gray = _common.TEXT_SECONDARY
+
+
+def arrow(x, y, angle, length, color, label, dx=0.05, dy=0.0):
+    tip = (x + length * np.cosd(angle), y + length * np.sind(angle))
+    style = dict(arrowstyle="-|>", color=color, lw=2, shrinkA=0, shrinkB=0)
+    ax.annotate("", xy=tip, xytext=(x, y), arrowprops=style)
+    ax.text(tip[0] + dx, tip[1] + dy, label, color=color, weight="bold", va="center")
+
+
+ax.plot([-0.6, 1.5], [0, 0], "--", color=_common.GRID, linewidth=1)
+ax.text(1.52, 0, "horizon", color=gray, va="center")
+ax.add_patch(Ellipse((0, 0), 0.75, 0.1, angle=theta, color="#bbbbbb"))
+arrow(0, 0, theta, 1.15, "C0", "$x_b$: along the nose")
+arrow(0, 0, theta - 90, 0.45, "C0", "$z_b$")
+arrow(0, 0, gamma, 1.45, "C1", "$x_w$: direction of flight")
+arrow(0, 0, gamma - 90, 0.45, "C1", "$z_w$", dx=-0.02, dy=-0.07)
+arrow(-1.2, 0.35, 0, 0.4, gray, "$x_e$: north")
+arrow(-1.2, 0.35, -90, 0.4, gray, "$z_e$: down", dx=0.03, dy=0.03)
+for radius, start, end, label, color in [
+    (0.62, 0, gamma, r"$\gamma$", "C1"),
+    (0.78, gamma, theta, r"$\alpha$", "C0"),
+]:
+    ax.add_patch(Arc((0, 0), 2 * radius, 2 * radius, theta1=start, theta2=end, color=color))
+    middle = (start + end) / 2
+    ax.text(
+        1.1 * radius * np.cosd(middle), 1.1 * radius * np.sind(middle), label,
+        color=color, ha="center", va="center", fontsize=12,
+    )
+ax.set_xlim(-1.4, 2.2)
+ax.set_ylim(-0.6, 0.85)
+ax.set_aspect("equal")
+ax.axis("off")
+plt.show()
+```
+
+| `axes=` | x | y | z | Use it for |
+|:--|:--|:--|:--|:--|
+| `"earth"` | north | east | **down** | gravity, buoyancy |
+| `"body"` | out of the nose | right wing | down | thrust of a fixed engine |
+| `"wind"` | direction of flight | right | down | lift is `Fz=-lift`, drag is `Fx=-drag` |
+| `"stability"` | like wind axes, but without the sideslip angle | right | down | stability derivatives from other programs |
+| `"geometry"` | **backward** | right wing | **up** | positions on an `asb.Airplane` |
+
+: The axes that `add_force()`, `add_moment()`, and `convert_axes()` know. {tbl-colwidths="[15,27,14,12,32]"}
+
+The Earth is flat here, and the air stands still.
+
+With `dyn.op_point`, you get the flight condition of the vehicle for a model of the aerodynamics. The forces then follow the speed, the altitude, and the angle of attack, also inside an optimization. With your own `airplane`:
+
+```python
+aero = asb.AeroBuildup(airplane=airplane, op_point=dyn.op_point).run()
+dyn.add_force(*aero["F_w"], axes="wind")
+dyn.add_moment(*aero["M_b"], axes="body")  # Only for rigid bodies
+```
+
+The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](engine-out-glide.qmd) for a complete example.
+
+## What an object can do
+
+::: {style="overflow-x: auto"}
+
+| | |
+|:--|:--|
+| `dyn.altitude`, `dyn.speed` | Altitude [m] and speed [m/s] of every class |
+| `dyn.op_point` | An `asb.OperatingPoint` with the [atmosphere](atmosphere-and-flight-conditions.qmd) at this altitude. For a point mass, its rotation rates are zero |
+| `dyn.convert_axes(x, y, z, from_axes="body", to_axes="earth")` | A vector in other axes |
+| `dyn.kinetic_energy`, `dyn.potential_energy` | Energies [J] |
+| `dyn.state`, `dyn.state_derivatives()` | The states and their rates of change, by name |
+| `dyn.simulate(time, add_forces, controls)` | Applies the controls to the exact equations, to [check an optimized trajectory](optimal-control.qmd#sec-optimal-control-simulate) |
+| `dyn[0]`, `dyn[-1]`, `len(dyn)` | One point in time, the number of points |
+| `dyn.draw(vehicle_model=airplane)` | The flight in 3D, with your airplane or a file such as STL |
+
+: Functions of every `Dynamics` object. {tbl-colwidths="[45,55]"}
+
+:::
+
+## Simulate without an optimizer {#sec-dynamics-stack-scipy}
+
+At your birthday party, you let go of a helium balloon, 0.25 m in diameter. Where is it after five hours? There is nothing to optimize, so use an ODE solver. In every step, make an object with the current state, add the forces, and return the rates of change:
+
+```{python}
+from scipy.integrate import solve_ivp
+
+sea_level = asb.Atmosphere(altitude=0)
+air_mass = sea_level.density() * 4 / 3 * np.pi * 0.127**3  # kg, displaced
+mass = 0.005 + 0.138 * air_mass  # kg, rubber and helium
+balloon = asb.DynamicsPointMass2DCartesian(
+    mass_props=asb.MassProperties(mass=mass)
+)
+
+
+def get_radius(atmosphere):  # The rubber stretches, and holds no pressure
+    return 0.127 * (sea_level.density() / atmosphere.density()) ** (1 / 3)
+
+
+def equations_of_motion(t, state):
+    dyn = balloon.get_new_instance_with_state(state)
+    area = np.pi * get_radius(dyn.op_point.atmosphere) ** 2
+    dyn.add_gravity_force()
+    dyn.add_force(Fz=-air_mass * 9.81, axes="earth")  # Buoyancy
+    drag = 0.4 * area * dyn.op_point.dynamic_pressure()  # N
+    dyn.add_force(Fx=-drag, axes="wind")
+    return dyn.unpack_state(dyn.state_derivatives())
+```
+
+`unpack_state()` turns states by name into a tuple, as SciPy needs them, and `pack_state()` does the opposite. After the simulation, put all states into one object, and read from it what you want to know:
+
+```{python}
+time = np.linspace(0, 5 * 3600, 300)  # s
+result = solve_ivp(
+    equations_of_motion, t_span=(0, time[-1]), y0=[0, 0, 0, 0],
+    t_eval=time, method="LSODA",
+)
+flight = balloon.get_new_instance_with_state(result.y)
+diameter = 2 * get_radius(flight.op_point.atmosphere)
+
+print(f"Altitude after 5 hours: {flight.altitude[-1] / 1000:.0f} km")
+print(f"Diameter: {diameter[0]:.2f} m -> {diameter[-1]:.1f} m")
+```
+
+The balloon rises ever faster, because the air gets thinner. It also grows to `{python} f"{diameter[-1] / diameter[0]:.0f}"` times its diameter, so a real one bursts long before. A simulation computes what follows from your assumptions, and does not check them.
+
+You can fill an object with measured data in the same way. Put the position, the speed, and the direction from a GPS logger into an `asb.DynamicsPointMass3DSpeedGammaTrack`, and `draw()` replays the flight.
+
+## Good to know
+
+- **Down is positive.** For an altitude of 1000 m, `z_e` is −1000. Use `dyn.altitude` to avoid mistakes with the sign.
+- **Pass `axes=` always.** The default depends on the class, as the first table shows.
+- **A rigid body needs `Ixx`, `Iyy`, and `Izz`**, even in 2D, where only `Iyy` has an effect. If you do not know them, estimate them with `asb.mass_properties_from_radius_of_gyration()`. See [Weights and mass properties](weights-and-mass-properties.qmd).
+- **`add_moment()` takes moments about the center of gravity.** A force that acts elsewhere also needs its moment.
+- **Two classes fail in vertical flight.** Near a pitch angle of ±90°, the rates of `phi` and `psi` in `asb.DynamicsRigidBody3DBodyEuler` grow without limit. At exactly ±90°, they can come out as zero, without a warning. In `asb.DynamicsPointMass3DSpeedGammaTrack`, the rate of `track` grows without limit near a flight path angle of ±90°. The 2D classes do not have this limit.
+- **The atmosphere model ends at 80 km.** Above, it extrapolates and warns you.
+- **Rotating parts:** for a rigid body in 3D, you can set the angular momentum of a propeller: `dyn.hx_b`, `dyn.hy_b`, and `dyn.hz_b` [kg m²/s].
+
+## Related pages
+
+- [Optimal control](optimal-control.qmd): how the equations become constraints, and how to check a trajectory.
+- [Quadcopter flip](quadcopter-flip.qmd): a rigid body in 2D.
+- [Engine-out glide](engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
+- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): steady flight, without a trajectory.

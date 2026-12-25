@@ -1,0 +1,493 @@
+---
+title: "Design study: a solar airplane that never lands"
+description: "Size a solar-electric airplane (HALE UAV) for flight through day and night in Python: energy balance, batteries, structure, and the effect of season, latitude, and battery technology."
+execute:
+  warning: false
+---
+
+[]{#sec-solar-uav-sizing}
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+
+ahead = _common.solve_ahead("solar-uav-sizing.qmd")  # For the opening
+first = ahead["sol"]
+coarse = _common.solve_ahead("solar-uav-sizing.qmd", {"n_times = 97": "n_times = 49"})
+coarse_span = coarse["sol"](coarse["span"])
+```
+
+This airplane flies through day and night without landing. By day, solar cells on the wing drive it and charge a battery. By night, the battery drives it. It holds its position at 18 km (60,000 ft), above the clouds and the air traffic, with 30 kg of instruments. The smallest airplane that can do this on June 21, the longest day of the year, at 35° north has a span of `{python} f"{first(ahead['span']):.0f}"` m and weighs `{python} f"{first(ahead['total_mass']):.0f}"` kg, and `{python} f"{first(ahead['masses']['Battery'] / ahead['total_mass']):.0%}"` of that is battery.
+
+```{python}
+#| echo: false
+#| label: fig-solar-airplane
+#| fig-cap: "The airplane from above, to scale. The model knows only areas and lengths, so the shapes are simplified."
+import matplotlib.pyplot as plt
+
+b, c, boom = (first(ahead[name]) for name in ["span", "chord", "boom_length"])
+tail_area = first(ahead["stabilizer_area"])
+fig, ax = plt.subplots(figsize=(8, 2.9))
+gray = dict(facecolor="#ececec", edgecolor=_common.TEXT_SECONDARY, linewidth=1)
+ax.add_patch(plt.Rectangle((-0.06, -boom), 0.12, boom, color="#a8a8a8"))
+ax.add_patch(plt.Rectangle((-(6 * tail_area) ** 0.5 / 2, -boom - (tail_area / 6) ** 0.5 / 2), (6 * tail_area) ** 0.5, (tail_area / 6) ** 0.5, **gray))
+ax.add_patch(plt.Rectangle((-b / 2, -c / 2), b, c, **gray))
+ax.add_patch(plt.Rectangle((-b / 2, -c / 2 + 0.1 * c), b, 0.8 * c, color=_common.SERIES[0]))
+ax.annotate("", (-b / 2, 1.9), (b / 2, 1.9), arrowprops=dict(arrowstyle="<->", color=_common.TEXT_SECONDARY))
+ax.text(0, 2.1, f"{b:.0f} m", ha="center", va="bottom")
+ax.text(b / 4, -c / 2 - 0.3, "solar cells", color=_common.SERIES[0], weight="bold", ha="center", va="top")
+ax.set_xlim(-b / 2 - 0.5, b / 2 + 0.5)
+ax.set_ylim(-boom - 1, 3.6)
+ax.set_aspect("equal")
+ax.axis("off")
+plt.show()
+```
+
+The requirements resemble those of Dawn, a solar airplane for climate research from MIT, whose [design tool](https://github.com/peterdsharpe/DawnDesignTool) is also built on AeroSandbox. This page is a much simpler version with a single flight condition.
+
+## Sunlight is light, and batteries are heavy {#sec-solar-physics}
+
+`solar_flux()` gives the power of the sunlight on a panel for any latitude, day, time, and altitude. It includes the orbit and the tilt of the Earth, and the losses in the air above the panel.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+from aerosandbox.library import power_solar
+
+place_and_day = dict(latitude=35, day_of_year=172)  # June 21
+noon_sea_level = power_solar.solar_flux(**place_and_day, time=0)
+noon_flux = power_solar.solar_flux(**place_and_day, time=0, altitude=20e3)
+night = 24 - power_solar.length_day(**place_and_day) / u.hour
+
+print(f"Noon, sea level: {noon_sea_level:.0f} W/m²")
+print(f"Noon, 20 km:     {noon_flux:.0f} W/m²")
+print(f"Night:           {night:.1f} h")
+```
+
+The night is never shorter than on this day.
+
+Now compare the mass that it takes to collect 1 kW at noon with the mass that it takes to have 1 kW all night. The solar cells turn 24.3% of the light into electricity and weigh 0.45 kg/m². The battery stores 300 Wh/kg (cells of 400 Wh/kg make up 75% of its mass), of which 85% can be used.
+
+```{python}
+cell_mass = 1000 / (noon_flux * 0.243) * 0.45  # kg
+battery_mass = 1000 * night / (300 * 0.85)  # kg
+print(f"To collect 1 kW at noon:  {cell_mass:.1f} kg of solar cells")
+print(f"To have 1 kW all night:  {battery_mass:.0f} kg of battery")
+```
+
+The night takes about `{python} f"{battery_mass / cell_mass:.0f}"` times the mass. So it decides the size of the airplane, and the season decides how long the night is (@fig-solar-flux).
+
+```{python}
+#| label: fig-solar-flux
+#| fig-cap: "Sunlight on a horizontal panel. Top: one day at 35° north. Bottom: the energy of each day at an altitude of 20 km."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+times = np.linspace(0, 86400, 500)  # s after noon
+hours = times / u.hour
+fig, axes = plt.subplots(2, 1, figsize=(7, 6.6))
+for altitude, color, label, x, y in [
+    (20e3, "C2", "at 20 km", 2.6, 1200),
+    (0, "gray", "at sea level", 0.5, 450),
+]:
+    flux = power_solar.solar_flux(**place_and_day, time=times, altitude=altitude)
+    axes[0].plot(hours, flux, color=color)
+    axes[0].text(x, y, label, color=color, weight="bold")
+axes[0].axvspan(12 - night / 2, 12 + night / 2, color="lightgray", alpha=0.35)
+axes[0].text(12, 620, f"night\n{night:.1f} hours", color="gray", ha="center")
+axes[0].set_xlim(0, 24)
+axes[0].set_xticks(range(0, 25, 3))
+axes[0].set_xlabel("Time after solar noon [h]")
+axes[0].set_ylabel("Sunlight [W/m²]")
+axes[0].set_title("High up, the sunlight is stronger")
+
+days = np.arange(1, 366, 3)
+for latitude_shown, color in [(0, "C1"), (35, "C0"), (60, "C4")]:
+    flux = power_solar.solar_flux(
+        latitude_shown, days[None, :], time=times[:, None], altitude=20e3
+    )
+    energy_per_day = np.mean(flux[:-1], axis=0) * 24 / 1000  # kWh/m²
+    axes[1].plot(days, energy_per_day, color=color)
+    axes[1].text(
+        370, energy_per_day[-1], f"{latitude_shown}° north",
+        color=color, weight="bold", va="center",
+    )
+axes[1].axvline(172, color="gray", linewidth=0.8, linestyle="--")
+axes[1].text(176, 1, "June 21", color="gray")
+axes[1].set_xlim(0, 420)
+axes[1].set_ylim(bottom=0)
+axes[1].set_xlabel("Day of the year")
+axes[1].set_ylabel("Energy per day [kWh/m²]")
+axes[1].set_title("Far north, there is little to collect in winter")
+fig.tight_layout()
+plt.show()
+```
+
+The second problem is the structure. The mass of a wing spar grows with the span to the power 1.6, so twice the span takes three times the spar mass (`mass_wing_spar()`, a fit to many optimized carbon tubes). More battery needs more wing, more wing needs more power, and more power needs more battery. The optimizer finds out whether this ends at an airplane, and at which size.
+
+## The problem {#sec-solar-formulation}
+
+| Role | Quantity |
+|:----|:------------------------|
+| **Minimize** | the span |
+| **Choose** | span, wing area, speed, altitude, total mass, battery size, angle of attack, length of the tail boom, number of ribs, and the energy in the battery at 97 times of the day |
+| **Such that** | lift equals weight; the battery ends the day at least as full as it began; its charge stays between 15% and 100%; the airplane is faster than the wind 95% of the time; the altitude is at least 60,000 ft; the parts add up to the total mass |
+| **Payload** | 30 kg, which use 250 W all the time |
+
+Why the span, and not the mass or the cost? Large solar airplanes have usually been lost because their wings are so flexible: Helios, Solara 50, Aquila, and Zephyr all had structural failures in flight. The span is a simple measure of this risk. It also decides which runways and hangars fit.
+
+## The model {#sec-solar-model}
+
+### Inputs and unknowns
+
+The inputs that we vary later are parameters. The unknowns that are always positive are [log-transformed](../guides/scaling.qmd).
+
+```{python}
+opti = asb.Opti()
+latitude = opti.parameter(35)  # deg
+day_of_year = opti.parameter(172)
+cell_energy = opti.parameter(400)  # Wh/kg, of the battery cells alone
+
+span = opti.variable(init_guess=40, lower_bound=1)  # m
+wing_area = opti.variable(init_guess=80, log_transform=True)  # m²
+airspeed = opti.variable(init_guess=30, log_transform=True)  # m/s
+altitude = opti.variable(  # m, at least 60,000 ft
+    init_guess=20e3, lower_bound=60e3 * u.foot, upper_bound=30e3
+)
+total_mass = opti.variable(init_guess=300, log_transform=True)  # kg
+battery_capacity = opti.variable(init_guess=250e6, log_transform=True)  # J
+alpha = opti.variable(init_guess=4, lower_bound=-5, upper_bound=12)  # deg
+boom_length = opti.variable(init_guess=4, log_transform=True)  # m
+n_ribs = opti.variable(init_guess=150, lower_bound=10, log_transform=True)
+```
+
+### Lift and drag
+
+NeuralFoil computes the airfoil DAE-11, made for the human-powered airplane Daedalus, inside the optimization. The tails follow from two tail volume coefficients, which are typical of gliders and keep the airplane stable.
+
+```{python}
+#| output: false
+g = 9.81  # m/s²
+chord = wing_area / span  # m
+aspect_ratio = span / chord
+air = asb.Atmosphere(altitude=altitude)
+pressure = 0.5 * air.density() * airspeed**2  # Pa, dynamic pressure
+reynolds = air.density() * airspeed * chord / air.dynamic_viscosity()
+section = asb.Airfoil("dae11").get_aero_from_neuralfoil(
+    alpha=alpha, Re=reynolds, model_size="medium"
+)
+CL = section["CL"]
+opti.subject_to(pressure * wing_area * CL / (total_mass * g) == 1)
+
+stabilizer_area = 0.45 * wing_area * chord / boom_length  # m²
+fin_area = 0.02 * wing_area * span / boom_length  # m²
+CD_wing = section["CD"] + CL**2 / (np.pi * 0.95 * aspect_ratio)
+drag = pressure * (
+    wing_area * CD_wing
+    + 0.010 * (stabilizer_area + fin_area)
+    + 0.02  # m², drag area of the pod with the payload
+)  # N
+```
+
+### Power
+
+The motors, the payload, and the avionics use power day and night. The solar cells cover 80% of the wing.
+
+```{python}
+shaft_power = drag * airspeed / 0.85  # W, with the propeller's efficiency
+power_out = shaft_power / (0.92 * 0.97) + 250 + 50  # W: motors, payload, avionics
+
+n_times = 97
+time = np.linspace(0, 86400, n_times)  # s after solar noon
+solar_area = 0.80 * wing_area  # m²
+solar_efficiency = 0.243 * 0.90 * 0.96 * 0.95  # cells, wiring, tracker, margin
+power_in = solar_area * solar_efficiency * power_solar.solar_flux(
+    latitude=latitude, day_of_year=day_of_year, time=time, altitude=altitude
+)  # W
+```
+
+### Battery
+
+In each time step, the energy in the battery grows by *at most* the power that is left over. With `<=` instead of `==`, the airplane can throw power away when the battery is full. With the last constraint, the airplane can repeat this day: the battery is at least as full at the end of the day as at its start.
+
+```{python}
+#| output: false
+energy = opti.variable(init_guess=125e6, n_vars=n_times)  # J, in the battery
+surplus = power_in - power_out  # W
+opti.subject_to([
+    energy / 1e8 <= battery_capacity / 1e8,
+    energy / 1e8 >= 0.15 * battery_capacity / 1e8,
+    np.diff(energy) / 1e6 <= (surplus[1:] + surplus[:-1]) / 2 * np.diff(time) / 1e6,
+    energy[-1] / 1e8 >= energy[0] / 1e8,
+])
+```
+
+The unknown is the energy, and not the state of charge. In this form, all constraints of the battery are linear in the energy and the capacity. With the state of charge as the unknown, some of the sweeps below did not converge.
+
+### Wind
+
+To hold its position, the airplane must be faster than the wind. The library has the wind speed that is exceeded only 5% of the time:
+
+```{python}
+#| output: false
+from aerosandbox.library import winds
+
+wind_speed = winds.wind_speed_world_95(altitude, latitude, day_of_year)  # m/s
+opti.subject_to(airspeed >= wind_speed)
+```
+
+### Mass
+
+The parts of the airframe use formulas from human-powered airplanes, the closest relatives of a solar airplane. The motors are sized by torque (`method="ndarc"`), because torque needs mass. The default method uses only the power, and would make these slow motors several times too light.
+
+```{python}
+from aerosandbox.library import mass_structural as structure
+from aerosandbox.library import propulsion_electric as electric
+from aerosandbox.library.propulsion_propeller import mass_hpa_propeller
+
+masses = {"Payload": 30, "Avionics": 5}  # kg
+masses["Battery"] = electric.mass_battery_pack(
+    battery_capacity / u.hour,  # Wh
+    battery_cell_specific_energy_Wh_kg=cell_energy,
+    battery_pack_cell_fraction=0.75,
+)
+masses["Solar cells"] = 0.45 * solar_area + power_solar.mass_MPPT(power_in[0] / 0.95)
+masses["Pod"] = 0.10 * (masses["Payload"] + masses["Battery"])
+
+motor = electric.mass_motor_electric(  # one of two, with power for gusts and climbs
+    shaft_power, kv_rpm_volt=10, voltage=100, method="ndarc"
+)
+propeller = mass_hpa_propeller(diameter=2.5, max_power=shaft_power)
+masses["Motors, propellers"] = (
+    2 * motor + 2 * propeller + electric.mass_ESC(2 * shaft_power)
+)
+```
+
+```{python}
+#| output: false
+masses["Wing"] = structure.mass_wing_spar(
+    span, mass_supported=total_mass
+) + structure.mass_hpa_wing(
+    span, chord, vehicle_mass=total_mass, n_ribs=n_ribs, t_over_c=0.128,
+    include_spar=False,
+)
+gust_pressure = 2 * pressure  # Pa, at the highest speed
+masses["Tails, boom"] = structure.mass_hpa_tail_boom(
+    boom_length + chord, gust_pressure, (stabilizer_area + fin_area) / 2
+)
+for area in [stabilizer_area, fin_area]:
+    tail_span = (6 * area) ** 0.5  # m, for an aspect ratio of 6
+    masses["Tails, boom"] += structure.mass_hpa_stabilizer(
+        tail_span, tail_span / 6, gust_pressure, n_ribs=tail_span / 0.20
+    )
+
+opti.subject_to(sum(masses.values()) / total_mass <= 1)
+```
+
+## The smallest airplane {#sec-solar-results}
+
+```{python}
+opti.minimize(span / 40)
+sol = opti.solve(verbose=False)
+print(f"Span: {sol(span):.1f} m, mass: {sol(total_mass):.0f} kg")
+```
+
+```{python}
+#| echo: false
+#| output: asis
+rows = [
+    ("Span [m]", f"{sol(span):.1f}", "39.9"),
+    ("Total mass [kg]", f"{sol(total_mass):.0f}", "375"),
+    ("Wing area [m²]", f"{sol(wing_area):.1f}", "67.9"),
+    ("Aspect ratio", f"{sol(aspect_ratio):.1f}", "23.4"),
+    ("Wing loading [Pa]", f"{sol(total_mass * g / wing_area):.1f}", "54.2"),
+    ("Airspeed [m/s]", f"{sol(airspeed):.1f}", "30.4"),
+    ("Altitude [km]", f"{sol(altitude) / 1e3:.1f}", "18.7 to 19.7"),
+    ("Lift coefficient", f"{sol(CL):.2f}", "1.11"),
+    ("Lift-to-drag ratio", f"{sol(total_mass * g / drag):.1f}", "30.8"),
+    ("Reynolds number", f"{sol(reynolds):,.0f}", "383,000"),
+    ("Battery [kWh]", f"{sol(battery_capacity) / 3.6e6:.1f}", "75.4"),
+    ("Power [kW]", f"{sol(power_out) / 1e3:.2f}", "5.07 (peak)"),
+]
+print("| Quantity | This model | MIT Dawn |\n|:---|---:|---:|")
+for row in rows:
+    print("| " + " | ".join(row) + " |")
+```
+
+: The solution, and the conceptual design of Dawn from [Peter Sharpe's PhD thesis](https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/sharpe-pds-phd-AeroAstro-2024-thesis.pdf). {#tbl-solar-dawn}
+
+Wing loading, lift-to-drag ratio, and speed are within about 15% of Dawn's, because they follow from the same physics. Our lift coefficient is higher, since nothing here asks for a margin to stall in gusts. Dawn is larger because it must do more:
+
+- It must still fly on August 31, with `{python} f"{24 - power_solar.length_day(35, 243) / u.hour:.1f}"` hours of night instead of `{python} f"{night:.1f}"`.
+- Its payload uses 500 W by day.
+- It must hold its position anywhere over the continental USA.
+- Its structure has margins for gusts and maneuvers.
+
+The day of our airplane shows how the battery works:
+
+```{python}
+#| label: fig-energy-budget
+#| fig-cap: "The design day, from noon to noon. Top: power from the sun, and power that the airplane uses. Bottom: charge of the battery."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+hours = time / u.hour
+fig, axes = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
+axes[0].plot(hours, sol(power_in) / 1e3, color="C2")
+axes[0].axhline(sol(power_out) / 1e3, color="C0")
+axes[0].fill_between(
+    hours, sol(power_in) / 1e3, sol(power_out) / 1e3,
+    where=sol(power_in) < sol(power_out), color="C0", alpha=0.12, linewidth=0,
+)
+axes[0].text(4.2, 6, "power from the sun", color="C2", weight="bold")
+used = sol(power_out) / 1e3  # kW
+axes[0].text(12, used + 0.4, "power used", color="C0", weight="bold", ha="center")
+axes[0].text(12, used / 2, "from the battery", color="C0", ha="center", va="center")
+axes[0].set_ylabel("Power [kW]")
+axes[0].set_title("The battery must cover more than the night")
+axes[1].plot(hours, 100 * sol(energy / battery_capacity), color="C0")
+axes[1].axhline(15, color="gray", linewidth=0.8, linestyle="--")
+axes[1].text(0.3, 17, "limit: 15%", color="gray")
+axes[1].set_xlim(0, 24)
+axes[1].set_xticks(range(0, 25, 3))
+axes[1].set_ylim(0, 105)
+axes[1].set_xlabel("Time after solar noon [h]")
+axes[1].set_ylabel("Charge of the battery [%]")
+axes[1].set_title("It is empty only after sunrise")
+fig.tight_layout()
+plt.show()
+```
+
+```{python}
+#| include: false
+highest_CL = asb.Airfoil("dae11").get_aero_from_neuralfoil(
+    alpha=np.linspace(0, 20, 81), Re=sol(reynolds), model_size="medium"
+)["CL"].max()
+```
+
+The battery is also the heaviest part of the airplane:
+
+```{python}
+#| label: fig-mass-breakdown
+#| fig-cap: "The parts of the airplane by mass."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+parts = sorted((sol(mass), name) for name, mass in masses.items())
+fig, ax = plt.subplots(figsize=(7, 3.6))
+for mass, name in parts:
+    ax.barh(name, mass, color="C0" if name == "Battery" else "#bdbdbd")
+    ax.text(mass + 1, name, f"{mass:.0f} kg", va="center", fontsize=9)
+ax.set_xlim(0, 1.15 * parts[-1][0])
+ax.set_xlabel("Mass [kg]")
+ax.set_title("More than half of the airplane is battery")
+ax.grid(axis="y", visible=False)
+plt.show()
+```
+
+What limits this airplane?
+
+- **The altitude.** It flies at exactly 60,000 ft, the lowest altitude allowed. Higher up, there is slightly more sun, but the thin air costs more power.
+- **Not the wind.** The wind is `{python} f"{sol(wind_speed):.0f}"` m/s, and the airplane flies at `{python} f"{sol(airspeed):.0f}"` m/s anyway. Nearer to the equator, that changes.
+- **The ribs** end up `{python} f"{100 * sol(span / n_ribs):.0f}"` cm apart, as on real human-powered airplanes, although their number was free.
+
+Two checks:
+
+- **The airfoil.** NeuralFoil's `analysis_confidence` is `{python} f"{sol(section['analysis_confidence']):.2f}"`, so it knows this airfoil and this flow well. But that does [not rule out stall](../accuracy/neuralfoil.qmd). The wing flies at a lift coefficient of `{python} f"{sol(CL):.2f}"`, and the highest one of the airfoil is `{python} f"{highest_CL:.2f}"`, which leaves little for a gust.
+- **The time steps.** With half as many, the span changes by only `{python} f"{abs(coarse_span / sol(span) - 1):.1%}"`.
+
+## Other places, seasons, and batteries {#sec-solar-sweeps}
+
+Where can such an airplane fly? `solve_sweep()` designs a new one for each latitude, in June and in December:
+
+```{python}
+opti.set_initial_from_sol(sol)
+settings = dict(return_callable=True, verbose=False)
+north = np.arange(0, 61, 10)  # deg
+june = opti.solve_sweep({latitude: north, day_of_year: 172}, **settings)
+december = opti.solve_sweep(
+    {latitude: north[:5], day_of_year: 355}, **settings
+)
+
+print("Latitude:     ", north)
+print("June [m]:     ", np.round(june(span), 1))
+print("December [m]: ", np.round(december(span), 1))
+```
+
+```{python}
+#| label: fig-sweep-latitude
+#| fig-cap: "The smallest airplane for each latitude. Bottom: its speed in June, and the wind that is stronger only 5% of the time."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, axes = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
+axes[0].plot(north, june(span), "o-", color="C0", markersize=4)
+axes[0].text(61, june(span)[-1], "June", color="C0", weight="bold", va="center")
+axes[0].plot(north[:5], december(span), "o-", color="C4", markersize=4)
+axes[0].text(31, december(span)[3], "December", color="C4", weight="bold", va="center")
+axes[0].set_ylim(bottom=0)
+axes[0].set_ylabel("Smallest span [m]")
+axes[0].set_title("The north is good in June and bad in December")
+axes[1].plot(north, june(airspeed), "o-", color="C0", markersize=4)
+axes[1].plot(north, june(wind_speed), "o--", color="C3", markersize=4)
+axes[1].text(61, june(airspeed)[-1], "airspeed", color="C0", weight="bold", va="center")
+axes[1].text(61, june(wind_speed)[-1], "wind", color="C3", weight="bold", va="center")
+axes[1].set_ylim(0, 45)
+axes[1].set_xlim(-2, 72)
+axes[1].set_xlabel("Latitude [° north]")
+axes[1].set_ylabel("Speed [m/s]")
+axes[1].set_title("Near the equator, the wind sets the speed")
+fig.tight_layout()
+plt.show()
+```
+
+In June, two effects decide:
+
+- **Short nights in the north.** They need a smaller battery, and so a smaller airplane. At 60° north, a span of `{python} f"{june(span)[-1]:.0f}"` m is enough, although the sun is lower.
+- **Strong wind near the equator.** South of about 22° north, the airplane must fly as fast as the wind, which is faster than it would like. So it needs more power, and a larger battery.
+
+In December, the span more than doubles from the equator to 30° north. At 40° north, the solver finds no airplane at all, which `solve_sweep()` reports as `nan`.
+
+The most important assumption of the model is the energy per kilogram of the battery cells:
+
+```{python}
+cells = np.array([300, 350, 400, 450, 500])  # Wh/kg
+by_cells = opti.solve_sweep(
+    {cell_energy: cells, latitude: 35, day_of_year: 172}, **settings
+)
+spans = by_cells(span)
+```
+
+```{python}
+#| label: fig-sweep-battery
+#| fig-cap: "The smallest span for each kind of battery cell, at 35° north in June. The design of Dawn assumed 450 Wh/kg."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.plot(cells, spans, "o-", color="C0", markersize=4)
+ax.axvline(450, color="gray", linewidth=0.8, linestyle="--")
+ax.text(453, spans[0], "assumed for Dawn", color="gray", va="center")
+ax.text(402, spans[2] + 0.5, "this page", color="C0", weight="bold")
+ax.set_xlabel("Energy of the battery cells [Wh/kg]")
+ax.set_ylabel("Smallest span [m]")
+ax.set_title("Better batteries make a much smaller airplane")
+plt.show()
+```
+
+From 300 to 500 Wh/kg, the span shrinks by `{python} f"{1 - spans[-1] / spans[0]:.0%}"`. For the effect of small changes in all inputs at once, you do not need a sweep: ask for the [sensitivities](../guides/sensitivities.qmd).
+
+## What this model leaves out {#sec-solar-limitations}
+
+- **A flight path.** Our airplane flies at one speed and one altitude, day and night. The full model of Dawn optimizes the whole day. It climbs on the surplus of the afternoon and glides down at night, so that its altitude is a second battery. [Optimal control](../guides/optimal-control.qmd) shows the method.
+- **The worst day.** We chose the longest day of the year, so this airplane has no reserve: by mid-July, its battery no longer lasts the night. A real mission must work on the worst day of its season.
+- **The shape of the wing.** The solar cells lie flat here. On a real wing, curvature, dihedral, bank, and heading matter, above all at sunrise and sunset. `solar_flux()` takes the tilt and the direction of a panel.
+- **Efficiencies that change.** Propeller and motor have fixed efficiencies. For our slow motors, `motor_electric_constants()` suggests about 80%, and not the 92% assumed here. [Propellers, motors, and jet engines](../guides/propulsion.qmd) has better models.
+- **A margin to stall.** You can add it as a limit on the lift coefficient. The airplane gets larger.
+- **Flexible structure and gusts.** The mass formulas come from airplanes that are lighter and slower, and nothing checks gust loads or flutter, the very problems for which we keep the span small. The spar carries the full mass, which is on the safe side. A real project needs [beam models](../guides/wing-spar.qmd) and an [aeroelastic analysis](aerostructural-wing.qmd).
+
+You can add each of these to the same `opti` problem.
+
+## Related pages
+
+- [Sizing a small electric UAV](uav-sizing.qmd): the same loop of battery and mass, without the sun.
+- [A long-range airliner](transport-aircraft-design.qmd): the same method with fuel instead of a battery.
+- [Design sweeps](../guides/design-sweeps.qmd): how to keep a sweep from failing.

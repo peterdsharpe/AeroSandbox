@@ -1,0 +1,229 @@
+---
+title: "Lookup tables in an optimization"
+description: "Interpolate tables in one or more dimensions, or scattered points, with smooth derivatives in Python, so that a gradient-based optimizer can use them."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-16-surrogate-modeling-interpolation}
+
+If you have a table of good data, you don't need a formula for them. `asb.InterpolatedModel` makes a smooth curve or surface that goes through every point of the table, and you can use it in an optimization like any other function. Two rules prevent most problems: keep the default method, and give bounds to every variable that goes into the table.
+
+## A table with one input {#sec-16-surrogate-modeling-interp-1d}
+
+A flight test gave the power that a small electric airplane needs at nine airspeeds. At which airspeed can it stay in the air longest? We make the "measurements" with a textbook formula, so that we can check the answer:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+weight = 50  # N
+wing_area = 0.5  # m²
+
+
+def power_needed(airspeed):  # m/s
+    pressure = 0.5 * 1.225 * airspeed**2  # Pa
+    CL = weight / (pressure * wing_area)
+    CD = 0.03 + CL**2 / (np.pi * 0.9 * 12)  # aspect ratio 12
+    return pressure * wing_area * CD * airspeed  # W
+
+
+table_airspeeds = np.linspace(6, 30, 9)  # m/s
+table_powers = power_needed(table_airspeeds)  # W
+
+power_model = asb.InterpolatedModel(table_airspeeds, table_powers)
+
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+opti.minimize(power_model(airspeed))
+sol = opti.solve(verbose=False)
+print(f"Airspeed with the least power: {sol(airspeed):.2f} m/s")
+```
+
+```{python}
+#| include: false
+best_CL = np.sqrt(3 * 0.03 * np.pi * 0.9 * 12)
+exact = np.sqrt(weight / (0.5 * 1.225 * wing_area) / best_CL)
+```
+
+The formula itself gives `{python} f"{exact:.2f}"` m/s. So nine points are enough here, although none of them is at the best airspeed.
+
+The bounds are important. Outside of the table, the model returns NaN ("not a number"), because nobody knows what happens there, and [NaN stops a solve](invalid-numbers.qmd).
+
+## Why not straight lines?
+
+A common way to read a table is to draw a straight line from each point to the next one. `method="linear"` does this. An optimization with it stops with an error, or at one of the points of the table:
+
+```{python}
+linear_model = asb.InterpolatedModel(
+    table_airspeeds, table_powers, method="linear"
+)
+
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+opti.minimize(linear_model(airspeed))
+try:
+    sol = opti.solve(verbose=False)
+    print(f"Solved: {sol(airspeed):.2f} m/s")
+except RuntimeError:
+    print("The optimization failed.")
+```
+
+The reason is the slope (@fig-methods). An optimizer looks for the place where the slope is zero. With straight lines, the slope jumps at each point of the table. At 9 m/s, it jumps from below zero to above it, so it is zero nowhere.
+
+```{python}
+#| label: fig-methods
+#| fig-cap: "Two ways to interpolate the same nine points, and the slopes that the optimizer sees."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+speeds = np.linspace(6, 30, 1000)
+
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 5.6), sharex=True)
+for model, color in [(linear_model, "C3"), (power_model, "C0")]:
+    top.plot(speeds, model(speeds), color=color)
+    bottom.plot(speeds, np.gradient(model(speeds), speeds), color=color)
+top.plot(table_airspeeds, table_powers, "o", color="black", markersize=5)
+top.set_ylabel("Power [W]")
+top.set_title("The curves look alike, but their slopes don't")
+bottom.text(19.5, 6.0, "straight lines", color="C3", weight="bold")
+bottom.text(20.2, 11.5, "smooth curve (default)", color="C0", weight="bold", ha="right")
+bottom.set_xlabel("Airspeed [m/s]")
+bottom.set_ylabel("Slope of the power [W per m/s]")
+plt.show()
+```
+
+The default, `method="bspline"`, joins pieces of cubic polynomials, so its slope and its curvature are continuous. Both are what a gradient-based optimizer needs. Use `"linear"` for plots and checks.
+
+## How many points do you need?
+
+Make the table finer, and see whether the answer still moves:
+
+```{python}
+for number_of_points in [5, 9, 17, 33]:
+    airspeeds = np.linspace(6, 30, number_of_points)
+    model = asb.InterpolatedModel(airspeeds, power_needed(airspeeds))
+
+    opti = asb.Opti()
+    airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+    opti.minimize(model(airspeed))
+    sol = opti.solve(verbose=False)
+    print(f"{number_of_points:2} points: {sol(airspeed):.4f} m/s")
+```
+
+If the data are smooth, twice as many points make the error several times smaller. If they are noisy, more points don't help: the curve follows the noise from point to point, and the optimizer finds a low point of the noise. Then [fit a formula](fit-models-to-data.qmd) instead.
+
+Between two points with very different values, the smooth curve can also go too high or too low. Plot your model once before you use it.
+
+## Tables with several inputs {#sec-16-surrogate-modeling-interp-nd}
+
+A solar airplane that must stay over one place looks for the altitude with the least wind. AeroSandbox contains the wind speed over the United States in summer that is exceeded only 1% of the time, as a table of 37 altitudes and 93 latitudes. For several inputs, give the axes of the table as a dictionary, and the values as an array with one dimension for each axis:
+
+```{python}
+from pathlib import Path
+
+folder = Path(asb.__file__).parent / "library/datasets/winds_conus_summer"
+altitudes = np.load(folder / "altitudes.npy")[::-1]  # m, from low to high
+latitudes = np.load(folder / "latitudes.npy")[::-1]  # degrees north
+winds = np.load(folder / "wind_99_vs_latitudes_altitudes.npy")  # m/s
+winds = winds[::-1, ::-1]  # Turned around, like both axes
+
+wind_model = asb.InterpolatedModel(
+    x_data_coordinates={"altitude": altitudes, "latitude": latitudes},
+    y_data_structured=winds,  # 37 altitudes x 93 latitudes
+)
+wind = wind_model({"altitude": 20e3, "latitude": 35})
+print(f"Wind at 20 km, 35° north: {wind:.1f} m/s")
+```
+
+::: {.callout-warning}
+## Turn the values around, too
+Each axis must increase, or you get an error. Many data sets, like this one, go from high to low, so `[::-1]` turns them around. If you forget to turn the values, too, there is no error message, but the results are wrong. Compare a few results with the original table.
+:::
+
+## Many questions in one solve
+
+The calmest altitude is different at each latitude. You don't need a loop to find all 93 of them: use an array of variables, and minimize the sum of the wind speeds. No altitude influences the wind at another latitude, so the sum is smallest when each wind is smallest.
+
+```{python}
+opti = asb.Opti()
+altitude = opti.variable(
+    init_guess=20e3 * np.ones(len(latitudes)),  # m, one for each latitude
+    lower_bound=15e3,  # Above the jet stream
+    upper_bound=45e3,  # Inside the table
+)
+wind = wind_model({"altitude": altitude, "latitude": latitudes})
+opti.minimize(np.sum(wind))
+sol = opti.solve(verbose=False)
+
+for i in [0, 46, 92]:
+    print(f"{latitudes[i]:.1f}° north: "
+          f"{sol(wind)[i]:.0f} m/s at {sol(altitude)[i] / 1e3:.0f} km")
+```
+
+```{python}
+#| label: fig-calm
+#| fig-cap: "Wind speed that is exceeded 1% of the time in summer. The line is the solution of one optimization with 93 variables."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7, 4.4))
+colors = ax.pcolormesh(latitudes, altitudes / 1e3, winds, shading="gouraud")
+fig.colorbar(colors, ax=ax, label="Wind speed [m/s]")
+ax.plot(latitudes, sol(altitude) / 1e3, color="white")
+ax.text(37, 23, "calmest altitude", color="white", weight="bold", ha="center")
+ax.text(44, 11, "jet stream", color="black", weight="bold", ha="center", va="center")
+ax.grid(False)
+ax.set_xlabel("Latitude [° north]")
+ax.set_ylabel("Altitude [km]")
+ax.set_title("Above the jet stream lies a calm layer")
+plt.show()
+```
+
+## Scattered points {#sec-16-surrogate-modeling-interp-unstructured}
+
+Often, the points are not on a grid, for example if they come from a flight test, or from CFD runs with random inputs. Then use `asb.UnstructuredInterpolatedModel`. It first estimates the values on a grid (with radial basis functions), and then continues as above. Here, it sees only 500 random points of the wind field:
+
+```{python}
+random = np.random.default_rng(0)
+samples = {
+    "altitude": random.uniform(200, 48e3, 500),  # m
+    "latitude": random.uniform(26, 49, 500),  # degrees
+}
+scattered_model = asb.UnstructuredInterpolatedModel(
+    x_data=samples,
+    y_data=wind_model(samples),
+    x_data_resample=40,  # Use a grid of 40 x 40 points
+)
+
+altitude_grid, latitude_grid = np.meshgrid(
+    altitudes, latitudes, indexing="ij"
+)
+estimate = scattered_model(
+    {"altitude": altitude_grid, "latitude": latitude_grid}
+)
+error = np.abs(estimate - winds)  # NaN outside of the samples
+print(f"Typical error: {np.sqrt(np.nanmean(error**2)):.1f} m/s")
+print(f"Largest error: {np.nanmax(error):.1f} m/s")
+```
+
+The largest error is several times the typical one. It is in the jet stream, at the northern edge of the samples: there, the wind changes quickly with altitude, and there are no points beyond the edge to help. The errors near the ground are almost as large. So compare your model with points that it has not seen, above all at the edges. With few points and an idea of the physics, [a fit](fit-models-to-data.qmd) is often better.
+
+The default grid has only 10 points in each direction, which is coarse. Raise `x_data_resample` until the results no longer change.
+
+## Good to know
+
+- `fill_value=` sets what the model returns outside of the table. With `fill_value=None`, the smooth method returns the value at the edge of the table. This is no extrapolation: the slope is zero there, so an optimizer can stop there and report success.
+- `method="nearest"` takes the value of the nearest point. It has no useful slope, so it raises an error in an optimization.
+- `print(power_model)` shows which inputs a model expects.
+
+## Related pages
+
+- [Fit a model to data](fit-models-to-data.qmd): for noisy data, or if you know the formula.
+- [Use your own code or program](black-box-functions.qmd): make a table from a program that is too slow for the optimizer.
+- [Design sweeps](design-sweeps.qmd): more ways to answer many questions at once.

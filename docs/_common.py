@@ -157,6 +157,26 @@ def run_example(script, **inputs):
     return types.SimpleNamespace(**variables), printed.getvalue()
 
 
+def solve_ahead(page, replace=None):
+    """Run the visible cells of a page up to its first solution, `sol`, and return their variables.
+
+    For a page that opens with the result of code further down. Folded cells (plots) are left out. `replace` is a
+    dictionary of texts to change in the code, to solve a variant of the model.
+    """
+    text = Path(page).read_text()
+    variables = {}
+    for code in re.findall(r"^```\{python\}\n(.*?)^```", text, flags=re.DOTALL | re.MULTILINE):
+        if re.search(r"^#\| (echo|include): false|^#\| code-fold: true", code, flags=re.MULTILINE):
+            continue
+        for old, new in (replace or {}).items():
+            code = code.replace(old, new)
+        with contextlib.redirect_stdout(io.StringIO()):
+            exec(code, variables)
+        if "sol" in variables:
+            return variables
+    raise ValueError(f"{page} has no cell that makes `sol`")
+
+
 def draw_half_airplane(ax, airplane):
     """Draw the right half of an airplane, seen from above, with the nose to the left."""
     style = dict(facecolor="#ececec", edgecolor=TEXT_SECONDARY, linewidth=1)

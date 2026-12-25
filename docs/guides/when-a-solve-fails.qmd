@@ -1,0 +1,188 @@
+---
+title: "When a solve fails: find the cause"
+description: "IPOPT reports Infeasible_Problem_Detected, Invalid_Number_Detected, Restoration_Failed, or too many iterations? What each message means, and how to find the line that causes it."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-faq-first-response}
+
+[]{#sec-solvers-failures}
+
+[]{#sec-robust-checklist}
+
+If `opti.solve()` fails, look near the end of the error message for the status, for example `return_status is 'Infeasible_Problem_Detected'`. It comes from IPOPT, the solver that AeroSandbox uses. Find yours in the table. Then let `opti.explain_infeasibility()` or `opti.check()` find the lines of your code that cause it.
+
+## What the message means {#sec-faq-return-codes}
+
+```{=html}
+<style>
+td code { font-size: 0.75em; }
+@media (max-width: 800px) { td code { white-space: normal; overflow-wrap: anywhere; } }
+</style>
+```
+
+Below each status is the sentence that IPOPT prints at the end of its log.
+
+| Status | Likely cause | First step |
+|:-----------------|:-------------------|:--------------|
+| `Infeasible_Problem_Detected`<br>*Converged to a point of local infeasibility* | No design near the initial guess meets all constraints. Bad scaling can look the same. | [`opti.explain_infeasibility()`](#find-conflicts), then [other initial guesses](design-sweeps.qmd#sec-solvers-multistart) |
+| `Invalid_Number_Detected`<br>*Invalid number in NLP function or derivative detected* | The model gives NaN ("not a number") or infinity: a square root or logarithm of a negative number, an arcsine beyond 1, a division by zero. | [`opti.check()`](#sec-faq-nan-forensics). If it finds nothing, the solver left the valid range on its way: [keep the model inside its domain](invalid-numbers.qmd). |
+| `Maximum_Iterations_Exceeded`<br>*Maximum Number of Iterations Exceeded* | Bad scaling, most of the time. Otherwise, a poor initial guess or a strongly nonlinear model. | Give each variable a realistic, nonzero `init_guess`, or a `scale`: [scaling](scaling.qmd). |
+| `Maximum_CpuTime_Exceeded`<br>*Maximum CPU time exceeded* | The solve reached your `max_runtime`. | As above, or [speed up the solve](speed-up-a-solve.qmd). |
+| `Diverging_Iterates`<br>*Iterates diverging; problem might be unbounded* | The objective improves without end, because nothing limits a variable. | Add the [missing physics or a limit](before-you-trust-an-optimum.qmd). |
+| `Error_In_Step_Computation`<br>*Error in step computation* | A kink or an infinite slope at the best design, for example from `abs()`, `max()`, or a square root at zero. | [Rewrite or smooth the kink](kinks-and-smoothing.qmd). |
+| `Restoration_Failed`<br>*Restoration Failed* | The solver could not get back to a point that meets the constraints. Kinks, invalid numbers nearby, bad scaling, or conflicting constraints can cause this. | `opti.check()`, then `opti.explain_infeasibility()`, then [smooth the kinks](kinks-and-smoothing.qmd). |
+| `Search_Direction_Becomes_Too_Small`<br>*Search Direction is becoming Too Small* | Very bad scaling. | [Rescale](scaling.qmd) the variables and the objective to values near 1. |
+| `Not_Enough_Degrees_Of_Freedom`<br>*Problem has too few degrees of freedom* | More equations than variables, for example after you froze some variables. | `opti.check()`, then count your `==` constraints. |
+
+: {tbl-colwidths="[36,36,28]"}
+
+These statuses count as success, so you get a solution and no error. You find them in `sol.stats()["return_status"]`:
+
+| Status | What it means | Next step |
+|:-----------|:-----------|:-----------|
+| `Solved_To_Acceptable_Level` | The solver stalled, but met looser tolerances. The answer can be far from the optimum. | [Fix the scaling](scaling.qmd), or a kink, and solve again before you use the numbers. |
+| `Solve_Succeeded` | This is a local optimum of the model that you wrote. | [Check that you can trust it](before-you-trust-an-optimum.qmd). If it looks wrong, try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart). |
+
+## Find constraints that conflict {#find-conflicts}
+
+A light airplane must fly as slowly as 25 m/s, fit into a hangar 12 m wide, and have an aspect ratio of at least 15. We look for the smallest wing that does all this:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+
+wing_area = opti.variable(init_guess=12)  # m²
+span = opti.variable(init_guess=10)  # m
+stall_speed = opti.parameter(25)  # m/s
+
+weight = 600 * 9.81  # N
+lift_at_stall = 0.5 * 1.225 * stall_speed**2 * wing_area * 1.5  # N
+opti.subject_to(lift_at_stall >= weight)
+opti.subject_to(span <= 12)
+opti.subject_to(span**2 / wing_area >= 15)  # aspect ratio
+opti.minimize(wing_area)
+
+try:
+    sol = opti.solve(verbose=False)
+except RuntimeError as error:
+    print(str(error).split(". ")[-1])
+```
+
+`opti.explain_infeasibility()` names the constraints that conflict, and a small change that lets all of them hold. It needs no earlier solve.
+
+```{python}
+print(opti.explain_infeasibility())
+```
+
+After each constraint, you see where you wrote it: the file and the line, or in a notebook, a number that stands for the cell.
+
+The report proposes one change, but which requirement gives way is your decision. A hangar is hard to widen, so let's accept a stall speed of 27 m/s. It is a parameter, so you can change it without building the problem again:
+
+```{python}
+sol = opti.solve(parameter_mapping={stall_speed: 27}, verbose=False)
+
+print(f"Wing area: {sol(wing_area):.2f} m²")
+print(f"Span:      {sol(span):.2f} m")
+```
+
+## See where the solver stopped {#sec-faq-debug}
+
+After a failed solve, the last point that the solver tried is still there. `opti.debug.value()` evaluates any expression at this point, and `opti.debug.stats()["return_status"]` gives the status. We go back to 25 m/s:
+
+```{python}
+try:
+    opti.solve(parameter_mapping={stall_speed: 25}, verbose=False)
+except RuntimeError:
+    print(f"Status:       {opti.debug.stats()['return_status']}")
+    print(f"Wing area:    {opti.debug.value(wing_area):.2f} m²")
+    print(f"Span:         {opti.debug.value(span):.2f} m")
+    print(f"Aspect ratio: {opti.debug.value(span**2 / wing_area):.2f}")
+```
+
+The wing has the area that the stall speed needs, and exactly the aspect ratio that we asked for. To have both, its span is `{python} f"{opti.debug.value(span) - 12:.1f}"` m larger than the hangar allows.
+
+In a script that must go on after a failure, use `opti.solve(behavior_on_failure="return_last")`. It gives a warning instead of an error, and returns the last point as if it were a solution. It is not one, so check `sol.stats()["success"]` before you use it.
+
+## Find invalid numbers {#sec-faq-nan-forensics}
+
+`opti.check()` looks for mistakes in the model without solving it. Here, a small electric airplane should climb as fast as possible, but at an angle of at most 30°:
+
+```{python}
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=18)  # m/s
+
+weight = 20  # N
+thrust = 26  # N
+drag = 0.5 * 1.225 * airspeed**2 * 0.3 * 0.05  # N
+sine = (thrust - drag) / weight
+climb_angle = np.arcsind(sine)  # degrees
+
+opti.subject_to(climb_angle <= 30)
+opti.maximize(airspeed * sine)  # rate of climb, m/s
+
+print(opti.check())
+```
+
+In a long model, several steps can lie between the variable and the constraint. To find the first bad one, evaluate them at the initial guess with `opti.initial()`:
+
+```{python}
+steps = {"drag": drag, "sine": sine, "climb_angle": climb_angle}
+for name, step in steps.items():
+    print(f"{name:12}{opti.debug.value(step, opti.initial()):6.2f}")
+```
+
+The sine is larger than 1, so there is no such angle. The physical reason: at 18 m/s, the airplane has more thrust than it needs to climb straight up. The cure is to write the limit without the arcsine. The sine grows with the angle, so `opti.subject_to(sine <= np.sind(30))` says the same, and works at any airspeed. More cures are in [Invalid numbers](invalid-numbers.qmd).
+
+`opti.check()` finds more than bad initial guesses:
+
+- **Invalid numbers on the way.** Suppose that a takeoff run starts with `speed[0] == 0`, and that its duration is `np.sum(length / speed)`, with the length of each segment. The initial guess can be fine, but the constraint forces the solver to divide by zero. Use the average speed of each segment instead: it is not zero, and exact for constant acceleration.
+- **Variables without effect** on the objective or any other variable.
+- **More equations than variables.**
+
+Everything that it reports is a real mistake. But a model that passes can still be infeasible, unbounded, or badly scaled.
+
+## Good to know
+
+- **The proposed change is one of several.** `opti.explain_infeasibility()` looks for the smallest changes relative to the size of the limits, so its answer depends on the initial guess. It changes `==` constraints only if there is no other way.
+- **It looks only near the initial guess.** A solution can exist elsewhere, so try `opti.solve_multistart()` before you give up a requirement. If it says that all constraints can hold together, try other initial guesses or better scales.
+- **`sol.show_infeasibilities()` is less reliable.** It lists the constraints that the last point violates. In our example, that is only the hangar, although the other two are as much to blame.
+- **Most failures are avoidable.** Give each variable a realistic initial guess, which also sets its scale, and write models that give finite numbers outside of the allowed range, too, since the solver goes there on its way.
+
+[]{#sec-faq-zoo}
+
+::: {.callout-note collapse="true"}
+## The smallest problem for each message
+
+```{python}
+problems = {
+    "x ≥ 2 and x ≤ 1": lambda opti, x: opti.subject_to([x >= 2, x <= 1]),
+    "square root of -1": lambda opti, x: opti.minimize(np.sqrt(x - 2)),
+    "minimize -x": lambda opti, x: opti.minimize(-x),
+    "minimize |x|": lambda opti, x: opti.minimize(np.fabs(x)),
+    "x = 1 and x = 2": lambda opti, x: opti.subject_to([x == 1, x == 2]),
+    "square root ≤ -0.1": lambda opti, x: opti.subject_to(np.sqrt(x) <= -0.1),
+}
+for name, build in problems.items():
+    opti = asb.Opti()
+    build(opti, opti.variable(init_guess=1))
+    try:
+        opti.solve(verbose=False, options={"show_eval_warnings": False})
+    except RuntimeError:
+        print(f"{name:20}{opti.debug.stats()['return_status']}")
+```
+:::
+
+## Related pages
+
+- [Read the solver's log](solver-output-and-settings.qmd): see how a solve goes wrong, iteration by iteration.
+- [Kinks](kinks-and-smoothing.qmd), [invalid numbers](invalid-numbers.qmd), and [scaling](scaling.qmd): how to write models that rarely fail.
+- [Frequently asked questions](faq.qmd#sec-faq-help): where to ask for help, and what to send.

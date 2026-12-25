@@ -1,0 +1,162 @@
+---
+title: "Scaling: keep variables and the objective near 1"
+description: "Bad scaling makes an optimization slow or wrong, sometimes without an error. How to scale variables, constraints, and the objective, and when to use log_transform."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-robust-scaling}
+
+A solver works best with numbers around 1, but a large battery holds $10^{10}$ J and a skin is $10^{-3}$ m thick. So AeroSandbox divides each variable by a *scale*, which is the size of your initial guess unless you set another one. This works well, with one trap: a guess of zero says nothing about the size. Give each variable a realistic initial guess, or set `scale=`.
+
+## A wrong result without an error
+
+How much battery gives an electric airplane the longest flight? A larger battery holds more energy, but it also makes the airplane heavier, so that it needs more power. The airplane has a mass of 6,000 kg without its battery, and the battery stores 250 Wh/kg.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def endurance(battery_energy):  # Energy in J, result in hours
+    wing_area, CL, lift_to_drag = 30, 0.8, 16  # m², -, -
+    mass = 6000 + battery_energy / (250 * 3600)  # kg
+    weight = 9.81 * mass  # N
+    airspeed = np.sqrt(2 * weight / (1.225 * wing_area * CL))  # m/s
+    power = weight / lift_to_drag * airspeed  # W
+    return battery_energy / power / 3600
+
+
+def best_battery(**settings):
+    opti = asb.Opti()
+    energy = opti.variable(**settings)  # J
+    opti.maximize(endurance(energy))
+    sol = opti.solve(verbose=False)
+    status = sol.stats()["return_status"]
+    hours = sol(endurance(energy))
+    print(f"{sol(energy):7.1e} J, {hours:.2f} hours, {status}")
+
+
+best_battery(init_guess=0)
+best_battery(init_guess=1e9)
+best_battery(init_guess=0, scale=1e9)
+```
+
+The first call reports success, but its best airplane has no battery at all. The guess of zero gave no hint of the size, so the scale was 1. From there, one step of 1 J changes the endurance by about a billionth of an hour. For the solver, this slope is as good as zero, and zero slope means "optimum".
+
+A guess of the right size is enough to find the best battery, and so is the right `scale` with a guess of zero. @fig-scale repeats the last call with other scales:
+
+```{python}
+#| label: fig-scale
+#| fig-cap: "The longest flight that the solver finds, for each scale of the battery's energy. All these solves report success."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+scales = 10.0 ** np.arange(19)
+found, energies = [], []
+for scale in scales:
+    opti = asb.Opti()
+    energy = opti.variable(init_guess=0, scale=scale)
+    opti.maximize(endurance(energy))
+    sol = opti.solve(verbose=False)
+    found.append(sol(endurance(energy)))
+    energies.append(sol(energy))
+best_energy = energies[np.argmax(found)]  # J
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.semilogx(scales, found, ".-", color="C0", markersize=9)
+ax.axvline(best_energy, color="gray", linestyle="--", linewidth=1)
+ax.text(2 * best_energy, 1.0, "size of the\nbest battery", color="gray")
+ax.text(3, 0.1, "scale too small:\nwrong result", color="C3", weight="bold")
+ax.set_xlabel("Scale of the variable [J]")
+ax.set_ylabel("Endurance found [hours]")
+ax.set_title("The scale can be rough, but not absent")
+plt.show()
+```
+
+The scale can be wrong by a factor of ten or a hundred, and nothing changes. (Don't build this airplane: two thirds of its mass is battery, and the model has no structure that grows with it.)
+
+## A slow solve
+
+In problems with many variables, bad scaling costs time first. This is a known test, from [a study of scaling by the authors of CasADi](https://web.casadi.org/blog/nlp-scaling/): a rocket flies straight up to 100 km in 100 s, and should burn as little propellant as possible. In SI units, its altitude and its mass are around $10^5$, and its thrust is far above $10^6$.
+
+```{python}
+def solve_rocket(guesses, scales=(None, None, None, None)):
+    opti = asb.Opti()
+    n = 100  # Points in time
+    altitude, velocity, mass, thrust = [  # m, m/s, kg, N
+        opti.variable(init_guess=guess, n_vars=n, scale=scale)
+        for guess, scale in zip(guesses, scales)
+    ]
+    dt = 100 / (n - 1)  # Time step, s
+    opti.subject_to([
+        altitude[0] == 0, altitude[-1] == 100e3,
+        velocity[0] == 0, mass[0] == 500e3,
+        np.diff(altitude) == velocity[:-1] * dt,
+        np.diff(velocity) == (thrust[:-1] / mass[:-1] - 9.81) * dt,
+        np.diff(mass) == -thrust[:-1] / (300 * 9.81) * dt,
+        mass >= 0, thrust >= 0,
+    ])
+    opti.minimize(-mass[-1])
+    return opti.solve(verbose=False).stats()["iter_count"]
+```
+
+We compare guesses of zero, the same with rough scales, and realistic guesses:
+
+```{python}
+rough_scales = (1e5, 1e3, 5e5, 5e6)
+from_zero = solve_rocket(guesses=(0, 0, 500e3, 0))
+with_scales = solve_rocket(guesses=(0, 0, 500e3, 0), scales=rough_scales)
+climb = np.linspace(0, 100e3, 100)  # m
+with_guesses = solve_rocket(guesses=(climb, 1e3, 500e3, 5e6))
+
+print("Guesses of zero:               ", from_zero, "iterations")
+print("Guesses of zero, with scales:  ", with_scales, "iterations")
+print("Realistic guesses, no scales:  ", with_guesses, "iterations")
+```
+
+All three find the same flight, but the first one needs `{python} f"{from_zero / with_scales:.0f}"` times as many iterations as the second. Both start at the same point, so only the scales make the difference. Realistic guesses are best: they give a good start and good scales at once.
+
+Bad scaling can also stop a solve too early. When we wrote the same equations in a slightly different way, the solve without scales needed only half as many iterations, but ended with 8% more propellant than necessary. The only sign was its status, `Solved_To_Acceptable_Level` instead of `Solve_Succeeded`. This status raises no error, so check `sol.stats()["return_status"]` before you use a result. If you find it, improve the scaling and solve again.
+
+## What to scale, and how
+
+- **Variables** are your job. Without `scale=`, AeroSandbox takes the mean size of `init_guess`, or 1 if the guess is zero. Set `scale=` if the guess is zero or far from the expected values. The scaled values should be between about 0.01 and 100.
+- **The objective** should be around 1 at the optimum, too. IPOPT, the solver, reduces objectives and constraints with large slopes at the initial guess by itself (its option `nlp_scaling_method`), but it does not enlarge small ones. If your objective is a billionth of something, multiply it by a constant, or change its unit.
+- **Constraints** are best written as ratios: `opti.subject_to(lift / weight == 1)` instead of `lift == weight`. Then the same error counts the same in a small and in a large airplane.
+
+## Quantities over many orders of magnitude {#sec-faq-scaling-failure}
+
+Sometimes you don't know the size in advance. If the quantity is always positive, use `log_transform=True`: the solver then works with its logarithm. A wing loading of $10^2$ N/m² and a stiffness of $10^{11}$ Pa become 4.6 and 25.3.
+
+```{python}
+best_battery(init_guess=1e6, log_transform=True)
+```
+
+The guess was about ten thousand times too small, and the result is still right. It also makes products and powers of variables simpler, because a logarithm turns them into sums. The guess must be positive, and for formulas that are mostly sums, the logarithm can make the problem harder.
+
+The scale of such a variable is its initial guess, and then a step of 1 multiplies the value by $e \approx 2.7$. Normally, leave it like that. But if a solve fails, and the values are between about 1 and 1000, `scale=1` is worth a try: near the guess, a step of 1 then changes the quantity by one of its own units. Outside of this range, it does harm:
+
+```{python}
+best_battery(init_guess=1e9, log_transform=True, scale=1)
+```
+
+The solver calls the initial guess the optimum, as in the first example. For a skin of 0.001 m, the opposite happens: a step of 1 would multiply the thickness by $e^{1000}$.
+
+## Good to know
+
+- **`Maximum_Iterations_Exceeded`** usually means bad scaling. [A kink](kinks-and-smoothing.qmd) is another common cause.
+- **In theory, scaling should not matter.** The solver uses Newton's method, which gives the same steps in all units. In practice, computers round, and the solver decides with fixed tolerances when a slope or an error is zero.
+- **Units are scales, too.** A model in kN, km, or MJ is often well scaled from the start.
+
+## Related pages
+
+- [When a solve fails](when-a-solve-fails.qmd): other reasons for a slow or failed solve.
+- [Read the solver's log](solver-output-and-settings.qmd): how to see whether a solve makes progress.
+- [Speed up a slow optimization](speed-up-a-solve.qmd): what helps if the scaling is right.

@@ -1,0 +1,216 @@
+---
+title: "Design sweeps, carpet plots, and several starting points"
+description: "Solve a design problem for many values of its inputs in Python, with carpet plots and warm starts, and look for better local optima from several initial guesses."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-solvers-sweeps}
+
+How does the best design change with weight, range, or payload? To find out, solve the same problem for many values of an input. `opti.solve_sweep()` does this in one call, for one input or for a grid of several. A second function, `opti.solve_multistart()`, keeps the inputs and changes the starting point, to look for a better optimum.
+
+## An example: flying with the least power
+
+An electric airplane flies level, at the speed that needs the least power. Its motor gives at most 40 kW. The inputs that we want to vary are parameters, made with `opti.parameter()`: the optimizer cannot change them, but you can change them between solves.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+
+weight = opti.parameter(8000)  # N
+CD0 = opti.parameter(0.030)  # drag coefficient without lift
+
+airspeed = opti.variable(init_guess=30, log_transform=True)  # m/s, positive
+CL = opti.variable(init_guess=1)  # lift coefficient
+
+pressure = 0.5 * 1.225 * airspeed**2  # Pa, at sea level
+CD = CD0 + CL**2 / (np.pi * 8 * 0.9)  # aspect ratio 8, span efficiency 0.9
+power = pressure * 10 * CD * airspeed  # W, wing area 10 m²
+
+opti.subject_to(pressure * 10 * CL == weight)
+opti.subject_to(CL <= 1.6)  # stall
+opti.subject_to(power <= 40e3)  # W, the limit of the motor
+opti.minimize(power)
+```
+
+## Sweep one input
+
+Pass the values as `{parameter: array}`. With `return_callable=True`, you get back a function that evaluates any expression in all solutions at once:
+
+```{python}
+weights = np.array([6000, 8000, 10000, 12000, 14000])  # N
+value_of = opti.solve_sweep(
+    {weight: weights}, return_callable=True, verbose=False
+)
+
+print("Weight [N]:      ", weights)
+print("Power [kW]:      ", np.round(value_of(power) / 1000, 1))
+print("Airspeed [m/s]:  ", np.round(value_of(airspeed), 1))
+print("Lift coefficient:", np.round(value_of(CL), 2))
+```
+
+The heavier airplane flies faster, at the same lift coefficient. At 14,000 N, there is no solution, because the motor is too weak. `solve_sweep()` writes `nan` (not a number) there, and continues with the next value.
+
+## Sweep two inputs: the carpet plot
+
+Several arrays are combined by the broadcasting rules of NumPy. So for a grid, make one of them a row and the other a column:
+
+```{python}
+weights = np.array([6000, 8000, 10000, 12000, 13000])  # N
+CD0s = np.linspace(0.015, 0.045, 31)
+
+value_of = opti.solve_sweep(
+    {weight: weights.reshape(-1, 1), CD0: CD0s.reshape(1, -1)},
+    return_callable=True,
+    verbose=False,
+)
+least_power = value_of(power)  # W
+
+print(f"{least_power.size} problems, in an array of shape {least_power.shape}")
+```
+
+```{python}
+#| label: fig-carpet
+#| fig-cap: "The least power for each drag level and weight. A line ends where a motor of 40 kW is too weak."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 4.3))
+for newtons, row in zip(weights, least_power / 1000):
+    ax.plot(CD0s, row, color="C0")
+    last = np.flatnonzero(np.isfinite(row))[-1]  # of the drag levels with a solution
+    if last < len(CD0s) - 1:
+        ax.plot(CD0s[last], row[last], "o", color="C3", markersize=6)
+    ax.text(0.0147, row[0], f"{newtons:,} N", color="C0", weight="bold", ha="right", va="center")
+ax.axhline(40, color="C3", linestyle="--", linewidth=1.2)
+ax.text(0.045, 40.7, "limit of the motor", color="C3", weight="bold", ha="right")
+ax.set_xlim(0.009, 0.0455)
+ax.set_ylim(5, 44)
+ax.set_xlabel("Drag coefficient without lift [-]")
+ax.set_ylabel("Least power [kW]")
+ax.set_title("With less drag, the same motor can lift more weight")
+plt.show()
+```
+
+Each point of the figure is an optimum of its own, with its own airspeed. For the slope of these lines at one point, you need no sweep: [the sensitivities](sensitivities.qmd) of a single solution give it.
+
+## Warm starts: begin at the last solution
+
+By default, every solve of a sweep starts from your initial guesses. With `update_initial_guesses_between_solves=True`, each one starts from the solution before it. Without `return_callable`, a sweep returns an array of solutions, with `None` where a solve failed. You need these for `stats()`, as here, or for sensitivities:
+
+```{python}
+def count_iterations(solutions):
+    return sum(sol.stats()["iter_count"] for sol in solutions if sol is not None)
+
+
+weights = np.linspace(5000, 12000, 15)  # N
+cold = opti.solve_sweep({weight: weights, CD0: 0.030}, verbose=False)
+warm = opti.solve_sweep(
+    {weight: weights, CD0: 0.030},
+    update_initial_guesses_between_solves=True,
+    verbose=False,
+)
+
+print("Iterations from the initial guesses:", count_iterations(cold))
+print("Iterations from the last solution:  ", count_iterations(warm))
+```
+
+```{python}
+#| include: false
+saving = 100 * (1 - count_iterations(warm) / count_iterations(cold))
+```
+
+The saving is `{python} f"{saving:.0f}"`% here, in a problem with two variables that takes milliseconds anyway. It is worth more in large problems, such as trajectories: there, the solves at the far end of a sweep may converge only if they start from a neighbor.
+
+There is a risk. If the problem has several local optima, a warm-started sweep can follow one of them past the point where another becomes better. So solve a few points again from other guesses.
+
+You can also do this by hand: `opti.set_initial_from_sol(sol)` makes any solution of the same problem the next starting point. With `initialize_duals=True`, it also passes on the dual variables ([the prices of the constraints](sensitivities.qmd)). That saves more iterations if the steps are small. If they are large, the solve can fail or end in a worse optimum.
+
+## Start from several initial guesses {#sec-solvers-multistart}
+
+IPOPT, the solver, is a *local* optimizer. It stops at an optimum near its start, and it does not say whether a better one exists elsewhere.
+
+Suppose that our airplane has to travel, and may choose its altitude. There are two layers of tailwind, a weak one at 500 m and a stronger one at 5,000 m. Which altitude needs the least energy per kilometer?
+
+```{python}
+def energy_per_km(altitude, airspeed):  # Wh/km
+    wind = 12 * np.exp(-(((altitude - 500) / 400) ** 2))  # m/s
+    wind = wind + 20 * np.exp(-(((altitude - 5000) / 1200) ** 2))
+    pressure = 0.5 * asb.Atmosphere(altitude).density() * airspeed**2  # Pa
+    CL = 8000 / (pressure * 10)
+    drag = pressure * 10 * (0.030 + CL**2 / (np.pi * 8 * 0.9))  # N
+    return drag * airspeed / (airspeed + wind) / 3.6
+
+
+opti = asb.Opti()
+altitude = opti.variable(init_guess=1000, lower_bound=0, upper_bound=8000)  # m
+airspeed = opti.variable(init_guess=40, lower_bound=20)  # m/s
+energy = energy_per_km(altitude, airspeed)
+opti.minimize(energy)
+
+sol = opti.solve(verbose=False)
+print(f"{sol(altitude):.0f} m, {sol(energy):.0f} Wh/km")
+```
+
+The solver reports success, and does not mention that there is another layer. `opti.solve_multistart()` solves the problem from your initial guess and from 19 random points around it, and returns all the optima that it finds, the best one first:
+
+```{python}
+optima = opti.solve_multistart(spread=5, verbose=False)
+
+for optimum in optima:
+    print(f"{optimum(altitude):.0f} m, {optimum(energy):.0f} Wh/km")
+```
+
+```{python}
+#| label: fig-multistart
+#| fig-cap: "The least energy per kilometer at each altitude. A single solve finds the valley in which it starts."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+heights = np.linspace(0, 8000, 400)
+grid = energy_per_km(*np.meshgrid(heights, np.linspace(25, 90, 400), indexing="ij"))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(heights, np.min(grid, axis=1), color="C0")
+ax.plot(sol(altitude), sol(energy), "o", color="C3", markersize=8)
+label = "one solve,\nstarted at 1,000 m"
+ax.text(850, sol(energy), label, color="C3", weight="bold", va="center")
+ax.plot(optima[0](altitude), optima[0](energy), "o", color="C1", markersize=8)
+ax.text(
+    5000, optima[0](energy) - 4, "best of 20 starts", color="C1", weight="bold", ha="center"
+)
+ax.set_ylim(105, 167)
+ax.set_xlabel("Altitude [m]")
+ax.set_ylabel("Least energy per distance [Wh/km]")
+ax.set_title("Two layers of tailwind make two optima")
+plt.show()
+```
+
+Three things to know about its settings:
+
+- **`spread`** is the most important one. It says how far the initial guesses may move, as a multiple of each variable's `scale`. If you set no scale, that is the size of the initial guess. So the default of 0.5 varies our guess of 1,000 m from 500 to 1,500 m, and that is too little to find the upper layer. With `log_transform=True`, a variable is multiplied or divided by up to $e^\text{spread}$ instead.
+- **`n_starts`** is the number of solves, and so the cost: 20 by default. Those that fail are left out.
+- **`solve_kwargs`** go to each solve, as in `solve_kwargs={"max_iter": 1000}`. By default, a solve stops after 200 iterations.
+
+The elements of a vector variable move together, so the initial guess of a trajectory keeps its shape. If all starts lead to the same optimum, that is a good sign, but not a proof that there is no better one.
+
+## Good to know
+
+- A sweep changes the problem. Afterwards, each parameter keeps its last value, and after a warm-started sweep, the initial guesses have moved as well. Set them back with `opti.set_value()` and `opti.set_initial()`, or make the problem in a function and call it again.
+- `nan` or `None` means that the solver failed, and the reason can be the solver. At the edge of a sweep, there is often no solution. A gap in the middle is suspicious: try another initial guess there. `solve_sweep()` also stops each solve after 200 iterations. For a slow problem, pass `solve_kwargs={"max_iter": 1000}`.
+- Look at the variables, too. Without `log_transform=True` or a lower bound, some solves of such a sweep can end at a negative airspeed, where the equations also hold.
+- By default, `solve_sweep()` prints a line for each solve, which helps in long sweeps. `verbose=False` turns that off.
+
+## Related pages
+
+- [Sensitivities](sensitivities.qmd): the effect of small changes, without a further solve.
+- [Speed up a slow optimization](speed-up-a-solve.qmd): when the sweep takes too long.
+- [When a solve fails](when-a-solve-fails.qmd): how to find out why a point of a sweep has no solution.
+- [Aircraft sizing](../examples/aircraft-sizing.qmd): sweeps of a complete airplane design.

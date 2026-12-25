@@ -1,0 +1,192 @@
+---
+title: "How far does a Cessna 152 glide without its engine?"
+description: "Trajectory optimization in Python with a model of the aerodynamics: the longest glide of a Cessna 152 after an engine failure, and how to fly it."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-dynamics-stack-cessna}
+
+The engine of a Cessna 152 stops at 1000 m, at a cruise speed of 107 knots (55 m/s). The airplane can glide about nine times as far as it is high, and its speed gives it some extra height. So it gets about 10 km far. For the longest glide, the pilot first pulls up, then holds the angle of attack with the best ratio of lift to drag, and flares at the end. An optimizer finds this by itself, if you give it the shape of the airplane.
+
+## The airplane
+
+We need its geometry, for lift and drag. The dimensions are close to those of the real airplane, in meters:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+cambered, symmetric = asb.Airfoil("naca2412"), asb.Airfoil("naca0012")
+
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=1.63, airfoil=cambered),
+    asb.WingXSec(xyz_le=[0, 2.13, 0.04], chord=1.63, airfoil=cambered),
+    asb.WingXSec(xyz_le=[0.11, 5.08, 0.09], chord=1.13, airfoil=symmetric),
+])
+tail = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(
+        xyz_le=[4.04, 0, -0.61], chord=1.12, twist=-2, airfoil=symmetric
+    ),
+    asb.WingXSec(
+        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist=-2, airfoil=symmetric
+    ),
+])
+fin = asb.Wing(xsecs=[
+    asb.WingXSec(xyz_le=[4.04, 0, -0.30], chord=1.12, airfoil=symmetric),
+    asb.WingXSec(xyz_le=[4.24, 0, 0.91], chord=0.81, airfoil=symmetric),
+])
+```
+
+```{python}
+body_stations = [  # Position along the body, height, radius [m]
+    (-1.52, -1.22, 0), (-1.50, -1.22, 0.46), (-0.61, -1.17, 0.52),
+    (0, -0.91, 0.82), (1.63, -0.82, 0.70), (5.16, -0.67, 0.09),
+]
+fuselage = asb.Fuselage(xsecs=[
+    asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius, shape=3)
+    for x, z, radius in body_stations
+])
+airplane = asb.Airplane(wings=[wing, tail, fin], fuselages=[fuselage])
+```
+
+## The best glide ratio, and what the model leaves out
+
+Without wind, the best glide ratio (distance per height) is the best ratio of lift to drag. `asb.AeroBuildup` computes both for many angles of attack at once:
+
+```{python}
+alpha = np.linspace(0, 15, 151)  # degrees
+op_point = asb.OperatingPoint(velocity=31, alpha=alpha)  # 31 m/s = 60 knots
+aero = asb.AeroBuildup(airplane=airplane, op_point=op_point).run()
+
+missing_drag_area = 0.7  # m²: propeller, landing gear, struts, and more
+missing_drag = missing_drag_area * op_point.dynamic_pressure()  # N
+
+for name, drag in {
+    "smooth shape": aero["D"],
+    "with all drag": aero["D"] + missing_drag,
+}.items():
+    ratio = aero["L"] / drag
+    best_ratio, best_alpha = np.max(ratio), alpha[np.argmax(ratio)]
+    print(f"Best L/D, {name}: {best_ratio:.1f} at {best_alpha:.1f} degrees")
+```
+
+For the real airplane, [the FAA gives](https://www.faasafety.gov/gslac/ALC/course_content.aspx?cID=629&sID=1186&preview=true) a glide ratio of about 9. The smooth shape above glides twice as well, because it has no stopped propeller, no landing gear, no wing struts, and no cooling air, rivets, or gaps. These are not small: together, they need several times the drag that the smooth airplane has without lift. We add them as one number, the drag per dynamic pressure, and choose it so that the glide ratio is 9.
+
+A model of a clean shape gives the drag of a clean shape. Before you trust a range, compare the glide ratio with a flight test or a similar airplane.
+
+## The longest glide
+
+A glide takes minutes, and an airplane settles at a new angle of attack within seconds. So a point mass is enough: [`asb.DynamicsPointMass2DSpeedGamma`](dynamics-classes.qmd), with the states position, altitude, speed, and flight path angle. The control is the angle of attack. (`log_transform=True` keeps the final time above zero.)
+
+```{python}
+opti = asb.Opti()
+n = 50  # Points in time
+final_time = opti.variable(init_guess=300, log_transform=True)  # s
+time = np.cosspace(0, final_time, n)  # Denser at both ends
+
+dyn = asb.DynamicsPointMass2DSpeedGamma(
+    mass_props=asb.MassProperties(mass=635),  # kg: one pilot and full tanks
+    x_e=opti.variable(init_guess=np.linspace(0, 10e3, n)),  # m
+    z_e=opti.variable(init_guess=np.linspace(-1000, 0, n)),  # m, down
+    speed=opti.variable(init_guess=40, n_vars=n),  # m/s
+    gamma=opti.variable(init_guess=0, n_vars=n),  # rad
+    alpha=opti.variable(init_guess=5, n_vars=n, lower_bound=-5, upper_bound=15),
+)
+```
+
+`dyn.op_point` is the flight condition at all 50 points, made of the variables above. `AeroBuildup` takes it as it is, and the solver gets exact derivatives of all forces:
+
+```{python}
+aero = asb.AeroBuildup(airplane=airplane, op_point=dyn.op_point).run()
+drag_area = opti.parameter(missing_drag_area)  # m²
+missing_drag = drag_area * dyn.op_point.dynamic_pressure()  # N
+dyn.add_force(*aero["F_w"], axes="wind")  # Lift and drag of the smooth shape
+dyn.add_force(Fx=-missing_drag, axes="wind")
+dyn.add_gravity_force()
+dyn.constrain_derivatives(opti, time)
+
+opti.subject_to([dyn.x_e[0] == 0, dyn.altitude[0] == 1000])
+opti.subject_to([dyn.speed[0] == 55, dyn.gamma[0] == 0])  # Level flight
+opti.subject_to(dyn.altitude >= 0)
+opti.maximize(dyn.x_e[-1])
+
+sol = opti.solve(verbose=False)
+glide = sol(dyn)  # The same object, with numbers
+print(f"Distance: {glide.x_e[-1] / 1000:.1f} km")
+print(f"Time: {sol(final_time) / 60:.1f} min")
+```
+
+A solve takes from some seconds to a minute, because the aerodynamics is computed at every point in every iteration. For comparison, the airplane as drawn, without the additional drag:
+
+```{python}
+smooth = opti.solve(parameter_mapping={drag_area: 0}, verbose=False)(dyn)
+print(f"As drawn, it would glide {smooth.x_e[-1] / 1000:.1f} km")
+```
+
+```{python}
+#| label: fig-glide
+#| fig-cap: "The longest glide from 1000 m. The height is stretched: the real path goes down by only a few degrees."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(8, 3.6))
+ax.plot(glide.x_e / 1000, glide.altitude, color="C0")
+ax.plot(smooth.x_e / 1000, smooth.altitude, color="gray", linewidth=1.5)
+ax.text(5.6, 370, "with all drag", color="C0", weight="bold", ha="right")
+ax.text(13.5, 480, "smooth shape", color="gray", weight="bold")
+ax.annotate(
+    "pull up: speed becomes height", xy=(0.27, 1078), xytext=(2.2, 1150),
+    va="center", arrowprops=dict(arrowstyle="->", color="gray"),
+)
+ax.set_xlim(0, 24)
+ax.set_ylim(0, 1250)
+ax.set_xlabel("Distance [km]")
+ax.set_ylabel("Altitude [m]")
+ax.set_title("Landing gear, struts, and a stopped propeller cost half of the range")
+plt.show()
+```
+
+## How to fly it
+
+```{python}
+#| label: fig-glide-control
+#| fig-cap: "Speed and angle of attack along the glide with all drag."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+t = sol(time)  # s
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 4.6), sharex=True)
+top.plot(t, glide.speed, color="C0")
+top.set_ylabel("Speed [m/s]")
+top.set_title("Pull up, hold the best angle of attack, flare")
+bottom.plot(t, glide.alpha, color="C1")
+bottom.set_ylabel("Angle of attack [°]")
+bottom.set_xlabel("Time [s]")
+plt.tight_layout()
+plt.show()
+```
+
+1. **Pull up at once.** At 55 m/s, the airplane is far too fast for a good glide. It trades the speed for `{python} f"{np.max(glide.altitude) - 1000:.0f}"` m of height, rather than lose it to drag.
+2. **Hold the best angle of attack**, here `{python} f"{np.median(glide.alpha):.1f}"`°, where the ratio of lift to drag is highest. The speed is then about `{python} f"{np.median(glide.speed):.0f}"` m/s (`{python} f"{np.median(glide.speed) / 0.5144:.0f}"` knots). It falls slowly on the way down, because the air gets denser.
+3. **Flare at the end.** Near the ground, the pilot raises the nose up to the limit of 15°, and the last speed becomes distance. A real pilot keeps a reserve for obstacles and the landing. The optimizer does not, because we did not ask for one.
+
+A check by hand: speed and height together are worth a height of $h + V^2/2g$ = `{python} f"{1000 + 55**2 / 2 / 9.81:.0f}"` m. Times a glide ratio of `{python} f"{best_ratio:.1f}"`, this gives at most `{python} f"{(1000 + 55**2 / 2 / 9.81) * best_ratio / 1000:.1f}"` km. The optimized glide reaches `{python} f"{glide.x_e[-1] / ((1000 + 55**2 / 2 / 9.81) * best_ratio):.0%}"` of it. The rest is lost in the pull-up and the flare, and in the speed at touchdown.
+
+## Good to know
+
+- **The small waves after the pull-up are not physics.** There, the points are several seconds apart. More points remove the waves, lower the peak by a few meters, and hardly change the range. Keep the default method, since `"hermite_simpson"` does not work with `np.cosspace()`. See [Did you use enough points?](optimal-control.qmd#sec-optimal-control-convergence)
+- **Do not fly by this speed.** The published best glide speed of a Cessna 152 is 60 knots, and the model glides best at a lower one. Our airplane is lighter than its maximum of 757 kg, which explains a part of this. The rest shows that one number is only a rough model of the missing drag.
+- **Nobody asked whether the tail can hold this angle of attack.** A point mass has no pitching moment. `asb.Trim` finds the elevator deflection, and the [best glide of the trimmed airplane](trim-and-dynamic-modes.qmd).
+- **Turns:** `asb.DynamicsPointMass3DSpeedGammaTrack` adds a direction and a bank angle, for example to turn back to the runway after an engine failure at takeoff.
+
+## Related pages
+
+- [Dynamics classes](dynamics-classes.qmd): all classes with their states, axes, and units.
+- [Optimal control](optimal-control.qmd): how trajectory optimization works.
+- [AeroBuildup](aerobuildup.qmd): what the aerodynamics model contains, and how accurate it is.

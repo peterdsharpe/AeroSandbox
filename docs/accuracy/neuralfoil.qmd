@@ -1,0 +1,215 @@
+---
+title: "Accuracy of NeuralFoil: when can you trust it?"
+description: "How well NeuralFoil agrees with XFoil and with wind tunnels, what its analysis_confidence says and what it doesn't, and where it fails: stall, high Mach numbers, large flaps."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-airfoil-trust}
+
+[NeuralFoil](../guides/airfoil-polars.qmd) has learned from XFoil, so at best it is as good as XFoil. That is good for airfoils with one element, below the stall and below transonic speeds: there, the largest networks match XFoil about as well as XFoil matches a wind tunnel. Near the stall, both often predict too much lift, and the confidence that NeuralFoil reports often does not warn you.
+
+## Agreement with XFoil
+
+NeuralFoil has five networks, which you choose with `model_size`. This table compares them with XFoil on 358 airfoils that they had never seen, at angles of attack from -4° to 12° and Reynolds numbers from 200,000 to 5 million ([source](https://github.com/peterdsharpe/NeuralFoil#speed)):
+
+| `model_size` | Mean difference in drag | Mean difference in lift coefficient | Use it for |
+|---|---|---|----|
+| `"xsmall"` | 3.9% | 0.012 | very large optimizations, above a Reynolds number of 200,000 |
+| `"small"` | 2.3% | 0.008 | the same |
+| `"medium"` | 1.6% | 0.005 | the default: most analyses and optimizations |
+| `"large"` | 1.1% | 0.004 | optimizations that need more accuracy |
+| `"xlarge"` | 0.9% | 0.003 | final polars, and checking a result |
+
+At low Reynolds numbers, the small networks get worse. At 50,000, the typical error in the lift coefficient is 0.05 with `"xsmall"`, and 0.014 with `"medium"`. [AeroBuildup](../guides/aerobuildup.qmd), which uses NeuralFoil for whole airplanes, has `"xsmall"` as its default, so choose a larger network there if your Reynolds number is below about 200,000.
+
+Here is one airfoil, the NACA 4412, at a Reynolds number of 2 million:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil = asb.Airfoil("naca4412")
+alpha = np.linspace(-4, 18, 89)  # degrees
+aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=2e6)
+
+i = np.argmax(aero["CL"])
+print(f"Highest CL: {aero['CL'][i]:.2f} at {alpha[i]:.1f} degrees")
+print(f"Confidence: {aero['analysis_confidence'][i]:.2f}")
+```
+
+```{python}
+#| label: fig-xfoil
+#| fig-cap: "The NACA 4412 at a Reynolds number of 2 million. Wind tunnel: the low-turbulence pressure tunnel at Langley (NACA TN 1945)."
+#| code-fold: true
+#| code-summary: "Show the results of XFoil, and the plotting code"
+import matplotlib.pyplot as plt
+
+xfoil_alpha = np.arange(-4, 19, 2)  # XFoil's results, run with asb.XFoil
+xfoil_CL = np.array(
+    [0.035, 0.260, 0.485, 0.698, 0.929, 1.134, 1.311, 1.472, 1.600, 1.697, 1.751, 1.749]
+)
+xfoil_CD = np.array(
+    [
+        0.0068,
+        0.0064,
+        0.0063,
+        0.0054,
+        0.0062,
+        0.0081,
+        0.0117,
+        0.0150,
+        0.0193,
+        0.0265,
+        0.0394,
+        0.0617,
+    ]
+)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(8, 4.3), sharey=True)
+left.plot(alpha, aero["CL"], color="C0")
+left.plot(xfoil_alpha, xfoil_CL, "o", color="C3", markersize=4)
+left.text(3, 1.25, "NeuralFoil", color="C0", weight="bold", ha="right")
+left.text(13.3, 1.78, "XFoil", color="C3", weight="bold", ha="right")
+left.set_xlabel("Angle of attack [degrees]")
+left.set_ylabel("Lift coefficient [-]")
+left.set_title("The same as XFoil, up to the stall")
+right.plot(aero["CD"], aero["CL"], color="C0")
+right.plot(xfoil_CD, xfoil_CL, "o", color="C3", markersize=4)
+right.set_xlim(0, 0.065)
+right.set_xlabel("Drag coefficient [-]")
+right.set_title("But the wind tunnel gave less lift")
+for ax in (left, right):
+    ax.axhline(1.49, color="0.5", linestyle="--", linewidth=1)
+right.text(
+    0.064, 1.46, "highest lift in the wind tunnel", color="0.4", ha="right", va="top"
+)
+plt.tight_layout()
+plt.show()
+```
+
+Up to about 14°, the two agree. Beyond, NeuralFoil gives less lift, because AeroSandbox begins to blend in [a model of separated flow](../guides/high-lift-and-post-stall.qmd#sec-airfoil-post-stall). But both give more lift than the airfoil had in the wind tunnel.
+
+## What the confidence says, and what it doesn't
+
+Each result has an `"analysis_confidence"` between 0 and 1. It is the network's estimate of whether XFoil would agree:
+
+- **Above 0.9:** NeuralFoil and XFoil very likely agree.
+- **From 0.8 to 0.9:** be careful.
+- **Below 0.8:** the airfoil or the flow is probably beyond what any fast method can compute.
+
+In an optimization, [a limit on the confidence](../guides/airfoil-design-variables.qmd) keeps the airfoil in the range where the network is reliable. But the confidence cannot see everything:
+
+- **It does not say that XFoil is right.** Where XFoil is wrong, NeuralFoil can be wrong with high confidence.
+- **It does not rule out stall.** A stalled airfoil can have a confidence of 0.98.
+- **It is only about the network.** AeroSandbox adds the effects of the Mach number and, from about 15°, of separated flow. The confidence at Mach 1.2 is the same as at Mach 0.
+
+The next figure shows the first point. It compares the maximum lift of 20 NACA airfoils with wind tunnel measurements:
+
+```{python}
+#| label: fig-stall
+#| fig-cap: "Highest lift coefficient of 20 NACA airfoils at a Reynolds number of 9 million. Measurements: NACA Report 824, from the USAF Datcom."
+#| code-fold: true
+#| code-summary: "Show the measurements, and the plotting code"
+import matplotlib.pyplot as plt
+
+measured = {
+    "0006": 0.92,
+    "0009": 1.32,
+    "1412": 1.58,
+    "2412": 1.68,
+    "2418": 1.47,
+    "4412": 1.67,
+    "4415": 1.64,
+    "4418": 1.53,
+    "4421": 1.47,
+    "4424": 1.38,
+    "23012": 1.79,
+    "23018": 1.60,
+    "63209": 1.40,
+    "633418": 1.57,
+    "64206": 1.03,
+    "642415": 1.65,
+    "65210": 1.40,
+    "652415": 1.61,
+    "654421": 1.56,
+    "662215": 1.50,
+}
+angles = np.linspace(5, 20, 61)
+computed, confidence = {}, {}
+for name in measured:
+    result = asb.Airfoil(f"naca{name}").get_aero_from_neuralfoil(alpha=angles, Re=9e6)
+    peak = np.argmax(result["CL"])
+    computed[name] = result["CL"][peak]
+    confidence[name] = result["analysis_confidence"][peak]
+
+fig, ax = plt.subplots(figsize=(6, 5))
+ax.plot([0.8, 2], [0.8, 2], color="0.6", linewidth=1)
+ax.text(
+    1.12,
+    1.09,
+    "NeuralFoil is right",
+    color="0.4",
+    rotation=45,
+    rotation_mode="anchor",
+    va="top",
+)
+for name in measured:
+    sure = confidence[name] > 0.9
+    ax.plot(
+        measured[name],
+        computed[name],
+        "o",
+        color="C0",
+        fillstyle="full" if sure else "none",
+    )
+ax.text(1.32, 1.88, "confidence above 0.9", color="C0", weight="bold")
+ax.text(1.06, 1.56, "below 0.9", color="C0")
+ax.set_xlim(0.85, 1.95)
+ax.set_ylim(0.85, 1.95)
+ax.set_aspect("equal")
+ax.set_xlabel("Highest lift coefficient, measured [-]")
+ax.set_ylabel("Highest lift coefficient, NeuralFoil [-]")
+ax.set_title("Too much lift, with high confidence")
+plt.show()
+```
+
+```{python}
+#| echo: false
+n_sure = sum(c > 0.9 for c in confidence.values())
+errors = {n: computed[n] / measured[n] - 1 for n in measured}
+worst_sure = max(errors[n] for n in measured if confidence[n] > 0.9)
+```
+
+The two largest errors, of thin airfoils, come with a confidence below 0.9. But for `{python} f"{n_sure}"` of the 20 airfoils, it is above 0.9, and yet the lift can be `{python} f"{worst_sure:.0%}"` too high. So for the stall speed of an airplane with a NACA airfoil, use [the method `"datcom"`](../guides/high-lift-and-post-stall.qmd#sec-airfoil-high-lift), whose error is 4.5% (RMS). For modern airfoils, NeuralFoil is the better choice.
+
+## Where it fails
+
+| Situation | What to expect | What to do |
+|--|---|---|
+| Stall at high Reynolds numbers | mostly too much lift for older NACA airfoils: an error of 20% (RMS) for 55 of them | [Datcom's charts](../guides/high-lift-and-post-stall.qmd#sec-airfoil-high-lift) |
+| Reynolds numbers near 10,000 | NeuralFoil agrees with XFoil, but XFoil itself is doubtful | use the results as a trend |
+| Transonic flow | good drag rise at moderate lift. Above a lift coefficient of 0.5, it can come too late. | [see the comparison](../guides/transonic-airfoils.qmd#accuracy), and check with MSES |
+| Plain flaps | good up to about 30° at most, for some airfoils less | watch the confidence |
+| Slats, slotted flaps, and other airfoils with several elements | not possible with NeuralFoil | [increments from the Datcom](../guides/high-lift-and-post-stall.qmd), or `asb.AirfoilInviscid` |
+| Close to the ground | not possible with NeuralFoil | `asb.AirfoilInviscid` |
+| Ice on the airfoil, strongly unsteady flow | nothing like this was in the training data | experiments, or a program for unsteady flow |
+
+`asb.AirfoilInviscid` is a panel method for incompressible flow. `asb.AirfoilInviscid([main, flap], op_point).Cl` is the lift of two airfoils that influence each other, and `ground_effect=True` adds the ground. It has no boundary layer, so it gives neither drag nor stall.
+
+## Check an optimized airfoil
+
+An optimizer tends to find the shapes for which a model gives too little drag. So before you build an optimized airfoil, check it with another program. [XFoil](../guides/xfoil-and-mses.qmd#sec-external-xfoil) shows whether the optimizer exploited the network. It cannot show the errors that NeuralFoil has learned from it, such as those near the stall. For these, you need a RANS code or a wind tunnel. [MSES](../guides/xfoil-and-mses.qmd#sec-external-mses) is the check for transonic flow, but it computes the boundary layer much like XFoil.
+
+The largest networks are not safer in this respect: in tests of NeuralFoil with XFoil as the judge, optimizers exploited them more often than the medium ones.
+
+## Related pages
+
+- [Run XFoil from Python](../guides/xfoil-and-mses.qmd#sec-external-xfoil): repeat this comparison with your own airfoil.
+- [Which aerodynamic method should I use?](which-aerodynamic-method.qmd): the same question for whole airplanes.
+- [Accuracy of airplane aerodynamics](wind-tunnel-comparison.qmd): wings and airplanes in a wind tunnel.

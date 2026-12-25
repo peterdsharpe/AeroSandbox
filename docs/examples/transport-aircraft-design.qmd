@@ -1,0 +1,688 @@
+---
+title: "Design study: a long-range airliner, with jet fuel or hydrogen"
+description: "Conceptual design of a 777-class airliner in Python: geometry, aerodynamics, engines, weights, and mission in one optimization, and a comparison of jet fuel with liquid hydrogen."
+execute:
+  warning: false
+---
+
+[]{#sec-transport-aircraft-design}
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+
+ahead = _common.solve_ahead("transport-aircraft-design.qmd")  # For the opening
+first = ahead["sol"]
+```
+
+This airliner carries 400 passengers over 7,500 nautical miles (nmi) at Mach 0.82, about like a Boeing 777-300ER. An optimizer chose its wing, its fuel, and the size of its engines. It takes off with `{python} f"{first(ahead['takeoff_mass']) / 1e3:.0f}"` t, much less than the real airplane, and this page finds out why. Then you change five numbers, and the same model designs an airplane for liquid hydrogen.
+
+```{python}
+#| echo: false
+#| label: fig-transport-three-view
+#| fig-cap: "The airplane for jet fuel. The optimizer chose the span, the chords, and the length of the fuselage tanks."
+import matplotlib.pyplot as plt
+
+first(ahead["airplane"]).draw_three_view(show=False)
+plt.show()
+```
+
+## The problem {#sec-transport-problem}
+
+The model is one optimization problem. The takeoff mass is an unknown, and a constraint demands that the parts of the airplane do not weigh more than that:
+
+| Role | Quantity |
+|:----|:------------------------|
+| **Minimize** | the takeoff mass |
+| **Choose** | takeoff mass, span, chord of the wing, length of the fuel tanks, angle of attack, lift-to-drag ratio |
+| **Such that** | the parts add up to the takeoff mass; lift equals weight; the fuel suffices for the range; the approach is no faster than 145 knots; the span fits an airport gate (65 m) |
+| **Fixed** | cabin, wing sweep, tails, number of engines, speed, and altitude, as on a 777 |
+
+It is a short version of a [larger study](https://github.com/peterdsharpe/AeroSandbox/tree/main/studies/SimulateAeroBuildupTrajectory) of a hydrogen airplane, in the repository of AeroSandbox.
+
+## Inputs and unknowns {#sec-transport-formulation}
+
+What you want to change later is a parameter, `opti.parameter()`. Then you can solve again without building the model again. That holds for the range, the properties of the fuel, and two assumptions that will matter.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.tools import units as u
+
+opti = asb.Opti()
+
+mission_range = opti.parameter(7500 * u.naut_mile)
+empty_mass_factor = opti.parameter(1)  # multiplies the empty mass
+reserve_fraction = opti.parameter(0.05)  # share of the fuel left at landing
+
+n_passengers = 400
+n_engines = 2
+g = 9.81  # m/s²
+atmosphere = asb.Atmosphere(altitude=35000 * u.foot)
+cruise_speed = 0.82 * atmosphere.speed_of_sound()  # m/s
+```
+
+```{python}
+# Hydrogen: Brewer, "Hydrogen Aircraft Technology", p. 203
+fuels = {
+    "Jet A": dict(
+        density=820,  # kg/m³
+        energy=43.02e6,  # J/kg, lower heating value
+        fuel_share=0.993,  # fuel / (fuel + tank), by mass
+        tank_wall=0.005,  # m
+        system_factor=1,  # mass of pumps and lines, relative to Jet A
+    ),
+    "Liquid hydrogen": dict(
+        density=70,
+        energy=119.93e6,
+        fuel_share=1 / 1.356,  # an insulated tank
+        tank_wall=0.0612,  # with insulation
+        system_factor=2.2,
+    ),
+}
+fuel = {name: opti.parameter(value) for name, value in fuels["Jet A"].items()}
+```
+
+The unknowns that are always positive are log-transformed, so that no formula ever gets a negative area or mass ([Keep a model inside its domain](../guides/invalid-numbers.qmd)).
+
+```{python}
+takeoff_mass = opti.variable(init_guess=300e3, log_transform=True)  # kg
+span = opti.variable(init_guess=60, log_transform=True, upper_bound=65)  # m
+kink_chord = opti.variable(init_guess=9, log_transform=True, upper_bound=20)  # m
+tank_length = opti.variable(  # m, inside, of each of the two tanks
+    init_guess=3, log_transform=True, upper_bound=20
+)
+alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=10)  # deg
+lift_to_drag = opti.variable(init_guess=18, log_transform=True)
+```
+
+## Geometry {#sec-transport-geometry}
+
+Both fuels fly in two tanks in the fuselage, one in front of the cabin and one behind it. This is the usual arrangement for hydrogen. A real kerosene airplane has its fuel in the wing, but with equal tanks, the comparison is fair. The fuselage gets longer with the tanks.
+
+```{python}
+radius = 3.10  # m, of the cabin
+cabin_length = 37.6  # m
+nose_length, tail_length = 1.67 * 2 * radius, 2.62 * 2 * radius  # m
+
+outer_tank_length = tank_length + 2 * fuel["tank_wall"]
+x_cabin = nose_length + outer_tank_length
+x_tail = x_cabin + cabin_length + outer_tank_length  # start of the tail cone
+fuselage_length = x_tail + tail_length
+
+t = np.sinspace(0, 1, 8)  # from 0 to 1 along the nose, and along the tail cone
+nose = [
+    ([t_i * nose_length, 0, -0.3 * (1 - t_i) ** 2 * radius],  # it droops a little
+     radius * (1 - (1 - t_i) ** 2) ** 0.5)
+    for t_i in t
+]
+tail = [
+    ([x_tail + t_i * tail_length, 0, t_i**1.5 * radius], radius * (1 - t_i**1.5))
+    for t_i in t
+]
+fuselage = asb.Fuselage(
+    name="Fuselage",
+    xsecs=[asb.FuselageXSec(xyz_c=center, radius=r) for center, r in nose + tail],
+    analysis_specific_options={asb.AeroBuildup: dict(nose_fineness_ratio=1.67)},
+)
+```
+
+The wing has a kink at a quarter of the half span, and a straight trailing edge inboard of it. So the root chord follows from the chord at the kink.
+
+```{python}
+slope = np.tand(34)  # leading-edge sweep of 34 deg
+airfoil = asb.Airfoil("b737d")  # a transonic airfoil of the Boeing 737
+kink_y = 0.25 * span / 2  # m
+root_chord = kink_chord + kink_y * slope  # m
+
+
+def wing_section(y, chord):
+    return asb.WingXSec(
+        xyz_le=[y * slope, y, y * np.tand(6)], chord=chord, airfoil=airfoil
+    )
+
+
+wing = asb.Wing(
+    name="Main Wing",
+    symmetric=True,
+    xsecs=[
+        wing_section(0, root_chord),
+        wing_section(kink_y, kink_chord),
+        wing_section(span / 2, 0.14 * root_chord),
+    ],
+).translate([x_cabin + cabin_length / 2 - root_chord / 2, 0, -radius / 2])
+```
+
+The tails have a fixed size and move with the end of the fuselage.
+
+```{python}
+def tail_section(xyz_le, chord, thickness):
+    return asb.WingXSec(xyz_le, chord, airfoil=asb.Airfoil(f"naca00{thickness}"))
+
+
+stabilizer = asb.Wing(
+    name="Horizontal Stabilizer",
+    symmetric=True,
+    xsecs=[
+        tail_section([0, 0, 0], 7.0, "12"),
+        tail_section([10.8 * np.tand(35), 10.8, 0], 2.45, "12"),
+    ],
+).translate([fuselage_length - 10.5, 0, radius / 2])
+fin = asb.Wing(
+    name="Vertical Stabilizer",
+    xsecs=[
+        tail_section([0, 0, 0], 7.6, "08"),
+        tail_section([10 * np.tand(35), 0, 10], 3.4, "08"),
+    ],
+).translate([fuselage_length - 11.4, 0, radius])
+
+airplane = asb.Airplane(wings=[wing, stabilizer, fin], fuselages=[fuselage])
+```
+
+## Aerodynamics {#sec-transport-aero}
+
+[AeroBuildup](../guides/aerobuildup.qmd) computes lift and drag of the whole airplane, with friction, induced drag, wave drag, and interference. We add 5% of drag for antennas, gaps, and seams, as is usual at this stage.
+
+```{python}
+#| output: false
+aero = asb.AeroBuildup(
+    airplane, asb.OperatingPoint(atmosphere, velocity=cruise_speed, alpha=alpha)
+).run()
+CL = aero["CL"]
+CD = 1.05 * aero["CD"]
+opti.subject_to(lift_to_drag * CD <= CL)
+```
+
+The lift-to-drag ratio is a variable of its own, limited by the result of the analysis. More is always better for this airplane, so the solver ends exactly at the limit. But on the way there, lift can be negative for a moment, and the variable stays positive. The formulas for the engines and the fuel need that.
+
+## Engines {#sec-transport-propulsion}
+
+The engines are scaled copies of the GE90 of the 777. Their size follows from a rule for safety: with one engine out, a twin must still climb with a gradient of 2.4% (14 CFR § 25.121). In that state, with the landing gear up, the flaps out, and a dead engine, we assume half of the lift-to-drag ratio of the cruise.
+
+```{python}
+thrust = takeoff_mass * g * (1 / (0.5 * lift_to_drag) + 0.024) / (n_engines - 1)  # N
+
+scale = thrust / (97300 * u.lbf)  # relative to the GE90
+engine_mass = 17400 * u.lbm * scale**1.1  # kg
+engine_diameter = 134 * u.inch * scale**0.5  # m
+
+# The GE90 burns 0.52 lb of jet fuel per hour and lbf of thrust. A turbofan for
+# hydrogen makes about the same use of each joule.
+specific_impulse = 3600 / 0.52 * fuel["energy"] / 43.02e6  # s
+```
+
+## Weights {#sec-transport-weights}
+
+The library has the statistical formulas of Raymer for the parts of transport airplanes. They take the `Wing` and the `Fuselage` directly, and SI units. Seats, galleys, and the rest of the cabin are fractions of the payload, as in the MIT program TASOPT.
+
+```{python}
+from aerosandbox.library.weights import raymer_cargo_transport_weights as raymer
+
+masses = {}  # kg
+sizing = dict(design_mass_TOGW=takeoff_mass, ultimate_load_factor=1.5 * 2.5)
+
+masses["passengers"] = 215 * u.lbm * n_passengers  # with bags
+masses["cabin"] = 0.485 * masses["passengers"]
+cabin_air = asb.Atmosphere(altitude=8000 * u.foot).density()  # kg/m³
+masses["cabin air"] = (
+    (cabin_air - atmosphere.density()) * np.pi * radius**2 * cabin_length
+)
+
+wing_x = wing.aerodynamic_center()[0]
+stabilizer_arm = stabilizer.aerodynamic_center()[0] - wing_x  # m
+fin_arm = fin.aerodynamic_center()[0] - wing_x  # m
+masses["wing"] = raymer.mass_wing(wing, **sizing)
+masses["stabilizer"] = raymer.mass_hstab(
+    stabilizer, **sizing, wing_to_hstab_distance=stabilizer_arm,
+    fuselage_width_at_hstab_intersection=radius,
+)
+masses["fin"] = raymer.mass_vstab(fin, **sizing, wing_to_vstab_distance=fin_arm)
+masses["fuselage"] = raymer.mass_fuselage(
+    fuselage, **sizing, L_over_D=lift_to_drag, main_wing=wing, n_cargo_doors=2
+)
+```
+
+```{python}
+masses["engines"] = n_engines * engine_mass
+masses["nacelles"] = raymer.mass_nacelles(
+    nacelle_length=2.1 * engine_diameter,
+    nacelle_width=1.15 * engine_diameter,
+    nacelle_height=1.15 * engine_diameter,
+    ultimate_load_factor=sizing["ultimate_load_factor"],
+    mass_per_engine=engine_mass,
+    n_engines=n_engines,
+    is_pylon_mounted=True,
+    engines_have_thrust_reversers=True,
+)
+masses["engine systems"] = raymer.mass_engine_controls(
+    n_engines, cockpit_to_engine_length=fuselage_length / 2
+) + raymer.mass_starter(n_engines, mass_per_engine=engine_mass)
+
+# The landing gear must keep the engines and the tail off the ground
+gear_length = np.softmax(
+    1.1 * engine_diameter, fuselage_length / 2 * np.tand(3.5), hardness=10
+)  # m
+masses["main gear"] = raymer.mass_main_landing_gear(
+    gear_length, landing_speed=145 * u.knot, design_mass_TOGW=takeoff_mass,
+    n_wheels=12, n_shock_struts=2, gear_load_factor=3,
+)
+masses["nose gear"] = raymer.mass_nose_landing_gear(
+    0.9 / 1.1 * gear_length, takeoff_mass, n_wheels=2, gear_load_factor=3
+)
+```
+
+```{python}
+masses["flight controls"] = raymer.mass_flight_controls(
+    airplane, aircraft_Iyy=takeoff_mass * (0.3 * stabilizer_arm) ** 2
+)
+masses["instruments"] = raymer.mass_instruments(
+    fuselage, main_wing=wing, n_engines=n_engines, n_crew=2
+)
+masses["hydraulics"] = raymer.mass_hydraulics(airplane, fuselage, main_wing=wing)
+masses["electrical"] = raymer.mass_electrical(
+    system_electrical_power_rating=50e3,  # W
+    electrical_routing_distance=cabin_length,
+    n_engines=n_engines,
+)
+masses["avionics"] = raymer.mass_avionics(mass_uninstalled_avionics=1100 * u.lbm)
+masses["anti-ice"] = raymer.mass_anti_ice(takeoff_mass)
+masses["handling gear"] = raymer.mass_handling_gear(takeoff_mass)
+```
+
+The tanks are full at takeoff, so their length sets the mass of the fuel:
+
+```{python}
+tank_volume = 2 * np.pi * (radius - fuel["tank_wall"]) ** 2 * tank_length  # m³
+fuel_mass = fuel["density"] * tank_volume
+masses["tanks"] = fuel_mass * (1 / fuel["fuel_share"] - 1)
+masses["fuel system"] = fuel["system_factor"] * raymer.mass_fuel_system(
+    tank_volume, n_tanks=2, fraction_in_integral_tanks=1
+)
+
+payload = masses["passengers"]
+empty_mass = empty_mass_factor * (sum(masses.values()) - payload)
+```
+
+## Constraints and solution {#sec-transport-closure}
+
+Each constraint compares numbers near 1, which helps the solver ([Scaling](../guides/scaling.qmd)).
+
+```{python}
+#| output: false
+burned = (1 - reserve_fraction) * fuel_mass
+mass_ratio = np.exp(  # at the end of the cruise, relative to its start
+    -mission_range / (cruise_speed * specific_impulse * lift_to_drag)
+)
+stall_speed = 145 * u.knot / 1.23  # m/s, FAR 25
+landing_lift = 0.5 * 1.225 * stall_speed**2 * wing.area() * 2.6  # N, with flaps
+
+opti.subject_to([
+    (empty_mass + payload + fuel_mass) / takeoff_mass <= 1,
+    aero["L"] / (takeoff_mass * g) == 1 - 0.5 * fuel_mass / takeoff_mass,
+    1 - burned / takeoff_mass <= mass_ratio,
+    landing_lift / (takeoff_mass * g) >= 1 - burned / takeoff_mass,
+])
+opti.minimize(takeoff_mass / 100e3)
+sol = opti.solve(verbose=False)
+```
+
+- **Lift equals weight** in the middle of the cruise. This one must be an equality. With `>=`, the airplane would fly with more lift than it needs, because its lift-to-drag ratio improves with the lift. Such a cruise does not exist.
+- **The range** follows from the Breguet equation. Its usual form has the logarithm of a mass ratio, which fails if the solver tries more fuel than the airplane weighs. The same equation with `exp()` never fails.
+
+The solver needs about ten iterations. Each of them computes the aerodynamics and the masses of all `{python} len(masses)` parts.
+
+## The airplane for jet fuel {#sec-transport-results}
+
+The Boeing 777-300ER has nearly the same mission: 396 passengers over 7,370 nmi.
+
+```{python}
+#| echo: false
+#| output: asis
+real = dict(takeoff=351.5, empty=167.8, fuel=145.5, area=436.8)  # t and m², published
+ours = {
+    "takeoff": sol(takeoff_mass) / 1e3,
+    "empty": sol(empty_mass) / 1e3,
+    "fuel": sol(fuel_mass) / 1e3,
+}
+print("| Quantity | This model | 777-300ER |\n|:---|---:|---:|")
+for name, value, published in [
+    ("Takeoff mass [t]", f"{ours['takeoff']:.0f}", "351.5"),
+    ("Empty mass [t]", f"{ours['empty']:.0f}", "167.8"),
+    ("Fuel [t]", f"{ours['fuel']:.0f}", "145.5 (full tanks)"),
+    ("Empty mass / takeoff mass", f"{ours['empty'] / ours['takeoff']:.2f}", "0.48"),
+    ("Fuel / takeoff mass", f"{ours['fuel'] / ours['takeoff']:.2f}", "0.41 (full tanks)"),
+    ("Span [m]", f"{sol(span):.1f}", "64.8"),
+    ("Wing area [m²]", f"{sol(wing.area()):.0f}", "436.8"),
+    ("Aspect ratio", f"{sol(wing.aspect_ratio()):.1f}", "9.6"),
+    ("Length [m]", f"{sol(fuselage_length):.1f}", "73.9"),
+    ("Thrust per engine [klbf]", f"{sol(thrust) / u.lbf / 1e3:.0f}", "115.3"),
+    ("Lift-to-drag ratio in cruise", f"{sol(lift_to_drag):.1f}", "about 19 (estimate)"),
+]:
+    print(f"| {name} | {value} | {published} |")
+```
+
+The span ends at the limit of the airport gates, as on the real airplane. (The later 777-9 has a larger span and folds its wing tips at the gate.) The aspect ratio is higher because the wing is smaller, and that follows from the mass. The share of the empty mass agrees partly by luck, since empty mass and fuel are both too low. So look at the mass itself: the airplane is `{python} f"{1 - ours['takeoff'] / real['takeoff']:.0%}"` too light. Before you look for the reason, ask which assumptions can matter at all. The [sensitivities](../guides/sensitivities.qmd) say so without another solve:
+
+```{python}
+for name, parameter in {
+    "Empty mass": empty_mass_factor,
+    "Range": mission_range,
+    "Energy of the fuel": fuel["energy"],
+    "Reserves": reserve_fraction,
+}.items():
+    percent = sol.sensitivity(parameter, normalized=True)
+    print(f"1% more of {name:19} {percent:+.2f}% takeoff mass")
+```
+
+The empty mass matters most, and by more than 1:1, because each kilogram needs wing, engine, and fuel to carry it. (The reserves look harmless only because 1% of a 5% reserve is so little.) And there is a reason to doubt the empty mass: for four real airliners, Raymer's formulas add up to only 78% to 93% of the published empty mass. The documentation of `raymer_cargo_transport_weights` therefore suggests a factor of 1.25 as a first guess. A reserve of 5% is small, too. So correct both:
+
+```{python}
+corrections = {
+    "First model": (1, 0.05),
+    "Empty mass x 1.25": (1.25, 0.05),
+    "And 10% reserves": (1.25, 0.10),
+}
+for name, (factor, reserve) in corrections.items():
+    corrected = opti.solve(
+        parameter_mapping={empty_mass_factor: factor, reserve_fraction: reserve},
+        verbose=False,
+    )
+    takeoff, empty = corrected(takeoff_mass) / 1e3, corrected(empty_mass) / 1e3
+    print(f"{name:18} takeoff {takeoff:.0f} t, empty {empty:.0f} t")
+
+opti.set_value(empty_mass_factor, 1)  # back to the first model
+opti.set_value(reserve_fraction, 0.05)
+```
+
+This closes `{python} f"{(takeoff - ours['takeoff']) / (real['takeoff'] - ours['takeoff']):.0%}"` of the gap. The factor is a rough guess, since our cabin and engines do not come from Raymer. The largest suspect that remains is the drag, which is that of a clean airplane plus 5%. With as much extra drag as it takes for a lift-to-drag ratio of 19, the corrected airplane is about as heavy as the 777.
+
+Such a model is good for trends. Its absolute masses are only as good as its calibration, so calibrate it with a similar airplane before you believe a mass or a small difference. This page goes on with the first model.
+
+Two of the other numbers are outside of the usual range:
+
+```{python}
+#| echo: false
+#| output: asis
+tail_volume = stabilizer.area() * stabilizer_arm / (wing.area() * wing.mean_aerodynamic_chord())
+fin_volume = fin.area() * fin_arm / (wing.area() * span)
+print("| Check | This model | Usual for long range |\n|:---|---:|---:|")
+print(f"| Lift coefficient in cruise | {sol(CL):.2f} | 0.4 to 0.55 |")
+print(f"| Angle of attack in cruise [deg] | {sol(alpha):.1f} | 1 to 3 |")
+print(f"| Wing loading [kg/m²] | {sol(takeoff_mass / wing.area()):.0f} | 600 to 800 |")
+print(f"| Tail volume coefficient, stabilizer | {sol(tail_volume):.2f} | 0.8 to 1.1 |")
+print(f"| Tail volume coefficient, fin | {sol(fin_volume):.3f} | 0.05 to 0.09 |")
+```
+
+The angle of attack is large because our wing sits flat on the fuselage. A real one is mounted a few degrees nose-up, to keep the cabin floor level. The stabilizer is large because it has the size for a 777, whose wing is larger.
+
+## Fly the mission {#sec-transport-mission}
+
+The optimizer used one equation for the whole flight, with a constant lift-to-drag ratio. `asb.Mission` flies the finished airplane through climb, cruise, and descent. It needs functions for the drag, the fuel flow, and the thrust available. For the drag, we fit a polar to a few results of AeroBuildup. (Running AeroBuildup and trimming the airplane at every point of the flight changes the range by less than 1%.) `turbofan_performance()` estimates the engines at any speed, altitude, and throttle, from the takeoff thrust and the bypass ratio.
+
+```{python}
+from aerosandbox.library.propulsion_turbofan import turbofan_performance
+
+designed = sol(airplane)
+cruise = asb.OperatingPoint(
+    atmosphere, velocity=cruise_speed, alpha=np.linspace(-1, 7, 17)
+)
+points = asb.AeroBuildup(designed, cruise).run()
+polar = np.polyfit(points["CL"], 1.05 * points["CD"], 4)
+
+
+def drag(op_point, lift):
+    force = op_point.dynamic_pressure() * designed.wings[0].area()  # N
+    return force * np.polyval(polar, lift / force)
+
+
+def engines(op_point, throttle=1):
+    one = turbofan_performance(
+        op_point, thrust_static=sol(thrust), bypass_ratio=8.4, throttle=throttle
+    )
+    return n_engines * one["thrust_available"], n_engines * one["fuel_flow"]
+
+
+def thrust_available(op_point):
+    return engines(op_point)[0]
+
+
+def fuel_flow(op_point, thrust):
+    return engines(op_point, thrust / thrust_available(op_point))[1]
+```
+
+The reserves are a mission of their own: a diversion over 200 nmi, and then 30 minutes of circling. A climb without a climb rate uses all the thrust, and a descent without a descent rate is a glide.
+
+```{python}
+jet = dict(drag=drag, fuel_flow=fuel_flow, thrust_available=thrust_available)
+
+trip = asb.Mission(**jet)
+trip.climb(altitude=9000, equivalent_airspeed=(110, 150))  # speeds up on the way
+trip.climb(altitude=35000 * u.foot, mach=0.82)
+trip.cruise(mach=0.82)  # no distance: as far as the fuel or the trip allows
+trip.descend(altitude=0, equivalent_airspeed=(150, 100))
+
+reserves = asb.Mission(**jet)
+reserves.climb(altitude=6000, equivalent_airspeed=130)
+reserves.cruise(distance=200 * u.naut_mile, equivalent_airspeed=130)
+reserves.descend(altitude=450, equivalent_airspeed=120)
+reserves.loiter(time=30 * u.minute, equivalent_airspeed=110)
+```
+
+If you give the mass at the end, a mission is flown backward. So you find the fuel for a trip without guessing the takeoff mass. If you give both masses, you get the distance.
+
+```{python}
+without_fuel = sol(empty_mass) + payload
+landing_mass = reserves.run(mass_final=without_fuel)["mass_initial"]
+
+short = trip.run(mass_final=landing_mass, distance=3000 * u.naut_mile)
+full = trip.run(mass_initial=sol(takeoff_mass), mass_final=landing_mass)
+
+print(f"3,000 nmi:  {short['time'] / 3600:.1f} h, {short['fuel'] / 1e3:.1f} t of fuel")
+full_range = full["distance"] / u.naut_mile
+print(f"Full tanks: {full_range:,.0f} nmi, {full['time'] / 3600:.1f} h")
+```
+
+```{python}
+#| include: false
+start = asb.OperatingPoint(atmosphere, velocity=cruise_speed)
+start_drag = sol(takeoff_mass) * g / sol(lift_to_drag)  # N
+start_rate = fuel_flow(start, start_drag) / start_drag * g * 3600  # lb/(lbf h)
+start_throttle = start_drag / thrust_available(start)
+reserve_share = (landing_mass - sol(empty_mass) - payload) / sol(fuel_mass)
+```
+
+The airplane designed for 7,500 nmi falls `{python} f"{1 - full_range / 7500:.0%}"` short. Four causes of similar size add up:
+
+- **The engines** burn `{python} f"{start_rate:.2f}"` lb per hour and lbf at the start of the cruise, and slightly more later, instead of the 0.52 that we assumed.
+- **The reserves** take `{python} f"{reserve_share:.0%}"` of the fuel instead of 5%.
+- **The lift coefficient falls** as the airplane gets lighter at a fixed altitude, and the lift-to-drag ratio falls with it.
+- **The climb** takes extra fuel.
+
+The mission also shows that the engines are small: at the start of the cruise with full tanks, they run at `{python} f"{start_throttle:.0%}"` of the thrust that they have at that altitude.
+
+Airlines compare airplanes by a payload-range diagram. `payload_range()` computes it from the masses and the largest payload that the structure can carry. For that, we assume 55 t, the passengers plus cargo.
+
+```{python}
+payload_range = trip.payload_range(
+    mass_empty=sol(empty_mass),
+    payload_max=55e3,  # kg
+    fuel_max=sol(fuel_mass),
+    mass_takeoff_max=sol(takeoff_mass),
+    reserves=reserves,
+)
+```
+
+```{python}
+#| label: fig-transport-payload-range
+#| fig-cap: "Payload and range of the jet fuel airplane, with reserves. Between the two corners, fuel replaces payload. Beyond the second one, the tanks are full, and the airplane only gets lighter."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+distances = payload_range["range"] / u.naut_mile  # nmi
+payloads = payload_range["payload"] / 1e3  # t
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.plot(np.append(0, distances), np.append(payloads[0], payloads), color="C0")
+for point, label, dx, dy in [
+    (0, "largest payload", -200, 2.5),
+    (5, "full tanks,\n400 passengers", -300, -6),
+    (10, "no payload", -900, 1),
+]:
+    ax.plot(distances[point], payloads[point], "o", color="C0", markersize=5)
+    ax.text(distances[point] + dx, payloads[point] + dy, label, ha="right", color="C0")
+ax.axvline(7500, color="C3", linewidth=0.8, linestyle="--")
+ax.text(7560, 52, "design range\n(Breguet)", color="C3", weight="bold", va="center")
+ax.set_xlim(0, 9000)
+ax.set_ylim(0, 64)
+ax.set_xlabel("Range [nmi]")
+ax.set_ylabel("Payload [t]")
+ax.set_title("With full tanks, a lighter load adds little range")
+plt.show()
+```
+
+The mission includes no wind, taxi, or takeoff, and it is only as good as its models. The cruise thrust of real engines scatters around this engine model by about 14%, and their fuel consumption by 9%. `asb.Mission` also works inside an `Opti` problem, so the next version could size the airplane with it.
+
+## Change to hydrogen {#sec-transport-lh2}
+
+One kilogram of liquid hydrogen has 2.8 times the energy of a kilogram of jet fuel, but takes up 12 times the space. Its insulated tanks weigh a third of the fuel in them, and it needs heavier pumps and lines. Which effect wins? Change the five properties of the fuel, and solve again:
+
+```{python}
+opti.set_initial_from_sol(sol)
+hydrogen = opti.solve(
+    parameter_mapping={fuel[k]: fuels["Liquid hydrogen"][k] for k in fuel},
+    verbose=False,
+)
+energy = fuel["energy"] * fuel_mass  # J
+print("                Jet A   Hydrogen")
+for name, quantity in {
+    "Takeoff mass [t]": takeoff_mass / 1e3,
+    "Empty mass [t]  ": empty_mass / 1e3,
+    "Fuel [t]        ": fuel_mass / 1e3,
+    "Energy [GJ]     ": energy / 1e9,
+    "Length [m]      ": fuselage_length,
+    "Lift-to-drag    ": lift_to_drag,
+}.items():
+    print(f"{name} {sol(quantity):6.1f} {hydrogen(quantity):8.1f}")
+```
+
+```{python}
+#| echo: false
+#| label: fig-transport-fuels
+#| fig-cap: "One half of each airplane from above, to the same scale. The tanks in front of and behind the cabin are colored."
+fig, axes = plt.subplots(2, 1, figsize=(7.5, 6.6), sharex=True)
+for ax, (name, solution, color) in zip(
+    axes, [("Jet fuel", sol, "C0"), ("Liquid hydrogen", hydrogen, "C1")]
+):
+    _common.draw_half_airplane(ax, solution(airplane))
+    for x in [solution(x_cabin - outer_tank_length), solution(x_cabin) + cabin_length]:
+        ax.add_patch(plt.Rectangle((x, 0), solution(outer_tank_length), radius, color=color))
+    ax.set_title(f"{name}: {solution(takeoff_mass) / 1e3:.0f} t at takeoff", color=color)
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_xlim(-2, 90)
+axes[1].set_xlabel("Distance behind the nose [m]")
+fig.supylabel("Distance from the centerline [m]", fontsize=10)
+plt.tight_layout()
+plt.show()
+```
+
+The hydrogen airplane takes off `{python} f"{1 - hydrogen(takeoff_mass) / sol(takeoff_mass):.0%}"` lighter, but it needs almost the same energy (`{python} f"{hydrogen(energy) / sol(energy):.2f}"` times). Its tanks make the fuselage `{python} f"{hydrogen(fuselage_length) - sol(fuselage_length):.0f}"` m longer (@fig-transport-fuels). Tanks and fuel system weigh `{python} f"{hydrogen(masses['tanks'] + masses['fuel system']) / 1e3:.0f}"` t instead of `{python} f"{sol(masses['tanks'] + masses['fuel system']) / 1e3:.1f}"` t. This weight and drag use up what the light fuel saves (@fig-transport-masses). Whether the hydrogen is worth it also depends on how it is made, which is outside of this model.
+
+```{python}
+#| label: fig-transport-masses
+#| fig-cap: "The masses of the two airplanes, by group."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+groups = {
+    "Fuel": [],
+    "Tanks, fuel system": ["tanks", "fuel system"],
+    "Fuselage": ["fuselage"],
+    "Wing, tails": ["wing", "stabilizer", "fin"],
+    "Engines": ["engines", "nacelles", "engine systems"],
+    "Passengers, cabin": ["passengers", "cabin", "cabin air"],
+}
+grouped = [name for names in groups.values() for name in names]
+groups["Landing gear, systems"] = [name for name in masses if name not in grouped]
+
+fig, ax = plt.subplots(figsize=(7, 4))
+rows = np.arange(len(groups))
+for solution, label, color, shift in [
+    (sol, "jet fuel", "C0", -0.2),
+    (hydrogen, "hydrogen", "C1", 0.2),
+]:
+    tonnes = [
+        solution(sum(masses[name] for name in names)) / 1e3 for names in groups.values()
+    ]
+    tonnes[0] = solution(fuel_mass) / 1e3
+    ax.barh(rows + shift, tonnes, height=0.38, color=color)
+    ax.text(tonnes[0] + 1, shift, label, color=color, weight="bold", va="center")
+ax.set_yticks(rows, list(groups))
+ax.invert_yaxis()
+ax.grid(axis="y", visible=False)
+ax.set_xlabel("Mass [t]")
+ax.set_title("Hydrogen saves fuel mass and pays with tanks")
+plt.show()
+```
+
+## Other ranges {#sec-transport-sweeps}
+
+`solve_sweep()` designs an airplane for each range, with each fuel:
+
+```{python}
+ranges = np.array([3000, 4500, 6000, 7500, 8500])  # nmi
+takeoff_masses, energies = {}, {}
+for name, properties in fuels.items():
+    opti.set_initial_from_sol(sol)
+    sweep = opti.solve_sweep(
+        {
+            mission_range: ranges * u.naut_mile,
+            **{fuel[k]: properties[k] for k in fuel},
+        },
+        update_initial_guesses_between_solves=True,
+        return_callable=True,
+        verbose=False,
+    )
+    takeoff_masses[name] = sweep(takeoff_mass) / 1e3  # t
+    energies[name] = sweep(energy / n_passengers / mission_range) / 1e3  # MJ/km
+```
+
+```{python}
+#| label: fig-transport-sweep
+#| fig-cap: "The best airplane for each range and fuel. Bottom: energy of the fuel on board, per passenger and kilometer."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, axes = plt.subplots(2, 1, figsize=(7, 5.8), sharex=True)
+for ax, values in zip(axes, [takeoff_masses, energies]):
+    for color, (name, value) in zip(["C0", "C1"], values.items()):
+        ax.plot(ranges, value, "o-", color=color, markersize=4)
+        ax.text(8600, value[-1], name, color=color, weight="bold", va="center")
+axes[0].set_ylabel("Takeoff mass [t]")
+axes[0].set_title("Jet fuel gets heavy at long range")
+axes[1].set_ylabel("Energy per passenger [MJ/km]")
+axes[1].set_title("Hydrogen needs more energy at short range, but not at long range")
+axes[1].set_xlabel("Range [nmi]")
+fig.subplots_adjust(right=0.8, hspace=0.25)
+plt.show()
+```
+
+Jet fuel is heavy, and the airplane must carry the fuel for the end of the flight all the way. So its takeoff mass grows faster and faster with the range. The heavier airplane also reaches the span limit first, and from there on, its lift-to-drag ratio improves less. Hydrogen pays for its volume instead: long fuselages and heavy tanks, at any range. So hydrogen gets better with range, but slowly. Without the span limit, it would only just catch up with jet fuel at the longest ranges here.
+
+## What this model leaves out {#sec-transport-limitations}
+
+The most important points come first.
+
+- **Trim and stability.** The tails are fixed, and nothing checks the center of gravity or the elevator. The larger study computes the center of gravity and the inertia of each part for that.
+- **Sweep, speed, and altitude are fixed.** To let the optimizer choose them, you need better models of wave drag and wing structure.
+- **The flight is one equation.** The design has no climb and a flat 5% of reserves. [Flying the mission](#sec-transport-mission) shows what this costs.
+- **The engines have a constant fuel consumption**, and only the climb with one engine sizes them. They have little margin at the top of the climb, so the next version needs a constraint on `turbofan_performance()` there. Real airplanes must also meet limits on the takeoff distance and the climb time. The approach speed does not limit our wing.
+- **The weights are not calibrated**, and they are too light. This matters for the choice of the fuel, too: with the factor of 1.25, the jet fuel airplane reaches the span limit at a shorter range, and at 7,500 nmi, hydrogen saves almost a tenth of the energy.
+- **Jet fuel in the fuselage.** Real airplanes carry it in the wing, which saves weight.
+
+All of these can be added to the same `opti` problem.
+
+## Related pages
+
+- [Aircraft sizing (SimPleAC)](aircraft-sizing.qmd): the same method with seven unknowns.
+- [A solar airplane that never lands](solar-uav-sizing.qmd): energy from the sun instead of a tank.
+- [Weights and mass properties](../guides/weights-and-mass-properties.qmd): more weight formulas, and the center of gravity.
+- [Propellers, motors, and jet engines](../guides/propulsion.qmd): the engine model of this page.

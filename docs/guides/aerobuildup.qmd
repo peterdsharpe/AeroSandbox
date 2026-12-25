@@ -1,0 +1,250 @@
+---
+title: "AeroBuildup: lift and drag of a whole airplane"
+description: "Compute the lift, drag, and moments of a complete airplane in Python, for one flight condition or a whole drag polar at once, with friction and stall included."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-aircraft-aerodynamics}
+
+`asb.AeroBuildup` takes an airplane and a flight condition, and returns forces and moments, with friction, stall, and shock waves included. It computes a drag polar with hundreds of points in a few seconds or less, and it works inside an optimization. For most questions about an airplane, it is the method to start with.
+
+## The airplane {#sec-aircraft-aero-testcase}
+
+Our example is a small glider with a span of 2 m. Lengths are in meters and angles in degrees; $x$ points to the tail, $y$ to the right wing tip, and $z$ up. [Define an airplane](airplane-geometry.qmd) explains the classes.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+sd7037, naca0008 = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
+elevator = asb.ControlSurface(name="Elevator", hinge_point=0.7)
+wing = asb.Wing(name="Wing", symmetric=True, xsecs=[  # Root to tip
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist=2, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist=1,
+                 airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist=0, airfoil=sd7037),
+])
+tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist=-1, airfoil=naca0008,
+                 control_surfaces=[elevator])
+    for x, y, chord in [(0.65, 0, 0.12), (0.67, 0.22, 0.09)]
+])
+fin = asb.Wing(name="Fin", xsecs=[
+    asb.WingXSec(xyz_le=[0.65, 0, 0], chord=0.13, airfoil=naca0008),
+    asb.WingXSec(xyz_le=[0.7, 0, 0.2], chord=0.08, airfoil=naca0008),
+])
+body = asb.Fuselage(name="Body", xsecs=[
+    asb.FuselageXSec(xyz_c=[x, 0, -0.02], radius=r)
+    for x, r in [(-0.25, 0), (-0.1, 0.035), (0.2, 0.025), (0.78, 0.006)]
+])
+glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
+                      fuselages=[body])
+```
+
+`xyz_ref` is the point about which moments are taken. We put it at the center of gravity, 7 cm behind the leading edge of the wing. Always draw an airplane before you analyze it:
+
+```{python}
+#| label: fig-aerobuildup-glider
+#| fig-cap: "The glider, drawn with `draw_three_view()`."
+glider.draw_three_view();
+```
+
+## One flight condition {#sec-aircraft-aero-aerobuildup}
+
+An `asb.OperatingPoint` holds the airspeed, the angle of attack `alpha`, the sideslip angle `beta`, the rates of rotation, and the [atmosphere](atmosphere-and-flight-conditions.qmd). By default, this is air at sea level.
+
+```{python}
+aero = asb.AeroBuildup(
+    airplane=glider,
+    op_point=asb.OperatingPoint(velocity=10, alpha=4),  # m/s, degrees
+    model_size="medium",
+).run()
+
+print(f"Lift:         {aero['L']:.1f} N")
+print(f"Drag:         {aero['D']:.2f} N")
+print(f"Lift / drag:  {aero['L'] / aero['D']:.1f}")
+print(f"CL, CD, Cm:   {aero['CL']:.3f}, {aero['CD']:.4f}, {aero['Cm']:.3f}")
+print(f"Induced drag: {aero['D_induced'] / aero['D']:.0%} of the drag")
+print(f"Confidence:   {aero['analysis_confidence']:.2f}")
+```
+
+Here is what the results mean:
+
+- **`L`, `D`, and `Y`** are lift, drag, and side force in newtons. `l_b`, `m_b`, and `n_b` are the rolling, pitching, and yawing moments in newton meters.
+- **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the first wing in the list.
+- **`D_induced`** is the drag that comes with lift. **`D_profile`** is the rest: friction, pressure drag, and the drag of shock waves, which is also given alone as `D_wave`.
+- **`analysis_confidence`** goes from 0 to 1. The data of the airfoils come from [NeuralFoil](airfoil-polars.qmd), a neural network, and this is its confidence in the airfoil that it trusts least. A low value usually means that a part of the airplane is stalled.
+
+The setting `model_size` chooses the size of that network. The default, `"xsmall"`, is the fastest. For small or slow airplanes with Reynolds numbers below about 200,000, such as this one, `"medium"` is more accurate.
+
+::: {.callout-note collapse="true"}
+## Force and moment vectors in three axis systems
+
+The forces and moments also come as vectors `[x, y, z]`. The ending of the name says in which axes:
+
+| Axes | Forces, moments | Directions |
+|---|---|---|
+| Geometry | `F_g`, `M_g` | $x$ to the tail, $y$ to the right wing tip, $z$ up: as in the definition of the airplane |
+| Body | `F_b`, `M_b` | $x$ out of the nose, $y$ to the right wing tip, $z$ down |
+| Wind | `F_w`, `M_w` | $x$ in the direction of flight, $z$ down |
+
+So the lift is `-F_w[2]`, and the drag is `-F_w[0]`. The moments `l_b`, `m_b`, and `n_b` are the three parts of `M_b`.
+:::
+
+## A whole polar in one call
+
+Give `alpha` an array, and you get arrays back. You need no loop:
+
+```{python}
+import time
+
+alpha = np.linspace(-10, 14, 300)  # degrees
+
+start = time.perf_counter()
+polar = asb.AeroBuildup(
+    airplane=glider,
+    op_point=asb.OperatingPoint(velocity=10, alpha=alpha),
+    model_size="medium",
+).run()
+duration = time.perf_counter() - start  # seconds
+
+print(f"{len(alpha)} angles in {duration:.2f} s")
+```
+
+```{python}
+#| label: fig-aerobuildup-polars
+#| fig-cap: "The glider at 10 m/s. The dot marks the best ratio of lift to drag."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+lift_to_drag = polar["CL"] / polar["CD"]
+best = np.argmax(lift_to_drag)
+
+fig, axes = plt.subplots(2, 2, figsize=(8, 6), sharex=True)
+for ax, values, label, title in [
+    (axes[0, 0], polar["CL"], "Lift coefficient [-]", "Lift rises until the stall"),
+    (axes[0, 1], polar["CD"], "Drag coefficient [-]", "Drag is lowest at little lift"),
+    (axes[1, 0], polar["Cm"], "Pitching moment coefficient [-]", "The moment falls: stable"),
+    (axes[1, 1], lift_to_drag, "Lift / drag [-]", "A few degrees are best"),
+]:
+    ax.plot(alpha, values, color="C0")
+    ax.plot(alpha[best], values[best], "o", color="C3")
+    ax.axhline(0, color="0.5", linewidth=0.8)
+    ax.set_ylabel(label)
+    ax.set_title(title)
+axes[1, 1].text(alpha[best], lift_to_drag[best] + 1.5, f"{lift_to_drag[best]:.0f} at "
+                f"{alpha[best]:.1f}°", color="C3", weight="bold", ha="center")
+axes[1, 1].set_ylim(top=27)
+for ax in axes[1]:
+    ax.set_xlabel("Angle of attack [°]")
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| include: false
+def confidence_at(angle):
+    return np.interp(angle, alpha, polar["analysis_confidence"])
+```
+
+The best ratio of lift to drag is `{python} f"{lift_to_drag[best]:.1f}"`, at `{python} f"{alpha[best]:.1f}"`° (@fig-aerobuildup-polars). The pitching moment falls when the nose goes up. It pushes the nose back down, so the glider is stable in pitch. Below about -6°, the lift flattens, because the curved airfoil of the wing stalls early upside down. There, the confidence falls, too: from `{python} f"{confidence_at(4):.2f}"` at 4° to `{python} f"{confidence_at(-8):.2f}"` at -8°.
+
+## Move the elevator
+
+`with_control_deflections()` returns a copy of the airplane with other deflections. Positive means trailing edge down. The glider can only hold an angle of attack at which the moment about its center of gravity is zero. This state is called **trim**:
+
+```{python}
+angles = np.linspace(0, 8, 81)  # degrees
+deflections = [-4, -2, 0, 2]  # degrees
+
+moments = [
+    asb.AeroBuildup(
+        airplane=glider.with_control_deflections({"Elevator": deflection}),
+        op_point=asb.OperatingPoint(velocity=10, alpha=angles),
+        model_size="medium",
+    ).run()["Cm"]
+    for deflection in deflections
+]
+trimmed = [angles[np.argmin(np.abs(Cm))] for Cm in moments]  # degrees
+
+for deflection, angle in zip(deflections, trimmed):
+    print(f"Elevator {deflection:2d}°: trimmed at {angle:.1f}°")
+```
+
+```{python}
+#| label: fig-elevator
+#| fig-cap: "The pitching moment about the center of gravity. Each dot is the angle of attack that the glider holds with this elevator angle."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7, 4))
+for i, (deflection, angle, Cm) in enumerate(zip(deflections, trimmed, moments)):
+    ax.plot(angles, Cm, color=f"C{i}")
+    ax.plot(angle, 0, "o", color=f"C{i}", clip_on=False)
+    ax.text(angle + 0.1, 0.006, f"{deflection}°", color=f"C{i}", weight="bold")
+ax.axhline(0, color="0.5", linewidth=0.8)
+ax.set_xlim(0, 8)
+ax.set_xlabel("Angle of attack [°]")
+ax.set_ylabel("Pitching moment coefficient [-]")
+ax.set_title("Elevator up (negative) holds a higher angle of attack")
+plt.show()
+```
+
+If you only need the trimmed state, use `asb.Trim`. It finds the angle of attack, the deflections, and the thrust that carry a given weight ([Trim and dynamic modes](trim-and-dynamic-modes.qmd)).
+
+## Any attitude
+
+You can ask for any angle of attack and any sideslip angle, for any rates of rotation, and for subsonic and supersonic speeds. At any positive airspeed, the answer is a finite number that changes smoothly. That helps an optimizer, which may try strange designs on its way to a good one, and simulations of spins or tumbling rockets.
+
+```{python}
+#| label: fig-any-attitude
+#| fig-cap: "The lift coefficient all the way around. At 180°, the glider flies backward."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+all_angles = np.linspace(-180, 180, 721)  # degrees
+all_around = asb.AeroBuildup(
+    airplane=glider,
+    op_point=asb.OperatingPoint(velocity=10, alpha=all_angles),
+    model_size="medium",
+).run()
+
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.axvspan(-5, 10, color="C0", alpha=0.12, linewidth=0)
+ax.plot(all_angles, all_around["CL"], color="C0")
+ax.axhline(0, color="0.5", linewidth=0.8)
+ax.text(14, -1.35, "normal flight", color="C0", weight="bold", va="center")
+ax.set_ylim(-1.6, 1.6)
+ax.set_xticks(range(-180, 181, 45))
+ax.set_xlabel("Angle of attack [°]")
+ax.set_ylabel("Lift coefficient [-]")
+ax.set_title("Finite everywhere, but accurate only in normal flight")
+plt.show()
+```
+
+Far from normal flight, the numbers are rough. At an angle of attack of 90°, expect the right order of magnitude, no more.
+
+## How it works, and what it leaves out
+
+`AeroBuildup` adds up the parts of the airplane, as handbook methods such as the USAF's [Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM) do. Each section of a wing gets the lift, drag, and moment of its airfoil, corrected for the finite span. The wakes of the wings give the induced drag, and the downwash on the tail. Fuselages add lift and moments from slender-body theory, and their own drag.
+
+It uses formulas for how the lift spreads over a wing. This is why it is fast, and where most of its limits come from:
+
+- **Give a wing a few sections** if it has twist, taper, or flaps on a part of its span. Within a section, the distribution of the lift is not computed.
+- **Draw wings through the fuselage**, to the middle of the airplane. With a gap, the static margin can be wrong by 10% of the chord or more.
+- **Don't trim a swept flying wing with it.** The pitching moment of flaps and elevons on swept wings is inaccurate. Use `asb.VortexLatticeMethod` with `include_profile_drag=True`.
+- **Draw a C-wing or a box wing as several wings.** If one `Wing` folds back over itself, its lift comes out 20 to 35% too high.
+- **Yaw stability** comes out too low for airplanes with a fuselage ([by how much](stability-derivatives.qmd)).
+- **Left out:** propellers and jets, the effect of the ground, and interference drag, which arises in the corners between parts.
+
+## Related pages
+
+- [Stability derivatives and static margin](stability-derivatives.qmd): the next question after lift and drag.
+- [Vortex lattice and lifting-line methods](vortex-lattice-and-lifting-lines.qmd): how the lift is distributed over the span, and where the wing stalls first.
+- [Comparison with a wind tunnel](../accuracy/wind-tunnel-comparison.qmd): how close `AeroBuildup` comes to measurements.
+- [How well does my glider fly?](../tutorials/glider-performance.ipynb): a tutorial that goes from the geometry to the best glide speed.

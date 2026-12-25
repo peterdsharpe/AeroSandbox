@@ -1,0 +1,211 @@
+---
+title: "Speed up a slow optimization"
+description: "Why an optimization in Python is slow, how to measure where the time goes, and what helps: vectors instead of loops, better initial guesses and scaling, parameters, and cheaper models."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-faq-performance}
+
+Most optimizations with AeroSandbox take seconds. If yours takes minutes, the usual cause is a Python loop that builds the model number by number. The other causes are too many iterations, and a model that is expensive to evaluate. Measure first, because each has a different cure.
+
+## Measure where the time goes
+
+A drone flies 10 km over hills. It must stay 30 m above the ground, can climb and descend at a slope of at most 10%, and should fly as low as it can. We look for its altitude at 1,000 points along the route:
+
+```{python}
+import time
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def plan_flight(n_points, altitude_guess=150):
+    """Return the problem, the altitude [m], and the slope limit."""
+    distance = np.linspace(0, 10_000, n_points)  # m
+    ground = 60 * np.sin(distance / 400) + 40 * np.sin(distance / 170)  # m
+
+    opti = asb.Opti()
+    slope_limit = opti.parameter(0.10)
+    altitude = opti.variable(init_guess=altitude_guess, n_vars=n_points)  # m
+    slope = np.diff(altitude) / np.diff(distance)
+    opti.subject_to(altitude >= ground + 30)
+    opti.subject_to([slope <= slope_limit, slope >= -slope_limit])
+    opti.minimize(np.mean(altitude - ground))
+    return opti, altitude, slope_limit
+```
+
+Time the two steps separately: building the problem, and solving it. `sol.stats()` has the rest. The first solve or analysis of a session is slower than the next, because Python still loads libraries, so run one before you start the clock:
+
+```{python}
+plan_flight(10)[0].solve(verbose=False)  # Loads the libraries
+
+start = time.perf_counter()
+opti, altitude, slope_limit = plan_flight(1000)
+built = time.perf_counter()
+sol = opti.solve(verbose=False)
+solved = time.perf_counter()
+
+stats = sol.stats()
+evaluating = sum(stats[key] for key in stats if key.startswith("t_wall_nlp"))
+print(f"Building:   {built - start:.3f} s")
+print(f"Solving:    {solved - built:.3f} s")
+print(f"Evaluating: {evaluating:.3f} s of the solving time")
+print(f"Iterations: {stats['iter_count']}")
+```
+
+Evaluating the model and its derivatives is only a small part here. The rest of the solving time goes to the preparation of the derivatives, before the first iteration, and to the solver's own algebra.
+
+| What you see | Cause | What helps |
+|:-----------|:-----------|:-----------|
+| Building takes longest | A Python loop makes many small expressions | [Vectors](#use-vectors) |
+| Hundreds of iterations | Bad scaling, poor initial guesses, or kinks | [Fewer iterations](#fewer-iterations) |
+| Few iterations, but each is slow, or a long wait before the first | An expensive model | [A cheaper model](#cheaper-model) |
+| Each solve is fast, but you need many | You build the problem again each time | [Parameters](#build-once) |
+
+: {tbl-colwidths="[38,36,26]"}
+
+## Use vectors instead of loops {#use-vectors}
+
+The function above has one variable with 1,000 elements, and three constraints with about 1,000 elements each. Here is the same problem with 1,000 variables, and each constraint in a loop:
+
+```{python}
+def plan_flight_in_loops(n_points):
+    distance = np.linspace(0, 10_000, n_points)  # m
+    ground = 60 * np.sin(distance / 400) + 40 * np.sin(distance / 170)  # m
+
+    opti = asb.Opti()
+    altitude = [opti.variable(init_guess=150) for _ in range(n_points)]  # m
+    for i in range(n_points):
+        opti.subject_to(altitude[i] >= ground[i] + 30)
+    for i in range(n_points - 1):
+        step = distance[i + 1] - distance[i]
+        slope = (altitude[i + 1] - altitude[i]) / step
+        opti.subject_to([slope <= 0.10, slope >= -0.10])
+    heights = [altitude[i] - ground[i] for i in range(n_points)]
+    opti.minimize(sum(heights) / n_points)
+    return opti
+```
+
+The solver gets the same mathematical problem from both, so the solution is the same. But each call of `opti.variable()` and `opti.subject_to()` costs time in Python, also because it notes the line where you wrote it, for later error reports. And each operation on a single number adds one more step to the model.
+
+```{python}
+#| label: fig-loops
+#| fig-cap: "Time to build and solve the same problem in two ways. Both axes are logarithmic."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+points = [10, 30, 100, 300]
+seconds = {plan_flight: [], plan_flight_in_loops: []}
+for n_points in points:
+    for plan, times in seconds.items():
+        runs = []
+        for _ in range(3):  # Take the fastest, since other programs disturb
+            start = time.perf_counter()
+            result = plan(n_points)
+            problem = result[0] if plan is plan_flight else result
+            problem.solve(verbose=False)
+            runs.append(time.perf_counter() - start)
+        times.append(min(runs))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+styles = [("C0", "vectors"), ("C3", "loops")]
+for times, (color, name) in zip(seconds.values(), styles):
+    ax.loglog(points, times, "o-", color=color)
+    ax.text(330, times[-1], name, color=color, weight="bold", va="center")
+ax.set_xlim(right=550)
+ax.set_xlabel("Points along the route [-]")
+ax.set_ylabel("Time to build and solve [s]")
+ax.set_title("Loops cost far more time than vectors")
+plt.show()
+```
+
+With 300 points, the loops take more than ten times as long as the vectors, and the gap grows with the size of the problem.
+
+The same holds for analyses. They take arrays, too, so ask for all angles of attack at once:
+
+```{python}
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.20, airfoil=asb.Airfoil("sd7037")),  # m
+        asb.WingXSec(xyz_le=[0.02, 1, 0], chord=0.15, airfoil=asb.Airfoil("sd7037")),
+    ],
+)
+airplane = asb.Airplane(wings=[wing])
+alpha = np.linspace(-5, 10, 50)  # degrees
+
+
+def lift_coefficient(alpha):
+    op_point = asb.OperatingPoint(velocity=20, alpha=alpha)  # m/s, degrees
+    return asb.AeroBuildup(airplane, op_point).run()["CL"]
+
+
+start = time.perf_counter()
+CL = lift_coefficient(alpha)
+together = time.perf_counter() - start
+
+start = time.perf_counter()
+CL = [lift_coefficient(angle) for angle in alpha]
+one_by_one = time.perf_counter() - start
+print(f"50 angles together: {together:.2f} s, one by one: {one_by_one:.2f} s")
+```
+
+## Need fewer iterations {#fewer-iterations}
+
+A solve that needs hundreds of iterations usually has a badly scaled model. The easiest cure is a realistic initial guess for each variable, since it also sets the variable's scale. A guess of zero says nothing about the scale. In our flight, it more than doubles the number of iterations:
+
+```{python}
+for guess in [0, 150]:
+    sol = plan_flight(1000, altitude_guess=guess)[0].solve(verbose=False)
+    print(f"Initial guess {guess:3} m: {sol.stats()['iter_count']} iterations")
+```
+
+If that is not enough, set [`scale=` or `log_transform=True`](scaling.qmd), and look for [kinks](kinks-and-smoothing.qmd) near the solution. The [solver's log](solver-output-and-settings.qmd) shows whether the solver makes progress.
+
+## Build once, solve often {#build-once}
+
+To solve for several values of an input, make it a parameter with `opti.parameter()`. Then `opti.solve_sweep()` solves the problem again and again without building it again:
+
+```{python}
+opti, altitude, slope_limit = plan_flight(200)
+limits = np.array([0.05, 0.10, 0.15, 0.20])
+solutions = opti.solve_sweep(
+    {slope_limit: limits},
+    update_initial_guesses_between_solves=True,
+    verbose=False,
+    return_callable=True,
+)
+for limit, altitudes in zip(limits, solutions(altitude)):
+    print(f"Slope limit {limit:.0%}: mean altitude {np.mean(altitudes):.0f} m")
+```
+
+With `update_initial_guesses_between_solves=True`, each solve starts from the last solution (a *warm start*). Its main benefit is that hard problems converge more often. It saves few iterations, because IPOPT moves the start away from the limits first.
+
+If two problems are nearly the same, `opti.set_initial_from_sol(sol, initialize_duals=True)` can save more iterations, since it also keeps the prices of the constraints ([dual variables](sensitivities.qmd)). If they differ more, the solve can fail, or end in a worse optimum. More on sweeps is in [Design sweeps](design-sweeps.qmd).
+
+## Use a cheaper model {#cheaper-model}
+
+A solve evaluates the model and its first and second derivatives in each iteration. So what costs a little in one analysis costs a lot in an optimization:
+
+- **Take the simplest method that answers the question.** In an optimization, `asb.AeroBuildup` is much faster than `asb.LiftingLine`. [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd) compares them.
+- **Start with a small neural network.** The `model_size` of `AeroBuildup` is `"xsmall"` by default, and `"xlarge"` takes several times as long. Below a Reynolds number of 200,000, use `"medium"`.
+- **Avoid finite differences.** `asb.black_box` runs your function many times for each derivative. [Give it your own derivatives](black-box-functions.qmd#sec-16-surrogate-modeling-black-box-jacobian), or fit [a smooth function](fit-models-to-data.qmd) to its results.
+
+## Good to know
+
+- `opti.solve(max_runtime=60)` stops after 60 seconds of processor time, and `max_iter` limits the iterations.
+- IPOPT copes well with many variables. A thousand of them in vectors are no reason to simplify your problem.
+
+## Related pages
+
+- [Scaling](scaling.qmd): the most common reason for hundreds of iterations.
+- [Design sweeps](design-sweeps.qmd): carpet plots and several starting points.
+- [Optimal control](optimal-control.qmd): whole trajectories as vectors.
+- [When a solve fails](when-a-solve-fails.qmd): if it stops at the limit of iterations or time.
