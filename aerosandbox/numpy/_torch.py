@@ -28,9 +28,8 @@ class Array(torch.Tensor):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
-        kwargs.pop(
-            "out", None
-        )  # For `a += x`, with a NumPy array `a`: Python then binds `a` to the result
+        # NumPy gives this for `a += x`, with a NumPy array `a`. Python then binds `a` to the result.
+        kwargs.pop("out", None)
         if method != "__call__":
             raise TypeError(f"np.{ufunc.__name__}.{method}() does not work on tensors.")
         return call(ufunc.__name__, *inputs, **kwargs)

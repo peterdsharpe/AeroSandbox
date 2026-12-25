@@ -42,9 +42,8 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         self.node = node
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        kwargs.pop(
-            "out", None
-        )  # For `a += x`, with a NumPy array `a`: Python then binds `a` to the result
+        # NumPy gives this for `a += x`, with a NumPy array `a`. Python then binds `a` to the result.
+        kwargs.pop("out", None)
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
             return record(REDUCTIONS[ufunc], *inputs, **kwargs)
@@ -67,15 +66,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     __bool__ = __float__ = __int__ = __index__ = __array__ = _no_value
     __hash__ = object.__hash__
     __copy__ = copy = lambda self: Unsolved(self.node)
+    __deepcopy__ = lambda self, memo: Unsolved(self.node)
 
     def __MX__(self):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
         from aerosandbox.optimization._casadi_engine import to_casadi
 
         return to_casadi(self)
-
-    def __deepcopy__(self, memo):
-        return Unsolved(self.node)
 
     def __getitem__(self, i):
         if is_unsolved(i):
@@ -367,18 +364,17 @@ COMPOSITES = {
 }  # fmt: skip
 
 
-def nodes_of(x) -> list:
-    """Return the nodes and arrays that `x` contains."""
-    found = []
-    tree(
-        lambda i: (
-            found.append(i.node if type(i) is Unsolved else i)
-            if type(i) in (Unsolved, Node)
-            else None
-        ),
-        x,
-    )
-    return found
+def nodes_of(x) -> list[Node]:
+    """Return the nodes that `x`, or an array in it, contains."""
+    if type(x) is Unsolved:
+        return [x.node]
+    if type(x) is Node:
+        return [x]
+    if isinstance(x, dict):
+        x = x.values()
+    elif not isinstance(x, (list, tuple)):
+        return []
+    return [node for i in x for node in nodes_of(i)]
 
 
 def in_order(outputs, is_done=lambda node: False) -> list:
@@ -388,8 +384,8 @@ def in_order(outputs, is_done=lambda node: False) -> list:
         node, ready = stack.pop()
         if ready:
             order.append(node)
-        elif id(node) not in seen and not is_done(node):
-            seen.add(id(node))
+        elif node not in seen and not is_done(node):
+            seen.add(node)
             stack.append((node, True))
             stack.extend((n, False) for n in nodes_of([node.args, node.kwargs]))
     return order
@@ -405,21 +401,16 @@ def evaluate(
 ):
     """Compute `outputs` again, with new values for the inputs. `apply` computes each step, by default with NumPy."""
     done = {}
-    get = functools.partial(
-        tree,
-        lambda x: (
-            done[id(x.node if type(x) is Unsolved else x)]
-            if type(x) in (Unsolved, Node)
-            else x
-        ),
-    )
+
+    def get(x):
+        return tree(lambda i: done[i] if type(i) is Node else i, node_of(x))
+
     with np.errstate(all="ignore"):
         for node in in_order(outputs):
-            done[id(node)] = (
-                value_of_input(node)
-                if node.fn is None
-                else apply(node.fn, get(node.args), get(node.kwargs))
-            )
+            if node.fn is None:
+                done[node] = value_of_input(node)
+            else:
+                done[node] = apply(node.fn, get(node.args), get(node.kwargs))
     return get(outputs)
 
 

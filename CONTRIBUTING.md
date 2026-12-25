@@ -55,7 +55,7 @@ Some other guidelines:
 
 	* Use `aerosandbox.numpy` functions everywhere where possible. If this throws an error during testing or if you do not find the function you need here, notify a core developer.
 
-	* You should never need to import CasADi or try to manually determine array type anywhere outside of `aerosandbox/numpy/`. If for some reason you need to do CasADi-specific things, do them within a function inside `aerosandbox/numpy` - this keeps the split between engineering code and numerics code clean.
+	* Write each formula once, with the functions of `aerosandbox.numpy`. It then works for NumPy, for tensors of PyTorch, for arrays of JAX, and for the variables of `Opti`. You should never need to import any of these libraries, or CasADi, in engineering code. If Python must decide something from a value, ask `np.is_symbolic(x)` first whether it has one. To cover a new function with PyTorch, add a line to `aerosandbox/numpy/test_numpy/test_pytorch.py`.
 
 	* AeroSandbox code is extensively documented; if you're ever not sure how to use something, call `help()` on it in console! E.g. `help(asb.Airplane)`.
 
@@ -186,21 +186,21 @@ This is all pretty standard across all scientific computing in Python:
 
   **AeroSandbox Type Aliases:**
   
-  AeroSandbox provides type aliases in `aerosandbox.numpy.typing` for common patterns. These handle the dual NumPy/CasADi nature of the library.
+  AeroSandbox provides type aliases in `aerosandbox.numpy.typing` for common patterns. Most functions take arrays of several libraries.
   
   *Naming Conventions:*
-  - Types WITHOUT prefix: **Hybrid** (NumPy OR CasADi) - `Scalar`, `Array`, `Vectorizable`
+  - Types WITHOUT prefix: **Hybrid** (NumPy, or any other library) - `Scalar`, `Array`, `Vectorizable`
   - Types WITH `Concrete` prefix: **NumPy-only** (for external tools, I/O, plotting) - `ConcreteScalar`, `ConcreteArray`
   - Types WITH `Like` suffix: **Permissive inputs** (accept scalars, sequences, arrays) - `ArrayLike`, `VectorLike`
   
   *Type Hierarchy:*
   
-  Hybrid types extend their Concrete counterparts by adding CasADi support:
+  Hybrid types extend their Concrete counterparts by adding other arrays:
   ```
-  ConcreteScalar → Scalar (adds CasADi)
-  ConcreteArray → Array (adds CasADi)
-  ConcreteVectorizable → Vectorizable (adds CasADi)
-  ConcreteArrayLike → ArrayLike (adds CasADi)
+  ConcreteScalar → Scalar (adds other arrays)
+  ConcreteArray → Array (adds other arrays)
+  ConcreteVectorizable → Vectorizable (adds other arrays)
+  ConcreteArrayLike → ArrayLike (adds other arrays)
   ```
   
   *When to Use Each Type:*
@@ -219,7 +219,7 @@ This is all pretty standard across all scientific computing in Python:
   from aerosandbox.numpy.typing import ArrayLike, Array, Vectorizable
   
   def my_function(
-      data: ArrayLike,           # Accepts scalars, lists, arrays, CasADi
+      data: ArrayLike,           # Accepts scalars, lists, arrays of any library
       scale: Vectorizable = 1.0, # Broadcasts element-wise
   ) -> Array:
       """Process data with optional scaling."""

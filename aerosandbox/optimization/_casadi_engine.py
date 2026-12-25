@@ -14,10 +14,9 @@ import numpy as np
 
 from aerosandbox.numpy import _unsolved as u
 
+# `Opti` itself uses NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
 if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode() == 0:
-    cas.GlobalOptions.setNumpyMode(
-        -1
-    )  # `Opti` itself uses NumPy functions on expressions of CasADi
+    cas.GlobalOptions.setNumpyMode(-1)
 
 MOVES = set(
     "getitem put reshape ravel transpose moveaxis swapaxes squeeze expand_dims stack concatenate vstack hstack dstack "
@@ -106,9 +105,8 @@ def _move(fn, args, kwargs):
         return cas.MX(_column(args[0]))[args[1].translation]
     columns, start = [], [1]
 
-    def number(
-        x,
-    ):  # Number 0 stands for the zeros that functions such as `np.diag` add.
+    def number(x):
+        """Number the elements of all arrays, from 1. Zero stands for zeros that functions such as `np.diag` add."""
         columns.append(_column(x))
         start.append(start[-1] + int(np.prod(_shape(x))))
         return _numbers(_shape(x), start[-2])
@@ -336,9 +334,8 @@ def solve_ode(
     fraction, state = cas.MX.sym("fraction"), cas.MX.sym("state", y.size)
     t.node.translation, y.node.translation = t0 + (tf - t0) * fraction, state
     ode = to_casadi(rates) * (tf - t0)
-    ode = (
-        ode + 1e-100 * state
-    )  # If the rates do not depend on the state, CasADi 3.8 crashes
+    # CasADi 3.8 crashes if the rates do not depend on the state
+    ode = ode + 1e-100 * state
     parameters = [
         x
         for x in cas.symvar(ode)

@@ -302,16 +302,17 @@ More syntax you'll use constantly:
 
 ## Why `aerosandbox.numpy` exists {#sec-optimization-basics-numpy}
 
-You may have noticed the import `import aerosandbox.numpy as np` above and wondered why we don't just use NumPy. The short answer: **so that the solver can differentiate your code.**
+You may have noticed the import `import aerosandbox.numpy as np` above and wondered why we don't just use NumPy. The short answer: **so that one model works for numbers, for the solver, and for other libraries.**
 
-Here's the chain of reasoning. IPOPT is a gradient-based optimizer: at every iteration it needs derivatives of the objective and every constraint with respect to every variable — including exact second derivatives, which is how the sphere problem solved in one Newton step. Computing those by finite differences would be slow and noisy; deriving them by hand, for an entire aircraft model, would be unthinkable. Instead, CasADi uses [automatic differentiation](https://en.wikipedia.org/wiki/Automatic_differentiation) (AD): when you write `rosenbrock(x, y)` with opti variables, no arithmetic actually happens — instead, a symbolic *trace* (a directed graph of every `+`, `*`, `cos`, `exp`, ...) is recorded, and exact derivatives of the whole graph come almost for free. This is why an `opti` variable prints as a symbolic `MX` object rather than a number.
+Here's the chain of reasoning. IPOPT is a gradient-based optimizer: at every iteration it needs derivatives of the objective and every constraint with respect to every variable — including exact second derivatives, which is how the sphere problem solved in one Newton step. Computing those by finite differences would be slow and noisy; deriving them by hand, for an entire aircraft model, would be unthinkable. Instead, an `opti` variable *records* your formulas: it behaves as a NumPy array, with the shape and the value of its initial guess, but it remembers every `+`, `*`, `cos`, `exp`, ... that you apply to it. From this record, CasADi gets exact derivatives with [automatic differentiation](https://en.wikipedia.org/wiki/Automatic_differentiation) (AD), almost for free.
 
-The catch: every operation between variable and objective must be *traceable*. Plain NumPy functions don't know what a CasADi `MX` object is, so they would break the trace (or crash). Rewriting your math in CasADi's own syntax would work, but then your model code couldn't be run on ordinary numbers. AeroSandbox resolves this with a **dual-backend NumPy**: `aerosandbox.numpy` re-exports all of NumPy, and re-implements the functions that need it so that each one dispatches on its input type —
+NumPy itself passes its functions on to these variables, so most formulas work with `import numpy as np`, too. `aerosandbox.numpy` is NumPy with three additions:
 
-* **NumPy arrays in → NumPy arrays out**, with identical behavior and speed to stock NumPy;
-* **Optimization variables in → traced symbolic expressions out**, keeping the AD graph intact.
+* **Lists of variables become arrays**, as in `np.array([x, 1])`, which plain NumPy can't do.
+* **Tensors of PyTorch and arrays of JAX work, too**: put them into a model, and tensors come out, with gradients.
+* It has **functions for engineering and optimization** that NumPy lacks, such as `np.softmax()` below.
 
-So the practice is simply: **in any code that might ever touch an optimization variable, write `import aerosandbox.numpy as np` instead of `import numpy as np`** — and then write your engineering models once, use them everywhere. Let's see the dispatch in action with `np.where`, the vectorized if/else:
+So the practice is simply: **write `import aerosandbox.numpy as np` instead of `import numpy as np`** — and then write your engineering models once, use them everywhere. Let's see this in action with `np.where`, the vectorized if/else:
 
 ```{python}
 import aerosandbox.numpy as np
@@ -323,15 +324,15 @@ print(type(np.where(values > 2, values, 0.0)))
 ```
 
 ```{python}
-# ...symbolic inputs: builds a traceable expression instead.
+# ...variables: records the formula instead.
 opti = asb.Opti()
 v = opti.variable(init_guess=1)
 
 expression = np.where(v > 2, v, 0.0)
-print(type(expression))
+print(expression)
 ```
 
-Same function, same call signature — a NumPy `ndarray` in the first case, a symbolic CasADi `MX` node in the second. Nearly every AeroSandbox physics model is built out of functions like this, which is why the same drag model can be evaluated on a plain float for a quick check *and* optimized through with exact gradients.
+Same function, same call signature — numbers in the first case, a formula for the solver in the second. Nearly every AeroSandbox physics model is built out of functions like this, which is why the same drag model can be evaluated on a plain float for a quick check *and* optimized through with exact gradients.
 
 `aerosandbox.numpy` also adds functions stock NumPy doesn't have, purpose-built for optimization. A favorite is `np.softmax` — a smooth, differentiable stand-in for `max()`. It's worth a picture: the hard maximum has a kink where the two arguments cross, and gradient-based optimizers handle kinks badly. `softmax` rounds the kink off, with a `softness` parameter (in the same units as the inputs) setting how much discrepancy between the inputs is "physically significant":
 

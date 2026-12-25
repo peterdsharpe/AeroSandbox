@@ -310,7 +310,7 @@ At $N =$ `{python} f"{N_sweep[-1]}"` variables, the vectorized formulation is `{
 
 ### Why do I have to use `aerosandbox.numpy` instead of regular NumPy? {#sec-faq-why-asb-numpy}
 
-Because your model must evaluate on two kinds of inputs: ordinary floats/arrays, *and* the symbolic CasADi objects that `opti.variable()` returns (that symbolic trace is where the exact derivatives come from — see @sec-optimization-basics-numpy). Plain NumPy doesn't know about the symbolic type. Confusingly, *some* plain-NumPy functions happen to work on symbolics and others fail with cryptic errors:
+Mostly for convenience. The variables of `Opti` behave as NumPy arrays, so plain NumPy functions work on them. But NumPy does not look into lists, so it can't make an array of several variables:
 
 ```{python}
 import numpy as plain_np
@@ -318,21 +318,21 @@ import numpy as plain_np
 opti = asb.Opti()
 x = opti.variable(init_guess=1)
 
-print(type(plain_np.sin(x)))  # happens to work (dispatches to CasADi)
+print(plain_np.where(x > 1, plain_np.sin(x), 0))  # works
 
 try:
-    plain_np.where(x > 1, x, 0)  # does not
+    plain_np.array([x, 1])  # does not
 except Exception as e:
-    print(f"{type(e).__name__}: {e}")
+    print(f"{type(e).__name__}: {str(e).splitlines()[0]}")
 
-print(type(np.where(x > 1, x, 0)))  # aerosandbox.numpy: works
+print(np.array([x, 1]))  # aerosandbox.numpy: works
 ```
 
-`aerosandbox.numpy` re-exports everything from NumPy and overrides the functions that need dual-backend handling: on normal arrays it *is* NumPy (identical results, identical speed), and on symbolics it dispatches to the CasADi equivalent. So the rule is simply: `import aerosandbox.numpy as np`, always, and write your models once. If you hit a function that isn't yet supported on symbolics, you'll get an immediate `TypeError`/`NotImplementedError` — [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues), as coverage grows by request.
+`aerosandbox.numpy` also takes tensors of PyTorch and arrays of JAX, and has functions that NumPy lacks, such as `np.softmax()` (see @sec-optimization-basics-numpy). So the rule is simply: `import aerosandbox.numpy as np`, always, and write your models once. If CasADi has no counterpart of a function yet, you'll get a `NotImplementedError` with its name when you use the result in a constraint or an objective — [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues), as coverage grows by request.
 
 ### Why can't I use `if` statements on an optimization variable? {#sec-faq-no-if}
 
-Because until the problem is solved, a variable has no value — so `x > 3` is a symbolic expression, not a `True`/`False`. Python's `if`, `and`, `or`, and `while` all demand an immediate boolean, and CasADi refuses:
+Because until the problem is solved, a variable has no value — so `x > 3` is a symbolic expression, not a `True`/`False`. Python's `if`, `and`, `or`, and `while` all demand an immediate boolean, so you get an error:
 
 ```{python}
 opti = asb.Opti()
@@ -341,8 +341,8 @@ x = opti.variable(init_guess=1)
 try:
     if x > 3:
         y = 0
-except RuntimeError as e:
-    print(f"RuntimeError: ...{str(e)[-60:]}")
+except TypeError as e:
+    print(e)
 ```
 
 The branching must instead live *inside* the computational graph, so the optimizer can differentiate through it: use `np.where(condition, value_if_true, value_if_false)`, or better, the smooth blends `np.blend()` and `np.softmax()`. Beware that `np.where` introduces a kink (a slope discontinuity) at the switch point, which can produce exactly the `Error_In_Step_Computation` failures cataloged above if the optimum lands on it — @sec-robust-continuity covers the smooth alternatives.

@@ -34,6 +34,15 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- **Arrays of any library:** every analysis takes tensors of PyTorch and arrays of JAX, for any number in the geometry, the operating point, or an airfoil, and returns the same kind, with gradients. What contains a solver or an integrator does not work yet: `NonlinearLiftingLine`, `Trim`, `AirfoilInviscid`, `Airfoil.repanel()`, `TubeSparBendingStructure`, `simulate()`, `np.solve_ivp()`, and gusts. Tensors do not mix with the variables of an `Opti`.
+- **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any shape, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes, but:
+  - Shapes follow NumPy. A vector has the shape `(n,)`, not `(n, 1)`, and combined with a matrix it is a row. **This can change a model silently:** `np.reshape(a, (4, 1)) == b` used to be 4 constraints for a vector `b`, and is 16 now.
+  - `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays. `isinstance(x, casadi.MX)` is false, and the type `casadi.SX` no longer works in `aerosandbox.numpy`.
+  - Using a variable where Python needs a number, as in `if x > 1`, raises a `TypeError` that says what to use instead.
+  - `np.is_casadi_type(x)` is now `np.is_symbolic(x)`. The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`.
+  - `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi. `np.quad()` has exact derivatives now.
+  - Whether two cross-sections of a wing are always at the same place is decided from the initial guess and some random values of the variables. It used to be decided from the formulas.
+- `opti.solve(engine="torch")` gets its derivatives from PyTorch. It finds the same optimum, but takes up to 100 times as long, and gives no dual variables: a proof that other engines are possible.
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
   - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
