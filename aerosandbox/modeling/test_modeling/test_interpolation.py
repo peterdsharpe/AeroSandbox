@@ -148,3 +148,15 @@ def test_optimize_through_interpolator():
     assert function(minimum) <= np.min(function(x))
     spline = InterpolatedModel(x_data_coordinates=x, y_data_structured=function(x))
     assert find_minimum(spline) == pytest.approx(minimum, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "Model", [InterpolatedModel, asb.UnstructuredInterpolatedModel]
+)
+def test_pandas_data(Model):
+    """Columns of a table are arrays, and a table is a dictionary of them."""
+    pd = pytest.importorskip("pandas")
+
+    df = pd.DataFrame({"alpha": [0, 1, 2, 3], "CL": [0.1, 0.2, 0.3, 0.4]})
+    assert Model(df["alpha"], df["CL"])(1.5) == pytest.approx(0.25)
+    assert Model(df[["alpha"]], df["CL"])({"alpha": 1.5}) == pytest.approx(0.25)

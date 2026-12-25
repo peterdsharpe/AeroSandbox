@@ -3,6 +3,13 @@ from abc import abstractmethod
 import aerosandbox.numpy as np
 
 
+def _as_arrays(x_data) -> np.ndarray | dict[str, np.ndarray]:
+    """Convert data to an array, or to a dictionary of arrays. It can also be a column or a table of pandas."""
+    if hasattr(x_data, "items") and np.ndim(x_data) != 1:
+        return {k: np.array(v) for k, v in x_data.items()}
+    return np.array(x_data)
+
+
 class SurrogateModel(AeroSandboxObject):
     """
     An abstract class for a surrogate model, which is effectively a callable.

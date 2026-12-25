@@ -1,7 +1,7 @@
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Sequence
-from aerosandbox.modeling.surrogate_model import SurrogateModel
+from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
 import copy
 
 
@@ -180,10 +180,11 @@ class FittedModel(SurrogateModel):
         def flatten(input):
             return np.array(input).flatten()
 
-        if hasattr(x_data, "items") and np.ndim(x_data) != 1:
-            x_data: dict = {k: flatten(v) for k, v in x_data.items()}
-        else:  # If it's not dict-like, assume it's a 1D dataset. (A pandas Series has `items`, too.)
-            x_data: np.ndarray = flatten(x_data)
+        x_data = _as_arrays(x_data)
+        if isinstance(x_data, dict):
+            x_data = {k: flatten(v) for k, v in x_data.items()}
+        else:
+            x_data = flatten(x_data)
         y_data = flatten(y_data)
         n_datapoints = np.length(y_data)
 

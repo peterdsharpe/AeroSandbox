@@ -1,6 +1,6 @@
 from typing import Literal
 import aerosandbox.numpy as np
-from aerosandbox.modeling.surrogate_model import SurrogateModel
+from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
 
 
 class InterpolatedModel(SurrogateModel):
@@ -100,10 +100,12 @@ class InterpolatedModel(SurrogateModel):
             by the coordinates specified in `x_data_coordinates`. If fill_value is None, then
             the interpolator will attempt to extrapolate if the interpolation method allows.
         """
-        try:
+        x_data_coordinates = _as_arrays(x_data_coordinates)
+        y_data_structured = np.array(y_data_structured)
+        if isinstance(x_data_coordinates, dict):
             x_data_coordinates_values = tuple(x_data_coordinates.values())
-        except AttributeError:  # If x_data_coordinates is not a dict
-            x_data_coordinates_values = tuple([x_data_coordinates])
+        else:
+            x_data_coordinates_values = (x_data_coordinates,)
 
         ### Validate inputs
         for coordinates in x_data_coordinates_values:
