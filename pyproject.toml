@@ -62,7 +62,6 @@ full = [
 ]
 test = [
     "nbval>=0.11.0",
-    "openpyxl>=3.1.5",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
@@ -121,8 +120,7 @@ addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosand
 "aerosandbox/numpy/linalg.py" = ["F403", "F405"]
 # Allow unused imports in __init__.py files (re-exports for public API)
 "**/__init__.py" = ["F401"]
-# Allow imports not at top in studies/tutorials/ignore (may need setup before imports)
+# Allow imports not at top in studies/ignore (may need setup before imports)
 "studies/**/*.py" = ["E402"]
-"tutorial/**/*.py" = ["E402"]
 "aerosandbox/**/ignore/**/*.py" = ["E402"]
 "aerosandbox/**/*_derivations/**/*.py" = ["E402"]

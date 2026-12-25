@@ -1,9 +1,9 @@
 # Interfaces to External Aerodynamics Tools
 
-AeroSandbox provides interfaces to various external aerodynamics tools. Note that these tools are non-differentiable, so they cannot be used in conjunction with the `asb.Opti` optimization module. (Unless you wrap outputs with a finite-difference surrogate model; see the Surrogate Modeling tutorial section.)
+This topic has new pages, which show all results:
 
-However, they are still very useful for a variety of purposes:
+- [Run XFoil and MSES from Python](https://peterdsharpe.github.io/AeroSandbox/guides/xfoil-and-mses.html)
+- [Run AVL from Python](https://peterdsharpe.github.io/AeroSandbox/guides/avl.html)
+- [Export and import airplanes: STEP, AVL, XFLR5, OpenVSP](https://peterdsharpe.github.io/AeroSandbox/guides/export-and-import.html)
 
-* Generating data for use with surrogate modeling
-* General scripting, as tools are accessible through a unified Python interface with shared data structures and all the scripting tools of the Python language.
-* Validation of new aerodynamics analyses in AeroSandbox, by cross-checking point designs.
+You can still read [the old page](https://github.com/peterdsharpe/AeroSandbox/blob/8660b248c654866877359c08b9340e819071aa2a/tutorial/06%20-%20Aerodynamics/03%20-%20Interfaces%20to%20External%20Aerodynamics%20Tools/README.md).

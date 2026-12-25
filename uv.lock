@@ -48,7 +48,6 @@ full = [
 ]
 test = [
     { name = "nbval" },
-    { name = "openpyxl" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist", extra = ["psutil"] },
@@ -81,7 +80,6 @@ requires-dist = [
     { name = "nbval", marker = "extra == 'test'", specifier = ">=0.11.0" },
     { name = "neuralfoil", specifier = ">=0.4.2" },
     { name = "numpy", specifier = ">=2.0.0" },
-    { name = "openpyxl", marker = "extra == 'test'", specifier = ">=3.1.5" },
     { name = "pandas", specifier = ">=2.2.2" },
     { name = "plotly", marker = "extra == 'full'", specifier = ">=5.20.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.4.2" },

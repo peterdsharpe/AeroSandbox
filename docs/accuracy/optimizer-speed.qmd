@@ -1,0 +1,243 @@
+---
+title: "How fast is the optimizer? AeroSandbox, SciPy, and genetic algorithms"
+description: "Computing time of AeroSandbox's optimizer against SciPy (BFGS, SLSQP, Nelder-Mead), a genetic algorithm, GPkit, and OpenMDAO, with 2 to 5,000 variables, and where it is slow."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+from pathlib import Path
+
+import _common
+import pandas as pd
+from _common import np, plt
+
+local = Path("../data/optimizer_speed.csv")
+address = "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/docs/data/optimizer_speed.csv"
+data = pd.read_csv(local if local.exists() else address)
+
+data["variables"] = data.variables.astype("Int64")
+version = data[data.study == "versions"].set_index("method").note
+runs = data[data.study == "rosenbrock"]
+solved = runs[runs.result == "optimum"]
+asb_runs = runs[runs.method == "AeroSandbox"]
+median = solved.groupby(["method", "variables"]).seconds.median()
+too_slow = runs[runs.result == "time limit"].groupby(["method", "variables"]).size()
+found = solved.groupby(["method", "variables"]).size()
+single = found[found == 1].index
+median = median[found >= too_slow.reindex(found.index, fill_value=0)]  # else the median run is over the limit
+
+
+def seconds(study, method, variables):
+    match = data[(data.study == study) & (data.method == method) & (data.variables == variables)]
+    return match.seconds.item()
+
+
+def rounded(x):
+    """Two digits, such as 0.034, 3.4, or 340."""
+    return f"{float(f'{x:.2g}'):g}"
+
+
+gradients = data[data.study == "gradient"]
+cost = gradients.groupby(["method", "variables"]).seconds.min()
+nonzeros = int(gradients[(gradients.method == "hessian") & (gradients.variables == 5000)].nonzeros.max())
+array_gradient = data[data.study == "array_gradient"].seconds.median()
+```
+
+## Which should I use?
+
+- **Few variables, and perhaps several optima:** a global search such as differential evolution, a kind of genetic algorithm.
+- **An exact gradient at hand, and no constraints:** SciPy's L-BFGS-B, which remembers only the last few gradients.
+- **Many variables, with constraints:** AeroSandbox. Most design problems have constraints, but the tests of SciPy in the figure below have none.
+
+AeroSandbox computes the exact gradient of your model by itself: how much the result changes with each variable. In one test, with a cheap function of 200 variables, it is about `{python} f"{median['L-BFGS-B', 200] / median['AeroSandbox', 200]:.0f}"` times as fast as the best of SciPy's methods with finite differences (small trial steps), or `{python} f"{array_gradient / median['AeroSandbox', 200]:.0f}"` times if those are written as one array operation. With an exact gradient, L-BFGS-B is as fast as AeroSandbox, and faster above a few hundred variables.
+
+## Against SciPy and a genetic algorithm
+
+The test is the [Rosenbrock function](https://en.wikipedia.org/wiki/Rosenbrock_function#Multidimensional_generalizations), a long curved valley that is hard for optimizers. The first guesses are random numbers between -10 and 10, which is far off. In AeroSandbox:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+x = opti.variable(init_guess=np.random.uniform(-10, 10, 100))
+opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
+sol = opti.solve(verbose=False)
+```
+
+By default, the solver stops after 1,000 iterations. From about 1,000 variables on, this function needs more: `opti.solve(max_iter=10_000)`.
+
+```{python}
+#| echo: false
+#| label: fig-speed
+#| fig-cap: "Median CPU time to the best point of the Rosenbrock function, and how many runs found it. Lines end where most runs took more than 30 s. A hollow point stands for a single run."
+#| fig-alt: "Two charts of computing time over the number of variables, and a table. First: SciPy with an exact gradient. L-BFGS-B is as fast as AeroSandbox up to 500 variables, and faster above; trust-constr, BFGS, and SLSQP are mostly slower. Second: SciPy without an exact gradient. All methods reach 30 seconds between 20 and 500 variables. The table shows how many runs found the best point."
+FAMILIES = {
+    "AeroSandbox": (_common.SERIES[0], "o", ["AeroSandbox"]),
+    "SciPy, with an exact gradient": ("#c2571a", "s", [f"{m}, exact gradient" for m in ["L-BFGS-B", "trust-constr", "BFGS", "SLSQP"]]),
+    "SciPy, with finite differences": ("#8a6100", "^", ["L-BFGS-B", "BFGS", "SLSQP"]),
+    "SciPy, without gradients": ("#4d4d4d", "D", ["Nelder-Mead", "Differential evolution"]),
+}
+LABELS = {  # where each label stands: at which size, how far from the point, and on which side of it
+    "AeroSandbox": (200, 8, -7, "left"),
+    "L-BFGS-B, exact gradient": (2000, 6, -10, "left"),
+    "trust-constr, exact gradient": (20, -2, 10, "right"),
+    "BFGS, exact gradient": (200, -6, 8, "right"),
+    "SLSQP, exact gradient": (100, 7, -5, "left"),
+    "L-BFGS-B": (50, 8, -7, "left"),
+    "BFGS": (100, -6, 6, "right"),
+    "SLSQP": (200, 6, 9, "left"),
+    "Nelder-Mead": (20, 3, 9, "center"),
+    "Differential evolution": (10, -10, 2, "right"),
+}
+sizes = sorted(runs.variables.unique())
+fig, (top, middle, grid) = plt.subplots(3, 1, figsize=(6, 9.6), height_ratios=[1, 1, 1.25], layout="constrained")
+
+for ax, families, title in [
+    (top, [0, 1], "SciPy with an exact gradient, and AeroSandbox"),
+    (middle, [0, 2, 3], "SciPy without an exact gradient, and AeroSandbox"),
+]:
+    for color, marker, methods in [list(FAMILIES.values())[i] for i in families]:
+        for method, style in zip(methods, ["-", "--", "-.", ":"]):
+            line = median[method]
+            width = 3.2 if method == "AeroSandbox" else 1.5
+            ax.loglog(line.index, line, style, color=color, linewidth=width)
+            for n, y in line.items():
+                ax.plot(n, y, marker, markersize=4, color=color, markerfacecolor="white" if (method, n) in single else color)
+            n, dx, dy, side = LABELS[method]
+            ax.annotate(method.replace(", exact gradient", "").replace("al ev", "al\nev"), (n, line[n]), (dx, dy),
+                        textcoords="offset points", ha=side, va="center", color=color, fontweight="bold", fontsize=9)
+    ax.axhline(30, color=_common.TEXT_SECONDARY, linewidth=0.8)
+    ax.text(2, 34, "stopped after 30 s", va="bottom", color=_common.TEXT_SECONDARY, fontsize=9)
+    ax.set(xlabel="Number of variables", ylabel="Computing time [s]", xlim=(1.4, 7500), ylim=(0.004, 70))
+    ax.set_title(title, fontsize=10)
+    ax.set_xticks(sizes, [f"{n:,}" for n in sizes], fontsize=8.5)
+    ax.set_yticks([0.01, 0.1, 1, 10], ["0.01", "0.1", "1", "10"])
+    ax.minorticks_off()
+
+row = 0
+for family, (color, marker, methods) in FAMILIES.items():
+    if len(methods) > 1:
+        grid.text(-0.45, row, family, va="center", color=color, fontsize=9, fontweight="bold")
+        row += 0.9
+    for method in methods:
+        name = method.replace(", exact gradient", "").replace("Differential", "Differential\n")
+        for column, n in enumerate(sizes):
+            cell = runs[(runs.method == method) & (runs.variables == n)]
+            if len(cell):
+                hits = (cell.result == "optimum").sum()
+                grid.add_patch(plt.Rectangle((column - 0.47, row - 0.44), 0.94, 0.88, color=color,
+                                             alpha=0.06 + 0.4 * hits / len(cell), linewidth=0))
+                grid.text(column, row, f"{hits}/{len(cell)}", ha="center", va="center", fontsize=8.5)
+        grid.text(-0.6, row, name, ha="right", va="center", color=color, fontsize=9, fontweight="bold")
+        row += 1
+    row += 0.15
+grid.set(xlim=(-0.5, len(sizes) - 0.5), ylim=(row - 0.5, -0.6), yticks=[], xlabel="Number of variables")
+grid.set_xticks(range(len(sizes)), [f"{n:,}" for n in sizes], fontsize=8.5)
+grid.set_title("Runs that found the best point", fontsize=10)
+grid.grid(False)
+grid.spines[:].set_visible(False)
+grid.tick_params(length=0)
+plt.show()
+```
+
+- **With an exact gradient**, SciPy is as fast or faster, thanks to L-BFGS-B: with 2,000 variables, it takes `{python} rounded(median['L-BFGS-B, exact gradient', 2000])` s, and AeroSandbox `{python} rounded(median['AeroSandbox', 2000])` s. BFGS is slower at every size, and SLSQP from about 20 variables on. Both work with a full matrix: one number for each pair of variables. You must write the gradient, or get it from a tool such as JAX or CasADi.
+- **Constraints:** L-BFGS-B accepts only bounds. For other constraints, SciPy has SLSQP, which solves a series of simpler problems, and trust-constr. From 20 variables on, both were slower in this test.
+- **With finite differences**, 200 variables are about the limit in 30 s.
+- **Without gradients**, Nelder-Mead gets to 20 variables, and differential evolution to 10, even when it computes all its candidates in one call. But the latter found the best point in each finished run.
+- **Local optima:** from four variables on, this function has a second, worse optimum, where each method with gradients ended in some runs. With 5,000 variables, AeroSandbox also ran out of time in `{python} f"{(asb_runs[asb_runs.variables == 5000].result == 'time limit').sum()} of {(asb_runs.variables == 5000).sum()}"` runs.
+
+::: {.callout-note collapse="true"}
+## How this was measured
+
+- **Time** is the CPU time of one thread, from the first line of the problem to the numbers of the solution. Imports are not counted. Runs under a second are the best of three. The machine (Intel Core i9-13950HX) was busy, so single times can be off by a factor of two, rarely by more.
+- **Runs:** ten first guesses for each size, or as many as fit into 30 seconds, but at least three. Two runs over 30 seconds end the series, and leave the larger sizes empty.
+- **Found** means that each variable is within 0.01 of the best value, 1. Lines show the median time of the runs that found it.
+- **Settings:** the defaults, but without their limits on iterations (AeroSandbox's is 1,000). Also, `ftol=1e-9` for SLSQP, `adaptive=True` for Nelder-Mead, and `vectorized=True` for differential evolution, which searches between -10 and 10. trust-constr also gets the exact second derivatives, as a sparse matrix.
+- **A cheap function:** SciPy's own `rosen` takes microseconds, so the overhead of SciPy's calls counts. If one array operation computes the whole finite-difference gradient, L-BFGS-B takes `{python} rounded(array_gradient)` s for 200 variables, not `{python} rounded(median['L-BFGS-B', 200])` s.
+- **Versions:** AeroSandbox `{python} version["aerosandbox"]`, CasADi `{python} version["casadi"]`, SciPy `{python} version["scipy"]`, NumPy `{python} version["numpy"]`, OpenMDAO `{python} version["openmdao"]`, GPkit `{python} version["gpkit"]`, CVXOPT `{python} version["cvxopt"]`, Python `{python} version["python"]`
+- [The script](https://github.com/peterdsharpe/AeroSandbox/blob/HEAD/docs/data/optimizer_speed.py) and [the data](https://github.com/peterdsharpe/AeroSandbox/blob/HEAD/docs/data/optimizer_speed.csv) are in the repository.
+:::
+
+## Why exact derivatives matter
+
+Finite differences find a gradient by trying: they move one variable at a time, and call the model again. With 1,000 variables, they need 1,000 extra calls.
+
+AeroSandbox applies the chain rule to your formulas instead (automatic differentiation, by [CasADi](https://web.casadi.org)). This table gives the cost in calls of the function:
+
+```{python}
+#| echo: false
+#| output: asis
+print("| Variables | Gradient, finite differences | Exact gradient | Exact second derivatives |")
+print("|--:|--:|--:|--:|")
+for n in [100, 1000, 5000]:
+    print(f"| {n:,} | {n:,} | {cost['gradient', n] / cost['function', n]:.1f} | {cost['hessian', n] / cost['function', n]:.1f} |")
+```
+
+[IPOPT](https://coin-or.github.io/Ipopt/), the solver inside AeroSandbox, is made for many variables and constraints. It also uses second derivatives. For 5,000 variables, they form a matrix with 25 million entries. But each variable only meets its neighbors, so all but `{python} f"{nonzeros:,}"` entries are zero, and AeroSandbox computes only those. Beams and flight paths have the same structure.
+
+## Against tools for engineering design
+
+[GPkit](https://gpkit.readthedocs.io) and [OpenMDAO](https://openmdao.org) also use exact derivatives. We solved a beam example of each in AeroSandbox, too, with the same results to 0.001%:
+
+```{python}
+#| echo: false
+#| output: asis
+#| tbl-colwidths: [55, 15, 15, 15]
+comparisons = [
+    ("gpkit", "GPkit", "Bending of a beam: GPkit"),
+    ("gpkit", "AeroSandbox", "The same inequalities in AeroSandbox"),
+    ("openmdao", "OpenMDAO", "Best thickness of a beam: OpenMDAO"),
+    ("openmdao", "AeroSandbox", "The same beam in AeroSandbox"),
+]
+print("| Points or elements along the beam | 100 | 200 | 500 |")
+print("|---|--:|--:|--:|")
+for study, method, text in comparisons:
+    cells = ["not run" if (method, n) == ("GPkit", 500) else f"{rounded(seconds(study, method, n))} s" for n in [100, 200, 500]]
+    print(f"| {text} | {' | '.join(cells)} |")
+```
+
+- **GPkit** solves geometric programs, whose formulas are sums of products of powers. These have a single optimum, and need no first guess: AeroSandbox can't promise that. We used the free solver CVXOPT. The commercial MOSEK was about 15 times as fast in our measurement of 2023 (100 points).
+- **OpenMDAO** connects the programs of several disciplines, and can run them in parallel. We used its own example with SciPy's SLSQP, in units that suit this solver. In AeroSandbox, the beam equations became constraints of the optimizer. Most of OpenMDAO's time goes into the example's Python loops, its full matrices, and SLSQP. Faster components and a sparse optimizer, such as IPOPT, would shorten it.
+
+## What this means for airplanes
+
+From our tutorials and examples, with the time from `asb.Opti()` to the solution:
+
+```{python}
+#| echo: false
+#| output: asis
+#| tbl-colwidths: [38, 15, 18, 16, 13]
+names = {
+    "aircraft sizing": "[Airplane with the least fuel](../tutorials/aircraft-sizing.ipynb)",
+    "electric UAV": "[Small electric UAV](../examples/uav-sizing.qmd)",
+    "camera airplane": "[Camera airplane, with its stability](../tutorials/from-idea-to-cad.ipynb)",
+    "airfoil": "[Shape of an airfoil](../tutorials/airfoil-shape-optimization.ipynb)",
+    "solar airplane": "[Solar airplane, through day and night](../examples/solar-uav-sizing.qmd)",
+    "climb": "[Climb in the least time](../examples/minimum-time-climb.qmd)",
+    "engine failure": "[Turn back after an engine failure](../tutorials/engine-failure-after-takeoff.ipynb)",
+    "wingsuit": "[Flight path of a wingsuit](../tutorials/wingsuit-descent.ipynb)",
+}
+airplanes = data[data.study == "airplanes"].set_index("method").loc[list(names)]
+print("| Problem | Variables | Constraints | Iterations | Time |")
+print("|---|--:|--:|--:|--:|")
+for name, row in airplanes.iterrows():
+    print(f"| {names[name]} | {row.variables:,.0f} | {row.constraints:,.0f} | {row.iterations:.0f} | {rounded(row.seconds)} s |")
+```
+
+The number of variables says little about the time. The wingsuit has the most, but simple formulas. For the camera airplane, each iteration computes the aerodynamics of a complete airplane.
+
+## Where it is slow, or the wrong tool
+
+- **Black boxes.** AeroSandbox can't look into a compiled program. [`asb.black_box()`](../guides/black-box-functions.qmd) uses finite differences, unless you give it the program's own derivatives (`jacobian=`).
+- **A vortex lattice inside the optimization.** This method splits a wing into panels, and every panel affects all others, so the matrix is full. The best twist of a wing took `{python} rounded(seconds("vortex_lattice", "AeroSandbox", 40))` s with 40 panels, and `{python} rounded(seconds("vortex_lattice", "AeroSandbox", 160))` s with 160.
+- **Small problems, solved once.** AeroSandbox first builds a graph of your formulas. For the small electric UAV, that takes `{python} f"{1 - airplanes.solver_seconds['electric UAV'] / airplanes.seconds['electric UAV']:.0%}"` of the time. With two variables, SciPy's SLSQP with an exact gradient takes `{python} f"{1000 * median['SLSQP, exact gradient', 2]:.0f}"` ms in the first chart, and AeroSandbox `{python} f"{1000 * median['AeroSandbox', 2]:.0f}"` ms.
+- **Several optima.** Like every method with gradients, AeroSandbox finds one optimum, and which one depends on your first guess. In the test above, it was the wrong one in `{python} f"{(asb_runs.result == 'local optimum').sum()} of {len(asb_runs)}"` runs. [Try several first guesses](../guides/design-sweeps.qmd).
+- **Whole numbers**, such as the number of engines. Solve once for each number, or use a mixed-integer solver.
+
+## Related pages
+
+- [Speed up a slow optimization](../guides/speed-up-a-solve.qmd): what helps in your own problem.
+- [Which aerodynamic method should I use?](which-aerodynamic-method.qmd): speed and accuracy of the models.
