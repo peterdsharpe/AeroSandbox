@@ -51,6 +51,25 @@ def test_quad_casadi_backend():
     assert [float(out) for out in f(5)] == pytest.approx([5 * 26 / 3, 26 / 3], rel=1e-4)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("function", ["quad", "solve_ivp"])
+def test_derivatives_of_integrals(function, reverse, request):
+    """The integral of k * t**2 from 0 to 1 has the derivative 1/3. An optimization needs it in reverse mode."""
+    if reverse:
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True, reason="CVODES does not control the error of this integral."
+            )
+        )
+    t, k = cas.MX.sym("t"), cas.MX.sym("k")
+    if function == "quad":
+        value, _ = np.integrate.quad(k * t**2, 0, 1, variable_of_integration=t)
+    else:
+        value = np.solve_ivp(lambda t, y: k * t**2, (0, 1), [0]).y[0, -1]
+    derivative = cas.Function("f", [k], [cas.jtimes(value, k, 1, reverse)])
+    assert float(derivative(5)) == pytest.approx(1 / 3, rel=1e-4)
+
+
 def test_solve_ivp_numpy_backend_scipy_style_call():
     """solve_ivp should accept scipy-style calls: a plain-list y0 and
     `args` (the backend-detection probe used to call fun with the raw y0 and
