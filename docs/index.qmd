@@ -73,18 +73,20 @@ Markdown(f"""
 :::
 
 ::: {.band}
-## What people do with it
+## What do you want to find out?
 
 ```{=html}
 <div class="cards">
-<a href="tutorials/first-airplane.html"><img src="tutorials/first-airplane.png" alt="A Spitfire, built from 42 slices" loading="lazy"><b>Build an airplane from slices</b></a>
-<a href="tutorials/airfoil-shape-optimization.html"><img src="tutorials/airfoil-shape-optimization.png" alt="Drag over lift of an optimized airfoil and of Mark Drela's" loading="lazy"><b>Challenge a master of airfoils</b></a>
-<a href="accuracy/which-aerodynamic-method.html"><img class="photo" src="assets/vortex-lattice.jpg" alt="Vortex-lattice solution of a glider with deflected ailerons" loading="lazy"><b>See the lift on every panel</b></a>
-<a href="tutorials/stability-and-trim.html"><img src="tutorials/stability-and-trim.png" alt="A small airplane, and where its center of gravity may be" loading="lazy"><b>Find out where the luggage may go</b></a>
-<a href="tutorials/engine-failure-after-takeoff.html"><img src="tutorials/engine-failure-after-takeoff.png" alt="Height that a turn back to the runway needs, over the distance from it" loading="lazy"><b>Turn back, or land ahead?</b></a>
-<a href="tutorials/aircraft-sizing.html"><img src="tutorials/aircraft-sizing.png" alt="Four airplanes and their fuel, for 1,000 to 4,000 km" loading="lazy"><b>Size an airplane for its trip</b></a>
+<a href="tutorials/first-airplane.html"><img src="tutorials/first-airplane.png" alt="A Spitfire, built from 42 slices" loading="lazy"><b>How do I describe an airplane to a computer?</b></a>
+<a href="tutorials/why-flaps-work.html"><img src="tutorials/why-flaps-work.png" alt="Air flows around a wing and its flap, colored by speed" loading="lazy"><b>Why do flaps work?</b></a>
+<a href="tutorials/stability-and-trim.html"><img src="tutorials/stability-and-trim.png" alt="A small airplane, and where its center of gravity may be" loading="lazy"><b>Where may the luggage go?</b></a>
+<a href="tutorials/wingsuit-descent.html"><img src="tutorials/wingsuit-descent.png" alt="Three paths of a wingsuit pilot down a mountain" loading="lazy"><b>What is the fastest way down a mountain in a wingsuit?</b></a>
+<a href="tutorials/from-idea-to-cad.html"><img src="tutorials/from-idea-to-cad.png" alt="A small camera airplane with its span, mass, battery, speed and flight time" loading="lazy"><b>How do I get from an idea to a CAD file?</b></a>
+<a href="tutorials/flow-solver.html"><img src="tutorials/flow-solver.png" alt="Streamlines of the air in a room with two fans" loading="lazy"><b>Where does the air go when a fan runs in a room?</b></a>
 </div>
 ```
+
+[All 19 tutorials](tutorials/index.html)
 :::
 
 ::: {.band}
