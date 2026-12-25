@@ -65,6 +65,7 @@ test = [
     "openpyxl>=3.1.5",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist>=3.8.0",
     "shapely>=2.1.2",
 ]
 docs = [
@@ -98,6 +99,7 @@ dev = [
     "plotly>=6.4.0",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist>=3.8.0",
     "pyvista>=0.46.4",
     "shapely>=2.1.2",
     "sympy>=1.14.0",

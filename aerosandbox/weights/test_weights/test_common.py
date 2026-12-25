@@ -14,6 +14,7 @@ import inspect
 import json
 import pickle
 import random
+import re
 import subprocess
 import sys
 import warnings
@@ -172,7 +173,7 @@ def _save_and_load(x, tmp_path):
         np.array([[True], [False]]),
         np.array(["a", "bcd"]),
     ],
-    ids=repr,
+    ids=lambda x: re.sub(" at 0x[0-9a-f]+", "", repr(x)),  # The same in each process
 )
 def test_file_is_exact(x, tmp_path):
     """
@@ -734,7 +735,8 @@ _audit_log = None  # A list, while `observe_loading()` is active
 
 
 def _audit_hook(event, args):
-    if _audit_log is not None and not event.startswith("object."):
+    # Coverage tools cause "builtins.id"
+    if _audit_log is not None and not event.startswith(("object.", "builtins.id")):
         _audit_log.append((event, str(args)))
 
 

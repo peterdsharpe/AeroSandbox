@@ -11,6 +11,9 @@ os.environ["MPLBACKEND"] = "Agg"
 os.environ["PYVISTA_OFF_SCREEN"] = "true"
 os.environ["PLOTLY_RENDERER"] = "json"
 
+# With `pytest -n`, each process gets one core.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 
 def pytest_configure(config):
     config.addinivalue_line(
