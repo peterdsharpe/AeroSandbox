@@ -4,6 +4,8 @@
 header:
   title: Tutorials
   description: Each one answers a question in 5 to 15 minutes. Read it here, open it in Colab, or download the notebook.
+  page-layout: full  # Four cards in a row, instead of a table of contents
+  toc: false
 
 sections:
   - title: Start here
@@ -20,8 +22,8 @@ sections:
 
   - title: Flights
     text: The best path through the air, and one that a phone recorded.
-    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, party-balloon, replay-a-flight]
+    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, replay-a-flight]
 
   - title: Beyond airplanes
-    text: The optimizer doesn't know what an airplane is. It takes everything that you can write as a formula.
-    tutorials: [hanging-cable, flow-solver]
+    text: Nothing here has wings. What you can write as a formula, you can simulate and optimize.
+    tutorials: [party-balloon, hanging-cable, flow-solver]

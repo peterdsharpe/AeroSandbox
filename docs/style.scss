@@ -53,7 +53,11 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
   background: var(--card) !important;
 }
 
-.table:not(.gd-summary-table) a { font: inherit !important; }
+.table:not(.gd-summary-table) a {
+  font: inherit !important;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 
 figcaption, details > summary { color: var(--muted) !important; }
 
@@ -65,11 +69,13 @@ main :is(img, video) {
   height: auto;
 }
 
-/* Cards: the gallery and the front page */
+/* Cards: the gallery and the front page. Mostly there are four of them, so never three in a row. */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 1.1rem;
+
+  @media (min-width: 560px) { grid-template-columns: repeat(2, 1fr); }
+  @media (min-width: 1200px) { grid-template-columns: repeat(4, 1fr); }
 
   a {
     display: flex;
@@ -149,7 +155,11 @@ main a.section-card {
     font-size: 1.75rem;
   }
 
-  .cards:not(.doors) { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .cards:not(.doors) {  // Six pictures
+    @media (min-width: 992px) { grid-template-columns: repeat(3, 1fr); }
+  }
+
+  .more { margin-top: 1rem; }
 }
 
 .example {

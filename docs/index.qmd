@@ -86,7 +86,9 @@ Markdown(f"""
 </div>
 ```
 
+::: {.more}
 [All 19 tutorials](tutorials/index.html)
+:::
 :::
 
 ::: {.band}
