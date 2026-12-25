@@ -19,7 +19,7 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 2. Then, do these steps:
 	1. On your computer, open up a terminal in the AeroSandbox root directory. (To check that you're in the right place, view your current directory with either `dir` or `ls` depending on your OS; you should see a file called `pyproject.toml`.)
 	2. If you already have an AeroSandbox installation on your computer, first uninstall that (`pip uninstall aerosandbox`).
-	3. Install the cloned copy of your repository in editable mode (`-e`), and with all optional dependencies (`pip install -e ".[full,test,docs]"`). Alternatively, if you use [uv](https://docs.astral.sh/uv/), run `uv sync --all-extras` to create a `.venv` with an editable install and all optional dependencies.
+	3. Install the cloned copy of your repository in editable mode (`-e`), and with all optional dependencies (`pip install -e ".[full,test]"`). Alternatively, if you use [uv](https://docs.astral.sh/uv/), run `uv sync --all-extras` to create a `.venv` with an editable install and all optional dependencies.
 	4. Create a new branch for your changes (`git checkout -b insert-your-feature-name-here`).
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
@@ -50,6 +50,12 @@ For core developers. Releasing a version takes two steps:
 2. When the tests of this commit have passed, [draft a new release](https://github.com/peterdsharpe/AeroSandbox/releases/new) with the new tag `vX.Y.Z`, copy its entries from the changelog, and publish it. (Or: `gh release create vX.Y.Z --notes-file ...`)
 
 Publishing starts [a workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/release.yml) that builds the package, tests it with the oldest and the newest dependencies, and uploads it to PyPI.
+
+### Documentation
+
+The pages of [the documentation](https://peterdsharpe.github.io/AeroSandbox/) are in `docs/` (Quarto files) and `tutorial/` (notebooks without stored results). `python docs/build.py` runs all their code and builds the site; its first lines say what to install, and how to preview a single page. For a small correction, just edit the file: every pull request that changes a page gets a build, which you can download from the run on GitHub.
+
+The code on the pages runs with the latest AeroSandbox from PyPI, since that is what readers have. So a page about a new function must wait for the release. After each release, the site is updated by itself. In between, core developers can start [the workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/docs.yml) on `main`.
 
 ## On Project Structure
 

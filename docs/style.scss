@@ -61,6 +61,11 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
 
 figcaption, details > summary { color: var(--muted) !important; }
 
+/* Code: lines of 90 characters fit into the boxes. Longer ones are only in folded code. */
+div.sourceCode pre code { font-size: 0.96em !important; }
+
+details pre code { white-space: pre-wrap !important; }
+
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
 body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
 
