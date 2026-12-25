@@ -34,7 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
-This version is faster, most of all in optimizations with airplanes and airfoils, and corrects several models. It comes with [a new documentation](https://peterdsharpe.github.io/AeroSandbox/). Scripts for 4.3 run unchanged, except for the points under "What to check in your code".
+This version is faster, most of all in optimizations with airplanes and airfoils, and corrects several models. It comes with [new documentation](https://peterdsharpe.github.io/AeroSandbox/). Scripts for 4.3 run unchanged, except for the points under "What to check in your code".
 
 ### What is new
 
