@@ -53,9 +53,18 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
   background: var(--card) !important;
 }
 
-.table:not(.gd-summary-table) a { font: inherit !important; }
+.table:not(.gd-summary-table) a {
+  font: inherit !important;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
 
 figcaption, details > summary { color: var(--muted) !important; }
+
+/* Code: lines of 90 characters fit into the boxes. Longer ones are only in folded code. */
+div.sourceCode pre code { font-size: 0.96em !important; }
+
+details pre code { white-space: pre-wrap !important; }
 
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
 body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
@@ -65,11 +74,13 @@ main :is(img, video) {
   height: auto;
 }
 
-/* Cards: the gallery and the front page */
+/* Cards: the gallery and the front page. Mostly there are four of them, so never three in a row. */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 1.1rem;
+
+  @media (min-width: 560px) { grid-template-columns: repeat(2, 1fr); }
+  @media (min-width: 1200px) { grid-template-columns: repeat(4, 1fr); }
 
   a {
     display: flex;
@@ -149,7 +160,11 @@ main a.section-card {
     font-size: 1.75rem;
   }
 
-  .cards:not(.doors) { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .cards:not(.doors) {  // Six pictures
+    @media (min-width: 992px) { grid-template-columns: repeat(3, 1fr); }
+  }
+
+  .more { margin-top: 1rem; }
 }
 
 .example {

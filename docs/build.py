@@ -149,8 +149,11 @@ def write_tutorials():
     header = settings["header"]
     gallery = f"---\n{yaml.safe_dump(header, allow_unicode=True)}---\n\n{header['description']}\n"
     for section in settings["sections"]:
-        cards = [write_tutorial(next(number), topic) for topic in section["tutorials"]]
-        gallery += f'\n## {section["title"]}\n\n{section["text"]}\n\n```{{=html}}\n<div class="cards">\n{"".join(cards)}</div>\n```\n'
+        cards = section.get("cards", "") + "".join(
+            write_tutorial(next(number), topic)
+            for topic in section.get("tutorials", [])
+        )
+        gallery += f'\n## {section["title"]}\n\n{section["text"]}\n\n```{{=html}}\n<div class="cards">\n{cards}</div>\n```\n'
     (PAGES / "index.qmd").write_text(gallery)
 
 

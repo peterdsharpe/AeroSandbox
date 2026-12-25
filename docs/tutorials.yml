@@ -4,6 +4,8 @@
 header:
   title: Tutorials
   description: Each one answers a question in 5 to 15 minutes. Read it here, open it in Colab, or download the notebook.
+  page-layout: full  # Four cards in a row, instead of a table of contents
+  toc: false
 
 sections:
   - title: Start here
@@ -20,8 +22,16 @@ sections:
 
   - title: Flights
     text: The best path through the air, and one that a phone recorded.
-    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, party-balloon, replay-a-flight]
+    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, replay-a-flight]
 
   - title: Beyond airplanes
-    text: The optimizer doesn't know what an airplane is. It takes everything that you can write as a formula.
-    tutorials: [hanging-cable, flow-solver]
+    text: Nothing here has wings. What you can write as a formula, you can simulate and optimize.
+    tutorials: [party-balloon, hanging-cable, flow-solver]
+
+  - title: Longer stories
+    text: From the guides and the examples, with every step of the model.
+    cards: |
+      <a href="../guides/quadcopter-flip.html"><img src="../guides/quadcopter-flip_files/figure-html/fig-flip-output-1.png" alt="" loading="lazy"><b>Flip a quadcopter</b><span>How fast can it turn over, and what does each rotor do?</span></a>
+      <a href="../guides/engine-out-glide.html"><img src="../guides/engine-out-glide_files/figure-html/fig-glide-output-1.png" alt="" loading="lazy"><b>A Cessna without its engine</b><span>How far does it glide, and why only half as far as its shape promises?</span></a>
+      <a href="../examples/solar-uav-sizing.html"><img src="../examples/solar-uav-sizing_files/figure-html/fig-solar-airplane-output-1.png" alt="" loading="lazy"><b>A solar airplane that never lands</b><span>Can it fly through the night on what it collects by day?</span></a>
+      <a href="../examples/aerostructural-wing.html"><img src="../examples/aerostructural-wing_files/figure-html/fig-flexible-wing-output-1.png" alt="" loading="lazy"><b>A wing that bends and twists</b><span>At which speed does the air twist it off?</span></a>

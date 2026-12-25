@@ -1,6 +1,7 @@
 ---
 title: "Worked examples"
 description: "Complete, tested Python scripts for aircraft design: size an electric UAV, choose a motor, propeller and airfoil, find the lift distribution, static margin, trim, fastest climb, range and fuel, and best glide."
+toc: false
 execute:
   warning: false
 ---
@@ -9,30 +10,38 @@ execute:
 
 Each of these pages answers one question that comes up when you design an airplane. It gives the answer, a figure that explains it, a complete script, and what to change for your own airplane. The pages do not build on one another, so go straight to the one closest to your question.
 
-| Your question | Page |
-|---|---|
-| How do I size a small electric airplane for a payload and a flight time? | [Size a small electric UAV](uav-sizing.qmd) |
-| Which motor, propeller and battery does my electric airplane need? | [Choose a motor, propeller, and battery](motor-propeller-battery.qmd) |
-| Which airfoil should my airplane use? | [Choose an airfoil](airfoil-choice.qmd) |
-| How is the lift spread over my wing, what drag does that cause, and where does it stall? | [Lift distribution of a swept wing](wing-lift-distribution.qmd) |
-| Is my airplane stable? What is its static margin? | [Static margin of a light airplane](static-margin.qmd) |
-| Which elevator deflection trims my airplane at each speed, and does it settle by itself? | [Trim and dynamic modes of a light airplane](trim-and-modes.qmd) |
-| Where do I put the center of gravity of a flying wing? | [Center of gravity of a flying wing](flying-wing.qmd) |
-| What is the fastest way to climb to a given altitude? | [Minimum-time climb](minimum-time-climb.qmd) |
-| How far does my airplane fly, and how much fuel or battery does that take? | [Range and fuel](range-and-fuel.qmd) |
-| Which wing gives a small glider the lowest sink rate? | [Best wing for a hand-launched glider](hand-launched-glider.qmd) |
-| How far can I glide into a headwind, and how fast should I fly? | [Best glide speed in a headwind](glide-into-headwind.qmd) |
+::: {.column-page-right}
+```{=html}
+<div class="cards">
+<a href="uav-sizing.html"><img src="uav-sizing_files/figure-html/fig-example-uav-sizing-output-1.png" alt="" loading="lazy"><b>Size a small electric UAV</b><span>How do I size a small electric airplane for a payload and a flight time?</span></a>
+<a href="motor-propeller-battery.html"><img src="motor-propeller-battery_files/figure-html/fig-example-motor-propeller-battery-output-1.png" alt="" loading="lazy"><b>Choose a motor, propeller, and battery</b><span>Which motor, propeller and battery does my electric airplane need?</span></a>
+<a href="airfoil-choice.html"><img src="airfoil-choice_files/figure-html/fig-example-airfoil-choice-output-1.png" alt="" loading="lazy"><b>Choose an airfoil</b><span>Which airfoil should my airplane use?</span></a>
+<a href="wing-lift-distribution.html"><img src="wing-lift-distribution_files/figure-html/fig-example-wing-lift-distribution-output-1.png" alt="" loading="lazy"><b>Lift distribution of a swept wing</b><span>How is the lift spread over my wing, what drag does that cause, and where does it stall?</span></a>
+<a href="static-margin.html"><img src="static-margin_files/figure-html/fig-example-static-margin-output-1.png" alt="" loading="lazy"><b>Static margin of a light airplane</b><span>Is my airplane stable? What is its static margin?</span></a>
+<a href="trim-and-modes.html"><img src="trim-and-modes_files/figure-html/fig-example-trim-and-modes-output-1.png" alt="" loading="lazy"><b>Trim and dynamic modes of a light airplane</b><span>Which elevator deflection trims my airplane at each speed, and does it settle by itself?</span></a>
+<a href="flying-wing.html"><img src="flying-wing_files/figure-html/fig-example-flying-wing-output-1.png" alt="" loading="lazy"><b>Center of gravity of a flying wing</b><span>Where do I put the center of gravity of a flying wing?</span></a>
+<a href="minimum-time-climb.html"><img src="minimum-time-climb_files/figure-html/fig-example-minimum-time-climb-output-1.png" alt="" loading="lazy"><b>Minimum-time climb</b><span>What is the fastest way to climb to a given altitude?</span></a>
+<a href="range-and-fuel.html"><img src="range-and-fuel_files/figure-html/fig-example-range-and-fuel-output-1.png" alt="" loading="lazy"><b>Range and fuel</b><span>How far does my airplane fly, and how much fuel or battery does that take?</span></a>
+<a href="hand-launched-glider.html"><img src="hand-launched-glider_files/figure-html/fig-example-hand-launched-glider-output-1.png" alt="" loading="lazy"><b>Best wing for a hand-launched glider</b><span>Which wing gives a small glider the lowest sink rate?</span></a>
+<a href="glide-into-headwind.html"><img src="glide-into-headwind_files/figure-html/fig-example-glide-into-headwind-output-1.png" alt="" loading="lazy"><b>Best glide speed in a headwind</b><span>How far can I glide into a headwind, and how fast should I fly?</span></a>
+</div>
+```
+:::
 
 ## Design studies
 
 These pages design a whole airplane, or a part that needs more than one kind of physics. They explain every step of the model, so they are longer.
 
-| Airplane | Page |
-|---|---|
-| A light airplane with the least fuel for its range, compared with a published solution | [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) |
-| A solar airplane that flies through day and night | [A solar airplane that never lands](solar-uav-sizing.qmd) |
-| A thin, flexible wing, up to the speed at which it twists off | [A wing that bends and twists](aerostructural-wing.qmd) |
-| An airliner for 400 passengers, with jet fuel or hydrogen | [A long-range airliner](transport-aircraft-design.qmd) |
+::: {.column-page-right}
+```{=html}
+<div class="cards">
+<a href="aircraft-sizing.html"><img src="aircraft-sizing_files/figure-html/fig-simpleac-speed-output-1.png" alt="" loading="lazy"><b>Aircraft sizing with weight, fuel, and range</b><span>A light airplane with the least fuel for its range, compared with a published solution</span></a>
+<a href="solar-uav-sizing.html"><img src="solar-uav-sizing_files/figure-html/fig-solar-airplane-output-1.png" alt="" loading="lazy"><b>A solar airplane that never lands</b><span>Through day and night, on sunlight and batteries</span></a>
+<a href="aerostructural-wing.html"><img src="aerostructural-wing_files/figure-html/fig-flexible-wing-output-1.png" alt="" loading="lazy"><b>A wing that bends and twists</b><span>A thin, flexible wing, up to the speed at which it twists off</span></a>
+<a href="transport-aircraft-design.html"><img src="transport-aircraft-design_files/figure-html/fig-transport-fuels-output-1.png" alt="" loading="lazy"><b>A long-range airliner</b><span>400 passengers, with jet fuel or with hydrogen</span></a>
+</div>
+```
+:::
 
 ## How to use a script {#sec-examples-use}
 
