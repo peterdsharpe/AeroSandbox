@@ -14,11 +14,15 @@ on:
 jobs:
   build:
 
+    name: ${{ matrix.tests.name }}, Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: [ '3.11' , '3.14' ]
+        tests:
+          - { name: package and examples, options: --no-dev, arguments: aerosandbox examples }
+          - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
 
     steps:
       - uses: actions/checkout@v5
@@ -26,9 +30,6 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      - name: Test with pytest (without extras; package and examples)
+      - name: Test the ${{ matrix.tests.name }}
         run: |
-          uv run --python ${{ matrix.python-version }} --extra test --no-dev pytest aerosandbox examples
-      - name: Test with pytest (with extras; only tutorials)
-        run: |
-          uv run --python ${{ matrix.python-version }} --extra test --extra full pytest tutorial --nbval-lax --nbval-cell-timeout 360
+          uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}

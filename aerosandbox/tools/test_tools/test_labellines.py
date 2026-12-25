@@ -1,92 +1,82 @@
-import matplotlib
+import datetime
+import warnings
 
-matplotlib.use("Agg")
-
+import matplotlib.dates
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib import MatplotlibDeprecationWarning
+
+from aerosandbox.tools.pretty_plots.labellines import labelLine, labelLines
+
+X = np.linspace(0, 1, 101)
 
 
 def test_star_import():
-    """`__all__` should contain strings, so that star-imports work."""
+    """`__all__` used to contain functions, not strings."""
     namespace = {}
-    exec(
-        "from aerosandbox.tools.pretty_plots.labellines import *",
-        namespace,
+    exec("from aerosandbox.tools.pretty_plots.labellines import *", namespace)
+    assert namespace["labelLine"] is labelLine
+    assert namespace["labelLines"] is labelLines
+
+
+def test_labels_only_given_lines():
+    _, ax = plt.subplots()
+    (line,) = ax.plot(X, X, label="line1")
+    ax.plot(X, X**2, label="line2")
+    ax.plot(X, X**3)  # Has no label
+
+    assert [text.get_text() for text in labelLines(lines=[line])] == ["line1"]
+    texts = labelLines(lines=ax.get_lines(), drop_label=True)
+    assert sorted(text.get_text() for text in texts) == ["line1", "line2"]
+    assert ax.get_legend_handles_labels()[1] == []
+    assert labelLines(lines=[]) == []  # Used to raise an error
+
+
+def test_labels_are_on_their_lines():
+    _, ax = plt.subplots()
+    ax.plot(X, X, label="a", color="crimson")
+    ax.plot(X, 5 * X**2, label="b")
+
+    texts = labelLines(lines=ax.get_lines(), xvals=[0.3, 0.6], yoffsets=[0, 0.1])
+    assert texts[0].get_position() == pytest.approx((0.3, 0.3))
+    assert texts[1].get_position() == pytest.approx((0.6, 5 * 0.6**2 + 0.1))
+    assert texts[0].get_color() == "crimson"
+    assert 0 < texts[0].get_rotation() < texts[1].get_rotation() < 90
+
+    for text, power in zip(labelLines(lines=ax.get_lines(), align=False), (1, 2)):
+        x, y = text.get_position()
+        assert y == pytest.approx([1, 5][power - 1] * x**power, abs=1e-3)
+        assert text.get_rotation() == 0
+
+    with pytest.warns(UserWarning, match="outside the range"):
+        (text,) = labelLines(lines=ax.get_lines()[:1], xvals=[3])
+    assert text.get_position() == pytest.approx((0.9, 0.9))
+    with pytest.raises(Exception, match="outside data range"):
+        labelLine(ax.get_lines()[0], 3)
+
+
+def test_lines_that_are_short():
+    """Each label goes to a place where its line has data."""
+    _, ax = plt.subplots()
+    ax.plot([6, 9], [1, 1], label="right")
+    ax.plot([0, 4], [2, 2], label="left")
+    ax.set_xlim(0, 10)
+    for text in labelLines(lines=ax.get_lines()):
+        x, _ = text.get_position()
+        assert (6 < x < 9) if text.get_text() == "right" else (0 < x < 4)
+
+
+def test_datetime_axis():
+    """This used the attribute `Axis.converter`, which Matplotlib 3.12 removes."""
+    _, ax = plt.subplots()
+    start = datetime.datetime(2020, 1, 1)
+    ax.plot(
+        [start + datetime.timedelta(days=i) for i in range(10)], range(10), label="a"
     )
-    assert callable(namespace["labelLine"])
-    assert callable(namespace["labelLines"])
-
-
-def test_labellines_labels_only_given_lines():
-    """labelLines(lines=...) should label only the lines passed in."""
-    from aerosandbox.tools.pretty_plots.labellines import labelLines
-
-    fig, ax = plt.subplots()
-    x = np.linspace(0, 1, 100)
-    (l1,) = ax.plot(x, x, label="line1")
-    (l2,) = ax.plot(x, x**2, label="line2")
-
-    txts = labelLines(lines=[l1])
-    assert [t.get_text() for t in txts] == ["line1"]
-
-    plt.close(fig)
-
-
-def test_labellines_all_lines():
-    """Passing all lines labels all of them."""
-    from aerosandbox.tools.pretty_plots.labellines import labelLines
-
-    fig, ax = plt.subplots()
-    x = np.linspace(0, 1, 100)
-    ax.plot(x, x, label="line1")
-    ax.plot(x, x**2, label="line2")
-
-    txts = labelLines(lines=ax.get_lines())
-    assert sorted(t.get_text() for t in txts) == ["line1", "line2"]
-
-    plt.close(fig)
-
-
-def test_labellines_empty_lines_list():
-    """An empty list of lines should be a no-op, not an IndexError."""
-    from aerosandbox.tools.pretty_plots.labellines import labelLines
-
-    fig, ax = plt.subplots()
-    txts = labelLines(lines=ax.get_lines())
-    assert txts == []
-    plt.close(fig)
-
-
-def test_labellines_datetime_axis_no_deprecated_converter_access():
-    """
-    labelLines should work on a datetime x-axis without touching the
-    deprecated `Axis.converter` attribute (deprecated in Matplotlib 3.10,
-    removed in 3.12).
-    """
-    import datetime
-    import warnings
-
-    from aerosandbox.tools.pretty_plots.labellines import labelLines
-
-    fig, ax = plt.subplots()
-    dates = [
-        datetime.datetime(2020, 1, 1) + datetime.timedelta(days=i) for i in range(10)
-    ]
-    ax.plot(dates, np.arange(10), label="my line")
 
     with warnings.catch_warnings():
-        try:
-            from matplotlib import MatplotlibDeprecationWarning
-
-            warnings.simplefilter("error", MatplotlibDeprecationWarning)
-        except ImportError:
-            pass
-        txts = labelLines(lines=ax.get_lines())
-
-    assert [t.get_text() for t in txts] == ["my line"]
-    plt.close(fig)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+        warnings.simplefilter("error", MatplotlibDeprecationWarning)
+        (text,) = labelLines(lines=ax.get_lines())
+    date, y = text.get_position()
+    assert date - matplotlib.dates.date2num(start) == pytest.approx(y)
