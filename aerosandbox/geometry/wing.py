@@ -1383,15 +1383,17 @@ class Wing(AeroSandboxObject):
 
         x_nondim = chordwise_spacing_function(0, 1, chordwise_resolution + 1)
         frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
+        if add_camber:
+            cambers = [xsec.airfoil.local_camber(x_nondim) for xsec in self.xsecs]
 
         spanwise_strips = []
-        for x_n in x_nondim:
+        for i, x_n in enumerate(x_nondim):
             spanwise_strips.append(
                 np.stack(
                     self.mesh_line(
                         x_nondim=x_n,
-                        z_nondim=0,
-                        add_camber=add_camber,
+                        z_nondim=[camber[i] for camber in cambers] if add_camber else 0,
+                        add_camber=False,  # It is in `z_nondim` already
                         _frames=frames,
                     ),
                     axis=0,
