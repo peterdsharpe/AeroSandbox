@@ -91,6 +91,8 @@ def run_tests():
     """
     Run all of the AeroSandbox internal unit tests on this computer.
     """
+    from importlib.util import find_spec
+
     try:
         import pytest
     except ModuleNotFoundError:
@@ -98,7 +100,5 @@ def run_tests():
             "Please install `pytest` (`pip install pytest`) to run AeroSandbox unit tests."
         )
 
-    import matplotlib.pyplot as plt
-
-    with plt.ion():  # Disable blocking plotting
-        pytest.main([str(_asb_root)])
+    parallel = ["-n", "auto"] if find_spec("xdist") else []
+    pytest.main([str(_asb_root), *parallel])
