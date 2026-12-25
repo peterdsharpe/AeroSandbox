@@ -31,7 +31,7 @@ def _get_value(evaluate: Callable, x, *args):
 
 def _flat(x, shape=None):
     """Return an array as a column, in the order of CasADi. What is one already, or a single number, stays."""
-    if isinstance(x, (cas.MX, cas.DM)) or np.ndim(x) == 0 and not is_unsolved(x):
+    if type(x) in (cas.MX, cas.DM) or np.ndim(x) == 0 and not is_unsolved(x):
         return x
     if shape is not None:  # A list with one number also stands for that number
         x = np.broadcast_to(x if np.size(x) > 1 else np.reshape(x, ()), shape)
@@ -44,7 +44,7 @@ def _get_shape(x) -> tuple | None:
 
 
 def _to_objective(f):
-    if np.size(f) != 1 and not isinstance(f, cas.MX):
+    if np.size(f) != 1 and type(f) is not cas.MX:
         raise ValueError(
             f"The objective must be a single number, but has the shape {np.shape(f)}: {f!r}"
         )
@@ -569,7 +569,7 @@ class Opti(cas.Opti):
             upper_bound=_flat(upper_bound, shape),
             _stacklevel=_stacklevel + 1,
         )
-        if not isinstance(var, cas.MX):  # It is frozen, with `freeze_style="float"`
+        if type(var) is not cas.MX:  # It is frozen, with `freeze_style="float"`
             return float(var) if shape == () else np.reshape(var, shape, order="F")
         if init_guess is None:
             init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
@@ -599,7 +599,7 @@ class Opti(cas.Opti):
                 np.fabs(init_guess)
             )  # Initialize the scale to a heuristic based on the init_guess
             if (
-                isinstance(scale, cas.MX) or scale == 0
+                type(scale) is cas.MX or scale == 0
             ):  # If that heuristic leads to a scale of 0, use a scale of 1 instead.
                 scale = 1
 
@@ -844,7 +844,7 @@ class Opti(cas.Opti):
         # If it's a proper constraint (MX-type and non-parametric),
         # pass it into the parent class Opti formulation and be done with it.
         # (`self.advanced.is_parametric()` would copy the whole problem at each call.)
-        if isinstance(constraint, cas.MX) and any(
+        if type(constraint) is cas.MX and any(
             hash(symbol) in self._variable_symbols for symbol in cas.symvar(constraint)
         ):
             # constraint = cas.cse(constraint)
@@ -867,7 +867,7 @@ class Opti(cas.Opti):
 
             return dual
         else:  # Constraint is not valid because it is not MX type or is parametric.
-            is_parametric = isinstance(constraint, cas.MX)
+            is_parametric = type(constraint) is cas.MX
 
             # If the frozen variables are loaded from a cache, their values are unknown until then.
             constraint_satisfied = (
@@ -913,7 +913,7 @@ class Opti(cas.Opti):
                     {constraint}"""
             ) from e
 
-        if np.all(is_satisfied) or not isinstance(constraint, cas.MX):
+        if np.all(is_satisfied) or type(constraint) is not cas.MX:
             return bool(np.all(is_satisfied))
 
         # Determine if each element of the constraint is *almost* true. Values from a cache are a solution, where some
@@ -1138,7 +1138,7 @@ class Opti(cas.Opti):
     def dual(self, constraint: Unsolved) -> Unsolved:
         """Return the dual variable of a constraint, which `sol()` then evaluates."""
         dual = super().dual(_flat(constraint))
-        return dual if isinstance(constraint, cas.MX) else _to_dual(dual, constraint)
+        return dual if type(constraint) is cas.MX else _to_dual(dual, constraint)
 
     @staticmethod
     def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> cas.MX:
@@ -3224,7 +3224,7 @@ class OptiSol:
             hash(variable)
             for variables in self.opti.variables_categorized.values()
             for variable in variables
-            if isinstance(variable, cas.MX)
+            if type(variable) is cas.MX
         }
         parameters = []
         for symbol in problem.symvar():

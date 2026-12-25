@@ -156,8 +156,7 @@ def is_casadi_type(x, recursive: bool = True) -> bool:
     import warnings
 
     warnings.warn(
-        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go. The variables of `Opti` are no longer "
-        "matrices of CasADi, so also look for `isinstance(x, casadi.MX)`, which is False now.",
+        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go.",
         DeprecationWarning,
         stacklevel=2,
     )

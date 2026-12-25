@@ -41,9 +41,22 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     """An array whose value is known only after `opti.solve()`."""
 
     __slots__ = ("node",)
+    reported_class = None  # An engine sets the class of its own expressions
 
     def __init__(self, node: Node):
         self.node = node
+
+    @property
+    def __class__(self):
+        """
+        The class that `isinstance()` accepts besides the real one: `isinstance(x, casadi.MX)` is true, so that scripts
+        from before version 5 keep working. To tell the two apart, ask for `type(x)`.
+        """
+        return self.reported_class or type(self)
+
+    def __reduce__(self):
+        # By default, `pickle` refuses an object whose `__class__` is not its type
+        return Unsolved, (self.node,)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         out = kwargs.pop("out", None)

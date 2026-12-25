@@ -482,7 +482,7 @@ def _to_graph(inputs: list, model_size: str) -> cas.MX:
         return _get_formulas(inputs, model_size)
     n = max(cas.MX(x).numel() for x in inputs)
     X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
-    active = tuple(i for i, x in enumerate(inputs) if isinstance(x, cas.MX))
+    active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
     return _get_block("neuralfoil", False, 0, n, model_size, active)(X)
 
 

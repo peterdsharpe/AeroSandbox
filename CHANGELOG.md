@@ -41,7 +41,6 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 **Can change a model without an error.** To find these, print `opti.ng` (the number of constraints) and the objective, with the old version and with this one.
 
-- `isinstance(x, casadi.MX)` is now always false for variables, so `[r == 0 for r in residuals if isinstance(r, casadi.MX)]` drops all constraints. Search your code for `cas.MX`, and use `np.is_symbolic(x)`.
 - Shapes follow NumPy. For a vector `x`, `x @ x.T` is a number (it was a matrix), and `len(x.shape)` is 1 (it was 2). For a matrix `A`, `A[0]` is a row (it was one element), and so are `A[-1]` and the items of `A[:2]`. A vector combined with a square matrix, as in `A * x`, is a row (it was a column).
 - `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array. If `a` contains floats, all its other names contain NaN afterwards, since NumPy would have changed them, too. If it contains integers, they keep the old values.
 - For tensors of PyTorch: `A = np.zeros(3); A[0] = tensor` loses the gradient, since `A` is an array of NumPy. Write `np.stack([tensor, 0, 0])`.
@@ -53,7 +52,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - Writing into a part of an array: `A[0][1] = 5` must be `A[0, 1] = 5`. The same goes for `out=`, `np.copyto()`, `np.put()`, `np.putmask()`, `np.place()`, and `np.fill_diagonal()`.
 - `if x > 1`, `max(x, 1)`, or `math.sin(x)` for a variable `x`.
 - `float(sol(x))` for a variable from `n_vars=1` or `init_guess=[3]`. It is a vector with one element, as in NumPy, and its value is `array([3.])`, not `3.0`. Leave out `n_vars=1` to get a number.
-- The type `casadi.SX` in `aerosandbox.numpy`. For `casadi.MX`, `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays.
+- The type `casadi.SX` in `aerosandbox.numpy`. For `casadi.MX`, `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays. `isinstance(x, casadi.MX)` is still true for variables and formulas, but they have only the methods of NumPy's arrays: write `np.size(x)` for `x.numel()`.
 - `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
 - The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`. There, `np.is_casadi_type(x)` still works in this version, with a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.

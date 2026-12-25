@@ -19,6 +19,8 @@ from aerosandbox.numpy import _unsolved as u
 if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode() == 0:
     cas.GlobalOptions.setNumpyMode(-1)
 
+u.Unsolved.reported_class = cas.MX
+
 MOVES = set(
     "getitem put reshape ravel transpose moveaxis swapaxes squeeze expand_dims stack concatenate vstack hstack dstack "
     "column_stack broadcast_to broadcast_arrays tile repeat roll flip flipud fliplr rot90 diag diagonal tril triu "
@@ -268,7 +270,7 @@ def to_casadi(x, flat=False):
                 "This depends on something that belongs to no `Opti` problem."
             )
         node.translation = _translate(node)
-    if not isinstance(x.node.translation, cas.MX):
+    if type(x.node.translation) is not cas.MX:
         x.node.translation = cas.MX(x.node.translation)
     return x.node.translation if flat else _matrix(x.node)
 

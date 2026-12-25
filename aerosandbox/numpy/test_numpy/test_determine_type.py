@@ -1,3 +1,6 @@
+import copy
+import pickle
+
 import casadi as cas
 import numpy as onp
 import pytest
@@ -129,6 +132,24 @@ def test_old_name():
         assert not np.is_casadi_type([1, x], recursive=False)
     with pytest.warns(DeprecationWarning):
         assert not np.is_casadi_type(onp.ones(2))
+
+
+def test_unknowns_pass_for_matrices_of_casadi():
+    """Scripts from before version 5 ask for `isinstance(x, casadi.MX)`, for example to leave out constant residuals."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[1, 2])
+    residuals = [x[0] - 3, 0.0, x[1] * x[0] - 6]
+    opti.subject_to([r == 0 for r in residuals if isinstance(r, cas.MX)])
+    assert opti.ng == 2
+    assert opti.solve(verbose=False)(x) == pytest.approx([3, 2])
+
+    assert not isinstance(x, (onp.ndarray, cas.DM, cas.SX, float))
+    for y in (copy.copy(x), copy.deepcopy([x])[0], 2 * x):
+        assert isinstance(y, cas.MX) and type(y) is type(x)
+    with cas.global_pickle_context():
+        saved = pickle.dumps(2 * x)
+    with cas.global_unpickle_context():
+        assert np.shape(pickle.loads(saved)) == (2,)
 
 
 if __name__ == "__main__":
