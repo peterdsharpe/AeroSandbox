@@ -5,6 +5,10 @@ An `Unsolved` array behaves as a NumPy array, but records what is done to it. It
 NumPy itself decides every shape, index and error. NumPy's own protocols (`__array_ufunc__`, `__array_function__`) bring
 each call here, so `import numpy as np` works, too. An engine, such as `aerosandbox.optimization._casadi_engine`, turns
 the record into its own graph.
+
+An `Unsolved` array owns its elements: `x[i] = 5` changes `x`, but no other array. Where NumPy would change another one,
+too, there is an error. The exceptions are `y = x; y += 1`, which leaves `x` as it is, as for numbers, and `y = x[:3]`, which
+keeps its elements when `x` changes later.
 """
 
 import functools
@@ -42,8 +46,11 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         self.node = node
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        # NumPy gives this for `a += x`, with a NumPy array `a`. Python then binds `a` to the result.
-        kwargs.pop("out", None)
+        out = kwargs.pop("out", None)
+        if out is not None:
+            result = getattr(ufunc, method)(*inputs, **kwargs)
+            _dispatch.give_up(out[0], inputs)
+            return result
         if method == "reduce" and ufunc in REDUCTIONS:
             kwargs.setdefault("axis", 0)
             return record(REDUCTIONS[ufunc], *inputs, **kwargs)
@@ -65,8 +72,8 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
     __bool__ = __float__ = __int__ = __index__ = __array__ = _no_value
     __hash__ = object.__hash__
-    __copy__ = copy = lambda self: Unsolved(self.node)
-    __deepcopy__ = lambda self, memo: Unsolved(self.node)
+    __copy__ = copy = lambda self: record(np.copy, self)
+    __deepcopy__ = lambda self, memo: record(np.copy, self)
 
     def __MX__(self):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
@@ -87,6 +94,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         return record(operator.getitem, self, i)
 
     def __setitem__(self, i, new):
+        if any(
+            np.shares_memory(self.node.value, n.value) for n in nodes_of(self.node.args)
+        ):
+            raise TypeError(
+                "This array is a part of another one, and with NumPy's arrays, this would change both. Set the elements "
+                "of the other one, as in `A[0, 1] = 5` instead of `A[0][1] = 5`, or make a copy first: `np.array(x)`."
+            )
         self.node = record(put, self, i, as_array(new)).node
 
     def __len__(self):
@@ -122,7 +136,26 @@ for _name in "sum mean max min prod cumsum transpose ravel squeeze dot all any r
     setattr(
         Unsolved, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k)
     )
-Unsolved.flatten = Unsolved.ravel
+Unsolved.flatten = lambda self, order="C": np.ravel(self, order).copy()
+
+
+def _operator(operate):
+    @functools.wraps(operate)
+    def call_operator(self, other):
+        if library_of(other) is None and np.asarray(other).dtype == object:
+            return NotImplemented  # So Python asks the class of `other`
+        return operate(self, other)
+
+    return call_operator
+
+
+for _name in "add sub mul matmul truediv floordiv mod pow and or xor".split():
+    for _prefix in ("", "r"):
+        _original = getattr(Unsolved, f"__{_prefix}{_name}__")
+        setattr(Unsolved, f"__{_prefix}{_name}__", _operator(_original))
+    setattr(Unsolved, f"__i{_name}__", getattr(Unsolved, f"__{_name}__"))
+for _name in "eq ne lt le gt ge".split():
+    setattr(Unsolved, f"__{_name}__", _operator(getattr(Unsolved, f"__{_name}__")))
 
 
 _libraries[Unsolved] = "unsolved"
@@ -177,7 +210,16 @@ def tree(f, x):
 
 
 value_of = functools.partial(tree, lambda x: x.node.value if type(x) is Unsolved else x)
-node_of = functools.partial(tree, lambda x: x.node if type(x) is Unsolved else x)
+
+
+def _node_or_copy(x):
+    if type(x) is Unsolved:
+        return x.node
+    # NumPy's arrays may change before an engine reads them
+    return x.copy() if type(x) is np.ndarray else x
+
+
+node_of = functools.partial(tree, _node_or_copy)
 
 
 def as_array(x):
@@ -190,9 +232,28 @@ def as_array(x):
     return record(np.stack, items) if is_unsolved(items) else np.array(items)
 
 
+def _check_shapes(args):
+    """Raise an error for a column and a vector of the same length, which CasADi's matrices took element by element."""
+    shapes = [np.shape(x) for x in args]
+    for column in shapes:
+        if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
+            n = column[0]
+            raise ValueError(
+                f"An array of shape ({n}, 1) and one of shape ({n},) give one of shape ({n}, {n}) in NumPy, with all pairs "
+                "of their elements. To go element by element, make the first one a vector, too: `x[:, 0]`. For all "
+                "pairs, say so: `x[:, None] - y[None, :]`."
+            )
+
+
 def record(fn, *args, **kwargs):
+    if fn in WRITERS or kwargs.get("out") is not None:
+        raise TypeError(
+            f"`np.{fn.__name__}()` cannot write its result into an array here. Use what it returns, or `x[i] = ...`."
+        )
     if fn in COMPOSITES:
         return COMPOSITES[fn](*map(as_array, args), **kwargs)
+    if fn is np.where or (isinstance(fn, np.ufunc) and fn is not np.matmul):
+        _check_shapes(args)
     with np.errstate(all="ignore"):
         try:
             value = fn(*value_of(args), **value_of(kwargs))
@@ -217,7 +278,7 @@ def record(fn, *args, **kwargs):
 
 def make_input(value, name: str) -> Unsolved:
     """Return an array that depends on nothing else."""
-    return Unsolved(Node(np.asarray(value, float)[()], name=name))
+    return Unsolved(Node(np.array(value, float)[()], name=name))
 
 
 ONLY_SHAPE = {
@@ -231,6 +292,7 @@ ONLY_SHAPE = {
     np.iscomplexobj,
     np.isscalar,
 }
+WRITERS = {np.copyto, np.put, np.putmask, np.place, np.fill_diagonal, np.put_along_axis}
 REDUCTIONS = {
     np.add: np.sum,
     np.multiply: np.prod,
@@ -244,17 +306,20 @@ REDUCTIONS = {
 
 
 def _norm(x, ord=None, axis=None, keepdims=False):
-    if axis is None and np.ndim(x) == 2 and ord not in (None, "fro"):
-        if ord not in (1, np.inf):
-            raise NotImplementedError(f"np.linalg.norm() of a matrix with {ord=}")
-        return np.max(np.sum(np.abs(x), axis=0 if ord == 1 else 1), keepdims=keepdims)
-    if ord == np.inf:
-        return np.max(np.abs(x), axis=axis, keepdims=keepdims)
-    if ord in (None, 2, "fro"):
-        return np.sum(x**2, axis=axis, keepdims=keepdims) ** 0.5
-    if isinstance(ord, str):
-        raise ValueError(f"np.linalg.norm() with {ord=}")
-    return np.sum(np.abs(x) ** ord, axis=axis, keepdims=keepdims) ** (1 / ord)
+    axes = tuple(range(np.ndim(x))) if axis is None else axis
+    axes = axes if isinstance(axes, tuple) else (axes,)
+    if ord is None or (ord, len(axes)) in ((2, 1), ("fro", 2)):
+        return np.sum(x**2, axis=axes, keepdims=keepdims) ** 0.5
+    if len(axes) == 1 and ord == 0:
+        return np.sum(x != 0, axis=axes, keepdims=keepdims)
+    if len(axes) == 1 and not isinstance(ord, str) and np.isfinite(ord):
+        return np.sum(np.abs(x) ** ord, axis=axes, keepdims=keepdims) ** (1 / ord)
+    if ord not in (1, -1, np.inf, -np.inf):
+        raise NotImplementedError(f"np.linalg.norm() of a matrix with {ord=}")
+    sizes = np.abs(x)
+    if len(axes) == 2:
+        sizes = np.sum(sizes, axis=axes[0 if abs(ord) == 1 else 1], keepdims=True)
+    return (np.max if ord > 0 else np.min)(sizes, axis=axes, keepdims=keepdims)
 
 
 def _diff(a, n=1, axis=-1):
@@ -292,14 +357,26 @@ def _interp_plain(x, xp, fp):
 
 
 def _interp(x, xp, fp, left=None, right=None, period=None):
-    if period is not None:
+    if period is not None and type(xp) is not Unsolved:
         period = np.abs(period)
         x, xp = np.mod(x, period), np.mod(xp, period)
-        order = np.argsort(value_of(xp))
-        xp, fp = xp[order], fp[order]
+        order = np.argsort(xp)
+        xp, fp = xp[order], lookup(fp, order)
         xp = np.concatenate([xp[-1:] - period, xp, xp[:1] + period])
         fp = np.concatenate([fp[-1:], fp, fp[:1]])
         return record(_interp_plain, x, xp, fp)
+    if period is not None:
+        # Find the closest points below and above each `x`, so that the order of `xp` does not matter
+        x, xp = _pairs(x, xp)
+        below = np.mod(x - xp, np.abs(period))
+        above = np.abs(period) - below
+        weights = []
+        for distance in (below, above):
+            is_closest = distance == np.min(distance, axis=-1, keepdims=True)
+            weights.append(is_closest / np.sum(is_closest, axis=-1, keepdims=True))
+        below, above = np.min(below, axis=-1), np.min(above, axis=-1)
+        f_below, f_above = (np.sum(w * fp, axis=-1) for w in weights)
+        return (f_below * above + f_above * below) / (below + above)
     f = record(_interp_plain, x, xp, fp)
     f = f if left is None else np.where(x < xp[0], left, f)
     return f if right is None else np.where(x > xp[-1], right, f)
@@ -308,7 +385,8 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
 def _linspace(start, stop, num=50, **kw):
     if kw:
         raise NotImplementedError(f"np.linspace() with {list(kw)}")
-    f = np.linspace(0, 1, num).reshape(-1, *[1] * max(np.ndim(start), np.ndim(stop)))
+    start, stop = np.expand_dims(start, 0), np.expand_dims(stop, 0)
+    f = np.linspace(0, 1, num).reshape(-1, *[1] * (max(start.ndim, stop.ndim) - 1))
     return (1 - f) * start + f * stop
 
 
@@ -339,11 +417,28 @@ def _isclose(a, b, rtol=1e-05, atol=1e-08):
     return np.abs(a - b) <= atol + rtol * np.abs(b)
 
 
-def _var(a, axis=None, ddof=0, **kw):
-    n = np.size(a) if axis is None else np.shape(a)[axis]
-    return np.sum((a - _mean(a, axis, keepdims=axis is not None)) ** 2, axis=axis) / (
-        n - ddof
-    )
+def _var(a, axis=None, ddof=0, keepdims=False):
+    total = np.sum((a - _mean(a, axis, True)) ** 2, axis=axis, keepdims=keepdims)
+    return total / (np.size(a) / np.size(total) - ddof)
+
+
+def _pad(a, pad_width, mode="constant", constant_values=0):
+    if mode not in ("constant", "edge", "reflect", "symmetric", "wrap"):
+        raise NotImplementedError(f"np.pad() with {mode=}")
+    numbers = np.arange(np.size(a)).reshape(np.shape(a))
+    kwargs = {"constant_values": -1} if mode == "constant" else {}
+    numbers = np.pad(numbers, pad_width, mode, **kwargs)
+    return np.where(numbers < 0, constant_values, np.ravel(a)[numbers])
+
+
+def _pairs(x, xp):
+    """Reshape an array and a table, so that a formula with both gives all pairs, along a new last axis."""
+    return np.expand_dims(x, -1), np.reshape(xp, (1,) * np.ndim(x) + (-1,))
+
+
+def _searchsorted(a, v, side="left"):
+    v, a = _pairs(v, a)
+    return np.sum(a < v if side == "left" else a <= v, axis=-1)
 
 
 COMPOSITES = {
@@ -351,7 +446,7 @@ COMPOSITES = {
     np.logspace: lambda a, b, num=50: 10 ** _linspace(a, b, num),
     np.geomspace: lambda a, b, num=50: np.exp(_linspace(np.log(a), np.log(b), num)),
     np.linalg.norm: _norm, np.diff: _diff, np.cross: _cross, np.clip: _clip, np.dot: _dot, np.interp: _interp,
-    np.mean: _mean, np.polyval: _polyval, np.round: _round, np.trapezoid: _trapezoid,
+    np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, np.round: _round, np.trapezoid: _trapezoid,
     np.isclose: _isclose, np.allclose: lambda *a, **k: np.all(_isclose(*a, **k)),
     np.var: _var, np.std: lambda *a, **k: _var(*a, **k) ** 0.5,
     np.outer: lambda a, b: np.reshape(a, (-1, 1)) * np.reshape(b, (1, -1)),
@@ -396,10 +491,8 @@ def get_inputs(outputs) -> list[Unsolved]:
     return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
 
 
-def evaluate(
-    outputs, value_of_input, apply=lambda fn, args, kwargs: fn(*args, **kwargs)
-):
-    """Compute `outputs` again, with new values for the inputs. `apply` computes each step, by default with NumPy."""
+def evaluate(outputs, value_of_input):
+    """Compute `outputs` again, with new values for the inputs."""
     done = {}
 
     def get(x):
@@ -410,7 +503,7 @@ def evaluate(
             if node.fn is None:
                 done[node] = value_of_input(node)
             else:
-                done[node] = apply(node.fn, get(node.args), get(node.kwargs))
+                done[node] = node.fn(*get(node.args), **get(node.kwargs))
     return get(outputs)
 
 
@@ -435,6 +528,7 @@ _CONVERSIONS = {  # NumPy never hands these over
     "asarray": lambda x, dtype=None: as_array(x),
     "asanyarray": lambda x, dtype=None: as_array(x),
     "full": lambda shape, x, dtype=None: np.ones(shape) * x,
+    "full_like": lambda a, x, dtype=None: np.ones(np.shape(a)) * x,
 }
 
 
@@ -466,22 +560,10 @@ def adopt(x) -> Unsolved | np.ndarray:
     return adopt(x)
 
 
-def try_values(x, n: int = 8):
-    """See `aerosandbox.numpy.try_values()`. This computes them one by one, when they are needed."""
-    x = as_array(x)
-    if not np.any(np.isnan(value_of(x))):  # Expressions of CasADi have no initial guess
-        yield value_of(x)
-    for seed in range(n):
-        rng = np.random.default_rng(seed)
-        values = {}
+def known_value(x):
+    from aerosandbox.optimization._casadi_engine import known_value
 
-        def draw(node):
-            if node not in values:
-                shape = np.shape(node.value)
-                values[node] = 10 ** rng.uniform(-2, 3, shape) * rng.choice([-1, 1])
-            return values[node]
-
-        yield evaluate(x, draw)
+    return known_value(as_array(x))
 
 
 def _stop_derivatives_in_casadi(x):

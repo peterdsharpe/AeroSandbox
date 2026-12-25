@@ -6,6 +6,8 @@ import operator
 import numpy as np
 import torch
 
+from aerosandbox.numpy._dispatch import give_up
+
 
 class Array(torch.Tensor):
     """A tensor that also works together with NumPy arrays: they become tensors of its device and precision.
@@ -27,8 +29,11 @@ class Array(torch.Tensor):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
-        # NumPy gives this for `a += x`, with a NumPy array `a`. Python then binds `a` to the result.
-        kwargs.pop("out", None)
+        out = kwargs.pop("out", None)
+        if out is not None:
+            result = getattr(ufunc, method)(*inputs, **kwargs)
+            give_up(out[0], inputs)
+            return result
         if method != "__call__":
             raise TypeError(f"np.{ufunc.__name__}.{method}() does not work on tensors.")
         return call(ufunc.__name__, *inputs, **kwargs)
@@ -121,6 +126,13 @@ def _promote(tensors):
     return [t.to(dtype) for t in tensors]
 
 
+def _convert(x, dtype):
+    if dtype is None or np.dtype(dtype).kind == "f" and x.is_floating_point():
+        return x
+    kinds = {"f": _get_precision(x) or torch.float64, "i": torch.int64, "b": torch.bool}
+    return x.to(kinds[np.dtype(dtype).kind])
+
+
 def _reduction(function):
     def reduce(x, axis=None, keepdims=False):
         if x.dtype == torch.bool and function not in (torch.any, torch.all):
@@ -206,8 +218,8 @@ def _norm(x, ord=None, axis=None, keepdims=False):
 
 # Those whose name or arguments differ, after conversion of all arguments to tensors
 _FUNCTIONS = dict(
-    array=lambda x, dtype=None: x,
-    asarray=lambda x, dtype=None: x,
+    array=lambda x, dtype=None: _convert(x, dtype).clone(),
+    asarray=lambda x, dtype=None: _convert(x, dtype),
     copy=torch.clone,
     concatenate=_join(torch.cat),
     stack=_join(
@@ -253,8 +265,13 @@ _FUNCTIONS = dict(
     cumsum=lambda x, axis=None: torch.cumsum(
         x.reshape(-1) if axis is None else x, axis or 0
     ),
-    std=lambda x, axis=None: torch.std(x, axis, correction=0),
-    var=lambda x, axis=None: torch.var(x, axis, correction=0),
+    std=lambda x, axis=None, ddof=0, keepdims=False: torch.std(
+        x, axis, correction=ddof, keepdim=keepdims
+    ),
+    var=lambda x, axis=None, ddof=0, keepdims=False: torch.var(
+        x, axis, correction=ddof, keepdim=keepdims
+    ),
+    median=lambda x, axis=None: torch.quantile(x, 0.5, axis),
     sort=lambda x, axis=-1: torch.sort(x, dim=axis).values,
     diff=lambda x, n=1, axis=-1: torch.diff(x, n, axis),
     abs=torch.abs,

@@ -11,6 +11,8 @@ and its inputs, and the shapes of the inputs to try. For each of these, the test
 A second test does the same with tensors of PyTorch.
 """
 
+import operator
+import pickle
 import subprocess
 import sys
 
@@ -18,6 +20,7 @@ import casadi as cas
 import numpy as onp
 import pytest
 
+import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy._unsolved import Unsolved
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
@@ -79,6 +82,16 @@ CASES = [
         ONE,
     ),
     ("interp period", lambda np, x: np.interp(40 * x, X, TABLE, period=5), ONE),
+    (
+        "interp period, unsorted knots",  # Some of them move past the period
+        lambda np, x, dx: np.interp(40 * x, X[::-1] + 9 * dx, TABLE, period=5),
+        [(S, S), (V, S), (V3, V)],
+    ),
+    (
+        "interp period, lists",
+        lambda np, x: np.interp(40 * x, [0, 1, 2.5], [1, 3, 2], period=5),
+        [(S,), (V,)],
+    ),
     ("polyval", lambda np, p, x: np.polyval(p, x), [(V, S), (V, V), (V3, V), (V, M)]),
     ("interp fp", lambda np, fp: np.interp([-1, 0.7, 3, 9], X, fp), [(V,)]),
     ("interp xp", lambda np, dx: np.interp([-1, 0.7, 3, 9], X + dx, TABLE), [(V,)]),
@@ -111,6 +124,46 @@ CASES = [
         for axis in (0, 1, -1)
     ],
     ("norm", lambda np, x: np.linalg.norm(x), ARRAYS),
+    *[
+        (f"norm, {ord=}", lambda np, x, ord=ord: np.linalg.norm(x, ord=ord), [(V,)])
+        for ord in (0, 2, -onp.inf)
+    ],
+    *[
+        (
+            f"norm of a matrix, {ord=}, {axis=}",
+            lambda np, x, ord=ord, axis=axis: np.linalg.norm(x, ord=ord, axis=axis),
+            [(M,), (SQ,)],
+        )
+        for ord in ("fro", 1, -1, onp.inf, -onp.inf)
+        for axis in (None, (0, 1), (1, 0))
+    ],
+    *[
+        (
+            f"{name}, {axis=}, {keepdims=}",
+            lambda np, x, name=name, axis=axis, keepdims=keepdims: getattr(np, name)(
+                x, axis=axis, keepdims=keepdims
+            ),
+            [(M,), (SQ,)],
+        )
+        for name in ("std", "var")
+        for axis in (None, 0, 1)
+        for keepdims in (False, True)
+    ],
+    ("var, ddof", lambda np, x: np.var(x, ddof=1), ARRAYS),
+    (
+        "sum of comparisons",  # True + True is True
+        lambda np, x: ((x > 0.2) + (x > 0.5)) * x,
+        ARRAYS,
+    ),
+    *[
+        (
+            f"searchsorted, {side}",
+            lambda np, x, side=side: np.searchsorted([0.2, 0.5, 0.6, 0.8], x, side=side)
+            * x,
+            [(S,), (V,)],
+        )
+        for side in ("left", "right")
+    ],
     ("sum of a list", lambda np, x, y: np.sum([x, y], axis=0), [(V, V)]),
     ("max of a list", lambda np, x, y: np.max([x, y], axis=0), [(V, V)]),
     ("sum, keepdims", lambda np, x: np.sum(x, axis=1, keepdims=True), [(M,), (SQ,)]),
@@ -540,6 +593,135 @@ def test_arguments_that_casadi_lacks_raise(function):
     _, x = _make_unknown(_make_input(M, seed=0))
     with pytest.raises(NotImplementedError):
         to_casadi(function(x))
+
+
+PADS = [{}, {"constant_values": 5}, *({"mode": m} for m in ("edge", "reflect", "wrap"))]
+
+
+@pytest.mark.parametrize("kwargs", PADS)
+@pytest.mark.parametrize("shape, width", [(V, 1), (V, (0, 2)), (M, ((1, 0), (2, 1)))])
+def test_pad(shape, width, kwargs):
+    symbol, x = _make_unknown(value := _make_input(shape, seed=0))
+    result = np.pad(x, width, **kwargs)
+    evaluate = cas.Function("f", [symbol], [to_casadi(result)])
+    expected = onp.pad(value, width, **kwargs)
+    assert result.shape == expected.shape
+    assert onp.reshape(
+        evaluate(value.ravel("F")), expected.shape, order="F"
+    ) == pytest.approx(expected)
+
+
+def test_functions_that_write_into_arrays_raise():
+    """They would write the initial guess, or nothing."""
+    A = asb.Opti().variable(init_guess=onp.ones((3, 3)))
+    x, zeros = A[0, 0], onp.zeros((3, 3))
+    for module in (np, onp):
+        for write in (
+            lambda: module.copyto(zeros, x),
+            lambda: module.copyto(A, 5),
+            lambda: module.put(zeros, [0], x),
+            lambda: module.put(A, [0], 5),
+            lambda: module.putmask(zeros, zeros == 0, x),
+            lambda: module.fill_diagonal(A, 0),
+            lambda: module.place(A, zeros == 0, [5]),
+            lambda: module.add(A, 1, out=A),
+            lambda: module.sum(A, axis=0, out=zeros[0]),
+            lambda: module.clip(A, 0, 1, out=A),
+            lambda: module.add(zeros, x, out=onp.ones((3, 3))),
+        ):
+            with pytest.raises(TypeError):
+                write()
+    assert onp.all(zeros == 0)
+
+
+def test_writing_into_a_part_of_an_array_raises():
+    """With NumPy's arrays, all of these change `A`."""
+    A = asb.Opti().variable(init_guess=onp.ones((3, 3)))
+    for part in (A[0], A.T, A.reshape(-1), A[:, 1:], np.diagonal(A), next(iter(A))):
+        with pytest.raises(TypeError, match="part of another one"):
+            part[0] = 5
+    for copy in (np.array(A[0]), A[0].copy(), 2 * A[0], A[[0, 1]], A.flatten()):
+        copy[0] = 5
+    A[0, 1] = 5
+    A[0, 1] = 6
+    assert np.get_value(A)[0] == pytest.approx([1, 6, 1])
+
+
+def test_other_names_of_a_changed_array():
+    """NumPy can't write `x` into `a`, so `a += x` makes a new array. No other name may keep the old values."""
+    x = asb.Opti().variable(init_guess=2.0)
+    a = onp.ones(3)
+    same_array = a
+    a += x
+    assert np.get_value(a) == pytest.approx([3, 3, 3])
+    assert onp.all(onp.isnan(same_array))
+
+
+def test_formulas_keep_their_numbers():
+    """A NumPy array may change after it was used."""
+    opti = asb.Opti()
+    x, a = opti.variable(init_guess=2.0), onp.ones(3)
+    y = a * x
+    a[0] = 100
+    assert opti.debug.value(y, opti.initial()) == pytest.approx([2, 2, 2])
+
+
+def test_column_and_vector_of_the_same_length_raise():
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=onp.ones((3, 1))), opti.variable(n_vars=3)
+    for f in (
+        lambda: x - y,
+        lambda: y >= x,
+        lambda: np.maximum(x, y),
+        lambda: np.where(y > 0, x, 0),
+        lambda: onp.ones((3, 1)) * y,
+        lambda: x * onp.ones(3),
+    ):
+        with pytest.raises(ValueError, match=r"\(3, 1\).*\(3,\).*x\[:, 0\]"):
+            f()
+    assert (x[:, 0] - y).shape == (3,)
+    assert (y[:, None] - y[None, :]).shape == (3, 3)
+    assert (x - opti.variable(n_vars=2)).shape == (3, 2)
+    assert (x[:1] - y[:1]).shape == (1, 1)
+
+
+def test_classes_with_their_own_operators():
+    class Reversed:
+        def __rmul__(self, other):
+            return "__rmul__"
+
+        __radd__ = __rmul__
+
+        def __lt__(self, other):
+            return "__lt__"
+
+    x = asb.Opti().variable(init_guess=[1, 2])
+    assert x * Reversed() == x + Reversed() == "__rmul__"
+    assert (x > Reversed()) == "__lt__"
+    with pytest.raises(TypeError):
+        x - Reversed()
+
+
+@pytest.mark.parametrize("name", ["sin", "sum", "where", "linalg.norm", "linalg.inv"])
+def test_functions_can_be_pickled(name):
+    function = operator.attrgetter(name)(np)
+    assert pickle.loads(pickle.dumps(function)) is function
+
+
+def test_median_of_tensors():
+    torch = pytest.importorskip("torch")
+    x = np.adopt(torch.tensor([[1.0, 2, 3, 4], [5, 5, 6, 9]], requires_grad=True))
+    assert np.median(x[0]).item() == 2.5
+    assert np.get_value(np.median(x, axis=1)) == pytest.approx([2.5, 5.5])
+
+
+def test_array_copies_tensors():
+    torch = pytest.importorskip("torch")
+    x = np.adopt(torch.tensor([1.0, 2, 3]))
+    y = np.array(x)
+    y[0] = 5
+    assert x[0] == 1
+    assert np.array(torch.tensor([1, 2]), dtype=float).is_floating_point()
 
 
 def test_all_names_of_numpy_are_available():

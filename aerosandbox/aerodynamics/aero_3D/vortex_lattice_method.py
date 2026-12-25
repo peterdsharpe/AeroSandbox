@@ -601,7 +601,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         machs = op_points[0].mach()
         if np.length(machs) == 1:
             groups = [(np.reshape(machs, -1)[0], np.arange(n_columns))]
-        elif np.is_symbolic(machs):
+        elif not np.is_number(machs):
             groups = [
                 (machs[i], np.arange(i, n_columns, n_points)) for i in range(n_points)
             ]

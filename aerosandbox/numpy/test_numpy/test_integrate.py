@@ -1,7 +1,10 @@
+import math
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.numpy.integrate as asb_integrate
 import casadi as cas
+import numpy as onp
 import pytest
 import scipy.integrate
 
@@ -34,6 +37,19 @@ def test_quad_numpy_backend():
     # scipy-specific keyword arguments should still pass through:
     val, err = np.integrate.quad(lambda x, k: k * x**2, 0, 1, args=(2.0,), epsabs=1e-10)
     assert val == pytest.approx(2 / 3)
+
+
+def test_quad_with_functions_of_math():
+    """They take only numbers, and raise errors for infinity."""
+    integral, _ = np.quad(lambda x: math.sin(x) * math.exp(-x), 0, onp.inf)
+    assert integral == pytest.approx(0.5)
+    integral, _ = np.quad(lambda x: math.exp(-x * x), -onp.inf, onp.inf)
+    assert integral == pytest.approx(onp.pi**0.5)
+    integral, _ = np.quad(lambda x: 1 / abs(x) ** 0.5, -1, 1, points=[0])
+    assert integral == pytest.approx(4)
+    x = asb.Opti().variable(init_guess=2.0)
+    integral, _ = np.quad(lambda t: x * math.sin(t), 0, onp.pi)
+    assert np.get_value(integral) == pytest.approx(4)
 
 
 def test_quad_of_unknowns():

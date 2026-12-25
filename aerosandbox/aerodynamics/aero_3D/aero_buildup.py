@@ -904,7 +904,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         is_symmetric_point = np.ones(n_points, dtype=bool) & strips.is_symmetric
         for x in (op_point.beta, op_point.p, op_point.r):
             is_symmetric_point = is_symmetric_point & (
-                False if np.is_symbolic(x) else np.equal(x, 0)
+                np.equal(x, 0) if np.is_number(x) else False
             )
         is_symmetric_case = is_symmetric_point[point_of_case]
         mirrored_cases = strips.mirror[strip_of_case] * n_points + point_of_case
@@ -1477,7 +1477,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Now, we need to add in the viscous aerodynamics from crossflow sources
         sin_generalized_alphas = [
-            sum(comp**2 for comp in s) ** 0.5 for s in sin_local_alpha_force_direction
+            (sum(comp**2 for comp in s) + 1e-100) ** 0.5
+            for s in sin_local_alpha_force_direction
         ]
         mean_aerodynamic_radii = [(area / np.pi + 1e-100) ** 0.5 for area in sect_areas]
 

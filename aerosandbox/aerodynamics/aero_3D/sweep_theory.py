@@ -189,7 +189,7 @@ def _find_nearby_parts_of_lifting_lines(
         is_on_wing = 1.0 * (wing_indices == wing)
         others = [i for i in range(np.length(joined)) if i != wing]
         is_joined = sum(joined[i] * (wing_indices == i) for i in others)
-        if not np.is_symbolic(is_joined) and np.all(is_joined == 0):
+        if np.is_number(is_joined) and np.all(is_joined == 0):
             continue
 
         # Find the point of each strip that is closest to the joint, as seen from the front

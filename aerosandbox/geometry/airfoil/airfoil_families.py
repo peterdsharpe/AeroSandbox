@@ -604,25 +604,16 @@ def get_kulfan_parameters(
         # become huge. (No airfoil in the database has a singular value below 4e-4 of the largest.)
         x, _, _, _ = np.linalg.lstsq(A, b, rcond=1e-4)
 
-        lower_weights = x[:n_weights_per_side]
-        upper_weights = x[n_weights_per_side : 2 * n_weights_per_side]
-        leading_edge_weight = x[-2]
-        trailing_edge_thickness = x[-1]
-
         # If you got a negative trailing-edge thickness, then resolve the problem with a TE_thickness = 0 constraint.
-        if np.get_value(trailing_edge_thickness) < 0:
-            x, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=1e-4)
-
-            lower_weights = x[:n_weights_per_side]
-            upper_weights = x[n_weights_per_side : 2 * n_weights_per_side]
-            leading_edge_weight = x[-1]
-            trailing_edge_thickness = 0
+        if not (np.is_number(x) and x[-1] >= 0):
+            closed, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=1e-4)
+            x = np.where(x[-1] < 0, np.concatenate([closed, [0]]), x)
 
         return {
-            "lower_weights": lower_weights,
-            "upper_weights": upper_weights,
-            "TE_thickness": trailing_edge_thickness,
-            "leading_edge_weight": leading_edge_weight,
+            "lower_weights": x[:n_weights_per_side],
+            "upper_weights": x[n_weights_per_side : 2 * n_weights_per_side],
+            "TE_thickness": x[-1],
+            "leading_edge_weight": x[-2],
         }
 
     else:

@@ -350,17 +350,14 @@ def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
     """
     Compute the absolute dihedral angle of the section between two cross-sections [degrees].
 
-    If the geometry has optimization variables, the angle can still be a number, such as for a wing with
-    a fixed dihedral and a variable span. To find out, this tries some values of the variables. If the
-    angle depends on them, the result is NaN.
+    If the geometry has optimization variables, the angle can still be a number, such as for a section with
+    a fixed dihedral and a variable span. If their formulas do not show that, the result is NaN.
     """
     dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in (1, 2)]
-    angle = np.arctan2d(np.fabs(dz), np.fabs(dy))
-    if not np.is_symbolic(angle):
-        return angle
-
-    angles = list(np.try_values(angle))
-    return angles[0] if max(angles) - min(angles) < 1e-6 else onp.nan
+    y, z = np.get_value(dy), np.get_value(dz)
+    # The angle is the same for all values of the variables if the section always stays on this line
+    is_fixed = np.known_value((dz * y - dy * z) / np.hypot(y, z)) is not None
+    return np.arctan2d(np.abs(z), np.abs(y)) if is_fixed else onp.nan
 
 
 def _flatten(wing: "Wing") -> "Wing":

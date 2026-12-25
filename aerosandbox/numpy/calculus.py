@@ -311,7 +311,8 @@ def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
     """
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
-    This is one Newton step, element by element. The first derivatives are right, but not the second ones.
+    This takes two Newton steps, element by element, with fixed slopes: the first gives the right first derivatives, and
+    the second one the second derivatives.
 
     Parameters
     ----------
@@ -330,4 +331,6 @@ def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
         return root
     step = 1e-6 * _onp.maximum(1, _onp.abs(root))
     change = get_value(get_residual(root + step)) - get_value(get_residual(root - step))
-    return _onp.asarray(root - residual / (change / (2 * step)))
+    slope = change / (2 * step)
+    root = root - residual / slope
+    return _onp.asarray(root - get_residual(root) / slope)

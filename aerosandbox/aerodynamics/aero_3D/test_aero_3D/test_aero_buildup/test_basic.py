@@ -1700,16 +1700,16 @@ def test_wing_given_from_tip_to_tip_in_optimization(has_root):
     "init_guess, get_ends, tolerance",
     [
         (4, lambda y: (-y, 0.75 * y), 1e-9),
-        (4, lambda y: (0.125 * y, y), 1e-9),
-        (-4, lambda y: (y, 3), 0.02),
+        (4, lambda y: (0.125 * y, y), 0.01),
+        (-4, lambda y: (y, 3), 1e-9),
     ],
     ids=["two halves", "one side", "negative variable"],
 )
 def test_wing_with_variables_on_both_or_one_side(init_guess, get_ends, tolerance):
     """
     If the y coordinates of both tips are variables, the wing can be on both sides of the airplane or on one. The results
-    must be those for the same numbers. If a negative variable hides that a wing has two halves, its wake is coarser. On
-    one side, the wake was finer than with numbers, which changed the side force of a winglet by 12%.
+    must be those for the same numbers. On one side, they differ slightly: the initial guess must not decide the number of
+    strips and vortices, so the wing always gets those of one with two halves, which are finer.
     """
     opti = asb.Opti()
 

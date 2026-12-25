@@ -723,6 +723,24 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
 
 
+@pytest.mark.parametrize("scale", [(1, -1), (-0.5, 1), (-0.5, -2), (0.5, 2)])
+def test_scale_by_variables(scale):
+    """Their signs change the order of the points, and the initial guess must not decide that."""
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=1), opti.variable(init_guess=1)
+    airfoil = asb.Airfoil("naca4412")
+    scaled = airfoil.scale(x, y).coordinates
+    flipped = asb.KulfanAirfoil("naca4412").scale(1, y)
+    opti.subject_to([x == scale[0], y == scale[1]])
+    opti.minimize(x)
+    sol = opti.solve(verbose=False)
+    assert sol(scaled) == pytest.approx(airfoil.scale(*scale).coordinates, abs=1e-6)
+    expected = asb.KulfanAirfoil("naca4412").scale(1, scale[1])
+    for name, value in expected.kulfan_parameters.items():
+        result = sol(flipped.kulfan_parameters[name])
+        assert result == pytest.approx(value, abs=1e-6)
+
+
 if __name__ == "__main__":
     test_optimize_through_control_surface_deflections()
     # pytest.main()

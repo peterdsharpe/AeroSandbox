@@ -1694,7 +1694,7 @@ class Airfoil(Polygon):
         )
 
         ### If the desired thickness is zero, ensure that is precisely reached.
-        if thickness == 0:
+        if np.is_number(thickness) and thickness == 0:
             new_lower[-1] = new_upper[0]
 
         ### Combine the upper and lower surface coordinates into a single array.
@@ -1719,27 +1719,24 @@ class Airfoil(Polygon):
             Amount to scale in the y-direction. Scaling by a negative y-value will result in
             coordinates being re-ordered such that the order of the coordinates is still correct
             (i.e., starts from the upper-surface trailing edge, continues along the upper surface
-            to the nose, then continues along the lower surface to the trailing edge). For an
-            optimization variable, the sign of its initial guess counts.
+            to the nose, then continues along the lower surface to the trailing edge).
 
         Returns
         -------
         Airfoil
             A copy of the Airfoil with appropriate scaling applied.
         """
-        x = self.x() * scale_x
-        y = self.y() * scale_y
+        coordinates = np.stack([self.x(), self.y()], axis=1)
 
-        if np.get_value(scale_x) < 0:
-            TE_index = np.argmax(x)
-            x = np.concatenate([x[TE_index::-1], x[-2 : TE_index - 1 : -1]])
-            y = np.concatenate([y[TE_index::-1], y[-2 : TE_index - 1 : -1]])
+        if not (np.is_number(scale_x) and scale_x >= 0):
+            TE_index = np.argmin(self.x())  # The leading edge becomes the trailing edge
+            reordered = np.concatenate(
+                [coordinates[TE_index::-1], coordinates[-2 : TE_index - 1 : -1]]
+            )
+            coordinates = np.where(np.less(scale_x, 0), reordered, coordinates)
 
-        if np.get_value(scale_y) < 0:
-            x = x[::-1]
-            y = y[::-1]
-
-        coordinates = np.stack((x, y), axis=1)
+        coordinates = np.where(np.less(scale_y, 0), coordinates[::-1], coordinates)
+        coordinates = coordinates * np.array([scale_x, scale_y])
 
         return Airfoil(
             name=self.name,

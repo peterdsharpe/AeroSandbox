@@ -62,7 +62,7 @@ def calculate_induced_velocity_point_source(
         """
         Approximate x^(-1.5) with a function that sharply goes to 0 in the x -> 0 limit.
         """
-        if not np.all(viscous_radius == 0):
+        if not np.is_number(viscous_radius) or np.any(viscous_radius != 0):
             return x / (x**2.5 + viscous_radius**5)  # `x` is a squared distance
         else:
             return x**-1.5

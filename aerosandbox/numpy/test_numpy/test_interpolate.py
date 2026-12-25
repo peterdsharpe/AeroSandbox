@@ -1,4 +1,6 @@
+import aerosandbox as asb
 import aerosandbox.numpy as np
+import numpy as onp
 import pytest
 import casadi as cas
 
@@ -89,8 +91,6 @@ def test_interp_period_closes_the_loop(xp):
 
 def test_interp_in_optimization():
     """The optimizer must not find values that the table does not have."""
-    import aerosandbox as asb
-
     opti = asb.Opti()
     x = opti.variable(init_guess=0.5, lower_bound=0, upper_bound=9)
     y = np.interp(x, [0, 1, 2], [0, 1, 1.5])
@@ -349,6 +349,20 @@ def test_interpn_keeps_the_shape_of_xi():
     result = np.interpn((x, x), np.outer(x, x), xi)
     assert result.shape == (3, 2)
     assert result == pytest.approx(1)
+
+
+def test_interp_period_with_unknown_knots():
+    """The order of the knots in the solution counts, not that in the initial guess."""
+    opti = asb.Opti()
+    shift = opti.variable(init_guess=0)
+    knots, values = onp.array([0, 90, 180, 270]), onp.array([0, 1, 5, 2])
+    x = onp.array([[45.0, 100], [-30, 1000]])
+    result = np.interp(x, knots + shift, values, period=360)
+    opti.subject_to(shift == 100)
+    opti.minimize(shift)
+    sol = opti.solve(verbose=False)
+    expected = onp.interp(x, knots + 100, values, period=360)
+    assert sol(result) == pytest.approx(expected, abs=1e-6)
 
 
 def test_interp_numeric_x_symbolic_fp_is_sparse():

@@ -27,17 +27,6 @@ def interpolation_matrix(x, nodes):
     )
 
 
-def probably_has_two_halves(wing: Wing) -> bool:
-    """
-    Return whether a wing with `symmetric=False` runs from tip to tip, or guess it if this depends on variables.
-
-    The number of strips and vortices has to be fixed before the values of the variables are known. So, this takes the
-    initial guess. If the solution is of the other kind, `np.where` still selects the right formulas.
-    """
-    has_two_halves = wing._has_two_halves()
-    return bool(np.get_value(has_two_halves))
-
-
 class WingWake:
     """
     The vortex wake of a wing, to find how this wing influences the other wings of an airplane.
@@ -65,7 +54,7 @@ class WingWake:
         n_sections = len(section_ids)
         has_two_halves = wing._has_two_halves()  # From tip to tip, with symmetric=False
         # Vortices per section and side
-        n = int(np.ceil((16 if probably_has_two_halves(wing) else 8) / n_sections))
+        n = int(np.ceil((8 if has_two_halves is False else 16) / n_sections))
         fractions = np.linspace(0, 1, n + 1)
 
         quarter_chords = [

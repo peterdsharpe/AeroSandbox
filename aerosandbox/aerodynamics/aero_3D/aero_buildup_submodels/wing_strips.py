@@ -4,7 +4,6 @@ import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
     interpolation_matrix,
-    probably_has_two_halves,
     tall,
     wide,
 )
@@ -12,6 +11,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _has_own_aerodynamics,
 )
+from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
@@ -132,10 +132,10 @@ class WingStrips:
             for group, j in enumerate(representatives):
                 if (
                     row["wing"] == rows[j]["wing"]
-                    and _are_equal(row["airfoil"], rows[j]["airfoil"])
+                    and are_known_to_be_equal(row["airfoil"], rows[j]["airfoil"])
                     and len(row["control_surfaces"]) == len(rows[j]["control_surfaces"])
                     and all(
-                        _are_equal(getattr(a, key), getattr(b, key))
+                        are_known_to_be_equal(getattr(a, key), getattr(b, key))
                         for a, b in zip(
                             row["control_surfaces"], rows[j]["control_surfaces"]
                         )
@@ -495,9 +495,9 @@ def _split_middle_section(wing: Wing) -> Wing:
         len(wing.xsecs) // 2 - 1
     )  # The section between the two cross-sections in the middle
     if (
-        not probably_has_two_halves(wing)
+        wing._has_two_halves() is False
         or len(wing.xsecs) % 2 == 1
-        or not _are_equal(wing.xsecs[i].airfoil, wing.xsecs[i + 1].airfoil)
+        or not are_known_to_be_equal(wing.xsecs[i].airfoil, wing.xsecs[i + 1].airfoil)
     ):
         return wing
     end = wing.xsecs[i + 1].copy()
@@ -521,26 +521,15 @@ def _get_widths(y) -> list:
 
 
 def _is_zero(x) -> bool:
-    """Return whether a number, or all of an array, is known to be zero. For optimization variables, this is False."""
-    return not np.is_symbolic(x) and bool(np.all(x == 0))
-
-
-def _are_equal(a, b) -> bool:
-    """Return whether two objects are known to be equal. For different optimization variables, this is False."""
-    if a is b:
-        return True
-    if np.is_symbolic(getattr(a, "__dict__", a)) or np.is_symbolic(
-        getattr(b, "__dict__", b)
-    ):
-        return False
-    return bool(np.all(a == b)) if np.shape(a) == np.shape(b) else False
+    """Return whether a number, or all of an array, is zero. For anything but plain numbers, this is False."""
+    return np.is_number(x) and bool(np.all(x == 0))
 
 
 def _is_uncambered(airfoil: Airfoil, control_surfaces: list[ControlSurface]) -> bool:
     """Return whether an airfoil is known to have no camber, and no deflected control surfaces."""
     return (
         all(_is_zero(surf.deflection) for surf in control_surfaces)
-        and not np.is_symbolic(airfoil.__dict__)
+        and np.is_number(airfoil.__dict__)
         and not _has_own_aerodynamics(airfoil)  # That may have lift anyway
         and np.allclose(airfoil.local_camber(), 0)
     )

@@ -2,8 +2,11 @@
 Tensors of PyTorch go into every part of AeroSandbox, and results with the right derivatives come out.
 
 Each case is a function of a list of numbers, such as the span and the chords of a wing. For tensors, it must give the values
-that it gives for floats, and its derivative along a random direction must match finite differences. `NOT_YET` lists the
-cases that do not work, all because they contain a solver or an integrator.
+that it gives for floats, and the derivative of each result by each input must match finite differences. `NOT_YET` lists
+the cases that do not work, all because they contain a solver or an integrator.
+
+Each analysis also has cases at zeros and at equal values. There, a shortcut such as "zero, so skip this" gives the right
+value, but loses the derivative.
 
 The physics itself is tested with NumPy elsewhere. To cover a new function, add a case here.
 """
@@ -65,6 +68,10 @@ NOT_YET = {
     "NonlinearLiftingLine, airfoil",
     "NonlinearLiftingLine, flap",
     "NonlinearLiftingLine, stability derivatives",
+    "NonlinearLiftingLine, symmetric flow",
+    "NonlinearLiftingLine, zero deflections",
+    "NonlinearLiftingLine, flat rectangular wing",
+    "NonlinearLiftingLine, equal airfoils",
     "TransverseGustPitchControl",
     "Trim",
     "TubeSparBendingStructure",
@@ -226,11 +233,15 @@ case([5], "AirfoilInviscid")(
 AIRPLANE = [9, 1.2, 0.8, 0.3, 0.4, -2, 4.5, -1]
 
 
-def make_airplane(x, airfoil=NACA2412, flap_deflection=None) -> asb.Airplane:
+def make_airplane(
+    x, airfoil=NACA2412, flap_deflection=None, aileron_deflection=None, tip_airfoil=None
+) -> asb.Airplane:
     span, root_chord, tip_chord, x_tip, z_tip, twist, x_tail, tail_incidence = x
     flaps = []
     if flap_deflection is not None:
         flaps = [asb.ControlSurface("flap", True, flap_deflection)]
+    if aileron_deflection is not None:
+        flaps += [asb.ControlSurface("aileron", False, aileron_deflection, 0.8)]
     tail_airfoil = asb.KulfanAirfoil("naca0010")
     return asb.Airplane(
         xyz_ref=[0.3, 0, 0],
@@ -240,7 +251,12 @@ def make_airplane(x, airfoil=NACA2412, flap_deflection=None) -> asb.Airplane:
                 symmetric=True,
                 xsecs=[
                     asb.WingXSec([0, 0, 0], root_chord, 0, airfoil, flaps),
-                    asb.WingXSec([x_tip, span / 2, z_tip], tip_chord, twist, airfoil),
+                    asb.WingXSec(
+                        [x_tip, span / 2, z_tip],
+                        tip_chord,
+                        twist,
+                        airfoil if tip_airfoil is None else tip_airfoil,
+                    ),
                 ],
             ),
             asb.Wing(
@@ -361,6 +377,34 @@ def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
         lambda x: run(make_airplane(AIRPLANE, flap_deflection=x[0]))
     )
 
+    ### At zeros, and at equal values
+    symmetric = asb.OperatingPoint(velocity=40, alpha=3)
+
+    @case([40, 0, 0, 0, 0, 0], f"{name}, symmetric flow")
+    def _(x):
+        velocity, alpha, beta, p, q, r = x
+        op_point = asb.OperatingPoint(
+            velocity=velocity, alpha=alpha, beta=beta, p=p, q=q, r=r
+        )
+        return run(make_airplane(AIRPLANE), op_point)
+
+    case([0, 0], f"{name}, zero deflections")(
+        lambda x: run(
+            make_airplane(AIRPLANE, flap_deflection=x[0], aileron_deflection=x[1]),
+            symmetric,
+        )
+    )
+    case([9, 1, 1, 0, 0, 0, 4.5, 0], f"{name}, flat rectangular wing")(
+        lambda x: run(make_airplane(x), symmetric)
+    )
+    case([1, 1], f"{name}, equal airfoils")(
+        lambda x: run(
+            make_airplane(
+                AIRPLANE, airfoil=make_airfoil(x[0]), tip_airfoil=make_airfoil(x[1])
+            )
+        )
+    )
+
     @case(AIRPLANE, f"{name}, stability derivatives")
     def _(x):
         aero = analysis(
@@ -377,6 +421,13 @@ def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
                 make_airplane(AIRPLANE),
                 asb.OperatingPoint(velocity=velocity, alpha=alpha),
             )
+
+        @case([40, 40, 3, 3], f"{name}, equal operating points")
+        def _(x):
+            op_point = asb.OperatingPoint(
+                velocity=np.array(x[:2]), alpha=np.array(x[2:])
+            )
+            return run(make_airplane(AIRPLANE), op_point)
 
 
 add_analysis(asb.AeroBuildup, model_size="xsmall")
@@ -412,7 +463,9 @@ def mass_properties_of_solids(x):
 
 
 def add_dynamics(name: str, **state: float) -> None:
-    @case([2, *state.values()], name)
+    is_at_zero = 0 in state.values()
+
+    @case([2, *state.values()], name + (", at zeros" if is_at_zero else ""))
     def _(x):
         mass_props = asb.MassProperties(mass=x[0], Ixx=1, Iyy=2, Izz=3, Ixz=0.1)
         dyn = getattr(asb, name)(mass_props, **dict(zip(state, x[1:])))
@@ -441,6 +494,10 @@ add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0.1, track=0.
 add_dynamics("DynamicsPointMass3DCartesian", u_e=10, v_e=1, w_e=2, bank=0.3, alpha=2)
 add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=1, theta=0.1, q=0.2)
 add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=1, w_b=2, phi=0.3, theta=0.1, p=0.2, q=0.1)  # fmt: skip
+add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0, alpha=0, z_e=0)
+add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0, track=0, bank=0, alpha=0)  # fmt: skip
+add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=0, theta=0, q=0)
+add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=0, w_b=0, phi=0, theta=0, psi=0, p=0, q=0, r=0)  # fmt: skip
 
 
 @case([10, 0.1])
@@ -487,6 +544,19 @@ def blade_element_momentum(x):
     analysis = asb.BladeElementMomentum(propeller, op_point, rpm, model_size="xsmall")
     aero = analysis.run()
     return [aero["thrust"], aero["torque"], aero["power"]]
+
+
+@case([1, 1, 1])
+def blade_element_momentum_with_equal_airfoils(x):
+    xsecs = [
+        asb.PropellerXSec(radius=radius, chord=0.03, twist=20, airfoil=make_airfoil(xi))
+        for radius, xi in zip((0.03, 0.09, 0.15), x)
+    ]
+    propeller = asb.Propeller(xsecs=xsecs, n_blades=2)
+    op_point = asb.OperatingPoint(velocity=10)
+    analysis = asb.BladeElementMomentum(propeller, op_point, 6000, model_size="xsmall")
+    aero = analysis.run()
+    return [aero["thrust"], aero["torque"]]
 
 
 @case([0.05, 0.002, 1000, 50])
@@ -777,23 +847,49 @@ def test_tensors(name):
         expected, rel=1e-8, abs=1e-9 * scale, nan_ok=True
     )
 
-    ### Compare the derivative of a sum of all results, where each has a random weight, and they all are of order 1
-    rng = onp.random.default_rng(0)
-    is_finite = onp.isfinite(expected)
-    weights = rng.uniform(0.5, 1, len(expected)) / (onp.abs(expected) + 1e-3 * scale)
-    total = results[is_finite] @ torch.as_tensor(weights[is_finite])
-    (gradient,) = torch.autograd.grad(total, x)
-    direction = rng.uniform(0.5, 1, len(x0)) * onp.maximum(onp.abs(x0), 0.1)
+    ### Compare the derivative of each result by each input, multiplied by the size of the input
+    sizes = onp.maximum(onp.abs(x0), 0.1)
+    h = 1e-4  # With a formula of fourth order
+    slopes = [
+        8 * (evaluate(x0 + step) - evaluate(x0 - step))
+        - (evaluate(x0 + 2 * step) - evaluate(x0 - 2 * step))
+        for step in onp.diag(h * sizes)
+    ]
+    slopes = onp.stack(slopes, axis=1) / (12 * h)
+    for i in onp.flatnonzero(onp.isfinite(expected)):
+        (gradient,) = torch.autograd.grad(results[i], x, retain_graph=True)
+        gradient = gradient.numpy() * sizes
+        tolerance = 1e-5 * onp.sum(onp.abs(gradient)) + 1e-8 * onp.abs(expected[i])
+        assert gradient == pytest.approx(
+            slopes[i], abs=tolerance + 1e-9 * min(scale, 1)
+        )
 
-    def get_total(step: float) -> float:
-        return evaluate(x0 + step * direction)[is_finite] @ weights[is_finite]
 
-    h = 1e-5  # With a formula of fourth order
-    slope = (
-        8 * (get_total(h) - get_total(-h)) - (get_total(2 * h) - get_total(-2 * h))
-    ) / (12 * h)
-    size = onp.sum(onp.abs(gradient.numpy() * direction))
-    assert gradient.numpy() @ direction == pytest.approx(slope, abs=1e-5 * size + 1e-7)
+def test_unknowns_and_tensors_do_not_mix():
+    opti = asb.Opti()
+    tensor = torch.tensor(2.0, requires_grad=True)
+    with pytest.raises(TypeError, match="get_value"):
+        opti.variable(init_guess=tensor)
+    with pytest.raises(TypeError, match="get_value"):
+        np.maximum(opti.variable(init_guess=1), tensor)
+
+
+@pytest.mark.parametrize("i", range(4))
+def test_second_derivatives_through_a_solver(i):
+    """A propeller's inflow comes from a solver, so its derivatives do, too."""
+    function, x0 = CASES["blade_element_momentum"]
+
+    def get_slope(value: float):
+        x = [torch.tensor(float(xi), dtype=torch.float64) for xi in x0]
+        x[i] = torch.tensor(value, dtype=torch.float64, requires_grad=True)
+        (slope,) = torch.autograd.grad(function(x)[0], x[i], create_graph=True)
+        return slope, x[i]
+
+    slope, x = get_slope(x0[i])
+    (second,) = torch.autograd.grad(slope, x)
+    h = 1e-4 * x0[i]
+    difference = (get_slope(x0[i] + h)[0] - get_slope(x0[i] - h)[0]).item() / (2 * h)
+    assert second.item() == pytest.approx(difference, rel=1e-4)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 from aerosandbox.common import (
+    are_known_to_be_equal,
     AeroSandboxObject,
     _unexpected_arguments_error,
     _warn_about_unexpected_arguments,
@@ -958,7 +959,7 @@ class Wing(AeroSandboxObject):
         if not (
             all(airfoil is airfoils[0] for airfoil in airfoils)
             or (
-                not np.is_symbolic(coordinates)
+                np.is_number(coordinates)
                 and all(np.array_equal(c, coordinates[0]) for c in coordinates)
             )
         ):
@@ -1639,7 +1640,7 @@ class Wing(AeroSandboxObject):
                 a_weight = 1 - s
                 b_weight = s
 
-                if xsec_a.airfoil == xsec_b.airfoil:
+                if are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil):
                     blended_airfoil = xsec_a.airfoil
                 else:
                     blended_airfoil = xsec_a.airfoil.blend_with_another_airfoil(
@@ -1801,14 +1802,12 @@ class Wing(AeroSandboxObject):
         if self.symmetric:
             return False
         product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
-        # The sign of the product can be known even if this depends on variables, such as that of a square.
-        # It is zero for a fin with rounding errors in y.
-        values = list(np.try_values(product))
-        if all(value >= -1e-16 for value in values):
-            return False
-        if all(value < -1e-16 for value in values):
-            return True
-        return product < 0
+        known = np.known_value(product)
+        if known is not None:
+            return bool(known < -1e-16)  # Not for a fin with rounding errors in y
+        # The sign of the product can be known anyway, such as that of a square
+        known = np.known_value(product < 0)
+        return product < 0 if known is None else bool(known)
 
     def _get_roots_and_tips(self, values: list) -> list[tuple]:
         """
@@ -1866,8 +1865,8 @@ class Wing(AeroSandboxObject):
             Whether the section has a span.
         """
         yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
-        span_squared = np.sum((yz_b - yz_a) ** 2)
-        return any(not value <= 1e-16 for value in np.try_values(span_squared))
+        known = np.known_value(yz_b - yz_a)
+        return known is None or not np.sum(known**2) <= 1e-16
 
     def _compute_frame_of_WingXSec(
         self, index: int

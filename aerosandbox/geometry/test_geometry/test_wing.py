@@ -329,11 +329,10 @@ def test_which_symbolic_sections_have_a_span():
     """
     Only a section whose cross-sections have the same y and z for all values of the variables is a step.
 
-    `Wing` can only try the initial guess and some random values. So if the last case with a span had an initial guess
-    of 1, it could find none between 3 and 4.
+    The initial guess does not matter: at 1, only the sections with "a symbol" have a span.
     """
     opti = asb.Opti()
-    x, b = opti.variable(init_guess=0), opti.variable(init_guess=3.5)
+    x, b = opti.variable(init_guess=0), opti.variable(init_guess=1)
 
     def has_span(yz_a, yz_b, transform=lambda wing: wing):
         wing = make_simple_wing(([0, *yz_a], 1), ([x, *yz_b], 1))
@@ -346,6 +345,7 @@ def test_which_symbolic_sections_have_a_span():
             (b / 2, b * np.sind(5)),
             (b / 2, b * np.sind(5)),
         ],
+        "different formulas": [(0.7 * b - 0.2 * b, 0), (b / 2, 0)],
     }
     for name, step in steps.items():
         assert has_span(*step) == [False], name
@@ -357,6 +357,7 @@ def test_which_symbolic_sections_have_a_span():
         "a symbol": [(b, 0), (2 * b, 0)],
         "a span only above 5": [(np.minimum(b, 5), 0), (b, 0)],
         "a span only between 3 and 4": [(b, 0), (b, np.fmax(0, (b - 3) * (4 - b)))],
+        "a span only above 2,000": [(b, 0), (b, np.maximum(b - 2000, 0))],
     }
     for name, section in with_span.items():
         assert has_span(*section) == [True], name
@@ -637,6 +638,55 @@ def test_sweep_of_wings_that_are_not_symmetric():
     assert get_sweep([0, -1, 0], [1, -2, 0]) == pytest.approx(45)  # A left half
     assert get_sweep([0, -2, 0], [4, 2, 0]) == pytest.approx(45)  # An oblique wing
     assert get_sweep([1, -1, 0], [0, 0, 0], [0, 1, 0]) == pytest.approx(22.5)
+
+
+@pytest.mark.parametrize("init_guess", [[0, 1, 2], [-1, 0, 1], [0, 0, 0]])
+def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
+    """The y coordinates are a single vector, whose elements can have different signs."""
+
+    def analyze(y):
+        wing = asb.Wing(
+            xsecs=[
+                WingXSec(xyz_le=[x, y[i], 0], chord=chord, twist=2)
+                for i, (x, chord) in enumerate([(1, 0.5), (0, 1.5), (1, 0.5)])
+            ]
+        )
+        aero = asb.AeroBuildup(
+            asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10),
+            asb.OperatingPoint(velocity=40, alpha=8),
+            model_size="xsmall",
+        ).run()
+        return np.array([wing.taper_ratio(), aero["CL"], aero["CD"], aero["Cm"]])
+
+    opti = asb.Opti()
+    y = opti.variable(init_guess=init_guess)
+    results = analyze(y)
+    solution = np.array([-4.0, 0, 4])
+    opti.subject_to(y == solution)
+    opti.minimize(np.sum(y))
+    sol = opti.solve(verbose=False)
+    assert sol(results) == pytest.approx(analyze(solution), rel=1e-6)
+
+
+def test_subdivided_wing_does_not_merge_tensors():
+    """Two airfoils with the same values, but their own derivatives, are different."""
+    torch = pytest.importorskip("torch")
+    x = [torch.tensor(1.0, dtype=torch.float64, requires_grad=True) for _ in range(2)]
+    reference = asb.KulfanAirfoil("naca2412")
+    airfoils = [
+        asb.KulfanAirfoil(
+            lower_weights=reference.lower_weights,
+            upper_weights=np.multiply(reference.upper_weights, xi),
+        )
+        for xi in x
+    ]
+    wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1))
+    for xsec, airfoil in zip(wing.xsecs, airfoils):
+        xsec.airfoil = airfoil
+    middle = wing.subdivide_sections(4).xsecs[1].airfoil
+    gradients = torch.autograd.grad(np.sum(middle.upper_weights), x)
+    total = np.sum(reference.upper_weights)
+    assert [g.item() for g in gradients] == pytest.approx([0.75 * total, 0.25 * total])
 
 
 def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():

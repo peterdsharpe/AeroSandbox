@@ -1,4 +1,4 @@
-from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.common import ImplicitAnalysis, are_known_to_be_equal
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.optimization import Opti, OptiSol
 from aerosandbox.performance import OperatingPoint
@@ -330,12 +330,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         airfoils = []  # Pairs of an airfoil and its share at each station
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
-                if xsec.airfoil is airfoil or (
-                    not np.is_symbolic(
-                        [*xsec.airfoil.__dict__.values(), *airfoil.__dict__.values()]
-                    )
-                    and xsec.airfoil == airfoil
-                ):
+                if are_known_to_be_equal(xsec.airfoil, airfoil):
                     airfoils[j] = (airfoil, share + interpolate[:, i])
                     break
             else:

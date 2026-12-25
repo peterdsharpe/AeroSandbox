@@ -47,5 +47,63 @@ def test_pytorch():
     f(x)
 
 
+def test_is_number():
+    """Only then may a formula use the value to leave something out."""
+    x = asb.Opti().variable(init_guess=0)
+    for y in (0, 1.5, onp.zeros(3), [1, (2, onp.ones(2))], {"a": None}):
+        assert np.is_number(y)
+    for y in (x, [0, x], {"a": (x,)}):
+        assert not np.is_number(y)
+
+    torch = pytest.importorskip("torch")
+    assert not np.is_number(torch.zeros(1))
+    assert not np.is_number([0, {"a": torch.zeros(1)}])
+
+
+def test_known_value():
+    """It must not depend on the initial guess: most of these have the same value there as elsewhere."""
+    opti = asb.Opti()
+    x, p = opti.variable(init_guess=0.0), opti.parameter(4.0)
+    y = opti.variable(init_guess=3, log_transform=True)
+    v = opti.variable(init_guess=[1, 1])
+    for known, value in [
+        (3.0, 3),
+        (x - x, 0),
+        (0.7 * x - 0.5 * x - 0.2 * x, 0),
+        (y * np.tand(5) * np.cosd(5) - y * np.sind(5), 0),
+        (np.sin(x) - np.sin(x), 0),
+        (x**2 < 0, False),
+        (np.array([v - v, 3 + 0 * v]), [[0, 0], [3, 3]]),
+    ]:
+        assert np.known_value(known) == pytest.approx(onp.array(value), abs=1e-12)
+    for unknown in (
+        x,
+        p,
+        v[0] - v[1],
+        x > 1,
+        np.floor(x),
+        np.where(x > 1, 1, 0),
+        np.maximum(x - 1, 0),
+        np.array([x, 3]),
+        np.interp(x, [1, 2], [0, 1]),
+    ):
+        assert np.known_value(unknown) is None
+
+    torch = pytest.importorskip("torch")
+    assert np.known_value(torch.tensor(2.0)) == 2
+
+
+def test_old_name():
+    x = asb.Opti().variable(init_guess=1)
+    with pytest.warns(DeprecationWarning, match="is_symbolic"):
+        assert np.is_casadi_type(x)
+    with pytest.warns(DeprecationWarning):
+        assert np.is_casadi_type([1, {"a": cas.MX.sym("x")}])
+    with pytest.warns(DeprecationWarning):
+        assert not np.is_casadi_type([1, x], recursive=False)
+    with pytest.warns(DeprecationWarning):
+        assert not np.is_casadi_type(onp.ones(2))
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

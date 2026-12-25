@@ -51,6 +51,20 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     return {k: convert(v) for k, v in results.items()}
 
 
+def are_known_to_be_equal(a, b) -> bool:
+    """
+    Return whether two objects are the same or have equal values, so that one can stand for both.
+
+    Only plain numbers can be equal. Two unknowns, or two tensors with derivatives of their own, may differ.
+    """
+    if a is b:
+        return True
+    contents = [x.__dict__ if isinstance(x, AeroSandboxObject) else x for x in (a, b)]
+    if not np.is_number(contents) or np.shape(a) != np.shape(b):
+        return False
+    return bool(np.all(a == b))
+
+
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     """Get the names of the arguments of a class, and whether it also takes others (`**kwargs`)."""

@@ -2,6 +2,7 @@ import copy
 import warnings
 
 import aerosandbox.numpy as np
+from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
 
 
@@ -23,7 +24,7 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
 
 def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
     """Return the airfoil halfway between two cross-sections of a wing."""
-    if a is b or a == b:
+    if are_known_to_be_equal(a, b):
         return a
     airfoil = a.blend_with_another_airfoil(b, blend_fraction=0.5)
     if (
@@ -176,7 +177,7 @@ class _AirfoilStack(Airfoil):
             def take(values):
                 if np.length(values) > 1:
                     values = values[cases]
-                if np.library_of(values) is None and (
+                if np.is_number(values) and (
                     len(cases) == 1 or np.all(values == np.max(values))
                 ):
                     return float(np.max(values))
@@ -197,7 +198,7 @@ class _AirfoilStack(Airfoil):
                 control_surfaces=[
                     surf
                     for surf in surfaces
-                    if np.is_symbolic(surf.deflection) or np.any(surf.deflection != 0)
+                    if not np.is_number(surf.deflection) or np.any(surf.deflection != 0)
                 ],
                 **kwargs,
             )

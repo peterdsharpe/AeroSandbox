@@ -68,6 +68,8 @@ def _dispatch(function, path: str):
             return function(*args, **kwargs)
         return _module(library).call(path, *args, **kwargs)
 
+    # Where `pickle` looks for it
+    wrapper.__module__ = "aerosandbox.numpy" + (".linalg" if "." in path else "")
     if isinstance(function, _numpy.ufunc):  # Such as `np.maximum.accumulate()`
         for method in ("accumulate", "at", "outer", "reduce", "reduceat"):
             setattr(wrapper, method, getattr(function, method))
@@ -93,7 +95,31 @@ numpy = _namespace(_numpy)
 numpy.linalg = _namespace(_numpy.linalg, "linalg.")
 
 
+def give_up(out, inputs: tuple) -> None:
+    """
+    Make sure that nobody uses `out`, where NumPy would store a result that has no place in one of its arrays.
+
+    For `a += x`, with a NumPy array `a`, NumPy calls `np.add(a, x, out=a)`. Python then binds `a` to the result, but not
+    other names of the same array. They would keep the old values without an error, so this makes them NaN.
+    """
+    if out is not inputs[0] or not isinstance(out, _numpy.ndarray):
+        raise TypeError("`out` does not work with these arrays. Use the result.")
+    if out.dtype.kind == "f":
+        out.fill(_numpy.nan)
+
+
 ##### What NumPy has no function for
+
+
+def is_number(x) -> bool:
+    """
+    Return whether `x` is a plain number or array of NumPy, or contains no others.
+
+    Only then may a formula use the value of `x` to leave something out, as in "if this is zero, skip it". A tensor of
+    PyTorch or an array of JAX has a value, too, but the result would lose its derivatives. An unknown of an `Opti` has
+    none yet.
+    """
+    return library_of(x) is None
 
 
 def is_symbolic(x) -> bool:
@@ -101,6 +127,7 @@ def is_symbolic(x) -> bool:
     Return whether `x` is, or contains, an array without values yet, so that Python can't branch on it.
 
     This is so for the unknowns of an `Opti`, and while JAX (`jit`, `grad`, `vmap`) or PyTorch (`vmap`) trace a function.
+    To leave something out because of its value, such as zero, ask for `is_number()` instead.
     """
     library = library_of(x)
     if library is None:
@@ -112,26 +139,44 @@ def is_symbolic(x) -> bool:
     return _module(library).is_symbolic(x)
 
 
+def is_casadi_type(x, recursive: bool = True) -> bool:
+    """Do the same as `is_symbolic()`, whose old name this is."""
+    import warnings
+
+    warnings.warn(
+        "`np.is_casadi_type()` is now `np.is_symbolic()`, and this name will go. The variables of `Opti` are no longer "
+        "matrices of CasADi, so also look for `isinstance(x, casadi.MX)`, which is False now.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return library_of(x) == "unsolved" and (
+        recursive or _libraries[type(x)] is not None
+    )
+
+
 def get_value(x):
     """
     Return the value of an array as a NumPy array, without derivatives, for solvers and for decisions.
 
-    For unknowns of an `Opti`, this is their value at the initial guess, and for arrays that JAX or PyTorch trace, it is NaN.
+    For unknowns of an `Opti`, this is their value at the initial guess that they were made with, so it must not decide what
+    a model contains (see `known_value()`). For arrays that JAX or PyTorch trace, it is NaN.
     """
     library = library_of(x)
     return x if library is None else _module(library).get_value(x)
 
 
-def try_values(x) -> list:
+def known_value(x):
     """
-    Return the value of `x`. For unknowns of an `Opti`, return it for the initial guess, and for some random ones.
+    Return the value of `x` as a NumPy array if it is certain, and None otherwise.
 
-    If all of these are the same, then `x` does not depend on the unknowns. This is for decisions that cannot wait for the
-    solution, such as whether two cross-sections of a wing are always at the same place.
+    For unknowns of an `Opti`, it is certain if the formula is the same for all their values, such as `x - x`. This is for
+    decisions that cannot wait for the solution, such as whether two cross-sections of a wing are at the same place. So
+    None means: use the formula that is right in any case, or raise an error.
     """
-    if library_of(x) == "unsolved":
-        return _module("unsolved").try_values(x)
-    return [get_value(x)]
+    library = library_of(x)
+    if library == "unsolved":
+        return _module(library).known_value(x)
+    return None if is_symbolic(x) else get_value(x)
 
 
 def stop_derivatives(x):

@@ -198,7 +198,7 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    if np.library_of(inputs) is None:
+    if np.is_number(inputs):
         get_aero = nf.get_aero_from_kulfan_parameters
     else:
         get_aero = _get_aero_from_kulfan_parameters
@@ -1239,26 +1239,19 @@ class KulfanAirfoil(Airfoil):
                 )
             )
 
-        if not np.get_value(scale_y) < 0:  # For a variable, that of the initial guess
-            return KulfanAirfoil(
-                name=self.name,
-                lower_weights=self.lower_weights * scale_y,
-                upper_weights=self.upper_weights * scale_y,
-                leading_edge_weight=self.leading_edge_weight * scale_y,
-                TE_thickness=self.TE_thickness * scale_y,
-                N1=self.N1,
-                N2=self.N2,
-            )
-        else:
-            return KulfanAirfoil(
-                name=self.name,
-                lower_weights=self.upper_weights * scale_y,
-                upper_weights=self.lower_weights * scale_y,
-                leading_edge_weight=self.leading_edge_weight * scale_y,
-                TE_thickness=self.TE_thickness * (-1 * scale_y),
-                N1=self.N1,
-                N2=self.N2,
-            )
+        is_flipped = np.less(scale_y, 0)
+        lower_weights = np.where(is_flipped, self.upper_weights, self.lower_weights)
+        upper_weights = np.where(is_flipped, self.lower_weights, self.upper_weights)
+
+        return KulfanAirfoil(
+            name=self.name,
+            lower_weights=lower_weights * scale_y,
+            upper_weights=upper_weights * scale_y,
+            leading_edge_weight=self.leading_edge_weight * scale_y,
+            TE_thickness=self.TE_thickness * np.where(is_flipped, -1, 1) * scale_y,
+            N1=self.N1,
+            N2=self.N2,
+        )
 
     def blend_with_another_airfoil(
         self,

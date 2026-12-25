@@ -720,7 +720,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
 
-        if np.library_of(vortex_strengths):  # Not for plain numbers
+        if not np.is_number(vortex_strengths):
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
             # their derivatives: one for right first derivatives, and another for the second ones.

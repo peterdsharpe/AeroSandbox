@@ -77,10 +77,12 @@ from aerosandbox.numpy.typing import (
 from aerosandbox.numpy._dispatch import (
     adopt,
     get_value,
+    is_casadi_type,
+    is_number,
     is_symbolic,
+    known_value,
     library_of,
     stop_derivatives,
-    try_values,
 )
 from aerosandbox.numpy.array import *
 from aerosandbox.numpy.calculus import *

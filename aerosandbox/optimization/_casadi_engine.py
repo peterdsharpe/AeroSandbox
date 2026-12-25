@@ -21,7 +21,7 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 MOVES = set(
     "getitem put reshape ravel transpose moveaxis swapaxes squeeze expand_dims stack concatenate vstack hstack dstack "
     "column_stack broadcast_to broadcast_arrays tile repeat roll flip flipud fliplr rot90 diag diagonal tril triu "
-    "atleast_1d atleast_2d split array_split copy take meshgrid pad delete".split()
+    "atleast_1d atleast_2d split array_split copy take meshgrid delete".split()
 )
 JOINS = set("stack concatenate vstack hstack dstack column_stack".split())
 
@@ -214,9 +214,6 @@ OTHERS = {
     "det": _det,
     "cumsum": _cumsum,
     "_interp_plain": _interp,
-    "searchsorted": lambda table, x, side="left": (
-        cas.low(cas.DM(np.r_[table, np.inf]), _column(x)) + 1
-    ),
 }
 
 
@@ -242,6 +239,8 @@ def _translate(node):
         )
     if name in ELEMENTWISE:
         shape = np.shape(node.value)
+        if name == "add" and np.asarray(node.value).dtype == bool:
+            name = "logical_or"  # In NumPy, True + True is True
         return ELEMENTWISE[name](*[_spread(x, shape) for x in args])
     if name in MOVES:
         return _move(fn, args, kwargs)
@@ -274,6 +273,49 @@ def to_casadi(x, flat=False):
     return x.node.translation if flat else _matrix(x.node)
 
 
+# What an expression with constant derivatives may contain, so that it is a sum of multiples of its variables. (The
+# derivatives of `floor(x)` or `x > 1` are constant, too.)
+ARITHMETIC = {
+    getattr(cas, f"OP_{name}")
+    for name in "INPUT OUTPUT CONST ASSIGN ADD SUB MUL DIV NEG TWICE SQ INV".split()
+}
+
+
+def known_value(x: u.Unsolved) -> np.ndarray | None:
+    """Return the value of an array if its formula shows that it does not depend on unknowns, and None otherwise."""
+    column = to_casadi(x, flat=True)
+    # A variable on a logarithmic scale is an exponential function, so also try with a symbol for each variable
+    variables = [i.node.translation for i in u.get_inputs(x)]
+    symbols = [cas.MX.sym("x", *v.shape) for v in variables]
+    for expression in (column, *cas.graph_substitute([column], variables, symbols)):
+        value = _get_constant(expression)
+        if value is not None:
+            return value.full().reshape(x.shape, order="F").astype(x.dtype)[()]
+    return None
+
+
+def _get_constant(expression: cas.MX) -> cas.DM | None:
+    """Return the value of an expression that simplifies to a number, and None otherwise."""
+    symbols = cas.symvar(expression)
+    depth = cas.SX.get_max_depth()
+    cas.SX.set_max_depth(5)  # Also if the same formula was written twice
+    try:
+        expand = cas.Function("expand", symbols, [expression])
+        symbols = [cas.SX.sym("x", *s.shape) for s in symbols]
+        (expression,) = expand.call(symbols)
+        # In sums, such as `0.7 * x - 0.5 * x - 0.2 * x`, only the derivatives simplify to numbers
+        f = cas.Function("f", symbols, [expression])
+        if {f.instruction_id(i) for i in range(f.n_instructions())} <= ARITHMETIC:
+            slopes = cas.jacobian(expression, cas.veccat(*symbols))
+            if slopes.is_constant() and cas.norm_inf(cas.DM(slopes)) <= 1e-12:
+                expression = cas.substitute(expression, cas.veccat(*symbols), 0)
+    except RuntimeError:
+        pass  # It contains something without such an expression, such as an interpolation
+    finally:
+        cas.SX.set_max_depth(depth)
+    return cas.evalf(expression) if expression.is_constant() else None
+
+
 def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     """Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none."""
     if isinstance(x, cas.SX):
@@ -297,7 +339,7 @@ def from_casadi(expression, value, name=None) -> u.Unsolved:
     """Return an unsolved array with the elements of a CasADi expression, and the shape of `value`, its initial guess."""
     return u.Unsolved(
         u.Node(
-            np.asarray(value, float)[()],
+            np.array(value, float)[()],
             name=name,
             translation=cas.vec(cas.MX(expression)),
         )

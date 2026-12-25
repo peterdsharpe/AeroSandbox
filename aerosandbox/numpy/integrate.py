@@ -11,6 +11,7 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     get_value,
     is_symbolic,
+    is_number,
     library_of,
     numpy as _onp,
 )
@@ -267,6 +268,10 @@ def solve_ivp(
     )
 
 
+class _NotANumber(Exception):
+    """A function gave an array of another library than NumPy."""
+
+
 def quad(
     func: Callable, a: float, b: float, args: tuple = (), **kwargs
 ) -> tuple[float, float]:
@@ -295,10 +300,19 @@ def quad(
     tuple[float, float]
         The integral of ``func`` from ``a`` to ``b``, and SciPy's estimate of the absolute error.
     """
+
+    def get_number(*args):
+        value = func(*args)
+        if not is_number(value):
+            raise _NotANumber
+        return value
+
+    if is_number([a, b]):
+        try:
+            return _scipy.integrate.quad(get_number, a, b, args, **kwargs)
+        except _NotANumber:
+            pass
     a_value, b_value = get_value(a), get_value(b)
-    value = func((a_value + b_value) / 2, *args)
-    if library_of([a, b, value]) is None:
-        return _scipy.integrate.quad(func, a, b, args, **kwargs)
     if _onp.isinf(b_value - a_value):
         raise NotImplementedError(
             "With arrays of other libraries than NumPy, the limits must be finite."
@@ -306,9 +320,8 @@ def quad(
 
     ### Get the intervals into which SciPy divides this one, as fractions of it
     starts, stops, error = _onp.zeros(1), _onp.ones(1), _onp.nan
-    if (
-        not _onp.isnan(get_value(value)) and a_value != b_value
-    ):  # It is NaN while JAX traces a function
+    value = get_value(func((a_value + b_value) / 2, *args))
+    if not _onp.isnan(value) and a_value != b_value:  # NaN while JAX traces a function
         _, error, info, *_ = _scipy.integrate.quad(
             lambda t: get_value(func(t, *args)),
             a_value,

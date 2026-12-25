@@ -11,7 +11,7 @@ def _sincos(x):
     """
     Compute the sine and cosine of `x` [radians], and remove rounding errors from their zeros.
 
-    For example, `np.cos(np.pi / 2)` gives 6e-17, and this gives exactly 0. (Not for CasADi types.)
+    For example, `np.cos(np.pi / 2)` gives 6e-17, and this gives exactly 0. (Only for plain numbers.)
 
     Returns
     -------
@@ -20,7 +20,7 @@ def _sincos(x):
     """
     return tuple(
         np.zeros_like(value)
-        if not np.is_symbolic(value) and np.all(np.abs(value) < 1e-15)
+        if np.is_number(value) and np.all(np.abs(value) < 1e-15)
         else value
         for value in (np.sin(x), np.cos(x))
     )
@@ -214,14 +214,14 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         d_v = (Y / mass) - r * u + p * w
         d_w = (Z / mass) - p * v + q * u
         ### Angle derivatives
-        if not np.is_symbolic(cthe) and np.all(cthe == 0):
+        if np.is_number(cthe) and np.all(cthe == 0):
             d_phi = 0
         else:
             d_phi = p + q * sphi * sthe / cthe + r * cphi * sthe / cthe
 
         d_theta = q * cphi - r * sphi
 
-        if not np.is_symbolic(cthe) and np.all(cthe == 0):
+        if np.is_number(cthe) and np.all(cthe == 0):
             d_psi = 0
         else:
             d_psi = q * sphi / cthe + r * cphi / cthe
