@@ -376,10 +376,10 @@ reference:
             - library.mass_structural.mass_hpa_stabilizer
             - library.mass_structural.mass_hpa_tail_boom
 
-    - title: Trim, stability and trajectories
+    - title: Dynamics and trajectories
       desc: >-
-        Find steady flight and the natural modes, and optimize or simulate how an airplane moves. Angles in the
-        `Dynamics` classes are in radians.
+        Trim an airplane, find its natural modes, and optimize or simulate how it moves. Angles in the `Dynamics`
+        classes are in radians, except for `alpha` and `beta`.
       contents:
         - Trim
         - get_modes
@@ -655,11 +655,7 @@ reference:
     - title: Tools
       desc: Units, plots and helpers for scripts.
       contents:
-        - kind: page
-          path: tools.units
-          summary: {name: tools.units, desc: "Factors to convert to SI units: `5 * u.foot` is 1.524 m."}
-          contents:
-            - {name: tools.units, members: false}
+        - {name: tools.units, members: false}
         - kind: page
           path: tools.pretty_plots
           summary: {name: tools.pretty_plots, desc: "Matplotlib plots that look good, such as smooth curves and contours with labels."}

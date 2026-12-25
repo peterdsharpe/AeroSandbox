@@ -39,7 +39,7 @@ def sears_haack_drag_from_volume(volume: float, length: float) -> float:
     """
     Compute the idealized drag area of a Sears-Haack body, given its volume.
 
-    See documentation for sears_haack_drag() in this same file.
+    See the documentation of `sears_haack_drag()`.
 
     Identical, except takes volume as an input rather than max radius.
 
