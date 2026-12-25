@@ -21,7 +21,7 @@ Start with `asb.AeroBuildup`. It covers the whole airplane at any attitude, and 
 | Where and when a wing stalls, or friction drag that follows the lift distribution | [`asb.LiftingLine`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) |
 | Is this result right? | A method with other assumptions, or [AVL](../guides/avl.qmd) |
 
-If two methods differ by more than about 10% while the flow follows the wing (that is, before stall), find out why before you trust either. [Static margin of a glider](../guides/stability-derivatives.qmd) shows such a case.
+If two methods differ by more than about 10% while the flow follows the wing (that is, before stall), find out why before you trust either. [Stability derivatives and static margin](../guides/stability-derivatives.qmd) shows such a case.
 
 ## Change the method with one word
 

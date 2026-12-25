@@ -3,6 +3,8 @@ title: This page does not exist
 toc: false
 ---
 
+<style>.gd-copy-page { display: none; }</style>
+
 Its address may have a typo, or the page may have moved. Search for it at the top right, or start here:
 
 - [Tutorials](tutorials/index.html): short lessons, from the first optimization to whole airplanes.

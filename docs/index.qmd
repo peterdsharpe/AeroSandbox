@@ -1,6 +1,6 @@
 ---
 pagetitle: "AeroSandbox: design and optimize airplanes in Python"
-description: "Design and optimize airplanes in Python: aerodynamics, structures, propulsion and flight paths in one model, with an optimizer that knows all derivatives."
+description: "Design and optimize airplanes in Python: aerodynamics, structures, propulsion, and flight paths in one model, with an optimizer that knows all derivatives."
 page-layout: custom
 toc: false
 body-classes: front-page
@@ -15,7 +15,7 @@ body-classes: front-page
   <div class="hero-text">
     <p><b>AeroSandbox</b></p>
     <h1>Design and optimize airplanes in&nbsp;Python</h1>
-    <p>Describe the airplane, say what must hold and what should be best. AeroSandbox finds the wing, the speed and the flight path that fit together.</p>
+    <p>Describe the airplane, say what must hold and what should be best. AeroSandbox finds the wing, the speed, and the flight path that fit together.</p>
     <p class="actions">
       <a class="btn btn-primary" href="get-started/installation.html">Get started</a>
       <a class="btn btn-light" href="tutorials/index.html">Tutorials</a>
@@ -30,7 +30,7 @@ body-classes: front-page
 ::::: {}
 ## Nobody told it about ellipses
 
-Find the wing with the least drag for its span, area and lift. The solver may choose the chord at 16 stations between root and tip.
+Find the wing with the least drag for its span, area, and lift. The solver may choose the chord at 16 stations between root and tip.
 
 ```{python}
 #| echo: false
@@ -66,7 +66,7 @@ Markdown(f"""
 <div class="cards doors">
 <a href="tutorials/index.html"><b>Learn</b><span>Tutorials of 5 to 15 minutes, from the first optimization to whole airplanes</span></a>
 <a href="examples/index.html"><b>Solve a task</b><span>Complete scripts: size a drone, place the center of gravity, choose a propeller</span></a>
-<a href="reference/index.html"><b>Look up</b><span>Public classes and functions, with units, equations and source</span></a>
+<a href="reference/index.html"><b>Look up</b><span>Public classes and functions, with units, equations, and source</span></a>
 <a href="accuracy/which-aerodynamic-method.html"><b>Check the accuracy</b><span>Each method against the wind tunnel and other programs</span></a>
 </div>
 ```
@@ -81,7 +81,7 @@ Markdown(f"""
 <a href="tutorials/why-flaps-work.html"><img src="tutorials/why-flaps-work.png" alt="Air flows around a wing and its flap, colored by speed" loading="lazy"><b>Why do flaps work?</b></a>
 <a href="tutorials/stability-and-trim.html"><img src="tutorials/stability-and-trim.png" alt="A small airplane, and where its center of gravity may be" loading="lazy"><b>Where may the luggage go?</b></a>
 <a href="tutorials/wingsuit-descent.html"><img src="tutorials/wingsuit-descent.png" alt="Three paths of a wingsuit pilot down a mountain" loading="lazy"><b>What is the fastest way down a mountain in a wingsuit?</b></a>
-<a href="tutorials/from-idea-to-cad.html"><img src="tutorials/from-idea-to-cad.png" alt="A small camera airplane with its span, mass, battery, speed and flight time" loading="lazy"><b>How do I get from an idea to a CAD file?</b></a>
+<a href="tutorials/from-idea-to-cad.html"><img src="tutorials/from-idea-to-cad.png" alt="A small camera airplane with its span, mass, battery, speed, and flight time" loading="lazy"><b>How do I get from an idea to a CAD file?</b></a>
 <a href="tutorials/flow-solver.html"><img src="tutorials/flow-solver.png" alt="Streamlines of the air in a room with two fans" loading="lazy"><b>Where does the air go when a fan runs in a room?</b></a>
 </div>
 ```
@@ -95,12 +95,12 @@ Markdown(f"""
 ## What it can do
 
 - **[Optimize](guides/optimization-basics.qmd)** with thousands of variables [in seconds](accuracy/optimizer-speed.qmd): you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each requirement costs](guides/sensitivities.qmd).
-- **[Geometry](guides/airplane-geometry.qmd):** wings, fuselages and whole airplanes, with drawings, areas, mass and inertia, as [STEP, AVL, XFLR5 and OpenVSP files](guides/export-and-import.qmd), too.
+- **[Geometry](guides/airplane-geometry.qmd):** wings, fuselages, and whole airplanes, with drawings, areas, mass, and inertia, as [STEP, AVL, XFLR5, and OpenVSP files](guides/export-and-import.qmd), too.
 - **[Airfoils](guides/airfoil-polars.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or [a shape of your own](guides/airfoil-design-variables.qmd).
-- **[Aerodynamics of airplanes](guides/aerobuildup.qmd):** a buildup with friction, stall and wave drag, [a vortex lattice and lifting lines](guides/vortex-lattice-and-lifting-lines.qmd), [stability derivatives](guides/stability-derivatives.qmd), [trim and dynamic modes](guides/trim-and-dynamic-modes.qmd).
+- **[Aerodynamics of airplanes](guides/aerobuildup.qmd):** a buildup with friction, stall, and wave drag, [a vortex lattice and lifting lines](guides/vortex-lattice-and-lifting-lines.qmd), [stability derivatives](guides/stability-derivatives.qmd), and [trim and dynamic modes](guides/trim-and-dynamic-modes.qmd).
 - **[Propulsion](guides/propellers-and-motors.qmd):** [propellers with motors and batteries](examples/motor-propeller-battery.qmd), and [turbofans, turboprops, and piston engines](guides/jet-and-piston-engines.qmd) over altitude and speed.
 - **[Structures](guides/wing-spar.qmd) and [weights](guides/weights-and-mass-properties.qmd):** spars, laminates, [buckling](guides/buckling.qmd), [wings that bend and twist](examples/aerostructural-wing.qmd), and statistical weights from light airplanes to airliners.
-- **Flight:** [the atmosphere](guides/atmosphere-and-flight-conditions.qmd), [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd) and [flight dynamics](guides/dynamics-classes.qmd), simulated or optimized.
+- **Flight:** [the atmosphere](guides/atmosphere-and-flight-conditions.qmd), [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd), and [flight dynamics](guides/dynamics-classes.qmd), simulated or optimized.
 - **Your own models:** [fit data](guides/fit-models-to-data.qmd), [interpolate tables](guides/lookup-tables.qmd), or [wrap any Python function](guides/black-box-functions.qmd). Or leave out the airplane, and use `asb.Opti` for any problem.
 :::
 

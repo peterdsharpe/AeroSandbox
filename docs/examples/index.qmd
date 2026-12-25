@@ -11,6 +11,8 @@ execute:
 
 Each of these pages answers one question that comes up when you design an airplane. It gives the answer, a figure that explains it, a complete script, and what to change for your own airplane. The pages do not build on one another, so go straight to the one closest to your question.
 
+## Scripts
+
 ```{=html}
 <div class="cards">
 <a href="uav-sizing.html"><img src="uav-sizing_files/figure-html/fig-example-uav-sizing-output-1.png" alt="" loading="lazy"><b>Size a small electric UAV</b><span>How do I size a small electric airplane for a payload and a flight time?</span></a>

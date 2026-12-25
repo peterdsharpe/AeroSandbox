@@ -85,7 +85,7 @@ sections:
     overview: >-
       How well the results agree with wind tunnels and with other programs, where they fail, and how fast the optimizer is.
     sidebar_groups:
-      - section: Accuracy
+      - section: Comparisons
         contents: [which-aerodynamic-method.qmd, neuralfoil.qmd, wind-tunnel-comparison.qmd, optimizer-speed.qmd]
 navbar_order: [Get started, Tutorials, Guides, Examples, Accuracy, API reference]
 llms_txt: {index: llms.txt}  # docs/build.py writes it

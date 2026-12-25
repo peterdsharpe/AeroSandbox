@@ -181,9 +181,9 @@ def write_overview(section, lead):
             if top.endswith(".png"):
                 top = f'<img src="{page}_files/figure-html/{top}" alt="" loading="lazy">'
             else:
-                top = f"<code>{escape(top)}</code>"
+                top = f"<code>{escape(top).replace('_', '_<wbr>')}</code>"
             cards += f'<a href="{page}.html">{top}<b>{escape(header["title"])}</b></a>\n'
-        if group["section"] != section["title"]:
+        if len(section["sidebar_groups"]) > 1:
             text += f"\n## {group['section']}\n"
         text += f'\n```{{=html}}\n<div class="cards">\n{cards}</div>\n```\n'
     (folder / "index.qmd").write_text(text)
