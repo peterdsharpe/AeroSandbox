@@ -1,7 +1,8 @@
 # Aerodynamics Analysis
 
-Before learning how to do aerodynamics analysis in AeroSandbox, you should learn the math behind these concepts.
+This topic has new pages, which show all results:
 
-Mark Drela's "Flight Vehicle Aerodynamics" (which is the name of an MIT course and its textbook) is second to none - one of the most enlightening and entertaining classes of my academic career. Buy the textbook [here](https://smile.amazon.com/Flight-Vehicle-Aerodynamics-MIT-Press/dp/0262526441?sa-no-redirect=1) - it's worth every penny.
+- [Tutorials](https://peterdsharpe.github.io/AeroSandbox/tutorials/index.html)
+- [Which aerodynamic method should I use?](https://peterdsharpe.github.io/AeroSandbox/accuracy/which-aerodynamic-method.html)
 
-For a more mathematically exhaustive treatment, look at "Low-Speed Aerodynamics" by Katz and Plotkin.
+You can still read [the old page](https://github.com/peterdsharpe/AeroSandbox/blob/8660b248c654866877359c08b9340e819071aa2a/tutorial/06%20-%20Aerodynamics/README.md).

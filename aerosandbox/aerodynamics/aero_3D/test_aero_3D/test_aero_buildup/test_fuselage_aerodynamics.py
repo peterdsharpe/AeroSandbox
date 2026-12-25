@@ -2,6 +2,7 @@
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import casadi as cas
 import pytest
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -210,6 +211,17 @@ def test_lift_and_drag_in_optimization():
     opti.minimize(aero["D"])
     sol = opti.solve(verbose=False)
     assert [sol(alpha), sol(beta)] == pytest.approx([0, 0], abs=1e-2)
+
+
+def test_second_derivatives_without_crossflow():
+    """They are finite at an angle of attack of zero, where a cylinder across the flow has an infinite drag coefficient."""
+    x = cas.MX.sym("x", 3)
+    aero = asb.AeroBuildup(
+        make_airplane([(0, 0), (x[0], x[1]), (3, 0.2), (4, 0)]),
+        asb.OperatingPoint(velocity=x[2], alpha=np.array([0, 1])),
+    ).run()
+    hessian = cas.Function("hessian", [x], [cas.hessian(np.sum(aero["D"]), x)[0]])
+    assert np.all(np.isfinite(hessian([1, 0.2, 50]).full()))
 
 
 def test_shape_optimization_that_starts_from_a_cylinder():

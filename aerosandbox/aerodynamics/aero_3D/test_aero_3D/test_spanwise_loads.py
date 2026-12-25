@@ -395,6 +395,24 @@ def test_stall_margin():
     assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+def test_stall_margin_beyond_the_stall(AnalysisClass):
+    """The margin is negative, although the lift of a real wing, and of a lifting line, falls again there."""
+
+    def get_smallest_margin(alpha):
+        loads = AnalysisClass(
+            airplane=asb.Airplane(
+                wings=[make_wing(([0, 0, 0], 1, 0), ([0, 4, 0], 1, 0))]
+            ),
+            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            spanwise_resolution=6,
+        ).get_spanwise_loads(include_stall_margin=True)
+        return np.min(loads["stall_margin"])
+
+    assert get_smallest_margin(12) > 0.2
+    assert get_smallest_margin(24) < -0.2
+
+
 def test_stall_margin_with_ailerons():
     """
     An aileron that goes down raises both the lift and the maximum lift of its side, and one that goes up lowers them.

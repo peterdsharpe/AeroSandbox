@@ -7,6 +7,7 @@ from aerosandbox.common import (
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
+    _add_leading_edge,
     get_NACA_coordinates,
     get_UIUC_coordinates,
     get_file_coordinates,
@@ -56,7 +57,7 @@ def _normalize_and_fit(coordinates: bytes) -> dict[str, Any]:
     The coordinates (an Nx2 array of float64) are given as bytes, since those can be compared.
     """
     airfoil = Airfoil(coordinates=np.frombuffer(coordinates).reshape(-1, 2))
-    normalization = airfoil.normalize(return_dict=True)
+    normalization = _add_leading_edge(airfoil).normalize(return_dict=True)
     normalization["airfoil"] = normalization["airfoil"].to_kulfan_airfoil(
         n_weights_per_side=8,
         normalize_coordinates=False,  # No need to redo this
@@ -288,7 +289,8 @@ class Airfoil(Polygon):
         N2 : float
             The shape factor corresponding to the trailing edge of the airfoil.
         normalize_coordinates : bool
-            Whether to normalize the coordinates (via `Airfoil.normalize()`) before fitting.
+            Whether to normalize the coordinates before fitting: via `Airfoil.normalize()`, after adding
+            the leading edge, which mostly lies between two of the points.
         use_leading_edge_modification : bool
             Whether to include Kulfan's leading-edge modification (LEM) term in the fit.
 

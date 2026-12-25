@@ -424,7 +424,7 @@ class Airplane(AeroSandboxObject):
                         points[f[2]],
                         points[f[3]],
                     ),
-                    outline=True,
+                    outline=False,
                 )
             return fig.draw(**show_kwargs)
 
@@ -811,6 +811,7 @@ class Airplane(AeroSandboxObject):
                 ncols=preset_view_angles.shape[1],
                 figsize=(8, 8),
                 computed_zorder=False,
+                layout="none",  # `subplots_adjust()` below places them
             )
         else:
             if not len(axs.shape) == 2:
@@ -866,9 +867,9 @@ class Airplane(AeroSandboxObject):
                 if preset_view == "YZ" or preset_view == "-YZ":
                     ax.set_xticks([])
 
-        axs[1, 0].set_xlabel("$x_g$ [m]")
-        axs[1, 0].set_ylabel("$y_g$ [m]")
-        axs[0, 0].set_zlabel("$z_g$ [m]")
+        axs[1, 0].set_xlabel("$x_g$ [m]", labelpad=8)
+        axs[1, 0].set_ylabel("$y_g$ [m]", labelpad=8)
+        axs[0, 0].set_zlabel("$z_g$ [m]", labelpad=8)
         axs[0, 0].set_xticklabels([])
         axs[0, 1].set_yticklabels([])
         axs[0, 1].set_zticklabels([])

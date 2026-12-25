@@ -1,7 +1,7 @@
 import pytest
 
 import aerosandbox.numpy as np
-from aerosandbox.geometry.airfoil import Airfoil
+from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from aerosandbox.geometry.airfoil.airfoil_families import (
     get_kulfan_coordinates,
     get_kulfan_parameters,
@@ -83,6 +83,59 @@ def test_get_kulfan_parameters_does_not_overfit(x, n_weights_per_side):
         assert getattr(fit, method)(x) == pytest.approx(
             getattr(airfoil, method)(x), abs=0.01
         )
+
+
+def test_leading_edge_between_two_points():
+    """
+    The points of this airfoil miss its nose, which has the weights 0.15 and -0.15. With the nearest point as the leading
+    edge, the first weights were 0.08 and -0.23, the angle of attack was off by 0.06 degrees, and drag by 1.8%.
+    """
+    s = np.linspace(1, -1, 60)
+    s = s + 0.01 * (1 - s**2)
+    assert np.min(np.abs(s)) > 0.005  # The nose is at s = 0
+    coordinates = np.stack([s**2, 0.15 * s * (1 - s**2)], axis=1)
+    airfoil = Airfoil(coordinates=coordinates)
+
+    fit = get_kulfan_parameters(coordinates)
+    assert fit["upper_weights"] == pytest.approx(0.15, abs=0.01)
+    assert fit["lower_weights"] == pytest.approx(-0.15, abs=0.01)
+    assert airfoil.normalize().n_points() == 60  # Users only get their own points
+
+    exact = KulfanAirfoil(
+        upper_weights=0.15 * np.ones(8), lower_weights=-0.15 * np.ones(8)
+    )
+    aero, exact_aero = (
+        af.get_aero_from_neuralfoil(alpha=5, Re=1e6) for af in (airfoil, exact)
+    )
+    assert aero["CL"] == pytest.approx(exact_aero["CL"], rel=1e-3)
+    assert aero["CD"] == pytest.approx(exact_aero["CD"], rel=3e-3)
+
+
+@pytest.mark.parametrize("n_points_per_side", [20, 200])
+def test_leading_edge_at_a_point(n_points_per_side):
+    """
+    Coordinates made of Kulfan parameters give these back, also if the nose is much rounder above than below. A parabola
+    through the points around the nose has the same curvature on both sides, so it misses this leading edge.
+    """
+    parameters = dict(
+        upper_weights=np.linspace(0.3, 0.2, 8),
+        lower_weights=np.linspace(-0.1, 0.05, 8),
+        leading_edge_weight=0.1,
+        TE_thickness=0.002,
+    )
+    airfoil = KulfanAirfoil(**parameters).to_airfoil(n_points_per_side)
+    fit = get_kulfan_parameters(airfoil.rotate(0.1).coordinates)
+    for key, value in parameters.items():
+        assert fit[key] == pytest.approx(value, abs=1e-6), key
+
+
+def test_outline_with_a_gap():
+    """Without the last 5% of the lower side, lift was 19% off, without a warning."""
+    airfoil = Airfoil("naca2412")
+    coordinates = airfoil.coordinates
+    is_missing = (coordinates[:, 0] > 0.95) & (np.arange(len(coordinates)) > 200)
+    with pytest.raises(ValueError, match="far apart along the chord"):
+        Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
 
 
 def test_get_kulfan_parameters_without_normalization():

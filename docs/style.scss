@@ -114,6 +114,9 @@ main :is(img, video) {
 
 .doors b { color: var(--accent); }
 
+/* Pages with cards are wider than others (`page-layout: full`), but lines of text should not be */
+main.column-page-right :is(p, ol) { max-width: 790px; }
+
 /* Tutorials: what you need, and the buttons */
 .tutorial-bar p {
   display: flex;

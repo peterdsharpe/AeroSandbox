@@ -94,7 +94,7 @@ Markdown(f"""
 ::: {.band}
 ## What it can do
 
-- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables in seconds: you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each requirement costs](guides/sensitivities.qmd).
+- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables [in seconds](accuracy/optimizer-speed.qmd): you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each requirement costs](guides/sensitivities.qmd).
 - **[Geometry](guides/airplane-geometry.qmd):** wings, fuselages and whole airplanes, with drawings, areas, mass and inertia, as [STEP, AVL, XFLR5 and OpenVSP files](guides/export-and-import.qmd), too.
 - **[Airfoils](guides/airfoil-polars.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or [a shape of your own](guides/airfoil-design-variables.qmd).
 - **[Aerodynamics of airplanes](guides/aerobuildup.qmd):** a buildup with friction, stall and wave drag, [a vortex lattice and lifting lines](guides/vortex-lattice-and-lifting-lines.qmd), [stability derivatives](guides/stability-derivatives.qmd), [trim and dynamic modes](guides/trim-and-dynamic-modes.qmd).

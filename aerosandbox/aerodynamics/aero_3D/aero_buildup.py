@@ -116,6 +116,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
+    - The effect of twist on induced drag, for which it takes the lift distribution of an untwisted wing. In truth, 8
+      degrees of washout add about 20% at a lift coefficient of 0.4. To choose the twist, use `LiftingLine` or
+      `VortexLatticeMethod`.
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
@@ -1491,93 +1494,33 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             M_g[i] += moment_due_to_drag_profile[i]
 
         ##### Now, we need to add in the viscous aerodynamics from crossflow sources
-        sin_generalized_alphas = [
-            sum(comp**2 for comp in s) ** 0.5 for s in sin_local_alpha_force_direction
-        ]
-        mean_aerodynamic_radii = [(area / np.pi + 1e-100) ** 0.5 for area in sect_areas]
-
         Re_per_length = op_point.reynolds(reference_length=1)
-        Re_n_sect = [
-            s * Re_per_length * 2 * radius
-            for s, radius in zip(sin_generalized_alphas, mean_aerodynamic_radii)
-        ]
-        mach_n_sect = [s * mach for s in sin_generalized_alphas]
 
-        C_d_n_sect = [
-            np.where(
-                Re_n_sect[i] != 0,
-                aerolib.Cd_cylinder(
-                    Re_D=Re_n_sect[i], mach=mach_n_sect[i]
-                ),  # Replace with 1.20 from Jorgensen Table 1 if this isn't working well
-                0,
-            )
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        vel_dot_x = [
-            np.dot(vel_direction_g, sect_directions[i], manual=True)
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-        normal_directions_g_unnormalized = [
-            [
-                vel_direction_g[j] - vel_dot_x[i] * sect_directions[i][j]
-                for j in range(3)
+        for direction, area, sect_length, midpoint in zip(
+            sect_directions, sect_areas, sect_lengths, sect_xyz_midpoints
+        ):
+            # The flow across the axis of the section, as a fraction of the airspeed
+            along_axis = np.dot(vel_direction_g, direction, manual=True)
+            crossflow = [
+                vel_direction_g[i] - along_axis * direction[i] for i in range(3)
             ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-        for i in range(len(fuselage.xsecs) - 1):
-            normal_directions_g_unnormalized[i][2] += (
-                1e-100  # Hack to avoid divide-by-zero in 0-AoA case
+            # Its magnitude has a kink at zero, where a cylinder has an infinite drag coefficient. So the smallest value
+            # is 1e-4, which is an angle of 0.006 degrees.
+            speed = (sum(component**2 for component in crossflow) + 1e-8) ** 0.5
+            radius = (area / np.pi + 1e-100) ** 0.5
+            C_d = aerolib.Cd_cylinder(  # Replace with 1.20 from Jorgensen Table 1 if this isn't working well
+                Re_D=speed * Re_per_length * 2 * radius, mach=speed * mach
             )
-
-        normal_directions_g_mag = [
-            (sum(comp**2 for comp in n) + 1e-100) ** 0.5
-            for n in normal_directions_g_unnormalized
-        ]
-        normal_directions_g = [
-            [
-                normal_directions_g_unnormalized[i][j] / normal_directions_g_mag[i]
-                for j in range(3)
+            force = [
+                rho_V_squared * eta * C_d * radius * sect_length * speed * component
+                for component in crossflow
             ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        lift_viscous_crossflow = [
-            [
-                sect_lengths[i]
-                * rho_V_squared
-                * eta
-                * C_d_n_sect[i]
-                * normal_directions_g[i][j]
-                * sum(c**2 for c in sin_local_alpha_force_direction[i])
-                * mean_aerodynamic_radii[i]
-                for j in range(3)
-            ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        moment_viscous_crossflow = [
-            np.cross(
-                [sect_xyz_midpoints[i][j] - self.xyz_ref[j] for j in range(3)],
-                lift_viscous_crossflow[i],
-                manual=True,
+            moment = np.cross(
+                [midpoint[i] - self.xyz_ref[i] for i in range(3)], force, manual=True
             )
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        F_g_viscous_crossflow = [
-            sum(lift_viscous_crossflow[i][j] for i in range(len(fuselage.xsecs) - 1))
-            for j in range(3)
-        ]
-
-        M_g_viscous_crossflow = [
-            sum(moment_viscous_crossflow[i][j] for i in range(len(fuselage.xsecs) - 1))
-            for j in range(3)
-        ]
-
-        for i in range(3):
-            F_g[i] += F_g_viscous_crossflow[i]
-            M_g[i] += M_g_viscous_crossflow[i]
+            for i in range(3):
+                F_g[i] += force[i]
+                M_g[i] += moment[i]
 
         ### Compute the induced drag, if relevant
         if include_induced_drag:
