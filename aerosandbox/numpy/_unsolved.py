@@ -262,7 +262,7 @@ def as_array(x):
 
 def _check_shapes(args):
     """Raise an error for a column and a vector of the same length, which CasADi's matrices took element by element."""
-    shapes = [np.shape(x) for x in args]
+    shapes = [np.shape(x) for x in value_of(args)]
     for column in shapes:
         if len(column) == 2 and column[1] == 1 < column[0] and column[:1] in shapes:
             n = column[0]

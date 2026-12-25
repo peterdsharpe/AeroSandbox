@@ -241,7 +241,7 @@ def _translate(node):
     ):
         return args[0].translation[args[1]]
     unknown = kwargs.keys() - {"axis", "keepdims", "dtype"}
-    if name in ELEMENTWISE | REDUCTIONS and (unknown or len(args) > 3):
+    if (unknown or len(args) > 3) and name in ELEMENTWISE | REDUCTIONS:
         raise NotImplementedError(
             f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
         )
