@@ -61,7 +61,7 @@ You can read this off the graph that glider pilots use. The slope of a line in @
 
 ## The script
 
-Copy it from here, or download [`glide_into_headwind.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`glide_into_headwind.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/glide_into_headwind.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -78,7 +78,7 @@ print(printed)
 
 ## How it works
 
-**The drag** comes from `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tails and the fuselage from their shapes. The speed and the angle of attack are unknowns that go straight into it.
+**The drag** comes from `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tails, and the fuselage from their shapes. The speed and the angle of attack are unknowns that go straight into it.
 
 **The glide** is steady: the drag balances the part of the weight that points along the path, and the lift balances the part across it. This gives the glide angle, then the time that the height lasts, and then the distance over the ground.
 

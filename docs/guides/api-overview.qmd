@@ -1,6 +1,6 @@
 ---
 title: "A map of the API by task"
-description: "Which class or function of AeroSandbox does what: everything in asb, the subpackages and the library of models, with units, type hints, versions, and deprecations."
+description: "Which class or function of AeroSandbox does what: everything in asb, the subpackages, and the library of models, with units, type hints, versions, and deprecations."
 ---
 
 ```{python}

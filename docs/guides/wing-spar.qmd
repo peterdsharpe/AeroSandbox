@@ -93,7 +93,7 @@ plt.show()
 thin = first.y[first.wall_thickness < 0.201e-3][0]  # m, where the thinnest wall begins
 ```
 
-Up to `{python} f"{thin:.0f}"` m from the root, the wall gets thinner just as fast as the bending moment falls, so the stress stays at its limit (@fig-spar-strength). Engineers call this a *fully stressed design*. The optimizer found it without being told. Farther out, the wall can't get thinner, and the stress falls.
+Up to `{python} f"{thin:.0f}"` m from the root, the wall gets thinner just as fast as the bending moment falls, so the stress stays at its limit (@fig-spar-strength). Engineers call this a *fully stressed design*. Farther out, the wall can't get thinner, and the stress falls.
 
 `first.draw()` plots the shape, the load, the stress, and the dimensions of a solved beam.
 

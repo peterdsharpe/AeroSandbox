@@ -1,6 +1,6 @@
 ---
 title: "Center of gravity of a flying wing"
-description: "Where to put the center of gravity of a flying wing: compute the neutral point, the static margin and the elevon trim in Python with AeroSandbox. A complete, tested script for a radio-controlled wing."
+description: "Where to put the center of gravity of a flying wing: compute the neutral point, the static margin, and the elevon trim in Python with AeroSandbox. A complete, tested script for a radio-controlled wing."
 execute:
   warning: false
 ---
@@ -76,7 +76,7 @@ ax.set_title("The center of gravity belongs a little ahead of the neutral point"
 plt.show()
 ```
 
-You can check this with a calculator, because the neutral point of a wing alone is close to the quarter point of its mean aerodynamic chord. For a wing with straight edges, with root chord $c_r$, tip chord $c_t$, span $b$ and sweep $\Lambda$ of the leading edge, that chord is
+You can check this with a calculator, because the neutral point of a wing alone is close to the quarter point of its mean aerodynamic chord. For a wing with straight edges, with root chord $c_r$, tip chord $c_t$, span $b$, and sweep $\Lambda$ of the leading edge, that chord is
 
 $$
 \bar c = \frac{2}{3}\left(c_r + c_t - \frac{c_r\, c_t}{c_r + c_t}\right)
@@ -88,7 +88,7 @@ from the center, and its quarter point lies $\bar y \tan \Lambda + \bar c / 4$ b
 
 ## The script
 
-Copy it from here, or download [`flying_wing_center_of_gravity.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`flying_wing_center_of_gravity.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/flying_wing_center_of_gravity.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -96,7 +96,7 @@ Copy it from here, or download [`flying_wing_center_of_gravity.py`](https://raw.
 _common.show_script("flying_wing_center_of_gravity.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false

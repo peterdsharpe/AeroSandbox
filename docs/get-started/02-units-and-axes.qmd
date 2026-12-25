@@ -1,6 +1,6 @@
 ---
-title: Units, axes and names
-description: "The conventions of AeroSandbox: SI units, angles in degrees or radians, geometry, body and wind axes, and what the names of inputs and results mean."
+title: Units, axes, and names
+description: "The conventions of AeroSandbox: SI units, angles in degrees or radians, geometry, body, and wind axes, and what the names of inputs and results mean."
 ---
 
 All of AeroSandbox follows the same few rules. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
@@ -12,7 +12,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 ```
 
-`aerosandbox.numpy` does what NumPy does, and also works with the variables of an optimization. Use it in everything that you want to optimize. [Why this matters](../guides/optimization-basics.qmd) is part of the first guide.
+`aerosandbox.numpy` does what NumPy does, and also works with the variables of an optimization. Use it in everything that you want to optimize. [Why aerosandbox.numpy instead of NumPy?](../guides/aerosandbox-numpy.qmd) gives the reason.
 
 ## Units
 
@@ -79,8 +79,8 @@ print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
 |:---|:---|
 | `L`, `Y`, `D` | lift, side force, drag [N] |
 | `CL`, `CY`, `CD` | the same without units: divided by the dynamic pressure and `airplane.s_ref` |
-| `Cl`, `Cm`, `Cn` | roll, pitch and yaw moment about `airplane.xyz_ref`, without units: also divided by `b_ref`, `c_ref` or `b_ref` |
+| `Cl`, `Cm`, `Cn` | roll, pitch, and yaw moment about `airplane.xyz_ref`, without units: also divided by `b_ref`, `c_ref`, or `b_ref` |
 | `CLa`, `Cmq`, ... | derivatives, from `run_with_stability_derivatives()`: here by `alpha` and by the pitch rate |
 | `x_np` | neutral point [m], in geometry axes |
 
-`s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, come from the first wing, unless you set them. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.
+`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the first wing, unless you set them. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.

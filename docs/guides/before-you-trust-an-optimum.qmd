@@ -17,7 +17,7 @@ import _common  # The look of the figures
 ## The checklist
 
 1. **What holds each variable back?** For each design variable, name something that gets worse if it grows, and something that gets worse if it shrinks. If the answer is "nothing", the variable runs to a limit or to infinity, or its value means nothing.
-2. **Does a variable sit on a limit that you invented?** Then this limit does the work of missing physics, and the design depends on a number that you made up.
+2. **Does a variable sit on a limit that you invented?** Then some physics is missing in the model, and the design depends on a number that you made up instead.
 3. **Is the result better than the best in the world?** Then suspect the model first.
 4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
@@ -138,7 +138,7 @@ ax.set_title("The simple model has a flat optimum, the better one a sharp one")
 plt.show()
 ```
 
-@fig-two-models shows two signs of a weak model. The optimum of the simple model is absurd, and it is also vague: every aspect ratio from about `{python} f"{round(near[0], -1):.0f}"` to `{python} f"{round(near[-1], -2):,.0f}"` comes within 10% of the least drag. In the better model, an aspect ratio twice as high as the best one costs `{python} f"{100 * doubled:.0f}"`% more drag.
+@fig-two-models shows two signs of a weak model. The optimum of the simple model is absurd, and many other designs are almost as good: every aspect ratio from about `{python} f"{round(near[0], -1):.0f}"` to `{python} f"{round(near[-1], -2):,.0f}"` comes within 10% of the least drag. In the better model, an aspect ratio twice as high as the best one costs `{python} f"{100 * doubled:.0f}"`% more drag.
 
 ## What holds each variable back
 

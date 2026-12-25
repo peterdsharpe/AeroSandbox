@@ -125,7 +125,7 @@ plt.show()
 
 ## Fits that stay on the safe side {#sec-16-surrogate-modeling-bounds}
 
-A fit is sometimes too high and sometimes too low, and an optimizer goes where it is too low. If a promise must hold, ask for an *upper bound*: a curve that is nowhere below a data point, and otherwise as close as possible. Remove bad points first, because a bound must respect every one of them.
+A fit is sometimes too high and sometimes too low, and an optimizer goes where it is too low. If your airplane must reach the performance that you calculate, fit an *upper bound* of the drag: a curve that is nowhere below a data point, and otherwise as close as possible. Remove bad points first, because a bound must respect every one of them.
 
 ```{python}
 good = CD_data != 0.0340  # Leave out the bad point

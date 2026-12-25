@@ -127,9 +127,9 @@ Bad scaling can also stop a solve too early. When we wrote the same equations in
 
 ## What to scale, and how
 
-- **Variables** are your job. Without `scale=`, AeroSandbox takes the mean size of `init_guess`, or 1 if the guess is zero. Set `scale=` if the guess is zero or far from the expected values. The scaled values should be between about 0.01 and 100.
+- **Variables** get their scale from the initial guess: AeroSandbox takes the mean size of `init_guess`, or 1 if the guess is zero. Set `scale=` if the guess is zero or far from the expected values. The scaled values should be between about 0.01 and 100.
 - **The objective** should be around 1 at the optimum, too. IPOPT, the solver, reduces objectives and constraints with large slopes at the initial guess by itself (its option `nlp_scaling_method`), but it does not enlarge small ones. If your objective is a billionth of something, multiply it by a constant, or change its unit.
-- **Constraints** are best written as shares, with what you need above the line and what you have below it: `opti.subject_to(weight / lift <= 1)` instead of `lift >= weight`. Then the same error counts the same in a small and in a large airplane. With `log_transform=True` (next section), this also stops the solver from running away: if it tries a tiny wing, the share gets huge, while a difference hardly changes. For the airplane in [Aircraft sizing](../examples/aircraft-sizing.qmd), this form solved 33 of 33 cases from rough guesses, and the difference only 22.
+- **Constraints** are best written as ratios, with what you need divided by what you have: `opti.subject_to(weight / lift <= 1)` instead of `lift >= weight`. Then the same error counts the same in a small and in a large airplane. With `log_transform=True` (next section), this also helps if the solver tries a wing that is far too small: the ratio gets huge, while a difference hardly changes. For the airplane in [Aircraft sizing](../examples/aircraft-sizing.qmd), this form solved 33 of 33 cases from rough guesses, and the difference only 22.
 
 ## Quantities over many orders of magnitude {#sec-faq-scaling-failure}
 

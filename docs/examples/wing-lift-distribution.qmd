@@ -1,6 +1,6 @@
 ---
 title: "Lift distribution of a swept wing"
-description: "Compute the lift, induced drag, span efficiency and spanwise lift distribution of a swept, tapered wing in Python with a vortex lattice (AeroSandbox): a complete, tested script."
+description: "Compute the lift, induced drag, span efficiency, and spanwise lift distribution of a swept, tapered wing in Python with a vortex lattice (AeroSandbox): a complete, tested script."
 execute:
   warning: false
 ---
@@ -24,7 +24,7 @@ def peak(run):
     return run.y[np.argmax(run.loads["CL"])]
 ```
 
-A wing pays for its lift with **induced drag**, and the price depends on how the lift is spread over the span. For a given span and lift, a flat wing pays least when the lift follows half an ellipse. The swept, tapered wing on this page comes close: its induced drag is `{python} f"{1 / ex.span_efficiency - 1:.0%}"` above that minimum. But its narrow outer half works harder than its root. When the airplane slows down, the wing starts to stall `{python} f"{ex.y_stall:.1f}"` m from the centerline, which is `{python} f"{ex.y_stall / y_tip:.0%}"` of the way to the tip. The place is not sharp: from `{python} f"{min(near_stall):.1f}"` to `{python} f"{max(near_stall):.1f}"` m, the wing is within 2% of its limit. Many airplanes have their ailerons there, so the pilot may lose roll control just when it is needed.
+The lift of a wing causes **induced drag**. For a given span and lift, this drag is lowest for a flat wing if the lift is spread over the span like half an ellipse. The swept, tapered wing on this page comes close: its induced drag is `{python} f"{1 / ex.span_efficiency - 1:.0%}"` above that minimum. But for their area, most strips of its narrow outer half carry more lift than the root. When the airplane slows down, the wing starts to stall `{python} f"{ex.y_stall:.1f}"` m from the centerline, which is `{python} f"{ex.y_stall / y_tip:.0%}"` of the way to the tip. The place is not sharp: from `{python} f"{min(near_stall):.1f}"` to `{python} f"{max(near_stall):.1f}"` m, the wing is within 2% of its limit. Many airplanes have their ailerons there, so the pilot may lose roll control just when it is needed.
 
 ```{python}
 #| echo: false
@@ -74,7 +74,7 @@ plt.show()
 
 ## The script
 
-Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -113,7 +113,7 @@ Only the first wave, the elliptical one, carries lift. All the others just add d
 
 ## Use it for your own wing
 
-1. **Change the inputs** at the top. The table `sections` has one row for each place where the chord, sweep, twist or airfoil changes. Add as many as you need.
+1. **Change the inputs** at the top. The table `sections` has one row for each place where the chord, sweep, twist, or airfoil changes. Add as many as you need.
 2. **Look at where the stall starts.** If that is close to the ailerons, turning the tips nose-down helps (washout, a negative `tip_twist`). But judge it by the stall margin, not by the lift in cruise: the effect of the twist fades as the angle of attack grows. Here, `{python} f"{-washout}"` degrees of washout move the peak of the local lift coefficient in cruise from `{python} f"{peak(ex):.1f}"` to `{python} f"{peak(twisted):.1f}"` m from the centerline. The start of the stall only moves from `{python} f"{ex.y_stall:.1f}"` to `{python} f"{twisted.y_stall:.1f}"` m. A wider tip helps in the same way, but makes the wing larger and heavier.
 3. **Be careful with sweep.** On a swept-back wing, the slow air close to the surface drifts towards the tips. They can then stall earlier than the script says.
 4. **Add what the method leaves out.** For the profile drag, the drag of the airfoil itself, pass `include_profile_drag=True` to `VortexLatticeMethod`. The wing is flat, without dihedral or winglets. Above about Mach 0.6, shock waves can appear, which the method does not know.

@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-faq-external}
 
-`asb.Opti` needs the derivatives of everything that it optimizes. It gets them by itself from code that uses `aerosandbox.numpy`, but it can't look into a compiled library, or into a program such as XFoil. You have three ways out. Try them in this order:
+`asb.Opti` needs the derivatives of everything that it optimizes. It gets them by itself from code that uses `aerosandbox.numpy`, but it can't look into a compiled library, or into a program such as XFoil. There are three solutions. Try them in this order:
 
 1. **Use an equivalent that has derivatives.** [NeuralFoil](airfoil-polars.qmd) replaces XFoil, and [`asb.AeroBuildup`](aerobuildup.qmd) or [`asb.VortexLatticeMethod`](vortex-lattice-and-lifting-lines.qmd) replace AVL. Your own Python function often needs only [other imports](aerosandbox-numpy.qmd).
 2. **Make a table.** Run the program for a set of inputs before the optimization, and use [a fit](fit-models-to-data.qmd) or [an interpolation](lookup-tables.qmd) of the results.

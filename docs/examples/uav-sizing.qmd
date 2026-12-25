@@ -1,6 +1,6 @@
 ---
 title: "Size a small electric UAV"
-description: "Size a small electric fixed-wing UAV in Python with AeroSandbox: find the wing span, chord, cruise speed and battery mass for a payload and endurance. A complete, tested script."
+description: "Size a small electric fixed-wing UAV in Python with AeroSandbox: find the wing span, chord, cruise speed, and battery mass for a payload and endurance. A complete, tested script."
 execute:
   warning: false
 ---
@@ -16,7 +16,7 @@ ex, printed = _common.run_example("size_electric_uav.py")
 sol = ex.sol
 ```
 
-In an electric airplane, everything depends on everything else. A longer flight needs a bigger battery, a heavier airplane needs more wing and more power, and more power needs a bigger battery again. Instead of going around this loop by hand, the script on this page treats the span, chord, cruise speed and battery mass as unknowns of a single optimization problem, and finds the lightest airplane that does the job.
+In an electric airplane, everything depends on everything else. A longer flight needs a bigger battery, a heavier airplane needs more wing and more power, and more power needs a bigger battery again. Instead of going around this loop by hand, the script on this page treats the span, chord, cruise speed, and battery mass as unknowns of a single optimization problem, and finds the lightest airplane that does the job.
 
 To carry `{python} f"{ex.payload_mass:.0f}"` kg for one hour, the airplane weighs `{python} f"{sol(ex.total_mass):.1f}"` kg in total, with a span of `{python} f"{sol(ex.span):.1f}"` m and a battery of `{python} f"{1000 * sol(ex.battery_mass):.0f}"` g, and cruises at `{python} f"{sol(ex.speed):.0f}"` m/s. @fig-example-uav-sizing shows how fast this grows with the length of the flight.
 
@@ -52,11 +52,11 @@ ax.set_title("More battery needs more battery")
 plt.show()
 ```
 
-The growth has an end. At 12 hours, no airplane meets the inputs: every extra gram of battery needs more power, and so still more battery. The solver then reports that the problem is infeasible. That is a result, not a failure of the script.
+There is a limit. At 12 hours, no airplane meets the inputs: every extra gram of battery needs more power, and so still more battery. The solver then reports that the problem is infeasible, which is the right answer.
 
 ## The script
 
-Copy it from here, or download [`size_electric_uav.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`size_electric_uav.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -64,7 +64,7 @@ Copy it from here, or download [`size_electric_uav.py`](https://raw.githubuserco
 _common.show_script("size_electric_uav.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -79,14 +79,14 @@ print(printed)
 
 **Two limits shape the result.** The airplane must stall below `{python} f"{ex.stall_speed_limit:.0f}"` m/s, so that you can launch it by hand or with a bungee, and cruise at least `{python} f"{100 * (ex.cruise_to_stall_speed - 1):.0f}"`% faster than it stalls. With these inputs, the lightest airplane sits exactly at both limits. If you want a different airplane, change these two first.
 
-At the end, the script builds the finished airplane as a real geometry and computes its drag again with `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tail and the fuselage. The two values differ by `{python} f"{ex.check_drag / ex.design_drag - 1:.0%}"`.
+At the end, the script builds the finished airplane as a real geometry and computes its drag again with `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tail, and the fuselage. The two values differ by `{python} f"{ex.check_drag / ex.design_drag - 1:.0%}"`.
 
 ## Use it for your own airplane
 
 1. **Set the mission:** payload, endurance, altitude, and the limit on the stall speed.
-2. **Scale the fuselage with the payload, the battery and the wing.** Its size and mass are inputs, and the script does not change them. If the span or the battery grows much, make the fuselage longer and heavier, and run the script again.
+2. **Scale the fuselage with the payload, the battery, and the wing.** Its size and mass are inputs, and the script does not change them. If the span or the battery grows much, make the fuselage longer and heavier, and run the script again.
 3. **Look at the lines marked "assumption",** above all `propulsion_efficiency` and `battery_specific_energy`. On long flights they decide whether an airplane exists at all.
 4. **If the solver stops with "Infeasible_Problem_Detected",** no airplane meets the inputs. Ask for less endurance, or assume a better battery or drivetrain. A lighter payload helps much less. To see which constraints conflict, call `print(opti.explain_infeasibility())`. For a flight of 12 hours, it names three that cannot all hold: the lift equals the weight, the total mass is the sum of the parts, and the battery holds the energy for the flight.
 5. **Add what is left out:** the energy for the climb, stability, and the stiffness of the wing. For stability, see [Static margin of a light airplane](static-margin.qmd).
 
-To choose a real motor, propeller and battery for the result, see [Choose a motor, propeller, and battery](motor-propeller-battery.qmd). That script prints the total efficiency from the battery to the thrust. Put it into `propulsion_efficiency` here and run this script again, because small propellers at low speed often stay below the value assumed here. For larger versions of the same method, see [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) and [A solar airplane that never lands](solar-uav-sizing.qmd).
+To choose a real motor, propeller, and battery for the result, see [Choose a motor, propeller, and battery](motor-propeller-battery.qmd). That script prints the total efficiency from the battery to the thrust. Put it into `propulsion_efficiency` here and run this script again, because small propellers at low speed often stay below the value assumed here. For larger versions of the same method, see [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) and [A solar airplane that never lands](solar-uav-sizing.qmd).

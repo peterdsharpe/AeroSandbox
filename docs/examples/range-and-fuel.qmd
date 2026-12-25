@@ -1,6 +1,6 @@
 ---
 title: "Range and fuel"
-description: "Compute the range of an airplane in Python with AeroSandbox: fuel or battery energy for a trip with climb, cruise, descent and reserve, and the best speed and altitude. A complete, tested script, checked with the Breguet equation."
+description: "Compute the range of an airplane in Python with AeroSandbox: fuel or battery energy for a trip with climb, cruise, descent, and reserve, and the best speed and altitude. A complete, tested script, checked with the Breguet equation."
 execute:
   warning: false
 ---
@@ -70,7 +70,7 @@ From `{python} f"{low['altitude']:,.0f}"` to `{python} f"{high['altitude']:,.0f}
 
 ## The script
 
-Copy it from here, or download [`range_and_fuel.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`range_and_fuel.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/range_and_fuel.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -78,7 +78,7 @@ Copy it from here, or download [`range_and_fuel.py`](https://raw.githubuserconte
 _common.show_script("range_and_fuel.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -89,13 +89,13 @@ print(printed)
 
 **A mission is a list of segments.** `asb.Mission` takes two functions from you: the drag for a given lift, and the fuel flow for a given thrust. It then follows the mass of the airplane as the fuel burns. The cruise has no length, so it becomes as long as the fuel allows. For the trip, the script gives the distance instead, and gets the fuel.
 
-**The best speed is close to the one with the lowest drag,** for an airplane with a propeller. Fuel goes into thrust times distance. If you fly slower, the drag that comes with lift grows. If you fly faster, the rest of the drag grows: friction, and the pressure of the air on parts such as the landing gear. The lowest drag comes at the same reading of the airspeed indicator at any altitude. In thinner air, that reading means a higher true speed. This is why, at the best speed, altitude saves time, but hardly any fuel. The small gain in range comes from the engine, which wastes less of its fuel on its own friction when it works harder. This also makes the best speed slightly higher than the one with the lowest drag.
+**The best speed is close to the one with the lowest drag,** for an airplane with a propeller. The energy that a trip needs is the thrust times the distance. If you fly slower, the drag that comes with lift grows. If you fly faster, the rest of the drag grows: friction, and the pressure of the air on parts such as the landing gear. The lowest drag comes at the same reading of the airspeed indicator at any altitude. In thinner air, that reading means a higher true speed. This is why, at the best speed, altitude saves time, but hardly any fuel. The small gain in range comes from the engine, which wastes less of its fuel on its own friction when it works harder. This also makes the best speed slightly higher than the one with the lowest drag.
 
-**The check is Breguet's range equation,** the classic formula for range: the energy in a kilogram of fuel, divided by the acceleration of gravity, times the efficiency of engine and propeller, times the lift-to-drag ratio, times the natural logarithm of the mass ratio. The mass ratio is the mass with the fuel for the trip, divided by the mass without it. The equation leaves out the climb and the descent, and differs by `{python} f"{abs(ex.breguet / ex.best['distance'] - 1):.1%}"`. It shares the drag and the engine with the script, so it cannot tell you whether these are right. For that, compare with a real airplane: Cessna gives a [maximum range of 1,185 km](https://cessna.txtav.com/en/piston/cessna-skyhawk) for the 172S, and the script is `{python} f"{abs(excess):.0%}"` `{python} "above" if excess > 0 else "below"` that. Part of the difference is the fuel for the start, the taxi and the takeoff, which the script leaves out.
+**The check is Breguet's range equation,** the classic formula for range: the energy in a kilogram of fuel, divided by the acceleration of gravity, times the efficiency of engine and propeller, times the lift-to-drag ratio, times the natural logarithm of the mass ratio. The mass ratio is the mass with the fuel for the trip, divided by the mass without it. The equation leaves out the climb and the descent, and differs by `{python} f"{abs(ex.breguet / ex.best['distance'] - 1):.1%}"`. It shares the drag and the engine with the script, so it cannot tell you whether these are right. For that, compare with a real airplane: Cessna gives a [maximum range of 1,185 km](https://cessna.txtav.com/en/piston/cessna-skyhawk) for the 172S, and the script is `{python} f"{abs(excess):.0%}"` `{python} "above" if excess > 0 else "below"` that. Part of the difference is the fuel for the start, the taxi, and the takeoff, which the script leaves out.
 
 ## Use it for your own airplane
 
-1. **Set the masses, the wing and the engine.** For a small gasoline engine, `fuel_per_energy` is often twice the value here.
+1. **Set the masses, the wing, and the engine.** For a small gasoline engine, `fuel_per_energy` is often twice the value here.
 2. **Get the drag right,** because the range follows it directly. If you know the top speed of your airplane in level flight at some altitude, add the two lines below to the end of the script. They print the drag divided by the thrust at full power. Change `CD0` until this is 1. For this Cessna, with a true airspeed of 64.8 m/s at sea level, they print `{python} f"{drag_over_thrust:.2f}"`.
 
    ```python

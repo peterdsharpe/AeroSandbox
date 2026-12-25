@@ -17,7 +17,7 @@ sol = ex.sol
 span, aspect_ratio = sol(ex.span), sol(ex.span / ex.chord)
 ```
 
-For a given span, a wing with a shorter chord, and so a higher **aspect ratio** (span divided by chord), has less surface to rub against the air. It is also lighter, which lowers its **induced drag**, the drag that a wing pays for its lift. That is why sailplanes have such slender wings. On a small glider, this goes only so far: a very slender wing flies at such a low **Reynolds number** (speed times chord, divided by the viscosity of air) that its airfoil gets much worse. The lowest sink rate is a compromise. For a glider with the `{python} f"{ex.span_limit:.1f}"` m span of the contest class F3K, it is at an aspect ratio of `{python} f"{aspect_ratio:.0f}"` and a wing area of `{python} f"{sol(ex.wing_area):.2f}"` m², with a sink rate of `{python} f"{ex.best_sink_rate:.2f}"` m/s.
+A glider with the `{python} f"{ex.span_limit:.1f}"` m span of the contest class F3K sinks most slowly, at `{python} f"{ex.best_sink_rate:.2f}"` m/s, with a wing area of `{python} f"{sol(ex.wing_area):.2f}"` m² and an **aspect ratio** (span divided by chord) of `{python} f"{aspect_ratio:.0f}"`. A more slender wing is lighter and has less surface, which saves drag. But it flies at a lower **Reynolds number** (speed times chord, divided by the kinematic viscosity of the air), where its airfoil has more drag.
 
 ```{python}
 #| echo: false
@@ -64,7 +64,7 @@ The optimum is flat: aspect ratios from 7 to 9 differ by about 1% in sink rate. 
 
 ## The script
 
-Copy it from here, or download [`hand_launched_glider.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`hand_launched_glider.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/hand_launched_glider.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -72,7 +72,7 @@ Copy it from here, or download [`hand_launched_glider.py`](https://raw.githubuse
 _common.show_script("hand_launched_glider.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -81,7 +81,7 @@ print(printed)
 
 ## How it works
 
-**The sink rate** of a shallow glide is the speed times the drag, divided by the lift. The script lets the optimizer choose the span, the chord, the speed and the angle of attack together, with the lift equal to the weight, so that the sink rate is as low as possible.
+**The sink rate** of a shallow glide is the speed times the drag, divided by the lift. The script lets the optimizer choose the span, the chord, the speed, and the angle of attack together, with the lift equal to the weight, so that the sink rate is as low as possible.
 
 **The drag of the airfoil** comes from NeuralFoil, a fast neural-network model of airfoils that comes with AeroSandbox, at the Reynolds number of each design. This is what limits the aspect ratio: at the best design the Reynolds number is only about `{python} f"{round(sol(ex.rho * ex.speed * ex.chord / ex.mu), -3):,.0f}"`, and it falls as the wing gets narrower.
 

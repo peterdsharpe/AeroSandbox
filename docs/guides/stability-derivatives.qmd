@@ -62,7 +62,7 @@ print(f"Neutral point: {100 * aero['x_np']:.1f} cm behind the leading edge")
 print(f"Static margin: {static_margin:.0%}")
 ```
 
-The **neutral point** `x_np` is the place where a change of the angle of attack adds lift, but no pitching moment. If the center of gravity is ahead of it, the extra lift of a gust pushes the nose down again. The computed neutral point includes the downwash of the wing on the tail, and the effect of the fuselage. Both make an airplane less stable.
+The **neutral point** `x_np` is the place where a change of the angle of attack adds lift, but no pitching moment. If the center of gravity is ahead of it, the extra lift of a gust pushes the nose down again. The computed neutral point includes the downwash (the air behind the wing flows downward, so the tail feels only a part of a change of the angle of attack) and the effect of the fuselage. Both make an airplane less stable.
 
 The neutral point does not depend on where the center of gravity is. So you can also work backward: for a margin of 10%, the center of gravity belongs `{python} f"{100 * (aero['x_np'] - 0.1 * glider.c_ref):.1f}"` cm behind the leading edge.
 

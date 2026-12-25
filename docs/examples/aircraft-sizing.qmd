@@ -108,11 +108,11 @@ opti.subject_to([
 ])
 ```
 
-Each constraint says that what is needed is at most what is there, as a share of 1. With logarithms, this form is more robust than `lift >= weight`: a variable that gets far too small makes the share very large, and the solver turns around.
+Each constraint is a ratio: what is needed, divided by what is available, must be at most 1. With logarithms, this form is more robust than `lift >= weight`: if the solver tries a wing that is far too small, the ratio gets very large, and the next step makes the wing larger.
 
 ### Drag, fuel, and tanks
 
-The wing has friction drag, as a turbulent flat plate with a form factor, and induced drag. The drag of the fuselage grows with its tank: 1 m³ of fuel adds a drag area of 0.1 m². The fuel burned is the drag, times the flight time, times the fuel consumption of the engine (the weight of fuel per thrust and time).
+The wing has induced drag, and the friction drag of a turbulent flat plate, times a form factor for its thickness. The drag of the fuselage grows with its tank: 1 m³ of fuel adds a drag area of 0.1 m². The fuel burned is the drag, times the flight time, times the fuel consumption of the engine (the weight of fuel per thrust and time).
 
 ```{python}
 #| output: false
@@ -192,7 +192,7 @@ ax.set_title("The best cruise is faster than the best glide")
 plt.show()
 ```
 
-The curve has its minimum at `{python} f"{speeds[best]:.0f}"` m/s, and the optimizer chose `{python} f"{sol(airspeed):.0f}"` m/s, although nothing in the model mentions this rule. At the best glide, `{python} f"{speeds[glide]:.0f}"` m/s, the lift-to-drag ratio would be `{python} f"{sol(empty_weight + 0.5 * fuel_weight) / drags[glide]:.1f}"`.
+The curve has its minimum at `{python} f"{speeds[best]:.0f}"` m/s, and the optimizer chose `{python} f"{sol(airspeed):.0f}"` m/s. At the best glide, `{python} f"{speeds[glide]:.0f}"` m/s, the lift-to-drag ratio would be `{python} f"{sol(empty_weight + 0.5 * fuel_weight) / drags[glide]:.1f}"`.
 
 ## Another method finds the same airplane {#sec-simpleac-gpkit}
 

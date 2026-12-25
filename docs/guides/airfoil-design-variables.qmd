@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-An optimizer can draw an airfoil for you in less than a minute. It needs three things: a shape that depends on a few numbers, limits that keep this shape buildable, and all the operating points at which you fly. The last one is the easiest to forget, and this page shows what happens then.
+An optimizer can draw an airfoil for you in less than a minute. It needs three things: a shape that depends on a few numbers, limits that keep this shape buildable, and all the operating points at which you fly. If you forget the last one, you get an airfoil that is good at one lift coefficient and poor right next to it.
 
 The example is the airfoil of a human-powered airplane. In 1988, MIT's Daedalus flew 115 km from Crete to Santorini, with pedals and a propeller. Mark Drela had designed its airfoils, among them the DAE-11, by hand. Ten years later, he used the same task to show [what can go wrong in airfoil optimization](https://doi.org/10.1142/9789812815774_0019).
 
@@ -213,7 +213,7 @@ saving = 1 - drag(one_point, 1.25) / drag(dae11, 1.25)
 penalty = drag(one_point, 1.35) / drag(dae11, 1.35)
 ```
 
-At a lift coefficient of 1.25, the new airfoil has `{python} f"{saving:.0%}"` less drag than the DAE-11. Did we beat Mark Drela? Look at the other lift coefficients:
+At a lift coefficient of 1.25, the new airfoil has `{python} f"{saving:.0%}"` less drag than the DAE-11. But look at the other lift coefficients:
 
 ```{python}
 #| label: fig-one-point
@@ -312,7 +312,7 @@ From a symmetric airfoil, the optimizer arrives at an airfoil as good as the DAE
 
 - **Check the winner.** An optimizer tends to find the shapes for which the model gives too little drag. The limit on the confidence helps, but does not exclude it. So run the final shape in another program, such as [XFoil](xfoil-and-mses.qmd#sec-external-xfoil). For the airfoils on this page, XFoil confirms the drag at the design points within 3%, and also the high drag right above the single point.
 - **The confidence does not rule out a stall.** Leave out `np.diff(alpha) > 0`, and the optimizer places the point at 1.5 beyond the stall, at a larger angle than the point at 1.6, while the confidence stays above 0.9.
-- **Use `"medium"`, the default network, for optimization.** It is fast, and the largest networks are exploited by optimizers more often. Use `"xlarge"` to check the result.
+- **Use `"medium"`, the default network, for optimization.** It is fast. With the largest networks, optimizers more often find a shape whose drag is wrong. Use `"xlarge"` to check the result.
 - **If the solver finds no solution,** `opti.solve(behavior_on_failure="return_last")` returns its last shape, so that you can look at it. More help is in [When a solve fails](when-a-solve-fails.qmd).
 - **To use the shape elsewhere,** save it: `six_points.to_airfoil().write_dat("new.dat")`.
 

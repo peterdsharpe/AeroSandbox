@@ -231,7 +231,7 @@ Far from normal flight, the numbers are rough. At an angle of attack of 90°, ex
 
 ## How it works, and what it leaves out
 
-`AeroBuildup` adds up the parts of the airplane, as handbook methods such as the USAF's [Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM) do. Each section of a wing gets the lift, drag, and moment of its airfoil, corrected for the finite span. The wakes of the wings give the induced drag, and the downwash on the tail. Fuselages add lift and moments from slender-body theory, and their own drag.
+`AeroBuildup` adds up the parts of the airplane, as handbook methods such as the USAF's [Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM) do. Each section of a wing gets the lift, drag, and moment of its airfoil, corrected for the finite span. The wakes of the wings give the induced drag, and the downwash: the air behind a wing flows downward, which changes the angle of attack of the tail. Fuselages add lift and moments from slender-body theory, and their own drag.
 
 It uses formulas for how the lift spreads over a wing. This is why it is fast, and where most of its limits come from:
 

@@ -1,6 +1,6 @@
 ---
 title: "Static margin of a light airplane"
-description: "Compute the neutral point, static margin and stability derivatives of an airplane in Python with AeroSandbox: a complete, tested script, and how to use it for your own airplane."
+description: "Compute the neutral point, static margin, and stability derivatives of an airplane in Python with AeroSandbox: a complete, tested script, and how to use it for your own airplane."
 execute:
   warning: false
 ---
@@ -33,7 +33,7 @@ plt.show()
 
 ## The script
 
-Copy it from here, or download [`stability_and_static_margin.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`stability_and_static_margin.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -41,7 +41,7 @@ Copy it from here, or download [`stability_and_static_margin.py`](https://raw.gi
 _common.show_script("stability_and_static_margin.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -50,7 +50,7 @@ print(printed)
 
 ## How it works
 
-`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails and the fuselage. It analyzes the airplane at the given speed and angle of attack, then again with small changes of the angle of attack, the sideslip angle and the rates of rotation. The differences are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
+`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails, and the fuselage. It analyzes the airplane at the given speed and angle of attack, then again with small changes of the angle of attack, the sideslip angle, and the rates of rotation. The differences are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
 
 $$
 x_\text{np} = x_\text{cg} - \frac{C_{m\alpha}}{C_{L\alpha}}\, \bar c
@@ -72,13 +72,13 @@ Each derivative says how much a force or moment coefficient changes per radian o
 | `Cma` | A higher angle of attack pitches the nose down | negative | `{python} f"{ex.aero['Cma']:.2f}"` |
 | `Cnb` | Air from the right yaws the nose to the right, into it | positive | `{python} f"{ex.aero['Cnb']:.3f}"` |
 | `Clb` | Air from the right rolls the airplane to the left, away from it | negative | `{python} f"{ex.aero['Clb']:.3f}"` |
-| `Cmq`, `Clp`, `Cnr` | Pitching, rolling and yawing slow down by themselves | negative | `{python} f"{ex.aero['Cmq']:.1f}"`, `{python} f"{ex.aero['Clp']:.2f}"`, `{python} f"{ex.aero['Cnr']:.3f}"` |
+| `Cmq`, `Clp`, `Cnr` | Pitching, rolling, and yawing slow down by themselves | negative | `{python} f"{ex.aero['Cmq']:.1f}"`, `{python} f"{ex.aero['Clp']:.2f}"`, `{python} f"{ex.aero['Cnr']:.3f}"` |
 
 For an airplane with a fuselage, the real `Cnb` is usually higher than the script's: the wing and the fuselage affect each other in ways that `AeroBuildup` leaves out.
 
 ## Use it for your own airplane
 
-1. **Enter the shape.** Put the origin at the leading edge of the wing root, with $x$ pointing aft. A wing or tail is a list of cross-sections from the root to the tip, each with the position of its leading edge (`xyz_le`), its chord, its airfoil, and if needed its `twist` in degrees (positive is nose-up). Enter only the right half, and set `symmetric=True` to add the left half; leave that out for a single vertical tail. A fuselage is a list of circles, each with its center (`xyz_c`) and radius. Keep the main wing first in the list: it sets the reference chord, span and area.
+1. **Enter the shape.** Put the origin at the leading edge of the wing root, with $x$ pointing aft. A wing or tail is a list of cross-sections from the root to the tip, each with the position of its leading edge (`xyz_le`), its chord, its airfoil, and if needed its `twist` in degrees (positive is nose-up). Enter only the right half, and set `symmetric=True` to add the left half; leave that out for a single vertical tail. A fuselage is a list of circles, each with its center (`xyz_c`) and radius. Keep the main wing first in the list: it sets the reference chord, span, and area.
 2. **Choose the airfoils.** `asb.Airfoil("naca2412")` works for every 4-digit NACA airfoil, and for the names in the airfoil database of the University of Illinois, such as `"clarky"`. For any other airfoil, give its coordinates: `asb.Airfoil(name="My airfoil", coordinates="my_airfoil.dat")`.
 3. **Set `x_cg`.** If you do not know the center of gravity yet, work backward. The neutral point does not depend on it, so choose a static margin and subtract. For a margin of 10%, the center of gravity of this airplane belongs at $x$ = `{python} f"{ex.x_np - 0.1 * chord:.2f}"` m.
 4. **Look at the check at the end.** If the difference is positive, the lattice puts the neutral point further forward: to be safe, subtract the difference from the static margin. Expect larger differences, up to about 10% of the mean chord, for small and slow airplanes. At Reynolds numbers around 100,000 and below, a thin tail airfoil gains less lift than usual at small angles, and only `AeroBuildup` models that.

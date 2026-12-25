@@ -30,7 +30,7 @@ def drag_in_cruise(**transition):
 dirty = drag_in_cruise(xtr_upper=0.05, xtr_lower=0.05) / drag_in_cruise()
 ```
 
-The best airfoil depends on the size, the weight and the speed of your airplane, and often there is not one best airfoil, but a group of them. For the small unmanned airplane on this page (`{python} f"{ex.mass:.0f}"` kg, a wing of `{python} f"{ex.wing_area:.1f}"` m² with a chord of `{python} f"{1000 * ex.chord:.0f}"` mm, and a cruise at `{python} f"{ex.cruise_speed:.0f}"` m/s), `{python} f"{len(ex.airfoils)}"` of `{python} f"{n_database:,}"` airfoils meet the limits, and `{python} f"{ex.n_equal}"` of them have practically the same drag. Among these, the script takes the one with the highest maximum lift: the **`{python} best["name"].upper()`**.
+The best airfoil depends on the size, the weight, and the speed of your airplane, and often several airfoils are equally good. For the small unmanned airplane on this page (`{python} f"{ex.mass:.0f}"` kg, a wing of `{python} f"{ex.wing_area:.1f}"` m² with a chord of `{python} f"{1000 * ex.chord:.0f}"` mm, and a cruise at `{python} f"{ex.cruise_speed:.0f}"` m/s), `{python} f"{len(ex.airfoils)}"` of `{python} f"{n_database:,}"` airfoils meet the limits, and `{python} f"{ex.n_equal}"` of them have practically the same drag. Among these, the script takes the one with the highest maximum lift: the **`{python} best["name"].upper()`**.
 
 ```{python}
 #| echo: false
@@ -70,7 +70,7 @@ The figure also shows two well-known airfoils. They meet the limits too, but hav
 
 ## The script
 
-Copy it from here, or download [`choose_airfoil.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/choose_airfoil.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`choose_airfoil.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/choose_airfoil.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -78,7 +78,7 @@ Copy it from here, or download [`choose_airfoil.py`](https://raw.githubuserconte
 _common.show_script("choose_airfoil.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -91,13 +91,13 @@ print(printed)
 
 **The search removes what cannot work.** `asb.find_airfoils` leaves out the airfoils that do not reach the lift for your stall speed, are too thin or too thick, or have too strong a nose-down moment (CM), which the tail has to balance. The polars come from NeuralFoil, a neural network. Airfoils for which it is not confident are left out, too. Then the script removes those that are too thin near the trailing edge to build.
 
-**A small difference in drag decides nothing.** The error of the network is a few percent. So the script treats all airfoils within `{python} f"{ex.equal_drag:.0%}"` of the least drag as equal, and takes the one that lifts most. The table shows more to choose by. "Lift lost in a stall" is the part of the lift that is gone 3 degrees beyond the stall: a small number means a gentle stall. It is a rough estimate, because separated flow is hard to compute.
+**Small differences in drag are not reliable.** The error of the network is a few percent. So the script treats all airfoils within `{python} f"{ex.equal_drag:.0%}"` of the least drag as equal, and takes the one that lifts most. The table shows more to choose by. "Lift lost in a stall" is the part of the lift that is gone 3 degrees beyond the stall: a small number means a gentle stall. It is a rough estimate, because separated flow is hard to compute.
 
 **The check does not use the network.** A panel method, which computes the flow without friction, normally gives slightly more lift at the same angle, or slightly less if the trailing edge bends up, as on many flying wings. A flat plate in perfectly smooth flow has the least friction that is possible. These two find gross errors only. The real check is XFoil, the standard program for airfoils, and the script runs it if you have it. `{python} xfoil_sentence` NeuralFoil has learned from XFoil, so only a wind tunnel is fully independent.
 
 ## Use it for your own airplane
 
-1. **Set the mass, the wing area, the mean chord, the altitude and the three speeds.** For a tapered wing, run the script again with the chord near the tip.
+1. **Set the mass, the wing area, the mean chord, the altitude, and the three speeds.** For a tapered wing, run the script again with the chord near the tip.
 2. **Set what you can build:** the thickness, and the thickness near the trailing edge. A thicker wing can have a lighter spar.
 3. **For a flying wing without sweep,** set `min_CM = 0` or slightly more. Few airfoils are left then. To fly stably with its elevons neutral, such a wing needs a moment coefficient of about the lift coefficient times the static margin (see [Center of gravity of a flying wing](flying-wing.qmd)). If the airfoil has less, the elevons must bend up.
 4. **If no airfoil is left,** the error message names the limit. If the lift is out of reach, you need a larger wing, a higher stall speed, or flaps. For a wing with flaps, set `stall_speed` to the one with the flaps up.

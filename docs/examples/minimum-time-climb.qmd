@@ -17,7 +17,7 @@ ex, printed = _common.run_example("minimum_time_climb.py")
 speed, altitude = ex.dyn.speed, ex.dyn.altitude
 ```
 
-The fastest way up is not the steepest. The rate of climb depends on **excess power**: the thrust that is left after drag, times the speed. Just after takeoff a jet is slow, so its excess power is low. The quickest climb therefore starts by speeding up near the ground, and only then goes up. The light business jet on this page speeds up from `{python} f"{speed[0]:.0f}"` to `{python} f"{np.interp(500, altitude, speed):.0f}"` m/s close to the ground, then climbs while its speed slowly rises to about `{python} f"{np.interp(9000, altitude, speed):.0f}"` m/s. It reaches `{python} f"{ex.altitude_final / 1000:.0f}"` km in `{python} f"{ex.climb_time / 60:.1f}"` minutes.
+To reach an altitude in the least time, a jet first speeds up near the ground, and only then climbs. The reason is that the rate of climb depends on **excess power**: the thrust that is left after drag, times the speed. Just after takeoff a jet is slow, so its excess power is low. The quickest climb therefore starts by speeding up near the ground, and only then goes up. The light business jet on this page speeds up from `{python} f"{speed[0]:.0f}"` to `{python} f"{np.interp(500, altitude, speed):.0f}"` m/s close to the ground, then climbs while its speed slowly rises to about `{python} f"{np.interp(9000, altitude, speed):.0f}"` m/s. It reaches `{python} f"{ex.altitude_final / 1000:.0f}"` km in `{python} f"{ex.climb_time / 60:.1f}"` minutes.
 
 ```{python}
 #| echo: false
@@ -53,7 +53,7 @@ At each altitude, the jet flies a little faster than the speed with the highest 
 
 ## The script
 
-Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/minimum_time_climb.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
 
 ```{python}
 #| echo: false
@@ -61,7 +61,7 @@ Copy it from here, or download [`minimum_time_climb.py`](https://raw.githubuserc
 _common.show_script("minimum_time_climb.py")
 ```
 
-It prints these numbers. (It does not draw the figure above.)
+It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
@@ -70,9 +70,9 @@ print(printed)
 
 ## How it works
 
-**The whole flight is one optimization problem.** The script cuts the climb into 120 points in time. The position, the speed, the climb angle and the angle of attack at every point are unknowns, and so is the time that the climb takes. This is called direct collocation. No simulation runs inside the optimizer.
+**The whole flight is one optimization problem.** The script cuts the climb into 120 points in time. The position, the speed, the climb angle, and the angle of attack at every point are unknowns, and so is the time that the climb takes. This is called direct collocation. No simulation runs inside the optimizer.
 
-**The equations of motion are constraints.** `DynamicsPointMass2DSpeedGamma` treats the airplane as a point with a speed and a climb angle. The function `add_forces` gives it the lift, the drag, the thrust and the weight, and `constrain_derivatives` makes sure that each point follows from the one before it. More constraints set the start, the end, and limits such as the largest load factor.
+**The equations of motion are constraints.** `DynamicsPointMass2DSpeedGamma` treats the airplane as a point with a speed and a climb angle. The function `add_forces` gives it the lift, the drag, the thrust, and the weight, and `constrain_derivatives` makes sure that each point follows from the one before it. More constraints set the start, the end, and limits such as the largest load factor.
 
 **The end needs a condition too.** Without `mach_final`, the jet would trade its speed for height in the last seconds, and arrive at the slowest speed at which it can still hold its altitude.
 
@@ -80,7 +80,7 @@ print(printed)
 
 ## Use it for your own airplane
 
-1. **Change the inputs:** mass, wing, drag and thrust, and the altitude and Mach number to reach. The climb ends when the airplane is level at `altitude_final`, with at least `mach_final`. With little thrust, it may climb a bit higher first, and dive back to gain speed.
+1. **Change the inputs:** mass, wing, drag, and thrust, and the altitude and Mach number to reach. The climb ends when the airplane is level at `altitude_final`, with at least `mach_final`. With little thrust, it may climb a bit higher first, and dive back to gain speed.
 2. **Compare the two rows of the first table.** If the climb time still changes from 60 to 120 points, or the simulation misses the target by much, use more points.
 3. **If the solver stops with "Infeasible_Problem_Detected" or "Maximum_Iterations_Exceeded",** the airplane most likely has too little thrust to get there. Raise the thrust, or lower `altitude_final` or `mach_final`.
 4. **Put in better thrust data if you have them.** The thrust here falls with altitude, but not with speed. A real turbofan also loses thrust as it speeds up, which makes the climb slower and lowers the best speed for it. For a propeller airplane, replace the line `thrust = ...` with `thrust = 0.8 * shaft_power / speed * (density / density_sea_level) ** thrust_exponent`, where 0.8 is the efficiency of the propeller, and add `shaft_power` in watts to the inputs. At low speed a propeller is less efficient than this. If the angle of attack stays at `alpha_max`, the best climb speed is only the slowest that you allow, so lower `alpha_max` or use propeller data.

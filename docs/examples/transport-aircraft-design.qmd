@@ -665,7 +665,7 @@ fig.subplots_adjust(right=0.8, hspace=0.25)
 plt.show()
 ```
 
-Jet fuel is heavy, and the airplane must carry the fuel for the end of the flight all the way. So its takeoff mass grows faster and faster with the range. The heavier airplane also reaches the span limit first, and from there on, its lift-to-drag ratio improves less. Hydrogen pays for its volume instead: long fuselages and heavy tanks, at any range. So hydrogen gets better with range, but slowly. Without the span limit, it would only just catch up with jet fuel at the longest ranges here.
+Jet fuel is heavy, and the airplane must carry the fuel for the end of the flight all the way. So its takeoff mass grows faster and faster with the range. The heavier airplane also reaches the span limit first, and from there on, its lift-to-drag ratio improves less. A hydrogen airplane has a long fuselage and heavy tanks at any range. So hydrogen gets better with range, but slowly. Without the span limit, it would only just catch up with jet fuel at the longest ranges here.
 
 ## What this model leaves out {#sec-transport-limitations}
 

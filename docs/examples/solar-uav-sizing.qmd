@@ -45,7 +45,7 @@ plt.show()
 
 The requirements resemble those of Dawn, a solar airplane for climate research from MIT, whose [design tool](https://github.com/peterdsharpe/DawnDesignTool) is also built on AeroSandbox. This page is a much simpler version with a single flight condition.
 
-## Sunlight is light, and batteries are heavy {#sec-solar-physics}
+## Solar cells are light, and batteries are heavy {#sec-solar-physics}
 
 `solar_flux()` gives the power of the sunlight on a panel for any latitude, day, time, and altitude. It includes the orbit and the tilt of the Earth, and the losses in the air above the panel.
 
@@ -76,7 +76,7 @@ print(f"To collect 1 kW at noon:  {cell_mass:.1f} kg of solar cells")
 print(f"To have 1 kW all night:  {battery_mass:.0f} kg of battery")
 ```
 
-The night takes about `{python} f"{battery_mass / cell_mass:.0f}"` times the mass. So it decides the size of the airplane, and the season decides how long the night is (@fig-solar-flux).
+The night takes about `{python} f"{battery_mass / cell_mass:.0f}"` times the mass. So the length of the night, which depends on the season, mostly sets the size of the airplane (@fig-solar-flux).
 
 ```{python}
 #| label: fig-solar-flux
@@ -125,7 +125,7 @@ fig.tight_layout()
 plt.show()
 ```
 
-The second problem is the structure. The mass of a wing spar grows with the span to the power 1.6, so twice the span takes three times the spar mass (`mass_wing_spar()`, a fit to many optimized carbon tubes). More battery needs more wing, more wing needs more power, and more power needs more battery. The optimizer finds out whether this ends at an airplane, and at which size.
+The second problem is the structure. The mass of a wing spar grows with the span to the power 1.6, so twice the span takes three times the spar mass (`mass_wing_spar()`, a fit to many optimized carbon tubes). More battery needs more wing, more wing needs more power, and more power needs more battery. The optimizer finds the smallest airplane that meets all of these needs, if there is one.
 
 ## The problem {#sec-solar-formulation}
 
@@ -165,7 +165,7 @@ n_ribs = opti.variable(init_guess=150, lower_bound=10, log_transform=True)
 
 ### Lift and drag
 
-NeuralFoil computes the airfoil DAE-11, made for the human-powered airplane Daedalus, inside the optimization. The tails follow from two tail volume coefficients, which are typical of gliders and keep the airplane stable.
+NeuralFoil computes the airfoil DAE-11, made for the human-powered airplane Daedalus, inside the optimization. The areas of the tails follow from two tail volume coefficients (area times distance to the wing, divided by the wing area and its chord or span). Values typical of gliders keep the airplane stable.
 
 ```{python}
 #| output: false

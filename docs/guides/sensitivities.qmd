@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-solvers-duals}
 
-What does one more kilogram cost? Should you work on the drag, or on the wing area? After a solve, you can ask the solution. It knows how the best result would change with each input and each limit of your problem. These numbers are called *sensitivities*, and they cost no further solve.
+What does one more kilogram cost? Should you work on the drag, or on the wing area? After a solve, AeroSandbox can tell you how much the best result would change with each input and each limit of your problem. These numbers are called *sensitivities*, and they cost no further solve.
 
 ## An example: flying with the least power
 
@@ -59,7 +59,7 @@ Read the first column. It says by how many percent the least power changes if an
 
 - **Weight** matters most. 1% more weight costs `{python} f"{sol.sensitivity(weight, normalized=True):.1f}"`% more power.
 - **Wing area and air density** have a minus sign: more of them saves power.
-- **A higher lift coefficient** is worth nothing here. The airplane flies at `{python} f"{sol(CL):.2f}"`, below its limit of 1.6, so the limit does not matter.
+- **A higher limit on the lift coefficient** saves nothing here. The airplane flies at `{python} f"{sol(CL):.2f}"`, below its limit of 1.6, so the limit does not matter.
 
 A constraint is *tight* if the best design touches its limit. The report lists only those, because a loose constraint has no price. The last column says where you wrote each input or constraint. (In a notebook, a number stands for the cell.)
 
@@ -72,7 +72,7 @@ print(f"One more kilogram costs {9.81 * watts_per_newton:.0f} W")
 
 ## The price of a limit
 
-`opti.subject_to()` returns something that most programs throw away: the *dual variable* of the constraint, also known as its Lagrange multiplier or shadow price. It says how much the objective would improve if the limit moved by one unit.
+`opti.subject_to()` returns the *dual variable* of the constraint, also known as its Lagrange multiplier or shadow price. It says how much the objective would improve if the limit moved by one unit.
 
 Suppose that our airplane has a simpler wing, which stalls at a lift coefficient of 1.3:
 

@@ -135,7 +135,7 @@ print(lost.stats()["return_status"])
 print(f"Airspeed: {lost(airspeed):.3f} m/s, lift coefficient: {lost(CL):,.0f}")
 ```
 
-These numbers are nonsense, and they show that the solver got lost. So `Infeasible_Problem_Detected` means "I found no solution near here". The solver reduces the violation of the constraints step by step, and it can reach a point where no small step helps. Three things to do:
+These numbers have no physical meaning: the solver stopped far away from any solution. So `Infeasible_Problem_Detected` means "I found no solution near here". The solver reduces the violation of the constraints step by step, and it can reach a point where no small step helps. Three things to do:
 
 - Give a better initial guess: a speed at which such an airplane flies.
 - Keep the variables in their physical range. As written, these equations also hold at negative speeds. With `log_transform=True`, the airspeed stays positive, and then this poor guess works, too.

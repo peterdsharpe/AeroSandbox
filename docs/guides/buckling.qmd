@@ -55,7 +55,7 @@ for name, load in failure_loads(radius=0.030, wall=0.001).items():
 print(f"Mass: {density * 2 * np.pi * 0.030 * 0.001 * length:.2f} kg")
 ```
 
-The lowest load decides. This tube would hold `{python} f"{failure_loads(0.030, 0.001)['column buckling'] / 1000:.0f}"` kN, more than it needs, and the strength of the alloy is far from used.
+The strut fails at the lowest of the three loads. This tube would hold `{python} f"{failure_loads(0.030, 0.001)['column buckling'] / 1000:.0f}"` kN, more than it needs, and the strength of the alloy is far from used.
 
 ## Find the lightest strut
 

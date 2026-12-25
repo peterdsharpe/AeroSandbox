@@ -97,7 +97,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-The exact answer is 2 s: one second of full force, then one second of full braking. A control that is always at one of its limits is called *bang-bang*. The theory (Pontryagin's principle) predicts it when the control enters the equations linearly and the goal is the least time. You did not have to know this: the solver found it from the limits.
+The exact answer is 2 s: one second of full force, then one second of full braking. A control that is always at one of its limits is called *bang-bang*. The theory (Pontryagin's principle) predicts it when the control enters the equations linearly and the goal is the least time.
 
 The change from full force to full brake lies between two points in time. More points narrow down when it happens, but the force in that one interval is never exact.
 
@@ -184,7 +184,7 @@ With the default, twice as many points give a quarter of the error (@fig-converg
 
 The trapezoidal rule connects points by straight lines. `method="hermite_simpson"` puts a parabola through each group of three points. Here, `{python} f"{points[0]}"` points with this method are more accurate than `{python} f"{points[3]}"` with the default. It has three conditions:
 
-- **An odd number of points**, evenly spaced or with smoothly changing steps. Do not use `np.cosspace()`: its steps change so much at the ends that some points get a negative weight, and an optimizer exploits this.
+- **An odd number of points**, evenly spaced or with smoothly changing steps. Do not use `np.cosspace()`: its steps change so much at the ends that some points get a negative weight, and the optimizer then finds a solution that looks better than any real motion.
 - **The same method everywhere**, in all derivatives and in the integral of the objective, as in the function above.
 - **A smooth solution.** If the control jumps, as in bang-bang control, this method loses its advantage. Keep the default there.
 

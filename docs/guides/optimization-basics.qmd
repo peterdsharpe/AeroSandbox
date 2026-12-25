@@ -181,7 +181,7 @@ These cells use `aerosandbox.numpy` instead of `numpy`. Do that in all code that
 ## Good to know
 
 - **The solver finds a local optimum.** It satisfies the [KKT conditions](https://en.wikipedia.org/wiki/Karush%E2%80%93Kuhn%E2%80%93Tucker_conditions), the mathematical test for an optimum with constraints. If the problem is not convex (bowl-shaped), there can be a better one elsewhere.
-- **If a solve fails, ask the model.** `print(opti.check())` looks for mistakes such as a division by zero, and names the variables behind them. `print(opti.explain_infeasibility())` lists the constraints that seem to contradict each other, seen from your initial guess.
+- **If a solve fails, two functions look for the cause.** `print(opti.check())` looks for mistakes such as a division by zero, and names the variables behind them. `print(opti.explain_infeasibility())` lists the constraints that seem to contradict each other, seen from your initial guess.
 
 ## Related pages
 

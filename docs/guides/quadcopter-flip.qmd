@@ -114,7 +114,7 @@ plots[1].set_xlabel("Time [s]")
 plt.show()
 ```
 
-The quadcopter jumps up and to the right, turns over near the top, and stops at the target (@fig-flip). Each rotor is almost always either off or at full thrust. Such a control is called *bang-bang*. It is typical for the least time, and the solver found it from the limits alone. The right rotor does the same as the left one, but backward in time: one starts the rotation, and the other stops it.
+The quadcopter jumps up and to the right, turns over near the top, and stops at the target (@fig-flip). Each rotor is almost always either off or at full thrust. Such a control is called *bang-bang*. It is typical for the least time. The right rotor does the same as the left one, but backward in time: one starts the rotation, and the other stops it.
 
 ## Does it work in a simulation? {#sec-dynamics-stack-simulate}
 

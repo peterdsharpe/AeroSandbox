@@ -51,7 +51,7 @@ _rounds, _u, _theta, _history = _solve_by_rounds(18)
 
 []{#sec-aerostructural-wing}
 
-A slender wing in flight does not have the shape that it had in the workshop. The lift bends it and twists it, and the twist changes the lift. In this study, we solve the aerodynamics and the structure of such a wing as a single problem, in about 80 lines of code. The wing carries `{python} f"{_history[-1][0] / _history[0][0]:.1f}"` times the lift of a rigid one at 18 m/s (@fig-flexible-wing), and at about 25 m/s it would twist until it breaks.
+In flight, the lift bends and twists a slender wing, and the twist changes the lift. In this study, we solve the aerodynamics and the structure of such a wing as a single problem, in about 80 lines of code. The wing carries `{python} f"{_history[-1][0] / _history[0][0]:.1f}"` times the lift of a rigid one at 18 m/s (@fig-flexible-wing), and at about 25 m/s it would twist until it breaks.
 
 ```{python}
 #| echo: false
@@ -442,7 +442,7 @@ This is one load case. A real spar must also carry the negative load factor and 
 
 ## Good to know
 
-- **Our own model is linear.** It holds for small deflections and an unswept elastic axis, and the largest deformations on this page stretch it. `AeroelasticAnalysis` has neither limit.
+- **Our own model is linear.** It holds for small deflections and an unswept elastic axis, and the largest deformations on this page are at the edge of this range. `AeroelasticAnalysis` has neither limit.
 - **Neither model stalls**, however far the wing twists. Check the margin with `get_spanwise_loads()` ([loads along the span](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-spanloads)).
 - **Both halves deform alike**, and the root is clamped. So the models say nothing about rolling, or about ailerons that lose their effect because the wing twists.
 - **The flutter speed is a first estimate.** It is that of the undeformed wing, without motions of the whole airplane. Keep a large margin.

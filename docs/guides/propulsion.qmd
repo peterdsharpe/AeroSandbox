@@ -114,7 +114,7 @@ for i in range(5):
 
 At a fixed rotation speed, the thrust falls with the airspeed, and the efficiency has a maximum (here near 15 m/s) and then drops quickly. Actuator disk theory cannot show this.
 
-For real blades, give `asb.Propeller` a list of `asb.PropellerXSec`, each with a radius, chord, twist, and airfoil. The more you know about the blade, the more accurate are thrust and power. These are the errors compared with wind tunnel tests of up to 77 propellers, 9 to 19 inches in diameter:
+For real blades, give `asb.Propeller` a list of `asb.PropellerXSec`, each with a radius, chord, twist, and airfoil. The more you know about the blade, the more accurate the results are. These are the errors compared with wind tunnel tests of up to 77 propellers, 9 to 19 inches in diameter:
 
 | Known about the blade | Median error | 1 in 10 exceeds | Median error, best efficiency | 1 in 10 exceeds, best efficiency |
 |----------|----|----|-----|-----|

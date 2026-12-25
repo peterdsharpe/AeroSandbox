@@ -125,7 +125,7 @@ NeuralFoil predicts the pressure along the surface without the effects of Mach n
 All of this is smooth, so an optimizer can cross the whole range.
 :::
 
-## An optimizer finds supercritical airfoils on its own
+## Optimize an airfoil for Mach 0.8
 
 What is the best airfoil at Mach 0.8 and a Reynolds number of 500,000? Airplanes that stay high up for days can meet such conditions, and handbooks have little data for them. We let an optimizer draw it, starting from the NACA 0012. It must be 10% thick at one third of the chord, to have room for a spar. How such an optimization works is explained in [Airfoil shape optimization](airfoil-design-variables.qmd).
 

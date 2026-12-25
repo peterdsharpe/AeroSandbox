@@ -202,7 +202,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-The strength of the carbon decides nothing here (@fig-box-spar). Near the root, the limit on the deflection sets the caps (the full airplane reaches the 0.5 m), and near the tip, their buckling. The webs are at their buckling limit almost everywhere. So a stronger carbon would save nothing, and a stiffer one would. This is common in light structures.
+The strength of the carbon does not set the thickness anywhere here (@fig-box-spar). Near the root, the limit on the deflection sets the caps (the full airplane reaches the 0.5 m), and near the tip, their buckling. The webs are at their buckling limit almost everywhere. So a stronger carbon would save nothing, and a stiffer one would. This is common in light structures.
 
 ## Good to know
 
