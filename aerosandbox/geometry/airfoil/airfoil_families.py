@@ -349,13 +349,13 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
         return y - A @ np.linalg.lstsq(A, y, rcond=1e-4)[0]
 
     # The parabolas are wrong if the nose is rounder on one side, and the farthest point can be the leading edge itself.
-    # So go only the part of the distance, from 0 to 1, that gives the best fit. Airfoils that are not made of Kulfan
-    # parameters have errors for other reasons, too, so this part also counts as measured: as 1, with a standard
-    # deviation of 0.02. The errors only tell something if there are more points than the 19 unknowns.
+    # So go only the part of the distance, from 0 to 1, that gives the best fit. Real airfoils also have errors for other
+    # reasons, so this part stays near 1 (standard deviation 0.02) unless the fit clearly says otherwise. That takes more
+    # than 21 points: there are 19 unknowns, and the leading edge and one end of the trailing edge tell nothing.
     farthest, parabolas = get_errors_of_fit(0), get_errors_of_fit(distance)
     change = parabolas - farthest
     slope, curvature = parabolas @ change, change @ change + 1e-20
-    smallest, spare = parabolas @ parabolas - slope**2 / curvature, max(len(points) - 19, 0)
+    smallest, spare = parabolas @ parabolas - slope**2 / curvature, max(len(points) - 21, 0)
     cut = slope * spare / (curvature * spare + smallest / 0.02**2 + 1e-20)
     distance *= 1 - np.clip(cut, 0, 1)
 
