@@ -422,12 +422,14 @@ def test_other_forms_of_the_problem(option):
 
 def test_verbose(capfd):
     opti = asb.Opti()
-    x = opti.variable(init_guess=1)
-    opti.minimize((x - 3) ** 2)
+    x = opti.variable(init_guess=10)
+    # The first step goes to a negative x, where the logarithm is NaN.
+    opti.minimize(x - np.log(x))
     opti.solve(verbose=False)
-    assert capfd.readouterr().out == ""
+    assert capfd.readouterr() == ("", "")
     opti.solve()
-    assert "Optimal Solution Found" in capfd.readouterr().out
+    output = "".join(capfd.readouterr())
+    assert "NaN detected" in output and "Optimal Solution Found" in output
 
 
 def test_callback():
