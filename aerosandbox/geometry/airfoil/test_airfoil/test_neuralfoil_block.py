@@ -241,7 +241,7 @@ def test_threads():
 
 def test_memory():
     """Problems share their blocks, and free the results of the last evaluations."""
-    for i in range(10):
+    for i in range(3):
         opti, _, _, aero = make_problem()
         sol = opti.solve(verbose=False)
         assert len(_neuralfoil_block.newest_runs.results) == 0

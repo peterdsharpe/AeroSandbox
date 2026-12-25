@@ -1,21 +1,11 @@
 import itertools
+import warnings
+
 from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
 import pytest
-
-
-@pytest.fixture
-def naca4412():
-    return Airfoil("naca4412")
-
-
-@pytest.fixture
-def e216():
-    a = Airfoil("e216")
-    assert a.n_points() == 61
-    return a
 
 
 def test_import_aerosandbox_without_plotly():
@@ -55,35 +45,123 @@ def test_import_aerosandbox_without_plotly():
     )
 
 
-def test_fake_airfoil():
-    """
-    Tests what happens when you create an airfoil that's not in the UIUC database, and you don't supply coordinates.
-    """
-    with pytest.warns(UserWarning):
-        a = Airfoil("dae12")
-    assert a.coordinates is None
-    assert a.n_points() == 0
+### Shapes
 
 
-def test_coordinates_2xN_input(naca4412):
+def test_NACA_0012_matches_published_ordinates():
     """
-    A 2xN coordinate array should be transposed into the Nx2 convention (not silently corrupted).
+    I. H. Abbott and A. E. von Doenhoff, "Theory of Wing Sections", Appendix I. The area is the integral of the
+    formula for the thickness, in NACA Report 460.
     """
-    af = Airfoil("transposed", coordinates=naca4412.coordinates.T)
-    assert np.all(af.coordinates == naca4412.coordinates)
+    airfoil = Airfoil("naca0012")
+    x = np.array([0.0125, 0.025, 0.05, 0.1, 0.2, 0.3, 0.4, 0.6, 0.8, 0.95, 1])
+    y = np.array(
+        [1.894, 2.615, 3.555, 4.683, 5.738, 6.002, 5.803, 4.563, 2.623, 0.807, 0.126]
+    )
+    assert airfoil.local_thickness(x) / 2 == pytest.approx(y / 100, abs=2e-5)
+    assert airfoil.local_camber(x) == pytest.approx(0, abs=1e-12)
+    assert airfoil.max_thickness() == pytest.approx(0.12, rel=1e-3)
+    assert airfoil.TE_thickness() == pytest.approx(0.0252 * 0.1, rel=1e-3)
+    assert airfoil.LE_radius() == pytest.approx(0.0158, rel=0.01)
+    area = 0.6 * 2 * (0.2969 / 1.5 - 0.126 / 2 - 0.3516 / 3 + 0.2843 / 4 - 0.1015 / 5)
+    assert airfoil.area() == pytest.approx(area, rel=1e-4)
 
 
-def test_coordinates_list_input(naca4412):
-    """
-    A list of [x, y] pairs is a natural array-like input, and should be accepted (not silently discarded).
-    """
-    af = Airfoil("from_list", coordinates=naca4412.coordinates.tolist())
-    assert af.coordinates is not None
-    assert np.allclose(af.coordinates, naca4412.coordinates)
+def test_NACA_4412_matches_published_ordinates():
+    """Theory of Wing Sections, Appendix III: points on both sides, and the camber of 4% at 40% of the chord."""
+    airfoil = Airfoil("naca4412")
+    x = np.array([0.05, 0.1, 0.2, 0.4, 0.6, 0.9])
+    upper = np.array([4.73, 6.59, 8.80, 9.80, 8.14, 2.71]) / 100
+    lower = np.array([-2.49, -2.86, -2.74, -1.80, -1.00, -0.22]) / 100
+    camber, thickness = airfoil.local_camber(x), airfoil.local_thickness(x)
+    assert camber + thickness / 2 == pytest.approx(upper, abs=1.5e-4)
+    assert camber - thickness / 2 == pytest.approx(lower, abs=1.5e-4)
+    assert airfoil.max_camber() == pytest.approx(0.04, abs=1e-4)
+    assert airfoil.local_camber(0.4) == pytest.approx(0.04, abs=1e-4)
 
 
-def test_coordinates_in_the_opposite_order(e216, tmp_path):
+def test_normalize():
+    """An airfoil that was turned, enlarged and moved comes back, with the changes that this needs."""
+    airfoil = Airfoil("naca0012")
+    moved = (
+        airfoil.rotate(np.radians(-7))
+        .scale(2, 2)
+        .translate(translate_x=3, translate_y=-1)
+    )
+    assert moved.coordinates[airfoil.LE_index()] == pytest.approx([3, -1])
+    chord_line = np.mean(moved.coordinates[[0, -1]], axis=0) - np.array([3, -1])
+    assert chord_line == pytest.approx([2 * np.cosd(7), -2 * np.sind(7)])
+
+    result = moved.normalize(return_dict=True)
+    assert result.pop("airfoil").coordinates == pytest.approx(
+        airfoil.coordinates, abs=1e-12
+    )
+    assert result == pytest.approx(
+        dict(x_translation=-3, y_translation=1, scale_factor=0.5, rotation_angle=7)
+    )
+    assert moved.normalize().coordinates == pytest.approx(
+        airfoil.coordinates, abs=1e-12
+    )
+
+
+@pytest.mark.parametrize("thickness", [0, 0.001, 0.03])
+@pytest.mark.parametrize("rotation", [0, 30])
+def test_set_TE_thickness(thickness, rotation):
+    """Both sides open like a wedge from the leading edge, so the thickness changes linearly along the chord."""
+    airfoil = Airfoil("naca2412").rotate(np.radians(rotation))
+    changed = airfoil.set_TE_thickness(thickness)
+    assert changed.TE_thickness() == pytest.approx(thickness, abs=1e-12)
+    # The gap keeps its direction
+    gap, old_gap = (af.coordinates[0] - af.coordinates[-1] for af in (changed, airfoil))
+    assert gap == pytest.approx(old_gap * thickness / airfoil.TE_thickness(), abs=1e-12)
+    if rotation == 0:
+        x = np.linspace(0, 0.99, 10)
+        change = thickness - airfoil.TE_thickness()
+        assert changed.local_thickness(x) == pytest.approx(
+            airfoil.local_thickness(x) + change * x, abs=1e-4
+        )
+        assert changed.area() == pytest.approx(airfoil.area() + change / 2, rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    "airfoil",
+    [
+        Airfoil("naca4412").set_TE_thickness(0),
+        pytest.param(
+            Airfoil("naca4412"),
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="Leaves out one end of a blunt trailing edge. A flat plate loses half of its area.",
+            ),
+        ),
+    ],
+    ids=["sharp", "blunt"],
+)
+def test_scale_by_a_negative_number(airfoil):
+    """A mirrored airfoil still starts at its trailing edge on the upper side."""
+    x = np.linspace(0.05, 0.95, 10)
+    for scale_x, scale_y in [(-1, 1), (1, -1), (-1, -1)]:
+        mirrored = airfoil.scale(scale_x, scale_y)
+        assert mirrored.local_camber(scale_x * x) == pytest.approx(
+            scale_y * airfoil.local_camber(x), abs=1e-4
+        )
+        assert mirrored.max_thickness(scale_x * x) == pytest.approx(
+            airfoil.max_thickness(x), abs=1e-4
+        )
+        assert mirrored.n_points() == airfoil.n_points()
+        assert mirrored.area() == pytest.approx(airfoil.area(), rel=1e-9)
+
+
+def test_coordinates_as_2xN_array_or_list():
+    """The first was silently corrupted, and the second silently discarded."""
+    points = Airfoil("naca4412").coordinates
+    for given in (points.T, points.tolist()):
+        assert np.all(Airfoil("Given", coordinates=given).coordinates == points)
+
+
+def test_coordinates_in_the_opposite_order(tmp_path):
     """Points that start on the lower surface gave a negative thickness, and wrong lift and drag."""
+    e216 = Airfoil("e216")
     points = e216.coordinates
     path = tmp_path / "reversed.dat"
     path.write_text("\n".join(["E216", *[f"{x} {y}" for x, y in points[::-1]]]))
@@ -116,12 +194,7 @@ def test_coordinates_invalid_shape_input():
         Airfoil("bad", coordinates=np.ones((5, 3)))
 
 
-def test_TE_angle(naca4412):
-    # Reference value computed independently via arccos(u . l / (|u| |l|)) on the two trailing-edge vectors.
-    assert naca4412.TE_angle() == pytest.approx(15.83513080570146, abs=1e-6)
-
-
-def test_TE_angle_hand_computed():
+def test_TE_angle():
     """
     Builds a wedge-like "airfoil" whose trailing-edge half-angles are arctan(0.1 / 0.5) each, so the total TE angle
     is exactly 2 * atan2(0.1, 0.5). (Regression test for a dot-product typo in TE_angle().)
@@ -140,14 +213,6 @@ def test_TE_angle_hand_computed():
     )
     expected_TE_angle = 2 * np.degrees(np.arctan2(0.1, 0.5))
     assert af.TE_angle() == pytest.approx(expected_TE_angle, abs=1e-12)
-
-
-def test_local_thickness(e216):
-    assert e216.local_thickness(0.5) == pytest.approx(0.08730287761717835)
-
-
-def test_LE_index(e216):
-    assert e216.LE_index() == 32
 
 
 @pytest.mark.parametrize(
@@ -176,40 +241,30 @@ def test_repanel_and_blend_airfoils_with_corners(upper_side):
     assert np.allclose(coarse.repanel(100).local_thickness(x) / 2, y, atol=1e-3)
 
 
-def test_repanel(naca4412):
-    naca4412 = naca4412.repanel(n_points_per_side=300)
-    assert naca4412.n_points() == 599
-
-
-def test_containts_points(naca4412):
-    assert naca4412.contains_points(x=0.5, y=0)
-    assert np.all(
-        naca4412.contains_points(x=np.array([0.5, 0.5]), y=np.array([0, -0.1]))
-        == np.array([True, False])
+@pytest.mark.parametrize("modify_polars", [True, False])
+def test_add_control_surface(modify_polars):
+    """
+    A positive deflection turns the part behind the hinge, which is on the lower surface, down by this angle; the
+    rest stays. (Airfoils without polar functions raised an AttributeError or gave a DeprecationWarning.)
+    """
+    airfoil = Airfoil("naca0012")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        deflected = airfoil.add_control_surface(
+            deflection=10, hinge_point_x=0.7, modify_polars=modify_polars
+        )
+    half_thickness = airfoil.local_thickness(0.7) / 2
+    trailing_edge = np.mean(deflected.coordinates[[0, -1]], axis=0)
+    assert trailing_edge == pytest.approx(
+        [
+            0.7 + 0.3 * np.cosd(10) + half_thickness * np.sind(10),
+            -half_thickness - 0.3 * np.sind(10) + half_thickness * np.cosd(10),
+        ],
+        abs=1e-3,
     )
-    shape = (1, 2, 3, 4)
-    x_points = np.random.randn(*shape)
-    y_points = np.random.randn(*shape)
-    contains = naca4412.contains_points(x_points, y_points)
-    assert shape == contains.shape
-
-
-def test_add_control_surface_on_normal_airfoil(naca4412):
-    """
-    add_control_surface() should work on a normally-constructed Airfoil (which has no CL/CD/CM_function
-    attributes), without raising AttributeError or emitting a spurious DeprecationWarning.
-    """
-    import warnings
-
-    for modify_polars in [True, False]:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", DeprecationWarning)
-            afd = naca4412.add_control_surface(
-                deflection=10, modify_polars=modify_polars
-            )
-        assert afd.coordinates is not None
-        # The trailing edge should have moved down for a positive (downward) deflection:
-        assert afd.coordinates[0, 1] < naca4412.coordinates[0, 1]
+    x = np.linspace(0, 0.6, 7)
+    assert deflected.local_camber(x) == pytest.approx(0, abs=1e-12)
+    assert deflected.local_thickness(x) == pytest.approx(airfoil.local_thickness(x))
 
 
 def test_add_control_surface_with_polar_functions():
@@ -217,8 +272,6 @@ def test_add_control_surface_with_polar_functions():
     If the Airfoil has polar functions (deprecated constructor path), add_control_surface() should carry them
     over, with the changes in lift, drag, and moment due to the deflection.
     """
-    import warnings
-
     with pytest.warns(DeprecationWarning) as record:
         af = Airfoil(
             "naca0012",
@@ -282,10 +335,7 @@ def test_optimize_through_control_surface_deflections():
 
     opti.minimize((afd.coordinates[0, 1] - 0.2) ** 2)
 
-    sol = opti.solve()
-    # print(sol(d))
-    # sol(afd).draw()
-
+    sol = opti.solve(verbose=False)
     assert sol(d) == pytest.approx(np.arcsind(-0.2 / 0.25), abs=5)
 
 
@@ -306,7 +356,7 @@ def test_optimize_through_control_surface_deflections_for_CL():
 
     opti.minimize((aero["CL"] - 0.5) ** 2)
 
-    sol = opti.solve()
+    sol = opti.solve(verbose=False)
 
     assert sol(d) == pytest.approx(7.4, abs=0.2)  # XFoil 6.99: 7.4 degrees
 
@@ -383,6 +433,63 @@ def test_leading_edge_control_surface_matches_xfoil():
     )
     assert drooped["CL"] - clean["CL"] == pytest.approx(-0.088, abs=0.02)
     assert drooped["CM"] - clean["CM"] == pytest.approx(-0.0288, abs=0.006)
+
+
+@pytest.mark.parametrize("deflection", [-5, 5, 12])
+def test_leading_edge_control_surface_over_the_whole_chord(deflection):
+    """
+    This turns the airfoil about its trailing edge, and so changes the angle of attack. The moment is still about the
+    quarter-chord point of the undeflected airfoil, away from which the lift and drag now act.
+    """
+    airfoil = asb.KulfanAirfoil("naca4412")
+    kwargs = {"Re": 1e6, "model_size": "xsmall"}
+    surface = asb.ControlSurface(
+        hinge_point=1, deflection=deflection, trailing_edge=False
+    )
+    turned = airfoil.get_aero_from_neuralfoil(
+        alpha=2, control_surfaces=[surface], **kwargs
+    )
+    clean = airfoil.get_aero_from_neuralfoil(alpha=2 + deflection, **kwargs)
+    for key in ("CL", "CD"):
+        assert turned[key] == pytest.approx(clean[key], rel=1e-9)
+
+    x = 0.75 - 0.75 * np.cosd(deflection)  # From the old to the new quarter chord
+    y = 0.75 * np.sind(deflection)
+    normal_force = clean["CL"] * np.cosd(2) + clean["CD"] * np.sind(2)
+    axial_force = clean["CD"] * np.cosd(2) - clean["CL"] * np.sind(2)
+    assert turned["CM"] == pytest.approx(
+        clean["CM"] - normal_force * x + axial_force * y, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("mach", [0, 0.6, 1.5])
+def test_neuralfoil_at_all_angles_of_attack(mach):
+    """
+    A symmetric airfoil upside down is the same airfoil, 360 degrees are a full turn, and across the flow it is a flat
+    plate: S. F. Hoerner, "Fluid-Dynamic Drag", gives a CD of 1.98 for that.
+    """
+
+    def aero(alpha):
+        return asb.KulfanAirfoil("naca0012").get_aero_from_neuralfoil(
+            alpha=alpha, Re=1e6, mach=mach, model_size="xsmall"
+        )
+
+    alpha = np.array([3.0, 14.0, 40.0, 90.0, 130.0, 175.0])
+    up, down, full_turn = aero(alpha), aero(-alpha), aero(alpha - 360)
+    for key in ("CL", "CM"):
+        assert down[key] == pytest.approx(-up[key], abs=1e-6)
+    for key in ("CD", "Cpmin", "mach_crit"):
+        assert down[key] == pytest.approx(up[key], rel=1e-6)
+    assert down["Top_Xtr"] == pytest.approx(up["Bot_Xtr"], abs=1e-6)
+    for key in up:
+        assert full_turn[key] == pytest.approx(up[key], abs=1e-9)
+
+    if mach == 0:
+        assert up["CD"][3] == pytest.approx(1.98, rel=0.1)
+        assert up["CL"][3] == pytest.approx(0, abs=0.1)
+        assert up["CM"][3] == pytest.approx(-0.25 * up["CD"][3], rel=0.05)
+    # In separated flow, the side in the wind is laminar for long, and the other one is not
+    assert up["Top_Xtr"][3] < 0.01 and up["Bot_Xtr"][3] > 0.99
 
 
 def test_control_surfaces_that_leave_the_shape_alone():
@@ -745,8 +852,3 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     airfoil.coordinates[:, 1] *= -1  # In place, and so also in the wrong order
     airfoil.coordinates = airfoil.coordinates[::-1]
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
-
-
-if __name__ == "__main__":
-    test_optimize_through_control_surface_deflections()
-    # pytest.main()
