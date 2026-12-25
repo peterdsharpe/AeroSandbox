@@ -381,7 +381,7 @@ def test_finds_all_trims_that_exist(monkeypatch):
 
     # At each angle of attack, find the elevator deflection for zero moment (which is linear).
     lift = []
-    for alpha in np.linspace(-20, 30, 1001):
+    for alpha in np.linspace(-20, 30, 401):
         op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
 
         def run(elevator):

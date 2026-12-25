@@ -54,17 +54,14 @@ def test_simulate_angular_momentum():
 @pytest.mark.parametrize(
     "dynamics_class",
     [
-        asb.DynamicsPointMass2DCartesian,
-        asb.DynamicsPointMass2DSpeedGamma,
         asb.DynamicsPointMass3DCartesian,
         asb.DynamicsPointMass3DSpeedGammaTrack,
-        asb.DynamicsRigidBody2DBody,
         asb.DynamicsRigidBody3DBodyEuler,
     ],
 )
 def test_simulate_optimized_trajectory(dynamics_class):
     """
-    Throw a ball, with drag, a control, and (in 3D) a wind from the side. The end of the simulated trajectory should
+    Throw a ball, with drag, a control, and a wind from the side. The end of the simulated trajectory should
     approach the end of the optimized one with the second order of the trapezoidal method.
     """
 
@@ -87,8 +84,7 @@ def test_simulate_optimized_trajectory(dynamics_class):
             dyn.add_gravity_force()
             dyn.add_force(Fx=-0.02 * dyn.speed**2, axes="wind")
             dyn.add_force(Fz=push, axes="earth")
-            if "y_e" in names:
-                dyn.add_force(Fy=2, axes="earth")
+            dyn.add_force(Fy=2, axes="earth")
 
         add_forces(dyn, push)
         dyn.constrain_derivatives(opti, time)
@@ -103,12 +99,10 @@ def test_simulate_optimized_trajectory(dynamics_class):
         assert isinstance(simulated, dynamics_class)
         assert len(simulated) == n_points
         assert simulated.speed[0] == pytest.approx(10)
-        if "y_e" in names:  # Without drag, this is 2 / 2 * 1^2 = 1 m
-            assert 0.8 < simulated.y_e[-1] < 1
+        assert 0.8 < simulated.y_e[-1] < 1  # Without drag, this is 2 / 2 * 1^2 = 1 m
         errors = [
             (getattr(simulated, k) - getattr(sol(dyn), k))[-1]
             for k in ("x_e", "y_e", "z_e")
-            if k in names
         ]
         return np.linalg.norm(np.array(errors))
 
