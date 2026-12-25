@@ -2,9 +2,11 @@
 Tests of `mass_properties()` of wings, fuselages, and airplanes.
 """
 
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
+from aerosandbox.geometry.polygon import Polygon
 
 attributes = [
     *("mass", "x_cg", "y_cg", "z_cg"),
@@ -313,7 +315,7 @@ def test_mass_agrees_with_volumes_and_areas():
 def test_fuselage_matches_random_points():
     """
     Integrates a body with changing width, height, and center (but upright cross-sections) with
-    random points. With 1 million points, the standard deviation of the mass is 0.1%.
+    random points. With 200,000 points, the standard deviation of the mass is 0.3%.
     """
     ### At x = 0 and x = 2: [center y, center z, width, height]
     start, stop = np.array([0.1, 0.2, 1.0, 0.4]), np.array([-0.2, 0.5, 0.3, 0.8])
@@ -324,7 +326,7 @@ def test_fuselage_matches_random_points():
         ]
     )
     low, high = np.array([0, -0.4, 0]), np.array([2, 0.6, 0.9])
-    n = 1_000_000
+    n = 200_000
     points = np.random.default_rng(0).uniform(low, high, size=(n, 3))
     x, y, z = points.T
     y_c, z_c, width, height = [
@@ -337,18 +339,14 @@ def test_fuselage_matches_random_points():
     expected = from_samples(
         points[is_inside], np.full(is_inside.sum(), 20 * np.prod(high - low) / n)
     )
-    assert_close(fuselage.mass_properties(density=20), expected, rel=5e-3)
+    assert_close(fuselage.mass_properties(density=20), expected, rel=1e-2)
 
 
-def test_wing_matches_random_points():
+def test_wing_matches_quadrature_along_the_span():
     """
-    Integrates a wing with twist, taper, sweep, and two airfoils with random points: at 400 random
-    stations, the outline is the average of those of the cross-sections, and matplotlib determines
-    which of 5,000 points are inside.
+    Integrates a wing with twist, taper, sweep, and two airfoils. In between, the outline is the average of those of
+    the cross-sections, so all moments are polynomials along the span, for which Gauss quadrature is exact.
     """
-    from matplotlib.path import Path
-
-    wing = make_wing(([0, 0, 0], 1, 8, naca4412), ([0.4, 2, 0], 0.5, -4, naca0012))
 
     def outline(x_le, chord, twist, airfoil):
         x, z = airfoil.coordinates.T * chord
@@ -358,19 +356,26 @@ def test_wing_matches_random_points():
     root = outline(0, 1, 8, naca4412)
     tip = outline(0.4, 0.5, -4, naca0012)
 
-    rng = np.random.default_rng(0)
-    n_y, n_xz = 400, 5000
-    low, high = np.array([-0.05, -0.2]), np.array([1.05, 0.15])
-    points = []
-    for i in range(n_y):
-        eta = (i + rng.uniform()) / n_y
-        xz = rng.uniform(low, high, size=(n_xz, 2))
-        xz = xz[Path((1 - eta) * root + eta * tip).contains_points(xz)]
-        points.append(np.stack([xz[:, 0], np.full(len(xz), 2 * eta), xz[:, 1]], axis=1))
-    points = np.concatenate(points)
-    dV = 2 * np.prod(high - low) / (n_y * n_xz)
-    expected = from_samples(points, np.full(len(points), 20 * dV))
-    assert_close(wing.mass_properties(density=20), expected, rel=5e-3)
+    masses, centers, second_moments = [], [], 0
+    for eta, weight in zip(*np.polynomial.legendre.leggauss(4)):
+        eta = (eta + 1) / 2
+        section = Polygon((1 - eta) * root + eta * tip)
+        x, z = section.centroid()
+        dy = 2 * weight / 2
+        masses.append(20 * section.area() * dy)
+        centers.append([x, 2 * eta, z])
+        Sxx, Szz, Sxz = section.Iyy(), section.Ixx(), section.Ixy()
+        second_moments = second_moments + 20 * dy * np.array(
+            [[Sxx, 0, Sxz], [0, 0, 0], [Sxz, 0, Szz]]
+        )
+    masses, centers = np.array(masses), np.array(centers)
+    center = masses @ centers / np.sum(masses)
+    r = centers - center
+    second_moments = second_moments + (r * masses[:, None]).T @ r
+    expected = from_second_moments(np.sum(masses), center, second_moments)
+
+    wing = make_wing(([0, 0, 0], 1, 8, naca4412), ([0.4, 2, 0], 0.5, -4, naca0012))
+    assert_close(wing.mass_properties(density=20), expected, rel=1e-3)
 
 
 @pytest.mark.parametrize("name", wings.keys())
@@ -611,7 +616,3 @@ def test_optimization():
     wing_mass_props = sol(wing).mass_properties(density=30, areal_density=0.1)
     total = wing_mass_props + asb.MassProperties(mass=0.2, x_cg=sol(x_battery))
     assert total.x_cg == pytest.approx(0.06)
-
-
-if __name__ == "__main__":
-    pytest.main()

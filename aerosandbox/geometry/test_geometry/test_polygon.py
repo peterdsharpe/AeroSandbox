@@ -1,3 +1,4 @@
+import matplotlib.pyplot as plt
 import aerosandbox.numpy as np
 from aerosandbox.geometry.polygon import Polygon
 import pytest
@@ -10,40 +11,10 @@ def test_polygon_creation():
     assert np.all(p.y() == np.array([0, 0, 1, 1]))
 
 
-def test_contains_points():
-    p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
-
-    assert p.contains_points(0.5, 0.5)
-    assert not p.contains_points(-0.1, 0.5)
-    assert not p.contains_points(0.5, -0.1)
-    assert not p.contains_points(-0.1, -0.1)
-    assert not p.contains_points(1.1, 1.1)
-    assert p.contains_points(1.0, 1.0)
-    assert p.contains_points(0.5, 1.0)
-    assert not p.contains_points(0.5, 1.1)
-
-    assert np.all(
-        p.contains_points(
-            x=np.array([0.5, 0.5, -0.1, -0.1]), y=np.array([0.5, -0.1, 0.5, -0.1])
-        )
-        == np.array([True, False, False, False])
-    )
-
-    shape = (1, 2, 3, 4)
-    x_points = np.random.randn(*shape)
-    y_points = np.random.randn(*shape)
-    contains = p.contains_points(x_points, y_points)
-    assert shape == contains.shape
-
-
 def test_equality():
-    p1 = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
-
-    p2 = p1.deepcopy()
-
-    assert p1 == p2
-
-    assert not p1 == p2.translate(0.1, 0)
+    p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
+    assert p == p.deepcopy()
+    assert p != p.translate(0.1, 0)
 
 
 def test_translate_scale_rotate():
@@ -74,36 +45,6 @@ def test_perimeter():
     assert triangle_closed.perimeter() == pytest.approx(expected_perimeter)
 
 
-def test_section_properties_rectangle():
-    """
-    Checks area, centroid, and moments of inertia against analytic values for
-    a b x h rectangle that is offset from the origin. All moments of inertia
-    are documented to be taken about the centroid, so the offset should not
-    affect them (parallel-axis correction).
-    """
-    b = 3.0  # width (x)
-    h = 2.0  # height (y)
-    x0, y0 = 10.0, -5.0  # offset of the lower-left corner from the origin
-
-    p = Polygon(
-        coordinates=np.array(
-            [
-                [x0, y0],
-                [x0 + b, y0],
-                [x0 + b, y0 + h],
-                [x0, y0 + h],
-            ]
-        )
-    )
-
-    assert p.area() == pytest.approx(b * h)
-    assert np.allclose(p.centroid(), [x0 + b / 2, y0 + h / 2])
-    assert p.Ixx() == pytest.approx(b * h**3 / 12)
-    assert p.Iyy() == pytest.approx(h * b**3 / 12)
-    assert p.Ixy() == pytest.approx(0)
-    assert p.J() == pytest.approx(b * h**3 / 12 + h * b**3 / 12)
-
-
 def test_jaccard_similarity():
     pytest.importorskip("shapely")
 
@@ -118,8 +59,64 @@ def test_jaccard_similarity():
     assert p1.jaccard_similarity(p2.translate(1, 1)) == pytest.approx(0)
 
     assert p1.jaccard_similarity(p2.rotate(np.pi / 2, 0.5, 0.5)) == pytest.approx(1)
+    line = Polygon(coordinates=np.array([[0, 0], [1, 1], [2, 2]]))
+    assert line.jaccard_similarity(line) == 0
 
 
-if __name__ == "__main__":
-    # test_translate_scale_rotate()
-    pytest.main()
+def test_contains_points():
+    """Points on the upper and right edges count, too. The result has the shape of the inputs."""
+    p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
+    for x, y, is_inside in [
+        *[(0.5, 0.5, True), (1, 1, True), (0.5, 1, True)],
+        *[(-0.1, 0.5, False), (0.5, -0.1, False), (0.5, 1.1, False)],
+    ]:
+        assert p.contains_points(x, y) == is_inside
+
+    x, y = np.meshgrid(np.array([-0.5, 0.5]), np.array([0.5, 1.5, 0.25]))
+    assert np.all(p.contains_points(x, y) == ((x > 0) & (y < 1)))
+    with pytest.raises(ValueError, match="broadcast"):
+        p.contains_points(np.zeros(2), np.zeros(3))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=ValueError,
+    reason="The error for shapes that do not broadcast is there, but broadcasting is not.",
+)
+def test_contains_points_along_a_line():
+    p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
+    assert list(p.contains_points(x=np.array([-0.5, 0.5]), y=0.5)) == [False, True]
+
+
+@pytest.mark.parametrize(
+    "corners, area, centroid, Ixx, Iyy, Ixy",
+    [
+        # https://en.wikipedia.org/wiki/List_of_second_moments_of_area, with the base b = 3 and the height h = 2
+        ([[0, 0], [3, 0], [3, 2], [0, 2]], 6, [1.5, 1], 2, 4.5, 0),
+        ([[0, 0], [3, 0], [0, 2]], 3, [1, 2 / 3], 2 / 3, 1.5, -0.5),
+        ([[0, 0], [3, 0], [3, 2]], 3, [2, 2 / 3], 2 / 3, 1.5, 0.5),
+    ],
+    ids=["rectangle", "triangle", "mirrored triangle"],
+)
+def test_section_properties(corners, area, centroid, Ixx, Iyy, Ixy):
+    """The moments are about the centroid, so they do not depend on where the polygon is."""
+    offset = np.array([10, -5])
+    p = Polygon(coordinates=np.array(corners) + offset)
+    assert p.area() == pytest.approx(area)
+    assert p.centroid() == pytest.approx(np.array(centroid) + offset)
+    assert p.Ixx() == pytest.approx(Ixx)
+    assert p.Iyy() == pytest.approx(Iyy)
+    assert p.Ixy() == pytest.approx(Ixy, abs=1e-9)
+    assert p.J() == pytest.approx(Ixx + Iyy)
+    # Turned by 90 degrees, x and y change places
+    turned = p.rotate(np.pi / 2)
+    assert turned.Ixx() == pytest.approx(Iyy)
+    assert turned.Ixy() == pytest.approx(-Ixy, abs=1e-9)
+
+
+def test_draw():
+    corners = np.array([[0, 0], [3, 0], [0, 2]])
+    Polygon(coordinates=corners).draw(color="red")
+    (patch,) = plt.gca().patches
+    assert np.array(patch.get_xy())[:3] == pytest.approx(corners)
+    assert plt.gca().get_aspect() == 1

@@ -1,0 +1,109 @@
+"""Tests of `asb.KulfanAirfoil`, mostly against `asb.Airfoil` with many points on the same shape."""
+
+import warnings
+
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+x = np.linspace(0.02, 0.98, 25)
+
+
+@pytest.mark.parametrize("name", ["dae11", "rae2822", "naca0012", "s1223"])
+def test_fit_has_the_shape_of_the_airfoil(name):
+    airfoil = asb.Airfoil(name).normalize()
+    fit = airfoil.to_kulfan_airfoil()
+    assert fit.local_thickness(x) == pytest.approx(airfoil.local_thickness(x), abs=2e-3)
+    assert fit.local_camber(x) == pytest.approx(airfoil.local_camber(x), abs=2e-3)
+
+
+@pytest.mark.parametrize("TE_thickness", [0, 0.05])
+def test_geometry_agrees_with_coordinates(TE_thickness):
+    """All that is known in closed form from the weights, also with a blunt trailing edge."""
+    kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(TE_thickness)
+    airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
+    assert kulfan.TE_thickness == TE_thickness
+    assert airfoil.TE_thickness() == pytest.approx(TE_thickness, abs=1e-12)
+    assert kulfan.TE_angle() == pytest.approx(airfoil.TE_angle(), abs=0.01)
+    assert kulfan.LE_radius() == pytest.approx(airfoil.LE_radius(), rel=0.01)
+    assert kulfan.area() == pytest.approx(airfoil.area(), rel=1e-4)
+    for key in ("local_thickness", "local_camber"):
+        values = getattr(kulfan, key)(x)
+        assert values == pytest.approx(getattr(airfoil, key)(x), abs=1e-5)
+        assert getattr(kulfan, key)(x[3]) == pytest.approx(values[3], rel=1e-9)
+    assert kulfan.max_thickness() == pytest.approx(airfoil.max_thickness(), abs=1e-5)
+    assert kulfan.max_camber() == pytest.approx(airfoil.max_camber(), abs=1e-5)
+
+
+def test_operations_agree_with_those_on_coordinates():
+    kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(0.01)
+    airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
+    for changed, expected in [
+        (kulfan.scale(1, 0.5), airfoil.scale(1, 0.5)),
+        (kulfan.scale(1, -2), airfoil.scale(1, -2)),
+        (kulfan.set_TE_thickness(0.03), airfoil.set_TE_thickness(0.03)),
+    ]:
+        for key in ("local_thickness", "local_camber"):
+            assert getattr(changed, key)(x) == pytest.approx(
+                getattr(expected, key)(x), abs=1e-4
+            )
+        assert changed.area() == pytest.approx(expected.area(), rel=1e-3)
+
+
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+@pytest.mark.parametrize("fraction", [0, 0.25, 1])
+def test_blend_with_another_airfoil(AirfoilClass, fraction):
+    """The heights of both sides are averages. (An `Airfoil` averages points at equal distances along each side.)"""
+    airfoil, other = AirfoilClass("naca4412"), asb.Airfoil("naca0018")
+    blend = airfoil.blend_with_another_airfoil(other, fraction)
+    for key in ("local_thickness", "local_camber"):
+        a, b = getattr(airfoil, key)(x), getattr(other, key)(x)
+        assert getattr(blend, key)(x) == pytest.approx(
+            (1 - fraction) * a + fraction * b, abs=2e-3
+        )
+
+
+def test_what_a_KulfanAirfoil_cannot_do():
+    kulfan = asb.KulfanAirfoil("naca4412")
+    with pytest.raises(ValueError, match="x-direction"):
+        kulfan.scale(scale_x=2)
+    with pytest.raises(TypeError, match="Kulfan parameters"):
+        kulfan.coordinates = np.zeros((10, 2))
+    with pytest.raises(TypeError, match="should be either"):
+        kulfan.blend_with_another_airfoil("naca0012")
+    with pytest.raises(ValueError, match="lower_weights"):
+        asb.KulfanAirfoil("not an airfoil")
+
+    five_weights = asb.KulfanAirfoil(
+        lower_weights=-0.1 * np.ones(5), upper_weights=0.2 * np.ones(5)
+    )
+    with pytest.raises(NotImplementedError, match="8 CST coefficients"):
+        five_weights.get_aero_from_neuralfoil(alpha=0, Re=1e6)
+
+
+@pytest.mark.parametrize(
+    "name, LE_radius",
+    [
+        ("naca0012", 0.0158),
+        ("naca4412", 0.0158),
+        ("naca23012", 0.0158),
+        ("naca23021", 0.0485),
+    ],
+)
+def test_LE_radius_matches_published_values(name, LE_radius):
+    """See Abbott & von Doenhoff, "Theory of Wing Sections", Appendix II."""
+    kaf = asb.KulfanAirfoil(name)
+    assert kaf.LE_radius() == pytest.approx(LE_radius, rel=0.1)
+
+
+def test_warning_filters_stay_as_they_are():
+    """
+    Making a KulfanAirfoil from a name used to remove all warning filters of the user.
+    """
+    with warnings.catch_warnings():
+        warnings.resetwarnings()
+        warnings.simplefilter("error", FutureWarning)
+        filters_before = list(warnings.filters)
+        asb.KulfanAirfoil("naca2412")
+        assert list(warnings.filters) == filters_before
