@@ -70,8 +70,17 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             "`math.sin()`; join arrays with `np.stack()`. To see a value of the solution, use `sol(x)`."
         )
 
-    __bool__ = __float__ = __int__ = __index__ = __array__ = _no_value
     __hash__ = object.__hash__
+
+    def __array__(self, *_, **__):
+        raise NoValueYet(
+            f"NumPy cannot put {self!r} into one of its arrays. To join variables, write `np.stack([x, y])`, or use "
+            "`import aerosandbox.numpy as np`, where `np.array([x, y])` works, too. To see a value of the solution, use "
+            "`sol(x)`."
+        )
+
+    __bool__ = __float__ = __int__ = __index__ = _no_value
+    __round__ = lambda self, ndigits=0: np.round(self, ndigits)
     __copy__ = copy = lambda self: record(np.copy, self)
     __deepcopy__ = lambda self, memo: record(np.copy, self)
 
@@ -94,8 +103,11 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         return record(operator.getitem, self, i)
 
     def __setitem__(self, i, new):
+        sources = value_of([Unsolved(n) for n in nodes_of(self.node.args)])
         if any(
-            np.shares_memory(self.node.value, n.value) for n in nodes_of(self.node.args)
+            np.shares_memory(self.node.value, part)
+            for source in sources  # The source of a part from `np.split()` is a list of parts
+            for part in (source if isinstance(source, (list, tuple)) else [source])
         ):
             raise TypeError(
                 "This array is a part of another one, and with NumPy's arrays, this would change both. Set the elements "
@@ -246,6 +258,14 @@ def _check_shapes(args):
 
 
 def record(fn, *args, **kwargs):
+    args = _dispatch.with_list_first(fn.__name__, args, kwargs)
+    # (NumPy itself would take a tensor without derivatives as numbers.)
+    items = [i for x in args for i in (x if isinstance(x, (list, tuple)) else [x])]
+    if {"torch", "jax"} & {_libraries[type(i)] for i in items}:
+        raise TypeError(
+            "The variables of an `Opti` do not work together with arrays of PyTorch or JAX. Pass numbers, such as from "
+            "`aerosandbox.numpy.get_value(x)`."
+        )
     if fn in WRITERS or kwargs.get("out") is not None:
         raise TypeError(
             f"`np.{fn.__name__}()` cannot write its result into an array here. Use what it returns, or `x[i] = ...`."
@@ -259,13 +279,6 @@ def record(fn, *args, **kwargs):
             value = fn(*value_of(args), **value_of(kwargs))
         except np.linalg.LinAlgError:  # Singular at the initial guess
             value = np.full(np.shape(value_of(args[-1])), np.nan)
-        except (TypeError, RuntimeError) as error:
-            if {"torch", "jax"} & {library_of(x) for x in args}:
-                raise TypeError(
-                    "The variables of an `Opti` do not work together with arrays of PyTorch or JAX. Pass numbers, such as "
-                    "from `aerosandbox.numpy.get_value(x)`."
-                ) from error
-            raise
     if fn in ONLY_SHAPE:
         return value
     node = Node(value, fn, node_of(args), node_of(kwargs))
@@ -510,10 +523,6 @@ def evaluate(outputs, value_of_input):
 ##### What `aerosandbox.numpy._dispatch` asks each library for
 
 
-# NumPy's protocols hand over calls with arrays, but not with lists that contain them, except for these functions
-_JOINS = {"stack", "concatenate", "vstack", "hstack", "dstack", "column_stack"}
-
-
 def _array(x, dtype=None):
     if dtype is None or np.dtype(dtype) != object:
         return as_array(x).copy()
@@ -535,7 +544,7 @@ _CONVERSIONS = {  # NumPy never hands these over
 def call(path: str, *args, **kwargs):
     if path in _CONVERSIONS:
         return _CONVERSIONS[path](*args, **kwargs)
-    if path in _JOINS:
+    if path in _dispatch.JOINS:
         args = ([as_array(x) for x in args[0]], *args[1:])
     else:
         args = [as_array(x) for x in args]

@@ -6,7 +6,7 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import give_up
+from aerosandbox.numpy._dispatch import JOINS, give_up
 
 
 class Array(torch.Tensor):
@@ -39,7 +39,26 @@ class Array(torch.Tensor):
         return call(ufunc.__name__, *inputs, **kwargs)
 
 
-_OPERATORS = "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and or"
+def _apply(function, args, kwargs=None):
+    """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
+    kwargs = kwargs or {}
+    result = function(*args, **kwargs)
+    source = _find(args)
+    if (
+        isinstance(result, torch.Tensor)
+        and result.is_floating_point()
+        and source is not None
+        and not source.is_floating_point()
+    ):
+        dtype = _get_precision(source) or torch.float64
+        args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
+        result = function(*args, **kwargs)
+    return result
+
+
+_OPERATORS = (
+    "add sub mul truediv rtruediv floordiv mod pow matmul lt le gt ge eq ne and or"
+)
 
 for _name in _OPERATORS.split():
 
@@ -49,7 +68,7 @@ for _name in _OPERATORS.split():
             # PyTorch does not multiply matrices of integers and floats
             if _original.__name__ == "__matmul__":
                 self, other = _promote([self, other])
-        return _original(self, other)
+        return _apply(_original, [self, other])
 
     setattr(Array, f"__{_name}__", _operator)
 
@@ -63,15 +82,19 @@ Array.__deepcopy__ = lambda self, memo: self.clone()
 
 def _getitem(self, index):
     """Also take slices with a negative step, such as `x[::-1]`, as in NumPy and JAX."""
-    indices = index if isinstance(index, tuple) else (index,)
-    if any(isinstance(i, slice) and i.step is not None and i.step < 0 for i in indices):
-        index = tuple(
-            torch.arange(*i.indices(self.shape[d]), device=self.device)
-            if isinstance(i, slice) and i.step is not None and i.step < 0
-            else i
-            for d, i in enumerate(indices)
-        )
-    return torch.Tensor.__getitem__(self, index)
+    indices = list(index) if isinstance(index, tuple) else [index]
+    axis = 0
+    for k, i in enumerate(indices):
+        if i is Ellipsis:  # Count the axes from the end
+            axis = -sum(j is not None for j in indices[k + 1 :])
+        elif i is not None:
+            if isinstance(i, slice) and i.step is not None and i.step < 0:
+                numbers = torch.arange(*i.indices(self.shape[axis]), device=self.device)
+                self, indices[k] = torch.index_select(self, axis, numbers), slice(None)
+            axis += 1
+    return torch.Tensor.__getitem__(
+        self, tuple(indices) if isinstance(index, tuple) else indices[0]
+    )
 
 
 Array.__getitem__ = _getitem
@@ -137,6 +160,8 @@ def _reduction(function):
     def reduce(x, axis=None, keepdims=False):
         if x.dtype == torch.bool and function not in (torch.any, torch.all):
             x = x.long()
+        if function is torch.mean and not x.is_floating_point():
+            x = _convert(x, float)
         if axis is None:
             result = function(x)
             return result.reshape([1] * x.ndim) if keepdims else result
@@ -298,6 +323,9 @@ _FUNCTIONS = dict(
     fabs=torch.abs,
     equal=torch.eq,
     asanyarray=lambda x: x,
+    nonzero=lambda x: torch.nonzero(x, as_tuple=True),
+    meshgrid=lambda *x, indexing="xy": torch.meshgrid(*x, indexing=indexing),
+    isscalar=lambda x: x.ndim == 0,
     flatnonzero=lambda x: torch.nonzero(x.reshape(-1))[:, 0],
     polyval=lambda p, x: sum(c * x ** (len(p) - 1 - i) for i, c in enumerate(p)),
     einsum=lambda subscripts, *x: torch.einsum(subscripts, *x),
@@ -313,7 +341,6 @@ _FUNCTIONS["linalg.lstsq"] = lambda A, b, rcond=None: (
     None,
 )
 _FUNCTIONS["linalg.pinv"] = lambda A, rcond=None: torch.linalg.pinv(A, rtol=rcond)
-_JOINS = {"concatenate", "stack", "hstack", "vstack", "column_stack"}
 # PyTorch wants the arguments of these to have the same type
 _SAME_TYPE = {
     "cross",
@@ -364,7 +391,7 @@ def call(path: str, *args, **kwargs):
     }
     if path.endswith("_like"):
         kwargs = {}
-    if path in _JOINS:
+    if path in JOINS:
         args = ([_tensor(x, like) for x in args[0]], *args[1:])
     else:
         n = _N_ARRAYS.get(path, len(args))
@@ -372,7 +399,7 @@ def call(path: str, *args, **kwargs):
         if path in _SAME_TYPE:
             args = _promote(args)
     function = _FUNCTIONS.get(path) or operator.attrgetter(path)(torch)
-    result = function(*args, **kwargs)
+    result = _apply(function, args, kwargs)
     if type(result) is torch.Tensor:
         result = result.as_subclass(Array)
         if not result.is_floating_point():

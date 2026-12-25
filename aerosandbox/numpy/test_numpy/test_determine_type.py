@@ -76,7 +76,16 @@ def test_known_value():
         (np.array([v - v, 3 + 0 * v]), [[0, 0], [3, 3]]),
     ]:
         assert np.known_value(known) == pytest.approx(onp.array(value), abs=1e-12)
+    tiny = opti.variable(init_guess=1, scale=1e-13)
+    parts = np.split(np.concatenate([v, v]), 2)
+    assert np.known_value(parts[0] - parts[1]) == pytest.approx([0, 0])
+    halves = np.split(np.array([x, y]), 2)
+    assert np.known_value(halves[0] - halves[0]) == pytest.approx([0])
     for unknown in (
+        halves[0] - halves[1],
+        tiny,
+        5 + 1e-13 * x,
+        onp.nan * x,
         x,
         p,
         v[0] - v[1],
@@ -91,6 +100,23 @@ def test_known_value():
 
     torch = pytest.importorskip("torch")
     assert np.known_value(torch.tensor(2.0)) == 2
+
+
+def test_known_value_looks_at_the_last_steps_only(monkeypatch):
+    """So it is fast after a long calculation, too, as in a trajectory."""
+    from aerosandbox.optimization import _casadi_engine
+
+    x = y = asb.Opti().variable(init_guess=1)
+    for _ in range(1000):
+        y = y + 0.001 * np.sin(y) * x
+    n_steps = []
+    translate = _casadi_engine._translate
+    monkeypatch.setattr(
+        _casadi_engine, "_translate", lambda n: n_steps.append(n) or translate(n)
+    )
+    assert np.known_value(y - y) == 0
+    assert np.known_value(y - x) is None
+    assert 0 < len(n_steps) <= 400
 
 
 def test_old_name():

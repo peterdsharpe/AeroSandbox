@@ -60,12 +60,24 @@ def _module(library: str) -> types.ModuleType:
     return importlib.import_module(f"aerosandbox.numpy._{library}")
 
 
+# These take a list of arrays as their first argument
+JOINS = {"stack", "concatenate", "vstack", "hstack", "dstack", "column_stack"}
+
+
+def with_list_first(name: str, args: tuple, kwargs: dict) -> tuple:
+    """Return the positional arguments of a call, also with the list that NumPy lets users pass by its name."""
+    if name in JOINS and not args:
+        return (kwargs.pop("arrays" if "arrays" in kwargs else "tup"),)
+    return args
+
+
 def _dispatch(function, path: str):
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         library = library_of(args) or (library_of(kwargs) if kwargs else None)
         if library is None:
             return function(*args, **kwargs)
+        args = with_list_first(path, args, kwargs)
         return _module(library).call(path, *args, **kwargs)
 
     # Where `pickle` looks for it

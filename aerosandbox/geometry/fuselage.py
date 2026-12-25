@@ -216,8 +216,7 @@ class Fuselage(AeroSandboxObject):
             # The distance that the skin moves inward from one xsec to the other. For a circle, this
             # radius is the radius. For any shape, it gives a flat end its exact area.
             radius_change = 2 * (
-                xsec_a.xsec_area() / (perimeter_a + 1e-16)
-                - xsec_b.xsec_area() / (perimeter_b + 1e-16)
+                xsec_a._area_over_perimeter() - xsec_b._area_over_perimeter()
             )
 
             # The length of the skin, as a root-mean-square around the perimeter. (A tangential offset
@@ -289,9 +288,10 @@ class Fuselage(AeroSandboxObject):
 
         def triangle_area(xsec, frame, step):
             """Half of the parallelogram of a step along the fuselage and the visible width there."""
-            width = xsec.width * np.cross(step, frame[1])[normal]
-            height = xsec.height * np.cross(step, frame[2])[normal]
-            return (width**2 + height**2 + 1e-100) ** 0.5 / 2
+            size, width, height = xsec._size_and_proportions()
+            width = width * np.cross(step, frame[1])[normal]
+            height = height * np.cross(step, frame[2])[normal]
+            return size * (width**2 + height**2 + 1e-100) ** 0.5 / 2
 
         side_area = 0
         side_x_moment = 0
@@ -1041,6 +1041,15 @@ class FuselageXSec(AeroSandboxObject):
         """
         return self.width * self.height * self._area_shape_factor()
 
+    def _size_and_proportions(self):
+        """
+        Return the larger one of the width and the height, and both of them divided by it.
+
+        Formulas with these are smooth where a fuselage begins or ends in a point. There, the root of a square is not.
+        """
+        size = np.maximum(self.width, self.height)
+        return size, *((x + 1e-16) / (size + 1e-16) for x in (self.width, self.height))
+
     def _area_shape_factor(self):
         """
         Return the ratio of the cross-sectional area to `width * height`; see `xsec_area()`.
@@ -1093,29 +1102,34 @@ class FuselageXSec(AeroSandboxObject):
         -------
         The perimeter of the FuselageXSec.
         """
-        try:
-            if self.width == 0:
-                return 2 * self.height
-            elif self.height == 0:
-                return 2 * self.width
-        except TypeError:  # Will error if width and height are optimization variables, as truthiness is indeterminate
-            pass
-
-        s = self.shape
-        h = np.maximum(
-            (self.width + 1e-16) / (self.height + 1e-16),
-            (self.height + 1e-16) / (self.width + 1e-16),
+        width, height = self.width, self.height
+        perimeter = (
+            2 * self._nondim_quadrant_perimeter() * np.minimum(width, height)
+        )  # Not for a flat one. (For a point, this is right, and so is its derivative.)
+        is_vertical_line = np.logical_and(np.equal(width, 0), np.not_equal(height, 0))
+        is_horizontal_line = np.logical_and(np.equal(height, 0), np.not_equal(width, 0))
+        return np.where(
+            is_vertical_line,
+            2 * height,
+            np.where(is_horizontal_line, 2 * width, perimeter),
         )
-        nondim_quadrant_perimeter = h + (
+
+    def _nondim_quadrant_perimeter(self):
+        """Return half of the perimeter, divided by the width or the height, whichever is smaller."""
+        s = self.shape
+        _, width, height = self._size_and_proportions()
+        h = 1 / np.minimum(width, height)
+        return h + (
             ((((s - 0.88487077) * h + 0.2588574 / h) ** np.exp(s / -0.90069205)) + h)
             + 0.09919785
         ) ** (-1.4812293 / s)
-        perimeter = 2 * nondim_quadrant_perimeter * np.minimum(self.width, self.height)
 
-        return np.where(
-            self.width == 0,
-            2 * self.height,
-            np.where(self.height == 0, 2 * self.width, perimeter),
+    def _area_over_perimeter(self):
+        """Return the ratio of the area to the perimeter, also for a point, where both are zero."""
+        return (
+            np.maximum(self.width, self.height)
+            * self._area_shape_factor()
+            / (2 * self._nondim_quadrant_perimeter())
         )
 
     def compute_frame(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1217,7 +1231,8 @@ class FuselageXSec(AeroSandboxObject):
             An equivalent radius value.
         """
         if preserve == "area":
-            return (self.xsec_area() / np.pi + 1e-16) ** 0.5
+            size, width, height = self._size_and_proportions()
+            return size * (width * height * self._area_shape_factor() / np.pi) ** 0.5
         elif preserve == "perimeter":
             return self.xsec_perimeter() / (2 * np.pi)
         else:

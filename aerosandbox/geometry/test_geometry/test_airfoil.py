@@ -723,6 +723,15 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
 
 
+def test_set_TE_thickness_to_a_variable():
+    opti = asb.Opti()
+    airfoil = asb.Airfoil("naca4412")
+    result = airfoil.set_TE_thickness(opti.variable(init_guess=0.01)).coordinates
+    assert opti.debug.value(result, opti.initial()) == pytest.approx(
+        airfoil.set_TE_thickness(0.01).coordinates
+    )
+
+
 @pytest.mark.parametrize("scale", [(1, -1), (-0.5, 1), (-0.5, -2), (0.5, 2)])
 def test_scale_by_variables(scale):
     """Their signs change the order of the points, and the initial guess must not decide that."""

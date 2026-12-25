@@ -1272,9 +1272,18 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for i, (xyz_a, xyz_b) in enumerate(zip(sect_xyz_a, sect_xyz_b))
         ]
 
+        # The mean area, if the width and the height vary linearly. For cross-sections of the same proportions, the last
+        # term is the square root of the product of the areas, but it is smooth at zero, too.
         sect_areas = [
-            (area_a + area_b + (area_a * area_b + 1e-100) ** 0.5) / 3
-            for area_a, area_b in zip(xsec_areas[:-1], xsec_areas[1:])
+            (
+                a.xsec_area()
+                + b.xsec_area()
+                + (a._area_shape_factor() * b._area_shape_factor()) ** 0.5
+                * (a.width * b.height + b.width * a.height)
+                / 2
+            )
+            / 3
+            for a, b in zip(fuselage.xsecs[:-1], fuselage.xsecs[1:])
         ]
 
         vel_direction_g = op_point.convert_axes(

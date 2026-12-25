@@ -355,9 +355,12 @@ def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
     """
     dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in (1, 2)]
     y, z = np.get_value(dy), np.get_value(dz)
-    # The angle is the same for all values of the variables if the section always stays on this line
-    is_fixed = np.known_value((dz * y - dy * z) / np.hypot(y, z)) is not None
-    return np.arctan2d(np.abs(z), np.abs(y)) if is_fixed else onp.nan
+    if np.known_value(dy) is None or np.known_value(dz) is None:
+        # The angle is the same for all values of the variables if the section always stays on this line
+        length = np.hypot(y, z)
+        if not length > 0 or np.known_value((dz * y - dy * z) / length) is None:
+            return onp.nan
+    return np.arctan2d(np.abs(z), np.abs(y))
 
 
 def _flatten(wing: "Wing") -> "Wing":

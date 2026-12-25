@@ -39,6 +39,50 @@ def test_quad_numpy_backend():
     assert val == pytest.approx(2 / 3)
 
 
+@pytest.mark.parametrize("a, b", [(0, 2), (2, 0), (-1, -3)])
+def test_quad_from_a_higher_to_a_lower_limit(a, b):
+    """It has the opposite sign, and the initial guess of a limit must not decide that."""
+
+    def f(t, x):  # With a kink, so that SciPy divides the interval
+        return x * abs(t - 1.3) + t
+
+    expected, _ = scipy.integrate.quad(f, a, b, args=(1.5,))
+    opti = asb.Opti()
+    x, y = opti.variable(init_guess=1.5), opti.variable(init_guess=a + 1.0)
+    with_factor, _ = np.quad(f, a, b, args=(x,))
+    with_limit, _ = np.quad(lambda t: np.exp(-t), a, y)
+    opti.subject_to([x == 1.5, y == b])
+    opti.minimize(x)
+    sol = opti.solve(verbose=False)
+    assert sol(with_factor) == pytest.approx(expected)
+    assert sol(with_limit) == pytest.approx(math.exp(-a) - math.exp(-b))
+
+    torch = pytest.importorskip("torch")
+    x = torch.tensor(1.5, dtype=torch.float64, requires_grad=True)
+    assert np.quad(f, a, b, args=(x,))[0].item() == pytest.approx(expected)
+
+
+def test_solve_ivp_with_a_wing_that_depends_on_the_state():
+    def get_rate(t, y):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec([0, y_le, 0], 1, airfoil=asb.KulfanAirfoil("naca2412"))
+                for y_le in (0, 4 + y[0])
+            ],
+        )
+        airplane = asb.Airplane(wings=[wing], s_ref=8, c_ref=1, b_ref=8)
+        op_point = asb.OperatingPoint(velocity=30, alpha=5)
+        aero = asb.AeroBuildup(airplane, op_point, model_size="xsmall").run()
+        return np.stack([-aero["CL"] * y[0]])
+
+    opti = asb.Opti()
+    y0 = opti.variable(init_guess=[1.0])
+    y = np.solve_ivp(get_rate, (0, 1), y0, t_eval=[0, 1]).y
+    expected = np.solve_ivp(get_rate, (0, 1), [1.0], t_eval=[0, 1], rtol=1e-8).y
+    assert opti.debug.value(y, opti.initial()) == pytest.approx(expected, rel=1e-4)
+
+
 def test_quad_with_functions_of_math():
     """They take only numbers, and raise errors for infinity."""
     integral, _ = np.quad(lambda x: math.sin(x) * math.exp(-x), 0, onp.inf)

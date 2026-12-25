@@ -42,22 +42,26 @@ Also, for at least one version before a breaking change, AeroSandbox development
 **Can change a model without an error.** To find these, print `opti.ng` (the number of constraints) and the objective, with the old version and with this one.
 
 - `isinstance(x, casadi.MX)` is now always false for variables, so `[r == 0 for r in residuals if isinstance(r, casadi.MX)]` drops all constraints. Search your code for `cas.MX`, and use `np.is_symbolic(x)`.
-- A vector combined with a matrix is a row, as in NumPy. It used to be a column. This matters for square matrices only. For others, there is an error.
-- `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array, and all other names of the old one now contain NaN, since NumPy would have changed them, too.
+- Shapes follow NumPy. For a vector `x`, `x @ x.T` is a number (it was a matrix), and `len(x.shape)` is 1 (it was 2). For a matrix `A`, `A[0]` is a row (it was one element), and so are `A[-1]` and the items of `A[:2]`. A vector combined with a square matrix, as in `A * x`, is a row (it was a column).
+- `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array. If `a` contains floats, all its other names contain NaN afterwards, since NumPy would have changed them, too. If it contains integers, they keep the old values.
+- For tensors of PyTorch: `A = np.zeros(3); A[0] = tensor` loses the gradient, since `A` is an array of NumPy. Write `np.stack([tensor, 0, 0])`.
 
 **Gives an error that says what to write.**
 
 - An array of shape `(n, 1)` with one of shape `(n,)`, such as `np.reshape(x, (-1, 1)) * y`. NumPy combines all pairs, but CasADi went element by element. Write `x[:, 0] * y` for elements, or `x[:, None] * y[None, :]` for pairs.
+- `numpy.array([x, y])` with plain NumPy. Write `np.stack([x, y])`, or use `aerosandbox.numpy`, where `np.array([x, y])` works.
 - Writing into a part of an array: `A[0][1] = 5` must be `A[0, 1] = 5`. The same goes for `out=`, `np.copyto()`, `np.put()`, `np.putmask()`, `np.place()`, and `np.fill_diagonal()`.
 - `if x > 1`, `max(x, 1)`, or `math.sin(x)` for a variable `x`.
 - `float(sol(x))` for a variable from `n_vars=1` or `init_guess=[3]`. It is a vector with one element, as in NumPy, and its value is `array([3.])`, not `3.0`. Leave out `n_vars=1` to get a number.
 - The type `casadi.SX` in `aerosandbox.numpy`. For `casadi.MX`, `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays.
 - `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
 - The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`. There, `np.is_casadi_type(x)` still works in this version, with a warning.
-- `high_lift_wing()` for a wing whose last section has a dihedral angle that depends on variables, or that its formulas do not show to be fixed.
+- `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
 
 ### Other changes
 
+- `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
+- A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
   - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.

@@ -640,6 +640,9 @@ def test_writing_into_a_part_of_an_array_raises():
     for part in (A[0], A.T, A.reshape(-1), A[:, 1:], np.diagonal(A), next(iter(A))):
         with pytest.raises(TypeError, match="part of another one"):
             part[0] = 5
+    x = A.flatten()
+    with pytest.raises(TypeError, match="part of another one"):
+        np.split(x, 3)[1][0] = 5
     for copy in (np.array(A[0]), A[0].copy(), 2 * A[0], A[[0, 1]], A.flatten()):
         copy[0] = 5
     A[0, 1] = 5
@@ -713,6 +716,74 @@ def test_median_of_tensors():
     x = np.adopt(torch.tensor([[1.0, 2, 3, 4], [5, 5, 6, 9]], requires_grad=True))
     assert np.median(x[0]).item() == 2.5
     assert np.get_value(np.median(x, axis=1)) == pytest.approx([2.5, 5.5])
+
+
+def test_tensors_of_masks():
+    torch = pytest.importorskip("torch")
+    x = np.adopt(torch.tensor([[1.0, 2, 3], [4, 0, 6]], dtype=torch.float64))
+    y = onp.array(x.tolist())
+    assert [i.tolist() for i in np.nonzero(x > 1.5)] == [
+        i.tolist() for i in onp.nonzero(y > 1.5)
+    ]
+    for f in (  # Integers become float64, not PyTorch's float32
+        lambda x: (x > 1.5).sum() / 3,
+        lambda x: 1 / (x > 1.5).sum(),
+        lambda x: (x > 1.5).sum() ** 0.5,
+    ):
+        result = f(x)
+        assert result.dtype == torch.float64
+        assert result.item() == pytest.approx(f(y), rel=1e-15)
+    for name in ("sum", "mean"):
+        result = np.sqrt(getattr(np, name)(x > 1.5))
+        assert result.item() == pytest.approx(getattr(onp, name)(y > 1.5) ** 0.5)
+    assert ((x.float() > 1.5).sum() / 3).dtype == torch.float32
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"indexing": "xy"}, {"indexing": "ij"}])
+def test_meshgrid_of_tensors(kwargs):
+    torch = pytest.importorskip("torch")
+    x, y = onp.arange(3.0), onp.arange(4.0)
+    results = np.meshgrid(torch.tensor(x), torch.tensor(y), **kwargs)
+    for result, expected in zip(results, onp.meshgrid(x, y, **kwargs)):
+        assert onp.array_equal(result, expected)
+
+
+def test_joining_unknowns_with_plain_numpy():
+    x = asb.Opti().variable(init_guess=1.0)
+    with pytest.raises(TypeError, match=r"np\.stack\(\[x, y\]\)"):
+        onp.array([x, 2 * x])
+    for module in (np, onp):
+        for joined in (module.stack([x, 2 * x]), module.stack(arrays=[x, 2 * x])):
+            assert np.get_value(joined) == pytest.approx([1, 2])
+
+
+def test_round():
+    x = asb.Opti().variable(init_guess=2.345)
+    assert np.get_value(round(x, 1)) == pytest.approx(2.3)
+    assert np.get_value(round(x)) == pytest.approx(2)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        onp.s_[::-1],
+        onp.s_[::-1, ::-1],
+        onp.s_[1, ::-2],
+        onp.s_[..., ::-1, 0],
+        onp.s_[::-1, ..., 2:0:-1],
+        onp.s_[None, ::-1, None, ::-1],
+        onp.s_[[1, 0], ::-1],
+        onp.s_[...],
+        onp.s_[0],
+        onp.s_[[0, 1]],
+    ],
+)
+def test_indices_of_tensors(index):
+    torch = pytest.importorskip("torch")
+    x = onp.arange(24.0).reshape(2, 3, 4)
+    result = np.adopt(torch.tensor(x))[index]
+    assert result.shape == x[index].shape
+    assert onp.array_equal(result, x[index])
 
 
 def test_array_copies_tensors():

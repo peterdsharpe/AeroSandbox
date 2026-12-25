@@ -889,13 +889,21 @@ class Wing(AeroSandboxObject):
         float | list[float]
             The computed volume.
         """
-        xsec_areas = [xsec.xsec_area() for xsec in self.xsecs]
+        chords = [xsec.chord for xsec in self.xsecs]
+        areas = [xsec.airfoil.area() for xsec in self.xsecs]  # For a chord of 1
         separations = self.span(type="yz", _sectional=True)
 
+        # The last term is the square root of the product of the areas, but it is smooth at a chord of zero, too.
         sectional_volumes = [
-            separation / 3 * (area_a + area_b + (area_a * area_b + 1e-100) ** 0.5)
-            for area_a, area_b, separation in zip(
-                xsec_areas[1:], xsec_areas[:-1], separations
+            separation
+            / 3
+            * (
+                area_a * chord_a**2
+                + area_b * chord_b**2
+                + (area_a * area_b + 1e-100) ** 0.5 * chord_a * chord_b
+            )
+            for (area_a, area_b), (chord_a, chord_b), separation in zip(
+                pairwise(areas), pairwise(chords), separations
             )
         ]
 

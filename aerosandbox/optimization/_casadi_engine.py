@@ -6,6 +6,7 @@ between the column and the matrix costs nothing, and the graph is the same as if
 itself says which element goes where when an array is reshaped, indexed or joined: it moves the numbers of the elements.
 """
 
+import collections
 import functools
 import operator
 
@@ -23,7 +24,6 @@ MOVES = set(
     "column_stack broadcast_to broadcast_arrays tile repeat roll flip flipud fliplr rot90 diag diagonal tril triu "
     "atleast_1d atleast_2d split array_split copy take meshgrid delete".split()
 )
-JOINS = set("stack concatenate vstack hstack dstack column_stack".split())
 
 
 def _maximum(x, y):  # `cas.fmax()` would ignore NaN.
@@ -115,7 +115,7 @@ def _move(fn, args, kwargs):
         index = u.put(number(args[0]), args[1], number(args[2])).astype(int)
     elif name in ("broadcast_arrays", "meshgrid"):
         index = fn(*map(number, args), **kwargs)
-    elif name in JOINS:
+    elif name in u._dispatch.JOINS:
         index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
     else:
         index = fn(number(args[0]), *args[1:], **kwargs)
@@ -281,39 +281,79 @@ ARITHMETIC = {
 }
 
 
-def known_value(x: u.Unsolved) -> np.ndarray | None:
-    """Return the value of an array if its formula shows that it does not depend on unknowns, and None otherwise."""
-    column = to_casadi(x, flat=True)
-    # A variable on a logarithmic scale is an exponential function, so also try with a symbol for each variable
-    variables = [i.node.translation for i in u.get_inputs(x)]
-    symbols = [cas.MX.sym("x", *v.shape) for v in variables]
-    for expression in (column, *cas.graph_substitute([column], variables, symbols)):
-        value = _get_constant(expression)
-        if value is not None:
-            return value.full().reshape(x.shape, order="F").astype(x.dtype)[()]
-    return None
+def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
+    """
+    Return the value of an array if its formula shows that it does not depend on unknowns, and None otherwise.
 
+    This looks at the last steps of the formula only, so that it takes no longer for the result of a long calculation.
+    """
+    ### Find these steps. Everything before them, such as the variables, can have any value.
+    steps, queue = set(), collections.deque(u.nodes_of(x))
+    while queue and len(steps) < n_steps:
+        node = queue.popleft()
+        if node not in steps and _is_simple(node):
+            steps.add(node)
+            queue.extend(u.nodes_of([node.args, node.kwargs]))
 
-def _get_constant(expression: cas.MX) -> cas.DM | None:
-    """Return the value of an expression that simplifies to a number, and None otherwise."""
-    symbols = cas.symvar(expression)
     depth = cas.SX.get_max_depth()
     cas.SX.set_max_depth(5)  # Also if the same formula was written twice
     try:
-        expand = cas.Function("expand", symbols, [expression])
-        symbols = [cas.SX.sym("x", *s.shape) for s in symbols]
-        (expression,) = expand.call(symbols)
-        # In sums, such as `0.7 * x - 0.5 * x - 0.2 * x`, only the derivatives simplify to numbers
-        f = cas.Function("f", symbols, [expression])
-        if {f.instruction_id(i) for i in range(f.n_instructions())} <= ARITHMETIC:
-            slopes = cas.jacobian(expression, cas.veccat(*symbols))
-            if slopes.is_constant() and cas.norm_inf(cas.DM(slopes)) <= 1e-12:
-                expression = cas.substitute(expression, cas.veccat(*symbols), 0)
-    except RuntimeError:
-        pass  # It contains something without such an expression, such as an interpolation
+        ### Repeat them with a symbol for each number that comes before them. CasADi simplifies scalar formulas.
+        symbols, copies = [], {}
+
+        def make_symbol(value):
+            symbols.append(cas.SX.sym("x", int(np.prod(np.shape(value)))))
+            return symbols[-1]
+
+        def copy(node):
+            if node not in copies:
+                if isinstance(node.value, (list, tuple)):  # As from `np.split()`
+                    translation = [make_symbol(part) for part in node.value]
+                else:
+                    translation = make_symbol(node.value)
+                copies[node] = u.Node(node.value, translation=translation)
+            return copies[node]
+
+        def copy_nodes(x):
+            return u.tree(lambda i: copy(i) if type(i) is u.Node else i, x)
+
+        for node in u.in_order(x, is_done=lambda n: n not in steps):
+            step = u.Node(
+                node.value, node.fn, copy_nodes(node.args), copy_nodes(node.kwargs)
+            )
+            step.translation = _translate(step)
+            copies[node] = step
+        column = cas.SX(copy(x.node).translation)
+
+        ### In sums, such as `0.7 * x - 0.5 * x - 0.2 * x`, only the derivatives simplify to numbers
+        f = cas.Function("f", symbols, [column])
+        operations = [f.instruction_id(i) for i in range(f.n_instructions())]
+        if not column.is_constant() and ARITHMETIC.issuperset(operations):
+            slopes = cas.jacobian(column, cas.veccat(*symbols))
+            constants = [
+                abs(f.instruction_constant(i))
+                for i, operation in enumerate(operations)
+                if operation == cas.OP_CONST
+            ]
+            limit = 1e-12 * min([1, *filter(None, constants)])
+            if slopes.is_constant() and np.all(np.abs(cas.DM(slopes)) <= limit):
+                column = cas.substitute(column, cas.veccat(*symbols), 0)
     finally:
         cas.SX.set_max_depth(depth)
-    return cas.evalf(expression) if expression.is_constant() else None
+    if not column.is_constant():
+        return None
+    return cas.DM(column).full().reshape(x.shape, order="F").astype(x.dtype)[()]
+
+
+def _is_simple(node: u.Node) -> bool:
+    """Return whether CasADi has a scalar formula for a step."""
+    if node.fn is None or isinstance(node.fn, u.Operation):
+        return False
+    name = node.fn.__name__
+    if name in MOVES:
+        return not (name == "getitem" and u.nodes_of(node.args[1]))
+    others = ELEMENTWISE.keys() | REDUCTIONS.keys() | {"matmul", "cumsum"}
+    return name in others and node.kwargs.keys() <= {"axis", "keepdims"}
 
 
 def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:

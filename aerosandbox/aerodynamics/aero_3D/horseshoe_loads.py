@@ -89,7 +89,10 @@ def _get_points_on_strip(
     np.ndarray
         The points, in geometry axes [m]. Nx3.
     """
-    chords = np.linalg.norm(trailing_edge_vertices - leading_edge_vertices, axis=1)
+    chord_vectors = trailing_edge_vertices - leading_edge_vertices
+    lengths = (np.sum(chord_vectors**2, axis=1) + 1e-100) ** 0.5
+    # A length has no derivative at zero, as at a pointed wing tip. There, the x-component has almost the right one.
+    chords = np.where(lengths > 1e-49, lengths, chord_vectors[:, 0])
     distances = x_over_c * np.reshape(chords, (-1, 1))
     return leading_edge_vertices + distances @ np.reshape(wake_direction, (1, -1))
 

@@ -194,7 +194,7 @@ class Polygon(AeroSandboxObject):
         y = self.y()
         dx = np.roll(x, -1) - x  # Includes the closing edge (last point -> first point)
         dy = np.roll(y, -1) - y
-        ds = (dx**2 + dy**2) ** 0.5
+        ds = (dx**2 + dy**2 + 1e-100) ** 0.5  # Its gradient is finite at zero, too
 
         return np.sum(ds)
 

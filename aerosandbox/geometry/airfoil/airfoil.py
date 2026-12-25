@@ -1221,10 +1221,7 @@ class Airfoil(Polygon):
         """
         Return the thickness of the trailing edge of the airfoil.
         """
-        x_gap = self.coordinates[0, 0] - self.coordinates[-1, 0]
-        y_gap = self.coordinates[0, 1] - self.coordinates[-1, 1]
-
-        return (x_gap**2 + y_gap**2) ** 0.5
+        return np.linalg.norm(self.coordinates[0, :] - self.coordinates[-1, :])
 
     def TE_angle(self) -> float:
         """
@@ -1648,6 +1645,8 @@ class Airfoil(Polygon):
         Airfoil
             The modified airfoil.
         """
+        thickness = np.adopt(thickness)
+
         ### Compute existing trailing-edge properties
         x_gap = self.coordinates[0, 0] - self.coordinates[-1, 0]
         y_gap = self.coordinates[0, 1] - self.coordinates[-1, 1]

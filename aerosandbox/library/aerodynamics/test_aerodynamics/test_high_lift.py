@@ -462,6 +462,11 @@ def test_winglets_with_optimization_variables():
         with pytest.raises(ValueError, match="leave the winglet out of the wing"):
             get_CL_max(**{"dy": 0.05, variable: opti.variable(init_guess=0.5)})
 
+    # Without a size at the initial guess, there is no way to tell from that
+    height = opti.variable(init_guess=0)
+    with pytest.raises(ValueError, match="leave the winglet out of the wing"):
+        get_CL_max(dy=0.1 * height, dz=height)
+
 
 @pytest.mark.parametrize("sweep", [-30, 0, 30])
 def test_maximum_lift_does_not_depend_on_the_strips(sweep):

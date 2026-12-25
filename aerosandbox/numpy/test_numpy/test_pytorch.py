@@ -195,6 +195,7 @@ def kulfan_airfoil(x):
         airfoil.area(),
         airfoil.LE_radius(),
         airfoil.local_thickness(0.3),
+        airfoil.local_thickness(0.3 * x[0]),
         airfoil.scale(1, x[1]).coordinates,
         airfoil.normalize().upper_weights,
     ]
@@ -206,6 +207,7 @@ def airfoil_from_coordinates(x):
     airfoil = airfoil.translate(x[1], x[2]).rotate(x[1]).scale(x[0], 1)
     return [
         airfoil.coordinates,
+        airfoil.set_TE_thickness(x[2]).coordinates,
         airfoil.area(),
         airfoil.centroid(),
         airfoil.Ixx(),
@@ -870,8 +872,98 @@ def test_unknowns_and_tensors_do_not_mix():
     tensor = torch.tensor(2.0, requires_grad=True)
     with pytest.raises(TypeError, match="get_value"):
         opti.variable(init_guess=tensor)
-    with pytest.raises(TypeError, match="get_value"):
-        np.maximum(opti.variable(init_guess=1), tensor)
+    x = opti.variable(init_guess=[1, 2])
+    for tensor in (tensor, tensor.detach(), torch.ones(2)):  # With derivatives or not
+        for f in (
+            lambda: np.maximum(x, tensor),
+            lambda: x * tensor,
+            lambda: tensor * x,
+            lambda: tensor + x,
+            lambda: x == tensor,
+            lambda: np.where(x > 0, x, tensor),
+        ):
+            with pytest.raises(TypeError, match="get_value"):
+                f()
+
+
+def make_fuselage(nose_radius, tail_radius) -> asb.Fuselage:
+    return asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([x, 0, 0.1 * x], radius=radius)
+            for x, radius in ((-1, nose_radius), (0, 0.3), (2, 0.3), (4, tail_radius))
+        ]
+    )
+
+
+def make_pointed_wing(tip_chord) -> asb.Wing:
+    return asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, 0, NACA2412),
+            asb.WingXSec([0.3, 3, 0], tip_chord, 0, NACA2412),
+        ],
+    )
+
+
+def run_all_analyses(**kwargs) -> list:
+    airplane = asb.Airplane(s_ref=3, c_ref=1, b_ref=6, **kwargs)
+    op_point = asb.OperatingPoint(velocity=40, alpha=3, beta=2, p=0.05)
+    analyses = [asb.AeroBuildup(airplane, op_point, model_size="xsmall")]
+    if airplane.wings:
+        options = dict(spanwise_resolution=3)
+        analyses += [
+            asb.VortexLatticeMethod(
+                airplane, op_point, chordwise_resolution=3, **options
+            ),
+            asb.LiftingLine(airplane, op_point, model_size="xsmall", **options),
+        ]
+    return [a.run()[k] for a in analyses for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
+
+
+POINTED_SHAPES = {
+    "AeroBuildup of a fuselage": (
+        2,
+        lambda x: run_all_analyses(fuselages=[make_fuselage(*x)]),
+    ),
+    "analyses of a wing": (
+        1,
+        lambda x: run_all_analyses(wings=[make_pointed_wing(*x)]),
+    ),
+    "geometry of a fuselage": (
+        2,
+        lambda x: [
+            make_fuselage(*x).volume(),
+            make_fuselage(*x).area_wetted(),
+            make_fuselage(*x).area_projected(),
+            make_fuselage(*x).x_centroid_projected(),
+            make_fuselage(*x).xsecs[0].equivalent_radius(),
+        ],
+    ),
+    "geometry of a wing": (
+        1,
+        lambda x: [
+            make_pointed_wing(*x).volume(),
+            make_pointed_wing(*x).mean_aerodynamic_chord(),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("name", POINTED_SHAPES)
+@pytest.mark.filterwarnings("ignore")
+def test_gradients_where_a_shape_ends_in_a_point(name):
+    """The derivatives at a radius or a chord of zero are those next to it."""
+    n, function = POINTED_SHAPES[name]
+
+    def get_jacobian(value: float):
+        x = torch.full((n,), value, dtype=torch.float64, requires_grad=True)
+        results = function(list(x))
+        rows = [torch.autograd.grad(r, x, retain_graph=True)[0] for r in results]
+        return torch.stack(rows).numpy()
+
+    expected = get_jacobian(1e-9)
+    assert onp.any(expected != 0, axis=0).all()
+    assert get_jacobian(0.0) == pytest.approx(expected, rel=1e-5, abs=1e-6)
 
 
 @pytest.mark.parametrize("i", range(4))

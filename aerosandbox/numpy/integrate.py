@@ -329,6 +329,7 @@ def quad(
             full_output=True,
             **kwargs,
         )
+        # SciPy sorts the limits, so these can run backwards
         starts, stops = (
             (info[key][: info["last"]] - a_value) / (b_value - a_value)
             for key in ("alist", "blist")
@@ -338,5 +339,5 @@ def quad(
     for start, stop in zip(starts, stops):
         for node, weight in zip(nodes, weights):
             t = a + (b - a) * (start + (stop - start) * (node + 1) / 2)
-            integral = integral + weight / 2 * (stop - start) * func(t, *args)
+            integral = integral + weight / 2 * abs(stop - start) * func(t, *args)
     return (b - a) * integral, error
