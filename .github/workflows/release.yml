@@ -1,0 +1,75 @@
+# To release a version: publish a release on GitHub, with a new tag such as v4.4.0. This workflow then puts it on PyPI.
+# (See "Releases" in CONTRIBUTING.md.) PyPI trusts this workflow, so there is no password or token:
+# https://docs.pypi.org/trusted-publishers/
+
+name: Release
+
+on:
+  release:
+    types: [ published ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - name: Check that the tag has the version of pyproject.toml
+        run: |
+          version="v$(uv version --short)"
+          [ "$GITHUB_REF_NAME" = "$version" ] || { echo "::error::The tag is $GITHUB_REF_NAME, but pyproject.toml says $version."; exit 1; }
+      - run: uv build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  test:
+
+    # What users get: the built package, with the oldest and the newest dependencies
+    name: Test with ${{ matrix.versions }} versions
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { versions: oldest, python-version: '3.11', resolution: lowest-direct }
+          - { versions: newest, python-version: '3.14', resolution: highest }
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
+      - run: |
+          uv venv --python ${{ matrix.python-version }}
+          uv pip install --resolution ${{ matrix.resolution }} "$(ls dist/*.whl)[test]"
+          .venv/bin/pytest -n auto --pyargs aerosandbox
+
+  publish:
+
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/AeroSandbox/
+    permissions:
+      id-token: write  # This is how PyPI recognizes the workflow
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

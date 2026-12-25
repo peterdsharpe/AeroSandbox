@@ -89,11 +89,12 @@ class WingWake:
             inner = -sum(spans) / 2
             half_span = sum(spans) / 2
 
-        lefts, rights, positions, widths = [], [], [], []
+        lefts, rights, positions, widths, chords = [], [], [], [], []
 
         for section_id in section_ids:
             a, b = quarter_chords[section_id], quarter_chords[section_id + 1]
             span = spans[section_id]
+            chord_a, chord_b = [wing.xsecs[section_id + i].chord for i in (0, 1)]
             for side in sides:
                 points = [a[i] + (b[i] - a[i]) * fractions for i in range(3)]
                 points[1] = side * points[1]
@@ -105,14 +106,19 @@ class WingWake:
                     side * (inner + span * (fractions[:-1] + fractions[1:]) / 2)
                 )
                 widths.append(span / n * np.ones(n))
+                chords.append(
+                    chord_a + (chord_b - chord_a) * (fractions[:-1] + fractions[1:]) / 2
+                )
             inner = inner + span
 
         self.centers = [
             np.concatenate([(a[i] + b[i]) / 2 for a, b in zip(lefts, rights)])
             for i in range(3)
         ]
+        self.chords = np.concatenate(chords)
 
-        if wing.symmetric:
+        self.has_bridge = wing.symmetric
+        if self.has_bridge:
             # Another vortex bridges the gap between the left and the right root, if there is one
             root = [quarter_chords[0][i] * np.ones(1) for i in range(3)]
             mirrored_root = [root[0], -root[1], root[2]]
@@ -179,6 +185,19 @@ class WingWake:
         this wing as rows, and those of the other wing as columns. The velocity, averaged over the quarter-chord line
         of each section, is `M @ circulation_other`.
         """
+        # In a real wing, the bound vorticity is spread over the chord. So, as in `LiftingLine`, another wing that passes
+        # close to it sees a line vortex with a core of about a quarter of the chord.
+        bound_core_radius = (
+            0.25 * (np.add(tall(self.chords) ** 2, wide(other.chords) ** 2) / 2) ** 0.5
+        )
+        if other.has_bridge:
+            # The vortex in the gap at the root says how much circulation goes on to the other side, but not where: in a
+            # fuselage, it is spread over the length, and in another wing that fills the gap, it follows that wing. So,
+            # only its trailing legs count, and the infinite core removes the bound one.
+            bound_core_radius = np.concatenate(
+                [bound_core_radius, np.inf * np.ones((np.length(self.chords), 1))],
+                axis=1,
+            )
         velocities = calculate_induced_velocity_horseshoe(
             *[tall(x) for x in self.centers],
             *[wide(x) for x in other.left],
@@ -186,6 +205,7 @@ class WingWake:
             vortex_core_radius=1e-8,
             # As in `LiftingLine`, for trailing vortices that pass close to another wing
             trailing_vortex_core_radius=0.01 * other.mean_width,
+            bound_solid_core_radius=bound_core_radius,
         )
         return [
             self.averaging @ velocity @ other.distribution for velocity in velocities

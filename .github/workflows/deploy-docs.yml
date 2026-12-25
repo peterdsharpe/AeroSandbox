@@ -13,13 +13,9 @@
 name: Deploy docs
 
 on:
-  push:
-    branches:
-      - master
-    paths:
-      - 'docs/book/**'
-      - '.github/workflows/deploy-docs.yml'
-  workflow_dispatch:
+  release:
+    types: [ published ]
+  workflow_dispatch:  # For corrections between two releases
 
 permissions:
   contents: read
