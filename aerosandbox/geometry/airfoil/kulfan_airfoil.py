@@ -1,6 +1,11 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
+from aerosandbox.geometry.airfoil._neuralfoil_block import (
+    agrees_with_neuralfoil,
+    evaluate_neuralfoil_fast,
+    is_in_optimization,
+)
 from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
@@ -117,6 +122,65 @@ def _get_Cp_at_crest(
         np.exp((height - crest_height) / 0.0005) * Cp_i
         for height, Cp_i in zip(heights, Cp)
     )
+
+
+def _evaluate_neuralfoil(
+    inputs: list[Vectorizable], model_size: str, include_boundary_layer: bool = True
+) -> dict[str, Vectorizable]:
+    """
+    Evaluate NeuralFoil, and get the pressure coefficients that the transonic model needs.
+
+    Parameters
+    ----------
+    inputs : list[Vectorizable]
+        The 8 upper and the 8 lower weights, the leading-edge weight, the trailing-edge thickness, the angle of attack
+        [degrees], the Reynolds number, `n_crit`, `xtr_upper`, `xtr_lower`, and what the control surfaces add to the weights
+        (see `_hinged_camber_weights()`). Each is a number or a vector.
+    model_size : str
+        The size of the NeuralFoil model.
+    include_boundary_layer : bool
+        Whether to include "Cpmin", "Cp_crest" and "boundary_layer".
+    """
+    import neuralfoil as nf
+
+    alpha, Re, n_crit, xtr_upper, xtr_lower, *camber_weights = inputs[18:]
+    kulfan_parameters = dict(
+        upper_weights=[inputs[i] + camber_weights[i] for i in range(8)],
+        lower_weights=[inputs[8 + i] + camber_weights[i] for i in range(8)],
+        leading_edge_weight=inputs[16] + camber_weights[8],
+        TE_thickness=inputs[17],
+    )
+    nf_aero = nf.get_aero_from_kulfan_parameters(
+        kulfan_parameters=kulfan_parameters,
+        alpha=alpha,
+        Re=Re,
+        n_crit=n_crit,
+        xtr_upper=xtr_upper,
+        xtr_lower=xtr_lower,
+        model_size=model_size,
+        include_boundary_layer=include_boundary_layer,
+    )
+    aero = {key: nf_aero[key] for key in ("analysis_confidence", "CL", "CD", "CM")}
+    aero["Top_Xtr"] = nf_aero["transition"]["upper"]
+    aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
+
+    if include_boundary_layer:
+        Cp_0 = {}  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
+        for side in ("upper", "lower"):
+            Cp = 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
+            Cp_0[side] = _split_stations(Cp)
+
+        aero["Cpmin"] = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
+        aero["Cp_crest"] = np.softmin(
+            *(
+                _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
+                for side in ("upper", "lower")
+            ),
+            softness=0.01,
+        )
+        aero["boundary_layer"] = nf_aero["boundary_layer"]
+
+    return aero
 
 
 @functools.cache
@@ -515,29 +579,15 @@ class KulfanAirfoil(Airfoil):
         alpha = np.mod(alpha + 180, 360) - 180  # Enforce periodicity of alpha
         Re = Re * chord
 
-        if len(control_surfaces) == 0:
-            kulfan_parameters = self.kulfan_parameters
-        else:  # Each weight is a scalar here, or a vector if a deflection or hinge point is one
-            camber_weights = [
-                camber_weights[i, 0]
-                if camber_weights.shape[1] == 1
-                else np.reshape(camber_weights[i, :], -1)
-                for i in range(9)
-            ]
-            kulfan_parameters = dict(
-                lower_weights=[
-                    self.lower_weights[i] + camber_weights[i] for i in range(8)
-                ],
-                upper_weights=[
-                    self.upper_weights[i] + camber_weights[i] for i in range(8)
-                ],
-                leading_edge_weight=self.leading_edge_weight + camber_weights[8],
-                TE_thickness=self.TE_thickness,
-            )
+        # Each is a scalar here, or a vector if a deflection or hinge point is one
+        camber_weights = [
+            camber_weights[i, 0]
+            if camber_weights.shape[1] == 1
+            else np.reshape(camber_weights[i, :], -1)
+            for i in range(9)
+        ]
 
         ##### Use NeuralFoil to evaluate the incompressible aerodynamics of the airfoil
-        import neuralfoil as nf
-
         # The transonic model below needs the pressures along the airfoil, but these take NeuralFoil up to as long as all
         # else. So, leave them out if only the forces are needed, at Mach numbers that are known to be low.
         include_boundary_layer = (
@@ -546,40 +596,28 @@ class KulfanAirfoil(Airfoil):
             or not np.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS  # Also for NaN
         )
 
-        nf_aero = nf.get_aero_from_kulfan_parameters(
-            kulfan_parameters=kulfan_parameters,
-            alpha=alpha,
-            Re=Re,
-            n_crit=n_crit,
-            xtr_upper=xtr_upper,
-            xtr_lower=xtr_lower,
-            model_size=model_size,
-            include_boundary_layer=include_boundary_layer,
-        )
+        inputs = [
+            *(self.upper_weights[i] for i in range(8)),
+            *(self.lower_weights[i] for i in range(8)),
+            *(self.leading_edge_weight, self.TE_thickness),
+            *(alpha, Re, n_crit, xtr_upper, xtr_lower),
+            *camber_weights,
+        ]
+        use_fast = is_in_optimization(inputs) and agrees_with_neuralfoil(model_size)
+        nf_aero = {}
+        if not (use_fast and self._only_forces):
+            nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
+        if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
+            nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]
         CM = nf_aero["CM"]
-        Top_Xtr = nf_aero["transition"]["upper"]
-        Bot_Xtr = nf_aero["transition"]["lower"]
-
-        if include_boundary_layer:
-            Cp_0 = {}  # Incompressible pressure coefficients along the airfoil, at `nf.bl_x_points`
-            for side in ("upper", "lower"):
-                Cp = 1 - nf_aero["boundary_layer"][side]["ue_over_vinf"] ** 2
-                Cp_0[side] = _split_stations(Cp)
-
-            Cpmin_0 = np.softmin(*Cp_0["upper"], *Cp_0["lower"], softness=0.01)
-            Cp_crest_0 = np.softmin(
-                *(
-                    _get_Cp_at_crest(side, kulfan_parameters, alpha, Cp_0[side])
-                    for side in ("upper", "lower")
-                ),
-                softness=0.01,
-            )
-        else:  # Below, no suction means no transonic effects
-            Cpmin_0 = 0.0
-            Cp_crest_0 = 0.0
+        Top_Xtr = nf_aero["Top_Xtr"]
+        Bot_Xtr = nf_aero["Bot_Xtr"]
+        # No suction means no transonic effects
+        Cpmin_0 = nf_aero["Cpmin"] if include_boundary_layer else 0.0
+        Cp_crest_0 = nf_aero["Cp_crest"] if include_boundary_layer else 0.0
 
         ##### Extend aerodynamic data to 360 degrees (post-stall) using wind tunnel behavior here.
         if include_360_deg_effects:
