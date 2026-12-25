@@ -8,72 +8,198 @@ import aerosandbox.numpy as np
 from aerosandbox import Airfoil, ControlSurface, Wing, WingXSec
 
 
-def w() -> Wing:
-    wing = Wing(
-        name="MyWing",
+def make_simple_wing(*xsecs, **kwargs) -> Wing:
+    """Creates a NACA 0012 wing from (xyz_le, chord) tuples."""
+    return Wing(
         xsecs=[
-            WingXSec(
-                xyz_le=np.array([1, 1, 0]),
-                chord=0.5,
-                twist=5,
-                airfoil=Airfoil("mh60"),
-                control_surfaces=[
-                    ControlSurface(
-                        symmetric=True,
-                    )
-                ],
-            ),
-            WingXSec(
-                xyz_le=np.array([2, 2, 0]),
-                chord=0.5,
-                twist=5,
-                airfoil=Airfoil("mh60"),
-                control_surfaces=[ControlSurface(symmetric=True)],
-            ),
+            WingXSec(xyz_le=xyz_le, chord=chord, airfoil=Airfoil("naca0012"))
+            for xyz_le, chord in xsecs
         ],
+        **kwargs,
+    )
+
+
+def test_tapered_swept_wing_with_dihedral():
+    """
+    All measures of a wing against the formulas for trapezoids. Each side is 6.5 m long, as it goes 6 m out and 2.5 m
+    up, with chords from 2 to 1 m. The quarter chord moves back by 0.75 m.
+    """
+    wing = make_simple_wing(
+        ([3, 0, 0], 2), ([4, 6, 2.5], 1), symmetric=True, name="Wing"
+    )
+    for type, span in {
+        **dict.fromkeys(("yz", "front"), 13),
+        **dict.fromkeys(("xy", "top"), 2 * np.hypot(0.75, 6)),
+        **dict.fromkeys(("xz", "side"), 2 * np.hypot(0.75, 2.5)),
+        "xyz": 2 * np.hypot(0.75, 6.5),
+        **{"x": 1.5, "y": 12, "z": 5},
+    }.items():
+        assert wing.span(type) == pytest.approx(span), type
+        assert wing.span(type, _sectional=True) == pytest.approx([span / 2]), type
+    assert wing.span() == pytest.approx(13)
+
+    perimeter = Airfoil("naca0012").perimeter()
+    for type, area in {
+        "planform": 1.5 * 13,
+        "wetted": 1.5 * 13 * perimeter,
+        **dict.fromkeys(("xy", "top", "projected"), 1.5 * 12),
+        **dict.fromkeys(("xz", "side"), 1.5 * 5),
+    }.items():
+        assert wing.area(type) == pytest.approx(area), type
+        assert wing.area(type, _sectional=True) == pytest.approx([area / 2]), type
+    assert wing.area() == pytest.approx(19.5)
+    for method in (wing.span, wing.area):
+        with pytest.raises(ValueError, match="type"):
+            method("other")
+
+    assert wing.aspect_ratio() == pytest.approx(13**2 / 19.5)
+    assert wing.taper_ratio() == 0.5
+    assert wing.mean_geometric_chord() == pytest.approx(1.5)
+    assert wing.mean_aerodynamic_chord() == pytest.approx(14 / 9)
+    assert wing.mean_sweep_angle() == pytest.approx(np.arctan2d(0.75, 6.5))
+    assert wing.mean_sweep_angle(x_nondim=0) == pytest.approx(np.arctan2d(1, 6.5))
+    assert wing.mean_dihedral_angle() == pytest.approx(np.arctan2d(2.5, 6))
+    assert wing.mean_twist_angle() == 0
+    # The mean aerodynamic chord is at (1 + 2 * 0.5) / (3 * (1 + 0.5)) = 4/9 of the span
+    for fraction in (0, 0.25):
+        assert wing.aerodynamic_center(fraction) == pytest.approx(
+            [3 + 4 / 9 + fraction * 14 / 9, 0, 2.5 * 4 / 9]
+        )
+    airfoil_area = Airfoil("naca0012").area()
+    volume = 13 / 3 * airfoil_area * (2**2 + 1**2 + 2 * 1)
+    assert wing.volume() == pytest.approx(volume)
+    assert wing.volume(_sectional=True) == pytest.approx([volume / 2])
+    assert "Wing" in repr(wing)
+
+    # The right side alone, and the same moved
+    half = make_simple_wing(([3, 0, 0], 2), ([4, 6, 2.5], 1))
+    assert half.span() == pytest.approx(6.5)
+    assert half.area() == pytest.approx(9.75)
+    assert half.volume() == pytest.approx(volume / 2)
+    assert half.translate([1, 2, 3]).aerodynamic_center() == pytest.approx(
+        [4 + 4 / 9 + 0.25 * 14 / 9, 2 + 6 * 4 / 9, 3 + 2.5 * 4 / 9]
+    )
+
+
+def test_twist_turns_about_the_leading_edge():
+    """
+    The quarter chord goes down, and with it the aerodynamic center. Averages are by area. (This is measured along the
+    quarter-chord line, which is not quite straight here, so they differ by less than 0.1%.)
+    """
+    wing = Wing(
         symmetric=True,
-    ).translate(np.array([1, 2, 3]))
-    return wing
-
-
-def test_span():
-    assert w().span() == pytest.approx(2)
-
-
-def test_area():
-    assert w().area() == pytest.approx(1)
-
-
-def test_aspect_ratio():
-    assert w().aspect_ratio() == pytest.approx(4)
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=2, twist=twist, airfoil=Airfoil("mh60"))
+            for y, twist in [(0, 30), (1, 30), (3, 10)]
+        ],
+    )
+    assert wing.mean_twist_angle() == pytest.approx((1 * 30 + 2 * 20) / 3, rel=1e-3)
+    points = wing.mesh_line(x_nondim=1)
+    assert points[0] == pytest.approx([2 * np.cosd(30), 0, -2 * np.sind(30)])
+    assert points[2] == pytest.approx([2 * np.cosd(10), 3, -2 * np.sind(10)])
+    assert wing.aerodynamic_center() == pytest.approx(
+        [
+            0.5 * (1 * np.cosd(30) + 2 * np.cosd(20)) / 3,
+            0,
+            -0.5 * (1 * np.sind(30) + 2 * np.sind(20)) / 3,
+        ],
+        abs=1e-3,
+    )
 
 
 def test_is_entirely_symmetric():
-    assert w().is_entirely_symmetric()
+    """Whether the airplane has no side forces without sideslip, so that analyses can leave them out."""
+
+    def wing_with(deflection, symmetric):
+        wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1), symmetric=True)
+        wing.xsecs[0].control_surfaces = [
+            ControlSurface(deflection=deflection, symmetric=symmetric)
+        ]
+        return wing
+
+    def fin(y=0, twist=0, airfoil="naca0012"):
+        return Wing(
+            xsecs=[
+                WingXSec([0, y, z], twist=twist, airfoil=Airfoil(airfoil))
+                for z in (0, 1)
+            ]
+        )
+
+    for wing, is_symmetric in [
+        (wing_with(deflection=10, symmetric=True), True),
+        (wing_with(deflection=0, symmetric=False), True),
+        (wing_with(deflection=10, symmetric=False), False),
+        (fin(), True),
+        (fin(y=0.1), False),
+        (fin(twist=1), False),
+        (fin(airfoil="naca2412"), False),
+    ]:
+        assert wing.is_entirely_symmetric() == is_symmetric
+        assert asb.Airplane(wings=[fin(), wing]).is_entirely_symmetric() == is_symmetric
 
 
-def test_mean_geometric_chord():
-    assert w().mean_geometric_chord() == pytest.approx(0.5)
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_mesh_body_faces_point_outward(symmetric):
+    """
+    All faces of the mesh of a wing point outward, so that the volume that it encloses is that of
+    the wing. (Before, the tip, the trailing edge, and the mirrored half were
+    inside out, so symmetric wings enclosed a volume of zero.)
+    """
+    wing = Wing(
+        xsecs=[
+            WingXSec(xyz_le=[0, 0.1, 0], chord=1, airfoil=Airfoil("naca4412")),
+            WingXSec([0.2, 3, 0.2], 0.6, twist=3, airfoil=Airfoil("naca0012")),
+        ],
+        symmetric=symmetric,
+    )
+    points, quads = wing.mesh_body(method="quad", chordwise_resolution=40)
+    n_sides = 1 + symmetric
+    assert points.shape == (n_sides * 2 * 81, 3)
+    # The surface, the trailing edge, and the two tips
+    assert quads.shape == (n_sides * (80 + 1 + 2 * 40), 4)
+
+    points, triangles = wing.mesh_body(method="tri", chordwise_resolution=40)
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    volume = np.sum(a * np.cross(b, c)) / 6  # By the divergence theorem
+    assert volume == pytest.approx(wing.volume(), rel=0.01)
+    # Each edge belongs to two triangles, which go along it in opposite directions. (At the leading edge, each tip has
+    # a quadrilateral with only three different corners, and so a triangle with two.)
+    triangles = triangles[[len(set(t)) == 3 for t in triangles.tolist()]]
+    edges = np.concatenate([triangles[:, [i, (i + 1) % 3]] for i in range(3)])
+    edges = {tuple(edge) for edge in edges.tolist()}
+    assert len(edges) == 3 * len(triangles)
+    assert edges == {(end, start) for start, end in edges}
 
 
-def test_mean_aerodynamic_chord():
-    assert w().mean_aerodynamic_chord() == pytest.approx(0.5)
+def test_mesh_thin_surface():
+    """The mean camber surface: its area, its order of points and faces, and its normal vectors, which point up."""
+    wing = make_simple_wing(([0, 0.5, 0], 2), ([1, 3, 1], 1), symmetric=True)
+    kwargs = dict(chordwise_resolution=4)
+    points, quads = wing.mesh_thin_surface(method="quad", **kwargs)
+    assert points.shape == (20, 3)
+    assert quads.shape == (8, 4)
+    # From left to right, as seen from above: front, back, back, front
+    assert points[quads[0]] == pytest.approx(
+        np.array([[0, 0.5, 0], [0.5, 0.5, 0], [1.25, 3, 1], [1, 3, 1]]), abs=0.25
+    )
+    assert points[quads[0, 0]] == pytest.approx([0, 0.5, 0])
+    assert points[quads[4, 0]] == pytest.approx([1, -3, 1])
+    assert points[quads[3, 1:3], 0] == pytest.approx(2, abs=1e-3)
 
+    points, triangles = wing.mesh_thin_surface(method="tri", **kwargs)
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    normals = np.cross(b - a, c - a)
+    assert np.all(normals[:, 2] > 0)
+    assert np.sum(np.linalg.norm(normals, axis=1)) / 2 == pytest.approx(
+        wing.area(), rel=1e-3
+    )
 
-def test_mean_twist_angle():
-    assert w().mean_twist_angle() == pytest.approx(5)
-
-
-def test_mean_sweep_angle():
-    assert w().mean_sweep_angle() == pytest.approx(45)
-
-
-def test_aerodynamic_center():
-    ac = w().aerodynamic_center()
-
-    assert ac[0] == pytest.approx(1 + 1.5 + 1 / 8, abs=2e-2)
-    assert ac[1] == pytest.approx(0)
-    assert ac[2] == pytest.approx(3, abs=2e-2)
+    cambered = Wing(
+        xsecs=[WingXSec([0, y, 0], airfoil=Airfoil("naca4412")) for y in (0, 1)]
+    )
+    for add_camber, height in [(True, 0.04), (False, 0)]:
+        points, _ = cambered.mesh_thin_surface(add_camber=add_camber)
+        assert np.max(points[:, 2]) == pytest.approx(height, abs=1e-4)
 
 
 def test_mesh_line_with_iterable_x_nondim():
@@ -135,33 +261,6 @@ def test_aerodynamic_center_with_symbolic_geometry():
     sol = opti.solve(verbose=False)
 
     assert np.all(np.isfinite(sol(ac)))
-
-
-def test_mesh_body_faces_point_outward():
-    """
-    All faces of the mesh of a wing point outward, so that the volume that it encloses is that of
-    the wing. (Before, the tip, the trailing edge, and the mirrored half were
-    inside out, so symmetric wings enclosed a volume of zero.)
-    """
-    trimesh = pytest.importorskip("trimesh")
-
-    for symmetric in [False, True]:
-        for method in ["tri", "quad"]:
-            wing = Wing(
-                xsecs=[
-                    WingXSec(xyz_le=[0, 0.1, 0], chord=1, airfoil=Airfoil("naca4412")),
-                    WingXSec(
-                        xyz_le=[0.2, 3, 0.2],
-                        chord=0.6,
-                        twist=3,
-                        airfoil=Airfoil("naca0012"),
-                    ),
-                ],
-                symmetric=symmetric,
-            )
-            mesh = trimesh.Trimesh(*wing.mesh_body(method=method))
-            assert mesh.is_winding_consistent
-            assert mesh.volume == pytest.approx(wing.volume(), rel=0.01)
 
 
 def make_simple_wing(*xsecs, **kwargs) -> Wing:
@@ -268,10 +367,11 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
         "volume": lambda wing: wing.volume(),
         "aerodynamic center": lambda wing: wing.aerodynamic_center()[0],
         "mass": lambda wing: wing.mass_properties(density=1).mass,
-        "CL": lambda wing: asb.LiftingLine(
+        "CL": lambda wing: asb.VortexLatticeMethod(
             asb.Airplane(wings=[wing]),
             asb.OperatingPoint(velocity=20, alpha=5),
-            spanwise_resolution=2,
+            spanwise_resolution=1,
+            chordwise_resolution=1,
         ).run()["CL"],
     }
     semispan, chord = cas.MX.sym("semispan"), cas.MX.sym("chord")
@@ -303,14 +403,20 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
     assert sol(wing.xsecs[0].chord) == pytest.approx(0.8, rel=1e-3)
 
 
-@pytest.mark.parametrize("init_guess", [4, 8])
-def test_symbolic_section_that_can_have_a_span_is_not_a_step(init_guess):
+@pytest.mark.parametrize(
+    "analysis, kwargs",
+    [
+        (asb.VortexLatticeMethod, dict(chordwise_resolution=1)),
+        (asb.LiftingLine, dict(model_size="xsmall")),
+    ],
+)
+def test_symbolic_section_that_can_have_a_span_is_not_a_step(analysis, kwargs):
     """
     The outer panel of this wing begins at the end of the center section, which is at most 5 m long. It has
     no span at an initial guess of 4 m, but the solution is at 8 m, and must contain its lift.
     """
     opti = asb.Opti()
-    semispan = opti.variable(init_guess=init_guess, lower_bound=1, upper_bound=12)
+    semispan = opti.variable(init_guess=4, lower_bound=1, upper_bound=12)
     wing = make_simple_wing(
         ([0, 0, 0], 1), ([0, np.minimum(semispan, 5), 0], 1), ([0, semispan, 0], 0.4)
     )
@@ -318,7 +424,7 @@ def test_symbolic_section_that_can_have_a_span_is_not_a_step(init_guess):
     def get_CL(wing):
         airplane = asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10)
         op_point = asb.OperatingPoint(velocity=20, alpha=5)
-        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+        return analysis(airplane, op_point, spanwise_resolution=2, **kwargs).run()["CL"]
 
     CL = get_CL(wing)
     opti.minimize((semispan - 8) ** 2)
@@ -563,9 +669,18 @@ def test_control_surface_names_are_unique():
     assert wing.get_control_surface_names() == ["flap", "aileron"]
 
 
-def test_wing_without_span_raises():
+def test_wing_without_span():
     with pytest.raises(ValueError, match="no span"):
         make_simple_wing(([0, 0, 0], 1), ([1, 0, 0], 1)).span()
+    empty = Wing(xsecs=[])
+    assert empty.span() == empty.area() == 0
+
+
+def test_deprecated_xyz_le_of_wings():
+    with pytest.warns(UserWarning, match="translate") as record:
+        wing = make_simple_wing(([1, 0, 0], 1), ([1, 1, 0], 1), xyz_le=[1, 2, 3])
+    assert record[0].filename == __file__  # `make_simple_wing()` in this file
+    assert wing.xsecs[1].xyz_le == pytest.approx([2, 3, 3])
 
 
 @pytest.mark.parametrize(
@@ -573,17 +688,14 @@ def test_wing_without_span_raises():
 )
 @pytest.mark.parametrize("spanwise_resolution", [1, 4])
 def test_analyses_name_a_wing_without_cross_sections(Analysis, spanwise_resolution):
-    airplane = asb.Airplane(wings=[w(), Wing(name="Empty", xsecs=[])])
+    wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1))
+    airplane = asb.Airplane(wings=[wing, Wing(name="Empty", xsecs=[])])
     with pytest.raises(ValueError, match="Wing 'Empty' has no cross-sections"):
         Analysis(
             airplane,
             asb.OperatingPoint(velocity=20, alpha=3),
             spanwise_resolution=spanwise_resolution,
         ).run()
-
-
-if __name__ == "__main__":
-    pytest.main()
 
 
 half_wings = {  # Leading edge and chord of each cross-section
