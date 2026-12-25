@@ -22,6 +22,7 @@ docs/build
 /docs/_site/
 /docs/.cache/
 /docs/downloads/
+/docs/llms.txt
 /docs/tutorials/
 .quarto/
 *.quarto_ipynb

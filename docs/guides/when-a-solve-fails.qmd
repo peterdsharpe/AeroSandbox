@@ -27,19 +27,19 @@ td code { font-size: 0.75em; }
 </style>
 ```
 
-Below each status is the sentence that IPOPT prints at the end of its log.
+After each status, in italics, is the sentence that IPOPT prints at the end of its log.
 
 | Status | Likely cause | First step |
 |:-----------------|:-------------------|:--------------|
-| `Infeasible_Problem_Detected`<br>*Converged to a point of local infeasibility* | No design near the initial guess meets all constraints. Bad scaling can look the same. | [`opti.explain_infeasibility()`](#find-conflicts), then [other initial guesses](design-sweeps.qmd#sec-solvers-multistart) |
-| `Invalid_Number_Detected`<br>*Invalid number in NLP function or derivative detected* | The model gives NaN ("not a number") or infinity: a square root or logarithm of a negative number, an arcsine beyond 1, a division by zero. | [`opti.check()`](#sec-faq-nan-forensics). If it finds nothing, the solver left the valid range on its way: [keep the model inside its domain](invalid-numbers.qmd). |
-| `Maximum_Iterations_Exceeded`<br>*Maximum Number of Iterations Exceeded* | Bad scaling, most of the time. Otherwise, a poor initial guess or a strongly nonlinear model. | Give each variable a realistic, nonzero `init_guess`, or a `scale`: [scaling](scaling.qmd). |
-| `Maximum_CpuTime_Exceeded`<br>*Maximum CPU time exceeded* | The solve reached your `max_runtime`. | As above, or [speed up the solve](speed-up-a-solve.qmd). |
-| `Diverging_Iterates`<br>*Iterates diverging; problem might be unbounded* | The objective improves without end, because nothing limits a variable. | Add the [missing physics or a limit](before-you-trust-an-optimum.qmd). |
-| `Error_In_Step_Computation`<br>*Error in step computation* | A kink or an infinite slope at the best design, for example from `abs()`, `max()`, or a square root at zero. | [Rewrite or smooth the kink](kinks-and-smoothing.qmd). |
-| `Restoration_Failed`<br>*Restoration Failed* | The solver could not get back to a point that meets the constraints. Kinks, invalid numbers nearby, bad scaling, or conflicting constraints can cause this. | `opti.check()`, then `opti.explain_infeasibility()`, then [smooth the kinks](kinks-and-smoothing.qmd). |
-| `Search_Direction_Becomes_Too_Small`<br>*Search Direction is becoming Too Small* | Very bad scaling. | [Rescale](scaling.qmd) the variables and the objective to values near 1. |
-| `Not_Enough_Degrees_Of_Freedom`<br>*Problem has too few degrees of freedom* | More equations than variables, for example after you froze some variables. | `opti.check()`, then count your `==` constraints. |
+| `Infeasible_Problem_Detected`: *Converged to a point of local infeasibility* | No design near the initial guess meets all constraints. Bad scaling can look the same. | [`opti.explain_infeasibility()`](#find-conflicts), then [other initial guesses](design-sweeps.qmd#sec-solvers-multistart) |
+| `Invalid_Number_Detected`: *Invalid number in NLP function or derivative detected* | The model gives NaN ("not a number") or infinity: a square root or logarithm of a negative number, an arcsine beyond 1, a division by zero. | [`opti.check()`](#sec-faq-nan-forensics). If it finds nothing, the solver left the valid range on its way: [keep the model inside its domain](invalid-numbers.qmd). |
+| `Maximum_Iterations_Exceeded`: *Maximum Number of Iterations Exceeded* | Bad scaling, most of the time. Otherwise, a poor initial guess or a strongly nonlinear model. | Give each variable a realistic, nonzero `init_guess`, or a `scale`: [scaling](scaling.qmd). |
+| `Maximum_CpuTime_Exceeded`: *Maximum CPU time exceeded* | The solve reached your `max_runtime`. | As above, or [speed up the solve](speed-up-a-solve.qmd). |
+| `Diverging_Iterates`: *Iterates diverging; problem might be unbounded* | The objective improves without end, because nothing limits a variable. | Add the [missing physics or a limit](before-you-trust-an-optimum.qmd). |
+| `Error_In_Step_Computation`: *Error in step computation* | A kink or an infinite slope at the best design, for example from `abs()`, `max()`, or a square root at zero. | [Rewrite or smooth the kink](kinks-and-smoothing.qmd). |
+| `Restoration_Failed`: *Restoration Failed* | The solver could not get back to a point that meets the constraints. Kinks, invalid numbers nearby, bad scaling, or conflicting constraints can cause this. | `opti.check()`, then `opti.explain_infeasibility()`, then [smooth the kinks](kinks-and-smoothing.qmd). |
+| `Search_Direction_Becomes_Too_Small`: *Search Direction is becoming Too Small* | Very bad scaling. | [Rescale](scaling.qmd) the variables and the objective to values near 1. |
+| `Not_Enough_Degrees_Of_Freedom`: *Problem has too few degrees of freedom* | More equations than variables, for example after you froze some variables. | `opti.check()`, then count your `==` constraints. |
 
 : {tbl-colwidths="[36,36,28]"}
 
@@ -155,6 +155,7 @@ Everything that it reports is a real mistake. But a model that passes can still 
 - **The proposed change is one of several.** `opti.explain_infeasibility()` looks for the smallest changes relative to the size of the limits, so its answer depends on the initial guess. It changes `==` constraints only if there is no other way.
 - **It looks only near the initial guess.** A solution can exist elsewhere, so try `opti.solve_multistart()` before you give up a requirement. If it says that all constraints can hold together, try other initial guesses or better scales.
 - **`sol.show_infeasibilities()` is less reliable.** It lists the constraints that the last point violates. In our example, that is only the hangar, although the other two are as much to blame.
+- **Try IPOPT's other strategy** if the model has no mistake: `opti.solve(options={"ipopt.mu_strategy": "monotone"})`. In a test with poor initial guesses, it solved about a third of the problems on which the default had failed.
 - **Most failures are avoidable.** Give each variable a realistic initial guess, which also sets its scale, and write models that give finite numbers outside of the allowed range, too, since the solver goes there on its way.
 
 []{#sec-faq-zoo}

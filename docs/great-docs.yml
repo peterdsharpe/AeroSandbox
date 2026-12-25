@@ -80,7 +80,8 @@ sections:
       - section: Accuracy
         contents: [which-aerodynamic-method.qmd, neuralfoil.qmd, wind-tunnel-comparison.qmd]
 navbar_order: [Get started, Tutorials, Guides, Examples, Accuracy, API reference]
-skill: {file: ../aerosandbox/.agents/skills/aerosandbox/SKILL.md}
+llms_txt: {index: llms.txt}  # docs/build.py writes it
+skill: {enabled: false}  # get-started/ai-agents.qmd says how to install ours. The page of Great Docs has wrong addresses.
 
 # API reference, by task. Each entry is a page: a class or a function by itself, or (`kind: page`) all functions of a
 # module. `test_reference.py` fails if a public name is missing here, or if a name here does not exist.
