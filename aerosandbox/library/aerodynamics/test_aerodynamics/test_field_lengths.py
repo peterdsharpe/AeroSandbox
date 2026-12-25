@@ -10,17 +10,65 @@ from aerosandbox.tools import units as u
 
 
 g = 9.81
-rho = 1.225
+
+### The defaults of both functions, and a short grass runway in the mountains
+defaults = {
+    "atmosphere": asb.Atmosphere(altitude=0),
+    "CD_zero_lift": 0.03,
+    "obstacle_height": 35 * u.foot,
+    "friction_coefficient": 0.02,
+    "minimum_V_liftoff_over_V_stall": 1.2,
+    "maximum_braking_deceleration_g": 0.37,
+    "approach_angle_deg": 3,
+}
+mountain_airfield = {
+    "atmosphere": asb.Atmosphere(altitude=1500),
+    "CD_zero_lift": 0.05,
+    "obstacle_height": 50 * u.foot,
+    "friction_coefficient": 0.045,
+    "minimum_V_liftoff_over_V_stall": 1.25,
+    "maximum_braking_deceleration_g": 0.30,
+    "approach_angle_deg": 5,
+}
 
 
-@pytest.mark.parametrize("n_engines", [1, 2, 3, 4])
-def test_field_length_analysis_torenbeek_by_hand(n_engines):
+@pytest.mark.parametrize(
+    "n_engines, options",
+    [
+        (1, {}),
+        (2, {}),
+        *[
+            (
+                n_engines,
+                {
+                    **mountain_airfield,
+                    "inertia_time": 6,
+                    "V_obstacle_over_V_stall": 1.35,
+                    "V_approach_over_V_stall": 1.4,
+                },
+            )
+            for n_engines in [1, 2, 3, 4]
+        ],
+    ],
+)
+def test_field_length_analysis_torenbeek_by_hand(n_engines, options):
     """
     Torenbeek, "Synthesis of Subsonic Airplane Design", 1976, Eqs. 5-74 to 5-90, for 20 t, a thrust
     of 30% of the weight, and a lift-to-drag ratio of 12 in the climb. The last of these, with
     braking at 0.37 g, is his 0.863 / (1 + 2.3 * dgamma) * (...) for the balanced field length.
     """
-    weight, h = 20e3 * g, 35 * u.foot
+    inputs = {
+        **defaults,
+        "inertia_time": 4.5,
+        "V_obstacle_over_V_stall": 1.3,
+        "V_approach_over_V_stall": 1.3,
+        **options,
+    }
+    weight, h = 20e3 * g, inputs["obstacle_height"]
+    rho, braking = (
+        inputs["atmosphere"].density(),
+        inputs["maximum_braking_deceleration_g"],
+    )
     results = field_length_analysis_torenbeek(
         design_mass_TOGW=20e3,
         thrust_at_liftoff=0.3 * weight,
@@ -28,34 +76,40 @@ def test_field_length_analysis_torenbeek_by_hand(n_engines):
         CL_max=2,
         s_ref=60,
         n_engines=n_engines,
+        **options,
     )
     V_stall = (2 * weight / (rho * 60 * 2)) ** 0.5
-    # At this climb angle, 1.3 V_stall at the obstacle would allow liftoff below 1.2 V_stall.
-    V_liftoff = 1.2 * V_stall
+    V_obstacle = inputs["V_obstacle_over_V_stall"] * V_stall
+    V_approach = inputs["V_approach_over_V_stall"] * V_stall
+    # At this climb angle, the speed at the obstacle would allow a liftoff below the minimum speed.
+    V_liftoff = inputs["minimum_V_liftoff_over_V_stall"] * V_stall
     gamma = 0.3 - 1 / 12
-    acceleration = 0.3 - (0.02 + 0.72 * 0.03 / 2)  # In g, Eqs. 5-74 and 5-76
+    # In g, Eqs. 5-74 and 5-76
+    drag = inputs["friction_coefficient"] + 0.72 * inputs["CD_zero_lift"] / 2
+    acceleration = 0.3 - drag
     ground_roll = V_liftoff**2 / (2 * g * acceleration)
     airborne = V_liftoff**2 / (g * 2**0.5) + h / gamma
-    landing_airborne = (((1.3 * V_stall) ** 2 - V_liftoff**2) / (2 * g) + h) / (
-        2 * np.tand(3)
+    landing_airborne = ((V_approach**2 - V_liftoff**2) / (2 * g) + h) / (
+        2 * np.tand(inputs["approach_angle_deg"])
     )
-    braking = V_liftoff**2 / (2 * g * 0.37)
+    inertia_distance = inputs["inertia_time"] * V_liftoff
+    braking_distance = V_liftoff**2 / (2 * g * braking)
     gamma_engine_out = 0.3 * (n_engines - 1) / n_engines - 1 / 12
 
     if n_engines == 1:  # It fails at liftoff, and the airplane stops.
-        balanced = ground_roll + braking
+        balanced = ground_roll + braking_distance
     else:
         gamma_min = {2: 0.024, 3: 0.027, 4: 0.030}[n_engines]  # As in FAR 25.121(b)
         gamma_bar = 0.06 + gamma_engine_out - gamma_min
-        balanced = (V_liftoff**2 / (2 * g) + h) / (1 + gamma_bar / 0.37) * (
-            1 / acceleration + 1 / 0.37
-        ) + 4.5 * V_liftoff
+        balanced = (V_liftoff**2 / (2 * g) + h) / (1 + gamma_bar / braking) * (
+            1 / acceleration + 1 / braking
+        ) + inertia_distance
 
     expected = {
         "V_stall": V_stall,
-        "V_obstacle": 1.3 * V_stall,
+        "V_obstacle": V_obstacle,
         "V_liftoff": V_liftoff,
-        "V_approach": 1.3 * V_stall,
+        "V_approach": V_approach,
         "V_touchdown": V_liftoff,
         "flight_path_angle_climb": gamma,
         "flight_path_angle_climb_one_engine_out": gamma_engine_out,
@@ -64,8 +118,10 @@ def test_field_length_analysis_torenbeek_by_hand(n_engines):
         "takeoff_total_distance": ground_roll + airborne,
         "balanced_field_length": balanced,
         "landing_airborne_distance": landing_airborne,
-        "landing_ground_roll_distance": 4.5 * V_liftoff + braking,
-        "landing_total_distance": landing_airborne + 4.5 * V_liftoff + braking,
+        "landing_ground_roll_distance": inertia_distance + braking_distance,
+        "landing_total_distance": landing_airborne
+        + inertia_distance
+        + braking_distance,
     }
     assert results == pytest.approx(expected, rel=1e-3)
 
@@ -132,10 +188,20 @@ def test_field_length_analysis_torenbeek_in_optimization():
     ] == pytest.approx(1000, rel=1e-4)
 
 
-@pytest.mark.parametrize("n_engines", [1, 2, 4])
-def test_field_length_analysis_by_hand(n_engines):
+@pytest.mark.parametrize(
+    "n_engines, options",
+    [
+        (2, {}),
+        *[(n, {**mountain_airfield, "inertia_time": 3}) for n in [1, 2, 4]],
+    ],
+)
+def test_field_length_analysis_by_hand(n_engines, options):
     """Distances at constant accelerations, V^2 / (2 a), for the airplane of the test above."""
-    weight, h, V_failure = 20e3 * g, 35 * u.foot, 50
+    inputs = {**defaults, "inertia_time": 2, **options}
+    weight, h, V_failure = 20e3 * g, inputs["obstacle_height"], 50
+    inertia_time = inputs["inertia_time"]
+    rho = inputs["atmosphere"].density()
+    braking = g * inputs["maximum_braking_deceleration_g"]
     results = field_length_analysis(
         design_mass_TOGW=20e3,
         thrust_at_liftoff=0.3 * weight,
@@ -144,19 +210,21 @@ def test_field_length_analysis_by_hand(n_engines):
         s_ref=60,
         n_engines=n_engines,
         V_engine_failure_balanced_field_length=V_failure,
+        **options,
     )
     V_stall = (2 * weight / (rho * 60 * 2)) ** 0.5
-    V_liftoff = 1.2 * V_stall
-    drag = 0.02 + 0.72 * 0.03 / 2  # Of the wheels and the air, over weight
+    V_liftoff = inputs["minimum_V_liftoff_over_V_stall"] * V_stall
+    # Of the wheels and the air, over weight
+    drag = inputs["friction_coefficient"] + 0.72 * inputs["CD_zero_lift"] / 2
     acceleration = g * (0.3 - drag)
     ground_roll = V_liftoff**2 / (2 * acceleration)
     airborne = h / (0.3 - 1 / 12)
-    landing_airborne = h / np.tand(3)
-    landing_ground_roll = 2 * V_liftoff + V_liftoff**2 / (2 * 0.37 * g)
+    landing_airborne = h / np.tand(inputs["approach_angle_deg"])
+    landing_ground_roll = inertia_time * V_liftoff + V_liftoff**2 / (2 * braking)
 
     thrust_engine_out = 0.3 * (n_engines - 1) / n_engines
     if n_engines == 1:  # It fails at liftoff, and the airplane stops.
-        accept = reject = ground_roll + V_liftoff**2 / (2 * 0.37 * g)
+        accept = reject = ground_roll + V_liftoff**2 / (2 * braking)
     else:
         until_failure = V_failure**2 / (2 * acceleration)
         accept = (
@@ -164,7 +232,7 @@ def test_field_length_analysis_by_hand(n_engines):
             + (V_liftoff**2 - V_failure**2) / (2 * g * (thrust_engine_out - drag))
             + h / (thrust_engine_out - 1 / 12)
         )
-        reject = until_failure + 2 * V_failure + V_failure**2 / (2 * 0.37 * g)
+        reject = until_failure + inertia_time * V_failure + V_failure**2 / (2 * braking)
 
     expected = {
         "V_stall": V_stall,

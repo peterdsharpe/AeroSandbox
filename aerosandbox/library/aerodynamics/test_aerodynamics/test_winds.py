@@ -50,6 +50,12 @@ def test_wind_speed_world_95_has_the_known_winds():
     assert wind_speed(30e3, 60, january) > 5 * wind_speed(30e3, 60, july)
     assert wind_speed(30e3, -60, july) > 5 * wind_speed(30e3, -60, january)
 
+    points = np.array([[12e3, 30, 15], [20e3, -45, 200], [30e3, 60, 300]])
+    wind_speeds = wind_speed(*points.T)
+    assert np.shape(wind_speeds) == (3,)
+    for speed, point in zip(wind_speeds, points):
+        assert speed == pytest.approx(wind_speed(*point))
+
 
 def test_wind_speed_world_95_day_of_year_wraps_smoothly():
     """The seasonal model is periodic; Dec 31 and Jan 0 should roughly agree."""

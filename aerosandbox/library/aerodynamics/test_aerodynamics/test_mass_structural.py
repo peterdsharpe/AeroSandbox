@@ -98,14 +98,14 @@ def test_mass_hpa_stabilizer_and_tail_boom():
 
     span, chord, n_ribs = 5.0, 0.5, 20
     spar = span * 4.15e-2 + span**2 * 3.91e-3
-    ribs = n_ribs * (chord**2 * 0.128 * 1.16e-1 + chord * 4.01e-3)
+    ribs = n_ribs * (chord**2 * 0.10 * 1.16e-1 + chord * 4.01e-3)
     leading_edge = 0.174 * 2.5**2 * (span / n_ribs / chord) ** (4 / 3) / span
     covering = 2.5 * 1.93e-2
     fittings = (537.8 / (537.8 - 23.7 - 15.1) * 623.3 / (623.3 - 63.2 - 8.1)) ** 0.5
     assert fittings == pytest.approx(1.10, abs=0.01)
     for dynamic_pressure, factor in [(31.4, 1), (62.8, 1.5)]:
         assert mass_hpa_stabilizer(
-            span, chord, dynamic_pressure, n_ribs=n_ribs
+            span, chord, dynamic_pressure, n_ribs=n_ribs, t_over_c=0.10
         ) == pytest.approx(fittings * (factor * spar + ribs + leading_edge + covering))
 
 
@@ -115,16 +115,18 @@ def test_mass_wing_spar():
     factor. More booms make the spar lighter. The powers of the span and of the load are those of
     version 4.3.
     """
-    for n_booms, mass in [(1, 20.71), (2, 12.32), (3, 10.09)]:
+    for n_booms, mass, span_power, load_power in [
+        (1, 20.71, 1.6156, 0.3779),
+        (2, 12.32, 1.5670, 0.4342),
+        (3, 10.09, 1.5614, 0.4377),
+    ]:
         assert mass_wing_spar(
             40, 200, ultimate_load_factor=1.5, n_booms=n_booms
         ) == pytest.approx(mass, abs=0.01)
-    assert mass_wing_spar(80, 200) / mass_wing_spar(40, 200) == pytest.approx(
-        2**1.6156, rel=1e-4
-    )
-    assert mass_wing_spar(40, 400) / mass_wing_spar(40, 200) == pytest.approx(
-        2**0.3779, rel=1e-4
-    )
+        for span, load, factor in [(80, 200, 2**span_power), (40, 400, 2**load_power)]:
+            assert mass_wing_spar(span, load, n_booms=n_booms) / mass_wing_spar(
+                40, 200, n_booms=n_booms
+            ) == pytest.approx(factor, rel=1e-4)
 
 
 def test_mass_surfaces():

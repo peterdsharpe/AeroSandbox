@@ -100,18 +100,18 @@ def test_length_day_near_the_poles():
     "zenith_angle, lowest, highest",
     [
         (0, 840, 1130),
-        (23, 800, 1110),
-        (45, 710, 1060),
+        (30, 780, 1100),
         (60, 560, 970),
-        (75, 330, 800),
+        (80, 200, 660),
         (85, 85, 480),
     ],
 )
 def test_solar_flux_against_measured_range(zenith_angle, lowest, highest):
     """
     The light on a panel that faces the sun, at sea level on a clear day, from polluted to clean air:
-    "Planning and Installing Photovoltaic Systems", Earthscan, 2008, Table 1.1. (The flux from space
-    is 0.6% higher here than its mean over the year.)
+    "Planning and Installing Photovoltaic Systems", Earthscan, 2008, Table 1.1, by way of Wikipedia,
+    "Air mass (solar energy)". That page has more rows, but it interpolated those with the formula of
+    `solar_flux`. (The flux from space is 0.6% higher here than its mean over the year.)
     """
     day_of_year = 365.25 / 4 - 10  # Where the declination is 0
     polluted, typical, clean = [

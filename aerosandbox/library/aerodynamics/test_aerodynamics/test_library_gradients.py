@@ -424,9 +424,11 @@ def test_gradient(name):
             )
             for sign in (-1, 1)
         ]
-        error = onp.abs(jacobian.full()[:, i] - (high - low) / (2 * step))
-        tolerance = 1e-4 * onp.abs(high - low) / (2 * step) + 1e-7 * onp.abs(values)
-        assert onp.all(error <= tolerance + 1e-9), (i, error, tolerance)
+        # Compare the changes over the step, since the size of a slope depends on the unit of the input.
+        change = (high - low) / 2
+        error = onp.abs(jacobian.full()[:, i] * step - change)
+        tolerance = 1e-4 * onp.abs(change) + 1e-12 * onp.abs(values)
+        assert onp.all(error <= tolerance + 1e-15), (i, error, tolerance)
 
 
 def test_optimizer_does_not_get_slow_motors_for_free():

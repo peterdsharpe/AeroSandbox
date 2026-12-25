@@ -46,9 +46,9 @@ def test_mass_motor_electric_bad_method_raises():
 
 def test_electric_propeller_propulsion_analysis_by_hand():
     """
-    From thrust to battery: momentum theory with 90% of its efficiency, a propeller tip at half the
-    speed of sound, the motor (as in `test_motor_electric_performance`), an ESC with 98%, wires with
-    I^2 R, and a battery with 98.5%.
+    From thrust to battery: momentum theory with 90% of its efficiency, a propeller tip at 60% of
+    the speed of sound, the motor (as in `test_motor_electric_performance`), an ESC with 95%, wires
+    with I^2 R, and a battery with 97%.
     """
     thrust, V, diameter, battery_voltage = 1000, 50, 2.0, 400
     atmosphere = asb.Atmosphere(altitude=2000)
@@ -63,32 +63,35 @@ def test_electric_propeller_propulsion_analysis_by_hand():
         wire_resistance=0.4,
         battery_voltage=battery_voltage,
         gearbox_ratio=3,
-        gearbox_efficiency=0.97,
+        gearbox_efficiency=0.96,
+        propeller_tip_mach=0.6,
+        esc_efficiency=0.95,
+        battery_discharge_efficiency=0.97,
     )
     ### Propellers
     area = 2 * np.pi / 4 * diameter**2
     V_wake = (V**2 + 2 * thrust / (atmosphere.density() * area)) ** 0.5
     shaft_power = thrust * (V + V_wake) / 2 / 0.90
-    rpm = 0.5 * atmosphere.speed_of_sound() / (np.pi * diameter) * 60
+    rpm = 0.6 * atmosphere.speed_of_sound() / (np.pi * diameter) * 60
 
     ### Motors, of which each drives a propeller
     omega = 3 * rpm * np.pi / 30
     kv = 100 * np.pi / 30
-    torque = shaft_power / 2 / 0.97 / omega
+    torque = shaft_power / 2 / 0.96 / omega
     current = torque * kv + 1
     motor_power = 2 * current * (omega / kv + current * 0.05)
 
     ### Wires and battery
-    esc_power = motor_power / 0.98
+    esc_power = motor_power / 0.95
     wire_loss = (esc_power / battery_voltage) ** 2 * 0.4
-    battery_power = (esc_power + wire_loss) / 0.985
+    battery_power = (esc_power + wire_loss) / 0.97
     expected = {
         "air_power": thrust * V,
         "propeller_wake_velocity": V_wake,
         "propeller_wake_dynamic_pressure": atmosphere.density() * V_wake**2 / 2,
         "shaft_power": shaft_power,
         "propeller_rpm": rpm,
-        "propeller_advance_ratio": V / (0.5 * atmosphere.speed_of_sound()),
+        "propeller_advance_ratio": V / (0.6 * atmosphere.speed_of_sound()),
         "motor_rpm": 3 * rpm,
         "motor_torque_per_motor": torque,
         "motor_electrical_power": motor_power,

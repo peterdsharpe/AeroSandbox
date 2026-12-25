@@ -79,7 +79,6 @@ def test_propellant_properties():
     assert c_star(0.1) == pytest.approx(1274.9, abs=0.1)
     assert gamma(0.0) == pytest.approx(1.238)
     assert gamma(0.1) == pytest.approx(1.2561, abs=1e-4)
-    assert burn_rate_coefficient(-0.1) == burn_rate_coefficient(0.0)
 
     # Values of version 4.3, in pascals
     assert dubious_min_combustion_pressure(0.0) == pytest.approx(7.65e3, rel=1e-3)

@@ -125,26 +125,40 @@ def test_modified_DAPCA_IV_unit_cost_of_boeing_737_800():
 
 def test_electric_aircraft_direct_operating_cost():
     """
-    By hand, for a mission of one hour (9 seats, 200 mi): 0.4 h of climb and descent at 75% of the
-    cruise airspeed of 222.2 mph, and 0.6 h of cruise. The result is per passenger-mile.
+    By hand, for 9 seats and 320 mi at 200 mph: 0.4 h of climb and descent at 75% of the cruise
+    airspeed, and 1.3 h of cruise. The result is per passenger-mile.
     """
-    price, battery_kWh, passenger_miles = 3e6, 800, 0.8 * 9 * 200
+    price, hours, battery_kWh = 5e6, 1.7, 800
+    flights_per_year = 900 / hours
     costs = electric_aircraft_direct_operating_cost_analysis(
         production_cost_per_airframe=price,
-        nominal_cruise_airspeed=200 / 0.9 * u.mile / u.hour,
-        nominal_mission_range=200 * u.mile,
+        nominal_cruise_airspeed=200 * u.mile / u.hour,
+        nominal_mission_range=320 * u.mile,
         battery_capacity=battery_kWh * 1e3 * u.watt_hour,
         num_passengers_nominal=9,
+        num_crew=2,
+        flight_hours_per_year=900,
+        battery_fraction_used_on_nominal_mission=0.7,
+        typical_passenger_utilization=0.75,
+        airframe_lifetime_years=15,
+        airframe_eol_resale_value_fraction=0.3,
+        battery_cost_per_kWh_capacity=400,
+        battery_cycle_life=2000,
+        real_interest_rate=0.05,
+        electricity_cost_per_kWh=0.20,
+        annual_expenses_per_crew=120e3,
     )
     expected_per_flight = {
-        "airframe_depreciation": 0.6 * price / (1200 * 20),
-        "airframe_financing": (np.exp(0.04 * 20) - 1) * price / (1200 * 20),
-        "insurance": 0.025 * price / 1200,  # For 11 people on board and 1200 h per year
-        "airframe_maintenance": 65 + 65,
-        "propulsion_maintenance": 58 + 50,
-        "battery_replacement": battery_kWh * 500 / 1500,
-        "energy": 0.8 * battery_kWh * 0.145,
-        "crew": 150e3 / 1200,
+        "airframe_depreciation": 0.7 * price / (flights_per_year * 15),
+        "airframe_financing": (np.exp(0.05 * 15) - 1) * price / (flights_per_year * 15),
+        # 2.5% per year, for 11 people on board (here 12) and 1200 hours
+        "insurance": 0.025 * price * (12 / 11 * 900 / 1200) ** 0.5 / flights_per_year,
+        # Per hour and per flight, for an airplane of 3 million dollars
+        "airframe_maintenance": price / 3e6 * (65 * hours + 65),
+        "propulsion_maintenance": price / 3e6 * (58 * hours + 50),
+        "battery_replacement": battery_kWh * 400 / 2000,
+        "energy": 0.7 * battery_kWh * 0.20,
+        "crew": 2 * 120e3 / flights_per_year,
         "airport_landing_fees": 1.20 * 1.2 * (price / 266) / 1000,
         "airport_terminal_fees": 50,
         "airport_parking_fees": 35,
@@ -152,6 +166,7 @@ def test_electric_aircraft_direct_operating_cost():
     }
     expected_per_flight["indirect"] = 0.2 * sum(expected_per_flight.values())
     expected_per_flight["total"] = sum(expected_per_flight.values())
+    passenger_miles = 0.75 * 9 * 320
     assert {k: v * passenger_miles for k, v in costs.items()} == pytest.approx(
         expected_per_flight, rel=1e-3
     )
