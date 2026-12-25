@@ -714,6 +714,16 @@ def test_parse_unformatted_data_output_at_end_of_string():
     assert parsed_with_newline["CLtot"] == 1.01454
 
 
+def test_parse_a_key_that_appears_twice():
+    """This is an error, unless the user says which one counts."""
+    text = "CLtot = 1.0\nCDtot = 0.5\nCLtot = 2.0"
+    parse = asb.AVL.parse_unformatted_data_output
+    with pytest.raises(ValueError, match="CLtot"):
+        parse(text)
+    assert parse(text, overwrite=False) == {"CLtot": 1, "CDtot": 0.5}
+    assert parse(text, overwrite=True) == {"CLtot": 2, "CDtot": 0.5}
+
+
 def test_axes_of_results():
     """
     The coefficients and derivatives must be in the axes that the other analyses use: wind axes for
