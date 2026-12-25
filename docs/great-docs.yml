@@ -33,6 +33,7 @@ quarto:
       fig-width: 8
       fig-height: 4.5
       fig-dpi: 150
+      html-math-method: {method: katex, url: "https://cdn.jsdelivr.net/npm/katex@0.19.2/dist/"}  # Else @latest
   website:
     page-footer:
       left: "AeroSandbox by [Peter Sharpe](https://peterdsharpe.github.io), MIT license"

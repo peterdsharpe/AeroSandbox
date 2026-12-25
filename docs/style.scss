@@ -93,7 +93,7 @@ details pre code { white-space: pre-wrap !important; }
 .cut { mask-image: linear-gradient(to left, transparent, black 2.5rem); }  /* See scripts.html */
 
 /* Scripts of the examples: the inputs at their top show, and the rest scrolls */
-.script pre {
+.script div.sourceCode pre {
   max-height: 34rem;
   overflow-y: auto !important;
 }
