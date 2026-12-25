@@ -6,7 +6,7 @@ by [Peter Sharpe](https://peterdsharpe.github.io) (<pds [at] mit [dot] edu>)
 [![Monthly Downloads](https://pepy.tech/badge/aerosandbox/month)](https://pepy.tech/project/aerosandbox)
 [![Build Status](https://github.com/peterdsharpe/AeroSandbox/workflows/Tests/badge.svg)](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/run-pytest.yml)
 [![PyPI](https://img.shields.io/pypi/v/aerosandbox.svg)](https://pypi.python.org/pypi/aerosandbox)
-[![Documentation Status](https://readthedocs.org/projects/aerosandbox/badge/?version=master)](https://aerosandbox.readthedocs.io/en/master/?badge=master)
+[![Documentation Status](https://readthedocs.org/projects/aerosandbox/badge/)](https://aerosandbox.readthedocs.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-g.svg)](https://opensource.org/licenses/MIT)
 
 **AeroSandbox is a Python package that helps you design and optimize aircraft and other engineered systems.**
@@ -224,7 +224,7 @@ For a more detailed and theory-heavy introduction to AeroSandbox, please see the
 
 For a developer-oriented description of AeroSandbox internal modules, [please see the developer README](aerosandbox/README.md).
 
-For fully-detailed API documentation, see [the documentation website](https://aerosandbox.readthedocs.io/en/master/).
+For fully-detailed API documentation, see [the documentation website](https://aerosandbox.readthedocs.io/).
 
 You can print documentation and examples for any AeroSandbox object by using the built-in `help()` function (e.g., `help(asb.Airplane)`). AeroSandbox code is also documented *extensively* in the source and contains hundreds of unit test examples, so examining the source code can also be useful.
 
