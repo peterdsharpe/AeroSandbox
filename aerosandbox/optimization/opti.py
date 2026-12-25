@@ -1070,6 +1070,9 @@ class Opti(cas.Opti):
         options : dict | None
             [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
             for a list of available options.
+
+            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
+            the shape of an airfoil.
         behavior_on_failure : Literal["raise", "return_last"]
             [Optional] What should we do if the optimization fails? Options are:
 

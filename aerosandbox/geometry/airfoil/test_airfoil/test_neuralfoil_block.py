@@ -53,6 +53,20 @@ def transition(opti, x):
     )
 
 
+def beyond_the_limits(opti, x):
+    """NeuralFoil takes a negative thickness or `n_crit` as 0, and a transition before 0 or after 1 as 0 or 1."""
+    airfoil = asb.KulfanAirfoil("naca2412")
+    airfoil.TE_thickness = x[0]
+    return airfoil.get_aero_from_neuralfoil(
+        alpha=x[1],
+        Re=1e6,
+        n_crit=x[2],
+        xtr_upper=x[3],
+        xtr_lower=x[4],
+        model_size="xsmall",
+    )
+
+
 def shape_and_flap(opti, x):
     airfoil = asb.KulfanAirfoil(
         lower_weights=x[:8],
@@ -114,6 +128,7 @@ CASES = {
     one_point_with_all_outputs: np.array([5.0, 0.3, 0.4]),
     known_low_mach_without_360_deg_effects: np.array([-4.0, 3.0, 12.0]),
     transition: np.array([7.0, 0.3, 0.6]),
+    beyond_the_limits: np.array([-0.002, 3.0, -1.0, -0.1, 1.2]),
     shape_and_flap: np.concatenate(
         [
             naca2412.lower_weights + rng.normal(0, 0.02, 8),

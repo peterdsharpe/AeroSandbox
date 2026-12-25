@@ -42,7 +42,7 @@ dependencies = [
     # No upper limit, so that neither project has to wait for the other one's
     # release. Instead, each tests the other one's latest release, and
     # NeuralFoil deprecates names before it removes them.
-    "neuralfoil>=0.4.0",
+    "neuralfoil>=0.4.2",
     "numpy>=2.0.0",
     "pandas>=2.2.2",
     "scipy>=1.15.0",
