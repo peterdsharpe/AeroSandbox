@@ -1,5 +1,7 @@
 from itertools import accumulate
 
+import casadi as cas
+
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     WingWake,
@@ -7,6 +9,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
     probably_has_two_halves,
     tall,
     wide,
+    with_variables_at_one,
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
@@ -271,14 +274,13 @@ class WingStrips:
         wing_MAC = wing.mean_aerodynamic_chord()
         wing_sweep = wing.mean_sweep_angle()
         has_two_halves = wing._has_two_halves()
-        if wing.symmetric or has_two_halves is True:
-            wing_taper = wing.taper_ratio()
-        else:
-            # A wing on one side has no middle, and it can be drawn from either end. So, the wider end is the root here.
-            first, last = wing.xsecs[0].chord, wing.xsecs[-1].chord
-            wing_taper = np.minimum(first, last) / np.maximum(first, last)
-            if has_two_halves is not False:  # It depends on optimization variables
-                wing_taper = np.where(has_two_halves, wing.taper_ratio(), wing_taper)
+        # The model for the span efficiency is for roots that are wider than the tips. With the wider end at the tip, a wing
+        # has nearly the same efficiency, but the model gives several times the induced drag. So, this takes the narrower
+        # end divided by the wider one, whichever is the root.
+        halves = wing._get_roots_and_tips([xsec.chord for xsec in wing.xsecs])
+        wing_taper = sum(
+            np.minimum(root, tip) / np.maximum(root, tip) for root, tip in halves
+        ) / len(halves)
         # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither has
         # an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign. (For the lift
         # slope, only the size of the sweep counts.)
@@ -521,24 +523,29 @@ def _start_at_root(wing: Wing) -> Wing:
     """
     If a symmetric wing is drawn from its tip to its root, return the same wing, drawn from its root to its tip.
 
-    The root is the end that is closer to the plane of symmetry. For twin fins, whose ends are equally close, it is the
-    wider end. If this depends on optimization variables, the root is the first cross-section, unless only the last one
-    is known to lie in that plane.
+    It is, if the first cross-section is the outermost one, and the last one is far enough inboard: farther than it is
+    above or below the first one. So wings that fold back, and fins that are canted inward, stay as they are drawn. For
+    vertical twin fins, the root is the wider end. With optimization variables, this takes all of them as 1, as in
+    `probably_has_two_halves()`, but only turns a wing if its last cross-section is known to lie in the plane of symmetry,
+    and if no other cross-section is as far outboard as the first one.
     """
     if not wing.symmetric:
         return wing
-    first, last = wing.xsecs[0], wing.xsecs[-1]
-    y_first, y_last = first.xyz_le[1], last.xyz_le[1]
-    if np.is_casadi_type([y_first, y_last]):
-        y_first, y_last = _simplify([y_first, y_last])
-        starts_at_tip = _is_zero(y_last) and not _is_zero(y_first)
-    elif np.abs(y_first) != np.abs(y_last):
-        starts_at_tip = np.abs(y_last) < np.abs(y_first)
-    else:
-        starts_at_tip = not np.is_casadi_type([first.chord, last.chord]) and (
-            first.chord < last.chord
-        )
-    return _get_mirror_image(wing) if starts_at_tip else wing
+    y, z = [[xsec.xyz_le[i] for xsec in wing.xsecs] for i in (1, 2)]
+    chords = [xsec.chord for xsec in wing.xsecs]
+    margin = -1e-8  # Allows for rounding errors
+    if np.is_casadi_type(y):
+        y = _simplify(y)
+        if cas.symvar(cas.vertcat(*y)):
+            if not y[-1].is_zero():
+                return wing
+            margin = 1e-8
+    y, z, chords = [with_variables_at_one(values) for values in (y, z, chords)]
+    y = np.abs(y)
+    is_outermost = y[0] - np.max(y[1:]) >= margin
+    if is_outermost and (y[0] - y[-1] > np.abs(z[0] - z[-1]) or chords[0] < chords[-1]):
+        return _get_mirror_image(wing)
+    return wing
 
 
 def _split_middle_section(wing: Wing) -> Wing:

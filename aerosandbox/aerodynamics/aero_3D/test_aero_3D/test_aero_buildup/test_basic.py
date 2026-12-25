@@ -159,6 +159,58 @@ def test_wing_drawn_from_its_other_end(points, chords, symmetric):
 
 
 @pytest.mark.parametrize(
+    "points, chords",
+    [
+        ([[0, 1, 0], [0.3, 0.8, 1]], [0.6, 0.3]),
+        ([[0, 1, 0], [0.3, 1, 1]], [0.6, 0.3]),
+        ([[0, 0, 0], [0.2, 4, 0], [1.2, 4, 0.8], [2, 0, 0.8]], [0.8, 0.5, 0.5, 0.8]),
+        (
+            [[0, 0.3, 0], [0.2, 4, 0], [1.2, 4, 0.8], [2, 0.3, 0.8]],
+            [0.8, 0.5, 0.5, 0.8],
+        ),
+    ],
+    ids=["fins canted inward", "vertical fins", "box wing", "box wing with a gap"],
+)
+def test_no_jump_where_the_other_end_gets_closer_or_wider(points, chords):
+    """
+    A symmetric wing can end closer to the plane of symmetry than it starts, or with a wider chord. Its results must not
+    jump there, and must be the same with optimization variables.
+    """
+
+    def run(y_scale, change):
+        ys = [point[1] * y_scale for point in points]
+        ys[-1] = ys[-1] * (1 + change)
+        airplane = asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=True,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=[x, y, z],
+                            chord=chord,
+                            airfoil=asb.Airfoil("naca2412"),
+                        )
+                        for (x, _, z), y, chord in zip(
+                            points, ys, [*chords[:-1], chords[-1] * (1 + change)]
+                        )
+                    ],
+                )
+            ],
+            xyz_ref=[0, 0, 0],
+        )
+        op_point = asb.OperatingPoint(velocity=40, alpha=5, beta=3)
+        aero = asb.AeroBuildup(airplane, op_point).run()
+        return [aero[key] for key in ("D_induced", "L", "Y", "m_b")]
+
+    below, above = run(1, change=-1e-6), run(1, change=1e-6)
+    assert below == pytest.approx(above, rel=1e-4, abs=1e-3)
+
+    x = cas.MX.sym("x")
+    values = cas.Function("run", [x], [cas.vertcat(*run(x, change=0))])(1)
+    assert values.full()[:, 0] == pytest.approx(np.array(above), rel=1e-4, abs=1e-3)
+
+
+@pytest.mark.parametrize(
     "Analysis",
     [
         asb.AeroBuildup,
@@ -520,19 +572,24 @@ def make_wing_airplane(
 
 @pytest.mark.parametrize(
     "aspect_ratio, taper, sweep, avl",
-    [(6, 1, 0, 0.05306), (10, 0.6, 20, 0.03237), (16, 0.3, 35, 0.01998)],
+    [
+        (6, 1, 0, 0.05306),
+        (10, 0.6, 20, 0.03237),
+        (16, 0.3, 35, 0.01998),
+        (8, 2, 0, 0.0435),
+    ],
 )
 def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
     """
     Compares CDi / CL^2 with the Trefftz-plane result of AVL 3.40, at alpha = 5 deg. (40 spanwise by 8 chordwise
-    panels, uniformly spaced.) It is 4% to 5% higher here.
+    panels, uniformly spaced.) It is 4% to 5% higher here, and 7% lower if the tip is wider than the root.
     """
     airplane = make_wing_airplane(aspect_ratio, taper, sweep)
     op_point = asb.OperatingPoint(velocity=30, alpha=5)
     aero = asb.AeroBuildup(airplane, op_point).run()
 
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
-    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
+    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.08)
 
 
 @pytest.mark.parametrize(
