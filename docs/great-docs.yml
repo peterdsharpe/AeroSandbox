@@ -16,7 +16,7 @@ social_cards:
   # The full address: Great Docs writes a wrong one for a file here
   image: https://peterdsharpe.github.io/AeroSandbox/assets/social-card.jpg
   twitter_card: summary_large_image
-wide_layout: {default: wide, content_scale: 1.15, sidebar_scale: 1.1, min_viewport: 1280}
+wide_layout: {default: wide, content_scale: 1.15, sidebar_scale: 1.1, min_viewport: 1200}  # See style.scss
 hero: false  # The front page has its own
 show_homepage_metadata: false
 show_release_badge: false

@@ -85,6 +85,12 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
 
 figcaption, details > summary { color: var(--muted) !important; }
 
+/* The wide layout of Great Docs (`wide_layout` in great-docs.yml) needs 1368 px. Laptops get as much of it as fits. */
+html.gd-wide-capable[data-gd-width="wide"] {
+  @media (max-width: 1367.98px) { --gd-wide-t: 0.8 !important; }
+  @media (max-width: 1279.98px) { --gd-wide-t: 0.65 !important; }
+}
+
 /* Code: lines of 88 characters fit into the boxes, on a laptop, too. Longer ones are only in folded code. */
 div.sourceCode pre code { font-size: 0.96em !important; }
 
