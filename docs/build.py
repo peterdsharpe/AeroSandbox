@@ -60,7 +60,9 @@ def set_up_environment():
 
 def forget_results_of_other_versions():
     """Quarto keeps the results of each page in docs/_freeze until the text of the page changes."""
-    key = VERSIONS + hashlib.sha256((DOCS / "_common.py").read_bytes()).hexdigest()
+    scripts = sorted((REPOSITORY / "aerosandbox/.agents/skills/aerosandbox/examples").glob("*.py"))  # Pages run them
+    code = b"".join(file.read_bytes() for file in [DOCS / "_common.py", *scripts])
+    key = VERSIONS + hashlib.sha256(code).hexdigest()
     record = DOCS / "_freeze/versions.txt"
     if record.parent.exists() and not (record.exists() and record.read_text() == key):
         shutil.rmtree(record.parent)
