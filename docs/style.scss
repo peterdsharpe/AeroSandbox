@@ -60,7 +60,7 @@ figcaption, details > summary { color: var(--muted) !important; }
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
 body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
 
-main img {
+main :is(img, video) {
   max-width: 100%;
   height: auto;
 }
@@ -243,12 +243,11 @@ svg.wing {
 
   .navbar .quarto-navbar-tools { flex: 0 0 auto; }
 
-  #quarto-content { overflow-x: clip; }
+  main { overflow-wrap: break-word; }
 
-  :is(p, li, dt) > code, .doc-api-page td:first-child {
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
+  main :not(pre) > :is(code, a, .doc-object-name) { white-space: normal; }
+
+  .doc-api-page td:first-child { overflow-wrap: anywhere; }
 
   .katex-display { overflow: auto hidden; }
 }

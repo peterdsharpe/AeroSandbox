@@ -58,10 +58,10 @@ jobs:
           uv venv --python ${{ matrix.python-version }}
           uv pip install --resolution ${{ matrix.resolution }} -r pyproject.toml --extra test
           uv pip install --no-deps dist/*.whl
-      - name: Test the installed package
+      - name: Test the installed package, and that the API reference has all its public names
         run: |
           mkdir empty && cd empty
-          ../.venv/bin/pytest -n auto --pyargs aerosandbox
+          ../.venv/bin/pytest -n auto --pyargs aerosandbox ../docs/test_reference.py
 
   publish:
 

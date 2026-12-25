@@ -62,7 +62,9 @@ jobs:
             docs/_cache
           key: docs-none  # No such key, so it takes the newest one that starts with:
           restore-keys: docs-
-      - run: python docs/build.py --jobs 4
+      - name: Build the site
+        run: |  # Some pages download data. If a server fails for a moment, the second try succeeds.
+          python docs/build.py --jobs 4 || python docs/build.py --jobs 4
       - name: Keep the results, even if a check fails
         if: env.publish == 'false'
         uses: actions/cache/save@v4

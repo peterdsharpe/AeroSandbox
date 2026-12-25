@@ -70,6 +70,7 @@ test = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist", extra = ["psutil"] },
+    { name = "pyyaml" },
     { name = "shapely" },
 ]
 
@@ -106,6 +107,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=7.0.0" },
     { name = "pytest-xdist", extras = ["psutil"], marker = "extra == 'test'", specifier = ">=3.8.0" },
     { name = "pyvista", marker = "extra == 'full'", specifier = ">=0.44.0" },
+    { name = "pyyaml", marker = "extra == 'test'", specifier = ">=6.0.2" },
     { name = "scipy", specifier = ">=1.15.0" },
     { name = "seaborn", specifier = ">=0.12.2" },
     { name = "shapely", marker = "extra == 'full'", specifier = ">=2.0.4" },

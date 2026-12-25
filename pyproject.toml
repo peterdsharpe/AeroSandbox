@@ -66,6 +66,7 @@ test = [
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
     "pytest-xdist[psutil]>=3.8.0",
+    "pyyaml>=6.0.2",
     "shapely>=2.1.2",
 ]
 docs = [

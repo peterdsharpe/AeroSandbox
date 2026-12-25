@@ -22,7 +22,7 @@ jobs:
       matrix:
         python-version: [ '3.11' , '3.14' ]
         tests:
-          - { name: package and examples, options: --no-dev, arguments: aerosandbox examples }
+          - { name: package and examples, options: --no-dev, arguments: aerosandbox examples docs/test_reference.py }
           - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
         include:
           - python-version: '3.14'
