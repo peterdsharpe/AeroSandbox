@@ -314,9 +314,10 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
     Add the leading edge to the points of an airfoil, so that `Airfoil.normalize()` finds it, before a fit.
 
     It is the point of the surface that is farthest from the trailing edge, and mostly lies between two of the given points.
-    With one of these as the leading edge, the angle of attack and the shape of the nose are wrong. NeuralFoil fits
-    airfoils in the same way (see `neuralfoil._geometry`).
+    With one of these as the leading edge, the angle of attack and the shape of the nose are wrong.
     """
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _kulfan_mode_shapes
+
     # Follow the surface through the farthest point and its neighbors along parabolas, by arc length. The columns are x, y
     # and the squared distance from the trailing edge.
     points = np.stack([airfoil.x(), airfoil.y()], axis=1)
@@ -331,10 +332,37 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
     distance = (before[2] * b + after[2] * a) / (2 * (bend[2] + 1e-30))
     # A nose that turns by over 120 degrees in one point is a corner, and that point is its tip.
     distance *= np.clip(2 + 2 * np.dot(before[:2], after[:2]), 0, 1) ** 2
-    LE = points[i] + distance * (before * b + after * a - distance * bend) / (a + b)
+
+    def get_leading_edge(distance):
+        change = distance * (before * b + after * a - distance * bend) / (a + b)
+        return (points[i] + change)[:2]
+
+    def get_errors_of_fit(distance):
+        LE = get_leading_edge(distance)
+        chord, vectors = TE - LE, points[:, :2] - LE
+        x = np.clip(vectors @ chord / (chord @ chord), 0, 1)
+        y = vectors @ np.array([-chord[1], chord[0]]) / (chord @ chord)
+        is_upper = np.reshape(np.arange(len(x)) < i + (distance > 0), (-1, 1))
+        modes, side = _kulfan_mode_shapes(x), np.where(is_upper, 1, -1)
+        A = [modes[:, :8] * is_upper, modes[:, :8] * ~is_upper, modes[:, 8:]]
+        A = np.concatenate([*A, side * np.reshape(x, (-1, 1))], axis=1)
+        return y - A @ np.linalg.lstsq(A, y, rcond=1e-4)[0]
+
+    # The parabolas are wrong if the nose is rounder on one side, and the farthest point can be the leading edge itself.
+    # So go only the part of the distance, from 0 to 1, that gives the best fit. Airfoils that are not made of Kulfan
+    # parameters have errors for other reasons, too, so this part also counts as measured: as 1, with a standard
+    # deviation of 0.02. The errors only tell something if there are more points than the 19 unknowns.
+    farthest, parabolas = get_errors_of_fit(0), get_errors_of_fit(distance)
+    change = parabolas - farthest
+    slope, curvature = parabolas @ change, change @ change + 1e-20
+    smallest, spare = parabolas @ parabolas - slope**2 / curvature, max(len(points) - 19, 0)
+    cut = slope * spare / (curvature * spare + smallest / 0.02**2 + 1e-20)
+    distance *= 1 - np.clip(cut, 0, 1)
 
     airfoil = airfoil.copy()
-    airfoil.coordinates = np.insert(points, i + (distance > 0), LE, axis=0)[:, :2]
+    airfoil.coordinates = np.insert(
+        points[:, :2], i + (distance > 0), get_leading_edge(distance), axis=0
+    )
     return airfoil
 
 
@@ -383,7 +411,8 @@ def get_kulfan_parameters(
         The number of points to discretize with, when formulating the curve-fitting optimization
         problem.
     normalize_coordinates : bool
-        Whether to normalize the coordinates (via `Airfoil.normalize()`) before fitting.
+        Whether to normalize the coordinates before fitting: via `Airfoil.normalize()`, after adding
+        the leading edge, which mostly lies between two of the points.
     use_leading_edge_modification : bool
         Whether to include Kulfan's leading-edge modification (LEM) term in the fit.
     method : Literal["least_squares", "opti"]

@@ -111,6 +111,24 @@ def test_leading_edge_between_two_points():
     assert aero["CD"] == pytest.approx(exact_aero["CD"], rel=3e-3)
 
 
+@pytest.mark.parametrize("n_points_per_side", [20, 200])
+def test_leading_edge_at_a_point(n_points_per_side):
+    """
+    Coordinates made of Kulfan parameters give these back, also if the nose is much rounder above than below. A parabola
+    through the points around the nose has the same curvature on both sides, so it misses this leading edge.
+    """
+    parameters = dict(
+        upper_weights=np.linspace(0.3, 0.2, 8),
+        lower_weights=np.linspace(-0.1, 0.05, 8),
+        leading_edge_weight=0.1,
+        TE_thickness=0.002,
+    )
+    airfoil = KulfanAirfoil(**parameters).to_airfoil(n_points_per_side)
+    fit = get_kulfan_parameters(airfoil.rotate(0.1).coordinates)
+    for key, value in parameters.items():
+        assert fit[key] == pytest.approx(value, abs=1e-6), key
+
+
 def test_get_kulfan_parameters_without_normalization():
     """
     The spline of `repanel()` can move the leading edge to an x of about -1e-5, whose square root is NaN. This gave the

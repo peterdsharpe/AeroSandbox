@@ -281,7 +281,8 @@ class Airfoil(Polygon):
         N2 : float
             The shape factor corresponding to the trailing edge of the airfoil.
         normalize_coordinates : bool
-            Whether to normalize the coordinates (via `Airfoil.normalize()`) before fitting.
+            Whether to normalize the coordinates before fitting: via `Airfoil.normalize()`, after adding
+            the leading edge, which mostly lies between two of the points.
         use_leading_edge_modification : bool
             Whether to include Kulfan's leading-edge modification (LEM) term in the fit.
 
