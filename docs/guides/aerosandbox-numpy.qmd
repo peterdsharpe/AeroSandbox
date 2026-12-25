@@ -3,6 +3,7 @@ title: "Why aerosandbox.numpy instead of NumPy?"
 description: "aerosandbox.numpy is NumPy that also works with optimization variables. What to write instead of if statements, max(), and loops, and which functions are missing."
 execute:
   warning: false
+card: "np.where(x > 0, a, b)"
 ---
 
 ```{python}

@@ -142,11 +142,18 @@ main :is(img, video) {
     display: grid;
     aspect-ratio: 3 / 2;
     place-content: center;
+    padding: 0.5rem;
     background: var(--gd-code-bg, #f2f5f5);
-    font-size: 0.95rem;
+    font-size: 0.9rem;
+    text-align: center;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
-  b, span, small { margin: 0.8rem 1rem 0; }
+  b, span, small {
+    margin: 0.8rem 1rem 0;
+    overflow-wrap: anywhere;
+  }
 
   span, small {
     margin-top: 0.25rem;

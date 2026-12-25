@@ -3,6 +3,7 @@ title: "Composite laminates, spar sections, and load factors"
 description: "How strong a wing must be, and how to size its spar in Python: load factors of FAR Part 23 (V-n diagram), carbon laminates, and box, I-beam, and tube sections."
 execute:
   warning: false
+card: "fig-box-spar-output-1.png"
 ---
 
 ```{python}

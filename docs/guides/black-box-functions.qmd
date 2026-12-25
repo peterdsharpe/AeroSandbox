@@ -3,6 +3,7 @@ title: "Use your own code or program in an optimization"
 description: "Put any Python function or external program into a gradient-based optimization: as a black box with finite differences or your own derivatives, or as a table."
 execute:
   warning: false
+card: "asb.black_box(function)"
 ---
 
 ```{python}

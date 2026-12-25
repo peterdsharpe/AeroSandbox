@@ -3,6 +3,7 @@ title: "Define an airplane: airfoils, wings, and fuselages"
 description: "Describe an airplane in Python with AeroSandbox: airfoils, wing sections, flaps, fuselages, and propellers, with units, axes, areas, and chords, and shapes that an optimizer can change."
 execute:
   warning: false
+card: "fig-geometry-three-view-output-1.png"
 ---
 
 ```{python}
