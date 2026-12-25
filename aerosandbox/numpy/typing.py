@@ -107,9 +107,7 @@ Examples:
 - Any external tool that broadcasts over multiple operating points
 """
 
-ConcreteArrayLike = (
-    ConcreteScalar | Sequence["ConcreteScalar | ConcreteArrayLike"] | ConcreteArray
-)
+ConcreteArrayLike = ConcreteScalar | Sequence["ConcreteScalar | ConcreteArrayLike"] | ConcreteArray
 """Permissive input for concrete array parameters. No CasADi.
 
 Accepts scalars, sequences (including nested sequences), or ndarrays.
