@@ -611,7 +611,3 @@ def test_optimization():
     wing_mass_props = sol(wing).mass_properties(density=30, areal_density=0.1)
     total = wing_mass_props + asb.MassProperties(mass=0.2, x_cg=sol(x_battery))
     assert total.x_cg == pytest.approx(0.06)
-
-
-if __name__ == "__main__":
-    pytest.main()

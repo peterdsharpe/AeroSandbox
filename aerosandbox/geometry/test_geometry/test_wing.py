@@ -263,17 +263,6 @@ def test_aerodynamic_center_with_symbolic_geometry():
     assert np.all(np.isfinite(sol(ac)))
 
 
-def make_simple_wing(*xsecs, **kwargs) -> Wing:
-    """Creates a NACA 0012 wing from (xyz_le, chord) tuples."""
-    return Wing(
-        xsecs=[
-            WingXSec(xyz_le=xyz_le, chord=chord, airfoil=Airfoil("naca0012"))
-            for xyz_le, chord in xsecs
-        ],
-        **kwargs,
-    )
-
-
 def test_centerline_distance_only_applies_to_symmetric_wings():
     """
     A wing that is given from tip to tip, without a cross-section at the center, has no

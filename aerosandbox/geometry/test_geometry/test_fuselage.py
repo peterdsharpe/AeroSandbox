@@ -3,20 +3,112 @@ import aerosandbox.numpy as np
 import pytest
 
 
-def make_fuselage() -> asb.Fuselage:
-    return asb.Fuselage(
+def test_elliptic_fuselage():
+    """A straight fuselage with a width of 0.4 m and a height of 0.6 m, against the formulas for an ellipse."""
+    xsecs = [
+        asb.FuselageXSec(xyz_c=[x, 0, 1], width=0.4, height=0.6) for x in (1, 3, 5)
+    ]
+    fuselage = asb.Fuselage(name="Pod", xsecs=xsecs)
+    area = np.pi / 4 * 0.4 * 0.6
+    # Ramanujan's formula for the perimeter
+    h = ((0.6 - 0.4) / (0.6 + 0.4)) ** 2
+    perimeter = np.pi / 2 * (0.4 + 0.6) * (1 + 3 * h / (10 + (4 - 3 * h) ** 0.5))
+
+    assert fuselage.length() == pytest.approx(4)
+    assert fuselage.volume() == pytest.approx(4 * area)
+    assert fuselage.area_base() == pytest.approx(area)
+    assert fuselage.area_wetted() == pytest.approx(4 * perimeter, rel=3e-3)
+    assert fuselage.area_projected("XY") == pytest.approx(4 * 0.4)
+    assert fuselage.area_projected("XZ") == pytest.approx(4 * 0.6)
+    assert xsecs[0].xsec_perimeter() == pytest.approx(perimeter, rel=3e-3)
+    assert xsecs[0].equivalent_radius("area") == pytest.approx((area / np.pi) ** 0.5)
+    assert xsecs[0].equivalent_radius("perimeter") == pytest.approx(
+        perimeter / (2 * np.pi), rel=3e-3
+    )
+    for method in (fuselage.area_projected, xsecs[0].equivalent_radius):
+        with pytest.raises(ValueError, match="Bad value"):
+            method("other")
+    assert "Pod" in repr(fuselage)
+
+
+@pytest.mark.parametrize(
+    "width, height, shape, perimeter",
+    [
+        (2, 2, 2, 2 * np.pi),
+        (3, 4, 1, 4 * 2.5),  # A diamond
+        (3, 4, 1000, 14),  # A box
+        (3, 0, 2, 6),
+        (0, 4, 2, 8),
+        (0, 0, 2, 0),
+    ],
+)
+def test_perimeter_of_superellipses(width, height, shape, perimeter):
+    """The formula in the code is a fit, within 1% of the exact perimeter."""
+    xsec = asb.FuselageXSec(width=width, height=height, shape=shape)
+    assert xsec.xsec_perimeter() == pytest.approx(perimeter, rel=0.01)
+
+
+def test_points_on_the_surface():
+    """An angle of 0 is on the right side, and 90 degrees at the top. The lines and meshes use the same axes."""
+    fuselage = asb.Fuselage(
         xsecs=[
-            asb.FuselageXSec(xyz_c=[0, 0, 0], radius=0),
-            asb.FuselageXSec(xyz_c=[0.5, 0, 0], radius=0.5),
-            asb.FuselageXSec(xyz_c=[1, 0, 0], radius=0.3),
+            asb.FuselageXSec(xyz_c=[x, 1, 2], width=2, height=4, shape=4)
+            for x in (0, 3)
         ]
     )
+    points = np.stack(
+        fuselage.xsecs[1].get_3D_coordinates(np.pi / 2 * np.arange(4)), axis=1
+    )
+    expected = np.array([[3, 2, 2], [3, 1, 4], [3, 0, 2], [3, 1, 0]])
+    assert points == pytest.approx(expected, abs=1e-6)
+    x, y, z = fuselage.xsecs[1].get_3D_coordinates()
+    assert np.abs(y - 1) ** 4 + np.abs((z - 2) / 2) ** 4 == pytest.approx(1)
+    assert x == pytest.approx(3) and len(x) == 60
+
+    right, top = (
+        fuselage.mesh_line(y_nondim=1),
+        fuselage.mesh_line(y_nondim=[0, 0], z_nondim=[-1, 1]),
+    )
+    assert np.stack(right) == pytest.approx(np.array([[0, 2, 2], [3, 2, 2]]))
+    assert np.stack(top) == pytest.approx(np.array([[0, 1, 0], [3, 1, 4]]))
+    for name in ("y_nondim", "z_nondim"):
+        with pytest.raises(ValueError, match=name):
+            fuselage.mesh_line(**{name: [1, 1, 1]})
+
+    points, faces = fuselage.mesh_body(tangential_resolution=8)
+    assert points.shape == (16, 3) and faces.shape == (8, 4)
+    assert points[faces[0]] == pytest.approx(points[[0, 1, 9, 8]])
+    corner = 0.5 ** (1 / 4)
+    assert points[1] == pytest.approx([0, 1 + corner, 2 + 2 * corner])
 
 
-def test_init():
-    fuselage = make_fuselage()
-    assert len(fuselage.xsecs) == 3
-    assert fuselage.length() == pytest.approx(1.0)
+def test_size_of_a_cross_section_is_given_once():
+    for kwargs in [dict(), dict(width=1), dict(radius=1, height=2)]:
+        with pytest.raises(ValueError, match="radius"):
+            asb.FuselageXSec(**kwargs)
+
+
+def test_propulsor():
+    """A disk with 60 points on its edge, and a cylinder that extends from there along the normal vector."""
+    disk = asb.Propulsor(xyz_c=[1, 2, 3], radius=0.5)
+    assert disk.xsec_area() == pytest.approx(np.pi / 4)
+    assert disk.xsec_perimeter() == pytest.approx(np.pi)
+    assert disk.volume() == 0
+    x, y, z = disk.get_disk_3D_coordinates()
+    assert x == pytest.approx(1) and y.shape == (60,)
+    assert np.hypot(y - 2, z - 3) == pytest.approx(0.5)
+    neighbors = np.hypot(np.diff(y), np.diff(z))
+    assert neighbors == pytest.approx(2 * 0.5 * np.sind(3))  # Chords of 6 degrees
+
+    cylinder = asb.Propulsor(
+        xyz_c=[1, 2, 3], xyz_normal=[-2, 0, 0], radius=0.5, length=3
+    )
+    assert cylinder.volume() == pytest.approx(3 * np.pi / 4)
+    x, y, z = cylinder.translate([1, 0, 0]).get_disk_3D_coordinates()
+    assert x.shape == (60, 4)
+    assert x[0] == pytest.approx([2, 1, 0, -1])
+    assert np.hypot(y - 2, z - 3) == pytest.approx(0.5)
+    assert cylinder.xyz_c == pytest.approx([1, 2, 3])  # Not changed
 
 
 def test_deprecated_symmetric_kwarg_raises():
@@ -365,7 +457,3 @@ def test_volume_and_wetted_area_match_mesh(seed):
     mesh = trimesh.Trimesh(points, faces)
     assert fuselage.volume() == pytest.approx(abs(mesh.volume), rel=0.01)
     assert fuselage.area_wetted() == pytest.approx(mesh.area, rel=0.03)
-
-
-if __name__ == "__main__":
-    pytest.main()
