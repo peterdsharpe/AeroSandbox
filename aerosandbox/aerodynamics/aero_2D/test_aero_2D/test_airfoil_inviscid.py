@@ -11,7 +11,7 @@ import aerosandbox.numpy as np
     "name, Cl_xfoil",
     [
         ("naca4408", 1.0739),
-        ("e423", 1.9246),  # Sharp trailing edge
+        ("e423", 1.9246),  # Sharp trailing edge, as s1223
         # Thin or oblique trailing edges
         ("ls417mod", 1.1435),
         ("sc20714", 1.1671),
@@ -25,6 +25,11 @@ def test_lift_against_xfoil(name, Cl_xfoil):
         op_point=asb.OperatingPoint(velocity=1, alpha=5),
     )
     assert a.Cl == pytest.approx(Cl_xfoil, rel=0.003)
+
+    # The flow leaves the upper and the lower side with the same speed, a bit below that of the freestream
+    gamma = a.airfoils[0].gamma
+    assert gamma[0] == pytest.approx(-gamma[-1])
+    assert 0.6 < gamma[0] < 1
 
 
 def test_joukowski_airfoil():
