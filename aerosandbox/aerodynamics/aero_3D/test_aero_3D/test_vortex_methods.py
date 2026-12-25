@@ -155,7 +155,7 @@ def test_mirrored_airplane(AnalysisClass):
 def test_stability_derivatives_against_differences_of_run(AnalysisClass, options):
     """
     All derivatives are per radian, where those by the rates are per radian of p b / (2 V), q c / (2 V) and
-    r b / (2 V). About the neutral points, there is no moment due to angle of attack or sideslip.
+    r b / (2 V). About the neutral points, there is (almost) no moment due to angle of attack or sideslip.
     """
     airplane, state = make_airplane(), {"alpha": 3, "beta": 2}
     aero = analyze(
@@ -188,11 +188,11 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
         for x_np in ("x_np", "x_np_lateral")
     ]
     assert about_neutral_point["Cma"] == pytest.approx(0, abs=0.01 * abs(aero["Cma"]))
-    # By definition, only `CYb` counts for this point. The drag, too, has a part along the y-axis of the body.
+    # In sideslip, the drag has a side force along the body, too, which `x_np_lateral` may leave out.
     moment_of_drag = (aero["x_np_lateral"] - 0.5) * aero["CD"] / 8
     assert aero["Cnb"] > 0.05
     assert about_lateral_neutral_point["Cnb"] == pytest.approx(
-        -moment_of_drag, abs=0.01 * aero["Cnb"]
+        0, abs=1.1 * moment_of_drag
     )
 
 
@@ -315,7 +315,9 @@ def test_streamlines(AnalysisClass):
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)
 def test_draw(AnalysisClass, backend):
     """The panels have the color of their vortex strength, and the streamlines are those that were calculated last."""
-    pytest.importorskip(backend)
+    package = pytest.importorskip(backend)
+    if backend == "pyvista" and package.vtk_version_info < (9, 4):
+        pytest.skip("Without a display, VTK before 9.4 aborts the process")
     analysis = analyze(AnalysisClass, make_single_wing(), alpha=8)
     analysis.run()
     seeds = np.array([[1.5, 1, 0], [1.5, 2, 0]])

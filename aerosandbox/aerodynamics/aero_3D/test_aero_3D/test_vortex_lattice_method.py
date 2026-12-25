@@ -98,8 +98,8 @@ def test_rudder_with_any_symmetry():
 def test_optimization_of_taper_and_angle_of_attack():
     """
     At a given span and area, a straight wing has the least induced drag with a taper ratio of about 0.4, almost as
-    little as an elliptic one (J. D. Anderson, "Fundamentals of Aerodynamics", Section 5.3). Its lift-to-drag ratio is
-    highest where the induced drag is that at zero lift.
+    little as an elliptic one (J. D. Anderson, "Fundamentals of Aerodynamics", Section 5.3). With a vortex lattice, it
+    is 0.45 on fine meshes. The lift-to-drag ratio is highest where the induced drag is that at zero lift.
     """
     span, area, CD0 = 8, 8, 0.01
     opti = asb.Opti()
@@ -121,9 +121,8 @@ def test_optimization_of_taper_and_angle_of_attack():
     opti.minimize(-LD)
     sol = opti.solve(verbose=False)
 
-    assert sol(taper) == pytest.approx(
-        0.4, abs=0.1
-    )  # From 0.3 to 0.5, the drag hardly changes
+    # The optimum is flat: from a taper ratio of 0.2 to 1, the lift-to-drag ratio changes by only 1%.
+    assert sol(taper) == pytest.approx(0.45, abs=0.1)
     assert sol(aero["CD"]) == pytest.approx(CD0, rel=0.01)
     assert sol(LD) == pytest.approx(
         0.5 * (np.pi * span**2 / area / CD0) ** 0.5, rel=0.015
