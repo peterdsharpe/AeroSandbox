@@ -45,6 +45,7 @@ jobs:
           - { versions: newest, python-version: '3.14', resolution: highest }
 
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: dist
@@ -52,10 +53,15 @@ jobs:
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
-      - run: |
+      - name: Install the dependencies, then the package
+        run: |  # In one step, uv would take the newest dependencies of the package in any case
           uv venv --python ${{ matrix.python-version }}
-          uv pip install --resolution ${{ matrix.resolution }} "$(ls dist/*.whl)[test]"
-          .venv/bin/pytest -n auto --pyargs aerosandbox
+          uv pip install --resolution ${{ matrix.resolution }} -r pyproject.toml --extra test
+          uv pip install --no-deps dist/*.whl
+      - name: Test the installed package
+        run: |
+          mkdir empty && cd empty
+          ../.venv/bin/pytest -n auto --pyargs aerosandbox
 
   publish:
 
