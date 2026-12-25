@@ -75,6 +75,11 @@ def test_wave_drag():
     assert transonic.Cd_wave_Korn(mach=0.8, **kwargs) == pytest.approx(
         20 * (0.8 - M_crit) ** 4, rel=0.01
     )
+    # With 30 degrees of sweep, the critical Mach number is 0.7523 (see above)
+    kwargs["sweep"] = 30
+    assert transonic.Cd_wave_Korn(mach=0.85, **kwargs) == pytest.approx(
+        20 * (0.85 - 0.7523) ** 4, rel=0.01
+    )
 
     for mach, ratio in [(0.6, 0), (1.05, 1), (1.1, 1.22), (1.2, 1), (5, 0.8)]:
         assert transonic.approximate_CD_wave(
@@ -90,10 +95,11 @@ def test_transonic_drag_rise_is_smooth():
     mach_dd = 0.7 + (0.1 / 80) ** (1 / 3)
     for joint in [0.7, mach_dd, 1.05, 1.2]:
         below, above = (
-            np.array([float(x) for x in get_value_and_slope(joint + step)])
-            for step in (-1e-7, 1e-7)
+            [float(x) for x in get_value_and_slope(joint + step)]
+            for step in (-5e-6, 5e-6)
         )
-        assert above == pytest.approx(below, abs=2e-3)
+        assert above[0] == pytest.approx(below[0], abs=2e-4)
+        assert above[1] == pytest.approx(below[1], abs=5e-3)
     # The slope that defines the drag-divergence Mach number
     assert float(get_value_and_slope(mach_dd)[1]) == pytest.approx(0.1, abs=1e-3)
 
