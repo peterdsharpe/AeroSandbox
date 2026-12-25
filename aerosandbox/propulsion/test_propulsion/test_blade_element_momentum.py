@@ -312,9 +312,31 @@ def test_arrays_and_scalars_agree():
         propeller, asb.OperatingPoint(velocity=velocity), rpm
     ).run()
     n_stations = len(aero["r"])
+    assert n_stations == 22
     assert aero["thrust"].shape == (3,)
     assert aero["alpha"].shape == (n_stations, 3)
     assert aero["power"][2] < 0  # It windmills
+
+    # The totals belong to the distributions. The coefficients are those of the UIUC Propeller Database.
+    n, rho, diameter = rpm / 60, asb.Atmosphere().density(), 0.25
+    edges = [xsec.radius for xsec in propeller.xsecs]
+    dr = np.repeat(np.diff(edges) / 2, 2)  # 11 sections, with 2 stations each
+    for total, distribution in [
+        ("thrust", "thrust_per_length"),
+        ("torque", "torque_per_length"),
+    ]:
+        assert aero[total] == pytest.approx(2 * dr @ aero[distribution])
+    assert aero["power"] == pytest.approx(2 * np.pi * n * aero["torque"])
+    assert aero["J"] == pytest.approx(velocity / (n * diameter))
+    assert aero["CT"] == pytest.approx(aero["thrust"] / (rho * n**2 * diameter**4))
+    assert aero["CP"] == pytest.approx(aero["power"] / (rho * n**3 * diameter**5))
+    assert aero["CQ"] == pytest.approx(aero["torque"] / (rho * n**2 * diameter**5))
+    assert aero["efficiency"][1] == pytest.approx(
+        (aero["J"] * aero["CT"] / aero["CP"])[1]
+    )
+    assert aero["alpha"] + aero["phi"] == pytest.approx(
+        np.reshape(aero["twist"], (-1, 1)) * np.ones(3)
+    )
 
     for i in range(3):
         aero_i = asb.BladeElementMomentum(
@@ -369,6 +391,12 @@ def test_solves_everywhere():
         max_thrust = 4 * np.pi * r * rho * np.abs(velocity + u_i) * np.abs(u_i)
         assert np.all(2 * np.abs(aero["thrust_per_length"]) <= max_thrust + 1e-6)
         assert np.all(aero["thrust_per_length"] * u_i >= -1e-9)
+
+        # Angular momentum, likewise. The air swirls in the direction of rotation if the shaft drives it.
+        swirl = aero["swirl_velocity"]
+        max_torque = max_thrust / np.maximum(np.abs(u_i), 1e-30) * r * np.abs(swirl)
+        assert np.all(2 * np.abs(aero["torque_per_length"]) <= max_torque + 1e-6)
+        assert np.all(aero["torque_per_length"] * swirl >= -1e-9)
 
 
 def test_warns_in_hard_braking():
@@ -534,7 +562,7 @@ def test_many_operating_points_at_once():
             propeller=asb.Propeller.from_diameter_and_pitch(0.25, 0.2),
             op_point=asb.OperatingPoint(velocity=velocity),
             rpm=6000,
-            model_size="xxsmall",
+            model_size="xsmall",
         ).run()
 
     velocities = np.linspace(0, 20, 60)
@@ -543,7 +571,3 @@ def test_many_operating_points_at_once():
         alone = run(velocities[i])
         assert together["thrust"][i] == pytest.approx(alone["thrust"], rel=1e-6)
         assert together["phi"][:, i] == pytest.approx(alone["phi"], abs=1e-6)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
