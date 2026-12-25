@@ -201,7 +201,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xyz_ref : np.ndarray | list[float] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
-            to the airplane's xyz_ref.
+            to `airplane.xyz_ref`, which is the origin unless you set it.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
             "medium", "large", or "xlarge". Larger models are slower and closer to XFoil. This

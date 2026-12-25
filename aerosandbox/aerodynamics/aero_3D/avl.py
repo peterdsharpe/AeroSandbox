@@ -115,7 +115,8 @@ class AVL(ExplicitAnalysis):
             The operating point you wish to analyze at.
         xyz_ref : list[float] | None
             The moment reference point, given as a [x, y, z] location in geometry axes. If left
-            as None (default), this will default to the `xyz_ref` of the airplane object.
+            as None (default), this is the `xyz_ref` of the airplane object, which is the origin
+            unless you set it.
         avl_command : str
             The command-line argument to call AVL.
 

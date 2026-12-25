@@ -134,7 +134,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
         xyz_ref : list[float] | None
-            The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`.
+            The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
+            the origin unless you set it.
         run_symmetric_if_possible : bool
             If this flag is True and the problem formulation is XZ-symmetric, the solver will
             attempt to exploit the symmetry. This results in roughly half the number of governing

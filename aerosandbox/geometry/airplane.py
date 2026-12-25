@@ -49,9 +49,9 @@ class Airplane(AeroSandboxObject):
             Name of the airplane [optional]. It can help when debugging to give the airplane a
             sensible name.
         xyz_ref : np.ndarray | Sequence[float] | None
-            An array-like that gives the x-, y-, and z- reference point of the airplane, used
-            when computing moments and stability derivatives. Generally, this should be the
-            center of gravity.
+            The point [x, y, z] about which moments are computed. Set it to the center of gravity:
+            the default is the origin, [0, 0, 0], and about another point, stability derivatives
+            such as `Cma` and `Cnb` do not tell whether the airplane is stable.
 
             (In a future version, this will be deprecated and replaced with `asb.MassProperties`.)
         wings : Sequence[Wing] | None
