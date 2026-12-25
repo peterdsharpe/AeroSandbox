@@ -240,6 +240,7 @@ def test_velocity_field(AnalysisClass):
     analysis.run()
     point = np.array([-90, 40, 30])
     wind = 20 * np.array([np.cosd(3) * np.cosd(2), -np.sind(2), np.sind(3) * np.cosd(2)])  # fmt: skip
+    assert np.array(analysis.steady_freestream_velocity) == pytest.approx(wind)
     expected = wind - np.cross([-0.1, 0.2, -0.3], point - airplane.xyz_ref)
     velocity = analysis.get_velocity_at_points(np.stack([point, point]))
     assert velocity == pytest.approx(np.stack([expected, expected]), abs=2e-3)
@@ -251,6 +252,33 @@ def test_velocity_field(AnalysisClass):
             axis=1,
         )
         assert normal_velocities == pytest.approx(0, abs=1e-5)
+
+
+@pytest.mark.parametrize("AnalysisClass", ANALYSES)
+def test_wake_along_the_wind(AnalysisClass):
+    """
+    With `align_trailing_vortices_with_wind`, the wake is where the wind takes it, also in compressible flow: a loop
+    around the wake of the right half, 10 m behind the wing, encloses the circulation of the root.
+    """
+    analysis = analyze(
+        AnalysisClass,
+        make_single_wing(),
+        velocity=200,
+        alpha=10,
+        align_trailing_vortices_with_wind=True,
+    )
+    analysis.run()
+    angles = np.linspace(0, 360, 400, endpoint=False)
+    zeros = 0 * angles
+    loop = np.stack(
+        [zeros + 11, 1.6 + 1.8 * np.cosd(angles), 10 * np.tand(10) + 0.4 * np.sind(angles)], axis=1
+    )  # fmt: skip
+    steps = np.stack([zeros, -1.8 * np.sind(angles), 0.4 * np.cosd(angles)], axis=1) * np.radians(360 / 400)  # fmt: skip
+    circulation = np.sum(analysis.get_induced_velocity_at_points(loop) * steps)
+    y = analysis.vortex_centers[:, 1]
+    of_root = np.sum(analysis.vortex_strengths[y == np.min(y[y > 0])])
+    assert of_root > 10
+    assert circulation == pytest.approx(of_root, rel=0.001)
 
 
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)

@@ -352,27 +352,6 @@ def test_wake_core_does_not_affect_a_single_wing():
         assert with_core[key] == pytest.approx(without_core[key], rel=1e-9)
 
 
-def test_geometry_as_optimization_variable():
-    """The cores of the wake depend on the geometry, which may be an optimization variable."""
-    opti = asb.Opti()
-    wing_span = opti.variable(init_guess=2, lower_bound=1, upper_bound=3)
-
-    opti.subject_to(
-        asb.LiftingLine(
-            airplane=make_wing_and_tail_airplane(wing_span=wing_span),
-            op_point=asb.OperatingPoint(velocity=15, alpha=3),
-        ).run()["CL"]
-        == 0.3
-    )
-    sol = opti.solve(verbose=False)
-
-    CL = asb.LiftingLine(
-        airplane=make_wing_and_tail_airplane(wing_span=sol(wing_span)),
-        op_point=asb.OperatingPoint(velocity=15, alpha=3),
-    ).run()["CL"]
-    assert CL == pytest.approx(0.3, abs=1e-4)
-
-
 def test_stability_derivatives_do_not_change_the_operating_point():
     """
     The steps for the finite differences used to be added in place. If alpha was a NumPy array, this
@@ -509,24 +488,27 @@ def test_step_in_chord(AnalysisClass, width):
     assert aero["CD"] == pytest.approx(0.0105, rel=0.04)  # As with a width of 0.1 m
 
 
-def test_gradient_with_respect_to_the_width_of_a_step():
-    def get_CL(width):
+@pytest.mark.parametrize(
+    "make_airplane, value",
+    [(make_wing_and_tail_airplane, 2), (make_wing_with_a_step_in_chord, 0.05)],
+    ids=["wingspan", "width of a step"],
+)
+def test_geometry_as_optimization_variable(make_airplane, value):
+    """The vortex cores in the wake and the sweep that the strips feel depend on the geometry, too."""
+
+    def get_CL(x):
         return asb.LiftingLine(
-            airplane=make_wing_with_a_step_in_chord(width),
-            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+            make_airplane(x), asb.OperatingPoint(velocity=30, alpha=4)
         ).run()["CL"]
 
     opti = asb.Opti()
-    width = opti.parameter(value=0.05)
-    CL = opti.variable(init_guess=0.3)
-    expression = get_CL(width)
-    opti.subject_to(CL == expression)
-    sol = opti.solve(verbose=False)
-
-    assert sol(CL) == pytest.approx(get_CL(0.05), rel=1e-6)
-    assert sol(cas.jacobian(expression, width)) == pytest.approx(
-        (get_CL(0.0501) - get_CL(0.0499)) / 0.0002, rel=1e-3
-    )
+    x = opti.parameter(value=value)
+    CL = get_CL(x)
+    CL, gradient = opti.debug.value(cas.vertcat(CL, cas.jacobian(CL, x)))
+    assert CL == pytest.approx(get_CL(value), rel=1e-6)
+    h = 1e-3 * value
+    difference = (get_CL(value + h) - get_CL(value - h)) / (2 * h)
+    assert gradient == pytest.approx(difference, rel=1e-3)
 
 
 def test_sweep_that_the_strips_feel():

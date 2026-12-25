@@ -576,20 +576,28 @@ def test_warnings_about_joints(wings, message):
 
 @pytest.mark.parametrize("y", [2, -2])
 def test_warning_about_a_single_fin_on_either_side(y):
-    def make_wing(*xyz_le, symmetric):
+    """The cross-sections of the wing on its mirrored side count, too."""
+
+    def make_wing(*yz, symmetric):
         airfoil = asb.Airfoil("naca0008")
-        xsecs = [asb.WingXSec(xyz, chord=1, airfoil=airfoil) for xyz in xyz_le]
+        xsecs = [asb.WingXSec([0, *x], chord=1, airfoil=airfoil) for x in yz]
         return asb.Wing(symmetric=symmetric, xsecs=xsecs)
 
-    wing = make_wing([0, 0, 0], [0, 4, 0], symmetric=True)
-    fin = make_wing([0, y, 0], [0, y, 1], symmetric=False)
-    with pytest.warns(UserWarning, match="has no cross-section"):
+    def analyze(*wing_yz):
+        wing = make_wing(*wing_yz, symmetric=True)
+        fin = make_wing([y, 1], [y, 2], symmetric=False)
         asb.VortexLatticeMethod(
             asb.Airplane(wings=[wing, fin]),
             asb.OperatingPoint(velocity=20),
             spanwise_resolution=1,
             chordwise_resolution=1,
         ).run()
+
+    with pytest.warns(UserWarning, match="has no cross-section"):
+        analyze([0, 1], [4, 1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        analyze([0, 1], [2, 1], [4, 1])
 
 
 def test_tail_in_the_wake_of_the_wing():
