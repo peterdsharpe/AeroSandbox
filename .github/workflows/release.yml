@@ -37,6 +37,7 @@ jobs:
     name: Test with ${{ matrix.versions }} versions
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       matrix:
         include:
@@ -54,7 +55,7 @@ jobs:
       - run: |
           uv venv --python ${{ matrix.python-version }}
           uv pip install --resolution ${{ matrix.resolution }} "$(ls dist/*.whl)[test]"
-          .venv/bin/pytest --pyargs aerosandbox
+          .venv/bin/pytest -n auto --pyargs aerosandbox
 
   publish:
 
