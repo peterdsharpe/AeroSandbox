@@ -266,7 +266,7 @@ data_file = (
 if not data_file.exists():  # e.g. pip-installed AeroSandbox, without the repo
     import urllib.request
     data_file, _ = urllib.request.urlretrieve(
-        "https://github.com/peterdsharpe/AeroSandbox/raw/master/tutorial/"
+        "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/tutorial/"
         "05%20-%20Surrogate%20Modeling/01%20-%20Fitting/data/wind_data_99.mat",
         "wind_data_99.mat",
     )
