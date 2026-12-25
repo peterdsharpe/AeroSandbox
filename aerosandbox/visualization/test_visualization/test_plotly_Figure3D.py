@@ -23,7 +23,8 @@ def test_lines_and_streamlines():
     figure = Figure3D()
     figure.add_line([(0, 0, 0), (1, 1, 5)], mirror=True)
     figure.add_streamline([(0, 2, 0), (1, 3, 0)], mirror=True)
-    _, line, streamline = figure.draw(show=False).data
+    mesh, line, streamline = figure.draw(show=False).data
+    assert mesh.intensity is None  # A shape without values needs no color bar
     assert line.x == (0, 1, None, 0, 1, None)
     assert line.y == (0, 1, None, 0, -1, None)
     assert line.z == (0, 5, None, 0, 5, None)

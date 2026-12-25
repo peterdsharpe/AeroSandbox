@@ -26,7 +26,7 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
 
     * gamma_start at (0, 0), to:
 
-    * gamma_end at (xp_panel_end, 0). # TODO update paragraph
+    * gamma_end at (xp_panel_end, 0).
 
     By convention here, positive gamma induces clockwise swirl in the flow field.
 
@@ -202,7 +202,7 @@ def _calculate_induced_velocity_line_singularity(
     """
     Calculate the induced velocity at a point (x_field, y_field) in a 2D potential flowfield.
 
-    In this flowfield, there is only one singularity element: # TODO update paragraph
+    In this flowfield, there is only one singularity element:
     a line vortex going from (x_panel_start, y_panel_start) to (x_panel_end, y_panel_end).
     The strength of this vortex varies linearly from:
 
@@ -297,7 +297,7 @@ def calculate_induced_velocity_line_singularities(
     """
     Calculate the induced velocity at a point (x_field, y_field) in a 2D potential flowfield.
 
-    In this flowfield, the following singularity elements are assumed: # TODO update paragraph
+    In this flowfield, the following singularity elements are assumed:
 
     * A line vortex that passes through the coordinates specified in (x_panels, y_panels).
       Each of these vertices is called a "node".

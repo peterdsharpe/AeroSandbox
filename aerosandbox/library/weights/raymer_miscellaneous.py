@@ -3,7 +3,8 @@ import aerosandbox.tools.units as u
 # From Raymer, Aircraft Design: A Conceptual Approach, 5th Ed.
 # Table 15.3: Miscellaneous Weights
 
-mass_passenger = 215 * u.lbm  # includes carry-on
+mass_passenger = 215 * u.lbm
+"""The mass of a passenger with carry-on baggage [kg]."""
 
 
 def mass_seat(kind="passenger") -> float:

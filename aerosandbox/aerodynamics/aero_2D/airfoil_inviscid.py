@@ -9,11 +9,11 @@ import aerosandbox.numpy as np
 
 class AirfoilInviscid(ImplicitAnalysis):
     """
-    An implicit analysis for inviscid analysis of an airfoil (or family of airfoils).
+    A panel method for the inviscid, incompressible flow around one or several airfoils.
 
-    This is a panel method for incompressible flow. It includes ground effect, and the influence of
-    several airfoils on each other. It has no boundary layer, so it gives no drag and no stall. For
-    these, and for compressibility, use `Airfoil.get_aero_from_neuralfoil()` or `XFoil`.
+    It includes ground effect, and the influence of several airfoils on each other. It has no
+    boundary layer, so it gives no drag and no stall. For these, and for compressibility, use
+    `Airfoil.get_aero_from_neuralfoil()` or `XFoil`.
 
     Key outputs:
 

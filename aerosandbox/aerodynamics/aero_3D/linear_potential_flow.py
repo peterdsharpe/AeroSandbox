@@ -385,9 +385,9 @@ class LinearPotentialFlow(ExplicitAnalysis):
             Each item in the list is a namedtuple (effectively, a dictionary), and one of the
             following types:
 
-                * `wing_vlm_element`
-                * `wing_lifting_line_element`
-                * `fuselage_prescribed_source_line`
+            * `wing_vlm_element`
+            * `wing_lifting_line_element`
+            * `fuselage_prescribed_source_line`
         """
         ### Initialize
         discretization = []

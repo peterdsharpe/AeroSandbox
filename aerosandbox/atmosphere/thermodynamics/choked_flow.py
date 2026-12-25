@@ -29,7 +29,8 @@ def mass_flow_rate(
 
     Returns
     -------
-    Mass flow rate [kg/s].
+    Vectorizable
+        Mass flow rate [kg/s].
     """
     specific_gas_constant = universal_gas_constant / molecular_mass
     return (

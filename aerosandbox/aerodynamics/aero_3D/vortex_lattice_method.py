@@ -51,7 +51,7 @@ def wide(array):
 
 class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
-    An explicit (linear) vortex-lattice-method aerodynamics analysis.
+    A vortex lattice method, which gives the lift distribution and the induced drag of wings.
 
     It gives the lift, induced drag and moments of all wings, with their influence on each other, such
     as the downwash of the wing on the tail. It also models control surfaces, rotation rates, ground
@@ -143,9 +143,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
             The number of spanwise panels that each wing section is subdivided into. To optimize the
-            shape of a wing, use at least 2 or 3. With 1, the lattice does not see it if twist or chord
-            alternate from one cross-section to the next, so the optimizer can return such a wing.
-            And the pitching moment of a swept wing with a single strip per side can be 40% off.
+            shape of a wing, use 2, or more of equal width (`spanwise_spacing_function=np.linspace`).
+            Otherwise, the optimizer can return a wing with a zigzag of chord or twist: with 1, the
+            lattice does not see it, and with 3 or more of the default spacing, it gives such a wing too
+            little drag, even less than is possible. And the pitching moment of a swept wing with a
+            single strip per side can be 40% off.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
             panels are spaced within each wing section.

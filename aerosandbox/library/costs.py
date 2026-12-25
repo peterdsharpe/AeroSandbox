@@ -258,7 +258,7 @@ def electric_aircraft_direct_operating_cost_analysis(
     non-airframe assets, and taxes.
 
     Airframe maintenance costs are estimated from:
-        Moore, et al., "Unlocking Low-Cost Regional Air Mobility through...", AIAA Aviation 2023.
+    Moore, et al., "Unlocking Low-Cost Regional Air Mobility through...", AIAA Aviation 2023.
 
     Airport fees estimated for the Phoenix-Mesa Gateway Airport, due to public availability of
     the fee schedule:
@@ -319,19 +319,19 @@ def electric_aircraft_direct_operating_cost_analysis(
         A dictionary of operating costs per passenger-mile, in present-day dollars, with the
         following keys:
 
-            * "airframe_depreciation"
-            * "airframe_financing"
-            * "insurance"
-            * "airframe_maintenance"
-            * "propulsion_maintenance"
-            * "battery_replacement"
-            * "energy"
-            * "crew"
-            * "airport_landing_fees"
-            * "airport_terminal_fees"
-            * "airport_parking_fees"
-            * "airport_passenger_facility_charge"
-            * "indirect"
+        * "airframe_depreciation"
+        * "airframe_financing"
+        * "insurance"
+        * "airframe_maintenance"
+        * "propulsion_maintenance"
+        * "battery_replacement"
+        * "energy"
+        * "crew"
+        * "airport_landing_fees"
+        * "airport_terminal_fees"
+        * "airport_parking_fees"
+        * "airport_passenger_facility_charge"
+        * "indirect"
 
         One key, "total", is also included, which is the sum of all of the above costs. Once
         again, this is expressed in units of present-day dollars per passenger-mile.
@@ -480,8 +480,8 @@ def jet_transport_direct_operating_cost_analysis(
     This is the "DOC+I" method, the method of the Air Transport Association with interest, cabin
     crew, and fees added, from:
 
-        Liebeck, R. H., et al., "Advanced Subsonic Airplane Design & Economic Studies", NASA
-        CR-195443, 1995, Section II.G.
+    Liebeck, R. H., et al., "Advanced Subsonic Airplane Design & Economic Studies", NASA
+    CR-195443, 1995, Section II.G.
 
     It is for airplanes with 150 to 600 seats. All inputs can be optimization variables.
 
@@ -541,17 +541,17 @@ def jet_transport_direct_operating_cost_analysis(
     dict[str, float]
         A dictionary of the costs of one flight, in present-day dollars, with the following keys:
 
-            * "cockpit_crew"
-            * "cabin_crew"
-            * "landing_fees"
-            * "navigation_fees"
-            * "airframe_maintenance"
-            * "engine_maintenance"
-            * "fuel"
-            * "depreciation"
-            * "interest"
-            * "insurance"
-            * "total", which is the sum of all of the above.
+        * "cockpit_crew"
+        * "cabin_crew"
+        * "landing_fees"
+        * "navigation_fees"
+        * "airframe_maintenance"
+        * "engine_maintenance"
+        * "fuel"
+        * "depreciation"
+        * "interest"
+        * "insurance"
+        * "total", which is the sum of all of the above.
 
     Examples
     --------

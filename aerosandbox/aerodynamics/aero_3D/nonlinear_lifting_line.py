@@ -53,7 +53,7 @@ def wide(array):
 
 class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
     """
-    An implicit aerodynamics analysis based on lifting line theory.
+    A lifting line analysis like `LiftingLine`, but solved by an optimizer, which is slower, and without fuselages.
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 

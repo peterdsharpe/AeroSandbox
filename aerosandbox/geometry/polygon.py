@@ -7,7 +7,7 @@ from pathlib import Path
 
 class Polygon(AeroSandboxObject):
     """
-    Definition for a 2D polygon, represented by a list of [x, y] coordinates.
+    A 2D polygon, represented by a list of [x, y] coordinates.
     """
 
     def __init__(self, coordinates: np.ndarray):
@@ -226,11 +226,13 @@ class Polygon(AeroSandboxObject):
 
     def Ixx(self):
         """
-        Return the nondimensionalized Ixx moment of inertia, taken about the centroid.
+        Return the Ixx moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
-        The nondimensionalized Ixx moment of inertia, taken about the centroid.
+        float
+            The Ixx moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -255,11 +257,13 @@ class Polygon(AeroSandboxObject):
 
     def Iyy(self):
         """
-        Return the nondimensionalized Iyy moment of inertia, taken about the centroid.
+        Return the Iyy moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
-        The nondimensionalized Iyy moment of inertia, taken about the centroid.
+        float
+            The Iyy moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -284,11 +288,13 @@ class Polygon(AeroSandboxObject):
 
     def Ixy(self):
         """
-        Return the nondimensionalized product of inertia, taken about the centroid.
+        Return the product of inertia of the area, taken about the centroid.
 
         Returns
         -------
-        The nondimensionalized product of inertia, taken about the centroid.
+        float
+            The product of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         x = self.x()
         y = self.y()
@@ -313,11 +319,13 @@ class Polygon(AeroSandboxObject):
 
     def J(self):
         """
-        Return the nondimensionalized polar moment of inertia, taken about the centroid.
+        Return the polar moment of inertia of the area, taken about the centroid.
 
         Returns
         -------
-        The nondimensionalized polar moment of inertia, taken about the centroid.
+        float
+            The polar moment of inertia, in the unit of the coordinates to the 4th power. If the points run clockwise, its sign is
+            reversed.
         """
         return self.Ixx() + self.Iyy()
 
@@ -394,7 +402,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        A shapely.Polygon object representing this polygon.
+        shapely.Polygon
+            A shapely.Polygon object representing this polygon.
         """
         with optional_package():
             import shapely
@@ -414,7 +423,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The Jaccard similarity between this polygon and the other polygon.
+        float
+            The Jaccard similarity between this polygon and the other polygon.
 
             * 0 if the polygons are completely disjoint
 
