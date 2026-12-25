@@ -182,4 +182,6 @@ if __name__ == "__main__":
     write_tutorials()
     great_docs = Path(sys.executable).with_name("great-docs")
     command = [great_docs, "build", *sys.argv[1:]]
-    sys.exit(subprocess.run(command, cwd=REPOSITORY).returncode)
+    # For the API reference: else Great Docs mixes the code of this repository with that of the installed package
+    environment = os.environ | {"PYTHONPATH": str(REPOSITORY)}
+    sys.exit(subprocess.run(command, cwd=REPOSITORY, env=environment).returncode)

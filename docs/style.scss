@@ -115,6 +115,9 @@ main :is(img, video) {
   color: var(--muted);
 }
 
+/* Cards on the overview of the guides */
+.section-card-title { color: var(--accent) !important; }
+
 /* API reference: the index lists the names below each module, lighter than the entries */
 .reference-names a {
   border: 0 !important;
