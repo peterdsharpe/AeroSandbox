@@ -2,6 +2,7 @@ import warnings
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import matplotlib.pyplot as plt
 import pytest
 
 
@@ -143,6 +144,39 @@ def test_kulfan_airfoil():
         ground_effect=True,
         opti=asb.Opti(),
     )
+
+
+@pytest.mark.parametrize(
+    "name", ["naca4412", "s1223"]
+)  # Open and closed at the trailing edge
+def test_the_shape_and_the_position_can_be_variables(name):
+    """An error about the operator `|`, and later one about truth values, used to prevent this."""
+    airfoil = asb.Airfoil(name).normalize().repanel(6)
+
+    def analyze(camber_scale, x_flap, **kwargs):
+        x, y = airfoil.x(), airfoil.y()
+        main = asb.Airfoil("Main", np.stack([x, y * camber_scale], axis=1))
+        flap = asb.Airfoil("Flap", np.stack([x_flap + 0.3 * x, 0.3 * y - 0.05], axis=1))
+        op_point = asb.OperatingPoint(velocity=20, alpha=5)
+        return asb.AirfoilInviscid([main, flap], op_point, **kwargs)
+
+    Cl = analyze(1.1, 1.05).Cl
+    opti = asb.Opti()
+    camber_scale, x_flap = opti.variable(init_guess=1), opti.variable(init_guess=1.1)
+    analysis = analyze(camber_scale, x_flap, opti=opti)
+    opti.subject_to([analysis.Cl == Cl, x_flap == 1.05])
+    assert opti.solve(verbose=False)(camber_scale) == pytest.approx(1.1)
+
+
+def test_drawings():
+    analysis = asb.AirfoilInviscid(
+        asb.Airfoil("naca4412").repanel(20), asb.OperatingPoint(velocity=20, alpha=5)
+    )
+    analysis.draw_streamlines(res=20, show=False)
+    analysis.draw_cp(show=False)
+    x, Cp = plt.gca().get_lines()[0].get_data()
+    np.testing.assert_array_equal(x, analysis.airfoils[0].x())
+    assert Cp.min() < -1 and Cp.max() <= 1  # From the suction peak to the stagnation point
 
 
 if __name__ == "__main__":

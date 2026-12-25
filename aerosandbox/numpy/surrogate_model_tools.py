@@ -79,11 +79,9 @@ def softmax(
     ### Scale the args by softness
     args = [arg / softness for arg in args]
 
-    ### Find the element-wise max and min of the arrays:
-    min = args[0]
+    ### Find the element-wise max of the arrays:
     max = args[0]
     for arg in args[1:]:
-        min = _np.fmin(min, arg)
         max = _np.fmax(max, arg)
 
     out = max + _np.log(

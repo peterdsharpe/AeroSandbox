@@ -99,7 +99,7 @@ def _calculate_induced_velocity_line_singularity_panel_coordinates(
     r_2 = ((xp_field - xp_panel_end) ** 2 + yp_field**2) ** 0.5
 
     ### Regularize
-    is_on_endpoint = (r_1 == 0) | (r_2 == 0)
+    is_on_endpoint = np.logical_or(r_1 == 0, r_2 == 0)
     r_1 = np.where(
         r_1 == 0,
         1,
@@ -332,13 +332,50 @@ def calculate_induced_velocity_line_singularities(
     tuple[Vectorizable, Vectorizable]
         The 2D velocity components (u, v) in the global coordinate system (x, y).
     """
+    u_field = 0.0
+    v_field = 0.0
+
+    if np.is_casadi_type([gamma, sigma]) and not np.is_casadi_type(
+        [x_field, y_field, x_panels, y_panels]
+    ):
+        ### Only the strengths are variables, and the velocities are linear in them. So, compute the coefficients of all
+        # nodes with NumPy, and leave only matrix products to the optimizer.
+        x_field, y_field = np.broadcast_arrays(x_field, y_field)
+        x_panels, y_panels = np.asarray(x_panels), np.asarray(y_panels)
+
+        for name, strength in {"gamma": gamma, "sigma": sigma}.items():
+            from_start, from_end = [
+                _calculate_induced_velocity_line_singularity(
+                    x_field=np.reshape(x_field, (-1, 1)),
+                    y_field=np.reshape(y_field, (-1, 1)),
+                    x_panel_start=x_panels[:-1],
+                    y_panel_start=y_panels[:-1],
+                    x_panel_end=x_panels[1:],
+                    y_panel_end=y_panels[1:],
+                    **{f"{name}_{end}": 1},
+                )  # u and v: matrices with a row for each field point and a column for each panel
+                for end in ("start", "end")
+            ]
+            u, v = [
+                np.dot(
+                    np.pad(start, ((0, 0), (0, 1))) + np.pad(end, ((0, 0), (1, 0))),
+                    np.reshape(np.array(strength), -1),
+                )
+                for start, end in zip(from_start, from_end)
+            ]
+            u_field += u
+            v_field += v
+
+        if x_field.ndim == 2:
+            u_field = np.reshape(u_field, x_field.shape)
+            v_field = np.reshape(v_field, x_field.shape)
+
+        return u_field, v_field
+
     try:
         N = len(x_panels)
     except TypeError:
         N = x_panels.shape[0]
-
-    u_field = 0.0
-    v_field = 0.0
 
     for i in range(N - 1):
         u, v = _calculate_induced_velocity_line_singularity(

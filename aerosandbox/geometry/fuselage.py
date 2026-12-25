@@ -401,10 +401,11 @@ class Fuselage(AeroSandboxObject):
             The computed volume.
         """
         sectional_volumes = []
+        frames = [xsec.compute_frame() for xsec in self.xsecs]
 
-        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
-            xg_a, yg_a, zg_a = xsec_a.compute_frame()
-            xg_b, yg_b, zg_b = xsec_b.compute_frame()
+        for i in range(len(self.xsecs) - 1):
+            xsec_a, xsec_b = self.xsecs[i], self.xsecs[i + 1]
+            (xg_a, yg_a, zg_a), (xg_b, yg_b, zg_b) = frames[i], frames[i + 1]
 
             # The width and height vectors of the xsecs vary linearly along the section, so the
             # area vector (their cross product, times a factor for the shape) is quadratic, and
