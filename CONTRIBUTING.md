@@ -116,7 +116,7 @@ This is all pretty standard across all scientific computing in Python:
 
   The only exception is when units are explicitly noted as a suffix in a variable name: for example `battery_capacity_watt_hours` is in units of watt-hours, and `altitude_ft` is in units of feet.
 
-* Every new user-facing function is required to be documented by a docstring of some sort, with no exceptions. [Google-style docstrings](https://sphinxcontrib-napoleon.readthedocs.io/en/latest/example_google.html) are preferred but not required - as long as your docstring is intelligible to an average engineer who might come across it, you're fine. It is highly recommended (but not required) that you also do the following:
+* Every new user-facing function needs a docstring in [NumPy style](https://numpydoc.readthedocs.io/en/latest/format.html), with no exceptions. It becomes a page of the [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/index.html), so add the new name to `docs/great-docs.yml` too, under `reference:` (a test tells you if you forget). It is highly recommended (but not required) that you also do the following:
 
     * Document the purpose, function, and expected input type(s) of every input parameter within this docstring.
     * [Type hint](https://realpython.com/lessons/type-hinting/) all functions that you write.
@@ -144,19 +144,26 @@ This is all pretty standard across all scientific computing in Python:
         coffee_brands: Sequence[str]  # Use Sequence for input parameters that are only iterated/indexed
     ) -> bool:  # <-- this is a type hint for a return!
         """
-        This function tells me if my dog is happy today.
-  
-        Example:
+        Tell me if my dog is happy today.
+
+        Parameters
+        ----------
+        temperature : float
+            The temperature outside [K].
+        n_boats : int
+            The number of boats I see on the Charles River.
+        coffee_brands : Sequence[str]
+            The names of various brands of coffee.
+
+        Returns
+        -------
+        bool
+            Whether or not my dog is happy.
+
+        Examples
+        --------
         >>> if is_my_dog_happy(300, 10, ["Illy", "Peet's"]):
         >>>     celebrate()
-  
-        Args:
-            temperature: The temperature outside, in Kelvin [float]
-            n_boats: The number of boats I see on the Charles River [int]
-            coffee_brands: An iterable of the names of various brands of coffee [Sequence[str]]
-  
-        Returns:
-            Whether or not my dog is happy [bool]
         """
         return True  # Of course my dog is always happy!
     ```
@@ -172,14 +179,19 @@ This is all pretty standard across all scientific computing in Python:
         density: float | None = None,   # Optional parameter using | None instead of Optional
     ) -> float | np.ndarray:  # Returns the same type as the input
         """
-        Computes dynamic pressure.
-        
-        Args:
-            velocity: Velocity value(s) [float or np.ndarray]
-            density: Air density. If None, uses standard atmosphere [float or None]
-            
-        Returns:
-            Dynamic pressure value(s) [float or np.ndarray]
+        Compute the dynamic pressure.
+
+        Parameters
+        ----------
+        velocity : float | np.ndarray
+            The airspeed [m/s].
+        density : float | None
+            The air density [kg/m^3]. If None, that of the standard atmosphere at sea level.
+
+        Returns
+        -------
+        float | np.ndarray
+            The dynamic pressure [Pa].
         """
         if density is None:
             density = 1.225  # Standard sea level density
