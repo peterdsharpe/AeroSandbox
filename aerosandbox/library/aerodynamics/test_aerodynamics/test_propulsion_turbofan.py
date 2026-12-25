@@ -134,6 +134,10 @@ def test_thrust_specific_fuel_consumption_turbofan():
     assert thrust_specific_fuel_consumption_turbofan(
         mass_turbofan=5216 * u.lbm, bypass_ratio=5.1
     ) == pytest.approx(0.38 * u.lbm / u.lbf / u.hour, rel=0.1)
+    # Value of version 4.3
+    assert thrust_specific_fuel_consumption_turbofan(1000, 0) == pytest.approx(
+        2.910679e-05, rel=1e-6
+    )
 
 
 def test_m_dot_corrected_over_m_dot():

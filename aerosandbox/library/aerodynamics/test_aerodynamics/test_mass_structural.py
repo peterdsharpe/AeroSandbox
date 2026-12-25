@@ -96,14 +96,14 @@ def test_mass_hpa_stabilizer_and_tail_boom():
             mean_tail_surface_area=2,
         ) == pytest.approx(factor * (8 * 0.114 + 64 * 0.0196))
 
-    span, chord, n_ribs = 5.0, 0.4, 20
+    span, chord, n_ribs = 5.0, 0.5, 20
     spar = span * 4.15e-2 + span**2 * 3.91e-3
     ribs = n_ribs * (chord**2 * 0.128 * 1.16e-1 + chord * 4.01e-3)
-    leading_edge = 0.174 * 2**2 * (span / n_ribs / chord) ** (4 / 3) / span
-    covering = 2 * 1.93e-2
+    leading_edge = 0.174 * 2.5**2 * (span / n_ribs / chord) ** (4 / 3) / span
+    covering = 2.5 * 1.93e-2
     fittings = (537.8 / (537.8 - 23.7 - 15.1) * 623.3 / (623.3 - 63.2 - 8.1)) ** 0.5
     assert fittings == pytest.approx(1.10, abs=0.01)
-    for dynamic_pressure, factor in [(39.25, 1), (78.5, 1.5)]:
+    for dynamic_pressure, factor in [(31.4, 1), (62.8, 1.5)]:
         assert mass_hpa_stabilizer(
             span, chord, dynamic_pressure, n_ribs=n_ribs
         ) == pytest.approx(fittings * (factor * spar + ribs + leading_edge + covering))

@@ -9,7 +9,6 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import aerosandbox.tools.units as u
 from aerosandbox.library import (
     costs,
     field_lengths,
