@@ -113,7 +113,8 @@ def test_optimization_of_taper_and_angle_of_attack():
     aero = asb.VortexLatticeMethod(
         asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)], s_ref=area),
         asb.OperatingPoint(velocity=10, alpha=alpha),
-        chordwise_resolution=3,
+        spanwise_resolution=6,
+        chordwise_resolution=2,
         align_trailing_vortices_with_wind=True,
     ).run()
     LD = aero["CL"] / (aero["CD"] + CD0)
@@ -571,6 +572,24 @@ def test_warnings_about_joints(wings, message):
         assert not messages
     else:
         assert len(messages) == 1 and message in messages[0]
+
+
+@pytest.mark.parametrize("y", [2, -2])
+def test_warning_about_a_single_fin_on_either_side(y):
+    def make_wing(*xyz_le, symmetric):
+        airfoil = asb.Airfoil("naca0008")
+        xsecs = [asb.WingXSec(xyz, chord=1, airfoil=airfoil) for xyz in xyz_le]
+        return asb.Wing(symmetric=symmetric, xsecs=xsecs)
+
+    wing = make_wing([0, 0, 0], [0, 4, 0], symmetric=True)
+    fin = make_wing([0, y, 0], [0, y, 1], symmetric=False)
+    with pytest.warns(UserWarning, match="has no cross-section"):
+        asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing, fin]),
+            asb.OperatingPoint(velocity=20),
+            spanwise_resolution=1,
+            chordwise_resolution=1,
+        ).run()
 
 
 def test_tail_in_the_wake_of_the_wing():
