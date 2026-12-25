@@ -51,9 +51,8 @@ def test_design_gust_velocity_matches_regulation(design_speed, low, high):
     )
 
 
-@pytest.mark.parametrize("altitude_ft", [0, 10000, 20000, 35000, 50000, 60000])
 @pytest.mark.parametrize("category", ["normal", "commuter"])
-def test_casadi_matches_numpy_at_all_altitudes(altitude_ft, category):
+def test_casadi_matches_numpy_at_all_altitudes(category):
     """The gusts are constant below 20,000 ft and above 50,000 ft, also in an optimization."""
     import casadi as cas
 
@@ -71,9 +70,10 @@ def test_casadi_matches_numpy_at_all_altitudes(altitude_ft, category):
 
     altitude = cas.MX.sym("altitude")
     f = cas.Function("f", [altitude], [cas.vertcat(*outputs(altitude))])
-    assert f(altitude_ft * u.foot).full().flatten() == pytest.approx(
-        np.array(outputs(altitude_ft * u.foot))
-    )
+    for altitude_ft in [0, 10000, 20000, 35000, 50000, 60000]:
+        assert f(altitude_ft * u.foot).full().flatten() == pytest.approx(
+            np.array(outputs(altitude_ft * u.foot))
+        ), altitude_ft
 
 
 @pytest.mark.parametrize("init_guess", [0, 3000, 6096, 12000])
