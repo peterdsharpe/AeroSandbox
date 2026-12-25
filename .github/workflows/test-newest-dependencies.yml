@@ -41,7 +41,6 @@ jobs:
         if: matrix.versions == 'newest'
         with:
           repository: peterdsharpe/NeuralFoil
-          ref: master  # The latest release
           path: NeuralFoil
       - name: Test the latest NeuralFoil with this AeroSandbox
         if: matrix.versions == 'newest'

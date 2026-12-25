@@ -120,7 +120,7 @@ CASES = [
             lambda np, x, ord=ord, axis=axis: np.linalg.norm(x, ord=ord, axis=axis),
             ARRAYS if axis != 1 else [(M,), (SQ,)],
         )
-        for ord in (None, 1, 3, onp.inf)
+        for ord in (None, 1, 3, onp.inf, -onp.inf)
         for axis in (0, 1, -1)
     ],
     ("norm", lambda np, x: np.linalg.norm(x), ARRAYS),

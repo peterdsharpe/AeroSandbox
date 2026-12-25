@@ -54,14 +54,14 @@ def motor_electric_performance(
     dict[str, Vectorizable]
         A dictionary where keys are:
 
-            "voltage",
-            "current",
-            "rpm",
-            "torque",
-            "shaft power",
-            "electrical power",
-            "efficiency",
-            "waste heat"
+        - "voltage"
+        - "current"
+        - "rpm"
+        - "torque"
+        - "shaft power"
+        - "electrical power"
+        - "efficiency"
+        - "waste heat"
 
         And values are corresponding quantities in SI units.
 
@@ -203,23 +203,23 @@ def motor_propeller_battery_performance(
     dict[str, Any]
         A dictionary, with arrays as values if any input is an array:
 
-            - "rpm" : rotation speed of the propeller [rpm]
-            - "thrust" : [N]
-            - "torque" : [N m]
-            - "throttle" : if it is more than 1, the battery's voltage is too low for the wanted
-              thrust. Without `opti`, this gives a warning.
-            - "motor voltage", "motor current" : [volts], [amps]
-            - "battery voltage" : under load [volts]
-            - "battery current" : [amps]
-            - "shaft power" : from the motor to the propeller [W]
-            - "battery power" : power that the battery's cells give, including the losses in the
-              battery's own resistance [W]
-            - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
-              efficiencies here, it means nothing if the propeller brakes or windmills.
-            - "motor efficiency" : shaft power / electrical power of the motor
-            - "battery efficiency" : voltage under load / voltage without load
-            - "overall efficiency" : (thrust * airspeed) / battery power. Zero in hover.
-            - "propeller" : all outputs of `asb.BladeElementMomentum.run()`
+        - "rpm" : rotation speed of the propeller [rpm]
+        - "thrust" : [N]
+        - "torque" : [N m]
+        - "throttle" : if it is more than 1, the battery's voltage is too low for the wanted
+          thrust. Without `opti`, this gives a warning.
+        - "motor voltage", "motor current" : [volts], [amps]
+        - "battery voltage" : under load [volts]
+        - "battery current" : [amps]
+        - "shaft power" : from the motor to the propeller [W]
+        - "battery power" : power that the battery's cells give, including the losses in the
+          battery's own resistance [W]
+        - "propeller efficiency" : (thrust * airspeed) / shaft power. Zero in hover. As with all
+          efficiencies here, it means nothing if the propeller brakes or windmills.
+        - "motor efficiency" : shaft power / electrical power of the motor
+        - "battery efficiency" : voltage under load / voltage without load
+        - "overall efficiency" : (thrust * airspeed) / battery power. Zero in hover.
+        - "propeller" : all outputs of `asb.BladeElementMomentum.run()`
 
     Examples
     --------

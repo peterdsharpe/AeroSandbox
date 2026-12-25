@@ -12,7 +12,7 @@ def peak_of_harmonic_oscillation(
     Specifically, if `t` represents time, and we have an oscillation that is described by a
     function f(t) as:
 
-        `f(t) = amplitude * sin(2 * pi * t * frequency_hz)`
+        f(t) = amplitude * sin(2 * pi * t * frequency_hz)
 
     then this function will return the value of the nth time derivative of f(t), where
     `derivative_order` gives the value of n.

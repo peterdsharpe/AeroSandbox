@@ -29,9 +29,7 @@ _typical_blade = np.array(
 
 class Propeller(Propulsor):
     """
-    Definition for a Propeller, or a rotor.
-
-    Anatomy of a Propeller:
+    A propeller or a rotor, given by the cross-sections of its blades.
 
     A propeller has a number of identical blades. A blade is defined by a list of
     cross-sections, or "xsecs", from the hub to the tip. Each is a PropellerXSec object, with its
@@ -176,7 +174,7 @@ class Propeller(Propulsor):
 
 class PropellerXSec(AeroSandboxObject):
     """
-    Definition for a cross-section ("X-section") of a propeller blade.
+    A cross-section ("X-section") of a propeller blade: its radius, chord, twist and airfoil.
     """
 
     def __init__(

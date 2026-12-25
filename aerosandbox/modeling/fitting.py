@@ -7,7 +7,7 @@ import copy
 
 class FittedModel(SurrogateModel):
     """
-    A model that is fitted to data. Maps from R^N -> R^1.
+    A formula of your choice, fitted to data with any number of inputs and one output.
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
@@ -35,15 +35,15 @@ class FittedModel(SurrogateModel):
 
     The output of the model (`y` in the example above) is always a float or array.
 
-    See the docstring of the __init__ method of FittedModel for more details on how to
-    instantiate and use FittedModel.
+    See the documentation of the parameters for more details on how to instantiate and use
+    FittedModel.
 
     Notes
     -----
     One might have expected a fitted model to be a literal Python function rather than a Python
     class - the benefit of having FittedModel as a class rather than a function is that you can
     easily save (pickle) classes including data (e.g. parameters, x_data, y_data), but you can't
-    do that with functions. And, because the FittedModel class has a __call__ method, you can
+    do that with functions. And, because the FittedModel class has a `__call__` method, you can
     basically still just think of it like a function.
 
     Since the model itself is a function, saving a FittedModel to a file needs

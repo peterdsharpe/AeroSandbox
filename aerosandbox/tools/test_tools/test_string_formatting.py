@@ -77,6 +77,7 @@ def test_has_balanced_parentheses():
     assert has_balanced_parentheses("f(a, (b))[")
     assert not has_balanced_parentheses("f(a, (b)")
     assert not has_balanced_parentheses("f[a", left="[", right="]")
+    assert not has_balanced_parentheses(")(")
 
 
 @pytest.mark.parametrize(
