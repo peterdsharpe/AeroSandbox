@@ -7,7 +7,7 @@ wrapper around NumPy's radian-based functions.
 import numpy as _onp
 from numpy import pi as _pi
 from aerosandbox.numpy.array import asarray
-from aerosandbox.numpy.determine_type import _accepts_numpy_arguments
+from aerosandbox.numpy.determine_type import _accepts_numpy_arguments, is_casadi_type
 from aerosandbox.numpy.typing import Vectorizable, Array
 
 _deg2rad = _pi / 180.0
@@ -56,8 +56,44 @@ def radians(x: Vectorizable) -> Array:
     return asarray(x) * _deg2rad
 
 
-rad2deg = degrees
-deg2rad = radians
+def rad2deg(x: Vectorizable, *args, **kwargs) -> Array:
+    """Convert an angle from radians to degrees.
+
+    Unlike `degrees()`, this keeps the type of a column of pandas or of a masked array.
+
+    Parameters
+    ----------
+    x : Vectorizable
+        Angle in radians.
+    *args, **kwargs
+        Further arguments for `numpy.rad2deg()`.
+
+    Returns
+    -------
+    Array
+        Angle in degrees.
+    """
+    return degrees(x) if is_casadi_type(x) else _onp.rad2deg(x, *args, **kwargs)
+
+
+def deg2rad(x: Vectorizable, *args, **kwargs) -> Array:
+    """Convert an angle from degrees to radians.
+
+    Unlike `radians()`, this keeps the type of a column of pandas or of a masked array.
+
+    Parameters
+    ----------
+    x : Vectorizable
+        Angle in degrees.
+    *args, **kwargs
+        Further arguments for `numpy.deg2rad()`.
+
+    Returns
+    -------
+    Array
+        Angle in radians.
+    """
+    return radians(x) if is_casadi_type(x) else _onp.deg2rad(x, *args, **kwargs)
 
 
 def sind(x: Vectorizable) -> Array:
