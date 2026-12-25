@@ -35,14 +35,29 @@ Also, for at least one version before a breaking change, AeroSandbox development
 # In-progress (develop) version
 
 - **Arrays of any library:** every analysis takes tensors of PyTorch and arrays of JAX, for any number in the geometry, the operating point, or an airfoil, and returns the same kind, with gradients. What contains a solver or an integrator does not work yet: `NonlinearLiftingLine`, `Trim`, `AirfoilInviscid`, `Airfoil.repanel()`, `TubeSparBendingStructure`, `simulate()`, `np.solve_ivp()`, and gusts. Tensors do not mix with the variables of an `Opti`.
-- **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any shape, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes, but:
-  - Shapes follow NumPy. A vector has the shape `(n,)`, not `(n, 1)`, and combined with a matrix it is a row. **This can change a model silently:** `np.reshape(a, (4, 1)) == b` used to be 4 constraints for a vector `b`, and is 16 now.
-  - `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays. `isinstance(x, casadi.MX)` is false, and the type `casadi.SX` no longer works in `aerosandbox.numpy`.
-  - Using a variable where Python needs a number, as in `if x > 1`, raises a `TypeError` that says what to use instead.
-  - `np.is_casadi_type(x)` is now `np.is_symbolic(x)`. The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`.
-  - `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi. `np.quad()` has exact derivatives now.
-  - Whether two cross-sections of a wing are always at the same place is decided from the initial guess and some random values of the variables. It used to be decided from the formulas.
-- `opti.solve(engine="torch")` gets its derivatives from PyTorch. It finds the same optimum, but takes up to 100 times as long, and gives no dual variables: a proof that other engines are possible.
+- **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any shape, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes. See "Migration" below for the others.
+
+### Migration
+
+**Can change a model without an error.** To find these, print `opti.ng` (the number of constraints) and the objective, with the old version and with this one.
+
+- `isinstance(x, casadi.MX)` is now always false for variables, so `[r == 0 for r in residuals if isinstance(r, casadi.MX)]` drops all constraints. Search your code for `cas.MX`, and use `np.is_symbolic(x)`.
+- A vector combined with a matrix is a row, as in NumPy. It used to be a column. This matters for square matrices only. For others, there is an error.
+- `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array, and all other names of the old one now contain NaN, since NumPy would have changed them, too.
+
+**Gives an error that says what to write.**
+
+- An array of shape `(n, 1)` with one of shape `(n,)`, such as `np.reshape(x, (-1, 1)) * y`. NumPy combines all pairs, but CasADi went element by element. Write `x[:, 0] * y` for elements, or `x[:, None] * y[None, :]` for pairs.
+- Writing into a part of an array: `A[0][1] = 5` must be `A[0, 1] = 5`. The same goes for `out=`, `np.copyto()`, `np.put()`, `np.putmask()`, `np.place()`, and `np.fill_diagonal()`.
+- `if x > 1`, `max(x, 1)`, or `math.sin(x)` for a variable `x`.
+- `float(sol(x))` for a variable from `n_vars=1` or `init_guess=[3]`. It is a vector with one element, as in NumPy, and its value is `array([3.])`, not `3.0`. Leave out `n_vars=1` to get a number.
+- The type `casadi.SX` in `aerosandbox.numpy`. For `casadi.MX`, `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays.
+- `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
+- The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`. There, `np.is_casadi_type(x)` still works in this version, with a warning.
+- `high_lift_wing()` for a wing whose last section has a dihedral angle that depends on variables, or that its formulas do not show to be fixed.
+
+### Other changes
+
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
   - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.

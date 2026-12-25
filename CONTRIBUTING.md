@@ -55,7 +55,7 @@ Some other guidelines:
 
 	* Use `aerosandbox.numpy` functions everywhere where possible. If this throws an error during testing or if you do not find the function you need here, notify a core developer.
 
-	* Write each formula once, with the functions of `aerosandbox.numpy`. It then works for NumPy, for tensors of PyTorch, for arrays of JAX, and for the variables of `Opti`. You should never need to import any of these libraries, or CasADi, in engineering code. If Python must decide something from a value, ask `np.is_symbolic(x)` first whether it has one. To cover a new function with PyTorch, add a line to `aerosandbox/numpy/test_numpy/test_pytorch.py`.
+	* Write each formula once, with the functions of `aerosandbox.numpy`. It then works for NumPy, for tensors of PyTorch, for arrays of JAX, and for the variables of `Opti`. You should never need to import any of these libraries, or CasADi, in engineering code. A value may only decide what a formula leaves out if it is a plain number, so write `if np.is_number(x) and x == 0`: a tensor that is zero still has derivatives, and a variable has no value yet. Never decide from the initial guess of a variable. `np.known_value(x)` returns a value only if the formula of `x` shows that it is always the same. To cover a new function with PyTorch, add a line to `aerosandbox/numpy/test_numpy/test_pytorch.py`.
 
 	* AeroSandbox code is extensively documented; if you're ever not sure how to use something, call `help()` on it in console! E.g. `help(asb.Airplane)`.
 
