@@ -740,8 +740,12 @@ def test_old_names_of_neuralfoil_model_sizes():
     assert old["CL"] == new["CL"]
 
 
-@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
-def test_neuralfoil_boundary_layer(AirfoilClass):
+@pytest.mark.parametrize(
+    "AirfoilClass, tolerance",
+    # Kulfan parameters are fitted to an Airfoil here and in NeuralFoil, which can differ a little
+    [(asb.Airfoil, 0.01), (asb.KulfanAirfoil, 1e-9)],
+)
+def test_neuralfoil_boundary_layer(AirfoilClass, tolerance):
     """The keys of the boundary layer have the values that NeuralFoil gives."""
     import neuralfoil as nf
 
@@ -756,7 +760,7 @@ def test_neuralfoil_boundary_layer(AirfoilClass):
     ):
         for side in ("upper", "lower"):
             assert aero[f"{side}_bl_{old_name}_{i}"] == pytest.approx(
-                raw["boundary_layer"][side][name][:, i], rel=1e-9
+                raw["boundary_layer"][side][name][:, i], rel=tolerance
             )
     assert aero["Top_Xtr"] == pytest.approx(raw["transition"]["upper"], abs=1e-3)
     assert aero["Bot_Xtr"] == pytest.approx(raw["transition"]["lower"], abs=1e-3)
