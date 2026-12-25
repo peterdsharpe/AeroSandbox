@@ -12,7 +12,10 @@ logo: {light: assets/kingfisher.png, show_title: true}
 favicon: assets/favicon.png
 accent_color: {light: "#0b6e99", dark: "#56bce0"}  # The blue of the kingfisher
 navbar_color: {light: "#ffffff", dark: "#12191d"}
-social_cards: {image: assets/social-card.jpg, twitter_card: summary_large_image}
+social_cards:
+  # The full address: Great Docs writes a wrong one for a file here
+  image: https://peterdsharpe.github.io/AeroSandbox/assets/social-card.jpg
+  twitter_card: summary_large_image
 wide_layout: {default: wide, content_scale: 1.15, sidebar_scale: 1.1, min_viewport: 1280}
 hero: false  # The front page has its own
 show_homepage_metadata: false

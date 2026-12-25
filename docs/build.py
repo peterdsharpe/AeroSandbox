@@ -9,7 +9,7 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
 * It runs the tutorials (tutorial/*.ipynb, listed in docs/tutorials.yml), and writes them to docs/tutorials/ with
   their results, a header, and buttons for Colab and download. It also writes the gallery there.
 * It lets all pages use the installed AeroSandbox. Great Docs would use the one in this repository, but readers have
-  the one from PyPI.
+  the one from PyPI. Only the API reference describes the code of this repository.
 * It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has.
 """
 

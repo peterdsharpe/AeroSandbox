@@ -30,7 +30,9 @@ class Page(HTMLParser):
         self.anchors.update(
             attributes[name] for name in ("id", "name") if attributes.get(name)
         )
-        if attributes.get("content", "").startswith(ADDRESS):  # Pictures for social media
+        if attributes.get("content", "").startswith(
+            ADDRESS
+        ):  # Pictures for social media
             self.links.add(attributes["content"])
         self.links.update(
             attributes[name]
