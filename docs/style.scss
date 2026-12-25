@@ -59,7 +59,7 @@ section:target::before { display: none !important; }
 }
 
 /* The keys work without a button, too: "?" shows them */
-#gd-keyboard-btn-container { display: none; }
+#gd-keyboard-btn-container { display: none !important; }
 
 /* Labels for old links, []{#sec-...}, take no space */
 main p:has(> span[id^="sec-"]:empty) { margin: 0; }

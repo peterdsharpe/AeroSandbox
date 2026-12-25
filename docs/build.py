@@ -99,11 +99,11 @@ def load_3d_figures_later(notebook):
             text = output.get("data", {}).get("text/html", "")
             if "Plotly.newPlot" in text:
                 library = re.search(r'src="(https://cdn\.plot\.ly/[^"]+)"', text)[1]
-                *_, draw = re.findall(r"<script.*?</script>", text, re.S)
-                for script in re.findall(r"\s*<script.*?</script>", text, re.S)[:-1]:
+                *others, draw = re.findall(r"\s*<script.*?</script>", text, re.S)
+                for script in others:
                     text = text.replace(script, "")
-                later = draw.replace("<script", f'<script data-library="{library}"').replace("text/javascript", "text/plain")
-                output.data = {"text/html": text.replace(draw, later)}
+                tag = f'<script type="text/plain" data-library="{library}">'  # The browser doesn't run this type
+                output.data = {"text/html": text.replace(draw, re.sub(r"<script.*?>", tag, draw, count=1))}
             elif "PlotlyConfig" in text:  # Loads the library for a whole notebook
                 cell.outputs.remove(output)
 

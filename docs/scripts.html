@@ -37,7 +37,9 @@ document.addEventListener("DOMContentLoaded", () => {
     figure.classList.add("figure-3d");
     near.observe(figure);
     document.addEventListener("click", ({ target }) => figure.classList.toggle("awake", figure.contains(target)));
-    figure.addEventListener("mouseleave", ({ buttons }) => { if (!buttons) figure.classList.remove("awake"); });
+    figure.addEventListener("pointerleave", ({ pointerType, buttons }) => {
+      if (pointerType === "mouse" && !buttons) figure.classList.remove("awake");
+    });
   }
 });
 
