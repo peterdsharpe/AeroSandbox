@@ -355,7 +355,10 @@ def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
     farthest, parabolas = get_errors_of_fit(0), get_errors_of_fit(distance)
     change = parabolas - farthest
     slope, curvature = parabolas @ change, change @ change + 1e-20
-    smallest, spare = parabolas @ parabolas - slope**2 / curvature, max(len(points) - 21, 0)
+    smallest, spare = (
+        parabolas @ parabolas - slope**2 / curvature,
+        max(len(points) - 21, 0),
+    )
     cut = slope * spare / (curvature * spare + smallest / 0.02**2 + 1e-20)
     distance *= 1 - np.clip(cut, 0, 1)
 
