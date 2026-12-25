@@ -9,27 +9,14 @@ def underlying_function_1D(x):
     return x**2
 
 
-def test_unsorted_1D_array_input():
-    """
-    Regression test: unsorted 1D point-cloud data used to construct successfully, then crash
-    at call time with a CasADi "Gridpoints must be strictly increasing" error.
-    """
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_unsorted_1D_input(as_dict):
+    """This used to fail when the model was called."""
     x = np.array([5.0, 1.0, 3.0, 2.0, 4.0])
-    y = underlying_function_1D(x)
-
-    model = UnstructuredInterpolatedModel(x_data=x, y_data=y)
-
-    assert model(2.5) == pytest.approx(underlying_function_1D(2.5), abs=0.5)
-
-
-def test_unsorted_1D_dict_input():
-    """Same as test_unsorted_1D_array_input, but with x_data supplied as a single-key dict."""
-    x = np.array([5.0, 1.0, 3.0, 2.0, 4.0])
-    y = underlying_function_1D(x)
-
-    model = UnstructuredInterpolatedModel(x_data={"x": x}, y_data=y)
-
-    assert model({"x": 2.5}) == pytest.approx(underlying_function_1D(2.5), abs=0.5)
+    model = UnstructuredInterpolatedModel(
+        x_data={"x": x} if as_dict else x, y_data=underlying_function_1D(x)
+    )
+    assert model({"x": 2.5} if as_dict else 2.5) == pytest.approx(2.5**2)
 
 
 def test_duplicate_1D_x_data_raises_clear_error():
@@ -57,7 +44,7 @@ def test_1D_shortcut_path_respects_fill_value_and_kwargs():
     model_extrapolate = UnstructuredInterpolatedModel(
         x_data=x, y_data=y, fill_value=None
     )
-    assert not np.isnan(model_extrapolate(15.0))
+    assert model_extrapolate(15.0) == pytest.approx(81)  # The nearest value
 
     ### interpolated_model_kwargs should be passed through.
     model_linear = UnstructuredInterpolatedModel(
@@ -92,19 +79,19 @@ def test_x_data_resample_dict_not_mutated():
     assert x_data_resample == {"x": 5, "y": 7}
 
 
-def test_ND_point_cloud_still_works():
-    """Sanity check that the N-dimensional (resampling) code path is unaffected."""
+def test_ND_point_cloud():
     np.random.seed(0)
     X = np.random.rand(50) * 10
     Y = np.random.rand(50) * 10
-    F = X + Y
+    F = X - 3 * Y
 
     model = UnstructuredInterpolatedModel(
         x_data={"x": X, "y": Y},
         y_data=F,
     )
 
-    assert model({"x": 5.0, "y": 5.0}) == pytest.approx(10, abs=0.5)
+    # Thin-plate splines are exact for a linear function.
+    assert model({"x": 5.0, "y": 4.0}) == pytest.approx(5 - 3 * 4)
 
     ### fill_value / interpolated_model_kwargs should still be respected on this path.
     model_linear = UnstructuredInterpolatedModel(
@@ -214,5 +201,11 @@ def test_axis_with_constant_data(constant):
     )
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def test_inputs_that_are_not_dicts():
+    x = np.random.default_rng(0).uniform(size=(20, 2))
+    with pytest.raises(TypeError, match="`x_data` must be a dict"):
+        UnstructuredInterpolatedModel(x_data=x, y_data=x[:, 0])
+    with pytest.raises(TypeError, match="`x_data_resample` must be a dict"):
+        UnstructuredInterpolatedModel(
+            x_data={"x": x[:, 0], "y": x[:, 1]}, y_data=x[:, 0], x_data_resample=[5, 5]
+        )

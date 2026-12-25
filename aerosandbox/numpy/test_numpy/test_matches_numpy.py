@@ -1,8 +1,9 @@
 """Compares aerosandbox.numpy with NumPy, over many functions, shapes, axes, and backends.
 
 To add a function, add a line to `CASES` (if NumPy has it, too) or to `AEROSANDBOX_CASES`
-(if it only exists in AeroSandbox). Each line has a name, a function of the module to use
-and its inputs, and the shapes of the inputs to try. For each of these, the test checks:
+(if it only exists in AeroSandbox; then, add its definition to `Definitions`, too). Each line has
+a name, a function of the module to use and its inputs, and the shapes of the inputs to try.
+For each of these, the test checks:
 
 - that aerosandbox.numpy gives the same result (value and shape) as NumPy for NumPy inputs;
 - that it gives the same result if any one or all of the inputs are CasADi types; and
@@ -17,6 +18,7 @@ import sys
 import casadi as cas
 import numpy as onp
 import pytest
+import scipy
 
 import aerosandbox.numpy as np
 
@@ -66,10 +68,21 @@ CASES = [
             "radians",
         ]
     ],
+    ("arccosh", lambda np, x: np.arccosh(1 + x), ONE),
     ("round", lambda np, x: np.round(x, 1), ONE),
+    ("round to integers", lambda np, x: np.round(4 * x - 2), ONE),
     ("clip", lambda np, x: np.clip(x, 0.4, 0.6), ONE),
     ("clip, no lower limit", lambda np, x: np.clip(x, None, 0.6), ONE),
     ("where", lambda np, x: np.where(x > 0.5, x**2, -x), ONE),
+    # Operators, whose result depends on which side has the CasADi type
+    ("x - y", lambda np, x, y: x - y, PAIRS[:7]),
+    ("x / y", lambda np, x, y: x / y, PAIRS[:7]),
+    ("x ** y", lambda np, x, y: x**y, PAIRS[:7]),
+    ("power", lambda np, x, y: np.power(x, y), PAIRS[:7]),
+    ("x < y", lambda np, x, y: np.where(x < y, 1, 0) + (x >= y), PAIRS[:7]),
+    ("x @ y", lambda np, x, y: x @ y, [(M, V), (SQ, M), (SQ, SQ)]),
+    ("indexing", lambda np, x: [x[0], x[-1], x[1:], x[:-1], x[::2], x[::-1]], [(V,)]),
+    ("indexing 2D", lambda np, x: [x[1, -1], x[:, 0], x[1:, ::-1]], [(M,), (SQ,)]),
     ("interp", lambda np, x: np.interp(9 * x - 2, X, TABLE), ONE),
     (
         "interp left, right",
@@ -83,7 +96,7 @@ CASES = [
     # Elementwise functions of two inputs
     *[
         (name, lambda np, x, y, name=name: getattr(np, name)(x, y), PAIRS)
-        for name in ["add", "multiply", "hypot", "maximum", "minimum"]
+        for name in ["add", "multiply", "hypot", "maximum", "minimum", "fmax", "fmin"]
     ],
     ("mod", lambda np, x, y: np.mod(9 * x, y), [(S, S), (V, S), (V, V), (M, S)]),
     ("mod, negative", lambda np, x, y: np.mod(9 * x, -y), [(S, S), (V, S), (V, V)]),
@@ -109,6 +122,29 @@ CASES = [
         for axis in (0, 1, -1)
     ],
     ("norm", lambda np, x: np.linalg.norm(x), ARRAYS),
+    *[
+        (
+            f"norm of all, ord={ord}",
+            lambda np, x, ord=ord: np.linalg.norm(x, ord=ord),
+            shapes,
+        )
+        for ord, shapes in {
+            1: ARRAYS,  # For a matrix, the largest sum of a column
+            onp.inf: ARRAYS,  # For a matrix, the largest sum of a row
+            "fro": [(M,), (SQ,)],
+            2: [(V,)],
+            3: [(V,)],
+        }.items()
+    ],
+    *[
+        (
+            f"norm, keepdims, axis={axis}",
+            lambda np, x, axis=axis: np.linalg.norm(x, axis=axis, keepdims=True),
+            [(M,), (SQ,)],
+        )
+        for axis in (None, 0, 1)
+    ],
+    ("sum, axis=-2", lambda np, x: np.sum(x, axis=-2), [(M,), ((3, 2),)]),
     ("sum of a list", lambda np, x, y: np.sum([x, y], axis=0), [(V, V)]),
     ("max of a list", lambda np, x, y: np.max([x, y], axis=0), [(V, V)]),
     ("norm of a list", lambda np, x, y: np.linalg.norm([x, y], axis=0), [(V, V)]),
@@ -118,12 +154,22 @@ CASES = [
     ("array of vectors", lambda np, x, y: np.array([x, y, 2 * x]), [(V, V)]),
     ("ravel", lambda np, x: np.ravel(x), ARRAYS),
     ("ravel, order=F", lambda np, x: np.ravel(x, order="F"), ARRAYS),
-    ("reshape", lambda np, x: np.reshape(x, (2, -1)), [(V,), (M,)]),
-    ("reshape, order=F", lambda np, x: np.reshape(x, (2, -1), order="F"), [(V,), (M,)]),
+    *[
+        (
+            f"reshape to {newshape}, order={order}",
+            lambda np, x, newshape=newshape, order=order: np.reshape(
+                x, newshape, order=order
+            ),
+            [((12,),), ((12, 1),), ((1, 12),), (M,)],
+        )
+        for newshape in [-1, (-1,), (4, 3), (2, -1), (12, 1), (-1, 12)]
+        for order in "CF"
+    ],
     ("transpose", lambda np, x: np.transpose(x), [(M,), (SQ,)]),
     ("tile", lambda np, x: np.tile(x, 2), ARRAYS),
     ("tile 2D", lambda np, x: np.tile(x, (2, 3)), [(M,), (SQ,)]),
     ("diag", lambda np, x: np.diag(x), [(V,), (SQ,)]),
+    ("diag, k=1", lambda np, x: np.diag(x, k=1), [(V,), (SQ,)]),
     ("diag, k=-1", lambda np, x: np.diag(x, k=-1), [(V,), (SQ,)]),
     ("concatenate", lambda np, x, y: np.concatenate([x, y[1:]]), [(V, V)]),
     *[
@@ -149,6 +195,14 @@ CASES = [
             ARRAYS if axis != 1 else [(M,), (SQ,)],
         )
         for axis in (None, 0, 1, -1)
+    ],
+    *[
+        (
+            f"roll by {shift}, axis={axis}",
+            lambda np, x, shift=shift, axis=axis: np.roll(x, shift, axis=axis),
+            [(M,), (SQ,)],
+        )
+        for shift, axis in [(-1, 1), (9, 0), (3, 0), ((1, 2), (0, 1)), (1, (0, 1))]
     ],
     # Spacing
     *[
@@ -190,10 +244,16 @@ CASES = [
     (
         "dot",
         lambda np, x, y: np.dot(x, y),
-        [(S, V), (V, V), (M, V), (V3, M), (SQ, M), (SQ, SQ)],
+        [(S, V), (V, V), (M, V), (V3, M), (SQ, M), (SQ, SQ), ((2, 2), (2, 2))],
     ),
     ("outer", lambda np, x, y: np.outer(x, y), [(V, V), (V, V3)]),
-    ("cross", lambda np, x, y: np.cross(x, y), [(SQ, SQ), ((4, 3), (4, 3))]),
+    ("cross", lambda np, x, y: np.cross(x, y), [(V3, V3), (SQ, SQ), ((4, 3), (4, 3))]),
+    (
+        "cross, axis=-1",
+        lambda np, x, y: np.cross(x, y, axis=-1),
+        [(V3, V3), ((4, 3), (4, 3))],
+    ),
+    ("cross, axis=1", lambda np, x, y: np.cross(x, y, axis=1), [((4, 3), (4, 3))]),
     (
         "cross, axis=0",
         lambda np, x, y: np.cross(x, y, axis=0),
@@ -209,7 +269,92 @@ CASES = [
     ("det", lambda np, A: np.linalg.det(A), [(SQ,), ((2, 2),)]),
 ]
 
-### Functions that only AeroSandbox has. The reference is its own result for NumPy inputs.
+
+class Definitions:
+    """The functions that only AeroSandbox has, written down independently, as references.
+
+    Where one is missing, the reference is AeroSandbox's own result for NumPy inputs.
+    """
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    sind = staticmethod(lambda x: onp.sin(x * onp.pi / 180))
+    cosd = staticmethod(lambda x: onp.cos(x * onp.pi / 180))
+    tand = staticmethod(lambda x: onp.tan(x * onp.pi / 180))
+    arcsind = staticmethod(lambda x: onp.arcsin(x) * 180 / onp.pi)
+    arccosd = staticmethod(lambda x: onp.arccos(x) * 180 / onp.pi)
+    arctan2d = staticmethod(lambda y, x: onp.arctan2(y, x) * 180 / onp.pi)
+    centered_mod = staticmethod(lambda x, y: x - abs(y) * onp.round(x / abs(y)))
+
+    @staticmethod
+    def softplus(x, beta=1):
+        return onp.log(1 + onp.exp(beta * x)) / beta
+
+    @staticmethod
+    def swish(x, beta=1):
+        return x / (1 + onp.exp(-beta * x))
+
+    @staticmethod
+    def sigmoid(x, sigmoid_type="tanh"):
+        """All have the same slope at x = 0."""
+        return {
+            "tanh": lambda: 1 / (1 + onp.exp(-2 * x)),
+            "arctan": lambda: 0.5 + onp.arctan(onp.pi / 2 * x) / onp.pi,
+            "polynomial": lambda: 0.5 + 0.5 * x / onp.sqrt(1 + x**2),
+        }[sigmoid_type]()
+
+    @staticmethod
+    def softmax(x, y, softness=1.0, hardness=None):
+        """See https://www.johndcook.com/soft_maximum.pdf"""
+        if hardness is not None:
+            softness = 1 / hardness
+        return softness * onp.log(onp.exp(x / softness) + onp.exp(y / softness))
+
+    @classmethod
+    def softmin(cls, x, y, **kwargs):
+        return x + y - cls.softmax(x, y, **kwargs)  # For two numbers
+
+    @classmethod
+    def softmax_scalefree(cls, x, y, relative_softness=0.01):
+        return cls.softmax(x, y, softness=relative_softness * onp.sqrt(x**2 + y**2))
+
+    @classmethod
+    def softmin_scalefree(cls, x, y, relative_softness=0.01):
+        return x + y - cls.softmax_scalefree(x, y, relative_softness)
+
+    @staticmethod
+    def blend(switch, high, low):
+        return low + (high - low) / (1 + onp.exp(-2 * switch))
+
+    @staticmethod
+    def cosspace(start, stop, num):
+        angles = onp.linspace(0, onp.pi, num).reshape(
+            (-1,) + (1,) * onp.ndim(start + stop)
+        )
+        return start + (stop - start) * (1 - onp.cos(angles)) / 2
+
+    @staticmethod
+    def sinspace(start, stop, num, reverse_spacing=False):
+        angles = onp.linspace(0, onp.pi / 2, num).reshape(
+            (-1,) + (1,) * onp.ndim(start + stop)
+        )
+        weights = onp.sin(angles) if reverse_spacing else 1 - onp.cos(angles)
+        return start + (stop - start) * weights
+
+    @staticmethod
+    def rotation_matrix_3D(angle, axis):
+        return scipy.spatial.transform.Rotation.from_rotvec(
+            angle * axis / onp.linalg.norm(axis)
+        ).as_matrix()
+
+    trapezoid = staticmethod(scipy.integrate.trapezoid)
+    cumulative_trapezoid = staticmethod(scipy.integrate.cumulative_trapezoid)
+
+
+DEFINITIONS = Definitions()
+
+### Functions that only AeroSandbox has. The references are in `Definitions`.
 AEROSANDBOX_CASES = [
     *[
         (name, lambda np, x, name=name: getattr(np, name)(x), ONE)
@@ -220,9 +365,18 @@ AEROSANDBOX_CASES = [
             "arcsind",
             "arccosd",
             "softplus",
-            "sigmoid",
             "swish",
         ]
+    ],
+    ("softplus, beta=3", lambda np, x: np.softplus(x, beta=3), ONE),
+    ("swish, beta=3", lambda np, x: np.swish(x, beta=3), ONE),
+    *[
+        (
+            f"sigmoid, {kind}",
+            lambda np, x, kind=kind: np.sigmoid(x - 0.5, sigmoid_type=kind),
+            ONE,
+        )
+        for kind in ("tanh", "arctan", "polynomial")
     ],
     ("arctan2d", lambda np, x, y: np.arctan2d(x, y), [(S, S), (V, V)]),
     ("centered_mod", lambda np, x: np.centered_mod(9 * x, 0.7), ONE),
@@ -231,6 +385,13 @@ AEROSANDBOX_CASES = [
         (name, lambda np, x, y, name=name: getattr(np, name)(x, y), PAIRS[:7])
         for name in ["softmax", "softmin", "softmax_scalefree", "softmin_scalefree"]
     ],
+    ("softmax, softness", lambda np, x, y: np.softmax(x, y, softness=0.1), [(V, V)]),
+    ("softmin, hardness", lambda np, x, y: np.softmin(x, y, hardness=9), [(V, V)]),
+    (
+        "softmax_scalefree, softness",
+        lambda np, x, y: np.softmax_scalefree(x, y, relative_softness=0.3),
+        [(V, V)],
+    ),
     ("blend", lambda np, x, y: np.blend(x, y, y**2), [(S, S), (V, V)]),
     ("inner", lambda np, x, y: np.linalg.inner(x, y), [(V, V), (M, V), (V, M), (M, M)]),
     ("diff, period", lambda np, x: np.diff(9 * x, period=2), [(V,), (M,)]),
@@ -251,6 +412,11 @@ AEROSANDBOX_CASES = [
         )
         for name in ["cosspace", "sinspace"]
     ],
+    (
+        "sinspace, reversed",
+        lambda np, x, y: np.sinspace(x, 3 + y, 5, reverse_spacing=True),
+        [(S, S), (V, V)],
+    ),
     ("trapezoid", lambda np, y: np.trapezoid(y, dx=0.3), ARRAYS),
     ("trapezoid, x given", lambda np, y, dx: np.trapezoid(y, X + dx), [(V, V), (M, V)]),
     *[
@@ -273,9 +439,9 @@ AEROSANDBOX_CASES = [
         (
             f"integrate_discrete_intervals, {method}",
             lambda np, y, dx, method=method: np.integrate_discrete_intervals(
-                y, onp.arange(len(X)) + dx, method=method
+                y, onp.arange(y.shape[0]) + dx, method=method
             ),
-            [(V, V)],
+            [(V, V)] if method != "hermite_simpson" else [((5,), (5,))],
         )
         for method in [
             "forward_euler",
@@ -284,8 +450,19 @@ AEROSANDBOX_CASES = [
             "forward_simpson",
             "backward_simpson",
             "cubic",
+            "hermite_simpson",
         ]
     ],
+    (
+        "integrate_discrete_intervals, periodic",
+        lambda np, y, dx: np.integrate_discrete_intervals(
+            y * onp.array([1, 1, 1, 1, 0]) + y[0] * onp.array([0, 0, 0, 0, 1]),
+            onp.arange(5) + dx,
+            method="cubic",
+            method_endpoints="periodic",
+        ),
+        [((5,), (5,))],
+    ),
     *[
         (
             f"integrate_discrete_squared_curvature, {method}",
@@ -359,7 +536,7 @@ def _finite_differences(function, inputs, i: int, step: float = 1e-6) -> onp.nda
     "module, function, shapes",
     [
         pytest.param(module, function, shapes, id=f"{name}-{shapes}")
-        for module, cases in ((onp, CASES), (np, AEROSANDBOX_CASES))
+        for module, cases in ((onp, CASES), (DEFINITIONS, AEROSANDBOX_CASES))
         for name, function, all_shapes in cases
         for shapes in all_shapes
     ],
@@ -486,7 +663,7 @@ def test_numpy_inputs_accept_all_numpy_arguments(name):
 
 
 def test_numpy_only_arguments_raise_for_casadi_inputs():
-    """They must not be ignored silently."""
+    """These must not be ignored silently."""
     with pytest.raises(TypeError, match="keepdims"):
         np.sum(cas.MX.sym("x", 3, 4), axis=1, keepdims=True)
 

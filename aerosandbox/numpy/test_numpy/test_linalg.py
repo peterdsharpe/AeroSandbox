@@ -1,36 +1,79 @@
-import pytest
+"""What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
+
 import aerosandbox.numpy as np
 import casadi as cas
+import numpy as onp
+import pytest
 
 
-def test_norm_vector():
-    a = np.array([1, 2, 3])
-    cas_a = cas.DM(a)
+@pytest.mark.parametrize("to_array", [np.array, cas.DM])
+def test_inv_symmetric_3x3(to_array):
+    """The elements come in the order 11, 22, 33, 12, 23, 13."""
 
-    assert np.linalg.norm(a) == np.linalg.norm(cas_a)
+    def pack(matrix):
+        return [
+            matrix[i, j] for i, j in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)]
+        ]
 
-
-def test_norm_2D():
-    a = np.arange(9).reshape(3, 3)
-    cas_a = cas.DM(a)
-
-    assert np.linalg.norm(cas_a) == np.linalg.norm(a)
-
-    assert np.all(np.linalg.norm(cas_a, axis=0) == np.linalg.norm(a, axis=0))
-
-    assert np.all(np.linalg.norm(cas_a, axis=1) == np.linalg.norm(a, axis=1))
+    matrix = np.array([[4.0, 1.0, 1.5], [1.0, 5.0, 2.0], [1.5, 2.0, 6.0]])
+    inverse = np.linalg.inv_symmetric_3x3(*pack(to_array(matrix)))
+    assert [float(a) for a in inverse] == pytest.approx(pack(np.linalg.inv(matrix)))
 
 
-def test_det_in_optimization():
-    """The determinant of an optimization variable used to be impossible to evaluate."""
-    import aerosandbox as asb
-
-    opti = asb.Opti()
-    x = opti.variable(init_guess=1)
-    opti.minimize((np.linalg.det(np.array([[x, 1], [1, x]])) - 3) ** 2)
-    sol = opti.solve(verbose=False)
-    assert sol(x) == pytest.approx(2)
+def test_manual_products():
+    """For sequences of anything that can be multiplied, these use only Python."""
+    x, y = [1, 2, 3], [4, 5, 7]
+    assert np.dot(x, y, manual=True) == np.linalg.inner(x, y, manual=True) == 35
+    assert np.linalg.outer(x, y, manual=True) == [[4, 5, 7], [8, 10, 14], [12, 15, 21]]
+    assert np.cross(x, y, manual=True) == (-1, 5, -3)
 
 
-if __name__ == "__main__":
-    pytest.main()
+def test_norms_that_casadi_types_do_not_have():
+    matrix, vector = cas.MX.sym("A", 2, 2), cas.MX.sym("x", 3)
+    with pytest.raises(NotImplementedError, match="spectral"):
+        np.linalg.norm(matrix, ord=2)
+    with pytest.raises(ValueError, match="axis"):
+        np.linalg.norm(matrix, ord="fro", axis=0)
+    for x in (matrix, vector):
+        with pytest.raises(ValueError, match="ord") as error:
+            np.linalg.norm(x, ord="nuc")
+        assert error.value.__cause__ is not None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="For CasADi types, this takes the norm of all elements.",
+)
+@pytest.mark.parametrize("ord", [3, -1])
+def test_matrix_norms_of_other_orders(ord):
+    """NumPy has no matrix norm of order 3, and that of order -1 is another one, which is not implemented."""
+    with pytest.raises((ValueError, NotImplementedError)):
+        np.linalg.norm(cas.DM([[1, 2], [3, 4]]), ord=ord)
+
+
+def test_cross_with_an_invalid_axis():
+    with pytest.raises(ValueError, match="axis"):
+        np.cross(cas.DM([1, 2, 3]), cas.DM([4, 5, 7]), axis=2)
+
+
+def test_cross_of_single_vectors_agrees_with_numpy():
+    """Two arrays of floats take a shortcut. Everything else must not, such as a row of a table, with its own index."""
+    pd = pytest.importorskip("pandas")
+
+    a, b = onp.array([1.1, 2.3, -3.7]), onp.array([1.0, 2.0, 3.0])
+    np.testing.assert_allclose(np.cross(a, b), [14.3, -7, -0.1])
+    for second in (
+        pd.Series(b, index=[2, 1, 0]),
+        pd.Series(b, index=["x", "y", "z"]),
+        b.tolist(),
+        b.astype(int),
+        b.astype("float32"),
+    ):
+        result = np.cross(a, second)
+        assert result.dtype == float
+        np.testing.assert_array_equal(result, onp.cross(a, onp.asarray(second)))
+
+    # The result is too large for the type of the input.
+    small = onp.array([100, 120, 90], dtype="int8")
+    np.testing.assert_array_equal(np.cross([1, 2, 3], small), [-180, 210, -80])

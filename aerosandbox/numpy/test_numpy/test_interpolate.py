@@ -3,21 +3,6 @@ import pytest
 import casadi as cas
 
 
-def test_interp():
-    x_np = np.arange(5)
-    y_np = x_np + 10
-
-    for x, y in zip([x_np, cas.DM(x_np)], [y_np, cas.DM(y_np)]):
-        assert np.interp(0, x, y) == pytest.approx(10)
-        assert np.interp(4, x, y) == pytest.approx(14)
-        assert np.interp(0.5, x, y) == pytest.approx(10.5)
-        assert np.interp(-1, x, y) == pytest.approx(10)
-        assert np.interp(5, x, y) == pytest.approx(14)
-        assert np.interp(-1, x, y, left=-10) == pytest.approx(-10)
-        assert np.interp(5, x, y, right=-10) == pytest.approx(-10)
-        assert np.interp(5, x, y, period=4) == pytest.approx(11)
-
-
 def test_interp_period_negative_x():
     """interp() with `period` should wrap negative query points into the
     period, matching numpy.interp (regression test: the CasADi branch used
@@ -99,70 +84,66 @@ def test_interp_in_optimization():
     assert sol(y) == pytest.approx(1.5, abs=1e-4)
 
 
-def test_interpn_linear():
-    ### NumPy test
-
-    def value_func_3d(x, y, z):
-        return 2 * x + 3 * y - z
-
-    x = np.linspace(0, 5, 10)
-    y = np.linspace(0, 5, 20)
-    z = np.linspace(0, 5, 30)
-    points = (x, y, z)
-    values = value_func_3d(*np.meshgrid(*points, indexing="ij"))
-
-    point = np.array([2.21, 3.12, 1.15])
-    value = np.interpn(points, values, point)
-    assert value == pytest.approx(value_func_3d(*point))
-
-    ### CasADi test
-    point = cas.DM(point)
-    value = np.interpn(points, values, point)
-    assert value == pytest.approx(float(value_func_3d(point[0], point[1], point[2])))
+@pytest.fixture(scope="module")
+def grid():
+    """A linear function on a grid with a different length for each axis."""
+    points = (np.linspace(0, 5, 4), np.linspace(0, 5, 5), np.linspace(0, 5, 6))
+    x, y, z = np.meshgrid(*points, indexing="ij")
+    return points, 2 * x + 3 * y - z
 
 
-def test_interpn_linear_multiple_samples():
-    ### NumPy test
+@pytest.mark.parametrize("to_array", [np.array, cas.DM])
+@pytest.mark.parametrize("method", ["linear", "bspline"])
+def test_interpn(grid, method, to_array):
+    """Both methods are exact for a linear function, for one point or several."""
+    points, values = grid
+    xi = np.array([[2.21, 3.12, 1.15], [3.42, 0.81, 2.43]])
+    result = np.interpn(points, values, to_array(xi), method=method)
+    assert result.shape == (2,)
+    assert result == pytest.approx(xi @ [2, 3, -1])
+    result = np.interpn(points, values, to_array(xi[0]), method=method)
+    assert result == pytest.approx(xi[0] @ [2, 3, -1])
 
-    def value_func_3d(x, y, z):
-        return 2 * x + 3 * y - z
+    ### Outside of the grid
+    xi[1, 1] = 5.81
+    with pytest.raises(ValueError, match="out of bounds"):
+        np.interpn(points, values, to_array(xi), method=method)
+    kwargs = {"method": method, "bounds_error": False}
+    result = np.interpn(points, values, to_array(xi), fill_value=-17, **kwargs)
+    assert result == pytest.approx([xi[0] @ [2, 3, -1], -17])
+    result = np.interpn(points, values, to_array(xi), **kwargs)
+    assert np.isnan(result).tolist() == [False, True]
 
-    x = np.linspace(0, 5, 10)
-    y = np.linspace(0, 5, 20)
-    z = np.linspace(0, 5, 30)
-    points = (x, y, z)
-    values = value_func_3d(*np.meshgrid(*points, indexing="ij"))
 
-    point = np.array([[2.21, 3.12, 1.15], [3.42, 0.81, 2.43]])
-    value = np.interpn(points, values, point)
-    assert np.all(
-        value
-        == pytest.approx(value_func_3d(*[point[:, i] for i in range(point.shape[1])]))
-    )
-    assert np.length(value) == 2
+def test_interpn_nearest_and_errors(grid):
+    points, values = grid
+    xi = np.array([[0.9, 2.4, 1.6]])  # The nearest points are 5 / 3, 2.5, and 2.
+    result = np.interpn(points, values, xi, method="nearest")
+    assert result == pytest.approx(2 * 5 / 3 + 3 * 2.5 - 2)
 
-    ### CasADi test
-    point = cas.DM(point)
-    value = np.interpn(points, values, point)
-    value_actual = value_func_3d(
-        *[np.array(point[:, i]) for i in range(point.shape[1])]
-    )
-    for i in range(np.length(value)):
-        assert value[i] == pytest.approx(float(value_actual[i]))  # type: ignore[index]
-    assert value.shape == (2,)  # type: ignore[union-attr]
+    with pytest.raises(TypeError, match="not differentiable"):
+        np.interpn(points, values, cas.DM(xi), method="nearest")
+    with pytest.raises(ValueError, match="'linear', 'bspline', 'nearest'"):
+        np.interpn(points, values, xi, method="cubic")
+    with pytest.raises(ValueError, match=r"\(4, 5, 6\)"):
+        np.interpn(points, values.T, xi)
+    with pytest.raises(TypeError, match="NumPy"):
+        np.interpn(points, cas.DM(values[0]), xi)
+    with pytest.raises(ValueError, match="bounds_error"):
+        np.interpn(points, values, cas.MX(cas.DM(xi)))
 
 
 def test_interpn_bspline_casadi():
     """
-    The bspline method should interpolate seperable cubic multidimensional polynomials exactly.
+    The bspline method should interpolate separable cubic multidimensional polynomials exactly.
     """
 
     def func(x, y, z):  # Sphere function
         return x**3 + y**3 + z**3
 
-    x = np.linspace(-5, 5, 10)
-    y = np.linspace(-5, 5, 20)
-    z = np.linspace(-5, 5, 30)
+    x = np.linspace(-5, 5, 6)
+    y = np.linspace(-5, 5, 7)
+    z = np.linspace(-5, 5, 8)
     points = (x, y, z)
     values = func(*np.meshgrid(*points, indexing="ij"))
 
@@ -259,78 +240,6 @@ def test_interpn_fill_value_None_does_not_mutate_xi():
     assert result == pytest.approx([0.0, 1.0, 2.0])
 
 
-def test_interpn_bounds_error_one_sample():
-    def value_func_3d(x, y, z):
-        return 2 * x + 3 * y - z
-
-    x = np.linspace(0, 5, 10)
-    y = np.linspace(0, 5, 20)
-    z = np.linspace(0, 5, 30)
-    points = (x, y, z)
-    values = value_func_3d(*np.meshgrid(*points, indexing="ij"))
-
-    point = np.array([5.21, 3.12, 1.15])
-    with pytest.raises(ValueError):
-        np.interpn(points, values, point)
-
-    ### CasADi test
-    point = cas.DM(point)
-    with pytest.raises(ValueError):
-        np.interpn(points, values, point)
-
-
-def test_interpn_bounds_error_multiple_samples():
-    def value_func_3d(x, y, z):
-        return 2 * x + 3 * y - z
-
-    x = np.linspace(0, 5, 10)
-    y = np.linspace(0, 5, 20)
-    z = np.linspace(0, 5, 30)
-    points = (x, y, z)
-    values = value_func_3d(*np.meshgrid(*points, indexing="ij"))
-
-    point = np.array([[2.21, 3.12, 1.15], [3.42, 5.81, 2.43]])
-    with pytest.raises(ValueError):
-        np.interpn(points, values, point)
-
-    ### CasADi test
-    point = cas.DM(point)
-    with pytest.raises(ValueError):
-        np.interpn(points, values, point)
-
-
-def test_interpn_fill_value():
-    def value_func_3d(x, y, z):
-        return 2 * x + 3 * y - z
-
-    x = np.linspace(0, 5, 10)
-    y = np.linspace(0, 5, 20)
-    z = np.linspace(0, 5, 30)
-    points = (x, y, z)
-    values = value_func_3d(*np.meshgrid(*points, indexing="ij"))
-
-    point = np.array([5.21, 3.12, 1.15])
-
-    value = np.interpn(
-        points, values, point, method="bspline", bounds_error=False, fill_value=-17
-    )
-    assert value == pytest.approx(-17)
-
-    value = np.interpn(
-        points,
-        values,
-        point,
-        method="bspline",
-        bounds_error=False,
-    )
-    assert np.isnan(value)
-
-    value = np.interpn(
-        points, values, point, method="bspline", bounds_error=None, fill_value=None
-    )
-    assert value == pytest.approx(value_func_3d(5, 3.12, 1.15))
-
-
 def test_interpn_linear_extrapolates_in_both_backends():
     """With `fill_value=None`, CasADi used to hold the value at the edge, against the docs."""
     x = np.linspace(0, 4, 5)
@@ -374,7 +283,3 @@ def test_interp_numeric_x_symbolic_fp_special_points():
         assert np.interp(x, xp, cas.DM(fp)).full()[:, 0] == pytest.approx(
             np.interp(x, xp, fp), nan_ok=True
         )
-
-
-if __name__ == "__main__":
-    pytest.main()

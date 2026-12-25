@@ -4,7 +4,11 @@ import time
 import numpy as onp
 import pytest
 
-from aerosandbox.visualization.carpet_plot_utils import time_limit, patch_nans
+from aerosandbox.visualization.carpet_plot_utils import (
+    patch_nans,
+    remove_nans,
+    time_limit,
+)
 
 needs_sigalrm = pytest.mark.skipif(
     not hasattr(signal, "SIGALRM"),
@@ -13,7 +17,9 @@ needs_sigalrm = pytest.mark.skipif(
 
 
 @needs_sigalrm
-def test_time_limit_restores_previous_handler():
+def test_time_limit():
+    """It takes fractions of a second, and gives the signal back to whoever used it before."""
+
     def previous_handler(signum, frame):
         pass  # pragma: no cover
 
@@ -22,51 +28,31 @@ def test_time_limit_restores_previous_handler():
         with time_limit(10):
             pass
         assert signal.getsignal(signal.SIGALRM) is previous_handler
+        with pytest.raises(TimeoutError), time_limit(0.05):
+            time.sleep(5)
+        assert signal.getsignal(signal.SIGALRM) is previous_handler
+        assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
     finally:
         signal.signal(signal.SIGALRM, old_handler)
 
 
-@needs_sigalrm
-def test_time_limit_completes_without_timeout():
-    with time_limit(10):
-        x = 1 + 1
-    assert x == 2
+def test_remove_nans():
+    assert list(remove_nans(onp.array([1, onp.nan, 3]))) == [1, 3]
 
 
-@needs_sigalrm
-def test_time_limit_accepts_float_and_times_out():
-    with pytest.raises(TimeoutError):
-        with time_limit(0.1):
-            time.sleep(5)
-
-
-def test_patch_nans_simple_hole():
-    array = onp.ones((5, 5))
+def test_patch_nans_simple_hole(capsys):
+    """The other values stay, and so does the array of the caller."""
+    x, y = onp.meshgrid(onp.arange(5.0), onp.arange(6.0))
+    array = x + 10 * y
     array[2, 2] = onp.nan
+    original = array.copy()
 
     patched = patch_nans(array, verbose=False)
-
-    assert not onp.any(onp.isnan(patched))
-    assert patched[2, 2] == pytest.approx(1.0)
-
-
-def test_patch_nans_does_not_mutate_input():
-    array = onp.ones((5, 5))
-    array[2, 2] = onp.nan
-
-    patch_nans(array, verbose=False)
-
-    assert onp.isnan(array[2, 2])  # The caller's array should be untouched
-
-
-def test_patch_nans_verbose_flag(capsys):
-    array = onp.ones((4, 4))
-    array[1, 1] = onp.nan
-
-    patch_nans(array, verbose=False)
     assert capsys.readouterr().out == ""
+    assert patched == pytest.approx(x + 10 * y)
+    onp.testing.assert_array_equal(array, original)
 
-    patch_nans(array)  # verbose=True is the default
+    patch_nans(array)
     assert "Bridging" in capsys.readouterr().out
 
 
@@ -115,7 +101,3 @@ def test_patch_nans_treats_all_edges_alike(edge):
 
     patched = patch_nans(array, verbose=False)
     assert patched == pytest.approx(truth, abs=2 * step)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
