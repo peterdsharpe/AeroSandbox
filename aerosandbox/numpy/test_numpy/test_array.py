@@ -102,6 +102,7 @@ def test_errors_for_shapes_that_casadi_does_not_have():
         lambda: np.tile(x, (2, 1, 1)),
         lambda: np.hstack([x, x]),
         lambda: np.sum(x, axis=2),
+        lambda: np.sum(x, axis=-2),  # A vector has no such axis.
     ):
         with pytest.raises(ValueError):
             function()

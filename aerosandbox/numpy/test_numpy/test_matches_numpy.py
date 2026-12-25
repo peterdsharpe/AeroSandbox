@@ -144,6 +144,7 @@ CASES = [
         )
         for axis in (None, 0, 1)
     ],
+    ("sum, axis=-2", lambda np, x: np.sum(x, axis=-2), [(M,), ((3, 2),)]),
     ("sum of a list", lambda np, x, y: np.sum([x, y], axis=0), [(V, V)]),
     ("max of a list", lambda np, x, y: np.max([x, y], axis=0), [(V, V)]),
     ("norm of a list", lambda np, x, y: np.linalg.norm([x, y], axis=0), [(V, V)]),
@@ -243,7 +244,7 @@ CASES = [
     (
         "dot",
         lambda np, x, y: np.dot(x, y),
-        [(S, V), (V, V), (M, V), (V3, M), (SQ, M), (SQ, SQ)],
+        [(S, V), (V, V), (M, V), (V3, M), (SQ, M), (SQ, SQ), ((2, 2), (2, 2))],
     ),
     ("outer", lambda np, x, y: np.outer(x, y), [(V, V), (V, V3)]),
     ("cross", lambda np, x, y: np.cross(x, y), [(V3, V3), (SQ, SQ), ((4, 3), (4, 3))]),

@@ -89,7 +89,7 @@ def test_solve_ivp_that_starts_late(kind):
         times, values = sol.t, sol.y
     else:
         if kind == "CasADi function":
-            kwargs["y0"] = cas.MX(cas.DM(1))
+            kwargs["y0"] = [cas.MX(1)]
             sol = np.integrate.solve_ivp(fun, **kwargs)
         else:
             sol = np.integrate.solve_ivp(fun(t, y), **kwargs, t_variable=t)
