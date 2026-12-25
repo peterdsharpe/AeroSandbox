@@ -59,7 +59,14 @@ def _inviscid_span_efficiency(
     # Note: there is a typo in the cited paper; the negative in the exponent was omitted.
     # A bit of thinking about this reveals that this omission must be erroneous.
 
-    return 1 / (1 + f(taper_ratio - delta_lambda) * aspect_ratio)
+    # The polynomial is a fit for taper ratios up to 1, and grows far too fast above. There, continue it with its slope at
+    # 1, as a function of the inverse taper ratio (root_chord / tip_chord), which cannot get below 0.
+    x = 1 - delta_lambda
+    slope = 4 * 0.0524 * x**3 - 3 * 0.15 * x**2 + 2 * 0.1659 * x - 0.0706
+    excess = np.maximum(taper_ratio - 1, 0)
+    loss = f(taper_ratio - excess - delta_lambda) + slope * excess / (1 + excess)
+
+    return 1 / (1 + loss * aspect_ratio)
 
 
 def _relative_aspect_ratios_of_a_vee(

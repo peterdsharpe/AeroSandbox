@@ -326,10 +326,6 @@ def test_induced_drag():
     assert analysis.run()["D_induced"] == pytest.approx(D_induced, rel=0.05)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`fuselage_aerodynamics()` leaves out the moment of the induced drag, and its efficiency factor of 0.95.",
-)
 def test_fuselage_alone_has_the_loads_of_the_airplane():
     """The two ways to include the induced drag of a fuselage must agree, as they do for a wing."""
     airplane, analysis = make_fuselage_away_from_the_reference_point()

@@ -1,4 +1,5 @@
 import copy
+from itertools import product
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import AeroSandboxObject, _float_results
@@ -109,7 +110,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
-      fuselage also acts as an end plate for a fin whose first cross-section lies on its surface.
+      fuselage also acts as an end plate for a fin that starts or ends on its surface.
 
     What it leaves out:
 
@@ -723,16 +724,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Slender Missile with Application to a Wing-Body-Vertical-Tail Configuration", J. Aeronautical Sciences, 1953; and
         Nielsen, "Missile Aerodynamics", 1960, Ch. 10.
 
-        The root (the first cross-section) belongs on the surface of the fuselage, since the factor applies to the part of
-        the fin that is outside of the fuselage. A root that is drawn inside of the fuselage gives too much lift, here as
-        in the rest of AeroBuildup. The effect fades out for a root that does not touch the fuselage, which includes one
-        behind its tail. At a gap of one fuselage radius, it is gone.
+        The root (the end that is closer to the axis of the fuselage, whichever cross-section comes first) belongs on the
+        surface of the fuselage, since the factor applies to the part of the fin that is outside of the fuselage. A root
+        that is drawn inside of the fuselage gives too much lift, here as in the rest of AeroBuildup. The effect fades out
+        for a root that does not touch the fuselage, which includes one behind its tail. At a gap of one fuselage radius,
+        it is gone.
         """
-        root = wing._compute_xyz_of_WingXSec(0, x_nondim=0.5, z_nondim=0)
-        tip = wing._compute_xyz_of_WingXSec(-1, x_nondim=0.5, z_nondim=0)
+        ends = [
+            wing._compute_xyz_of_WingXSec(i, x_nondim=0.5, z_nondim=0) for i in (0, -1)
+        ]
 
         factor = 1.0
-        for fuselage in self.airplane.fuselages:
+        for fuselage, (root, tip) in product(
+            self.airplane.fuselages, (ends, ends[::-1])
+        ):
             # Interpolate the center (y, z) and the size of the fuselage at the root of the fin
             sections = [
                 [xsec.xyz_c[1], xsec.xyz_c[2], xsec.width, xsec.height]
@@ -772,7 +777,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
             attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
             ratio = np.minimum(radius / tip_distance, 1)
-            factor = factor + attachment * (6 * ratio + ratio**2)
+            factor = factor + np.where(
+                tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
+            )
 
         return factor
 
@@ -996,8 +1003,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Re = np.maximum(of_points(op_point.reynolds(1)) * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
-        # AR_3D_factor. Despite this being a tuned heuristic, it is surprisingly accurate! (<20% lift coefficient error
-        # against wind tunnel experiment, even at as low as AR = 0.5.)
+        # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
+        # vortices that form over the leading edges and the tips: measured delta wings have 23% to 32% more lift at an
+        # aspect ratio of 1, and about twice as much at 0.5.
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
         # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
         AR_3D_factor, AR_3D_factor_opposite = [
@@ -1244,6 +1252,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             [xsec.width for xsec in fuselage.xsecs]
             + [xsec.height for xsec in fuselage.xsecs],
         )
+        oswalds_efficiency = 0.95
 
         ##### Initialize storage for total forces and moments, in geometry axes.
         F_g = [0.0, 0.0, 0.0]
@@ -1577,7 +1586,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
 
             D_induced = (lift**2 + sideforce**2) / (
-                (q + 1e-100) * np.pi * span_effective**2  # Avoids 0 / 0 at rest
+                (q + 1e-100)  # Avoids 0 / 0 at rest
+                * np.pi
+                * span_effective**2
+                * oswalds_efficiency
             )
 
             D_induced_g = op_point.convert_axes(
@@ -1588,8 +1600,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 to_axes="geometry",
             )
 
+            moment_due_to_D_induced = np.cross(
+                drag_moment_arm, D_induced_g, manual=True
+            )
+
             for i in range(3):
                 F_g[i] += D_induced_g[i]
+                M_g[i] += moment_due_to_D_induced[i]
 
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
@@ -1599,7 +1616,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g=F_g,
             M_g=M_g,
             span_effective=span_effective,
-            oswalds_efficiency=0.95,
+            oswalds_efficiency=oswalds_efficiency,
             sectional_loads=[(F_g, drag_moment_arm)],
             D_wave=drag_wave,
         )
