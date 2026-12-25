@@ -8,7 +8,7 @@ from aerosandbox.numpy.integrate_discrete import (
 import pytest
 from scipy.integrate import quad
 
-X = np.array([0, 0.5, 1.5, 1.7, 3.0, 5.0, 8.0, 8.5])  # An uneven grid
+X = np.array([0, 0.5, 1.7, 1.9, 3.2, 5.0, 8.0, 8.6])  # An uneven grid
 
 
 @pytest.mark.parametrize(

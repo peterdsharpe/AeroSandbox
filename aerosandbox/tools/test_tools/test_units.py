@@ -3,13 +3,36 @@ import pytest
 import aerosandbox.tools.units as u
 
 
-def test_units_of_force():
-    """Exact by definition: 1 lbf = 0.45359237 kg * 9.80665 m/s^2 (NIST SP 811, Appendix B.8)."""
-    assert u.lbf == pytest.approx(4.4482216152605, rel=1e-14)
-    assert u.slug == pytest.approx(14.593902937206, rel=1e-13)
-    assert u.psi == pytest.approx(6894.757293168, rel=1e-12)
-    assert u.horsepower == pytest.approx(745.69987158227, rel=1e-13)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+@pytest.mark.parametrize(
+    "unit, value",
+    {
+        # Exact by definition (NIST SP 811, Appendix B.8)
+        "foot": 0.3048,
+        "mile": 1609.344,
+        "naut_mile": 1852,
+        "lbm": 0.45359237,
+        "oz": 0.028349523125,
+        "short_ton": 907.18474,
+        "long_ton": 1016.0469088,
+        "lbf": 4.4482216152605,
+        "mph": 0.44704,
+        "fps": 0.3048,
+        "gallon_us": 3.785411784e-3,
+        "gallon_imperial": 4.54609e-3,
+        "atm": 101325,
+        "btu": 1055.05585262,
+        "kcal": 4184,
+        "watt_hour": 3600,
+        "year": 365.2425 * 86400,
+        # Rounded there
+        "slug": 14.593902937206,
+        "knot": 0.514444444444,
+        "psi": 6894.757293168,
+        "psf": 47.88025898034,
+        "torr": 133.322368421,
+        "horsepower": 745.69987158227,
+        "rpm": 0.104719755120,
+    }.items(),
+)
+def test_units(unit, value):
+    assert getattr(u, unit) == pytest.approx(value, rel=1e-11)
