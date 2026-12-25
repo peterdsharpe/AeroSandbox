@@ -1056,7 +1056,7 @@ class Opti(cas.Opti):
             (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
-            the console.
+            the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
         jit : bool
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
@@ -1190,6 +1190,8 @@ class Opti(cas.Opti):
             "ipopt.fast_step_computation": "yes",
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
+            # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
+            "show_eval_warnings": verbose,
         }
         if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             default_options["ipopt.warm_start_init_point"] = "yes"
@@ -1501,11 +1503,6 @@ class Opti(cas.Opti):
         from scipy.stats import qmc
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
-        # Starts from random points often leave the domain of the model for a moment.
-        solve_kwargs["options"] = {
-            "show_eval_warnings": False,
-            **(solve_kwargs.get("options") or {}),
-        }
 
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
