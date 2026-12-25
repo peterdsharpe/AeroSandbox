@@ -23,6 +23,7 @@ docs/build
 /docs/.cache/
 /docs/downloads/
 /docs/accuracy/index.qmd
+/docs/get-started/04-whats-new.qmd
 /docs/guides/index.qmd
 /docs/llms.txt
 /docs/tutorials/

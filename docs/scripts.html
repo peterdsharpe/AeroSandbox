@@ -15,6 +15,32 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!image.closest("a")) image.addEventListener("click", () => { location.href = image.src; });
 });
 
+/* 3D figures. Their library is large, so it loads when a reader comes near the first one. (docs/build.py leaves their
+   scripts to this one.) They catch every swipe and the mouse wheel, so a figure turns only after a click on it. */
+document.addEventListener("DOMContentLoaded", () => {
+  let library;
+  const load = (address) => library ||= new Promise((done) =>
+    document.head.append(Object.assign(document.createElement("script"), { src: address, onload: done })));
+
+  const near = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      near.unobserve(target);
+      const script = target.querySelector("script[data-library]");
+      load(script.dataset.library).then(() =>
+        script.replaceWith(Object.assign(document.createElement("script"), { textContent: script.textContent })));
+    }
+  }, { rootMargin: "800px" });
+
+  for (const script of document.querySelectorAll("script[data-library]")) {
+    const figure = script.parentElement;
+    figure.classList.add("figure-3d");
+    near.observe(figure);
+    document.addEventListener("click", ({ target }) => figure.classList.toggle("awake", figure.contains(target)));
+    figure.addEventListener("mouseleave", ({ buttons }) => { if (!buttons) figure.classList.remove("awake"); });
+  }
+});
+
 /* Quarto's search finds only the whole query, word for word. This one finds sections with all words, in any order.
    What explains comes first, and the API reference after it, unless the query looks like a name in the code. */
 document.addEventListener("DOMContentLoaded", () => {
@@ -23,10 +49,13 @@ document.addEventListener("DOMContentLoaded", () => {
       "what when where which why with").split(" "));
   const lower = (text) => (text || "").toLowerCase();
 
+  const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   function wordsOf(query) {
-    const all = (lower(query).match(/[\p{L}\p{N}_.°]+/gu) || [])
+    const all = (lower(query).replace(/['’]s\b/g, "").match(/[\p{L}\p{N}_.°]+/gu) || [])
+      .flatMap((word) => /\d/.test(word) ? word : word.split("."))  // 0.5, but asb.Wing: asb, wing
       .map((word) => word.replace(/^\.+|\.+$/g, ""))
-      .map((word) => word.length > 4 ? word.replace(/([^s])s$/, "$1") : word)  // airfoils: airfoil
+      .map((word) => word.length > 4 && !word.includes("_") ? word.replace(/([^s])s$/, "$1") : word)  // airfoils: airfoil
       .filter((word) => word);
     const words = all.filter((word) => !SMALL_WORDS.has(word));
     return words.length ? words : all;
@@ -40,21 +69,30 @@ document.addEventListener("DOMContentLoaded", () => {
       { ...options, limit: 500 });
 
     const phrase = lower(query).trim();
-    const isName = /[._(]|[a-z][A-Z]/.test(query);
+    const isName = /[._(]|[a-z][A-Z]|[A-Z]{2}[a-z]/.test(query);
+    const wholeWords = words.map((word) => new RegExp(`(?<![\\p{L}\\p{N}_])${escaped(word)}s?(?![\\p{L}\\p{N}_])`, "iu"));
+    // In the reference, the entry of a class has the texts of all its methods. "Source name(" is where one begins.
+    const definedIn = (text) => isName && words.find((word) => new RegExp(`Source\\s+${escaped(word)}\\(`, "i").test(text));
     const points = ({ href, title, section, text }) => {
       let sum = 0;
-      for (const word of words)
-        sum += lower(title).includes(word) ? 8 : lower(section).includes(word) ? 5 : lower(text).includes(word) ? 1 : 0;
+      words.forEach((word, i) => {
+        const worth = lower(title).includes(word) ? 8 : lower(section).includes(word) ? 5 : lower(text).includes(word) ? 1 : 0;
+        const partCounts = !isName && word.length > 3;  // "mac" is not Mach, and "CLa" is not class
+        if (partCounts || wholeWords[i].test(`${title} ${section} ${text}`)) sum += worth + 3;
+      });
       if (words.length > 1 && lower(`${title} ${section} ${text}`).includes(phrase)) sum += 8;
-      if (href.startsWith("reference/")) sum += isName && lower(title + section).includes(words[0]) ? 10 : -7;
-      if (/index\.html/.test(href) || lower(section) === "related pages") sum -= 10;
+      if (href.startsWith("reference/")) sum += definedIn(text) ? 30 : isName && words.includes(lower(title)) ? 10 : -7;
+      if (/index\.html|whats-new/.test(href) || lower(section) === "related pages") sum -= 10;
       return sum;
     };
     const results = found.map(({ item }) => ({ item, sum: points(item) })).sort((a, b) => b.sum - a.sum);
     return results.slice(0, options.limit).map(({ item }) => {
-      const [page, place] = item.href.split("#");
+      let [page, place] = item.href.split("#");
+      let section = item.section;
+      const method = place === "methods" && definedIn(item.text);
+      if (method) [place, section] = [method, `${method}()`];
       const href = `${page}?q=${encodeURIComponent(query)}${place ? "#" + place : ""}`;
-      return { ...item, href, text: excerpt(phrase, words, item.text) };
+      return { ...item, section, href, text: excerpt(method ? `source ${method}(` : phrase, words, item.text) };
     });
   };
 
@@ -62,7 +100,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function excerpt(phrase, words, text) {
     const places = [phrase, ...words].map((word) => lower(text).indexOf(word)).filter((place) => place >= 0);
     const start = text.lastIndexOf(" ", Math.max((places[0] || 0) - 50, 0)) + 1;
-    const pattern = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    const pattern = words.map(escaped).join("|");
     return text.slice(start, start + 220).replace(new RegExp(pattern, "gi"), "<mark class='search-match'>$&</mark>");
   }
 });

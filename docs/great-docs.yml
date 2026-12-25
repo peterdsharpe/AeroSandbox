@@ -21,7 +21,8 @@ hero: false  # The front page has its own
 show_homepage_metadata: false
 show_release_badge: false
 package_info_page: false
-keyboard_nav: false
+changelog: false  # That of Great Docs lists the releases on GitHub, which begin with 4.4.0. docs/build.py writes ours.
+sidebar_filter: {enabled: false}  # It knows no methods. The search does.
 attribution: false
 quarto:
   format:
@@ -38,7 +39,7 @@ quarto:
     page-footer:
       left: "AeroSandbox by [Peter Sharpe](https://peterdsharpe.github.io), MIT license"
       center: "&nbsp;"
-      right: "[Questions](https://github.com/peterdsharpe/AeroSandbox/discussions) · [Bugs](https://github.com/peterdsharpe/AeroSandbox/issues) · [PyPI](https://pypi.org/project/AeroSandbox/)"
+      right: "[What's new](https://peterdsharpe.github.io/AeroSandbox/get-started/whats-new.html) · [Questions](https://github.com/peterdsharpe/AeroSandbox/discussions) · [Bugs](https://github.com/peterdsharpe/AeroSandbox/issues) · [PyPI](https://pypi.org/project/AeroSandbox/)"
 
 include_in_header:
   - {file: scripts.html}
@@ -50,7 +51,7 @@ sections:
   - title: Get started
     dir: get-started
     sidebar_groups:
-      - {section: Get started, contents: [installation.qmd, units-and-axes.qmd, ai-agents.qmd]}
+      - {section: Get started, contents: [installation.qmd, units-and-axes.qmd, ai-agents.qmd, whats-new.qmd]}  # docs/build.py writes the last one
   - title: Tutorials
     dir: tutorials
   - title: Guides
