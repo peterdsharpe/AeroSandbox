@@ -579,7 +579,8 @@ def test_induced_drag_of_a_biplane(gap, avl):
             0.6,
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="The two wings induce far too large velocities on each other, where they meet: CL is -0.18.",
+                reason="The vortex that bridges the gap of the outer wing at its root runs through the inner wing, "
+                "a few centimeters from its quarter-chord line: CL is -0.18.",
             ),
         ),
     ],

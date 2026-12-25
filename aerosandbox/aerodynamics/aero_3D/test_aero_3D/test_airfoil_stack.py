@@ -153,18 +153,19 @@ class AirfoilWithTable(asb.Airfoil):
         return {"CL": 0.1 * alpha, "CD": 0.01, "CM": -0.05, **self.more_results}
 
 
-def test_airfoils_with_their_own_method():
+@pytest.mark.parametrize("n", [2, 4])  # One or three with their own method
+def test_airfoils_with_their_own_method(n):
     stack = [
         asb.Airfoil("naca4412"),
         TrippedAirfoil("naca2412"),
         AirfoilWithTable(),
         trip(asb.KulfanAirfoil("e216")),
-    ]
+    ][:n]
     aero = _AirfoilStack(stack).get_aero_from_neuralfoil(
-        alpha=alphas - 5,
-        Re=Res,
-        mach=machs,
-        control_surfaces=_stack_control_surfaces(control_surfaces),
+        alpha=alphas[:n] - 5,
+        Re=Res[:n],
+        mach=machs[:n],
+        control_surfaces=_stack_control_surfaces(control_surfaces[:n]),
     )
     for i, airfoil in enumerate(stack):
         inputs = {
