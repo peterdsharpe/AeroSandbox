@@ -14,3 +14,4 @@ So a file must be on `main` before a page can use it, and its name must not chan
   - `xfoil6.csv`: XFoil 6.99.
   - `mses.csv`: MSES (Euler equations and a boundary layer), with `mses.py`.
   - `su2.csv`: SU2 (Reynolds-averaged Navier-Stokes equations, Spalart-Allmaras turbulence model), with the settings in `su2.cfg`. A mesh by PyAero, with a wall distance y+ of about 1 and 300 points around the airfoil. No mesh study was done. At medium Mach numbers, its drag is higher than that of the others, probably by an error of these runs; [other users of SU2 report this, too](https://www.cfd-online.com/Forums/su2/167046-high-drag-airfoil-compared-xfoil-wind-tunnel-data.html).
+- `optimizer_speed.csv`: computing times of AeroSandbox, SciPy, GPkit and OpenMDAO on the same problems, measured by `optimizer_speed.py` in December 2026.

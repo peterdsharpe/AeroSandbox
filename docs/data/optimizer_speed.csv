@@ -1,0 +1,762 @@
+study,method,variables,note,seconds,ratio,nonzeros,solver_seconds,objective,constraints,iterations,start,result
+vortex_lattice,AeroSandbox,40,,1.1992,,,,0.0059043,,,,
+vortex_lattice,AeroSandbox,80,,2.9388,,,,0.0059558,,,,
+vortex_lattice,AeroSandbox,120,,7.0337,,,,0.0059691,,,,
+vortex_lattice,AeroSandbox,160,,10.889,,,,0.0059743,,,,
+airplanes,aircraft sizing,6,aircraft-sizing.ipynb,0.13195,,,0.032315,,6,11,,
+airplanes,electric UAV,6,size_electric_uav.py,1.2495,,,0.66255,,17,9,,
+airplanes,camera airplane,11,from-idea-to-cad.ipynb,13.773,,,10.941,,28,12,,
+airplanes,airfoil,18,airfoil-shape-optimization.ipynb,8.3888,,,8.0322,,138,126,,
+airplanes,solar airplane,106,solar-uav-sizing.qmd,1.7195,,,1.0067,,300,16,,
+airplanes,climb,301,minimum_time_climb.py,0.3983,,,0.19519,,846,12,,
+airplanes,engine failure,713,engine-failure-after-takeoff.ipynb,0.34424,,,0.13164,,1605,17,,
+airplanes,wingsuit,1205,wingsuit-descent.ipynb,0.3163,,,0.21575,,2410,16,,
+rosenbrock,AeroSandbox,2,,0.015774,,,,,,46,0,optimum
+rosenbrock,AeroSandbox,2,,0.014332,,,,,,21,1,optimum
+rosenbrock,AeroSandbox,2,,0.020675,,,,,,37,2,optimum
+rosenbrock,AeroSandbox,2,,0.022724,,,,,,49,3,optimum
+rosenbrock,AeroSandbox,2,,0.012302,,,,,,16,4,optimum
+rosenbrock,AeroSandbox,2,,0.018014,,,,,,37,5,optimum
+rosenbrock,AeroSandbox,2,,0.02125,,,,,,45,6,optimum
+rosenbrock,AeroSandbox,2,,0.019085,,,,,,34,7,optimum
+rosenbrock,AeroSandbox,2,,0.017613,,,,,,23,8,optimum
+rosenbrock,AeroSandbox,2,,0.013033,,,,,,17,9,optimum
+rosenbrock,AeroSandbox,5,,0.014845,,,,,,22,0,local optimum
+rosenbrock,AeroSandbox,5,,0.016467,,,,,,36,1,local optimum
+rosenbrock,AeroSandbox,5,,0.013959,,,,,,30,2,optimum
+rosenbrock,AeroSandbox,5,,0.032604,,,,,,51,3,local optimum
+rosenbrock,AeroSandbox,5,,0.015663,,,,,,24,4,local optimum
+rosenbrock,AeroSandbox,5,,0.019927,,,,,,51,5,optimum
+rosenbrock,AeroSandbox,5,,0.013361,,,,,,30,6,local optimum
+rosenbrock,AeroSandbox,5,,0.021495,,,,,,39,7,local optimum
+rosenbrock,AeroSandbox,5,,0.011006,,,,,,15,8,optimum
+rosenbrock,AeroSandbox,5,,0.016948,,,,,,35,9,optimum
+rosenbrock,AeroSandbox,10,,0.021131,,,,,,35,0,optimum
+rosenbrock,AeroSandbox,10,,0.02282,,,,,,31,1,optimum
+rosenbrock,AeroSandbox,10,,0.020549,,,,,,35,2,optimum
+rosenbrock,AeroSandbox,10,,0.026238,,,,,,41,3,optimum
+rosenbrock,AeroSandbox,10,,0.025151,,,,,,35,4,optimum
+rosenbrock,AeroSandbox,10,,0.027003,,,,,,52,5,optimum
+rosenbrock,AeroSandbox,10,,0.022416,,,,,,38,6,optimum
+rosenbrock,AeroSandbox,10,,0.015522,,,,,,32,7,optimum
+rosenbrock,AeroSandbox,10,,0.02427,,,,,,36,8,optimum
+rosenbrock,AeroSandbox,10,,0.013815,,,,,,29,9,local optimum
+rosenbrock,AeroSandbox,20,,0.019349,,,,,,48,0,optimum
+rosenbrock,AeroSandbox,20,,0.018368,,,,,,51,1,optimum
+rosenbrock,AeroSandbox,20,,0.032338,,,,,,41,2,local optimum
+rosenbrock,AeroSandbox,20,,0.023231,,,,,,45,3,local optimum
+rosenbrock,AeroSandbox,20,,0.021733,,,,,,56,4,optimum
+rosenbrock,AeroSandbox,20,,0.026064,,,,,,33,5,local optimum
+rosenbrock,AeroSandbox,20,,0.03371,,,,,,42,6,optimum
+rosenbrock,AeroSandbox,20,,0.031663,,,,,,37,7,optimum
+rosenbrock,AeroSandbox,20,,0.028908,,,,,,47,8,optimum
+rosenbrock,AeroSandbox,20,,0.021575,,,,,,53,9,optimum
+rosenbrock,AeroSandbox,50,,0.045894,,,,,,91,0,optimum
+rosenbrock,AeroSandbox,50,,0.03336,,,,,,94,1,local optimum
+rosenbrock,AeroSandbox,50,,0.032364,,,,,,100,2,optimum
+rosenbrock,AeroSandbox,50,,0.030953,,,,,,98,3,optimum
+rosenbrock,AeroSandbox,50,,0.048557,,,,,,97,4,optimum
+rosenbrock,AeroSandbox,50,,0.046687,,,,,,100,5,optimum
+rosenbrock,AeroSandbox,50,,0.040368,,,,,,66,6,local optimum
+rosenbrock,AeroSandbox,50,,0.060648,,,,,,98,7,local optimum
+rosenbrock,AeroSandbox,50,,0.067478,,,,,,90,8,optimum
+rosenbrock,AeroSandbox,50,,0.054768,,,,,,89,9,optimum
+rosenbrock,AeroSandbox,100,,0.088925,,,,,,171,0,optimum
+rosenbrock,AeroSandbox,100,,0.08933,,,,,,174,1,optimum
+rosenbrock,AeroSandbox,100,,0.094397,,,,,,163,2,optimum
+rosenbrock,AeroSandbox,100,,0.062956,,,,,,163,3,optimum
+rosenbrock,AeroSandbox,100,,0.090302,,,,,,164,4,optimum
+rosenbrock,AeroSandbox,100,,0.081827,,,,,,164,5,optimum
+rosenbrock,AeroSandbox,100,,0.091238,,,,,,175,6,local optimum
+rosenbrock,AeroSandbox,100,,0.094946,,,,,,117,7,local optimum
+rosenbrock,AeroSandbox,100,,0.08085,,,,,,175,8,optimum
+rosenbrock,AeroSandbox,100,,0.083147,,,,,,174,9,optimum
+rosenbrock,AeroSandbox,200,,0.19215,,,,,,329,0,optimum
+rosenbrock,AeroSandbox,200,,0.2386,,,,,,317,1,optimum
+rosenbrock,AeroSandbox,200,,0.23677,,,,,,321,2,optimum
+rosenbrock,AeroSandbox,200,,0.24837,,,,,,323,3,optimum
+rosenbrock,AeroSandbox,200,,0.25787,,,,,,329,4,optimum
+rosenbrock,AeroSandbox,200,,0.2471,,,,,,179,5,optimum
+rosenbrock,AeroSandbox,200,,0.27078,,,,,,269,6,optimum
+rosenbrock,AeroSandbox,200,,0.26216,,,,,,318,7,optimum
+rosenbrock,AeroSandbox,200,,0.21982,,,,,,233,8,optimum
+rosenbrock,AeroSandbox,200,,0.27222,,,,,,322,9,optimum
+rosenbrock,AeroSandbox,500,,0.8732,,,,,,533,0,optimum
+rosenbrock,AeroSandbox,500,,0.87886,,,,,,541,1,optimum
+rosenbrock,AeroSandbox,500,,0.99636,,,,,,530,2,optimum
+rosenbrock,AeroSandbox,500,,1.102,,,,,,531,3,optimum
+rosenbrock,AeroSandbox,500,,0.91969,,,,,,769,4,optimum
+rosenbrock,AeroSandbox,500,,0.93215,,,,,,725,5,optimum
+rosenbrock,AeroSandbox,500,,0.76699,,,,,,762,6,local optimum
+rosenbrock,AeroSandbox,500,,0.73321,,,,,,655,7,optimum
+rosenbrock,AeroSandbox,500,,0.72549,,,,,,563,8,optimum
+rosenbrock,AeroSandbox,500,,0.80448,,,,,,519,9,optimum
+rosenbrock,AeroSandbox,1000,,2.7152,,,,,,952,0,optimum
+rosenbrock,AeroSandbox,1000,,2.2808,,,,,,819,1,optimum
+rosenbrock,AeroSandbox,1000,,2.6688,,,,,,1159,2,optimum
+rosenbrock,AeroSandbox,1000,,4.2458,,,,,,1409,3,optimum
+rosenbrock,AeroSandbox,1000,,2.7255,,,,,,955,4,optimum
+rosenbrock,AeroSandbox,1000,,3.731,,,,,,910,5,optimum
+rosenbrock,AeroSandbox,1000,,3.1542,,,,,,909,6,optimum
+rosenbrock,AeroSandbox,1000,,4.0172,,,,,,1308,7,local optimum
+rosenbrock,AeroSandbox,1000,,4.1649,,,,,,1469,8,optimum
+rosenbrock,AeroSandbox,1000,,3.1312,,,,,,1112,9,local optimum
+rosenbrock,AeroSandbox,2000,,10.424,,,,,,1973,0,optimum
+rosenbrock,AeroSandbox,2000,,6.9481,,,,,,1609,1,optimum
+rosenbrock,AeroSandbox,2000,,13.823,,,,,,2461,2,optimum
+rosenbrock,AeroSandbox,5000,,26.932,,,,,,2287,0,optimum
+rosenbrock,AeroSandbox,5000,,30,,,,,,,1,time limit
+rosenbrock,AeroSandbox,5000,,30,,,,,,,2,time limit
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.005375,,,,,,36,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0042891,,,,,,25,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0059568,,,,,,40,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.013297,,,,,,56,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0080981,,,,,,32,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.006774,,,,,,35,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0050077,,,,,,41,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0078041,,,,,,36,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0057067,,,,,,40,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2,,0.0040266,,,,,,32,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.005636,,,,,,39,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0071563,,,,,,48,1,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0087772,,,,,,52,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0075601,,,,,,46,3,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0063606,,,,,,43,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0061786,,,,,,36,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0037448,,,,,,40,6,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0048823,,,,,,38,7,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.0040248,,,,,,37,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5,,0.007276,,,,,,44,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.0074257,,,,,,69,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.014632,,,,,,84,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.017118,,,,,,81,2,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.017431,,,,,,86,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.02017,,,,,,87,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.0163,,,,,,69,5,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.012621,,,,,,69,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.015949,,,,,,64,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.014503,,,,,,80,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",10,,0.015308,,,,,,62,9,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.026426,,,,,,117,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.026661,,,,,,129,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.015761,,,,,,121,2,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.029254,,,,,,129,3,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.036781,,,,,,185,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.019329,,,,,,101,5,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.024698,,,,,,132,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.019417,,,,,,109,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.023535,,,,,,123,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",20,,0.02559,,,,,,126,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.041323,,,,,,268,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.03865,,,,,,270,1,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.040184,,,,,,283,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.036028,,,,,,282,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.04692,,,,,,271,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.049294,,,,,,272,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.051647,,,,,,279,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.035671,,,,,,276,7,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.053586,,,,,,273,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",50,,0.043148,,,,,,277,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.10033,,,,,,535,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.073247,,,,,,517,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.082807,,,,,,515,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.10745,,,,,,513,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.10358,,,,,,511,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.066616,,,,,,524,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.090904,,,,,,540,6,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.086317,,,,,,526,7,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.11711,,,,,,522,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",100,,0.12733,,,,,,554,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.28673,,,,,,1022,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.24652,,,,,,1010,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.22539,,,,,,1009,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.24235,,,,,,1037,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.22137,,,,,,1010,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.19069,,,,,,921,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.14459,,,,,,797,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.20556,,,,,,1029,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.16178,,,,,,818,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",200,,0.16776,,,,,,1019,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.55882,,,,,,2508,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.71511,,,,,,2507,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.55507,,,,,,1984,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.65232,,,,,,2492,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.71317,,,,,,2505,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.70512,,,,,,2475,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.70403,,,,,,2478,6,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.74308,,,,,,2490,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.43237,,,,,,1588,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",500,,0.72284,,,,,,2535,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.1633,,,,,,3177,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.3197,,,,,,2891,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.217,,,,,,3133,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.5087,,,,,,3738,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.4441,,,,,,3239,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.0631,,,,,,2570,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.8013,,,,,,4955,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.3278,,,,,,3901,7,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.5322,,,,,,4969,8,optimum
+rosenbrock,"L-BFGS-B, exact gradient",1000,,1.4154,,,,,,4958,9,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,2.5745,,,,,,6429,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,1.921,,,,,,4574,1,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,2.6239,,,,,,6235,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,1.9345,,,,,,4973,3,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,2.6338,,,,,,6254,4,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,2.9864,,,,,,6460,5,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,5.1786,,,,,,9896,6,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,4.4206,,,,,,7182,7,optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,5.6308,,,,,,9914,8,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",2000,,6.1065,,,,,,9880,9,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5000,,5.8944,,,,,,4745,0,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5000,,14.552,,,,,,12426,1,local optimum
+rosenbrock,"L-BFGS-B, exact gradient",5000,,8.8624,,,,,,8258,2,optimum
+rosenbrock,"L-BFGS-B, exact gradient",5000,,6.602,,,,,,5693,3,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.029047,,,,,,88,0,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.011636,,,,,,32,1,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.026698,,,,,,85,2,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.040684,,,,,,93,3,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.01298,,,,,,26,4,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.028864,,,,,,73,5,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.035974,,,,,,86,6,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.027934,,,,,,75,7,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.014248,,,,,,37,8,optimum
+rosenbrock,"BFGS, exact gradient",2,,0.010001,,,,,,44,9,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.025181,,,,,,61,0,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.017519,,,,,,53,1,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.031958,,,,,,87,2,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.020252,,,,,,84,3,local optimum
+rosenbrock,"BFGS, exact gradient",5,,0.022514,,,,,,72,4,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.028853,,,,,,89,5,local optimum
+rosenbrock,"BFGS, exact gradient",5,,0.026518,,,,,,84,6,local optimum
+rosenbrock,"BFGS, exact gradient",5,,0.026031,,,,,,83,7,optimum
+rosenbrock,"BFGS, exact gradient",5,,0.029252,,,,,,76,8,local optimum
+rosenbrock,"BFGS, exact gradient",5,,0.030766,,,,,,76,9,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.050196,,,,,,134,0,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.048237,,,,,,154,1,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.057727,,,,,,158,2,local optimum
+rosenbrock,"BFGS, exact gradient",10,,0.034258,,,,,,133,3,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.048756,,,,,,148,4,local optimum
+rosenbrock,"BFGS, exact gradient",10,,0.057333,,,,,,159,5,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.047373,,,,,,153,6,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.04023,,,,,,146,7,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.041338,,,,,,128,8,optimum
+rosenbrock,"BFGS, exact gradient",10,,0.042498,,,,,,139,9,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.10856,,,,,,291,0,local optimum
+rosenbrock,"BFGS, exact gradient",20,,0.095762,,,,,,250,1,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.11348,,,,,,267,2,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.086848,,,,,,270,3,local optimum
+rosenbrock,"BFGS, exact gradient",20,,0.094696,,,,,,277,4,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.10878,,,,,,263,5,local optimum
+rosenbrock,"BFGS, exact gradient",20,,0.07968,,,,,,278,6,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.077949,,,,,,280,7,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.11591,,,,,,272,8,optimum
+rosenbrock,"BFGS, exact gradient",20,,0.077595,,,,,,288,9,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.22571,,,,,,593,0,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.27313,,,,,,658,1,local optimum
+rosenbrock,"BFGS, exact gradient",50,,0.26022,,,,,,606,2,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.26275,,,,,,624,3,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.29076,,,,,,651,4,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.347,,,,,,683,5,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.29488,,,,,,612,6,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.22994,,,,,,637,7,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.30542,,,,,,660,8,optimum
+rosenbrock,"BFGS, exact gradient",50,,0.3003,,,,,,664,9,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.91056,,,,,,1167,0,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.92113,,,,,,1230,1,local optimum
+rosenbrock,"BFGS, exact gradient",100,,1.0846,,,,,,1247,2,optimum
+rosenbrock,"BFGS, exact gradient",100,,1.0108,,,,,,1296,3,optimum
+rosenbrock,"BFGS, exact gradient",100,,1.0057,,,,,,1204,4,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.80169,,,,,,1240,5,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.85852,,,,,,1259,6,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.77624,,,,,,1258,7,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.9615,,,,,,1258,8,optimum
+rosenbrock,"BFGS, exact gradient",100,,0.80387,,,,,,1240,9,optimum
+rosenbrock,"BFGS, exact gradient",200,,6.1155,,,,,,2233,0,optimum
+rosenbrock,"BFGS, exact gradient",200,,6.9744,,,,,,2356,1,optimum
+rosenbrock,"BFGS, exact gradient",200,,5.0645,,,,,,2264,2,optimum
+rosenbrock,"BFGS, exact gradient",200,,7.9693,,,,,,2322,3,optimum
+rosenbrock,"BFGS, exact gradient",200,,8.2912,,,,,,2130,4,optimum
+rosenbrock,"BFGS, exact gradient",500,,30,,,,,,,0,time limit
+rosenbrock,"BFGS, exact gradient",500,,30,,,,,,,1,time limit
+rosenbrock,"SLSQP, exact gradient",2,,0.011055,,,,,,61,0,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0043213,,,,,,34,1,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.01214,,,,,,71,2,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.013069,,,,,,85,3,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0048205,,,,,,27,4,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0030129,,,,,,21,5,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.016766,,,,,,103,6,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0076462,,,,,,42,7,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0076522,,,,,,41,8,optimum
+rosenbrock,"SLSQP, exact gradient",2,,0.0084255,,,,,,36,9,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0094771,,,,,,52,0,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0072798,,,,,,33,1,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.018689,,,,,,67,2,local optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0092066,,,,,,40,3,local optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0051676,,,,,,50,4,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.010257,,,,,,57,5,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.006962,,,,,,56,6,local optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0059655,,,,,,37,7,local optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0090533,,,,,,67,8,optimum
+rosenbrock,"SLSQP, exact gradient",5,,0.0073448,,,,,,63,9,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.022579,,,,,,121,0,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.020884,,,,,,111,1,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.02493,,,,,,135,2,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.021305,,,,,,124,3,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.031443,,,,,,136,4,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.029075,,,,,,142,5,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.025768,,,,,,134,6,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.017786,,,,,,132,7,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.02048,,,,,,104,8,optimum
+rosenbrock,"SLSQP, exact gradient",10,,0.021411,,,,,,121,9,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.035084,,,,,,170,0,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.03761,,,,,,186,1,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.036109,,,,,,203,2,local optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.030488,,,,,,155,3,local optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.042157,,,,,,213,4,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.055866,,,,,,166,5,local optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.039062,,,,,,238,6,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.040841,,,,,,210,7,local optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.053732,,,,,,226,8,optimum
+rosenbrock,"SLSQP, exact gradient",20,,0.039215,,,,,,251,9,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.15677,,,,,,500,0,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.14345,,,,,,540,1,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.13648,,,,,,432,2,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.14938,,,,,,477,3,local optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.15479,,,,,,480,4,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.17133,,,,,,513,5,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.14499,,,,,,436,6,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.18226,,,,,,512,7,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.12648,,,,,,525,8,optimum
+rosenbrock,"SLSQP, exact gradient",50,,0.17807,,,,,,463,9,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.53115,,,,,,833,0,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.56275,,,,,,903,1,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.59231,,,,,,912,2,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.54332,,,,,,956,3,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.78711,,,,,,886,4,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.66288,,,,,,949,5,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.78645,,,,,,925,6,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.50958,,,,,,896,7,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.72229,,,,,,909,8,optimum
+rosenbrock,"SLSQP, exact gradient",100,,0.63826,,,,,,918,9,optimum
+rosenbrock,"SLSQP, exact gradient",200,,4.3409,,,,,,1451,0,local optimum
+rosenbrock,"SLSQP, exact gradient",200,,6.7338,,,,,,1575,1,optimum
+rosenbrock,"SLSQP, exact gradient",200,,4.5796,,,,,,1589,2,optimum
+rosenbrock,"SLSQP, exact gradient",200,,3.7413,,,,,,1155,3,optimum
+rosenbrock,"SLSQP, exact gradient",200,,5.1768,,,,,,1460,4,optimum
+rosenbrock,"SLSQP, exact gradient",200,,3.5816,,,,,,1267,5,optimum
+rosenbrock,"SLSQP, exact gradient",200,,4.9145,,,,,,1487,6,local optimum
+rosenbrock,"SLSQP, exact gradient",500,,30,,,,,,,0,time limit
+rosenbrock,"SLSQP, exact gradient",500,,30,,,,,,,1,time limit
+rosenbrock,L-BFGS-B,2,,0.0323,,,,,,37,0,optimum
+rosenbrock,L-BFGS-B,2,,0.016316,,,,,,25,1,optimum
+rosenbrock,L-BFGS-B,2,,0.03603,,,,,,40,2,optimum
+rosenbrock,L-BFGS-B,2,,0.041692,,,,,,55,3,optimum
+rosenbrock,L-BFGS-B,2,,0.017262,,,,,,32,4,optimum
+rosenbrock,L-BFGS-B,2,,0.023762,,,,,,35,5,optimum
+rosenbrock,L-BFGS-B,2,,0.014911,,,,,,41,6,optimum
+rosenbrock,L-BFGS-B,2,,0.015192,,,,,,37,7,optimum
+rosenbrock,L-BFGS-B,2,,0.021365,,,,,,41,8,optimum
+rosenbrock,L-BFGS-B,2,,0.01779,,,,,,32,9,optimum
+rosenbrock,L-BFGS-B,5,,0.023785,,,,,,40,0,optimum
+rosenbrock,L-BFGS-B,5,,0.030583,,,,,,48,1,local optimum
+rosenbrock,L-BFGS-B,5,,0.038727,,,,,,54,2,optimum
+rosenbrock,L-BFGS-B,5,,0.033124,,,,,,46,3,local optimum
+rosenbrock,L-BFGS-B,5,,0.028983,,,,,,43,4,optimum
+rosenbrock,L-BFGS-B,5,,0.026207,,,,,,36,5,optimum
+rosenbrock,L-BFGS-B,5,,0.038297,,,,,,40,6,local optimum
+rosenbrock,L-BFGS-B,5,,0.021503,,,,,,38,7,local optimum
+rosenbrock,L-BFGS-B,5,,0.045855,,,,,,37,8,optimum
+rosenbrock,L-BFGS-B,5,,0.02573,,,,,,44,9,optimum
+rosenbrock,L-BFGS-B,10,,0.065202,,,,,,68,0,optimum
+rosenbrock,L-BFGS-B,10,,0.091126,,,,,,86,1,optimum
+rosenbrock,L-BFGS-B,10,,0.090861,,,,,,80,2,local optimum
+rosenbrock,L-BFGS-B,10,,0.087964,,,,,,86,3,optimum
+rosenbrock,L-BFGS-B,10,,0.1095,,,,,,86,4,optimum
+rosenbrock,L-BFGS-B,10,,0.075308,,,,,,71,5,local optimum
+rosenbrock,L-BFGS-B,10,,0.082963,,,,,,68,6,optimum
+rosenbrock,L-BFGS-B,10,,0.076338,,,,,,65,7,optimum
+rosenbrock,L-BFGS-B,10,,0.091691,,,,,,79,8,optimum
+rosenbrock,L-BFGS-B,10,,0.073923,,,,,,62,9,local optimum
+rosenbrock,L-BFGS-B,20,,0.19405,,,,,,117,0,optimum
+rosenbrock,L-BFGS-B,20,,0.41684,,,,,,131,1,optimum
+rosenbrock,L-BFGS-B,20,,0.27841,,,,,,119,2,local optimum
+rosenbrock,L-BFGS-B,20,,0.18796,,,,,,130,3,local optimum
+rosenbrock,L-BFGS-B,20,,0.31254,,,,,,193,4,optimum
+rosenbrock,L-BFGS-B,20,,0.15054,,,,,,102,5,local optimum
+rosenbrock,L-BFGS-B,20,,0.2111,,,,,,131,6,optimum
+rosenbrock,L-BFGS-B,20,,0.1466,,,,,,109,7,optimum
+rosenbrock,L-BFGS-B,20,,0.16228,,,,,,122,8,optimum
+rosenbrock,L-BFGS-B,20,,0.19639,,,,,,122,9,optimum
+rosenbrock,L-BFGS-B,50,,0.92821,,,,,,269,0,optimum
+rosenbrock,L-BFGS-B,50,,1.1188,,,,,,265,1,local optimum
+rosenbrock,L-BFGS-B,50,,1.681,,,,,,282,2,optimum
+rosenbrock,L-BFGS-B,50,,1.9782,,,,,,283,3,optimum
+rosenbrock,L-BFGS-B,50,,1.3798,,,,,,272,4,optimum
+rosenbrock,L-BFGS-B,50,,1.1101,,,,,,276,5,optimum
+rosenbrock,L-BFGS-B,50,,1.1516,,,,,,279,6,optimum
+rosenbrock,L-BFGS-B,50,,1.7504,,,,,,280,7,local optimum
+rosenbrock,L-BFGS-B,50,,1.6697,,,,,,273,8,optimum
+rosenbrock,L-BFGS-B,50,,1.6129,,,,,,275,9,optimum
+rosenbrock,L-BFGS-B,100,,5.1518,,,,,,540,0,optimum
+rosenbrock,L-BFGS-B,100,,4.1827,,,,,,519,1,optimum
+rosenbrock,L-BFGS-B,100,,5.3,,,,,,517,2,optimum
+rosenbrock,L-BFGS-B,100,,7.0288,,,,,,514,3,optimum
+rosenbrock,L-BFGS-B,100,,4.4179,,,,,,519,4,optimum
+rosenbrock,L-BFGS-B,100,,3.549,,,,,,525,5,optimum
+rosenbrock,L-BFGS-B,100,,4.4281,,,,,,544,6,local optimum
+rosenbrock,L-BFGS-B,200,,19.795,,,,,,1016,0,optimum
+rosenbrock,L-BFGS-B,200,,21.688,,,,,,1007,1,optimum
+rosenbrock,L-BFGS-B,200,,19.889,,,,,,1015,2,optimum
+rosenbrock,L-BFGS-B,500,,30,,,,,,,0,time limit
+rosenbrock,L-BFGS-B,500,,30,,,,,,,1,time limit
+rosenbrock,BFGS,2,,0.061129,,,,,,88,0,optimum
+rosenbrock,BFGS,2,,0.020135,,,,,,32,1,optimum
+rosenbrock,BFGS,2,,0.047313,,,,,,83,2,optimum
+rosenbrock,BFGS,2,,0.073914,,,,,,91,3,optimum
+rosenbrock,BFGS,2,,0.019004,,,,,,25,4,optimum
+rosenbrock,BFGS,2,,0.054968,,,,,,74,5,optimum
+rosenbrock,BFGS,2,,0.0769,,,,,,82,6,optimum
+rosenbrock,BFGS,2,,0.057653,,,,,,72,7,optimum
+rosenbrock,BFGS,2,,0.024136,,,,,,37,8,optimum
+rosenbrock,BFGS,2,,0.061026,,,,,,44,9,optimum
+rosenbrock,BFGS,5,,0.10753,,,,,,60,0,optimum
+rosenbrock,BFGS,5,,0.072087,,,,,,53,1,optimum
+rosenbrock,BFGS,5,,0.072206,,,,,,81,2,optimum
+rosenbrock,BFGS,5,,0.059426,,,,,,82,3,local optimum
+rosenbrock,BFGS,5,,0.045717,,,,,,71,4,optimum
+rosenbrock,BFGS,5,,0.070235,,,,,,90,5,local optimum
+rosenbrock,BFGS,5,,0.07685,,,,,,84,6,local optimum
+rosenbrock,BFGS,5,,0.091191,,,,,,91,7,optimum
+rosenbrock,BFGS,5,,0.07645,,,,,,75,8,local optimum
+rosenbrock,BFGS,5,,0.060737,,,,,,76,9,optimum
+rosenbrock,BFGS,10,,0.18002,,,,,,130,0,optimum
+rosenbrock,BFGS,10,,0.22391,,,,,,150,1,optimum
+rosenbrock,BFGS,10,,0.19792,,,,,,163,2,local optimum
+rosenbrock,BFGS,10,,0.21562,,,,,,132,3,optimum
+rosenbrock,BFGS,10,,0.28786,,,,,,149,4,local optimum
+rosenbrock,BFGS,10,,0.24824,,,,,,156,5,optimum
+rosenbrock,BFGS,10,,0.29039,,,,,,158,6,optimum
+rosenbrock,BFGS,10,,0.18117,,,,,,148,7,optimum
+rosenbrock,BFGS,10,,0.18711,,,,,,127,8,optimum
+rosenbrock,BFGS,10,,0.16289,,,,,,138,9,optimum
+rosenbrock,BFGS,20,,0.67428,,,,,,315,0,optimum
+rosenbrock,BFGS,20,,0.57956,,,,,,250,1,optimum
+rosenbrock,BFGS,20,,0.65771,,,,,,263,2,optimum
+rosenbrock,BFGS,20,,0.59298,,,,,,266,3,local optimum
+rosenbrock,BFGS,20,,0.5875,,,,,,282,4,optimum
+rosenbrock,BFGS,20,,0.57701,,,,,,251,5,local optimum
+rosenbrock,BFGS,20,,0.76008,,,,,,274,6,optimum
+rosenbrock,BFGS,20,,0.64563,,,,,,274,7,optimum
+rosenbrock,BFGS,20,,0.56816,,,,,,265,8,optimum
+rosenbrock,BFGS,20,,0.7613,,,,,,285,9,optimum
+rosenbrock,BFGS,50,,3.215,,,,,,603,0,optimum
+rosenbrock,BFGS,50,,3.1767,,,,,,678,1,optimum
+rosenbrock,BFGS,50,,3.0883,,,,,,599,2,optimum
+rosenbrock,BFGS,50,,2.3984,,,,,,615,3,optimum
+rosenbrock,BFGS,50,,3.2039,,,,,,635,4,local optimum
+rosenbrock,BFGS,50,,2.9552,,,,,,666,5,optimum
+rosenbrock,BFGS,50,,3.189,,,,,,599,6,optimum
+rosenbrock,BFGS,50,,4.4276,,,,,,635,7,optimum
+rosenbrock,BFGS,50,,4.5615,,,,,,658,8,optimum
+rosenbrock,BFGS,100,,15.389,,,,,,1190,0,optimum
+rosenbrock,BFGS,100,,16.088,,,,,,1282,1,optimum
+rosenbrock,BFGS,100,,12.921,,,,,,1212,2,local optimum
+rosenbrock,BFGS,200,,30,,,,,,,0,time limit
+rosenbrock,BFGS,200,,30,,,,,,,1,time limit
+rosenbrock,SLSQP,2,,0.030989,,,,,,57,0,optimum
+rosenbrock,SLSQP,2,,0.012696,,,,,,34,1,optimum
+rosenbrock,SLSQP,2,,0.037271,,,,,,72,2,optimum
+rosenbrock,SLSQP,2,,0.050134,,,,,,90,3,optimum
+rosenbrock,SLSQP,2,,0.0096303,,,,,,27,4,optimum
+rosenbrock,SLSQP,2,,0.013476,,,,,,21,5,optimum
+rosenbrock,SLSQP,2,,0.060733,,,,,,106,6,optimum
+rosenbrock,SLSQP,2,,0.029296,,,,,,42,7,optimum
+rosenbrock,SLSQP,2,,0.019261,,,,,,38,8,optimum
+rosenbrock,SLSQP,2,,0.026044,,,,,,38,9,optimum
+rosenbrock,SLSQP,5,,0.03733,,,,,,52,0,optimum
+rosenbrock,SLSQP,5,,0.021524,,,,,,33,1,optimum
+rosenbrock,SLSQP,5,,0.055197,,,,,,67,2,local optimum
+rosenbrock,SLSQP,5,,0.036938,,,,,,41,3,local optimum
+rosenbrock,SLSQP,5,,0.056907,,,,,,50,4,optimum
+rosenbrock,SLSQP,5,,0.055703,,,,,,57,5,optimum
+rosenbrock,SLSQP,5,,0.063024,,,,,,56,6,local optimum
+rosenbrock,SLSQP,5,,0.017202,,,,,,37,7,local optimum
+rosenbrock,SLSQP,5,,0.068877,,,,,,67,8,optimum
+rosenbrock,SLSQP,5,,0.058969,,,,,,63,9,optimum
+rosenbrock,SLSQP,10,,0.17816,,,,,,120,0,optimum
+rosenbrock,SLSQP,10,,0.14071,,,,,,110,1,optimum
+rosenbrock,SLSQP,10,,0.18428,,,,,,134,2,optimum
+rosenbrock,SLSQP,10,,0.15265,,,,,,122,3,optimum
+rosenbrock,SLSQP,10,,0.16928,,,,,,135,4,optimum
+rosenbrock,SLSQP,10,,0.17939,,,,,,145,5,optimum
+rosenbrock,SLSQP,10,,0.18244,,,,,,137,6,optimum
+rosenbrock,SLSQP,10,,0.2299,,,,,,131,7,optimum
+rosenbrock,SLSQP,10,,0.13533,,,,,,106,8,optimum
+rosenbrock,SLSQP,10,,0.1783,,,,,,122,9,optimum
+rosenbrock,SLSQP,20,,0.5156,,,,,,170,0,optimum
+rosenbrock,SLSQP,20,,0.50236,,,,,,185,1,optimum
+rosenbrock,SLSQP,20,,0.54941,,,,,,201,2,local optimum
+rosenbrock,SLSQP,20,,0.3529,,,,,,152,3,local optimum
+rosenbrock,SLSQP,20,,0.5465,,,,,,213,4,optimum
+rosenbrock,SLSQP,20,,0.33002,,,,,,170,5,local optimum
+rosenbrock,SLSQP,20,,0.62353,,,,,,239,6,optimum
+rosenbrock,SLSQP,20,,0.51907,,,,,,213,7,local optimum
+rosenbrock,SLSQP,20,,0.53279,,,,,,220,8,optimum
+rosenbrock,SLSQP,20,,0.63276,,,,,,248,9,optimum
+rosenbrock,SLSQP,50,,2.6034,,,,,,489,0,optimum
+rosenbrock,SLSQP,50,,2.7013,,,,,,543,1,optimum
+rosenbrock,SLSQP,50,,2.3807,,,,,,435,2,optimum
+rosenbrock,SLSQP,50,,2.7203,,,,,,469,3,optimum
+rosenbrock,SLSQP,50,,2.503,,,,,,481,4,optimum
+rosenbrock,SLSQP,50,,3.2382,,,,,,519,5,optimum
+rosenbrock,SLSQP,50,,2.7153,,,,,,474,6,optimum
+rosenbrock,SLSQP,50,,2.6952,,,,,,503,7,optimum
+rosenbrock,SLSQP,50,,2.8245,,,,,,530,8,optimum
+rosenbrock,SLSQP,50,,2.4171,,,,,,466,9,optimum
+rosenbrock,SLSQP,100,,8.0238,,,,,,834,0,optimum
+rosenbrock,SLSQP,100,,8.8618,,,,,,908,1,optimum
+rosenbrock,SLSQP,100,,8.4233,,,,,,919,2,optimum
+rosenbrock,SLSQP,100,,8.5004,,,,,,951,3,optimum
+rosenbrock,SLSQP,200,,24.77,,,,,,1243,0,local optimum
+rosenbrock,SLSQP,200,,28.398,,,,,,1566,1,optimum
+rosenbrock,SLSQP,200,,30,,,,,,,2,time limit
+rosenbrock,SLSQP,500,,30,,,,,,,0,time limit
+rosenbrock,SLSQP,500,,30,,,,,,,1,time limit
+rosenbrock,Nelder-Mead,2,,0.0073019,,,,,,81,0,optimum
+rosenbrock,Nelder-Mead,2,,0.0054327,,,,,,71,1,optimum
+rosenbrock,Nelder-Mead,2,,0.0077025,,,,,,104,2,optimum
+rosenbrock,Nelder-Mead,2,,0.024205,,,,,,134,3,optimum
+rosenbrock,Nelder-Mead,2,,0.012482,,,,,,69,4,optimum
+rosenbrock,Nelder-Mead,2,,0.0057933,,,,,,86,5,optimum
+rosenbrock,Nelder-Mead,2,,0.0049798,,,,,,63,6,optimum
+rosenbrock,Nelder-Mead,2,,0.0073214,,,,,,85,7,optimum
+rosenbrock,Nelder-Mead,2,,0.0093826,,,,,,103,8,optimum
+rosenbrock,Nelder-Mead,2,,0.0082282,,,,,,61,9,optimum
+rosenbrock,Nelder-Mead,5,,0.028585,,,,,,330,0,local optimum
+rosenbrock,Nelder-Mead,5,,0.071484,,,,,,644,1,optimum
+rosenbrock,Nelder-Mead,5,,0.070897,,,,,,521,2,optimum
+rosenbrock,Nelder-Mead,5,,0.084667,,,,,,583,3,local optimum
+rosenbrock,Nelder-Mead,5,,0.076963,,,,,,538,4,optimum
+rosenbrock,Nelder-Mead,5,,0.065837,,,,,,483,5,optimum
+rosenbrock,Nelder-Mead,5,,0.10642,,,,,,672,6,local optimum
+rosenbrock,Nelder-Mead,5,,0.072373,,,,,,533,7,optimum
+rosenbrock,Nelder-Mead,5,,0.073636,,,,,,497,8,optimum
+rosenbrock,Nelder-Mead,5,,0.079554,,,,,,640,9,optimum
+rosenbrock,Nelder-Mead,10,,0.5825,,,,,,3383,0,optimum
+rosenbrock,Nelder-Mead,10,,0.18663,,,,,,1253,1,stopped early
+rosenbrock,Nelder-Mead,10,,0.38631,,,,,,2884,2,local optimum
+rosenbrock,Nelder-Mead,10,,0.35025,,,,,,2817,3,local optimum
+rosenbrock,Nelder-Mead,10,,0.23948,,,,,,2422,4,optimum
+rosenbrock,Nelder-Mead,10,,0.32714,,,,,,2379,5,local optimum
+rosenbrock,Nelder-Mead,10,,0.32708,,,,,,2411,6,optimum
+rosenbrock,Nelder-Mead,10,,0.45856,,,,,,2896,7,optimum
+rosenbrock,Nelder-Mead,10,,0.2039,,,,,,1731,8,local optimum
+rosenbrock,Nelder-Mead,10,,0.60873,,,,,,2969,9,optimum
+rosenbrock,Nelder-Mead,20,,2.6766,,,,,,17458,0,optimum
+rosenbrock,Nelder-Mead,20,,3.3006,,,,,,22268,1,optimum
+rosenbrock,Nelder-Mead,20,,1.7091,,,,,,14543,2,optimum
+rosenbrock,Nelder-Mead,20,,2.4809,,,,,,22740,3,local optimum
+rosenbrock,Nelder-Mead,20,,2.4843,,,,,,24608,4,optimum
+rosenbrock,Nelder-Mead,20,,2.2974,,,,,,20395,5,local optimum
+rosenbrock,Nelder-Mead,20,,2.6517,,,,,,19027,6,optimum
+rosenbrock,Nelder-Mead,20,,0.42647,,,,,,4137,7,stopped early
+rosenbrock,Nelder-Mead,20,,2.2772,,,,,,18752,8,optimum
+rosenbrock,Nelder-Mead,20,,2.8333,,,,,,20398,9,optimum
+rosenbrock,Nelder-Mead,50,,30,,,,,,,0,time limit
+rosenbrock,Nelder-Mead,50,,30,,,,,,,1,time limit
+array_gradient,L-BFGS-B,200,,1.01111487,,,,,,1018,0,optimum
+array_gradient,L-BFGS-B,200,,1.5429484,,,,,,1014,1,optimum
+array_gradient,L-BFGS-B,200,,1.16509502,,,,,,1013,2,optimum
+array_gradient,L-BFGS-B,200,,1.32816178,,,,,,1025,3,optimum
+array_gradient,L-BFGS-B,200,,1.03385798,,,,,,1010,4,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.243629577,,,,,,71,0,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.087743931,,,,,,26,1,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.255076066,,,,,,80,2,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.37530923,,,,,,114,3,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.111858629,,,,,,36,4,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.297967008,,,,,,85,5,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.317822338,,,,,,98,6,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.368572142,,,,,,71,7,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.20505902,,,,,,50,8,optimum
+rosenbrock,"trust-constr, exact gradient",2,,0.047079212,,,,,,18,9,optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.214702108,,,,,,52,0,optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.224545371,,,,,,54,1,local optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.396324447,,,,,,103,2,optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.439788693,,,,,,93,3,local optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.128868274,,,,,,39,4,local optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.329994786,,,,,,84,5,optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.277142061,,,,,,71,6,local optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.264408249,,,,,,61,7,local optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.136518061,,,,,,34,8,optimum
+rosenbrock,"trust-constr, exact gradient",5,,0.210269215,,,,,,46,9,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.257839452,,,,,,53,0,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.232536517,,,,,,47,1,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.326604087,,,,,,88,2,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.222536706,,,,,,60,3,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.248215004,,,,,,62,4,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.330564036,,,,,,79,5,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.246092667,,,,,,58,6,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.294659104,,,,,,65,7,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.311749174,,,,,,59,8,optimum
+rosenbrock,"trust-constr, exact gradient",10,,0.232559444,,,,,,51,9,local optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.382361791,,,,,,82,0,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.470223972,,,,,,101,1,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.332929236,,,,,,63,2,local optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.296254246,,,,,,99,3,local optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.612965469,,,,,,143,4,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.209808128,,,,,,60,5,local optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.561861484,,,,,,153,6,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.352986773,,,,,,74,7,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.373543118,,,,,,104,8,optimum
+rosenbrock,"trust-constr, exact gradient",20,,0.507035514,,,,,,104,9,optimum
+rosenbrock,"trust-constr, exact gradient",50,,0.967291774,,,,,,217,0,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.00466575,,,,,,239,1,local optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.23262153,,,,,,290,2,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.14303909,,,,,,256,3,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.09802912,,,,,,240,4,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.23870416,,,,,,282,5,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.19426971,,,,,,262,6,local optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.43228599,,,,,,237,7,local optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.64124556,,,,,,223,8,optimum
+rosenbrock,"trust-constr, exact gradient",50,,1.61960034,,,,,,252,9,optimum
+rosenbrock,"trust-constr, exact gradient",100,,3.47961023,,,,,,421,0,optimum
+rosenbrock,"trust-constr, exact gradient",100,,3.00007646,,,,,,459,1,optimum
+rosenbrock,"trust-constr, exact gradient",100,,3.03776936,,,,,,482,2,optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.83353439,,,,,,461,3,optimum
+rosenbrock,"trust-constr, exact gradient",100,,3.4966192,,,,,,478,4,optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.51439941,,,,,,483,5,optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.96997133,,,,,,533,6,local optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.25554699,,,,,,469,7,optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.36681736,,,,,,461,8,optimum
+rosenbrock,"trust-constr, exact gradient",100,,2.36722827,,,,,,393,9,optimum
+rosenbrock,"trust-constr, exact gradient",200,,3.07139704,,,,,,488,0,optimum
+rosenbrock,"trust-constr, exact gradient",200,,4.46544535,,,,,,828,1,optimum
+rosenbrock,"trust-constr, exact gradient",200,,4.71507413,,,,,,1040,2,optimum
+rosenbrock,"trust-constr, exact gradient",200,,4.39104485,,,,,,834,3,optimum
+rosenbrock,"trust-constr, exact gradient",200,,5.7546793,,,,,,945,4,optimum
+rosenbrock,"trust-constr, exact gradient",200,,1.6450823,,,,,,339,5,optimum
+rosenbrock,"trust-constr, exact gradient",200,,3.63937895,,,,,,642,6,optimum
+rosenbrock,"trust-constr, exact gradient",200,,3.13660937,,,,,,478,7,optimum
+rosenbrock,"trust-constr, exact gradient",500,,6.93323223,,,,,,990,0,optimum
+rosenbrock,"trust-constr, exact gradient",500,,3.36020556,,,,,,589,1,optimum
+rosenbrock,"trust-constr, exact gradient",500,,3.94220999,,,,,,797,2,optimum
+rosenbrock,"trust-constr, exact gradient",500,,7.9254116,,,,,,1794,3,optimum
+rosenbrock,"trust-constr, exact gradient",500,,5.53950941,,,,,,1201,4,optimum
+rosenbrock,"trust-constr, exact gradient",500,,3.29023221,,,,,,680,5,optimum
+rosenbrock,"trust-constr, exact gradient",1000,,6.49000109,,,,,,930,0,optimum
+rosenbrock,"trust-constr, exact gradient",1000,,18.1538895,,,,,,2443,1,optimum
+rosenbrock,"trust-constr, exact gradient",1000,,14.9357338,,,,,,2735,2,optimum
+rosenbrock,"trust-constr, exact gradient",2000,,24.2622994,,,,,,3132,0,optimum
+rosenbrock,"trust-constr, exact gradient",2000,,22.6184708,,,,,,3108,1,optimum
+rosenbrock,"trust-constr, exact gradient",2000,,30,,,,,,,2,time limit
+rosenbrock,"trust-constr, exact gradient",5000,,30,,,,,,,0,time limit
+rosenbrock,"trust-constr, exact gradient",5000,,30,,,,,,,1,time limit
+rosenbrock,Differential evolution,2,,0.129877639,,,,,,165,0,optimum
+rosenbrock,Differential evolution,2,,0.12830686,,,,,,161,1,optimum
+rosenbrock,Differential evolution,2,,0.125291769,,,,,,168,2,optimum
+rosenbrock,Differential evolution,2,,0.157404518,,,,,,173,3,optimum
+rosenbrock,Differential evolution,2,,0.173911431,,,,,,171,4,optimum
+rosenbrock,Differential evolution,2,,0.155346234,,,,,,164,5,optimum
+rosenbrock,Differential evolution,2,,0.145560452,,,,,,155,6,optimum
+rosenbrock,Differential evolution,2,,0.15764472,,,,,,158,7,optimum
+rosenbrock,Differential evolution,2,,0.20987634,,,,,,171,8,optimum
+rosenbrock,Differential evolution,2,,0.140059411,,,,,,143,9,optimum
+rosenbrock,Differential evolution,5,,1.35323371,,,,,,664,0,optimum
+rosenbrock,Differential evolution,5,,1.05661034,,,,,,666,1,optimum
+rosenbrock,Differential evolution,5,,0.995740331,,,,,,675,2,optimum
+rosenbrock,Differential evolution,5,,1.11946448,,,,,,657,3,optimum
+rosenbrock,Differential evolution,5,,0.990163423,,,,,,656,4,optimum
+rosenbrock,Differential evolution,5,,1.08166534,,,,,,639,5,optimum
+rosenbrock,Differential evolution,5,,1.2376606,,,,,,616,6,optimum
+rosenbrock,Differential evolution,5,,1.34524285,,,,,,658,7,optimum
+rosenbrock,Differential evolution,5,,1.52076155,,,,,,676,8,optimum
+rosenbrock,Differential evolution,5,,1.51151345,,,,,,635,9,optimum
+rosenbrock,Differential evolution,10,,7.37290229,,,,,,1701,0,optimum
+rosenbrock,Differential evolution,10,,6.19134181,,,,,,1656,1,optimum
+rosenbrock,Differential evolution,10,,5.221768,,,,,,1660,2,optimum
+rosenbrock,Differential evolution,10,,5.53442262,,,,,,1742,3,optimum
+rosenbrock,Differential evolution,10,,6.16456873,,,,,,1524,4,optimum
+rosenbrock,Differential evolution,20,,30,,,,,,,0,time limit
+rosenbrock,Differential evolution,20,,28.6031973,,,,,,3701,1,optimum
+rosenbrock,Differential evolution,20,,30,,,,,,,2,time limit
+openmdao,OpenMDAO,10,,0.185918209,,,0.178725323,0.243132742,,,,
+openmdao,OpenMDAO,20,,0.304299713,,,0.290032567,0.239271537,,,,
+openmdao,OpenMDAO,50,,0.483061849,,,0.465857186,0.237621537,,,,
+openmdao,OpenMDAO,100,,0.658168909,,,0.650096522,0.23724725,,,,
+openmdao,OpenMDAO,200,,1.16568472,,,1.15398306,0.237135785,,,,
+openmdao,OpenMDAO,500,,4.21764861,,,4.17612569,0.237112454,,,,
+openmdao,OpenMDAO,1000,,32.7610342,,,22.668429,0.237108808,,,,
+openmdao,AeroSandbox,10,,0.031851715,,,,0.243132742,,,,
+openmdao,AeroSandbox,20,,0.032256174,,,,0.239271537,,,,
+openmdao,AeroSandbox,50,,0.042552226,,,,0.237621537,,,,
+openmdao,AeroSandbox,100,,0.058513285,,,,0.23724725,,,,
+openmdao,AeroSandbox,200,,0.07324199,,,,0.237135785,,,,
+openmdao,AeroSandbox,500,,0.168606228,,,,0.237112473,,,,
+openmdao,AeroSandbox,1000,,0.371527164,,,,0.237108562,,,,
+gpkit,GPkit,10,,0.112218261,,,0.101545463,1.620007,,,,
+gpkit,GPkit,20,,0.338084078,,,0.318404946,1.62000701,,,,
+gpkit,GPkit,50,,1.32774252,,,1.27780723,1.620007,,,,
+gpkit,GPkit,100,,7.00502583,,,6.9297955,1.620007,,,,
+gpkit,GPkit,200,,47.312588,,,47.1214268,1.62000701,,,,
+gpkit,AeroSandbox,10,,0.039677964,,,,1.62000683,,,,
+gpkit,AeroSandbox,20,,0.049218671,,,,1.62000657,,,,
+gpkit,AeroSandbox,50,,0.063627729,,,,1.62000592,,,,
+gpkit,AeroSandbox,100,,0.072906741,,,,1.62000554,,,,
+gpkit,AeroSandbox,200,,0.1226617,,,,1.62000269,,,,
+gpkit,AeroSandbox,500,,0.217665843,,,,1.61999922,,,,
+gpkit,AeroSandbox,1000,,0.293612148,,,,1.61999445,,,,
+gpkit,AeroSandbox,2000,,0.786711648,,,,1.61996822,,,,
+gpkit,AeroSandbox,5000,,3.48446097,,,,1.61990112,,,,
+versions,aerosandbox,,4.3.3,,,,,,,,,
+versions,casadi,,3.8.2,,,,,,,,,
+versions,scipy,,1.18.1,,,,,,,,,
+versions,numpy,,2.5.5,,,,,,,,,
+versions,openmdao,,3.46.0,,,,,,,,,
+versions,gpkit,,1.1.1,,,,,,,,,
+versions,cvxopt,,1.3.3,,,,,,,,,
+versions,python,,3.13.18,,,,,,,,,
+gradient,function,100,,1.203146e-06,1,1,,,,,0,
+gradient,gradient,100,,1.60626e-06,1.33504994,100,,,,,0,
+gradient,hessian,100,,7.18473e-06,5.9716194,298,,,,,0,
+gradient,function,100,,1.29551e-06,1,1,,,,,1,
+gradient,gradient,100,,1.564696e-06,1.20778381,100,,,,,1,
+gradient,hessian,100,,5.49345e-06,4.24037638,298,,,,,1,
+gradient,function,100,,9.55444e-07,1,1,,,,,2,
+gradient,gradient,100,,1.203344e-06,1.25946052,100,,,,,2,
+gradient,hessian,100,,5.161248e-06,5.40193669,298,,,,,2,
+gradient,function,100,,1.199718e-06,1,1,,,,,3,
+gradient,gradient,100,,1.26531e-06,1.05467285,100,,,,,3,
+gradient,hessian,100,,6.53798e-06,5.44959732,298,,,,,3,
+gradient,function,100,,1.438792e-06,1,1,,,,,4,
+gradient,gradient,100,,1.639424e-06,1.13944476,100,,,,,4,
+gradient,hessian,100,,6.773308e-06,4.70763529,298,,,,,4,
+gradient,function,1000,,5.369542e-06,1,1,,,,,0,
+gradient,gradient,1000,,8.024966e-06,1.49453454,1000,,,,,0,
+gradient,hessian,1000,,4.0332274e-05,7.51130618,2998,,,,,0,
+gradient,function,1000,,5.741404e-06,1,1,,,,,1,
+gradient,gradient,1000,,8.706604e-06,1.51645904,1000,,,,,1,
+gradient,hessian,1000,,4.5692792e-05,7.95847009,2998,,,,,1,
+gradient,function,1000,,5.098152e-06,1,1,,,,,2,
+gradient,gradient,1000,,8.318862e-06,1.63174068,1000,,,,,2,
+gradient,hessian,1000,,4.3524098e-05,8.53723035,2998,,,,,2,
+gradient,function,1000,,6.42768e-06,1,1,,,,,3,
+gradient,gradient,1000,,9.092226e-06,1.41454242,1000,,,,,3,
+gradient,hessian,1000,,4.9963158e-05,7.77312467,2998,,,,,3,
+gradient,function,1000,,5.97255e-06,1,1,,,,,4,
+gradient,gradient,1000,,8.765388e-06,1.46761233,1000,,,,,4,
+gradient,hessian,1000,,5.0403276e-05,8.43915513,2998,,,,,4,
+gradient,function,5000,,4.1397866e-05,1,1,,,,,0,
+gradient,gradient,5000,,4.5091742e-05,1.08922866,5000,,,,,0,
+gradient,hessian,5000,,0.000296210148,7.15520331,14998,,,,,0,
+gradient,function,5000,,3.6469742e-05,1,1,,,,,1,
+gradient,gradient,5000,,5.0395286e-05,1.38183829,5000,,,,,1,
+gradient,hessian,5000,,0.000243237056,6.6695579,14998,,,,,1,
+gradient,function,5000,,5.7251466e-05,1,1,,,,,2,
+gradient,gradient,5000,,4.4773542e-05,0.782050577,5000,,,,,2,
+gradient,hessian,5000,,0.000312481204,5.45804721,14998,,,,,2,
+gradient,function,5000,,3.2706048e-05,1,1,,,,,3,
+gradient,gradient,5000,,4.7881136e-05,1.46398415,5000,,,,,3,
+gradient,hessian,5000,,0.000287856982,8.80133797,14998,,,,,3,
+gradient,function,5000,,2.9987802e-05,1,1,,,,,4,
+gradient,gradient,5000,,4.3984502e-05,1.46674645,5000,,,,,4,
+gradient,hessian,5000,,0.000234295966,7.81304232,14998,,,,,4,
