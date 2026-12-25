@@ -664,6 +664,12 @@ def test_numpy_inputs_accept_all_numpy_arguments(name):
         assert onp.array_equal(result, reference)
 
 
+def test_deg2rad_and_rad2deg_keep_other_types():
+    """For all but CasADi types, they are NumPy's functions, which keep a masked array or a column of pandas."""
+    masked = np.ma.array([1, 999], mask=[False, True])
+    assert np.rad2deg(np.deg2rad(masked)).mean() == pytest.approx(1)
+
+
 def test_numpy_only_arguments_raise_for_casadi_inputs():
     """These must not be ignored silently."""
     with pytest.raises(TypeError, match="keepdims"):

@@ -4,6 +4,7 @@ import ast
 import functools
 import json
 import linecache
+import textwrap
 import types
 import casadi as cas
 import aerosandbox.numpy as np
@@ -30,6 +31,20 @@ class _Report(dict):
 
     def __repr__(self) -> str:
         return self._text
+
+
+def _wrap(text: str) -> str:
+    """Wrap long lines, which a notebook would cut off. Indented lines are items of a list, and stay recognizable."""
+    return "\n".join(
+        textwrap.fill(
+            line,
+            width=88,
+            subsequent_indent=" " * 8 if line.startswith(" ") else "",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        for line in text.split("\n")
+    )
 
 
 def _format_table(rows: list[Sequence[str]], align: str) -> list[str]:
@@ -1042,8 +1057,8 @@ class Opti(cas.Opti):
         max_iter : int
             [Optional] The maximum number of iterations allowed before giving up.
         max_runtime : float
-            [Optional] Gives the maximum allowable runtime before giving up, in seconds of processor
-            time. If several threads work at the same time, their times add up.
+            [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
+            looks at the clock after each iteration.
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1186,7 +1201,7 @@ class Opti(cas.Opti):
         default_options = {
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
-            "ipopt.max_cpu_time": max_runtime,
+            "ipopt.max_wall_time": max_runtime,
             "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
             "detect_simple_bounds": detect_simple_bounds,
@@ -1880,7 +1895,7 @@ class Opti(cas.Opti):
         max_rows = 20
         if feasible:
             lines = [
-                "All constraints can hold together: this found a point where they do. So, if the solve failed, this was",
+                "All constraints can hold together: this found a point where they do. So, if the solve failed, this was "
                 "for another reason. Try other initial guesses, and look for mistakes with `print(opti.check())`.",
             ]
         else:
@@ -1900,14 +1915,13 @@ class Opti(cas.Opti):
 
             lines += [
                 "",
-                "These changes are small relative to the limits at the initial guess. Other changes can work, too.",
-                "If the problem is nonconvex, there can also be a solution far from this guess, without any changes.",
-                "To look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
+                "These changes are small relative to the limits at the initial guess. Other changes can work, too. If "
+                "the problem is nonconvex, there can also be a solution far from this guess, without any changes. To "
+                "look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
             ]
 
-        return _Report(
-            "\n".join(lines), feasible=feasible, conflict=conflict, changes=changes
-        )
+        text = _wrap("\n".join(lines))
+        return _Report(text, feasible=feasible, conflict=conflict, changes=changes)
 
     def check(self) -> _Report:
         """
@@ -2122,7 +2136,7 @@ class Opti(cas.Opti):
                 "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
 
-        return _Report("\n".join(lines), problems=problems)
+        return _Report(_wrap("\n".join(lines)), problems=problems)
 
     def find_variable_declaration(
         self,

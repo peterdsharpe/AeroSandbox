@@ -1,6 +1,7 @@
 from typing import Any
 import aerosandbox.numpy as np
 from aerosandbox.modeling.interpolation import InterpolatedModel
+from aerosandbox.modeling.surrogate_model import _as_arrays
 import scipy
 
 
@@ -117,6 +118,9 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
             **interpolated_model_kwargs,
         }
 
+        x_data = _as_arrays(x_data)
+        y_data = np.array(y_data)
+
         ### If `x_data` describes a 1D dataset (either as a 1D array, or as a dict with a
         ### single 1D-array value), sort the data by x. (The underlying InterpolatedModel
         ### requires strictly-increasing coordinates, and unstructured point-cloud data is
@@ -127,8 +131,6 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
             Returns (x_sorted, y_sorted), or None if (x, y) is not a 1D point-paired dataset.
             """
-            x = np.array(x)
-            y = np.array(y)
             if not (
                 np.ndim(x) == 1 and np.ndim(y) == 1 and np.length(x) == np.length(y)
             ):

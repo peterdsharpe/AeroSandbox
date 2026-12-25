@@ -72,7 +72,7 @@ def test_explain_infeasibility_block_move():
         assert change["relative"] == pytest.approx(1 / 3, abs=2e-3)
         assert change["absolute"] == pytest.approx(1, abs=6e-3)
     assert "`x[-1] == 1`" in str(report)
-    assert "`v (definition as a derivative)` (all 100 elements, " in str(report)
+    assert "`v (definition as a derivative)` (all 100 elements, " in report["conflict"][2]
 
 
 @pytest.mark.parametrize("log_transform", [False, True])

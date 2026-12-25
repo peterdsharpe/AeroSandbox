@@ -401,7 +401,7 @@ def test_solver_limits_and_options():
     stats = get_stats(max_iter=3)
     assert stats["iter_count"] == 3
     assert stats["return_status"] == "Maximum_Iterations_Exceeded"
-    assert "Time" in get_stats(max_runtime=1e-9)["return_status"]
+    assert get_stats(max_runtime=1e-9)["return_status"] == "Maximum_WallTime_Exceeded"
     assert get_stats(options={"ipopt.max_iter": 2})["iter_count"] == 2
 
     loose = opti.solve(verbose=False, options={"ipopt.tol": 1e-2})

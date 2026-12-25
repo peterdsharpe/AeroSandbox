@@ -859,6 +859,7 @@ class Airplane(AeroSandboxObject):
                     )
 
                 p.set_preset_3d_view_angle(preset_view)
+                ax.locator_params(nbins=5)  # So that the tick labels do not touch
 
                 if preset_view == "XY" or preset_view == "-XY":
                     ax.set_zticks([])
