@@ -40,6 +40,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `AirfoilInviscid` is about 10 times faster: a NACA airfoil takes 1.5 s instead of 15 s. The shape and the position of its airfoils can be optimization variables, which gave an error. `draw_streamlines()` works with the newest NumPy again.
 - The tutorial on wing drag and [the AeroSandbox Book's](https://peterdsharpe.github.io/AeroSandbox/) chapter on wing design count the friction on both sides of the wing. The "optimal" wing of their first, deliberately naive model has an aspect ratio of 170 and a lift-to-drag ratio of 89, not 296 and 155.
 - **Changes numeric output:** The classes for rigid-body dynamics take the products of inertia `Ixy` and `Iyz` of `mass_props` in geometry axes, as `asb.Trim` and `draw()` do. They took them as if in body axes, where both have the opposite sign. This matters only for airplanes whose left and right sides differ.
+- **Changes numeric output:** `MSES` trips the boundary layer on the right side. `xtr_upper` and `xtr_lower` were swapped.
 - `XFoil(include_bl_data=True)` gives the right boundary layer data with XFoil 6.99, too. That version writes more columns than older ones, which shifted all data by up to six columns, without an error.
 - `Airplane.from_AVL()` puts the two copies of a body with `YDUPLICATE` on both sides. Both used to end up on the left side.
 - **Changes numeric output:** `modified_DAPCA_IV_production_cost_analysis()` gives costs in dollars of 2024, as its documentation says. They were in dollars of 2023, 2.9% lower.

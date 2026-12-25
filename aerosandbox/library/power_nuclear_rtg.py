@@ -32,7 +32,7 @@ import aerosandbox.numpy as np
 
 helium_4_mass_amu = 4.002603254  # mass of a Helium-4 atom
 po_210_mass_amu = 209.9828736  # mass of a Polonium-210 atom
-pb_206_mass_amu = 205.9744818  # mass of a Lead-206 atom
+pb_206_mass_amu = 205.9744653  # mass of a Lead-206 atom
 po_210_half_life = 138.376 * 86400  # s
 c = 299792458  # m/s, speed of light
 
