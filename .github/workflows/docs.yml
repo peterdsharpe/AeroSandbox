@@ -69,14 +69,36 @@ jobs:
         with:
           path: *results
           key: docs-${{ github.run_id }}
+      - if: hashFiles('docs/redirects.py') != ''
+        run: python docs/redirects.py docs/_site
       - run: python docs/check.py
       - uses: actions/upload-pages-artifact@v4
         with:
           path: docs/_site
 
+  code:
+
+    # Readers copy code from the pages, and have only `aerosandbox[full]`
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: astral-sh/setup-uv@v10.4.2
+      - if: hashFiles('docs/check_code.py') != ''
+        env:
+          PYVISTA_OFF_SCREEN: 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1-mesa-dri
+          uv venv --python 3.13 && uv pip install --refresh "aerosandbox[full]"
+          .venv/bin/python docs/check_code.py --jobs 4
+
   publish:
 
-    needs: build
+    needs: [ build, code ]
     if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:

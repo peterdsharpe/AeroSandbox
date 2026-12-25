@@ -63,22 +63,11 @@ sections:
 navbar_order: [Get started, Tutorials, Guides, Examples, API reference]
 skill: {file: ../aerosandbox/.agents/skills/aerosandbox/SKILL.md}
 
-# API reference
+# API reference (its list of names is in reference.yml)
+parser: numpy
 interlinks:
   aliases: [asb]
   sources:
     numpy: {url: "https://numpy.org/doc/stable/", aliases: [np]}
 members_on_same_page: true
-reference:
-  title: API reference
-  desc: Public classes and functions, by task. Units are SI, and angles are in degrees unless the text says otherwise.
-  sections:
-    - title: Optimization
-      desc: Declare variables and constraints, and solve.
-      contents: [Opti]
-    - title: Geometry
-      desc: Airplanes and their parts.
-      contents: [Airplane, Airfoil]
-    - title: Aerodynamics
-      desc: Forces, moments and stability derivatives of a whole airplane.
-      contents: [AeroBuildup]
+api_reference_extension: reference_extension.py

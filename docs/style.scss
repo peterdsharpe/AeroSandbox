@@ -29,38 +29,38 @@ body.quarto-dark {
   --gd-code-bg: #1a2329;
 }
 
-/* Great Docs sets its fonts and the orange of active links element by element, hence !important */
-body, p, h1, h2, h3, h4, .navbar, .navbar .menu-text, .navbar-title, .sidebar-item-text, #TOC a, .btn {
-  font-family: "Inter", system-ui, sans-serif !important;
+/* Great Docs sets these element by element, hence !important */
+body, p, h1, h2, h3, h4, .navbar, .navbar .menu-text, .navbar-title, .sidebar-item-text, #TOC a, .table, .btn { font-family: "Inter", system-ui, sans-serif !important; }
+
+#quarto-sidebar a.active, #TOC a.active { color: var(--accent) !important; }
+
+h1, h2, h3 { font-weight: 650 !important; }
+
+.navbar-title { border: 0 !important; }
+
+/* The description of a page is for search engines */
+#title-block-header .description { display: none; }
+
+.btn-primary, .btn-dark { color: white !important; }
+
+.btn-light { color: #10242e !important; }
+
+/* Dark mode: calm boxes around code, and readable captions */
+body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
+  border-color: var(--line) !important;
+  background: var(--card) !important;
 }
 
-body {
-  --gd-active-link: var(--accent) !important;
-  --gd-accent-blue: var(--accent) !important;
-}
+.table:not(.gd-summary-table) a { font: inherit !important; }
 
-h1, h2, h3 {
-  font-weight: 650 !important;
-  letter-spacing: -0.02em;
-}
-
-.navbar-title {
-  border: 0 !important;
-}
+figcaption, details > summary { color: var(--muted) !important; }
 
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
-body.quarto-dark :is(main img:not(.photo), main video, .js-plotly-plot) {
-  filter: invert(0.91) hue-rotate(180deg);
-}
+body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
 
-main :is(img, video) {
+main img {
   max-width: 100%;
   height: auto;
-}
-
-/* Labels of folded code */
-details > summary {
-  color: var(--muted) !important;
 }
 
 /* Cards: the gallery and the front page */
@@ -79,10 +79,6 @@ details > summary {
     background: var(--card);
     color: inherit;
     text-decoration: none !important;
-
-    &:hover {
-      border-color: var(--accent);
-    }
   }
 
   img {
@@ -91,14 +87,10 @@ details > summary {
     object-fit: contain;
     background: white;
 
-    &.photo {
-      object-fit: cover;
-    }
+    &.photo { object-fit: cover; }
   }
 
-  b, span, small {
-    margin: 0.8rem 1rem 0;
-  }
+  b, span, small { margin: 0.8rem 1rem 0; }
 
   span, small {
     margin-top: 0.25rem;
@@ -107,10 +99,7 @@ details > summary {
   }
 }
 
-.doors b {
-  color: var(--accent);
-  font-size: 1.1rem;
-}
+.doors b { color: var(--accent); }
 
 /* Tutorials: what you need, and the buttons */
 .tutorial-bar p {
@@ -143,17 +132,21 @@ details > summary {
     border: 0;
     font-size: 1.75rem;
   }
+
+  .cards:not(.doors) { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 }
 
 .example {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
   gap: 2.5rem;
+
+  @media (min-width: 1000px) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
 }
 
 .hero {
   position: relative;
   height: clamp(600px, 78vh, 820px);
+  margin-top: -14px;
 
   img {
     width: 100%;
@@ -183,11 +176,15 @@ details > summary {
 
   .btn {
     margin: 0.2rem;
+    padding: 0.6rem 1.2rem;
+    font-weight: 600;
   }
 
+  .btn-dark { background: #10242e; }
+
   code {
-    background: none;
-    color: inherit;
+    background: none !important;
+    color: inherit !important;
   }
 }
 
@@ -198,19 +195,13 @@ details > summary {
   margin: 0 0 0 1rem;
   font-size: 0.8rem;
 
-  &, a {
-    color: white !important;
-  }
+  &, a { color: white !important; }
 }
 
 body.quarto-dark .hero {
-  img {
-    filter: brightness(0.5);
-  }
+  img { filter: brightness(0.5); }
 
-  .hero-text {
-    color: white;
-  }
+  .hero-text { color: white; }
 }
 
 /* The wing on the front page (_front_page_animation.py) */
@@ -239,9 +230,7 @@ svg.wing {
 
 /* Phones: the header in one row instead of two, and pages that never scroll sideways */
 @media (max-width: 991.98px) {
-  .navbar .navbar-toggler {
-    position: static;
-  }
+  .navbar .navbar-toggler { position: static; }
 
   .navbar .navbar-brand-container.mx-auto {
     flex: 1 1 0;
@@ -249,20 +238,14 @@ svg.wing {
     justify-content: flex-start;
   }
 
-  .navbar .quarto-navbar-tools {
-    flex: 0 0 auto;
-  }
+  .navbar .quarto-navbar-tools { flex: 0 0 auto; }
 
-  #quarto-content {
-    overflow-x: clip;
-  }
+  #quarto-content { overflow-x: clip; }
 
-  main :not(pre) > code {
+  :is(p, li, dt) > code, .doc-api-page td:first-child {
     overflow-wrap: anywhere;
     white-space: normal;
   }
 
-  .katex-display {
-    overflow: auto hidden;
-  }
+  .katex-display { overflow: auto hidden; }
 }

@@ -1,7 +1,6 @@
 # The API reference of the documentation site, by task: which names it shows, and where.
 #
-# Great Docs reads this only as a part of `great-docs.yml`, so copy it there. `reference_extension.py`,
-# next to this file, belongs to it: set `api_reference_extension: reference_extension.py`.
+# `build.py` adds this to the settings in `great-docs.yml`. `reference_extension.py` belongs to it, too.
 #
 # Each entry is a page: a class or a function by itself, or (`kind: page`) all functions of a module.
 # `test_reference.py` fails if a public name is missing here, or if a name here does not exist.

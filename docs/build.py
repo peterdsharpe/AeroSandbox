@@ -4,7 +4,7 @@
     python docs/build.py                    result: docs/_site/
     PYTHONPATH=docs quarto preview docs/guides/geometry.qmd      one page, while you write it
 
-Great Docs builds the site from docs/great-docs.yml. This script does what it cannot do:
+Great Docs builds the site from docs/great-docs.yml and docs/reference.yml. This script does what it cannot do:
 
 * It runs the tutorials (tutorial/*.ipynb, listed in docs/tutorials.yml), and writes them to docs/tutorials/ with
   their results, a header, and buttons for Colab and download. It also writes the gallery there.
@@ -15,6 +15,7 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
 
 import base64
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -90,7 +91,7 @@ def run(source, topic):
     return nbformat.read(results, 4), picture.read_bytes()
 
 
-def write_tutorial(topic, path):
+def write_tutorial(number, topic, path):
     """Write the page of a tutorial, and return its card for the gallery."""
     source = REPOSITORY / (path or f"tutorial/{topic}.ipynb")
     if path:  # One of the old notebooks, until its new version comes: it has its results, and a cell tagged `lead`
@@ -147,7 +148,8 @@ def write_tutorial(topic, path):
             f"---\n{yaml.safe_dump(header, allow_unicode=True)}---"
         ),
     )
-    nbformat.write(notebook, PAGES / f"{topic}.ipynb")
+    # The number sets the order at the side of the page. Great Docs leaves it out of the address.
+    nbformat.write(notebook, PAGES / f"{number:02}-{topic}.ipynb")
     return (
         f'<a href="{topic}.html"><img src="{topic}.png" alt="" loading="lazy">'
         f"<b>{title}</b><span>{question}</span><small>{facts.split(' · ')[0]}</small></a>\n"
@@ -159,11 +161,14 @@ def write_tutorials():
     for folder in (PAGES, DOWNLOADS):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
+    number = itertools.count(1)
     settings = yaml.safe_load((DOCS / "tutorials.yml").read_text())
-    gallery = f"---\n{yaml.safe_dump(settings['header'], allow_unicode=True)}---\n"
+    header = settings["header"]
+    gallery = f"---\n{yaml.safe_dump(header, allow_unicode=True)}---\n\n{header['description']}\n"
     for section in settings["sections"]:
         cards = [
-            write_tutorial(topic, path) for topic, path in section["tutorials"].items()
+            write_tutorial(next(number), topic, path)
+            for topic, path in section["tutorials"].items()
         ]
         gallery += f'\n## {section["title"]}\n\n{section["text"]}\n\n```{{=html}}\n<div class="cards">\n{"".join(cards)}</div>\n```\n'
     (PAGES / "index.qmd").write_text(gallery)
@@ -173,7 +178,9 @@ if __name__ == "__main__":
     set_up_environment()
     forget_results_of_other_versions()
     write_tutorials()
-    great_docs = Path(sys.executable).with_name("great-docs")
-    sys.exit(
-        subprocess.run([great_docs, "build", *sys.argv[1:]], cwd=REPOSITORY).returncode
-    )
+    settings = DOCS / "_settings.yml"  # Great Docs reads only one file
+    parts = [(DOCS / name).read_text() for name in ("great-docs.yml", "reference.yml")]
+    settings.write_text("\n".join(parts))
+    great_docs = [Path(sys.executable).with_name("great-docs"), "build"]
+    command = [*great_docs, "--config", settings, *sys.argv[1:]]
+    sys.exit(subprocess.run(command, cwd=REPOSITORY).returncode)
