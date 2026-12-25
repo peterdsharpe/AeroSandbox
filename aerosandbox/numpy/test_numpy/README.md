@@ -1,11 +1,5 @@
-# Math Module Test Guide
+# Tests of `aerosandbox.numpy`
 
-Peter Sharpe
+`test_matches_numpy.py` has a table of functions, inputs, and shapes. For each line, it checks that `aerosandbox.numpy` gives the same result as NumPy (or, for functions that NumPy does not have, as a definition that is written out there), for NumPy arrays and for CasADi types in any position, and that the derivatives are right. To test a new function, add a line there first.
 
-## Basic Idea
-
-The file `test_all_operations_run` simply tests that all (or almost all) possible mathematical operations compute without errors for all possible combinations of input types; they have no regard for correctness, only that no errors are raised.
-
-The file `test_array` tests that array-like objects can be created out of individual scalars.
-
-All other individual files test the *correctness* of specific calculations against known values computed with NumPy as a reference. 
+The other files, one per module, have what does not fit into this table: errors, special values, exact results for polynomials, and faults that were fixed.
