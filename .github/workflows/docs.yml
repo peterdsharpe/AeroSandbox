@@ -21,6 +21,8 @@ permissions:
 
 env:
   publish: ${{ github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+  # After a release, exactly this version (the name of the "branch" is the tag), or else the newest one
+  PACKAGE: aerosandbox[full]${{ github.event_name == 'workflow_run' && format('=={0}', github.event.workflow_run.head_branch) || '' }}
 
 jobs:
   build:
@@ -49,9 +51,9 @@ jobs:
           [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
           echo ~/programs >> "$GITHUB_PATH"
       - name: Install AeroSandbox and Great Docs
-        run: |
+        run: |  # Installers see a new version a few minutes after its release
           uv venv --python 3.13
-          uv pip install --refresh -r docs/requirements.txt
+          timeout 20m bash -c 'until uv pip install --refresh -r docs/requirements.txt "$PACKAGE"; do sleep 30; done'
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Load the results of earlier runs
         if: env.publish == 'false'
@@ -95,7 +97,8 @@ jobs:
           PYVISTA_OFF_SCREEN: 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1-mesa-dri
-          uv venv --python 3.13 && uv pip install --refresh "aerosandbox[full]"
+          uv venv --python 3.13
+          timeout 20m bash -c 'until uv pip install --refresh "$PACKAGE"; do sleep 30; done'
           .venv/bin/python docs/check_code.py --jobs 4
 
   publish:
