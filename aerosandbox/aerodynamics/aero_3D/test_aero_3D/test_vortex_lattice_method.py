@@ -98,7 +98,7 @@ def test_rudder_with_any_symmetry():
 def test_optimization_of_taper_and_angle_of_attack():
     """
     At a given span and area, a straight wing has the least induced drag with a taper ratio of about 0.4, almost as
-    little as an elliptic one (J. D. Anderson, "Fundamentals of Aerodynamics", Fig. 5.20). Its lift-to-drag ratio is
+    little as an elliptic one (J. D. Anderson, "Fundamentals of Aerodynamics", Section 5.3). Its lift-to-drag ratio is
     highest where the induced drag is that at zero lift.
     """
     span, area, CD0 = 8, 8, 0.01

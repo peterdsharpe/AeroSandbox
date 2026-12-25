@@ -102,7 +102,7 @@ def test_ring_of_two_horseshoes():
     """
     Two horseshoes of opposite strengths, one behind the other, leave a square ring. On its axis, the velocity is
     that of the magnetic field of a square loop (D. J. Griffiths, "Introduction to Electrodynamics", 4th ed., 2013,
-    Eq. 5.38, gives that of each side). Far away, it falls with the third power of the distance.
+    Example 5.5, gives that of each side). Far away, it falls with the third power of the distance.
     """
     a, z = 0.5, np.array([0, 0.3, 1, 100])  # Half of a side, and distances
     velocity = sum(
