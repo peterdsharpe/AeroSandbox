@@ -13,6 +13,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _has_own_aerodynamics,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.wing import _simplify
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -50,7 +51,7 @@ class WingStrips:
             For each wing, the factor by which fuselages raise its effective aspect ratio [-]. Only used for wings that
             are not symmetric.
         """
-        wings = [_split_middle_section(wing) for wing in wings]
+        wings = [_split_middle_section(_start_at_root(wing)) for wing in wings]
         rows = []  # A dictionary for each strip
         self.slices = []  # The strips of each wing
         wing_properties = []
@@ -268,8 +269,26 @@ class WingStrips:
         """Compute the properties of a wing as a whole, and lists with those of its sections."""
         ##### Compute general wing properties
         wing_MAC = wing.mean_aerodynamic_chord()
-        wing_taper = wing.taper_ratio()
         wing_sweep = wing.mean_sweep_angle()
+        has_two_halves = wing._has_two_halves()
+        if wing.symmetric or has_two_halves is True:
+            wing_taper = wing.taper_ratio()
+        else:
+            # A wing on one side has no middle, and it can be drawn from either end. So, the wider end is the root here.
+            first, last = wing.xsecs[0].chord, wing.xsecs[-1].chord
+            wing_taper = np.minimum(first, last) / np.maximum(first, last)
+            if has_two_halves is not False:  # It depends on optimization variables
+                wing_taper = np.where(has_two_halves, wing.taper_ratio(), wing_taper)
+        # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither has
+        # an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign. (For the lift
+        # slope, only the size of the sweep counts.)
+        kink_sweep = wing_sweep
+        if has_two_halves is not False:
+            mirrored_sweep = _get_mirror_image(wing).mean_sweep_angle()
+            kink_sweep = (wing_sweep + mirrored_sweep) / 2
+            wing_sweep = (np.fabs(wing_sweep) + np.fabs(mirrored_sweep)) / 2
+        elif not wing.symmetric:
+            kink_sweep = 0
 
         xsec_quarter_chords = [
             wing._compute_xyz_of_WingXSec(
@@ -313,7 +332,6 @@ class WingStrips:
 
         y, z = [np.array([point[i] for point in xsec_quarter_chords]) for i in (1, 2)]
         n_halves = 2 if wing.symmetric else 1  # If this is 1, `half_span` is the span
-        has_two_halves = wing._has_two_halves()
         span = cos_squared_dihedral = relative_AR_equal = relative_AR_opposite = None
 
         if wing.symmetric or has_two_halves is not False:
@@ -386,13 +404,13 @@ class WingStrips:
         oswalds_efficiency = _inviscid_span_efficiency(
             taper_ratio=wing_taper,
             aspect_ratio=aspect_ratio,
-            sweep=wing_sweep,
+            sweep=kink_sweep,
         )
 
         ### Model for the neutral point movement due to lifting-line unsweep near centerline
         # See /studies/AeroBuildup_LL_unsweep_calibration
         a = aspect_ratio / (aspect_ratio + 2)
-        s = np.radians(wing_sweep)
+        s = np.radians(kink_sweep)
         t = np.exp(-wing_taper)
         neutral_point_deviation_due_to_unsweep = (
             -(
@@ -482,6 +500,45 @@ def _mirror(surface: ControlSurface) -> ControlSurface:
     surface = surface.copy()
     surface.deflection = -surface.deflection
     return surface
+
+
+def _get_mirror_image(wing: Wing) -> Wing:
+    """
+    Return the mirror image of a wing, on the other side of the airplane. For a symmetric wing, this is the same wing.
+
+    Its cross-sections are in the opposite order, so that the upper side of the wing stays up.
+    """
+    wing = wing.copy()
+    surfaces = [xsec.control_surfaces for xsec in wing.xsecs[-2::-1]] + [[]]
+    wing.xsecs = [xsec.copy() for xsec in reversed(wing.xsecs)]
+    for xsec, surfaces_of_section in zip(wing.xsecs, surfaces):
+        xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
+        xsec.control_surfaces = [_mirror(surface) for surface in surfaces_of_section]
+    return wing
+
+
+def _start_at_root(wing: Wing) -> Wing:
+    """
+    If a symmetric wing is drawn from its tip to its root, return the same wing, drawn from its root to its tip.
+
+    The root is the end that is closer to the plane of symmetry. For twin fins, whose ends are equally close, it is the
+    wider end. If this depends on optimization variables, the root is the first cross-section, unless only the last one
+    is known to lie in that plane.
+    """
+    if not wing.symmetric:
+        return wing
+    first, last = wing.xsecs[0], wing.xsecs[-1]
+    y_first, y_last = first.xyz_le[1], last.xyz_le[1]
+    if np.is_casadi_type([y_first, y_last]):
+        y_first, y_last = _simplify([y_first, y_last])
+        starts_at_tip = _is_zero(y_last) and not _is_zero(y_first)
+    elif np.abs(y_first) != np.abs(y_last):
+        starts_at_tip = np.abs(y_last) < np.abs(y_first)
+    else:
+        starts_at_tip = not np.is_casadi_type([first.chord, last.chord]) and (
+            first.chord < last.chord
+        )
+    return _get_mirror_image(wing) if starts_at_tip else wing
 
 
 def _split_middle_section(wing: Wing) -> Wing:

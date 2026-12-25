@@ -114,32 +114,48 @@ def test_mirrored_airplane():
             assert mirrored[key] == pytest.approx(expected, abs=tolerance), key
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="The taper ratio and the sweep are those from the first cross-section to the last, so here 1 / 0.4.",
+@pytest.mark.parametrize(
+    "points, chords, symmetric",
+    [
+        ([[0, 0, 0], [0.5, 2, 0], [1, 4, 0]], [1, 0.7, 0.4], False),
+        ([[0, 0, 0.3], [0.2, 0, 0.8], [0.4, 0, 1.3]], [1, 0.7, 0.4], False),
+        ([[1.6, -4, 0], [0, 0, 0], [-0.8, 4, 0]], [0.5, 1, 0.5], False),
+        ([[0, 0, 0], [0.5, 2, 0.1], [1, 4, 0.3]], [1, 0.7, 0.4], True),
+        ([[0, 1, 0], [0.2, 1, 0.5], [0.4, 1, 1]], [1, 0.7, 0.4], True),
+    ],
+    ids=["wing on one side", "fin", "oblique wing", "symmetric wing", "twin fins"],
 )
-def test_mirrored_wing_on_one_side():
+def test_wing_drawn_from_its_other_end(points, chords, symmetric):
     """
-    A wing on the right side, from its root to its tip, and its mirror image on the left side, from its tip to its root
-    (so that the upper side of its airfoil is up), have the same drag. Here, the left one has 3.6 times as much induced
-    drag; `VortexLatticeMethod` gives both the same.
+    The mirror image of a wing must have mirrored results, if its cross-sections are in the opposite order, so that the
+    upper side of its airfoil is up. The fuselage is an end plate for the fin in both cases.
     """
 
     def run(side):
+        # A control surface belongs to the cross-section where its section starts, and here, to the inner section.
+        i_flap = 0 if side == 1 else 1
         xsecs = [
             asb.WingXSec(
-                xyz_le=[x, side * y, 0], chord=chord, airfoil=asb.Airfoil("naca2412")
+                xyz_le=[x, side * y, z], chord=chord, airfoil=asb.Airfoil("naca2412")
             )
-            for x, y, chord in [(0, 0, 1), (1, 4, 0.4)]
-        ]
+            for (x, y, z), chord in zip(points, chords)
+        ][::side]
+        xsecs[i_flap].control_surfaces = [asb.ControlSurface(deflection=5)]
+        fuselage = asb.Fuselage(
+            xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.3) for x in (-3, 4)]
+        )
         return asb.AeroBuildup(
-            asb.Airplane(wings=[asb.Wing(xsecs=xsecs[::side])], xyz_ref=[0, 0, 0]),
-            asb.OperatingPoint(velocity=50, alpha=5),
+            asb.Airplane(
+                wings=[asb.Wing(xsecs=xsecs, symmetric=symmetric)],
+                fuselages=[fuselage],
+                xyz_ref=[0, 0, 0],
+            ),
+            asb.OperatingPoint(velocity=50, alpha=5, beta=3 * side),
         ).run()
 
     right, left = run(1), run(-1)
-    for key, sign in dict(CL=1, CD=1, D_induced=1, Cm=1, Cl=-1).items():
-        assert left[key] == pytest.approx(sign * right[key], rel=1e-6), key
+    for key, sign in dict(CL=1, CD=1, CY=-1, D_induced=1, Cm=1, Cl=-1, Cn=-1).items():
+        assert left[key] == pytest.approx(sign * right[key], rel=1e-6, abs=1e-9), key
 
 
 @pytest.mark.parametrize(

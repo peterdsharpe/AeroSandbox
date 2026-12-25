@@ -1,4 +1,5 @@
 import copy
+from itertools import product
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import AeroSandboxObject, _float_results
@@ -109,7 +110,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
-      fuselage also acts as an end plate for a fin whose first cross-section lies on its surface.
+      fuselage also acts as an end plate for a fin that starts or ends on its surface.
 
     What it leaves out:
 
@@ -723,16 +724,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Slender Missile with Application to a Wing-Body-Vertical-Tail Configuration", J. Aeronautical Sciences, 1953; and
         Nielsen, "Missile Aerodynamics", 1960, Ch. 10.
 
-        The root (the first cross-section) belongs on the surface of the fuselage, since the factor applies to the part of
-        the fin that is outside of the fuselage. A root that is drawn inside of the fuselage gives too much lift, here as
-        in the rest of AeroBuildup. The effect fades out for a root that does not touch the fuselage, which includes one
-        behind its tail. At a gap of one fuselage radius, it is gone.
+        The root (the end that is closer to the axis of the fuselage, whichever cross-section comes first) belongs on the
+        surface of the fuselage, since the factor applies to the part of the fin that is outside of the fuselage. A root
+        that is drawn inside of the fuselage gives too much lift, here as in the rest of AeroBuildup. The effect fades out
+        for a root that does not touch the fuselage, which includes one behind its tail. At a gap of one fuselage radius,
+        it is gone.
         """
-        root = wing._compute_xyz_of_WingXSec(0, x_nondim=0.5, z_nondim=0)
-        tip = wing._compute_xyz_of_WingXSec(-1, x_nondim=0.5, z_nondim=0)
+        ends = [
+            wing._compute_xyz_of_WingXSec(i, x_nondim=0.5, z_nondim=0) for i in (0, -1)
+        ]
 
         factor = 1.0
-        for fuselage in self.airplane.fuselages:
+        for fuselage, (root, tip) in product(
+            self.airplane.fuselages, (ends, ends[::-1])
+        ):
             # Interpolate the center (y, z) and the size of the fuselage at the root of the fin
             sections = [
                 [xsec.xyz_c[1], xsec.xyz_c[2], xsec.width, xsec.height]
@@ -772,7 +777,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
             attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
             ratio = np.minimum(radius / tip_distance, 1)
-            factor = factor + attachment * (6 * ratio + ratio**2)
+            factor = factor + np.where(
+                tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
+            )
 
         return factor
 
