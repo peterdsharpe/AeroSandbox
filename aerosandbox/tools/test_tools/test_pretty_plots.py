@@ -1,196 +1,365 @@
-import matplotlib
+"""
+Checks that the plots show the right data, with the right labels, and not how they look.
+"""
 
-matplotlib.use("Agg")
-
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
 import aerosandbox.tools.pretty_plots as p
 
-
-def test_show_plot_legend_inline_with_colorbar_axes():
-    """
-    show_plot(legend_inline=True) should not crash when the figure contains
-    an axes with no lines (e.g., a colorbar axes).
-    """
-    fig, ax = plt.subplots()
-    x = np.linspace(0, 1, 100)
-    ax.plot(x, x, label="a")
-    ax.plot(x, x**2, label="b")
-
-    sm = plt.cm.ScalarMappable(cmap="viridis")
-    plt.colorbar(sm, ax=ax)
-
-    p.show_plot(show=False, legend_inline=True)
-
-    plt.close(fig)
+X = np.linspace(0, 1, 50)
 
 
-def test_pie_sort_by_array():
-    """
-    `sort_by` is documented to accept "an array of numbers corresponding to
-    each pie slice"; passing a NumPy array should not crash.
-    """
-    fig, ax = plt.subplots()
-    p.pie(
-        values=[3, 1, 2],
-        names=["a", "b", "c"],
-        sort_by=np.array([2, 0, 1]),
-    )
-    plt.close(fig)
+def legend_texts(ax):
+    return [text.get_text() for text in ax.get_legend().get_texts()]
 
 
-def test_pie_sort_by_string_options():
-    for sort_by in ["values", "names", None]:
-        fig, ax = plt.subplots()
-        p.pie(
-            values=[3, 1, 2],
-            names=["a", "b", "c"],
-            sort_by=sort_by,
-        )
-        plt.close(fig)
+### `show_plot()`
 
 
-def test_pie_sort_by_invalid_string():
-    fig, ax = plt.subplots()
-    with pytest.raises(ValueError):
-        p.pie(
-            values=[3, 1, 2],
-            names=["a", "b", "c"],
-            sort_by="not_a_valid_option",
-        )
-    plt.close(fig)
+def test_show_plot_labels(tmp_path):
+    fig, axes = plt.subplots(1, 2)
+    axes[0].set_ylabel("Mine")
+    plt.colorbar(plt.cm.ScalarMappable(cmap="viridis"), ax=axes[1], label="Color")
+    plt.sca(axes[1])
+    files = [tmp_path / "plot.png", str(tmp_path / "plot.svg")]
+    p.show_plot("Title", "Time [s]", None, dpi=50, savefig=files, show=False)
+
+    assert fig.get_suptitle() == "Title"
+    assert [ax.get_xlabel() for ax in axes] == ["Time [s]", "Time [s]"]
+    assert axes[0].get_ylabel() == "Mine"
+    assert fig.axes[2].get_ylabel() == "Color" and fig.axes[2].get_xlabel() == ""
+    assert fig.get_dpi() == 50
+    assert plt.imread(files[0]).shape[:2] == tuple(50 * fig.get_size_inches()[::-1])
+    assert "<svg" in (tmp_path / "plot.svg").read_text()
+
+    p.show_plot(ylabel="Speed [m/s]", label_current_axes_only=True, show=False)
+    assert [ax.get_ylabel() for ax in axes] == ["Mine", "Speed [m/s]"]
+    with pytest.warns(UserWarning, match="no 3D axes"):
+        p.show_plot(zlabel="z", show=False)
 
 
-def test_plot_smooth_invalid_function_of():
-    """An invalid `function_of` should raise ValueError, not UnboundLocalError."""
-    fig, ax = plt.subplots()
-    x = np.linspace(0, 1, 10)
-    with pytest.raises(ValueError, match="function_of"):
-        p.plot_smooth(x, x**2, function_of="z")
-    plt.close(fig)
+def test_show_plot_title_and_3D_labels():
+    _, ax = p.figure3d()
+    ax.plot(X, X, X)
+    p.show_plot("Title", "x", "y", "z", show=False)
+    assert ax.get_title() == "Title"
+    assert (ax.get_xlabel(), ax.get_ylabel(), ax.get_zlabel()) == ("x", "y", "z")
 
 
-def test_plot_smooth_valid_function_of():
-    for function_of in [None, "x", "y"]:
-        fig, ax = plt.subplots()
-        x = np.linspace(0, 1, 10)
-        x_resample, y_resample = p.plot_smooth(
-            x, x**2, function_of=function_of
-        )
-        assert np.all(np.isfinite(x_resample))
-        assert np.all(np.isfinite(y_resample))
-        plt.close(fig)
+@pytest.mark.parametrize(
+    "limits, labels",
+    [
+        ((1, 5), {2: "2", 3: "3"}),  # Labels that are plain numbers
+        ((1, 20), {2: "2", 3: "", 5: "5", 10: "10"}),
+        ((1, 100), {1: "10^{0}", 10: "10^{1}", 100: "10^{2}"}),
+        ((1e-4, 1e2), {1e-3: "10^{-3}", 1: "10^{0}"}),
+        ((1e-6, 1e6), {1: "10^{0}"}),
+    ],
+)
+def test_show_plot_ticks_of_log_scales(limits, labels):
+    """The labels of the ticks, by the number of decades that the axis has"""
+    _, ax = plt.subplots()
+    ax.loglog(limits, limits)
+    ax.set(xlim=limits, ylim=limits)
+    p.show_plot(show=False)
+    for axis in (ax.xaxis, ax.yaxis):
+        ticks = {
+            float(tick.get_loc()): tick.label1.get_text()
+            for tick in axis.get_major_ticks()
+        }
+        for value, label in labels.items():
+            text = ticks[min(ticks, key=lambda x: abs(np.log(x / value)))]
+            text = text.replace(r"$\mathdefault{", "").removesuffix("}$")
+            assert text == label
+        assert len(axis.get_minorticklocs()) > 3
 
 
-def test_contour_z_log_scale_constant_z():
-    """contour(z_log_scale=True) should not crash when Z is constant."""
-    fig, ax = plt.subplots()
-    X, Y = np.meshgrid(np.linspace(0, 1, 10), np.linspace(0, 1, 10))
-    Z = 5.0 * np.ones_like(X)
-    p.contour(X, Y, Z, z_log_scale=True)
-    plt.close(fig)
-
-
-def test_contour_z_log_scale_normal():
-    fig, ax = plt.subplots()
-    X, Y = np.meshgrid(np.linspace(0, 1, 10), np.linspace(0, 1, 10))
-    Z = 10 ** (X + Y)
-    p.contour(X, Y, Z, z_log_scale=True)
-    plt.close(fig)
-
-
-def test_contour_z_log_scale_nonpositive_z_raises():
-    fig, ax = plt.subplots()
-    X, Y = np.meshgrid(np.linspace(0, 1, 10), np.linspace(0, 1, 10))
-    Z = X - 0.5  # Contains nonpositive values
-    with pytest.raises(ValueError, match="positive"):
-        p.contour(X, Y, Z, z_log_scale=True)
-    plt.close(fig)
-
-
-def test_get_last_line_color():
-    fig, ax = plt.subplots()
-    ax.plot([0, 1], [0, 1], color="darkorchid")
-    (line,) = ax.plot([0, 1], [1, 0], color="crimson")
-    assert p.get_last_line_color() == line.get_color() == "crimson"
-    plt.close(fig)
-
-
-def test_get_last_line_color_no_lines():
-    """With no lines on the axes, falls back to a palette color without crashing."""
-    fig, ax = plt.subplots()
-    color = p.get_last_line_color()
-    assert color is not None
-    plt.close(fig)
-
-
-def test_set_style_reapplies_defaults():
-    """set_style() should restore AeroSandbox's plotting defaults."""
-    original_rcparams = matplotlib.rcParams.copy()
-
-    try:
-        matplotlib.rcParams.update(matplotlib.rcParamsDefault)
-        p.set_style()
-
-        assert matplotlib.rcParams["axes.facecolor"] == "#EAEAF2"
-        assert matplotlib.rcParams["axes.grid"] is True
-        assert matplotlib.rcParams["figure.dpi"] == 200
-        assert matplotlib.rcParams["axes.formatter.useoffset"] is False
-        assert matplotlib.rcParams["contour.negative_linestyle"] == "solid"
-    finally:
-        matplotlib.rcParams.update(original_rcparams)
+def test_show_plot_keeps_ticks_that_are_removed():
+    _, ax = plt.subplots()
+    ax.plot(X, X)
+    ax.set_xticks([])
+    p.show_plot(show=False)
+    assert len(ax.get_xticks()) == 0 and len(ax.get_yticks()) > 2
 
 
 def test_show_plot_puts_legend_on_axes_with_labels():
     """The legend used to go on the last axes, where it was empty if only the first had labels."""
-    fig, ax = plt.subplots(1, 3)
-    x = np.linspace(0, 1, 100)
+    _, ax = plt.subplots(1, 3)
     for a in ax[:2]:
-        a.plot(x, x, label="a")
-        a.plot(x, x**2, label="b")
+        a.plot(X, X, label="a")
+        a.plot(X, X**2, label="b")
     user_legend = ax[1].legend(title="mine")
-    ax[2].plot(x, x)
+    ax[2].plot(X, X)
     p.show_plot(show=False)
 
-    assert [text.get_text() for text in ax[0].get_legend().get_texts()] == ["a", "b"]
+    assert legend_texts(ax[0]) == ["a", "b"]
     assert ax[1].get_legend() is user_legend
     assert ax[2].get_legend() is None
-    plt.close(fig)
 
 
 def test_show_plot_prefers_current_axes_for_legend():
-    fig, ax = plt.subplots(1, 2)
-    x = np.linspace(0, 1, 100)
+    _, ax = plt.subplots(1, 2)
     for a in ax:
-        a.plot(x, x, label="a")
-        a.plot(x, x**2, label="b")
+        a.plot(X, X, label="a")
+        a.plot(X, X**2, label="b")
     p.show_plot(show=False)
-
     assert ax[0].get_legend() is None
-    assert len(ax[1].get_legend().get_texts()) == 2
-    plt.close(fig)
+    assert legend_texts(ax[1]) == ["a", "b"]
 
 
-def test_contour_with_levels_as_positional_argument():
-    """This call signature is in the error message for bad signatures, but used to raise that error."""
-    fig = plt.figure()
-    X, Y = np.meshgrid(np.linspace(0, 1, 10), np.linspace(0, 1, 10))
-    cont = p.contour(X, Y, X + Y, [0.5, 1, 1.5])[0]
-    assert list(cont.levels) == [0.5, 1, 1.5]
-    plt.close(fig)
+@pytest.mark.parametrize("legend", [None, True, False])
+def test_show_plot_legend_of_a_single_line(legend):
+    _, ax = plt.subplots()
+    ax.plot(X, X, label="a")
+    p.show_plot(show=False, legend=legend)
+    assert (ax.get_legend() is not None) == bool(legend)
+
+
+def test_show_plot_inline_legend():
+    """This used to fail if the figure had axes without lines, such as a colorbar."""
+    _, ax = plt.subplots()
+    ax.plot(X, X, label="a")
+    ax.plot(X, X**2, label="b")
+    plt.colorbar(plt.cm.ScalarMappable(cmap="viridis"), ax=ax)
+    p.show_plot(show=False, legend_inline=True)
+    assert sorted(text.get_text() for text in ax.texts) == ["a", "b"]
+    assert ax.get_legend() is None
+
+
+### Other formatting
+
+
+def test_set_ticks():
+    _, ax = p.figure3d()
+    ax.set(xlim=(0, 4), ylim=(0, 4), zlim=(0, 4))
+    p.set_ticks(2, 1, 1, 0.5, 4, 2)
+    for axis, major, minor in [(ax.xaxis, 2, 1), (ax.yaxis, 1, 0.5), (ax.zaxis, 4, 2)]:
+        major_ticks = axis.get_majorticklocs()
+        assert np.diff(major_ticks) == pytest.approx(major)
+        all_ticks = np.sort(np.concatenate([major_ticks, axis.get_minorticklocs()]))
+        assert np.diff(all_ticks) == pytest.approx(minor)
+
+
+def test_equal():
+    _, ax = plt.subplots()
+    p.equal()
+    assert ax.get_aspect() == 1
+
+    _, ax = p.figure3d()
+    ax.set(xlim=(0, 10), ylim=(1, 3), zlim=(-1, 1))
+    p.equal()
+    assert (ax.get_xlim(), ax.get_ylim(), ax.get_zlim()) == ((0, 10), (-3, 7), (-5, 5))
+
+
+def test_figure3d_and_its_views():
+    _, axes = p.figure3d(nrows=1, ncols=2)
+    assert all(p.ax_is_3d(ax) for ax in axes)
+
+    _, ax = p.figure3d()
+    p.set_preset_3d_view_angle("top")
+    assert (ax.elev, ax.azim) == (90, -90)
+    p.set_preset_3d_view_angle("left_isometric")
+    assert ax.elev == pytest.approx(35.264, abs=1e-3)  # arcsin(1 / sqrt(3))
+    with pytest.raises(ValueError, match="'top'"):
+        p.set_preset_3d_view_angle("nope")
+
+    plt.subplots()
+    assert not p.ax_is_3d()
+    with pytest.raises(Exception, match="non-3D"):
+        p.set_preset_3d_view_angle("top")
+
+
+def test_hline_and_vline():
+    _, ax = plt.subplots()
+    p.hline(3, text="limit", color="crimson")
+    p.vline(5, text="stall", text_kwargs={"fontsize": 5})
+    p.vline(6)
+    horizontal, vertical, _ = ax.get_lines()
+    assert list(horizontal.get_ydata()) == [3, 3]
+    assert list(vertical.get_xdata()) == [5, 5]
+    assert [text.get_text() for text in ax.texts] == ["limit", "stall"]
+    assert ax.texts[0].xy == (0.5, 3) and ax.texts[0].get_color() == "crimson"
+    assert ax.texts[1].xy == (5, 0.5) and ax.texts[1].get_fontsize() == 5
+
+
+def test_colors():
+    colors = p.get_discrete_colors_from_colormap("viridis", N=3, upper_bound=0.5)
+    assert colors == pytest.approx(np.array(plt.get_cmap("viridis")([0, 0.25, 0.5])))
+
+    assert p.adjust_lightness("red", 0.5) == pytest.approx((0.5, 0, 0))
+    assert p.adjust_lightness("#800000", 100) == pytest.approx((1, 1, 1))
+
+    _, ax = plt.subplots()
+    assert p.get_last_line_color() == p.palettes["categorical"][0]  # Without lines
+    ax.plot([0, 1], [0, 1], color="darkorchid")
+    ax.plot([0, 1], [1, 0], color="crimson")
+    assert p.get_last_line_color() == "crimson"
+
+
+def test_set_style_reapplies_defaults():
+    """set_style() should restore AeroSandbox's plotting defaults."""
+    with mpl.rc_context():
+        mpl.rcParams.update(mpl.rcParamsDefault)
+        p.set_style()
+        assert mpl.rcParams["axes.grid"] is True
+        assert mpl.rcParams["figure.dpi"] == 200
+        assert mpl.rcParams["contour.negative_linestyle"] == "solid"
+
+
+### Pie charts
+
+
+@pytest.mark.parametrize(
+    "sort_by, order",
+    [
+        ("values", "bca"),
+        ("names", "abc"),
+        (None, "cab"),
+        (np.array([2, 0, 1]), "abc"),  # This used to raise an error.
+    ],
+    ids=str,
+)
+def test_pie(sort_by, order):
+    _, ax = plt.subplots()
+    p.pie(
+        values=[2, 5, 1],
+        names=["c", "a", "b"],
+        colors=["red", "green", "blue"],
+        sort_by=sort_by,
+        center_text="Mass",
+        label_format=lambda name, value, percentage: (
+            f"{name}: {value:g} ({percentage})"
+        ),
+    )
+    values = {"a": 5, "b": 1, "c": 2}
+    # Matplotlib itself adds an empty label to each slice.
+    *labels, center = [text.get_text() for text in ax.texts if text.get_text()]
+    assert center == "Mass"
+    for label, wedge, name in zip(labels, ax.patches, order, strict=True):
+        assert label == f"{name}: {values[name]} ({100 * values[name] / 8})"
+        assert wedge.theta2 - wedge.theta1 == pytest.approx(360 * values[name] / 8)
+        color = {"a": "green", "b": "blue", "c": "red"}[name]
+        assert wedge.get_facecolor() == mpl.colors.to_rgba(color)
+
+
+def test_pie_errors():
+    with pytest.raises(ValueError, match="sort_by"):
+        p.pie(values=[3, 1], names=["a", "b"], sort_by="not_a_valid_option")
+    with pytest.raises(ValueError):
+        p.pie(values=[3, 1], names=["a", "b", "c"])
+
+
+### Lines
+
+
+@pytest.mark.parametrize("function_of", [None, "x", "y"])
+def test_plot_smooth(function_of):
+    """The line goes through the points, in the units of the axes."""
+    _, ax = plt.subplots()
+    x = np.array([0, 100, 200, 300, 500, 600.0])
+    y = (x / 1000) ** 2
+    x_smooth, y_smooth = p.plot_smooth(
+        x, y, "o-", function_of=function_of, label="a", color="crimson"
+    )
+    assert np.interp(x, x_smooth, y_smooth) == pytest.approx(y, abs=1e-3)
+
+    points, line = ax.get_lines()
+    assert np.array_equal(points.get_xydata(), np.stack([x, y], axis=1))
+    assert np.array_equal(line.get_xydata(), np.stack([x_smooth, y_smooth], axis=1))
+    assert ax.get_legend_handles_labels()[1] == ["a"]
+    assert line.get_color() == points.get_color() == "crimson"
+
+
+def test_plot_smooth_arguments():
+    y = X[::10] ** 2
+    for args in [(y,), (y, "--"), (np.arange(5), y), (np.arange(5), y, "--")]:
+        x_smooth, y_smooth = p.plot_smooth(*args, resample_resolution=60)
+        assert len(x_smooth) == 60
+        assert np.interp(range(5), x_smooth, y_smooth) == pytest.approx(y, abs=2e-3)
+
+    y_nan = np.insert(y, 2, np.nan)
+    x_smooth, y_smooth = p.plot_smooth(y_nan, drop_nans=True)
+    assert y_smooth[-1] == pytest.approx(y[-1])
+
+    with pytest.raises(ValueError, match="function_of"):  # Was: UnboundLocalError
+        p.plot_smooth(y, function_of="z")
+    for args in [(), (y, y, "-", y)]:
+        with pytest.raises(ValueError, match="syntax"):
+            p.plot_smooth(*args)
 
 
 @pytest.mark.parametrize("n", [2, 3, 4, 5])
 def test_plot_smooth_with_few_points(n):
-    fig = plt.figure()
     x = np.linspace(0, 1, n)
     x_smooth, y_smooth = p.plot_smooth(x, x**2)
     assert y_smooth[-1] == pytest.approx(1)
     if n >= 3:  # The parabola goes through (0.5, 0.25)
         assert np.interp(0.5, x_smooth, y_smooth) == pytest.approx(0.25, abs=0.02)
-    plt.close(fig)
+
+
+def test_plot_color_by_value():
+    _, ax = plt.subplots()
+    x, y, c = np.array([0, 1, 2]), np.array([5, 6, 4]), np.array([0, 10, 20])
+    lines, _, colorbar = p.plot_color_by_value(
+        x, y, c=c, cmap="viridis", clim=(5, 25), colorbar=True, colorbar_label="C"
+    )
+    assert [list(line.get_xdata()) for line in lines] == [[0, 1], [1, 2]]
+    assert [list(line.get_ydata()) for line in lines] == [[5, 6], [6, 4]]
+    viridis = plt.get_cmap("viridis")  # The averages of the segments are 5 and 15.
+    assert [line.get_color() for line in lines] == [viridis(0.0), viridis(0.5)]
+    assert (colorbar.vmin, colorbar.vmax) == (5, 25)
+    assert colorbar.ax.get_ylabel() == "C"
+
+    lines, _, colorbar = p.plot_color_by_value(x, y, c=c, label="a")
+    assert colorbar is None
+    assert ax.get_legend_handles_labels()[1] == ["a"]
+
+
+@pytest.mark.parametrize("log_scale", [False, True])
+def test_plot_with_bootstrapped_uncertainty(log_scale):
+    np.random.seed(0)
+    _, ax = plt.subplots()
+    x = np.geomspace(1, 5, 200)
+    if log_scale:
+        y = 3 * x**2 * np.exp(0.1 * np.random.randn(200))
+    else:
+        y = 3 * x + 0.1 * np.random.randn(200)
+    x_fit, y_fits = p.plot_with_bootstrapped_uncertainty(
+        x,
+        y,
+        ci=[0.9, 0.5],
+        y_stdev=0.12,
+        n_bootstraps=30,
+        n_fit_points=20,
+        x_log_scale=log_scale,
+        y_log_scale=log_scale,
+    )
+    assert x_fit.shape == (20,) and y_fits.shape == (30, 20)
+    line, data = ax.get_lines()
+    y_true = 3 * x_fit**2 if log_scale else 3 * x_fit
+    assert line.get_xdata() == pytest.approx(x_fit)
+    assert line.get_ydata() == pytest.approx(np.median(y_fits, axis=0))
+    # Three standard errors of a cubic fit of 200 points, at its ends
+    assert line.get_ydata() == pytest.approx(y_true, rel=3 * 0.1 * (16 / 200) ** 0.5)
+    assert data.get_ydata() == pytest.approx(y)
+    assert ax.get_yscale() == ("log" if log_scale else "linear")
+    assert ax.get_legend_handles_labels()[1] == [
+        "Best Estimate",
+        "50% CI",
+        "90% CI",
+        "Raw Data",
+    ]
+    # From the 5% to the 25% quantile, for example, at each point
+    band = ax.collections[2].get_paths()[0].vertices
+    for quantile in (0.05, 0.25):
+        for corner in zip(x_fit, np.quantile(y_fits, quantile, axis=0)):
+            assert np.min(np.linalg.norm(band - corner, axis=1)) < 1e-9
+
+    with pytest.raises(ValueError, match="Confidence"):
+        p.plot_with_bootstrapped_uncertainty(x, y, ci=95)
 
 
 @pytest.mark.parametrize("argument", ["ext", "bbox", "check_finite"])
@@ -205,5 +374,100 @@ def test_spline_deprecated_arguments(argument):
     assert record[0].filename == __file__  # Python only shows it if it is in user code
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+### Contours
+
+GRID = np.meshgrid(np.linspace(1, 2, 10), np.linspace(1, 3, 12))
+
+
+def test_contour():
+    _, ax = plt.subplots()
+    x, y = GRID
+    lines, filled, colorbar = p.contour(
+        x, y, x + y, [2.5, 3, 4], colorbar_label="Sum", x_log_scale=True
+    )
+    # This call used to raise an error, although the message of that error suggested it.
+    assert list(lines.levels) == list(filled.levels) == [2.5, 3, 4]
+    points = np.concatenate([path.vertices for path in lines.get_paths()])
+    assert np.min(np.abs(np.sum(points, axis=1)[:, None] - [2.5, 3, 4]), axis=1) == (
+        pytest.approx(0, abs=1e-9)
+    )
+    assert colorbar.ax.get_ylabel() == "Sum"
+    assert (ax.get_xscale(), ax.get_yscale()) == ("log", "linear")
+    assert {text.get_text() for text in lines.labelTexts} <= {"2.5", "3", "4"}
+
+    plt.figure()
+    p.contour(x, colorbar=False, linelabels=False)  # Only a matrix
+    assert plt.gca().get_xlim() == (0, 9) and plt.gca().get_ylim() == (0, 11)
+    with pytest.raises(ValueError, match="signature"):
+        p.contour(x, y)
+    with pytest.raises(ValueError, match="'Z' are NaN"):
+        p.contour(x, y, np.nan * x)
+
+
+@pytest.mark.parametrize("log_scale", [False, True])
+@pytest.mark.parametrize("kind", ["points", "mask", "NaN"])
+def test_contour_of_points_that_are_not_on_a_grid(kind, log_scale):
+    x, y = GRID
+    z = x + y
+    if kind == "points":
+        args, kwargs = [a.flatten() for a in (x, y, z)], {}
+    elif kind == "mask":
+        args, kwargs = (x, y, z), {"mask": x < 1.8}
+    else:
+        args, kwargs = (x, y, np.where(x < 1.8, z, np.nan)), {"drop_nans": True}
+    lines, _, _ = p.contour(
+        *args, levels=[3, 3.5], x_log_scale=log_scale, y_log_scale=log_scale, **kwargs
+    )
+    points = lines.get_paths()[0].vertices
+    assert len(points) > 5
+    assert np.sum(points, axis=1) == pytest.approx(3, abs=1e-9)
+    if kind != "points":
+        assert np.max(points[:, 0]) < 1.8
+
+    with pytest.raises(ValueError, match="max_side_length_nondim"):
+        p.contour(*args, max_side_length_nondim=1e-3, **{**kwargs, "drop_nans": True})
+
+
+@pytest.mark.parametrize("decades", [0, 0.5, 1.8, 3, 12])
+def test_contour_z_log_scale(decades):
+    """The levels cover the data, also if they are constant, which used to raise an error."""
+    x, y = GRID
+    z = 5 * 10 ** (decades * (x - 1))
+    lines, _, colorbar = p.contour(x, y, z, z_log_scale=True)
+    assert isinstance(colorbar.norm, mpl.colors.LogNorm)
+    if decades > 0:
+        levels = lines.levels[(lines.levels > 5) & (lines.levels < np.max(z))]
+        assert len(levels) >= 6
+        steps = np.diff(np.log(levels))
+        assert steps == pytest.approx(steps[0])
+
+    with pytest.raises(ValueError, match="positive"):
+        p.contour(x, y, z - 5, z_log_scale=True)
+
+
+### `qp()`
+
+
+def test_quickplot(monkeypatch):
+    """It gets the labels of the axes from the code that calls it."""
+    go = pytest.importorskip("plotly.graph_objects")
+    from aerosandbox.tools.pretty_plots.quickplot import qp
+
+    figures = []
+    monkeypatch.setattr(go.Figure, "show", lambda self, **kwargs: figures.append(self))
+    time, speed = np.arange(3), np.arange(3) ** 2
+    qp(speed)
+    qp(time, speed)
+    qp(time, speed, 2 * speed)
+
+    one, two, three = figures
+    assert one.layout.yaxis.title.text == "speed"
+    assert (two.layout.xaxis.title.text, two.layout.yaxis.title.text) == (
+        "time",
+        "speed",
+    )
+    assert three.layout.scene.zaxis.title.text == "2 * speed"
+    assert three.layout.title.text == "QuickPlot: time vs. speed vs. 2 * speed"
+    data = three.data[0]
+    for actual, expected in [(data.x, time), (data.y, speed), (data.z, 2 * speed)]:
+        assert np.array_equal(actual, expected)

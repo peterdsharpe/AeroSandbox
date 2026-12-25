@@ -14,19 +14,19 @@ class Fuselage(AeroSandboxObject):
 
     Anatomy of a Fuselage:
 
-        A fuselage consists chiefly of a collection of cross-sections, or "xsecs". A
-        cross-section is a 2D "slice" of a fuselage. These can be accessed with
-        `Fuselage.xsecs`, which gives a list of xsecs in the Fuselage. Each xsec is a
-        FuselageXSec object, a class that is defined separately.
+    A fuselage consists chiefly of a collection of cross-sections, or "xsecs". A
+    cross-section is a 2D "slice" of a fuselage. These can be accessed with
+    `Fuselage.xsecs`, which gives a list of xsecs in the Fuselage. Each xsec is a
+    FuselageXSec object, a class that is defined separately.
 
-        You may also see references to fuselage "sections", which are different from
-        cross-sections (xsecs)! Sections are the portions of the fuselage that are in between
-        xsecs. In other words, a fuselage with N cross-sections (xsecs, FuselageXSec objects)
-        will always have N-1 sections. Sections are never explicitly defined, since you can get
-        all needed information by lofting from the adjacent cross-sections. For example,
-        section 0 (the first one) is a loft between cross-sections 0 and 1.
+    You may also see references to fuselage "sections", which are different from
+    cross-sections (xsecs)! Sections are the portions of the fuselage that are in between
+    xsecs. In other words, a fuselage with N cross-sections (xsecs, FuselageXSec objects)
+    will always have N-1 sections. Sections are never explicitly defined, since you can get
+    all needed information by lofting from the adjacent cross-sections. For example,
+    section 0 (the first one) is a loft between cross-sections 0 and 1.
 
-        Fuselages are lofted linearly between cross-sections.
+    Fuselages are lofted linearly between cross-sections.
     """
 
     def __init__(
@@ -1089,6 +1089,8 @@ class FuselageXSec(AeroSandboxObject):
         * For the s=2 case (circle), the error is -0.1%.
 
         * In the s -> infinity limit (square), the error is +0.1%.
+
+        * These are for equal width and height. For other ratios, the error stays below 1%.
 
         Returns
         -------

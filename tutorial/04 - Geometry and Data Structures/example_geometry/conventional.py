@@ -12,7 +12,6 @@ airplane = asb.Airplane(
     wings=[
         asb.Wing(
             name="Main Wing",
-            xyz_le=[0, 0, 0],  # Coordinates of the wing's leading edge
             symmetric=True,  # Should this wing be mirrored across the XZ plane?
             xsecs=[  # The wing's cross ("X") sections
                 asb.WingXSec(  # Root
@@ -24,17 +23,23 @@ airplane = asb.Airplane(
                     chord=0.18,
                     twist=2,  # degrees
                     airfoil=wing_airfoil,  # Airfoils are blended between a given XSec and the next one.
-                    control_surface_is_symmetric=True,
-                    # Flap (ctrl. surfs. applied between this XSec and the next one.)
-                    control_surface_deflection=0,  # degrees
+                    control_surfaces=[
+                        # (ctrl. surfs. applied between this XSec and the next one.)
+                        asb.ControlSurface(
+                            name="Flap",
+                            symmetric=True,
+                            deflection=0,  # degrees
+                        )
+                    ],
                 ),
                 asb.WingXSec(  # Mid
                     xyz_le=[0.01, 0.5, 0],
                     chord=0.16,
                     twist=0,
                     airfoil=wing_airfoil,
-                    control_surface_is_symmetric=False,  # Aileron
-                    control_surface_deflection=0,
+                    control_surfaces=[
+                        asb.ControlSurface(name="Aileron", symmetric=False)
+                    ],
                 ),
                 asb.WingXSec(  # Tip
                     xyz_le=[0.08, 1, 0.1],
@@ -53,8 +58,9 @@ airplane = asb.Airplane(
                     chord=0.1,
                     twist=-10,
                     airfoil=tail_airfoil,
-                    control_surface_is_symmetric=True,  # Elevator
-                    control_surface_deflection=0,
+                    control_surfaces=[
+                        asb.ControlSurface(name="Elevator", symmetric=True)
+                    ],
                 ),
                 asb.WingXSec(  # tip
                     xyz_le=[0.02, 0.17, 0], chord=0.08, twist=-10, airfoil=tail_airfoil
@@ -70,8 +76,9 @@ airplane = asb.Airplane(
                     chord=0.1,
                     twist=0,
                     airfoil=tail_airfoil,
-                    control_surface_is_symmetric=True,  # Rudder
-                    control_surface_deflection=0,
+                    control_surfaces=[
+                        asb.ControlSurface(name="Rudder", symmetric=True)
+                    ],
                 ),
                 asb.WingXSec(
                     xyz_le=[0.04, 0, 0.15], chord=0.06, twist=0, airfoil=tail_airfoil

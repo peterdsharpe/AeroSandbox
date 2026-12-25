@@ -1,0 +1,214 @@
+import itertools
+import warnings
+
+import casadi as cas
+import numpy as onp
+import pytest
+from scipy.spatial.transform import Rotation
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def test_default_atmospheres_are_not_shared():
+    ### Regression test: the default Atmosphere used to be a single shared
+    ### instance evaluated at import time, so mutating one OperatingPoint's
+    ### atmosphere silently corrupted all other default-constructed instances.
+    op1 = asb.OperatingPoint()
+    op2 = asb.OperatingPoint()
+
+    assert op1.atmosphere is not op2.atmosphere
+
+    op1.atmosphere.altitude = 10000
+    assert op2.atmosphere.altitude == 0
+
+
+def test_default_atmosphere_is_sea_level():
+    for op in [
+        asb.OperatingPoint(),
+        asb.OperatingPoint(atmosphere=None),
+    ]:
+        assert op.atmosphere.altitude == 0
+        assert op.atmosphere.pressure() == pytest.approx(101325, rel=1e-3)
+
+
+def test_indicated_airspeed():
+    """
+    By definition, this is the airspeed that has the same impact pressure at sea level in the standard atmosphere.
+    """
+    altitude = np.array([0, 0, 3000, 10668, 10668])
+    mach = np.array([0.2, 0.95, 0.3, 0.78, 0.9])
+    atmosphere = asb.Atmosphere(altitude=altitude, method="isa")
+    op_point = asb.OperatingPoint(atmosphere, mach * atmosphere.speed_of_sound())
+    airspeed = op_point.indicated_airspeed()
+
+    ### At sea level, it is the true airspeed.
+    assert airspeed[:2] == pytest.approx(op_point.velocity[:2], rel=1e-9)
+
+    ### Elsewhere, the impact pressures are the same.
+    at_sea_level = asb.OperatingPoint(
+        asb.Atmosphere(altitude=0, method="isa"), airspeed
+    )
+    assert (
+        at_sea_level.total_pressure() - at_sea_level.atmosphere.pressure()
+    ) == pytest.approx(op_point.total_pressure() - atmosphere.pressure())
+
+    ### Mach 0.78 at 35,000 ft is 264.4 knots, by hand from the standard atmosphere and the isentropic relations. The
+    ### previous formula, for incompressible flow, gave 269.7 knots.
+    assert airspeed[3] / 0.514444 == pytest.approx(264.4, abs=0.1)
+
+
+def test_indicated_airspeed_gradient():
+    def derivative(velocity):
+        v = cas.MX.sym("v")
+        op_point = asb.OperatingPoint(asb.Atmosphere(altitude=5000), v)
+        gradient = cas.gradient(op_point.indicated_airspeed(), v)
+        return float(cas.Function("gradient", [v], [gradient])(velocity))
+
+    def airspeed(velocity):
+        return asb.OperatingPoint(
+            asb.Atmosphere(altitude=5000), velocity
+        ).indicated_airspeed()
+
+    assert derivative(200) == pytest.approx(
+        (airspeed(200.01) - airspeed(199.99)) / 0.02, rel=1e-6
+    )
+    assert np.isfinite(derivative(0))  # Used to be NaN
+    assert airspeed(0) == pytest.approx(0)
+
+
+def test_array_conversion_without_warning():
+    """NumPy 2 passes `copy` to `__array__()`, and warns if that does not accept it."""
+    op_point = asb.OperatingPoint(velocity=np.array([1, 2]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert onp.array(op_point).item() is op_point
+
+
+def test_convert_axes():
+    """
+    All conversions agree with rotation matrices from SciPy, for arrays too. The body axes point forward, right, and
+    down; the geometry axes aft, right, and up. The airplane moves along the x-axis of the wind axes, which has the
+    components (cos(alpha) * cos(beta), sin(beta), sin(alpha) * cos(beta)) in body axes, and the lift is normal to the
+    y-axis of the body. (Etkin and Reid, "Dynamics of Flight")
+    """
+    alphas, betas = np.array([10, -35, 90]), np.array([-20, 5, 0])
+    op_points = asb.OperatingPoint(alpha=alphas, beta=betas)
+
+    all_axes = ["geometry", "body", "wind", "stability"]
+    vector = np.array([1.0, 2.0, 3.0])
+    for i, (alpha, beta) in enumerate(zip(alphas, betas)):
+        to_body = dict(
+            body=np.eye(3),
+            geometry=np.diag([-1, 1, -1]),
+            stability=Rotation.from_euler("Y", -alpha, degrees=True).as_matrix(),
+            wind=Rotation.from_euler("YZ", [-alpha, beta], degrees=True).as_matrix(),
+        )
+        direction = [
+            np.cosd(alpha) * np.cosd(beta),
+            np.sind(beta),
+            np.sind(alpha) * np.cosd(beta),
+        ]
+        assert to_body["wind"][:, 0] == pytest.approx(direction, abs=1e-12)
+        for a, b in itertools.product(all_axes, repeat=2):
+            result = [
+                np.broadcast_to(x, 3)[i] for x in op_points.convert_axes(*vector, a, b)
+            ]
+            expected = to_body[b].T @ to_body[a] @ vector
+            assert result == pytest.approx(expected, abs=1e-12), (a, b)
+
+        op_point = op_points[i]
+        matrix = op_point.compute_rotation_matrix_wind_to_geometry()
+        assert matrix == pytest.approx(
+            to_body["geometry"].T @ to_body["wind"], abs=1e-12
+        )
+
+    # Straight up at an angle of attack of 90 degrees, the airplane falls on its belly, so the air comes from below
+    op_point = asb.OperatingPoint(alpha=90, velocity=7)
+    assert op_point.compute_freestream_velocity_geometry_axes() == pytest.approx(
+        np.array([0, 0, 7]), abs=1e-12
+    )
+    for kwargs in [
+        dict(from_axes="earth", to_axes="body"),
+        dict(from_axes="body", to_axes="earth"),
+    ]:
+        with pytest.raises(ValueError, match=r"from_axes|to_axes"):
+            op_point.convert_axes(1, 2, 3, **kwargs)
+
+
+def test_velocity_due_to_rotation():
+    """
+    What a point of the airplane feels is minus the cross product of the rates and its position. So a roll to the right
+    (p > 0) lets the right wing, which moves down, feel air from below, and a pull-up (q > 0) the tail as well; a yaw to
+    the right (r > 0) lets the left wing feel more headwind.
+    """
+    right_wing, left_wing, tail = np.eye(3)[1], -np.eye(3)[1], np.eye(3)[0]
+    points = np.stack([right_wing, left_wing, tail])
+
+    def get_velocities(**rates):
+        op_point = asb.OperatingPoint(**rates)
+        return op_point.compute_rotation_velocity_geometry_axes(points)
+
+    # The velocities of the air, in geometry axes: aft, right, up
+    up, aft, right = np.array([0, 0, 1]), np.array([1, 0, 0]), np.array([0, 1, 0])
+    assert get_velocities(p=2) == pytest.approx(np.stack([2 * up, -2 * up, 0 * up]))
+    assert get_velocities(q=2) == pytest.approx(np.stack([0 * up, 0 * up, 2 * up]))
+    assert get_velocities(r=2) == pytest.approx(
+        np.stack([-2 * aft, 2 * aft, 2 * right])
+    )
+
+
+def test_derived_quantities():
+    """
+    At Mach 2 and sea level. Total over static values are from NACA Report 1135, "Equations, Tables, and Charts for
+    Compressible Flow", 1953, Table I: p/p_t = 0.1278 and T/T_t = 0.55556. The Reynolds number, for a viscosity of
+    1.7894e-5 kg/(m s), and the speed of sound, 340.294 m/s, are from the U.S. Standard Atmosphere, 1976.
+    """
+    atmosphere = asb.Atmosphere(altitude=0, method="isa")
+    op_point = asb.OperatingPoint(atmosphere, velocity=2 * 340.294)
+    assert op_point.mach() == pytest.approx(2, rel=1e-5)
+    assert op_point.dynamic_pressure() == pytest.approx(0.7 * 2**2 * 101325, rel=1e-5)
+    assert op_point.total_pressure() == pytest.approx(101325 / 0.1278, rel=5e-4)
+    assert op_point.total_temperature() == pytest.approx(288.15 / 0.55556, rel=1e-5)
+    assert op_point.reynolds(0.5) == pytest.approx(
+        1.225 * 2 * 340.294 * 0.5 / 1.7894e-5, rel=1e-4
+    )
+    assert op_point.equivalent_airspeed() == pytest.approx(op_point.velocity)
+
+
+def test_equivalent_airspeed_and_energy_altitude():
+    """At 20,000 ft, the density ratio is 0.5328 (U.S. Standard Atmosphere, 1976)."""
+    atmosphere = asb.Atmosphere(altitude=6096, method="isa")
+    op_point = asb.OperatingPoint(atmosphere, velocity=100)
+    assert op_point.equivalent_airspeed() == pytest.approx(100 * 0.5328**0.5, rel=1e-4)
+    # The height from which one falls to a speed of 100 m/s is 100^2 / (2 * 9.81) = 509.7 m
+    assert op_point.energy_altitude() == pytest.approx(6096 + 509.7, abs=0.1)
+
+
+def test_indexing():
+    op_points = asb.OperatingPoint(
+        atmosphere=asb.Atmosphere(altitude=np.linspace(0, 100, 11)),
+        velocity=np.linspace(30, 70, 11),
+        alpha=np.array([3.0]),
+        beta=1,
+    )
+    assert len(op_points) == 11
+    for i in (0, 1, -1, slice(2, 5)):
+        op_point = op_points[i]
+        assert op_point.atmosphere == op_points.atmosphere[i]
+        assert np.all(op_point.velocity == op_points.velocity[i])
+        assert op_point.alpha == 3 and op_point.beta == 1
+    assert op_points[1].velocity == 34
+
+    with pytest.raises(ValueError, match="different lengths"):
+        len(asb.OperatingPoint(velocity=np.ones(3), alpha=np.ones(2)))
+
+
+def test_state_as_a_vector():
+    op_point = asb.OperatingPoint(velocity=2, alpha=3, r=7)
+    state = op_point.unpack_state()
+    assert state == (op_point.atmosphere, 2, 3, 0, 0, 0, 7)
+    assert op_point.get_new_instance_with_state(state) == op_point
+    with pytest.raises(ValueError, match="differing number of elements"):
+        op_point.pack_state([1, 2, 3])
+    assert "alpha: 3" in repr(op_point)

@@ -1,55 +1,43 @@
 import pytest
 import aerosandbox.numpy as np
+import casadi as cas
 
 
-def test_euler_angles_equivalence_to_general_3D():
-    phi = 1
-    theta = 2
-    psi = 3
+def test_directions():
+    """A positive angle turns x to y, y to z, and z to x."""
+    x, y, z = np.eye(3)
+    for axis, before, after in [("x", y, z), ("y", z, x), ("z", x, y)]:
+        assert np.rotation_matrix_3D(np.pi / 2, axis) @ before == pytest.approx(after)
+    assert np.rotation_matrix_2D(np.pi / 2) @ [1, 0] == pytest.approx([0, 1])
 
-    rot_euler = np.rotation_matrix_from_euler_angles(phi, theta, psi)
-    rot_manual = (
-        np.rotation_matrix_3D(psi, np.array([0, 0, 1]))
-        @ np.rotation_matrix_3D(theta, np.array([0, 1, 0]))  # type: ignore[operator]
-        @ np.rotation_matrix_3D(phi, np.array([1, 0, 0]))
+    with pytest.raises(ValueError, match="`x`, `y`, or `z`"):
+        np.rotation_matrix_3D(1, "w")
+
+
+def test_euler_angles():
+    """First roll, then pitch, then yaw, about the axes that do not move."""
+    roll, pitch, yaw = 1, 2, 3
+    assert np.rotation_matrix_from_euler_angles(roll, pitch, yaw) == pytest.approx(
+        np.rotation_matrix_3D(yaw, "z")
+        @ np.rotation_matrix_3D(pitch, "y")
+        @ np.rotation_matrix_3D(roll, "x")
     )
 
-    assert rot_euler == pytest.approx(rot_manual)
-
-
-def test_validity_of_euler_angles():
-    rot = np.rotation_matrix_from_euler_angles(2, 4, 6)
-    assert np.is_valid_rotation_matrix(rot)
-
-
-def test_validity_of_general_3D():
-    rot = np.rotation_matrix_3D(angle=1, axis=[2, 3, 4])
-    assert np.is_valid_rotation_matrix(rot)
+    symbols = cas.MX.sym("angles", 3)
+    symbolic = np.rotation_matrix_from_euler_angles(*[symbols[i] for i in range(3)])
+    assert cas.Function("f", [symbols], [symbolic])([roll, pitch, yaw]).full() == (
+        pytest.approx(np.rotation_matrix_from_euler_angles(roll, pitch, yaw))
+    )
 
 
 def test_validity_checker():
-    rot = np.eye(3)
-    assert np.is_valid_rotation_matrix(rot)
+    assert np.is_valid_rotation_matrix(np.rotation_matrix_3D(angle=1, axis=[2, 3, 4]))
 
-    rot[2, 2] = -1
-    assert not np.is_valid_rotation_matrix(rot)
-
-    rot[2, 2] = 1 + 1e-6
-    assert not np.is_valid_rotation_matrix(rot)
-
-    rot[2, 2] = 1
-    assert np.is_valid_rotation_matrix(rot)
-
-
-def test_general_3D_shorthands():
-    rotx = np.rotation_matrix_3D(1, np.array([1, 0, 0]))
-    assert pytest.approx(rotx) == np.rotation_matrix_3D(1, "x")
-
-    roty = np.rotation_matrix_3D(1, np.array([0, 1, 0]))
-    assert pytest.approx(roty) == np.rotation_matrix_3D(1, "y")
-
-    rotz = np.rotation_matrix_3D(1, np.array([0, 0, 1]))
-    assert pytest.approx(rotz) == np.rotation_matrix_3D(1, "z")
+    assert not np.is_valid_rotation_matrix(np.diag([1, 1, -1]))  # A reflection
+    assert not np.is_valid_rotation_matrix(np.diag([1, 1, 1 + 1e-6]))
+    assert not np.is_valid_rotation_matrix(np.diag([2, 0.5, 1]))  # Has determinant 1
+    shear = np.array([[1, 0.1, 0], [0, 1, 0], [0, 0, 1]])  # Has determinant 1
+    assert not np.is_valid_rotation_matrix(shear)
 
 
 @pytest.mark.parametrize("axis", ["x", "y", "z", np.array([1, 2, 3])])
@@ -60,7 +48,3 @@ def test_rotation_matrix_3D_vectorized(axis):
     assert result.shape == (3, 3, 2)
     for i, angle in enumerate(angles):
         assert result[:, :, i] == pytest.approx(np.rotation_matrix_3D(angle, axis))
-
-
-if __name__ == "__main__":
-    pytest.main()

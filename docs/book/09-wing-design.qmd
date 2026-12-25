@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-This chapter is your first real design problem: size a wing to lift a payload with as little drag as possible. We solve it twice. The first formulation is bug-free code that converges in milliseconds — to a wing with an aspect ratio of about 300 that would snap like dry spaghetti in the first gust. The second adds three pieces of honest physics (wing weight, fuselage drag, and a takeoff constraint) and lands on a thoroughly sensible airplane. The distance between those two answers is the most important lesson in design optimization: **the optimizer answers exactly the question you pose, which is not necessarily the question you meant to pose.** By the end of the chapter, you will know how to recognize a model that cannot push back against the optimizer — and how to fix one that can't.
+This chapter is your first real design problem: size a wing to lift a payload with as little drag as possible. We solve it twice. The first formulation is bug-free code that converges in milliseconds — to a wing with an aspect ratio of about 170 that would snap like dry spaghetti in the first gust. The second adds three pieces of honest physics (wing weight, fuselage drag, and a takeoff constraint) and less flattering friction, and lands on a thoroughly sensible airplane. The distance between those two answers is the most important lesson in design optimization: **the optimizer answers exactly the question you pose, which is not necessarily the question you meant to pose.** By the end of the chapter, you will know how to recognize a model that cannot push back against the optimizer — and how to fix one that can't.
 
 We assume you're comfortable with the `asb.Opti` workflow (`variable` → `subject_to` → `minimize` → `solve`) from @sec-optimization-basics.
 
@@ -47,11 +47,11 @@ Airspeed is another always-positive quantity, so we could have log-transformed i
 
 ## A naive drag model {#sec-wing-design-naive}
 
-Wing drag has two main contributions. **Profile drag** comes from the viscous boundary layer scrubbing along the surface; the simplest possible model is the skin friction of a laminar flat plate (the Blasius solution), which depends only on the chord Reynolds number. **Induced drag** is the price of generating lift with a finite span: the wing leaves behind a vortex wake, and for the ideal (elliptical) spanwise lift distribution, the induced drag coefficient depends only on $C_L$ and aspect ratio. In symbols:
+Wing drag has two main contributions. **Profile drag** comes from the viscous boundary layer scrubbing along the surface; the simplest possible model is the skin friction on both sides of a laminar flat plate (the Blasius solution), which depends only on the chord Reynolds number. **Induced drag** is the price of generating lift with a finite span: the wing leaves behind a vortex wake, and for the ideal (elliptical) spanwise lift distribution, the induced drag coefficient depends only on $C_L$ and aspect ratio. In symbols:
 
 $$
 C_D \;=\;
-\underbrace{\frac{1.328}{\sqrt{\mathrm{Re}_c}}}_{\text{profile (laminar flat plate)}}
+\underbrace{2 \cdot \frac{1.328}{\sqrt{\mathrm{Re}_c}}}_{\text{profile (laminar flat plate, two sides)}}
 \;+\;
 \underbrace{\frac{C_L^2}{\pi \, AR}}_{\text{induced (elliptical loading)}},
 \qquad
@@ -69,7 +69,7 @@ lift = weight  # steady level flight
 CL = lift / dynamic_pressure / wing_area
 
 Re = density * airspeed * chord / viscosity
-CD_profile = 1.328 * Re**-0.5           # Blasius laminar flat plate
+CD_profile = 2 * 1.328 * Re**-0.5            # Blasius laminar flat plate, two sides
 CD_induced = CL**2 / (np.pi * aspect_ratio)  # elliptical lift distribution
 CD = CD_profile + CD_induced
 drag = dynamic_pressure * wing_area * CD
@@ -89,19 +89,19 @@ print(f"Airspeed:     {sol(airspeed):.1f} m/s")
 print(f"Lift-to-drag: {sol(lift / drag):.1f}")
 ```
 
-IPOPT converges in a handful of iterations, and the news is spectacular: only `{python} f"{sol(drag):.2f}"` N of drag to lift 100 N of payload — a lift-to-drag ratio of `{python} f"{sol(lift / drag):.0f}"`. For reference, the best open-class competition sailplanes ever built, with 25+ meters of exquisitely-crafted wing, achieve an $L/D$ of about 70. Either we've just doubled the state of the art with ten lines of Python, or something is deeply wrong.
+IPOPT converges in a handful of iterations, and the news is spectacular: only `{python} f"{sol(drag):.2f}"` N of drag to lift 100 N of payload — a lift-to-drag ratio of `{python} f"{sol(lift / drag):.0f}"`. For reference, the best open-class competition sailplanes ever built, with 25+ meters of exquisitely-crafted wing, achieve an $L/D$ of about 70. Either we've just beaten them all with ten lines of Python, or something is deeply wrong.
 
 Look at the wing the optimizer chose:
 
 ```{python}
 #| label: fig-wing-design-planform
-#| fig-cap: "The drag-minimal wing according to the naive model, drawn to scale in plan view. It is a ribbon: meters of span, millimeters of chord."
+#| fig-cap: "The drag-minimal wing according to the naive model, drawn to scale in plan view. It is a ribbon: meters of span, centimeters of chord."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
 
 b_opt, c_opt, S_opt = sol(span), sol(chord), sol(wing_area)
-AR_naive_opt = sol(aspect_ratio)
+AR_naive_opt, D_naive_opt = sol(aspect_ratio), sol(drag)
 b_ref = (8 * S_opt) ** 0.5  # a conventional AR = 8 wing of the same area
 c_ref = S_opt / b_ref
 
@@ -110,22 +110,22 @@ ax.add_patch(
     plt.Rectangle((-b_opt / 2, 0), b_opt, c_opt, facecolor="C3")
 )
 ax.add_patch(
-    plt.Rectangle((-b_ref / 2, -0.5), b_ref, c_ref, facecolor="gray")
+    plt.Rectangle((-b_ref / 2, -0.8), b_ref, c_ref, facecolor="gray")
 )
 ax.text(
-    0, 0.10,
+    0, 0.17,
     f'the "optimal" wing:  span {b_opt:.1f} m,  chord {c_opt * 1e3:.0f} mm,'
     f'  AR {sol(aspect_ratio):.0f}',
     color="C3", ha="center", fontweight="bold", fontsize=10,
 )
 ax.text(
-    0, -0.5 + c_ref + 0.08,
+    0, -0.8 + c_ref + 0.1,
     f"an AR = 8 wing of equal area, for scale",
     color="gray", ha="center", fontweight="bold", fontsize=10,
 )
 ax.set_aspect("equal")
-ax.set_xlim(-3.1, 3.1)
-ax.set_ylim(-0.62, 0.35)
+ax.set_xlim(-0.55 * b_opt, 0.55 * b_opt)
+ax.set_ylim(-0.95, 0.5)
 ax.set_yticks([])
 ax.spines["left"].set_visible(False)
 ax.grid(False)
@@ -133,10 +133,10 @@ ax.set_xlabel("Spanwise position [m]")
 plt.show()
 ```
 
-This "airplane" carries 10 kg on a wing with the proportions of a strand of fettuccine. The solution report is full of red flags once you know where to look:
+This "airplane" carries 10 kg on a wing with the proportions of a strand of spaghetti. The solution report is full of red flags once you know where to look:
 
-1. **A design variable ran to an absurd extreme.** An aspect ratio of `{python} f"{sol(aspect_ratio):.0f}"` means a `{python} f"{sol(span):.1f}"` m span with a chord of `{python} f"{sol(chord) * 1e3:.0f}"` mm. Nothing in the model made this expensive.
-2. **A performance metric beats the physical state of the art by 2×.** When your ten-line model outperforms every sailplane ever built, the burden of proof is on the model.
+1. **A design variable ran to an absurd extreme.** An aspect ratio of `{python} f"{sol(aspect_ratio):.0f}"` means a `{python} f"{sol(span):.1f}"` m span with a chord of `{python} f"{sol(chord) * 1e3:.0f}"` mm. Almost nothing in the model made this expensive.
+2. **A performance metric beats the physical state of the art.** When your ten-line model outperforms every sailplane ever built, the burden of proof is on the model.
 3. **A variable is pinned against a bound you added "for realism."** The optimized $C_L$ is `{python} f"{sol(CL):.4f}"` — hard against the stall bound of 1.2. As we'll see below, that's a symptom, not a coincidence.
 4. **The solution isn't even unique.** Watch what happens if we re-solve the *same* problem from different initial guesses for airspeed:
 
@@ -158,17 +158,17 @@ Identical drag to six decimal places, from wing areas that differ by a factor of
 
 ## The autopsy {#sec-wing-design-autopsy}
 
-Here is the uncomfortable part: **the optimizer did nothing wrong.** Every number above is the mathematically correct answer to the question we asked. We just asked a question whose honest answer is a fettuccine glider. Specifically:
+Here is the uncomfortable part: **the optimizer did nothing wrong.** Every number above is the mathematically correct answer to the question we asked. We just asked a question whose honest answer is a spaghetti glider. Specifically:
 
-- **The wing weighs nothing.** In reality, the reason nobody builds an aspect ratio of 300 is structural: bending loads grow brutally with span, so more slender means heavier, and heavier means more lift needed, and more lift means more drag. We deleted that entire feedback loop when we said "assume the wing is massless." The only thing in our model that resisted slenderness at all was a whisper of Reynolds-number physics — as $AR$ rises at fixed area, the chord shrinks, $\mathrm{Re}$ falls (it's roughly `{python} f"{round(sol(Re), -3):,.0f}"` at the optimum — model-airplane scale), and the Blasius $C_f$ creeps upward. That second-order effect is the *only* reason the answer was `{python} f"{sol(aspect_ratio):.0f}"` rather than infinity.
+- **The wing weighs nothing.** In reality, the reason nobody builds an aspect ratio of 170 is structural: bending loads grow brutally with span, so more slender means heavier, and heavier means more lift needed, and more lift means more drag. We deleted that entire feedback loop when we said "assume the wing is massless." The only thing in our model that resisted slenderness at all was a whisper of Reynolds-number physics — as $AR$ rises at fixed area, the chord shrinks, $\mathrm{Re}$ falls (it's roughly `{python} f"{round(sol(Re), -3):,.0f}"` at the optimum — model-airplane scale), and the Blasius $C_f$ creeps upward. That second-order effect is the *only* reason the answer was `{python} f"{sol(aspect_ratio):.0f}"` rather than infinity.
 
-- **Profile drag is blind to lift.** Our flat-plate skin friction doesn't depend on $C_L$ at all, and at $AR \approx 300$ the induced drag is nearly gone. So lift is essentially free — and if lift is free, you take all of it you're allowed. That's why $C_L$ slammed into the 1.2 stall bound: the *bound* is doing work that the *physics* should have been doing (real airfoils get draggy near stall — see @sec-airfoil-aerodynamics).
+- **Profile drag is blind to lift.** Our flat-plate skin friction doesn't depend on $C_L$ at all. A higher $C_L$ allows a smaller wing with less friction, and the only price is induced drag, which the optimizer keeps down by making the wing more slender. At the optimum, induced drag is just `{python} f"{sol(CD_induced / CD) * 100:.0f}"`% of the total. That share is no coincidence. At a given $C_L$, friction grows as $AR^{1/4}$ (the chord $c$ shrinks as $AR^{-1/2}$, and $C_f$ grows as $c^{-1/2}$), while induced drag falls as $1/AR$. At the best aspect ratio, a 1% change moves both by the same amount, so friction is exactly four times the induced drag. On these terms, more $C_L$ always pays, and you take all of it you're allowed. That's why $C_L$ slammed into the 1.2 stall bound: the *bound* is doing work that the *physics* should have been doing (real airfoils get draggy near stall — see @sec-airfoil-aerodynamics).
 
 - **There is no airplane attached to this wing.** No fuselage drag, no tail, no propulsion penalty. That absence is exactly the flat valley from red flag #4: nothing in the model cares how fast we fly.
 
-- **There is no off-design requirement.** Real wings must also take off, land, and tolerate gusts — all of which push toward more area and less slenderness.
+- **There is no off-design requirement.** Real wings must also take off and land, which pushes toward more area, and survive gusts, which pushes toward less slenderness.
 
-Note something subtle about the first point: it is not enough to *model the effect*; you must model **the dependence that creates the trade**. Adding a wing mass proportional to wing area would change the numbers but not the nonsense — the optimizer would still crank the aspect ratio sky-high, because area-proportional mass doesn't penalize slenderness. The mass model must know about span and aspect ratio, because that dependence *is* the physics that kills fettuccine wings.
+Note something subtle about the first point: it is not enough to *model the effect*; you must model **the dependence that creates the trade**. Adding a wing mass proportional to wing area would change the numbers but not the nonsense — the optimizer would still crank the aspect ratio sky-high, because area-proportional mass doesn't penalize slenderness. The mass model must know about span and aspect ratio, because that dependence *is* the physics that kills spaghetti wings.
 
 When an optimizer hands you a suspicious design, the most productive question is: **"Why wouldn't this actually work in real life?"** Whatever your answer — "the wing would snap," "it can't take off," "that L/D is fantasy" — points directly at the constraint you forgot or the assumption you didn't realize you were making. If a weird answer appears, 99 times out of 100 it's a problem with the question, not with the optimizer.
 
@@ -337,8 +337,8 @@ ax.text(V[-1], D_total[-1], " total", color="C0", weight="bold", va="center")
 ax.plot(V_opt, D_opt, "o", color="C0", markersize=7, zorder=5)
 ax.annotate(
     f"optimum: {D_opt:.0f} N at {V_opt:.1f} m/s",
-    xy=(V_opt, D_opt), xytext=(V_opt + 2, D_opt - 60),
-    color="C0", fontweight="bold", fontsize=9,
+    xy=(V_opt, D_opt), xytext=(V_opt, D_opt + 60),
+    color="C0", fontweight="bold", fontsize=9, ha="center",
 )
 ax.axvline(V_stall, color="gray", linewidth=0.8, linestyle="--")
 ax.text(
@@ -351,7 +351,7 @@ ax.set_ylabel("Drag [N]")
 plt.show()
 ```
 
-At the optimum, the drag breakdown is `{python} f"{sol(wing['D_induced']):.0f}"` N induced, `{python} f"{sol(wing['D_profile']):.0f}"` N wing profile, and `{python} f"{sol(wing['D_fuselage']):.0f}"` N fuselage — induced drag roughly balancing everything else, as classical performance theory predicts for a minimum-drag cruise condition. None of this structure existed in the naive model: there, this entire figure would have been a horizontal line.
+At the optimum, the drag breakdown is `{python} f"{sol(wing['D_induced']):.0f}"` N induced, `{python} f"{sol(wing['D_profile']):.0f}"` N wing profile, and `{python} f"{sol(wing['D_fuselage']):.0f}"` N fuselage — induced drag roughly balancing everything else, as classical performance theory predicts for a minimum-drag cruise condition. The naive model had no best speed at all: whatever the speed, a wing of the right size reached the same minimum drag.
 
 ## Models must push back {#sec-wing-design-pushback}
 
@@ -370,7 +370,7 @@ def naive_min_drag(aspect_ratio):
     q = 0.5 * density * airspeed**2
     CL = weight / (q * wing_area)
     Re = density * airspeed * chord / viscosity
-    drag = q * wing_area * (1.328 * Re**-0.5 + CL**2 / (np.pi * aspect_ratio))
+    drag = q * wing_area * (2 * 1.328 * Re**-0.5 + CL**2 / (np.pi * aspect_ratio))
     opti.subject_to(CL <= 1.2)
     opti.minimize(drag)
     return opti.solve(verbose=False)(drag)
@@ -405,6 +405,21 @@ AR_crit = ((1 - k1) / k2) ** (2 / 3)
 ```
 
 ```{python}
+#| echo: false
+# What it costs to double the aspect ratio from its optimum
+_feasible = ~np.isnan(D_practical)
+_cost_practical = np.interp(
+    2 * AR_opt, AR_practical[_feasible], D_practical[_feasible]
+) / D_opt - 1
+_cost_naive = naive_min_drag(2 * AR_naive_opt) / D_naive_opt - 1
+
+# Aspect ratios within 1% of the least drag: at the naive optimum, friction is 4/5 of
+# the drag and grows as AR^(1/4); induced drag is 1/5 and falls as 1/AR.
+_r = np.geomspace(0.5, 2, 1001)
+_near = AR_naive_opt * _r[0.8 * _r**0.25 + 0.2 / _r <= 1.01]
+```
+
+```{python}
 #| label: fig-wing-design-pushback
 #| fig-cap: "Minimum achievable drag versus (fixed) aspect ratio, with all other variables re-optimized at each point. Top: the naive model barely cares — three decades of aspect ratio span only a small factor in drag, and the shallow optimum is set entirely by a second-order Reynolds-number effect. Bottom: the practical model pushes back hard, producing a crisp optimum — and beyond a critical aspect ratio, no feasible airplane exists at all."
 #| code-fold: true
@@ -413,12 +428,11 @@ import matplotlib.pyplot as plt
 
 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 7))
 
-i = np.argmin(D_naive)
 ax1.semilogx(AR_naive, D_naive, color="C3")
-ax1.plot(AR_naive[i], D_naive[i], "o", color="C3", markersize=7)
+ax1.plot(AR_naive_opt, D_naive_opt, "o", color="C3", markersize=7)
 ax1.annotate(
-    f'"optimum": AR = {AR_naive[i]:.0f}',
-    xy=(AR_naive[i], D_naive[i]), xytext=(AR_naive[i], D_naive[i] + 0.4),
+    f'"optimum": AR = {AR_naive_opt:.0f}',
+    xy=(AR_naive_opt, D_naive_opt), xytext=(AR_naive_opt, D_naive_opt + 0.4),
     color="C3", fontweight="bold", fontsize=9, ha="center",
 )
 ax1.set_title("Naive model: almost no pushback on aspect ratio")
@@ -436,7 +450,7 @@ ax2.annotate(
     xytext=(AR_practical[j] - 0.5, D_practical[j] + 350),
     color="C0", fontweight="bold", fontsize=9, ha="center",
 )
-ax2.axvspan(AR_crit, AR_practical[-1], color="lightgray", alpha=0.5, zorder=0)
+ax2.axvspan(AR_crit, 30, color="lightgray", alpha=0.5, zorder=0)
 ax2.text(
     AR_crit + 0.3, 0.55 * np.nanmax(D_practical),
     f"infeasible beyond AR = {AR_crit:.1f}:\nthe wing cannot lift\nits own weight",
@@ -445,18 +459,19 @@ ax2.text(
 ax2.set_title("Practical model: physics pushes back")
 ax2.set_xlabel("Aspect ratio [-]")
 ax2.set_ylabel("Minimum drag [N]")
+ax2.set_xlim(right=30)
 ax2.set_ylim(bottom=0)
 
 plt.tight_layout()
 plt.show()
 ```
 
-The two panels are the whole chapter in one picture. In the naive model, sweeping aspect ratio across **three orders of magnitude** changes the achievable drag by only a factor of `{python} f"{np.max(D_naive) / np.min(D_naive):.1f}"` — the landscape is nearly flat, and its shallow minimum comes from a Reynolds-number effect that real designers would consider a rounding term. (The bowl is so flat that our coarse sweep grid bottoms out at $AR =$ `{python} f"{AR_naive[np.argmin(D_naive)]:.0f}"` while the free optimization found `{python} f"{AR_naive_opt:.0f}"` — when the "optimum" moves that much between nearly identical problems, it isn't an optimum so much as wherever the numerical dust happened to settle.) In the practical model, doubling the aspect ratio from its optimum costs `{python} f"{(np.interp(2 * AR_practical[np.nanargmin(D_practical)], AR_practical[~np.isnan(D_practical)], D_practical[~np.isnan(D_practical)]) / np.nanmin(D_practical) - 1) * 100:.0f}"`% more drag (in the naive model, the same doubling costs `{python} f"{(np.interp(2 * AR_naive[np.argmin(D_naive)], AR_naive, D_naive) / np.min(D_naive) - 1) * 100:.0f}"`%). And past $AR \approx$ `{python} f"{AR_crit:.0f}"`, the practical model doesn't just discourage slenderness — it *forbids* it: the solver correctly reports the problem infeasible.
+The two panels are the whole chapter in one picture. In the naive model, sweeping aspect ratio across **three orders of magnitude** changes the achievable drag by only a factor of `{python} f"{np.max(D_naive) / np.min(D_naive):.1f}"` — the landscape is a shallow bowl, and its minimum comes from a Reynolds-number effect that real designers would consider a rounding term. (The bowl is so flat that every aspect ratio from about `{python} f"{round(_near[0], -1):.0f}"` to `{python} f"{round(_near[-1], -1):.0f}"` comes within 1% of the least drag, so the exact value of `{python} f"{AR_naive_opt:.0f}"` means little.) In the practical model, doubling the aspect ratio from its optimum costs `{python} f"{_cost_practical * 100:.0f}"`% more drag (in the naive model, the same doubling costs `{python} f"{_cost_naive * 100:.0f}"`%). And past $AR \approx$ `{python} f"{AR_crit:.0f}"`, the practical model doesn't just discourage slenderness — it *forbids* it: the solver correctly reports the problem infeasible.
 
 ::: {.callout-note}
 ## Why the feasibility cliff is exactly where it is
 
-The takeoff constraint sets a minimum wing area proportional to weight: $S \ge W / q_\mathrm{TO}$ with $q_\mathrm{TO} = \tfrac{1}{2}\rho \, C_{L,\max} V_\mathrm{TO}^2$. Substituting that into the wing weight buildup makes wing weight scale *linearly* with gross weight, with a slope that grows as $AR^{1.5}$. Weight closure then reads $W \, (1 - k_1 - k_2 \, AR^{1.5}) \ge W_0$, which has a positive solution only while the parenthesis is positive — i.e., below $AR_\mathrm{crit} = ((1 - k_1)/k_2)^{2/3} =$ `{python} f"{AR_crit:.1f}"`, matching where the sweep's solves start failing. Beyond it, every extra newton of wing demands more than one newton of additional lift capability: a structural death spiral. Infeasibility here isn't a solver failure; it's the model telling you the truth.
+The takeoff constraint sets a minimum wing area proportional to weight: $S \ge W / q_\mathrm{TO}$ with $q_\mathrm{TO} = \tfrac{1}{2}\rho \, C_{L,\max} V_\mathrm{TO}^2$. Substituting that into the wing weight buildup makes wing weight scale *linearly* with gross weight, with a slope that grows as $AR^{1.5}$. Weight closure then reads $W \, (1 - k_1 - k_2 \, AR^{1.5}) \ge W_0$, which has a positive solution only while the parenthesis is positive — i.e., below $AR_\mathrm{crit} = ((1 - k_1)/k_2)^{2/3} =$ `{python} f"{AR_crit:.1f}"`, close to where the sweep's solves start failing. Beyond it, every extra newton of wing demands more than one newton of additional lift capability: a structural death spiral. Infeasibility here isn't a solver failure; it's the model telling you the truth.
 :::
 
 Summarizing the pushback (or lack of it) on each design freedom:
@@ -464,9 +479,9 @@ Summarizing the pushback (or lack of it) on each design freedom:
 | Design freedom | Why the optimizer wants it | Pushback, naive model | Pushback, practical model |
 |:---|:---|:---|:---|
 | Raise aspect ratio | Induced drag falls as $1/AR$ | Weak $\mathrm{Re}$ penalty as the chord shrinks | Structural wing weight grows as $AR^{1.5}$ |
-| Shrink wing area | Less wetted area, less profile drag | None (until the $C_L$ bound catches it) | Takeoff: must lift the airplane at 22 m/s at $C_{L,\max}$ |
-| Raise cruise $C_L$ | Smaller, slower wing for the same lift | None — profile drag is blind to $C_L$; rails against the hard bound | Induced drag grows as $C_L^2$ |
-| Change airspeed | — | None — a perfectly flat valley | Fuselage and profile drag grow as $V^2$; induced drag grows as $1/V^2$ |
+| Shrink wing area | Less wetted area, less profile drag | Too weak: at a given speed, only the $C_L$ bound stops it; with a free speed, nothing does | Takeoff: must lift the airplane at 22 m/s at $C_{L,\max}$ |
+| Raise cruise $C_L$ | Smaller, slower wing for the same lift | Too weak: a more slender wing makes up for the induced drag, so $C_L$ rails against the hard bound | Induced drag grows as $C_L^2$, and a more slender wing, which would lower it, weighs more |
+| Change airspeed | — | None — a perfectly flat valley | Fuselage and profile drag grow roughly as $V^2$; induced drag falls as $1/V^2$ |
 
 : Every design variable needs physics pulling on it from both sides. {#tbl-wing-design-pushback}
 

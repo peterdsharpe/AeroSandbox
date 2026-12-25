@@ -1,0 +1,227 @@
+"""Whole optimization problems with published or closed-form solutions."""
+
+import math
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def test_rosenbrock_in_a_circle():
+    """
+    Published: (0.7864, 0.6177), at
+    https://www.mathworks.com/help/optim/ug/example-nonlinear-constrained-minimization.html
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    y = opti.variable(init_guess=0)
+    f = (1 - x) ** 2 + 100 * (y - x**2) ** 2
+    opti.minimize(f)
+    assert opti.solve(verbose=False)([x, y]) == pytest.approx([1, 1], abs=1e-4)
+
+    opti.subject_to(x**2 + y**2 <= 1)
+    assert opti.solve(verbose=False)([x, y]) == pytest.approx(
+        [0.7864, 0.6177], abs=1e-4
+    )
+
+
+def test_rosenbrock_in_many_dimensions():
+    """The minimum is a vector of ones. The limit keeps out a second, local one."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5, n_vars=10, lower_bound=0)
+    opti.minimize(np.sum(100 * (x[1:] - x[:-1] ** 2) ** 2 + (1 - x[:-1]) ** 2))
+    assert opti.solve(verbose=False)(x) == pytest.approx(1, abs=1e-4)
+
+
+@pytest.mark.parametrize("log_transform", [False, True])
+def test_wing_with_the_least_drag(log_transform):
+    """
+    A rectangular wing with an area of 1 and a given lift coefficient, laminar friction k * chord**-0.5, and induced
+    drag CL**2 / pi * chord**2. So, the best chord is (pi * k / (4 * CL**2))**0.4.
+    """
+    CL = 0.4
+    unit_Re = 1.225 * 1 / 1.81e-5  # The Reynolds number of a chord of 1
+
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=1, log_transform=log_transform)
+    span = opti.variable(init_guess=2, log_transform=log_transform)
+    opti.subject_to(chord * span == 1)
+    opti.minimize(1.328 * (unit_Re * chord) ** -0.5 + CL**2 / (np.pi * span / chord))
+    sol = opti.solve(verbose=False)
+
+    expected = (np.pi * 1.328 * unit_Re**-0.5 / (4 * CL**2)) ** 0.4
+    assert sol(chord) == pytest.approx(expected, rel=1e-6)
+    assert sol(span) == pytest.approx(1 / expected, rel=1e-6)
+
+
+@pytest.mark.parametrize("log_transform", [False, True])
+def test_wing_aerostructures(log_transform):
+    """
+    The simple wing of W. Hoburg and P. Abbeel, "Geometric Programming for Aircraft Design Optimization", section 3
+    (https://people.eecs.berkeley.edu/~pabbeel/papers/2014-AIAA-GP-aircraft-design.pdf), which has a drag of 303.1 N.
+    The initial guess is far off.
+    """
+    mu = 1.78e-5  # viscosity of air [kg/m/s]
+    rho = 1.23  # density of air [kg/m^3]
+    W_0 = 4940.0  # aircraft weight excluding wing [N]
+
+    opti = asb.Opti()
+    A = opti.variable(init_guess=10, log_transform=log_transform)  # aspect ratio
+    S = opti.variable(init_guess=100, log_transform=log_transform)  # wing area [m^2]
+    V = opti.variable(init_guess=100, log_transform=log_transform)  # speed [m/s]
+    W = opti.variable(init_guess=8e3, log_transform=log_transform)  # weight [N]
+    CL = opti.variable(init_guess=1, log_transform=log_transform)
+
+    Re = (rho / mu) * V * (S / A) ** 0.5
+    CD_fuselage = 0.031 / S
+    CD_wing = 1.2 * 0.074 / Re**0.2 * 2.05  # form factor, friction, wetted area
+    CD_induced = CL**2 / (np.pi * A * 0.95)
+    q = 0.5 * rho * V**2
+    D = q * S * (CD_fuselage + CD_wing + CD_induced)
+    W_wing = 45.24 * S + 8.71e-5 * 3.8 * A**1.5 * (W_0 * W * S) ** 0.5 / 0.12
+
+    opti.subject_to(
+        [
+            W <= q * S * CL,
+            W <= 0.5 * rho * S * 1.5 * 22**2,  # takeoff at CL = 1.5 and 22 m/s
+            W >= W_0 + W_wing,
+        ]
+    )
+    opti.minimize(D)
+    assert opti.solve(verbose=False)(D) == pytest.approx(303.1, abs=0.1)
+
+
+def test_hanging_chain():
+    """A chain of springs above a curved ground, from https://web.casadi.org/blog/opti/"""
+    N = 40
+    m = 40 / N
+    D = 70 * N
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.linspace(-2, 2, N))
+    y = opti.variable(init_guess=1, n_vars=N)
+    lengths = np.sqrt(np.diff(x) ** 2 + np.diff(y) ** 2)
+    energy = 0.5 * D * np.sum((lengths - 1 / N) ** 2) + 9.81 * m * np.sum(y)
+    opti.minimize(energy)
+    opti.subject_to([x[0] == -2, y[0] == 1, x[-1] == 2, y[-1] == 1])
+    ground = np.cos(0.1 * x) - 0.5
+    opti.subject_to(y >= ground)
+    sol = opti.solve(verbose=False)
+
+    assert sol(energy) == pytest.approx(626.462, abs=1e-3)  # As in that blog post
+    clearance = sol(y - ground)
+    assert np.min(clearance) == pytest.approx(0, abs=1e-6)  # It lies on the ground
+    assert clearance == pytest.approx(clearance[::-1], abs=1e-6)
+
+
+def test_rocket_with_the_least_thrust():
+    """
+    From rest to rest over a distance of 50 in 100 steps, with a limit on the change of the acceleration for each step.
+    From problem set 1 of MIT 6.255, fall 2020; solved with JuMP, in Julia: 0.02181991952
+    """
+    T = 100
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.linspace(0, 50, T))
+    v = opti.variable(init_guess=0.5, n_vars=T)
+    a = opti.variable(init_guess=0, n_vars=T)
+    a_max = opti.variable(init_guess=0)
+    opti.subject_to(
+        [
+            np.diff(x) == v[:-1],
+            np.diff(v) == a[:-1],
+            x[0] == 0,
+            v[0] == 0,
+            x[-1] == 50,
+            v[-1] == 0,
+            opti.bounded(-1e-3, np.diff(a), 1e-3),
+            a_max >= a,
+            a_max >= -a,
+        ]
+    )
+    opti.minimize(a_max)
+    assert opti.solve(verbose=False)(a_max) == pytest.approx(0.02181991952, rel=1e-4)
+
+
+def test_racecar():
+    """
+    The shortest time for a race car with a speed limit that depends on the position, from
+    https://web.casadi.org/blog/ocp/, which has 1.905 (with another integrator).
+    """
+    N = 50
+    opti = asb.Opti()
+    t_final = opti.variable(init_guess=1, lower_bound=0)
+    t = np.linspace(0, t_final, N)
+    x = opti.variable(init_guess=np.linspace(0, 1, N))
+    v = opti.derivative_of(x, t, derivative_init_guess=1, method="cubic")
+    u = opti.variable(init_guess=np.ones(N), lower_bound=0, upper_bound=1)
+    opti.constrain_derivative(u - v, variable=v, with_respect_to=t, method="cubic")
+    speed_limit = 1 - np.sin(2 * np.pi * x) / 2
+    opti.subject_to([v <= speed_limit, x[0] == 0, v[0] == 0, x[-1] == 1])
+
+    # Without it, the throttle oscillates between neighboring points.
+    roughness = np.sum(np.integrate_discrete_squared_curvature(u, t))
+    opti.minimize(t_final + 1e-6 * roughness)
+    sol = opti.solve(verbose=False)
+
+    assert sol(t_final) == pytest.approx(1.905, rel=3e-3)
+    assert sol(u)[:5] == pytest.approx(1, abs=0.01)  # Full throttle at the start
+    assert onp.min(sol(speed_limit - v)) == pytest.approx(0, abs=1e-6)
+
+
+def test_racecar_through_an_adaptive_integrator():
+    """
+    The same car, but its throttle is a polynomial: a Bezier curve with 10 coefficients. This differentiates twice
+    through an ODE that depends on time.
+
+    The best time agrees with multiple shooting with steps of RK4, without `solve_ivp()`, which gives 1.968358.
+    """
+    n = 10
+    opti = asb.Opti()
+    t_final = opti.variable(init_guess=2, lower_bound=1e-2)
+    coefficients = opti.variable(init_guess=np.ones(n), lower_bound=0, upper_bound=1)
+
+    def derivative(t, state):
+        s = t / t_final
+        throttle = sum(
+            coefficients[i] * math.comb(n - 1, i) * s**i * (1 - s) ** (n - 1 - i)
+            for i in range(n)
+        )
+        return np.array([state[1], throttle - state[1]])
+
+    result = np.solve_ivp(derivative, t_span=(0, t_final), y0=[0, 0])
+    x, v = result.y[0, :], result.y[1, :]
+    opti.subject_to([v <= 1 - np.sin(2 * np.pi * x) / 2, x[-1] >= 1])
+    opti.minimize(t_final)
+    assert opti.solve(verbose=False)(t_final) == pytest.approx(1.968358, abs=1e-5)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="CVODES does not control the error of the gradient if the ODE depends on time.",
+)
+def test_optimal_control_through_an_adaptive_integrator():
+    """
+    Move a block by a distance of 1 from rest to rest in a time T, at a cost of T plus the integral of the squared
+    acceleration. For a given time, the best acceleration is linear, and its cost is 12 / T**3. So, the best time is
+    sqrt(6).
+    """
+    opti = asb.Opti()
+    T = opti.variable(init_guess=1, lower_bound=0.1)
+    ends = opti.variable(init_guess=np.array([1, -2]))
+
+    def derivative(t, state):
+        acceleration = ends[0] + (ends[1] - ends[0]) * t / T
+        return np.array([state[1], acceleration, acceleration**2])
+
+    result = np.solve_ivp(derivative, t_span=(0, T), y0=[0, 0, 0])
+    x, v, cost = (result.y[i, -1] for i in range(3))
+    opti.subject_to([x == 1, v == 0])
+    opti.minimize(T + cost)
+    sol = opti.solve(verbose=False)
+
+    assert sol(T) == pytest.approx(6**0.5, rel=1e-4)
+    assert sol(cost) == pytest.approx(12 / 6**1.5, rel=1e-4)
+    assert sol(ends) == pytest.approx(np.array([6, -6]) / 6, rel=1e-3)

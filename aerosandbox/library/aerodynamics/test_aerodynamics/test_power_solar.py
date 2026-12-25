@@ -15,12 +15,6 @@ from aerosandbox.library.power_solar import (
 )
 
 
-def test_solar_flux_basic_call():
-    """Smoke test: a plain call with defaults returns a physically-sensible flux."""
-    flux = solar_flux(latitude=40, day_of_year=180, time=3600)
-    assert 0 < flux < 1400  # Physically-sensible bounds [W/m^2]
-
-
 def test_solar_flux_rejects_unknown_kwargs():
     """
     Regression test: solar_flux() used to silently swallow any unrecognized
@@ -68,6 +62,99 @@ def test_sun_position():
     # The solar constant of 1367 W/m^2, +- 3.4% from the ellipticity of Earth's orbit
     assert solar_flux_outside_atmosphere_normal(3) == pytest.approx(1413, abs=1)
     assert solar_flux_outside_atmosphere_normal(185) == pytest.approx(1321, abs=1)
+
+
+@pytest.mark.parametrize("latitude", [-35, 20, 60])
+def test_sun_direction(latitude):
+    """
+    The unit vector to the sun, from the angles, must be that of the celestial sphere turned by the
+    hour angle and the latitude (in the axes east, north, and up).
+    """
+    day_of_year = 172
+    time = np.linspace(0, 86400, 25)[1:-1]
+    elevation = solar_elevation_angle(latitude, day_of_year, time)
+    azimuth = solar_azimuth_angle(latitude, day_of_year, time)
+    declination, hour_angle = declination_angle(day_of_year), 360 * time / 86400
+    towards_pole = np.sind(declination)
+    towards_noon = np.cosd(declination) * np.cosd(hour_angle)
+
+    assert np.cosd(elevation) * np.sind(azimuth) == pytest.approx(
+        -np.cosd(declination) * np.sind(hour_angle), abs=1e-6
+    )
+    assert np.cosd(elevation) * np.cosd(azimuth) == pytest.approx(
+        towards_pole * np.cosd(latitude) - towards_noon * np.sind(latitude), abs=1e-6
+    )
+    assert np.sind(elevation) == pytest.approx(
+        towards_pole * np.sind(latitude) + towards_noon * np.cosd(latitude), abs=1e-6
+    )
+    assert np.all((0 <= azimuth) & (azimuth <= 360))
+
+
+def test_length_day_near_the_poles():
+    """The sun does not set in summer, and does not rise in winter."""
+    assert length_day(80, 172) == pytest.approx(86400, rel=1e-4)
+    assert length_day(-80, 172) == pytest.approx(0, abs=10)
+
+
+@pytest.mark.parametrize(
+    "zenith_angle, lowest, highest",
+    [
+        (0, 840, 1130),
+        (30, 780, 1100),
+        (60, 560, 970),
+        (80, 200, 660),
+        (85, 85, 480),
+    ],
+)
+def test_solar_flux_against_measured_range(zenith_angle, lowest, highest):
+    """
+    The light on a panel that faces the sun, at sea level on a clear day, from polluted to clean air:
+    "Planning and Installing Photovoltaic Systems", Earthscan, 2008, Table 1.1, by way of Wikipedia,
+    "Air mass (solar energy)". That page has more rows, but it interpolated those with the formula of
+    `solar_flux`. (The flux from space is 0.6% higher here than its mean over the year.)
+    """
+    day_of_year = 365.25 / 4 - 10  # Where the declination is 0
+    polluted, typical, clean = [
+        solar_flux(
+            latitude=0,
+            day_of_year=day_of_year,
+            time=zenith_angle / 360 * 86400,
+            panel_tilt_angle=zenith_angle,
+            panel_azimuth_angle=270,
+            air_quality=air_quality,
+        )
+        for air_quality in ["polluted", "typical", "clean"]
+    ]
+    assert 0.95 * lowest < polluted < typical < clean < 1.04 * highest
+
+
+def test_solar_flux_on_tilted_panels():
+    """
+    Tilting over the zenith by more than 180 degrees is the same as tilting less in the opposite
+    direction. A panel that faces down only gets the light that the ground reflects.
+    """
+    kwargs = {"latitude": 40, "day_of_year": 100, "time": 3000}
+    for tilt, azimuth in [(30, 200), (90, 0), (150, 90)]:
+        flux = solar_flux(**kwargs, panel_tilt_angle=tilt, panel_azimuth_angle=azimuth)
+        for same_tilt, same_azimuth in [
+            (360 - tilt, azimuth + 180),
+            (-tilt, azimuth + 180),
+            (tilt + 360, azimuth),
+        ]:
+            assert solar_flux(
+                **kwargs, panel_tilt_angle=same_tilt, panel_azimuth_angle=same_azimuth
+            ) == pytest.approx(flux)
+
+    facing_down = {
+        albedo: solar_flux(**kwargs, panel_tilt_angle=180, albedo=albedo)
+        for albedo in [0, 0.2, 0.8]
+    }
+    assert facing_down[0] == pytest.approx(0, abs=1e-9)
+    assert facing_down[0.8] == pytest.approx(4 * facing_down[0.2])
+    assert solar_flux(**kwargs, albedo=0.8) == pytest.approx(solar_flux(**kwargs))
+
+    with pytest.raises(ValueError, match="air_quality"):
+        solar_flux(**kwargs, air_quality="foggy")
 
 
 def test_solar_flux_against_clear_sky_model():
@@ -118,18 +205,24 @@ def test_airmass():
     temperature at altitude, explain most of the differences near the horizon.)
     """
     assert airmass(90) == pytest.approx(1, rel=1e-3)
+    with pytest.raises(ValueError, match="method"):
+        airmass(90, method="Old")
     assert airmass(0) == pytest.approx(31.7, abs=0.1)
 
     def airmass_by_integration(solar_elevation, altitude):
         earth_radius = 6371e3
-        distance = np.linspace(0, 1.2e6, 10001)
+        distance = np.linspace(0, 1.2e6, 2001)
         ray_altitude = (
             (earth_radius + altitude) ** 2
             + distance**2
             + 2 * (earth_radius + altitude) * distance * np.sind(solar_elevation)
         ) ** 0.5 - earth_radius
         assert np.all(ray_altitude > -1e-3)
-        density = asb.Atmosphere(altitude=ray_altitude).density()
+        density = np.where(
+            ray_altitude < 80e3,  # Up to here, the atmosphere model is valid
+            asb.Atmosphere(altitude=np.minimum(ray_altitude, 80e3)).density(),
+            0,
+        )
         return np.sum(np.trapz(density) * np.diff(distance)) / (101325 / 9.80665)
 
     for solar_elevation, altitude, tolerance in [

@@ -17,6 +17,7 @@ jobs:
 
     name: ${{ matrix.versions }} versions
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

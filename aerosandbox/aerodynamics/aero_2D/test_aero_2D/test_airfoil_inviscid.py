@@ -1,42 +1,88 @@
 import warnings
 
-import aerosandbox as asb
-import aerosandbox.numpy as np
 import matplotlib.pyplot as plt
 import pytest
 
-
-def test_no_trapz_deprecation_warning():
-    """
-    AirfoilInviscid internally used asb.numpy.trapz (as a midpoint average), which
-    emits a PendingDeprecationWarning on every call. It now computes panel midpoints
-    explicitly (bit-identical result). (Regression test.)
-    """
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "error",
-            message=".*trapz.*",
-            category=PendingDeprecationWarning,
-        )
-        asb.AirfoilInviscid(
-            airfoil=asb.Airfoil("naca0012").repanel(50),
-            op_point=asb.OperatingPoint(velocity=1, alpha=0),
-        )
+import aerosandbox as asb
+import aerosandbox.numpy as np
 
 
-def test_airfoil_with_TE_gap():
+@pytest.mark.parametrize(
+    "name, Cl_xfoil",
+    [
+        ("naca4408", 1.0739),
+        ("e423", 1.9246),  # Sharp trailing edge, as s1223
+        # Thin or oblique trailing edges
+        ("ls417mod", 1.1435),
+        ("sc20714", 1.1671),
+        ("s1223", 2.1761),
+    ],
+)
+def test_lift_against_xfoil(name, Cl_xfoil):
+    """XFoil 6.99, inviscid, with the same coordinates, at 5 degrees."""
     a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("naca4408").repanel(100),
+        airfoil=asb.Airfoil(name).normalize().repanel(30),
         op_point=asb.OperatingPoint(velocity=1, alpha=5),
     )
-    assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
+    assert a.Cl == pytest.approx(Cl_xfoil, rel=0.003)
+
+    # The flow leaves the upper and the lower side with the same speed, a bit below that of the freestream
+    gamma = a.airfoils[0].gamma
+    assert gamma[0] == pytest.approx(-gamma[-1])
+    assert 0.6 < gamma[0] < 1
 
 
-def test_does_not_print_the_log_of_the_solver(capfd):
-    asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("naca0012").repanel(20),
-        op_point=asb.OperatingPoint(velocity=1, alpha=0),
+def test_joukowski_airfoil():
+    """
+    Compare with the exact solution, for an airfoil with a cusped trailing edge: its lift, the speed on its
+    surface, and the velocity outside of it.
+    """
+    alpha = np.radians(5)
+    center = -0.08 + 0.1j  # Of the circle, which passes through 1
+    radius, angle_TE = np.abs(1 - center), np.angle(1 - center)
+    circulation = 4 * np.pi * radius * np.sin(alpha - angle_TE)  # Clockwise
+
+    def get_velocity(zeta):
+        """The complex velocity, u - i v, from the flow around the circle in the zeta plane."""
+        d = zeta - center
+        W = np.exp(-1j * alpha) - radius**2 * np.exp(1j * alpha) / d**2
+        return (W + 1j * circulation / (2 * np.pi * d)) / (1 - 1 / zeta**2)
+
+    zeta = center + radius * np.exp(1j * (angle_TE + np.linspace(0, 2 * np.pi, 101)))
+    z = zeta + 1 / zeta
+    chord = np.max(z.real) - np.min(z.real)
+
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("Joukowski", np.stack([z.real, z.imag], axis=1) / chord),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
     )
+    assert a.Cl == pytest.approx(2 * circulation / chord, rel=0.002)
+
+    away_from_TE = slice(5, -5)
+    assert np.abs(a.airfoils[0].gamma[away_from_TE]) == pytest.approx(
+        10 * np.abs(get_velocity(zeta[away_from_TE])), abs=0.1
+    )
+
+    zeta = center + radius * np.array([1.2j, -1.3, 1.5 - 1j, -3j])
+    z = (zeta + 1 / zeta) / chord
+    u, v = a.calculate_velocity(z.real, z.imag)
+    assert u - 1j * v == pytest.approx(10 * get_velocity(zeta), abs=0.02)
+
+    u, v = a.calculate_velocity(np.mean(a.airfoils[0].x()), 0.06)  # Inside
+    assert (u, v) == pytest.approx((0, 0), abs=0.05)
+
+
+def test_symmetric_airfoil(capfd):
+    """There is no lift, no output from the solver, and no warning, as from the `trapz()` that this used before."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "error", message=".*trapz.*", category=PendingDeprecationWarning
+        )
+        a = asb.AirfoilInviscid(
+            airfoil=[asb.Airfoil("naca0012").repanel(20)],
+            op_point=asb.OperatingPoint(velocity=1, alpha=0),
+        )
+    assert a.Cl == pytest.approx(0, abs=1e-8)
     assert capfd.readouterr().out == ""
 
 
@@ -45,110 +91,99 @@ def test_airfoil_is_not_modified():
     The analysis leaves the airfoil of the caller as it is. (Before, it attached its unknowns to
     it, so that the airfoil could no longer be saved.)
     """
-    airfoil = asb.Airfoil("naca4408").repanel(30)
+    airfoil = asb.Airfoil("naca4408").repanel(20)
     original = airfoil.deepcopy()
-    analysis = asb.AirfoilInviscid(
+    asb.AirfoilInviscid(
         airfoil=airfoil, op_point=asb.OperatingPoint(velocity=1, alpha=5)
     )
     assert airfoil == original
-    assert analysis.airfoils[0].Cl == pytest.approx(analysis.Cl)
 
 
-def test_Cl_does_not_depend_on_velocity_or_chord():
+def test_ground_effect():
+    """
+    In ground effect, the flow is that around the airfoil and its mirror image, with a freestream along the
+    ground, which no air crosses. Close to the ground, the airfoil has more lift.
+    """
+    op_point = asb.OperatingPoint(velocity=1, alpha=0)
+    airfoil = (
+        asb.Airfoil("naca4408").repanel(15).rotate(np.radians(-5)).translate(0, 0.2)
+    )
+    mirror_image = asb.Airfoil("Mirror", airfoil.coordinates[::-1, :] * [1, -1])
+
+    a = asb.AirfoilInviscid(airfoil, op_point, ground_effect=True)
+    pair = asb.AirfoilInviscid([airfoil, mirror_image], op_point)
+    free = asb.AirfoilInviscid(airfoil, op_point)
+
+    assert pair.airfoils[0].Cl == pytest.approx(a.Cl)
+    assert pair.airfoils[1].Cl == pytest.approx(-a.Cl)
+    assert pair.Cl == pytest.approx(0, abs=1e-6)
+    assert a.Cl > 1.1 * free.Cl
+
+    x = np.linspace(-1, 2, 7)
+    u, v = a.calculate_velocity(x, np.zeros(7))
+    assert v == pytest.approx(np.zeros(7), abs=1e-6)
+    assert np.max(np.abs(u - 1)) > 0.1
+
+
+def test_several_airfoils():
+    """
+    Two airfoils far apart don't feel each other. All coefficients are normalized: the total by the chord of the
+    first airfoil, the others by their own chords, and neither depends on the airspeed.
+    """
+    airfoil = asb.Airfoil("naca4408").repanel(15)
+    flap = airfoil.scale(0.4, 0.4).rotate(np.radians(-20))
+    op_point = asb.OperatingPoint(velocity=10, alpha=5)
+    alone, flap_alone = [asb.AirfoilInviscid(af, op_point).Cl for af in (airfoil, flap)]
+    assert flap_alone == pytest.approx(
+        asb.AirfoilInviscid(airfoil, asb.OperatingPoint(velocity=1, alpha=25)).Cl
+    )
+
+    def analyze(x, y):
+        return asb.AirfoilInviscid([airfoil, flap.translate(x, y)], op_point)
+
+    far = analyze(0, 1e4)
+    assert [af.Cl for af in far.airfoils] == pytest.approx(
+        [alone, flap_alone], rel=1e-3
+    )
+    assert far.Cl == pytest.approx(alone + 0.4 * flap_alone, rel=1e-3)
+
+    # The circulation of a flap behind the trailing edge raises the lift of the airfoil in front, whose
+    # downwash lowers that of the flap (A. M. O. Smith, "High-Lift Aerodynamics", J. of Aircraft 12(6), 1975).
+    near = analyze(1.02, -0.03)
+    assert near.airfoils[0].Cl > 1.3 * alone
+    assert near.airfoils[1].Cl < flap_alone
+
+
+def test_in_optimization():
+    """Find the angle of attack for zero lift, where that of a thin NACA 44xx is -4.1 degrees."""
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=0)
     a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("naca4408").repanel(100).scale(2, 2),
-        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+        airfoil=asb.Airfoil("naca4404").repanel(15),
+        op_point=asb.OperatingPoint(velocity=1, alpha=alpha),
+        opti=opti,
     )
-    assert a.Cl == pytest.approx(1.0754, abs=0.01)  # From XFoil
-    assert a.airfoils[0].Cl == pytest.approx(a.Cl)
+    opti.subject_to(a.Cl == 0)
+    sol = opti.solve(verbose=False)
+    assert sol(alpha) == pytest.approx(-4.15, abs=0.15)
 
 
-def test_airfoil_symmetric_NACA():
-    a = asb.AirfoilInviscid(
-        airfoil=[asb.Airfoil("naca0012").repanel(50)],
-        op_point=asb.OperatingPoint(
-            velocity=1,
-            alpha=0,
-        ),
-    )
-    assert a.Cl == pytest.approx(0, abs=1e-8)
-
-
-def test_airfoil_without_TE_gap():
-    a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("e423").repanel(100),
-        op_point=asb.OperatingPoint(velocity=1, alpha=5),
-    )
-    assert a.Cl == pytest.approx(1.9304, abs=0.01)  # From XFoil
-
-
-@pytest.mark.parametrize(
-    "name, Cl_xfoil", [("ls417mod", 1.1405), ("sc20714", 1.1643), ("s1223", 2.174)]
-)
-def test_airfoils_with_thin_or_oblique_trailing_edges(name, Cl_xfoil):
-    """Compare with XFoil 6.99, inviscid, at the same coordinates."""
-    a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil(name).normalize().repanel(100),
-        op_point=asb.OperatingPoint(velocity=1, alpha=5),
-    )
-    assert a.Cl == pytest.approx(Cl_xfoil, abs=0.01)
-
-
-def test_joukowski_airfoil():
-    """Compare with the exact solution, for an airfoil with a cusped trailing edge."""
-    center = -0.08 + 0.1j  # Of the circle, which passes through 1
-    radius, angle_TE = np.abs(1 - center), np.angle(1 - center)
-    z = center + radius * np.exp(1j * (angle_TE + np.linspace(0, 2 * np.pi, 101)))
-    z = z + 1 / z
-    chord = np.max(z.real) - np.min(z.real)
-
-    a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("Joukowski", np.stack([z.real, z.imag], axis=1) / chord),
-        op_point=asb.OperatingPoint(velocity=1, alpha=5),
-    )
-    Cl_exact = 8 * np.pi * radius / chord * np.sin(np.radians(5) - angle_TE)
-    assert a.Cl == pytest.approx(Cl_exact, rel=0.002)
-
-
-def test_airfoil_multielement():
-    asb.AirfoilInviscid(
-        airfoil=[
-            asb.Airfoil("e423").repanel(n_points_per_side=50),
-            asb.Airfoil("naca6408")
-            .repanel(n_points_per_side=25)
-            .scale(0.4, 0.4)
-            .rotate(np.radians(-20))
-            .translate(0.9, -0.05),
-        ],
-        op_point=asb.OperatingPoint(velocity=1, alpha=5),
-    )
-
-
-def test_airfoil_ground_effect():
-    a = asb.AirfoilInviscid(
-        airfoil=asb.Airfoil("naca4408").repanel(100).translate(0, 0.2),
-        op_point=asb.OperatingPoint(velocity=1, alpha=0),
-        ground_effect=True,
-    )
-    assert a.calculate_velocity(0, 0)[1] == pytest.approx(0)
-
-
-def test_kulfan_airfoil():
+def test_kulfan_airfoil(monkeypatch):
     """
     A KulfanAirfoil, whose `TE_thickness` is a number rather than a method, can be analyzed.
-    (Regression test for issue #192; only sets the problem up, as solving it is slow.)
+    (Regression test for issue #192.)
     """
-    asb.AirfoilInviscid(
-        airfoil=asb.KulfanAirfoil("naca4408"),
-        op_point=asb.OperatingPoint(velocity=1, alpha=5),
-        ground_effect=True,
-        opti=asb.Opti(),
+    airfoil = asb.KulfanAirfoil("naca4408")
+    coarse = airfoil.to_airfoil(n_coordinates_per_side=20)
+    monkeypatch.setattr(asb.KulfanAirfoil, "coordinates", coarse.coordinates)
+    op_point = asb.OperatingPoint(velocity=1, alpha=5)
+    assert asb.AirfoilInviscid(airfoil, op_point).Cl == pytest.approx(
+        asb.AirfoilInviscid(coarse, op_point).Cl
     )
 
 
-@pytest.mark.parametrize(
-    "name", ["naca4412", "s1223"]
-)  # Open and closed at the trailing edge
+# Open and closed at the trailing edge
+@pytest.mark.parametrize("name", ["naca4412", "s1223"])
 def test_the_shape_and_the_position_can_be_variables(name):
     """An error about the operator `|`, and later one about truth values, used to prevent this."""
     airfoil = asb.Airfoil(name).normalize().repanel(6)
@@ -168,17 +203,25 @@ def test_the_shape_and_the_position_can_be_variables(name):
     assert opti.solve(verbose=False)(camber_scale) == pytest.approx(1.1)
 
 
-def test_drawings():
-    analysis = asb.AirfoilInviscid(
-        asb.Airfoil("naca4412").repanel(20), asb.OperatingPoint(velocity=20, alpha=5)
+def test_draw_cp():
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("naca4408").repanel(30),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
     )
-    analysis.draw_streamlines(res=20, show=False)
-    analysis.draw_cp(show=False)
-    x, Cp = plt.gca().get_lines()[0].get_data()
-    np.testing.assert_array_equal(x, analysis.airfoils[0].x())
-    assert Cp.min() < -1 and Cp.max() <= 1  # From the suction peak to the stagnation point
+    a.draw_cp(show=False)
+    ax = plt.gca()
+    Cp = ax.lines[0].get_ydata()
+    assert ax.yaxis_inverted()
+    assert 0.9 < np.max(Cp) <= 1  # At the stagnation point
+    assert -2.5 < np.min(Cp) < -1
 
 
-if __name__ == "__main__":
-    # pass
-    pytest.main()
+def test_draw_streamlines():
+    a = asb.AirfoilInviscid(
+        airfoil=asb.Airfoil("naca4408").repanel(15),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+    )
+    a.draw_streamlines(res=15, show=False)
+    ax = plt.gcf().axes[0]
+    relative_speeds = ax.collections[0].get_array()
+    assert 0.2 < np.min(relative_speeds) < 1 < np.max(relative_speeds) < 2

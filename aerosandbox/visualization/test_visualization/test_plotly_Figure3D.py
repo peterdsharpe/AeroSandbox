@@ -1,56 +1,60 @@
-import numpy as onp
+import numpy as np
 import pytest
 
 pytest.importorskip("plotly")
 
-from aerosandbox.visualization.plotly_Figure3D import (  # noqa: E402
+from aerosandbox.visualization.plotly_Figure3D import (
     Figure3D,
     reflect_over_XZ_plane,
 )
 
 
-def test_reflect_over_XZ_plane_accepts_tuples_and_lists():
-    assert onp.all(
-        reflect_over_XZ_plane((1.0, 2.0, 3.0)) == onp.array([1.0, -2.0, 3.0])
+def test_reflect_over_XZ_plane():
+    assert list(reflect_over_XZ_plane((1, 2, 3))) == [1, -2, 3]
+    points = reflect_over_XZ_plane([[1, 2, 3], [4, 5, 6]])
+    np.testing.assert_array_equal(points, [[1, -2, 3], [4, -5, 6]])
+    for points in ([(1, 2), (3, 4)], np.ones((2, 3, 3))):
+        with pytest.raises(ValueError, match="Nx3"):
+            reflect_over_XZ_plane(points)
+
+
+def test_lines_and_streamlines():
+    """`mirror=True` used to raise an error for tuples, as they are in the docstrings."""
+    figure = Figure3D()
+    figure.add_line([(0, 0, 0), (1, 1, 5)], mirror=True)
+    figure.add_streamline([(0, 2, 0), (1, 3, 0)], mirror=True)
+    _, line, streamline = figure.draw(show=False).data
+    assert line.x == (0, 1, None, 0, 1, None)
+    assert line.y == (0, 1, None, 0, -1, None)
+    assert line.z == (0, 5, None, 0, 5, None)
+    assert streamline.y == (2, 3, None, -2, -3, None)
+
+
+def test_faces():
+    """Triangles with corners from the list of points, and the lines around them"""
+    figure = Figure3D()
+    corners = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    figure.add_tri(corners[:3], intensity=7, mirror=True)
+    figure.add_quad(corners, intensity=8, mirror=True)
+    figure.add_tri(corners[:3], outline=True)
+
+    drawing = figure.draw(show=False, title="Title", colorbar_title="Cp")
+    mesh, line, _ = drawing.data
+    assert (drawing.layout.title.text, mesh.colorbar.title.text) == ("Title", "Cp")
+    points = np.stack([mesh.x, mesh.y, mesh.z], axis=1)
+    triangles = points[np.stack([mesh.i, mesh.j, mesh.k], axis=1)]
+    assert len(triangles) == 1 + 1 + 2 + 2 + 1
+    np.testing.assert_array_equal(triangles[0], corners[:3])
+    np.testing.assert_array_equal(triangles[1], np.array(corners[:3]) * [1, -1, 1])
+    np.testing.assert_array_equal(
+        triangles[2:4], np.array(corners)[[[0, 1, 2], [0, 2, 3]]]
     )
-    assert onp.all(
-        reflect_over_XZ_plane([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-        == onp.array([[1.0, -2.0, 3.0], [4.0, -5.0, 6.0]])
-    )
+    np.testing.assert_array_equal(triangles[4:6], triangles[2:4] * [1, -1, 1])
+    assert list(mesh.intensity) == [7] * 6 + [8] * 8 + [0] * 3
+    # By default, only quadrilaterals have an outline.
+    assert line.x == (0, 1, 1, 0, 0, None) * 2 + (0, 1, 1, 0, None)
 
-
-def test_reflect_over_XZ_plane_rejects_bad_shapes():
-    with pytest.raises(ValueError):
-        reflect_over_XZ_plane([(1.0, 2.0), (3.0, 4.0)])
-
-
-def test_add_line_mirror_with_tuple_points():
-    """
-    Regression test: mirror=True used to crash with AttributeError on
-    tuple/list points, which is the exact format shown in the docstrings.
-    """
-    f = Figure3D()
-    f.add_line([(0, 0, 0), (1, 1, 0)], mirror=True)
-    assert f.y_line == [0.0, 1.0, None, 0.0, -1.0, None]
-
-
-def test_add_streamline_mirror_with_tuple_points():
-    f = Figure3D()
-    f.add_streamline([(0, 2, 0), (1, 3, 0)], mirror=True)
-    assert f.y_streamline == [2.0, 3.0, None, -2.0, -3.0, None]
-
-
-def test_add_tri_mirror_with_tuple_points():
-    f = Figure3D()
-    f.add_tri([(0, 0, 0), (1, 0, 0), (0, 1, 0)], mirror=True)
-    assert f.y_face == [0.0, 0.0, 1.0, 0.0, 0.0, -1.0]
-
-
-def test_add_quad_mirror_with_tuple_points():
-    f = Figure3D()
-    f.add_quad([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], mirror=True)
-    assert f.y_face == [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -1.0, -1.0]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+    with pytest.raises(ValueError, match="3 items"):
+        figure.add_tri(corners)
+    with pytest.raises(ValueError, match="4 items"):
+        figure.add_quad(corners[:3])

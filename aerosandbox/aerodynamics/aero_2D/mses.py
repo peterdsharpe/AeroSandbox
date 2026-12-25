@@ -336,7 +336,7 @@ class MSES(ExplicitAnalysis):
                     {mach}   0.0   {alpha} | MACHin  CLIFin  ALFAin
                     3  2                             | ISMOM  IFFBC  [ DOUXin DOUYin SRCEin ]
                     {Re}  {self.n_crit}          | REYNin ACRIT [ KTRTYP ]
-                    {self.xtr_lower}    {self.xtr_upper}                   | XTR1 XTR2
+                    {self.xtr_upper}    {self.xtr_lower}                   | XTRS XTRP
                     {self.mses_mcrit}  {self.mses_mucon}                      | MCRIT  MUCON
                     0    0                           | ISMOVE  ISPRES
                     0    0                           | NMODN   NPOSN

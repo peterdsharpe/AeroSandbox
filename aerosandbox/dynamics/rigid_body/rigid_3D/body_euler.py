@@ -61,6 +61,9 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         hx_b: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
         hy_b: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
         hz_b: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
+
+    The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
+    `Airplane.mass_properties()` gives them.
     """
 
     def __init__(
@@ -180,11 +183,12 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         N = self.Mz_b
         self.mass_props._check_that_it_has_inertia()
         mass = self.mass_props.mass
+        # From geometry axes to body axes, x and z change their signs.
         Ixx = self.mass_props.Ixx
         Iyy = self.mass_props.Iyy
         Izz = self.mass_props.Izz
-        Ixy = self.mass_props.Ixy
-        Iyz = self.mass_props.Iyz
+        Ixy = -self.mass_props.Ixy
+        Iyz = -self.mass_props.Iyz
         Ixz = self.mass_props.Ixz
         hx = self.hx_b
         hy = self.hy_b

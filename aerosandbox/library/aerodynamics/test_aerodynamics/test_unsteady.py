@@ -21,59 +21,25 @@ from aerosandbox.library.aerodynamics.unsteady import (
 from aerosandbox.library.regulations.far_part_23 import gust_load_factors
 
 
-def test_indicial_gust_response_is_chord_invariant():
+@pytest.mark.parametrize("angle_of_attack", [0, 20])
+@pytest.mark.parametrize("chord", [1, 3.7])
+def test_indicial_gust_response(angle_of_attack, chord):
     """
-    Reduced time is already nondimensionalized by the semichord, so the gust
-    response at a given reduced time must not depend on the (dimensional) chord.
-    """
-    reduced_time = np.linspace(0, 10, 21)
-    kwargs = dict(
-        gust_velocity=1.0,
-        plate_velocity=10.0,
-        angle_of_attack=20,  # degrees; nonzero to activate the gust-entry offset
-    )
-    cl_chord_1 = indicial_gust_response(reduced_time, **kwargs, chord=1)
-    cl_chord_4 = indicial_gust_response(reduced_time, **kwargs, chord=4)
-
-    assert cl_chord_1 == pytest.approx(cl_chord_4)
-
-
-def test_indicial_gust_response_offset_in_semichords():
-    """
-    The gust-entry offset should equal (1 - cos(alpha)) semichords, so the
-    response should equal Kussner's function evaluated at the shifted reduced time.
+    The gust reaches the inclined plate (1 - cos(alpha)) semichords later. The chord has no effect, because
+    reduced time is in semichords already.
     """
     reduced_time = np.linspace(0, 10, 21)
-    gust_velocity = 1.0
-    plate_velocity = 10.0
-    alpha_deg = 20.0
-    alpha_rad = np.deg2rad(alpha_deg)
-
+    cos = np.cosd(angle_of_attack)
     cl = indicial_gust_response(
         reduced_time,
-        gust_velocity=gust_velocity,
-        plate_velocity=plate_velocity,
-        angle_of_attack=alpha_deg,
-        chord=3.7,  # Should have no effect
+        gust_velocity=1.0,
+        plate_velocity=10.0,
+        angle_of_attack=angle_of_attack,
+        chord=chord,
     )
-    cl_expected = (
-        2
-        * np.pi
-        * np.arctan(gust_velocity / plate_velocity)
-        * np.cos(alpha_rad)
-        * kussners_function(reduced_time - (1 - np.cos(alpha_rad)))
+    assert cl == pytest.approx(
+        2 * np.pi * np.arctan(0.1) * cos * kussners_function(reduced_time - (1 - cos))
     )
-    assert cl == pytest.approx(cl_expected)
-
-
-def test_indicial_gust_response_zero_alpha_unchanged():
-    """At zero angle of attack, there is no offset, for any chord."""
-    reduced_time = np.linspace(0, 10, 21)
-    cl = indicial_gust_response(
-        reduced_time, gust_velocity=1.0, plate_velocity=10.0, chord=5
-    )
-    cl_expected = 2 * np.pi * np.arctan(1.0 / 10.0) * kussners_function(reduced_time)
-    assert cl == pytest.approx(cl_expected)
 
 
 def test_transverse_gust_lift_is_chord_invariant():
@@ -141,6 +107,35 @@ def test_pitching_through_transverse_gust_accepts_float_angle_of_attack():
         angle_of_attack=lambda s: 5.0,
     )
     assert cl_float == pytest.approx(cl_callable)
+
+
+def test_pitching_through_transverse_gust_is_a_superposition():
+    """
+    A slow ramp of the angle of attack in a uniform gust, against closed forms: the lift from the gust (Kussner), that
+    from the angle of attack (Wagner), and that from the added mass, pi times the slope of the ramp.
+    """
+    reduced_time = np.linspace(0, 20, 6)
+    slope = 0.1  # [degrees per semichord]
+    w = 0.02  # Gust velocity, relative to that of the plate
+    cl = pitching_through_transverse_gust(
+        reduced_time,
+        gust_velocity_profile=lambda s: w,
+        plate_velocity=1.0,
+        angle_of_attack=lambda s: slope * s,
+    )
+
+    s = reduced_time
+    integral_of_wagner = (
+        s
+        + 0.165 / 0.0455 * (np.exp(-0.0455 * s) - 1)
+        + 0.335 / 0.3 * (np.exp(-0.3 * s) - 1)
+    )
+    cl_expected = (
+        2 * np.pi * w * kussners_function(s)
+        + 2 * np.pi * np.radians(slope) * integral_of_wagner
+        + np.pi * np.radians(slope)
+    )
+    assert cl == pytest.approx(cl_expected, rel=2e-3)
 
 
 def test_calculate_reduced_time_mismatched_lengths_raises():
@@ -258,14 +253,15 @@ def test_airplane_response_to_gust_satisfies_equation_of_motion(gust_gradient_di
     assert response["load_factor"] - 1 == pytest.approx(delta_n, abs=0.01)
 
 
-@pytest.mark.parametrize("n", [1, 5, 301])  # 301 is the number of time steps inside
 @pytest.mark.parametrize(
     "name", ["mass", "velocity", "gust_velocity", "gust_gradient_distance", "density"]
 )
-def test_airplane_response_to_gust_rejects_arrays(name, n):
-    inputs = {**gust_test_airplane, "gust_velocity": 15, name: np.linspace(9, 107, n)}
-    with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
-        airplane_response_to_gust(**inputs)
+def test_airplane_response_to_gust_rejects_arrays(name):
+    for n in (1, 301):  # 301 is the number of time steps inside
+        inputs = {**gust_test_airplane, "gust_velocity": 15}
+        inputs[name] = np.linspace(9, 107, n)
+        with pytest.raises(ValueError, match=f"`{name}` must be a single number"):
+            airplane_response_to_gust(**inputs)
 
 
 def test_airplane_response_to_gust_gradient_matches_finite_differences():
@@ -408,7 +404,3 @@ def test_lift_after_step_in_pitch():
     assert calculate_lift_due_to_pitching_profile(reduced_time, 5.0) == pytest.approx(
         2 * np.pi * np.radians(5) * wagners_function(reduced_time), rel=1e-6
     )
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

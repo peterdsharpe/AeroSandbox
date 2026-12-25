@@ -1,3 +1,4 @@
+import shutil
 import sys
 from pathlib import Path, PureWindowsPath
 
@@ -6,84 +7,92 @@ import aerosandbox.numpy as np
 import pytest
 
 
-def is_tool(name):
-    """Check whether `name` is on PATH and marked as executable."""
-
-    # from whichcraft import which
-    from shutil import which
-
-    return which(name) is not None
-
-
-avl_present = is_tool("avl")
-
 requires_avl = pytest.mark.skipif(
-    not avl_present,
+    shutil.which("avl") is None,
     reason="The AVL executable is not on PATH; try installing AVL from https://web.mit.edu/drela/Public/web/avl/",
 )
 
 
-def sanity_check_results(res: dict) -> None:
-    """
-    Basic sanity checks on AVL results for a lifting airplane at alpha = 10 deg.
-    """
-    assert res["alpha"] == pytest.approx(10, abs=1e-3)
-    assert res["CL"] > 0
-    assert res["CD"] > 0
-    for key in ["CL", "CD", "Cm", "L", "D"]:
-        assert np.isfinite(res[key])
-
-
 @requires_avl
-def test_conventional():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.conventional import (
-        airplane,
-    )
-
-    analysis = asb.AVL(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    sanity_check_results(analysis.run())
-
-
-@requires_avl
-def test_vanilla():
+def test_against_vortex_lattice():
+    """
+    With wings alone, without its thickness correction, and with all surfaces in one component, AVL has the same theory
+    as `VortexLatticeMethod`. So all forces, moments and derivatives of an airplane that slips and turns must agree, in
+    all axes. A fuselage makes it less stable.
+    """
     from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.vanilla import (
         airplane,
     )
 
-    analysis = asb.AVL(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    sanity_check_results(analysis.run())
+    def make_airplane(fuselages):
+        return asb.Airplane(
+            wings=[
+                asb.Wing(
+                    symmetric=wing.symmetric,
+                    xsecs=[
+                        asb.WingXSec(
+                            xyz_le=xsec.xyz_le,
+                            chord=xsec.chord,
+                            twist=xsec.twist,
+                            airfoil=xsec.airfoil,
+                            analysis_specific_options={asb.AVL: {"cl_alpha_factor": 1}},
+                        )
+                        for xsec in wing.xsecs
+                    ],
+                    analysis_specific_options={asb.AVL: {"component": 1}},
+                )
+                for wing in airplane.wings
+            ],
+            fuselages=fuselages,
+            xyz_ref=airplane.xyz_ref,
+            s_ref=9,
+            c_ref=0.9,
+            b_ref=10,
+        )
+
+    op_point = asb.OperatingPoint(velocity=20, alpha=3, beta=4, p=0.3, q=0.4, r=-0.2)
+    avl = asb.AVL(make_airplane([]), op_point, timeout=60).run()
+    vlm = asb.VortexLatticeMethod(
+        make_airplane([]), op_point, spanwise_resolution=8, chordwise_resolution=6
+    ).run_with_stability_derivatives()
+
+    # The lift is 1640 N and the drag 20 N; the moments are -1410, -290 and -26 Nm in body axes.
+    for keys, tolerance in [(("F_g", "F_b", "F_w"), 2), (("M_g", "M_b", "M_w"), 8)]:
+        for key in keys:
+            assert np.array(avl[key]) == pytest.approx(
+                np.array(vlm[key]), abs=tolerance
+            ), key
+    assert avl["CD"] == pytest.approx(vlm["CD"], abs=0.0005)  # Of 0.0092
+    for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+        assert avl[coefficient] == pytest.approx(vlm[coefficient], abs=0.004)
+        for variable in "abpqr":
+            key = coefficient + variable
+            assert avl[key] == pytest.approx(vlm[key], rel=0.01, abs=0.008), key
+    assert avl["Xnp"] == pytest.approx(vlm["x_np"], abs=0.005)
+
+    with_fuselage = asb.AVL(
+        make_airplane(airplane.fuselages), op_point, timeout=60
+    ).run()
+    assert avl["Cma"] + 0.1 < with_fuselage["Cma"] < 0
 
 
 @requires_avl
-def test_flat_plate():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.flat_plate import (
-        airplane,
-    )
+def test_ground_effect():
+    """The ground makes more lift and less induced drag. If it is far away, it changes nothing."""
 
-    analysis = asb.AVL(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    sanity_check_results(analysis.run())
+    def run(**kwargs):
+        airplane = make_wing_airplane([], [], [], [])
+        op_point = asb.OperatingPoint(velocity=10, alpha=4)
+        aero = asb.AVL(airplane, op_point, timeout=60, **kwargs).run()
+        return np.array([aero["CL"], aero["CD"] / aero["CL"] ** 2])
 
-
-@requires_avl
-def test_flat_plate_mirrored():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.flat_plate_mirrored import (
-        airplane,
-    )
-
-    analysis = asb.AVL(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    sanity_check_results(analysis.run())
+    free = run()
+    near, far = [
+        run(ground_effect=True, ground_effect_height=height) for height in (-1, -100)
+    ]
+    assert far == pytest.approx(free, rel=1e-3)
+    assert near[0] > 1.1 * free[0]
+    assert near[1] < 0.6 * free[1]
 
 
 def make_flapped_wing_airplane(
@@ -211,7 +220,11 @@ def test_each_wing_has_its_own_control_variables(n_wings, n_variables):
 
 @requires_avl
 def test_control_derivatives_of_each_wing():
-    """Each derivative is about the change of the coefficient by the deflection of that surface."""
+    """
+    Each derivative is about the change of the coefficient by the deflection of that surface. (Before
+    https://github.com/peterdsharpe/AeroSandbox/issues/134, AVL ignored the deflections.) An elevator with its trailing
+    edge up pushes the tail down and the nose up.
+    """
 
     def run(**deflections):
         return asb.AVL(
@@ -226,6 +239,9 @@ def test_control_derivatives_of_each_wing():
     assert both["Cmd02"] == pytest.approx(both["Cm"] - aileron["Cm"], rel=0.05)
     assert both["Cld01"] == pytest.approx(both["Cl"] - elevator["Cl"], rel=0.05)
     assert abs(both["Cmd01"]) < 0.01 * abs(both["Cmd02"])
+    assert both["Cm"] > aileron["Cm"] + 0.2
+    assert both["CL"] < aileron["CL"] - 0.05
+    assert both["Cl"] < -0.03  # The right aileron is down
 
 
 def make_wing_airplane(*control_surfaces: list[asb.ControlSurface]) -> asb.Airplane:
@@ -350,90 +366,303 @@ def test_long_non_ascii_names():
     assert res["CL"] > 0
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Uses an executable script.")
-def test_missing_airfoil_file_raises(tmp_path):
-    """
-    If AVL reports that it could not open an airfoil file, an error is raised. (AVL itself goes on
-    with a flat airfoil.) AVL is emulated here by a script that prints its message.
-    """
-    fake_avl = tmp_path / "fake_avl"
-    fake_avl.write_text(
-        f"#!{sys.executable}\n"
-        "print(' **   Airfoil file not found  : airplane.avl.af0')\n"
-        "open('output.txt', 'w').close()\n"
-    )
+# What AVL 3.40 writes for `make_flapped_wing_airplane(5, -10)` with `c_ref=0.8`, about [0.3, 0, 0.1], at the operating
+# point of `test_run_with_emulated_avl()`: the commands "ST" and "SB", without the parts that are equal.
+AVL_TOTAL_FORCES = """
+ Configuration: TwoSurf
+     # Surfaces =   4
+     # Strips   =  48
+     # Vortices = 576
+
+  Sref =  8.0000       Cref = 0.80000       Bref =  8.0000
+  Xref = 0.30000       Yref =  0.0000       Zref = 0.10000
+
+ Standard axis orientation,  X fwd, Z down
+
+ Run case:  -unnamed-
+
+  Alpha =   3.00000     pb/2V =   0.04000     p'b/2V =   0.03366
+  Beta  =   4.00000     qc/2V =   0.00800
+  Mach  =     0.029     rb/2V =  -0.12000     r'b/2V =  -0.12193
+
+  CXtot =   0.01115     Cltot =  -0.07757     Cl'tot =  -0.07759
+  CYtot =   0.00248     Cmtot =   0.02037
+  CZtot =  -0.33563     Cntot =  -0.00252     Cn'tot =   0.00155
+
+  CLtot =   0.33575
+  CDtot =   0.00643
+  CDvis =   0.00000     CDind = 0.0064324
+  CLff  =   0.31945     CDff  = 0.0098285    | Trefftz
+  CYff  =   0.00000         e =    0.4131    | Plane
+
+   deflections_0_0 =   1.00000
+   deflect_1_0_0   =   1.00000
+
+ ---------------------------------------------------------------
+"""
+AVL_STABILITY_AXIS_DERIVATIVES = """
+ Stability-axis derivatives...
+
+                             alpha                beta
+                  ----------------    ----------------
+ z' force CL |    CLa =   5.427613    CLb =  -0.036232
+ y  force CY |    CYa =   0.032969    CYb =  -0.000128
+ x' mom.  Cl'|    Cla =  -0.054929    Clb =  -0.022211
+ y  mom.  Cm |    Cma =  -2.063712    Cmb =  -0.024991
+ z' mom.  Cn'|    Cna =   0.033480    Cnb =   0.001388
+
+                     roll rate  p'      pitch rate  q'        yaw rate  r'
+                  ----------------    ----------------    ----------------
+ z' force CL |    CLp =   0.121176    CLq =  14.585269    CLr =  -0.267367
+ y  force CY |    CYp =   0.061766    CYq =   0.071108    CYr =  -0.003910
+ x' mom.  Cl'|    Clp =  -0.541755    Clq =  -0.265091    Clr =   0.077847
+ y  mom.  Cm |    Cmp =   0.021376    Cmq = -39.289197    Cmr =   0.024958
+ z' mom.  Cn'|    Cnp =  -0.022096    Cnq =   0.022508    Cnr =  -0.002457
+
+ Neutral point  Xnp =   0.604180
+
+ Clb Cnr / Clr Cnb  =   0.504850    (  > 1 if spirally stable )
+"""
+AVL_BODY_AXIS_DERIVATIVES = """
+ Geometry-axis derivatives...
+
+                    axial   vel. u     sideslip vel. v      normal  vel. w
+                  ----------------    ----------------    ----------------
+ x force CX  |    CXu =  -0.015900    CXv =   0.000000    CXw =   0.499251
+ y force CY  |    CYu =  -0.000290    CYv =  -0.000000    CYw =   0.040507
+ z force CZ  |    CZu =  -0.234461    CZv =   0.000000    CZw =  -5.454160
+ x mom.  Cl  |    Clu =  -0.117162    Clv =  -0.030943    Clw =  -0.123881
+ y mom.  Cm  |    Cmu =   0.465856    Cmv =  -0.000000    Cmw =  -2.043717
+ z mom.  Cn  |    Cnu =  -0.000422    Cnv =   0.000000    Cnw =  -0.053328
+
+                      roll rate  p       pitch rate  q         yaw rate  r
+                  ----------------    ----------------    ----------------
+ x force CX  |    CXp =   0.087514    CXq =   1.022817    CXr =  -0.003238
+ y force CY  |    CYp =   0.061886    CYq =   0.071108    CYr =  -0.000672
+ z force CZ  |    CZp =  -0.130602    CZq = -14.551681    CZr =   0.260846
+ x mom.  Cl  |    Clp =  -0.543192    Clq =  -0.265906    Clr =   0.049508
+ y mom.  Cm  |    Cmp =   0.020040    Cmq = -39.289197    Cmr =   0.026042
+ z mom.  Cn  |    Cnp =  -0.050435    Cnq =   0.008603    Cnr =  -0.001020
+
+                  deflections_ d01     deflect_1_0_ d02
+                  ----------------    ----------------
+ x force CX  |   CXd01 =  -0.002284   CXd02 =  -0.005848
+ y force CY  |   CYd01 =   0.000081   CYd02 =  -0.000290
+ z force CZ  |   CZd01 =  -0.026160   CZd02 =   0.096451
+ x mom.  Cl  |   Cld01 =  -0.048572   Cld02 =   0.001091
+ y mom.  Cm  |   Cmd01 =  -0.004224   Cmd02 =   0.448054
+ z mom.  Cn  |   Cnd01 =  -0.000455   Cnd02 =   0.000109
+"""
+
+
+def make_fake_avl(folder: Path, code: str) -> str:
+    """Write a script that stands in for AVL. It runs in the working directory, with the keystrokes in its input."""
+    fake_avl = folder / "fake_avl"
+    fake_avl.write_text(f"#!{sys.executable}\n{code}")
     fake_avl.chmod(0o755)
+    return str(fake_avl)
+
+
+uses_fake_avl = pytest.mark.skipif(
+    sys.platform == "win32", reason="Uses an executable script."
+)
+
+
+@uses_fake_avl
+def test_run_with_emulated_avl(tmp_path):
+    """The operating point goes to AVL as it expects it, and its results come back in all axes, with units."""
+    output = AVL_TOTAL_FORCES + AVL_STABILITY_AXIS_DERIVATIVES
+    body = AVL_TOTAL_FORCES + AVL_BODY_AXIS_DERIVATIVES
+    fake_avl = make_fake_avl(
+        tmp_path,
+        "import sys\n"
+        "open('keystrokes.txt', 'w').write(sys.stdin.read())\n"
+        f"open('output.txt', 'w').write({output!r})\n"
+        f"open('body_axis_derivatives.txt', 'w').write({body!r})\n",
+    )
+    airplane = make_flapped_wing_airplane(aileron_deflection=5, elevator_deflection=-10)
+    airplane.c_ref = 0.8
+    op_point = asb.OperatingPoint(velocity=10, alpha=3, beta=4, p=0.1, q=0.2, r=-0.3)
+    aero = asb.AVL(
+        airplane,
+        op_point,
+        xyz_ref=[0.3, 0, 0.1],
+        avl_command=fake_avl,
+        working_directory=tmp_path,
+        timeout=60,
+    ).run(run_command="d2 pm 0")
+
+    ### In AVL, "r", "p" and "y" set the roll, pitch and yaw rates p b / 2V, q c / 2V and r b / 2V
+    keystrokes = (tmp_path / "keystrokes.txt").read_text().split("\n")
+    inputs = {k[:3]: float(k[4:]) for k in keystrokes if k[1:2] == " " and k[0] in "abrpy"}  # fmt: skip
+    assert inputs == pytest.approx(
+        {"a a": 3, "b b": 4, "r r": 0.04, "p p": 0.008, "y y": -0.12}
+    )
+    assert "v 10.0" in keystrokes
+    mach = [float(k.removeprefix("mn ")) for k in keystrokes if k.startswith("mn ")]
+    assert mach == pytest.approx([10 / 340.3], rel=1e-4)
+    assert keystrokes.index("d2 pm 0") == keystrokes.index("x") - 1
+    assert "0.3 0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
+
+    assert [aero[key] for key in ("alpha", "beta", "mach")] == [3, 4, 0.029]
+    assert [aero[key] for key in "pqr"] == pytest.approx([0.1, 0.2, -0.3])
+    assert aero["Xnp"] == 0.60418
+    assert aero["Clb Cnr / Clr Cnb"] == pytest.approx(0.50485, rel=1e-3)  # As AVL does
+
+    ### AVL's body axes point forward, right and down; geometry axes point back, right and up
+    qS = 0.5 * 1.225 * 10**2 * 8
+    F_b = qS * np.array([0.01115, 0.00248, -0.33563])
+    M_b = qS * np.array([8 * -0.07757, 0.8 * 0.02037, 8 * -0.00252])
+    flip = np.array([-1, 1, -1])
+    assert np.array(aero["F_b"]) == pytest.approx(F_b, rel=1e-5)
+    assert np.array(aero["F_g"]) == pytest.approx(F_b * flip, rel=1e-5)
+    assert np.array(aero["M_b"]) == pytest.approx(M_b, rel=1e-5)
+    assert np.array(aero["M_g"]) == pytest.approx(M_b * flip, rel=1e-5)
+    assert [aero["l_b"], aero["m_b"], aero["n_b"]] == list(aero["M_b"])
+
+    ### In wind axes, x points into the wind
+    x_w = np.array([np.cosd(3) * np.cosd(4), np.sind(4), np.sind(3) * np.cosd(4)])
+    assert aero["M_w"][0] == pytest.approx(M_b @ x_w, rel=1e-5)
+    assert np.linalg.norm(aero["M_w"]) == pytest.approx(np.linalg.norm(M_b))
+    assert -aero["D"] == aero["F_w"][0] == pytest.approx(F_b @ x_w, rel=1e-4)
+    assert aero["L"] == pytest.approx(0.33575 * qS, rel=1e-4)
+
+
+@uses_fake_avl
+def test_timeout(tmp_path):
+    """If AVL hangs, it is stopped, and the user reads what to do."""
     analysis = asb.AVL(
         airplane=make_flapped_wing_airplane(),
         op_point=asb.OperatingPoint(velocity=10),
-        avl_command=str(fake_avl),
+        avl_command=make_fake_avl(tmp_path, "import time\ntime.sleep(60)\n"),
+        timeout=0.1,
+    )
+    with pytest.warns(UserWarning, match="`timeout`"):
+        with pytest.raises(FileNotFoundError, match="`avl_command`"):
+            analysis.run()
+
+
+@uses_fake_avl
+def test_missing_airfoil_file_raises(tmp_path):
+    """If AVL reports that it could not open an airfoil file, an error is raised. (AVL goes on with a flat airfoil.)"""
+    analysis = asb.AVL(
+        airplane=make_flapped_wing_airplane(),
+        op_point=asb.OperatingPoint(velocity=10),
+        avl_command=make_fake_avl(
+            tmp_path,
+            "print(' **   Airfoil file not found  : airplane.avl.af0')\n"
+            "open('output.txt', 'w').close()\n",
+        ),
         timeout=60,
     )
     with pytest.raises(FileNotFoundError, match="airplane.avl.af0"):
         analysis.run()
 
 
-@requires_avl
-def test_control_surface_deflection_changes_avl_results():
+def test_options_in_avl_file():
+    """The keywords and the order of the numbers are those of AVL's documentation, `avl_doc.txt`."""
+    options = {
+        asb.AVL: dict(
+            wing_level_spanwise_spacing=False,
+            component=4,
+            no_wake=True,
+            no_alpha_beta=True,
+            no_load=True,
+            drag_polar=dict(CL1=-0.5, CD1=0.02, CL2=0.1, CD2=0.01, CL3=1.2, CD3=0.03),
+        )
+    }
+    xsec_options = {
+        asb.AVL: dict(
+            cl_alpha_factor=1.1, spanwise_resolution=7, spanwise_spacing="-sine"
+        )
+    }
+    slat = asb.ControlSurface(trailing_edge=False, hinge_point=0.15, deflection=2)
+    wing = asb.Wing(
+        name="Left wing",
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0.1 * y, y, 0.2],
+                chord=1.5,
+                twist=3,
+                airfoil=asb.Airfoil("naca0010"),
+                control_surfaces=[slat],
+                analysis_specific_options=xsec_options,
+            )
+            for y in (-2, 0)
+        ],
+        analysis_specific_options=options,
+    )
+    airplane = asb.Airplane(
+        name="Glider",
+        wings=[wing, asb.Wing(symmetric=True, xsecs=wing.xsecs[1:] * 2)],
+        s_ref=3,
+        c_ref=1.5,
+        b_ref=2,
+        analysis_specific_options={asb.AVL: dict(profile_drag_coefficient=0.004)},
+    )
+    text = asb.AVL(
+        airplane,
+        op_point=None,
+        xyz_ref=[1, 2, 3],
+        ground_effect=True,
+        ground_effect_height=-1.5,
+    ).write_avl()
+    lines = [
+        line.split("!")[0].split()
+        for line in text.split("\n")
+        if line and line[0] != "#"
+    ]
+
+    # Mach; the symmetries in y and z, and the height of the ground; S, c, b; the reference point; the profile drag
+    assert lines[0] == ["Glider"]
+    header = [[float(x) for x in line] for line in lines[1:6]]
+    assert header == [[0], [0, 1, -1.5], [3, 1.5, 2], [1, 2, 3], [0.004]]
+
+    first_wing = lines[6 : lines.index(["SURFACE"], 7)]
+    assert first_wing[:3] == [["SURFACE"], ["Left", "wing"], ["12", "1"]]
+    for keyword in ("NOWAKE", "NOALBE", "NOLOAD"):
+        assert [keyword] in first_wing
+        assert lines.count([keyword]) == 1
+    assert first_wing[first_wing.index(["COMPONENT"]) + 1] == ["4"]
+    assert first_wing[first_wing.index(["CDCL"]) + 1] == "-0.5 0.02 0.1 0.01 1.2 0.03".split()  # fmt: skip
+    assert first_wing[first_wing.index(["SECTION"]) + 1] == "-0.2 -2 0.2 1.5 3 7 -2".split()  # fmt: skip
+    assert first_wing[first_wing.index(["CLAF"]) + 1] == ["1.1"]
+    # A hinge of a leading-edge device has a negative position
+    assert first_wing[first_wing.index(["CONTROL"]) + 1][1:3] == ["2", "-0.15"]
+    assert lines.index(["YDUPLICATE"]) > lines.index(["SURFACE"], 7)  # Only the second
+
+
+def test_fuselage_file():
+    """From the end along the top to the nose, and back along the bottom. A cross-section counts by its area."""
+    fuselage = asb.Fuselage(
+        name="Body",
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0.2, z], width=width, height=height)
+            for x, z, width, height in [(1, 0.1, 0.4, 0.9), (3, 0.2, 0.2, 0.2)]
+        ],
+    )
+    name, *points = asb.AVL.write_avl_bfile(fuselage).split("\n")
+    assert name == "Body"
+    points = np.array([[float(x) for x in point.split()] for point in points])
+    assert points == pytest.approx(np.array([[3, 0.3], [1, 0.4], [3, 0.1]]))
+
+
+def test_write_avl_to_a_string_or_a_file(tmp_path, monkeypatch):
     """
-    Regression test (behavioral) for
-    https://github.com/peterdsharpe/AeroSandbox/issues/134: deflecting a symmetric
-    trailing-edge elevator downwards must increase lift and pitch the airplane
-    nose-down, relative to the undeflected airplane at the same operating point.
+    `write_avl()` returns the contents of the file, and writes nothing without a filepath. (It used to raise an error, and
+    to write airfoils to "None.af0".)
     """
-    op_point = asb.OperatingPoint(velocity=10, alpha=3)
-
-    res_undeflected = asb.AVL(
-        airplane=make_flapped_wing_airplane(elevator_deflection=0),
-        op_point=op_point,
-    ).run()
-    res_deflected = asb.AVL(
-        airplane=make_flapped_wing_airplane(elevator_deflection=10),
-        op_point=op_point,
-    ).run()
-
-    assert res_deflected["CL"] > res_undeflected["CL"] + 0.01
-    assert res_deflected["Cm"] < res_undeflected["Cm"] - 0.01
-
-
-def test_write_avl_string_mode(tmp_path):
-    """
-    Regression test: write_avl(filepath=None) used to raise TypeError (from
-    Path(None)) despite the docstring promising a string return, and wrote
-    airfoil sidecar files to literal 'None.af0' paths in the current directory.
-    """
-    import os
-
     from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.vanilla import (
         airplane,
     )
 
-    analysis = asb.AVL(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
+    monkeypatch.chdir(tmp_path)
+    analysis = asb.AVL(airplane=airplane, op_point=asb.OperatingPoint(alpha=10))
+    assert airplane.name in analysis.write_avl()
+    assert list(tmp_path.iterdir()) == []
 
-    original_cwd = os.getcwd()
-    os.chdir(tmp_path)  # So any (undesired) sidecar file writes are detectable
-    try:
-        avl_string = analysis.write_avl()  # filepath=None -> string mode
-        assert isinstance(avl_string, str)
-        assert "SURFACE" in avl_string
-        assert airplane.name in avl_string
-        assert os.listdir(tmp_path) == []  # String mode must not write any files
-    finally:
-        os.chdir(original_cwd)
-
-    # File mode should write the same contents, and also return them
-    filepath = tmp_path / "airplane.avl"
-    returned_string = analysis.write_avl(filepath)
-    assert filepath.is_file()
-    assert filepath.read_text() == returned_string
-
-    # write_avl_bfile has the same string-mode contract
-    bfile_string = asb.AVL.write_avl_bfile(fuselage=airplane.fuselages[0])
-    assert isinstance(bfile_string, str)
-    assert airplane.fuselages[0].name in bfile_string
+    returned_string = analysis.write_avl(tmp_path / "airplane.avl")
+    assert (tmp_path / "airplane.avl").read_text() == returned_string
 
 
 def test_airfoil_files_have_the_points_of_the_airfoils(tmp_path):
@@ -490,6 +719,16 @@ def test_parse_unformatted_data_output_at_end_of_string():
     parsed_without_newline = asb.AVL.parse_unformatted_data_output(s.rstrip("\n"))
     assert parsed_with_newline == parsed_without_newline
     assert parsed_with_newline["CLtot"] == 1.01454
+
+
+def test_parse_a_key_that_appears_twice():
+    """This is an error, unless the user says which one counts."""
+    text = "CLtot = 1.0\nCDtot = 0.5\nCLtot = 2.0"
+    parse = asb.AVL.parse_unformatted_data_output
+    with pytest.raises(ValueError, match="CLtot"):
+        parse(text)
+    assert parse(text, overwrite=False) == {"CLtot": 1, "CDtot": 0.5}
+    assert parse(text, overwrite=True) == {"CLtot": 2, "CDtot": 0.5}
 
 
 def test_axes_of_results():
@@ -585,7 +824,3 @@ def test_neighboring_control_surfaces_in_avl():
         run([flap], [], [], []) + run([], [aileron], [], []) + run([], [], [], [flap]),
         abs=1e-4,
     )
-
-
-if __name__ == "__main__":
-    pytest.main()
