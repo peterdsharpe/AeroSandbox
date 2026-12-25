@@ -20,21 +20,14 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 	1. On your computer, open up a terminal in the AeroSandbox root directory. (To check that you're in the right place, view your current directory with either `dir` or `ls` depending on your OS; you should see a file called `pyproject.toml`.)
 	2. If you already have an AeroSandbox installation on your computer, first uninstall that (`pip uninstall aerosandbox`).
 	3. Install the cloned copy of your repository in editable mode (`-e`), and with all optional dependencies (`pip install -e ".[full,test,docs]"`). Alternatively, if you use [uv](https://docs.astral.sh/uv/), run `uv sync --all-extras` to create a `.venv` with an editable install and all optional dependencies.
-	4. Switch to the develop branch for normal use (`git checkout develop`)
-	5. *While on the develop branch*, create a new branch if you want to make changes (`git checkout -b feature/insert-your-feature-name-here`)
+	4. Create a new branch for your changes (`git checkout -b insert-your-feature-name-here`).
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
 	2. Verify that your code (at least loosely) follows the coding standards in this document.
 	3. Make sure your work is committed and pushed.
-	4. Create a pull request on GitHub targeting the `develop` branch of the main ASB repository.
+	4. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
 
-We use the Git branching model [posted here](https://nvie.com/posts/a-successful-git-branching-model/) (this is by far the most common model Git branching model, so if you've used Git before on a collaborative project, you probably already know this). Main points:
-
-1. Never commit directly to `master`!
-2. Add features in new branches named `feature/insert-name-here`. Be sure to branch these features off of `develop`, not off of `master`!
-3. When your feature is ready in your feature branch:
-	1. First, merge `develop` into your feature branch to get latest changes and check that all unit tests still pass (run `pytest` in terminal in the project root directory).
-	2. Submit a pull request to merge it back into `develop` and wait for a core developer to approve.
+There is one long-lived branch, `main`. It has the newest state, in which all tests pass, and every branch starts from it and returns to it. Released versions are [tags](https://github.com/peterdsharpe/AeroSandbox/releases), such as `v4.4.0`.
 
 Some other guidelines:
 
@@ -48,6 +41,15 @@ Some other guidelines:
 	* "blah" (not acceptable)
 
   One exception to the rule: if you're just adding/changing comments or documentation with no code changes, you can just write "docs" (or similar) as your commit message and be done.
+
+### Releases
+
+For core developers. Releasing a version takes two steps:
+
+1. Commit "Version X.Y.Z" to `main`: set the version in `pyproject.toml`, run `uv lock`, and give the entries under "Unreleased" in `CHANGELOG.md` a heading with the version.
+2. When the tests of this commit have passed, [draft a new release](https://github.com/peterdsharpe/AeroSandbox/releases/new) with the new tag `vX.Y.Z`, copy its entries from the changelog, and publish it. (Or: `gh release create vX.Y.Z --notes-file ...`)
+
+Publishing starts [a workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/release.yml) that builds the package, tests it with the oldest and the newest dependencies, and uploads it to PyPI.
 
 ## On Project Structure
 

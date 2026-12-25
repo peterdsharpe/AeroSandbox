@@ -32,7 +32,7 @@ my_function(
 
 Also, for at least one version before a breaking change, AeroSandbox development will make a good effort to provide a deprecation warning for any breaking changes.
 
-# In-progress (develop) version
+# Unreleased
 
 - `AeroBuildup` with numbers takes about half the time (36 ms instead of 69 ms for a small airplane with a wing, a tail and a fuselage), `LiftingLine` a third less, and `VortexLatticeMethod` a sixth less, with the same results. A second call of `find_airfoils()` takes a tenth of the time of the first.
 - `AirfoilInviscid` is about 10 times faster: a NACA airfoil takes 1.5 s instead of 15 s. The shape and the position of its airfoils can be optimization variables, which gave an error. `draw_streamlines()` works with the newest NumPy again.
@@ -54,7 +54,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 -----
 
-# Latest (master / release), and previous versions
+# Released versions
 
 ## 4.3.3
 
