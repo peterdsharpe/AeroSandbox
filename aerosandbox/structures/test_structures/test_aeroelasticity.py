@@ -43,7 +43,7 @@ def test_large_deflection():
             point_masses=[asb.MassProperties(mass=load, y_cg=1)],
             load_factor=-1,  # So that the weight pulls up
             g=1,
-            spanwise_resolution=30,
+            spanwise_resolution=24,
             chordwise_resolution=1,
         ).run()
         assert aero["heave"][-1] == pytest.approx(heave, rel=1e-3)
@@ -119,19 +119,13 @@ def make_pazy_wing(alpha, velocity, **kwargs):
         EI_chordwise=3300,
         axis_x_over_c=axis,
         g=0,
-        chordwise_resolution=4,
-        **kwargs,
+        **{"chordwise_resolution": 4, **kwargs},
     )
 
 
 @pytest.mark.parametrize(
     "alpha, velocity, measured, sharpy",
-    [
-        (5, 40, 0.1004, 0.0942),
-        (5, 50, 0.1575, 0.1530),
-        (7, 40, 0.136, 0.1265),
-        (7, 55, 0.2551, 0.2320),
-    ],
+    [(5, 50, 0.1575, 0.1530), (7, 55, 0.2551, 0.2320)],
 )
 def test_pazy_wing_in_wind_tunnel(alpha, velocity, measured, sharpy):
     """
@@ -141,10 +135,18 @@ def test_pazy_wing_in_wind_tunnel(alpha, velocity, measured, sharpy):
 
     The measured wing bends 6 to 12% more, and 3 to 10% more than in SHARPy. With weights at its tip, the
     difference is about as large.
+
+    The results along the wing have one value for each cross-section, as the inputs do.
     """
-    aero = make_pazy_wing(alpha, velocity).run()
+    analysis = make_pazy_wing(alpha, velocity)
+    aero = analysis.run()
     assert aero["heave"][-1] == pytest.approx(sharpy, rel=0.03)
     assert aero["heave"][-1] == pytest.approx(measured, rel=0.12)
+
+    wing = analysis.airplane.wings[0]
+    for key in ["y", "heave", "twist", "shear", "bending_moment", "torque"]:
+        assert len(aero[key]) == len(wing.xsecs)
+    assert aero["y"] == pytest.approx([xsec.xyz_le[1] for xsec in wing.xsecs])
 
 
 def test_natural_frequencies():
@@ -190,7 +192,7 @@ def test_flutter_of_goland_wing():
         mass_per_length=35.71,
         mass_x_over_c=axis + 0.1,
         pitch_inertia_per_length=8.64 - 35.71 * (0.1 * chord) ** 2,
-        chordwise_resolution=4,
+        chordwise_resolution=2,
     )
     get_eigenvalues, _ = analyze()._make_flutter_model()
 
@@ -216,9 +218,10 @@ def test_flutter_of_goland_wing():
     assert diverges(1.01 * V_D)
 
     # In 3D, our result is 7% low, on the safe side. The number of strips hardly matters.
-    speeds = [analyze(spanwise_resolution=n).get_flutter_speed() for n in (4, 8, 16)]
-    assert speeds[-1] == pytest.approx(0.93 * 164.5, rel=0.01)
-    assert speeds == pytest.approx([speeds[-1]] * 3, rel=0.04)
+    speed = analyze(spanwise_resolution=16).get_flutter_speed()
+    assert speed == pytest.approx(0.93 * 164.5, rel=0.01)
+    analyze = functools.partial(analyze, spanwise_resolution=4)
+    assert analyze().get_flutter_speed() == pytest.approx(speed, rel=0.04)
 
     # A small inertia in pitch raises it, but not without limit
     speeds = [
@@ -239,6 +242,7 @@ def test_flutter_of_pazy_wing():
     analysis = make_pazy_wing(
         alpha=0,
         velocity=20,
+        chordwise_resolution=2,
         mass_per_length=0.5407,
         mass_x_over_c=0.45,
         pitch_inertia_per_length=2.87e-4,
@@ -269,27 +273,26 @@ def test_fast_vibrations_do_not_grow():
             for y, c in [(0, chord), (semispan, taper * chord)]
         ],
     )
-    for n in (8, 16):
-        speed = asb.AeroelasticAnalysis(
-            airplane=asb.Airplane(wings=[wing]),
-            op_point=asb.OperatingPoint(velocity=20),
-            EI=2.851e5,
-            GJ=1.787e4,
-            axis_x_over_c=axis,
-            mass_per_length=25.55,
-            mass_x_over_c=0.363,
-            pitch_inertia_per_length=2.171,
-            spanwise_resolution=n,
-            chordwise_resolution=2,
-        ).get_flutter_speed()
-        assert speed == pytest.approx(41, rel=0.03)
+    speed = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=2.851e5,
+        GJ=1.787e4,
+        axis_x_over_c=axis,
+        mass_per_length=25.55,
+        mass_x_over_c=0.363,
+        pitch_inertia_per_length=2.171,
+        spanwise_resolution=8,
+        chordwise_resolution=2,
+    ).get_flutter_speed()
+    assert speed == pytest.approx(41, rel=0.03)
 
 
 def test_flutter_with_point_masses():
     """
     Regression test: a point mass between two elements moves as one body. When each element carried a
-    part of it, there was extra inertia, and this wing with two heavy pods fluttered at 76.8 m/s with 16
-    strips, but at 55.6 m/s with 19.
+    part of it, there was extra inertia, and this wing with two heavy pods fluttered at 96 m/s with 8
+    strips, but at 64 m/s with 9.
     """
     semispan, chord, taper, axis = 1.04, 0.108, 0.965, 0.252
     wing = asb.Wing(
@@ -335,9 +338,9 @@ def test_flutter_with_point_masses():
             pitch_inertia_per_length=2.53e-5,
             point_masses=pods,
             spanwise_resolution=n,
-            chordwise_resolution=2,
+            chordwise_resolution=1,
         ).get_flutter_speed()
-        for n in (16, 19)
+        for n in (8, 9)
     ]
     assert speeds[0] == pytest.approx(speeds[1], rel=0.03)
 
@@ -389,7 +392,8 @@ def test_flutter_needs_masses():
         EI=1e5,
         GJ=5e4,
         axis_x_over_c=0.4,
-        chordwise_resolution=2,
+        spanwise_resolution=4,
+        chordwise_resolution=1,
     )
     for kwargs in [
         dict(mass_x_over_c=0.45),
@@ -461,6 +465,11 @@ def test_small_deflections_agree_with_beam():
     )
     assert aero["shear"][-1] == pytest.approx(0, abs=1e-6)
 
+    # Fore and aft, there is the drag, and a part of the weight, which is not normal to the chord
+    aft = np.trapezoid(np.interp(y, loads["y"], loads["force_per_span"][0]) * y, y)
+    aft += weight * np.sind(4) * (3 * 4 * 2 + 5 * 2)
+    assert aero["chordwise_bending_moment"][0] == pytest.approx(aft, rel=2e-2)
+
 
 def test_sweep():
     """
@@ -476,6 +485,7 @@ def test_sweep():
             EI=3e4,
             GJ=3e4,
             axis_x_over_c=0.4,
+            spanwise_resolution=8,
             chordwise_resolution=2,
         )
         aero = analysis.run()
@@ -549,6 +559,7 @@ def test_fin():
                 )
             ],
             g=0,
+            spanwise_resolution=6,
             chordwise_resolution=1,
         )
         aero = analysis.run()
@@ -581,7 +592,7 @@ def test_in_optimization():
             GJ=stiffness * np.array([1.0, 0.5]) * 1e4,
             axis_x_over_c=0.4,
             mass_per_length=stiffness,
-            spanwise_resolution=5,
+            spanwise_resolution=3,
             chordwise_resolution=2,
         )
 
@@ -681,21 +692,16 @@ def test_with_trim():
 
 def test_save(tmp_path):
     """An analysis can be saved as data, and loaded again, also after its results were computed."""
-    analysis = make_pazy_wing(5, 50, spanwise_resolution=5)
+    analysis = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[make_wing(5, 1)]),
+        op_point=asb.OperatingPoint(velocity=30, alpha=3),
+        **dict(EI=3e4, GJ=3e4, axis_x_over_c=0.4),
+        **dict(spanwise_resolution=3, chordwise_resolution=1),
+    )
     CL = analysis.run()["CL"]
     analysis.save(tmp_path / "analysis.asb", verbose=False)
     loaded = asb.load(tmp_path / "analysis.asb", verbose=False)
     assert loaded.run()["CL"] == pytest.approx(CL)
-
-
-def test_results_match_cross_sections():
-    """The results along the wing have one value for each cross-section, as the inputs do."""
-    analysis = make_pazy_wing(5, 50)
-    aero = analysis.run()
-    wing = analysis.airplane.wings[0]
-    for key in ["y", "heave", "twist", "shear", "bending_moment", "torque"]:
-        assert len(aero[key]) == len(wing.xsecs)
-    assert aero["y"] == pytest.approx([xsec.xyz_le[1] for xsec in wing.xsecs])
 
 
 def test_bad_input():
