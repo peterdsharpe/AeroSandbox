@@ -30,6 +30,11 @@ palettes = {
         "#868CBC",
     ],
 }
+"""
+Lists of colors that look good together, by name.
+
+Importing `aerosandbox.tools.pretty_plots` makes "categorical" the default colors of Matplotlib.
+"""
 
 
 def get_discrete_colors_from_colormap(

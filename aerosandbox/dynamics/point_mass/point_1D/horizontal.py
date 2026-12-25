@@ -15,11 +15,13 @@ class DynamicsPointMass1DHorizontal(DynamicsPointMass3DCartesian):
     * in 1D, oriented horizontally (i.e., the .add_gravity_force() method will have no effect)
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        u_e: x-velocity, in Earth axes. [m/s]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `u_e`: x-velocity, in Earth axes. [m/s]
 
     Control variables:
-        Fx_e: Force along the Earth-x axis. [N]
+
+    * `Fx_e`: Force along the Earth-x axis. [N]
     """
 
     def __init__(

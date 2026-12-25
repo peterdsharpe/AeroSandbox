@@ -1,6 +1,5 @@
 """Mass models of structures, and typical densities of materials."""
 
-# Typical values, for `mass_properties()` of wings and fuselages. Real materials vary: weigh a sample.
 material_densities = {  # [kg/m^3]
     # Foams. These come in many densities; the comments give the usual range.
     "EPS foam": 20,  # Expanded polystyrene, 11 to 32 [1]
@@ -21,12 +20,21 @@ material_densities = {  # [kg/m^3]
     "ABS": 1070,  # 1060 to 1080 [9]
     "nylon 12": 1010,  # [10]
 }
+"""
+Typical densities of materials [kg/m^3], for the `mass_properties()` of wings and fuselages.
 
-# For a laminate, use its density times its thickness: 0.1 mm of glass laminate has 0.19 kg/m^2.
+Real materials vary, so weigh a sample. The comments in the source code give ranges and sources.
+"""
+
 material_areal_densities = {  # [kg/m^2], for one side
     "Mylar film": 0.0154,  # About 11 micrometers thick, on human-powered aircraft [11]
     "MonoKote film": 0.061,  # Heat-shrink covering film for model aircraft, 0.2 oz/ft^2 [12]
 }
+"""
+Typical masses per area of covering films [kg/m^2], for one side of a wing.
+
+For a laminate, use its density times its thickness: 0.1 mm of glass laminate has 0.19 kg/m^2.
+"""
 
 """
 Sources:
@@ -151,17 +159,17 @@ def mass_wing_spar(
     3 < wing_span < 120 [m] and 5 < supported_mass < 3000 [kg], but validity should extend
     somewhat beyond that. Extremely accurate fits within this range; R^2 > 0.995 for all fits.
 
-    Source: AeroSandbox\studies\MultiBoomSparMass_v2
+    Source: `AeroSandbox/studies/MultiBoomSparMass_v2`
 
     Assumptions:
 
-        * Elliptical lift distribution
+    * Elliptical lift distribution
 
-        * Constraint that local wing dihedral/anhedral angle must not exceed 10 degrees anywhere
-          in the ultimate load case.
+    * Constraint that local wing dihedral/anhedral angle must not exceed 10 degrees anywhere
+      in the ultimate load case.
 
-        * If multi-boom, assumes roughly static-aerostructurally-optimal placement of the outer
-          booms and equal boom weights.
+    * If multi-boom, assumes roughly static-aerostructurally-optimal placement of the outer
+      booms and equal boom weights.
 
     Parameters
     ----------

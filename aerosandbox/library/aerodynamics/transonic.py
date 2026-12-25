@@ -39,7 +39,7 @@ def sears_haack_drag_from_volume(volume: float, length: float) -> float:
     """
     Compute the idealized drag area of a Sears-Haack body, given its volume.
 
-    See documentation for sears_haack_drag() in this same file.
+    See the documentation of `sears_haack_drag()`.
 
     Identical, except takes volume as an input rather than max radius.
 
@@ -80,7 +80,8 @@ def mach_crit_Korn(CL, t_over_c, sweep=0, kappa_A=0.95):
 
     Returns
     -------
-    The critical Mach number, above which wave drag starts to appear.
+    Vectorizable
+        The critical Mach number, above which wave drag starts to appear.
     """
     smooth_abs_CL = np.softmax(CL, -CL, hardness=10)
 
@@ -114,7 +115,8 @@ def Cd_wave_Korn(Cl, t_over_c, mach, sweep=0, kappa_A=0.95):
 
     Returns
     -------
-    Wave drag coefficient
+    Vectorizable
+        Wave drag coefficient
     """
     smooth_abs_Cl = np.softmax(Cl, -Cl, hardness=10)
 
@@ -176,7 +178,8 @@ def approximate_CD_wave(
 
     Returns
     -------
-    The approximate wave drag coefficient at the specified Mach number.
+    Vectorizable
+        The approximate wave drag coefficient at the specified Mach number.
 
         The reference area is whatever the reference area used in the
         `CD_wave_at_fully_supersonic` parameter is.

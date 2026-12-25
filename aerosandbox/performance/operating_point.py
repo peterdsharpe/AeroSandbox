@@ -8,6 +8,21 @@ from aerosandbox.numpy.typing import Vectorizable
 
 
 class OperatingPoint(AeroSandboxObject):
+    """
+    A flight condition: the atmosphere, and the airspeed, flow angles and rotation rates of the airplane.
+
+    The inputs can also be arrays, for several conditions at once.
+
+    Examples
+    --------
+    >>> op_point = asb.OperatingPoint(
+    ...     atmosphere=asb.Atmosphere(altitude=1000),
+    ...     velocity=20,
+    ...     alpha=5,
+    ... )
+    >>> dynamic_pressure = op_point.dynamic_pressure()  # [Pa]
+    """
+
     def __init__(
         self,
         atmosphere: Atmosphere | None = None,
@@ -88,7 +103,8 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        A new instance of this same OperatingPoint class.
+        OperatingPoint
+            A new instance of this same OperatingPoint class.
         """
 
         ### Get a list of all the inputs that the class constructor wants to see
@@ -227,8 +243,9 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        A new OperatingPoint instance, where each attribute is subscripted at the given
-        value, if possible.
+        OperatingPoint
+            A new OperatingPoint instance, where each attribute is subscripted at the given
+            value, if possible.
         """
         self_length = len(self)
 
@@ -302,7 +319,8 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        Total pressure of the working fluid. [Pa]
+        Vectorizable
+            Total pressure of the working fluid. [Pa]
         """
         gamma = self.atmosphere.ratio_of_specific_heats()
         return self.atmosphere.pressure() * (
@@ -318,7 +336,8 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        Total temperature of the working fluid [K]
+        Vectorizable
+            Total temperature of the working fluid [K]
         """
         gamma = self.atmosphere.ratio_of_specific_heats()
         # return self.atmosphere.temperature() * (
@@ -339,7 +358,8 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        Reynolds number [unitless]
+        Vectorizable
+            Reynolds number [unitless]
         """
         density = self.atmosphere.density()
         viscosity = self.atmosphere.dynamic_viscosity()
@@ -568,7 +588,8 @@ class OperatingPoint(AeroSandboxObject):
 
         Returns
         -------
-        An Nx3 array of effective velocities.
+        np.ndarray
+            An Nx3 array of effective velocities.
         """
         # Computes the effective velocity-due-to-rotation at a set of points.
         # Input: a Nx3 array of points

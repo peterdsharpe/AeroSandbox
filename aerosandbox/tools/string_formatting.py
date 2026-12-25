@@ -10,7 +10,7 @@ def eng_string(
     add_space_after_number: bool | None = None,
 ) -> str:
     """
-    Format a float/int value <x> in a simplified engineering format, with a power-of-3 exponent.
+    Format a float/int value `x` in a simplified engineering format, with a power-of-3 exponent.
 
     Taken from:
     https://stackoverflow.com/questions/17973278/python-decimal-engineering-notation-for-mili-10e-3-and-micro-10e-6/40691220
@@ -36,19 +36,12 @@ def eng_string(
 
     Examples
     --------
-    With format='%.2f':
-        1.23e-08 -> 12.30e-9
-             123 -> 123.00
-          1230.0 -> 1.23e3
-      -1230000.0 -> -1.23e6
-
-    With si=True:
-          1230.0 -> "1.23k"
-      -1230000.0 -> "-1.23M"
-
-    With unit="N" and si=True:
-          1230.0 -> "1.23 kN"
-      -1230000.0 -> "-1.23 MN"
+    >>> print(eng_string(1230.0))
+    1.23k
+    >>> print(eng_string(-1230000.0, unit="N"))
+    -1.23 MN
+    >>> print(eng_string(1.23e-08, format="%.2f", si=False))
+    12.30e-9
     """
 
     sign = ""
@@ -122,7 +115,8 @@ def latex_sci_notation_string(
 
     Examples
     --------
-        latex_sci_notation_string(3000) -> '3 \times 10^{3}'
+    >>> print(latex_sci_notation_string(3000))
+    3.00 \times 10^{3}
     """
     float_str = format % x
     base, exponent = float_str.split("e")
@@ -216,6 +210,8 @@ def has_balanced_parentheses(string: str, left="(", right=")") -> bool:
             parenthesis_level += 1
         elif char == right:
             parenthesis_level -= 1
+            if parenthesis_level < 0:  # It closes one that was never opened
+                return False
 
     return parenthesis_level == 0
 
@@ -231,8 +227,8 @@ def wrap_text_ignoring_mathtext(
     whitespace characters converted to space.
 
     Similar to `textwrap.fill`, but keeps any mathtext blocks contiguous and unaltered.
-    Mathtext blocks are segments of `text` that are between $ markers, to indicate LaTeX-like
-    formatting. Dollar-sign literals (\$) do not trigger Mathtext, and that is respected here
+    Mathtext blocks are segments of `text` that are between `$` markers, to indicate LaTeX-like
+    formatting. Dollar-sign literals (`\$`) do not trigger Mathtext, and that is respected here
     as well.
 
     Parameters
@@ -245,14 +241,13 @@ def wrap_text_ignoring_mathtext(
     Returns
     -------
     str
-        A string containing the entire paragraph with line breaks as newline ("\n") characters.
+        A string containing the entire paragraph with line breaks as newline (`"\n"`) characters.
 
     Examples
     --------
-    For example:
-        >>> print(wrap_text_ignoring_mathtext(r"Angle of Attack $\alpha$ [deg]", width=16))
-        Angle of Attack
-        $\alpha$ [deg]
+    >>> print(wrap_text_ignoring_mathtext(r"Angle of Attack $\alpha$ [deg]", width=16))
+    Angle of Attack
+    $\alpha$ [deg]
     """
     import textwrap
     import re

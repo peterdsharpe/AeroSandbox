@@ -52,7 +52,8 @@ def po210_specific_power(days_after_formation=0):
 
     Returns
     -------
-    The specific power [W/kg].
+    Vectorizable
+        The specific power [W/kg].
     """
     # The decay to Lead-206 and an alpha particle releases the difference in mass as energy (5.41 MeV per atom).
     specific_energy = (

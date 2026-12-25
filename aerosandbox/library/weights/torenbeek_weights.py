@@ -85,20 +85,20 @@ def mass_wing_high_lift_devices(
     k_f1 : float
         Configuration factor 1, with values:
 
-            = 1.0  for single-slotted; double-slotted, fixed hinge
+        * 1.0 for single-slotted; double-slotted, fixed hinge
 
-            = 1.15 for double: slotted, 4-bar movement; single-slotted Fowler
+        * 1.15 for double-slotted, 4-bar movement; single-slotted Fowler
 
-            = 1.3  for double-slotted Fowler
+        * 1.3 for double-slotted Fowler
 
-            = 1.45 for triple-slotted Fowler
+        * 1.45 for triple-slotted Fowler
     k_f2 : float
         Configuration factor 2, with values:
 
-            = 1.0  for slotted flaps with fixed vanes
+        * 1.0 for slotted flaps with fixed vanes
 
-            = 1.25 for double-slotted flaps with "variable geometry", i.e., extending
-              flaps with separately moving vanes or auxiliary flaps
+        * 1.25 for double-slotted flaps with "variable geometry", i.e., extending
+          flaps with separately moving vanes or auxiliary flaps
 
     Returns
     -------
@@ -185,11 +185,11 @@ def mass_wing_basic_structure(
         Represents weight knockdowns due to bending moment relief from engines mounted in front
         of the elastic axis. See Torenbeek unlabeled equations, between C-3 and C-4.
 
-            k_e = 1.0 if engines are not wing mounted,
+        * k_e = 1.0 if engines are not wing mounted,
 
-            k_e = 0.95 (default) two wing mounted engines in front of the elastic axis and
+        * k_e = 0.95 (default) two wing mounted engines in front of the elastic axis and
 
-            k_e = 0.90 four wing-mounted engines in front of the elastic axis
+        * k_e = 0.90 four wing-mounted engines in front of the elastic axis
     return_dict : bool
         Whether to return a dictionary of all the intermediate values, or just the final mass.
         Defaults to False, which returns just the final mass [kg].

@@ -1,0 +1,115 @@
+# Builds the documentation site and checks it. It runs all code of all pages, with AeroSandbox from PyPI.
+#
+# - After a release (once PyPI has the package), or by hand from `main`: everything from scratch. Then it goes online.
+# - For changes of the pages: only what has changed runs again. The result is an artifact of the run, "github-pages".
+
+name: Documentation
+
+on:
+  workflow_run:
+    workflows: [ Release ]
+    types: [ completed ]
+  workflow_dispatch:
+  push:
+    branches: [ main, docs-site ]
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+  pull_request:
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+
+permissions:
+  contents: read
+
+env:
+  publish: ${{ github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+
+jobs:
+  build:
+
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}  # The release, or (if empty) what started this run
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.10
+      - name: Load AVL and XFoil, if an earlier run has installed them
+        id: programs
+        uses: actions/cache@v4
+        with:
+          path: ~/programs
+          key: ${{ runner.os }}-${{ hashFiles('.github/install-avl-and-xfoil.sh') }}
+      - name: Install AVL, XFoil, and what PyVista needs to draw without a screen
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev libegl1 libgl1-mesa-dri
+          [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
+          echo ~/programs >> "$GITHUB_PATH"
+      - name: Install AeroSandbox and Great Docs
+        run: |
+          uv venv --python 3.13
+          uv pip install --refresh -r docs/requirements.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Load the results of earlier runs
+        if: env.publish == 'false'
+        uses: actions/cache/restore@v4
+        with:
+          path: &results |
+            docs/_freeze
+            docs/_cache
+          key: docs-none  # No such key, so it takes the newest one that starts with:
+          restore-keys: docs-
+      - name: Build the site
+        run: |  # Some pages download data. If a server fails for a moment, the second try succeeds.
+          python docs/build.py --jobs 4 || python docs/build.py --jobs 4
+      - name: Keep the results, even if a check fails
+        if: env.publish == 'false'
+        uses: actions/cache/save@v4
+        with:
+          path: *results
+          key: docs-${{ github.run_id }}
+      - if: hashFiles('docs/redirects.py') != ''
+        run: python docs/redirects.py docs/_site
+      - run: python docs/check.py
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/_site
+
+  code:
+
+    # Readers copy code from the pages, and have only `aerosandbox[full]`
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: astral-sh/setup-uv@v10.4.2
+      - if: hashFiles('docs/check_code.py') != ''
+        env:
+          PYVISTA_OFF_SCREEN: 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1-mesa-dri
+          uv venv --python 3.13 && uv pip install --refresh "aerosandbox[full]"
+          .venv/bin/python docs/check_code.py --jobs 4
+
+  publish:
+
+    needs: [ build, code ]
+    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

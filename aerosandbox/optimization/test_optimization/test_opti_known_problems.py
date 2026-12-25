@@ -197,11 +197,6 @@ def test_racecar_through_an_adaptive_integrator():
     assert opti.solve(verbose=False)(t_final) == pytest.approx(1.968358, abs=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="CVODES does not control the error of the gradient if the ODE depends on time.",
-)
 def test_optimal_control_through_an_adaptive_integrator():
     """
     Move a block by a distance of 1 from rest to rest in a time T, at a cost of T plus the integral of the squared

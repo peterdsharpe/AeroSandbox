@@ -88,13 +88,11 @@ def mass_gearbox(
 
     R^2 = 0.92 to the data.
 
-    To quote this document:
-        "The correlation was developed based on actual weight
-        data from over fifty rotorcrafts, tiltrotors, and turboprop
-        aircraft."
+    To quote this document: "The correlation was developed based on actual weight
+    data from over fifty rotorcrafts, tiltrotors, and turboprop aircraft."
 
     Data fits in the NASA document were thrown out and refitted to extrapolate more sensibly;
-    see: C:\Projects\GitHub\AeroSandbox\studies\GearboxMassFits
+    see `AeroSandbox/studies/GearboxMassFits`.
 
     Parameters
     ----------

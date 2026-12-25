@@ -158,7 +158,7 @@ def _describe_elements(
 
 class Opti(cas.Opti):
     """
-    The base class for mathematical optimization.
+    An optimization problem: its variables, its constraints, and its objective.
 
     For detailed usage, see the docstrings in its key methods:
 
@@ -189,9 +189,6 @@ class Opti(cas.Opti):
     ):
         """
         Initialize a new optimization environment.
-
-        For more usage information, see the docstrings of the key methods listed in the class
-        docstring above.
 
         Parameters
         ----------
@@ -224,8 +221,8 @@ class Opti(cas.Opti):
             (e.g., one between frozen variables only) evaluates False. If False (default), a
             RuntimeError is raised at `Opti.subject_to()`, since the problem is infeasible
             as-written, or at `Opti.solve()`, if it is the values of parameters or frozen
-            variables given there that violate it. If True, such constraints are silently ignored
-            - useful when freezing variables would otherwise make some constraints trivially
+            variables given there that violate it. If True, such constraints are silently ignored,
+            which is useful when freezing variables would otherwise make some constraints trivially
             violated.
         freeze_style : Literal["parameter", "float"]
             Determines how frozen variables are implemented under the hood. Options are:
@@ -463,7 +460,8 @@ class Opti(cas.Opti):
             quantities that become nonsensical if negative (e.g., mass). Log-transforming
             these variables can also help maintain convexity.
         category : str
-            [Optional] What category of variables does this belong to? # TODO expand docs
+            [Optional] What category of variables does this belong to? You can freeze all variables
+            of a category; see `variable_categories_to_freeze` in the constructor of `Opti`.
         lower_bound : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable above a given value.
@@ -1056,7 +1054,7 @@ class Opti(cas.Opti):
             (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
-            the console.
+            the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
         jit : bool
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
@@ -1190,6 +1188,8 @@ class Opti(cas.Opti):
             "ipopt.fast_step_computation": "yes",
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
+            # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
+            "show_eval_warnings": verbose,
         }
         if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             default_options["ipopt.warm_start_init_point"] = "yes"
@@ -1501,11 +1501,6 @@ class Opti(cas.Opti):
         from scipy.stats import qmc
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
-        # Starts from random points often leave the domain of the model for a moment.
-        solve_kwargs["options"] = {
-            "show_eval_warnings": False,
-            **(solve_kwargs.get("options") or {}),
-        }
 
         ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
         problem = self.advanced.baked_copy()
@@ -2228,7 +2223,7 @@ class Opti(cas.Opti):
                 f"The constraint index exceeds the number of declared constraints ({self._constraint_index_counter})!"
             )
 
-        index_of_first_element = self._constraint_declarations.iloc[
+        index_of_first_element = self._constraint_declarations.keys()[
             self._constraint_declarations.bisect_right(index) - 1
         ]
 
@@ -2458,7 +2453,7 @@ class Opti(cas.Opti):
             implicit derivatives are better for complex, potentially-unstable systems with
             many states.
 
-            # TODO implement explicit
+            (Explicit derivatives are not implemented yet.)
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing

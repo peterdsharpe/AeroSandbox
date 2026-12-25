@@ -6,7 +6,7 @@ import aerosandbox.numpy as np
 
 def test_explain_infeasibility_wing():
     """
-    The infeasible wing of docs/book, chapter "FAQ and troubleshooting".
+    The infeasible wing of docs/guides/troubleshooting.qmd.
 
     By hand: the stall speed needs a wing area of at least 10.25 m^2, so that an aspect ratio of 15 needs a span of
     12.40 m. Relaxing the span limit (by 3.3%) is a smaller change than relaxing either of the others (by 6.3%).

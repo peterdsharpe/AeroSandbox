@@ -11,6 +11,9 @@ on:
     branches:
       - '**'
 
+env:
+  MALLOC_PERTURB_: 165  # Fills new memory with garbage, so that code that reads it unset fails always, not at random
+
 jobs:
   build:
 
@@ -26,7 +29,7 @@ jobs:
           - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
         include:
           - python-version: '3.14'
-            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox }
+            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
             programs: true
 
     steps:

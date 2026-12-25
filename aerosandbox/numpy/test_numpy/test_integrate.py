@@ -53,16 +53,9 @@ def test_quad_casadi_backend():
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("function", ["quad", "solve_ivp"])
-def test_derivatives_of_integrals(function, reverse, request):
-    """The integral of k * t**2 from 0 to 1 has the derivative 1/3. An optimization needs it in reverse mode."""
-    if reverse:
-        request.applymarker(
-            pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="CVODES does not control the error of this integral.",
-            )
-        )
+def test_derivatives_of_integrals(function, reverse):
+    """The integral of k * t**2 from 0 to 1 has the derivative 1/3. An optimization needs it in reverse mode, where
+    it was 0.15."""
     t, k = cas.MX.sym("t"), cas.MX.sym("k")
     if function == "quad":
         value, _ = np.integrate.quad(k * t**2, 0, 1, variable_of_integration=t)
@@ -218,6 +211,15 @@ def test_solve_ivp_casadi_expression_with_a_state_that_is_not_in_it():
     assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx([2, 2], abs=1e-4)
 
 
+def test_solve_ivp_of_a_constant():
+    """If no state and no parameter has an influence on the ODE, CasADi reads memory that nobody has set, so this failed
+    at random. (On GitHub, `MALLOC_PERTURB_` fills such memory with garbage.)"""
+    start = cas.MX.sym("start")
+    end = np.solve_ivp(lambda t, y: [3], (0, 2), [start]).y[0, -1]
+    f = cas.Function("f", [start], [end, cas.gradient(end**2, start)])
+    assert [float(value) for value in f(1)] == pytest.approx([7, 14])
+
+
 def test_solve_ivp_free_final_time():
     """A symbolic `t_span` with a numeric `y0` used to raise an error."""
     import aerosandbox as asb
@@ -229,12 +231,92 @@ def test_solve_ivp_free_final_time():
     assert opti.solve(verbose=False)(t_final) == pytest.approx(np.log(5), abs=1e-4)
 
 
+@pytest.mark.parametrize("function", ["quad", "solve_ivp"])
+def test_optimization_of_an_integral(function):
+    """
+    The line through t**2 with the least squared error between 0 and 1 is t - 1/6. With two variables, and an
+    integrand that does not contain the state of an ODE, this crashed Python.
+    """
+    import aerosandbox as asb
+
+    opti = asb.Opti()
+    a, b = opti.variable(init_guess=1), opti.variable(init_guess=1)
+
+    def squared_error(t, y=None):
+        return (a + b * t - t**2) ** 2
+
+    if function == "quad":
+        t = cas.MX.sym("t")
+        value, _ = np.integrate.quad(squared_error(t), 0, 1, variable_of_integration=t)
+    else:
+        value = np.solve_ivp(squared_error, (0, 1), [0]).y[0, -1]
+    opti.minimize(value)
+    sol = opti.solve(verbose=False)
+    assert sol([a, b]) == pytest.approx([-1 / 6, 1], abs=1e-4)
+    if function == "quad":  # Its derivatives are exact, and the problem is quadratic.
+        assert sol.stats()["iter_count"] == 1
+
+
+def test_quad_casadi_limits():
+    """The limits can be variables: the integral of 3 t**2 from a to b is b**3 - a**3."""
+    t, a, b = cas.MX.sym("t"), cas.MX.sym("a"), cas.MX.sym("b")
+    value, _ = np.integrate.quad(3 * t**2, a, b)
+    x = cas.vertcat(a, b)
+    f = cas.Function("f", [a, b], [value, cas.gradient(value, x)])
+    value, gradient = f(3, 2)
+    assert float(value) == pytest.approx(-19)
+    assert gradient.full().flatten() == pytest.approx([-27, 12])
+
+    for infinity in (np.inf, cas.DM.inf()):
+        with pytest.raises(ValueError, match="finite"):
+            np.integrate.quad(np.exp(-t), 0, infinity)
+
+
+@pytest.mark.parametrize("function", ["decay", "bell curve", "resonance"])
+def test_quad_casadi_long_tails(function):
+    """
+    A far limit must not lose the part near the other one. With 10 equal intervals, this was 7% to 100% off, and an
+    optimization got a wrong optimum without an error.
+    """
+    t = cas.MX.sym("t")
+    func, exact = {
+        "decay": (np.exp(-t), 1),
+        "bell curve": (np.exp(-(t**2) / 2), np.sqrt(np.pi / 2)),
+        "resonance": (1 / (1 + t**2), np.pi / 2),
+    }[function]
+    for a, b in [(0, 1e4), (-1e4, 0)]:
+        value, error = np.integrate.quad(cas.substitute(func, t, np.abs(t)), a, b)
+        tail = 1e-4 if function == "resonance" else 0  # Beyond the limit
+        assert float(value) == pytest.approx(exact - tail, rel=1e-8)
+
+    ### The substitution that the error message for an infinite limit recommends
+    x = cas.MX.sym("x")
+    transformed = cas.substitute(func, t, x / (1 - x)) / (1 - x) ** 2
+    value, error = np.integrate.quad(transformed, 0, 1)
+    assert float(value) == pytest.approx(exact, rel=1e-10)
+
+
+def test_quad_casadi_estimate_of_unresolved_functions():
+    """The rule does not resolve these functions, and the estimated error must say so."""
+    t = cas.MX.sym("t")
+    for func, b in [(np.sin(1000 * t) + 1, 1), (np.sin(100 * t) ** 2, 10)]:
+        value, error = np.integrate.quad(func, 0, b)
+        exact = scipy.integrate.quad(cas.Function("f", [t], [func]), 0, b, limit=2000)
+        assert abs(float(value) - exact[0]) > 1e-3 * exact[0]
+        assert float(error) > abs(float(value) - exact[0])
+
+
 def test_quad_casadi_error_estimate():
-    """The estimate must follow the integrator's tolerances; it used to be 1e-8 always."""
+    """The estimate is close to zero for a smooth function, and not below the error for one with a kink."""
     x = cas.MX.sym("x")
     value, error = np.integrate.quad(np.exp(x), 0, 5)
-    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-5)
-    assert float(error) == pytest.approx(1e-6 * np.exp(5), rel=0.01)
+    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-12)
+    assert float(error) < 1e-10
+
+    value, error, info = np.integrate.quad(np.abs(x - 0.43), 0, 1, full_output=True)
+    exact = (0.43**2 + 0.57**2) / 2
+    assert 0 < abs(float(value) - exact) < float(error) < 1e-3
+    assert info == {"neval": 16 * 21}
 
 
 def test_cumulative_trapezoid_checks_the_length_of_x():

@@ -19,7 +19,8 @@ def haack_series(x_over_L: np.ndarray, C=1 / 3):
 
     Returns
     -------
-    The local radius of the nosecone, normalized such that the base radius is 1.
+    Vectorizable
+        The local radius of the nosecone, normalized such that the base radius is 1.
     """
     theta = np.arccos(1 - 2 * x_over_L)
     radius = ((theta - np.sin(2 * theta) / 2 + C * np.sin(theta) ** 3) / np.pi) ** 0.5

@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox.tools import inspect_tools
 import aerosandbox.numpy as np
+import re
 import warnings
 
 
@@ -24,7 +25,8 @@ def qp(
         should be 1D and of the same length.
     backend
         The backend to use. Current options:
-            * "plotly"
+
+        * "plotly"
     show
         A boolean of whether or not to show the plot.
     plotly_renderer : str | None
@@ -78,6 +80,11 @@ def qp(
                     caller_source_code
                 )
             )
+            parsed_arg_names = [  # Without keyword arguments, and a comma at the end
+                name
+                for name in parsed_arg_names
+                if name and not re.match(r"\w+\s*=(?!=)", name)
+            ]
             title = "QuickPlot: " + " vs. ".join(parsed_arg_names)
             if len(parsed_arg_names) == n_dimensions:
                 arg_names = parsed_arg_names

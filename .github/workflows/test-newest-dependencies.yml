@@ -12,6 +12,9 @@ on:
     - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
   workflow_dispatch:
 
+env:
+  MALLOC_PERTURB_: 165  # Fills new memory with garbage, so that code that reads it unset fails always, not at random
+
 jobs:
   test:
 
@@ -37,12 +40,9 @@ jobs:
       - name: Test with pytest
         run: .venv/bin/pytest --pyargs aerosandbox examples
       # NeuralFoil and AeroSandbox use each other, and neither limits the other one's version
-      - uses: actions/checkout@v5
-        if: matrix.versions == 'newest'
-        with:
-          repository: peterdsharpe/NeuralFoil
-          ref: master  # The latest release
-          path: NeuralFoil
       - name: Test the latest NeuralFoil with this AeroSandbox
         if: matrix.versions == 'newest'
-        run: .venv/bin/pytest NeuralFoil/tests/inference
+        run: |
+          version=$(.venv/bin/python -c "import neuralfoil; print(neuralfoil.__version__)")
+          git clone --depth 1 --branch "v$version" https://github.com/peterdsharpe/NeuralFoil
+          .venv/bin/pytest NeuralFoil/tests/inference

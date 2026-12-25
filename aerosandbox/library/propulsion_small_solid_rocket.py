@@ -49,7 +49,7 @@ def burn_rate_coefficient(oxamide_fraction):
     """
     Model the propellant burn rate coefficient as a function of oxamide content.
 
-    Valid from 0% to 15% oxamide. # TODO IMPLEMENT THIS
+    Valid from 0% to 15% oxamide. (This function does not check it.)
 
     Parameters
     ----------
@@ -59,7 +59,7 @@ def burn_rate_coefficient(oxamide_fraction):
     Returns
     -------
     a
-        Propellant burn rate coefficient [units: pascal**(-n) meter second**-1].
+        Propellant burn rate coefficient [units: `pascal**(-n) meter second**-1`].
     """
     oxamide_fraction = np.fmax(oxamide_fraction, 0)
 
@@ -70,7 +70,7 @@ def c_star(oxamide_fraction):
     """
     Model the characteristic velocity as a function of oxamide content.
 
-    Valid from 0% to 20% oxamide. # TODO IMPLEMENT THIS
+    Valid from 0% to 20% oxamide. (This function does not check it.)
 
     Parameters
     ----------
@@ -135,8 +135,7 @@ def expansion_ratio_from_pressure(
     r"""
     Find the nozzle expansion ratio from the chamber and exit pressures.
 
-    See :ref:`expansion-ratio-tutorial-label` for a physical description of the
-    expansion ratio.
+    The expansion ratio is the area of the nozzle's exit divided by that of its throat.
 
     Reference: Rocket Propulsion Elements, 8th Edition, Equation 3-25
 
@@ -155,7 +154,7 @@ def expansion_ratio_from_pressure(
     Returns
     -------
     scalar
-        Expansion ratio :math:`\epsilon = A_e / A_t` [units: dimensionless].
+        Expansion ratio, A_e / A_t [units: dimensionless].
     """
     chamber_pressure = np.fmax(
         chamber_pressure, dubious_min_combustion_pressure(oxamide_fraction)
@@ -177,11 +176,10 @@ def expansion_ratio_from_pressure(
 
 def thrust_coefficient(chamber_pressure, exit_pressure, gamma, p_a=None, er=None):
     """
-    Compute the nozzle thrust coefficient, :math:`C_F`.
+    Compute the nozzle thrust coefficient, C_F.
 
-    The thrust coefficient is a figure of merit for the nozzle expansion process.
-    See :ref:`thrust-coefficient-label` for a description of the physical meaning of the
-    thrust coefficient.
+    The thrust coefficient is a figure of merit for the nozzle expansion process: the thrust
+    divided by the chamber pressure and the area of the throat.
 
     Reference: Equation 1-33a in Huzel and Huang.
 
@@ -202,7 +200,7 @@ def thrust_coefficient(chamber_pressure, exit_pressure, gamma, p_a=None, er=None
     Returns
     -------
     scalar
-        The thrust coefficient, :math:`C_F` [units: dimensionless].
+        The thrust coefficient, C_F [units: dimensionless].
     """
     if (p_a is None and er is not None) or (er is None and p_a is not None):
         raise ValueError("Both p_a and er must be provided.")

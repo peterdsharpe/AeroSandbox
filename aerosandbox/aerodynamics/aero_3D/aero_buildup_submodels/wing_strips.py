@@ -268,8 +268,27 @@ class WingStrips:
         """Compute the properties of a wing as a whole, and lists with those of its sections."""
         ##### Compute general wing properties
         wing_MAC = wing.mean_aerodynamic_chord()
-        wing_taper = wing.taper_ratio()
-        wing_sweep = wing.mean_sweep_angle()
+        has_two_halves = wing._has_two_halves()
+        end_chords = [wing.xsecs[0].chord, wing.xsecs[-1].chord]
+        if (
+            wing.symmetric
+            or has_two_halves is not False
+            or np.is_casadi_type(end_chords)
+        ):
+            wing_taper = wing.taper_ratio()
+        else:
+            # No end of this wing is the root, so take the wider one: its mirror image, which starts at the other end, has
+            # the same drag. (In an optimization, this would make the drag of equal chords a sharp maximum.)
+            wing_taper = min(end_chords) / max(end_chords)
+        # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither has
+        # an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign. (For the lift
+        # slope, only the size of the sweep counts.)
+        sweeps = [
+            np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
+            for root, tip in wing._get_roots_and_tips(wing._get_points(0.25))
+        ]
+        wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
+        kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         xsec_quarter_chords = [
             wing._compute_xyz_of_WingXSec(
@@ -313,7 +332,6 @@ class WingStrips:
 
         y, z = [np.array([point[i] for point in xsec_quarter_chords]) for i in (1, 2)]
         n_halves = 2 if wing.symmetric else 1  # If this is 1, `half_span` is the span
-        has_two_halves = wing._has_two_halves()
         span = cos_squared_dihedral = relative_AR_equal = relative_AR_opposite = None
 
         if wing.symmetric or has_two_halves is not False:
@@ -386,13 +404,13 @@ class WingStrips:
         oswalds_efficiency = _inviscid_span_efficiency(
             taper_ratio=wing_taper,
             aspect_ratio=aspect_ratio,
-            sweep=wing_sweep,
+            sweep=kink_sweep,
         )
 
         ### Model for the neutral point movement due to lifting-line unsweep near centerline
         # See /studies/AeroBuildup_LL_unsweep_calibration
         a = aspect_ratio / (aspect_ratio + 2)
-        s = np.radians(wing_sweep)
+        s = np.radians(kink_sweep)
         t = np.exp(-wing_taper)
         neutral_point_deviation_due_to_unsweep = (
             -(

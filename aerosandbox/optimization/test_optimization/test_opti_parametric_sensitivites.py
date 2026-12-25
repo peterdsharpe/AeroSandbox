@@ -56,8 +56,8 @@ def assert_sensitivities_match_resolves(opti, objective, parameters):
 
 def test_sensitivity_cruise_exponents():
     """
-    Minimum-power cruise, where the optimum is a power law of the parameters, with known exponents (docs/book, chapter
-    "Solvers and solutions"): P ~ W^1.5 * CD0^0.25 * rho^-0.5.
+    Minimum-power cruise, where the optimum is a power law of the parameters, with known exponents (docs/guides/
+    solvers-and-solutions.qmd): P ~ W^1.5 * CD0^0.25 * rho^-0.5.
     """
     opti = asb.Opti()
     W = opti.parameter(8000)
@@ -155,7 +155,7 @@ def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
 
 def make_simpleac(maximize=False, **opti_kwargs):
     """
-    The SimPleAC aircraft sizing problem, as in docs/book, chapter "Aircraft sizing", plus a bound on speed.
+    The SimPleAC aircraft sizing problem, as in docs/guides/aircraft-sizing.qmd, plus a bound on speed.
     """
     opti = asb.Opti(**opti_kwargs)
 
