@@ -211,14 +211,18 @@ def test_airmass():
 
     def airmass_by_integration(solar_elevation, altitude):
         earth_radius = 6371e3
-        distance = np.linspace(0, 1.2e6, 10001)
+        distance = np.linspace(0, 1.2e6, 2001)
         ray_altitude = (
             (earth_radius + altitude) ** 2
             + distance**2
             + 2 * (earth_radius + altitude) * distance * np.sind(solar_elevation)
         ) ** 0.5 - earth_radius
         assert np.all(ray_altitude > -1e-3)
-        density = asb.Atmosphere(altitude=ray_altitude).density()
+        density = np.where(
+            ray_altitude < 80e3,  # Up to here, the atmosphere model is valid
+            asb.Atmosphere(altitude=np.minimum(ray_altitude, 80e3)).density(),
+            0,
+        )
         return np.sum(np.trapz(density) * np.diff(distance)) / (101325 / 9.80665)
 
     for solar_elevation, altitude, tolerance in [
