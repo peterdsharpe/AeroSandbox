@@ -294,6 +294,8 @@ class Opti(cas.Opti):
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
 
+        self._solver_call = None  # The arguments of the last call of `solver()`
+
     ### Primary Methods
 
     def variable(
@@ -1250,6 +1252,18 @@ class Opti(cas.Opti):
             self.save_solution()
 
         return sol
+
+    def solver(self, name: str, options: dict | None = None, *args) -> None:
+        """
+        Set the solver, as `casadi.Opti.solver()` does. (`Opti.solve()` calls this for you.)
+
+        If nothing changed since the last call, the solver is kept: a new one would differentiate the whole
+        problem again.
+        """
+        call = (name, dict(options or {}), args)
+        if call != self._solver_call:
+            super().solver(*call[:2], *args)
+            self._solver_call = call
 
     def solve_sweep(
         self,
