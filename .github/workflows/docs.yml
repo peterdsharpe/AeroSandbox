@@ -73,10 +73,10 @@ jobs:
           key: docs-${{ github.run_id }}
       - if: hashFiles('docs/redirects.py') != ''
         run: python docs/redirects.py docs/_site
-      - run: python docs/check.py
       - uses: actions/upload-pages-artifact@v4
         with:
           path: docs/_site
+      - run: python docs/check.py  # After the upload, so that you can look at a site with a fault
 
   code:
 
