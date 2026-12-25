@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import aerosandbox as asb
-from aerosandbox.geometry.airfoil import _neuralfoil_block, kulfan_airfoil
+from aerosandbox.geometry.airfoil import _neuralfoil_block
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
 
