@@ -13,7 +13,6 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
 * It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has.
 """
 
-import base64
 import hashlib
 import itertools
 import json
@@ -25,7 +24,6 @@ import sys
 from html import escape
 from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import quote
 
 import nbformat
 import yaml
@@ -92,26 +90,10 @@ def run(source, topic):
     return nbformat.read(results, 4), picture.read_bytes()
 
 
-def write_tutorial(number, topic, path):
+def write_tutorial(number, topic):
     """Write the page of a tutorial, and return its card for the gallery."""
-    source = REPOSITORY / (path or f"tutorial/{topic}.ipynb")
-    if path:  # One of the old notebooks, until its new version comes: it has its results, and a cell tagged `lead`
-        notebook = nbformat.read(source, 4)
-        lead = next(
-            cell for cell in notebook.cells if "lead" in cell.metadata.get("tags", [])
-        )
-        image = next(
-            output.data["image/png"]
-            for output in lead.outputs
-            if "image/png" in output.get("data", {})
-        )
-        picture = base64.b64decode(image)
-        if (source.parent / "assets").is_dir():
-            shutil.copytree(
-                source.parent / "assets", PAGES / "assets", dirs_exist_ok=True
-            )
-    else:
-        notebook, picture = run(source, topic)
+    source = REPOSITORY / f"tutorial/{topic}.ipynb"
+    notebook, picture = run(source, topic)
     (PAGES / f"{topic}.png").write_bytes(picture)
     shutil.copy(source, DOWNLOADS / f"{topic}.ipynb")
 
@@ -127,7 +109,7 @@ def write_tutorial(number, topic, path):
     )
     first.source = f"""::: {{.tutorial-bar}}
 [{facts}]{{.facts}}
-[Open in Colab](https://colab.research.google.com/github/{GITHUB}{quote(str(source.relative_to(REPOSITORY)))}){{.btn .btn-primary}}
+[Open in Colab](https://colab.research.google.com/github/{GITHUB}tutorial/{topic}.ipynb){{.btn .btn-primary}}
 [Download notebook](../downloads/{topic}.ipynb){{.btn .btn-outline-primary download="{topic}.ipynb"}}
 :::
 
@@ -168,10 +150,7 @@ def write_tutorials():
     header = settings["header"]
     gallery = f"---\n{yaml.safe_dump(header, allow_unicode=True)}---\n\n{header['description']}\n"
     for section in settings["sections"]:
-        cards = [
-            write_tutorial(next(number), topic, path)
-            for topic, path in section["tutorials"].items()
-        ]
+        cards = [write_tutorial(next(number), topic) for topic in section["tutorials"]]
         gallery += f'\n## {section["title"]}\n\n{section["text"]}\n\n```{{=html}}\n<div class="cards">\n{"".join(cards)}</div>\n```\n'
     (PAGES / "index.qmd").write_text(gallery)
 

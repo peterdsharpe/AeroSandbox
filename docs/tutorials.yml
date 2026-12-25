@@ -1,24 +1,23 @@
 # The gallery of tutorials, in the order of the site. Each entry is a notebook tutorial/<topic>.ipynb without stored
 # results. Its first cell says its title, question, minutes and what readers must know: see docs/build.py.
-# An old notebook has its path here, and keeps its stored results, until its new version comes.
 
 header:
   title: Tutorials
   description: Each one answers a question in 5 to 15 minutes. Read it here, open it in Colab, or download the notebook.
 
 sections:
-  - title: Optimization
-    text: Ask the optimizer good questions. You know some Python, and need no experience with optimization.
-    tutorials:
-      wing-optimization:
+  - title: Start here
+    text: You know some Python, and nothing about airplanes or optimization. After these four, you can read all others.
+    tutorials: [first-optimization, first-airplane, airfoil-polar, wing-optimization]
 
-  - title: Airplanes
-    text: Build an airplane, and find out how it flies.
-    tutorials:
-      glider-performance:
-      airfoil-shape-optimization: tutorial/06 - Aerodynamics/02 - AeroSandbox 2D Aerodynamics Tools/02 - NeuralFoil Optimization.ipynb
+  - title: Airfoils and wings
+    text: Which shape is best, and when should you not believe the answer?
+    tutorials: [airfoil-shape-optimization]
 
-  - title: Beyond airplanes
-    text: Everything that you can write as an optimization problem.
-    tutorials:
-      flow-solver: tutorial/06 - Aerodynamics/04 - Easily Writing Custom Flow Solvers/01 - Internal Flow in a Room.ipynb
+  - title: Whole airplanes
+    text: Will it fly, how well, and how big must it be?
+    tutorials: [glider-performance, stability-and-trim, aircraft-sizing]
+
+  - title: Flights
+    text: The best path through the air, and the paths that people flew.
+    tutorials: [engine-failure-after-takeoff]

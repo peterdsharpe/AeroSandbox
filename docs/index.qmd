@@ -67,7 +67,7 @@ Markdown(f"""
 <a href="tutorials/index.html"><b>Learn</b><span>Tutorials of 5 to 15 minutes, from the first optimization to whole airplanes</span></a>
 <a href="examples/index.html"><b>Solve a task</b><span>Complete scripts: size a drone, place the center of gravity, choose a propeller</span></a>
 <a href="reference/index.html"><b>Look up</b><span>Public classes and functions, with units, equations and source</span></a>
-<a href="guides/aircraft-aerodynamics.html#sec-aircraft-aero-validation"><b>Check the accuracy</b><span>Each method against the wind tunnel and other programs</span></a>
+<a href="accuracy/which-aerodynamic-method.html"><b>Check the accuracy</b><span>Each method against the wind tunnel and other programs</span></a>
 </div>
 ```
 :::
@@ -77,12 +77,12 @@ Markdown(f"""
 
 ```{=html}
 <div class="cards">
-<a href="tutorials/flow-solver.html"><img src="tutorials/flow-solver.png" alt="Streamlines of the air in a room" loading="lazy"><b>Write a flow solver in 50 lines</b></a>
-<a href="tutorials/glider-performance.html"><img src="tutorials/glider-performance.png" alt="Glide distance over speed" loading="lazy"><b>See how far a glider goes</b></a>
-<a href="guides/aircraft-aerodynamics.html"><img class="photo" src="assets/vortex-lattice.jpg" alt="Vortex-lattice solution of a glider with deflected ailerons" loading="lazy"><b>See the lift on every panel</b></a>
-<a href="guides/flight-dynamics.html"><img src="guides/flight-dynamics_files/figure-html/fig-12-quad-flip-output-1.png" alt="A quadcopter in twelve positions during a flip" loading="lazy"><b>Flip a quadcopter in under a second</b></a>
-<a href="examples/minimum-time-climb.html"><img src="examples/minimum-time-climb_files/figure-html/fig-example-minimum-time-climb-output-1.png" alt="The fastest climb on a map of excess power" loading="lazy"><b>Climb as fast as possible</b></a>
-<a href="guides/aircraft-sizing.html"><img src="guides/aircraft-sizing_files/figure-html/fig-simpleac-tornado-output-1.png" alt="Bar chart: which inputs drive the fuel burn" loading="lazy"><b>Find what drives the fuel burn</b></a>
+<a href="tutorials/first-airplane.html"><img src="tutorials/first-airplane.png" alt="A Spitfire, built from 42 slices" loading="lazy"><b>Build an airplane from slices</b></a>
+<a href="tutorials/airfoil-shape-optimization.html"><img src="tutorials/airfoil-shape-optimization.png" alt="Drag over lift of an optimized airfoil and of Mark Drela's" loading="lazy"><b>Challenge a master of airfoils</b></a>
+<a href="accuracy/which-aerodynamic-method.html"><img class="photo" src="assets/vortex-lattice.jpg" alt="Vortex-lattice solution of a glider with deflected ailerons" loading="lazy"><b>See the lift on every panel</b></a>
+<a href="tutorials/stability-and-trim.html"><img src="tutorials/stability-and-trim.png" alt="A small airplane, and where its center of gravity may be" loading="lazy"><b>Find out where the luggage may go</b></a>
+<a href="tutorials/engine-failure-after-takeoff.html"><img src="tutorials/engine-failure-after-takeoff.png" alt="Height that a turn back to the runway needs, over the distance from it" loading="lazy"><b>Turn back, or land ahead?</b></a>
+<a href="tutorials/aircraft-sizing.html"><img src="tutorials/aircraft-sizing.png" alt="Four airplanes and their fuel, for 1,000 to 4,000 km" loading="lazy"><b>Size an airplane for its trip</b></a>
 </div>
 ```
 :::
@@ -90,14 +90,14 @@ Markdown(f"""
 ::: {.band}
 ## What it can do
 
-- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables in seconds: you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each input is worth](guides/solvers-and-solutions.qmd#sec-solvers-duals).
-- **[Geometry](guides/geometry.qmd):** wings, fuselages and whole airplanes, with drawings, areas, mass and inertia, as [STEP, AVL, XFLR5 and OpenVSP files](guides/external-tools.qmd), too.
-- **[Airfoils](guides/airfoil-aerodynamics.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or a shape of your own.
-- **[Aerodynamics of airplanes](guides/aircraft-aerodynamics.qmd):** a buildup with viscous drag, a vortex lattice and lifting lines, [stability derivatives](examples/static-margin.qmd), [trim and dynamic modes](examples/trim-and-modes.qmd).
-- **[Propulsion](guides/atmosphere-propulsion-weights.qmd):** [propellers with motors and batteries](examples/motor-propeller-battery.qmd), turbofans, turboshafts and piston engines over altitude and speed.
-- **[Structures](guides/structures.qmd) and weights:** spars, laminates, buckling, [wings that bend and twist](guides/aerostructural-wing.qmd), and statistical weights from light airplanes to airliners.
-- **Flight:** the atmosphere, [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd) and [flight dynamics](guides/flight-dynamics.qmd), simulated or optimized.
-- **[Your own models](guides/surrogate-modeling.qmd):** fit data, interpolate tables, or wrap any Python function. Or leave out the airplane, and use `asb.Opti` for any problem.
+- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables in seconds: you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each requirement costs](guides/sensitivities.qmd).
+- **[Geometry](guides/airplane-geometry.qmd):** wings, fuselages and whole airplanes, with drawings, areas, mass and inertia, as [STEP, AVL, XFLR5 and OpenVSP files](guides/export-and-import.qmd), too.
+- **[Airfoils](guides/airfoil-polars.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or [a shape of your own](guides/airfoil-design-variables.qmd).
+- **[Aerodynamics of airplanes](guides/aerobuildup.qmd):** a buildup with friction, stall and wave drag, [a vortex lattice and lifting lines](guides/vortex-lattice-and-lifting-lines.qmd), [stability derivatives](guides/stability-derivatives.qmd), [trim and dynamic modes](guides/trim-and-dynamic-modes.qmd).
+- **[Propulsion](guides/propulsion.qmd):** [propellers with motors and batteries](examples/motor-propeller-battery.qmd), turbofans, turboshafts and piston engines over altitude and speed.
+- **[Structures](guides/wing-spar.qmd) and [weights](guides/weights-and-mass-properties.qmd):** spars, laminates, [buckling](guides/buckling.qmd), [wings that bend and twist](examples/aerostructural-wing.qmd), and statistical weights from light airplanes to airliners.
+- **Flight:** [the atmosphere](guides/atmosphere-and-flight-conditions.qmd), [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd) and [flight dynamics](guides/dynamics-classes.qmd), simulated or optimized.
+- **Your own models:** [fit data](guides/fit-models-to-data.qmd), [interpolate tables](guides/lookup-tables.qmd), or [wrap any Python function](guides/black-box-functions.qmd). Or leave out the airplane, and use `asb.Opti` for any problem.
 :::
 
 ::: {.band}
