@@ -177,7 +177,7 @@ def test_electric_aircraft_direct_operating_cost():
         "battery_replacement": battery_kWh * 400 / 2000,
         "energy": 0.7 * battery_kWh * 0.20,
         "crew": 2 * 120e3 / flights_per_year,
-        "airport_landing_fees": 1.20 * 1.2 * (price / 266) / 1000,
+        "airport_landing_fees": 1.20 * 1.2 * (price / 266) / 453.6,  # Per 1000 lb
         "airport_terminal_fees": 50,
         "airport_parking_fees": 35,
         "airport_passenger_facility_charge": 4.50 * 9,

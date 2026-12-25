@@ -419,14 +419,14 @@ def electric_aircraft_direct_operating_cost_analysis(
     ### Crew cost
     costs_per_flight["crew"] = num_crew * annual_expenses_per_crew / flights_per_year
 
-    ### Airport landing fees
+    ### Airport landing fees. In 2020, Atlanta took $0.95 per 1000 lb, and Dallas $2.23.
     estimated_max_gross_landing_weight = (  # Model is very approximate, because landing fees are small
         production_cost_per_airframe
         / 266  # typical cost per kg empty weight
         * 1.2  # Rough ratio of landing weight to empty weight
     )
     costs_per_flight["airport_landing_fees"] = (
-        1.20 * estimated_max_gross_landing_weight / 1000
+        1.20 * estimated_max_gross_landing_weight / (1000 * u.lbm)
     )
 
     ### Airport terminal use fees
