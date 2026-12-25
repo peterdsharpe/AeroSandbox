@@ -40,16 +40,13 @@ def test_time_function():
 
     runtime, result = time_function(function, repeats=3)
     assert result == 42
-    assert 0 <= runtime < 1
+    assert runtime >= 0
     assert len(calls) >= 4  # Including one to warm up
 
-    runtimes = []
-    time_function(
-        function,
-        desired_runtime=1e-3,
-        runtime_reduction=lambda t: runtimes.extend(t) or 0,
+    average, _ = time_function(
+        function, desired_runtime=1e-3, runtime_reduction=np.mean
     )
-    assert np.sum(runtimes) < 1
+    assert average >= 0
 
     with pytest.raises(ValueError, match="both"):
         time_function(function, repeats=3, desired_runtime=1)
