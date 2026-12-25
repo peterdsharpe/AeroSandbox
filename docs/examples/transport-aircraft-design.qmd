@@ -12,38 +12,51 @@ execute:
 import _common  # The look of the figures
 
 ahead = _common.solve_ahead("transport-aircraft-design.qmd")  # For the opening
+jet = ahead["sol"]
 E = ahead["energy"]
 jet_properties, hydrogen_properties = (
     {ahead["fuel"][k]: v for k, v in properties.items()}
     for properties in ahead["fuels"].values()
 )
+standard = jet_properties | {
+    ahead[name]: jet(ahead[name])
+    for name in [
+        "mission_range", "n_passengers", "span_limit", "cruise_altitude",
+        "empty_mass_factor", "drag_factor",
+    ]
+}
 
 
 def solve_variant(changes):
     """Solve the first model with other values of its parameters."""
-    return ahead["opti"].solve(parameter_mapping=changes, verbose=False)
+    return ahead["opti"].solve(parameter_mapping=standard | changes, verbose=False)
 
 
 def energy_saving(changes):
     """Return how much less energy hydrogen needs than jet fuel."""
-    jet_fuel = solve_variant({**jet_properties, **changes})
-    return 1 - solve_variant({**hydrogen_properties, **changes})(E) / jet_fuel(E)
+    with_hydrogen = solve_variant(hydrogen_properties | changes)
+    return 1 - with_hydrogen(E) / solve_variant(changes)(E)
 
 
-jet = ahead["sol"]
+def altitude(feet):
+    return {ahead["cruise_altitude"]: feet * 0.3048}
+
+
 ahead["opti"].set_initial_from_sol(jet)
 lh2 = solve_variant(hydrogen_properties)
 saving_any_span = energy_saving({ahead["span_limit"]: 100})
-saving_low, saving_high = (
-    energy_saving({ahead["span_limit"]: 65, ahead["cruise_altitude"]: feet * 0.3048})
+saving_low, saving_high = (energy_saving(altitude(feet)) for feet in (31000, 35000))
+uncalibrated_mass = solve_variant(
+    {ahead["empty_mass_factor"]: 1, ahead["drag_factor"]: 1.05}
+)(ahead["takeoff_mass"]) / 1e3  # t
+short_trip = solve_variant({ahead["mission_range"]: 3000 * 1852}).sensitivity(
+    ahead["empty_mass_factor"], normalized=True
+)
+mission_777 = {ahead["mission_range"]: 7370 * 1852, ahead["n_passengers"]: 396}
+area_low, area_high = (
+    solve_variant(mission_777 | altitude(feet))(ahead["wing"].area()) / 436.8 - 1
     for feet in (31000, 35000)
 )
-short_trip = solve_variant(
-    {**jet_properties, ahead["cruise_altitude"]: 33000 * 0.3048, ahead["mission_range"]: 3000 * 1852}
-).sensitivity(ahead["empty_mass_factor"], normalized=True)
-uncalibrated_mass = solve_variant({
-    ahead["mission_range"]: 7500 * 1852, ahead["empty_mass_factor"]: 1, ahead["drag_factor"]: 1.05
-})(ahead["takeoff_mass"]) / 1e3  # t
 ```
 
 An optimizer designs an airliner for about the mission of a Boeing 777-300ER: 400 passengers, 7,500 nautical miles (nmi), and Mach 0.82. With jet fuel, it takes off with `{python} f"{jet(ahead['takeoff_mass']) / 1e3:.0f}"` t. With liquid hydrogen, it takes off with `{python} f"{lh2(ahead['takeoff_mass']) / 1e3:.0f}"` t, and needs `{python} f"{1 - lh2(E) / jet(E):.0%}"` less energy. This comes from the span limit of airport gates, which is harder on the heavier jet fuel airplane. Without this limit, both need the same energy, within `{python} f"{max(0.01, abs(saving_any_span)):.0%}"`.
@@ -357,7 +370,7 @@ The three masses agree within `{python} f"{max(abs(check(q) / 1e3 / m - 1) for q
 
 Without the calibration (a factor of 1 for the empty mass, and 5% of extra drag), our airplane would take off with only `{python} f"{uncalibrated_mass:.0f}"` t for 7,500 nmi.
 
-Only the wing area and the thrust are a test of the model. The area is `{python} f"{abs(check(wing.area()) / 436.8 - 1):.0%}"` off, and the thrust `{python} f"{abs(check(thrust) / u.lbf / 115.3e3 - 1):.0%}"`. We gave the cabin the length of the real one, and the span ends at the limit of the gates, on both airplanes.
+Only the wing area and the thrust are a test of the model. The area is `{python} f"{abs(check(wing.area()) / 436.8 - 1):.0%}"` off, and the thrust `{python} f"{abs(check(thrust) / u.lbf / 115.3e3 - 1):.0%}"`. But the area depends on the altitude that we assume: at 31,000 ft, it would be `{python} f"{-area_low:.0%}"` too small, and at 35,000 ft `{python} f"{area_high:.0%}"` too large. We gave the cabin the length of the real one, and the span ends at the limit of the gates, on both airplanes.
 
 Which inputs matter most? The [sensitivities](../guides/sensitivities.qmd) of the solution for 7,500 nmi say so without another solve:
 
@@ -448,7 +461,7 @@ opti.set_value(span_limit, 65)  # back to the usual gates
 
 Now both need nearly the same energy: the heavier jet fuel airplane gains much more from a longer wing. (This is why the 777-9 has folding wing tips.) The altitude matters, too. At 31,000 ft, hydrogen saves `{python} f"{saving_low:.0%}"`, and at 35,000 ft `{python} f"{saving_high:.0%}"`, because thin air is harder on the heavier airplane.
 
-Published studies disagree, too. For 400 passengers and without a span limit, Lockheed computed for NASA that hydrogen needs 10% less energy at [5,500 nmi](https://ntrs.nasa.gov/citations/19790025036), and 20% less at [10,000 nmi](https://ntrs.nasa.gov/citations/19760012056). For large airliners, a [study of 2022](https://doi.org/10.1007/s13272-022-00601-6) found 4% less, and quotes 9% and 42% more from two others. So vary the assumptions before you trust such a comparison. And whether hydrogen is worth it also depends on how it is made, which is outside of this model.
+Published studies disagree, too. For 400 passengers and without a span limit, Lockheed computed for NASA that hydrogen needs 10% less energy at [5,500 nmi](https://ntrs.nasa.gov/citations/19790025036), and 20% less at [10,000 nmi](https://ntrs.nasa.gov/citations/19760012056). Their hydrogen airplane for 5,500 nmi has a shorter fuselage (67 m) than ours, and loses less of its lift-to-drag ratio. For large airliners, a [study of 2022](https://doi.org/10.1007/s13272-022-00601-6) found 4% less, and quotes 9% more from the European Cryoplane project. (It also quotes 42% more from McKinsey, with tanks that it considers much too heavy.) So vary the assumptions before you trust such a comparison. And whether hydrogen is worth it also depends on how it is made, which is outside of this model.
 
 ## Other ranges {#sec-transport-sweeps}
 
@@ -556,7 +569,7 @@ print(f"Range with full tanks: {full_range:,.0f} nmi, in {full['time'] / 3600:.1
 
 payload_range = trip.payload_range(
     mass_empty=sol(empty_mass),
-    payload_max=55e3,  # kg, passengers and cargo (an assumption)
+    payload_max=1.4 * sol(payload),  # kg, with cargo (an assumption)
     fuel_max=sol(fuel_mass),
     mass_takeoff_max=sol(takeoff_mass),
     reserves=reserves,
@@ -611,7 +624,7 @@ The mission includes no wind, taxi, or takeoff. The cruise thrust of real engine
 - **Trim and stability.** The tails are fixed, and nothing checks the center of gravity or the elevator. The larger study does this.
 - **Sweep, speed, and altitude are fixed.** To let the optimizer choose them, you need better models of wave drag and wing structure.
 - **The engines** have a constant fuel consumption, and only the climb with one engine sizes them. The next version needs a constraint on `turbofan_performance()` at the top of the climb.
-- **The length.** The hydrogen airplane is `{python} f"{hydrogen(fuselage_length):.0f}"` m long, and today's longest airliners about 76 m. A real one needs a wider fuselage.
+- **The length.** The hydrogen airplane is `{python} f"{hydrogen(fuselage_length):.0f}"` m long, and today's longest airliners about 76 m. A real one would need a shorter fuselage, for example with two decks.
 - **Takeoff distance and climb time** have no limits here.
 - **One calibration for both fuels.** The two factors come from a jet fuel airplane. For hydrogen, they also multiply the mass of the tanks, and no airliner exists to check them.
 - **Nothing checks that the jet fuel fits into the wing.** It takes `{python} f"{sol(fuel_volume):.0f}"` m³, and the tanks of the 777-300ER hold 181 m³.
