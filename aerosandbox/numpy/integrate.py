@@ -54,9 +54,11 @@ def quad(
     to scipy.integrate.quad.
 
     This rule is accurate to about 6 digits or better if ``func`` is smooth, and its
-    peaks and waves are wider than about 1% of the interval. If it has a jump (such as
-    from ``np.where``), the error can be 0.2% of the integral, and with a kink 0.003%.
-    To avoid this, add up the integrals from both sides of the jump.
+    peaks and waves are wider than about 1% of the interval. With a jump, such as from
+    ``np.where``, the error can be 0.3% of the height of the jump times ``b - a``. With a
+    kink, such as from ``np.maximum``, the integral is accurate to about 4 digits, but its
+    derivatives can also be wrong by about 0.5%. To avoid this, add up the integrals from
+    both sides of the jump or kink.
 
     Parameters
     ----------
