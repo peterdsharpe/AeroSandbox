@@ -44,6 +44,9 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.
 - **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`. Coordinates can also be a DataFrame, a `np.matrix`, or text: they become an array of floats.
+- **Changes numeric output:** `AeroBuildup` works again for a wing that is drawn as several wings side by side, such as a center section and two outer panels, or a wing and its tip extension. Since 4.3.0, lift and drag could be far off without a warning: a tapered wing in two pieces had a `CL` of -0.18 instead of 0.53. Now, the lift is within 9% of that of the same wing in one piece (13% with 30 degrees of sweep), and the induced drag within about 20%. But a short piece at the tip still gets too much lift: if it has an eighth of the half span, the induced drag is 35% to 60% too high. So if you can, draw such a wing as one `Wing`.
+  - The same fault changed the lift of wings that pass closer to each other than a quarter of the chord. Twin fins on a wing, canted by 50 degrees, changed its `CL` by 0.15, and now by about 0.01. A biplane with a gap of a tenth of the chord has 7% to 12% less lift.
+  - Other airplanes hardly change: the side force of the fin by up to 2%, and `Cm` by about 0.001 if the wing has a gap at the fuselage.
 
 ## 4.3.2
 
