@@ -13,6 +13,25 @@ from typing import Any, TypeVar, cast
 
 F = TypeVar("F", bound=Callable)
 
+_CASADI_TYPES = frozenset({_cas.MX, _cas.DM, _cas.SX})
+
+# Types that are not CasADi types and contain none. This is a shortcut for the most common ones.
+_PLAIN_TYPES = frozenset(
+    {
+        float,
+        int,
+        complex,
+        bool,
+        str,
+        range,
+        type(None),
+        bytes,
+        bytearray,
+        memoryview,
+        _onp.float64,
+    }
+)
+
 
 def is_casadi_type(object: Any, recursive: bool = True) -> bool:
     """Check whether an object is or contains a CasADi data type.
@@ -44,52 +63,21 @@ def is_casadi_type(object: Any, recursive: bool = True) -> bool:
     """
     t = type(object)
 
-    # NumPy arrays cannot be or contain CasADi types, unless they are object arrays
-    if t == _onp.ndarray and object.dtype != "O":
+    if t in _PLAIN_TYPES:
         return False
-
-    # Skip certain Python types known not to be or contain CasADi types.
-    for type_to_skip in (
-        float,
-        int,
-        complex,
-        bool,
-        str,
-        range,
-        type(None),
-        bytes,
-        bytearray,
-        memoryview,
-    ):
-        if t == type_to_skip:
-            return False
-
-    # If it's directly a CasADi type, we're done.
-    if t == _cas.MX or t == _cas.DM or t == _cas.SX:
+    if t in _CASADI_TYPES:
         return True
 
-    # At this point, we know it's not a CasADi type, but we don't know if it *contains* a CasADi type (relevant if recursing)
-    if recursive:
-        if (
-            issubclass(t, list)
-            or issubclass(t, tuple)
-            or issubclass(t, set)
-            or (t == _onp.ndarray and object.dtype == "O")
-        ):
-            for element in object:
-                if is_casadi_type(element, recursive=True):
-                    return True
-            return False
-
-        if issubclass(t, dict):
-            for kv in object.items():
-                if is_casadi_type(kv, recursive=True):
-                    return True
-            return False
-
+    ### At this point, we know it's not a CasADi type, but it may contain one.
+    if not recursive:
         return False
-    else:
-        return False
+    if t is _onp.ndarray:  # Only arrays of objects can contain CasADi types
+        return object.dtype.kind == "O" and any(map(is_casadi_type, object.flat))
+    if issubclass(t, (list, tuple, set)):
+        return any(map(is_casadi_type, object))
+    if issubclass(t, dict):
+        return any(map(is_casadi_type, object.items()))
+    return False
 
 
 def _accepts_numpy_arguments(numpy_function: Callable) -> Callable[[F], F]:

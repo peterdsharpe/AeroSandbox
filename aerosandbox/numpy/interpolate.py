@@ -426,6 +426,8 @@ def interpn(
         )
 
         fi = interpolator(xi.T).T
+        if isinstance(fi, _cas.DM):  # Numbers, so go on with NumPy, which is faster
+            fi = _onp.array(fi, dtype=float).reshape(-1)
 
         ### If fill_value is a scalar, replace all out-of-bounds xi with that value.
         if fill_value is not None:
@@ -433,12 +435,8 @@ def interpn(
                 fi = where(xi[:, axis] > axis_values_max[axis], fill_value, fi)
                 fi = where(xi[:, axis] < axis_values_min[axis], fill_value, fi)
 
-        ### If DM output (i.e. a numeric value), convert that back to an array
-        if isinstance(fi, _cas.DM):
-            if fi.shape == (1, 1):
-                return float(fi)
-            else:
-                return _onp.array(fi, dtype=float).reshape(-1)
+        if isinstance(fi, _onp.ndarray) and len(fi) == 1:
+            return float(fi[0])
 
         return fi
 
