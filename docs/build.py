@@ -90,10 +90,27 @@ def run(source, topic):
     return nbformat.read(results, 4), picture.read_bytes()
 
 
+def load_3d_figures_later(notebook):
+    """Leave the scripts of Plotly's figures to docs/scripts.html. Else the page waits for 7 MB of JavaScript."""
+    for cell in notebook.cells:
+        for output in list(cell.get("outputs", [])):
+            text = output.get("data", {}).get("text/html", "")
+            if "Plotly.newPlot" in text:
+                library = re.search(r'src="(https://cdn\.plot\.ly/[^"]+)"', text)[1]
+                *_, draw = re.findall(r"<script.*?</script>", text, re.S)
+                for script in re.findall(r"\s*<script.*?</script>", text, re.S)[:-1]:
+                    text = text.replace(script, "")
+                later = draw.replace("<script", f'<script data-library="{library}"').replace("text/javascript", "text/plain")
+                output.data = {"text/html": text.replace(draw, later)}
+            elif "PlotlyConfig" in text:  # Loads the library for a whole notebook
+                cell.outputs.remove(output)
+
+
 def write_tutorial(number, topic):
     """Write the page of a tutorial, and return its card for the gallery."""
     source = REPOSITORY / f"tutorial/{topic}.ipynb"
     notebook, picture = run(source, topic)
+    load_3d_figures_later(notebook)
     (PAGES / f"{topic}.png").write_bytes(picture)
     shutil.copy(source, DOWNLOADS / f"{topic}.ipynb")
 
@@ -189,6 +206,13 @@ def write_overview(section, lead):
     (folder / "index.qmd").write_text(text)
 
 
+def write_whats_new():
+    """The changelog as a page, from the newest release on."""
+    header = {"title": "What's new", "description": "What changed in each version of AeroSandbox: new features, repairs, and what to check in your code."}
+    released = (REPOSITORY / "CHANGELOG.md").read_text().split("# Released versions\n", 1)[1]
+    (DOCS / "get-started/04-whats-new.qmd").write_text(f"---\n{yaml.safe_dump(header, allow_unicode=True)}---\n{released}")
+
+
 def write_llms_txt(sections):
     """Write docs/llms.txt, an index of all pages for AI agents. (That of Great Docs lists only the API reference.)"""
     text = f"""# AeroSandbox
@@ -218,6 +242,7 @@ if __name__ == "__main__":
     for section in sections:
         if "overview" in section:
             write_overview(section, section["overview"])
+    write_whats_new()
     write_llms_txt(sections)
     great_docs = Path(sys.executable).with_name("great-docs")
     command = [great_docs, "build", *sys.argv[1:]]

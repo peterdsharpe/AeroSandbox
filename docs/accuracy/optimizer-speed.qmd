@@ -89,7 +89,7 @@ LABELS = {  # where each label stands: at which size, how far from the point, an
     "L-BFGS-B": (50, 8, -7, "left"),
     "BFGS": (100, -6, 6, "right"),
     "SLSQP": (200, 6, 9, "left"),
-    "Nelder-Mead": (20, 3, 9, "center"),
+    "Nelder-Mead": (2, 9, -4, "left"),
     "Differential evolution": (10, -10, 2, "right"),
 }
 sizes = sorted(runs.variables.unique())

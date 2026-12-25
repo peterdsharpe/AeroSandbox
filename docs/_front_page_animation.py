@@ -4,7 +4,6 @@
 numbers for the text.
 """
 
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +17,7 @@ page, history = {}, []
 plain_solve = asb.Opti.solve
 
 
-def recording_solve(opti):
+def recording_solve(opti, **_):
     def record(_):
         value = opti.debug.value
         history.append(
@@ -33,9 +32,7 @@ def recording_solve(opti):
 
 
 asb.Opti.solve = recording_solve
-with warnings.catch_warnings():  # The wing has no airfoil, and needs none
-    warnings.simplefilter("ignore")
-    exec(CODE, page)
+exec(CODE.partition("\nprint(")[0], page)  # All but the last lines, which show the result
 asb.Opti.solve = plain_solve
 
 y, half_span, area = np.array(page["y"]), 1.0, 0.5

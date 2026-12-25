@@ -25,6 +25,7 @@ body.quarto-dark {
   --line: #2a363d;
   --card: #1a2329;
   --gd-bg-primary: #12191d;
+  --gd-bg-tertiary: #1a2329;
   --gd-sidebar-bg: #12191d;
   --gd-code-bg: #1a2329;
 }
@@ -52,10 +53,21 @@ section:target::before { display: none !important; }
 
 .navbar-title { border: 0 !important; }
 
-/* Between phones and laptops, the bar has room for the bird, but not for the name */
+/* Between phones and laptops, the bar has room for the bird, but not for the name and GitHub's numbers */
 @media (min-width: 992px) and (max-width: 1279.98px) {
-  .navbar-title { display: none; }
+  .navbar-title, .repo-stats { display: none !important; }
 }
+
+/* The keys work without a button, too: "?" shows them */
+#gd-keyboard-btn-container { display: none; }
+
+/* Labels for old links, []{#sec-...}, take no space */
+main p:has(> span[id^="sec-"]:empty) { margin: 0; }
+
+.nav-page a { color: var(--muted) !important; }
+
+/* Room for the button that leads back to the top */
+.nav-footer-right { padding-right: 3.5rem; }
 
 /* The description of a page is for search engines */
 #title-block-header .description { display: none; }
@@ -106,6 +118,28 @@ details pre code { white-space: pre-wrap !important; }
 .wrap .cell-output pre code { white-space: pre-wrap !important; }
 
 .cut { mask-image: linear-gradient(to left, transparent, black 2.5rem); }  /* See scripts.html */
+
+/* 3D figures sleep until a click, so that the page scrolls below them. See scripts.html. */
+.figure-3d {
+  position: relative;
+
+  &:not(.awake) {
+    cursor: pointer;
+
+    > * { pointer-events: none; }
+
+    &::after {
+      content: "Click to turn it";
+      position: absolute;
+      right: 0.7rem;
+      bottom: 0.4rem;
+      color: var(--muted);
+      font-size: 0.8rem;
+
+      @media (pointer: coarse) { content: "Tap to turn it"; }
+    }
+  }
+}
 
 /* Scripts of the examples: the inputs at their top show, and the rest scrolls */
 .script div.sourceCode pre {

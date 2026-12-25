@@ -42,11 +42,27 @@ The last line runs the file `main.py`, where you write your code. [Visual Studio
 
 **"externally-managed-environment", or no permission.** Your system protects its own Python. Don't use `sudo`. Make a virtual environment for your project, and install AeroSandbox there:
 
+::: {.panel-tabset group="system"}
+## macOS and Linux
 ```bash
-python -m venv .venv
-source .venv/bin/activate    # on Windows: .venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install "aerosandbox[full]"
 ```
+
+## Windows
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install "aerosandbox[full]"
+```
+
+If PowerShell says that "running scripts is disabled on this system", type `Set-ExecutionPolicy -Scope Process RemoteSigned`, and activate again. This holds only until you close the window.
+:::
+
+In each new terminal, activate the environment again.
+
+**"pip is not recognized", on Windows.** Type `py -m pip install "aerosandbox[full]"`. If Windows doesn't know `py` either, you don't have Python yet.
 
 **"no matches found: aerosandbox[full]".** Your shell needs the quotes around the name.
 

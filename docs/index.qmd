@@ -19,7 +19,7 @@ body-classes: front-page
     <p class="actions">
       <a class="btn btn-primary" href="get-started/installation.html">Get started</a>
       <a class="btn btn-light" href="tutorials/index.html">Tutorials</a>
-      <button class="btn btn-dark" title="Copy" onclick="navigator.clipboard.writeText('pip install aerosandbox'); this.lastElementChild.className = 'bi bi-check2'"><code>pip install aerosandbox</code> <i class="bi bi-copy"></i></button>
+      <button class="btn btn-dark" title="Copy" onclick="navigator.clipboard.writeText('pip install &quot;aerosandbox[full]&quot;'); this.lastElementChild.className = 'bi bi-check2'"><code>pip install "aerosandbox[full]"</code> <i class="bi bi-copy"></i></button>
     </p>
   </div>
   <p class="credit">First flight of <a href="https://www.electra.aero/news/sacos-first-flight">SACOS</a>, a solar airplane first sketched in AeroSandbox</p>
@@ -130,9 +130,9 @@ Every page here also exists as Markdown: replace `.html` by `.md`.
 :::::
 
 ::::: {}
-## Cite AeroSandbox
+## License and citation
 
-It is free, under the [MIT license](https://github.com/peterdsharpe/AeroSandbox/blob/main/LICENSE.txt). In a paper, please cite [Peter Sharpe's thesis](https://dspace.mit.edu/handle/1721.1/157809), which also explains the theory:
+AeroSandbox is free, also for commercial use, under the [MIT license](https://github.com/peterdsharpe/AeroSandbox/blob/main/LICENSE.txt). In a paper, please cite [Peter Sharpe's thesis](https://dspace.mit.edu/handle/1721.1/157809), which also explains the theory:
 
 ``` {.bibtex}
 @phdthesis{aerosandbox,
