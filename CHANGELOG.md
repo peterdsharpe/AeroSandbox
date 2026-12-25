@@ -50,6 +50,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - The estimated error of `quad` comes from a comparison of two rules, and `full_output=True` gives only the number of evaluations, no longer CasADi's outputs. `quad` no longer takes an array of upper limits, which worked by accident.
   - `solve_ivp` gives the same solutions as before; only the derivatives change. If no state had an influence on the right-hand side, they were random numbers with CasADi 3.7.
 - **Changes numeric output:** `library.costs.electric_aircraft_direct_operating_cost_analysis()` takes $1.20 of landing fees per 1000 lb, as US airports do, not per 1000 kg. For a 9-seat airplane, this adds about 1.5% to the total cost.
+- About 200 docstrings are clearer or corrected, for `help()` and for the API reference on the documentation site.
 - `opti.solve(verbose=False)` prints nothing. It still printed warnings if a step of the solver went too far, for example to the logarithm of a negative number, although the solver recovers from that.
 - `asb.black_box()` functions raise an error for unknown keyword arguments. They ignored them, so a typing error in a name silently left the default value.
 - `np.linalg.norm()` of a matrix of variables raises an error for the orders that it does not have, such as 3 and -1. It gave another number, without an error, and so did order `-inf` of a vector, which is right now.
