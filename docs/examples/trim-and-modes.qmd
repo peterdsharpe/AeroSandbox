@@ -66,7 +66,7 @@ for y, name, color, dy in [
     _common.label_line(ax, 45, np.interp(45, speed, y), name, color, dx=0.5, dy=dy)
 ax.axhline(0, color=_common.TEXT_SECONDARY, linewidth=0.8)
 ax.set_xlabel("Speed [m/s]")
-ax.set_ylabel("Angle [degrees]")
+ax.set_ylabel("Angle [°]")
 ax.set_title("Slower flight takes more angle of attack, and more up elevator")
 plt.show()
 ```

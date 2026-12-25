@@ -159,7 +159,7 @@ if avl_found:
         ax.plot(angles, moments, "o-", color=color, markersize=4)
         ax.text(8.2, moments[-1], name, color=color, weight="bold", va="center")
 ax.set_xlim(-4, 11)
-ax.set_xlabel("Angle of attack [degrees]")
+ax.set_xlabel("Angle of attack [°]")
 ax.set_ylabel("Pitching moment coefficient [-]")
 ax.set_title("AVL's fuselage takes away much of the stability")
 plt.show()

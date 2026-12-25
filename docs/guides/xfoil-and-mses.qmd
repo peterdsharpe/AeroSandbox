@@ -119,7 +119,7 @@ if xfoil_found:
     right.plot(polar["CD"], polar["CL"], ".", color="C0")
     right.text(0.0125, 0.95, "XFoil (dots)", color="C0", weight="bold")
     right.text(0.0125, 0.80, "NeuralFoil (line)", color="C1", weight="bold")
-    left.set_xlabel("Angle of attack [degrees]")
+    left.set_xlabel("Angle of attack [°]")
     left.set_ylabel("Lift coefficient [-]")
     right.set_xlabel("Drag coefficient [-]")
     right.set_xlim(0, 0.03)

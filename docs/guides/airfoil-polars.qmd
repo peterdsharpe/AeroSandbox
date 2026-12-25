@@ -90,7 +90,7 @@ for i, color in enumerate(colors):
 
 left.set_xlim(-10, 23)
 left.set_xticks([-10, -5, 0, 5, 10, 15])
-left.set_xlabel("Angle of attack [degrees]")
+left.set_xlabel("Angle of attack [°]")
 left.set_ylabel("Lift coefficient [-]")
 left.set_title("More speed or size, more lift...")
 right.set_xscale("log")
