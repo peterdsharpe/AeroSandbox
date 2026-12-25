@@ -1,0 +1,53 @@
+<script>
+/* Quarto's search finds only the whole query, word for word. This one finds sections with all words, in any order.
+   What explains comes first, and the API reference after it, unless the query looks like a name in the code. */
+document.addEventListener("DOMContentLoaded", () => {
+  const SMALL_WORDS = new Set(
+    ("a an and are as at be by can do does for from get how i in is it my of on or should that the there this to use " +
+      "what when where which why with").split(" "));
+  const lower = (text) => (text || "").toLowerCase();
+
+  function wordsOf(query) {
+    const all = (lower(query).match(/[\p{L}\p{N}_.°]+/gu) || [])
+      .map((word) => word.replace(/^\.+|\.+$/g, ""))
+      .map((word) => word.length > 4 ? word.replace(/([^s])s$/, "$1") : word)  // airfoils: airfoil
+      .filter((word) => word);
+    const words = all.filter((word) => !SMALL_WORDS.has(word));
+    return words.length ? words : all;
+  }
+
+  window.fuseSearch = async (query, fuse, options) => {
+    const words = wordsOf(query);
+    if (!words.length) return [];
+    const found = fuse.search(
+      { $and: words.map((word) => ({ $or: ["title", "section", "text"].map((key) => ({ [key]: word })) })) },
+      { ...options, limit: 500 });
+
+    const phrase = lower(query).trim();
+    const isName = /[._(]|[a-z][A-Z]/.test(query);
+    const points = ({ href, title, section, text }) => {
+      let sum = 0;
+      for (const word of words)
+        sum += lower(title).includes(word) ? 8 : lower(section).includes(word) ? 5 : lower(text).includes(word) ? 1 : 0;
+      if (words.length > 1 && lower(text).includes(phrase)) sum += 4;
+      if (href.startsWith("reference/")) sum += isName && lower(title + section).includes(words[0]) ? 10 : -7;
+      if (/index\.html/.test(href) || lower(section) === "related pages") sum -= 10;
+      return sum;
+    };
+    const results = found.map(({ item }) => ({ item, sum: points(item) })).sort((a, b) => b.sum - a.sum);
+    return results.slice(0, options.limit).map(({ item }) => {
+      const [page, place] = item.href.split("#");
+      const href = `${page}?q=${encodeURIComponent(query)}${place ? "#" + place : ""}`;
+      return { ...item, href, text: excerpt(phrase, words, item.text) };
+    });
+  };
+
+  /* A piece of the text around the phrase, or else around the first word, with all words marked */
+  function excerpt(phrase, words, text) {
+    const places = [phrase, ...words].map((word) => lower(text).indexOf(word)).filter((place) => place >= 0);
+    const start = text.lastIndexOf(" ", Math.max((places[0] || 0) - 50, 0)) + 1;
+    const pattern = words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    return text.slice(start, start + 220).replace(new RegExp(pattern, "gi"), "<mark class='search-match'>$&</mark>");
+  }
+});
+</script>
