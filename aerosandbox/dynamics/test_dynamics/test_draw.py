@@ -131,9 +131,8 @@ def test_short_trajectories(n_points):
     assert len(plotter.meshes) == (40 if n_points == 1 else 46)
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError)
 def test_wingtip_ribbon_in_a_level_turn():
-    """Fails now: in a level turn without bank, the z-component of the span is one number, but the others are arrays."""
+    """In a level turn without bank, the z-component of the span is one number, and the others are arrays."""
     dyn = asb.DynamicsPointMass3DSpeedGammaTrack(
         asb.MassProperties(mass=1), x_e=np.arange(6), speed=10, track=np.arange(6) / 5
     )

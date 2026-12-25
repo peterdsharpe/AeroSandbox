@@ -16,7 +16,7 @@ def default_CL_function(alpha, Re, mach=0, deflection=0):
     Compute the lift coefficient.
     """
     Cl_inc = np.pi * np.sind(2 * alpha)
-    return Cl_inc / (1 - mach**2) ** 0.5  # Prandtl-Glauert
+    return Cl_inc / np.fabs(1 - mach**2) ** 0.5  # Prandtl-Glauert
 
 
 def default_CD_function(alpha, Re, mach=0, deflection=0):

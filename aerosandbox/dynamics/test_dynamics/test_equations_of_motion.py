@@ -196,18 +196,22 @@ def test_helix(dynamics_class):
     assert flight.z_e == pytest.approx(-6 * time, abs=1e-5)
 
 
+def get_inertia_in_body_axes(mass_props):
+    """`MassProperties` are in geometry axes, where x points aft and z points up."""
+    rotation = np.diag([-1, 1, -1])
+    return rotation @ mass_props.inertia_tensor @ rotation
+
+
 def test_momentum_of_a_tumbling_body():
     """
     Newton's and Euler's laws, in the inertial axes: the momentum changes with the force, and the angular momentum with
     the moment. Here, for a body that tumbles, with all products of inertia and with spinning rotors. Without a force and
     a moment, the kinetic energy stays constant too. (The rotors keep their speed relative to the body.)
-
-    This takes the products of inertia in body axes, as the code does now. Whether they should be in geometry axes, where
-    Ixy and Iyz have the opposite sign, is an open question.
     """
     mass_props = asb.MassProperties(
         mass=2, Ixx=1.0, Iyy=2.0, Izz=2.5, Ixy=0.2, Iyz=-0.3, Ixz=0.4
     )
+    inertia = get_inertia_in_body_axes(mass_props)
     rotors = np.array([0.5, -0.7, 0.3])
     time = np.linspace(0, 2, 9)
 
@@ -228,7 +232,7 @@ def test_momentum_of_a_tumbling_body():
             dyn.convert_axes(dyn.u_b, dyn.v_b, dyn.w_b, "body", "earth")
         )
         rates = np.array([dyn.p, dyn.q, dyn.r])
-        angular_momentum = mass_props.inertia_tensor @ rates + rotors[:, None]
+        angular_momentum = inertia @ rates + rotors[:, None]
         return (
             dyn,
             velocity,
@@ -424,7 +428,7 @@ def test_energy(backend):
         ]
 
     rates = np.array(values[1:])
-    rotational = rates @ mass_props.inertia_tensor @ rates / 2
+    rotational = rates @ get_inertia_in_body_axes(mass_props) @ rates / 2
     assert energies == pytest.approx([9, 9, rotational, 9 + rotational])
     assert point.rotational_kinetic_energy == 0
     assert point.potential_energy == pytest.approx(2 * g * 10)
