@@ -94,7 +94,7 @@ The most useful settings are arguments of `opti.solve()`:
 | `max_iter` | `1000` | The largest number of iterations. |
 | `max_runtime` | `1e20` | Time limit in seconds. Before AeroSandbox 4.4, only processor time counts, so a model that waits for another program needs `options={"ipopt.max_wall_time": 60}`. |
 | `behavior_on_failure` | `"raise"` | What a failed solve does: raise an error, or, with `"return_last"`, give a warning and return the last iteration. |
-| `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
+| `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. They stay for the next solves, too. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
 | `callback` | `None` | A function that is called at each iteration (see below). |
 | `options` | `None` | Any other option of IPOPT or CasADi. |
 

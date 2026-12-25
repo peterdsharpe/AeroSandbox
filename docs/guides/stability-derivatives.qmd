@@ -12,6 +12,8 @@ import _common  # The look of the figures
 
 []{#sec-aircraft-aero-stability}
 
+*This guide explains the functions, and how far to trust them. For a complete script to copy, see [Static margin of a light airplane](../examples/static-margin.qmd). If the center of gravity is new to you, start with the tutorial [Where may the luggage go?](../tutorials/stability-and-trim.html)*
+
 Does your airplane return to its angle of attack after a gust, or does the nose keep going up? The **static margin** tells you: it is the distance by which you could still move the center of gravity aft before the airplane becomes unstable, as a fraction of the wing's mean chord. A usual choice is 5 to 15%. One call gives you this margin, and the slopes that describe stability in roll and yaw.
 
 ## The static margin and the center of gravity
@@ -64,13 +66,32 @@ print(f"Static margin: {static_margin:.0%}")
 
 The **neutral point** `x_np` is the place where a change of the angle of attack adds lift, but no pitching moment. If the center of gravity is ahead of it, the extra lift of a gust pushes the nose down again. The computed neutral point includes the downwash (the air behind the wing flows downward, so the tail feels only a part of a change of the angle of attack) and the effect of the fuselage. Both make an airplane less stable.
 
-The neutral point does not depend on where the center of gravity is. So you can choose the margin first, and compute where the center of gravity belongs:
+## Where does the center of gravity belong?
+
+The neutral point does not depend on where the center of gravity is. So you can choose the margin first, and then compute the center of gravity. But the neutral point moves with the angle of attack and the speed, and its most forward position is the one that counts. So look at all angles and speeds that you fly, up to a few degrees below the stall:
 
 ```{python}
-x_cg_for_10_percent = aero["x_np"] - 0.10 * glider.c_ref
-print(f"Center of gravity: {100 * x_cg_for_10_percent:.1f} cm behind "
-      "the leading edge")
+angles = np.linspace(0, 6, 7)  # degrees
+flights = asb.OperatingPoint(
+    velocity=np.repeat([10, 15], 7),  # m/s, each speed with each angle
+    alpha=np.tile(angles, 2),
+)
+x_np = asb.AeroBuildup(
+    glider, flights, model_size="medium"
+).run_with_stability_derivatives()["x_np"]
+x_cg_for_10_percent = np.min(x_np) - 0.10 * glider.c_ref
+
+print(f"Neutral point: {100 * np.min(x_np):.1f} to {100 * np.max(x_np):.1f} cm")
+print(f"Center of gravity for a margin of 10%: {100 * x_cg_for_10_percent:.1f} cm")
 ```
+
+```{python}
+#| include: false
+from_one_angle = aero["x_np"] - 0.10 * glider.c_ref
+left = (np.min(x_np) - from_one_angle) / glider.c_ref
+```
+
+With the neutral point at 4° alone, you would get `{python} f"{100 * from_one_angle:.1f}"` cm. Then only `{python} f"{left:.0%}"` would be left at 10 m/s and small angles.
 
 ## Read the derivatives
 
@@ -81,7 +102,7 @@ A **stability derivative** says how much a coefficient changes per radian of an 
 #| code-summary: "Show the code of this table"
 #| output: asis
 #| label: tbl-stability-derivatives
-#| tbl-cap: "Derivatives of the glider at 10 m/s and an angle of attack of 4°."
+#| tbl-cap: "Derivatives of the glider at 10 m/s and an angle of attack of 4°, per radian [1/rad]."
 rows = [
     ("CLa", "Lift due to angle of attack", "–"),
     ("Cma", "Nose up: the moment pushes it down again", "negative"),
@@ -96,6 +117,8 @@ print("|:------|:------|:----------------------------------|:---------|")
 for name, meaning, stable_sign in rows:
     print(f"| `{name}` | {aero[name]:+.3f} | {meaning} | {stable_sign} |")
 ```
+
+**`Cma`, `Cmq`, `Cnb`, and `Cnr` depend on the reference point `xyz_ref` of the airplane.** Set it to the center of gravity, as here. By default, it is the origin, and then `Cma` can be negative although the airplane is unstable.
 
 There is one for each of the six coefficients (`CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`) and each of the five causes: `a` and `b` for the angle of attack and the sideslip angle, and `p`, `q`, and `r` for the rates of roll, pitch, and yaw. These rates are made dimensionless: `p * b_ref / (2 * velocity)`, `q * c_ref / (2 * velocity)`, and `r * b_ref / (2 * velocity)`. All derivatives are slopes at your operating point, from differences over a thousandth of a degree. For sideslip, there is a neutral point, too: `x_np_lateral`.
 

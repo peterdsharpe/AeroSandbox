@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-airfoil-trust}
 
-[NeuralFoil](../guides/airfoil-polars.qmd) has learned from XFoil, so at best it is as good as XFoil. For airfoils with one element, below the stall and below transonic speeds, the largest networks differ from XFoil by about 1% in drag. Near the stall, both often predict too high a maximum lift coefficient (CLmax), and the confidence that NeuralFoil reports often does not warn you.
+This page is a validation of [NeuralFoil](../guides/airfoil-polars.qmd) against XFoil and wind tunnels. NeuralFoil has learned from XFoil, so at best it is as good as XFoil. For airfoils with one element, below the stall and below transonic speeds, the largest networks differ from XFoil by about 1% in drag. Near the stall, both often predict too high a maximum lift coefficient (CLmax), and the confidence that NeuralFoil reports often does not warn you.
 
 ## Agreement with XFoil
 

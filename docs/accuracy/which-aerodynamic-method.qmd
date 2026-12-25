@@ -1,6 +1,6 @@
 ---
 title: "Which aerodynamic method should I use?"
-description: "AeroBuildup, vortex lattice (VLM), lifting line, or AVL: what each method includes, how fast it is, and which one answers your question about an airplane."
+description: "AeroBuildup, vortex lattice (VLM), lifting line, or AVL: which one answers your question, how fast it is, and how accurate: a table of all validation cases, with their errors."
 execute:
   warning: false
 ---
@@ -22,6 +22,30 @@ Start with `asb.AeroBuildup`. It covers the whole airplane at any attitude, and 
 | Is this result right? | A method with other assumptions, or [AVL](../guides/avl.qmd) |
 
 If two methods differ by more than about 10% while the flow follows the wing (that is, before stall), find out why before you trust either. [Stability derivatives and static margin](../guides/stability-derivatives.qmd) shows such a case.
+
+## How accurate are the results? {#validation}
+
+This table collects the validation of AeroSandbox: comparisons with measurements, or with a more accurate program.
+
+| Quantity | Compared with | Error |
+|:------------|:------------|:------------|
+| Airfoil: lift and drag before the stall | XFoil | 0.005 in the lift coefficient, 1.6% in drag (`"medium"` [network](neuralfoil.qmd)) |
+| Airfoil: maximum lift coefficient | wind tunnel, 55 NACA airfoils | 20% (RMS), mostly too high; 4.5% with [`"datcom"`](../guides/high-lift-and-post-stall.qmd) |
+| Wing: slope of the lift | [wind tunnel, one swept wing](wind-tunnel-comparison.qmd) | within 2% |
+| Wing: drag before the stall | the same wing | 10 to 18% too low (`AeroBuildup`) |
+| Wing at Mach 0.84 | [three RANS codes, ONERA M6](../guides/transonic-airfoils.qmd#a-whole-wing) | 28% too little lift at the same angle, 20 to 30% too little drag at the same lift (`AeroBuildup`) |
+| Maximum lift with flaps | [four light airplanes at full scale](../guides/high-lift-and-post-stall.qmd) | 13% (RMS) |
+| Static margin, without fuselages | [AVL, 36 airplanes](../guides/stability-derivatives.qmd#good-to-know) | 2% of the chord (median), 9% (largest) |
+| Yaw stability `Cnb`, with a fuselage | [measurements of four airplanes](../guides/stability-derivatives.qmd#good-to-know) | 38 to 73% too low |
+| **Drag of a whole airplane** | **nothing** | **not known, see below** |
+| Empty mass | [four airliners, and a light airplane](../guides/weights-and-mass-properties.qmd) | 22% too low to 13% too high |
+| Propeller: thrust and power | [wind tunnel, up to 77 propellers](../guides/propellers-and-motors.qmd) | 4 to 20% (median), better if you know the blade |
+| Turbofan in cruise | [data of real engines](../guides/jet-and-piston-engines.qmd) | 14% in thrust, 9% in fuel consumption (scatter) |
+| Distances on the runway | [Cessna 172S](../guides/high-lift-and-post-stall.qmd#takeoff-and-landing-distance) | takeoff within 6%, landing 13 to 48% too long |
+
+: Errors of AeroSandbox, by quantity. RMS (root mean square) is the typical size of an error. {#tbl-validation tbl-colwidths="[30,34,36]"}
+
+**No drag of a whole airplane has been checked against a wind tunnel or a flight test.** Expect the real one to be higher: `AeroBuildup` computes a clean shape, without gaps, antennas, cooling air, and interference between the parts. Two design studies show how much this can be. The shape of a Cessna 152 without landing gear and struts [glides twice as far](../examples/engine-out-glide.qmd) as the real airplane. And for the fuel of a Boeing 777-300ER, the [airliner study](../examples/transport-aircraft-design.qmd#sec-transport-results) had to multiply the drag by 1.30, which also hides other errors, and the empty mass by 1.21. So calibrate your model with an airplane that you know.
 
 ## Change the method with one word
 

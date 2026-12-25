@@ -57,7 +57,7 @@ In cruise at 35,000 ft, the engine of a Boeing 737-800 has only `{python} f"{thr
 | piston engine | `piston_engine_performance()` | rated power |
 | turboprop, turboshaft | `turboshaft_performance()` | rated power |
 
-They take arrays and optimization variables, so you can size the engine together with the airplane. They are for early design, from simple physics and fits to real engines. The documentation of each function names its sources.
+They take arrays and optimization variables, so you can size the engine together with the airplane. If you have an engine deck, the maker's table of thrust and fuel flow, [interpolate it](lookup-tables.qmd#table-from-a-file) instead. They are for early design, from simple physics and fits to real engines. The documentation of each function names its sources.
 
 ## Turbofans
 

@@ -153,7 +153,7 @@ from_avl.draw_three_view();
 Check a few things after you read a file:
 
 - **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.
-- **Units.** AVL files can use any unit of length. If a mass file with the same name is next to the `.avl` file, AeroSandbox takes the unit from it and converts to meters. Without it, the lengths stay as they are, so check the span: `airplane.wings[0].span()`.
+- **Units.** AVL files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does.
 - **Center of gravity and masses.** `asb.MassProperties.from_AVL("glider.mass")` and `asb.MassProperties.from_XFLR5("glider.xml")` read them.
 - **Control surfaces.** They have the names from AVL, and no deflection. Set it with `airplane.with_control_deflections()`.
 - **Airfoils.** An XFLR5 file contains only their names. AeroSandbox looks for `.dat` files in the same folder, and then in its own database. You can also give them with `airfoils=`, a dictionary of names and airfoils.
