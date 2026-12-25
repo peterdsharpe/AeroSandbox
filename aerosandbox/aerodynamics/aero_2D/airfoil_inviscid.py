@@ -1,3 +1,5 @@
+import warnings
+
 from aerosandbox.common import ImplicitAnalysis
 from aerosandbox.geometry import Airfoil
 from aerosandbox.performance import OperatingPoint
@@ -42,8 +44,20 @@ class AirfoilInviscid(ImplicitAnalysis):
             The operating point (e.g., velocity and angle of attack) to analyze at.
         ground_effect : bool
             Whether to model ground effect by adding a mirror image of the singularity
-            elements, mirrored about the y=0 line.
+            elements, mirrored about the y=0 line. The air must flow along the ground, so use
+            `alpha=0`, and turn the airfoils with `Airfoil.rotate()` instead.
         """
+        if (
+            ground_effect
+            and not np.is_casadi_type(op_point.alpha)
+            and np.any(op_point.alpha != 0)
+        ):
+            warnings.warn(
+                "With an angle of attack, the air flows through the ground. Use `alpha=0`, and turn the airfoils "
+                "with `Airfoil.rotate()` instead.",
+                stacklevel=2,
+            )
+
         if isinstance(airfoil, Airfoil):
             airfoil = [airfoil]
 
@@ -142,77 +156,39 @@ class AirfoilInviscid(ImplicitAnalysis):
         tuple[np.ndarray, np.ndarray]
             The x- and y-components (u, v) of the velocity at each field point.
         """
-        ### Analyze the freestream
-        u_freestream = self.op_point.velocity * np.cosd(self.op_point.alpha)
-        v_freestream = self.op_point.velocity * np.sind(self.op_point.alpha)
+        return self._calculate_velocity(x_field, y_field)
 
-        u_field = u_freestream
-        v_field = v_freestream
+    def _calculate_velocity(self, x_field, y_field, without: Airfoil | None = None):
+        """Like `calculate_velocity()`, but if desired, without the influence of one of the airfoils on itself."""
+        u_field = self.op_point.velocity * np.cosd(self.op_point.alpha)
+        v_field = self.op_point.velocity * np.sind(self.op_point.alpha)
 
         for airfoil in self.airfoils:
-            ### Add in the influence of the vortices and sources on the airfoil surface
-            u_field_induced, v_field_induced = (
-                calculate_induced_velocity_line_singularities(
-                    x_field=x_field,
-                    y_field=y_field,
-                    x_panels=airfoil.x(),
-                    y_panels=airfoil.y(),
-                    gamma=airfoil.gamma,
-                    sigma=airfoil.sigma,
-                )
-            )
-
-            u_field = u_field + u_field_induced
-            v_field = v_field + v_field_induced
-
-            ### Add in the influence of a source and a vortex across the open trailing-edge panel.
+            ### The vortices and sources on the surface, and across an open trailing edge
+            x, y = airfoil.x(), airfoil.y()
+            elements = [(x, y, airfoil.gamma, airfoil.sigma)]
             if not self._has_sharp_trailing_edge(airfoil):
                 gamma_TE, sigma_TE = self._get_trailing_edge_strengths(airfoil)
-                u_field_induced_TE, v_field_induced_TE = (
-                    calculate_induced_velocity_line_singularities(
-                        x_field=x_field,
-                        y_field=y_field,
-                        x_panels=[airfoil.x()[0], airfoil.x()[-1]],
-                        y_panels=[airfoil.y()[0], airfoil.y()[-1]],
-                        gamma=[gamma_TE, gamma_TE],
-                        sigma=[sigma_TE, sigma_TE],
-                    )
+                ends = np.array([0, -1])
+                elements.append(
+                    (x[ends], y[ends], gamma_TE * np.ones(2), sigma_TE * np.ones(2))
                 )
 
-                u_field = u_field + u_field_induced_TE
-                v_field = v_field + v_field_induced_TE
-
-            if self.ground_effect:
-                ### Add in the influence of the vortices and sources on the airfoil surface
-                u_field_induced, v_field_induced = (
-                    calculate_induced_velocity_line_singularities(
+            ### Add the influence of these, and of their mirror images in the ground
+            for sign in [1, -1] if self.ground_effect else [1]:
+                if sign == 1 and airfoil is without:
+                    continue
+                for x_panels, y_panels, gamma, sigma in elements:
+                    u, v = calculate_induced_velocity_line_singularities(
                         x_field=x_field,
                         y_field=y_field,
-                        x_panels=airfoil.x(),
-                        y_panels=-airfoil.y(),
-                        gamma=-airfoil.gamma,
-                        sigma=airfoil.sigma,
+                        x_panels=x_panels,
+                        y_panels=sign * y_panels,
+                        gamma=sign * gamma,
+                        sigma=sigma,
                     )
-                )
-
-                u_field = u_field + u_field_induced
-                v_field = v_field + v_field_induced
-
-                ### Add in the influence of a source and a vortex across the open trailing-edge panel.
-                if not self._has_sharp_trailing_edge(airfoil):
-                    u_field_induced_TE, v_field_induced_TE = (
-                        calculate_induced_velocity_line_singularities(
-                            x_field=x_field,
-                            y_field=y_field,
-                            x_panels=[airfoil.x()[0], airfoil.x()[-1]],
-                            y_panels=-1 * np.array([airfoil.y()[0], airfoil.y()[-1]]),
-                            gamma=[-gamma_TE, -gamma_TE],
-                            sigma=[sigma_TE, sigma_TE],
-                        )
-                    )
-
-                    u_field = u_field + u_field_induced_TE
-                    v_field = v_field + v_field_induced_TE
+                    u_field = u_field + u
+                    v_field = v_field + v
 
         return u_field, v_field
 
@@ -261,27 +237,28 @@ class AirfoilInviscid(ImplicitAnalysis):
             self.opti.subject_to(airfoil.gamma[0] + airfoil.gamma[-1] == 0)
 
     def _calculate_forces(self):
+        """
+        Compute the lift by the Kutta-Joukowski theorem, for each panel in the flow that its airfoil does not cause
+        itself: the freestream, and the influence of the other airfoils and of the ground.
+        """
+        alpha, chords = self.op_point.alpha, []
         for airfoil in self.airfoils:
-            panel_dx = np.diff(airfoil.x())
-            panel_dy = np.diff(airfoil.y())
-            panel_length = (panel_dx**2 + panel_dy**2) ** 0.5
-
-            ### Sum up the vorticity on this airfoil by integrating
-            airfoil.vorticity = np.sum(
-                (airfoil.gamma[1:] + airfoil.gamma[:-1]) / 2 * panel_length
+            x, y = airfoil.x(), airfoil.y()
+            length = (np.diff(x) ** 2 + np.diff(y) ** 2) ** 0.5
+            circulation = (airfoil.gamma[1:] + airfoil.gamma[:-1]) / 2 * length
+            u, v = self._calculate_velocity(
+                x_field=(x[1:] + x[:-1]) / 2,
+                y_field=(y[1:] + y[:-1]) / 2,
+                without=airfoil,
             )
-
-            airfoil.Cl = (
-                2
-                * airfoil.vorticity
-                / (self.op_point.velocity * self._get_chord(airfoil))
-            )
+            airfoil.vorticity = np.sum(circulation)
+            lift = np.sum(circulation * (u * np.cosd(alpha) + v * np.sind(alpha)))
+            chords.append(self._get_chord(airfoil))
+            airfoil.Cl = 2 * lift / (self.op_point.velocity**2 * chords[-1])
 
         self.total_vorticity = sum([airfoil.vorticity for airfoil in self.airfoils])
         self.Cl = (
-            2
-            * self.total_vorticity
-            / (self.op_point.velocity * self._get_chord(self.airfoils[0]))
+            sum(a.Cl * chord for a, chord in zip(self.airfoils, chords)) / chords[0]
         )
 
     def draw_streamlines(self, res=200, show=True):

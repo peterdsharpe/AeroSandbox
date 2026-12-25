@@ -99,6 +99,18 @@ def test_airfoil_is_not_modified():
     assert airfoil == original
 
 
+def get_lift_from_pressures(analysis):
+    """The lift of all airfoils, by the chord of the first one. The surface speed is `gamma`, linear along each panel."""
+    alpha, lift = analysis.op_point.alpha, 0
+    for airfoil in analysis.airfoils:
+        speed = airfoil.gamma / analysis.op_point.velocity
+        a, b = speed[:-1], speed[1:]
+        Cp = 1 - (a**2 + a * b + b**2) / 3
+        dx, dy = np.diff(airfoil.x()), np.diff(airfoil.y())
+        lift += np.sum(Cp * (dx * np.cosd(alpha) + dy * np.sind(alpha)))
+    return lift / analysis._get_chord(analysis.airfoils[0])
+
+
 def test_ground_effect():
     """
     In ground effect, the flow is that around the airfoil and its mirror image, with a freestream along the
@@ -118,6 +130,9 @@ def test_ground_effect():
     assert pair.airfoils[1].Cl == pytest.approx(-a.Cl)
     assert pair.Cl == pytest.approx(0, abs=1e-6)
     assert a.Cl > 1.1 * free.Cl
+    assert a.Cl == pytest.approx(get_lift_from_pressures(a), rel=0.01)
+    with pytest.warns(UserWarning, match="through the ground"):
+        asb.AirfoilInviscid(airfoil, asb.OperatingPoint(alpha=5), ground_effect=True)
 
     x = np.linspace(-1, 2, 7)
     u, v = a.calculate_velocity(x, np.zeros(7))
@@ -152,6 +167,9 @@ def test_several_airfoils():
     near = analyze(1.02, -0.03)
     assert near.airfoils[0].Cl > 1.3 * alone
     assert near.airfoils[1].Cl < flap_alone
+    assert near.Cl == pytest.approx(get_lift_from_pressures(near), rel=0.01)
+    near.airfoils = near.airfoils[1:]
+    assert near.airfoils[0].Cl == pytest.approx(get_lift_from_pressures(near), rel=0.02)
 
 
 def test_in_optimization():
