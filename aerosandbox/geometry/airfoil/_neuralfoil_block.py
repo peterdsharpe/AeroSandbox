@@ -15,7 +15,7 @@ from typing import NamedTuple
 import casadi as cas
 import numpy as np
 
-from aerosandbox.numpy import adopt
+import aerosandbox.numpy as anp
 from aerosandbox.numpy._unsolved import Operation
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
@@ -473,7 +473,7 @@ def _get_formulas(inputs: list, model_size: str) -> cas.MX:
     """Return the outputs [point, output] as a graph of NeuralFoil's own formulas."""
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil([adopt(x) for x in inputs], model_size)
+    aero = _evaluate_neuralfoil([anp.adopt(x) for x in inputs], model_size)
     return cas.horzcat(*[cas.vec(aero[key]) for key in OUTPUTS])
 
 
@@ -492,7 +492,14 @@ def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
     return Y
 
 
-_neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph)
+def _to_formula(inputs: list, model_size: str) -> np.ndarray:
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
+
+    aero = _evaluate_neuralfoil(inputs, model_size)
+    return anp.stack([anp.reshape(aero[key], -1) for key in OUTPUTS], axis=1)
+
+
+_neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula)
 
 
 def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict:

@@ -33,8 +33,8 @@ def _flat(x, shape=None):
     """Return an array as a column, in the order of CasADi. What is one already, or a single number, stays."""
     if isinstance(x, (cas.MX, cas.DM)) or np.ndim(x) == 0 and not is_unsolved(x):
         return x
-    if shape is not None:
-        x = np.broadcast_to(x, shape)
+    if shape is not None:  # A list with one number also stands for that number
+        x = np.broadcast_to(x if np.size(x) > 1 else np.reshape(x, ()), shape)
     return to_casadi(x, flat=True) if is_unsolved(x) else np.ravel(x, order="F")
 
 
@@ -300,6 +300,14 @@ class Opti(cas.Opti):
         # Parent class initialization
         super().__init__()
 
+        # The same problem as in CasADi, but with arrays, for other engines
+        self._record = {
+            "variables": [],
+            "n_bounds": 0,  # Constraints from the bounds of variables
+            "constraints": [],
+            "objective": None,
+        }
+
         # Initialize class variables
         self.variable_categories_to_freeze = variable_categories_to_freeze
         self.cache_filename = cache_filename
@@ -536,6 +544,14 @@ class Opti(cas.Opti):
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`.)
         """
+        if np.library_of([init_guess, scale, lower_bound, upper_bound]) in (
+            "torch",
+            "jax",
+        ):
+            raise TypeError(
+                "`Opti` takes numbers, not arrays of PyTorch or JAX. To get numbers from these, without derivatives, use "
+                "`aerosandbox.numpy.get_value(x)`."
+            )
         if is_unsolved(init_guess):  # It may depend on parameters
             try:
                 init_guess = self.value(as_array(init_guess))
@@ -550,6 +566,7 @@ class Opti(cas.Opti):
         if n_vars is not None and (shape == () or n_vars != np.prod(shape)):
             shape = (n_vars,)
 
+        first_constraint = self._constraint_index_counter
         var = self._add_variable(
             init_guess=_flat(init_guess),
             n_vars=int(np.prod(shape)),
@@ -565,7 +582,11 @@ class Opti(cas.Opti):
             return float(var) if shape == () else np.reshape(var, shape, order="F")
         if init_guess is None:
             init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
-        return from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
+        variable = from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
+        self._record["variables"].append((variable, lower_bound, upper_bound))
+        n_bounds = self._constraint_index_counter - first_constraint
+        self._record["n_bounds"] += n_bounds
+        return variable
 
     def _add_variable(
         self,
@@ -831,7 +852,10 @@ class Opti(cas.Opti):
 
         if type(constraint) is Unsolved:
             dual = self.subject_to(_flat(constraint), _stacklevel=_stacklevel + 1)
-            return None if dual is None else _to_dual(dual, constraint)
+            if dual is None:
+                return None
+            self._record["constraints"].append(constraint)
+            return _to_dual(dual, constraint)
 
         # If it's a proper constraint (MX-type and non-parametric),
         # pass it into the parent class Opti formulation and be done with it.
@@ -974,6 +998,7 @@ class Opti(cas.Opti):
         """
         # f = cas.cse(f)
         super().minimize(_to_objective(f))
+        self._record["objective"] = f
         self._maximize = False
 
     def maximize(
@@ -998,6 +1023,7 @@ class Opti(cas.Opti):
         """
         # f = cas.cse(f)
         super().minimize(-1 * _to_objective(f))
+        self._record["objective"] = -1 * f
         self._maximize = True
 
     def parameter(
@@ -1168,9 +1194,10 @@ class Opti(cas.Opti):
         expand: bool = False,  # TODO document
         options: dict | None = None,  # TODO document
         behavior_on_failure: Literal["raise", "return_last"] = "raise",
+        engine: Literal["casadi", "torch"] = "casadi",
     ) -> "OptiSol":
         """
-        Solve the optimization problem using CasADi with IPOPT backend.
+        Solve the optimization problem with IPOPT.
 
         Parameters
         ----------
@@ -1231,6 +1258,14 @@ class Opti(cas.Opti):
               warning.
 
               NOTE: The returned solution may not be feasible! (It also may not be optimal.)
+        engine : Literal["casadi", "torch"]
+            [Optional] What computes the derivatives. Options are:
+
+            * "casadi": The default, and the fastest for a single problem.
+
+            * "torch": PyTorch, for problems with up to some hundred variables. This is a
+              proof of concept: the solution has no dual variables, so there are no
+              sensitivities, and `callback` and `jit` have no effect.
 
         Returns
         -------
@@ -1358,13 +1393,15 @@ class Opti(cas.Opti):
             default_options["print_time"] = False  # No time printing
             default_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
-        self.solver(
-            "ipopt",
-            {
-                **default_options,
-                **options,
-            },
-        )
+        options = {**default_options, **options}
+        if engine == "torch":
+            from aerosandbox.optimization import _torch_engine
+
+            sol = OptiSol(self, _torch_engine.solve(self, options))
+            if behavior_on_failure == "raise" and not sol.stats()["success"]:
+                raise RuntimeError(f"Solver failed: {sol.stats()['return_status']}")
+            return sol
+        self.solver("ipopt", options)
 
         # Set the callback
         if callback is not None:
