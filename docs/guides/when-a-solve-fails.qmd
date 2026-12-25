@@ -195,6 +195,6 @@ for name, build in problems.items():
 
 ## Related pages
 
-- [Read the solver's log](solver-output-and-settings.qmd): see how a solve goes wrong, iteration by iteration.
+- [Read the IPOPT log and change the solver's settings](solver-output-and-settings.qmd): see how a solve goes wrong, iteration by iteration.
 - [Kinks](kinks-and-smoothing.qmd), [invalid numbers](invalid-numbers.qmd), and [scaling](scaling.qmd): how to write models that rarely fail.
 - [Frequently asked questions](faq.qmd#sec-faq-help): where to ask for help, and what to send.

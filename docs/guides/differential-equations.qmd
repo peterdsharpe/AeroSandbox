@@ -176,4 +176,4 @@ The known value is −0.0904. One more unknown and one more equation leave the p
 
 - [Optimal control](optimal-control.qmd): add an objective, and find the best input over time.
 - [Solve systems of nonlinear equations](solve-equations.qmd): the same idea without derivatives.
-- [Constrain a derivative](constrain-a-derivative.qmd): if you need the slope of a formula, such as $\partial C_L / \partial \alpha$, and there is no differential equation.
+- [Derivatives of your own functions](constrain-a-derivative.qmd): if you need the slope of a formula, such as $\partial C_L / \partial \alpha$, and there is no differential equation.

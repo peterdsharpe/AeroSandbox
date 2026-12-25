@@ -236,5 +236,5 @@ The initial guess must be positive. A problem that is convex (it has only one op
 ## Related pages
 
 - [When a solve fails](when-a-solve-fails.qmd): the other error messages of the solver.
-- [Kinks](kinks-and-smoothing.qmd): the other reason why a solver stops close to the solution.
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): the other reason why a solver stops close to the solution.
 - [Scaling](scaling.qmd): how the size of numbers affects the solver.

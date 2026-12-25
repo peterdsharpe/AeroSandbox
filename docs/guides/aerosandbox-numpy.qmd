@@ -119,6 +119,6 @@ Take care that the two branches of `np.where()` meet. In `power()`, the addition
 
 ## Related pages
 
-- [Kinks](kinks-and-smoothing.qmd): smooth replacements for `max()`, `abs()`, and `if`.
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): smooth replacements for all three.
 - [Lookup tables](lookup-tables.qmd): use measured data in an optimization.
-- [Use a derivative in a constraint](constrain-a-derivative.qmd): what else the recorded formula can do.
+- [Derivatives of your own functions](constrain-a-derivative.qmd): what else the recorded formula can do.

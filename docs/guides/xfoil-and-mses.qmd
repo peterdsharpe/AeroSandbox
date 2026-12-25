@@ -215,6 +215,6 @@ Without MSES, [transonic airfoils](transonic-airfoils.qmd) shows what NeuralFoil
 
 ## Related pages
 
-- [Airfoil polars with NeuralFoil](airfoil-polars.qmd): the fast way, which you can also use inside an optimization.
+- [Airfoil lift, drag, and moment with NeuralFoil](airfoil-polars.qmd): the fast way, which you can also use inside an optimization.
 - [Run AVL](avl.qmd): the same kind of check for a whole airplane.
 - [Use your own code or program](black-box-functions.qmd): how to connect other programs, and how to optimize with them.

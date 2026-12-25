@@ -165,4 +165,4 @@ Settings that only AVL understands, such as its numbers of vortices, are kept fo
 
 - [Define an airplane](airplane-geometry.qmd): the wings, airfoils, and fuselages that you export here.
 - [Run AVL](avl.qmd): AeroSandbox can also start AVL and read its results.
-- [Weights and mass properties](weights-and-mass-properties.qmd): how to get the mass and the moments of inertia.
+- [Estimate weight, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): the mass properties of the airplane that you export.

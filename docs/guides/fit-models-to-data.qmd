@@ -294,5 +294,5 @@ If you need this wind model, you don't have to fit it: `wind_speed_conus_summer_
 ## Related pages
 
 - [Lookup tables](lookup-tables.qmd): the same wind data without a formula, and the calmest altitude at every latitude.
-- [Use your own code in an optimization](black-box-functions.qmd): how to get the data from an external program.
-- [Kinks and smoothing](kinks-and-smoothing.qmd): what a formula must avoid, so that an optimizer can use it.
+- [Use your own code or program in an optimization](black-box-functions.qmd): how to get the data from an external program.
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): what a formula must avoid, so that an optimizer can use it.

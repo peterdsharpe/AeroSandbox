@@ -52,6 +52,11 @@ section:target::before { display: none !important; }
 
 .navbar-title { border: 0 !important; }
 
+/* Between phones and laptops, the bar has room for the bird, but not for the name */
+@media (min-width: 992px) and (max-width: 1199.98px) {
+  .navbar-title { display: none; }
+}
+
 /* The description of a page is for search engines */
 #title-block-header .description { display: none; }
 
@@ -80,8 +85,12 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
 
 figcaption, details > summary { color: var(--muted) !important; }
 
-/* Code: lines of 90 characters fit into the boxes. Longer ones are only in folded code. */
+/* Code: lines of 88 characters fit into the boxes, on a laptop, too. Longer ones are only in folded code. */
 div.sourceCode pre code { font-size: 0.96em !important; }
+
+@media (min-width: 1200px) and (max-width: 1439.98px) {
+  :is(div.sourceCode, .cell-output) pre code { font-size: 0.91em !important; }
+}
 
 details pre code { white-space: pre-wrap !important; }
 

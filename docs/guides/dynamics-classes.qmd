@@ -305,6 +305,6 @@ You can fill an object with measured data in the same way. Put the position, the
 ## Related pages
 
 - [Optimal control](optimal-control.qmd): how the equations become constraints, and how to check a trajectory.
-- [Quadcopter flip](../examples/quadcopter-flip.qmd): a rigid body in 2D.
-- [Engine-out glide](../examples/engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
+- [Minimum-time flip of a quadcopter](../examples/quadcopter-flip.qmd): a rigid body in 2D.
+- [How far does a Cessna 152 glide without its engine?](../examples/engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
 - [Trim and dynamic modes](trim-and-dynamic-modes.qmd): steady flight, and the response to an elevator step, with a rigid body in 2D.

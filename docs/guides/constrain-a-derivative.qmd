@@ -198,5 +198,5 @@ It applies the chain rule to every operation of your code. The result is the exa
 ## Related pages
 
 - [Stability derivatives and static margin](stability-derivatives.qmd): what they mean, and how to design with them.
-- [Kinks](kinks-and-smoothing.qmd): how to make a function smooth.
-- [Use your own code in an optimization](black-box-functions.qmd): derivatives for code that CasADi cannot differentiate.
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): how to make a function smooth.
+- [Use your own code or program in an optimization](black-box-functions.qmd): derivatives for code that CasADi cannot differentiate.

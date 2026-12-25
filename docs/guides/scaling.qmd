@@ -158,5 +158,5 @@ The solver calls the initial guess the optimum, as in the first example. For a s
 ## Related pages
 
 - [When a solve fails](when-a-solve-fails.qmd): other reasons for a slow or failed solve.
-- [Read the solver's log](solver-output-and-settings.qmd): how to see whether a solve makes progress.
+- [Read the IPOPT log and change the solver's settings](solver-output-and-settings.qmd): how to see whether a solve makes progress.
 - [Speed up a slow optimization](speed-up-a-solve.qmd): what helps if the scaling is right.

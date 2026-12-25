@@ -266,4 +266,4 @@ For the pitch rate, plot `np.degrees(flight.q)`.
 - [Trim and dynamic modes of a light airplane](../examples/trim-and-modes.qmd): a complete script.
 - [Static margin](../examples/static-margin.qmd): where to put the wing or the center of gravity.
 - [Stability derivatives](stability-derivatives.qmd): what the numbers behind the modes mean.
-- [Weights and mass properties](weights-and-mass-properties.qmd): how to get the center of gravity and the inertia.
+- [Estimate weight, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): the mass properties that these functions need.
