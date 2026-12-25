@@ -124,20 +124,9 @@ def test_set_TE_thickness(thickness, rotation):
         assert changed.area() == pytest.approx(airfoil.area() + change / 2, rel=1e-3)
 
 
-loses_a_point = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Leaves out one end of a blunt trailing edge. A flat plate loses half of its area.",
-)
-
-
 @pytest.mark.parametrize(
     "TE_thickness, scale_x, scale_y",
-    [
-        *[(0, -1, 1), (0, 1, -1), (0, -1, -1), (0.02, 1, -1)],
-        pytest.param(0.02, -1, 1, marks=loses_a_point),
-        pytest.param(0.02, -1, -1, marks=loses_a_point),
-    ],
+    [(0, -1, 1), (0, 1, -1), (0, -1, -1), (0.02, 1, -1), (0.02, -1, 1), (0.02, -1, -1)],
 )
 def test_scale_by_a_negative_number(TE_thickness, scale_x, scale_y):
     """A mirrored airfoil has all points of the original, and still starts at its trailing edge on the upper side."""
@@ -197,11 +186,12 @@ def test_coordinates_in_the_opposite_order(tmp_path):
     ],
     ids=["matrix", "text", "objects", "DataFrame", "2xN"],
 )
-def test_coordinates_of_any_type_become_floats(e216, convert):
-    for points in (e216.coordinates, e216.coordinates[::-1]):
+def test_coordinates_of_any_type_become_floats(convert):
+    expected = Airfoil("naca4412").coordinates
+    for points in (expected, expected[::-1]):
         coordinates = Airfoil("Odd", coordinates=convert(points)).coordinates
         assert type(coordinates) is np.ndarray and coordinates.dtype == float
-        np.testing.assert_array_equal(coordinates, e216.coordinates)
+        np.testing.assert_array_equal(coordinates, expected)
 
 
 def test_coordinates_of_small_integers_do_not_overflow():

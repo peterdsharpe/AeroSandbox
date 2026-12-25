@@ -83,11 +83,6 @@ def test_sweep_with_an_unconverged_point(run_mses, capsys):
     assert list(result["xtr_bot"]) == [0.9] * 3
 
 
-@pytest.mark.xfail(
-    raises=AssertionError,
-    strict=True,
-    reason="`MSES` writes them in the opposite order, so that `xtr_upper` trips the lower surface.",
-)
 def test_trips(run_mses):
     """
     The trip on the upper surface comes first: Drela, "A User's Guide to MSES 3.05", 2007, Section 1.2, "XTRS1

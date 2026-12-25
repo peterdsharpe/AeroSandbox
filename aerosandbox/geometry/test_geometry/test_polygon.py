@@ -78,11 +78,6 @@ def test_contains_points():
         p.contains_points(np.zeros(2), np.zeros(3))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="The error for shapes that do not broadcast is there, but broadcasting is not.",
-)
 def test_contains_points_along_a_line():
     p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
     assert list(p.contains_points(x=np.array([-0.5, 0.5]), y=0.5)) == [False, True]

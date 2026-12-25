@@ -374,10 +374,6 @@ def test_flow_around_a_fuselage(AnalysisClass):
     assert get_velocities([0, 0.5, 0.5, 0]) == pytest.approx(0, abs=1e-5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="`calculate_fuselage_influences()` joins the end of each fuselage to the start of the next one.",
-)
 def test_flow_around_two_fuselages():
     """The velocities that they induce add up."""
     fuselages = [make_fuselage([0, 1, 4], y, [0, 0.5, 0.4]) for y in (-1, 1)]

@@ -258,9 +258,6 @@ def test_cadquery_step_file(tmp_path, split_leading_edge) -> None:
         assert volumes == pytest.approx([half, half, fuselage.volume()], rel=5e-3)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AttributeError, reason="CadQuery takes a string only"
-)
 def test_cadquery_export_to_a_path(tmp_path) -> None:
     """The type hint of `filename` is `Path | str`, as for all other exports."""
     pytest.importorskip("cadquery")

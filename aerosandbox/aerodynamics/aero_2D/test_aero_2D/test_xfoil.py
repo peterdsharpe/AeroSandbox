@@ -382,23 +382,7 @@ BOUNDARY_LAYERS = {
 
 @needs_posix
 @pytest.mark.parametrize("method", ["alpha", "cl"])
-@pytest.mark.parametrize(
-    "version",
-    [
-        "6.97",
-        *[
-            pytest.param(
-                version,
-                marks=pytest.mark.xfail(
-                    raises=AssertionError,
-                    strict=True,
-                    reason="XFoil 6.99 writes more columns, which shift all others, so all of `bl_data` is wrong.",
-                ),
-            )
-            for version in ["6.99 for Unix", "6.99 for Windows"]
-        ],
-    ],
-)
+@pytest.mark.parametrize("version", ["6.97", "6.99 for Unix", "6.99 for Windows"])
 def test_boundary_layer_data(tmp_path, method, version):
     """
     Each point gets the data of its own dump file. At a stagnation point, the pressure coefficient of
@@ -511,8 +495,6 @@ def test_xfoil_options(functional_xfoil):
 def test_xfoil_boundary_layer_data(functional_xfoil):
     """The lift is the integral of the surface pressure."""
     result = asb.XFoil(airfoil=make_airfoil(), Re=1e6, include_bl_data=True).alpha(4)
-    if isinstance(result["bl_data"][0].index, pd.MultiIndex):
-        pytest.xfail("XFoil 6.99 shifts the columns. See `test_boundary_layer_data()`.")
     surface = result["bl_data"][0].iloc[:279]  # The rest is the wake
     x, y, Cp = [np.append(surface[k], surface[k].iloc[0]) for k in ("x", "y", "Cp")]
     Cp = (Cp[1:] + Cp[:-1]) / 2

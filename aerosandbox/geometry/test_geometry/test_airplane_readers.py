@@ -305,11 +305,6 @@ def test_AVL_file_that_is_read_differently(tmp_path):
     assert "\n8   1.0   12   -2.0\n" in text or "\n8   1   12   -2\n" in text
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="The mirrored body shares its cross-sections with the original, so both are on the left side.",
-)
 def test_AVL_mirrored_body(tmp_path):
     """YDUPLICATE makes a second body on the other side, and leaves the first one where it is."""
     write_boom_dat(tmp_path)
