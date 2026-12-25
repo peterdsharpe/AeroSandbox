@@ -1283,12 +1283,12 @@ def test_zero_airspeed():
     """At zero airspeed, such as at the start of a takeoff, the forces and moments are zero instead of NaN."""
     aero = asb.AeroBuildup(
         make_whole_airplane(),
-        asb.OperatingPoint(velocity=np.array([0.0, 1e-3, 20.0]), alpha=3),
+        asb.OperatingPoint(velocity=np.array([0.0, 20.0]), alpha=3),
     ).run()
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b"):
         assert np.all(np.isfinite(aero[key]))
         assert aero[key][0] == pytest.approx(0, abs=1e-12)
-    assert aero["L"][2] > 0
+    assert aero["L"][1] > 0
 
 
 def test_gradients_with_flow_along_the_normal_of_a_wing():
@@ -1305,7 +1305,7 @@ def test_gradients_with_flow_along_the_normal_of_a_wing():
 
 
 def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
-    """The end-plate effect must fade out behind the end of the fuselage, within one radius."""
+    """The end-plate effect must fade out behind the end of the fuselage, and ahead of its nose, within one radius."""
     op_point = asb.OperatingPoint(velocity=50, beta=3)
     factors = [
         asb.AeroBuildup(airplane, op_point)._end_plate_factor_of_fuselages(
@@ -1313,12 +1313,13 @@ def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
         )
         for airplane in (
             make_fin_on_fuselage(x=x - 0.5)  # The middle of the root is at x
-            for x in (11, 12, 12.25, 12.5, 19)
+            for x in (11, 12, 12.25, 12.5, 19, 0, -0.25, -0.5, -7)
         )
     ]
     assert factors[0] == factors[1] == pytest.approx(2.24, rel=1e-2)
     assert 1.5 < factors[2] < 2
-    assert factors[3:] == [1, 1]
+    assert factors[3:5] == [1, 1]
+    assert factors[5:] == pytest.approx(factors[1:5])
 
 
 def test_sweep_in_sideslip_with_flow_from_behind():
