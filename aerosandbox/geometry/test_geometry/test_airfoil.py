@@ -106,6 +106,46 @@ def test_coordinates_in_the_opposite_order(e216, tmp_path):
     np.testing.assert_allclose(coordinates.full(), points * np.array([1, -1]))
 
 
+@pytest.mark.parametrize(
+    "convert",
+    [
+        np.asmatrix,
+        lambda points: points.astype(str),
+        lambda points: points.astype(object),
+        lambda points: pytest.importorskip("pandas").DataFrame(points),
+        lambda points: np.transpose(points).tolist(),
+    ],
+    ids=["matrix", "text", "objects", "DataFrame", "2xN"],
+)
+def test_coordinates_of_any_type_become_floats(e216, convert):
+    for points in (e216.coordinates, e216.coordinates[::-1]):
+        coordinates = Airfoil("Odd", coordinates=convert(points)).coordinates
+        assert type(coordinates) is np.ndarray and coordinates.dtype == float
+        np.testing.assert_array_equal(coordinates, e216.coordinates)
+
+
+def test_coordinates_of_small_integers_do_not_overflow():
+    """The area of this triangle, 5000, is too large for its type, so the points were turned around."""
+    points = [[100, 0], [0, 100], [0, 0]]
+    airfoil = Airfoil("Triangle", coordinates=np.array(points, dtype=np.int8))
+    np.testing.assert_array_equal(airfoil.coordinates, points)
+    assert airfoil.area() == 5000
+
+
+def test_a_subclass_can_have_its_own_area():
+    """The constructor must not call it, since it may need what the subclass sets later."""
+
+    class Scaled(Airfoil):
+        def __init__(self, scale, **kwargs):
+            super().__init__(**kwargs)
+            self.scale_of_area = scale
+
+        def area(self):
+            return self.scale_of_area * super().area()
+
+    assert Scaled(2, name="naca0012").area() == 2 * Airfoil("naca0012").area()
+
+
 def test_coordinates_invalid_shape_input():
     """
     Arrays that can't be interpreted as [x, y] coordinates should raise an explicit ValueError.
