@@ -50,27 +50,23 @@ def test_totals_and_axes():
     assert aero["D"] == pytest.approx(np.array(aero["F_g"]) @ wind_g)
     assert 0 < aero["D_wave"] < aero["D_profile"]
     assert aero["D_wave"] == pytest.approx(sum(comp.D_wave for comp in components))
-    M_g = np.array(components[0].M_g)
-    for i in range(3):  # Without the induced drag, there is only the fuselage's moment
-        assert sum(load[0][i] for load in components[0].sectional_loads) == (
-            pytest.approx(components[0].F_g[i])
-        )
+    wing = components[0]
+    for i in range(3):
+        strips = [force[i] for force, _ in wing.sectional_loads]
+        assert sum(strips) == pytest.approx(wing.F_g[i])
 
     ### Body axes point forward, right and down, and geometry axes back, right and up
-    flip = np.array([-1, 1, -1])
-    comp = components[0]
     for forces, moments in [
         ((aero["F_g"], aero["F_b"], aero["F_w"]), (aero["M_g"], aero["M_b"], aero["M_w"])),
-        ((comp.F_g, comp.F_b, comp.F_w), (comp.M_g, comp.M_b, comp.M_w)),
+        ((wing.F_g, wing.F_b, wing.F_w), (wing.M_g, wing.M_b, wing.M_w)),
     ]:  # fmt: skip
         for in_g, in_b, in_w in (forces, moments):
             in_g, in_b, in_w = np.array(in_g), np.array(in_b), np.array(in_w)
-            assert in_b == pytest.approx(in_g * flip)
+            assert in_b == pytest.approx(in_g * [-1, 1, -1])
             assert in_w[0] == pytest.approx(-in_g @ wind_g)
             assert in_w[2] == pytest.approx(ca * in_b[2] - sa * in_b[0])
             assert np.linalg.norm(in_w) == pytest.approx(np.linalg.norm(in_g))
-    assert [comp.l_b, comp.m_b, comp.n_b] == list(comp.M_b)
-    assert M_g @ flip == pytest.approx(sum(comp.M_b))
+    assert [wing.l_b, wing.m_b, wing.n_b] == list(wing.M_b)
 
     ### Coefficients
     qS = op_point.dynamic_pressure() * airplane.s_ref
@@ -232,21 +228,19 @@ def test_neutral_points():
     About the neutral point, the lift that a change of the angle of attack makes has no moment. The same holds for the
     side force in sideslip.
     """
+    airplane = make_airplane_with_control_surfaces()
 
     def run(x):
         return asb.AeroBuildup(
-            make_airplane_with_control_surfaces(),
-            asb.OperatingPoint(velocity=20),
-            xyz_ref=[x, 0, 0],
+            airplane, asb.OperatingPoint(velocity=20), xyz_ref=[x, 0, 0]
         ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     aero = run(0)
     # The drag turns with the flow, too, so the slopes of the forces in body axes are larger by CD
-    c, b = [aero["wing_aero_components"][0].__dict__[key] for key in ("c_ref", "b_ref")]
-    assert run(aero["x_np"])["Cma"] * c == pytest.approx(
+    assert run(aero["x_np"])["Cma"] * airplane.c_ref == pytest.approx(
         aero["CD"] * aero["x_np"], rel=0.02
     )
-    assert run(aero["x_np_lateral"])["Cnb"] * b == pytest.approx(
+    assert run(aero["x_np_lateral"])["Cnb"] * airplane.b_ref == pytest.approx(
         -aero["CD"] * aero["x_np_lateral"], rel=0.02
     )
     assert run(aero["x_np"] + 0.1)["Cma"] > 0
@@ -1420,7 +1414,8 @@ def test_symmetric_flow(kwargs):
         assert aero[key][0] == pytest.approx(aero[key][1], rel=1e-7, abs=1e-9), key
 
     is_symmetric = kwargs in ({}, dict(elevator=-5))
-    assert (abs(aero["Cl"][0]) + abs(aero["Cn"][0]) < 1e-9) == is_symmetric
+    lateral = [abs(aero[key][0]) for key in ("CY", "Cl", "Cn")]
+    assert (sum(lateral) < 1e-9) == is_symmetric
 
 
 def test_deflections_that_are_arrays():
