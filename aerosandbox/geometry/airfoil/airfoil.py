@@ -88,7 +88,8 @@ class Airfoil(Polygon):
             of the parameter:
 
             If `coordinates` is an Nx2 array of the [x, y] coordinates that define the airfoil,
-            these are used as-is. Points are expected to be provided in standard airfoil order:
+            these are used as-is. Points are expected to be provided in standard airfoil order,
+            or in the opposite one, which is then turned around:
 
                 * Points should start on the upper surface at the trailing edge, continue forward
                   over the upper surface, wrap around the nose, continue aft over the lower
@@ -172,6 +173,8 @@ class Airfoil(Polygon):
                 UserWarning,
                 stacklevel=2,
             )
+        elif not np.is_symbolic(self.coordinates) and self.area() < 0:
+            self.coordinates = self.coordinates[::-1]  # Start on the upper surface
 
         ### Handle deprecated keyword arguments
         unexpected = deprecated_keyword_arguments.keys() - {

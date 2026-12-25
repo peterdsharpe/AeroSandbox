@@ -350,6 +350,8 @@ class Opti(cas.Opti):
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
 
+        self._solver_call = None  # The arguments of the last call of `solver()`
+
     ### Primary Methods
 
     def variable(
@@ -1406,6 +1408,18 @@ class Opti(cas.Opti):
             self.save_solution()
 
         return sol
+
+    def solver(self, name: str, options: dict | None = None, *args) -> None:
+        """
+        Set the solver, as `casadi.Opti.solver()` does. (`Opti.solve()` calls this for you.)
+
+        If nothing changed since the last call, the solver is kept: a new one would differentiate the whole
+        problem again.
+        """
+        call = (name, dict(options or {}), args)
+        if call != self._solver_call:
+            super().solver(name, options or {}, *args)
+            self._solver_call = call
 
     def solve_sweep(
         self,
@@ -2893,6 +2907,18 @@ class OptiSol:
         """
         return _get_value(self._sol.value, x)
 
+    def _values_together(self, arrays: list[Unsolved]) -> list[float | np.ndarray]:
+        """Get the values of many arrays as fast as that of one."""
+        columns = cas.densify(cas.vertcat(*[to_casadi(x, flat=True) for x in arrays]))
+        values = np.split(
+            np.reshape(self._value_scalar(columns), -1),
+            np.cumsum([np.size(x) for x in arrays])[:-1],
+        )
+        return [
+            float(v[0]) if np.ndim(x) == 0 else v.reshape(x.shape, order="F").copy()
+            for x, v in zip(arrays, values)
+        ]
+
     def value(
         self,
         x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any,
@@ -2940,6 +2966,8 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
+            if type(x) is Unsolved or type(x) is cas.MX and x.is_dense():
+                return evaluate(as_array(x))
             if _is_unknown(x):
                 return self._value_scalar(x)
 
@@ -3025,7 +3053,22 @@ class OptiSol:
 
             return x
 
+        # Each evaluation goes through the whole model. So first collect all expressions in `x`, then evaluate them together.
+        expressions = []
+
+        def evaluate(x):
+            expressions.append(x)
+            return x
+
         result = convert(x)
+        if expressions:
+            values = iter(self._values_together(expressions))
+            converted.clear()
+
+            def evaluate(x):
+                return next(values)
+
+            result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
         from aerosandbox.geometry.airfoil import _neuralfoil_block
 
