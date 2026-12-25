@@ -86,16 +86,14 @@ def thin_walled_tube_crippling_buckling_critical_load(
 
         stress_crippling = crippling_constant * (E * t / r)
 
-    where:
+    where E is the elastic modulus, t is the wall thickness, and r is the radius.
 
-        A recommended value of crippling_constant = 0.3 is given in Raymer: Aircraft Design: A
-        Conceptual Approach, 5th Edition, Eq. 14.33, pg. 554.
+    A recommended value of crippling_constant = 0.3 is given in Raymer: Aircraft Design: A
+    Conceptual Approach, 5th Edition, Eq. 14.33, pg. 554.
 
-        A theoretically more accurate value of crippling_constant = 0.605 is given in the Air
-        Force Stress Manual, Section 2.3.2.1, Eq. 2-20. This value assumes mu = 0.3, which is a
-        good assumption for most metals.
-
-        and E is the elastic modulus, t is the wall thickness, and r is the radius.
+    A theoretically more accurate value of crippling_constant = 0.605 is given in the Air
+    Force Stress Manual, Section 2.3.2.1, Eq. 2-20. This value assumes mu = 0.3, which is a
+    good assumption for most metals.
 
     For more info, see the Air Force Stress Manual, Section 2.3.2.1:
     https://engineeringlibrary.org/reference/column-crippling-air-force-stress-manual

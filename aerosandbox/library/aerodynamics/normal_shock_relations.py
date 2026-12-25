@@ -17,7 +17,8 @@ def mach_number_after_normal_shock(
 
     Returns
     -------
-    The Mach number immediately after the normal shock wave.
+    Vectorizable
+        The Mach number immediately after the normal shock wave.
     """
     gm1 = gamma - 1
     m2 = mach_upstream**2

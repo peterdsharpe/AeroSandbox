@@ -103,16 +103,16 @@ def get_source_code_from_location(
 
     These should have the format:
 
-        * `filename`: a Path object (see `pathlib.Path` from the standard Python library) of
-          the file where this function was called.
+    * `filename`: a Path object (see `pathlib.Path` from the standard Python library) of
+      the file where this function was called.
 
-        * `lineno`: the line number in the file where this function was called.
+    * `lineno`: the line number in the file where this function was called.
 
     Optionally, you can also provide `code_context`, which has the format:
 
-        * `code_context`: the immediate line of code where this function was called. A string.
-          Note that, in the case of multiline statements, this may not be a complete Python
-          expression.
+    * `code_context`: the immediate line of code where this function was called. A string.
+      Note that, in the case of multiline statements, this may not be a complete Python
+      expression.
 
     You can get source code from further up the call stack by using the `stacklevel` argument.
 

@@ -16,17 +16,19 @@ class DynamicsRigidBody2DBody(DynamicsRigidBody3DBodyEuler):
     * with velocity parameterized in body axes
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        u_b: x-velocity, in body axes. [m/s]
-        w_b: z-velocity, in body axes. [m/s]
-        theta: pitch angle. [rad]
-        q: y-angular-velocity, in body axes. [rad/sec]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `u_b`: x-velocity, in body axes. [m/s]
+    * `w_b`: z-velocity, in body axes. [m/s]
+    * `theta`: pitch angle. [rad]
+    * `q`: y-angular-velocity, in body axes. [rad/sec]
 
     Control variables:
-        Fx_b: Force along the body-x axis. [N]
-        Fz_b: Force along the body-z axis. [N]
-        My_b: Moment about the body-y axis. [Nm]
+
+    * `Fx_b`: Force along the body-x axis. [N]
+    * `Fz_b`: Force along the body-z axis. [N]
+    * `My_b`: Moment about the body-y axis. [Nm]
     """
 
     def __init__(

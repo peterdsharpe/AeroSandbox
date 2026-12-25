@@ -19,9 +19,7 @@ from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_lo
 
 class Wing(AeroSandboxObject):
     """
-    Definition for a Wing.
-
-    Anatomy of a Wing:
+    A wing, a tail or a fin, given by its cross-sections.
 
     A wing consists chiefly of a collection of cross-sections, or "xsecs". A cross-section
     is a 2D "slice" of a wing. These can be accessed with `Wing.xsecs`, which gives a list
@@ -1136,6 +1134,9 @@ class Wing(AeroSandboxObject):
         """
         Mesh the outer mold line surface of the wing.
 
+        This is the shape without control deflections, as the analyses use it. (`Airplane.draw()` and the exports show
+        them.)
+
         Uses the `(points, faces)` standard mesh format. For reference on this format, see the
         documentation in `aerosandbox.geometry.mesh_utilities`.
 
@@ -1544,7 +1545,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw().
+        Any
+            Same return as Airplane.draw().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -1565,7 +1567,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_wireframe().
+        matplotlib.axes.Axes
+            Same return as Airplane.draw_wireframe().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -1586,7 +1589,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_three_view().
+        np.ndarray
+            Same return as Airplane.draw_three_view().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -2052,7 +2056,7 @@ def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil
 
 class WingXSec(AeroSandboxObject):
     """
-    Definition for a wing cross-section ("X-section").
+    A cross-section ("X-section") of a wing: its position, chord, twist, airfoil and control surfaces.
     """
 
     def __init__(
@@ -2257,14 +2261,15 @@ class WingXSec(AeroSandboxObject):
 
         Returns
         -------
-        The (dimensional) cross-sectional area of the WingXSec.
+        Scalar
+            The (dimensional) cross-sectional area of the WingXSec.
         """
         return self.airfoil.area() * self.chord**2
 
 
 class ControlSurface(AeroSandboxObject):
     """
-    Definition for a control surface.
+    A control surface on a wing, such as an aileron, an elevator, a rudder, a flap or a slat.
 
     A control surface is attached to a particular WingXSec via WingXSec's
     `control_surfaces=[]` parameter.

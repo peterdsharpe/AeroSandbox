@@ -5,6 +5,25 @@ Each constant gives the magnitude of that unit expressed in base SI units. For e
 `foot` is 0.3048, since one foot is 0.3048 meters. To convert a quantity into SI units,
 multiply by its unit (e.g., `5 * foot` gives 1.524, in meters); to convert out of SI units,
 divide.
+
+The units, with their abbreviations:
+
+* Length [m]: `meter` or `m`, `inch`, `foot` or `ft`, `yard` or `yd`, `mile` or `mi`,
+  `naut_mile` or `nmi`
+* Mass [kg]: `kg` or `kilogram`, `gram`, `lbm` or `pound`, `slug`, `short_ton`,
+  `long_ton`, `oz`
+* Time [s]: `second` or `sec` or `s`, `minute` or `min`, `hour` or `hr`, `day`, `week` or
+  `wk`, `year` or `yr`, `month`
+* Force [N]: `newton` or `N`, `lbf` or `pound_force`
+* Speed [m/s]: `kph`, `knot` or `kt`, `mph`, `fps`
+* Rotational Speed [rad/s]: `rads_per_sec`, `rps`, `rpm`
+* Volume [m^3]: `liter` or `L`, `gallon` or `gallon_us`, `gallon_imperial`, `quart`
+* Pressure [Pa]: `pascal` or `Pa`, `atm`, `torr`, `psi`, `psf`
+* Power [W]: `watt`, `horsepower` or `hp`
+* Current [A]: `amp`
+* Energy [J]: `joule`, `btu`, `calorie`, `kcal`, `watt_hour`
+* SI prefixes: `yocto`, `zepto`, `atto`, `femto`, `pico`, `nano`, `micro`, `milli`, `centi`,
+  `deci`, `deka`, `hecto`, `kilo`, `mega`, `giga`, `tera`, `peta`, `exa`, `zetta`, `yotta`
 """
 
 from math import pi

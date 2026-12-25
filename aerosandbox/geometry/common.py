@@ -4,7 +4,7 @@ from aerosandbox.numpy.determine_type import is_casadi_type
 
 def reflect_over_XZ_plane(input_vector):
     """
-    Take in a vector or an array and flip the y-coordinates.
+    Mirror points from one side of the airplane to the other, by flipping their y-coordinates.
 
     Parameters
     ----------
@@ -13,7 +13,8 @@ def reflect_over_XZ_plane(input_vector):
 
     Returns
     -------
-    Vector with flipped sign on y-coordinate.
+    Array
+        Vector with flipped sign on y-coordinate.
     """
     if not is_casadi_type(input_vector):
         shape = input_vector.shape

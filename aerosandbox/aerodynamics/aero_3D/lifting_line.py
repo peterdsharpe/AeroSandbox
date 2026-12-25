@@ -70,7 +70,7 @@ def _stop_derivatives(x: cas.MX) -> cas.MX:
 
 class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     """
-    An implicit aerodynamics analysis based on lifting line theory.
+    A lifting line analysis of wings, which gives their lift distribution and their induced and viscous drag, also in stall.
 
     Includes modifications for nonzero sweep and dihedral + multiple wings.
 

@@ -10,9 +10,7 @@ from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_lo
 
 class Fuselage(AeroSandboxObject):
     """
-    Definition for a Fuselage or other slender body (pod, fuel tank, etc.).
-
-    Anatomy of a Fuselage:
+    A fuselage or another slender body (pod, fuel tank, etc.), given by its cross-sections.
 
     A fuselage consists chiefly of a collection of cross-sections, or "xsecs". A
     cross-section is a 2D "slice" of a fuselage. These can be accessed with
@@ -679,7 +677,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw().
+        Any
+            Same return as Airplane.draw().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -700,7 +699,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_wireframe().
+        matplotlib.axes.Axes
+            Same return as Airplane.draw_wireframe().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -721,7 +721,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_three_view().
+        np.ndarray
+            Same return as Airplane.draw_three_view().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -865,7 +866,7 @@ def _compute_frame_from_normal(
 
 class FuselageXSec(AeroSandboxObject):
     """
-    Definition for a fuselage cross-section ("X-section").
+    A cross-section ("X-section") of a fuselage: its position, size and shape.
     """
 
     def __init__(
@@ -1038,7 +1039,8 @@ class FuselageXSec(AeroSandboxObject):
 
         Returns
         -------
-        The cross-sectional area of the FuselageXSec.
+        Scalar
+            The cross-sectional area of the FuselageXSec.
         """
         return self.width * self.height * self._area_shape_factor()
 
@@ -1066,18 +1068,18 @@ class FuselageXSec(AeroSandboxObject):
         We replace this exact equation with the following closed-form approximation obtained
         from symbolic regression:
 
-            Imagine a superellipse centered on the origin of a 2D plane. Now, imagine that the
-            superellipse is stretched such that the first quadrant (e.g., x>0, y>0) goes from
-            (1, 0) to (0, h). Assume it has shape parameter s (where, as a reminder, s=1 is a
-            diamond, s=2 is a circle, s=Inf is a square).
+        Imagine a superellipse centered on the origin of a 2D plane. Now, imagine that the
+        superellipse is stretched such that the first quadrant (e.g., x>0, y>0) goes from
+        (1, 0) to (0, h). Assume it has shape parameter s (where, as a reminder, s=1 is a
+        diamond, s=2 is a circle, s=Inf is a square).
 
-            Then, the perimeter of that single quadrant is:
+        Then, the perimeter of that single quadrant is:
 
             h + (((((s-0.88487077) * h + 0.2588574 / h) ^ exp(s / -0.90069205)) + h)
             + 0.09919785) ^ (-1.4812293 / s)
 
-            See `AeroSandbox/studies/SuperellipseProperties` for details about how this was
-            obtained.
+        See `AeroSandbox/studies/SuperellipseProperties` for details about how this was
+        obtained.
 
         We can extrapolate from here to the general case of a superellipse, as shown in the
         code below.
@@ -1094,7 +1096,8 @@ class FuselageXSec(AeroSandboxObject):
 
         Returns
         -------
-        The perimeter of the FuselageXSec.
+        Scalar
+            The perimeter of the FuselageXSec.
         """
         try:
             if self.width == 0:

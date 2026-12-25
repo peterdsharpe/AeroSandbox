@@ -6,8 +6,7 @@ import scipy
 
 class UnstructuredInterpolatedModel(InterpolatedModel):
     """
-    A model that is interpolated to unstructured (i.e., point cloud) N-dimensional data. Maps
-    from R^N -> R^1.
+    An interpolation of scattered data points, with any number of inputs and one output.
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
@@ -33,8 +32,8 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
 
     The output of the model (`y` in the example above) is always a float or array.
 
-    See the docstring of the __init__ method of InterpolatedModel for more details on how to
-    instantiate and use UnstructuredInterpolatedModel.
+    See the documentation of the parameters for more details on how to instantiate and use
+    UnstructuredInterpolatedModel.
     """
 
     def __init__(
@@ -86,7 +85,7 @@ class UnstructuredInterpolatedModel(InterpolatedModel):
         resampling_interpolator : object, optional
             Indicates the interpolator to use in order to resample the unstructured data onto a
             structured grid. By default, this is scipy.interpolate.RBFInterpolator; any other should
-            have the same __init__ and __call__ syntax. See reference here:
+            have the same `__init__` and `__call__` syntax. See reference here:
 
             * https://docs.scipy.org/doc/scipy/reference/generated/scipy.interpolate.RBFInterpolator.html
 

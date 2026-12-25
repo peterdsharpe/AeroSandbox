@@ -413,7 +413,7 @@ def integrate_discrete_squared_curvature(
     """Compute the integral of the squared curvature of a discretely sampled function.
 
     Given a set of sampled points (x_i, f_i) from a function f(x), computes the
-    following quantity::
+    following quantity:
 
         int_{x[0]}^{x[-1]} (f''(x))^2 dx
 

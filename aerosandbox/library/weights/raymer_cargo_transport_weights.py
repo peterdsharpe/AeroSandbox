@@ -43,8 +43,8 @@ def mass_wing(
     Compute the mass of the wing for a cargo/transport aircraft, according to Raymer's Aircraft
     Design: A Conceptual Approach.
 
-    Note: Torenbeek's wing mass model is likely more accurate; see `mass_wing()` in
-    `torenbeek_weights.py` (same directory).
+    Note: Torenbeek's wing mass model is likely more accurate; see
+    `aerosandbox.library.weights.torenbeek_weights.mass_wing()`.
 
     Parameters
     ----------
@@ -758,9 +758,9 @@ def mass_electrical(
 
         Typical values:
 
-            * Transport airplane: 40,000 - 60,000 W
+        * Transport airplane: 40,000 - 60,000 W
 
-            * Fighter/bomber airplane: 110,000 - 160,000 W
+        * Fighter/bomber airplane: 110,000 - 160,000 W
     electrical_routing_distance : float
         The electrical routing distance, generators to avionics to cockpit [meters].
     n_engines : int

@@ -8,7 +8,7 @@ universal_gas_constant = 8.31432  # J/(mol*K); universal gas constant
 
 class PerfectGas(AeroSandboxObject):
     """
-    Provide a class for an ideal, calorically perfect gas.
+    An ideal, calorically perfect gas, with its state and the processes that change it.
 
     Specifically, this gas:
 
@@ -114,7 +114,8 @@ class PerfectGas(AeroSandboxObject):
 
         Returns
         -------
-        The change in specific enthalpy, in J/kg.
+        Vectorizable
+            The change in specific enthalpy, in J/kg.
         """
         return self.specific_heat_constant_pressure * (
             end_temperature - start_temperature
@@ -136,7 +137,8 @@ class PerfectGas(AeroSandboxObject):
 
         Returns
         -------
-        The change in specific internal energy, in J/kg.
+        Vectorizable
+            The change in specific internal energy, in J/kg.
         """
         return self.specific_heat_constant_volume * (
             end_temperature - start_temperature
