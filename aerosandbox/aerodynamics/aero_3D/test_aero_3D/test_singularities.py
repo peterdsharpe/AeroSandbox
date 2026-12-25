@@ -147,21 +147,22 @@ def test_solid_core_of_the_trailing_legs(side):
     solid body, so that the speed is r / (2 pi radius^2).
     """
     radius = 0.1
-    distances = np.array([0.01, 0.05, 0.1, 0.3])
+    distances = np.array([[0.01], [0.05], [0.1], [0.3]])
+    downstream, right, up = np.array([[0.6, 0, 0.8], [0, 1, 0], [-0.8, 0, 0.6]])
+    points = 1e3 * downstream + distances * (0.6 * right + 0.8 * up)
+
     # The other leg is so far away that it does not matter.
-    left, right = (0, 0, 0), (0, 1e6, 0)
+    vertices = [(0, 0, 0), side * -1e6 * right]
     if side == 1:
-        left, right = (0, -1e6, 0), (0, 0, 0)
+        vertices = vertices[::-1]
     velocity = calculate_induced_velocity_horseshoe(
-        1e3 + 0 * distances, 0.6 * distances, 0.8 * distances,
-        *left, *right, solid_core_radius=radius,
+        *points.T, *vertices[0], *vertices[1],
+        trailing_vortex_direction=downstream, solid_core_radius=radius,
     )  # fmt: skip
+    # On the right leg, the circulation goes downstream, so the vortex turns counterclockwise as seen from there.
     speeds = np.minimum(distances / radius**2, 1 / distances) / (2 * np.pi)
-    # The vortex leaves the right vertex, and so turns like a right-handed screw that goes downstream.
-    assert np.array(velocity) == pytest.approx(
-        np.stack([0 * speeds, -0.8 * side * speeds, 0.6 * side * speeds]),
-        rel=1e-3, abs=2e-6,
-    )  # fmt: skip
+    expected = side * speeds * (-0.8 * right + 0.6 * up)
+    assert np.array(velocity) == pytest.approx(expected.T, rel=1e-3, abs=2e-6)
 
 
 def test_solid_core_of_the_bound_leg():

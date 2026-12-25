@@ -81,8 +81,8 @@ def test_invalid_options_raise(airplane, options, message):
 def test_vortex_lattice_agrees_with_vortex_lattice_method(airplane):
     """
     The discretization has all that a vortex lattice needs: with no flow through the panels, its vortices make about the
-    lift that `VortexLatticeMethod` finds. (There, the control points are not in the middle of a strip, but where the lift converges faster.
-    With three strips instead of eight, the wing here has 4% more lift than there, and with eight, 3%.)
+    lift that `VortexLatticeMethod` finds. (There, the control points are not in the middle of a strip, but where the lift
+    converges faster. So the wing here has 3% more lift with eight strips, and 4% with three.)
     """
     resolution = {"spanwise_resolution": 8, "chordwise_resolution": 2}
     lpf = LinearPotentialFlow(airplane, op_point, wing_options=resolution)
