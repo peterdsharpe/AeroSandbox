@@ -193,6 +193,7 @@ The first three settle within seconds, so a [trajectory of minutes](dynamics-cla
 
 ## Related pages
 
+- [Where may the luggage go?](../tutorials/stability-and-trim.html): a tutorial on trim and the center of gravity.
 - [Trim and dynamic modes of a four-seat airplane](../examples/trim-and-modes.qmd): a complete script.
 - [Static margin](../examples/static-margin.qmd): where to put the wing or the center of gravity.
 - [Stability derivatives](stability-derivatives.qmd): what the numbers behind the modes mean.

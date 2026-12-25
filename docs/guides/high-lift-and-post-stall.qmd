@@ -186,3 +186,4 @@ This full range is also useful for optimization: [AeroBuildup](aerobuildup.qmd) 
 - [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): why its maximum lift is often too high, although its confidence is high.
 - [Airfoil lift, drag, and moment](airfoil-polars.qmd): polars below the stall, and plain flaps with small deflections.
 - [Define an airplane](airplane-geometry.qmd#sec-geometry-control-surfaces): control surfaces of a wing.
+- [Why do flaps work?](../tutorials/why-flaps-work.html): a tutorial on the flow around an airfoil with a flap.

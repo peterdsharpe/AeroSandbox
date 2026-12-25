@@ -362,6 +362,7 @@ plt.show()
 
 ## Related pages
 
+- [How big must my airplane be?](../tutorials/aircraft-sizing.html): a tutorial that builds such a model step by step.
 - [Sensitivities](../guides/sensitivities.qmd): how to read them, and when they mislead.
 - [Design sweeps](../guides/design-sweeps.qmd): sweeps over two inputs, and solves that fail on the way.
 - [A long-range airliner](transport-aircraft-design.qmd): the same method with about 20 parts, a scaled real engine, and the aerodynamics of AeroBuildup.

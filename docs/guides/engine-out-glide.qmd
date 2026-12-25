@@ -187,6 +187,7 @@ A check by hand: speed and height together are worth a height of $h + V^2/2g$ = 
 
 ## Related pages
 
+- [The engine quits after takeoff](../tutorials/engine-failure-after-takeoff.html): a tutorial on turning back or landing ahead.
 - [Dynamics classes](dynamics-classes.qmd): all classes with their states, axes, and units.
 - [Optimal control](optimal-control.qmd): how trajectory optimization works.
 - [AeroBuildup](aerobuildup.qmd): what the aerodynamics model contains, and how accurate it is.

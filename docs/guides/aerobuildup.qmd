@@ -247,4 +247,4 @@ It uses formulas for how the lift spreads over a wing. This is why it is fast, a
 - [Stability derivatives and static margin](stability-derivatives.qmd): the next question after lift and drag.
 - [Vortex lattice and lifting-line methods](vortex-lattice-and-lifting-lines.qmd): how the lift is distributed over the span, and where the wing stalls first.
 - [Comparison with a wind tunnel](../accuracy/wind-tunnel-comparison.qmd): how close `AeroBuildup` comes to measurements.
-- [How well does my glider fly?](../tutorials/glider-performance.ipynb): a tutorial that goes from the geometry to the best glide speed.
+- [How well does my glider fly?](../tutorials/glider-performance.html): a tutorial that goes from the geometry to the best glide speed.

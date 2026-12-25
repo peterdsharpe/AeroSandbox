@@ -318,6 +318,7 @@ From a symmetric airfoil, the optimizer arrives at an airfoil as good as the DAE
 
 ## Related pages
 
+- [Can an optimizer beat a master?](../tutorials/airfoil-shape-optimization.html): the tutorial on airfoil optimization.
 - [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): what the confidence says, and what it doesn't.
 - [Transonic airfoils](transonic-airfoils.qmd): the same method at Mach 0.8, where it finds a supercritical airfoil.
 - [Find the best airfoil among 2,000](airfoil-polars.qmd#sec-airfoil-find): often, somebody has already drawn it.

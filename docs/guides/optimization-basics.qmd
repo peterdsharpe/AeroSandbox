@@ -184,7 +184,8 @@ These cells use `aerosandbox.numpy` instead of `numpy`. Do that in all code that
 
 ## Related pages
 
+- [Your first optimization](../tutorials/first-optimization.html): the same ideas as a tutorial, with a glider in rising air.
 - [When a solve fails](when-a-solve-fails.qmd): what the error messages mean, and what to do.
 - [Kinks](kinks-and-smoothing.qmd), [invalid numbers](invalid-numbers.qmd), and [scaling](scaling.qmd): how to write models that the solver can handle.
-- [The tutorial on wing optimization](../tutorials/wing-optimization.ipynb): the same steps for a wing, and why its first result is nonsense.
+- [The tutorial on wing optimization](../tutorials/wing-optimization.html): the same steps for a wing, and why its first result is nonsense.
 - [Sensitivities](sensitivities.qmd): what each requirement costs.

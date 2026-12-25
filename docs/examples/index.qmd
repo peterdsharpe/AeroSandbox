@@ -7,7 +7,7 @@ execute:
 
 []{#sec-examples}
 
-Each page in this part answers one question that comes up when you design an airplane. It gives the answer, a figure that explains it, a complete script, and what to change for your own airplane. The pages do not build on one another, so go straight to the one closest to your question.
+Each of these pages answers one question that comes up when you design an airplane. It gives the answer, a figure that explains it, a complete script, and what to change for your own airplane. The pages do not build on one another, so go straight to the one closest to your question.
 
 | Your question | Page |
 |---|---|
@@ -22,6 +22,17 @@ Each page in this part answers one question that comes up when you design an air
 | How far does my airplane fly, and how much fuel or battery does that take? | [Range and Fuel](range-and-fuel.qmd) |
 | Which wing gives a small glider the lowest sink rate? | [Best Wing for a Hand-Launched Glider](hand-launched-glider.qmd) |
 | How far can I glide into a headwind, and how fast should I fly? | [Best Glide Speed in a Headwind](glide-into-headwind.qmd) |
+
+## Design studies
+
+These pages design a whole airplane, or a part that needs more than one kind of physics. They explain every step of the model, so they are longer.
+
+| Airplane | Page |
+|---|---|
+| A light airplane with the least fuel for its range, compared with a published solution | [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) |
+| A solar airplane that flies through day and night | [A solar airplane that never lands](solar-uav-sizing.qmd) |
+| A thin, flexible wing, up to the speed at which it twists off | [A wing that bends and twists](aerostructural-wing.qmd) |
+| An airliner for 400 passengers, with jet fuel or hydrogen | [A long-range airliner](transport-aircraft-design.qmd) |
 
 ## How to use a script {#sec-examples-use}
 

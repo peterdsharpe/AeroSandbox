@@ -22,7 +22,7 @@ import _common  # The look of the figures
 4. **Are very different designs equally good?** Then the model leaves out something that matters in reality. `opti.solve_multistart()` finds this out.
 5. **Why wouldn't this work in real life?** Your answer ("it would snap", "it can't take off") names the missing constraint or effect.
 
-The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.ipynb) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
+The tutorial [The wing that was too good to be true](../tutorials/wing-optimization.html) repairs an absurd wing in this way, step by step. Here, we compare two models like its first and its last.
 
 ## Two models of the same wing {#sec-wing-design-pushback}
 
@@ -172,7 +172,7 @@ The drag is the same to the last digit, but the wings are very different. If you
 
 ## Related pages
 
-- [The wing that was too good to be true](../tutorials/wing-optimization.ipynb): the tutorial that adds one fact after the other.
+- [The wing that was too good to be true](../tutorials/wing-optimization.html): the tutorial that adds one fact after the other.
 - [Aircraft sizing](../examples/aircraft-sizing.qmd): the same wing model in a complete airplane with fuel and range.
 - [Several starting points](design-sweeps.qmd#sec-solvers-multistart): more on `opti.solve_multistart()`.
 - [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd): replace the simple formulas with real aerodynamics.

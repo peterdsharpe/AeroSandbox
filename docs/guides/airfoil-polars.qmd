@@ -176,6 +176,7 @@ Treat the first few airfoils as equals, because their drags differ by about as m
 
 ## Related pages
 
+- [How good is this airfoil?](../tutorials/airfoil-polar.html): a tutorial for a first polar, step by step.
 - [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): how far you can trust these numbers.
 - [Choosing an airfoil](../examples/airfoil-choice.qmd): a complete script, from the weight of the airplane to the finished choice.
 - [Airfoil shape optimization](airfoil-design-variables.qmd): let an optimizer draw a new airfoil.

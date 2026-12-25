@@ -232,6 +232,7 @@ Cnb_lattice = Cnb(asb.VortexLatticeMethod, [wing, tail, fin])
 
 ## Related pages
 
+- [Where may the luggage go?](../tutorials/stability-and-trim.html): a tutorial on the center of gravity.
 - [Static margin of a light airplane](../examples/static-margin.qmd): a complete script to copy, with advice for your own airplane.
 - [Trim and dynamic modes](trim-and-dynamic-modes.qmd): the elevator angle at each speed, and how the airplane moves after a gust.
 - [Run AVL from Python](avl.qmd): one more opinion on the same derivatives.

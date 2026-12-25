@@ -369,7 +369,8 @@ The span goes to its limit, and the area then sets the chord. `sol()` works on a
 
 ## Related pages
 
+- [Draw your first airplane](../tutorials/first-airplane.html): a tutorial with less detail, which ends with a Spitfire.
 - [AeroBuildup](aerobuildup.qmd): lift, drag, and moments of your airplane.
 - [Weights, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): what an airplane like this one weighs, and where it balances.
 - [Export and import](export-and-import.qmd): save the airplane, or send it to CAD, AVL, XFLR5, or OpenVSP.
-- [Wing optimization](../tutorials/wing-optimization.ipynb): the span and the chords as unknowns, with aerodynamics.
+- [Wing optimization](../tutorials/wing-optimization.html): the span and the chords as unknowns, with aerodynamics.

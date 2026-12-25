@@ -260,6 +260,7 @@ Two strips per section are the right number for an optimization. With one, the l
 
 ## Related pages
 
+- [Which wing shape has the least drag?](../tutorials/wing-shape-optimization.html): the tutorial on the ellipse, and on what goes wrong with a coarse lattice.
 - [Which aerodynamic method should I use?](../accuracy/which-aerodynamic-method.qmd): what each method includes, with numbers.
 - [Lift distribution of a swept wing](../examples/wing-lift-distribution.qmd): a complete script to copy.
 - [Size a wing spar](wing-spar.qmd): what to do with the bending moment.

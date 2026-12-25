@@ -54,18 +54,32 @@ sections:
     index: true  # Else the link in the header opens the first page by alphabet
     sidebar_groups:
       - section: Optimization
-        contents: [optimization-basics.qmd, robust-optimization-models.qmd, solvers-and-solutions.qmd, troubleshooting.qmd]
-      - section: Airplanes
-        contents: [geometry.qmd, airfoil-aerodynamics.qmd, aircraft-aerodynamics.qmd, atmosphere-propulsion-weights.qmd, structures.qmd]
-      - section: Trajectories
-        contents: [optimal-control.qmd, flight-dynamics.qmd]
-      - section: Design studies
-        contents: [wing-design.qmd, aircraft-sizing.qmd, aerostructural-wing.qmd, transport-aircraft-design.qmd, solar-uav-sizing.qmd]
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, solve-equations.qmd, constrain-a-derivative.qmd, before-you-trust-an-optimum.qmd]
+      - section: Trouble with the solver
+        contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
+      - section: Airplanes and aerodynamics
+        contents: [airplane-geometry.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd]
+      - section: Propulsion, weights, and structures
+        contents: [atmosphere-and-flight-conditions.qmd, propulsion.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
+      - section: Trajectories and flight dynamics
+        contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd, quadcopter-flip.qmd, engine-out-glide.qmd]
       - section: Data and other programs
-        contents: [surrogate-modeling.qmd, external-tools.qmd, api-overview.qmd]
+        contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd]
+      - section: Help
+        contents: [faq.qmd, api-overview.qmd]
   - title: Examples
     dir: examples
-navbar_order: [Get started, Tutorials, Guides, Examples, API reference]
+    sidebar_groups:
+      - section: Scripts
+        contents: [uav-sizing.qmd, motor-propeller-battery.qmd, airfoil-choice.qmd, wing-lift-distribution.qmd, static-margin.qmd, trim-and-modes.qmd, flying-wing.qmd, minimum-time-climb.qmd, range-and-fuel.qmd, hand-launched-glider.qmd, glide-into-headwind.qmd]
+      - section: Design studies
+        contents: [aircraft-sizing.qmd, solar-uav-sizing.qmd, aerostructural-wing.qmd, transport-aircraft-design.qmd]
+  - title: Accuracy
+    dir: accuracy
+    sidebar_groups:
+      - section: Accuracy
+        contents: [which-aerodynamic-method.qmd, neuralfoil.qmd, wind-tunnel-comparison.qmd]
+navbar_order: [Get started, Tutorials, Guides, Examples, Accuracy, API reference]
 skill: {file: ../aerosandbox/.agents/skills/aerosandbox/SKILL.md}
 
 # API reference, by task. Each entry is a page: a class or a function by itself, or (`kind: page`) all functions of a
