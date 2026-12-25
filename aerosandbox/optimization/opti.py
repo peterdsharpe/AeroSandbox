@@ -190,9 +190,6 @@ class Opti(cas.Opti):
         """
         Initialize a new optimization environment.
 
-        For more usage information, see the docstrings of the key methods listed in the class
-        docstring above.
-
         Parameters
         ----------
         variable_categories_to_freeze : Sequence[str] | str | None

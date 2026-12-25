@@ -119,7 +119,7 @@ class PageRenderer(APIPageRenderer):
             f"[{name}]({self.path}#{doc.anchor})"
             for doc, name in zip(self.page.contents, self.short_names)
         )
-        return [(link, f"{description}\n\n{names}")]
+        return [(link, f"{description}\n\n[{names}]{{.reference-names}}")]
 
 
 def setup(extension):

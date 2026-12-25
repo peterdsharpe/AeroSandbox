@@ -2,6 +2,8 @@
 #
 # Great Docs reads this only as a part of `great-docs.yml`, so copy it there. `reference_extension.py`,
 # next to this file, belongs to it: set `api_reference_extension: reference_extension.py`.
+# In the style sheet, make the names that the index lists below each module lighter than the entries:
+# .reference-names a { font: 400 .8rem Inter, sans-serif !important; border: 0 !important; text-decoration: none !important }
 #
 # Each entry is a page: a class or a function by itself, or (`kind: page`) all functions of a module.
 # `test_reference.py` fails if a public name is missing here, or if a name here does not exist.
@@ -521,7 +523,7 @@ reference:
       contents:
         - kind: page
           path: numpy.array
-          summary: {name: Make and join arrays, desc: "Such as `array`, `linspace`, `concatenate` and `reshape`."}
+          summary: {name: Make and join arrays, desc: "New arrays, and arrays made from other arrays."}
           contents:
             - array
             - asarray
@@ -545,7 +547,7 @@ reference:
             - diag
         - kind: page
           path: numpy.arithmetic
-          summary: {name: Arithmetic, desc: "Such as `sum`, `mean`, `max` and `mod`."}
+          summary: {name: Arithmetic, desc: "Sums, products, extremes, rounding, remainders and angles."}
           contents:
             - sum
             - cumsum
@@ -568,15 +570,15 @@ reference:
             - deg2rad
         - kind: page
           path: numpy.logicals
-          summary: {name: Conditions, desc: "`where`, `clip` and logical functions."}
+          summary: {name: Conditions, desc: "Choices between values, limits, and logical operations."}
           contents: [where, clip, logical_and, logical_or, logical_not, all, any]
         - kind: page
           path: numpy.calculus
-          summary: {name: Calculus and interpolation, desc: "`diff`, `gradient`, `trapezoid`, `interp` and `polyval`."}
+          summary: {name: Calculus and interpolation, desc: "Differences, derivatives, integrals and interpolation of sampled data, and polynomials."}
           contents: [diff, gradient, trapezoid, interp, polyval]
         - kind: page
           path: numpy.linalg
-          summary: {name: Linear algebra, desc: "Products of vectors, and `np.linalg`."}
+          summary: {name: Linear algebra, desc: "Products of vectors, norms, inverses and systems of equations."}
           contents:
             - dot
             - cross
@@ -595,14 +597,14 @@ reference:
         Of these, the ones that work element by element also take the variables of an optimization:
         `absolute`, `acos`, `acosh`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctan2`,
         `arctanh`, `asin`, `asinh`, `atan`, `atan2`, `atanh`, `cbrt`, `ceil`, `copysign`, `cos`, `cosh`,
-        `divide`, `equal`, `exp`, `exp2`, `expm1`, `fabs`, `float_power`, `floor`, `floor_divide`,
+        `divide`, `equal`{.gd-no-link}, `exp`, `exp2`, `expm1`, `fabs`, `float_power`, `floor`, `floor_divide`,
         `fmax`, `fmin`, `greater`, `greater_equal`, `heaviside`, `less`, `less_equal`, `log`, `log10`,
         `log1p`, `log2`, `logaddexp`, `logaddexp2`, `logical_xor`, `negative`, `not_equal`, `positive`,
         `pow`, `power`, `reciprocal`, `sign`, `signbit`, `sin`, `sinh`, `sqrt`, `square`, `subtract`,
         `tan`, `tanh`, `true_divide`, `trunc`.
 
         Expect the others to need numbers:
-        `__array_namespace_info__`, `__version__`, `allclose`, `amax`, `amin`, `angle`, `append`,
+        `allclose`{.gd-no-link}, `amax`, `amin`, `angle`, `append`,
         `apply_along_axis`, `apply_over_axes`, `arange`, `argmax`, `argmin`, `argpartition`, `argsort`,
         `argwhere`, `around`, `array2string`, `array_equal`, `array_equiv`, `array_repr`, `array_split`,
         `array_str`, `asanyarray`, `asarray_chkfinite`, `ascontiguousarray`, `asfortranarray`,
@@ -625,12 +627,12 @@ reference:
         `fromregex`, `fromstring`, `full`, `gcd`, `generic`, `genfromtxt`, `get_include`,
         `get_printoptions`, `getbufsize`, `geterr`, `geterrcall`, `half`, `hamming`, `hanning`,
         `histogram`, `histogram2d`, `histogram_bin_edges`, `histogramdd`, `hsplit`, `i0`, `identity`,
-        `iinfo`, `imag`, `index_exp`, `indices`, `inexact`, `inf`, `info`, `inner`, `insert`, `int16`,
+        `iinfo`, `imag`, `index_exp`, `indices`, `inexact`, `inf`, `info`, `inner`{.gd-no-link}, `insert`, `int16`,
         `int32`, `int64`, `int8`, `int_`, `intc`, `integer`, `intersect1d`, `intp`, `invert`,
         `is_busday`, `isclose`, `iscomplex`, `iscomplexobj`, `isdtype`, `isfinite`, `isfortran`, `isin`,
         `isinf`, `isnan`, `isnat`, `isneginf`, `isposinf`, `isreal`, `isrealobj`, `isscalar`,
         `issubdtype`, `iterable`, `ix_`, `kaiser`, `kron`, `lcm`, `ldexp`, `left_shift`, `lexsort`,
-        `lib`, `little_endian`, `load`, `loadtxt`, `long`, `longdouble`, `longlong`, `ma`,
+        `lib`, `little_endian`, `load`{.gd-no-link}, `loadtxt`, `long`, `longdouble`, `longlong`, `ma`,
         `mask_indices`, `matmul`, `matrix`, `matrix_transpose`, `matvec`, `may_share_memory`, `median`,
         `memmap`, `meshgrid`, `mgrid`, `min_scalar_type`, `mintypecode`, `modf`, `moveaxis`, `nan`,
         `nan_to_num`, `nanargmax`, `nanargmin`, `nancumprod`, `nancumsum`, `nanmax`, `nanmean`,
@@ -740,7 +742,7 @@ reference:
       contents:
         - kind: page
           path: deprecated
-          summary: {name: Deprecated names, desc: "Fits to four old airfoils, and names that have changed."}
+          summary: {name: Deprecated names, desc: "Fits to three airfoils, and names that have changed."}
           contents:
             - library.aerodynamics.viscous.Cl_2412
             - library.aerodynamics.viscous.Cd_profile_2412
