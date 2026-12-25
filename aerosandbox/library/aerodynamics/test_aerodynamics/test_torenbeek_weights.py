@@ -64,32 +64,112 @@ def test_mass_wing_engine_relief():
         "ultimate_load_factor": 3.75,
         "suspended_mass": 97e3 * u.lbm,
         "never_exceed_airspeed": 175,
+        "max_airspeed_for_flaps": 85,
+        "return_dict": True,
     }
-    basic = mass_wing_basic_structure(**kwargs, k_e=1)
-    assert mass_wing_basic_structure(**kwargs) == pytest.approx(0.95 * basic)
+    none, two, four = [
+        mass_wing(**kwargs, **k_e)["mass_basic_wing"]
+        for k_e in ({"k_e": 1}, {}, {"k_e": 0.90})
+    ]
+    assert two == pytest.approx(0.95 * none)
+    assert four == pytest.approx(0.90 * none)
 
-    flaps = mass_wing_high_lift_devices(kwargs["wing"], max_airspeed_for_flaps=85)
-    kwargs["max_airspeed_for_flaps"] = 85
-    assert mass_wing(**kwargs, k_e=1) == pytest.approx(
-        basic + 1.2 * (flaps + 0.015 * basic)
+
+def test_mass_wing_by_hand():
+    """
+    Torenbeek, Eq. 8-12 and Appendix C (Eqs. C-2 to C-10), with the geometry of this wing in closed
+    form: 24.5 degrees of sweep at the quarter chord, a taper ratio of 0.25, and 12% thickness at
+    the root.
+    """
+    wing = make_DC_9_30_wing()
+    b, S, W, W_s, n = 93.4 * u.foot, 1001 * u.foot**2, 49e3, 44e3, 3.75
+    root_chord = 2 * S / b / 1.25
+
+    def cos_sweep(x_over_c):
+        tan = np.tand(24.5) - (x_over_c - 0.25) * 0.75 * root_chord / (b / 2)
+        return (1 + tan**2) ** -0.5
+
+    b_s = b / cos_sweep(0.5)  # The "structural" span
+    simple = (
+        W_s
+        * 6.67e-3  # 4.90e-3 for airplanes of less than 5670 kg
+        * b_s**0.75
+        * (1 + (1.905 / b_s) ** 0.5)
+        * n**0.55
+        * ((b_s / (0.12 * root_chord)) / (W_s / S)) ** 0.30
     )
-    assert mass_wing(**kwargs) == pytest.approx(
-        0.95 * basic + 1.2 * (flaps + 0.015 * 0.95 * basic)
+    kwargs = {"wing": wing, "ultimate_load_factor": n, "suspended_mass": W_s}
+    assert mass_wing_simple(design_mass_TOGW=W, **kwargs) == pytest.approx(
+        simple, rel=2e-3
     )
+    light = {"design_mass_TOGW": 1000, "main_gear_mounted_to_wing": False}
+    assert mass_wing_simple(**light, **kwargs) == pytest.approx(
+        0.95 * 4.90 / 6.67 * simple, rel=5e-3
+    )
+
+    basic = (
+        4.58e-3
+        * (1 + (1.905 / b_s) ** 0.5)  # k_no
+        * 1.25**0.4  # k_lambda
+        * (  # k_st, with a never-exceed airspeed of 175 m/s
+            1
+            + 9.06e-4
+            * ((b * cos_sweep(0)) ** 3 / W)
+            * (1.75 / 0.12) ** 2
+            * cos_sweep(0.5)
+        )
+        * (n * (0.8 * W_s + 0.2 * W)) ** 0.55
+        * b**1.675
+        * 0.12**-0.45
+        * cos_sweep(0.5) ** -1.325
+    )
+    kwargs.update(design_mass_TOGW=W, never_exceed_airspeed=175, k_e=1)
+    assert mass_wing_basic_structure(**kwargs) == pytest.approx(basic, rel=2e-3)
+    assert mass_wing_basic_structure(
+        **kwargs, main_gear_mounted_to_wing=False
+    ) == pytest.approx(0.95 * basic, rel=2e-3)
+    # A strut at 40% of the half-span: k_b = 1 - 0.4^2
+    assert mass_wing_basic_structure(
+        **kwargs, strut_y_location=0.4 * b / 2
+    ) == pytest.approx(0.84**0.55 * basic, rel=2e-3)
+
+    S_f = wing.control_surface_area()
+    assert S_f == pytest.approx(0.22 * S, rel=1e-3)
+    flaps = (
+        S_f
+        * 2.706
+        * (S_f * b_s) ** (3 / 16)
+        * (0.85**2 * np.sind(40) * cos_sweep(1) / 0.12) ** 0.75
+    )
+    assert mass_wing_high_lift_devices(
+        wing, max_airspeed_for_flaps=85, flap_deflection_angle=40
+    ) == pytest.approx(flaps, rel=2e-3)
+
+    parts = mass_wing(
+        **kwargs, max_airspeed_for_flaps=85, flap_deflection_angle=40, return_dict=True
+    )
+    assert parts["mass_wing_total"] == pytest.approx(
+        basic + 1.2 * (flaps + 0.015 * basic), rel=2e-3
+    )
+    assert parts["mass_basic_wing"] == pytest.approx(basic, rel=2e-3)
 
 
 def test_mass_fuselage_simple():
     """
     Torenbeek, Eq. 8-16: W = 0.23 * sqrt(V_D * l_t / (b_f + h_f)) * S_G^1.2, in kg, m, and m/s
-    (equivalent airspeed), for a cylinder of 3 m in diameter and 20 m in length.
+    (equivalent airspeed), for a cylinder of 3 m in width, 4 m in height, and 20 m in length. The
+    nose, which is thinner, does not count.
     """
     fuselage = asb.Fuselage(
-        xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=1.5) for x in [0, 20]]
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], width=width, height=height)
+            for x, width, height in [(0, 1, 1), (3, 3, 4), (20, 3, 4)]
+        ]
     )
     S_G = fuselage.area_wetted()
     assert mass_fuselage_simple(
         fuselage, never_exceed_airspeed=150, wing_to_tail_distance=10
-    ) == pytest.approx(0.23 * (150 * 10 / 6) ** 0.5 * S_G**1.2, rel=0.01)
+    ) == pytest.approx(0.23 * (150 * 10 / 7) ** 0.5 * S_G**1.2, rel=5e-3)
 
 
 def test_mass_propeller():

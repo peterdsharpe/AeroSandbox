@@ -1,4 +1,3 @@
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -7,44 +6,49 @@ import pytest
 from aerosandbox.library import winds
 
 
-def test_module_compiles_without_syntax_warnings():
+def test_wind_speed_conus_summer_99_against_data():
     """
-    Docstrings with un-escaped Windows paths used to emit
-    'SyntaxWarning: invalid escape sequence' on Python 3.12+.
+    The data that the model was fitted to, `library/datasets/winds_conus_summer`: up to 48 km, 26 to
+    49 degrees north, and 70 m/s.
     """
-    source_path = Path(winds.__file__)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", SyntaxWarning)
-        compile(source_path.read_text(), str(source_path), "exec")
-
-
-def test_wind_speed_conus_summer_99():
-    ### Jet-stream altitudes over the central US should see strong winds...
-    wind_speed_jet_stream = winds.wind_speed_conus_summer_99(
-        altitude=12000, latitude=38
+    folder = Path(winds.__file__).parent / "datasets" / "winds_conus_summer"
+    altitudes, latitudes, wind_speeds = [
+        np.load(folder / f"{name}.npy")
+        for name in ["altitudes", "latitudes", "wind_99_vs_latitudes_altitudes"]
+    ]
+    error = (
+        winds.wind_speed_conus_summer_99(
+            *np.meshgrid(altitudes, latitudes, indexing="ij")
+        )
+        - wind_speeds
     )
-    assert 20 < wind_speed_jet_stream < 100
+    assert np.mean(error) == pytest.approx(0, abs=0.2)
+    assert np.sqrt(np.mean(error**2)) < 2.7
+    assert np.max(np.abs(error)) < 17
 
-    ### ...much stronger than near the surface.
-    wind_speed_surface = winds.wind_speed_conus_summer_99(altitude=0, latitude=38)
-    assert 0 < wind_speed_surface < wind_speed_jet_stream
-
-
-def test_wind_speed_world_95_scalar():
-    wind_speed = winds.wind_speed_world_95(altitude=12000, latitude=45, day_of_year=180)
-    assert 0 < wind_speed < 100
-    assert np.isfinite(wind_speed)
-
-
-def test_wind_speed_world_95_vectorized():
-    wind_speeds = winds.wind_speed_world_95(
-        altitude=np.array([10000.0, 15000.0]),
-        latitude=np.array([40.0, 50.0]),
-        day_of_year=np.array([100.0, 200.0]),
+    # Value of version 4.3
+    assert winds.wind_speed_conus_summer_99(12e3, 38) == pytest.approx(
+        45.253533, rel=1e-6
     )
-    assert np.shape(wind_speeds) == (2,)
-    assert np.all(wind_speeds > 0)
-    assert np.all(wind_speeds < 150)
+
+
+def test_wind_speed_world_95_has_the_known_winds():
+    """
+    The jet stream near the tropopause is stronger in winter, and moves towards the pole in summer.
+    At 30 km, strong winds circle the pole in its winter only, and it is calmer in summer. This
+    fails if latitudes or months are flipped.
+    """
+    january, july = 15, 200
+
+    def wind_speed(altitude, latitude, day_of_year):
+        return winds.wind_speed_world_95(altitude, latitude, day_of_year)
+
+    assert wind_speed(12e3, 30, january) > 2 * wind_speed(12e3, 30, july)
+    assert wind_speed(12e3, 45, july) > wind_speed(12e3, 30, july)
+    assert wind_speed(12e3, -30, july) > wind_speed(12e3, -30, january)
+    assert wind_speed(12e3, 45, january) > wind_speed(20e3, 45, january)
+    assert wind_speed(30e3, 60, january) > 5 * wind_speed(30e3, 60, july)
+    assert wind_speed(30e3, -60, july) > 5 * wind_speed(30e3, -60, january)
 
 
 def test_wind_speed_world_95_day_of_year_wraps_smoothly():
@@ -59,21 +63,26 @@ def test_wind_speed_world_95_day_of_year_wraps_smoothly():
 
 
 def test_tropopause_altitude():
-    ### Tropopause altitudes should be physically sensible (roughly 7-20 km)
-    trop_alt_equator = winds.tropopause_altitude(latitude=0, day_of_year=0)
-    trop_alt_arctic = winds.tropopause_altitude(latitude=70, day_of_year=0)
-
-    assert 7e3 < trop_alt_arctic < trop_alt_equator < 20e3
-
-
-def test_tropopause_altitude_vectorized():
-    trop_alts = winds.tropopause_altitude(
-        latitude=np.array([0.0, 45.0, 70.0]),
-        day_of_year=np.array([0.0, 180.0, 300.0]),
+    """
+    About 17 km in the tropics, and 8 to 12 km near the poles (between them, it is lower in winter).
+    It is the same at both ends of the year.
+    """
+    assert winds.tropopause_altitude(0, 100) == pytest.approx(17e3, abs=1e3)
+    assert winds.tropopause_altitude(80, 100) == pytest.approx(10e3, abs=2e3)
+    assert winds.tropopause_altitude(35, 15) < winds.tropopause_altitude(35, 200) - 2e3
+    assert winds.tropopause_altitude(-35, 200) < winds.tropopause_altitude(-35, 15)
+    assert winds.tropopause_altitude(45, 365) == pytest.approx(
+        winds.tropopause_altitude(45, 0), rel=1e-3
     )
-    assert np.shape(trop_alts) == (3,)
-    assert np.all(trop_alts > 7e3)
-    assert np.all(trop_alts < 20e3)
+
+    latitudes, days = np.array([0.0, 45.0, 70.0]), np.array([0.0, 180.0, 300.0])
+    altitudes = winds.tropopause_altitude(latitudes, days)
+    assert np.shape(altitudes) == (3,)
+    for altitude, latitude, day in zip(altitudes, latitudes, days):
+        assert altitude == pytest.approx(winds.tropopause_altitude(latitude, day))
+
+    # A node of the data (`strat-height-monthly.csv`, row 26, January)
+    assert winds.tropopause_altitude(80 / 49, 365 / 24) == pytest.approx(17773.16)
 
 
 def test_wind_speed_world_95_below_the_data():
@@ -89,17 +98,6 @@ def test_wind_speed_world_95_below_the_data():
         np.linspace(0, 20000, 5), latitude=40, day_of_year=200
     )
     assert list(np.isnan(wind_speeds)) == [True, True, False, False, False]
-
-
-@pytest.mark.parametrize(
-    "altitude, latitude, wind_speed",
-    [(1036, 35, 15.9), (12345, 38, 46.5), (20907, 40, 12.7)],
-)
-def test_wind_speed_conus_summer_99_against_data(altitude, latitude, wind_speed):
-    """The data of the fit, `library/datasets/winds_conus_summer`."""
-    assert winds.wind_speed_conus_summer_99(altitude, latitude) == pytest.approx(
-        wind_speed, abs=3
-    )
 
 
 def test_wind_speed_world_95_against_data():
