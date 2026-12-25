@@ -178,13 +178,13 @@ def test_mesh_thin_surface():
     points, quads = wing.mesh_thin_surface(method="quad", **kwargs)
     assert points.shape == (20, 3)
     assert quads.shape == (8, 4)
-    # From left to right, as seen from above: front, back, back, front
-    assert points[quads[0]] == pytest.approx(
-        np.array([[0, 0.5, 0], [0.5, 0.5, 0], [1.25, 3, 1], [1, 3, 1]]), abs=0.25
-    )
-    assert points[quads[0, 0]] == pytest.approx([0, 0.5, 0])
-    assert points[quads[4, 0]] == pytest.approx([1, -3, 1])
-    assert points[quads[3, 1:3], 0] == pytest.approx(2, abs=1e-3)
+    # Panels are cosine-spaced from the leading edge. In each, from left to right: front, back, back, front
+    c = 0.5 - 0.5 * np.cosd(45)
+    root, tip = [[0, 0.5, 0], [2 * c, 0.5, 0]], [[1 + c, 3, 1], [1, 3, 1]]
+    assert points[quads[0]] == pytest.approx(np.array(root + tip), abs=1e-9)
+    mirror = np.array([1, -1, 1])
+    assert points[quads[4]] == pytest.approx(np.array(tip[::-1] + root[::-1]) * mirror)
+    assert points[quads[3, 1:3], 0] == pytest.approx(2)
 
     points, triangles = wing.mesh_thin_surface(method="tri", **kwargs)
     a, b, c = (points[triangles[:, i]] for i in range(3))

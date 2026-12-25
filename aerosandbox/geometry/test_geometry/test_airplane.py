@@ -457,3 +457,17 @@ def test_draw_shows_control_surface_deflections():
     assert get_lowest_points(deflected_airplane) == pytest.approx(
         [-0.3 * np.sind(30)] * 3, abs=0.01
     )
+    for thing in (airplane, deflected_airplane):  # The original stays as it is
+        (surface,) = thing.wings[0].xsecs[0].control_surfaces
+        assert surface.deflection == (30 if thing is deflected_airplane else 0)
+
+
+def test_draw_parts():
+    """Wings and fuselages can be drawn alone, in the same ways as airplanes."""
+    fuselage = Fuselage(
+        xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)]
+    )
+    for part in (make_wing(1, 1), fuselage):
+        assert len(part.draw(backend="matplotlib", show=False).collections) == 1
+        assert len(part.draw_wireframe(show=False).lines) > 5
+        assert part.draw_three_view(show=False).shape == (2, 2)

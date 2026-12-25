@@ -1,3 +1,4 @@
+import matplotlib.pyplot as plt
 import aerosandbox.numpy as np
 from aerosandbox.geometry.polygon import Polygon
 import pytest
@@ -110,3 +111,11 @@ def test_section_properties(corners, area, centroid, Ixx, Iyy, Ixy):
     turned = p.rotate(np.pi / 2)
     assert turned.Ixx() == pytest.approx(Iyy)
     assert turned.Ixy() == pytest.approx(-Ixy, abs=1e-9)
+
+
+def test_draw():
+    corners = np.array([[0, 0], [3, 0], [0, 2]])
+    Polygon(coordinates=corners).draw(color="red")
+    (patch,) = plt.gca().patches
+    assert np.array(patch.get_xy())[:3] == pytest.approx(corners)
+    assert plt.gca().get_aspect() == 1

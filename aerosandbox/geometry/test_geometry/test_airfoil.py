@@ -5,6 +5,7 @@ from aerosandbox.geometry.airfoil import Airfoil
 import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
+import matplotlib.pyplot as plt
 import pytest
 
 
@@ -852,3 +853,18 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     airfoil.coordinates[:, 1] *= -1  # In place, and so also in the wrong order
     airfoil.coordinates = airfoil.coordinates[::-1]
     assert get_CL(airfoil) == pytest.approx(-CL, abs=1e-3)
+
+
+@pytest.mark.parametrize("backend", ["matplotlib", "plotly"])
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_draw(backend, AirfoilClass):
+    """The outline, and the mean camber line if asked for."""
+    pytest.importorskip(backend)
+    airfoil = AirfoilClass("naca4412")
+    figure = airfoil.draw(backend=backend, draw_mcl=True, show=False)
+    if backend == "matplotlib":
+        outline, camber_line = [line.get_xydata() for line in plt.gca().lines]
+    else:
+        outline, camber_line = [np.stack([t.x, t.y], axis=1) for t in figure.data]
+    assert outline == pytest.approx(airfoil.coordinates)
+    assert np.max(camber_line[:, 1]) == pytest.approx(airfoil.max_camber(), rel=1e-3)
