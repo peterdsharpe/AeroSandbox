@@ -34,6 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
+- Solving the same `Opti` problem again, with other values of its parameters or from another initial guess, is faster, and so is `Opti.solve_sweep()`: `Opti` keeps its solver while the problem and the settings stay the same. For an airplane with `AeroBuildup`, each further solve takes 0.2 s instead of 0.7 s.
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
   - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
