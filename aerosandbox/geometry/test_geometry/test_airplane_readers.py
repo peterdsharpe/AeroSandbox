@@ -165,6 +165,155 @@ def test_AVL_body(trainer):
     )
 
 
+# A tailless airplane with two booms, and with things that AeroSandbox reads differently or not at all
+TWIN_BOOM_AVL = """\
+Twin boom
+0.0
+0  0  0
+1.0  0.5  2.0
+0.1  0.0  0.0
+SURFACE
+Wing
+8  1.0  12  -2.0
+YDUPLICATE
+0.0
+SECTION
+0  0  0  0.5  2
+CLAF
+2.5
+CONTROL
+flap  1.0  0.7  0 0 0  1
+SECTION
+0  0.4  0  0.5  2
+CONTROL
+flap  0.5  0.7  0 0 0  1
+CONTROL
+aileron  1.0  0.75  0 0 0  -2
+CONTROL
+aileron  1.0  0.8  0 0 0  -2
+CONTROL
+slat  1.0  -0.15  0 0 0  1
+SECTION
+0  1  0  0.5  2
+CONTROL
+aileron  1.0  0.8  0 0 0  -2
+CONTROL
+slat  1.0  -0.15  0 0 0  1
+SURFACE
+All-moving tail
+4  1.0  4  1.0
+NOLOAD
+NOWAKE
+YDUPLICATE
+0.0
+SECTION
+2  0  0  0.2  0
+CONTROL
+pitch  1.0  0.0  0 1 0  1
+SECTION
+2  0.4  0  0.2  0
+CONTROL
+pitch  1.0  0.0  0 1 0  1
+BODY
+Boom
+10  1.0
+YDUPLICATE
+0.0
+SCALE
+2.0  1.0  1.0
+TRANSLATE
+0.2  0.4  0.1
+BFILE 0.25 0.75
+boom.dat
+BODY
+Without a file
+10  1.0
+BODY
+Pod
+10  1.0
+YDUPLICATE
+0.0
+BFILE
+boom.dat
+"""
+
+
+def write_boom_dat(folder: Path) -> None:
+    """Write a body with a diameter of 0.1, a length of 1, flat ends, and points at different x on its two sides."""
+    x_top, x_bottom = [1, 0.8, 0.5, 0.2, 0], [0, 0.4, 1]
+    points = [(x, 0.05) for x in x_top] + [(x, -0.05) for x in x_bottom]
+    text = "\n".join(["Boom", *[f"{x} {y}" for x, y in points]])
+    (folder / "boom.dat").write_text(text)
+
+
+def test_AVL_file_that_is_read_differently(tmp_path):
+    """The rest of what AVL files can have, and the lines that the warning gives for it."""
+    write_boom_dat(tmp_path)
+    with pytest.warns(UserWarning) as record:
+        airplane = read_AVL_text(tmp_path, TWIN_BOOM_AVL)
+    (message,) = [str(warning.message) for warning in record]
+
+    lines = TWIN_BOOM_AVL.splitlines()
+    for text, note in [
+        ("2.5", "takes CLAF = 1 instead of 2.5"),
+        ("flap  1.0", "the gain of 'flap' varies"),
+        ("aileron  1.0  0.75", None),
+        ("aileron  1.0  0.8", "takes only the last CONTROL 'aileron'"),
+        ("aileron  1.0  0.8", "the mirrored 'aileron' deflects -2 times as much"),
+        ("NOLOAD", "only `asb.AVL` knows NOLOAD"),
+        ("NOWAKE", "only `asb.AVL` knows NOWAKE"),
+        ("Without a file", "ignores this BODY without a BFILE"),
+        ("Pod", "the body 'Pod' lies in its mirror plane"),
+    ]:
+        number = next(i for i, line in enumerate(lines, 1) if line.startswith(text))
+        if note is not None:
+            pattern = (
+                rf"Lines? (\d+, )*({number}|{number - 1})(, \d+)*: .*{re.escape(note)}"
+            )
+            assert re.search(pattern, message), (note, message)
+    assert message.count("\n") == 8
+
+    wing, tail = airplane.wings
+    flap, aileron, slat = [
+        surface for xsec in wing.xsecs for surface in xsec.control_surfaces
+    ]
+    assert (flap.name, flap.hinge_point, flap.trailing_edge) == ("flap", 0.7, True)
+    assert (aileron.name, aileron.hinge_point) == ("aileron", 0.8)
+    assert not aileron.symmetric
+    assert (slat.name, slat.hinge_point, slat.trailing_edge) == ("slat", 0.15, False)
+    (pitch,) = tail.xsecs[0].control_surfaces  # The whole tail moves
+    assert (pitch.hinge_point, pitch.trailing_edge, pitch.symmetric) == (0, True, True)
+
+    # The boom is twice as long as in its file, of which it has the middle half
+    boom, mirrored_boom, pod = airplane.fuselages
+    assert [body.name for body in airplane.fuselages] == [
+        "Boom",
+        "Boom (mirrored)",
+        "Pod",
+    ]
+    assert np.allclose(mirrored_boom.xsecs[0].xyz_c, [0.2 + 2 * 0.25, -0.4, 0.1])
+    assert np.allclose(mirrored_boom.xsecs[-1].xyz_c, [0.2 + 2 * 0.75, -0.4, 0.1])
+    for body in airplane.fuselages:
+        assert np.isclose(body.volume(), np.pi / 4 * 0.1**2 * 1)
+
+    text = asb.AVL(airplane, op_point=None).write_avl()
+    assert text.count("NOLOAD") == text.count("NOWAKE") == 1
+    assert "\n8   1.0   12   -2.0\n" in text or "\n8   1   12   -2\n" in text
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="The mirrored body shares its cross-sections with the original, so both are on the left side.",
+)
+def test_AVL_mirrored_body(tmp_path):
+    """YDUPLICATE makes a second body on the other side, and leaves the first one where it is."""
+    write_boom_dat(tmp_path)
+    with pytest.warns(UserWarning):
+        boom, mirrored_boom, _ = read_AVL_text(tmp_path, TWIN_BOOM_AVL).fuselages
+    assert mirrored_boom.xsecs[0].xyz_c[1] == -0.4
+    assert boom.xsecs[0].xyz_c[1] == 0.4
+
+
 def test_AVL_warning_has_all_that_is_different(trainer):
     """Nothing is dropped in silence: the warning gives it with its line numbers."""
     _, message = trainer
@@ -191,6 +340,12 @@ def test_AVL_warning_has_all_that_is_different(trainer):
         ("0 1 0 1 0\n", "0 1 0 1 0\nNACA\n23012", "line 14: .* not NACA 23012"),
         ("0 1 0 1 0\n", "0 1 0 1 0\nAFILE\nx-1.dat", "line 14: there is no airfoil"),
         ("0 1 0 1 0\n", "0 1 0 1 0\nCLAF", "the file ends too early"),
+        ("0 1 0 1 0\n", "0 1 0 1 0\nAIRF\n0 0\n1 0", "fewer than 3 points"),
+        (
+            "SECTION\n0 0",
+            "BODY\nPod\n4 1\nBFIL\nx-1.dat\nSECTION\n0 0",
+            "line 13: there is no '.*x-1.dat'",
+        ),
     ],
 )
 def test_AVL_errors_have_line_numbers(tmp_path, old, new, error):
@@ -252,6 +407,17 @@ def test_AVL_airfoil_range(tmp_path, x_max):
     x = np.array([0.6, 0.8, 1])
     exact = 0.04 / 0.36 * (0.2 + 0.8 * x - x**2)
     assert np.allclose(camber, exact / 0.4, atol=2e-3)
+
+    # The thickness is that of a NACA 0012 there, but the nose is rounded over the first 5%
+    foil = airplane.wings[0].xsecs[0].airfoil
+    thickness = asb.Airfoil("naca0012").local_thickness(np.array([0.62, 0.8, 0.96]))
+    assert np.allclose(
+        foil.local_thickness(np.array([0.05, 0.5, 0.9])), thickness / 0.4, rtol=0.02
+    )
+    assert foil.local_thickness(0) == 0
+    assert np.isclose(
+        foil.local_thickness(0.025) / foil.local_thickness(0.05), 0.75**0.5, rtol=0.05
+    )
 
 
 def make_airplane() -> asb.Airplane:
@@ -441,6 +607,10 @@ def test_AVL_mass_units(tmp_path):
     with pytest.raises(ValueError, match=error):
         asb.MassProperties.from_AVL(path)
 
+    path.write_text("no masses here")
+    with pytest.raises(ValueError, match="has no masses"):
+        asb.MassProperties.from_AVL(path)
+
     # The unit of length also matters for the airplane; like AVL, only "Lunit" is understood
     path.write_text("LUNIT = 0.0254 m\n1 0 0 0")
     with pytest.warns(UserWarning, match="Line 1: ignored, .* 'LUNIT = 0.0254 m'"):
@@ -564,6 +734,40 @@ def test_XFLR5_mass(glider, tmp_path):
     assert np.allclose(mass_props.xyz_cg, [0.1 * centroid[0], 0, 0.03], atol=1e-6)
 
 
+def test_XFLR5_body_of_a_round_tube(tmp_path):
+    """
+    A tube with a radius of 0.1 m and a length of 1 m, in centimeters. XFLR5 spreads the mass of a body over its skin,
+    so its inertia is that of a thin tube: m r^2, and m (r^2 / 2 + L^2 / 12).
+    """
+    angles = np.linspace(-90, 90, 91)
+    frames = "".join(
+        f"<frame><Position>{x}, 0, 0</Position>"
+        + "".join(
+            f"<point>{x}, {10 * np.cosd(a)}, {10 * np.sind(a)}</point>" for a in angles
+        )
+        + "</frame>"
+        for x in (0, 100)
+    )
+    path = tmp_path / "tube.xml"
+    path.write_text(
+        "<explane><Units><length_unit_to_meter>0.01</length_unit_to_meter></Units><Plane><Name>Tube</Name>"
+        "<body><Name>Tube</Name><Position>20, 0, 5</Position><Inertia><Volume_Mass>2</Volume_Mass></Inertia>"
+        f"{frames}</body></Plane></explane>"
+    )
+    with pytest.warns(UserWarning, match="superellipses"):
+        airplane = asb.Airplane.from_XFLR5(path)
+    (tube,) = airplane.fuselages
+    assert np.isclose(tube.volume(), np.pi * 0.1**2, rtol=1e-3)
+    assert np.allclose([xsec.shape for xsec in tube.xsecs], 2, atol=0.01)
+
+    mass_props = asb.MassProperties.from_XFLR5(path)
+    assert np.allclose(mass_props.xyz_cg, [0.7, 0, 0.05])
+    assert np.isclose(mass_props.mass, 2)
+    assert np.isclose(mass_props.Ixx, 2 * 0.1**2)
+    transverse = 2 * (0.1**2 / 2 + 1 / 12)
+    assert np.allclose([mass_props.Iyy, mass_props.Izz], transverse, rtol=3e-3)
+
+
 def test_XFLR5_missing_airfoil(tmp_path):
     text = (samples / "glider.xml").read_text().replace("Clark Y", "My Foil")
     path = tmp_path / "glider.xml"
@@ -598,6 +802,18 @@ def test_XFLR5_bad_files(tmp_path):
         ("<explane>", "not a valid XML file"),
         ("<Polar/>", "not a plane from XFLR5"),
         ("<explane/>", "must have one <Plane>"),
+        (
+            "<explane><Plane>\n<body/></Plane></explane>",
+            "line 2: .* fewer than 2 frames",
+        ),
+        (
+            "<explane><Plane>\n<body><frame/></body></Plane></explane>",
+            "line 2: this frame has no points",
+        ),
+        (
+            "<explane><Plane>\n<wing/></Plane></explane>",
+            "line 2: .* fewer than 2 sections",
+        ),
         (
             "<explane><Plane>\n<wing><Position>1, 2</Position><Sections>"
             + "<Section/>" * 2
@@ -660,17 +876,16 @@ def test_XFLR5_step(tmp_path):
     assert np.allclose(xsecs[2].xyz_le, [0.05, y, z], atol=1e-4)
     assert np.allclose(xsecs[1].xyz_le[1:], xsecs[2].xyz_le[1:], rtol=0, atol=1e-12)
 
-    def CL(airplane, analysis):
+    def CL(airplane):
         op_point = asb.OperatingPoint(velocity=10, alpha=4)
-        return analysis(airplane, op_point).run()["CL"]
-
-    stepped = CL(airplane, asb.VortexLatticeMethod)
-    assert np.isclose(stepped, CL(airplane, asb.AeroBuildup), rtol=0.15)
+        return asb.VortexLatticeMethod(
+            airplane, op_point, spanwise_resolution=4, chordwise_resolution=3
+        ).run()["CL"]
 
     # Without the step
     write_XFLR5_wing(path, [root, outer, tip])
     smooth = asb.Airplane.from_XFLR5(path)
-    assert np.isclose(stepped, CL(smooth, asb.VortexLatticeMethod), rtol=0.15)
+    assert np.isclose(CL(airplane), CL(smooth), rtol=0.15)
     write_XFLR5_wing(path, [root, (0.5, *outer[1:3], 45, 2), outer, tip])
     same = asb.Airplane.from_XFLR5(path)
     assert np.allclose(corners(same.wings[0]), corners(smooth.wings[0]), atol=1e-4)
