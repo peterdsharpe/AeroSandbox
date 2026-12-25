@@ -192,7 +192,7 @@ Each solve can also start from the solution before it. [Design sweeps](design-sw
 A sweep runs its solves one after another. For 1,000 cases, there are two faster ways:
 
 - **One solve for all cases.** If your model takes arrays, and the cases do not depend on one another, make the input an array, give each unknown one value per case, and minimize the sum: [Many questions in one solve](lookup-tables.qmd#many-questions-in-one-solve) shows how. For the 1,000 cases below, this takes a fraction of a second. But if a single case has no solution, the whole solve fails.
-- **Several processes**, for all other problems. In our test, 1,000 solves took 9 seconds one after another, and 3.5 seconds with four processes.
+- **Several processes** (Python's multiprocessing), for all other problems. In our test, 1,000 solves took 9 seconds one after another, and 3.5 seconds with four processes.
 
 Each process gets some of the inputs, and a function that builds and solves the problem:
 
