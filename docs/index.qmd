@@ -116,7 +116,7 @@ Markdown(f"""
 ::::: {}
 ## For AI agents
 
-Give your coding agent [the AeroSandbox skill](get-started/ai-agents.qmd): one page on when and how to use the library, with eleven tested scripts.
+Give your coding agent [the AeroSandbox skill](get-started/03-ai-agents.qmd): one page on when and how to use the library, with eleven tested scripts.
 
 ``` {.bash}
 npx skills add peterdsharpe/AeroSandbox -g

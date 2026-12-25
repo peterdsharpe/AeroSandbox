@@ -19,7 +19,6 @@ docs/build
 /docs/_cache/
 /docs/_freeze/
 /docs/_quarto/
-/docs/_settings.yml
 /docs/_site/
 /docs/.cache/
 /docs/downloads/

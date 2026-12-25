@@ -1,5 +1,5 @@
 """
-Checks that the API reference (`reference.yml`) has every public name of AeroSandbox, and no name that does
+Checks that the API reference (in `great-docs.yml`) has every public name of AeroSandbox, and no name that does
 not exist. Run it with `pytest docs/test_reference.py`, or as a script to print what is missing.
 
 Public is what a module defines at its top level without a leading underscore, except for `NOT_SHOWN`.
@@ -66,7 +66,7 @@ ONLY_FUNCTIONS = {"library.propulsion_small_solid_rocket", "library.winds"}
 
 def get_shown_names() -> list[str]:
     """Get the full names in the reference, without `aerosandbox.` in front."""
-    text = (Path(__file__).parent / "reference.yml").read_text(encoding="utf-8")
+    text = (Path(__file__).parent / "great-docs.yml").read_text(encoding="utf-8")
     names = []
 
     def visit(entries: list, package: str) -> None:

@@ -4,7 +4,7 @@
     python docs/build.py                    result: docs/_site/
     PYTHONPATH=docs quarto preview docs/guides/geometry.qmd      one page, while you write it
 
-Great Docs builds the site from docs/great-docs.yml and docs/reference.yml. This script does what it cannot do:
+Great Docs builds the site from docs/great-docs.yml. This script does what it cannot do:
 
 * It runs the tutorials (tutorial/*.ipynb, listed in docs/tutorials.yml), and writes them to docs/tutorials/ with
   their results, a header, and buttons for Colab and download. It also writes the gallery there.
@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+from html import escape
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import quote
@@ -130,7 +131,9 @@ def write_tutorial(number, topic, path):
 [Download notebook](../downloads/{topic}.ipynb){{.btn .btn-outline-primary download="{topic}.ipynb"}}
 :::
 
-![]({topic}.png){{.lead fig-alt="{alt}"}}
+```{{=html}}
+<img src="{topic}.png" alt="{escape(alt)}">
+```
 
 {text}"""
     header = {
@@ -140,7 +143,6 @@ def write_tutorial(number, topic, path):
         "pagetitle": f"{topic.replace('-', ' ').capitalize()}: {title}",  # For search engines
         "image": f"{topic}.png",
         "from": "markdown+lists_without_preceding_blankline",  # As in Jupyter
-        "shift-heading-level-by": 0,  # Else the search has one entry for the page, not one for each section
     }
     notebook.cells.insert(
         0,
@@ -178,9 +180,6 @@ if __name__ == "__main__":
     set_up_environment()
     forget_results_of_other_versions()
     write_tutorials()
-    settings = DOCS / "_settings.yml"  # Great Docs reads only one file
-    parts = [(DOCS / name).read_text() for name in ("great-docs.yml", "reference.yml")]
-    settings.write_text("\n".join(parts))
-    great_docs = [Path(sys.executable).with_name("great-docs"), "build"]
-    command = [*great_docs, "--config", settings, *sys.argv[1:]]
+    great_docs = Path(sys.executable).with_name("great-docs")
+    command = [great_docs, "build", *sys.argv[1:]]
     sys.exit(subprocess.run(command, cwd=REPOSITORY).returncode)

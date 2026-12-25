@@ -6,7 +6,7 @@ by [Peter Sharpe](https://peterdsharpe.github.io) (<pds [at] mit [dot] edu>)
 [![Monthly Downloads](https://pepy.tech/badge/aerosandbox/month)](https://pepy.tech/project/aerosandbox)
 [![Build Status](https://github.com/peterdsharpe/AeroSandbox/workflows/Tests/badge.svg)](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/run-pytest.yml)
 [![PyPI](https://img.shields.io/pypi/v/aerosandbox.svg)](https://pypi.python.org/pypi/aerosandbox)
-[![Documentation Status](https://readthedocs.org/projects/aerosandbox/badge/)](https://aerosandbox.readthedocs.io/)
+[![Documentation](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/docs.yml/badge.svg?branch=main)](https://peterdsharpe.github.io/AeroSandbox/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-g.svg)](https://opensource.org/licenses/MIT)
 
 **AeroSandbox is a Python package that helps you design and optimize aircraft and other engineered systems.**

@@ -115,6 +115,13 @@ main :is(img, video) {
   color: var(--muted);
 }
 
+/* API reference: the index lists the names below each module, lighter than the entries */
+.reference-names a {
+  border: 0 !important;
+  font: 400 0.8rem "Inter", sans-serif !important;
+  text-decoration: none !important;
+}
+
 /* Front page */
 .front-page {
   #quarto-content, main {
