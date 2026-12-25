@@ -2749,6 +2749,19 @@ class OptiSol:
         """
         return self._sol.value(x)
 
+    def _values_together(self, expressions: list[cas.MX]) -> list[float | np.ndarray]:
+        """Get the values of many expressions (without structural zeros) as fast as that of one."""
+        values = np.reshape(self._value_scalar(cas.veccat(*expressions)), -1)
+        values = np.split(values, np.cumsum([x.numel() for x in expressions])[:-1])
+        return [
+            float(v[0])
+            if x.is_scalar()
+            else v.copy()
+            if x.is_vector()
+            else v.reshape(x.shape, order="F")
+            for x, v in zip(expressions, values)
+        ]
+
     def value(
         self,
         x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any,
@@ -2796,6 +2809,8 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
+            if isinstance(x, cas.MX) and x.is_dense():
+                return evaluate(x)
             if np.is_casadi_type(x, recursive=False):
                 return self._value_scalar(x)
 
@@ -2881,7 +2896,22 @@ class OptiSol:
 
             return x
 
+        # Each evaluation goes through the whole model. So first collect all expressions in `x`, then evaluate them together.
+        expressions = []
+
+        def evaluate(x):
+            expressions.append(x)
+            return x
+
         result = convert(x)
+        if expressions:
+            values = iter(self._values_together(expressions))
+            converted.clear()
+
+            def evaluate(x):
+                return next(values)
+
+            result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
         from aerosandbox.geometry.airfoil import _neuralfoil_block
 
