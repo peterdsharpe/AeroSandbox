@@ -1,175 +1,116 @@
 """
-Tests for the AeroSandbox MSES interface that do not require the MSES/MSET/MPLOT binaries.
+Tests of the interface to MSES, which do not need MSES, MSET and MPLOT.
 
-These tests monkeypatch `subprocess.run` to simulate the external programs, so that the
-control-flow logic in MSES.run() can be tested on any machine.
+They replace `subprocess.run` by stand-ins for these programs.
 """
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import aerosandbox as asb
 
 
-def make_fake_subprocess_run(
-    call_log,
-    mset_side_effect=None,
-    mses_stdout="",
-):
-    """
-    Returns a callable that fakes `subprocess.run` for MSET / MSES / MPLOT invocations.
+class FakePrograms:
+    """Stands in for `subprocess.run`. Records what each program gets."""
 
-    Args:
-        call_log: A list, to which the name of each faked program call is appended.
+    def __init__(self, diverges_at_mach=(), mset_error=None):
+        self.diverges_at_mach = diverges_at_mach
+        self.mset_error = mset_error
+        self.mesh_alphas = []
+        self.cases = []  # Mach number, angle of attack, Reynolds number
 
-        mset_side_effect: If not None, an exception instance raised when MSET is invoked.
-
-        mses_stdout: The stdout that the faked MSES call should produce.
-    """
-
-    def fake_run(command, *args, **kwargs):
+    def __call__(self, command, input, cwd, **kwargs):
+        stdout = ""
         if '"mset"' in command:
-            call_log.append("mset")
-            if mset_side_effect is not None:
-                raise mset_side_effect
-            return subprocess.CompletedProcess(
-                args=command, returncode=0, stdout="", stderr=""
-            )
+            if self.mset_error is not None:
+                raise subprocess.CalledProcessError(
+                    returncode=1, cmd="mset", output="", stderr=self.mset_error
+                )
+            self.mesh_alphas.append(float(input.split("\n")[10]))
         elif '"mses"' in command:
-            call_log.append("mses")
-            return subprocess.CompletedProcess(
-                args=command, returncode=0, stdout=mses_stdout, stderr=""
-            )
+            lines = (Path(cwd) / "mses.case").read_text().split("\n")
+            mach, _, alpha = lines[2].split("|")[0].split()
+            self.cases.append((float(mach), float(alpha), float(lines[4].split()[0])))
+            if float(mach) not in self.diverges_at_mach:
+                stdout = "Converged on tolerance"
         elif '"mplot"' in command:
-            call_log.append("mplot")
-            return subprocess.CompletedProcess(
-                args=command, returncode=0, stdout="", stderr=""
-            )
+            mach, alpha, _ = self.cases[-1]
+            stdout = f" Ma  =  {mach}   alfa =  {alpha}\n CL  =  0.5   top Xtr =  0.3   bot Xtr =  0.9\n"
         else:
             raise ValueError(f"Unexpected command: {command}")
+        return subprocess.CompletedProcess(
+            command, returncode=0, stdout=stdout, stderr=""
+        )
 
-    return fake_run
+
+@pytest.fixture
+def run_mses(monkeypatch):
+    def run(programs, options=None, **kwargs):
+        monkeypatch.setattr(subprocess, "run", programs)
+        return asb.MSES(
+            airfoil=asb.Airfoil("naca0012"),
+            use_xvfb=False,
+            verbosity=0,
+            **(options or {}),
+        ).run(**kwargs)
+
+    return run
 
 
-def make_mses(**kwargs) -> asb.MSES:
-    return asb.MSES(
-        airfoil=asb.Airfoil("naca0012"),
-        use_xvfb=False,
-        verbosity=0,
-        **kwargs,
+def test_sweep_with_an_unconverged_point(run_mses):
+    """That point is left out, and the next one starts from a new mesh, for its own angle of attack."""
+    programs = FakePrograms(diverges_at_mach=[0.7])
+    result = run_mses(programs, alpha=[1, 2, 3, 4], Re=1e6, mach=[0.6, 0.7, 0.5, 0.4])
+
+    assert programs.cases == [
+        (0.6, 1, 1e6),
+        (0.7, 2, 1e6),
+        (0.5, 3, 1e6),
+        (0.4, 4, 1e6),
+    ]
+    assert programs.mesh_alphas == [1, 3]
+    assert list(result["mach"]) == [0.6, 0.5, 0.4]
+    assert list(result["alfa"]) == [1, 3, 4]
+    assert list(result["xtr_top"]) == [0.3] * 3
+    assert list(result["xtr_bot"]) == [0.9] * 3
+
+
+def test_terminate_after_an_unconverged_point(run_mses):
+    """This used to be ignored if `verbosity` was 0."""
+    programs = FakePrograms(diverges_at_mach=[0.7])
+    result = run_mses(
+        programs,
+        options={"behavior_after_unconverged_run": "terminate"},
+        alpha=2,
+        mach=[0.6, 0.7, 0.8],
     )
+    assert len(programs.cases) == 2
+    assert list(result["mach"]) == [0.6]
 
 
-def test_terminate_behavior_stops_sweep_even_when_silent(monkeypatch):
-    """
-    With behavior_after_unconverged_run="terminate" and verbosity=0, an unconverged run
-    must stop the sweep. (Regression test for a `break` that was misindented under a
-    verbosity check, causing 'terminate' to be silently ignored when verbosity=0.)
-    """
-    call_log = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        make_fake_subprocess_run(
-            call_log,
-            mses_stdout="Some MSES output without the convergence marker",
-        ),
-    )
-
-    ms = make_mses(behavior_after_unconverged_run="terminate")
-    result = ms.run(alpha=[1, 2, 3])
-
-    assert call_log.count("mses") == 1  # Should have terminated after the first run
-    assert result == {}
+def test_no_converged_runs_returns_empty_dict(run_mses):
+    """This used to be a KeyError."""
+    assert run_mses(FakePrograms(diverges_at_mach=[0.7]), mach=0.7) == {}
 
 
-def test_no_converged_runs_returns_empty_dict(monkeypatch):
-    """
-    If zero runs converge, MSES.run() should return an empty dictionary rather than
-    raising a confusing KeyError('Ma'). (Regression test.)
-    """
-    call_log = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        make_fake_subprocess_run(
-            call_log,
-            mses_stdout="Some MSES output without the convergence marker",
-        ),
-    )
-
-    ms = make_mses(behavior_after_unconverged_run="reinitialize")
-    result = ms.run(alpha=[1, 2])
-
-    assert result == {}
+@pytest.mark.parametrize(
+    "stderr, error, message",
+    [
+        # Used to be ignored, so that MSES ran without a mesh, and failed later
+        ("Some other failure", subprocess.CalledProcessError, "mset"),
+        ("Xlib: BadName (named color or font does not exist)", RuntimeError, "X11"),
+    ],
+)
+def test_mset_failure(run_mses, stderr, error, message):
+    with pytest.raises(error, match=message):
+        run_mses(FakePrograms(mset_error=stderr), alpha=3)
 
 
-def test_mset_failure_is_reraised(monkeypatch):
-    """
-    A non-X11-related MSET failure must propagate, rather than being silently swallowed
-    (which previously let run() continue without a mesh and fail confusingly later).
-    """
-    call_log = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        make_fake_subprocess_run(
-            call_log,
-            mset_side_effect=subprocess.CalledProcessError(
-                returncode=1,
-                cmd="mset",
-                output="",
-                stderr="Some unrelated MSET failure",
-            ),
-        ),
-    )
-
-    ms = make_mses()
-    with pytest.raises(subprocess.CalledProcessError):
-        ms.run(alpha=3)
-
-
-def test_mset_x11_failure_raises_descriptive_error(monkeypatch):
-    """
-    An MSET failure due to a missing X11 display should raise the descriptive
-    RuntimeError pointing the user towards Xvfb.
-    """
-    call_log = []
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        make_fake_subprocess_run(
-            call_log,
-            mset_side_effect=subprocess.CalledProcessError(
-                returncode=1,
-                cmd="mset",
-                output="",
-                stderr="Xlib: BadName (named color or font does not exist)",
-            ),
-        ),
-    )
-
-    ms = make_mses()
-    with pytest.raises(RuntimeError, match="X11"):
-        ms.run(alpha=3)
-
-
-def test_mset_alpha(monkeypatch):
+@pytest.mark.parametrize("mset_alpha, expected", [(None, 7.0), (4.0, 4.0)])
+def test_mset_alpha(run_mses, mset_alpha, expected):
     """The first mesh is for `mset_alpha`, or, if that is None, for the first angle of attack."""
-    inputs = []
-
-    def fake_run(command, input, **kwargs):
-        if '"mset"' in command:
-            inputs.append(input.split())
-        return subprocess.CompletedProcess(command, returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    for mset_alpha, expected in [(None, "7.0"), (4.0, "4.0")]:
-        inputs.clear()
-        make_mses(mset_alpha=mset_alpha).run(alpha=[7.0])
-        assert expected in inputs[0]
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+    programs = FakePrograms()
+    run_mses(programs, options={"mset_alpha": mset_alpha}, alpha=[7.0, 8.0])
+    assert programs.mesh_alphas == [expected]
