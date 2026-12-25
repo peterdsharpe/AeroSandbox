@@ -69,7 +69,7 @@ test = [
     { name = "openpyxl" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "pytest-xdist" },
+    { name = "pytest-xdist", extra = ["psutil"] },
     { name = "shapely" },
 ]
 
@@ -82,7 +82,7 @@ dev = [
     { name = "plotly" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "pytest-xdist" },
+    { name = "pytest-xdist", extra = ["psutil"] },
     { name = "pyvista" },
     { name = "shapely" },
     { name = "sympy" },
@@ -104,7 +104,7 @@ requires-dist = [
     { name = "plotly", marker = "extra == 'full'", specifier = ">=5.20.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.4.2" },
     { name = "pytest-cov", marker = "extra == 'test'", specifier = ">=7.0.0" },
-    { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.8.0" },
+    { name = "pytest-xdist", extras = ["psutil"], marker = "extra == 'test'", specifier = ">=3.8.0" },
     { name = "pyvista", marker = "extra == 'full'", specifier = ">=0.44.0" },
     { name = "scipy", specifier = ">=1.15.0" },
     { name = "seaborn", specifier = ">=0.12.2" },
@@ -128,7 +128,7 @@ dev = [
     { name = "plotly", specifier = ">=6.4.0" },
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest-cov", specifier = ">=7.0.0" },
-    { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "pytest-xdist", extras = ["psutil"], specifier = ">=3.8.0" },
     { name = "pyvista", specifier = ">=0.46.4" },
     { name = "shapely", specifier = ">=2.1.2" },
     { name = "sympy", specifier = ">=1.14.0" },
@@ -2611,6 +2611,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c4/b3/4ffa3bf16345aa32a161d0cc68de837fb9a01824e37d855d6bedbe5ee57c/pytest_xdist-3.9.0.tar.gz", hash = "sha256:be6fc4abb8221993f209b7b10ff02a00c98c42b14cf891b917bd56910ac2d1c8", size = 95780, upload-time = "2026-12-11T10:54:03.92Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/65/9e/9993bf7c539a34201a31328348358bab41816f938a448eb59f25b31a2f73/pytest_xdist-3.9.0-py3-none-any.whl", hash = "sha256:e382b84c0dbd00d6183b03ca2e10a1f39778e0fadc9f36a50096417bbb577186", size = 48406, upload-time = "2026-12-11T10:54:02.553Z" },
+]
+
+[package.optional-dependencies]
+psutil = [
+    { name = "psutil" },
 ]
 
 [[package]]

@@ -65,7 +65,7 @@ test = [
     "openpyxl>=3.1.5",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist[psutil]>=3.8.0",
     "shapely>=2.1.2",
 ]
 docs = [
@@ -99,7 +99,7 @@ dev = [
     "plotly>=6.4.0",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
-    "pytest-xdist>=3.8.0",
+    "pytest-xdist[psutil]>=3.8.0",
     "pyvista>=0.46.4",
     "shapely>=2.1.2",
     "sympy>=1.14.0",
@@ -112,6 +112,7 @@ constraint-dependencies = ["soupsieve>=4"]
 
 [tool.pytest.ini_options]
 testpaths = ["aerosandbox"]
+addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosandbox/conftest.py`
 
 [tool.ruff]
 

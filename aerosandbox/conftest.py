@@ -13,6 +13,14 @@ os.environ["PLOTLY_RENDERER"] = "json"
 
 # With `pytest -n`, each process gets one core.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """With `pytest -n auto`, run single files in one process, which starts faster."""
+    if all(".py" in argument for argument in config.args):
+        return 0
 
 
 def pytest_configure(config):
