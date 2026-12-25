@@ -74,7 +74,7 @@ The slope of the elevator curve is a sign of stability. Up elevator lifts the no
 
 ## The script
 
-Copy it from here, or download [`trim_and_dynamic_modes.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/master/aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
+Copy it from here, or download [`trim_and_dynamic_modes.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py). It uses AeroSandbox, a free Python library for aircraft design: `pip install --upgrade aerosandbox` installs it (version 4.3 or newer) and everything else that the script needs.
 
 ```{.python filename="trim_and_dynamic_modes.py"}
 {{< include /../../aerosandbox/.agents/skills/aerosandbox/examples/trim_and_dynamic_modes.py >}}
