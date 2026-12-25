@@ -29,7 +29,7 @@ sections:
     tutorials: [party-balloon, hanging-cable, flow-solver]
 
   - title: Longer stories
-    text: From the guides and the examples, with every step of the model.
+    text: From the examples, with every step of the model.
     cards: |
       <a href="../examples/quadcopter-flip.html"><img src="../examples/quadcopter-flip_files/figure-html/fig-flip-output-1.png" alt="" loading="lazy"><b>Flip a quadcopter</b><span>How fast can it turn over, and what does each rotor do?</span></a>
       <a href="../examples/engine-out-glide.html"><img src="../examples/engine-out-glide_files/figure-html/fig-glide-output-1.png" alt="" loading="lazy"><b>A Cessna without its engine</b><span>How far does it glide, and why only half as far as its shape promises?</span></a>
