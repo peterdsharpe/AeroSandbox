@@ -59,8 +59,11 @@ def run_mses(monkeypatch):
     return run
 
 
-def test_sweep_with_an_unconverged_point(run_mses):
-    """That point is left out, and the next one starts from a new mesh, for its own angle of attack."""
+def test_sweep_with_an_unconverged_point(run_mses, capsys):
+    """
+    That point is left out, and the next one starts from a new mesh, for its own angle of attack. With
+    `verbosity=0`, nothing is printed.
+    """
     programs = FakePrograms(diverges_at_mach=[0.7])
     result = run_mses(programs, alpha=[1, 2, 3, 4], Re=1e6, mach=[0.6, 0.7, 0.5, 0.4])
 
@@ -71,6 +74,7 @@ def test_sweep_with_an_unconverged_point(run_mses):
         (0.4, 4, 1e6),
     ]
     assert programs.mesh_alphas == [1, 3]
+    assert capsys.readouterr().out == ""
     assert list(result["mach"]) == [0.6, 0.5, 0.4]
     assert list(result["alfa"]) == [1, 3, 4]
     assert list(result["xtr_top"]) == [0.3] * 3

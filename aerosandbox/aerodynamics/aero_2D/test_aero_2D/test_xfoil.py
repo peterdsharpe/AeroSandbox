@@ -114,6 +114,7 @@ def test_supersonic_mach_raises():
         # Two sweeps that diverge from `start_at`, whatever the order. "init" starts the second one afresh.
         ([5, -5, 10, -10, 0], 0, [5, 10, "init", 0, -5, -10]),
         (np.array([1.0, 4.0, 3.0]), 2, [3, 4, "init", 1]),
+        ([-1, 1], 0, [1, "init", -1]),
         # A single sweep, if all are on the same side
         ([1, 2, 3], 0, [1, 2, 3]),
         (7, 0, [7]),
