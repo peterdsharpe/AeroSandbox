@@ -1,6 +1,6 @@
 ---
 title: "Accuracy of airplane aerodynamics: comparison with a wind tunnel"
-description: "How accurate are AeroBuildup, a vortex lattice, lifting lines, and AVL? Lift, drag, and pitching moment of a swept wing, compared with NACA wind-tunnel measurements."
+description: "Validation of AeroBuildup, a vortex lattice, lifting lines, and AVL: lift, drag, and pitching moment of a swept wing, compared with NACA wind-tunnel measurements."
 execute:
   warning: false
 ---
@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-aircraft-aero-validation}
 
-Before the wing stalls, all four methods of AeroSandbox find the slope of the lift of this swept wing within a few percent of the measurement. Those that include friction give up to about 20% too little drag. After the stall, none of them shows how strongly the nose of this wing pitches up. So design with them, and keep a margin to the stall.
+This page is a validation of the methods for whole wings against measurements. Before the wing stalls, all four methods of AeroSandbox find the slope of the lift of this swept wing within a few percent of the measurement. Those that include friction give up to about 20% too little drag. After the stall, none of them shows how strongly the nose of this wing pitches up. So design with them, and keep a margin to the stall.
 
 ## The wing
 
@@ -227,6 +227,16 @@ def drag_error(results, CL):
 
 attached = np.linspace(0.1, 0.8, 71)  # lift coefficients before the stall
 buildup_drag, line_drag = drag_error(buildup, attached), drag_error(line, attached)
+avl_drag = drag_error(avl, attached)
+
+# Friction drag of the airfoil, with smooth and with rough air
+smooth, rough = (
+    airfoil.get_aero_from_neuralfoil(
+        alpha=np.linspace(-3, 3, 61), Re=reynolds, n_crit=n_crit, model_size="large"
+    )
+    for n_crit in (9, 4)
+)
+more_drag = np.interp(0.4, rough["CL"], rough["CD"]) / np.interp(0.4, smooth["CL"], smooth["CD"]) - 1
 ```
 
 Above about 7°, the measured lift rises more slowly, because the wing begins to stall. The methods with airfoil data follow only in part. At 12°, the lift of `AeroBuildup` is `{python} f"{too_high_at_12(alpha, buildup):.0%}"` too high, that of `LiftingLine` `{python} f"{too_high_at_12(alpha_line, line):.0%}"`, and that of the vortex lattice, which has no stall, `{python} f"{too_high_at_12(alpha, lattice):.0%}"`.
@@ -261,6 +271,8 @@ plt.show()
 ```
 
 The methods with airfoil data follow the measured drag from its minimum up to the stall (@fig-validation-drag), but they are somewhat low. At lift coefficients from 0.1 to 0.8, the drag of `AeroBuildup` is `{python} f"{100 * buildup_drag.min():.0f} to {buildup_drag.max():.0%}"` below the measurement, and that of `LiftingLine` `{python} f"{100 * line_drag.min():.0f} to {line_drag.max():.0%}"`. At 0.3, both are `{python} f"{drag_error(buildup, 0.3):.0%}"` below it.
+
+**AVL with the friction drag from XFoil is closer:** between `{python} f"{-avl_drag.min():.0%}"` above and `{python} f"{avl_drag.max():.0%}"` below the measurement. The drag that comes with lift is nearly the same in all of these methods, so the difference is the friction drag of the airfoil. This airfoil was made for laminar flow, and its friction depends strongly on where the flow becomes turbulent. NeuralFoil, which the methods of AeroSandbox use, assumes smooth air (`n_crit=9`), and agrees there with a new run of XFoil. In more turbulent air (`n_crit=4`), the airfoil would have `{python} f"{more_drag:.0%}"` more drag at a lift coefficient of 0.4. We don't know with which settings the older XFoil results behind the gray curve were made. So don't take the curve as a proof that AVL's drag is better. It shows how much the friction of the airfoil matters.
 
 The vortex lattice gives only the drag that comes with lift. The drag from friction and pressure is missing, and at low lift, that is almost all of the drag. To add it, set `include_profile_drag=True`.
 

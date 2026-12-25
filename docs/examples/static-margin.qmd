@@ -7,6 +7,8 @@ execute:
 
 []{#sec-example-static-margin}
 
+*This page has a complete script to copy. For the functions behind it and their accuracy, see the guide [Stability derivatives and static margin](../guides/stability-derivatives.qmd). If the center of gravity is new to you, start with the tutorial [Where may the luggage go?](../tutorials/stability-and-trim.html)*
+
 ```{python}
 #| echo: false
 import _common
@@ -16,18 +18,19 @@ ex, printed = _common.run_example("stability_and_static_margin.py")
 chord = ex.chord
 ```
 
-An airplane returns to its angle of attack by itself only if its center of gravity is ahead of its **neutral point**, the point where a change of angle of attack adds lift but no pitching moment. The distance between the two, as a fraction of the mean chord, is the **static margin**. For the four-seat light airplane in @fig-example-static-margin it is `{python} f"{ex.static_margin:.0%}"`: the center of gravity could move `{python} f"{100 * (ex.x_np - ex.x_cg):.0f}"` cm aft before the airplane became unstable.
+An airplane returns to its angle of attack by itself only if its center of gravity is ahead of its **neutral point**, the point where a change of angle of attack adds lift but no pitching moment. The distance between the two, as a fraction of the mean chord, is the **static margin**. For the four-seat light airplane in @fig-example-static-margin it is `{python} f"{ex.static_margin:.0%}"` in cruise. But the neutral point moves with the speed and the angle of attack. In a pull-up at `{python} f"{ex.flights.velocity[ex.worst]:.0f}"` m/s and `{python} f"{ex.flights.alpha[ex.worst]:.0f}"`°, only `{python} f"{ex.smallest_margin:.0%}"` is left, and the smallest margin is the one that counts.
 
-A usual choice is 5 to 15%. A smaller margin makes the airplane sensitive in pitch. A larger one makes it sluggish, and the tail must push down harder, which costs drag. The script also prints where the center of gravity belongs for a margin of 10%.
+A usual choice is 5 to 15%. A smaller margin makes the airplane sensitive in pitch. A larger one makes it sluggish, and the tail must push down harder, which costs drag. For a margin of at least 10% at all speeds and angles, the script puts the center of gravity of this airplane at `{python} f"{ex.x_np_forward - 0.1 * chord:.2f}"` m behind the leading edge of the wing root.
 
 ```{python}
 #| echo: false
 #| label: fig-example-static-margin
-#| fig-cap: "The right half of the airplane, from above. The static margin is the distance between the two points, divided by the mean aerodynamic chord of the wing."
+#| fig-cap: "The right half of the airplane, from above, with the neutral point in cruise. The static margin is the distance between the two points, divided by the mean aerodynamic chord of the wing."
 fig, ax = plt.subplots(figsize=(8, 5.2))
 _common.draw_half_airplane(ax, ex.airplane)
-_common.mark_point(ax, ex.x_cg, f"Center of gravity\n{ex.x_cg:.2f} m", _common.SERIES[3], "left", (60, 90))
+_common.mark_point(ax, ex.x_cg, f"Center of gravity\n{ex.x_cg:.2f} m", _common.SERIES[3], "left", (36, 90))
 _common.mark_point(ax, ex.x_np, f"Neutral point\n{ex.x_np:.2f} m", _common.SERIES[0], "right", (90, 90))
+ax.set_xlim(left=-2.8)  # Room for the label
 ax.set_title(f"The center of gravity is {100 * (ex.x_np - ex.x_cg):.0f} cm ahead of the neutral point")
 plt.show()
 ```
@@ -51,7 +54,7 @@ print(printed)
 
 ## How it works
 
-`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails, and the fuselage. It analyzes the airplane at the given speed and angle of attack, then again with small changes of the angle of attack, the sideslip angle, and the rates of rotation. The differences are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
+`AeroBuildup` is AeroSandbox's method that adds up the forces on the wings, the tails, and the fuselage. It analyzes the airplane at each speed and angle of attack, then again with small changes of the angle of attack, the sideslip angle, and the rates of rotation. The differences are the stability derivatives. The neutral point follows from the slopes of the lift, $C_{L\alpha}$, and of the pitching moment about the center of gravity, $C_{m\alpha}$, where $\bar c$ is the mean aerodynamic chord:
 
 $$
 x_\text{np} = x_\text{cg} - \frac{C_{m\alpha}}{C_{L\alpha}}\, \bar c
@@ -81,9 +84,9 @@ For an airplane with a fuselage, the real `Cnb` is usually higher than the scrip
 
 1. **Enter the shape.** Put the origin at the leading edge of the wing root, with $x$ pointing aft. A wing or tail is a list of cross-sections from the root to the tip, each with the position of its leading edge (`xyz_le`), its chord, its airfoil, and if needed its `twist` in degrees (positive is nose-up). Enter only the right half, and set `symmetric=True` to add the left half; leave that out for a single vertical tail. A fuselage is a list of circles, each with its center (`xyz_c`) and radius. Keep the main wing first in the list: it sets the reference chord, span, and area.
 2. **Choose the airfoils.** `asb.Airfoil("naca2412")` works for every 4-digit NACA airfoil, and for the names in the airfoil database of the University of Illinois, such as `"clarky"`. For any other airfoil, give its coordinates: `asb.Airfoil(name="My airfoil", coordinates="my_airfoil.dat")`.
-3. **Set `x_cg`.** If you do not know the center of gravity yet, work backward. The neutral point does not depend on it, so choose a static margin and subtract. For a margin of 10%, the center of gravity of this airplane belongs at $x$ = `{python} f"{ex.x_np - 0.1 * chord:.2f}"` m.
+3. **Set `x_cg`.** If you do not know the center of gravity yet, work backward. The neutral point does not depend on it, so choose a static margin and subtract it from the most forward neutral point. The script prints the result for 10%.
 4. **Look at the check at the end.** If the difference is positive, the lattice puts the neutral point further forward: to be safe, subtract the difference from the static margin. Expect larger differences, up to about 10% of the mean chord, for small and slow airplanes. At Reynolds numbers around 100,000 and below, a thin tail airfoil gains less lift than usual at small angles, and the lattice does not model that.
-5. **Check the slowest speed, too.** Set `alpha` to the angle of attack there. The margin of this airplane changes by only about 1% of the mean chord up to 10 degrees. But with a larger model of the airfoils (`model_size="medium"`), it falls by up to 4% near 9 degrees. Close to the stall, do not rely on either.
+5. **Set `velocities` and `alphas`** to all speeds and angles that you fly, from the slowest to the fastest. Stay a few degrees below the stall: close to it, the results are not reliable. For a model airplane, keep `model_size = "medium"`. The default of `AeroBuildup`, `"xsmall"`, is too rough at such low Reynolds numbers.
 6. **Leave a reserve for what the model leaves out.** A propeller ahead of the center of gravity makes an airplane less stable, and so does letting go of the controls.
 
 For more on the derivatives, and why the two methods can disagree, see [Stability derivatives and static margin](../guides/stability-derivatives.qmd). To find the elevator deflection at each speed, and how the airplane moves after a disturbance, see [Trim and dynamic modes of a light airplane](trim-and-modes.qmd). For an airplane without a tail, see [Center of gravity of a flying wing](flying-wing.qmd).

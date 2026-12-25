@@ -188,7 +188,7 @@ plt.show()
 
 ## A table from a file {#table-from-a-file}
 
-A program for computational fluid dynamics (CFD) often writes one line for each run. Here are 16 runs of an airplane, with made-up numbers. For your own file, write `pd.read_csv("drag.csv")`.
+Many tables come as files: an engine deck (thrust and fuel flow at each altitude and Mach number), wind tunnel data, or results of computational fluid dynamics (CFD), with one line for each run. Here are 16 runs of an airplane, with made-up numbers. For your own file, write `pd.read_csv("drag.csv")`.
 
 ```{python}
 from io import StringIO

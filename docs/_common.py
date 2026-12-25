@@ -126,8 +126,8 @@ def annotate_event(ax, x, text, color=TEXT_SECONDARY):
 
 
 # --- Worked examples ---------------------------------------------------------
-# From the installed package, so that a page shows and runs what its readers get
-EXAMPLES = Path(aerosandbox.__file__).parent / ".agents/skills/aerosandbox/examples"
+# Those of this repository: the download links on the pages lead to them
+EXAMPLES = Path(__file__).parents[1] / "aerosandbox/.agents/skills/aerosandbox/examples"
 
 
 def show_script(script):
