@@ -504,7 +504,7 @@ def peak_sun_hours_per_day_on_horizontal(
     """
     Compute how many hours of equivalent peak sun you get per day.
 
-    Deprecated: use the `solar_flux()` function from this module instead and integrate,
+    Deprecated: use the `solar_flux()` function instead and integrate,
     which allows far greater granularity.
 
     Parameters

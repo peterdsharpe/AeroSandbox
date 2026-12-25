@@ -55,13 +55,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Keys are strings that give the names of the variables.
         Values are the variables themselves.
 
-        This method should look something like:
-
-            >>> {
-            >>>     "x_e": self.x_e,
-            >>>     "u_e": self.u_e,
-            >>>     ...
-            >>> }
+        For example, `{"x_e": dyn.x_e, "u_e": dyn.u_e}`.
 
         Returns
         -------
@@ -88,7 +82,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             A new instance of this same Dynamics class.
         """
 
@@ -253,7 +247,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             A new Dynamics instance, where each attribute is subscripted at the given value, if
             possible.
         """
@@ -432,7 +426,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             The simulated trajectory at the points of `time`, as an instance of the same class, with
             the forces applied.
 

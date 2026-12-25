@@ -54,7 +54,6 @@ SKIPPED = {
     "aerosandbox.aerodynamics.aero_2D.mses:.MSES": "Needs MSES.",
     "aerosandbox.aerodynamics.aero_2D.xfoil:.XFoil": "Needs XFoil.",
     "aerosandbox.aerodynamics.aero_3D.avl:.AVL": "Needs AVL.",
-    "aerosandbox.dynamics.point_mass.common_point_mass:._DynamicsPointMassBaseClass.state": "An outline.",
     "aerosandbox.geometry.airplane:.Airplane.from_AVL": "Needs a file from AVL.",
     "aerosandbox.geometry.airplane:.Airplane.from_XFLR5": "Needs a file from XFLR5.",
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",

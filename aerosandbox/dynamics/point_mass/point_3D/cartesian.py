@@ -237,8 +237,14 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         Add a force (in whichever axis system you choose) to this Dynamics instance.
 
         Note that, for this class, the default axis system is `axes="earth"` (this class's native
-        axis system), which differs from other Dynamics classes. See
-        `_DynamicsPointMassBaseClass.add_force()` for full documentation.
+        axis system), which differs from other Dynamics classes.
+
+        Parameters
+        ----------
+        Fx, Fy, Fz : Vectorizable
+            Force in the x-, y- and z-direction in the axis system chosen. [N]
+        axes : Literal["geometry", "body", "wind", "stability", "earth"]
+            The axis system that the specified force is in.
         """
         Fx_e, Fy_e, Fz_e = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="earth"
