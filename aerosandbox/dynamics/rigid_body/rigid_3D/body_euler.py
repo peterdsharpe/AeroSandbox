@@ -20,7 +20,7 @@ def _sincos(x):
     """
     return tuple(
         np.zeros_like(value)
-        if not np.is_casadi_type(value) and np.all(np.abs(value) < 1e-15)
+        if not np.is_symbolic(value) and np.all(np.abs(value) < 1e-15)
         else value
         for value in (np.sin(x), np.cos(x))
     )
@@ -214,14 +214,14 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         d_v = (Y / mass) - r * u + p * w
         d_w = (Z / mass) - p * v + q * u
         ### Angle derivatives
-        if np.all(cthe == 0):
+        if not np.is_symbolic(cthe) and np.all(cthe == 0):
             d_phi = 0
         else:
             d_phi = p + q * sphi * sthe / cthe + r * cphi * sthe / cthe
 
         d_theta = q * cphi - r * sphi
 
-        if np.all(cthe == 0):
+        if not np.is_symbolic(cthe) and np.all(cthe == 0):
             d_psi = 0
         else:
             d_psi = q * sphi / cthe + r * cphi / cthe

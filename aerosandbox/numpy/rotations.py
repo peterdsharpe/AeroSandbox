@@ -1,15 +1,11 @@
 """Rotation matrix utilities for the AeroSandbox NumPy-like interface.
 
-This module provides functions for generating rotation matrices in 2D and 3D,
-working with both NumPy arrays and CasADi symbolic arrays.
+This module provides functions for generating rotation matrices in 2D and 3D.
 """
 
 from typing import Literal, overload
-from aerosandbox.numpy import sin, cos, linalg
-from aerosandbox.numpy.array import array
-from aerosandbox.numpy.determine_type import is_casadi_type
+from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Array
-import numpy as _onp
 
 
 @overload
@@ -44,11 +40,11 @@ def rotation_matrix_2D(
     Array | list[list[Vectorizable]]
         The 2x2 rotation matrix. Elements are Vectorizable when angle is.
     """
-    s = sin(angle)
-    c = cos(angle)
+    s = _onp.sin(angle)
+    c = _onp.cos(angle)
     rot: list[list[Vectorizable]] = [[c, -s], [s, c]]
     if as_array:
-        return array(rot)
+        return _onp.array(rot)
     else:
         return rot
 
@@ -108,8 +104,8 @@ def rotation_matrix_3D(
     ----------
     .. [1] https://en.wikipedia.org/wiki/Rotation_matrix#Rotation_matrix_from_axis_and_angle
     """
-    s = sin(angle)
-    c = cos(angle)
+    s = _onp.sin(angle)
+    c = _onp.cos(angle)
 
     if isinstance(axis, str):
         if axis.lower() == "x":
@@ -150,11 +146,9 @@ def rotation_matrix_3D(
         ]
 
     if as_array:
-        if not is_casadi_type(rot):
-            # Gives the constant entries the same shape as the others, if vectorized.
-            rot = _onp.broadcast_arrays(*rot[0], *rot[1], *rot[2])
-            return _onp.reshape(rot, (3, 3) + rot[0].shape)
-        return array(rot)
+        # Gives the constant entries the same shape as the others, if vectorized.
+        rot = _onp.broadcast_arrays(*rot[0], *rot[1], *rot[2])
+        return _onp.reshape(rot, (3, 3) + rot[0].shape)
     else:
         return rot
 
@@ -217,12 +211,12 @@ def rotation_matrix_from_euler_angles(
     ----------
     .. [1] http://planning.cs.uiuc.edu/node102.html
     """
-    sa = sin(yaw_angle)
-    ca = cos(yaw_angle)
-    sb = sin(pitch_angle)
-    cb = cos(pitch_angle)
-    sc = sin(roll_angle)
-    cc = cos(roll_angle)
+    sa = _onp.sin(yaw_angle)
+    ca = _onp.cos(yaw_angle)
+    sb = _onp.sin(pitch_angle)
+    cb = _onp.cos(pitch_angle)
+    sc = _onp.sin(roll_angle)
+    cc = _onp.cos(roll_angle)
 
     rot = [
         [ca * cb, ca * sb * sc - sa * cc, ca * sb * cc + sa * sc],
@@ -231,7 +225,7 @@ def rotation_matrix_from_euler_angles(
     ]
 
     if as_array:
-        return array(rot)
+        return _onp.array(rot)
     else:
         return rot
 
@@ -261,7 +255,7 @@ def is_valid_rotation_matrix(a: Array, tol: float = 1e-9) -> bool:
     def approx_equal(x, y):
         return (x > y - tol) and (x < y + tol)
 
-    det = linalg.det(a)
+    det = _onp.linalg.det(a)
     is_volume_preserving_and_right_handed = approx_equal(det, 1)
 
     eye_approx = a.T @ a

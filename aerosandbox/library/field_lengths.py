@@ -10,7 +10,7 @@ def _where(condition, value_if_true, value_if_false):
 
 
 def _check_n_engines(n_engines) -> None:
-    if not np.is_casadi_type(n_engines, recursive=False):
+    if not np.is_symbolic(n_engines):
         n_engines = np.array(n_engines)
         if np.any(n_engines < 1) or np.any(n_engines != np.round(n_engines)):
             raise ValueError("`n_engines` must be an integer >= 1")
@@ -177,7 +177,7 @@ def field_length_analysis_torenbeek(
 
     flight_path_angle_climb = thrust_over_weight_takeoff - 1 / lift_over_drag_climb
 
-    if not np.is_casadi_type(flight_path_angle_climb, recursive=False):
+    if not np.is_symbolic(flight_path_angle_climb):
         can_climb = flight_path_angle_climb > 0
         if not np.any(can_climb):
             raise ValueError(

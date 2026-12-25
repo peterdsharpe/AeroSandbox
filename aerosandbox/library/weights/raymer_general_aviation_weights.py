@@ -56,7 +56,7 @@ def mass_wing(
     """
     try:
         fuel_is_in_wing = bool(mass_fuel_in_wing > 0)
-    except RuntimeError:
+    except (RuntimeError, TypeError):
         fuel_is_in_wing = True
 
     if fuel_is_in_wing:

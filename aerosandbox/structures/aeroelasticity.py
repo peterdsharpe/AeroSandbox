@@ -386,7 +386,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             s = along_span(location)
             # It may hang below the root or stand above the tip, which with dihedral is a bit beyond them
             margin = np.linalg.norm(span_direction) * wing.xsecs[0].chord
-            if not np.is_casadi_type([s, margin], recursive=True) and (
+            if not np.is_symbolic([s, margin]) and (
                 not -margin <= s <= along_span(points[-1]) + margin
                 or (wing.symmetric and location[1] < 0)
             ):
@@ -646,7 +646,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             *[mass.mass for mass in self._beam.masses],
             self.load_factor,
         ]
-        if any(np.is_casadi_type(x, recursive=True) for x in inputs):
+        if any(np.is_symbolic(x) for x in inputs):
             raise ValueError(
                 "The inputs contain optimization variables, so pass `opti` too: "
                 "`asb.AeroelasticAnalysis(..., opti=opti)`."

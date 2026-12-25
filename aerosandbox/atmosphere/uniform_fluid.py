@@ -78,7 +78,7 @@ class UniformFluid(Atmosphere):
             "speed_of_sound": speed_of_sound,
             "pressure": pressure,
         }.items():
-            if not np.is_casadi_type(value) and not np.all(np.array(value) > 0):
+            if not np.is_symbolic(value) and not np.all(np.array(value) > 0):
                 raise ValueError(f"`{name}` must be positive, but got {value}.")
 
         self._density = density

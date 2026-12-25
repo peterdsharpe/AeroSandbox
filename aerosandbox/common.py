@@ -6,7 +6,6 @@ objects inherit from, including `AeroSandboxObject`, `ExplicitAnalysis`, and
 these objects.
 """
 
-import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
@@ -37,18 +36,6 @@ class _FloatResult(np.float64):
             stacklevel=2,
         )
         return np.array([float(self)])[index]
-
-
-def _as_numpy(x: Any) -> Any:
-    """
-    Convert numbers of CasADi (a `cas.DM`), such as the output of a `cas.Function`, to a float or a NumPy array.
-
-    Anything else stays as it is. With CasADi 3.8, NumPy's functions convert a `cas.DM` to an array with one column, which
-    does not combine with 1D arrays. So no `AeroSandboxObject` stores one.
-    """
-    if not isinstance(x, cas.DM):
-        return x
-    return float(x) if x.is_scalar() else np.squeeze(x.full())
 
 
 def _float_results(results: dict[str, Any]) -> dict[str, Any]:
@@ -130,8 +117,8 @@ class AeroSandboxObject(ABC):
         pass
 
     def __setattr__(self, name: str, value: Any) -> None:
-        """Set an attribute, but store numbers of CasADi as NumPy arrays or floats."""
-        super().__setattr__(name, _as_numpy(value))
+        """Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's."""
+        super().__setattr__(name, np.adopt(value))
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.
@@ -332,7 +319,7 @@ class AeroSandboxObject(ABC):
         def convert(item):
             """Convert CasADi symbolic types to numeric values recursively."""
             # If it can be converted, do the conversion.
-            if np.is_casadi_type(item, recursive=False):
+            if np.is_symbolic(item):
                 return sol(item)
 
             t = type(item)

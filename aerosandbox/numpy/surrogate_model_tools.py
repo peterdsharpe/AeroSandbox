@@ -4,10 +4,9 @@ This module provides differentiable approximations to non-smooth functions
 (like max/min) that are useful for gradient-based optimization.
 """
 
-import aerosandbox.numpy as _np
-import casadi as _cas
-from aerosandbox.numpy.array import _broadcast_casadi
 from typing import Literal
+
+from aerosandbox.numpy._dispatch import is_symbolic, numpy as _np
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -61,7 +60,7 @@ def softmax(
     if hardness is not None:
         softness = 1 / hardness
 
-    if _np.any(softness <= 0):
+    if not is_symbolic(softness) and _np.any(softness <= 0):
         if softness is not None:
             raise ValueError("The value of `softness` must be positive.")
         else:
@@ -72,9 +71,6 @@ def softmax(
             "You must call softmax with the value of two or more arrays that you'd like to take the "
             "element-wise softmax of."
         )
-
-    if _np.is_casadi_type(args):
-        args = _broadcast_casadi(*args)
 
     ### Scale the args by softness
     args = [arg / softness for arg in args]
@@ -178,9 +174,6 @@ def softmax_scalefree(
     if relative_hardness is not None:
         relative_softness = 1 / relative_hardness
 
-    if _np.is_casadi_type(args):
-        args = _broadcast_casadi(*args)
-
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
     norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-200) ** 0.5
 
@@ -253,12 +246,7 @@ def softplus(
     float | ndarray
         The softplus function applied element-wise to ``x``.
     """
-    if _np.is_casadi_type(x, recursive=False):
-        return _np.where(
-            beta * x > threshold, x, 1 / beta * _cas.log1p(_cas.exp(beta * x))
-        )
-    else:
-        return 1 / beta * _np.logaddexp(0, beta * x)
+    return 1 / beta * _np.logaddexp(0, beta * x)
 
 
 def sigmoid(

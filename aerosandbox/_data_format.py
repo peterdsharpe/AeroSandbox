@@ -40,10 +40,16 @@ import inspect
 import json
 from typing import Any
 
-import casadi as cas
 import numpy as np
 
-from aerosandbox.numpy import cosspace, geomspace, linspace, logspace, sinspace
+from aerosandbox.numpy import (
+    cosspace,
+    geomspace,
+    is_symbolic,
+    linspace,
+    logspace,
+    sinspace,
+)
 
 # Increase this if older versions of AeroSandbox cannot read the new files.
 FORMAT_VERSION = 1
@@ -279,9 +285,9 @@ def dumps(obj, metadata: dict[str, str]) -> str:
                 encoded[k] = encoder(v, f"{path}.{k}")
             return encoded
 
-        if isinstance(x, (cas.MX, cas.SX)):
+        if is_symbolic(x):
             raise ValueError(  # noqa: TRY004  (The type is right, but it has no value yet)
-                f"Cannot save this object, because `{path}` is a CasADi expression, not a number.\n"
+                f"Cannot save this object, because `{path}` is known only after `opti.solve()`.\n"
                 f"If it comes from an optimization problem, save the solved object: `sol(x).save()`."
             )
         if callable(x):

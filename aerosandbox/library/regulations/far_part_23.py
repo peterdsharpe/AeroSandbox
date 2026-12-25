@@ -366,12 +366,12 @@ def flight_envelope(
         design_mass_TOGW = mass
 
     ### Check the inputs
-    if not np.is_casadi_type(CL_min) and np.any(CL_min >= 0):
+    if not np.is_symbolic(CL_min) and np.any(CL_min >= 0):
         raise ValueError(
             f"`CL_min` must be negative, since it is the lift coefficient at which the wing "
             f"stalls upside down; got {CL_min}."
         )
-    if not np.is_casadi_type([V_cruise_EAS, V_dive_EAS], recursive=True) and np.any(
+    if not np.is_symbolic([V_cruise_EAS, V_dive_EAS]) and np.any(
         V_dive_EAS <= V_cruise_EAS
     ):
         raise ValueError(

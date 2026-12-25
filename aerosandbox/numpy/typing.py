@@ -4,15 +4,15 @@ Design Philosophy
 -----------------
 AeroSandbox operates in two computational modes:
 
-1. **Hybrid Mode**: Functions that work with either NumPy or CasADi,
-   dispatched at runtime based on input types. Use "hybrid types" here.
+1. **Hybrid Mode**: Functions that work with the arrays of any library: NumPy, PyTorch,
+   JAX, and the unknowns of an `asb.Opti`. Use "hybrid types" here.
 
 2. **Concrete Mode**: Functions that require actual numeric values
    (external tools like XFoil/AVL, file I/O, plotting). Use "concrete types" here.
 
 Type Naming Conventions
 -----------------------
-- Types WITHOUT prefix: Hybrid (NumPy OR CasADi)
+- Types WITHOUT prefix: Hybrid (any library)
   - `Scalar`, `Vector`, `Array`, `Vectorizable`
 
 - Types WITH `Concrete` prefix: NumPy-only (for I/O, external tools)
@@ -25,20 +25,18 @@ Type Hierarchy
 --------------
 Types are built progressively to ensure consistency::
 
-    ConcreteScalar → Scalar (adds CasADi)
-    ConcreteArray → Array (adds CasADi)
-    ConcreteVectorizable → Vectorizable (adds CasADi)
-    ConcreteArrayLike → ArrayLike (adds CasADi)
+    ConcreteScalar → Scalar (adds other arrays)
+    ConcreteArray → Array (adds other arrays)
+    ConcreteVectorizable → Vectorizable (adds other arrays)
+    ConcreteArrayLike → ArrayLike (adds other arrays)
 
-Internal Types
---------------
-- `_CasADiType`: Internal only - should not be used outside aerosandbox.numpy.
-  This exists to keep the library backend-agnostic at the API level.
+Type checkers only know NumPy's arrays and `Opti`'s unknowns here, so that nobody needs
+PyTorch or JAX to import this.
 """
 
 from typing import Sequence
 import numpy as _onp
-import casadi as _cas
+from aerosandbox.numpy._unsolved import Unsolved
 
 # =============================================================================
 # BUILDING BLOCKS (internal use)
@@ -54,24 +52,12 @@ _SequenceOfScalars = Sequence[int | float]
 """A sequence (list, tuple) of numeric scalars."""
 
 # =============================================================================
-# CasADi types (internal use only)
-# =============================================================================
-
-_CasADiType = _cas.MX | _cas.DM
-"""CasADi array types compatible with AeroSandbox's Opti class. Internal use only.
-
-Note: cas.SX is intentionally excluded. While aerosandbox.numpy operations support SX
-at runtime, the Opti class is MX-based and incompatible with SX. Type hints using
-_CasADiType reflect what works in the optimization context.
-"""
-
-# =============================================================================
 # CONCRETE TYPES - For external tools, I/O, plotting (NumPy only)
-# These are the base types; hybrid types extend these by adding CasADi.
+# These are the base types; hybrid types extend these with other arrays.
 # =============================================================================
 
 ConcreteScalar = _PythonScalar | _NumPyScalar
-"""A concrete scalar value: Python int/float or numpy scalar. No CasADi.
+"""A concrete scalar value: Python int/float or numpy scalar. NumPy only.
 
 Use for:
 - External tool inputs (XFoil, AVL, MSES)
@@ -81,13 +67,13 @@ Use for:
 """
 
 ConcreteVector = _onp.ndarray
-"""A concrete 1D NumPy array. No CasADi.
+"""A concrete 1D NumPy array. NumPy only.
 
 Semantically indicates 1D data in concrete-only contexts.
 """
 
 ConcreteArray = _onp.ndarray
-"""A concrete NumPy array. No CasADi.
+"""A concrete NumPy array. NumPy only.
 
 Use for:
 - External tool inputs/outputs
@@ -100,60 +86,61 @@ ConcreteVectorizable = ConcreteScalar | ConcreteArray
 """A concrete value that broadcasts element-wise: scalar OR array, NumPy only.
 
 The NumPy-only equivalent of Vectorizable. Use for external tool parameters
-that accept either scalars or arrays but cannot accept CasADi types.
+that accept either scalars or arrays but cannot accept other arrays.
 
 Examples:
 - MSES: alpha, Re, mach parameters
 - Any external tool that broadcasts over multiple operating points
 """
 
-ConcreteArrayLike = ConcreteScalar | Sequence["ConcreteScalar | ConcreteArrayLike"] | ConcreteArray
-"""Permissive input for concrete array parameters. No CasADi.
+ConcreteArrayLike = (
+    ConcreteScalar | Sequence["ConcreteScalar | ConcreteArrayLike"] | ConcreteArray
+)
+"""Permissive input for concrete array parameters. NumPy only.
 
 Accepts scalars, sequences (including nested sequences), or ndarrays.
 Use for function INPUTS to external tools that accept array-like values
-but not CasADi.
+but not other arrays.
 """
 
 ConcreteVectorLike = ConcreteArrayLike
-"""Permissive input for concrete vector parameters. No CasADi.
+"""Permissive input for concrete vector parameters. NumPy only.
 
 Semantically indicates 1D data; structurally identical to ConcreteArrayLike.
 """
 
 ConcretePointLike = _SequenceOfScalars | ConcreteArray
-"""A concrete 3D point [x, y, z] as sequence or ndarray. No CasADi.
+"""A concrete 3D point [x, y, z] as sequence or ndarray. NumPy only.
 
 Use for spatial point inputs in external tools or file I/O.
 """
 
 # =============================================================================
-# HYBRID TYPES - For bridge-layer functions (NumPy OR CasADi)
-# These extend their Concrete counterparts by adding CasADi support.
+# HYBRID TYPES - For bridge-layer functions (any library)
+# These extend their Concrete counterparts by adding other arrays.
 # =============================================================================
 
-Scalar = ConcreteScalar | _CasADiType
-"""A scalar numeric value: Python int/float, numpy scalar, or CasADi scalar.
+Scalar = ConcreteScalar | Unsolved
+"""A scalar numeric value: Python int/float, numpy scalar, or an array without dimensions.
 
-Use when a single numeric value is expected, but may be symbolic in optimization.
+Use when a single numeric value is expected, but may be unknown in optimization.
 """
 
-Vector = ConcreteVector | _CasADiType
-"""A 1D numeric array (vector): NumPy 1D ndarray or CasADi column vector.
+Vector = ConcreteVector | Unsolved
+"""A 1D numeric array (vector): an array with one dimension.
 
-Semantically indicates 1D data. Note that both NumPy and CasADi arrays
+Semantically indicates 1D data. Note that arrays with any number of dimensions
 are the underlying type; this alias communicates dimensional intent.
 """
 
-Array = ConcreteArray | _CasADiType
-"""An N-dimensional numeric array: NumPy ndarray or CasADi array.
+Array = ConcreteArray | Unsolved
+"""An N-dimensional numeric array: an array of any library.
 
 Use when an array of any dimensionality is expected.
-Note: CasADi is limited to 2D arrays; NumPy can be N-dimensional.
 """
 
-Vectorizable = ConcreteVectorizable | _CasADiType
-"""A value that broadcasts element-wise: scalar OR array, NumPy OR CasADi.
+Vectorizable = ConcreteVectorizable | Unsolved
+"""A value that broadcasts element-wise: scalar OR array, of any library.
 
 Use for parameters that accept EITHER scalar OR array, where the function
 will broadcast/vectorize element-wise. Examples:
@@ -167,10 +154,10 @@ These parameters accept scalars for single-point calculations,
 or arrays of the same shape for vectorized/broadcast calculations.
 """
 
-ArrayLike = ConcreteArrayLike | _CasADiType
+ArrayLike = ConcreteArrayLike | Unsolved
 """Permissive input for array parameters: anything castable to an array.
 
-Accepts scalars, sequences, ndarrays, or CasADi arrays. Use for function
+Accepts scalars, sequences, ndarrays, or arrays of any library. Use for function
 INPUTS where the value will be converted to an array internally via
 ``asarray()`` or similar.
 """
@@ -181,8 +168,8 @@ VectorLike = ArrayLike
 Semantically indicates 1D data; structurally identical to ArrayLike.
 """
 
-PointLike = ConcretePointLike | _CasADiType
-"""A 3D point [x, y, z] as sequence, ndarray, or CasADi array.
+PointLike = ConcretePointLike | Unsolved
+"""A 3D point [x, y, z] as sequence, ndarray, or array of any library.
 
 Use for spatial point inputs in geometry functions.
 """

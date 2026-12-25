@@ -4,56 +4,8 @@ This module provides degree-based trigonometric functions as a convenience
 wrapper around NumPy's radian-based functions.
 """
 
-import numpy as _onp
-from numpy import pi as _pi
-from aerosandbox.numpy.array import asarray
-from aerosandbox.numpy.determine_type import _accepts_numpy_arguments
+from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable, Array
-
-_deg2rad = _pi / 180.0
-_rad2deg = 180.0 / _pi
-
-
-@_accepts_numpy_arguments(_onp.degrees)
-def degrees(x: Vectorizable) -> Array:
-    """Convert an angle from radians to degrees.
-
-    Parameters
-    ----------
-    x : Vectorizable
-        Angle in radians.
-
-    Returns
-    -------
-    Array
-        Angle in degrees.
-
-    See Also
-    --------
-    numpy.degrees : https://numpy.org/doc/stable/reference/generated/numpy.degrees.html
-    """
-    return asarray(x) * _rad2deg
-
-
-@_accepts_numpy_arguments(_onp.radians)
-def radians(x: Vectorizable) -> Array:
-    """Convert an angle from degrees to radians.
-
-    Parameters
-    ----------
-    x : Vectorizable
-        Angle in degrees.
-
-    Returns
-    -------
-    Array
-        Angle in radians.
-
-    See Also
-    --------
-    numpy.radians : https://numpy.org/doc/stable/reference/generated/numpy.radians.html
-    """
-    return asarray(x) * _deg2rad
 
 
 def sind(x: Vectorizable) -> Array:
@@ -69,7 +21,7 @@ def sind(x: Vectorizable) -> Array:
     Array
         Sine of the angle.
     """
-    return _onp.sin(radians(x))
+    return _onp.sin(_onp.radians(x))
 
 
 def cosd(x: Vectorizable) -> Array:
@@ -85,7 +37,7 @@ def cosd(x: Vectorizable) -> Array:
     Array
         Cosine of the angle.
     """
-    return _onp.cos(radians(x))
+    return _onp.cos(_onp.radians(x))
 
 
 def tand(x: Vectorizable) -> Array:
@@ -101,7 +53,7 @@ def tand(x: Vectorizable) -> Array:
     Array
         Tangent of the angle.
     """
-    return _onp.tan(radians(x))
+    return _onp.tan(_onp.radians(x))
 
 
 def arcsind(x: Vectorizable) -> Array:
@@ -117,7 +69,7 @@ def arcsind(x: Vectorizable) -> Array:
     Array
         Angle in degrees, in the range [-90, 90].
     """
-    return degrees(_onp.arcsin(x))
+    return _onp.degrees(_onp.arcsin(x))
 
 
 def arccosd(x: Vectorizable) -> Array:
@@ -133,7 +85,7 @@ def arccosd(x: Vectorizable) -> Array:
     Array
         Angle in degrees, in the range [0, 180].
     """
-    return degrees(_onp.arccos(x))
+    return _onp.degrees(_onp.arccos(x))
 
 
 def arctan2d(y: Vectorizable, x: Vectorizable) -> Array:
@@ -155,4 +107,4 @@ def arctan2d(y: Vectorizable, x: Vectorizable) -> Array:
     --------
     numpy.arctan2 : https://numpy.org/doc/stable/reference/generated/numpy.arctan2.html
     """
-    return degrees(_onp.arctan2(y, x))
+    return _onp.degrees(_onp.arctan2(y, x))

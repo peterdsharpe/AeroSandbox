@@ -77,7 +77,7 @@ class Atmosphere(AeroSandboxObject):
         self.temperature_deviation = temperature_deviation
         self._valid_altitude_range = (-5000, 80000)
 
-        if not np.is_casadi_type(altitude):
+        if not np.is_symbolic(altitude):
             lower, upper = self._valid_altitude_range
             values = np.array(altitude)
             if np.any(np.logical_or(values < lower, values > upper)):

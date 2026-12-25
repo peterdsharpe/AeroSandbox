@@ -39,7 +39,7 @@ def diamond_airfoil(
         ]
         + [[y_nondim[-1]]]
     )
-    y = y * (t_over_c / 2)
+    y = y * np.asarray(t_over_c / 2)
 
     coordinates = np.array([x, y]).T
 

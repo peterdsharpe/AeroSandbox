@@ -3,7 +3,6 @@
 from typing import Sequence
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy.determine_type import is_casadi_type
 from aerosandbox.numpy.typing import Scalar
 from aerosandbox.weights.mass_properties import MassProperties
 
@@ -318,7 +317,7 @@ def _mass_properties_of_loft(
         + areal_density * skin_moments[0]
         + linear_density * line_moments[0]
     )
-    if not is_casadi_type(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(mass_scale)):
+    if not np.is_symbolic(mass) and np.any(np.abs(mass) <= 1e-12 * np.abs(mass_scale)):
         raise ValueError(
             f"{name} has a mass of zero, and so no center of gravity. Give a nonzero `density` "
             "(if it has a volume), `areal_density`, or `linear_density`."

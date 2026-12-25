@@ -9,7 +9,50 @@ import aerosandbox.numpy as np
 from aerosandbox.tools import inspect_tools
 from sortedcontainers import SortedDict
 import copy
+from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
+from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+
+
+def _is_unknown(x) -> bool:
+    return isinstance(x, (Unsolved, cas.MX, cas.DM, cas.SX))
+
+
+def _get_value(evaluate: Callable, x, *args):
+    """Evaluate something that may contain unsolved arrays, with a function for expressions of CasADi."""
+    if type(x) is Unsolved:
+        value = evaluate(cas.densify(to_casadi(x, flat=True)), *args)
+        value = np.reshape(value, x.shape, order="F")
+        return float(value) if value.ndim == 0 else value
+    if isinstance(x, (list, tuple)) and is_unsolved(x):
+        return type(x)(_get_value(evaluate, i, *args) for i in x)
+    return evaluate(x, *args)
+
+
+def _flat(x, shape=None):
+    """Return an array as a column, in the order of CasADi. What is one already, or a single number, stays."""
+    if isinstance(x, (cas.MX, cas.DM)) or np.ndim(x) == 0 and not is_unsolved(x):
+        return x
+    if shape is not None:
+        x = np.broadcast_to(x, shape)
+    return to_casadi(x, flat=True) if is_unsolved(x) else np.ravel(x, order="F")
+
+
+def _get_shape(x) -> tuple | None:
+    """Return the shape that belongs to an array, or None for a column of CasADi."""
+    return x.shape if type(x) is Unsolved else None
+
+
+def _to_objective(f):
+    if np.size(f) != 1 and not isinstance(f, cas.MX):
+        raise ValueError(
+            f"The objective must be a single number, but has the shape {np.shape(f)}: {f!r}"
+        )
+    return _flat(f)
+
+
+def _to_dual(dual: cas.MX, constraint: Unsolved) -> Unsolved:
+    return from_casadi(dual, np.zeros(np.shape(constraint)), name="dual")
 
 
 class _ViolatedParametricConstraint(RuntimeError):
@@ -153,6 +196,19 @@ def _describe_elements(
     else:
         which = f"{len(elements)} of {size} elements, the first is {elements[0]}, "
     return f"`{description}` ({which}{location})"
+
+
+class _Debug:
+    """`casadi.Opti.debug`, for unsolved arrays."""
+
+    def __init__(self, debug):
+        self._debug = debug
+
+    def __getattr__(self, name):
+        return getattr(self._debug, name)
+
+    def value(self, x, *args):
+        return _get_value(self._debug.value, x, *args)
 
 
 class Opti(cas.Opti):
@@ -307,7 +363,7 @@ class Opti(cas.Opti):
         lower_bound: Vectorizable | None = None,
         upper_bound: Vectorizable | None = None,
         _stacklevel: int = 1,
-    ) -> cas.MX | float | np.ndarray:
+    ) -> Unsolved | float | np.ndarray:
         """
         Initialize a new decision variable (or vector of decision variables).
 
@@ -475,15 +531,59 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        cas.MX | float | np.ndarray
-            The variable itself as a symbolic CasADi variable (MX type).
+        Unsolved | float | np.ndarray
+            The variable itself, an array with the shape of `init_guess`. Use it as a NumPy array;
+            its values are known after solving. (A number or a NumPy array if it is frozen with
+            `freeze_style="float"`.)
         """
+        if is_unsolved(init_guess):  # It may depend on parameters
+            try:
+                init_guess = self.value(as_array(init_guess))
+            except RuntimeError:
+                if freeze and self.freeze_style == "float":
+                    return as_array(init_guess)
+                raise TypeError(
+                    "The `init_guess` for a new Opti variable must not be a function of an existing Opti variable."
+                ) from None
+
+        shape = np.shape(init_guess) if init_guess is not None else ()
+        if n_vars is not None and (shape == () or n_vars != np.prod(shape)):
+            shape = (n_vars,)
+
+        var = self._add_variable(
+            init_guess=_flat(init_guess),
+            n_vars=int(np.prod(shape)),
+            scale=_flat(scale, shape),
+            freeze=freeze,
+            log_transform=log_transform,
+            category=category,
+            lower_bound=_flat(lower_bound, shape),
+            upper_bound=_flat(upper_bound, shape),
+            _stacklevel=_stacklevel + 1,
+        )
+        if not isinstance(var, cas.MX):  # It is frozen, with `freeze_style="float"`
+            return float(var) if shape == () else np.reshape(var, shape, order="F")
+        if init_guess is None:
+            init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
+        return from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
+
+    def _add_variable(
+        self,
+        init_guess: float | np.ndarray | None,
+        n_vars: int,
+        scale: cas.MX | float | np.ndarray | None,
+        freeze: bool,
+        log_transform: bool,
+        category: str,
+        lower_bound: cas.MX | float | np.ndarray | None,
+        upper_bound: cas.MX | float | np.ndarray | None,
+        _stacklevel: int,
+    ) -> cas.MX | float | np.ndarray:
+        """Do the same as `variable()`, but as a column of CasADi."""
         ### Set defaults
         has_init_guess = init_guess is not None
         if not has_init_guess:
             init_guess = 1 if log_transform else 0
-        if n_vars is None:  # Infer dimensionality from init_guess if it is not provided
-            n_vars = np.length(init_guess)
         if (
             scale is None and not log_transform
         ):  # Infer a scale from init_guess if it is not provided
@@ -528,15 +628,6 @@ class Opti(cas.Opti):
                 f"`init_guess` has length {length_init_guess}, but `n_vars` is {n_vars}!"
             )
 
-        # Try to convert init_guess to a float or np.ndarray if it is an Opti parameter.
-        try:
-            init_guess = self.value(init_guess)
-        except RuntimeError:
-            if not (freeze and self.freeze_style == "float"):
-                raise TypeError(
-                    "The `init_guess` for a new Opti variable must not be a function of an existing Opti variable."
-                )
-
         # Validate the inputs
         if log_transform:
             if np.any(init_guess <= 0):
@@ -561,9 +652,7 @@ class Opti(cas.Opti):
         # If the variable is to be frozen, return the initial guess. Otherwise, define the variable using CasADi symbolics.
         if freeze:
             if self.freeze_style == "parameter":
-                var = self.parameter(
-                    n_params=n_vars, value=init_guess, _stacklevel=_stacklevel + 1
-                )
+                var = self._add_parameter(init_guess, n_vars, None, _stacklevel + 1)
             elif self.freeze_style == "float":
                 if n_vars == 1:
                     var = init_guess
@@ -581,7 +670,7 @@ class Opti(cas.Opti):
                 log_scale = scale / init_guess
                 self._log_scales[self._variable_index_counter] = log_scale
                 log_var = log_scale * symbol
-                var = np.exp(log_var)
+                var = cas.exp(log_var)
                 self.set_initial(log_var, np.log(init_guess))
 
             # Track where this variable was declared in code.
@@ -635,7 +724,7 @@ class Opti(cas.Opti):
                     )
             else:
                 if lower_bound is not None:
-                    if not np.is_casadi_type(lower_bound, recursive=False) and np.any(
+                    if not _is_unknown(lower_bound) and np.any(
                         np.array(lower_bound) < 0
                     ):
                         raise ValueError(
@@ -645,12 +734,12 @@ class Opti(cas.Opti):
                             "Either remove the `lower_bound`, or don't log-transform this variable."
                         )
                     add_bound(
-                        log_var / log_scale >= np.log(lower_bound) / log_scale,
+                        log_var / log_scale >= cas.log(lower_bound) / log_scale,
                         "lower bound",
                         lower_bound,
                     )
                 if upper_bound is not None:
-                    if not np.is_casadi_type(upper_bound, recursive=False) and np.any(
+                    if not _is_unknown(upper_bound) and np.any(
                         np.array(upper_bound) <= 0
                     ):
                         raise ValueError(
@@ -660,7 +749,7 @@ class Opti(cas.Opti):
                             "Either change the `upper_bound`, or don't log-transform this variable."
                         )
                     add_bound(
-                        log_var / log_scale <= np.log(upper_bound) / log_scale,
+                        log_var / log_scale <= cas.log(upper_bound) / log_scale,
                         "upper bound",
                         upper_bound,
                     )
@@ -674,7 +763,7 @@ class Opti(cas.Opti):
         | Sequence["Vectorizable | bool"]
         | Iterator["Vectorizable | bool"],  # TODO add scale
         _stacklevel: int = 1,
-    ) -> cas.MX | None | list[cas.MX | None]:
+    ) -> Unsolved | None | list[Unsolved | None]:
         """
         Initialize a new equality or inequality constraint(s).
 
@@ -711,7 +800,7 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        cas.MX | None | list[cas.MX | None]
+        Unsolved | None | list[Unsolved | None]
             The dual variable associated with the new constraint. If the `constraint` input
             is a list, returns a list of dual variables.
         """
@@ -740,6 +829,10 @@ class Opti(cas.Opti):
                     entry["list_index"] = i
             return duals
 
+        if type(constraint) is Unsolved:
+            dual = self.subject_to(_flat(constraint), _stacklevel=_stacklevel + 1)
+            return None if dual is None else _to_dual(dual, constraint)
+
         # If it's a proper constraint (MX-type and non-parametric),
         # pass it into the parent class Opti formulation and be done with it.
         # (`self.advanced.is_parametric()` would copy the whole problem at each call.)
@@ -751,7 +844,7 @@ class Opti(cas.Opti):
             dual = self.dual(constraint)
 
             # Track where this constraint was declared in code.
-            n_cons = np.length(constraint)
+            n_cons = constraint.numel()
             filename, lineno, code_context = inspect_tools.get_caller_source_location(
                 stacklevel=_stacklevel + 1,
                 truncate_stacklevel=True,
@@ -762,7 +855,7 @@ class Opti(cas.Opti):
                 code_context,
                 n_cons,
             )
-            self._constraint_index_counter += np.length(constraint)
+            self._constraint_index_counter += n_cons
 
             return dual
         else:  # Constraint is not valid because it is not MX type or is parametric.
@@ -880,7 +973,7 @@ class Opti(cas.Opti):
             Sets the objective in-place.
         """
         # f = cas.cse(f)
-        super().minimize(f)
+        super().minimize(_to_objective(f))
         self._maximize = False
 
     def maximize(
@@ -904,7 +997,7 @@ class Opti(cas.Opti):
             Sets the objective in-place.
         """
         # f = cas.cse(f)
-        super().minimize(-1 * f)
+        super().minimize(-1 * _to_objective(f))
         self._maximize = True
 
     def parameter(
@@ -913,7 +1006,7 @@ class Opti(cas.Opti):
         n_params: int | None = None,
         name: str | None = None,
         _stacklevel: int = 1,
-    ) -> cas.MX:
+    ) -> Unsolved:
         """
         Initialize a new parameter (or vector of parameters).
 
@@ -977,13 +1070,25 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        cas.MX
-            The parameter itself as a symbolic CasADi variable (MX type).
+        Unsolved
+            The parameter itself, an array with the shape of `value`. Use it as a NumPy array.
         """
-        # Infer dimensionality from value if it is not provided
-        if n_params is None:
-            n_params = np.length(value)
+        shape = np.shape(value) if n_params is None else (n_params,)
+        param = self._add_parameter(
+            _flat(value), int(np.prod(shape)), name, _stacklevel=_stacklevel + 1
+        )
+        return from_casadi(
+            param, np.broadcast_to(value, shape), name=name or "parameter"
+        )
 
+    def _add_parameter(
+        self,
+        value: float | np.ndarray,
+        n_params: int,
+        name: str | None,
+        _stacklevel: int,
+    ) -> cas.MX:
+        """Do the same as `parameter()`, but as a column of CasADi."""
         # Create the parameter
         param = super().parameter(n_params)
 
@@ -1002,6 +1107,54 @@ class Opti(cas.Opti):
         )
 
         return param
+
+    ### CasADi's own methods, for arrays
+
+    def set_value(self, x: Unsolved, value: Vectorizable) -> None:
+        """Set the value of a parameter."""
+        super().set_value(_flat(x), _flat(value, _get_shape(x)))
+
+    def set_initial(self, x: Unsolved, value: Vectorizable | None = None) -> None:
+        """Set the initial guess of a variable."""
+        if (
+            value is None
+        ):  # `x` is then a list of assignments, such as from `sol.value_variables()`
+            super().set_initial(x)
+        else:
+            super().set_initial(_flat(x), _flat(value, _get_shape(x)))
+
+    def value(self, x: Vectorizable, *args) -> float | np.ndarray:
+        """Compute an expression that depends on parameters only."""
+        return _get_value(super().value, x, *args)
+
+    def dual(self, constraint: Unsolved) -> Unsolved:
+        """Return the dual variable of a constraint, which `sol()` then evaluates."""
+        dual = super().dual(_flat(constraint))
+        return dual if isinstance(constraint, cas.MX) else _to_dual(dual, constraint)
+
+    @staticmethod
+    def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> cas.MX:
+        """Return the constraint `lower <= x <= upper`."""
+        return cas.Opti.bounded(*(_flat(i, _get_shape(x)) for i in (lower, x, upper)))
+
+    @property
+    def debug(self) -> _Debug:
+        """The problem as it is now, solved or not, to look at its values."""
+        return _Debug(super().debug)
+
+    def casadi(self, x: Vectorizable) -> cas.MX:
+        """Return an array as a matrix of CasADi, for what only CasADi can do. See `array()` for the way back."""
+        return cas.MX(to_casadi(x))
+
+    def array(self, expression: cas.MX) -> Unsolved:
+        """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
+        rows, columns = expression.shape
+        shape = (rows, columns) if columns > 1 else (rows,) if rows > 1 else ()
+        try:
+            guess = self.debug.value(cas.densify(expression), self.initial())
+        except RuntimeError:
+            guess = np.zeros(shape)
+        return from_casadi(expression, np.reshape(guess, shape), name="expression")
 
     def solve(
         self,
@@ -1129,7 +1282,7 @@ class Opti(cas.Opti):
                     )
 
                 for var, val in zip(category_variables, category_values):
-                    if not np.is_casadi_type(var, recursive=False):
+                    if not _is_unknown(var):
                         # This happens when `freeze_style="float"`: frozen variables are stored as
                         # literal floats/arrays, whose values are baked in at declaration and cannot
                         # be overridden here. (Previously, this crashed with an opaque AttributeError.)
@@ -1145,7 +1298,7 @@ class Opti(cas.Opti):
 
         ### Map any parameters to needed values
         for k, v in parameter_mapping.items():
-            if not np.is_casadi_type(k, recursive=False):
+            if not _is_unknown(k):
                 raise TypeError(
                     f"All keys in `parameter_mapping` must be CasADi parameters; you gave an object of type '{type(k).__name__}'.\n"
                     f"In general, make sure all keys are the result of calling `opti.parameter()`."
@@ -1403,7 +1556,9 @@ class Opti(cas.Opti):
             def get_vals(x: cas.MX) -> np.ndarray:
                 values = [None if sol is None else sol.value(x) for sol in sols.flat]
 
-                if not isinstance(x, (int, float, np.ndarray, cas.MX, cas.DM)):
+                if not isinstance(
+                    x, (int, float, np.ndarray, cas.MX, cas.DM, Unsolved)
+                ):
                     # Another type of object, such as an airplane
                     result = np.full(sols.shape, np.nan, dtype=object)
                     for index, value in zip(np.ndindex(sols.shape), values):
@@ -2610,8 +2765,8 @@ class Opti(cas.Opti):
         """
         if (
             np.length(variable) == 1
-            and not np.is_casadi_type(variable)
-            and np.is_casadi_type(derivative)
+            and not _is_unknown(variable)
+            and _is_unknown(derivative)
         ):
             raise ValueError(
                 f"`variable` is the number {variable} at all points, but its derivative depends on the optimization. "
@@ -2733,7 +2888,7 @@ class OptiSol:
         float | np.ndarray
             The value of `x` at the solution point.
         """
-        return self._sol.value(x)
+        return _get_value(self._sol.value, x)
 
     def value(
         self,
@@ -2782,7 +2937,7 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
-            if np.is_casadi_type(x, recursive=False):
+            if _is_unknown(x):
                 return self._value_scalar(x)
 
             t = type(x)
@@ -2994,6 +3149,8 @@ class OptiSol:
         >>> sol.sensitivity(x_min, normalized=True)  # 2, since the optimum scales with x_min ** 2.
         """
         problem = self._solved_problem
+        shape = np.shape(parameter) if type(parameter) is Unsolved else None
+        parameter = _flat(parameter)
         try:
             meta = problem.get_meta(parameter)
             if meta.type != cas.OPTI_PAR:
@@ -3021,6 +3178,12 @@ class OptiSol:
                 / abs(self._objective)
             )
 
+        if shape is not None:
+            return (
+                np.reshape(sensitivity, shape, order="F")
+                if shape
+                else float(sensitivity[0])
+            )
         return float(sensitivity[0]) if len(sensitivity) == 1 else sensitivity
 
     def sensitivity_report(self) -> _Report:

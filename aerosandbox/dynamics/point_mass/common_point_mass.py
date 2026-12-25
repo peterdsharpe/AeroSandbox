@@ -472,7 +472,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             k: getattr(self, k) for k in ("hx_b", "hy_b", "hz_b") if hasattr(self, k)
         }
 
-        if np.is_casadi_type([time, self.state, inputs, angular_momenta, controls]):
+        if np.is_symbolic([time, self.state, inputs, angular_momenta, controls]):
             raise TypeError(
                 "To simulate a trajectory, its values must be numbers. If it is from an optimization problem, use "
                 "`sol(dyn).simulate(sol(time), ...)`, with the values of the controls from `sol()`, too."
@@ -508,7 +508,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             for k, v in angular_momenta.items():
                 setattr(dyn, k, interpolate(v, t))
             add_forces(dyn, **{k: interpolate(v, t) for k, v in controls.items()})
-            if np.is_casadi_type(dyn.control_variables):
+            if np.is_symbolic(dyn.control_variables):
                 raise TypeError(
                     "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
                     "and give its value from `sol()` in `controls`."

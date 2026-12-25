@@ -1,0 +1,150 @@
+"""
+NumPy's functions, for the arrays of several libraries.
+
+`numpy` is NumPy's own namespace, except that a call with arrays of PyTorch or JAX goes to that library, see `_torch.py` and
+`_jax.py`. The unknowns of an optimization need no such step: NumPy itself hands its functions over to them, through its own
+protocols, see `_unsolved.py`. NumPy only does not look into lists, so the call passes by there, too.
+
+So AeroSandbox writes each formula once, with the functions from here, and it does not know which library it works with.
+"""
+
+import functools
+import importlib
+import types
+
+import numpy as _numpy
+
+
+class _Libraries(dict):
+    """The library that each type of array is from. It looks at a type once, so this costs NumPy almost no time."""
+
+    def __missing__(self, cls: type) -> str | None:
+        packages = {base.__module__.partition(".")[0] for base in cls.__mro__}
+        self[cls] = None
+        if hasattr(cls, "shape"):
+            if "torch" in packages:
+                self[cls] = "torch"
+            elif packages & {"jax", "jaxlib"}:
+                self[cls] = "jax"
+            elif "casadi" in packages:  # `Opti` turns these into its own arrays
+                self[cls] = "unsolved"
+        return self[cls]
+
+
+_libraries = _Libraries()
+
+
+def library_of(x) -> str | None:
+    """
+    Return "torch" or "jax" if `x` is, or contains, an array of that library, and "unsolved" for unknowns of an `Opti`.
+
+    For anything else, such as NumPy's arrays and plain numbers, this returns None.
+    """
+    if type(x) is dict:
+        x = x.values()
+    elif not isinstance(x, (list, tuple)):
+        return _libraries[type(x)]
+    for i in x:
+        if type(i) in (list, tuple, dict):
+            library = library_of(i)
+        else:
+            library = _libraries[type(i)]
+        if library:
+            return library
+    return None
+
+
+@functools.cache
+def _module(library: str) -> types.ModuleType:
+    """Return what AeroSandbox knows about a library. All these modules have the same functions."""
+    return importlib.import_module(f"aerosandbox.numpy._{library}")
+
+
+def _dispatch(function, path: str):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        library = library_of(args) or (library_of(kwargs) if kwargs else None)
+        if library is None:
+            return function(*args, **kwargs)
+        return _module(library).call(path, *args, **kwargs)
+
+    if isinstance(function, _numpy.ufunc):  # Such as `np.maximum.accumulate()`
+        for method in ("accumulate", "at", "outer", "reduce", "reduceat"):
+            setattr(wrapper, method, getattr(function, method))
+    return wrapper
+
+
+# These submodules are slow to load, so NumPy itself loads them only when they are used.
+LAZY_NAMES = {"f2py", "testing"} & set(_numpy.__all__)
+
+
+def _namespace(module: types.ModuleType, path: str = "") -> types.ModuleType:
+    result = types.ModuleType(module.__name__, module.__doc__)
+    result.__all__ = [name for name in module.__all__ if name not in LAZY_NAMES]
+    for name in result.__all__:
+        value = getattr(module, name)
+        if callable(value) and not isinstance(value, type):
+            value = _dispatch(value, path + name)
+        setattr(result, name, value)
+    return result
+
+
+numpy = _namespace(_numpy)
+numpy.linalg = _namespace(_numpy.linalg, "linalg.")
+
+
+##### What NumPy has no function for
+
+
+def is_symbolic(x) -> bool:
+    """
+    Return whether `x` is, or contains, an array without values yet, so that Python can't branch on it.
+
+    This is so for the unknowns of an `Opti`, and while JAX (`jit`, `grad`, `vmap`) or PyTorch (`vmap`) trace a function.
+    """
+    library = library_of(x)
+    if library is None:
+        return False
+    if isinstance(x, (list, tuple)):
+        return any(map(is_symbolic, x))
+    if isinstance(x, dict):
+        return any(map(is_symbolic, x.values()))
+    return _module(library).is_symbolic(x)
+
+
+def get_value(x):
+    """
+    Return the value of an array as a NumPy array, without derivatives, for solvers and for decisions.
+
+    For unknowns of an `Opti`, this is their value at the initial guess, and for arrays that JAX or PyTorch trace, it is NaN.
+    """
+    library = library_of(x)
+    return x if library is None else _module(library).get_value(x)
+
+
+def try_values(x) -> list:
+    """
+    Return the value of `x`. For unknowns of an `Opti`, return it for the initial guess, and for some random ones.
+
+    If all of these are the same, then `x` does not depend on the unknowns. This is for decisions that cannot wait for the
+    solution, such as whether two cross-sections of a wing are always at the same place.
+    """
+    if library_of(x) == "unsolved":
+        return _module("unsolved").try_values(x)
+    return [get_value(x)]
+
+
+def stop_derivatives(x):
+    """Return the same values, but with zero derivatives."""
+    library = library_of(x)
+    return x if library is None else _module(library).stop_derivatives(x)
+
+
+def adopt(x):
+    """
+    Return an array of a library as one that works together with NumPy's arrays in formulas. Anything else stays.
+
+    `AeroSandboxObject` does this with its attributes. PyTorch refuses `ndarray * tensor`, and CasADi has its own shapes.
+    """
+    library = _libraries[type(x)]
+    return x if library is None else _module(library).adopt(x)

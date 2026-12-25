@@ -1,19 +1,20 @@
-"""Integration functions for the AeroSandbox NumPy-like interface.
+"""Quadrature and the integration of ODEs, also if they depend on the unknowns of an optimization.
 
-This module provides quadrature and ODE-integration functions that work with
-both NumPy inputs (via scipy.integrate) and CasADi symbolic expressions (via
-CasADi's CVODES integrator). Attributes not defined here fall back to
-scipy.integrate.
+Attributes not defined here fall back to scipy.integrate.
 """
 
-import aerosandbox.numpy as np
-import casadi as _cas
-import numpy as _onp
-from aerosandbox.numpy.array import _to_casadi
-from aerosandbox.numpy.determine_type import _casadi_axis
-from aerosandbox.numpy.typing import Array, ArrayLike
 from typing import Callable, Literal, Sequence
+
 import scipy as _scipy  # Loads its submodules when they are used, since that is slow
+
+from aerosandbox.numpy import _unsolved
+from aerosandbox.numpy._dispatch import (
+    get_value,
+    is_symbolic,
+    library_of,
+    numpy as _onp,
+)
+from aerosandbox.numpy.typing import Array, ArrayLike
 
 
 def __getattr__(name: str):
@@ -24,8 +25,7 @@ def __getattr__(name: str):
     star-import in aerosandbox/numpy/__init__.py, shadowing this submodule.
     This fallback keeps access patterns like `np.integrate.trapezoid` or
     `np.integrate.odeint` working, while `np.integrate.quad` and
-    `np.integrate.solve_ivp` now resolve to the dual-backend (NumPy + CasADi)
-    implementations defined here.
+    `np.integrate.solve_ivp` resolve to the functions defined here.
     """
     if name.startswith("__"):  # Python looks for some of these during the import
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -36,170 +36,6 @@ def __getattr__(name: str):
             f"module {__name__!r} has no attribute {name!r} "
             f"(also tried scipy.integrate)"
         ) from None
-
-
-def quad(
-    func: Callable | _cas.MX,
-    a: float,
-    b: float,
-    full_output: bool = False,
-    variable_of_integration: _cas.MX | None = None,
-    **kwargs,
-) -> tuple[float, float] | tuple[float, float, dict]:
-    """Compute a definite integral, analogous to scipy.integrate.quad.
-
-    If ``func`` is a CasADi expression, it is integrated using CasADi's CVODES
-    integrator (allowing symbolic differentiation through the result); otherwise,
-    the call is passed through to scipy.integrate.quad.
-
-    Parameters
-    ----------
-    func : Callable | casadi.MX
-        The integrand: either a Python callable (as in scipy.integrate.quad) or a
-        CasADi expression.
-    a : float
-        Lower limit of integration.
-    b : float
-        Upper limit of integration.
-    full_output : bool, optional
-        If True, also return additional integrator output. Default is False.
-    variable_of_integration : casadi.MX, optional
-        [CasADi backend only] The variable to integrate with respect to. Required
-        if ``func`` contains more than one symbolic variable.
-    **kwargs
-        Additional keyword arguments, passed through to scipy.integrate.quad.
-        Only allowed for the non-CasADi case.
-
-    Returns
-    -------
-    tuple[float, float] | tuple[float, float, dict]
-        The integral of ``func`` from ``a`` to ``b``, and an estimate of the
-        absolute error. If ``full_output`` is True, additional integrator output
-        is returned as a third element.
-
-        For CasADi types, the error is only what the integrator's tolerances allow for
-        each of its steps. It is not a bound: the actual error can be much larger, for
-        example if ``func`` oscillates.
-
-    See Also
-    --------
-    scipy.integrate.quad : The underlying NumPy implementation.
-    """
-    if np.is_casadi_type(func):
-        if kwargs:
-            raise TypeError(
-                f"Got unexpected keyword arguments for a CasADi-type `func`: {list(kwargs.keys())}\n"
-                f"(Extra keyword arguments are only passed through to scipy.integrate.quad, "
-                f"which handles the non-CasADi case.)"
-            )
-        all_vars = _cas.symvar(func)  # All variables found in the expression graph
-
-        if variable_of_integration is None:
-            if not len(all_vars) == 1:
-                raise ValueError(
-                    f"`func` must be a function of one variable, or you must specify the `variable_of_integration`.\n"
-                    f"Currently, it is a function of: {all_vars}"
-                )
-            variable_of_integration = all_vars[0]
-
-        parameters = [
-            var for var in all_vars if not _cas.is_equal(var, variable_of_integration)
-        ]
-
-        integrator = _cas.integrator(
-            "integrator",
-            "cvodes",
-            {
-                "x": _cas.MX.sym("dummy_variable"),
-                "p": _cas.vertcat(*parameters),
-                "t": variable_of_integration,
-                "ode": func,
-            },
-            a,  # t0
-            b,  # tf
-            {  # Options
-                "abstol": 1e-8,
-                "reltol": 1e-6,
-            },
-        )
-        res = integrator(
-            x0=0,
-            p=_cas.vertcat(*parameters),
-        )
-        tol = 1e-8 + 1e-6 * _cas.fabs(res["xf"])  # From the tolerances given above
-
-        if full_output:
-            return res["xf"], tol, res
-        else:
-            return res["xf"], tol
-
-    else:
-        return _scipy.integrate.quad(
-            func=func,
-            a=a,
-            b=b,
-            full_output=full_output,
-            **kwargs,
-        )
-
-
-def _trapezoid_pieces(y, x, dx, axis: int):
-    """Integrate each interval of a CasADi array `y`, for `trapezoid` and `cumulative_trapezoid`.
-
-    Returns the integrals, where the intervals are always along axis 0, and the axis of
-    `y` that they come from.
-    """
-    y = _to_casadi(y)
-    axis = _casadi_axis(y.shape, axis)
-    if x is not None:
-        x = _to_casadi(x)
-        if axis == 1 and x.shape == y.shape:
-            x = x.T
-        dx = np.diff(x, axis=0)
-    if axis == 1:
-        y = y.T
-    if x is not None and x.shape[1] != y.shape[1]:
-        dx = _cas.repmat(dx, 1, y.shape[1])
-
-    return dx * (y[1:, :] + y[:-1, :]) / 2, axis
-
-
-def trapezoid(
-    y: ArrayLike,
-    x: ArrayLike | None = None,
-    dx: float = 1.0,
-    axis: int = -1,
-) -> Array:
-    """Integrate a sampled function with the trapezoidal rule.
-
-    Parameters
-    ----------
-    y : ArrayLike
-        The function values, 1D or 2D.
-    x : ArrayLike, optional
-        The coordinates of the samples, either 1D or with the same shape as ``y``. If
-        not given, the samples are ``dx`` apart.
-    dx : float, optional
-        The spacing of the samples, if ``x`` is not given. Default is 1.0.
-    axis : int, optional
-        The axis along which to integrate. Default is -1, the last axis.
-
-    Returns
-    -------
-    Array
-        The integral of ``y`` over ``x``.
-
-    See Also
-    --------
-    scipy.integrate.trapezoid : The underlying NumPy implementation.
-    cumulative_trapezoid : The integral up to each of the samples.
-    integrate_discrete_intervals : The integral over each interval, by several methods.
-    """
-    if not np.is_casadi_type([y, x, dx]):
-        return _scipy.integrate.trapezoid(y, x=x, dx=dx, axis=axis)
-
-    pieces, _ = _trapezoid_pieces(y, x, dx, axis)
-    return np.sum(pieces, axis=0)
 
 
 def cumulative_trapezoid(
@@ -247,7 +83,7 @@ def cumulative_trapezoid(
     >>> shear
     array([1000.,  750.,  500.,  250.,    0.])
     """
-    if not np.is_casadi_type([y, x, dx]):
+    if library_of([y, x, dx]) is None:
         return _scipy.integrate.cumulative_trapezoid(
             y, x=x, dx=dx, axis=axis, initial=initial
         )
@@ -255,61 +91,50 @@ def cumulative_trapezoid(
     if not (initial is None or initial == 0):
         raise ValueError("`initial` must be 0 or None.")
 
-    y = _to_casadi(y)
+    y = _onp.moveaxis(_onp.asarray(y), axis, -1)
     if x is not None:
-        x = _to_casadi(x)
-        n = y.shape[_casadi_axis(y.shape, axis)]
-        if x.shape not in (y.shape, (n, 1)):
+        x = _onp.asarray(x)
+        x = _onp.moveaxis(x, axis, -1) if x.ndim > 1 else x
+        if x.shape not in (y.shape, y.shape[-1:]):
             raise ValueError(
-                f"`x` must be 1D with {n} elements, or have the same shape as `y`, {y.shape}; got {x.shape}."
+                f"`x` must be 1D with {y.shape[-1]} elements, or have the same shape as `y`."
             )
-
-    pieces, axis = _trapezoid_pieces(y, x, dx, axis)
-    result = np.cumsum(pieces, axis=0)
+        dx = _onp.diff(x)
+    result = _onp.cumsum(dx * (y[..., 1:] + y[..., :-1]) / 2, axis=-1)
     if initial is not None:
-        result = _cas.vertcat(_cas.DM.zeros(1, result.shape[1]), result)
-    return result.T if axis == 1 else result
+        result = _onp.concatenate([0 * result[..., :1], result], axis=-1)
+    return _onp.moveaxis(result, -1, axis)
 
 
 def solve_ivp(
-    fun: Callable | _cas.MX,
+    fun: Callable,
     t_span: tuple[float, float],
-    y0: np.ndarray | _cas.MX,
+    y0: ArrayLike,
     method: Literal["RK45", "RK23", "DOP853", "Radau", "BDF", "LSODA"] = "RK45",
-    t_eval: np.ndarray | _cas.MX | None = None,
+    t_eval: ArrayLike | None = None,
     dense_output: bool = False,
     events: Callable | Sequence[Callable] | None = None,
     vectorized: bool = False,
     args: tuple | None = None,
-    t_variable: _cas.MX | None = None,
-    y_variables: _cas.MX | tuple[_cas.MX] | None = None,
     **options,
 ):
     """Solve an initial value problem for a system of ODEs.
 
-    This function wraps scipy.integrate.solve_ivp for NumPy functions and provides
-    a CasADi-compatible implementation for symbolic differentiation through ODEs.
-
-    Analogous to scipy.integrate.solve_ivp, with additional support for CasADi types.
+    This is scipy.integrate.solve_ivp, except that ``fun``, ``t_span`` and ``y0`` may
+    depend on the unknowns of an optimization.
 
     Parameters
     ----------
-    fun : Callable | casadi.MX
-        Right-hand side of the system. The calling signature depends on the backend:
-
-        - For NumPy functions: ``fun(t, y, *args)``, where ``t`` is a scalar and
-          ``y`` is an ndarray with shape (n,). Must return an array_like with
-          shape (n,).
-        - For CasADi symbolic: either a Callable that returns CasADi expressions,
-          or a CasADi expression directly. If providing an expression, you must
-          also provide ``t_variable``.
+    fun : Callable
+        Right-hand side of the system, ``fun(t, y, *args)``, where ``t`` is a scalar and
+        ``y`` is an array with shape (n,). Must return an array_like with shape (n,).
     t_span : tuple[float, float]
         Interval of integration (t0, tf). The solver starts at t0 and integrates
         until it reaches tf.
-    y0 : ndarray | casadi.MX
-        Initial state. Array of shape (n,) or CasADi MX.
+    y0 : ArrayLike
+        Initial state, with shape (n,).
     method : {'RK45', 'RK23', 'DOP853', 'Radau', 'BDF', 'LSODA'}, optional
-        Integration method to use. Only applies to the NumPy backend. Options are:
+        Integration method to use. Options are:
 
         - 'RK45' (default): Explicit Runge-Kutta method of order 5(4). Good
           general-purpose solver.
@@ -322,31 +147,18 @@ def solve_ivp(
           stiff problems.
         - 'LSODA': Adams/BDF method with automatic stiffness detection.
 
-        Note: for the CasADi backend (symbolic differentiation), this parameter is
-        ignored and the solver uses CVODES internally.
-    t_eval : ndarray | casadi.MX, optional
+        Within an optimization, this only gives the initial guess: the optimizer uses CVODES.
+    t_eval : ArrayLike, optional
         Times at which to store the computed solution. If None (default), uses
-        solver-internal time points. For the CasADi backend, if None, returns the
-        solution at 100 evenly-spaced points.
+        solver-internal time points, or within an optimization, 100 evenly-spaced points.
     dense_output : bool, optional
-        Whether to compute a continuous solution. Only supported for the NumPy
-        backend. Default is False.
+        Whether to compute a continuous solution. Not within an optimization. Default is False.
     events : Callable | Sequence[Callable], optional
-        Event functions to track. Only supported for the NumPy backend.
+        Event functions to track. Not within an optimization.
     vectorized : bool, optional
-        Whether ``fun`` may be called in a vectorized fashion. Only applies to the
-        NumPy backend. Default is False.
+        Whether ``fun`` may be called in a vectorized fashion. Default is False.
     args : tuple, optional
-        Additional arguments to pass to ``fun``. Only supported for the NumPy
-        backend.
-    t_variable : casadi.MX, optional
-        [CasADi backend only] If ``fun`` is a CasADi expression (not a Callable),
-        you must specify which variable represents time.
-    y_variables : casadi.MX | tuple[casadi.MX], optional
-        [CasADi backend only] The state variables, in the same order as ``y0``. Can
-        be left out if there is only one, and ``fun`` contains no other variables
-        besides ``t_variable``.
-        All other variables in ``fun`` are parameters.
+        Additional arguments to pass to ``fun``.
     **options
         Additional options to pass to the solver.
 
@@ -357,9 +169,7 @@ def solve_ivp(
 
         - t: array of time points
         - y: array of solution values at each time point
-        - sol: (NumPy backend only) interpolating function for the solution
-        - t_events, y_events: (NumPy backend only) event information
-        - nfev, njev, nlu: (NumPy backend only) solver statistics
+        - sol, t_events, y_events, nfev, njev, nlu: see SciPy. Not within an optimization.
         - status: 0 for success
         - message: human-readable status description
         - success: boolean indicating whether the solver succeeded
@@ -385,262 +195,103 @@ def solve_ivp(
     ...             y[0] * y[1] - beta * y[2]]
     >>> sol = solve_ivp(lorenz, t_span=(0, 40), y0=[0, 1, 1.05])
     """
-    # Determine which backend to use
-    if np.is_casadi_type(fun, recursive=False):
-        backend = "casadi_expr"
-    else:
-        try:
-            # Probe `fun` with an array-converted y0 (scipy also converts y0
-            # before calling fun, so e.g. a plain-list y0 must work here) and
-            # with `args`, if given.
-            f = np.array(fun(t_span[0], np.array(y0), *(args or ())))
-            if np.is_casadi_type([f, t_span, y0]):
-                backend = "casadi_func"
-            else:
-                try:
-                    np.asanyarray(f)
-                except ValueError:
-                    raise ValueError(
-                        "If `fun` is not a Callable, it must be a CasADi expression."
-                    )
-                backend = "numpy_func"
-        except TypeError:
-            raise TypeError(
-                "If `fun` is not a Callable, it must be a CasADi expression."
-            )
-
-    # Do some checks
-    if backend == "casadi_func" or backend == "numpy_func":
-        if t_variable is not None:
-            raise ValueError(
-                "If `fun` is a Callable, `t_variable` must be None (as it's implied)."
-            )
-        if y_variables is not None:
-            raise ValueError(
-                "If `fun` is a Callable, `y_variables` must be None (as they're implied)."
-            )
-
-    if backend == "casadi_expr":
-        if t_variable is None:
-            raise ValueError(
-                "If `fun` is a CasADi expression, `t_variable` must be specified (and the y_variables are inferred)."
-            )
-
-        all_vars = _cas.symvar(fun)  # All variables found in the expression graph
-
-        # Determine y_variables by selecting all variables that are not t_variable
-        if y_variables is None:
-            y_variables = [
-                var for var in all_vars if not _cas.is_equal(var, t_variable)
-            ]
-            if len(y_variables) != 1 or y_variables[0].numel() != np.length(y0):
-                raise ValueError(
-                    f"Can't tell which variables are the {np.length(y0)} states of `y0`, and in which order: "
-                    f"`fun` contains {y_variables} besides `t_variable`.\n"
-                    f"Pass `y_variables` in the same order as `y0`, e.g. `y_variables=np.array([x, v])`."
-                )
-        if not np.is_casadi_type(y_variables, recursive=False):
-            y_variables = _cas.vertcat(*y_variables)
-
-    if backend == "numpy_func":
+    args = args or ()
+    y0 = _onp.asarray(y0)
+    t0, tf = t_span
+    if not is_symbolic([y0, t0, tf, fun(t0, y0, *args)]):
         return _scipy.integrate.solve_ivp(
-            fun=fun,
-            t_span=t_span,
-            y0=y0,
-            method=method,
-            t_eval=t_eval,
-            dense_output=dense_output,
-            events=events,
-            vectorized=vectorized,
-            args=args,
+            fun,
+            t_span,
+            y0,
+            method,
+            t_eval,
+            dense_output,
+            events,
+            vectorized,
+            args,
             **options,
         )
-    elif backend == "casadi_func" or backend == "casadi_expr":
-        # Exception on non-implemented options
-        if dense_output:
+    if dense_output or events is not None:
+        raise NotImplementedError(
+            "`dense_output` and `events` do not work yet if the ODE depends on the unknowns of an optimization."
+        )
+    t = _unsolved.make_input(get_value(t0), "t")
+    y = _unsolved.make_input(get_value(y0), "y")
+    rates = _onp.array(fun(t, y, *args))
+    fractions = _onp.linspace(0, 1, 100)
+    if t_eval is not None:
+        fractions = (_onp.asarray(t_eval) - t0) / (tf - t0)
+        if is_symbolic(fractions):
             raise NotImplementedError(
-                "dense_output is not yet implemented for CasADi functions."
-            )
-        if events is not None:
-            raise NotImplementedError(
-                "Events are not yet implemented for CasADi functions."
-            )
-        if args:
-            raise NotImplementedError(
-                "args are not yet implemented for CasADi functions."
+                "`t_eval` and `t_span` must be numbers, or leave out `t_eval`."
             )
 
-        if not np.is_casadi_type(y0, recursive=False):
-            y0 = _cas.vertcat(*y0)
+    def compute(y0, t0, tf):
+        def get_rates(time, state):
+            given = {t.node: time, y.node: state}
+            return _unsolved.evaluate(rates, lambda node: given.get(node, node.value))
 
-        if backend == "casadi_func":
-            t_variable = _cas.MX.sym("t")
-            y_variables = _cas.MX.sym("y", y0.shape[0], y0.shape[1])
-            fun = np.array(fun(t_variable, y_variables))
+        times = t0 * (1 - fractions) + tf * fractions
+        return _scipy.integrate.solve_ivp(get_rates, (t0, tf), y0, method, times).y
 
-        """
-        At this point:
-        * `fun` is a CasADi expression (cas.MX)
-        * `t_variable` is a CasADi variable (cas.MX)
-        * `y_variables` is a CasADi variable (cas.MX), possibly a vector of variables
-        """
-        assert y_variables is not None  # Type narrowing for type checker
+    def to_casadi(y0, t0, tf):
+        from aerosandbox.optimization._casadi_engine import solve_ode
 
-        t0 = t_span[0]
-        tf = t_span[1]
+        return solve_ode(rates, t, y, y0, t0, tf, fractions)
 
-        # sim_time = t0 + (tf - t0) * t_variable
-        ode = _cas.substitute(
-            fun,
-            t_variable,  # from normalized time
-            # (t_variable - t0) / (tf - t0), # to real time
-            t0 + (tf - t0) * t_variable,  # to real time
-        ) * (tf - t0)
+    solve = _unsolved.Operation("solve_ivp", compute, to_casadi)
+    return _scipy.integrate._ivp.ivp.OdeResult(
+        t=t0 * (1 - fractions) + tf * fractions,
+        y=solve(y0, t0, tf),
+        t_events=None,
+        y_events=None,
+        nfev=0,
+        njev=0,
+        nlu=0,
+        status=0,
+        message="",
+        success=True,
+        sol=None,
+    )
 
-        # Find parameters by finding all variables in the expression graph that are not t_variable or y_variables
-        all_vars = _cas.symvar(ode)  # All variables found in the expression graph
 
-        def variable_is_t_or_y(var):
-            return (
-                _cas.is_equal(var, t_variable)
-                or _cas.is_equal(var, y_variables)
-                or any(
-                    [
-                        _cas.is_equal(var, y_variables[i])
-                        for i in range(np.prod(y_variables.shape))
-                    ]
-                )
-            )
+def quad(func: Callable, a: float, b: float, **kwargs) -> tuple[float, float]:
+    """
+    Compute a definite integral, as `scipy.integrate.quad()`.
 
-        parameters = _cas.vertcat(
-            *[var for var in all_vars if not variable_is_t_or_y(var)]
+    `func`, `a` and `b` may depend on the unknowns of an optimization. The error is then only what the integrator's
+    tolerances allow for each of its steps. It is not a bound: the actual error can be much larger, for example if `func`
+    oscillates.
+
+    Parameters
+    ----------
+    func : Callable
+        The integrand, a function of one number.
+    a : float
+        Lower limit of integration.
+    b : float
+        Upper limit of integration.
+    **kwargs
+        Other arguments of `scipy.integrate.quad()`.
+
+    Returns
+    -------
+    tuple[float, float]
+        The integral of ``func`` from ``a`` to ``b``, and an estimate of the absolute error.
+    """
+    middle = (get_value(a) + get_value(b)) / 2
+    library = library_of([a, b, func(middle, *kwargs.get("args", ()))])
+    if library is None:
+        return _scipy.integrate.quad(func, a, b, **kwargs)
+    if library != "unsolved":  # SciPy would silently drop the derivatives
+        raise NotImplementedError(
+            f"`quad()` does not work with arrays of {library} yet."
         )
-
-        if t_eval is None:
-            simtime_eval = np.linspace(0, 1, 100)
-        else:
-            # Map the requested times onto normalized time in [0, 1].
-            if np.is_casadi_type(t_eval, recursive=True) or np.is_casadi_type(
-                [t0, tf], recursive=True
-            ):
-                raise NotImplementedError(
-                    "For the CasADi backend, `t_eval` is only supported when both "
-                    "`t_eval` and `t_span` are numeric (not CasADi types). "
-                    "Leave `t_eval` as None to get the solution at 100 evenly-spaced points."
-                )
-            simtime_eval = (_onp.asarray(t_eval, dtype=float).reshape(-1) - t0) / (
-                tf - t0
-            )
-            if _onp.any(simtime_eval < 0) or _onp.any(simtime_eval > 1):
-                raise ValueError("Values in `t_eval` are not within `t_span`.")
-
-        # Define the integrator
-        integrator = _cas.integrator(
-            "integrator",
-            "cvodes",
-            # 'idas',
-            {
-                "x": y_variables,
-                "p": parameters,
-                "t": t_variable,
-                "ode": ode,
-                "quad": 1,
-            },
-            0,
-            simtime_eval,
-            {  # Options
-                "abstol": 1e-8,
-                "reltol": 1e-6,
-            },
+    if kwargs:
+        raise NotImplementedError(
+            f"{list(kwargs)} do not work yet if the integral depends on the unknowns of an optimization."
         )
-        res = integrator(
-            x0=y0,
-            p=parameters,
-        )
-
-        return _scipy.integrate._ivp.ivp.OdeResult(
-            t=t0 + (tf - t0) * res["qf"],
-            y=res["xf"],
-            t_events=None,
-            y_events=None,
-            nfev=0,
-            njev=0,
-            nlu=0,
-            status=0,
-            message="",
-            success=True,
-            sol=None,
-        )
-
-    else:
-        raise ValueError(f"Invalid backend: {backend}")
-
-
-if __name__ == "__main__":
-    # t = cas.MX.sym("t")
-    # print(
-    #     quad(
-    #         func=t ** 2,
-    #         a=0,
-    #         b=1,
-    #     )
-    # )
-
-    def lotkavolterra_func(t, z):
-        a, b, c, d = 1.5, 1, 3, 1
-        z = _cas.MX(z)
-        x = z[0]
-        y = z[1]
-        return [a * x - b * x * y, -c * y + d * x * y]
-
-    t_eval = np.linspace(0, 15, 3000)
-    tf = _cas.MX.sym("tf")
-    # t_eval = np.linspace(0, tf, 100)
-
-    sol = solve_ivp(
-        lotkavolterra_func,
-        t_span=(t_eval[0], t_eval[-1]),
-        # t_eval=t_eval,
-        y0=[10, 5],
-    )
-
-    z = sol.y
-    import matplotlib.pyplot as plt
-
-    plt.plot(
-        _cas.evalf(_cas.substitute(sol.t.T, tf, 15)),
-        _cas.evalf(_cas.substitute(sol.y.T, tf, 15)),
-    )
-    plt.xlabel("t")
-    plt.legend(["x", "y"], shadow=True)
-    plt.title("Lotka-Volterra System")
-    plt.show()
-
-    t = _cas.MX.sym("t")
-    m = _cas.MX.sym("m")
-    n = _cas.MX.sym("n")
-    a, b, c, d = 1.5, 1, 3, 1
-    lotkavolterra_expr = np.array(
-        [
-            a * m - b * m * n,
-            -c * n + d * m * n,
-        ]
-    )
-
-    sol = solve_ivp(
-        lotkavolterra_expr,
-        t_span=(t_eval[0], t_eval[-1]),
-        t_eval=t_eval,
-        y0=[10, 5],
-        t_variable=t,
-        y_variables=[m, n],
-    )
-
-    plt.plot(
-        _cas.evalf(_cas.substitute(sol.t.T, tf, 15)),
-        _cas.evalf(_cas.substitute(sol.y.T, tf, 15)),
-    )
-    plt.xlabel("t")
-    plt.legend(["x", "y"], shadow=True)
-    plt.title("Lotka-Volterra System")
-    plt.show()
+    integral = solve_ivp(lambda t, y: _onp.array([func(t)]), (a, b), _onp.zeros(1)).y[
+        0, -1
+    ]
+    return integral, 1e-8 + 1e-6 * _onp.abs(integral)

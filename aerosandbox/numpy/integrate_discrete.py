@@ -1,14 +1,16 @@
 """Discrete integration functions for the AeroSandbox NumPy-like interface.
 
 This module provides reconstruction-based integration of discretely sampled
-functions, working with both NumPy arrays and CasADi symbolic arrays.
+functions.
 """
 
 import warnings
 from typing import Literal
-import numpy as _onp
-from aerosandbox.numpy.array import length, concatenate, asarray
+from aerosandbox.numpy._dispatch import numpy as _onp
+from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import ArrayLike
+
+asarray, concatenate = _onp.asarray, _onp.concatenate
 
 
 def integrate_discrete_intervals(

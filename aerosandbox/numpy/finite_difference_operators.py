@@ -4,9 +4,11 @@ This module computes finite-difference weights on one-dimensional grids with
 arbitrary spacing, following Fornberg's method.
 """
 
-from aerosandbox.numpy.array import array, asarray, length
+from aerosandbox.numpy._dispatch import numpy as _onp
+from aerosandbox.numpy.array import length
 from aerosandbox.numpy.typing import ArrayLike, Array
-import numpy as _onp
+
+array, asarray = _onp.array, _onp.asarray
 
 
 def finite_difference_coefficients(

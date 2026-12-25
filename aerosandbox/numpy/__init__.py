@@ -1,44 +1,47 @@
-"""AeroSandbox NumPy-like interface with CasADi backend support.
+"""NumPy, plus functions for engineering, for the arrays of several libraries.
 
-This module provides a NumPy-compatible API that automatically dispatches to
-either NumPy or CasADi backends at runtime based on input types. This allows
-the same code to work for both numerical evaluation and symbolic optimization.
+Import this as ``np`` in place of NumPy. Its functions are NumPy's own. With arrays of
+PyTorch or JAX, they call the functions of that library, so that a model written with
+them works for all three. With the unknowns of an ``asb.Opti``, they record the formula
+for the optimizer.
 
-Key Features
-------------
-- All standard NumPy functions work with both NumPy arrays and CasADi symbols
-- Type aliases for annotating hybrid (NumPy/CasADi) and concrete (NumPy-only) code
-- Smooth optimization utilities (softmax, softmin, etc.)
-- Numerical differentiation and integration
+Some functions are only here:
+
+- smooth ones for optimization, such as ``softmax()`` and ``blend()``
+- derivatives and integrals of sampled functions, such as ``integrate_discrete_intervals()``
+- others for engineering, such as ``cosspace()``, ``sind()`` and ``rotation_matrix_3D()``
 
 Examples
 --------
 >>> import aerosandbox.numpy as np
->>> x = np.array([1, 2, 3])  # NumPy array
->>> print(np.sum(x))  # A NumPy scalar
+>>> print(np.sum(np.array([1, 2, 3])))  # As in NumPy
 6
->>> # With CasADi optimization:
+
+>>> import torch
+>>> np.sum(torch.tensor([1.0, 2.0, 3.0]))
+Array(6.)
+
 >>> import aerosandbox as asb
 >>> opti = asb.Opti()
->>> x = opti.variable(init_guess=1)
->>> np.sin(x)  # Returns CasADi symbolic expression
+>>> x = opti.variable(init_guess=[1, 2, 3])
+>>> np.sum(x)
+<unsolved sum, shape (), initially 6.>
 """
 ### Import everything from NumPy
 
-import numpy as _onp
 from typing import TYPE_CHECKING as _TYPE_CHECKING
+
+import numpy as _onp
+from aerosandbox.numpy import _dispatch
 
 if _TYPE_CHECKING:
     from numpy import *
 
-# These submodules are slow to load, so NumPy itself loads them only when they are used. `from numpy import *` would load
-# them here, so this does the same without them.
-_LAZY_NAMES = {"f2py", "testing"} & set(_onp.__all__)
-globals().update({k: getattr(_onp, k) for k in _onp.__all__ if k not in _LAZY_NAMES})
+globals().update({k: getattr(_dispatch.numpy, k) for k in _dispatch.numpy.__all__})
 
 
 def __getattr__(name: str):
-    if name in _LAZY_NAMES:
+    if name in _dispatch.LAZY_NAMES:
         return getattr(_onp, name)
     if (
         name == "__all__"
@@ -51,21 +54,10 @@ def __getattr__(name: str):
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_LAZY_NAMES})
+    return sorted({*globals(), *_dispatch.LAZY_NAMES})
 
 
-### Keep the way CasADi has always handled NumPy functions
-import casadi as _cas
-
-if (
-    hasattr(_cas.GlobalOptions, "getNumpyMode")  # CasADi 3.8 and later
-    and _cas.GlobalOptions.getNumpyMode() == 0  # The default
-):
-    # This module relies on NumPy functions returning CasADi types for CasADi inputs. CasADi 3.8's default
-    # mode (0) still does that, but with a FutureWarning; mode -1 does the same silently. Mode 1 breaks it.
-    _cas.GlobalOptions.setNumpyMode(-1)
-
-### Export type aliases for hybrid (NumPy/CasADi) and concrete (NumPy-only) types
+### Export type aliases for arrays of any library, and concrete (NumPy-only) ones
 from aerosandbox.numpy.typing import (
     Scalar,
     Vector,
@@ -81,38 +73,26 @@ from aerosandbox.numpy.typing import (
     ConcreteArrayLike,
 )
 
-### Export type detection utilities
-from aerosandbox.numpy.determine_type import is_casadi_type, is_iterable
-
-### Overwrite some functions
-from aerosandbox.numpy.array import *
-from aerosandbox.numpy.arithmetic_monadic import *
-from aerosandbox.numpy.arithmetic_dyadic import *
-from aerosandbox.numpy.calculus import *
-from aerosandbox.numpy.conditionals import *
-from aerosandbox.numpy.finite_difference_operators import *
-from aerosandbox.numpy.integrate import (
-    cumulative_trapezoid,
-    quad,
-    solve_ivp,
-    trapezoid,
+### Add functions that NumPy does not have, or that take more arguments than NumPy's
+from aerosandbox.numpy._dispatch import (
+    adopt,
+    get_value,
+    is_symbolic,
+    library_of,
+    stop_derivatives,
+    try_values,
 )
+from aerosandbox.numpy.array import *
+from aerosandbox.numpy.calculus import *
+from aerosandbox.numpy.finite_difference_operators import *
+from aerosandbox.numpy.integrate import cumulative_trapezoid, quad, solve_ivp
 from aerosandbox.numpy.integrate_discrete import (
     integrate_discrete_intervals,
     integrate_discrete_squared_curvature,
 )
-from aerosandbox.numpy.interpolate import *
-from aerosandbox.numpy.linalg_top_level import *
+from aerosandbox.numpy.interpolate import interpn, is_data_structured
 import aerosandbox.numpy.linalg as linalg
-from aerosandbox.numpy.linalg import outer
-from aerosandbox.numpy.logicals import *
 from aerosandbox.numpy.rotations import *
 from aerosandbox.numpy.spacing import *
 from aerosandbox.numpy.surrogate_model_tools import *
 from aerosandbox.numpy.trig import *
-
-### Force-overwrite built-in Python functions.
-
-from aerosandbox.numpy.arithmetic_monadic import (
-    round,
-)  # TODO check that min, max are properly imported

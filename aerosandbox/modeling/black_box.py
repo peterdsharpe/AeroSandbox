@@ -2,6 +2,7 @@ import inspect
 from typing import Callable, Literal, Sequence
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
@@ -83,8 +84,8 @@ def black_box(
     -------
     Callable[..., Vectorizable]
         A wrapped version of the function with the same call signature (both positional and
-        keyword arguments are supported), which can be used inside AeroSandbox / CasADi
-        optimization problems.
+        keyword arguments are supported), which can be used inside optimization
+        problems.
 
     Examples
     --------
@@ -144,8 +145,6 @@ def black_box(
 
     def to_array(x, name: str) -> np.ndarray:
         x = np.array(x)
-        if np.is_casadi_type(x, recursive=False):
-            x = x.full()
         if x.dtype == object:  # Such as None
             raise ValueError(f"`{name}` must return numbers, but returned {x}.")
         return x.astype(float)
@@ -356,7 +355,13 @@ def black_box(
                     f"{length}. Give the length of each argument in a list, such as `n_in=[5, 1]`."
                 )
 
-        return wrapped_function(*inputs)
+        return operation(*[np.asarray(x) for x in inputs])
+
+    operation = _Operation(
+        "black_box",
+        lambda *inputs: np.adopt(wrapped_function(*map(cas.DM, inputs))),
+        lambda *inputs: wrapped_function(*inputs),
+    )
 
     wrapped_function_with_kwargs_support.wrapped_function = wrapped_function
     wrapped_function_with_kwargs_support.wrapper_class = BlackBox

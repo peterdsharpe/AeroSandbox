@@ -7,9 +7,7 @@ from itertools import pairwise
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
-import casadi as cas
 import aerosandbox.numpy as np
-from aerosandbox.numpy.determine_type import is_casadi_type
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -854,7 +852,7 @@ class Wing(AeroSandboxObject):
         aerodynamic_center = sum(sectional_AC_area_products) / sum(sectional_areas)
 
         if self.symmetric:
-            aerodynamic_center[1] = 0
+            aerodynamic_center = aerodynamic_center * np.array([1, 0, 1])
 
         return aerodynamic_center
 
@@ -960,7 +958,7 @@ class Wing(AeroSandboxObject):
         if not (
             all(airfoil is airfoils[0] for airfoil in airfoils)
             or (
-                not is_casadi_type(coordinates, recursive=True)
+                not np.is_symbolic(coordinates)
                 and all(np.array_equal(c, coordinates[0]) for c in coordinates)
             )
         ):
@@ -1796,20 +1794,22 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        bool | cas.MX | cas.SX
+        bool | Array
             False for a wing with `symmetric=True`. If this depends on the values of optimization
-            variables, an expression.
+            variables, an array without values yet.
         """
         if self.symmetric:
             return False
         product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
-        if isinstance(product, (cas.MX, cas.SX)):
-            has_two_halves = product < 0
-            product, simplified = _simplify([product, has_two_halves])
-            if not product.is_constant():
-                # The sign of the product can be known anyway, such as that of a square
-                return bool(simplified) if simplified.is_constant() else has_two_halves
-        return bool(float(product) < -1e-16)  # Not for a fin with rounding errors in y
+        # The sign of the product can be known even if this depends on variables, such as that of a square
+        values = list(np.try_values(product))
+        if all(
+            value >= -1e-16 for value in values
+        ):  # Also for a fin with rounding errors in y
+            return False
+        if all(value < -1e-16 for value in values):
+            return True
+        return product < 0
 
     def _get_roots_and_tips(self, values: list) -> list[tuple]:
         """
@@ -1843,7 +1843,7 @@ class Wing(AeroSandboxObject):
             n_sections = n_sections + touches_plane
         root = root / n_sections
 
-        if np.is_casadi_type(has_two_halves):
+        if np.is_symbolic(has_two_halves):
             root = np.where(has_two_halves, root, first)
             first = np.where(has_two_halves, first, last)
         return [(root, first), (root, last)]
@@ -1868,24 +1868,7 @@ class Wing(AeroSandboxObject):
         """
         yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
         span_squared = np.sum((yz_b - yz_a) ** 2)
-        if not isinstance(span_squared, (cas.MX, cas.SX)):
-            return bool(span_squared > 1e-16)
-
-        def is_same(a, b):
-            return cas.is_equal(a, b, 5)  # Also if the same formula was written twice
-
-        if all(is_same(yz_a[i], yz_b[i]) for i in range(2)):
-            return False
-
-        yz_a, yz_b = _simplify([yz_a, yz_b])
-
-        def is_same_scalar(a, b):
-            difference = a - b
-            if difference.is_constant():
-                return abs(float(difference)) <= 1e-8
-            return is_same(a, b)
-
-        return not all(is_same_scalar(yz_a[i], yz_b[i]) for i in range(2))
+        return any(not value <= 1e-16 for value in np.try_values(span_squared))
 
     def _compute_frame_of_WingXSec(
         self, index: int
@@ -1989,24 +1972,13 @@ class Wing(AeroSandboxObject):
         quarter_chord_vector = (0.75 * out_front + 0.25 * out_back) - (
             0.75 * in_front + 0.25 * in_back
         )
-        quarter_chord_vector[0] = 0
+        quarter_chord_vector = quarter_chord_vector * np.array([0, 1, 1])
 
         yg_local = quarter_chord_vector / np.linalg.norm(quarter_chord_vector)
 
         xg_local = np.cross(yg_local, zg_local)
 
         return xg_local, yg_local, zg_local
-
-
-def _simplify(expressions: list) -> list:
-    """Expand CasADi expressions to scalar ones, which are simplified. If that is not possible, return them unchanged."""
-    symbols = cas.symvar(cas.vertcat(*expressions))
-    expand = cas.Function("expand", symbols, expressions)
-    try:
-        return expand.call([cas.SX.sym("x", *s.shape) for s in symbols])
-    except RuntimeError:
-        # They contain something that has no such expression, such as an interpolation
-        return expressions
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

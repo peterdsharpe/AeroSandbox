@@ -1,6 +1,5 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import (
-    _as_numpy,
     _float_results,
     _warn_about_unexpected_arguments,
 )
@@ -34,7 +33,7 @@ import os
 def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
     """Convert lists, tuples and numbers of CasADi to arrays, and check that all arrays are 1-dimensional."""
     vectors = [
-        _as_numpy(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
+        np.adopt(np.array(x) if isinstance(x, (list, tuple)) else x) for x in inputs
     ]
     for x in vectors:
         if isinstance(x, np.ndarray) and (
@@ -149,7 +148,9 @@ class Airfoil(Polygon):
                     try:
                         array = np.asarray(coordinates, dtype=float)
                     except (TypeError, ValueError):
-                        array = None  # Couldn't be interpreted as coordinates; warns below.
+                        array = (
+                            None  # Couldn't be interpreted as coordinates; warns below.
+                        )
 
                 if array is not None:
                     shape = array.shape
@@ -1728,12 +1729,12 @@ class Airfoil(Polygon):
         x = self.x() * scale_x
         y = self.y() * scale_y
 
-        if scale_x < 0:
+        if np.any(scale_x < 0):
             TE_index = np.argmax(x)
             x = np.concatenate([x[TE_index::-1], x[-2 : TE_index - 1 : -1]])
             y = np.concatenate([y[TE_index::-1], y[-2 : TE_index - 1 : -1]])
 
-        if scale_y < 0:
+        if np.any(scale_y < 0):
             x = x[::-1]
             y = y[::-1]
 

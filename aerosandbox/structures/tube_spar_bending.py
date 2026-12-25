@@ -3,8 +3,6 @@ import aerosandbox.numpy as np
 from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
 from typing import Callable
 
-import casadi as cas
-
 
 class TubeSparBendingStructure(asb.ImplicitAnalysis):
     """
@@ -266,7 +264,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         point_moment = np.zeros(N)
         point_shear = np.zeros(N)
         for y_point, force in bending_point_forces.items():
-            if not np.is_casadi_type([y_point, length]) and not 0 <= y_point <= length:
+            if not np.is_symbolic([y_point, length]) and not 0 <= y_point <= length:
                 raise ValueError(
                     f"Got a point load at y = {y_point} m, which is not on the spar (0 to {length} m)."
                 )
@@ -343,13 +341,13 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
         self.shear_force = shear_force
         self.stress_axial = stress_axial
 
-    def volume(self) -> float | cas.MX:
+    def volume(self) -> float | np.ndarray:
         """
         Compute the volume of structural material in the tube spar.
 
         Returns
         -------
-        float | cas.MX
+        float | np.ndarray
             The volume of the tube spar's material [m^3].
         """
         if self.assume_thin_tube:
@@ -375,7 +373,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 * np.diff(self.y)
             )
 
-    def total_force(self) -> float | cas.MX:
+    def total_force(self) -> float | np.ndarray:
         """
         Compute the total force applied to the spar.
 
@@ -384,7 +382,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
         Returns
         -------
-        float | cas.MX
+        float | np.ndarray
             The total applied force [N].
         """
         return np.sum(
@@ -469,8 +467,9 @@ if __name__ == "__main__":
         diameter_function=3.5
         * u.inch,  # lambda y: (3.5 * u.inch) - (3.5 - 1.25) * u.inch * (y / half_span),
         points_per_point_load=100,
-        bending_distributed_force_function=lambda y: (lift / span)
-        * (4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5),  # Elliptical
+        bending_distributed_force_function=lambda y: (
+            (lift / span) * (4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5)
+        ),  # Elliptical
         # bending_distributed_force_function=lambda y: lift / span * np.ones_like(y) # Uniform,
         elastic_modulus_function=228e9,
     )

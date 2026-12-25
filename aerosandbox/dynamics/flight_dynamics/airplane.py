@@ -217,7 +217,7 @@ def get_linearized_dynamics(
 
     def to_matrix(rows):
         entries = [entry for row in rows for entry in row]
-        if np.is_casadi_type(entries, recursive=True):
+        if np.is_symbolic(entries):
             if any(np.length(entry) > 1 for entry in entries):
                 raise ValueError(
                     "CasADi inputs must be scalars here. `get_modes()` also takes vectors."
@@ -505,7 +505,7 @@ def get_modes(
     )
 
     def to_float(x):  # For scalar inputs, np.where() gives 0-dimensional arrays
-        return x if np.is_casadi_type(x) else x[()]
+        return x if np.is_symbolic(x) else x[()]
 
     modes = {
         name: {

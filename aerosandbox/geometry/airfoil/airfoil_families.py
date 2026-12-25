@@ -548,7 +548,7 @@ def get_kulfan_parameters(
         x = coordinates[:, 0]
         y = coordinates[:, 1]
 
-        if np.min(x) < -0.01 or np.max(x) > 1.01:
+        if np.any(np.min(x) < -0.01) or np.any(np.max(x) > 1.01):
             raise ValueError(
                 f"The airfoil goes from x = {np.min(x):.3g} to x = {np.max(x):.3g}, but should go from 0 to 1. Use "
                 "`normalize_coordinates=True`."
@@ -559,7 +559,8 @@ def get_kulfan_parameters(
         is_upper = np.arange(len(x)) <= LE_index
 
         # Class function
-        C = (x) ** N1 * (1 - x) ** N2
+        # The slope of x ** 0.5 is infinite at x = 0, which would make all derivatives NaN
+        C = np.where(x > 0, np.where(x > 0, x, 1) ** N1 * (1 - x) ** N2, 0)
 
         # Shape function (Bernstein polynomials)
         N = n_weights_per_side - 1  # Order of Bernstein polynomials
@@ -608,7 +609,7 @@ def get_kulfan_parameters(
         trailing_edge_thickness = x[-1]
 
         # If you got a negative trailing-edge thickness, then resolve the problem with a TE_thickness = 0 constraint.
-        if trailing_edge_thickness < 0:
+        if np.any(trailing_edge_thickness < 0):
             x, _, _, _ = np.linalg.lstsq(A[:, :-1], b, rcond=1e-4)
 
             lower_weights = x[:n_weights_per_side]

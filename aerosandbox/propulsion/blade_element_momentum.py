@@ -220,7 +220,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         propeller = self.propeller
         xsecs = propeller.xsecs
         n_blades = propeller.n_blades
-        is_symbolic = np.is_casadi_type(
+        is_symbolic = np.is_symbolic(
             [
                 self.rpm,
                 *self.op_point.state.values(),
@@ -331,7 +331,7 @@ class BladeElementMomentum(ImplicitAnalysis):
         for i, xsec in enumerate(xsecs):
             for j, (airfoil, share) in enumerate(airfoils):
                 if xsec.airfoil is airfoil or (
-                    not np.is_casadi_type(
+                    not np.is_symbolic(
                         [*xsec.airfoil.__dict__.values(), *airfoil.__dict__.values()]
                     )
                     and xsec.airfoil == airfoil
@@ -556,6 +556,13 @@ class BladeElementMomentum(ImplicitAnalysis):
         """
         from scipy.optimize import elementwise
 
+        get_residual_with_derivatives = get_residual
+
+        def get_residual(phi):
+            return np.get_value(get_residual_with_derivatives(phi))
+
+        twist = np.get_value(twist)
+
         grid = np.concatenate(
             [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
         )  # Fine where solutions usually are
@@ -591,4 +598,4 @@ class BladeElementMomentum(ImplicitAnalysis):
                 f"{np.sum(~solution.success)} of {solution.success.size} stations and operating "
                 "points. Check the inputs for unphysical values or NaNs."
             )
-        return solution.x
+        return np.differentiate_root(get_residual_with_derivatives, solution.x)

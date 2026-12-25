@@ -71,10 +71,7 @@ def quadratic_bezier_patch_from_tangents(
     """
     ### Guard against parallel end tangents, which would put the intercept at infinity (division by zero).
     ### (Only checkable for numeric inputs; symbolic CasADi inputs pass through unchecked.)
-    if not (
-        np.is_casadi_type(dydx_a, recursive=False)
-        or np.is_casadi_type(dydx_b, recursive=False)
-    ):
+    if not (np.is_symbolic(dydx_a) or np.is_symbolic(dydx_b)):
         if np.any(dydx_a == dydx_b):
             raise ValueError(
                 "The end tangents `dydx_a` and `dydx_b` may not be parallel (equal), since the quadratic Bezier "

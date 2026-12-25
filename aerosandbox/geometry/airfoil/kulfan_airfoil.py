@@ -1,10 +1,10 @@
 import functools
+import importlib.util
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
 from aerosandbox.geometry.airfoil._neuralfoil_block import (
     agrees_with_neuralfoil,
     evaluate_neuralfoil_fast,
-    is_in_optimization,
 )
 from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
@@ -13,7 +13,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 import warnings
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -124,6 +124,54 @@ def _get_Cp_at_crest(
     )
 
 
+@functools.cache
+def _get_neuralfoil_backend():
+    """Return NeuralFoil's functions for arrays, but for arrays of any library."""
+    spec = importlib.util.find_spec("neuralfoil._backend_numpy")
+    backend = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backend)
+    backend.np = np
+    return backend
+
+
+def _get_aero_from_kulfan_parameters(
+    kulfan_parameters: dict[str, Vectorizable],
+    alpha: Vectorizable,
+    Re: Vectorizable,
+    n_crit: Vectorizable,
+    xtr_upper: Vectorizable,
+    xtr_lower: Vectorizable,
+    model_size: str,
+    include_boundary_layer: bool,
+) -> dict[str, Any]:
+    """
+    Do the same as `neuralfoil.get_aero_from_kulfan_parameters()`, for arrays of any library.
+
+    That function itself takes only NumPy's arrays (NeuralFoil 0.4). Once it takes others, this can go.
+    """
+    from neuralfoil import _core
+    from neuralfoil.main import _load_model
+
+    model, backend = _load_model(model_size), _get_neuralfoil_backend()
+    columns = _core.encode_inputs(
+        kulfan_parameters, alpha, Re, 0.0, n_crit, xtr_upper, xtr_lower, backend
+    )
+    n = max(map(np.length, columns))
+    x = np.stack([np.ones(n) * column for column in columns], axis=1)
+    y = _core.evaluate_fused(x, list(model.layers), model.distribution, backend)
+    aero = _core.decode_outputs(
+        y, Re, backend, include_boundary_layer, model.theta_denominator_floor
+    )
+
+    def get_first_point(x):
+        return (
+            {k: get_first_point(v) for k, v in x.items()} if type(x) is dict else x[0]
+        )
+
+    is_scalar = all(np.ndim(column) == 0 for column in columns)
+    return get_first_point(aero) if is_scalar else aero
+
+
 def _evaluate_neuralfoil(
     inputs: list[Vectorizable], model_size: str, include_boundary_layer: bool = True
 ) -> dict[str, Vectorizable]:
@@ -150,7 +198,11 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    nf_aero = nf.get_aero_from_kulfan_parameters(
+    if np.library_of(inputs) is None:
+        get_aero = nf.get_aero_from_kulfan_parameters
+    else:
+        get_aero = _get_aero_from_kulfan_parameters
+    nf_aero = get_aero(
         kulfan_parameters=kulfan_parameters,
         alpha=alpha,
         Re=Re,
@@ -256,7 +308,9 @@ class KulfanAirfoil(Airfoil):
         if (
             lower_weights is None and upper_weights is None
         ):  # Try to fall back on parameters from the coordinate airfoil, if it's something from the UIUC database
-            with warnings.catch_warnings():  # Restores the caller's warning filters on exit.
+            with (
+                warnings.catch_warnings()
+            ):  # Restores the caller's warning filters on exit.
                 warnings.simplefilter("ignore", category=UserWarning)
                 coordinate_airfoil = Airfoil(name)
 
@@ -592,7 +646,7 @@ class KulfanAirfoil(Airfoil):
         # else. So, leave them out if only the forces are needed, at Mach numbers that are known to be low.
         include_boundary_layer = (
             not self._only_forces
-            or np.is_casadi_type(mach)
+            or np.is_symbolic(mach)
             or not np.max(mach) <= _MAX_MACH_WITHOUT_TRANSONIC_EFFECTS  # Also for NaN
         )
 
@@ -603,7 +657,9 @@ class KulfanAirfoil(Airfoil):
             *(alpha, Re, n_crit, xtr_upper, xtr_lower),
             *camber_weights,
         ]
-        use_fast = is_in_optimization(inputs) and agrees_with_neuralfoil(model_size)
+        use_fast = np.library_of(inputs) == "unsolved" and agrees_with_neuralfoil(
+            model_size
+        )
         nf_aero = {}
         if not (use_fast and self._only_forces):
             nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
@@ -1183,7 +1239,7 @@ class KulfanAirfoil(Airfoil):
                 )
             )
 
-        if scale_y >= 0:
+        if not np.any(scale_y < 0):
             return KulfanAirfoil(
                 name=self.name,
                 lower_weights=self.lower_weights * scale_y,

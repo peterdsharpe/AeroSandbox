@@ -15,6 +15,9 @@ from typing import NamedTuple
 import casadi as cas
 import numpy as np
 
+from aerosandbox.numpy import adopt
+from aerosandbox.numpy._unsolved import Operation
+
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32
 OUTPUTS = [
@@ -389,16 +392,13 @@ class _Block(cas.Callback):
 
         These are rare: they occur if the objective or a constraint contains a derivative.
         """
-        from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
-
         _, model_size, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
         columns = [
             x if i in active else cas.stop_diff(x, 1)
             for i, x in enumerate(cas.horzsplit(inputs[0]))
         ]
-        aero = _evaluate_neuralfoil(columns, model_size)
-        Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
+        Y = _get_formulas(columns, model_size)
         f = cas.Function("values", inputs[:1], [Y])
         f = f.reverse(1) if self.is_gradient else f
         result = f.forward(self.n_directions)(*inputs)
@@ -430,19 +430,6 @@ class _Block(cas.Callback):
         return 0
 
 
-def is_in_optimization(inputs: list) -> bool:
-    """
-    Return whether these depend on variables or parameters of a `casadi.Opti`.
-
-    Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
-    them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
-    """
-    return any(isinstance(x, cas.MX) for x in inputs) and any(
-        re.match(r"opti\d+_", symbol.name())
-        for symbol in cas.symvar(cas.veccat(*inputs))
-    )
-
-
 @functools.cache
 def agrees_with_neuralfoil(model_size: str) -> bool:
     """
@@ -469,10 +456,47 @@ def is_in_graph(expression: cas.MX) -> bool:
     return any("neuralfoil" in function.name() for function in f.find_functions())
 
 
-def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict[str, cas.MX]:
-    """See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`."""
+def is_in_optimization(inputs: list) -> bool:
+    """
+    Return whether these depend on variables or parameters of a `casadi.Opti`.
+
+    Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
+    them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
+    """
+    return any(
+        re.match(r"opti\d+_", symbol.name())
+        for symbol in cas.symvar(cas.veccat(*inputs))
+    )
+
+
+def _get_formulas(inputs: list, model_size: str) -> cas.MX:
+    """Return the outputs [point, output] as a graph of NeuralFoil's own formulas."""
+    from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
+
+    aero = _evaluate_neuralfoil([adopt(x) for x in inputs], model_size)
+    return cas.horzcat(*[cas.vec(aero[key]) for key in OUTPUTS])
+
+
+def _to_graph(inputs: list, model_size: str) -> cas.MX:
+    if not is_in_optimization(inputs):
+        return _get_formulas(inputs, model_size)
     n = max(cas.MX(x).numel() for x in inputs)
     X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
     active = tuple(i for i, x in enumerate(inputs) if isinstance(x, cas.MX))
-    Y = _get_block("neuralfoil", False, 0, n, model_size, active)(X)
-    return dict(zip(OUTPUTS, cas.horzsplit(Y)))
+    return _get_block("neuralfoil", False, 0, n, model_size, active)(X)
+
+
+def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
+    X = np.stack(np.broadcast_arrays(*[np.ravel(x) for x in inputs])).astype(float)
+    (Y, *_), _ = _run(X.tobytes(), X.shape[1], model_size, active=())
+    return Y
+
+
+_neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph)
+
+
+def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict:
+    """See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`."""
+    Y = _neuralfoil(inputs, model_size)
+    is_scalar = all(np.ndim(x) == 0 for x in inputs)
+    return {key: Y[0, i] if is_scalar else Y[:, i] for i, key in enumerate(OUTPUTS)}

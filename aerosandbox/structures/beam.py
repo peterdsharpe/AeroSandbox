@@ -155,7 +155,7 @@ class CantileverBeam(AeroSandboxObject):
             Gravitational acceleration [m/s^2].
         """
         n = np.length(y)
-        if not np.is_casadi_type(y):
+        if not np.is_symbolic(y):
             y = np.asarray(y, dtype=float)
             if n < 2 or not np.all(np.diff(y) > 0):
                 raise ValueError("`y` must increase, from the root to the tip.")
@@ -166,14 +166,15 @@ class CantileverBeam(AeroSandboxObject):
                     f"`{name}` must be a single value, or have one value for each of the {n} "
                     f"stations in `y`, but it has {np.length(x)}."
                 )
-            return (np.array(x) if np.length(x) == n else x) * np.ones(n)
+            return np.asarray(x) * np.ones(n)
 
         def get_internal_loads(load_per_length, point_loads):
             """Integrate loads from the tip to each station. Returns the total and its moment."""
             total, moment = _integrate_twice(load_per_length[::-1], -y[::-1])
             total, moment = total[::-1], moment[::-1]
             for y_load, load in point_loads:
-                if not np.is_casadi_type([y_load, y]) and not y[0] <= y_load <= y[-1]:
+                load = np.asarray(load)
+                if not np.is_symbolic([y_load, y]) and not y[0] <= y_load <= y[-1]:
                     raise ValueError(
                         f"There is a point load at y = {y_load} m, which is not on the beam "
                         f"({y[0]} to {y[-1]} m)."

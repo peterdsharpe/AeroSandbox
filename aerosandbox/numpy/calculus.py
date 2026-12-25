@@ -1,28 +1,24 @@
 """Calculus functions for the AeroSandbox NumPy-like interface.
 
-This module provides numerical differentiation and integration functions
-that work with both NumPy arrays and CasADi symbolic arrays.
+This module provides numerical differentiation and integration functions.
 """
 
-import numpy as _onp
-import casadi as _cas
-from aerosandbox.numpy.determine_type import (
-    _accepts_numpy_arguments,
-    _casadi_axis,
-    is_casadi_type,
-)
-from aerosandbox.numpy.arithmetic_dyadic import centered_mod as _centered_mod
-from aerosandbox.numpy.array import _to_casadi, array, asarray, concatenate, reshape
+from typing import Any, Callable
+
+from aerosandbox.numpy._dispatch import get_value, library_of, numpy as _onp
+from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
-from typing import Any
+
+array, asarray = _onp.array, _onp.asarray
+concatenate, reshape = _onp.concatenate, _onp.reshape
 
 
-@_accepts_numpy_arguments(_onp.diff)
 def diff(
     a: ArrayLike,
     n: int = 1,
     axis: int = -1,
     period: float | None = None,
+    **kwargs,
 ) -> Array:
     """Calculate the n-th discrete difference along the given axis.
 
@@ -37,6 +33,8 @@ def diff(
     period : float, optional
         The period of the data. If provided, the difference is taken assuming
         the data "wraps around" at the period (i.e., modulo the period).
+    **kwargs
+        Other arguments of `numpy.diff()`.
 
     Returns
     -------
@@ -52,18 +50,10 @@ def diff(
     >>> diff([345, 355, 5, 15], period=360)
     array([10, 10, 10])
     """
-    a = asarray(a)
-    if period is not None:
-        return _centered_mod(diff(a, n=n, axis=axis), period)
-
-    if not is_casadi_type(a):
-        return _onp.diff(a, n=n, axis=axis)
-
-    else:
-        return _cas.diff(a, n, _casadi_axis(a.shape, axis))
+    result = _onp.diff(asarray(a), n=n, axis=axis, **kwargs)
+    return result if period is None else _centered_mod(result, period)
 
 
-@_accepts_numpy_arguments(_onp.gradient)
 def gradient(
     f: ArrayLike,
     *varargs: Scalar | ArrayLike,
@@ -110,17 +100,13 @@ def gradient(
     numpy.gradient : https://numpy.org/doc/stable/reference/generated/numpy.gradient.html
     """
     if (
-        not is_casadi_type(f)
-        and all([not is_casadi_type(vararg) for vararg in varargs])
-        and n == 1
+        n == 1
         and period is None
+        and library_of([f, *varargs]) is None  # Others lack some of the arguments
     ):
         return _onp.gradient(f, *varargs, axis=axis, edge_order=edge_order)
     else:
-        if is_casadi_type([f, varargs], recursive=True):
-            f = _to_casadi(f)
-        else:
-            f = array(f)
+        f = array(f)
         shape = f.shape
 
         # Handle the varargs argument - use a separate list variable
@@ -153,9 +139,7 @@ def gradient(
         # Handle the axis argument - use a separate variable for processed axis
         axis_processed: int | tuple[int, ...]
         if axis is None:
-            if is_casadi_type(f, recursive=False) and shape[1] == 1:
-                axis_processed = 0
-            elif len(shape) <= 1:
+            if len(shape) <= 1:
                 axis_processed = 0
             else:
                 axis_processed = tuple(int(i) for i in _onp.arange(len(shape)))
@@ -180,18 +164,13 @@ def gradient(
             # axis_processed is an int
             axis_int: int = axis_processed
             # Check validity of axis
-            if is_casadi_type(f, recursive=False):
-                axis_int = _casadi_axis(shape, axis_int)
-            elif axis_int < 0:
+            if axis_int < 0:
                 axis_int = len(shape) + axis_int
 
             dx = dxes[axis_int]
             dx_shape: list[int] = [1] * len(shape)
             dx_shape[axis_int] = shape[axis_int] - 1
             dx = reshape(dx, tuple(dx_shape))
-            if is_casadi_type(f, recursive=False):  # CasADi can't broadcast matrices.
-                reps = (shape[0], 1) if axis_int == 1 else (1, shape[1])
-                dx = _cas.repmat(_to_casadi(dx), *reps)
 
             def get_slice(slice_obj: slice) -> tuple[slice, ...]:
                 slices: list[slice] = [slice(None)] * len(shape)
@@ -266,17 +245,21 @@ def gradient(
                 )
 
 
-@_accepts_numpy_arguments(_onp.trapezoid)
-def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
+def trapz(
+    y: ArrayLike,
+    x: ArrayLike | None = None,
+    modify_endpoints: bool = False,
+    **kwargs,
+) -> Array:
     """Compute trapezoidal integration pieces with unit spacing.
 
-    Compute each piece of the approximate integral of ``x`` via the
+    Compute each piece of the approximate integral of ``y`` via the
     trapezoidal method with unit spacing. Can be viewed as the opposite of
     ``diff()``.
 
     This differs from ``numpy.trapz``, which gives the total integral. To get that, call
     ``trapezoid``. For compatibility with NumPy, ``trapz(y, x)`` gives the total integral,
-    too, and so do calls with the keywords ``x``, ``dx``, or ``axis`` for NumPy inputs.
+    too, and so do calls with the keywords ``dx`` or ``axis``.
 
     .. deprecated::
         Use ``integrate_discrete_intervals(f, method="trapz")`` instead, or
@@ -285,8 +268,10 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
 
     Parameters
     ----------
-    x : ArrayLike
+    y : ArrayLike
         The 1D array to be integrated.
+    x : ArrayLike, optional
+        The coordinates of the samples, for the total integral.
     modify_endpoints : bool, optional
         If True, add half the endpoint values to the first and last
         intervals. Default is False.
@@ -303,7 +288,6 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
     integrate_discrete_intervals : Preferred alternative.
     """
     import warnings
-    from aerosandbox.numpy.array import asarray
 
     warnings.warn(
         "trapz() will eventually be deprecated, since NumPy plans to remove it in the upcoming NumPy 2.0 release (2024). \n"
@@ -311,50 +295,39 @@ def trapz(x: ArrayLike, modify_endpoints: bool = False) -> Array:
         PendingDeprecationWarning,
     )
 
-    if len(_onp.shape(modify_endpoints)) > 0:  # The call is `trapz(y, x)`
-        from aerosandbox.numpy.integrate import trapezoid
+    if x is not None or kwargs:
+        return _onp.trapezoid(y, x, **kwargs)
 
-        return trapezoid(x, modify_endpoints)
-
-    x = asarray(x)  # Convert to Array for subscripting
-    integral = (x[1:] + x[:-1]) / 2
+    y = asarray(y)  # Convert to Array for subscripting
+    integral = (y[1:] + y[:-1]) / 2
     if modify_endpoints:
-        integral[0] = integral[0] + x[0] * 0.5
-        integral[-1] = integral[-1] + x[-1] * 0.5
+        integral[0] = integral[0] + y[0] * 0.5
+        integral[-1] = integral[-1] + y[-1] * 0.5
 
     return integral
 
 
-if __name__ == "__main__":
-    import aerosandbox.numpy as np
+def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
+    """
+    Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
-    # print(diff(cas.DM([355, 5]), period=360))
+    This is one Newton step, element by element. The first derivatives are right, but not the second ones.
 
-    print(gradient(np.linspace(45, 55, 11) % 50, period=50))
+    Parameters
+    ----------
+    get_residual : Callable
+        A function that is zero at the root. It may depend on arrays of PyTorch or JAX.
+    root : ndarray
+        The solution.
 
-    #
-    # # a = np.linspace(-500, 500, 21) % 360 - 180
-    # # print(diff(a, period=360))
-    #
-    # x = np.cumsum(np.arange(10))
-    # y = x ** 2
-    #
-    # print(gradient(y, x, edge_order=1))
-    # print(gradient(y, x, edge_order=1))
-    # print(gradient(y, x, edge_order=1, n=2))
-    #
-    # opti = asb.Opti()
-    # x = opti.variable(init_guess=[355, 5])
-    # d = diff(x, period=360)
-    # opti.subject_to([
-    #     # x[0] == 3,
-    #     x[0] > 180,
-    #     x[1] < 180,
-    #     d < 20,
-    #     d > -20
-    # ])
-    # opti.maximize(np.sum(np.cosd(x)))
-    # sol = opti.solve(
-    #     behavior_on_failure="return_last"
-    # )
-    # print(sol(x))
+    Returns
+    -------
+    Array
+        The same root, as an array of that library. For plain NumPy, `root` itself.
+    """
+    residual = get_residual(root)
+    if library_of(residual) is None:
+        return root
+    step = 1e-6 * _onp.maximum(1, _onp.abs(root))
+    change = get_value(get_residual(root + step)) - get_value(get_residual(root - step))
+    return _onp.asarray(root - residual / (change / (2 * step)))

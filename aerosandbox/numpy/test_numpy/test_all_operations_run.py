@@ -2,6 +2,7 @@ from aerosandbox import Opti
 import pytest
 import aerosandbox.numpy as np
 
+
 @pytest.fixture(autouse=True)
 def raise_on_numpy_warnings():
     ### Cause all NumPy warnings to raise exceptions, to make this bulletproof.

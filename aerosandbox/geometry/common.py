@@ -1,5 +1,4 @@
 import aerosandbox.numpy as np
-from aerosandbox.numpy.determine_type import is_casadi_type
 
 
 def reflect_over_XZ_plane(input_vector):
@@ -15,7 +14,7 @@ def reflect_over_XZ_plane(input_vector):
     -------
     Vector with flipped sign on y-coordinate.
     """
-    if not is_casadi_type(input_vector):
+    if not np.is_symbolic(input_vector):
         shape = input_vector.shape
         if len(shape) == 1:
             return input_vector * np.array([1, -1, 1])

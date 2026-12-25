@@ -762,7 +762,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
                 lifting_line.wing_aerodynamics()
-            if not np.is_casadi_type(lifting_line.vortex_strengths):
+            if not np.is_symbolic(lifting_line.vortex_strengths):
                 return lifting_line.vortex_strengths
 
         return np.zeros(self.n_panels)

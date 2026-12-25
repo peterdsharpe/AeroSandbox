@@ -29,7 +29,6 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
 from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
-import casadi as cas
 import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -55,17 +54,6 @@ def wide(array):
     Reshape an array into a wide (1xN) row vector.
     """
     return np.reshape(array, (1, -1))
-
-
-def _stop_derivatives(x: cas.MX) -> cas.MX:
-    """
-    Return the same values, but with zero derivatives.
-
-    `cas.stop_diff(x, 1)` alone would do this too, but it evaluates everything that `x` depends on once
-    more.
-    """
-    symbol = cas.MX.sym("x", *x.shape)
-    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
 class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
@@ -717,7 +705,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             vortex_strengths = -np.linalg.solve(
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
-        is_symbolic = np.is_casadi_type(AIC @ vortex_strengths + V_normal)
+        is_symbolic = np.is_symbolic(AIC @ vortex_strengths + V_normal)
         for step in range(12 if is_symbolic else 80):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
             largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
@@ -732,17 +720,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
 
-        if isinstance(vortex_strengths, cas.MX):
+        if np.library_of(vortex_strengths):  # Not for plain numbers
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
             # their derivatives: one for right first derivatives, and another for the second ones.
-            vortex_strengths = _stop_derivatives(vortex_strengths)
+            vortex_strengths = np.stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
-            jacobian = _stop_derivatives(get_jacobian(CLas, alpha_influences))
+            jacobian = np.stop_derivatives(get_jacobian(CLas, alpha_influences))
             for _ in range(2):
                 residuals, _, _ = get_residuals(vortex_strengths)
                 vortex_strengths = vortex_strengths - np.linalg.solve(
-                    jacobian, residuals - _stop_derivatives(residuals)
+                    jacobian, residuals - np.stop_derivatives(residuals)
                 )
         self.vortex_strengths = vortex_strengths
 
@@ -752,7 +740,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
-        if not np.is_casadi_type(vortex_strengths):
+        if not np.is_symbolic(vortex_strengths):
             CL_error = np.max(
                 np.abs(CL_per_vortex_strength * vortex_strengths - section_aero["CL"])
             )

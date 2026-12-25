@@ -1098,7 +1098,7 @@ class FuselageXSec(AeroSandboxObject):
                 return 2 * self.height
             elif self.height == 0:
                 return 2 * self.width
-        except RuntimeError:  # Will error if width and height are optimization variables, as truthiness is indeterminate
+        except TypeError:  # Will error if width and height are optimization variables, as truthiness is indeterminate
             pass
 
         s = self.shape

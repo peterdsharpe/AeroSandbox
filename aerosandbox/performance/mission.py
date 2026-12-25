@@ -448,13 +448,13 @@ class Mission(AeroSandboxObject):
                     mass_initial, mass_final, points_per_segment=points_per_segment
                 )
                 excess = result["distance"] - distance
-                if np.is_casadi_type(excess):
+                if np.is_symbolic(excess):
                     if iteration == 4:
                         return result
                 elif abs(excess) <= 1e-8 * distance:
                     return result
                 cruise = cruise - excess
-                if not np.is_casadi_type(cruise) and cruise < 0:
+                if not np.is_symbolic(cruise) and cruise < 0:
                     raise ValueError(
                         f"The other segments are {-cruise:.4g} m longer than the distance of the mission."
                     )
@@ -498,7 +498,7 @@ class Mission(AeroSandboxObject):
                     if history:
                         energy = energy - history["energy"][-1]
 
-            if not np.is_casadi_type([mass_start, mass_end, energy]):
+            if not np.is_symbolic([mass_start, mass_end, energy]):
                 if mass_start < mass_end:
                     raise ValueError(
                         f"The other segments need {mass_end - mass_start:.4g} kg more fuel than there is."
@@ -790,7 +790,7 @@ class Mission(AeroSandboxObject):
                 if mass_start is None:
                     log_mass = log_mass - log_mass[-1]
 
-                if np.is_casadi_type(log_mass):
+                if np.is_symbolic(log_mass):
                     if iteration == 5:
                         break
                     continue
@@ -858,7 +858,7 @@ def _interpolate(value, fraction) -> Vectorizable:
 
 def _check_segment(segment: dict[str, Any], history: dict[str, Any]) -> None:
     """Raise an error if the airplane cannot fly this segment. (Unknown for optimization variables.)"""
-    if np.is_casadi_type(history):
+    if np.is_symbolic(history):
         return
 
     name = f"the segment '{segment['type']}'"

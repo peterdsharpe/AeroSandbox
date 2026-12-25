@@ -1016,7 +1016,7 @@ class _SpanwiseLoads:
             + np.degrees(CLs / cos_sweeps * prandtl_glauert_factor / (2 * np.pi))
         )
 
-        if not np.is_casadi_type(CLs):
+        if not np.is_symbolic(CLs):
             worst = np.argmax(np.abs(CLs - section_CLs))
             CL, section_CL = CLs.flat[worst], section_CLs.flat[worst]
             if np.abs(CL - section_CL) > 0.2:

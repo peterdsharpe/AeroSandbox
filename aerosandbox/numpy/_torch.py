@@ -1,0 +1,352 @@
+"""PyTorch's functions with NumPy's names and arguments."""
+
+import functools
+import operator
+
+import numpy as np
+import torch
+
+
+class Array(torch.Tensor):
+    """A tensor that also works with NumPy arrays in operators: they become tensors of its device and precision.
+
+    A plain tensor raises an error for `ndarray * tensor`. Everything else stays as in `torch.Tensor`.
+    """
+
+    precision = (
+        None  # For masks and indices: the type of the floats that they were made from
+    )
+
+    @classmethod
+    def __torch_function__(cls, function, types, args=(), kwargs=None):
+        result = super().__torch_function__(function, types, args, kwargs or {})
+        if type(result) is cls:
+            with torch._C.DisableTorchFunctionSubclass():
+                if not result.is_floating_point():
+                    result.precision = _get_precision(_find(args))
+        return result
+
+    __array_ufunc__ = (
+        None  # So that `ndarray * tensor` calls `tensor.__rmul__(ndarray)`
+    )
+
+
+for (
+    _name
+) in "add sub mul truediv floordiv mod pow matmul lt le gt ge eq ne and or".split():
+    for _full_name in (f"__{_name}__", f"__r{_name}__"):
+        if _original := getattr(torch.Tensor, _full_name, None):
+
+            def _operator(self, other, _original=_original):
+                if isinstance(other, np.ndarray):
+                    other = _tensor(other, self)
+                    if (
+                        "matmul" in _original.__name__
+                    ):  # PyTorch does not multiply matrices of integers and floats
+                        self, other = _promote([self, other])
+                return _original(self, other)
+
+            setattr(Array, _full_name, _operator)
+
+
+for _name in "add sub mul truediv pow".split():
+    # `x += y` makes a new tensor, as for a NumPy number. In PyTorch, it would also change all other names of `x`.
+    setattr(Array, f"__i{_name}__", getattr(Array, f"__{_name}__"))
+Array.__deepcopy__ = lambda self, memo: (
+    self.clone()
+)  # PyTorch refuses to copy a result of a calculation
+
+
+def _getitem(self, index):
+    """Also take slices with a negative step, such as `x[::-1]`, as in NumPy and JAX."""
+    indices = index if isinstance(index, tuple) else (index,)
+    if any(isinstance(i, slice) and i.step is not None and i.step < 0 for i in indices):
+        index = tuple(
+            torch.arange(*i.indices(self.shape[d]), device=self.device)
+            if isinstance(i, slice) and i.step is not None and i.step < 0
+            else i
+            for d, i in enumerate(indices)
+        )
+    return torch.Tensor.__getitem__(self, index)
+
+
+Array.__getitem__ = _getitem
+
+
+def is_symbolic(x) -> bool:
+    return torch._C._functorch.is_batchedtensor(x)
+
+
+def get_value(x) -> np.ndarray:
+    return np.full(x.shape, np.nan) if is_symbolic(x) else x.detach().cpu().numpy()
+
+
+def adopt(x) -> Array:
+    return x if isinstance(x, Array) else x.as_subclass(Array)
+
+
+def stop_derivatives(x):
+    return x.detach()
+
+
+def _find(x):
+    """Return a tensor in `x`, if possible one of floats: its device and its precision count for all constants."""
+    if isinstance(x, (list, tuple)):
+        found = [t for i in x if (t := _find(i)) is not None]
+        return next(
+            (t for t in found if t.is_floating_point()), found[0] if found else None
+        )
+    return x if isinstance(x, torch.Tensor) else None
+
+
+def _get_precision(x) -> torch.dtype | None:
+    if x is None or x.is_floating_point():
+        return x if x is None else x.dtype
+    return getattr(x, "precision", None)
+
+
+def _tensor(x, like: torch.Tensor):
+    if isinstance(x, torch.Tensor):
+        return x
+    if isinstance(x, (list, tuple)) and _find(x) is not None:
+        return torch.stack(torch.broadcast_tensors(*[_tensor(i, like) for i in x]))
+    x = np.asarray(x)
+    if x.dtype.kind == "f":
+        return torch.as_tensor(x.copy(), dtype=_get_precision(like), device=like.device)
+    return torch.as_tensor(x.copy(), device=like.device)
+
+
+def _promote(tensors):
+    """Convert all to the most general type among them. PyTorch does that for elementwise operations only."""
+    dtype = functools.reduce(torch.promote_types, [t.dtype for t in tensors])
+    return [t.to(dtype) for t in tensors]
+
+
+def _reduction(function):
+    def reduce(x, axis=None, **kwargs):
+        if x.dtype == torch.bool and function not in (torch.any, torch.all):
+            x = x.long()
+        return function(x, **kwargs) if axis is None else function(x, axis, **kwargs)
+
+    return reduce
+
+
+def _join(function):
+    def join(arrays, axis=0):
+        like = _find(arrays)
+        return function(_promote([_tensor(i, like) for i in arrays]), axis)
+
+    return join
+
+
+def _interp(x, xp, fp, left=None, right=None):
+    x, xp, fp = _promote([x, xp, fp])
+    i = torch.clamp(
+        torch.searchsorted(
+            xp.detach().contiguous(), x.detach().contiguous(), right=True
+        )
+        - 1,
+        0,
+        len(xp) - 2,
+    )
+    slope = (fp[i + 1] - fp[i]) / (xp[i + 1] - xp[i])
+    y = fp[i] + slope * (torch.clamp(x, xp[0], xp[-1]) - xp[i])
+    y = y if left is None else torch.where(x < xp[0], left, y)
+    return y if right is None else torch.where(x > xp[-1], right, y)
+
+
+def _linspace(start, stop, num=50):
+    start, stop = torch.broadcast_tensors(start, stop)
+    t = torch.linspace(0, 1, num, dtype=start.dtype, device=start.device).reshape(
+        -1, *[1] * start.ndim
+    )
+    return start + (stop - start) * t
+
+
+def _reshape(x, shape, order="C"):
+    shape = (shape,) if isinstance(shape, int) else tuple(int(i) for i in shape)
+    if order != "F":
+        return x.reshape(shape)
+    return (
+        x.permute(*range(x.ndim)[::-1])
+        .reshape(shape[::-1])
+        .permute(*range(len(shape))[::-1])
+    )
+
+
+def _unique(x, return_inverse=False):
+    values, inverse = torch.unique(x.detach(), return_inverse=True)
+    # `torch.unique` has no gradient, so take each value from `x` itself
+    first = torch.stack(
+        [torch.nonzero(inverse.reshape(-1) == i)[0, 0] for i in range(len(values))]
+    )
+    values = x.reshape(-1)[first].as_subclass(Array)
+    return (values, inverse.as_subclass(Array)) if return_inverse else values
+
+
+def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
+    if axis is not None:
+        axisa = axisb = axisc = axis
+    a, b = torch.broadcast_tensors(a.movedim(axisa, -1), b.movedim(axisb, -1))
+    return torch.linalg.cross(a, b, dim=-1).movedim(-1, axisc)
+
+
+def _norm(x, ord=None, axis=None, keepdims=False):
+    return torch.linalg.norm(x, ord=ord, dim=axis, keepdim=keepdims)
+
+
+# Those whose name or arguments differ, after conversion of all arguments to tensors
+_FUNCTIONS = dict(
+    array=lambda x, dtype=None: x,
+    asarray=lambda x, dtype=None: x,
+    copy=torch.clone,
+    concatenate=_join(torch.cat),
+    stack=_join(
+        lambda arrays, axis: torch.stack(torch.broadcast_tensors(*arrays), axis)
+    ),
+    hstack=lambda x: _join(torch.cat)(
+        [torch.atleast_1d(i) for i in x], 0 if x[0].ndim < 2 else 1
+    ),
+    vstack=lambda x: _join(torch.cat)([torch.atleast_2d(i) for i in x], 0),
+    column_stack=lambda x: _join(torch.cat)(
+        [i[:, None] if i.ndim == 1 else i for i in x], 1
+    ),
+    expand_dims=torch.unsqueeze,
+    shape=lambda x: tuple(x.shape),
+    ndim=lambda x: x.ndim,
+    size=lambda x, axis=None: x.numel() if axis is None else x.shape[axis],
+    reshape=_reshape,
+    ravel=lambda x, order="C": _reshape(x, -1, order),
+    transpose=lambda x, axes=None: x.permute(axes or tuple(range(x.ndim))[::-1]),
+    tile=lambda x, reps: torch.tile(
+        x, (reps,) if isinstance(reps, int) else tuple(reps)
+    ),
+    repeat=lambda x, n, axis=None: torch.repeat_interleave(x, n, axis),
+    roll=lambda x, shift, axis=None: torch.roll(x, shift, axis),
+    take=lambda x, i, axis=None: (
+        x.reshape(-1)[i]
+        if axis is None
+        else torch.movedim(torch.movedim(x, axis, 0)[i], 0, axis)
+    ),
+    flip=lambda x, axis=None: torch.flip(
+        x, tuple(range(x.ndim)) if axis is None else (axis,)
+    ),
+    broadcast_arrays=torch.broadcast_tensors,
+    sum=_reduction(torch.sum),
+    mean=_reduction(torch.mean),
+    prod=_reduction(torch.prod),
+    any=_reduction(torch.any),
+    all=_reduction(torch.all),
+    max=_reduction(torch.amax),
+    min=_reduction(torch.amin),
+    argmax=lambda x, axis=None: torch.argmax(x, axis),
+    argmin=lambda x, axis=None: torch.argmin(x, axis),
+    cumsum=lambda x, axis=None: torch.cumsum(
+        x.reshape(-1) if axis is None else x, axis or 0
+    ),
+    std=lambda x, axis=None: torch.std(x, axis, correction=0),
+    var=lambda x, axis=None: torch.var(x, axis, correction=0),
+    sort=lambda x, axis=-1: torch.sort(x, dim=axis).values,
+    diff=lambda x, n=1, axis=-1: torch.diff(x, n, axis),
+    abs=torch.abs,
+    round=lambda x, decimals=0: torch.round(x, decimals=decimals),
+    clip=lambda x, a=None, b=None: torch.clamp(x, a, b),
+    mod=torch.remainder,
+    power=lambda a, b: a**b,
+    degrees=torch.rad2deg,
+    radians=torch.deg2rad,
+    cbrt=lambda x: torch.sign(x) * torch.abs(x) ** (1 / 3),
+    invert=torch.logical_not,
+    interp=_interp,
+    linspace=_linspace,
+    logspace=lambda start, stop, num=50: 10 ** _linspace(start, stop, num),
+    geomspace=lambda start, stop, num=50: torch.exp(
+        _linspace(torch.log(start), torch.log(stop), num)
+    ),
+    trapezoid=lambda y, x=None, dx=1.0, axis=-1: torch.trapezoid(
+        y, **({"dx": dx} if x is None else {"x": x}), dim=axis
+    ),
+    dot=lambda a, b: a * b if a.ndim == 0 or b.ndim == 0 else a @ b,
+    cross=_cross,
+    fabs=torch.abs,
+    asanyarray=lambda x: x,
+    flatnonzero=lambda x: torch.nonzero(x.reshape(-1))[:, 0],
+    polyval=lambda p, x: sum(c * x ** (len(p) - 1 - i) for i, c in enumerate(p)),
+    einsum=lambda subscripts, *x: torch.einsum(subscripts, *x),
+    diag=lambda x, k=0: torch.diag(x, k),
+    unique=_unique,
+    may_share_memory=lambda a, b: False,
+)
+_FUNCTIONS["linalg.norm"] = _norm
+_FUNCTIONS["linalg.lstsq"] = lambda A, b, rcond=None: (
+    torch.linalg.pinv(A, rtol=rcond) @ b,
+    None,
+    None,
+    None,
+)
+_FUNCTIONS["linalg.pinv"] = lambda A, rcond=None: torch.linalg.pinv(A, rtol=rcond)
+_JOINS = {"concatenate", "stack", "hstack", "vstack", "column_stack"}
+# PyTorch wants the arguments of these to have the same type
+_SAME_TYPE = {
+    "cross",
+    "dot",
+    "matmul",
+    "inner",
+    "outer",
+    "kron",
+    "allclose",
+    "isclose",
+    "linalg.solve",
+    "linalg.inv",
+}
+# How many of the arguments are arrays, if not all: the others are shapes, axes, or numbers of repetitions
+_N_ARRAYS = {"linspace": 2, "logspace": 2, "geomspace": 2} | dict.fromkeys(
+    "reshape tile transpose roll expand_dims sum mean prod any all max min argmax argmin cumsum std var sort diff round flip "
+    "moveaxis swapaxes diag repeat take squeeze broadcast_to rot90 tril triu ravel size shape linalg.norm".split(),
+    1,
+)
+_ARRAY_KEYWORDS = {
+    "x",
+    "y",
+    "xp",
+    "fp",
+    "a",
+    "b",
+    "left",
+    "right",
+    "a_min",
+    "a_max",
+    "min",
+    "max",
+}
+
+
+def call(path: str, *args, **kwargs):
+    like = _find(args)
+    if like is None:
+        like = _find(tuple(kwargs.values()))
+
+    def convert(x):
+        return x if x is None or isinstance(x, str) else _tensor(x, like)
+
+    kwargs = {
+        k: convert(v) if k in _ARRAY_KEYWORDS else v
+        for k, v in kwargs.items()
+        if v is not None
+    }
+    if path.endswith("_like"):
+        kwargs = {}
+    if path in _JOINS:
+        args = ([_tensor(x, like) for x in args[0]], *args[1:])
+    else:
+        n = _N_ARRAYS.get(path, len(args))
+        args = [*map(convert, args[:n]), *args[n:]]
+        if path in _SAME_TYPE:
+            args = _promote(args)
+    function = _FUNCTIONS.get(path) or operator.attrgetter(path)(torch)
+    result = function(*args, **kwargs)
+    if type(result) is torch.Tensor:
+        result = result.as_subclass(Array)
+        if not result.is_floating_point():
+            result.precision = _get_precision(like)
+    return result

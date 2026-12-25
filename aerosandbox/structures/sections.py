@@ -183,7 +183,7 @@ def laminate(
     >>> laminate(fraction_0=0.6, fraction_45=0.3, allowable_strain=0.004)
     """
     fraction_90 = 1 - fraction_0 - fraction_45
-    if not np.is_casadi_type([fraction_0, fraction_45]) and (
+    if not np.is_symbolic([fraction_0, fraction_45]) and (
         min(fraction_0, fraction_45, fraction_90) < -1e-9
     ):
         raise ValueError(

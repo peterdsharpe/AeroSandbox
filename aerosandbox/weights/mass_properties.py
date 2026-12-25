@@ -533,7 +533,7 @@ class MassProperties(AeroSandboxObject):
         """
         for name in ("Ixx", "Iyy", "Izz"):
             inertia = getattr(self, name)
-            if not np.is_casadi_type(inertia) and np.any(inertia == 0):
+            if not np.is_symbolic(inertia) and np.any(inertia == 0):
                 raise ValueError(
                     f"`{name}` of the `mass_props` is zero, but the rotation of a rigid body depends on it. Give "
                     "`Ixx`, `Iyy` and `Izz` to `asb.MassProperties`, or estimate them with "

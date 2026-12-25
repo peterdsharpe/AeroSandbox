@@ -150,10 +150,6 @@ class InterpolatedModel(SurrogateModel):
         if isinstance(self.x_data_coordinates, dict):
 
             def get_shape(value):
-                if np.is_casadi_type(value, recursive=False):
-                    if value.shape[1] == 1:
-                        return (np.length(value),)
-
                 try:
                     return value.shape
                 except AttributeError:
@@ -165,7 +161,7 @@ class InterpolatedModel(SurrogateModel):
             def reshape(value):
                 try:
                     return np.reshape(value, shape_for_reshaping)
-                except (ValueError, RuntimeError):  # CasADi raises a RuntimeError
+                except ValueError:
                     if (
                         isinstance(value, int)
                         or isinstance(value, float)
