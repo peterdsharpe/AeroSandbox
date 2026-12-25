@@ -116,7 +116,11 @@ main :is(img, video) {
 }
 
 /* Cards on the overview of the guides */
-.section-card-title { color: var(--accent) !important; }
+main a.section-card {
+  border-color: var(--line) !important;
+
+  .section-card-title { color: var(--accent) !important; }
+}
 
 /* API reference: the index lists the names below each module, lighter than the entries */
 .reference-names a {
@@ -252,6 +256,8 @@ svg.wing {
   }
 
   .navbar .quarto-navbar-tools { flex: 0 0 auto; }
+
+  .quarto-page-breadcrumbs a { color: var(--muted) !important; }
 
   main { overflow-wrap: break-word; }
 
