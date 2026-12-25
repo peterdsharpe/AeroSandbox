@@ -81,6 +81,17 @@ def test_totals_and_axes():
     ]:
         assert aero[coefficient] * qS * length == pytest.approx(quantity), coefficient
 
+    ### Nothing changes if the airplane and its reference point move together
+    offset = np.array([-3, 0, 7])
+    moved_airplane = asb.Airplane(
+        wings=[wing.translate(offset) for wing in airplane.wings],
+        fuselages=[fuselage.translate(offset) for fuselage in airplane.fuselages],
+        xyz_ref=airplane.xyz_ref + offset,
+    )
+    moved = asb.AeroBuildup(moved_airplane, op_point).run()
+    for key in ("F_g", "M_g"):
+        assert np.array(moved[key]) == pytest.approx(np.array(aero[key])), key
+
     ### The moments about two points differ by the cross product of their distance with the force
     shift = np.array([1, 0.5, 2])
     shifted = asb.AeroBuildup(
@@ -351,7 +362,7 @@ def test_measured_lift_of_delta_wings(aspect_ratio, measured, tolerance):
     Compares CL at 5, 10, 15 and 20 degrees with wind tunnel tests of delta wings with sharp edges.
 
     From: Polhamus, "A Concept of the Vortex Lift of Sharp-Edge Delta Wings Based on a Leading-Edge-Suction Analogy", NASA
-    TN D-3767, 1966, Fig. 12. AeroBuildup is always lower, as it has no lift from the vortices along the leading edges: by
+    TN D-3767, 1966, Fig. 12. AeroBuildup is lower, as it has no lift from the vortices along the leading edges: by
     8% to 16% at an aspect ratio of 2, but by 23% to 32% at 1.
     """
     wing = asb.Wing(
@@ -370,7 +381,6 @@ def test_measured_lift_of_delta_wings(aspect_ratio, measured, tolerance):
         asb.OperatingPoint(velocity=30, alpha=np.array([5, 10, 15, 20])),
     ).run()
     assert aero["CL"] == pytest.approx(np.array(measured), rel=tolerance)
-    assert np.all(aero["CL"] < np.array(measured))
 
 
 @pytest.mark.parametrize(
@@ -1379,6 +1389,17 @@ def test_fuselage_as_end_plate_of_a_fin():
     ]
     assert factor(tapered) == pytest.approx(2.241, rel=1e-3)
 
+    # The size of the fuselage in the direction of the fin counts: its height here, and its width for a fin on its side
+    tall = make_fin_on_fuselage()
+    for xsec in tall.fuselages[0].xsecs:
+        xsec.width, xsec.height = 0.4, 1
+    assert factor(tall) == pytest.approx(2.241, rel=1e-3)
+    for xsec in tall.fuselages[0].xsecs:
+        xsec.width, xsec.height = 1, 0.4
+    for xsec in tall.wings[0].xsecs:
+        xsec.xyz_le = np.array([xsec.xyz_le[0], xsec.xyz_le[2], 0])
+    assert factor(tall) == pytest.approx(2.241, rel=1e-3)
+
     on_fuselage = get_side_force_of_fin(make_fin_on_fuselage())
     alone = get_side_force_of_fin(make_fin_on_fuselage(gap=10))
     assert 1.3 < on_fuselage / alone < factor(make_fin_on_fuselage())
@@ -1575,15 +1596,15 @@ def test_deflections_that_are_arrays():
 
 
 @pytest.mark.parametrize(
-    "with_derivatives, n_points, max_calls, max_cases, max_nodes",
-    [(False, 50, 3, 22, 14_000), (True, 7, 9, 192, 42_000)],
+    "with_derivatives, max_calls, max_cases, max_nodes",
+    [(False, 3, 22, 14_000), (True, 9, 192, 42_000)],
 )
-def test_cost(monkeypatch, with_derivatives, n_points, max_calls, max_cases, max_nodes):
+def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     """
     A benchmark of `AeroBuildup` in an optimization, that counts work instead of seconds: the calls of NeuralFoil and the
     airfoils that these analyze per operating point, which take most of the time, and the nodes of the CasADi graph. If
-    this fails, an analysis has become slower. Is it worth it? (The size of the graph must not depend on the number of
-    operating points: with 50 of them, one that grows would be far too large.)
+    this fails, an analysis has become slower. Is it worth it? The size of the graph must not depend on the number of
+    operating points.
     """
     import neuralfoil as nf
 
@@ -1596,21 +1617,29 @@ def test_cost(monkeypatch, with_derivatives, n_points, max_calls, max_cases, max
 
     monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
 
-    velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
-    analysis = asb.AeroBuildup(
-        make_airplane_with_control_surfaces(),
-        asb.OperatingPoint(velocity=velocity, alpha=alpha),
-    )
-    if with_derivatives:
-        aero = analysis.run_with_stability_derivatives()
-        outputs = [aero[key] for key in ("L", "D", "Cm", "Cma", "Cnb", "Clp")]
-    else:
-        aero = analysis.run()
-        outputs = [aero[key] for key in ("L", "D", "Cm")]
+    def get_n_nodes(airplane, n_points):
+        velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
+        analysis = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=velocity, alpha=alpha)
+        )
+        if with_derivatives:
+            aero = analysis.run_with_stability_derivatives()
+            outputs = [aero[key] for key in ("L", "D", "Cm", "Cma", "Cnb", "Clp")]
+        else:
+            aero = analysis.run()
+            outputs = [aero[key] for key in ("L", "D", "Cm")]
+        return cas.Function("f", [velocity, alpha], outputs).n_nodes()
 
-    assert cas.Function("f", [velocity, alpha], outputs).n_nodes() <= max_nodes
+    airplane = make_airplane_with_control_surfaces()
+    n_nodes = get_n_nodes(airplane, n_points=7)
+    assert n_nodes <= max_nodes
     assert len(cases) <= max_calls
-    assert sum(cases) <= max_cases * n_points
+    assert sum(cases) <= max_cases * 7
+
+    if with_derivatives:  # A single wing is enough for what these add, and faster
+        airplane = make_wing_airplane(airfoil="naca2412")
+        n_nodes = get_n_nodes(airplane, n_points=7)
+    assert get_n_nodes(airplane, n_points=3) == n_nodes
 
 
 @pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])

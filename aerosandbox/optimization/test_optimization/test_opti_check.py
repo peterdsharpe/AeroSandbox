@@ -191,7 +191,3 @@ def test_check_finds_nothing_in_good_problems():
     opti.subject_to([x**2 == 4, x >= 0])
     assert opti.check()["problems"] == []
     assert opti.solve(verbose=False)(x) == pytest.approx(2)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

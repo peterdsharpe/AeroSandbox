@@ -906,48 +906,29 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     )
 
                 if draw_wingtip_ribbon:
-                    left_wingtip_points = (
-                        np.array(
-                            self.convert_axes(
-                                0,
-                                scale_vehicle_model * vehicle_bounds[1, 0],
-                                0,
-                                from_axes="body",
-                                to_axes="earth",
-                            )
-                        ).T
-                        + path
-                    )
-                    plotter.add_mesh(
-                        pv.Spline(left_wingtip_points),
-                        color="pink",
-                    )
-                    right_wingtip_points = (
-                        np.array(
-                            self.convert_axes(
-                                0,
-                                scale_vehicle_model * vehicle_bounds[1, 1],
-                                0,
-                                from_axes="body",
-                                to_axes="earth",
-                            )
-                        ).T
-                        + path
-                    )
-                    plotter.add_mesh(
-                        pv.Spline(right_wingtip_points),
-                        color="pink",
-                    )
+                    wingtips = [
+                        path
+                        + np.stack(
+                            [
+                                component * np.ones(len(self))
+                                for component in self.convert_axes(
+                                    0,
+                                    scale_vehicle_model * y,
+                                    0,
+                                    from_axes="body",
+                                    to_axes="earth",
+                                )
+                            ],
+                            axis=1,
+                        )
+                        for y in vehicle_bounds[1]
+                    ]
+                    for points in wingtips:
+                        plotter.add_mesh(pv.Spline(points), color="pink")
 
                     grid = pv.StructuredGrid()
-                    grid.points = np.concatenate(
-                        [
-                            left_wingtip_points,
-                            right_wingtip_points,
-                        ],
-                        axis=0,
-                    )
-                    grid.dimensions = len(left_wingtip_points), 2, 1
+                    grid.points = np.concatenate(wingtips, axis=0)
+                    grid.dimensions = len(self), 2, 1
 
                     plotter.add_mesh(
                         grid,

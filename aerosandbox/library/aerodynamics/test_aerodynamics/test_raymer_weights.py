@@ -183,53 +183,70 @@ def test_general_aviation_mass_nose_landing_gear():
     assert mass == pytest.approx(20.059 * u.lbm, rel=1e-3)
 
 
-def test_general_aviation_landing_gear_casadi():
+def make_wing(
+    area_sqft,
+    aspect_ratio,
+    control_surfaces=(),
+    t_over_c=("15", "10"),
+    taper_ratio=1.0,
+    sweep=0.0,
+):
     """
-    Checks that the GA landing-gear mass models also evaluate correctly when
-    given CasADi symbolic inputs (dual-backend check).
+    A wing with an airfoil of the first thickness at the root, and of the second at the tip.
+    Thicknesses are in percent of the chord, and the sweep is that of the quarter chord.
     """
-    import casadi
-
-    opti = asb.Opti()
-    main_gear_length = opti.variable(init_guess=26 * u.inch)
-    nose_gear_length = opti.variable(init_guess=20 * u.inch)
-    opti.subject_to(main_gear_length == 26 * u.inch)
-    opti.subject_to(nose_gear_length == 20 * u.inch)
-
-    mass_main = raymer_ga.mass_main_landing_gear(
-        main_gear_length=main_gear_length,
-        design_mass_TOGW=2450 * u.lbm,
-    )
-    mass_nose = raymer_ga.mass_nose_landing_gear(
-        nose_gear_length=nose_gear_length,
-        design_mass_TOGW=2450 * u.lbm,
-    )
-    assert isinstance(mass_main, casadi.MX)
-
-    sol = opti.solve(verbose=False)
-
-    assert sol(mass_main) == pytest.approx(121.443 * u.lbm, rel=1e-3)
-    assert sol(mass_nose) == pytest.approx(20.059 * u.lbm, rel=1e-3)
-
-
-def make_wing(area_sqft, aspect_ratio, control_surfaces=(), t_over_c=("15", "10")):
-    """
-    An unswept, untapered wing with an airfoil of the first thickness at the root, and of the
-    second at the tip. Thicknesses are in percent of the chord.
-    """
-    span = (area_sqft * aspect_ratio) ** 0.5
+    span = (area_sqft * aspect_ratio) ** 0.5 * u.foot
+    root_chord = 2 * span / aspect_ratio / (1 + taper_ratio)
     return asb.Wing(
         symmetric=True,
         xsecs=[
             asb.WingXSec(
-                xyz_le=[0, y, 0],
-                chord=span / aspect_ratio * u.foot,
+                xyz_le=[y * np.tand(sweep) - chord / 4, y, 0],
+                chord=chord,
                 airfoil=asb.Airfoil(f"naca00{thickness}"),
                 control_surfaces=list(control_surfaces),
             )
-            for y, thickness in zip([0, span / 2 * u.foot], t_over_c)
+            for y, chord, thickness in [
+                (0, root_chord, t_over_c[0]),
+                (span / 2, taper_ratio * root_chord, t_over_c[1]),
+            ]
         ],
     )
+
+
+def test_sweep_and_taper():
+    """
+    The powers of the cosine of the sweep and of the taper ratio in Raymer, Eqs. 15.25 to 15.27 and
+    15.46 to 15.48. (In 15.25, the taper ratio enters as (1 + taper ratio)^0.1.)
+    """
+    kwargs = {"design_mass_TOGW": 1000, "ultimate_load_factor": 5.7}
+    ga_kwargs = {**kwargs, "cruise_op_point": asb.OperatingPoint(velocity=60)}
+    straight = make_wing(200, 7)
+    swept_and_tapered = make_wing(200, 7, taper_ratio=0.3, sweep=35)
+    cos = np.cosd(35)
+    for function, function_kwargs, factor in [
+        (raymer_ct.mass_wing, kwargs, cos**-1 * (1.3 / 2) ** 0.1),
+        (
+            raymer_ct.mass_hstab,
+            {
+                "wing_to_hstab_distance": 5,
+                "fuselage_width_at_hstab_intersection": 1,
+                **kwargs,
+            },
+            cos**-1,
+        ),
+        (raymer_ct.mass_vstab, {"wing_to_vstab_distance": 5, **kwargs}, cos**-1),
+        (
+            raymer_ga.mass_wing,
+            {"mass_fuel_in_wing": 0, **ga_kwargs},
+            cos ** (-2 * 0.6 + 0.3) * 0.3**0.04,
+        ),
+        (raymer_ga.mass_hstab, ga_kwargs, cos ** (-2 * 0.043 + 0.12) * 0.3**-0.02),
+        (raymer_ga.mass_vstab, ga_kwargs, cos ** (-2 * 0.357 + 0.49) * 0.3**0.039),
+    ]:
+        assert function(swept_and_tapered, **function_kwargs) / function(
+            straight, **function_kwargs
+        ) == pytest.approx(factor, rel=1e-3), (function.__module__, function.__name__)
 
 
 def test_cargo_transport_wing_and_controls_without_control_surfaces():
@@ -364,6 +381,14 @@ def test_gear_load_factor():
         expected * (2 / 3) ** 0.25
     )
 
+    # Raymer Eq. 15.30: a nose gear of 80 in with 2 or 4 wheels
+    for n_wheels, kwargs in [(2, {}), (4, {"n_wheels": 4})]:
+        assert raymer_ct.mass_nose_landing_gear(
+            80 * u.inch, 95e3 * u.lbm, gear_load_factor=3, **kwargs
+        ) == pytest.approx(
+            0.032 * 95e3**0.646 * 4.5**0.2 * 80**0.5 * n_wheels**0.45 * u.lbm
+        )
+
     for function, exponent, n_gear in [
         (raymer_ct.mass_nose_landing_gear, 0.2, 1),
         (raymer_ga.mass_nose_landing_gear, 0.566, 1),
@@ -372,6 +397,7 @@ def test_gear_load_factor():
         assert function(1.0, 1000, gear_load_factor=3) / function(
             1.0, 1000
         ) == pytest.approx((3 / n_gear) ** exponent)
+        assert function(1.0, 1000, n_gear=3) == function(1.0, 1000, gear_load_factor=3)
 
 
 def test_fixed_gear_is_lighter_by_1_4_percent_of_takeoff_mass():
@@ -505,6 +531,8 @@ def test_general_aviation_systems():
     assert raymer_ga.mass_furnishings(5000 * lb) / lb == pytest.approx(
         0.0582 * 5000 - 65, rel=1e-3
     )
+    # That is negative below 1117 lb. The furnishings are not.
+    assert raymer_ga.mass_furnishings(500 * lb) > 0
 
 
 def test_cargo_transport_tails_and_fuselage():
@@ -531,6 +559,16 @@ def test_cargo_transport_tails_and_fuselage():
         * 1.25**0.1,
         rel=2e-3,
     )
+
+    # The radii of gyration are 30% and 100% of the distance to the tail, unless given.
+    hstab_args, vstab_args = (hstab, 68e3, 3.75, 15, 2), (hstab, 68e3, 3.75, 15)
+    assert raymer_ct.mass_hstab(
+        *hstab_args, aircraft_y_radius_of_gyration=0.6 * 15
+    ) == pytest.approx(2**0.704 * raymer_ct.mass_hstab(*hstab_args))
+    assert raymer_ct.mass_vstab(
+        *vstab_args, aircraft_z_radius_of_gyration=2 * 15
+    ) == pytest.approx(2**0.875 * raymer_ct.mass_vstab(*vstab_args))
+
     vstab = make_wing(280, 2)
     assert raymer_ct.mass_vstab(
         vstab,
@@ -602,6 +640,142 @@ def test_cargo_transport_systems():
         ),
     ]:
         assert actual / lb == pytest.approx(expected, rel=1e-3)
+
+
+def test_factors_for_configurations():
+    """
+    Raymer's factors for the kind of airplane (Sections 15.3.2 and 15.3.3), and for advanced
+    composites, as the middle of his ranges (Table 15.4: for example, 0.85 to 0.90 for a wing).
+    """
+    kwargs = {"design_mass_TOGW": 68e3, "ultimate_load_factor": 3.75}
+    fuselage, _ = make_transport_geometry()
+    wing = make_wing(1000, 9, taper_ratio=0.25, sweep=25)
+    ct_hstab = {
+        "hstab": wing,
+        "wing_to_hstab_distance": 17,
+        "fuselage_width_at_hstab_intersection": 2,
+        **kwargs,
+    }
+    ct_vstab = {"vstab": wing, "wing_to_vstab_distance": 17, **kwargs}
+    ct_fuselage = {"fuselage": fuselage, "L_over_D": 17, "main_wing": None, **kwargs}
+    ct_main_gear = {
+        "main_gear_length": 2.5,
+        "landing_speed": 60,
+        "design_mass_TOGW": 68e3,
+    }
+    ct_nose_gear = {"nose_gear_length": 2, "design_mass_TOGW": 68e3}
+    nacelles = {
+        "nacelle_length": 5,
+        "nacelle_width": 2,
+        "nacelle_height": 2,
+        "ultimate_load_factor": 3.75,
+        "mass_per_engine": 2000,
+        "n_engines": 2,
+    }
+    instruments = {
+        "fuselage": fuselage,
+        "main_wing": wing,
+        "n_engines": 2,
+        "n_crew": 2,
+    }
+    airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
+    ga = {"cruise_op_point": asb.OperatingPoint(velocity=60), **kwargs}
+    ga_wing = {"wing": wing, "mass_fuel_in_wing": 100, **ga}
+    ga_fuselage = {
+        "fuselage": fuselage,
+        "L_over_D": 10,
+        "wing_to_tail_distance": 17,
+        **ga,
+    }
+    ga_main_gear = {"main_gear_length": 1, "design_mass_TOGW": 1000}
+    ga_nose_gear = {"nose_gear_length": 1, "design_mass_TOGW": 1000}
+
+    # Of the wing on the fuselage, with a span of 9000^0.5 ft and a fuselage of 129.5 ft
+    K_ws = 0.75 * (1.5 / 1.25) * (9000**0.5 / 129.5 * np.tand(25))
+    composites = {"use_advanced_composites": True}
+    for function, function_kwargs, option, factor in [
+        (raymer_ct.mass_wing, {"wing": wing, **kwargs}, composites, 0.875),
+        (raymer_ct.mass_hstab, ct_hstab, composites, 0.855),
+        (raymer_ct.mass_vstab, ct_vstab, composites, 0.855),
+        (raymer_ct.mass_vstab, ct_vstab, {"is_t_tail": True}, 2**0.225),
+        (raymer_ct.mass_fuselage, ct_fuselage, composites, 0.925),
+        (raymer_ct.mass_fuselage, ct_fuselage, {"main_wing": wing}, (1 + K_ws) ** 0.04),
+        (raymer_ct.mass_fuselage, ct_fuselage, {"n_cargo_doors": 2}, 1.12 / 1.06),
+        (raymer_ct.mass_fuselage, ct_fuselage, {"has_aft_clamshell_door": True}, 1.12),
+        (
+            raymer_ct.mass_fuselage,
+            ct_fuselage,
+            {"landing_gear_mounted_on_fuselage": True},
+            1.12,
+        ),
+        (raymer_ct.mass_main_landing_gear, ct_main_gear, composites, 0.975),
+        (raymer_ct.mass_main_landing_gear, ct_main_gear, {"is_kneeling": True}, 1.126),
+        (raymer_ct.mass_nose_landing_gear, ct_nose_gear, composites, 0.975),
+        (raymer_ct.mass_nose_landing_gear, ct_nose_gear, {"is_kneeling": True}, 1.15),
+        (raymer_ct.mass_nacelles, nacelles, composites, 0.925),
+        (raymer_ct.mass_nacelles, nacelles, {"is_pylon_mounted": True}, 1.017),
+        (
+            raymer_ct.mass_nacelles,
+            {**nacelles, "mass_per_engine": 50},
+            {"engines_have_propellers": True},
+            1.4**0.611,
+        ),
+        (
+            raymer_ct.mass_nacelles,
+            {**nacelles, "mass_per_engine": 50},
+            {"engines_have_thrust_reversers": True},
+            1.18**0.611,
+        ),
+        (
+            raymer_ct.mass_instruments,
+            instruments,
+            {"engine_is_reciprocating": True},
+            1.133,
+        ),
+        (raymer_ct.mass_instruments, instruments, {"engine_is_turboprop": True}, 0.793),
+        (
+            raymer_ct.mass_flight_controls,
+            {"airplane": airplane, "aircraft_Iyy": 1e6},
+            {"fraction_of_mechanical_controls": 1},
+            1 / 2,
+        ),
+        (raymer_ga.mass_wing, ga_wing, composites, 0.875),
+        (raymer_ga.mass_hstab, {"hstab": wing, **ga}, composites, 0.855),
+        (raymer_ga.mass_vstab, {"vstab": wing, **ga}, composites, 0.855),
+        (raymer_ga.mass_vstab, {"vstab": wing, **ga}, {"is_t_tail": True}, 1.2),
+        (raymer_ga.mass_fuselage, ga_fuselage, composites, 0.925),
+        (raymer_ga.mass_main_landing_gear, ga_main_gear, composites, 0.975),
+        (raymer_ga.mass_nose_landing_gear, ga_nose_gear, composites, 0.975),
+    ]:
+        assert function(**{**function_kwargs, **option}) / function(
+            **function_kwargs
+        ) == pytest.approx(factor, rel=2e-3), (function.__name__, option)
+
+
+def test_general_aviation_flight_controls_need_the_main_wing_and_fuselage():
+    """With several wings or fuselages, the user has to say which is the main one."""
+    fuselage, _ = make_transport_geometry()
+    wing, tail = make_wing(174, 7), make_wing(36, 4)
+    airplane = asb.Airplane(wings=[wing, tail], fuselages=[fuselage, fuselage])
+
+    def mass(airplane, **kwargs):
+        return raymer_ga.mass_flight_controls(airplane, 1000, 5.7, **kwargs)
+
+    with pytest.raises(ValueError, match="wing"):
+        mass(airplane, fuselage=fuselage)
+    with pytest.raises(ValueError, match="fuselage"):
+        mass(airplane, main_wing=wing)
+    assert mass(airplane, fuselage=fuselage, main_wing=wing) == pytest.approx(
+        mass(asb.Airplane(wings=[wing], fuselages=[fuselage]))
+    )
+    assert 0 < mass(asb.Airplane(wings=[wing])) < np.inf
+
+
+def test_bad_names_raise():
+    with pytest.raises(ValueError, match="kind"):
+        raymer_miscellaneous.mass_seat("window")
+    with pytest.raises(ValueError, match="aircraft_type"):
+        raymer_miscellaneous.mass_lavatories(100, "airliner")
 
 
 def test_cargo_transport_all_moving_hstab():

@@ -32,21 +32,19 @@ my_function(
 
 Also, for at least one version before a breaking change, AeroSandbox development will make a good effort to provide a deprecation warning for any breaking changes.
 
-# In-progress (develop) version
+# Unreleased
 
-- `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.
-- **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`. Coordinates can also be a DataFrame, a `np.matrix`, or text: they become an array of floats.
-- **Changes numeric output:** `AeroBuildup` gives the right results for a wing that is drawn as several wings side by side, such as a center section and two outer panels, or a wing and its tip extension. Until now, lift and drag could be far off without a warning: a tapered wing in two pieces had a `CL` of -0.18 instead of 0.53. Now, the lift is within 9% of that of the same wing in one piece (13% with 30 degrees of sweep), and the induced drag within about 20%. But a short piece at the tip still gets too much lift, and at an eighth of the half span, the induced drag is 35% to 60% too high. So if you can, draw such a wing as one `Wing`.
-  - The same fault changed the lift of wings that pass closer to each other than a quarter of the chord. Twin fins on a wing, canted by 50 degrees, changed its `CL` by 0.15, and now by about 0.01. A biplane with a gap of a tenth of the chord has 7% to 12% less lift.
-  - Other airplanes hardly change: the side force of the fin by up to 2%, and `Cm` by about 0.001 if the wing has a gap at the fuselage.
-- **Changes numeric output:** in `AeroBuildup`, it no longer matters from which end you draw a wing (except for one that folds back, such as a box wing), and wings with a tip that is wider than the root get the right induced drag. Until now, both got far too much: 3.6 times for a wing on one side of the airplane with a taper ratio of 0.4 that is drawn from its tip to its root, 1.4 times for a symmetric wing with a taper ratio of 0.6, and 2 to 3 times for a wing whose tip is twice as wide as its root. A fin that was drawn from the top down did not feel the fuselage as an end plate, which cost up to a third of its side force. Symmetric wings that you draw from the root to the tip keep their results, if the tip is not wider. Wings on one side nearly do, with these exceptions:
-  - The neutral point of a wing on one side no longer moves with its sweep as that of a symmetric wing does. For a tapered fin that is swept back, it moves by 1% to 3% of the fin's chord, but for one without taper that is swept forward by 30 degrees, by 8% to 12%. For an oblique wing, `Cm` changes by up to 0.01.
-  - A fin with its tip in a second fuselage, such as the bullet fairing of a T-tail, had far too much side force. In one of our airplanes, the side force of the whole airplane is 27% smaller now.
-  - If you draw a wing from the root to a tip that lies on the surface of a fuselage, such as a pylon with a nacelle at its end, that fuselage is an end plate, too, and gives it more side force.
-- **Changes numeric output:** `AeroBuildup.fuselage_aerodynamics()` includes the moment of the induced drag, and a span efficiency of 0.95, which raises that drag by 5%. In one of our tests, the moment was 17% too small. `run()` was right.
 - `AeroBuildup` with numbers takes about half the time (36 ms instead of 69 ms for a small airplane with a wing, a tail and a fuselage), `LiftingLine` a third less, and `VortexLatticeMethod` a sixth less, with the same results. A second call of `find_airfoils()` takes a tenth of the time of the first.
 - `AirfoilInviscid` is about 10 times faster: a NACA airfoil takes 1.5 s instead of 15 s. The shape and the position of its airfoils can be optimization variables, which gave an error. `draw_streamlines()` works with the newest NumPy again.
+- Corrections in 20 tutorials. The largest: friction on both sides of the wing (wing drag), true airspeed that rises with altitude (aircraft noise), what the optimal turnback after an engine failure really asks of the pilot, no flow through the walls (flow in a room), and the profile drag in the best lift-to-drag ratio (vortex lattice method).
 - The tutorial on wing drag and [the AeroSandbox Book's](https://peterdsharpe.github.io/AeroSandbox/) chapter on wing design count the friction on both sides of the wing. The "optimal" wing of their first, deliberately naive model has an aspect ratio of 170 and a lift-to-drag ratio of 89, not 296 and 155.
+- **Changes numeric output:** The classes for rigid-body dynamics take the products of inertia `Ixy` and `Iyz` of `mass_props` in geometry axes, as `asb.Trim` and `draw()` do. They took them as if in body axes, where both have the opposite sign. This matters only for airplanes whose left and right sides differ. If you gave them in body axes, change their signs.
+- **Changes numeric output:** `MSES` trips the boundary layer on the right side. `xtr_upper` and `xtr_lower` were swapped.
+- `XFoil(include_bl_data=True)` gives the right boundary layer data with XFoil 6.99, too. That version writes more columns than older ones, which shifted all data by up to four columns, without an error.
+- `Airplane.from_AVL()` puts the two copies of a body with `YDUPLICATE` on both sides. Both used to end up on the left side.
+- **Changes numeric output:** `modified_DAPCA_IV_production_cost_analysis()` gives costs in dollars of 2024, as its documentation says. They were in dollars of 2023, 2.9% lower.
+- **Changes numeric output:** The placeholder polars of an `Airfoil` made with the deprecated polar arguments, but without a lift function, follow the Prandtl-Glauert rule: lift grows with the Mach number. It fell, to half at Mach 0.3, and so did drag.
+- Smaller repairs: `Airfoil.scale()` with a negative `scale_x` keeps a blunt trailing edge; `Airplane.export_cadquery_geometry()` takes a `Path`; `Polygon.contains_points()` takes a number together with an array; `draw()` works for a level turn without bank; `calculate_fuselage_influences()` of both lifting lines works for several fuselages; `po210_specific_power()` is finished; `np.deg2rad()` and `np.rad2deg()` take optimization variables with CasADi 3.7, too.
 - Solving the same `Opti` problem again, with other values of its parameters or from another initial guess, is faster, and so is `Opti.solve_sweep()`: `Opti` keeps its solver while the problem and the settings stay the same. For an airplane with `AeroBuildup`, each further solve takes 0.2 s instead of 0.7 s.
 - Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
   - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
@@ -56,7 +54,15 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 -----
 
-# Latest (master / release), and previous versions
+# Released versions
+
+## 4.3.3
+
+- `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.
+- **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`. Coordinates can also be a DataFrame, a `np.matrix`, or text: they become an array of floats.
+- **Changes numeric output:** `AeroBuildup` works again for a wing that is drawn as several wings side by side, such as a center section and two outer panels, or a wing and its tip extension. Since 4.3.0, lift and drag could be far off without a warning: a tapered wing in two pieces had a `CL` of -0.18 instead of 0.53. Now, the lift is within 9% of that of the same wing in one piece (13% with 30 degrees of sweep), and the induced drag within about 20%. But a short piece at the tip still gets too much lift: if it has an eighth of the half span, the induced drag is 35% to 60% too high. So if you can, draw such a wing as one `Wing`.
+  - The same fault changed the lift of wings that pass closer to each other than a quarter of the chord. Twin fins on a wing, canted by 50 degrees, changed its `CL` by 0.15, and now by about 0.01. A biplane with a gap of a tenth of the chord has 7% to 12% less lift.
+  - Other airplanes hardly change: the side force of the fin by up to 2%, and `Cm` by about 0.001 if the wing has a gap at the fuselage.
 
 ## 4.3.2
 

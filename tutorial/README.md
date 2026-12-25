@@ -14,7 +14,7 @@ The Jupyter notebooks in this folder remain as interactive, runnable companions 
 
 * You can either:
 
-	* [View them on GitHub non-interactively](https://github.com/peterdsharpe/AeroSandbox/tree/master/tutorial) (easiest)
+	* [View them on GitHub non-interactively](https://github.com/peterdsharpe/AeroSandbox/tree/main/tutorial) (easiest)
 
 	* Run them on your computer interactively (recommended). If you're new to Jupyter notebooks, [follow this tutorial here](https://www.codecademy.com/articles/how-to-use-jupyter-notebooks).
 

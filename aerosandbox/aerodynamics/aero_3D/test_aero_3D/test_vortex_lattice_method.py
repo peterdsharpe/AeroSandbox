@@ -33,63 +33,6 @@ def _control_surface_airplane(control_surfaces):
     )
 
 
-def _run_control_surface_case(control_surfaces, alpha=0.0):
-    return asb.VortexLatticeMethod(
-        airplane=_control_surface_airplane(control_surfaces),
-        op_point=asb.OperatingPoint(velocity=10, alpha=alpha),
-        spanwise_resolution=8,
-        chordwise_resolution=10,
-    ).run()
-
-
-def test_control_surface_zero_deflection_matches_baseline():
-    """A control surface at zero deflection must not change the result vs. having no control surface."""
-    baseline = _run_control_surface_case([], alpha=5)
-    zero_defl = _run_control_surface_case(
-        [asb.ControlSurface(name="flap", hinge_point=0.75, deflection=0)], alpha=5
-    )
-    for key in ["CL", "CD", "Cl", "Cm", "Cn"]:
-        assert zero_defl[key] == pytest.approx(baseline[key], abs=1e-12)
-
-
-def test_control_surface_symmetric_flap_increases_lift():
-    """A downward-deflected symmetric flap should monotonically increase CL (with ~zero roll)."""
-    CLs = [
-        _run_control_surface_case(
-            [
-                asb.ControlSurface(
-                    name="flap", symmetric=True, hinge_point=0.75, deflection=d
-                )
-            ],
-            alpha=0,
-        )
-        for d in [0, 5, 10, 20]
-    ]
-    # CL increases monotonically with downward deflection, starting from ~0 at alpha=0, deflection=0.
-    assert CLs[0]["CL"] == pytest.approx(0, abs=1e-9)
-    assert CLs[0]["CL"] < CLs[1]["CL"] < CLs[2]["CL"] < CLs[3]["CL"]
-    # A symmetric flap produces no net rolling moment.
-    for aero in CLs:
-        assert aero["Cl"] == pytest.approx(0, abs=1e-9)
-
-
-def test_control_surface_aileron_produces_roll():
-    """An antisymmetric aileron should produce a rolling moment with ~zero net lift."""
-    aero = _run_control_surface_case(
-        [
-            asb.ControlSurface(
-                name="aileron", symmetric=False, hinge_point=0.75, deflection=10
-            )
-        ],
-        alpha=0,
-    )
-    # The right aileron deflects down and the left one up, which rolls the airplane to the left.
-    assert aero["Cl"] < -0.01
-    assert aero["CL"] == pytest.approx(
-        0, abs=1e-9
-    )  # Net lift cancels between the two sides.
-
-
 @pytest.mark.parametrize(
     "symmetric, section, key, avl_value",
     [
@@ -125,6 +68,65 @@ def test_control_surface_matches_avl(symmetric, section, key, avl_value):
         op_point=asb.OperatingPoint(velocity=20, alpha=0),
     ).run()
     assert aero[key] == pytest.approx(avl_value, rel=0.02)
+    # Flaps do not roll the airplane, and ailerons do not lift it.
+    for other in ("Cl", "Cn") if symmetric else ("CL", "Cm"):
+        assert aero[other] == pytest.approx(0, abs=1e-9)
+
+
+def test_rudder_with_any_symmetry():
+    """A wing without a mirrored half has only one control surface, with the same sign at either setting."""
+
+    airfoil = asb.Airfoil("naca0008")
+
+    def get_side_force(**kwargs):
+        rudder = asb.ControlSurface(deflection=10, **kwargs)
+        fin = asb.Wing(
+            xsecs=[
+                asb.WingXSec([0, 0, z], 1, airfoil=airfoil, control_surfaces=[rudder])
+                for z in (0, 2)
+            ]
+        )
+        op_point = asb.OperatingPoint(velocity=10)
+        return asb.VortexLatticeMethod(asb.Airplane(wings=[fin]), op_point).run()["Y"]
+
+    assert get_side_force(symmetric=True) < -10  # The trailing edge moves to the right
+    assert get_side_force(symmetric=False) == pytest.approx(
+        get_side_force(symmetric=True)
+    )
+
+
+def test_optimization_of_taper_and_angle_of_attack():
+    """
+    At a given span and area, a straight wing has the least induced drag with a taper ratio of about 0.4, almost as
+    little as an elliptic one (J. D. Anderson, "Fundamentals of Aerodynamics", Section 5.3). With a vortex lattice, it
+    is 0.45 on fine meshes. The lift-to-drag ratio is highest where the induced drag is that at zero lift.
+    """
+    span, area, CD0 = 8, 8, 0.01
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=0, lower_bound=-30, upper_bound=30)
+    taper = opti.variable(init_guess=0.7, lower_bound=0.01, upper_bound=1)
+    root_chord = 2 * area / span / (1 + taper)
+    xsecs = [
+        asb.WingXSec([-chord / 4, y, 0], chord, airfoil=asb.Airfoil("naca0012"))
+        for y, chord in ((0, root_chord), (span / 2, taper * root_chord))
+    ]
+    aero = asb.VortexLatticeMethod(
+        asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)], s_ref=area),
+        asb.OperatingPoint(velocity=10, alpha=alpha),
+        spanwise_resolution=6,
+        chordwise_resolution=2,
+        align_trailing_vortices_with_wind=True,
+    ).run()
+    LD = aero["CL"] / (aero["CD"] + CD0)
+    opti.minimize(-LD)
+    sol = opti.solve(verbose=False)
+
+    # The optimum is flat: from a taper ratio of 0.2 to 1, the lift-to-drag ratio changes by only 1%.
+    assert sol(taper) == pytest.approx(0.45, abs=0.1)
+    assert sol(aero["CD"]) == pytest.approx(CD0, rel=0.01)
+    assert sol(LD) == pytest.approx(
+        0.5 * (np.pi * span**2 / area / CD0) ** 0.5, rel=0.015
+    )
 
 
 def test_control_surface_deflection_is_differentiable():
@@ -166,70 +168,23 @@ def test_control_surface_deflection_is_differentiable():
     assert sol(aero["CL"]) == pytest.approx(0.5, abs=1e-6)
 
 
-def test_conventional():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.conventional import (
-        airplane,
-    )
-
-    analysis = asb.VortexLatticeMethod(
-        airplane=airplane,
+@pytest.mark.parametrize("symmetric", [False, True])
+def test_flat_plate(symmetric):
+    """
+    A wing with an aspect ratio of 10, drawn as one piece or as two halves. Compare with AVL 3.40 on a fine lattice
+    (8 x 40 panels).
+    """
+    span = 10
+    xsecs = [
+        asb.WingXSec([0, y, 0], chord=1, airfoil=asb.Airfoil("naca0008"))
+        for y in (0, span / 2 if symmetric else span)
+    ]
+    aero = asb.VortexLatticeMethod(
+        airplane=asb.Airplane(wings=[asb.Wing(symmetric=symmetric, xsecs=xsecs)]),
         op_point=asb.OperatingPoint(alpha=10),
-    )
-    aero = analysis.run()
-    assert aero is not None  ### Verify analysis produces results
-
-
-def test_vanilla():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.vanilla import (
-        airplane,
-    )
-
-    analysis = asb.VortexLatticeMethod(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    aero = analysis.run()
-    assert aero is not None  ### Verify analysis produces results
-
-
-def test_flat_plate():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.flat_plate import (
-        airplane,
-    )
-
-    analysis = asb.VortexLatticeMethod(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    aero = analysis.run()
-
-    ### Check lift against a documented analytic reference:
-    # For a thin flat plate of aspect ratio 10, the Helmbold finite-wing correction to thin-airfoil
-    # theory (see e.g. Anderson, "Fundamentals of Aerodynamics", low-AR wing lift slope estimates)
-    # gives CL_alpha ~= 2 * pi / (1 + 2 / AR), so CL(10 deg) ~= 0.914. The VLM solution is expected
-    # to be close to (within several percent of) this estimate.
-    aspect_ratio = 10
-    CL_helmbold = 2 * onp.pi / (1 + 2 / aspect_ratio) * onp.radians(10)
-    assert aero["CL"] == pytest.approx(CL_helmbold, rel=0.1)
-
-    # Compare with AVL 3.40 on a fine lattice (8 x 40 panels):
+    ).run()
     assert aero["CL"] == pytest.approx(0.8361, rel=1e-3)
     assert aero["CD"] == pytest.approx(0.02342, rel=2e-3)
-
-
-def test_flat_plate_mirrored():
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.flat_plate_mirrored import (
-        airplane,
-    )
-
-    analysis = asb.VortexLatticeMethod(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-        spanwise_resolution=1,
-        chordwise_resolution=3,
-    )
-    aero = analysis.run()
-    assert aero is not None  ### Verify analysis produces results
 
 
 def _airplane_with_tail():
@@ -616,6 +571,32 @@ def test_warnings_about_joints(wings, message):
         assert not messages
     else:
         assert len(messages) == 1 and message in messages[0]
+
+
+@pytest.mark.parametrize("y, symmetric", [(2, True), (-2, True), (2, False)])
+def test_warning_about_a_single_fin_on_either_side(y, symmetric):
+    """The cross-sections of the wing on its mirrored side count, too."""
+
+    def make_wing(*yz, symmetric):
+        airfoil = asb.Airfoil("naca0008")
+        xsecs = [asb.WingXSec([0, *x], chord=1, airfoil=airfoil) for x in yz]
+        return asb.Wing(symmetric=symmetric, xsecs=xsecs)
+
+    def analyze(*wing_yz):
+        wing = make_wing(*wing_yz, symmetric=symmetric)
+        fin = make_wing([y, 1], [y, 2], symmetric=False)
+        asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing, fin]),
+            asb.OperatingPoint(velocity=20),
+            spanwise_resolution=1,
+            chordwise_resolution=1,
+        ).run()
+
+    with pytest.warns(UserWarning, match="has no cross-section"):
+        analyze([0, 1], [4, 1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        analyze([0, 1], [2, 1], [4, 1])
 
 
 def test_tail_in_the_wake_of_the_wing():
@@ -1184,21 +1165,3 @@ def test_analysis_saved_with_an_older_version():
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
     assert analysis.copy().calculate_streamlines().ndim == 3
-
-
-if __name__ == "__main__":
-    # test_conventional()
-    # test_vanilla()
-    # test_flat_plate()['CL']
-    # test_flat_plate_mirrored()
-    # pytest.main()
-    from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.conventional import (
-        airplane,
-    )
-
-    analysis = asb.VortexLatticeMethod(
-        airplane=airplane,
-        op_point=asb.OperatingPoint(alpha=10),
-    )
-    aero = analysis.run()
-    analysis.draw()

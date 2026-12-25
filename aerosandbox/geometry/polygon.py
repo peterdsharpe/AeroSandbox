@@ -370,22 +370,17 @@ class Polygon(AeroSandboxObject):
             A boolean array of the same size as x and y, with values corresponding to whether
             the points are inside the Polygon.
         """
-        x = np.array(x)
-        y = np.array(y)
         try:
-            input_shape = (x + y).shape
-        except ValueError as e:  # If arrays are not broadcastable
+            x, y = np.broadcast_arrays(x, y)
+        except ValueError as e:
             raise ValueError("Inputs x and y could not be broadcast together!") from e
 
-        x = np.reshape(x, (-1, 1))
-        y = np.reshape(y, (-1, 1))
-
-        points = np.hstack((x, y))
+        points = np.stack((x.reshape(-1), y.reshape(-1)), axis=1)
 
         from matplotlib.path import Path as MatplotlibPath
 
         contained = MatplotlibPath(vertices=self.coordinates).contains_points(points)
-        contained = np.array(contained).reshape(input_shape)
+        contained = np.array(contained).reshape(x.shape)
 
         return contained
 

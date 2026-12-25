@@ -53,16 +53,21 @@ def test_against_vortex_lattice():
     op_point = asb.OperatingPoint(velocity=20, alpha=3, beta=4, p=0.3, q=0.4, r=-0.2)
     avl = asb.AVL(make_airplane([]), op_point, timeout=60).run()
     vlm = asb.VortexLatticeMethod(
-        make_airplane([]), op_point, spanwise_resolution=6, chordwise_resolution=6
+        make_airplane([]), op_point, spanwise_resolution=8, chordwise_resolution=6
     ).run_with_stability_derivatives()
 
-    # The lift is 1640 N and the rolling moment -1410 Nm. 1% of these is the error of the coarse lattice.
-    for key in ("F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):
-        assert np.array(avl[key]) == pytest.approx(np.array(vlm[key]), abs=14), key
+    # The lift is 1640 N and the drag 20 N; the moments are -1410, -290 and -26 Nm in body axes.
+    for keys, tolerance in [(("F_g", "F_b", "F_w"), 2), (("M_g", "M_b", "M_w"), 8)]:
+        for key in keys:
+            assert np.array(avl[key]) == pytest.approx(
+                np.array(vlm[key]), abs=tolerance
+            ), key
+    assert avl["CD"] == pytest.approx(vlm["CD"], abs=0.0005)  # Of 0.0092
     for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
-        for variable in ("", "a", "b", "p", "q", "r"):
+        assert avl[coefficient] == pytest.approx(vlm[coefficient], abs=0.004)
+        for variable in "abpqr":
             key = coefficient + variable
-            assert avl[key] == pytest.approx(vlm[key], rel=0.02, abs=0.012), key
+            assert avl[key] == pytest.approx(vlm[key], rel=0.01, abs=0.008), key
     assert avl["Xnp"] == pytest.approx(vlm["x_np"], abs=0.005)
 
     with_fuselage = asb.AVL(
@@ -494,6 +499,8 @@ def test_run_with_emulated_avl(tmp_path):
         {"a a": 3, "b b": 4, "r r": 0.04, "p p": 0.008, "y y": -0.12}
     )
     assert "v 10.0" in keystrokes
+    mach = [float(k.removeprefix("mn ")) for k in keystrokes if k.startswith("mn ")]
+    assert mach == pytest.approx([10 / 340.3], rel=1e-4)
     assert keystrokes.index("d2 pm 0") == keystrokes.index("x") - 1
     assert "0.3 0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
 

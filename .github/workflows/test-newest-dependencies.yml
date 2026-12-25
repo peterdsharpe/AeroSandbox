@@ -7,8 +7,7 @@ name: Tests (oldest and newest dependencies)
 on:
   push:
     branches:
-      - master
-      - develop
+      - main
   schedule:
     - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
   workflow_dispatch:
@@ -18,6 +17,7 @@ jobs:
 
     name: ${{ matrix.versions }} versions
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

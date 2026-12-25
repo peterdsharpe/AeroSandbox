@@ -26,9 +26,6 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_positions_along_wings,
     _get_swept_section_aerodynamics,
 )
-from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
-    calculate_induced_velocity_point_source,
-)
 import aerosandbox.numpy as np
 import warnings
 from typing import Any, Callable, TYPE_CHECKING
@@ -121,8 +118,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
-            The number of spanwise panels that each wing section is subdivided into. With the
-            default of 4, the lift of most wings is within 1% of that on a fine mesh, and the induced
+            The number of spanwise panels that each wing section is subdivided into. With 4,
+            the lift of most wings is within 1% of that on a fine mesh, and the induced
             drag within 3%. With 1 or 2, the induced drag of a swept wing can be far too low.
         spanwise_spacing_function : Callable[[float, float, int], np.ndarray]
             A function (e.g., `np.linspace` or `np.cosspace`) that determines how the spanwise
@@ -866,78 +863,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         return V
 
-    def calculate_fuselage_influences(self, points: np.ndarray) -> np.ndarray:
-        """
-        Compute the velocity influence of the fuselages at a set of points in the flowfield.
-
-        Models each fuselage as a series of point sources along its centerline.
-
-        Parameters
-        ----------
-        points : np.ndarray
-            A Nx3 array of points that you would like to know the fuselage influences at. Given
-            in geometry axes.
-
-        Returns
-        -------
-        np.ndarray
-            A Nx3 array of the fuselage-induced velocity at those points. Given in geometry axes.
-        """
-        this_fuse_centerline_points = []  # fuselage sections centres
-        this_fuse_radii = []
-
-        for fuse in self.airplane.fuselages:  # iterating through the airplane fuselages
-            for xsec_num in range(
-                len(fuse.xsecs)
-            ):  # iterating through the current fuselage sections
-                this_fuse_xsec = fuse.xsecs[xsec_num]
-                this_fuse_centerline_points.append(this_fuse_xsec.xyz_c)
-                this_fuse_radii.append(this_fuse_xsec.width / 2)
-
-        this_fuse_centerline_points = np.stack(this_fuse_centerline_points, axis=0)
-        this_fuse_centerline_points = (
-            this_fuse_centerline_points[1:, :] + this_fuse_centerline_points[:-1, :]
-        ) / 2
-        this_fuse_radii = np.array(this_fuse_radii)
-
-        areas = np.pi * this_fuse_radii**2
-        freestream_x_component = (
-            self.op_point.compute_freestream_velocity_geometry_axes()[0]
-        )  # TODO add in rotation corrections, add in doublets for alpha
-        sigmas = freestream_x_component * np.diff(areas)
-
-        u_induced_fuse, v_induced_fuse, w_induced_fuse = (
-            calculate_induced_velocity_point_source(
-                x_field=tall(points[:, 0]),
-                y_field=tall(points[:, 1]),
-                z_field=tall(points[:, 2]),
-                x_source=wide(this_fuse_centerline_points[:, 0]),
-                y_source=wide(this_fuse_centerline_points[:, 1]),
-                z_source=wide(this_fuse_centerline_points[:, 2]),
-                sigma=wide(sigmas),
-                viscous_radius=0.01,
-            )
-        )
-
-        # # Compressibility
-        # dy *= self.beta
-        # dz *= self.beta
-
-        # For now, we're just putting a point source at the middle... # TODO make an actual line source
-        # source_x = (dx[:, 1:] + dx[:, :-1]) / 2
-        # source_y = (dy[:, 1:] + dy[:, :-1]) / 2
-        # source_z = (dz[:, 1:] + dz[:, :-1]) / 2
-
-        fuselage_influences_x = np.sum(u_induced_fuse, axis=1)
-        fuselage_influences_y = np.sum(v_induced_fuse, axis=1)
-        fuselage_influences_z = np.sum(w_induced_fuse, axis=1)
-
-        fuselage_influences = np.stack(
-            [fuselage_influences_x, fuselage_influences_y, fuselage_influences_z],
-            axis=1,
-        )
-
-        return fuselage_influences
+    calculate_fuselage_influences = LiftingLine.calculate_fuselage_influences
 
     def calculate_streamlines(
         self,
@@ -1177,39 +1103,3 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             #             points=streamline,
             #             mirror=self.run_symmetric
             #         )
-
-
-if __name__ == "__main__":
-    ### Import Vanilla Airplane
-    import aerosandbox as asb
-
-    from pathlib import Path
-
-    geometry_folder = Path(__file__).parent / "test_aero_3D" / "geometries"
-
-    import sys
-
-    sys.path.insert(0, str(geometry_folder))
-
-    from UniqueWing import airplane as vanilla
-
-    ### Do the AVL run
-    LL_aeros = NonlinearLiftingLine(
-        airplane=vanilla,
-        op_point=asb.OperatingPoint(
-            atmosphere=asb.Atmosphere(altitude=0),
-            velocity=10,
-            alpha=5,  # m/s
-        ),
-        verbose=True,
-        spanwise_resolution=5,
-    )
-
-    res = LL_aeros.run()
-
-    for k, v in res.items():
-        print(f"{str(k).rjust(10)} : {v}")
-
-    # LL_aeros.draw(
-    #     c=LL_aeros.CL
-    # )

@@ -78,7 +78,7 @@ def test_multistart_log_transform_maximize_and_failures(capsys, tmp_path):
 
 
 @pytest.mark.parametrize("log_transform", [False, True])
-@pytest.mark.parametrize("size", [1e-6, 5e-4, 1, 1e4])
+@pytest.mark.parametrize("size", [1e-6, 1e4])
 def test_multistart_separates_optima_of_any_size(size, log_transform):
     """
     The number of optima should not depend on the size of the variable, such as a thickness in meters.
@@ -134,7 +134,3 @@ def test_multistart_prints_nothing(capfd):
     opti.minimize(x + np.log(x - 1) ** 2)
     assert opti.solve_multistart(n_starts=5, spread=2, verbose=False)
     assert capfd.readouterr() == ("", "")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

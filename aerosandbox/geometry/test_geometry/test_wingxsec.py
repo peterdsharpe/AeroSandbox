@@ -1,19 +1,5 @@
 from aerosandbox import WingXSec, Airfoil
-import aerosandbox.numpy as np
 import pytest
-
-
-def test_init():
-    xsec = WingXSec(
-        xyz_le=np.array([0, 0, 0]),
-        chord=1.0,
-        twist=0,
-        airfoil=Airfoil("naca0012"),
-    )
-    assert xsec.chord == 1.0
-    assert xsec.twist == 0
-    assert xsec.airfoil.name.lower() == "naca0012"
-    assert xsec.control_surfaces == []
 
 
 def test_deprecated_control_surface_kwargs():
@@ -66,7 +52,3 @@ def test_unrecognized_kwarg_raises():
             airfoil=Airfoil("naca0012"),
             not_a_real_kwarg=42,
         )
-
-
-if __name__ == "__main__":
-    pytest.main()

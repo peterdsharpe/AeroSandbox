@@ -24,10 +24,10 @@ class Airplane(AeroSandboxObject):
 
     Anatomy of an Airplane:
 
-        An Airplane consists chiefly of a collection of wings and fuselages. These can be
-        accessed with `Airplane.wings` and `Airplane.fuselages`, which gives a list of those
-        respective components. Each wing is a Wing object, and each fuselage is a Fuselage
-        object.
+    An Airplane consists chiefly of a collection of wings and fuselages. These can be
+    accessed with `Airplane.wings` and `Airplane.fuselages`, which gives a list of those
+    respective components. Each wing is a Wing object, and each fuselage is a Fuselage
+    object.
     """
 
     def __init__(
@@ -1219,7 +1219,7 @@ class Airplane(AeroSandboxObject):
             minimum_airfoil_TE_thickness=minimum_airfoil_TE_thickness,
             split_leading_edge=split_leading_edge,
         )
-        assembly.export(filename)
+        assembly.export(str(filename))
 
     @classmethod
     def from_AVL(

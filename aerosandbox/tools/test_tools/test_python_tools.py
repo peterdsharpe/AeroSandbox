@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import aerosandbox.tools.python.importing as importing_module
+from aerosandbox.tools.python.execution import run_all_python_files
 
 
 def test_lazy_import():
@@ -53,8 +55,6 @@ def test_convert_ipynb_to_py_non_ascii(tmp_path):
     .ipynb files are UTF-8 by specification; conversion should handle
     non-ASCII content regardless of the platform's default encoding.
     """
-    import json
-
     from aerosandbox.tools.python.io import convert_ipynb_to_py
 
     notebook = {
@@ -81,5 +81,25 @@ def test_convert_ipynb_to_py_non_ascii(tmp_path):
     assert "Some text" not in output  # Markdown cells are skipped
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_run_all_python_files(tmp_path, capsys, monkeypatch):
+    """It runs scripts and notebooks, also in subfolders, but nothing that is called "ignore"."""
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    log = tmp_path / "log.txt"
+    code = f"open({str(log)!r}, 'a').write(__name__ + ' ')\n"
+    folder = tmp_path / "scripts"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "asb_test_script.py").write_text(code)
+    (folder / "sub" / "asb_test_other.py").write_text(code)
+    (folder / "asb_test_ignore.py").write_text(code)
+    (folder / "notes.txt").write_text(code)
+    notebook = {"cells": [{"cell_type": "code", "source": [code]}]}
+    (folder / "sub" / "asb_test_notebook.ipynb").write_text(json.dumps(notebook))
+
+    run_all_python_files(folder)
+    names = {"asb_test_script", "asb_test_other", "asb_test_notebook"}
+    try:
+        assert set(log.read_text().split()) == names
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+    assert "asb_test_script.py" in capsys.readouterr().out

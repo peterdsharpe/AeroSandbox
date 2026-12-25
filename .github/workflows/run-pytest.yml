@@ -16,6 +16,7 @@ jobs:
 
     name: ${{ matrix.tests.name }}, Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -23,6 +24,10 @@ jobs:
         tests:
           - { name: package and examples, options: --no-dev, arguments: aerosandbox examples }
           - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
+        include:
+          - python-version: '3.14'
+            tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox }
+            programs: true
 
     steps:
       - uses: actions/checkout@v5
@@ -30,6 +35,19 @@ jobs:
         uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+      - name: Load AVL and XFoil, if an earlier run has installed them
+        if: matrix.programs
+        id: programs
+        uses: actions/cache@v4
+        with:
+          path: ~/programs
+          key: ${{ runner.os }}-${{ hashFiles('.github/install-avl-and-xfoil.sh') }}
+      - name: Install AVL and XFoil
+        if: matrix.programs
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev
+          [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
+          echo ~/programs >> "$GITHUB_PATH"
       - name: Test the ${{ matrix.tests.name }}
         run: |
           uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}

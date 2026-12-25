@@ -997,37 +997,27 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         np.ndarray
             A Nx3 array of the fuselage-induced velocity at those points. Given in geometry axes.
         """
-        this_fuse_centerline_points = []  # fuselage sections centres
-        this_fuse_radii = []
+        centers, area_changes = [], []
+        for fuselage in self.airplane.fuselages:
+            xyz_c = np.stack([xsec.xyz_c for xsec in fuselage.xsecs], axis=0)
+            radii = np.array([xsec.width / 2 for xsec in fuselage.xsecs])
+            centers.append((xyz_c[1:, :] + xyz_c[:-1, :]) / 2)
+            area_changes.append(np.diff(np.pi * radii**2))
 
-        for fuse in self.airplane.fuselages:  # iterating through the airplane fuselages
-            for xsec_num in range(
-                len(fuse.xsecs)
-            ):  # iterating through the current fuselage sections
-                this_fuse_xsec = fuse.xsecs[xsec_num]
-                this_fuse_centerline_points.append(this_fuse_xsec.xyz_c)
-                this_fuse_radii.append(this_fuse_xsec.width / 2)
-
-        this_fuse_centerline_points = np.stack(this_fuse_centerline_points, axis=0)
-        this_fuse_centerline_points = (
-            this_fuse_centerline_points[1:, :] + this_fuse_centerline_points[:-1, :]
-        ) / 2
-        this_fuse_radii = np.array(this_fuse_radii)
-
-        areas = np.pi * this_fuse_radii**2
+        centers = np.concatenate(centers, axis=0)
         freestream_x_component = (
             self.op_point.compute_freestream_velocity_geometry_axes()[0]
         )  # TODO add in rotation corrections, add in doublets for alpha
-        sigmas = freestream_x_component * np.diff(areas)
+        sigmas = freestream_x_component * np.concatenate(area_changes)
 
         u_induced_fuse, v_induced_fuse, w_induced_fuse = (
             calculate_induced_velocity_point_source(
                 x_field=tall(points[:, 0]),
                 y_field=tall(points[:, 1]),
                 z_field=tall(points[:, 2]),
-                x_source=wide(this_fuse_centerline_points[:, 0]),
-                y_source=wide(this_fuse_centerline_points[:, 1]),
-                z_source=wide(this_fuse_centerline_points[:, 2]),
+                x_source=wide(centers[:, 0]),
+                y_source=wide(centers[:, 1]),
+                z_source=wide(centers[:, 2]),
                 sigma=wide(sigmas),
                 viscous_radius=0.01,
             )
