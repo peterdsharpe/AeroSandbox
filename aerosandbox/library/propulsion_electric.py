@@ -63,7 +63,7 @@ def motor_electric_performance(
         - "efficiency"
         - "waste heat"
 
-        And values are corresponding quantities in SI units.
+        And values are corresponding quantities in SI units, except "rpm" [revolutions per minute].
 
         Note that "efficiency" is just (shaft power) / (electrical power), and hence implicitly
         assumes that the motor is operating as a motor (electrical -> shaft power), and not a

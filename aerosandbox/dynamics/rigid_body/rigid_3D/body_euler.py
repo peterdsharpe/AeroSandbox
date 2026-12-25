@@ -382,7 +382,8 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         Add a force (in whichever axis system you choose) to this Dynamics instance.
 
         Note that, for this class, the default axis system is `axes="body"` (this class's native
-        axis system), which differs from other Dynamics classes.
+        axis system), which differs from other Dynamics classes. So always give `axes` in code that
+        works with several of them.
 
         Parameters
         ----------

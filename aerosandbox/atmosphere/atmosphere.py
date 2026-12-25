@@ -34,8 +34,8 @@ class Atmosphere(AeroSandboxObject):
     r"""
     Model an atmosphere, computing atmospheric properties as a function of altitude.
 
-    All models here are smoothed fits to the 1976 COESA model;
-    see `AeroSandbox/studies/AtmosphereFitting_v1` for details.
+    By default, this is a smooth curve through the International Standard Atmosphere, for use in optimizations. With
+    `method="isa"`, it is that standard itself.
     """
 
     _vectorized_attributes = ("altitude", "temperature_deviation")

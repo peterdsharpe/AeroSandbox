@@ -1,6 +1,5 @@
 """Mass models of structures, and typical densities of materials."""
 
-# Typical values, for `mass_properties()` of wings and fuselages. Real materials vary: weigh a sample.
 material_densities = {  # [kg/m^3]
     # Foams. These come in many densities; the comments give the usual range.
     "EPS foam": 20,  # Expanded polystyrene, 11 to 32 [1]
@@ -27,7 +26,6 @@ Typical densities of materials [kg/m^3], for the `mass_properties()` of wings an
 Real materials vary, so weigh a sample. The comments in the source code give ranges and sources.
 """
 
-# For a laminate, use its density times its thickness: 0.1 mm of glass laminate has 0.19 kg/m^2.
 material_areal_densities = {  # [kg/m^2], for one side
     "Mylar film": 0.0154,  # About 11 micrometers thick, on human-powered aircraft [11]
     "MonoKote film": 0.061,  # Heat-shrink covering film for model aircraft, 0.2 oz/ft^2 [12]
