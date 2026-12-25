@@ -43,7 +43,7 @@ def test_airfoil_database_validity():
         coordinates = get_UIUC_coordinates(name)
         airfoil = asb.Airfoil(name, coordinates=coordinates)
         problems[name] = find_problems(airfoil)
-        if airfoil.coordinates is not coordinates:  # `Airfoil` turns them around
+        if not np.array_equal(airfoil.coordinates, coordinates):  # Turned around
             problems[name].append("has points in the opposite order")
     assert len(problems) > 2000
     assert {"sd7037", "ag24", "clarky"} <= set(problems)

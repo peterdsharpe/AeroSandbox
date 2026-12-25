@@ -259,7 +259,6 @@ def test_AVL_file_that_is_read_differently(tmp_path):
     for text, note in [
         ("2.5", "takes CLAF = 1 instead of 2.5"),
         ("flap  1.0", "the gain of 'flap' varies"),
-        ("aileron  1.0  0.75", None),
         ("aileron  1.0  0.8", "takes only the last CONTROL 'aileron'"),
         ("aileron  1.0  0.8", "the mirrored 'aileron' deflects -2 times as much"),
         ("NOLOAD", "only `asb.AVL` knows NOLOAD"),
@@ -268,11 +267,10 @@ def test_AVL_file_that_is_read_differently(tmp_path):
         ("Pod", "the body 'Pod' lies in its mirror plane"),
     ]:
         number = next(i for i, line in enumerate(lines, 1) if line.startswith(text))
-        if note is not None:
-            pattern = (
-                rf"Lines? (\d+, )*({number}|{number - 1})(, \d+)*: .*{re.escape(note)}"
-            )
-            assert re.search(pattern, message), (note, message)
+        pattern = (
+            rf"Lines? (\d+, )*({number}|{number - 1})(, \d+)*: .*{re.escape(note)}"
+        )
+        assert re.search(pattern, message), (note, message)
     assert message.count("\n") == 8
 
     wing, tail = airplane.wings
@@ -309,6 +307,7 @@ def test_AVL_file_that_is_read_differently(tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="The mirrored body shares its cross-sections with the original, so both are on the left side.",
 )
 def test_AVL_mirrored_body(tmp_path):

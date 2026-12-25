@@ -29,11 +29,23 @@ def make_wing(half_span: float, chord: float, **kwargs) -> Wing:
 
 
 def test_reference_values():
-    """They are those of the first wing, or else of the first fuselage, seen from above, unless they are given."""
-    wing = make_wing(half_span=5, chord=2, symmetric=True)
+    """
+    They are those of the first wing, or else of the first fuselage, seen from above, unless they are given.
+
+    The wing is tapered, has dihedral, and starts 0.5 m from the centerline: each side goes 6 m out and 2.5 m up, so it
+    is 6.5 m long. The area and the span follow the dihedral, and the span also has the gap. The mean aerodynamic chord
+    is 14/9 m, and the mean geometric chord would be 1.5 m.
+    """
+    wing = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(xyz_le=xyz_le, chord=chord, airfoil=Airfoil("naca0012"))
+            for xyz_le, chord in [([0, 0.5, 0], 2), ([1, 6.5, 2.5], 1)]
+        ],
+    )
     tail = make_wing(half_span=1, chord=0.5, symmetric=True)
     fuselage = Fuselage(
-        xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (0, 8)]
+        xsecs=[FuselageXSec(xyz_c=[x, 0, 0], width=1, height=0.6) for x in (0, 8)]
     )
 
     def get_references(**kwargs):
@@ -41,7 +53,7 @@ def test_reference_values():
         return airplane.s_ref, airplane.c_ref, airplane.b_ref
 
     assert get_references(wings=[wing, tail], fuselages=[fuselage]) == pytest.approx(
-        (20, 2, 10)
+        (2 * 6.5 * 1.5, 14 / 9, 2 * (6.5 + 0.5))
     )
     assert get_references(fuselages=[fuselage]) == pytest.approx((8, 8, 1))
     given = dict(s_ref=3, c_ref=2, b_ref=1)
@@ -303,22 +315,23 @@ def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
         Airplane(wings=[wing]).export_XFLR5_xml(tmp_path / "airplane.xml")
 
 
-def test_airplane_aerodynamic_center_uses_chord_fraction():
+def test_airplane_aerodynamic_center():
     """
-    Airplane.aerodynamic_center() passes its `chord_fraction` on to the wings.
+    The mean of those of the wings, weighted by their areas seen from above (12 and 2 m^2), so a vertical fin does not
+    count. The `chord_fraction` is that of each wing.
     """
-    wing = Wing(
-        symmetric=True,
+    wing = make_wing(half_span=3, chord=2, symmetric=True)
+    tail = make_wing(half_span=1, chord=1, symmetric=True).translate([7, 0, 0.7])
+    fin = Wing(
         xsecs=[
-            WingXSec(xyz_le=[0, y, 0], chord=2, airfoil=Airfoil("naca0012"))
-            for y in (0, 3)
-        ],
+            WingXSec(xyz_le=[9, 0, z], chord=1, airfoil=Airfoil("naca0012"))
+            for z in (0, 2)
+        ]
     )
-    airplane = Airplane(wings=[wing])
-    for chord_fraction in [0, 0.25, 1]:
-        assert airplane.aerodynamic_center(chord_fraction)[0] == pytest.approx(
-            2 * chord_fraction
-        )
+    airplane = Airplane(wings=[wing, tail, fin])
+    for fraction in [0, 0.25, 1]:
+        x = (12 * 2 * fraction + 2 * (7 + fraction)) / 14
+        assert airplane.aerodynamic_center(fraction) == pytest.approx([x, 0, 0.1])
 
 
 def make_airplane_with_rotors(**kwargs) -> Airplane:

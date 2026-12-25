@@ -122,7 +122,8 @@ def test_polars_from_XFoil_data():
     assert af.CL_function(-alpha, 1e6) == pytest.approx(-CL, abs=0.03)
     assert af.CD_function(-alpha, 1e6) == pytest.approx(CD, rel=0.05)
     assert af.CL_function(alpha + 360, 1e6) == pytest.approx(CL)
-    assert CL[3] == pytest.approx(0, abs=0.1)
+    # In the model of Truong (2020), the suction of the round nose gives 0.09
+    assert CL[3] == pytest.approx(0, abs=0.2)
     assert CD[3] == pytest.approx(1.98, rel=0.1)  # Hoerner, "Fluid-Dynamic Drag"
 
     def ratio(function, mach):

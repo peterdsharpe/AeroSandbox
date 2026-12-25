@@ -80,6 +80,7 @@ def test_contains_points():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=ValueError,
     reason="The error for shapes that do not broadcast is there, but broadcasting is not.",
 )
 def test_contains_points_along_a_line():
