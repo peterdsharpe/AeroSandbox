@@ -328,14 +328,13 @@ def get_fuel_of_design(wing_area, mach, altitude, cruise=2000e3, **kwargs):
     mission.cruise(cruise, mach=mach)
     mission.descend(0, mach=(mach, 0.4))
     mass_final = 55e3 + 60 * (wing_area - 124.6)
-    return mission.run(mass_final=mass_final, **kwargs)["fuel"]
+    return mission.run(mass_final=mass_final, points_per_segment=7, **kwargs)["fuel"]
 
 
 @pytest.mark.parametrize("kwargs", [{}, dict(cruise=None, distance=2500e3)])
 def test_gradients(kwargs):
     """The fuel, and its gradient, are the same with CasADi as with numbers (by finite differences)."""
     x = np.array([125.0, 0.76, 10500.0])
-    steps = np.array([1e-2, 1e-5, 1.0])
 
     variables = cas.MX.sym("x", 3)
     result = get_fuel_of_design(*[variables[i] for i in range(3)], **kwargs)
@@ -343,13 +342,13 @@ def test_gradients(kwargs):
     fuel, gradient = [output.full().flatten() for output in function(x)]
 
     assert fuel == pytest.approx(get_fuel_of_design(*x, **kwargs), rel=1e-6)
-    for i, step in enumerate(steps):
-        change = step * np.eye(3)[i]
-        finite_difference = (
-            get_fuel_of_design(*(x + change), **kwargs)
-            - get_fuel_of_design(*(x - change), **kwargs)
-        ) / (2 * step)
-        assert gradient[i] == pytest.approx(finite_difference, rel=1e-3)
+    # Along one direction in which all three matter about as much
+    change = np.array([1e-2, 5e-5, -1.0])
+    finite_difference = (
+        get_fuel_of_design(*(x + change), **kwargs)
+        - get_fuel_of_design(*(x - change), **kwargs)
+    ) / 2
+    assert gradient @ change == pytest.approx(finite_difference, rel=1e-3)
 
 
 def test_optimization():

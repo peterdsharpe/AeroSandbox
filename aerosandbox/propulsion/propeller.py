@@ -33,10 +33,10 @@ class Propeller(Propulsor):
 
     Anatomy of a Propeller:
 
-        A propeller has a number of identical blades. A blade is defined by a list of
-        cross-sections, or "xsecs", from the hub to the tip. Each is a PropellerXSec object, with its
-        radius, chord, twist and airfoil. The blade is lofted linearly between cross-sections, like a
-        Wing.
+    A propeller has a number of identical blades. A blade is defined by a list of
+    cross-sections, or "xsecs", from the hub to the tip. Each is a PropellerXSec object, with its
+    radius, chord, twist and airfoil. The blade is lofted linearly between cross-sections, like a
+    Wing.
 
     A Propeller is a Propulsor, so it can be one of the `propulsors` of an Airplane. To compute its
     thrust and power, see `asb.BladeElementMomentum`. To match it with a motor and a battery, see

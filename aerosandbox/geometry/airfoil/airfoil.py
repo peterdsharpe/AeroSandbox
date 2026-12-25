@@ -221,10 +221,7 @@ class Airfoil(Polygon):
                     """
                     print_default_warning()
                     Cl_inc = np.pi * np.sind(2 * alpha)
-                    beta = (1 - mach) ** 2
-
-                    Cl = Cl_inc * beta
-                    return Cl
+                    return Cl_inc / np.fabs(1 - mach**2) ** 0.5  # Prandtl-Glauert
 
                 def default_CD_function(alpha, Re, mach=0, deflection=0):
                     """
@@ -237,11 +234,7 @@ class Airfoil(Polygon):
                     t_over_c = 0.12
                     FF = 1 + 2 * t_over_c * 100 * t_over_c**4
 
-                    Cd_inc = 2 * Cf * FF * (1 + (np.sind(alpha) * 180 / np.pi / 5) ** 2)
-                    beta = (1 - mach) ** 2
-
-                    Cd = Cd_inc * beta
-                    return Cd
+                    return 2 * Cf * FF * (1 + (np.sind(alpha) * 180 / np.pi / 5) ** 2)
 
                 def default_CM_function(alpha, Re, mach=0, deflection=0):
                     """
@@ -1726,10 +1719,14 @@ class Airfoil(Polygon):
         x = self.x() * scale_x
         y = self.y() * scale_y
 
-        if scale_x < 0:
-            TE_index = np.argmax(x)
-            x = np.concatenate([x[TE_index::-1], x[-2 : TE_index - 1 : -1]])
-            y = np.concatenate([y[TE_index::-1], y[-2 : TE_index - 1 : -1]])
+        if scale_x < 0:  # Start at the new trailing edge, which was the leading edge
+            i = np.argmax(x)
+            # If the old trailing edge was closed, its two points are one at the new leading edge.
+            is_closed = np.allclose([x[0], y[0]], [x[-1], y[-1]])
+            x, y = [
+                np.concatenate([v[i::-1], v[i:][::-1][int(is_closed) :]])
+                for v in (x, y)
+            ]
 
         if scale_y < 0:
             x = x[::-1]

@@ -48,6 +48,10 @@ def test_symbolic_inputs(table):
     assert value.full()[:, 0] == pytest.approx(function(a, b))
     assert jacobian.full() == pytest.approx(np.diag(2 * a * b))
 
+    ### One symbolic vector, and one of numbers
+    result = model({"a": cas.MX(cas.DM(a)), "b": b})
+    assert cas.evalf(result).full()[:, 0] == pytest.approx(function(a, b))
+
 
 def test_one_input():
     x = np.linspace(0, 10, 11)

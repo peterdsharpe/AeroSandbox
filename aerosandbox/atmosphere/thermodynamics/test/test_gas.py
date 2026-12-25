@@ -14,6 +14,11 @@ def test_standard_air_properties():
     assert air.speed_of_sound == pytest.approx(340.3, abs=0.5)  # ISA sea level
     assert air.ratio_of_specific_heats == pytest.approx(1.4, abs=0.01)
     assert air.specific_volume == pytest.approx(1 / air.density)
+    # h = u + p v, with both h and u equal to 0 at 0 K
+    assert air.specific_enthalpy == pytest.approx(1004.685 * 288.15)
+    assert air.specific_enthalpy - air.specific_internal_energy == pytest.approx(
+        air.pressure * air.specific_volume, rel=1e-5
+    )
 
 
 def test_enthalpy_and_internal_energy_changes():
@@ -337,7 +342,3 @@ def test_defaults_agree_with_the_standard_atmosphere():
     assert air.speed_of_sound == pytest.approx(
         Atmosphere(altitude=0, method="isa").speed_of_sound(), rel=1e-5
     )
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

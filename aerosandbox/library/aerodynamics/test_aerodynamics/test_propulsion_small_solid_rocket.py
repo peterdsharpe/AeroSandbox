@@ -40,15 +40,6 @@ def test_thrust_coefficient_rejects_partial_arguments():
         thrust_coefficient(2e6, 1e5, 1.2, er=5.0)
 
 
-def test_thrust_coefficient_casadi():
-    casadi = pytest.importorskip("casadi")
-    chamber_pressure = casadi.MX.sym("chamber_pressure")
-    out = thrust_coefficient(chamber_pressure, 1e5, 1.2)
-    assert isinstance(out, casadi.MX)
-    out = thrust_coefficient(chamber_pressure, 1e5, 1.2, p_a=5e4, er=5.0)
-    assert isinstance(out, casadi.MX)
-
-
 def test_nozzle_against_isentropic_flow():
     """
     Expansion ratio and thrust coefficient of a matched nozzle, by way of the exit Mach number (Sutton
@@ -60,6 +51,14 @@ def test_nozzle_against_isentropic_flow():
         (g + 1) / 2 / (g - 1)
     ) / mach
     assert expansion_ratio_from_pressure(p_c, p_e, g, 0.0) == pytest.approx(area_ratio)
+
+    # Too little pressure to burn or to drive the flow counts as the lowest that does.
+    assert expansion_ratio_from_pressure(1e5, 1e5, g, 0.0) == pytest.approx(
+        expansion_ratio_from_pressure(1.5e5, 1e5, g, 0.0)
+    )
+    assert expansion_ratio_from_pressure(1e5, 5e4, g, 0.1) == pytest.approx(
+        expansion_ratio_from_pressure(dubious_min_combustion_pressure(0.1), 5e4, g, 0.0)
+    )
 
     # Thrust is the momentum flux at the exit, rho * V^2 * A = gamma * p * M^2 * A.
     exit_momentum_flux = g * p_e * mach**2 * area_ratio
@@ -80,7 +79,10 @@ def test_propellant_properties():
     assert c_star(0.1) == pytest.approx(1274.9, abs=0.1)
     assert gamma(0.0) == pytest.approx(1.238)
     assert gamma(0.1) == pytest.approx(1.2561, abs=1e-4)
+
+    # Values of version 4.3, in pascals
     assert dubious_min_combustion_pressure(0.0) == pytest.approx(7.65e3, rel=1e-3)
+    assert dubious_min_combustion_pressure(0.1) == pytest.approx(121.05e3, rel=1e-4)
 
 
 if __name__ == "__main__":

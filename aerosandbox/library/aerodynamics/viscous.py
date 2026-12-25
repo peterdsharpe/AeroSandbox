@@ -116,9 +116,6 @@ def Cf_flat_plate(
 
     Don't forget to double it (two sides) if you want a drag coefficient.
 
-    You can view all of these functions graphically using
-    `aerosandbox.library.aerodynamics.test_aerodynamics.test_Cf_flat_plate.py`
-
     Parameters
     ----------
     Re_L : Vectorizable

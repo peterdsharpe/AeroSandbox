@@ -38,6 +38,8 @@ def fit_constant(y=Y, **kwargs):
         ({"fit_type": "lower bound"}, 0),
         ({"weights": np.array([1, 0, 0, 3, 0])}, 1.5),
         ({"weights": np.array([1, 0, 0, 3, 0]), "residual_norm_type": "L1"}, 2),
+        # Where the weighted errors are equal: c == 3 * (2 - c)
+        ({"weights": np.array([1, 0, 0, 3, 0]), "residual_norm_type": "Linf"}, 1.5),
         ({"parameter_bounds": {"c": (None, 3)}}, 3),
         ({"parameter_bounds": {"c": (6, None)}}, 6),
     ],

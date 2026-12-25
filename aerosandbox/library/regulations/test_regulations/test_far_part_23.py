@@ -51,9 +51,8 @@ def test_design_gust_velocity_matches_regulation(design_speed, low, high):
     )
 
 
-@pytest.mark.parametrize("altitude_ft", [0, 10000, 20000, 35000, 50000, 60000])
 @pytest.mark.parametrize("category", ["normal", "commuter"])
-def test_casadi_matches_numpy_at_all_altitudes(altitude_ft, category):
+def test_casadi_matches_numpy_at_all_altitudes(category):
     """The gusts are constant below 20,000 ft and above 50,000 ft, also in an optimization."""
     import casadi as cas
 
@@ -71,9 +70,10 @@ def test_casadi_matches_numpy_at_all_altitudes(altitude_ft, category):
 
     altitude = cas.MX.sym("altitude")
     f = cas.Function("f", [altitude], [cas.vertcat(*outputs(altitude))])
-    assert f(altitude_ft * u.foot).full().flatten() == pytest.approx(
-        np.array(outputs(altitude_ft * u.foot))
-    )
+    for altitude_ft in [0, 10000, 20000, 35000, 50000, 60000]:
+        assert f(altitude_ft * u.foot).full().flatten() == pytest.approx(
+            np.array(outputs(altitude_ft * u.foot))
+        ), altitude_ft
 
 
 @pytest.mark.parametrize("init_guess", [0, 3000, 6096, 12000])
@@ -368,11 +368,23 @@ def test_plot_flight_envelope(airplane):
 
 
 def test_limit_load_factors_match_regulation():
-    """14 CFR 23.337 (2017), with weights in pounds."""
-    assert limit_load_factors(3000 * u.lbm) == pytest.approx((3.8, -1.52))
-    assert limit_load_factors(19000 * u.lbm, "commuter") == pytest.approx(
-        (2.1 + 24 / 29, -0.4 * (2.1 + 24 / 29))
-    )
+    """
+    14 CFR 23.337 (2017), with weights in pounds: 2.1 + 24000 / (W + 10000), but not more than 3.8,
+    in the normal and commuter categories; 4.4 and 6.0 in the utility and acrobatic categories.
+    Negative: 40% of this, or 50% in the acrobatic category.
+    """
+    for weight, category, positive, negative_fraction in [
+        (3000, "normal", 3.8, 0.4),
+        (12500, "normal", 2.1 + 24 / 22.5, 0.4),
+        (19000, "commuter", 2.1 + 24 / 29, 0.4),
+        (2000, "utility", 4.4, 0.4),
+        (2000, "acrobatic", 6.0, 0.5),
+    ]:
+        assert limit_load_factors(weight * u.lbm, category) == pytest.approx(
+            (positive, -negative_fraction * positive)
+        )
+    with pytest.raises(ValueError, match="category"):
+        limit_load_factors(1000, "experimental")
 
 
 if __name__ == "__main__":

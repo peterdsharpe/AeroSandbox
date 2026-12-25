@@ -105,7 +105,3 @@ def test_propeller_needs_xsecs():
         asb.Propeller()
     with pytest.raises(ValueError, match="at least two"):
         asb.Propeller(xsecs=[asb.PropellerXSec(0.1, 0.01, 10, asb.Airfoil("naca4412"))])
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

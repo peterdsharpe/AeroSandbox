@@ -483,6 +483,16 @@ class XFoil(ExplicitAnalysis):
 
                 bl_datas: list[pd.DataFrame] = []
 
+                def read_bl_data(dump_filename: Path) -> pd.DataFrame:
+                    names = ["s", "x", "y", "ue/vinf", "dstar", "theta", "cf", "H"]
+                    return pd.read_csv(
+                        dump_filename,
+                        sep=r"\s+",
+                        names=names,
+                        usecols=range(len(names)),  # XFoil 6.99 writes more columns
+                        skiprows=1,
+                    )
+
                 if read_bl_data_from == "alpha":
                     alpha_to_dump_mapping = {
                         float(dump_filename.stem.split("_")[-1]): dump_filename
@@ -497,23 +507,7 @@ class XFoil(ExplicitAnalysis):
                             )
                         ]
 
-                        bl_datas.append(
-                            pd.read_csv(
-                                dump_filename,
-                                sep=r"\s+",
-                                names=[
-                                    "s",
-                                    "x",
-                                    "y",
-                                    "ue/vinf",
-                                    "dstar",
-                                    "theta",
-                                    "cf",
-                                    "H",
-                                ],
-                                skiprows=1,
-                            )
-                        )
+                        bl_datas.append(read_bl_data(dump_filename))
 
                 elif read_bl_data_from == "cl":
                     cl_to_dump_mapping = {
@@ -526,23 +520,7 @@ class XFoil(ExplicitAnalysis):
                             min(cl_to_dump_mapping.keys(), key=lambda x: abs(x - cl))
                         ]
 
-                        bl_datas.append(
-                            pd.read_csv(
-                                dump_filename,
-                                sep=r"\s+",
-                                names=[
-                                    "s",
-                                    "x",
-                                    "y",
-                                    "ue/vinf",
-                                    "dstar",
-                                    "theta",
-                                    "cf",
-                                    "H",
-                                ],
-                                skiprows=1,
-                            )
-                        )
+                        bl_datas.append(read_bl_data(dump_filename))
 
                 else:
                     raise ValueError(

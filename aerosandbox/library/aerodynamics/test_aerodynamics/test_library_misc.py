@@ -2,10 +2,10 @@
 
 import pytest
 
+import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library.airfoils import diamond_airfoil
 from aerosandbox.library.landing_gear import tire_size
-from aerosandbox.library.regulations.far_part_23 import limit_load_factors
 
 
 @pytest.mark.parametrize(
@@ -24,25 +24,38 @@ def test_tire_size(aircraft_type, mass, diameter, width):
     assert width_model / u.inch == pytest.approx(width, rel=0.2)
 
 
-def test_limit_load_factors():
-    """
-    FAR 23.337: 2.1 + 24000 / (W + 10000), but not more than 3.8, in the normal category; 4.4 in
-    the utility category; 6.0 in the acrobatic category. Negative: -0.4 times this, or -0.5 times in
-    the acrobatic category.
-    """
-    assert limit_load_factors(2000 * u.lbm) == pytest.approx((3.8, -1.52), abs=0.01)
-    assert limit_load_factors(12500 * u.lbm) == pytest.approx(
-        (3.1667, -1.2667), abs=0.01
+@pytest.mark.parametrize(
+    "aircraft_type, diameter, width",
+    [
+        ("general_aviation", 1.51 * 4000**0.349, 0.7150 * 4000**0.312),
+        ("business_twin", 2.69 * 4000**0.251, 1.170 * 4000**0.216),
+        ("transport/bomber", 1.63 * 4000**0.315, 0.1043 * 4000**0.480),
+        ("fighter/trainer", 1.59 * 4000**0.302, 0.0980 * 4000**0.467),
+    ],
+)
+def test_tire_size_by_hand(aircraft_type, diameter, width):
+    """The same table, for 4000 lb on each tire [in]."""
+    assert tire_size(4000 * u.lbm, aircraft_type) == pytest.approx(
+        (diameter * u.inch, width * u.inch)
     )
-    assert limit_load_factors(2000 * u.lbm, "utility") == pytest.approx((4.4, -1.76))
-    assert limit_load_factors(2000 * u.lbm, "acrobatic") == pytest.approx((6.0, -3.0))
+
+
+def test_tire_size_bad_type_raises():
+    with pytest.raises(ValueError, match="aircraft_type"):
+        tire_size(1000, "glider")
 
 
 def test_diamond_airfoil():
-    """A rhombus with a chord of 1: its area is half of its thickness."""
+    """
+    A rhombus with a chord of 1: its area is half of its thickness. The points go from the trailing
+    edge over the upper side, as for all airfoils.
+    """
     airfoil = diamond_airfoil(t_over_c=0.10, n_points_per_panel=11)
     assert airfoil.max_thickness() == pytest.approx(0.10, rel=0.01)
     assert airfoil.area() == pytest.approx(0.05)
+    assert airfoil.coordinates[[0, 10, 20, 30, 40]] == pytest.approx(
+        np.array([[1, 0], [0.5, 0.05], [0, 0], [0.5, -0.05], [1, 0]])
+    )
 
 
 if __name__ == "__main__":
