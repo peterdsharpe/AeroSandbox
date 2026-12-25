@@ -30,7 +30,7 @@ body-classes: front-page
 ::::: {}
 ## Nobody told it about ellipses
 
-Find the wing with the least drag for its span, area and lift. The solver may choose the chord at 20 stations between root and tip.
+Find the wing with the least drag for its span, area and lift. The solver may choose the chord at 16 stations between root and tip.
 
 ```{python}
 #| echo: false
@@ -53,7 +53,7 @@ HTML(front_page.SVG)
 #| echo: false
 first, last = front_page.history[0], front_page.history[-1]
 Markdown(f"""
-**After {len(front_page.history) - 1} iterations, it arrives at the ellipse** that Ludwig Prandtl derived in 1918. Its induced drag is {last["drag"]:.4f} N, only {last["excess"]:.2f}% above the least that is possible. With 20 stations, the tips stay a little blunt.
+**After {len(front_page.history) - 1} iterations, it arrives at the ellipse** that Ludwig Prandtl derived in 1918. Its induced drag is {last["drag"]:.4f} N, only {last["excess"]:.2f}% above the least that is possible. With 16 stations, the tips stay a little blunt.
 
 [\\*Prandtl's least drag for the lift at that iteration. The first guess lifts {first["lift"]:.1f} N, not the 10 N that we asked for.]{{.small}}
 """)

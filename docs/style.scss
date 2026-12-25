@@ -32,7 +32,9 @@ body.quarto-dark {
 /* Great Docs sets these element by element, hence !important */
 body, p, h1, h2, h3, h4, .navbar, .navbar .menu-text, .navbar-title, .sidebar-item-text, #TOC a, .table, .btn { font-family: "Inter", system-ui, sans-serif !important; }
 
-#quarto-sidebar a.active, #TOC a.active { color: var(--accent) !important; }
+html, body { --gd-active-link: var(--accent) !important; }
+
+#quarto-sidebar a.active { color: var(--accent) !important; }
 
 h1, h2, h3 { font-weight: 650 !important; }
 
@@ -138,6 +140,7 @@ main img {
 
 .example {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2.5rem;
 
   @media (min-width: 1000px) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
