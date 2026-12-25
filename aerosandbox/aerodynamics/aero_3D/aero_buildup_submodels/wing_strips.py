@@ -287,10 +287,8 @@ class WingStrips:
             np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
             for root, tip in wing._get_roots_and_tips(wing._get_points(0.25))
         ]
-        wing_sweep = kink_sweep = sum(sweeps) / len(sweeps)
-        if not wing.symmetric:
-            wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
-            kink_sweep = kink_sweep * has_two_halves
+        wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
+        kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
         xsec_quarter_chords = [
             wing._compute_xyz_of_WingXSec(

@@ -136,8 +136,8 @@ def test_mirrored_airplane():
 )
 def test_wing_drawn_from_its_other_end(points, chords):
     """
-    The mirror image of a wing with `symmetric=False` must have mirrored results, if its cross-sections are in the opposite order, so that the
-    upper side of its airfoil is up. The fuselage is an end plate for the fin in both cases.
+    The mirror image of a wing with `symmetric=False` must have mirrored results. Its cross-sections are in the opposite
+    order, so that the upper side of its airfoil is up. The fuselage is an end plate for the fin in both cases.
     """
 
     def run(side):
