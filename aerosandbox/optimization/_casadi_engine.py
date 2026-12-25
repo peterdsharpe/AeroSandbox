@@ -86,6 +86,12 @@ def _spread(x, shape):  # Broadcast. CasADi does it itself for single numbers.
         return _column(x)
     if type(x) is not u.Node:
         return _constant(np.broadcast_to(x, shape))
+    if (
+        len(shape) == 2
+    ):  # Without a list of numbers, which would need as much memory as a result, in each derivative
+        if own[-1:] == shape[1:]:  # A row
+            return cas.vec(cas.repmat(x.translation, 1, shape[0]).T)
+        return cas.vec(cas.repmat(x.translation, 1, shape[1]))
     return _take(x.translation, np.broadcast_to(_numbers(own), shape).ravel("F"))
 
 
@@ -121,7 +127,7 @@ def _move(fn, args, kwargs):
         index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
     else:
         index = fn(number(args[0]), *args[1:], **kwargs)
-    everything = cas.vertcat(*columns)
+    everything = columns[0] if len(columns) == 1 else cas.vertcat(*columns)
 
     def read(numbers):
         numbers = np.ravel(numbers, "F")

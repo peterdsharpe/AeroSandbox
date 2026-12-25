@@ -1873,7 +1873,10 @@ class Wing(AeroSandboxObject):
             Whether the section has a span.
         """
         yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
-        known = np.known_value(yz_b - yz_a)
+        difference = yz_b - yz_a
+        if np.sum(np.get_value(difference) ** 2) > 1e-16:
+            return True  # What differs at the initial guess is not the same expression
+        known = np.known_value(difference)
         return known is None or not np.sum(known**2) <= 1e-16
 
     def _compute_frame_of_WingXSec(

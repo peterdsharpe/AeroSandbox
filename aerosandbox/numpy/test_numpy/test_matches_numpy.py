@@ -12,6 +12,7 @@ A second test does the same with tensors of PyTorch.
 """
 
 import operator
+import gc
 import pickle
 import subprocess
 import sys
@@ -667,6 +668,62 @@ def test_formulas_keep_their_numbers():
     y = a * x
     a[0] = 100
     assert opti.debug.value(y, opti.initial()) == pytest.approx([2, 2, 2])
+
+
+def test_repeated_steps_are_recorded_once():
+    """So the graph for the optimizer is no longer if a script asks for the span of a wing in many places."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[1.0, 2.0, 3.0], scale=1)
+    weights = onp.array([3.0, 4.0, 5.0])
+
+    def formula():
+        a, b, c = np.split(np.sin(x) * weights, 3)
+        return np.linalg.norm(np.stack([a[0], b[0], c[0]])) + x[0] ** 2
+
+    first = formula()
+    assert formula().node is first.node
+    n_instructions = [
+        cas.Function("f", [opti.casadi(x)], [opti.casadi(y)]).n_instructions()
+        for y in (first, first + formula())
+    ]
+    assert n_instructions[1] == n_instructions[0] + 1
+
+    ### Similar arguments are not the same
+    assert (x * 0.0).node is not (x * -0.0).node
+    assert (x**2).node is not (x**2.0).node
+    before = x * weights
+    weights[0] = 7
+    assert (x * weights).node is not before.node
+    y, z = np.array(x), np.array(x)
+    y[0] = 5
+    assert onp.array_equal(np.get_value(z), [1, 2, 3])
+    for _ in range(2):  # Matrices of CasADi cannot be compared
+        onp.clip(x, cas.MX(opti.casadi(x)), 9)
+
+
+def test_unused_steps_are_forgotten():
+    from aerosandbox.numpy import _unsolved
+
+    x = asb.Opti().variable(init_guess=2.0)
+    gc.collect()
+    n = len(_unsolved._steps)
+    y = x
+    for _ in range(10_000):  # As in a long trajectory
+        y = np.sin(y) + 1
+    assert len(_unsolved._steps) >= n + 20_000
+    del y
+    assert len(_unsolved._steps) <= n
+
+
+def test_broadcasting_matrices_needs_no_lists_of_elements():
+    """In a vortex lattice, each derivative of such a list would take as much memory as the matrix."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.arange(1.0, 6.0), scale=1)
+    y = x[:, None] - x[None, :] * onp.ones((5, 5))
+    f = cas.Function("f", [opti.casadi(x)], [opti.casadi(y)])
+    assert cas.OP_GETNONZEROS not in [
+        f.instruction_id(i) for i in range(f.n_instructions())
+    ]
 
 
 def test_column_and_vector_of_the_same_length_raise():

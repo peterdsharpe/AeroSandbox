@@ -12,7 +12,10 @@ keeps its elements when `x` changes later.
 """
 
 import functools
+import hashlib
+import math
 import operator
+import weakref
 
 import numpy as np
 
@@ -27,7 +30,7 @@ class NoValueYet(TypeError, RuntimeError):
 class Node:
     """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
 
-    __slots__ = ("args", "fn", "kwargs", "name", "translation", "value")
+    __slots__ = ("__weakref__", "args", "fn", "kwargs", "name", "translation", "value")
 
     def __init__(
         self, value, fn=None, args=(), kwargs=None, name=None, translation=None
@@ -270,8 +273,56 @@ def _check_shapes(args):
             )
 
 
+# All steps that something still refers to, by their function and arguments. Physics asks for the same things many times,
+# such as the area of a wing, so more than half of its steps are repetitions. An engine gets each of them only once.
+_steps = weakref.WeakValueDictionary()
+
+
+def _key(x):
+    """Return something to compare the arguments of two steps with. It is equal only if they are the same."""
+    kind = type(x)
+    if kind is Unsolved:
+        return x.node
+    if isinstance(x, (float, np.floating)):
+        return kind, x, math.copysign(1, x)  # Since 0.0 == -0.0
+    if isinstance(x, (list, tuple)):
+        return kind, *map(_key, x)
+    if kind is dict:
+        return tuple((name, _key(value)) for name, value in x.items())
+    if kind is slice:
+        return kind, x.start, x.stop, x.step
+    if isinstance(x, np.ndarray) and not x.dtype.hasobject:
+        return kind, x.dtype, x.shape, hashlib.blake2b(x.tobytes()).digest()
+    if x is None or x is Ellipsis or isinstance(x, (int, str, np.generic, type)):
+        return kind, x
+    return object()  # Equal to nothing else
+
+
 def record(fn, *args, **kwargs):
+    """Return the result of a step as an unsolved array. If the same step was recorded before, it is the same node."""
     args = _dispatch.with_list_first(fn.__name__, args, kwargs)
+    key = fn, _key(args), _key(kwargs)
+    node = _steps.get(key)
+    if node is None:
+        result = _record_new(fn, args, kwargs)
+        node = result.node if type(result) is Unsolved else result
+        if type(node) is not Node:
+            return node
+        _steps[key] = node
+    if isinstance(node.value, (list, tuple)):
+        return type(node.value)(_get_part(node, i) for i in range(len(node.value)))
+    return Unsolved(node)
+
+
+def _get_part(node: Node, i: int) -> Unsolved:
+    """Return one of several results of a step, such as `np.split()`."""
+    key = operator.getitem, node, i
+    part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
+    _steps[key] = part
+    return Unsolved(part)
+
+
+def _record_new(fn, args, kwargs):
     # (NumPy itself would take a tensor without derivatives as numbers.)
     items = [i for x in args for i in (x if isinstance(x, (list, tuple)) else [x])]
     if {"torch", "jax"} & {_libraries[type(i)] for i in items}:
@@ -294,12 +345,7 @@ def record(fn, *args, **kwargs):
             value = np.full(np.shape(value_of(args[-1])), np.nan)
     if fn in ONLY_SHAPE:
         return value
-    node = Node(value, fn, node_of(args), node_of(kwargs))
-    if isinstance(value, (list, tuple)):
-        return type(value)(
-            Unsolved(Node(v, operator.getitem, (node, i))) for i, v in enumerate(value)
-        )
-    return Unsolved(node)
+    return Node(value, fn, node_of(args), node_of(kwargs))
 
 
 def make_input(value, name: str) -> Unsolved:
