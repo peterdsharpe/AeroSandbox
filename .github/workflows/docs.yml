@@ -1,0 +1,85 @@
+# Builds the documentation site and checks it. It runs all code of all pages, with AeroSandbox from PyPI.
+#
+# - After a release (once PyPI has the package), or by hand from `main`: everything from scratch. Then it goes online.
+# - For changes of the pages: only what has changed runs again. The result is an artifact of the run, "github-pages".
+
+name: Documentation
+
+on:
+  workflow_run:
+    workflows: [ Release ]
+    types: [ completed ]
+  workflow_dispatch:
+  push:
+    branches: [ main, docs-site ]
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+  pull_request:
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+
+permissions:
+  contents: read
+
+env:
+  publish: ${{ github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+
+jobs:
+  build:
+
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}  # The release, or (if empty) what started this run
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: 1.11.10
+      - name: Load AVL and XFoil, if an earlier run has installed them
+        id: programs
+        uses: actions/cache@v4
+        with:
+          path: ~/programs
+          key: ${{ runner.os }}-${{ hashFiles('.github/install-avl-and-xfoil.sh') }}
+      - name: Install AVL and XFoil
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev
+          [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
+          echo ~/programs >> "$GITHUB_PATH"
+      - name: Install AeroSandbox and Great Docs
+        run: |
+          uv venv --python 3.13
+          uv pip install --refresh -r docs/requirements.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Load the results of earlier runs
+        if: env.publish == 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            docs/_freeze
+            docs/_cache
+          key: docs-${{ hashFiles('docs/**', 'tutorial/*.ipynb') }}
+          restore-keys: docs-
+      - run: python docs/build.py
+      - run: python docs/check.py
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/_site
+
+  publish:
+
+    needs: build
+    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment
