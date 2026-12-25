@@ -2,7 +2,10 @@ import aerosandbox.numpy as np
 import scipy
 import re
 import os
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry.airfoil import Airfoil
 
 _default_n_points_per_side = 200
 
@@ -306,6 +309,35 @@ def get_kulfan_coordinates(
     return coordinates
 
 
+def _add_leading_edge(airfoil: "Airfoil") -> "Airfoil":
+    """
+    Add the leading edge to the points of an airfoil, so that `Airfoil.normalize()` finds it, before a fit.
+
+    It is the point of the surface that is farthest from the trailing edge, and mostly lies between two of the given points.
+    With one of these as the leading edge, the angle of attack and the shape of the nose are wrong. NeuralFoil fits
+    airfoils in the same way (see `neuralfoil._geometry`).
+    """
+    # Follow the surface through the farthest point and its neighbors along parabolas, by arc length. The columns are x, y
+    # and the squared distance from the trailing edge.
+    points = np.stack([airfoil.x(), airfoil.y()], axis=1)
+    TE = (points[0] + points[-1]) / 2
+    points = np.column_stack([points, np.sum((points - TE) ** 2, axis=1)])
+    i = np.argmax(points[1:-1, 2]) + 1
+    steps = np.diff(points[i - 1 : i + 2], axis=0)
+    # The tiny numbers only matter for repeated points, and if all three points are equally far from the trailing edge.
+    a, b = np.sqrt(np.sum(steps[:, :2] ** 2, axis=1) + 1e-12 * points[i, 2])
+    before, after = steps[0] / a, steps[1] / b
+    bend = before - after
+    distance = (before[2] * b + after[2] * a) / (2 * (bend[2] + 1e-30))
+    # A nose that turns by over 120 degrees in one point is a corner, and that point is its tip.
+    distance *= np.clip(2 + 2 * np.dot(before[:2], after[:2]), 0, 1) ** 2
+    LE = points[i] + distance * (before * b + after * a - distance * bend) / (a + b)
+
+    airfoil = airfoil.copy()
+    airfoil.coordinates = np.insert(points, i + (distance > 0), LE, axis=0)[:, :2]
+    return airfoil
+
+
 def get_kulfan_parameters(
     coordinates: np.ndarray,
     n_weights_per_side: int = 8,
@@ -437,7 +469,7 @@ def get_kulfan_parameters(
         ).repanel(n_points_per_side=n_points_per_side)
 
         if normalize_coordinates:
-            target_airfoil = target_airfoil.normalize()
+            target_airfoil = _add_leading_edge(target_airfoil).normalize()
 
         x = np.cosspace(0, 1, n_points_per_side)
         target_thickness = target_airfoil.local_thickness(x_over_c=x)
@@ -537,11 +569,8 @@ def get_kulfan_parameters(
         """
 
         if normalize_coordinates:
-            coordinates = (
-                Airfoil(name="Target Airfoil", coordinates=coordinates)
-                .normalize()
-                .coordinates
-            )
+            airfoil = Airfoil(name="Target Airfoil", coordinates=coordinates)
+            coordinates = _add_leading_edge(airfoil).normalize().coordinates
 
         n_coordinates = np.length(coordinates)
 
