@@ -193,7 +193,7 @@ def rotation_matrix_from_euler_angles(
 
     In matrix form: R = R_z(yaw) @ R_y(pitch) @ R_x(roll).
 
-    To transform from body axes to earth axes, pre-multiply your vector::
+    To transform from body axes to earth axes, pre-multiply your vector:
 
         vector_earth = rotation_matrix_from_euler_angles(...) @ vector_body
 

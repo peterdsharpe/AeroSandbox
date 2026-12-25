@@ -38,29 +38,31 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
     * and angle parameterized in Euler angles
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        y_e: y-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        u_b: x-velocity, in body axes. [m/s]
-        v_b: y-velocity, in body axes. [m/s]
-        w_b: z-velocity, in body axes. [m/s]
-        phi: roll angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        theta: pitch angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        psi: yaw angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        p: x-angular-velocity, in body axes. [rad/sec]
-        q: y-angular-velocity, in body axes. [rad/sec]
-        r: z-angular-velocity, in body axes. [rad/sec]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `y_e`: y-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `u_b`: x-velocity, in body axes. [m/s]
+    * `v_b`: y-velocity, in body axes. [m/s]
+    * `w_b`: z-velocity, in body axes. [m/s]
+    * `phi`: roll angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `theta`: pitch angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `psi`: yaw angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `p`: x-angular-velocity, in body axes. [rad/sec]
+    * `q`: y-angular-velocity, in body axes. [rad/sec]
+    * `r`: z-angular-velocity, in body axes. [rad/sec]
 
     Control variables:
-        Fx_b: Force along the body-x axis. [N]
-        Fy_b: Force along the body-y axis. [N]
-        Fz_b: Force along the body-z axis. [N]
-        Mx_b: Moment about the body-x axis. [Nm]
-        My_b: Moment about the body-y axis. [Nm]
-        Mz_b: Moment about the body-z axis. [Nm]
-        hx_b: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
-        hy_b: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
-        hz_b: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
+
+    * `Fx_b`: Force along the body-x axis. [N]
+    * `Fy_b`: Force along the body-y axis. [N]
+    * `Fz_b`: Force along the body-z axis. [N]
+    * `Mx_b`: Moment about the body-x axis. [Nm]
+    * `My_b`: Moment about the body-y axis. [Nm]
+    * `Mz_b`: Moment about the body-z axis. [Nm]
+    * `hx_b`: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
+    * `hy_b`: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
+    * `hz_b`: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
 
     The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
     `Airplane.mass_properties()` gives them.

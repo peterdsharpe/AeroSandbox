@@ -389,9 +389,9 @@ class KulfanAirfoil(Airfoil):
 
         The new coordinates are such that:
 
-            - The leading edge (LE) is at (0, 0)
-            - The trailing edge (TE) is at (1, 0)
-            - The chord length is equal to 1
+        - The leading edge (LE) is at (0, 0)
+        - The trailing edge (TE) is at (1, 0)
+        - The chord length is equal to 1
 
         The trailing-edge (TE) point is defined as the midpoint of the line segment connecting
         the first and last coordinate points (the upper- and lower-surface TE points,

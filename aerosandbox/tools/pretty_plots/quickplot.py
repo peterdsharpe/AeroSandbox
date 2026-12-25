@@ -25,7 +25,8 @@ def qp(
         should be 1D and of the same length.
     backend
         The backend to use. Current options:
-            * "plotly"
+
+        * "plotly"
     show
         A boolean of whether or not to show the plot.
     plotly_renderer : str | None

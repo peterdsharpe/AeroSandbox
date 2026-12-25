@@ -16,14 +16,17 @@ from typing import Literal
 from aerosandbox.numpy.typing import Vectorizable
 
 ### Define constants
-gas_constant_universal = 8.31432  # J/(mol*K); universal gas constant
-molecular_mass_air = 28.9644e-3  # kg/mol; molecular mass of air
-gas_constant_air = (
-    gas_constant_universal / molecular_mass_air
-)  # J/(kg*K); gas constant of air
-effective_collision_diameter = (
-    0.365e-9  # m, effective collision diameter of an air molecule
-)
+gas_constant_universal = 8.31432
+"""The universal gas constant [J/(mol*K)]."""
+
+molecular_mass_air = 28.9644e-3
+"""The molecular mass of air [kg/mol]."""
+
+gas_constant_air = gas_constant_universal / molecular_mass_air
+"""The specific gas constant of air [J/(kg*K)]."""
+
+effective_collision_diameter = 0.365e-9
+"""The effective collision diameter of an air molecule [m]."""
 
 
 ### Define the Atmosphere class
@@ -32,7 +35,7 @@ class Atmosphere(AeroSandboxObject):
     Model an atmosphere, computing atmospheric properties as a function of altitude.
 
     All models here are smoothed fits to the 1976 COESA model;
-    see AeroSandbox\studies\Atmosphere Fitting for details.
+    see `AeroSandbox/studies/Atmosphere Fitting` for details.
     """
 
     _vectorized_attributes = ("altitude", "temperature_deviation")

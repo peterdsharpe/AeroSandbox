@@ -30,6 +30,7 @@ palettes = {
         "#868CBC",
     ],
 }
+"""Lists of colors that look good together, by name. `show_plot()` and the like use "categorical"."""
 
 
 def get_discrete_colors_from_colormap(

@@ -24,7 +24,8 @@ def induced_drag(
 
     Returns
     -------
-    Induced drag force [Newtons]
+    Vectorizable
+        Induced drag force [Newtons]
     """
     return lift**2 / (dynamic_pressure * np.pi * span**2 * oswalds_efficiency)
 
@@ -323,7 +324,8 @@ def induced_drag_ratio_from_ground_effect(
 
     Returns
     -------
-    Ratio of induced drag in ground effect to induced drag out of ground effect [unitless]
+    Vectorizable
+        Ratio of induced drag in ground effect to induced drag out of ground effect [unitless]
 
     References
     ----------

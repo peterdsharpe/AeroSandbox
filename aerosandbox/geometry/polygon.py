@@ -7,7 +7,7 @@ from pathlib import Path
 
 class Polygon(AeroSandboxObject):
     """
-    Definition for a 2D polygon, represented by a list of [x, y] coordinates.
+    A 2D polygon, represented by a list of [x, y] coordinates.
     """
 
     def __init__(self, coordinates: np.ndarray):
@@ -230,7 +230,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The nondimensionalized Ixx moment of inertia, taken about the centroid.
+        float
+            The nondimensionalized Ixx moment of inertia, taken about the centroid.
         """
         x = self.x()
         y = self.y()
@@ -259,7 +260,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The nondimensionalized Iyy moment of inertia, taken about the centroid.
+        float
+            The nondimensionalized Iyy moment of inertia, taken about the centroid.
         """
         x = self.x()
         y = self.y()
@@ -288,7 +290,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The nondimensionalized product of inertia, taken about the centroid.
+        float
+            The nondimensionalized product of inertia, taken about the centroid.
         """
         x = self.x()
         y = self.y()
@@ -317,7 +320,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The nondimensionalized polar moment of inertia, taken about the centroid.
+        float
+            The nondimensionalized polar moment of inertia, taken about the centroid.
         """
         return self.Ixx() + self.Iyy()
 
@@ -394,7 +398,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        A shapely.Polygon object representing this polygon.
+        shapely.Polygon
+            A shapely.Polygon object representing this polygon.
         """
         with optional_package():
             import shapely
@@ -414,7 +419,8 @@ class Polygon(AeroSandboxObject):
 
         Returns
         -------
-        The Jaccard similarity between this polygon and the other polygon.
+        float
+            The Jaccard similarity between this polygon and the other polygon.
 
             * 0 if the polygons are completely disjoint
 

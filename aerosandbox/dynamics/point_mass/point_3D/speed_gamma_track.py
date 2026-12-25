@@ -18,24 +18,27 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
     * with velocity parameterized in speed-gamma-track space
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        y_e: y-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        speed: Speed; equivalent to u_w, the x-velocity in wind axes. [m/s]
-        gamma: Flight path angle. [radians]
-        track: Track angle. [radians]
-            * Track of 0 == North == aligned with x_e axis
-            * Track of np.pi / 2 == East == aligned with y_e axis
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `y_e`: y-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `speed`: Speed; equivalent to u_w, the x-velocity in wind axes. [m/s]
+    * `gamma`: Flight path angle. [radians]
+    * `track`: Track angle. [radians]
+        * Track of 0 == North == aligned with x_e axis
+        * Track of np.pi / 2 == East == aligned with y_e axis
 
     Indirect control variables:
-        alpha: Angle of attack. [degrees]
-        beta: Sideslip angle. [degrees]
-        bank: Bank angle. [radians]
+
+    * `alpha`: Angle of attack. [degrees]
+    * `beta`: Sideslip angle. [degrees]
+    * `bank`: Bank angle. [radians]
 
     Control variables:
-        Fx_w: Force along the wind-x axis. [N]
-        Fy_w: Force along the wind-y axis. [N]
-        Fz_w: Force along the wind-z axis. [N]
+
+    * `Fx_w`: Force along the wind-x axis. [N]
+    * `Fy_w`: Force along the wind-y axis. [N]
+    * `Fz_w`: Force along the wind-z axis. [N]
 
     At zero speed, the direction of motion is undefined, and the equations of motion divide by zero. So, give
     the speed an initial guess that is not zero. For trajectories that start or end at rest, use
