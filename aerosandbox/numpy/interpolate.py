@@ -427,7 +427,8 @@ def interpn(
 
         fi = interpolator(xi.T).T
         if isinstance(fi, _cas.DM):  # Numbers, so go on with NumPy, which is faster
-            fi = _onp.array(fi, dtype=float).reshape(-1)
+            fi = _onp.asarray(fi, dtype=float).reshape(-1)
+            xi = _onp.asarray(xi, dtype=float)
 
         ### If fill_value is a scalar, replace all out-of-bounds xi with that value.
         if fill_value is not None:
