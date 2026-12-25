@@ -43,9 +43,9 @@ jobs:
         with:
           path: ~/programs
           key: ${{ runner.os }}-${{ hashFiles('.github/install-avl-and-xfoil.sh') }}
-      - name: Install AVL and XFoil
+      - name: Install AVL, XFoil, and what PyVista needs to draw without a screen
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev libegl1 libgl1-mesa-dri
           [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
           echo ~/programs >> "$GITHUB_PATH"
       - name: Install AeroSandbox and Great Docs
