@@ -115,10 +115,8 @@ def test_pitching_through_transverse_gust_is_a_superposition():
     from the angle of attack (Wagner), and that from the added mass, pi times the slope of the ramp.
     """
     reduced_time = np.linspace(0, 20, 6)
-    slope, w = (
-        0.1,
-        0.02,
-    )  # [degrees per semichord], and the gust velocity relative to that of the plate
+    slope = 0.1  # [degrees per semichord]
+    w = 0.02  # Gust velocity, relative to that of the plate
     cl = pitching_through_transverse_gust(
         reduced_time,
         gust_velocity_profile=lambda s: w,

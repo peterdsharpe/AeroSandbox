@@ -10,7 +10,7 @@ from aerosandbox.library.aerodynamics.viscous import Cd_cylinder, Cf_flat_plate
 def test_Cd_cylinder_against_measurements():
     """
     From creeping flow to past the drag crisis. Medians of the measurements collected in Panton, "Incompressible
-    Flow", 4th Ed., as digitized in `studies/CylinderDragFits`.
+    Flow", 4th Ed., as digitized in `studies/CylinderDragFits` (at 1e3, there is only one).
     """
     Re_D, Cd, tolerance = np.array(
         [

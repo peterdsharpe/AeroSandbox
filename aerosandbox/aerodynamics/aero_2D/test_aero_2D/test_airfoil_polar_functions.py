@@ -19,9 +19,8 @@ def test_post_stall_model():
 
     # Like a flat plate: no lift at 90 degrees, but a drag coefficient of about 2
     assert CD[2] == pytest.approx(2.08)
-    assert CL[2] == pytest.approx(
-        0.09
-    )  # The tangential force, towards the leading edge
+    # The tangential force, towards the leading edge
+    assert CL[2] == pytest.approx(0.09)
     # Along the flow in either direction, there is neither, since the model leaves friction out
     assert CL[[0, 4]] == pytest.approx(0, abs=1e-9)
     assert CD[[0, 4]] == pytest.approx(0, abs=1e-9)

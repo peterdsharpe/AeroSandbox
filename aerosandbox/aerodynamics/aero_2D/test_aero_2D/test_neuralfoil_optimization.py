@@ -7,7 +7,7 @@ import aerosandbox.numpy as np
 def test_find_angles_of_attack():
     """
     Find the angles of attack of a NACA 0012 for several lift coefficients at once. The airfoil is symmetric, and
-    has a lift slope of 0.11 per degree (Abbott & von Doenhoff, "Theory of Wing Sections").
+    its lift slope is close to the 2 pi per radian, or 0.11 per degree, of thin-airfoil theory.
     """
     CL = np.linspace(-0.5, 0.5, 5)
     opti = asb.Opti()

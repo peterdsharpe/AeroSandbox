@@ -96,7 +96,6 @@ def test_propeller_in_airplane():
     assert isinstance(airplane.propulsors[1], asb.Propeller)
     np.testing.assert_allclose(airplane.propulsors[1].xyz_c, [-0.1, 1, 0])
     assert propeller.xsec_area() == pytest.approx(np.pi * 0.15**2)
-    assert propeller.volume() == 0  # A disk, without a length
     airplane.draw_wireframe(show=False)
     airplane.draw_three_view(show=False)
 

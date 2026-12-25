@@ -20,6 +20,7 @@ class FakePrograms:
         self.mset_error = mset_error
         self.mesh_alphas = []
         self.cases = []  # Mach number, angle of attack, Reynolds number
+        self.trips = []  # As the two numbers in the file
 
     def __call__(self, command, input, cwd, **kwargs):
         stdout = ""
@@ -33,6 +34,7 @@ class FakePrograms:
             lines = (Path(cwd) / "mses.case").read_text().split("\n")
             mach, _, alpha = lines[2].split("|")[0].split()
             self.cases.append((float(mach), float(alpha), float(lines[4].split()[0])))
+            self.trips.append([float(x) for x in lines[5].split("|")[0].split()])
             if float(mach) not in self.diverges_at_mach:
                 stdout = "Converged on tolerance"
         elif '"mplot"' in command:
@@ -79,6 +81,22 @@ def test_sweep_with_an_unconverged_point(run_mses, capsys):
     assert list(result["alfa"]) == [1, 3, 4]
     assert list(result["xtr_top"]) == [0.3] * 3
     assert list(result["xtr_bot"]) == [0.9] * 3
+
+
+@pytest.mark.xfail(
+    raises=AssertionError,
+    strict=True,
+    reason="`MSES` writes them in the opposite order, so that `xtr_upper` trips the lower surface.",
+)
+def test_trips(run_mses):
+    """
+    The trip on the upper surface comes first: Drela, "A User's Guide to MSES 3.05", 2007, Section 1.2, "XTRS1
+    XTRP1", where S is the suction side, and P the pressure side.
+    https://web.mit.edu/drela/Public/web/mses/mses.pdf
+    """
+    programs = FakePrograms()
+    run_mses(programs, options={"xtr_upper": 0.1, "xtr_lower": 0.6})
+    assert programs.trips == [[0.1, 0.6]]
 
 
 def test_terminate_after_an_unconverged_point(run_mses):

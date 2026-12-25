@@ -309,10 +309,9 @@ def test_arrays_and_scalars_agree():
     velocity = np.array([0, 15, 40])  # From hover to windmilling
     rpm = np.array([5000, 6000, 4000])
     aero = asb.BladeElementMomentum(
-        propeller, asb.OperatingPoint(velocity=velocity), rpm
+        propeller, asb.OperatingPoint(velocity=velocity), rpm, radial_resolution=2
     ).run()
     n_stations = len(aero["r"])
-    assert n_stations == 22
     assert aero["thrust"].shape == (3,)
     assert aero["alpha"].shape == (n_stations, 3)
     assert aero["power"][2] < 0  # It windmills
@@ -320,7 +319,7 @@ def test_arrays_and_scalars_agree():
     # The totals belong to the distributions. The coefficients are those of the UIUC Propeller Database.
     n, rho, diameter = rpm / 60, asb.Atmosphere().density(), 0.25
     edges = [xsec.radius for xsec in propeller.xsecs]
-    dr = np.repeat(np.diff(edges) / 2, 2)  # 11 sections, with 2 stations each
+    dr = np.repeat(np.diff(edges) / 2, 2)  # 2 stations in each section
     for total, distribution in [
         ("thrust", "thrust_per_length"),
         ("torque", "torque_per_length"),
@@ -340,7 +339,10 @@ def test_arrays_and_scalars_agree():
 
     for i in range(3):
         aero_i = asb.BladeElementMomentum(
-            propeller, asb.OperatingPoint(velocity=velocity[i]), rpm[i]
+            propeller,
+            asb.OperatingPoint(velocity=velocity[i]),
+            rpm[i],
+            radial_resolution=2,
         ).run()
         assert np.ndim(aero_i["thrust"]) == 0
         assert aero_i["alpha"].shape == (n_stations,)

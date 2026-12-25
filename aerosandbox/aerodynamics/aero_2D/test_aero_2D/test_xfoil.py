@@ -72,6 +72,9 @@ def test_options_reach_xfoil():
     assert "ppar" in keystrokes
     assert "ppar" not in get_keystrokes(xfoil_repanel=False)
 
+    assert "full" in get_keystrokes(full_potential=True)
+    assert "full" not in keystrokes
+
     # XFoil writes the polar's header at "pacc", so a later "cinc" would be missing from it
     assert keystrokes.index("cinc") < keystrokes.index("pacc")
 
@@ -387,6 +390,7 @@ BOUNDARY_LAYERS = {
             pytest.param(
                 version,
                 marks=pytest.mark.xfail(
+                    raises=AssertionError,
                     strict=True,
                     reason="XFoil 6.99 writes more columns, which shift all others, so all of `bl_data` is wrong.",
                 ),
@@ -504,13 +508,11 @@ def test_xfoil_options(functional_xfoil):
     assert without_hinge["CL"] == pytest.approx(reference["CL"])
 
 
-@pytest.mark.xfail(
-    strict=False,
-    reason="Wrong with XFoil 6.99, but not with 6.97. See `test_boundary_layer_data()`.",
-)
 def test_xfoil_boundary_layer_data(functional_xfoil):
     """The lift is the integral of the surface pressure."""
     result = asb.XFoil(airfoil=make_airfoil(), Re=1e6, include_bl_data=True).alpha(4)
+    if isinstance(result["bl_data"][0].index, pd.MultiIndex):
+        pytest.xfail("XFoil 6.99 shifts the columns. See `test_boundary_layer_data()`.")
     surface = result["bl_data"][0].iloc[:279]  # The rest is the wake
     x, y, Cp = [np.append(surface[k], surface[k].iloc[0]) for k in ("x", "y", "Cp")]
     Cp = (Cp[1:] + Cp[:-1]) / 2

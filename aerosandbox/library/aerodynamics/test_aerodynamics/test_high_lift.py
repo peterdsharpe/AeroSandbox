@@ -708,6 +708,25 @@ def test_wing_with_devices():
     assert both["delta_CL_0"] < flapped["delta_CL_0"]
 
 
+def test_sweep_lowers_the_maximum_lift_of_flaps():
+    """
+    Datcom, Fig. 6.1.4.3-10: by the factor (1 - 0.08 cos^2) * cos^(3/4) of the sweep of the quarter chord, which is
+    0.920 for a straight wing, and 0.844 at 30 degrees. For the same deflection parallel to the flow.
+    """
+    straight, swept = [
+        high_lift_wing(
+            make_wing(deflection, sweep=sweep, tip_chord=2.0),
+            asb.OperatingPoint(velocity=40),
+            devices={"Flap": "slotted"},
+        )["delta_CL_max"]
+        for sweep, deflection in [
+            (0, 30),
+            (30, np.degrees(np.arctan(np.tand(30) / np.cosd(30)))),
+        ]
+    ]
+    assert swept / straight == pytest.approx(0.8439 / 0.92, rel=1e-3)
+
+
 @pytest.mark.parametrize(
     "sweep, semispan, is_full_span, tolerance",
     [
