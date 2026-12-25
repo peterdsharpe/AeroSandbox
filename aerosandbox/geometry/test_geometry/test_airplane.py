@@ -1,431 +1,61 @@
 import sys
+import xml.etree.ElementTree as ET
+
+import matplotlib.pyplot as plt
+import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Vectorizable
-from aerosandbox.tools import units as u
-import pytest
+from aerosandbox.geometry import (
+    Airfoil,
+    Airplane,
+    Fuselage,
+    FuselageXSec,
+    Propulsor,
+    Wing,
+    WingXSec,
+)
 
 
-def a() -> asb.Airplane:
-    fuselage_cabin_diameter = 20.4 * u.foot
-    fuselage_cabin_radius = fuselage_cabin_diameter / 2
-
-    fuselage_cabin_length = 123.2 * u.foot
-    fwd_fuel_tank_length = 6
-    aft_fuel_tank_length = fwd_fuel_tank_length
-
-    # Compute x-locations of various fuselage stations
-    nose_fineness_ratio = 1.67
-    tail_fineness_ratio = 2.62
-
-    x_nose = 0
-    x_nose_to_fwd_tank = x_nose + nose_fineness_ratio * fuselage_cabin_diameter
-    x_fwd_tank_to_cabin = x_nose_to_fwd_tank + fwd_fuel_tank_length
-    x_cabin_to_aft_tank = x_fwd_tank_to_cabin + fuselage_cabin_length
-    x_aft_tank_to_tail = x_cabin_to_aft_tank + aft_fuel_tank_length
-    x_tail = x_aft_tank_to_tail + tail_fineness_ratio * fuselage_cabin_diameter
-
-    # Build up the actual fuselage nodes
-    x_fuse_sections = []
-    z_fuse_sections = []
-    r_fuse_sections = []
-
-    def linear_map(
-        f_in: Vectorizable,
-        min_in: Vectorizable,
-        max_in: Vectorizable,
-        min_out: Vectorizable,
-        max_out: Vectorizable,
-    ) -> Vectorizable:
-        """
-        Linearly maps an input `f_in` from range (`min_in`, `max_in`) to (`min_out`, `max_out`).
-
-        Args:
-            f_in: Input value
-            min_in:
-            max_in:
-            min_out:
-            max_out:
-
-        Returns:
-            f_out: Output value
-
-        """
-        # if min_in == 0 and max_in == 1:
-        #     f_nondim = f_in
-        # else:
-        f_nondim = (f_in - min_in) / (max_in - min_in)
-
-        # if max_out == 0 and min_out == 1:
-        #     f_out = f_nondim
-        # else:
-        f_out = f_nondim * (max_out - min_out) + min_out
-
-        return f_out
-
-    # Nose
-    x_sect_nondim = np.sinspace(0, 1, 10)
-    z_sect_nondim = -0.3 * (1 - x_sect_nondim) ** 2
-    r_sect_nondim = (1 - (1 - x_sect_nondim) ** 2) ** 0.5
-
-    x_fuse_sections.append(
-        linear_map(
-            f_in=x_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=x_nose,
-            max_out=x_nose_to_fwd_tank,
-        )
-    )
-    z_fuse_sections.append(
-        linear_map(
-            f_in=z_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-    r_fuse_sections.append(
-        linear_map(
-            f_in=r_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-
-    # Fwd tank
-    x_sect_nondim = np.linspace(0, 1, 2)
-    z_sect_nondim = np.zeros_like(x_sect_nondim)
-    r_sect_nondim = np.ones_like(x_sect_nondim)
-
-    x_fuse_sections.append(
-        linear_map(
-            f_in=x_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=x_nose_to_fwd_tank,
-            max_out=x_fwd_tank_to_cabin,
-        )
-    )
-    z_fuse_sections.append(
-        linear_map(
-            f_in=z_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-    r_fuse_sections.append(
-        linear_map(
-            f_in=r_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-
-    # Cabin
-    x_sect_nondim = np.linspace(0, 1, 2)
-    z_sect_nondim = np.zeros_like(x_sect_nondim)
-    r_sect_nondim = np.ones_like(x_sect_nondim)
-
-    x_fuse_sections.append(
-        linear_map(
-            f_in=x_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=x_fwd_tank_to_cabin,
-            max_out=x_cabin_to_aft_tank,
-        )
-    )
-    z_fuse_sections.append(
-        linear_map(
-            f_in=z_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-    r_fuse_sections.append(
-        linear_map(
-            f_in=r_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-
-    # Aft Tank
-    x_sect_nondim = np.linspace(0, 1, 2)
-    z_sect_nondim = np.zeros_like(x_sect_nondim)
-    r_sect_nondim = np.ones_like(x_sect_nondim)
-
-    x_fuse_sections.append(
-        linear_map(
-            f_in=x_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=x_cabin_to_aft_tank,
-            max_out=x_aft_tank_to_tail,
-        )
-    )
-    z_fuse_sections.append(
-        linear_map(
-            f_in=z_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-    r_fuse_sections.append(
-        linear_map(
-            f_in=r_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-
-    # Tail
-    x_sect_nondim = np.linspace(0, 1, 10)
-    z_sect_nondim = 1 * x_sect_nondim**1.5
-    r_sect_nondim = 1 - x_sect_nondim**1.5
-
-    x_fuse_sections.append(
-        linear_map(
-            f_in=x_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=x_aft_tank_to_tail,
-            max_out=x_tail,
-        )
-    )
-    z_fuse_sections.append(
-        linear_map(
-            f_in=z_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-    r_fuse_sections.append(
-        linear_map(
-            f_in=r_sect_nondim,
-            min_in=0,
-            max_in=1,
-            min_out=0,
-            max_out=fuselage_cabin_radius,
-        )
-    )
-
-    # Compile Fuselage
-    x_fuse_sections = np.concatenate(
-        [
-            x_fuse_section[:-1] if i != len(x_fuse_sections) - 1 else x_fuse_section
-            for i, x_fuse_section in enumerate(x_fuse_sections)
-        ]
-    )
-    z_fuse_sections = np.concatenate(
-        [
-            z_fuse_section[:-1] if i != len(z_fuse_sections) - 1 else z_fuse_section
-            for i, z_fuse_section in enumerate(z_fuse_sections)
-        ]
-    )
-    r_fuse_sections = np.concatenate(
-        [
-            r_fuse_section[:-1] if i != len(r_fuse_sections) - 1 else r_fuse_section
-            for i, r_fuse_section in enumerate(r_fuse_sections)
-        ]
-    )
-
-    fuse = asb.Fuselage(
-        name="Fuselage",
+def make_wing(half_span: float, chord: float, **kwargs) -> Wing:
+    """Creates a rectangular wing."""
+    return Wing(
         xsecs=[
-            asb.FuselageXSec(
-                xyz_c=[x_fuse_sections[i], 0, z_fuse_sections[i]],
-                radius=r_fuse_sections[i],
-            )
-            for i in range(np.length(x_fuse_sections))
+            WingXSec(xyz_le=[0, y, 0], chord=chord, airfoil=Airfoil("naca0012"))
+            for y in (0, half_span)
         ],
-        analysis_specific_options={
-            asb.AeroBuildup: dict(nose_fineness_ratio=nose_fineness_ratio)
-        },
+        **kwargs,
     )
 
-    ### Wing
-    wing_airfoil = asb.Airfoil("b737b").repanel(
-        100
-    )  # "b737c" was removed from the airfoil database
 
-    wing_span = 214 * u.foot
-    wing_half_span = wing_span / 2
-
-    wing_root_chord = 51.5 * u.foot
-
-    wing_LE_sweep_deg = 34
-
-    wing_yehudi_span_fraction = 0.25
-    wing_dihedral = 6
-
-    # Compute the y locations
-    wing_yehudi_y = wing_yehudi_span_fraction * wing_half_span
-    wing_tip_y = wing_half_span
-
-    # Compute the x locations
-    wing_yehudi_x = wing_yehudi_y * np.tand(wing_LE_sweep_deg)
-    wing_tip_x = wing_tip_y * np.tand(wing_LE_sweep_deg)
-
-    # Compute the chords
-    wing_yehudi_chord = wing_root_chord - wing_yehudi_x
-    wing_tip_chord = 0.14 * wing_root_chord
-
-    # Make the sections
-    wing_root = asb.WingXSec(
-        xyz_le=[0, 0, 0],
-        chord=wing_root_chord,
-        airfoil=wing_airfoil,
-    )
-    wing_yehudi = asb.WingXSec(
-        xyz_le=[wing_yehudi_x, wing_yehudi_y, wing_yehudi_y * np.tand(wing_dihedral)],
-        chord=wing_yehudi_chord,
-        airfoil=wing_airfoil,
-    )
-    wing_tip = asb.WingXSec(
-        xyz_le=[wing_tip_x, wing_tip_y, wing_tip_y * np.tand(wing_dihedral)],
-        chord=wing_tip_chord,
-        airfoil=wing_airfoil,
+def test_reference_values():
+    """They are those of the first wing, or else of the first fuselage, seen from above, unless they are given."""
+    wing = make_wing(half_span=5, chord=2, symmetric=True)
+    tail = make_wing(half_span=1, chord=0.5, symmetric=True)
+    fuselage = Fuselage(
+        xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.5) for x in (0, 8)]
     )
 
-    # Assemble the wing
-    wing_x_le = (
-        0.5 * x_fwd_tank_to_cabin + 0.5 * x_cabin_to_aft_tank - 0.5 * wing_root_chord
+    def get_references(**kwargs):
+        airplane = Airplane(**kwargs)
+        return airplane.s_ref, airplane.c_ref, airplane.b_ref
+
+    assert get_references(wings=[wing, tail], fuselages=[fuselage]) == pytest.approx(
+        (20, 2, 10)
     )
+    assert get_references(fuselages=[fuselage]) == pytest.approx((8, 8, 1))
+    given = dict(s_ref=3, c_ref=2, b_ref=1)
+    assert get_references(wings=[wing], **given) == (3, 2, 1)
+    assert get_references(**given) == (3, 2, 1)
+    for name in given:  # Any that is missing
+        some = {key: value for key, value in given.items() if key != name}
+        with pytest.raises(ValueError, match=f"`{name}` was not provided"):
+            Airplane(**some)
 
-    wing_z_le = -0.5 * fuselage_cabin_radius
-
-    wing = (
-        asb.Wing(
-            name="Main Wing", symmetric=True, xsecs=[wing_root, wing_yehudi, wing_tip]
-        )
-        .translate([wing_x_le, 0, wing_z_le])
-        .subdivide_sections(3)
-    )
-
-    ### Horizontal Stabilizer
-    hstab_span = 70.8 * u.foot
-    hstab_half_span = hstab_span / 2
-
-    hstab_root_chord = 23 * u.foot
-
-    hstab_LE_sweep_deg = 39
-
-    hstab_root = asb.WingXSec(
-        xyz_le=[0, 0, 0],
-        chord=hstab_root_chord,
-        airfoil=asb.Airfoil("naca0012"),
-        control_surfaces=[asb.ControlSurface(name="All-moving Elevator", deflection=0)],
-    )
-    hstab_tip = asb.WingXSec(
-        xyz_le=[hstab_half_span * np.tand(hstab_LE_sweep_deg), hstab_half_span, 0],
-        chord=0.35 * hstab_root_chord,
-        airfoil=asb.Airfoil("naca0012"),
-    )
-
-    # Assemble the hstab
-    hstab_x_le = x_tail - 2 * hstab_root_chord
-    hstab_z_le = 0.5 * fuselage_cabin_radius
-
-    hstab = (
-        asb.Wing(
-            name="Horizontal Stabilizer", symmetric=True, xsecs=[hstab_root, hstab_tip]
-        )
-        .translate([hstab_x_le, 0, hstab_z_le])
-        .subdivide_sections(3)
-    )
-
-    ### Vertical Stabilizer
-    vstab_span = 29.6 * u.foot
-
-    vstab_root_chord = 22 * u.foot
-
-    vstab_LE_sweep_deg = 45
-
-    vstab_root = asb.WingXSec(
-        xyz_le=[0, 0, 0], chord=vstab_root_chord, airfoil=asb.Airfoil("naca0008")
-    )
-    vstab_tip = asb.WingXSec(
-        xyz_le=[
-            vstab_span * np.tand(vstab_LE_sweep_deg),
-            0,
-            vstab_span,
-        ],
-        chord=0.35 * vstab_root_chord,
-        airfoil=asb.Airfoil("naca0008"),
-    )
-
-    # Assemble the vstab
-    vstab_x_le = x_tail - 2 * vstab_root_chord
-    vstab_z_le = 1 * fuselage_cabin_radius
-
-    vstab = (
-        asb.Wing(name="Vertical Stabilizer", xsecs=[vstab_root, vstab_tip])
-        .translate([vstab_x_le, 0, vstab_z_le])
-        .subdivide_sections(3)
-    )
-
-    ### Airplane
-    airplane = asb.Airplane(
-        name="Airplane",
-        xyz_ref=[],
-        wings=[wing, hstab, vstab],
-        fuselages=[fuse],
-    )
-
-    return airplane
-
-
-def test_airplane_construction():
-    airplane = a()
-
-    assert [wing.name for wing in airplane.wings] == [
-        "Main Wing",
-        "Horizontal Stabilizer",
-        "Vertical Stabilizer",
-    ]
-    assert [fuse.name for fuse in airplane.fuselages] == ["Fuselage"]
-
-    main_wing = airplane.wings[0]
-    assert main_wing.symmetric
-    assert main_wing.span() == pytest.approx(
-        214 * u.foot,
-        rel=0.01,  # Slightly longer than nominal, due to dihedral
-    )
-    assert main_wing.area() > 0
-
-    fuselage = airplane.fuselages[0]
-    expected_length = (  # nose + cabin + tail, plus two 6-meter fuel tanks
-        1.67 * 20.4 + 123.2 + 2.62 * 20.4
-    ) * u.foot + 12
-    assert fuselage.length() == pytest.approx(
-        expected_length, rel=2e-3
-    )  # The tail is raised
-    assert fuselage.volume() > 0
-
-    ### Auto-computed reference values should be inherited from the main wing:
-    assert airplane.s_ref == pytest.approx(main_wing.area())
-    assert airplane.b_ref == pytest.approx(main_wing.span())
-    assert airplane.c_ref == pytest.approx(main_wing.mean_aerodynamic_chord())
+    airplane = Airplane(wings=[wing])
+    assert airplane.name == "Untitled"
+    assert np.all(airplane.xyz_ref == 0) and len(airplane.xyz_ref) == 3
+    assert airplane.fuselages == airplane.propulsors == []
 
 
 @pytest.mark.parametrize(
@@ -470,29 +100,360 @@ def test_missing_optional_package(monkeypatch, package, use):
     assert 'pip install "aerosandbox[full]"' in str(error.value)
 
 
-if __name__ == "__main__":
-    # import matplotlib
-    # matplotlib.use("TkAgg")
+def test_export_XFLR_is_deprecated(monkeypatch):
+    monkeypatch.setattr(asb.Airplane, "export_XFLR5_xml", lambda self: "xml")
+    with pytest.warns(DeprecationWarning, match="export_XFLR5_xml") as record:
+        assert asb.Airplane(s_ref=1, c_ref=1, b_ref=1).export_XFLR() == "xml"
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
 
-    airplane = a()
 
-    airplane.draw_three_view()
+def rebuild_wing_as_XFLR5_does(wing_xml) -> np.ndarray:
+    """
+    Computes the leading- and trailing-edge points of a wing in an XFLR5 file, by the rules in the
+    source code of XFLR5 v6 (`Wing::createSurfaces()` in wing.cpp, `Surface::setTwist()` in
+    surface.cpp, and `Plane::createSurfaces()` in plane.cpp).
 
-    # airplane.draw(backend="matplotlib", show=False)
-    #
-    # import matplotlib.pyplot as plt
-    # import aerosandbox.tools.pretty_plots as p
-    #
-    # ax = plt.gca()
-    #
-    # t = np.linspace(0, 1, 100)
-    #
-    # x = airplane.fuselages[0].length() * t
-    # y = 15 * np.sin(4 * 2 * np.pi * t)
-    # z = 15 *np.cos(4 * 2 * np.pi * t)
-    #
-    # ax.plot(
-    #     x, y, z
-    # )
-    #
-    # p.show_plot()
+    Returns
+    -------
+    np.ndarray
+        For each cross-section of the right half (or of a single fin), the leading- and
+        trailing-edge points in geometry axes; shape (n, 2, 3).
+    """
+    tags = {element.tag: element.text for element in wing_xml}
+    position = np.array([float(x) for x in tags["Position"].split(",")])
+    is_fin = tags["isFin"] == "true"
+    is_double_fin = tags["isDoubleFin"] == "true"
+    assert tags["isSymFin"] == "false"
+
+    sections = [
+        {element.tag: element.text for element in section}
+        for section in wing_xml.find("Sections")
+    ]
+
+    def get(key):
+        return np.array([float(section[key]) for section in sections])
+
+    ### Chain the sections along the span; each one is a flat panel, rotated by its dihedral
+    side = -1 if is_fin and not is_double_fin else 1  # A single fin is a left surface
+    dihedrals = get("Dihedral")[:-1]
+    lengths = np.diff(get("y_position"))
+    y0 = 0 if is_fin else get("y_position")[0]
+    y = side * (y0 + np.concatenate([[0], np.cumsum(lengths * np.cosd(dihedrals))]))
+    z = np.concatenate([[0], np.cumsum(lengths * np.sind(dihedrals))])
+    quarter_chords = np.stack([get("xOffset") + get("Chord") / 4, y, z], axis=1)
+
+    ### Twist each cross-section about its quarter-chord point, and an axis that is perpendicular to
+    ### the mean normal vector of its neighboring sections. (At the root, `VNSide[0]` is (0, 0, 1).)
+    normals = np.stack(
+        [0 * dihedrals, -side * np.sind(dihedrals), np.cosd(dihedrals)], axis=1
+    )
+    points = []
+    for i, twist in enumerate(get("Twist")):
+        normal = (
+            np.sum(normals[i - 1 : i + 1], axis=0) if i > 0 else np.array([0, 0, 1])
+        )
+        normal = normal / np.linalg.norm(normal)
+        rotation = np.rotation_matrix_3D(
+            np.radians(twist), np.array([0, normal[2], -normal[1]])
+        )
+        chord = get("Chord")[i]
+        points.append(
+            [
+                quarter_chords[i] + rotation @ np.array([x * chord, 0, 0])
+                for x in (-0.25, 0.75)
+            ]
+        )
+    points = np.array(points)
+
+    ### Fins are turned upright
+    if is_double_fin:  # The right fin: +90 degrees about the x-axis
+        points = np.stack([points[..., 0], -points[..., 2], points[..., 1]], axis=-1)
+    elif is_fin:  # -90 degrees
+        points = np.stack([points[..., 0], points[..., 2], -points[..., 1]], axis=-1)
+
+    ### Only a double fin uses the y-coordinate of the position
+    if not is_double_fin:
+        position[1] = 0
+    return points + position
+
+
+@pytest.mark.parametrize("twin_fins", [False, True])
+def test_XFLR5_export_geometry(tmp_path, twin_fins):
+    """
+    XFLR5 rebuilds the same airplane, with dihedral, winglets, twist, and a gap between the wing halves.
+    (Before, dihedral made wings smaller, vertical winglets vanished, and twin fins became one fin that
+    was mirrored about its root.)
+    """
+    airfoil = Airfoil("naca0012")
+
+    def make_tapered_wing(*xsecs, **kwargs):
+        return Wing(
+            xsecs=[
+                WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+                for xyz_le, chord, twist in xsecs
+            ],
+            **kwargs,
+        )
+
+    mainwing = make_tapered_wing(
+        ([0.1, 0.2, 0.3], 1, 4),
+        ([0.2, 2, 0.6], 0.8, 1),
+        ([0.5, 3, 1.4], 0.5, -3),
+        ([0.8, 3, 2], 0.3, 0),  # Vertical winglet
+        symmetric=True,
+    )
+    elevator = make_tapered_wing(
+        ([4, 0, 0], 0.5, -2), ([4.1, 1, 0], 0.4, -2), symmetric=True
+    )
+    if twin_fins:
+        fin = make_tapered_wing(
+            ([4, 1, 0.1], 0.5, 2), ([4.2, 1.2, 0.8], 0.3, 1), symmetric=True
+        )
+    else:
+        # The root has no twist, as XFLR5 always puts its quarter-chord point at y = 0.
+        fin = make_tapered_wing(([4, 0, 0.1], 0.5, 0), ([4.2, 0.2, 0.8], 0.3, 5))
+
+    xml = Airplane(wings=[mainwing, elevator, fin]).export_XFLR5_xml(
+        tmp_path / "airplane.xml", mainwing=mainwing, elevator=elevator, fin=fin
+    )
+    wing_xmls = ET.fromstring(xml).find("Plane").findall("wing")
+    assert (wing_xmls[2].find("isDoubleFin").text == "true") == twin_fins
+
+    for wing, wing_xml in zip([mainwing, elevator, fin], wing_xmls):
+        expected = [
+            [wing._compute_xyz_of_WingXSec(i, x_nondim=x, z_nondim=0) for x in (0, 1)]
+            for i in range(len(wing.xsecs))
+        ]
+        error = rebuild_wing_as_XFLR5_does(wing_xml) - np.array(expected)
+        # XFLR5 twists the root about the y-axis (or z-axis), so with dihedral, its chord line also
+        # turns towards the span. All else is the same, such as the incidence of the first panel.
+        span = expected[1][0] - expected[0][0]
+        span = np.array([0, span[1], span[2]]) / np.linalg.norm(span[1:])
+        error[0] -= np.outer(error[0] @ span, span)
+        # The twist axes differ slightly: they are parallel to the leading edge here, and to the
+        # quarter-chord line in XFLR5 (as seen from the front).
+        assert np.allclose(error, 0, atol=1e-3)
+
+
+def test_XFLR5_export_of_a_vertical_wing_with_twist(tmp_path):
+    """XFLR5 cannot twist the root of a vertical wing about its span, except if the wing is the fin."""
+
+    def make_wing(name, *xyz_tip, **kwargs):
+        return asb.Wing(
+            name=name,
+            xsecs=[
+                asb.WingXSec([0, 0, 0], twist=1),
+                asb.WingXSec([0, *xyz_tip], twist=1),
+            ],
+            **kwargs,
+        )
+
+    main_wing, fin = make_wing("Wing", 2, 0, symmetric=True), make_wing("Fin", 0, 1)
+    airplane = asb.Airplane(wings=[main_wing, fin])
+    with pytest.raises(ValueError, match="'Fin', as the wing is vertical"):
+        airplane.export_XFLR5_xml(tmp_path / "airplane.xml")
+    airplane.export_XFLR5_xml(tmp_path / "airplane.xml", mainwing=main_wing, fin=fin)
+
+
+def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
+    """The first three wings are the main wing, the elevator, and the fin, unless their roles are given."""
+    wings = [make_wing(1, 1, name=name, symmetric=True) for name in "ABCD"]
+    path = tmp_path / "airplane.xml"
+
+    def export(wings, **kwargs):
+        text = Airplane(wings=wings).export_XFLR5_xml(path, **kwargs)
+        assert path.read_text() == text
+        plane = ET.fromstring(text).find("Plane")
+        # Without mass properties, there is 1 kg at the origin
+        masses = plane.find("Inertia").findall("Point_Mass")
+        assert sum(float(mass.find("Mass").text) for mass in masses) == 1
+        return {
+            wing.find("Type").text: wing.find("Name").text
+            for wing in plane.findall("wing")
+        }
+
+    for n in (1, 2, 3):
+        with pytest.warns(UserWarning, match="No wings were specified"):
+            roles = export(wings[:n])
+        assert roles == dict(zip(("MAINWING", "ELEVATOR", "FIN"), "ABC"[:n]))
+
+    a, b, c, d = wings
+    assert export(wings[:3], mainwing=c, elevator=a, fin=b) == dict(
+        MAINWING="C", ELEVATOR="A", FIN="B"
+    )
+    with pytest.raises(ValueError, match="all wings must be specified"):
+        export(wings[:3], mainwing=a)
+    with (
+        pytest.warns(UserWarning, match="No wings were specified"),
+        pytest.raises(ValueError, match="too many"),
+    ):
+        export(wings)
+    with pytest.raises(NotImplementedError, match="Fuselage"):
+        export([a], mainwing=a, include_fuselages=True)
+
+
+def test_XFLR5_export_warns_about_wings_that_XFLR5_mirrors(tmp_path):
+    wing = Wing(
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=Airfoil("naca0012"))
+            for y in (-3, 3)
+        ]
+    )
+    with pytest.warns(UserWarning, match="not symmetric"):
+        Airplane(wings=[wing]).export_XFLR5_xml(tmp_path / "airplane.xml")
+
+
+def test_airplane_aerodynamic_center_uses_chord_fraction():
+    """
+    Airplane.aerodynamic_center() passes its `chord_fraction` on to the wings.
+    """
+    wing = Wing(
+        symmetric=True,
+        xsecs=[
+            WingXSec(xyz_le=[0, y, 0], chord=2, airfoil=Airfoil("naca0012"))
+            for y in (0, 3)
+        ],
+    )
+    airplane = Airplane(wings=[wing])
+    for chord_fraction in [0, 0.25, 1]:
+        assert airplane.aerodynamic_center(chord_fraction)[0] == pytest.approx(
+            2 * chord_fraction
+        )
+
+
+def make_airplane_with_rotors(**kwargs) -> Airplane:
+    """
+    Creates a wing with a span of 2 m, a disk that points up on a boom beyond each wing tip, and a
+    cylinder in front.
+    """
+    return Airplane(
+        wings=[
+            Wing(
+                symmetric=True,
+                xsecs=[
+                    WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=Airfoil("naca0012"))
+                    for y in (0, 1)
+                ],
+                **kwargs,
+            )
+        ],
+        propulsors=[
+            Propulsor(xyz_c=[0.5, y, 0], xyz_normal=[0, 0, 1], radius=0.4)
+            for y in (-1.5, 1.5)
+        ]
+        + [Propulsor(xyz_c=[-0.5, 0, 0], radius=0.2, length=0.3)],
+    )
+
+
+def test_draw_includes_propulsors_and_colors():
+    """
+    Drawings show disks and cylinders, fit them into the limits of the axes, and use the color of
+    the wing. `draw()` returns the Matplotlib axis.
+    """
+    airplane = make_airplane_with_rotors(color="red")
+
+    ax = airplane.draw(backend="matplotlib", show=False, set_equal=False)
+    assert ax.get_ylim() == pytest.approx((-1.9, 1.9))
+    assert ax.get_xlim()[0] == pytest.approx(-0.8)
+    assert len(ax.collections) == 1 + 3
+    r, g, b = ax.collections[0].get_facecolor()[0][:3]
+    assert r > 0 and g == b == 0  # Red, with shading
+
+    ax = airplane.draw_wireframe(show=False, set_equal=False)
+    assert ax.get_ylim() == pytest.approx((-1.9, 1.9))
+    assert ax.get_xlim()[0] == pytest.approx(-0.8)
+
+
+@pytest.mark.parametrize(
+    "color", [np.array([1.0, 0, 0]), (1.0, 0, 0), (1.0, 0, 0, 0.5), "r", "#ff0000"]
+)
+def test_draw_with_every_kind_of_color(color):
+    """
+    Colors may have any format that Matplotlib recognizes, including arrays, in all components.
+    """
+    airplane = make_airplane_with_rotors(color=color)
+    airplane.fuselages = [
+        Fuselage(
+            xsecs=[FuselageXSec(xyz_c=[x, 0, 0], radius=0.1) for x in (0, 1)],
+            color=color,
+        )
+    ]
+    for propulsor in airplane.propulsors:
+        propulsor.color = color
+
+    ax = airplane.draw(backend="matplotlib", show=False)
+    for collection in ax.collections:
+        colors = collection.get_facecolor()
+        assert np.all(colors[:, 0] > 0) and np.all(colors[:, 1:3] == 0)
+    airplane.draw_three_view(show=False)
+    airplane.draw_wireframe(show=False)
+
+
+def test_draw_airplane_without_wings_and_fuselages():
+    airplane = Airplane(
+        propulsors=make_airplane_with_rotors().propulsors, s_ref=1, c_ref=1, b_ref=1
+    )
+    assert len(airplane.draw(backend="matplotlib", show=False).collections) == 3
+    for style in ("shaded", "wireframe"):
+        axs = airplane.draw_three_view(style=style, show=False)
+        assert axs.shape == (2, 2)
+        for ax in axs.flatten():
+            assert len(ax.collections if style == "shaded" else ax.lines) >= 3
+
+
+@pytest.mark.parametrize("backend", ["pyvista", "trimesh"])
+def test_draw_with_mesh_backends_includes_propulsors(backend):
+    pytest.importorskip(backend)
+    mesh = make_airplane_with_rotors().draw(backend=backend, show=False)
+    y_min, y_max = np.array(mesh.bounds).reshape(-1)[
+        [2, 3] if backend == "pyvista" else [1, 4]
+    ]
+    assert (y_min, y_max) == pytest.approx((-1.9, 1.9))
+
+
+def test_propulsor_mesh_is_closed_and_points_outward():
+    trimesh = pytest.importorskip("trimesh")
+    from aerosandbox.geometry.airplane import _mesh_propulsor
+
+    propulsor = Propulsor(xyz_normal=[1, 2, 3], radius=0.5, length=2)
+    mesh = trimesh.Trimesh(*_mesh_propulsor(propulsor))
+    assert mesh.is_watertight
+    assert mesh.is_winding_consistent
+    assert mesh.volume == pytest.approx(propulsor.volume(), rel=0.01)
+
+
+def test_draw_three_view_on_larger_grid():
+    """
+    `axs` may have more than 2 rows and columns; the others are left empty.
+    """
+    _, axs = plt.subplots(2, 3, subplot_kw=dict(projection="3d"))
+    make_airplane_with_rotors().draw_three_view(axs=axs, show=False)
+    assert len(axs[1, 1].collections) > 0
+    assert len(axs[0, 2].collections) == 0
+
+
+def test_draw_shows_control_surface_deflections():
+    """
+    A flap that is deflected down is drawn below the wing, in all drawing styles.
+    """
+    airplane = make_airplane_with_rotors()
+    airplane.propulsors = []
+    wing = airplane.wings[0]
+    wing.xsecs[0].control_surfaces = [asb.ControlSurface(name="flap", hinge_point=0.7)]
+
+    def get_lowest_points(airplane: Airplane) -> list[float]:
+        return [
+            draw(show=False, set_equal=False, **kwargs).get_zlim()[0]
+            for draw, kwargs in [
+                (airplane.draw, dict(backend="matplotlib")),
+                (airplane.draw, dict(backend="matplotlib", thin_wings=True)),
+                (airplane.draw_wireframe, dict()),
+            ]
+        ]
+
+    assert min(get_lowest_points(airplane)) > -0.065  # Half the airfoil thickness
+
+    deflected_airplane = airplane.with_control_deflections({"flap": 30})
+    assert get_lowest_points(deflected_airplane) == pytest.approx(
+        [-0.3 * np.sind(30)] * 3, abs=0.01
+    )
