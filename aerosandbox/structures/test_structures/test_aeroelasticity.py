@@ -193,6 +193,36 @@ def test_natural_frequencies():
     assert frequencies[:3] == pytest.approx(exact, rel=0.02)
 
 
+@pytest.mark.parametrize("sweep", [0, 40])
+def test_vibration_in_slow_air(sweep):
+    """
+    Air makes the first bending mode of a slender wing slower and damps it, and only the flow normal to the wing counts
+    ("simple sweep theory"). So with the semichord b and the airspeed V, both times cos(sweep), a meter of the wing moves
+    a mass of pi * rho * b^2 with it, and the damping force is pi * rho * V * b times its velocity: half of that in steady
+    flow, since the wing vibrates too fast for the wake to matter (Theodorsen's function is 1/2).
+    """
+    L, EI, m, V = 50.0, 1e6, 2.0, 0.01
+    wing = make_wing(L * np.cosd(sweep), 1, sweep, x_over_c=0.5)
+    get_eigenvalues, _ = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=20),
+        EI=EI,
+        GJ=1e9,  # Hardly twists
+        axis_x_over_c=0.5,
+        mass_per_length=m,
+        mass_x_over_c=0.5,
+        chordwise_resolution=1,
+    )._make_flutter_model()
+    eigenvalues = get_eigenvalues(V)
+    eigenvalue = min(eigenvalues[eigenvalues.imag > 1e-3], key=abs)
+
+    b, V_normal = 0.5 * np.cosd(sweep), V * np.cosd(sweep)
+    mass = m + np.pi * 1.225 * b**2
+    assert eigenvalue.imag == pytest.approx(3.516 * np.sqrt(EI / mass) / L**2, rel=3e-3)
+    damping = np.pi * 1.225 * V_normal * b
+    assert -eigenvalue.real == pytest.approx(damping / (2 * mass), rel=0.02)
+
+
 def test_flutter_of_goland_wing():
     """
     The wing of Goland, "The Flutter of a Uniform Cantilever Wing", Journal of Applied Mechanics 12(4),
