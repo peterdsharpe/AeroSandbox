@@ -8,6 +8,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 });
 
+/* On a phone, a tap on a figure opens it alone, to zoom in */
+document.addEventListener("DOMContentLoaded", () => {
+  if (matchMedia("(pointer: coarse)").matches)
+    for (const image of document.querySelectorAll("main figure img"))
+      if (!image.closest("a")) image.addEventListener("click", () => { location.href = image.src; });
+});
+
 /* Quarto's search finds only the whole query, word for word. This one finds sections with all words, in any order.
    What explains comes first, and the API reference after it, unless the query looks like a name in the code. */
 document.addEventListener("DOMContentLoaded", () => {
