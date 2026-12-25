@@ -208,6 +208,8 @@ YDUPLICATE
 0.0
 SECTION
 2  0  0  0.2  0
+CLAF
+0.95
 CONTROL
 pitch  1.0  0.0  0 1 0  1
 SECTION
@@ -281,6 +283,10 @@ def test_AVL_file_that_is_read_differently(tmp_path):
     assert (aileron.name, aileron.hinge_point) == ("aileron", 0.8)
     assert not aileron.symmetric
     assert (slat.name, slat.hinge_point, slat.trailing_edge) == ("slat", 0.15, False)
+    assert [
+        xsec.analysis_specific_options[asb.AVL]["cl_alpha_factor"]
+        for xsec in (wing.xsecs[0], tail.xsecs[0])
+    ] == [1, 0.95]
     (pitch,) = tail.xsecs[0].control_surfaces  # The whole tail moves
     assert (pitch.hinge_point, pitch.trailing_edge, pitch.symmetric) == (0, True, True)
 
@@ -503,7 +509,9 @@ def test_AVL_round_trip(tmp_path):
     old, new = airplane.fuselages[0], result.fuselages[0]
     assert len(new.xsecs) == len(old.xsecs)
     assert np.isclose(new.volume(), old.volume(), rtol=1e-3)
-    assert np.allclose(new.xsecs[2].xyz_c, old.xsecs[2].xyz_c)
+    for old_xsec, new_xsec in zip(old.xsecs, new.xsecs):  # Also at the flat nose
+        assert np.allclose(new_xsec.xyz_c, old_xsec.xyz_c)
+        assert np.isclose(new_xsec.width, old_xsec.width, atol=1e-6)
 
 
 def test_AVL_export_without_fuselages(tmp_path):
@@ -734,12 +742,15 @@ def test_XFLR5_mass(glider, tmp_path):
     assert np.allclose(mass_props.xyz_cg, [0.1 * centroid[0], 0, 0.03], atol=1e-6)
 
 
-def test_XFLR5_body_of_a_round_tube(tmp_path):
+@pytest.mark.parametrize(
+    "n_points, area, shape", [(91, np.pi, 2), (3, 2, 1)], ids=["round", "diamond"]
+)
+def test_XFLR5_tube(tmp_path, n_points, area, shape):
     """
-    A tube with a radius of 0.1 m and a length of 1 m, in centimeters. XFLR5 spreads the mass of a body over its skin,
-    so its inertia is that of a thin tube: m r^2, and m (r^2 / 2 + L^2 / 12).
+    A tube with a radius of 0.1 m and a length of 1 m, in centimeters. XFLR5 spreads the mass of a body along its top,
+    bottom and sides, so its inertia is that of a thin round tube: m r^2, and m (r^2 / 2 + L^2 / 12).
     """
-    angles = np.linspace(-90, 90, 91)
+    angles = np.linspace(-90, 90, n_points)
     frames = "".join(
         f"<frame><Position>{x}, 0, 0</Position>"
         + "".join(
@@ -757,8 +768,8 @@ def test_XFLR5_body_of_a_round_tube(tmp_path):
     with pytest.warns(UserWarning, match="superellipses"):
         airplane = asb.Airplane.from_XFLR5(path)
     (tube,) = airplane.fuselages
-    assert np.isclose(tube.volume(), np.pi * 0.1**2, rtol=1e-3)
-    assert np.allclose([xsec.shape for xsec in tube.xsecs], 2, atol=0.01)
+    assert np.isclose(tube.volume(), area * 0.1**2, rtol=1e-3)
+    assert np.allclose([xsec.shape for xsec in tube.xsecs], shape, atol=0.01)
 
     mass_props = asb.MassProperties.from_XFLR5(path)
     assert np.allclose(mass_props.xyz_cg, [0.7, 0, 0.05])
