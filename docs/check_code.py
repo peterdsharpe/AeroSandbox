@@ -33,7 +33,9 @@ def read_cells(path):
     if path.suffix == ".qmd":
         cells = [
             (text[: m.start()].count("\n") + 1, m[1], set())
-            for m in re.finditer(r"^```\{python\}\n(.*?)^```", text, re.S | re.M)
+            for m in re.finditer(
+                r"^```\{python\}\n(.*?)^```", text, re.DOTALL | re.MULTILINE
+            )
         ]
     else:
         cells = [
@@ -43,8 +45,11 @@ def read_cells(path):
         ]
     result = []
     for place, code, tags in cells:
-        options = dict(re.findall(r"^#\| *([\w-]+): *(.*)$", code, re.M))
-        hidden = "false" in (options.get("echo"), options.get("include")) or tags & {"remove-input", "remove-cell"}
+        options = dict(re.findall(r"^#\| *([\w-]+): *(.*)$", code, re.MULTILINE))
+        hidden = "false" in (options.get("echo"), options.get("include")) or tags & {
+            "remove-input",
+            "remove-cell",
+        }
         folded = options.get("code-fold") == "true" or "hide-input" in tags
         state = "hidden" if hidden else "folded" if folded else "open"
         result.append((place, code, state, options))
@@ -72,7 +77,10 @@ def check_names(cells):
     """Yield a message for each open cell that needs a name from a cell that is folded or hidden."""
     from_open, from_others = set(), set()
     for place, code, state, _ in cells:
-        code = "\n".join("" if line.lstrip().startswith(("%", "!")) else line for line in code.split("\n"))
+        code = "\n".join(
+            "" if line.lstrip().startswith(("%", "!")) else line
+            for line in code.split("\n")
+        )
         defined, needed = names_in(code)
         if state == "open":
             for name in sorted(needed & from_others - from_open):
@@ -102,12 +110,18 @@ def run(path):
             count += 1
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    exec(compile(code, str(place), "exec"), namespace)
-            except Exception as error:
+                    exec(compile(code, str(place), "exec"), namespace)  # noqa: S102
+            except Exception as error:  # noqa: BLE001 (whatever a reader would run into)
                 if options.get("error") == "true":
                     continue
-                line = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.filename == str(place)]
-                problems.append(f"  {place}, line {line[-1] if line else '?'}: {type(error).__name__}: {str(error)[:300]}")
+                line = [
+                    f.lineno
+                    for f in traceback.extract_tb(error.__traceback__)
+                    if f.filename == str(place)
+                ]
+                problems.append(
+                    f"  {place}, line {line[-1] if line else '?'}: {type(error).__name__}: {str(error)[:300]}"
+                )
             finally:
                 plt.close("all")
     print(f"{count} cells, {len(problems)} problems", *problems, sep="\n")
@@ -115,22 +129,41 @@ def run(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("pages", nargs="*", type=Path)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
-    parser.add_argument("--one", action="store_true", help=argparse.SUPPRESS)  # A page in a process of its own
+    parser.add_argument(
+        "--one", action="store_true", help=argparse.SUPPRESS
+    )  # A page in a process of its own
     options = parser.parse_args()
     if options.one:
         sys.exit(run(options.pages[0]) > 0)
 
-    pages = options.pages or sorted([*DOCS.glob("*/*.qmd"), *DOCS.glob("*.qmd"), *DOCS.parent.glob("tutorial/*.ipynb")])
-    pages = [p for p in pages if any(state != "hidden" for _, _, state, _ in read_cells(p))]
-    environment = {**os.environ, "PYVISTA_OFF_SCREEN": "true", "PLOTLY_RENDERER": "json", "OMP_NUM_THREADS": "1"}
+    pages = options.pages or sorted(
+        [
+            *DOCS.glob("*/*.qmd"),
+            *DOCS.glob("*.qmd"),
+            *DOCS.parent.glob("tutorial/*.ipynb"),
+        ]
+    )
+    pages = [
+        p for p in pages if any(state != "hidden" for _, _, state, _ in read_cells(p))
+    ]
+    environment = {
+        **os.environ,
+        "PYVISTA_OFF_SCREEN": "true",
+        "PLOTLY_RENDERER": "json",
+        "OMP_NUM_THREADS": "1",
+    }
 
     def check(page):
         start = time.time()
         command = [sys.executable, __file__, "--one", page]
-        result = subprocess.run(command, env=environment, capture_output=True, text=True)
+        result = subprocess.run(
+            command, env=environment, capture_output=True, text=True, check=False
+        )
         output = result.stdout.strip() or result.stderr.strip()[-1500:]
         print(f"{page.name} ({time.time() - start:.0f} s): {output}", flush=True)
         return result.returncode == 0

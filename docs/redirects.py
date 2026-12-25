@@ -40,37 +40,55 @@ location.replace(sections[location.hash.slice(1)] || "{home}");
 def main(site):
     pages_with = defaultdict(list)  # id -> pages
     for page in sorted(site.rglob("*.html")):
-        for label in set(re.findall(r'\bid="([\w-]+)"', page.read_text(encoding="utf-8"))):
+        for label in set(
+            re.findall(r'\bid="([\w-]+)"', page.read_text(encoding="utf-8"))
+        ):
             pages_with[label].append(page.relative_to(site).as_posix())
 
     problems = []
-    old_addresses = json.loads(Path(__file__).with_name("old_addresses.json").read_text(encoding="utf-8"))
+    old_addresses = json.loads(
+        Path(__file__).with_name("old_addresses.json").read_text(encoding="utf-8")
+    )
     for old_page, old in old_addresses.items():
         addresses = {}
         for label in old["sections"]:
             address = old.get("moved", {}).get(label)
             if address:
                 page, _, anchor = address.partition("#")
-                found = page in pages_with[anchor] if anchor else (site / page).is_file()
+                found = (
+                    page in pages_with[anchor] if anchor else (site / page).is_file()
+                )
                 if not found:
                     problems.append(f"{old_page}#{label}: {address} does not exist")
             elif len(pages_with[label]) == 1:
                 address = f"{pages_with[label][0]}#{label}"
             else:
-                problems.append(f"{old_page}#{label} is on {len(pages_with[label])} pages: {pages_with[label]}")
+                problems.append(
+                    f"{old_page}#{label} is on {len(pages_with[label])} pages: {pages_with[label]}"
+                )
                 continue
             addresses[label] = address
         if addresses:
-            home = next(iter(addresses.values())).partition("#")[0]  # The page with the first section
+            home = next(iter(addresses.values())).partition("#")[
+                0
+            ]  # The page with the first section
             links = "\n".join(
                 f'<li><a href="{address}">{html.escape(old["sections"][label])}</a></li>'
                 for label, address in addresses.items()
             )
-            text = PAGE.format(title=html.escape(old["title"]), home=home, addresses=json.dumps(addresses), links=links)
+            text = PAGE.format(
+                title=html.escape(old["title"]),
+                home=home,
+                addresses=json.dumps(addresses),
+                links=links,
+            )
             (site / old_page).write_text(text, encoding="utf-8")
 
     if problems:
-        sys.exit("Sections of the old documentation without a new home:\n" + "\n".join(problems))
+        sys.exit(
+            "Sections of the old documentation without a new home:\n"
+            + "\n".join(problems)
+        )
     print(f"{len(old_addresses)} old addresses lead to the new pages")
 
 
