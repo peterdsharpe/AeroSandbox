@@ -238,7 +238,7 @@ It uses formulas for how the lift spreads over a wing. This is why it is fast, a
 - **Give a wing a few sections** if it has twist, taper, or flaps on a part of its span. Within a section, the distribution of the lift is not computed.
 - **Choose the twist of a wing with another method,** such as [a lifting line or a vortex lattice](vortex-lattice-and-lifting-lines.qmd). In `AeroBuildup`, twist changes the friction drag, but never the induced drag.
 - **Draw wings through the fuselage**, to the middle of the airplane. With a gap, the static margin can be wrong by 10% of the chord or more.
-- **Don't trim a swept flying wing with it.** The pitching moment of flaps and elevons on swept wings is inaccurate. Use `asb.VortexLatticeMethod` with `include_profile_drag=True`.
+- **Trim a swept flying wing with two methods.** The pitching moment of flaps and elevons on swept wings is inaccurate here, most of all if they are close to the root. A vortex lattice is better at that, but it leaves out the friction that matters on small wings. [Center of gravity of a flying wing](../examples/flying-wing.qmd) compares the methods.
 - **Draw a C-wing or a box wing as several wings.** If one `Wing` folds back over itself, its lift comes out 20 to 35% too high.
 - **Yaw stability** comes out too low for airplanes with a fuselage ([by how much](stability-derivatives.qmd)).
 - **Left out:** propellers and jets, the effect of the ground, and interference drag, which arises in the corners between parts.

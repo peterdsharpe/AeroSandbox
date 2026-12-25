@@ -157,7 +157,39 @@ def write_tutorials():
     (PAGES / "index.qmd").write_text(gallery)
 
 
-def write_llms_txt():
+def read_page(folder, name):
+    """Return the header of a page and its text. The number in front of some file names is not part of the address."""
+    file = next(f for f in folder.iterdir() if re.sub(r"^\d+-", "", f.name) == name)
+    text = file.read_text()
+    if name.endswith(".ipynb"):
+        text = nbformat.reads(text, 4).cells[0].source + "\n"
+    _, header, text = text.split("---\n", 2)
+    return yaml.safe_load(header), text
+
+
+def write_overview(section, lead):
+    """Write the overview of a section: a card for each page. On top is its first figure, or `card` from its header."""
+    folder = DOCS / section["dir"]
+    header = {"title": section["title"], "description": re.sub(r"\[(.*?)\]\(.*?\)", r"\1", lead)}
+    text = f"---\n{yaml.safe_dump(header, allow_unicode=True)}page-layout: full\ntoc: false\n---\n\n{lead}\n"
+    for group in section["sidebar_groups"]:
+        cards = ""
+        for name in group["contents"]:
+            page, (header, body) = Path(name).stem, read_page(folder, name)
+            figure = re.search(r"^#\| label: (fig-\S+)", body, re.MULTILINE)
+            top = header.get("card") or f"{figure[1]}-output-1.png"
+            if top.endswith(".png"):
+                top = f'<img src="{page}_files/figure-html/{top}" alt="" loading="lazy">'
+            else:
+                top = f"<code>{escape(top)}</code>"
+            cards += f'<a href="{page}.html">{top}<b>{escape(header["title"])}</b></a>\n'
+        if group["section"] != section["title"]:
+            text += f"\n## {group['section']}\n"
+        text += f'\n```{{=html}}\n<div class="cards">\n{cards}</div>\n```\n'
+    (folder / "index.qmd").write_text(text)
+
+
+def write_llms_txt(sections):
     """Write docs/llms.txt, an index of all pages for AI agents. (That of Great Docs lists only the API reference.)"""
     text = f"""# AeroSandbox
 
@@ -166,18 +198,13 @@ def write_llms_txt():
 
 Before you write code with it, read [its skill for AI agents](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/SKILL.md): one page on which tool fits which task, what each one leaves out, and where to find eleven tested scripts. All public classes and functions are in the [API reference]({SITE}reference/index.md). In Python, `help()` prints the same text.
 """
-    for section in yaml.safe_load((DOCS / "great-docs.yml").read_text())["sections"]:
-        # The numbers in front of some names are not part of the address
-        pages = {re.sub(r"^\d+-", "", p.name): p for p in sorted((DOCS / section["dir"]).iterdir())}
-        tutorials = [name for name in pages if name.endswith(".ipynb")]
+    for section in sections:
+        folder = DOCS / section["dir"]
+        tutorials = [re.sub(r"^\d+-", "", f.name) for f in sorted(folder.glob("*.ipynb"))]
         for group in section.get("sidebar_groups", [{"section": section["title"], "contents": tutorials}]):
-            title = ": ".join(dict.fromkeys([section["title"], group["section"]]))
-            text += f"\n## {title}\n\n"
+            text += f"\n## {': '.join(dict.fromkeys([section['title'], group['section']]))}\n\n"
             for name in group["contents"]:
-                page = pages[name].read_text()
-                if name in tutorials:
-                    page = nbformat.reads(page, 4).cells[0].source
-                header = yaml.safe_load(page.split("---\n")[1].removesuffix("---"))
+                header, _ = read_page(folder, name)
                 address = f"{SITE}{section['dir']}/{Path(name).stem}.md"
                 text += f"- [{header['title']}]({address}): {header['description']}\n"
     (DOCS / "llms.txt").write_text(text)
@@ -187,7 +214,11 @@ if __name__ == "__main__":
     set_up_environment()
     forget_results_of_other_versions()
     write_tutorials()
-    write_llms_txt()
+    sections = yaml.safe_load((DOCS / "great-docs.yml").read_text())["sections"]
+    for section in sections:
+        if "overview" in section:
+            write_overview(section, section["overview"])
+    write_llms_txt(sections)
     great_docs = Path(sys.executable).with_name("great-docs")
     command = [great_docs, "build", *sys.argv[1:]]
     # For the API reference: else Great Docs mixes the code of this repository with that of the installed package

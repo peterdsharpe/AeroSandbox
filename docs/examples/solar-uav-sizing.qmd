@@ -302,7 +302,7 @@ rows = [
     ("Total mass [kg]", f"{sol(total_mass):.0f}", "375"),
     ("Wing area [m²]", f"{sol(wing_area):.1f}", "67.9"),
     ("Aspect ratio", f"{sol(aspect_ratio):.1f}", "23.4"),
-    ("Wing loading [Pa]", f"{sol(total_mass * g / wing_area):.1f}", "54.2"),
+    ("Wing loading [N/m²]", f"{sol(total_mass * g / wing_area):.1f}", "54.2"),
     ("Airspeed [m/s]", f"{sol(airspeed):.1f}", "30.4"),
     ("Altitude [km]", f"{sol(altitude) / 1e3:.1f}", "18.7 to 19.7"),
     ("Lift coefficient", f"{sol(CL):.2f}", "1.11"),
@@ -318,7 +318,7 @@ for row in rows:
 
 : The solution, and the conceptual design of Dawn from [Peter Sharpe's PhD thesis](https://github.com/peterdsharpe/AeroSandbox/blob/main/tutorial/sharpe-pds-phd-AeroAstro-2024-thesis.pdf). {#tbl-solar-dawn}
 
-Wing loading, lift-to-drag ratio, and speed are within about 15% of Dawn's, because they follow from the same physics. Our lift coefficient is higher, since nothing here asks for a margin to stall in gusts. Dawn is larger because it must do more:
+Wing loading (weight per wing area), lift-to-drag ratio, and speed are within about 15% of Dawn's, because they follow from the same physics. Our lift coefficient is higher, since nothing here asks for a margin to stall in gusts. Dawn is larger because it must do more:
 
 - It must still fly on August 31, with `{python} f"{24 - power_solar.length_day(35, 243) / u.hour:.1f}"` hours of night instead of `{python} f"{night:.1f}"`.
 - Its payload uses 500 W by day.

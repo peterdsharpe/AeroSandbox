@@ -104,7 +104,7 @@ Besides `variable()`, `parameter()`, `subject_to()`, `minimize()`, `maximize()`,
 
 | Name | What it does | Page |
 |:---|:---|:---|
-| `Mission` | Flies climb, cruise, descent, and loiter segments: fuel or battery energy, time, range, and the payload-range diagram. | [Range and fuel](../examples/range-and-fuel.qmd), [A long-range airliner](../examples/transport-aircraft-design.qmd#sec-transport-mission) |
+| `Mission` | Flies climb, cruise, descent, and loiter segments: fuel or battery energy, time, range, and the payload-range diagram. | [Range with fuel or a battery](../examples/range-and-fuel.qmd), [A long-range airliner](../examples/transport-aircraft-design.qmd#sec-transport-mission) |
 | `Trim` | Finds the angle of attack, control deflections, and thrust of steady flight. | [Trim and dynamic modes](trim-and-dynamic-modes.qmd) |
 | `get_modes` | The natural modes of an airplane: phugoid, short period, roll, Dutch roll, spiral. | [Trim and dynamic modes](trim-and-dynamic-modes.qmd) |
 | `get_linearized_dynamics` | The system matrices behind these modes, for control design. | [Trim and dynamic modes](trim-and-dynamic-modes.qmd) |
@@ -136,7 +136,7 @@ All `Dynamics` classes share `add_force()`, `constrain_derivatives()` (for optim
 | `geometry` | `Airplane`, `Wing`, `Fuselage`, `Airfoil`, 3D drawings, export to CAD, and readers for AVL and XFLR5 files. | [Airplane geometry](airplane-geometry.qmd), [Export and import](export-and-import.qmd) |
 | `aerodynamics` | `AeroBuildup`, `VortexLatticeMethod`, lifting lines, and interfaces to XFoil, AVL, and MSES. | [Which method?](../accuracy/which-aerodynamic-method.qmd) |
 | `atmosphere` | The International Standard Atmosphere (exact, and as a smooth fit), other fluids, and gas dynamics. | [Atmosphere and flight conditions](atmosphere-and-flight-conditions.qmd) |
-| `performance` | `OperatingPoint` (a flight condition) and `Mission` (a flight in segments). | [Atmosphere and flight conditions](atmosphere-and-flight-conditions.qmd), [Range and fuel](../examples/range-and-fuel.qmd) |
+| `performance` | `OperatingPoint` (a flight condition) and `Mission` (a flight in segments). | [Atmosphere and flight conditions](atmosphere-and-flight-conditions.qmd), [Range with fuel or a battery](../examples/range-and-fuel.qmd) |
 | `dynamics` | Point masses and rigid bodies for simulation and trajectory optimization, trim, and natural modes. | [Dynamics classes](dynamics-classes.qmd), [Trim and dynamic modes](trim-and-dynamic-modes.qmd) |
 | `structures` | Beams, cross-sections of spars and wings, laminates, buckling, and flexible wings. | [Wing spar](wing-spar.qmd), [Buckling](buckling.qmd), [Laminates and load factors](laminates-and-load-factors.qmd) |
 | `weights` | `MassProperties`, and the mass properties of simple shapes. | [Weights and mass properties](weights-and-mass-properties.qmd) |

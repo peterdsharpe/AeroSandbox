@@ -36,7 +36,19 @@ html, body { --gd-active-link: var(--accent) !important; }
 
 #quarto-sidebar a.active { color: var(--accent) !important; }
 
-h1, h2, h3 { font-weight: 650 !important; }
+h1, h2, h3 {
+  font-weight: 650 !important;
+  text-wrap: balance;
+}
+
+/* A link to a section: its heading lands below the bar at the top, which is higher on phones */
+html {
+  scroll-padding-top: 90px;
+
+  @media (max-width: 991px) { scroll-padding-top: 170px; }
+}
+
+section:target::before { display: none !important; }
 
 .navbar-title { border: 0 !important; }
 
@@ -66,8 +78,24 @@ div.sourceCode pre code { font-size: 0.96em !important; }
 
 details pre code { white-space: pre-wrap !important; }
 
+/* Outputs: no empty line at the end. `#| classes: wrap` is for printed sentences. */
+.cell-output pre { margin-bottom: 0 !important; }
+
+.wrap .cell-output pre code { white-space: pre-wrap !important; }
+
+.cut { mask-image: linear-gradient(to left, transparent, black 2.5rem); }  /* See scripts.html */
+
+/* Scripts of the examples: the inputs at their top show, and the rest scrolls */
+.script pre {
+  max-height: 34rem;
+  overflow-y: auto !important;
+}
+
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
 body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
+
+/* `#| classes: keep-colors` is for color maps: bright stays bright */
+body.quarto-dark main .cell.keep-colors img { filter: none; }
 
 main :is(img, video) {
   max-width: 100%;
@@ -101,6 +129,14 @@ main :is(img, video) {
     background: white;
 
     &.photo { object-fit: cover; }
+  }
+
+  a > code {  // Instead of a picture
+    display: grid;
+    aspect-ratio: 3 / 2;
+    place-content: center;
+    background: var(--gd-code-bg, #f2f5f5);
+    font-size: 0.95rem;
   }
 
   b, span, small { margin: 0.8rem 1rem 0; }

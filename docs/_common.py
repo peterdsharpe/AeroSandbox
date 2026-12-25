@@ -132,7 +132,8 @@ EXAMPLES = Path(aerosandbox.__file__).parent / ".agents/skills/aerosandbox/examp
 
 def show_script(script):
     """Print one of the example scripts as Markdown, for a cell with `output: asis`."""
-    print(f'```{{.python filename="{script}"}}\n{(EXAMPLES / script).read_text().rstrip()}\n```')
+    code = (EXAMPLES / script).read_text().rstrip()
+    print(f'::: {{.script}}\n\n```{{.python filename="{script}"}}\n{code}\n```\n\n:::')
 
 
 def run_example(script, **inputs):
@@ -199,14 +200,15 @@ def draw_half_airplane(ax, airplane):
     ax.set_ylabel("Distance from the\ncenterline [m]")
 
 
-def mark_point(ax, x, text, color, side):
+def mark_point(ax, x, text, color, side, offset=(10, 14)):
     """Mark a position along the centerline, with its label to the left or the right."""
     ax.plot(x, 0, "o", color=color, markersize=9, clip_on=False, zorder=5)
     ax.annotate(
         text,
         xy=(x, 0),
-        xytext=(-10 if side == "left" else 10, 14),
+        xytext=(-offset[0] if side == "left" else offset[0], offset[1]),
         textcoords="offset points",
+        arrowprops=dict(arrowstyle="-", color=color) if offset[1] > 30 else None,
         ha="right" if side == "left" else "left",
         color=color,
         fontweight="bold",

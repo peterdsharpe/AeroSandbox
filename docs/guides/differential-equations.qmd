@@ -68,7 +68,11 @@ Air sticks to a wall, and its speed grows from zero at the wall to the speed of 
 The unknown is a function $F$ of the scaled distance from the wall $\eta$. Its derivative $U$ is the speed, as a fraction of the outer speed. The next derivative $S$ is the shear, which is proportional to the friction:
 
 $$
-F' = U, \qquad U' = S, \qquad S' = -\frac{1+a}{2} F S - a \left(1 - U^2\right)
+\begin{aligned}
+F' &= U \\
+U' &= S \\
+S' &= -\frac{1+a}{2} F S - a \left(1 - U^2\right)
+\end{aligned}
 $$
 
 Two conditions hold at the wall, $F(0) = 0$ and $U(0) = 0$. The third one holds far away: $U = 1$, here at $\eta = 10$. A method that steps forward from the wall must guess $S(0)$, and correct the guess until $U$ arrives at 1. If the flow accelerates, a small error in the guess grows quickly on the way. As constraints, all three conditions are alike:

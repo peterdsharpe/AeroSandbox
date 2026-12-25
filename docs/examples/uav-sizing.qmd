@@ -75,7 +75,7 @@ print(printed)
 
 **The loop is a constraint.** The total mass is one of the unknowns. Several parts of the airplane depend on it: the spar carries the weight, and the motor and the battery supply the power that the weight takes. One line then says that the total equals the sum of the parts, and the solver makes this true together with everything else. There is nothing to iterate by hand.
 
-**The wing is a trade.** A long, narrow wing has little induced drag. But its spar is heavy, and at a low Reynolds number (speed times chord, divided by the viscosity of air) its airfoil has more drag. The script gets the drag of the airfoil at the actual Reynolds number from NeuralFoil, a fast neural-network model of airfoils that comes with AeroSandbox, and the mass of the spar from the bending moment.
+**The wing is a trade.** A long, narrow wing has little induced drag. But its spar is heavy, and at a low Reynolds number (speed times chord, divided by the kinematic viscosity of the air) its airfoil has more drag. The script gets the drag of the airfoil at the actual Reynolds number from NeuralFoil, a fast neural-network model of airfoils that comes with AeroSandbox, and the mass of the spar from the bending moment.
 
 **Two limits shape the result.** The airplane must stall below `{python} f"{ex.stall_speed_limit:.0f}"` m/s, so that you can launch it by hand or with a bungee, and cruise at least `{python} f"{100 * (ex.cruise_to_stall_speed - 1):.0f}"`% faster than it stalls. With these inputs, the lightest airplane sits exactly at both limits. If you want a different airplane, change these two first.
 

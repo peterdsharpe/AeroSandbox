@@ -342,6 +342,6 @@ To get the thrust, multiply the power by the efficiency of the propeller, and di
 ## Related pages
 
 - [Choose a motor, propeller, and battery](../examples/motor-propeller-battery.qmd): a complete script for a small airplane.
-- [Range and fuel](../examples/range-and-fuel.qmd): how far a piston airplane flies at each altitude.
+- [Range with fuel or a battery](../examples/range-and-fuel.qmd): how far a piston airplane flies at each altitude.
 - [Long-range airliner](../examples/transport-aircraft-design.qmd): the turbofan model over a whole mission.
 - [Atmosphere and flight conditions](atmosphere-and-flight-conditions.qmd): the `Atmosphere` and `OperatingPoint` that these functions take.

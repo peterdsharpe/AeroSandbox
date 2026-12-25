@@ -28,8 +28,7 @@ The example is a two-seat training airplane with a high wing, similar to a Cessn
 "XSec" is short for cross-section. If you know the program [AVL](https://web.mit.edu/drela/Public/web/avl/), you know this structure already.
 
 - **Axes:** *x* points aft, *y* to the right wing tip, and *z* up. These are called geometry axes. The origin is where you want it. Here, it is the leading edge of the wing at the root.
-- **Lengths** are in meters. If your data are in feet, multiply: `33.3 * u.foot`, after `import aerosandbox.tools.units as u`.
-- **Angles** of the shape, of attack, and of sideslip are in degrees. Radians are used for rotation rates (`p`, `q`, `r`), for the states of the [dynamics classes](dynamics-classes.qmd), and for functions that rotate coordinates, such as `Airfoil.rotate()`.
+- **Units:** lengths are in meters. If your data are in feet, multiply: `33.3 * u.foot`, after `import aerosandbox.tools.units as u`. The angles of the shape are in degrees. [Units, axes, and names](../get-started/02-units-and-axes.qmd) has the rules for everything else.
 
 ## Airfoils {#sec-geometry-airfoils}
 
@@ -133,7 +132,7 @@ y = np.array([xsec.xyz_le[1] for xsec in wing.xsecs])
 leading_edge = np.array([xsec.xyz_le[0] for xsec in wing.xsecs])
 chord = np.array([xsec.chord for xsec in wing.xsecs])
 
-fig, ax = plt.subplots(figsize=(8, 3))
+fig, ax = plt.subplots(figsize=(8, 3.4))
 for side in [-1, 1]:
     ax.fill_between(side * y, leading_edge, leading_edge + chord, color="0.9")
     ax.plot(side * y, leading_edge + 0.25 * chord, "--", color="0.5", linewidth=1.2)
@@ -146,7 +145,7 @@ for side in [-1, 1]:
 ax.plot(0, wing.aerodynamic_center()[0], "o", color="C3")
 ax.text(0, 0.78, "aerodynamic center", color="C3", weight="bold", ha="center")
 ax.text(-1.06, 1.45, "flap", color="white", weight="bold", ha="center", va="center")
-ax.text(-3.6, 1.32, "aileron", color="white", weight="bold", ha="center", va="center")
+ax.text(-3.6, 1.66, "aileron", color="C2", weight="bold", ha="center", va="center")
 ax.text(3.6, 0.28, "quarter-chord line", color="0.4", ha="center")
 ax.invert_yaxis()
 ax.set_aspect("equal")
@@ -310,7 +309,7 @@ Always look at the airplane before you analyze it. A picture shows most mistakes
 airplane.draw_three_view();
 ```
 
-`airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first. For line drawings, use `airplane.draw_three_view(style="wireframe")`.
+`airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first, or save it: `airplane.draw_three_view(show=False)`, and then `plt.savefig("three_view.png")`. For line drawings, use `airplane.draw_three_view(style="wireframe")`.
 
 Drawings show the deflections of flaps, ailerons, and other surfaces at the trailing edge. To check signs and sizes, draw `airplane.with_control_deflections({"Flap": 30, "Aileron": 15})`. Slats and other leading-edge devices are drawn without their deflection.
 

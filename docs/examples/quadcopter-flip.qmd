@@ -142,6 +142,6 @@ After a full flip, the simulated quadcopter ends within a centimeter of its targ
 
 ## Related pages
 
-- [Optimal control](optimal-control.qmd): the method, step by step, on a simpler problem.
-- [Dynamics classes](dynamics-classes.qmd): all classes with their states, axes, and units.
+- [Optimal control](../guides/optimal-control.qmd): the method, step by step, on a simpler problem.
+- [Dynamics classes](../guides/dynamics-classes.qmd): all classes with their states, axes, and units.
 - [Engine-out glide](engine-out-glide.qmd): an airplane, with a model of its aerodynamics.

@@ -75,7 +75,7 @@ The file is text (JSON). You can read it, share it, and compare two versions of 
 - **Files from other people are safe:** `asb.load()` never runs code from a file. The exception is `asb.load(..., allow_pickle=True)`, which files from AeroSandbox 4.2 and earlier need. It can run any code that somebody put into the file, so use it only for files that you trust.
 - **After an optimization**, save the solution: `sol(airplane).save("glider.asb")`. An airplane that still contains optimization variables can't be saved.
 
-## CAD: STEP files {#sec-external-export}
+## CAD: STEP files for SolidWorks, Fusion, or FreeCAD {#sec-external-export}
 
 STEP is the format that nearly every CAD program reads:
 

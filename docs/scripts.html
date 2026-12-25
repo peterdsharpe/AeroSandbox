@@ -1,4 +1,13 @@
 <script>
+/* Code, outputs, and formulas that go on beyond the right edge fade out there (`.cut` in style.scss) */
+document.addEventListener("DOMContentLoaded", () => {
+  for (const box of document.querySelectorAll("main pre, main .katex-display, main .math.display")) {
+    const mark = () => box.classList.toggle("cut", box.scrollWidth - box.scrollLeft - box.clientWidth > 3);
+    box.addEventListener("scroll", mark, { passive: true });
+    new ResizeObserver(mark).observe(box);
+  }
+});
+
 /* Quarto's search finds only the whole query, word for word. This one finds sections with all words, in any order.
    What explains comes first, and the API reference after it, unless the query looks like a name in the code. */
 document.addEventListener("DOMContentLoaded", () => {

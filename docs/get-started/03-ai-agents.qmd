@@ -1,5 +1,5 @@
 ---
-title: With an AI agent
+title: Use AeroSandbox with an AI agent
 description: "Give your AI coding agent the AeroSandbox skill: when and how to use the library, with eleven tested scripts for aircraft design, and this site as Markdown."
 ---
 

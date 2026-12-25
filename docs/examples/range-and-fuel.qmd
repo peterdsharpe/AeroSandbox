@@ -1,5 +1,5 @@
 ---
-title: "Range and fuel"
+title: "Range with fuel or a battery"
 description: "Compute the range of an airplane in Python with AeroSandbox: fuel or battery energy for a trip with climb, cruise, descent, and reserve, and the best speed and altitude. A complete, tested script, checked with the Breguet equation."
 execute:
   warning: false
@@ -44,7 +44,7 @@ With a given amount of fuel, how far you get depends above all on how fast you f
 ```{python}
 #| echo: false
 #| label: fig-example-range-and-fuel
-#| fig-cap: "The range of a Cessna 172S on full tanks, with climb, descent and a reserve. The dots mark the longest range at each altitude, and the lines end near full power."
+#| fig-cap: "The range of a Cessna 172S on full tanks, with climb, descent, and a reserve. The dots mark the longest range at each altitude, and the lines end near full power. The axis starts at 800 km."
 fig, ax = plt.subplots(figsize=(8, 4.6))
 styles = {ex.altitudes[0]: _common.SERIES[0], ex.altitudes[-1]: _common.SERIES[3]}
 for altitude in ex.altitudes:
@@ -58,7 +58,7 @@ for altitude in ex.altitudes:
 for f, color, offset, ha in [(low, _common.SERIES[0], (-8, 14), "right"), (high, _common.SERIES[3], (8, 12), "left")]:
     ax.annotate(f"{f['hours']:.1f} hours", (true_speed(f), f["distance"] / 1e3), offset,
                 textcoords="offset points", ha=ha, color=color, fontweight="bold")
-ax.set_ylim(0, 1.12 * high["distance"] / 1e3)
+ax.set_ylim(800, 1.08 * high["distance"] / 1e3)
 ax.set_xlim(right=ax.get_xlim()[1] + 3)
 ax.set_xlabel("True airspeed in cruise [m/s]")
 ax.set_ylabel("Range [km]")
@@ -103,7 +103,7 @@ print(printed)
    print(drag(top_speed, mass_takeoff_max * g) / thrust_available(top_speed))
    ```
 
-3. **Switch to a battery** with `electric = True`. The battery adds to the empty mass, so take the engine out of `mass_empty`, and add the motor. With the other inputs of this Cessna, the script then stops, because the battery cannot even supply the reserve. With `reserve_time = 0`, `{python} f"{ex.battery_mass:.0f}"` kg of battery give `{python} f"{battery.best['distance'] / 1e3:.0f}"` km. The reserve alone would need `{python} f"{battery_reserve:.0f}"` kWh, and the battery gives `{python} f"{battery.energy / 3.6e6:.0f}"` kWh. The reason: in the longest flight above, a kilogram of gasoline gives the propeller about `{python} f"{fuel_advantage:.0f}"` times as much energy as a kilogram of battery.
+3. **Switch to a battery** with `electric = True`. The battery adds to the empty mass, so take the engine out of `mass_empty`, and add the motor. With the other inputs of this Cessna, the script then stops, because the battery cannot even supply the reserve. With `reserve_time = 0`, `{python} f"{ex.battery_mass:.0f}"` kg of battery give `{python} f"{battery.best['distance'] / 1e3:.0f}"` km. The reserve alone would need `{python} f"{battery_reserve:.0f}"` kWh, and the battery gives `{python} f"{battery.energy / 3.6e6:.0f}"` kWh. The reason: in the longest flight above, a kilogram of gasoline gives the propeller about `{python} f"{fuel_advantage:.0f}"` times as much energy as a kilogram of battery. For a model airplane, also change `altitudes`, `reserve_time`, `fastest_cruise`, and `trip_distance`, which are those of the Cessna.
 4. **If the longest range is at the slowest speed of the scan,** the airplane would go farther still at a lower speed, but too close to the stall. A higher `CL_max` lowers this limit.
 5. **For a jet, replace the functions for the drag and the engine,** as below. Also raise `fastest_cruise` (to about 175 m/s for an airliner), `altitudes` and `trip_distance`, and set `descent_rate` to about 10 m/s. A jet gains much range with altitude, unlike an airplane with a piston engine or a battery. The script does not know the extra drag near the speed of sound, so the last function refuses to go beyond the highest Mach number of the airplane, and the script skips these speeds.
 

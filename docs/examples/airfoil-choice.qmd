@@ -87,7 +87,7 @@ print(printed)
 
 ## How it works
 
-**Your airplane sets the task.** At each speed, the wing needs a certain lift coefficient (CL): the weight, divided by the wing area and by the dynamic pressure of the air. The Reynolds number (speed times chord, divided by the viscosity of the air) says how much friction matters. It is low for small, slow wings, and an airfoil that is good on a large airplane can be poor there. The script computes both numbers for cruise, climb, and the stall. For the stall, it asks for an airfoil with `{python} f"{1 / ex.wing_to_airfoil_CL_max - 1:.0%}"` more lift than that, because a wing stalls before its airfoil does.
+**Your airplane sets the task.** At each speed, the wing needs a certain lift coefficient (CL): the weight, divided by the wing area and by the dynamic pressure of the air. The Reynolds number (speed times chord, divided by the kinematic viscosity of the air) says how much friction matters. It is low for small, slow wings, and an airfoil that is good on a large airplane can be poor there. The script computes both numbers for cruise, climb, and the stall. For the stall, it asks for an airfoil with `{python} f"{1 / ex.wing_to_airfoil_CL_max - 1:.0%}"` more lift than that, because a wing stalls before its airfoil does.
 
 **The search removes what cannot work.** `asb.find_airfoils` leaves out the airfoils that do not reach the lift for your stall speed, are too thin or too thick, or have too strong a nose-down moment (CM), which the tail has to balance. The polars come from NeuralFoil, a neural network. Airfoils for which it is not confident are left out, too. Then the script removes those that are too thin near the trailing edge to build.
 

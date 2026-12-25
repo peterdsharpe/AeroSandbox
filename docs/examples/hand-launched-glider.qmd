@@ -95,5 +95,6 @@ print(printed)
 2. **Set the mass of your equipment** and the numbers for your way of building. They matter: heavier skins or a heavier core favor a smaller wing.
 3. **Try your own airfoil.** Any name from the UIUC airfoil database works, or a `.dat` file: `asb.Airfoil(name="My airfoil", coordinates="my_airfoil.dat")`.
 4. **Remember the throw.** The script looks only at the glide in still air. A smaller, lighter wing may go higher in the launch, and a glider that circles in rising air needs a margin before the stall.
+5. **Before you throw it, place the center of gravity.** The script says nothing about it. [Stability derivatives and static margin](../guides/stability-derivatives.qmd) shows how to compute it for such a glider with its tail.
 
 For more on NeuralFoil and low Reynolds numbers, see [Airfoil lift, drag, and moment with NeuralFoil](../guides/airfoil-polars.qmd) and [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd).

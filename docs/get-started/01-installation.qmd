@@ -24,7 +24,7 @@ print(asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=5, Re=1e6)["CL"])
 
 The code on this site ran with version `{python} asb.__version__`. To get the newest one, type `pip install --upgrade aerosandbox`.
 
-**Next:** [Your first optimization](../tutorials/first-optimization.html), in 7 minutes, or [Draw your first airplane](../tutorials/first-airplane.html), if you would rather start with an airplane.
+**Next:** [Your first optimization](../tutorials/first-optimization.html), in 7 minutes, or [Draw your first airplane](../tutorials/first-airplane.html), if you would rather start with an airplane. The rules for units and axes fit on [one page](02-units-and-axes.qmd).
 
 ## You don't have Python yet
 

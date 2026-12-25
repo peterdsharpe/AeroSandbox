@@ -30,7 +30,7 @@ weight = opti.parameter(8000, name="Weight [N]")
 wing_area = opti.parameter(10, name="Wing area [m²]")
 air_density = opti.parameter(1.225, name="Air density [kg/m³]")
 CD0 = opti.parameter(0.030, name="Drag coefficient without lift")
-CL_max = opti.parameter(1.6, name="Highest lift coefficient")
+CL_max = opti.parameter(1.6, name="Maximum lift coefficient")
 
 airspeed = opti.variable(init_guess=30)  # m/s
 CL = opti.variable(init_guess=1)
@@ -88,7 +88,7 @@ Now the airplane flies at its limit, and the limit has a price. Flaps that raise
 
 ```{python}
 #| label: fig-price
-#| fig-cap: "The least power for each highest lift coefficient. The price at 1.3 is the slope of the curve there."
+#| fig-cap: "The least power for each maximum lift coefficient. The price at 1.3 is the slope of the curve there."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 import matplotlib.pyplot as plt
@@ -116,7 +116,7 @@ for text, x, y, offset, style in [
     ax.annotate(text, (x, y), offset, textcoords="offset points", **style)
 drop = np.ptp(least_power)
 ax.set_ylim(least_power.min() - 0.2 * drop, least_power.max() + 0.05 * drop)
-ax.set_xlabel("Highest lift coefficient [-]")
+ax.set_xlabel("Maximum lift coefficient [-]")
 ax.set_ylabel("Least power [kW]")
 ax.set_title("A price holds only nearby")
 plt.show()

@@ -1,5 +1,5 @@
 ---
-title: "Kinks: max, abs, and if for an optimizer"
+title: "max(), abs(), and if in an optimization"
 description: "Gradient-based optimizers get stuck at kinks. How to rewrite max(), abs(), and if exactly, or smooth them with softmax and blend, in Python with AeroSandbox."
 execute:
   warning: false

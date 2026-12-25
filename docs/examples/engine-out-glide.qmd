@@ -82,7 +82,7 @@ A model of a clean shape gives the drag of a clean shape. Before you trust a ran
 
 ## The longest glide
 
-A glide takes minutes, and an airplane settles at a new angle of attack within seconds. So a point mass is enough: [`asb.DynamicsPointMass2DSpeedGamma`](dynamics-classes.qmd), with the states position, altitude, speed, and flight path angle. The control is the angle of attack. (`log_transform=True` keeps the final time above zero.)
+A glide takes minutes, and an airplane settles at a new angle of attack within seconds. So a point mass is enough: [`asb.DynamicsPointMass2DSpeedGamma`](../guides/dynamics-classes.qmd), with the states position, altitude, speed, and flight path angle. The control is the angle of attack. (`log_transform=True` keeps the final time above zero.)
 
 ```{python}
 opti = asb.Opti()
@@ -180,14 +180,14 @@ A check by hand: speed and height together are worth a height of $h + V^2/2g$ = 
 
 ## Good to know
 
-- **The small waves after the pull-up are not physics.** There, the points are several seconds apart. More points remove the waves, lower the peak by a few meters, and hardly change the range. Keep the default method, since `"hermite_simpson"` does not work with `np.cosspace()`. See [Did you use enough points?](optimal-control.qmd#sec-optimal-control-convergence)
+- **The small waves after the pull-up are not physics.** There, the points are several seconds apart. More points remove the waves, lower the peak by a few meters, and hardly change the range. Keep the default method, since `"hermite_simpson"` does not work with `np.cosspace()`. See [Did you use enough points?](../guides/optimal-control.qmd#sec-optimal-control-convergence)
 - **Do not fly by this speed.** The published best glide speed of a Cessna 152 is 60 knots, and the model glides best at a lower one. Our airplane is lighter than its maximum of 757 kg, which explains a part of this. The rest shows that one number is only a rough model of the missing drag.
-- **The model does not check whether the tail can hold this angle of attack.** A point mass has no pitching moment. `asb.Trim` finds the elevator deflection, and the [best glide of the trimmed airplane](trim-and-dynamic-modes.qmd).
+- **The model does not check whether the tail can hold this angle of attack.** A point mass has no pitching moment. `asb.Trim` finds the elevator deflection, and the [best glide of the trimmed airplane](../guides/trim-and-dynamic-modes.qmd).
 - **Turns:** `asb.DynamicsPointMass3DSpeedGammaTrack` adds a direction and a bank angle, for example to turn back to the runway after an engine failure at takeoff.
 
 ## Related pages
 
 - [The engine quits after takeoff. Turn back or land ahead?](../tutorials/engine-failure-after-takeoff.html): a tutorial on turning back or landing ahead.
-- [Dynamics classes](dynamics-classes.qmd): all classes with their states, axes, and units.
-- [Optimal control](optimal-control.qmd): how trajectory optimization works.
-- [AeroBuildup](aerobuildup.qmd): what the aerodynamics model contains, and how accurate it is.
+- [Dynamics classes](../guides/dynamics-classes.qmd): all classes with their states, axes, and units.
+- [Optimal control](../guides/optimal-control.qmd): how trajectory optimization works.
+- [AeroBuildup](../guides/aerobuildup.qmd): what the aerodynamics model contains, and how accurate it is.

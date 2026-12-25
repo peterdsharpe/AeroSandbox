@@ -12,6 +12,8 @@ execute:
 import _common
 from _common import plt
 
+import functools
+
 import aerosandbox as asb
 
 ex, printed = _common.run_example("flying_wing_center_of_gravity.py")
@@ -21,8 +23,8 @@ mm = 1000
 pod = "[(-0.2, 0), (-0.15, 0.04), (0, 0.05), (0.2, 0.04), (0.3, 0)]"
 ex_pod, _ = _common.run_example("flying_wing_center_of_gravity.py", body=pod)
 
-# The elevons at cruise, with each of the two methods
-elevon_lattice, elevon_buildup = [
+# The elevons at cruise, with each of three methods
+elevon_lattice, elevon_line, elevon_buildup = [
     asb.Trim(
         airplane=ex.airplane,
         op_point=asb.OperatingPoint(velocity=ex.velocity),
@@ -30,7 +32,11 @@ elevon_lattice, elevon_buildup = [
         controls=["Elevon"],
         analysis=analysis,
     ).deflections["Elevon"]
-    for analysis in (asb.VortexLatticeMethod, ex.analysis)
+    for analysis in (
+        asb.VortexLatticeMethod,
+        functools.partial(asb.LiftingLine, model_size="medium"),
+        ex.analysis,
+    )
 ]
 
 
@@ -76,15 +82,16 @@ ax.set_title("The center of gravity belongs a little ahead of the neutral point"
 plt.show()
 ```
 
-You can check this with a calculator, because the neutral point of a wing alone is close to the quarter point of its mean aerodynamic chord. For a wing with straight edges, with root chord $c_r$, tip chord $c_t$, span $b$, and sweep $\Lambda$ of the leading edge, that chord is
+You can check this with a calculator, because the neutral point of a wing alone is close to the quarter point of its mean aerodynamic chord. For a wing with straight edges, with root chord $c_r$, tip chord $c_t$, span $b$, and sweep $\Lambda$ of the leading edge, that chord $\bar c$ and its distance $\bar y$ from the center are
 
 $$
-\bar c = \frac{2}{3}\left(c_r + c_t - \frac{c_r\, c_t}{c_r + c_t}\right)
-\quad \text{at} \quad
-\bar y = \frac{b}{6}\, \frac{c_r + 2 c_t}{c_r + c_t}
+\begin{aligned}
+\bar c &= \frac{2}{3}\left(c_r + c_t - \frac{c_r\, c_t}{c_r + c_t}\right) \\
+\bar y &= \frac{b}{6}\, \frac{c_r + 2 c_t}{c_r + c_t}
+\end{aligned}
 $$
 
-from the center, and its quarter point lies $\bar y \tan \Lambda + \bar c / 4$ behind the leading edge at the root. Here that gives `{python} f"{mm * ex.x_quarter_chord:.0f}"` mm, `{python} f"{mm * abs(ex.x_np - ex.x_quarter_chord):.0f}"` mm from the result of the script. Use this as a check only. The difference is a large part of the static margin, and here the simple formula puts the center of gravity too far back. "Mean chord" always means this chord here.
+Its quarter point lies $\bar y \tan \Lambda + \bar c / 4$ behind the leading edge at the root. Here that gives `{python} f"{mm * ex.x_quarter_chord:.0f}"` mm, `{python} f"{mm * abs(ex.x_np - ex.x_quarter_chord):.0f}"` mm from the result of the script. Use this as a check only. The difference is a large part of the static margin, and here the simple formula puts the center of gravity too far back. "Mean chord" always means this chord here.
 
 ## The script
 
@@ -109,11 +116,11 @@ print(printed)
 
 **The trim** shows whether the wing can fly there. Lift acts behind the center of gravity and pushes the nose down, so something must push it back up. That is why flying wings use reflexed airfoils, whose trailing edge bends up, or swept wings with the tips turned nose-down. The elevons do the rest. `asb.Trim` finds the angle of attack and the elevon deflection at which the lift equals the weight and the pitching moment is zero.
 
-**Why not a vortex lattice?** This common method for wings serves as the check here: for the neutral point of the wing alone, the two differ by `{python} f"{abs(ex.x_np_lattice - ex.x_np_wing) / ex.chord:.0%}"` of the mean chord. But a vortex lattice leaves out bodies and friction. On a small wing, friction changes the pitching moment of the airfoil and makes the elevons less effective. At cruise, with the same center of gravity, AeroBuildup asks for elevons `{python} up_or_down(elevon_buildup)`, and the vortex lattice for `{python} up_or_down(elevon_lattice)`.
+**Why not a vortex lattice?** This common method for wings serves as the check here: for the neutral point of the wing alone, the two differ by `{python} f"{abs(ex.x_np_lattice - ex.x_np_wing) / ex.chord:.0%}"` of the mean chord. But a vortex lattice leaves out bodies and friction, and on a small wing, friction changes the lift and the pitching moment of the airfoil. At cruise, with the same center of gravity, AeroBuildup asks for elevons `{python} up_or_down(elevon_buildup)`, and the vortex lattice for `{python} up_or_down(elevon_lattice)`. A third method, `asb.LiftingLine`, has the friction of AeroBuildup, and also computes how the lift spreads along the span. It asks for `{python} up_or_down(elevon_line)`. So plan for a wide range.
 
 ## Use it for your own wing
 
-1. **Change the inputs:** mass, cruise speed, span, chords, sweep, washout (how far the tips are turned nose-down), airfoil and elevons. The sweep is that of the leading edge. A wing that is swept forward needs elevons near the root, which this script does not model.
+1. **Change the inputs:** mass, cruise speed, span, chords, sweep, washout (how far the tips are turned nose-down), airfoil, and elevons. The sweep is that of the leading edge. A wing that is swept forward needs elevons near the root, which this script does not model.
 2. **If your wing has a body or a nose pod, enter it in `body`,** as circles from nose to tail. A pod ahead of the wing moves the neutral point forward, so the center of gravity must move forward too. For scale: the pod in the comment, 0.5 m long and 0.1 m wide, moves both forward by `{python} f"{mm * (ex.x_cg - ex_pod.x_cg):.0f}"` mm on this wing.
 3. **Compare the two speeds in the trim table.** On a stable wing that is straight or swept back, slower flight takes more up elevon, or less down elevon. The last column is the static margin at that speed. It should stay clearly positive; if it does not, choose a larger `static_margin`. If the table says "NO TRIM", it also says why. If the elevons cannot balance the wing, use an airfoil with more reflex, more washout on a swept-back wing, larger elevons, or a smaller `static_margin`, but not below about 0.05.
 4. **Trust the center of gravity more than the elevon angle.** The angle depends on the small pitching moment of the airfoil. It can be wrong by 2 to 3 degrees at cruise, and by 10 degrees or more on a very small wing or near the stall. Leave some elevon travel in both directions.

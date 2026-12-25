@@ -24,6 +24,7 @@ The *load factor* is the lift divided by the weight: 1 in level flight, 2 in a l
 ```{python}
 #| label: fig-flight-envelope
 #| fig-cap: "The flight envelope (V-n diagram) of the airplane at 450 kg, almost empty."
+import matplotlib.pyplot as plt
 from aerosandbox.library.regulations.far_part_23 import (
     flight_envelope,
     plot_flight_envelope,
@@ -44,10 +45,10 @@ for mass in [600, 450]:  # kg, full and almost empty
     )
     load_factors[mass] = envelope["n_max"]
     lift = envelope["n_max"] * mass * 9.81 / 1000  # kN
-    print(f"{mass} kg: {envelope['n_min']:.2f} to {envelope['n_max']:.2f}, "
-          f"highest lift {lift:.1f} kN")
+    print(f"{mass} kg: {envelope['n_min']:.2f} to {envelope['n_max']:.2f}, or {lift:.1f} kN")
 
 plot_flight_envelope(envelope, show=False)
+plt.title("A gust in fast cruise gives the highest load factor")
 ```
 
 In @fig-flight-envelope, $V_S$ is the stall speed. Below $V_A$, the wing stalls before a pull-up can overload it, and below $V_B$, before a gust can. $V_C$ and $V_D$ are the cruise and dive speeds that you gave.

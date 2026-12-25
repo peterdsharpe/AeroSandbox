@@ -22,6 +22,8 @@ docs/build
 /docs/_site/
 /docs/.cache/
 /docs/downloads/
+/docs/accuracy/index.qmd
+/docs/guides/index.qmd
 /docs/llms.txt
 /docs/tutorials/
 .quarto/

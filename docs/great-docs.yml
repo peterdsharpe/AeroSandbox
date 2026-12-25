@@ -39,6 +39,9 @@ quarto:
       center: "&nbsp;"
       right: "[Questions](https://github.com/peterdsharpe/AeroSandbox/discussions) · [Bugs](https://github.com/peterdsharpe/AeroSandbox/issues) · [PyPI](https://pypi.org/project/AeroSandbox/)"
 
+include_in_header:
+  - {file: scripts.html}
+
 # Pages
 site_root:
   files: [tutorials/*.png, downloads/*.ipynb]
@@ -51,18 +54,20 @@ sections:
     dir: tutorials
   - title: Guides
     dir: guides
-    index: true  # Else the link in the header opens the first page by alphabet
+    overview: >-  # docs/build.py writes the page with the cards
+      Each guide covers one topic in depth, in 5 to 10 minutes. New here? Start with the
+      [tutorials](../tutorials/index.html).
     sidebar_groups:
       - section: Optimization
         contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, solve-equations.qmd, constrain-a-derivative.qmd, before-you-trust-an-optimum.qmd]
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics
-        contents: [airplane-geometry.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd]
+        contents: [airplane-geometry.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd]
       - section: Propulsion, weights, and structures
-        contents: [atmosphere-and-flight-conditions.qmd, propulsion.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
+        contents: [propellers-and-motors.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
       - section: Trajectories and flight dynamics
-        contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd, quadcopter-flip.qmd, engine-out-glide.qmd]
+        contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
       - section: Data and other programs
         contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd]
       - section: Help
@@ -72,10 +77,12 @@ sections:
     sidebar_groups:
       - section: Scripts
         contents: [uav-sizing.qmd, motor-propeller-battery.qmd, airfoil-choice.qmd, wing-lift-distribution.qmd, static-margin.qmd, trim-and-modes.qmd, flying-wing.qmd, minimum-time-climb.qmd, range-and-fuel.qmd, hand-launched-glider.qmd, glide-into-headwind.qmd]
-      - section: Design studies
-        contents: [aircraft-sizing.qmd, solar-uav-sizing.qmd, aerostructural-wing.qmd, transport-aircraft-design.qmd]
+      - section: Studies, step by step
+        contents: [aircraft-sizing.qmd, solar-uav-sizing.qmd, transport-aircraft-design.qmd, aerostructural-wing.qmd, engine-out-glide.qmd, quadcopter-flip.qmd]
   - title: Accuracy
     dir: accuracy
+    overview: >-
+      How well the results agree with wind tunnels and with other programs, where they fail, and how fast the optimizer is.
     sidebar_groups:
       - section: Accuracy
         contents: [which-aerodynamic-method.qmd, neuralfoil.qmd, wind-tunnel-comparison.qmd, optimizer-speed.qmd]

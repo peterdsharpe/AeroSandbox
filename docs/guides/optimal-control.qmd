@@ -260,6 +260,6 @@ If the miss is too large for your purpose, use more points or, for a smooth solu
 ## Related pages
 
 - [Dynamics classes](dynamics-classes.qmd): ready equations of motion for airplanes, rockets, and drones.
-- [Minimum-time flip of a quadcopter](quadcopter-flip.qmd): the same steps for a vehicle that turns.
-- [Engine-out glide](engine-out-glide.qmd): a trajectory with a model of the aerodynamics.
+- [Minimum-time flip of a quadcopter](../examples/quadcopter-flip.qmd): the same steps for a vehicle that turns.
+- [Engine-out glide](../examples/engine-out-glide.qmd): a trajectory with a model of the aerodynamics.
 - [When a solve fails](when-a-solve-fails.qmd): what to do if the solver finds no trajectory.

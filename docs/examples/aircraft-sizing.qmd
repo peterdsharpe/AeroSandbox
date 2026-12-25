@@ -43,7 +43,7 @@ fixed_weight = opti.parameter(6250, name="Fixed weight [N]")
 
 # Technology
 fuel_rate = opti.parameter(0.6 / u.hour, name="Fuel consumption [1/s]")
-CL_max = opti.parameter(1.6, name="Highest lift coefficient")
+CL_max = opti.parameter(1.6, name="Maximum lift coefficient")
 span_efficiency = opti.parameter(0.92, name="Span efficiency")
 form_factor = opti.parameter(1.17, name="Form factor of the wing")
 wetted_ratio = opti.parameter(2.075, name="Wetted area / wing area")
@@ -54,7 +54,7 @@ thickness = opti.parameter(0.12, name="Thickness / chord")
 # Weight of the wing
 load_factor = opti.parameter(3.3, name="Ultimate load factor")
 bending_coefficient = opti.parameter(2e-5, name="Bending coefficient [1/m]")
-skin_coefficient = opti.parameter(60, name="Skin weight per area [Pa]")
+skin_coefficient = opti.parameter(60, name="Skin weight per area [N/m²]")
 
 # Air and fuel
 g = opti.parameter(9.81, name="Gravity [m/s²]")
@@ -84,7 +84,10 @@ With `log_transform=True`, the solver works with the logarithm of a variable. So
 The wing has a skin, whose weight grows with the area, and a structure that carries the bending. The weight of the structure $W_\text{bend}$ grows fast with the aspect ratio $A$, because a slender wing is a long lever:
 
 $$
-W_\text{bend} = \frac{k_\text{bend} \, n_\text{ult}}{t/c} \; A^{3/2} \sqrt{(W_\text{fixed} + W_\text{fuselage fuel}) \; W S}
+\begin{aligned}
+W_\text{bend} = {} & \frac{k_\text{bend} \, n_\text{ult}}{t/c} \; A^{3/2} \\
+& \times \sqrt{(W_\text{fixed} + W_\text{fuselage fuel}) \; W S}
+\end{aligned}
 $$
 
 with the coefficient $k_\text{bend}$, the ultimate load factor $n_\text{ult}$, the relative thickness $t/c$, the gross weight $W$, and the wing area $S$. Only the fuel in the fuselage is in this formula. Fuel in the wing sits where the lift is, so it does not bend the wing.
@@ -112,7 +115,7 @@ Each constraint is a ratio: what is needed, divided by what is available, must b
 
 ### Drag, fuel, and tanks
 
-The wing has induced drag, and the friction drag of a turbulent flat plate, times a form factor for its thickness. The drag of the fuselage grows with its tank: 1 m³ of fuel adds a drag area of 0.1 m². The fuel burned is the drag, times the flight time, times the fuel consumption of the engine (the weight of fuel per thrust and time).
+The wing has induced drag, and the friction drag of a turbulent flat plate, times a form factor for its thickness. The drag of the fuselage grows with its tank: 1 m³ of fuel adds a drag area (drag coefficient times reference area) of 0.1 m². The fuel burned is the drag, times the flight time, times the fuel consumption of the engine (the weight of fuel per thrust and time).
 
 ```{python}
 #| output: false
@@ -132,7 +135,7 @@ fuel_volume = fuel_weight / (g * fuel_density)  # m³
 opti.subject_to(fuel_volume / (wing_tank + fuselage_tank) <= 1)
 ```
 
-The drag is that of the middle of the cruise, with half of the fuel burned. For as little fuel as here, this differs from the Breguet equation by only about 0.1%.
+The drag is that of the middle of the cruise, with half of the fuel burned. For as little fuel as here, this differs by only about 0.1% from the exact integral over the flight (the *Breguet equation*).
 
 ## The best airplane {#sec-simpleac-results}
 
@@ -156,7 +159,7 @@ The solver needs a few hundredths of a second. Three things are worth a look:
 
 - **The stall speed sizes the wing.** At 25 m/s, the wing can carry the gross weight and nothing more. (Airplanes land faster than that, usually by about 30%.) For the cruise, it is larger than necessary, so the lift coefficient there is only `{python} f"{sol(CL):.2f}"`.
 - **The wing tank is full.** It costs no drag and does not bend the wing, so the fuel goes there first. The rest needs a tank in the fuselage.
-- **The airplane flies faster than its best glide.** The best glide has the least drag. But the trip gets shorter as the speed grows, so the least fuel per kilometer is at a higher speed (@fig-simpleac-speed).
+- **The airplane flies faster than its best glide.** The best glide has the least drag. But this engine burns a fixed weight of fuel per thrust and time, like a jet, and the trip gets shorter as the speed grows. So the least fuel per kilometer is at a higher speed (@fig-simpleac-speed).
 
 ```{python}
 #| label: fig-simpleac-speed
@@ -188,7 +191,7 @@ ax.text(
 ax.set_ylim(0.08, 0.13)
 ax.set_xlabel("Airspeed [m/s]")
 ax.set_ylabel("Fuel per distance [kg/km]")
-ax.set_title("The best cruise is faster than the best glide")
+ax.set_title("With the fuel law of a jet, the best cruise is faster than the best glide")
 plt.show()
 ```
 
@@ -277,7 +280,7 @@ value = {
 }
 ```
 
-- **The stall speed is the most expensive requirement.** An airplane that may stall at a speed 1% higher needs `{python} f"{-value['stall']:.1f}"`% less fuel, because its wing can be smaller. Better flaps, which raise the highest lift coefficient, help for the same reason.
+- **The stall speed is the most expensive requirement.** An airplane that may stall at a speed 1% higher needs `{python} f"{-value['stall']:.1f}"`% less fuel, because its wing can be smaller. Better flaps, which raise the maximum lift coefficient, help for the same reason.
 - **Range and fuel consumption cost more than 1:1**, because the additional fuel must be carried, too.
 - **Fixed weight and friction** cost almost the same: `{python} f"{value['fixed']:.2f}"`% and `{python} f"{value['friction']:.2f}"`% per percent. So you know how much weight a change that lowers the friction may add.
 - **Inputs that appear only as a product** have equal sensitivities, such as range and fuel consumption.
@@ -350,13 +353,19 @@ plt.show()
 ```
 
 - **Far away, the prediction fails.** At 3,000 km, the sensitivity from 1,000 km predicts `{python} f"{1 - predicted[0] / fuels[0]:.0%}"` too little fuel, because each further kilometer costs more than the one before it.
-- **Wing area and gross weight lie on one curve.** The stall speed sizes the wing at every range, so all these airplanes have the same wing loading, `{python} f"{sol(gross_weight / wing_area):.0f}"` Pa.
+- **Wing area and gross weight lie on one curve.** The stall speed sizes the wing at every range, so all these airplanes have the same wing loading (weight per wing area), `{python} f"{sol(gross_weight / wing_area):.0f}"` N/m².
 - **There is a kink between `{python} f"{tank_starts - 25:.0f}"` and `{python} f"{tank_starts:.0f}"` km**, where the fuel begins to need a fuselage tank. A kink in a sweep shows that another limit has taken over, so find out which one.
 
 ## What this model leaves out
 
-- **There is no tail, no propeller, and no cooling air**, and a fuselage without fuel has no drag. So the lift-to-drag ratio of `{python} f"{sol(CL / CD):.0f}"` is that of a motor glider. A Cessna 172 glides at about 9, so expect a real airplane of this kind to need much more fuel.
-- **The fuel consumption is a fixed number**, whatever the speed and the thrust.
+```{python}
+#| include: false
+stronger = opti.solve(parameter_mapping={load_factor: 5.7}, verbose=False)
+```
+
+- **There is no tail, no propeller, and no cooling air**, and a fuselage without fuel has no drag. So the lift-to-drag ratio of `{python} f"{sol(CL / CD):.0f}"` is that of a motor glider. A Cessna 172 glides at about 9.
+- **The fuel consumption is that of a jet**, 0.6 per hour. A piston engine with a propeller needs only about a third of it at this speed, and its best cruise is close to the best glide. This error and the low drag nearly cancel: [a real Cessna 172](range-and-fuel.qmd) burns about as much fuel on this trip.
+- **The wing is too weak.** The published problem has an ultimate load factor of 3.3, but the [rules for light airplanes](../guides/laminates-and-load-factors.qmd) ask for 5.7. With that, the best aspect ratio is `{python} f"{stronger(aspect_ratio):.0f}"`, and the fuel grows by `{python} f"{stronger(fuel_weight) / sol(fuel_weight) - 1:.0%}"`.
 - **There is no climb and no reserve** of fuel, and the air has sea-level density.
 - **The weights are two rough formulas.** Do not use their coefficients for another kind of airplane without checking them.
 
@@ -366,4 +375,4 @@ plt.show()
 - [Sensitivities](../guides/sensitivities.qmd): how to read them, and when they mislead.
 - [Design sweeps](../guides/design-sweeps.qmd): sweeps over two inputs, and solves that fail on the way.
 - [A long-range airliner](transport-aircraft-design.qmd): the same method with about 20 parts, a scaled real engine, and the aerodynamics of AeroBuildup.
-- [Range and fuel](range-and-fuel.qmd): the fuel of a given airplane, with climb, descent, and reserve.
+- [Range with fuel or a battery](range-and-fuel.qmd): the fuel of a given airplane, with climb, descent, and reserve.

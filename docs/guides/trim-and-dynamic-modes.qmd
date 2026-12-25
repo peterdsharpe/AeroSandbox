@@ -119,7 +119,7 @@ print(f"Best glide angle: {sol(glide_angle):.1f} degrees")
 print(f"Speed: {sol(speed):.0f} m/s")
 ```
 
-(The real airplane goes down about twice as steeply, since this model has no landing gear, no struts, and no stopped propeller. See [How far does a Cessna 152 glide?](engine-out-glide.qmd))
+(The real airplane goes down about twice as steeply, since this model has no landing gear, no struts, and no stopped propeller. See [How far does a Cessna 152 glide?](../examples/engine-out-glide.qmd))
 
 ## What happens after a gust? {#sec-dynamics-stack-modes}
 

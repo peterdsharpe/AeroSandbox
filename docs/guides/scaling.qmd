@@ -133,7 +133,7 @@ Bad scaling can also stop a solve too early. When we wrote the same equations in
 
 ## Quantities over many orders of magnitude {#sec-faq-scaling-failure}
 
-Sometimes you don't know the size in advance. If the quantity is always positive, use `log_transform=True`: the solver then works with its logarithm. A wing loading of $10^2$ N/m² and a stiffness of $10^{11}$ Pa become 4.6 and 25.3.
+Sometimes you don't know the size in advance. If the quantity is always positive, use `log_transform=True`: the solver then works with its logarithm. A wing loading (weight per area) of $10^2$ N/m² and a stiffness of $10^{11}$ Pa become 4.6 and 25.3.
 
 ```{python}
 best_battery(init_guess=1e6, log_transform=True)

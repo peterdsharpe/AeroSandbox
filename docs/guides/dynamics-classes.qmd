@@ -141,7 +141,7 @@ For a point mass, `alpha`, `beta`, and `bank` have no equation of motion. You ch
 ## Which class do you need? {#sec-dynamics-stack-fidelity}
 
 - **Point mass**, for minutes to hours: climb, cruise, glide, range. An airplane settles in pitch, roll, and yaw within seconds, so you can leave out these motions. (You can [compute how fast they settle](trim-and-dynamic-modes.qmd#sec-dynamics-stack-modes).) For flight in a vertical plane, take `asb.DynamicsPointMass2DSpeedGamma`. For turns, take `asb.DynamicsPointMass3DSpeedGammaTrack`.
-- **Rigid body**, for seconds: when the rotation itself matters, as in the [flip of a quadcopter](quadcopter-flip.qmd), an abrupt pull-up, or a spin.
+- **Rigid body**, for seconds: when the rotation itself matters, as in the [flip of a quadcopter](../examples/quadcopter-flip.qmd), an abrupt pull-up, or a spin.
 - **Cartesian**, for a point mass that starts or ends at rest. The two "SpeedGamma" classes divide by the speed, so they need a speed above zero, also as initial guess.
 
 ## Axes {#sec-dynamics-stack-frames}
@@ -211,7 +211,7 @@ dyn.add_force(*aero["F_w"], axes="wind")
 dyn.add_moment(*aero["M_b"], axes="body")  # Only for rigid bodies
 ```
 
-The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](engine-out-glide.qmd) for a complete example.
+The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.
 
 ## What an object can do
 
@@ -293,6 +293,6 @@ You can fill an object with measured data in the same way. Put the position, the
 ## Related pages
 
 - [Optimal control](optimal-control.qmd): how the equations become constraints, and how to check a trajectory.
-- [Quadcopter flip](quadcopter-flip.qmd): a rigid body in 2D.
-- [Engine-out glide](engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
+- [Quadcopter flip](../examples/quadcopter-flip.qmd): a rigid body in 2D.
+- [Engine-out glide](../examples/engine-out-glide.qmd): a point mass with the aerodynamics of a whole airplane.
 - [Trim and dynamic modes](trim-and-dynamic-modes.qmd): steady flight, without a trajectory.
