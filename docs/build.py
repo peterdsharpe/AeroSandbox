@@ -36,7 +36,7 @@ PAGES = (
 )  # Written by this script, like everything in DOWNLOADS and CACHE
 DOWNLOADS = DOCS / "downloads"
 CACHE = DOCS / "_cache"
-SITE = "https://peterdsharpe.github.io/AeroSandbox/tutorials/"
+SITE = "https://peterdsharpe.github.io/AeroSandbox/"
 GITHUB = "peterdsharpe/AeroSandbox/blob/main/"
 VERSIONS = " ".join(f"{name} {version(name)}" for name in ("aerosandbox", "neuralfoil"))
 
@@ -104,9 +104,8 @@ def write_tutorial(number, topic):
         first.source,
         re.S,
     ).groups()
-    assert address == f"{SITE}{topic}.png", (
-        f"{source}: the picture must be {SITE}{topic}.png"
-    )
+    picture_address = f"{SITE}tutorials/{topic}.png"
+    assert address == picture_address, f"{source}: the picture must be {picture_address}"
     first.source = f"""::: {{.tutorial-bar}}
 [{facts}]{{.facts}}
 [Open in Colab](https://colab.research.google.com/github/{GITHUB}tutorial/{topic}.ipynb){{.btn .btn-primary}}
@@ -158,10 +157,37 @@ def write_tutorials():
     (PAGES / "index.qmd").write_text(gallery)
 
 
+def write_llms_txt():
+    """Write docs/llms.txt, an index of all pages for AI agents. (That of Great Docs lists only the API reference.)"""
+    text = f"""# AeroSandbox
+
+> A Python library to design and optimize airplanes: geometry, aerodynamics, stability, propulsion, weights, structures,
+> and flight paths, all with one gradient-based optimizer. Install it with `pip install "aerosandbox[full]"`.
+
+Before you write code with it, read [its skill for AI agents](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/SKILL.md): one page on which tool fits which task, what each one leaves out, and where to find eleven tested scripts. All public classes and functions are in the [API reference]({SITE}reference/index.md). In Python, `help()` prints the same text.
+"""
+    for section in yaml.safe_load((DOCS / "great-docs.yml").read_text())["sections"]:
+        # The numbers in front of some names are not part of the address
+        pages = {re.sub(r"^\d+-", "", p.name): p for p in sorted((DOCS / section["dir"]).iterdir())}
+        tutorials = [name for name in pages if name.endswith(".ipynb")]
+        for group in section.get("sidebar_groups", [{"section": section["title"], "contents": tutorials}]):
+            title = ": ".join(dict.fromkeys([section["title"], group["section"]]))
+            text += f"\n## {title}\n\n"
+            for name in group["contents"]:
+                page = pages[name].read_text()
+                if name in tutorials:
+                    page = nbformat.reads(page, 4).cells[0].source
+                header = yaml.safe_load(page.split("---\n")[1].removesuffix("---"))
+                address = f"{SITE}{section['dir']}/{Path(name).stem}.md"
+                text += f"- [{header['title']}]({address}): {header['description']}\n"
+    (DOCS / "llms.txt").write_text(text)
+
+
 if __name__ == "__main__":
     set_up_environment()
     forget_results_of_other_versions()
     write_tutorials()
+    write_llms_txt()
     great_docs = Path(sys.executable).with_name("great-docs")
     command = [great_docs, "build", *sys.argv[1:]]
     # For the API reference: else Great Docs mixes the code of this repository with that of the installed package

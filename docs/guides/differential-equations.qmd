@@ -12,7 +12,7 @@ import _common  # The look of the figures
 
 []{#sec-optimal-control}
 
-If you know everything about the start, and there is nothing to optimize, `solve_ivp()` from SciPy steps a differential equation forward to the end. Many problems are different: they have conditions at both ends, an unknown number in the equation, or something to choose along the way. For these, make the whole curve a variable of an optimization problem, and the differential equation a set of constraints. The solver then finds all points of the curve at the same time.
+If you know everything about the start, and there is nothing to optimize, `scipy.integrate.solve_ivp()` steps a differential equation forward to the end. Many problems are different: they have conditions at both ends, an unknown number in the equation, or something to choose along the way. For these, make the whole curve a variable of an optimization problem, and the differential equation a set of constraints. The solver then finds all points of the curve at the same time.
 
 ## One constraint per interval
 

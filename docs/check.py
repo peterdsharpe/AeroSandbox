@@ -10,11 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 SITE = Path(__file__).resolve().parent / "_site"
 ADDRESS = "https://peterdsharpe.github.io/AeroSandbox/"
-SKIP = (
-    "site_libs",
-    "_extensions",
-    "skills.html",
-)  # Not our pages (Great Docs writes skills.html)
+SKIP = ("site_libs", "_extensions")  # Not our pages
 
 
 class Page(HTMLParser):
