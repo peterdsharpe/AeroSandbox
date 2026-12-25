@@ -1177,39 +1177,3 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             #             points=streamline,
             #             mirror=self.run_symmetric
             #         )
-
-
-if __name__ == "__main__":
-    ### Import Vanilla Airplane
-    import aerosandbox as asb
-
-    from pathlib import Path
-
-    geometry_folder = Path(__file__).parent / "test_aero_3D" / "geometries"
-
-    import sys
-
-    sys.path.insert(0, str(geometry_folder))
-
-    from UniqueWing import airplane as vanilla
-
-    ### Do the AVL run
-    LL_aeros = NonlinearLiftingLine(
-        airplane=vanilla,
-        op_point=asb.OperatingPoint(
-            atmosphere=asb.Atmosphere(altitude=0),
-            velocity=10,
-            alpha=5,  # m/s
-        ),
-        verbose=True,
-        spanwise_resolution=5,
-    )
-
-    res = LL_aeros.run()
-
-    for k, v in res.items():
-        print(f"{str(k).rjust(10)} : {v}")
-
-    # LL_aeros.draw(
-    #     c=LL_aeros.CL
-    # )
