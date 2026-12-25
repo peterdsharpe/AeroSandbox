@@ -574,8 +574,8 @@ def test_warnings_about_joints(wings, message):
         assert len(messages) == 1 and message in messages[0]
 
 
-@pytest.mark.parametrize("y", [2, -2])
-def test_warning_about_a_single_fin_on_either_side(y):
+@pytest.mark.parametrize("y, symmetric", [(2, True), (-2, True), (2, False)])
+def test_warning_about_a_single_fin_on_either_side(y, symmetric):
     """The cross-sections of the wing on its mirrored side count, too."""
 
     def make_wing(*yz, symmetric):
@@ -584,7 +584,7 @@ def test_warning_about_a_single_fin_on_either_side(y):
         return asb.Wing(symmetric=symmetric, xsecs=xsecs)
 
     def analyze(*wing_yz):
-        wing = make_wing(*wing_yz, symmetric=True)
+        wing = make_wing(*wing_yz, symmetric=symmetric)
         fin = make_wing([y, 1], [y, 2], symmetric=False)
         asb.VortexLatticeMethod(
             asb.Airplane(wings=[wing, fin]),
