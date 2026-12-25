@@ -73,4 +73,4 @@ for file, page in pages.items():
 print(
     f"{len(pages)} pages with {n_links} links within the site, {len(problems)} broken"
 )
-sys.exit("\n".join(sorted(problems)))
+sys.exit("\n".join(sorted(problems)) or 0)
