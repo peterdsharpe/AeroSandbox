@@ -112,7 +112,8 @@ def test_mass_hpa_stabilizer_and_tail_boom():
 def test_mass_wing_spar():
     """
     The fits give their first coefficient at a span of 40 m and 300 kg of supported mass times load
-    factor. More booms make the spar lighter. The powers of the span and of the load are those of version 4.3.
+    factor. More booms make the spar lighter. The powers of the span and of the load are those of
+    version 4.3.
     """
     for n_booms, mass in [(1, 20.71), (2, 12.32), (3, 10.09)]:
         assert mass_wing_spar(
