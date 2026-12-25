@@ -5,7 +5,8 @@
 Run this in an environment with only `aerosandbox[full]`. It takes pages (`.qmd`) and tutorials (`.ipynb`); without any,
 it takes all. The cells of a page that a reader can see, open or folded, run in order in an empty folder. Besides, an
 open cell must not need anything from a folded or hidden one: readers copy what they see. In a tutorial, only the open
-cells run here, because its folded ones need Jupyter. (`docs/build.py` runs them there.)
+cells run here, because its folded ones need Jupyter. (`docs/build.py` runs them there.) Data files of this repository,
+which the pages load from GitHub, come from this checkout.
 """
 
 import argparse
@@ -26,6 +27,7 @@ import warnings
 from pathlib import Path
 
 DOCS = Path(__file__).resolve().parent
+ON_GITHUB = "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD"
 
 
 def read_cells(path):
@@ -111,6 +113,7 @@ def run(path):
             if state == "folded" and path.suffix == ".ipynb":
                 continue
             count += 1
+            code = code.replace(ON_GITHUB, DOCS.parent.as_uri())
             try:
                 with contextlib.redirect_stdout(io.StringIO()):
                     exec(compile(code, str(place), "exec"), namespace)  # noqa: S102
@@ -163,13 +166,9 @@ def main():
     def check(page):
         start = time.time()
         command = [sys.executable, __file__, "--one", page]
-        for pause in (30, 60, 0):
-            result = subprocess.run(
-                command, env=environment, capture_output=True, text=True, check=False
-            )
-            if not re.search("HTTPError|URLError", result.stdout):
-                break
-            time.sleep(pause)  # The server with the data of this page is busy
+        result = subprocess.run(
+            command, env=environment, capture_output=True, text=True, check=False
+        )
         output = result.stdout.strip() or result.stderr.strip()[-1500:]
         print(f"{page.name} ({time.time() - start:.0f} s): {output}", flush=True)
         return result.returncode == 0

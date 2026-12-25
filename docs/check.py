@@ -6,7 +6,7 @@ python docs/check.py
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 SITE = Path(__file__).resolve().parent / "_site"
 ADDRESS = "https://peterdsharpe.github.io/AeroSandbox/"
@@ -44,18 +44,13 @@ pages = {
 problems, n_links = [], 0
 for file, page in pages.items():
     for link in page.links:
-        parts = urlsplit(link.replace(ADDRESS, "/", 1))
-        if parts.scheme or parts.netloc:
-            continue
+        address = urljoin(ADDRESS + file.relative_to(SITE).as_posix(), link)
+        parts = urlsplit(link)
+        if (parts.scheme or parts.netloc) and not address.startswith(ADDRESS):
+            continue  # Another site, or an email address
         n_links += 1
-        path = unquote(parts.path)
-        target = (
-            file
-            if not path
-            else SITE / path[1:]
-            if path.startswith("/")
-            else (file.parent / path).resolve()
-        )
+        parts = urlsplit(address.removeprefix(ADDRESS))
+        target = SITE / unquote(parts.path)
         if target.is_dir():
             target /= "index.html"
         if not target.exists():
