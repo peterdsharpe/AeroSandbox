@@ -61,6 +61,9 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         hx_b: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
         hy_b: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
         hz_b: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
+
+    The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
+    `Airplane.mass_properties()` gives them.
     """
 
     def __init__(
