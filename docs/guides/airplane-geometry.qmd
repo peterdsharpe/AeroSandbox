@@ -192,7 +192,8 @@ with half the width $a$ and half the height $b$:
 fig, ax = plt.subplots(figsize=(8, 2.3))
 for i, shape in enumerate([1, 1.5, 2, 4, 10]):
     xsec = asb.FuselageXSec(xyz_c=[0, 2.5 * i, 0], width=2, height=1.4, shape=shape)
-    _, y_outline, z_outline = xsec.get_3D_coordinates(theta=np.linspace(0, 2 * np.pi, 361))
+    theta = np.linspace(0, 2 * np.pi, 361)
+    _, y_outline, z_outline = xsec.get_3D_coordinates(theta=theta)
     ax.fill(y_outline, z_outline, facecolor="0.93", edgecolor="C0", linewidth=2)
     ax.text(2.5 * i, 0, f"shape={shape}", color="C0", ha="center", va="center")
 ax.set_aspect("equal")

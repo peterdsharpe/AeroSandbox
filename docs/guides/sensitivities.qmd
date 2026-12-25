@@ -94,20 +94,28 @@ Now the airplane flies at its limit, and the limit has a price. Flaps that raise
 import matplotlib.pyplot as plt
 
 limits = np.linspace(1.15, 1.6, 40)
-least_power = [
-    opti.solve(parameter_mapping={CL_max: limit}, verbose=False)(power) for limit in limits
-]
+least_power = np.array([
+    opti.solve(parameter_mapping={CL_max: limit}, verbose=False)(power)
+    for limit in limits
+]) / 1000  # kW
 opti.set_value(CL_max, 1.6)  # A sweep leaves its last value behind
+start = simpler(power) / 1000
+price = simpler(stall_price) / 1000  # kW per unit
 
 fig, ax = plt.subplots(figsize=(7, 4))
-ax.plot(limits, np.array(least_power) / 1000, color="C0")
-tangent = simpler(power) - simpler(stall_price) * (limits - 1.3)
-ax.plot(limits, tangent / 1000, "--", color="C3", linewidth=1.5)
-ax.plot(1.3, simpler(power) / 1000, "o", color="C3")
-ax.text(1.31, simpler(power) / 1000 + 0.02, "simpler wing", color="C3", weight="bold")
-ax.text(1.37, tangent[19] / 1000 - 0.10, "what the price promises", color="C3", ha="right")
-ax.text(1.52, sol(power) / 1000 + 0.02, "least power", color="C0", weight="bold", ha="center")
-ax.set_ylim(20.2, 20.8)
+ax.plot(limits, least_power, color="C0")
+ax.plot(limits, start - price * (limits - 1.3), "--", color="C3", linewidth=1.5)
+ax.plot(1.3, start, "o", color="C3")
+for text, x, y, offset, style in [
+    ("simpler wing", 1.3, start, (8, 6), dict(color="C3", weight="bold")),
+    ("what the price promises", 1.35, start - 0.05 * price, (-8, -14),
+     dict(color="C3", ha="right")),
+    ("least power", 1.55, least_power[-1], (0, 8),
+     dict(color="C0", weight="bold", ha="center")),
+]:
+    ax.annotate(text, (x, y), offset, textcoords="offset points", **style)
+drop = np.ptp(least_power)
+ax.set_ylim(least_power.min() - 0.2 * drop, least_power.max() + 0.05 * drop)
 ax.set_xlabel("Highest lift coefficient [-]")
 ax.set_ylabel("Least power [kW]")
 ax.set_title("A price holds only nearby")
@@ -143,7 +151,8 @@ for name, parameter, exponent in [
     ]
     opti.set_value(parameter, value)
     again = (more - less) / 0.0002 / sol(power)
-    print(f"{name:10}{sol.sensitivity(parameter, normalized=True):12.4f}{again:19.4f}{exponent:10.2f}")
+    sensitivity = sol.sensitivity(parameter, normalized=True)
+    print(f"{name:10}{sensitivity:12.4f}{again:19.4f}{exponent:10.2f}")
 ```
 
 ## Good to know

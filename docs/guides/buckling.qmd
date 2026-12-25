@@ -111,7 +111,8 @@ for (name, load), color, x, dx, ha in [
 ]:
     ax.plot(radii * 1000, load / 1000, color=color, linewidth=1.5)
     y = np.interp(x, radii, load / 1000)
-    ax.text(x * 1000 + dx, y - (2 if dx > 0 else -1), name, color=color, ha=ha, weight="bold")
+    dy = -2 if dx > 0 else 1
+    ax.text(x * 1000 + dx, y + dy, name, color=color, ha=ha, weight="bold")
 best = sol(radius) * 1000
 ax.plot(best, 20, "o", color="black")
 ax.annotate("best strut", (best, 20), (best, 12), ha="center", weight="bold")

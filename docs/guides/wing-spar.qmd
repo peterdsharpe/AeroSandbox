@@ -80,7 +80,7 @@ ax[0].axhline(0.2, color="gray", linewidth=0.8, linestyle="--")
 ax[0].text(0.2, 0.24, "minimum thickness", color="gray")
 ax[0].set_ylim(bottom=0)
 ax[0].set_ylabel("Wall thickness [mm]")
-ax[0].set_title("Stress sets the wall near the root, the minimum thickness near the tip")
+ax[0].set_title("Stress sets the wall near the root, the minimum near the tip")
 ax[1].plot(first.y, first.stress_axial / 1e6, color="C0")
 ax[1].axhline(380, color="gray", linewidth=0.8, linestyle="--")
 ax[1].text(0.2, 350, "allowable stress", color="gray", va="top")
@@ -144,7 +144,7 @@ print(f"Spar mass: {second_mass:.1f} kg, tip deflection: {second.u[-1]:.1f} m")
 fig, axes = plt.subplots(2, 1, figsize=(7, 5.4), sharex=True)
 for ax, spar, title in [
     (axes[0], first, f"Wrinkling ignored: the spar fails ({first_mass:.1f} kg)"),
-    (axes[1], second, f"Wrinkling as a constraint: the spar holds ({second_mass:.1f} kg)"),
+    (axes[1], second, f"Wrinkling constrained: the spar holds ({second_mass:.1f} kg)"),
 ]:
     stress, limit = spar.stress_axial / 1e6, crippling_stress(spar) / 1e6
     ax.plot(spar.y, stress, color="C0")
@@ -238,9 +238,11 @@ fig, ax = plt.subplots(figsize=(7, 4.2))
 ax.loglog(spans, np.exp(log_factor) * spans**exponent, color="C0", linewidth=1.2)
 ax.loglog(spans, masses, "o", color="C0")
 ax.loglog(spans, library, color="gray", linewidth=1.5)
-ax.text(20, 11, f"our spars: span$^{{{exponent:.2f}}}$", color="C0", weight="bold", ha="right")
-ax.text(24, 6, "mass_wing_spar(): span$^{1.62}$", color="gray", weight="bold", ha="left")
-for axis, ticks in [(ax.xaxis, [10, 15, 20, 30, 40, 60]), (ax.yaxis, [2, 5, 10, 20, 40])]:
+ours = f"our spars: span$^{{{exponent:.2f}}}$"
+ax.text(20, 11, ours, color="C0", weight="bold", ha="right")
+ax.text(24, 6, "mass_wing_spar(): span$^{1.62}$", color="gray", weight="bold")
+x_ticks, y_ticks = [10, 15, 20, 30, 40, 60], [2, 5, 10, 20, 40]
+for axis, ticks in [(ax.xaxis, x_ticks), (ax.yaxis, y_ticks)]:
     axis.set_major_formatter(ScalarFormatter())
     axis.set_minor_formatter(NullFormatter())
     axis.set_ticks(ticks)

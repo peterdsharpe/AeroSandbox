@@ -131,7 +131,7 @@ fig, axes = plt.subplots(2, 2, figsize=(8, 6), sharex=True)
 for ax, values, label, title in [
     (axes[0, 0], polar["CL"], "Lift coefficient [-]", "Lift rises until the stall"),
     (axes[0, 1], polar["CD"], "Drag coefficient [-]", "Drag is lowest at little lift"),
-    (axes[1, 0], polar["Cm"], "Pitching moment coefficient [-]", "The moment falls: stable"),
+    (axes[1, 0], polar["Cm"], "Moment coefficient [-]", "The moment falls: stable"),
     (axes[1, 1], lift_to_drag, "Lift / drag [-]", "A few degrees are best"),
 ]:
     ax.plot(alpha, values, color="C0")

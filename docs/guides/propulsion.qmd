@@ -75,8 +75,10 @@ for speed, color in [(60, "C2"), (30, "C1"), (15, "C0")]:
     )
     efficiency = disk_loading * speed / power
     ax.plot(disk_loading, efficiency, color=color)
-    ax.text(3300, efficiency[-1], f"{speed} m/s", color=color, weight="bold", va="center")
-ax.plot(thrust / disk_area, thrust * airspeed / shaft_power, "o", color="C0", markersize=9)
+    style = dict(color=color, weight="bold", va="center")
+    ax.text(3300, efficiency[-1], f"{speed} m/s", **style)
+example = (thrust / disk_area, thrust * airspeed / shaft_power)
+ax.plot(*example, "o", color="C0", markersize=9)
 ax.set_xscale("log")
 ax.set_xlim(10, 5500)
 ax.set_ylim(0, 1)
@@ -177,7 +179,8 @@ for i, name in enumerate(names):
     ax.text(steps[name] + 0.7, i, f"{steps[name]:.0f} W", va="center")
 ax.grid(axis="y", visible=False)
 ax.set_xlabel("Power [W]")
-ax.set_title(f"{match['overall efficiency']:.0%} of the battery's power moves the airplane")
+share = match["overall efficiency"]
+ax.set_title(f"{share:.0%} of the battery's power moves the airplane")
 plt.show()
 ```
 

@@ -306,8 +306,9 @@ bottom = [xsec.xyz_c[2] - xsec.height / 2 for xsec in fuselage.xsecs]
 top = [xsec.xyz_c[2] + xsec.height / 2 for xsec in fuselage.xsecs]
 ax.fill_between(x, bottom, top, color="0.93")
 root, tip = fin.xsecs
+x_root, x_tip = root.xyz_le[0], tip.xyz_le[0]  # of the leading edge
 ax.fill(
-    [root.xyz_le[0], tip.xyz_le[0], tip.xyz_le[0] + tip.chord, root.xyz_le[0] + root.chord],
+    [x_root, x_tip, x_tip + tip.chord, x_root + root.chord],
     [root.xyz_le[2], tip.xyz_le[2], tip.xyz_le[2], root.xyz_le[2]],
     color="0.88",
 )

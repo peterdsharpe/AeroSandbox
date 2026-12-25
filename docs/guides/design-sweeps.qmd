@@ -89,7 +89,8 @@ for newtons, row in zip(weights, least_power / 1000):
     last = np.flatnonzero(np.isfinite(row))[-1]  # of the drag levels with a solution
     if last < len(CD0s) - 1:
         ax.plot(CD0s[last], row[last], "o", color="C3", markersize=6)
-    ax.text(0.0147, row[0], f"{newtons:,} N", color="C0", weight="bold", ha="right", va="center")
+    style = dict(color="C0", weight="bold", ha="right", va="center")
+    ax.text(0.0147, row[0], f"{newtons:,} N", **style)
 ax.axhline(40, color="C3", linestyle="--", linewidth=1.2)
 ax.text(0.045, 40.7, "limit of the motor", color="C3", weight="bold", ha="right")
 ax.set_xlim(0.009, 0.0455)
@@ -183,9 +184,8 @@ ax.plot(sol(altitude), sol(energy), "o", color="C3", markersize=8)
 label = "one solve,\nstarted at 1,000 m"
 ax.text(850, sol(energy), label, color="C3", weight="bold", va="center")
 ax.plot(optima[0](altitude), optima[0](energy), "o", color="C1", markersize=8)
-ax.text(
-    5000, optima[0](energy) - 4, "best of 20 starts", color="C1", weight="bold", ha="center"
-)
+style = dict(color="C1", weight="bold", ha="center")
+ax.text(5000, optima[0](energy) - 4, "best of 20 starts", **style)
 ax.set_ylim(105, 167)
 ax.set_xlabel("Altitude [m]")
 ax.set_ylabel("Least energy per distance [Wh/km]")

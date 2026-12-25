@@ -58,7 +58,7 @@ You can use all four inside an [optimization](../guides/optimization-basics.qmd)
 
 ## The differences in numbers
 
-@tbl-aero-includes compares the methods on one airplane: the wing from above and a tail, at an angle of attack of 4° and Mach 0.15 unless noted. The first two rows are changes when a part is added, and the others are for the wing alone. The flap covers 25% of the chord and 60% of the span. ΔCm is about the quarter chord of the wing. At 20°, the lifting lines are past the stall, so these values are rough.
+@tbl-aero-includes compares the methods on one airplane: the wing from above and a tail, at an angle of attack of 4° and Mach 0.15 unless noted. The first two rows are changes when a part is added, and the others are for the wing alone. The flap covers 25% of the chord and 60% of the span. ΔCm is about the quarter chord of the wing. At 20°, the lifting line is past the stall, so this value is rough. `asb.NonlinearLiftingLine` gives almost the same numbers as `asb.LiftingLine`, but it leaves out the fuselage.
 
 ```{python}
 #| code-fold: true
@@ -123,10 +123,8 @@ columns = {
          "Inside an optimization"],
     "AeroBuildup": compare(asb.AeroBuildup) + ["yes", "yes", "yes"],
     "LiftingLine": compare(asb.LiftingLine) + ["yes", "no", "yes"],
-    "NonlinearLiftingLine": compare(functools.partial(
-        asb.NonlinearLiftingLine, spanwise_resolution=3)) + ["yes", "no", "yes"],
     "VLM": compare(asb.VortexLatticeMethod) + ["no", "yes", "yes"],
-    "AVL": ["lift and moment, not measured", "-0.019", "0.009", "0.52 to 0.61", "0.019",
+    "AVL": ["not run", "-0.019", "0.009", "0.52 to 0.61", "0.019",
             "1.18, 1.80", "+0.327, -0.067", "no", "no", "no"],
 }
 for row in [columns.keys(), [":---"] * len(columns), *zip(*columns.values())]:
