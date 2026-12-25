@@ -240,8 +240,13 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     y[:, 20], dy[:, 20], ddy[:, 20] = sin**2, sin_2a, 2 * cos_2a
     y[:, 21], dy[:, 21], ddy[:, 21] = np.log(Re), 1 / Re, -1 / Re**2
     y[:, 26], dy[:, 26], ddy[:, 26] = sin, cos, -sin
+    # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
+    limited = [17, 23, 24, 25]
+    y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
+    dy[:, limited] = y[:, limited] == x[:, limited]
     slopes = np.repeat(m.select[None, active], n, axis=0)
-    x = s.elementwise(s.input(x, slopes), y, dy, ddy)
+    unlimited = s.input(x, slopes)
+    x = s.elementwise(unlimited, y, dy, ddy)
 
     ### The network, as in `neuralfoil._core.hidden_layers()`
     h = branch = s.squareplus(s.linear(x, *m.first))
@@ -251,10 +256,12 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
 
-    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`
+    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
+    # That takes the trailing-edge thickness as it is given.
     Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
     height = s.add(
-        s.multiply(s.linear(x, m.shape), s.linear(x, m.cos)), s.linear(x, m.sin)
+        s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
+        s.linear(x, m.sin),
     )
     crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
     weight = s.exp(s.add(height, crest))
@@ -446,7 +453,8 @@ def is_in_optimization(inputs: list) -> bool:
 @functools.cache
 def agrees_with_neuralfoil(model_size: str) -> bool:
     """
-    Return whether the block gives the results of NeuralFoil, at one point where all inputs matter.
+    Return whether the block gives the results of NeuralFoil, at a point where all inputs matter, and at one beyond
+    the limits of the inputs.
 
     The block copies parts of NeuralFoil that a later version can change. Then, optimizations use NeuralFoil's own graph.
     """
@@ -455,10 +463,13 @@ def agrees_with_neuralfoil(model_size: str) -> bool:
     weights, camber_weights = np.linspace(0.1, 0.3, 8), np.linspace(-0.02, 0.05, 9)
     inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
     inputs = np.array([*inputs, *camber_weights])
+    beyond = inputs.copy()
+    beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
+    inputs = np.stack([inputs, beyond], axis=1)
     try:
-        (Y, *_), _ = _run(inputs.tobytes(), 1, model_size, active=())
+        (Y, *_), _ = _run(inputs.tobytes(), 2, model_size, active=())
         aero = _evaluate_neuralfoil(list(inputs), model_size)
-        return np.allclose(Y[0], [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
+        return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
     except Exception:  # noqa: BLE001 - whatever a later version changes
         return False
 
