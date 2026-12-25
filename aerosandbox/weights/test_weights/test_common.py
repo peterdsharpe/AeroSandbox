@@ -165,11 +165,13 @@ def test_save_and_load(tmp_path):
 def test_default_file_names(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     asb.Wing(name="Main Wing").save()
+    asb.Wing(name="Wing v1.2").save(verbose=False)
     asb.OperatingPoint(velocity=3).save(verbose=False)
     asb.Wing().save("other.txt", verbose=False)
     asb.Wing().save("plain", automatically_add_extension=False, verbose=False)
     assert {file.name for file in tmp_path.iterdir()} == {
         "Main Wing.asb",
+        "Wing v1.2.asb",
         "untitled.asb",
         "other.txt",
         "plain",

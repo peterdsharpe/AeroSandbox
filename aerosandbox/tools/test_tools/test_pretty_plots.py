@@ -459,13 +459,20 @@ def test_quickplot(monkeypatch):
     qp(speed)
     qp(time, speed)
     qp(time, speed, 2 * speed)
+    qp(
+        time,
+        speed == 1,
+        orthographic=False,
+    )
 
-    one, two, three = figures
+    one, two, three, with_keyword = figures
     assert one.layout.yaxis.title.text == "speed"
     assert (two.layout.xaxis.title.text, two.layout.yaxis.title.text) == (
         "time",
         "speed",
     )
+    assert with_keyword.layout.title.text == "QuickPlot: time vs. speed == 1"
+    assert with_keyword.layout.yaxis.title.text == "speed == 1"
     assert three.layout.scene.zaxis.title.text == "2 * speed"
     assert three.layout.title.text == "QuickPlot: time vs. speed vs. 2 * speed"
     data = three.data[0]

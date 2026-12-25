@@ -2,8 +2,8 @@
 
 This module provides quadrature and ODE-integration functions that work with
 both NumPy inputs (via scipy.integrate) and CasADi symbolic expressions (via
-CasADi's CVODES integrator). Attributes not defined here fall back to
-scipy.integrate.
+Gauss-Legendre quadrature, and CasADi's CVODES integrator for ODEs). Attributes
+not defined here fall back to scipy.integrate.
 """
 
 import aerosandbox.numpy as np
@@ -40,26 +40,48 @@ def __getattr__(name: str):
 
 def quad(
     func: Callable | _cas.MX,
-    a: float,
-    b: float,
+    a: float | _cas.MX,
+    b: float | _cas.MX,
     full_output: bool = False,
     variable_of_integration: _cas.MX | None = None,
     **kwargs,
 ) -> tuple[float, float] | tuple[float, float, dict]:
     """Compute a definite integral, analogous to scipy.integrate.quad.
 
-    If ``func`` is a CasADi expression, it is integrated using CasADi's CVODES
-    integrator (allowing symbolic differentiation through the result); otherwise,
-    the call is passed through to scipy.integrate.quad.
+    If ``func`` is a CasADi expression, it is integrated with a fixed Gauss-Legendre
+    rule, on 16 intervals with 21 points each, which get finer toward both limits. So
+    the result has exact derivatives, which an optimization needs. Otherwise, the call
+    is passed through to scipy.integrate.quad.
+
+    Unlike SciPy, this rule does not adapt to ``func``. It resolves details near the
+    limits, such as a decay within a millionth of the range. But the result can be far
+    off for:
+
+    - more than about 100 waves in the range.
+    - a narrow peak away from the limits, if the standard deviation of a bell curve
+      would be less than about 0.5% of the range.
+    - a jump, such as from ``np.where``: by up to 0.4% of its height times ``b - a``.
+    - the derivatives of a function with a kink, such as from ``np.maximum``: by up to a
+      few percent. The integral itself has about 4 digits.
+
+    If so, add up the integrals of several parts of the range, with limits at the peak,
+    jump or kink. If the estimated error, the second output, is not small compared with
+    the result, do not trust the result. (It cannot show a peak that lies between the
+    points, and rarely it also misses unresolved waves.)
+
+    ``func`` is evaluated at each of the 336 points separately. If it contains an analysis
+    of an airplane or an airfoil, it is much faster to run that once with a vector of
+    values, and to use ``np.trapezoid``.
 
     Parameters
     ----------
     func : Callable | casadi.MX
         The integrand: either a Python callable (as in scipy.integrate.quad) or a
         CasADi expression.
-    a : float
-        Lower limit of integration.
-    b : float
+    a : float | casadi.MX
+        Lower limit of integration. If ``func`` is a CasADi expression, the limits must be
+        finite, and can be optimization variables.
+    b : float | casadi.MX
         Upper limit of integration.
     full_output : bool, optional
         If True, also return additional integrator output. Default is False.
@@ -77,9 +99,10 @@ def quad(
         absolute error. If ``full_output`` is True, additional integrator output
         is returned as a third element.
 
-        For CasADi types, the error is only what the integrator's tolerances allow for
-        each of its steps. It is not a bound: the actual error can be much larger, for
-        example if ``func`` oscillates.
+        For CasADi types, the error is the difference to a less accurate rule that uses
+        every second point. For a smooth ``func``, the actual error is much smaller, but
+        this is not a bound. The additional output is a dictionary with the number of
+        evaluations, ``neval``.
 
     See Also
     --------
@@ -106,32 +129,48 @@ def quad(
             var for var in all_vars if not _cas.is_equal(var, variable_of_integration)
         ]
 
-        integrator = _cas.integrator(
-            "integrator",
-            "cvodes",
-            {
-                "x": _cas.MX.sym("dummy_variable"),
-                "p": _cas.vertcat(*parameters),
-                "t": variable_of_integration,
-                "ode": func,
-            },
-            a,  # t0
-            b,  # tf
-            {  # Options
-                "abstol": 1e-8,
-                "reltol": 1e-6,
-            },
+        for limit in (a, b):
+            is_symbolic = isinstance(limit, (_cas.MX, _cas.SX))
+            if not is_symbolic and not _cas.DM(limit).is_regular():  # Infinite or NaN
+                raise ValueError(
+                    "For a CasADi-type `func`, the limits of integration must be finite. For an integral of f(t) from "
+                    "a to infinity, substitute t = a + x / (1 - x): integrate f(t) / (1 - x)**2 over x from 0 to 1."
+                )
+
+        # A fixed rule, and not CVODES: the adaptive steps of CVODES differ between an integral and
+        # its derivatives, so that optimizations converge slowly, or not at all.
+        x, weights = _onp.polynomial.legendre.leggauss(21)  # From -1 to 1
+        coarse_weights = _onp.zeros(21)  # These use every second point
+        coarse_weights[::2] = _onp.linalg.solve(  # Exact for polynomials of degree 10
+            _onp.polynomial.legendre.legvander(x[::2], 10).T, 2 * _onp.eye(11)[0]
         )
-        res = integrator(
-            x0=0,
-            p=_cas.vertcat(*parameters),
+
+        # From 0 to 1: 10 equal intervals, but the first and the last are divided further, since
+        # details are often near a limit, such as a decay with a far upper limit.
+        fine = _onp.array([0, 1e-4, 1e-3, 1e-2])
+        edges = _onp.concatenate([fine, _onp.linspace(0.1, 0.9, 9), 1 - fine[::-1]])
+        widths = _onp.diff(edges)
+        points = (edges[:-1] + widths * (x[:, None] + 1) / 2).reshape(1, -1, order="F")
+        n_points = points.size
+
+        integrand = _cas.Function(
+            "integrand", [variable_of_integration, *parameters], [func]
+        ).map(n_points)
+        values = integrand(
+            a + (b - a) * _cas.DM(points),
+            *[_cas.repmat(p, 1, n_points) for p in parameters],
         )
-        tol = 1e-8 + 1e-6 * _cas.fabs(res["xf"])  # From the tolerances given above
+        values = _cas.reshape(values, len(x), len(widths))  # A column for each interval
+        scale = (b - a) / 2 * _cas.DM(widths)
+        result = _cas.DM(weights).T @ values @ scale
+        error = _cas.fabs(_cas.DM(weights - coarse_weights).T @ values) @ _cas.fabs(
+            scale
+        )
 
         if full_output:
-            return res["xf"], tol, res
+            return result, error, {"neval": n_points}
         else:
-            return res["xf"], tol
+            return result, error
 
     else:
         return _scipy.integrate.quad(
@@ -544,13 +583,20 @@ def solve_ivp(
                 "p": parameters,
                 "t": t_variable,
                 "ode": ode,
-                "quad": 1,
             },
             0,
             simtime_eval,
             {  # Options
                 "abstol": 1e-8,
                 "reltol": 1e-6,
+                # The derivatives by the parameters are quadratures. By default, CVODES does not
+                # control their error, and they are wrong if `ode` depends on time.
+                "quad_err_con": True,
+                # Without the states in `ode`, there is nothing to correct, and CasADi crashes.
+                "second_order_correction": _cas.jtimes(
+                    ode, y_variables, _cas.MX.ones(y_variables.shape)
+                ).nnz()
+                > 0,
             },
         )
         res = integrator(
@@ -559,7 +605,7 @@ def solve_ivp(
         )
 
         return _scipy.integrate._ivp.ivp.OdeResult(
-            t=t0 + (tf - t0) * res["qf"],
+            t=t0 + (tf - t0) * _cas.DM(simtime_eval).T,
             y=res["xf"],
             t_events=None,
             y_events=None,

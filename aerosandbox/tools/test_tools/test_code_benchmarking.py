@@ -41,7 +41,7 @@ def test_time_function():
     runtime, result = time_function(function, repeats=3)
     assert result == 42
     assert runtime >= 0
-    assert len(calls) >= 4  # Including one to warm up
+    assert len(calls) == 4  # Including one to warm up
 
     average, _ = time_function(
         function, desired_runtime=1e-3, runtime_reduction=np.mean

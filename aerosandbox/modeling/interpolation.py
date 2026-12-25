@@ -147,6 +147,8 @@ class InterpolatedModel(SurrogateModel):
         )  # C-order, to match the flattening of `x_data` above.
 
     def __call__(self, x):
+        super().__call__(x)  # Checks the type of `x`
+
         if isinstance(self.x_data_coordinates, dict):
 
             def get_shape(value):

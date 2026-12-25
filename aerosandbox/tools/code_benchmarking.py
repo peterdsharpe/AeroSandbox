@@ -172,13 +172,13 @@ def time_function(
         runtimes.append(t)
 
     if (desired_runtime is not None) and (repeats is None):
-        repeats = int(desired_runtime // t) - 1
+        repeats = int(desired_runtime // t)
         # print(f"Running {func.__name__} {repeats} times to get a desired runtime of {desired_runtime} seconds.")
 
     if repeats is None:
-        repeats = 0
+        repeats = 1
 
-    for _ in range(repeats):
+    for _ in range(repeats - 1):  # It already ran once
         t, _ = time_function_once()
         if t != 0:
             runtimes.append(t)
