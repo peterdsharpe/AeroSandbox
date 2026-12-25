@@ -1003,8 +1003,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Re = np.maximum(of_points(op_point.reynolds(1)) * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
-        # AR_3D_factor. Despite this being a tuned heuristic, it is surprisingly accurate! (<20% lift coefficient error
-        # against wind tunnel experiment, even at as low as AR = 0.5.)
+        # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
+        # vortices that form over the leading edges and the tips: measured delta wings have 23% to 32% more lift at an
+        # aspect ratio of 1, and about twice as much at 0.5.
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
         # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
         AR_3D_factor, AR_3D_factor_opposite = [
@@ -1251,6 +1252,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             [xsec.width for xsec in fuselage.xsecs]
             + [xsec.height for xsec in fuselage.xsecs],
         )
+        oswalds_efficiency = 0.95
 
         ##### Initialize storage for total forces and moments, in geometry axes.
         F_g = [0.0, 0.0, 0.0]
@@ -1584,7 +1586,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
 
             D_induced = (lift**2 + sideforce**2) / (
-                (q + 1e-100) * np.pi * span_effective**2  # Avoids 0 / 0 at rest
+                (q + 1e-100)  # Avoids 0 / 0 at rest
+                * np.pi
+                * span_effective**2
+                * oswalds_efficiency
             )
 
             D_induced_g = op_point.convert_axes(
@@ -1595,8 +1600,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 to_axes="geometry",
             )
 
+            moment_due_to_D_induced = np.cross(
+                drag_moment_arm, D_induced_g, manual=True
+            )
+
             for i in range(3):
                 F_g[i] += D_induced_g[i]
+                M_g[i] += moment_due_to_D_induced[i]
 
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
@@ -1606,7 +1616,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g=F_g,
             M_g=M_g,
             span_effective=span_effective,
-            oswalds_efficiency=0.95,
+            oswalds_efficiency=oswalds_efficiency,
             sectional_loads=[(F_g, drag_moment_arm)],
             D_wave=drag_wave,
         )
