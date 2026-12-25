@@ -58,7 +58,7 @@ print("Lift coefficient:", np.round(value_of(CL), 2))
 
 The heavier airplane flies faster, at the same lift coefficient. At 14,000 N, there is no solution, because the motor is too weak. `solve_sweep()` writes `nan` (not a number) there, and continues with the next value.
 
-A sweep runs its solves one after another. For thousands of them, use [several processes](speed-up-a-solve.qmd#several-processes).
+A sweep runs its solves one after another. For thousands of them, use [one solve with arrays, or several processes](speed-up-a-solve.qmd#several-processes).
 
 ## Sweep two inputs: the carpet plot
 

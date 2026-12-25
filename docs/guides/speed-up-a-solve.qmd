@@ -66,7 +66,7 @@ Evaluating the model and its derivatives is only a small part here. The rest of 
 | Building takes longest | A Python loop makes many small expressions | [Vectors](#use-vectors) |
 | Hundreds of iterations | Bad scaling, poor initial guesses, or kinks | [Fewer iterations](#fewer-iterations) |
 | Few iterations, but each is slow, or a long wait before the first | An expensive model | [A cheaper model](#cheaper-model) |
-| Each solve is fast, but you need many | You build the problem again each time, or use one processor core | [Parameters](#build-once), or [several processes](#several-processes) |
+| Each solve is fast, but you need many | You build the problem again each time, or use one processor core | [Parameters](#build-once), or [one solve, or several processes](#several-processes) |
 
 : {tbl-colwidths="[38,36,26]"}
 
@@ -187,9 +187,14 @@ for limit, altitudes in zip(limits, solutions(altitude)):
 
 Each solve can also start from the solution before it. [Design sweeps](design-sweeps.qmd) says when this helps.
 
-## Solve in several processes {#several-processes}
+## Thousands of cases: one solve, or several processes {#several-processes}
 
-A sweep runs its solves one after another. 1,000 solves of the small problem below took 9 seconds in our test, and 3.5 seconds with four processes. Each process gets some of the inputs, and a function that builds and solves the problem:
+A sweep runs its solves one after another. For 1,000 cases, there are two faster ways:
+
+- **One solve for all cases.** If your model takes arrays, and the cases do not depend on one another, make the input an array, give each unknown one value per case, and minimize the sum: [Many questions in one solve](lookup-tables.qmd#many-questions-in-one-solve) shows how. For the 1,000 cases below, this takes a fraction of a second. But if a single case has no solution, the whole solve fails.
+- **Several processes**, for all other problems. In our test, 1,000 solves took 9 seconds one after another, and 3.5 seconds with four processes.
+
+Each process gets some of the inputs, and a function that builds and solves the problem:
 
 ```{.python filename="many_designs.py"}
 from concurrent.futures import ProcessPoolExecutor
@@ -216,7 +221,7 @@ if __name__ == "__main__":  # Needed, since each process imports this file
     print(f"{min(powers):.0f} to {max(powers):.0f} W")
 ```
 
-Save this as a file and run it with `python many_designs.py`. In a notebook, the other processes often cannot find your function. The function must return numbers: a solution cannot be sent from one process to another.
+Save this as a file and run it with `python many_designs.py`. In a notebook, the other processes often cannot find your function. The function must return numbers: a solution cannot be sent from one process to another. If a solve can fail, put it in `try:`, and return `np.nan` after `except RuntimeError:`. Otherwise, one failure stops the script, and you lose all results.
 
 ## Use a cheaper model {#cheaper-model}
 
@@ -229,7 +234,7 @@ A solve evaluates the model and its first and second derivatives in each iterati
 
 ## Good to know
 
-- `opti.solve(max_runtime=60)` stops after 60 seconds, and `max_iter=100` after 100 iterations.
+- `opti.solve(max_runtime=60)` stops after 60 seconds (before AeroSandbox 4.4, [only processor time counts](solver-output-and-settings.qmd#sec-solvers-options)), and `max_iter=100` after 100 iterations.
 - IPOPT copes well with many variables. A thousand of them in vectors are no reason to simplify your problem.
 
 ## Related pages

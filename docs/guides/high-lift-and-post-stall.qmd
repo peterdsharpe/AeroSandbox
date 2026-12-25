@@ -1,5 +1,5 @@
 ---
-title: "Maximum lift, flaps, slats, and stall"
+title: "Maximum lift, flaps, stall, and takeoff distance"
 description: "Estimate the maximum lift coefficient (CLmax), the stall speed, and the takeoff and landing distance of an airplane with flaps in Python, and airfoil lift and drag beyond the stall."
 execute:
   warning: false
@@ -168,19 +168,26 @@ for name, result, key, published in [
 ```
 
 ```{python}
-#| echo: false
-less_thrust = field_length_analysis_torenbeek(
-    design_mass_TOGW=1157, thrust_at_liftoff=0.9 * 2350, lift_over_drag_climb=9,
-    CL_max=1.7, s_ref=16.2, n_engines=1, obstacle_height=15.2,
-)["takeoff_ground_roll_distance"]
-longer = less_thrust / takeoff["takeoff_ground_roll_distance"] - 1
-too_long = landing["landing_ground_roll_distance"] / 175 - 1
+#| include: false
+def roll(which, thrust=2350, **settings):
+    return field_length_analysis_torenbeek(
+        design_mass_TOGW=1157, thrust_at_liftoff=thrust, lift_over_drag_climb=9,
+        CL_max={"takeoff": 1.7, "landing": 1.9}[which],
+        s_ref=16.2, n_engines=1, obstacle_height=15.2, **settings,
+    )[f"{which}_ground_roll_distance"]
+
+
+longer = roll("takeoff", 0.9 * 2350) / roll("takeoff") - 1
+high = roll("takeoff", 0.85 * 2350, atmosphere=asb.Atmosphere(altitude=1500))
+too_long = roll("landing") / 175 - 1
+quick = roll("landing", inertia_time=2)
+delay = (roll("landing") - quick) / 2.5 * 4.5  # m, at a constant speed
 ```
 
-- **Takeoff** agrees within 10%, but only because we chose the thrust that fits the published rate of climb. With 10% less thrust, the airplane rolls `{python} f"{longer:.0%}"` further.
-- **Landing** takes `{python} f"{too_long:.0%}"` more distance on the ground than the published value. The function assumes a normal landing: it touches down at about 1.2 times the stall speed, and two seconds pass before it brakes. Published distances are usually for the shortest landing, with full braking.
-- The distances are for sea level and a dry, hard runway. For another airport, give `atmosphere=asb.Atmosphere(altitude=1500)`, and for short grass, `friction_coefficient=0.045`.
-- With two or more engines, `"balanced_field_length"` is the runway that you need if one engine fails during the takeoff.
+- **Takeoff** agrees within 10%, but only because we chose the thrust that fits the published rate of climb. (In a steady climb, the thrust is the weight times the sum of two ratios: rate of climb / airspeed, and 1 / lift-to-drag ratio. Here, the airspeed is 38 m/s.) With 10% less thrust, the airplane rolls `{python} f"{longer:.0%}"` further.
+- **Landing** takes `{python} f"{too_long:.0%}"` more distance on the ground than the published value. By default, the function lets 4.5 seconds pass between the touchdown and full braking, which is `{python} f"{delay:.0f}"` m here. With `inertia_time=2`, it gives `{python} f"{quick:.0f}"` m. Published distances are usually for the shortest landing, with full braking.
+- **For another airport,** give `atmosphere=asb.Atmosphere(altitude=1500)`, and also the smaller thrust that your engine has there. With 15% less, this airplane rolls `{python} f"{high:.0f}"` m before it takes off. For short grass, `friction_coefficient=0.045` makes the takeoff longer. (It does not change the landing.)
+- **With two or more engines,** `"balanced_field_length"` is the runway that you need if one engine fails during the takeoff. Check that `"flight_path_angle_climb_one_engine_out"` is positive. If it is not, the airplane cannot climb with one engine, although you still get a length.
 
 ## Beyond the stall: lift and drag at any angle {#sec-airfoil-post-stall}
 

@@ -149,7 +149,7 @@ def limits(airfoil):
     ]
 ```
 
-The first three are the limits that Drela used for the Daedalus. For an airfoil that is at least 12% thick at its thickest place, use `airfoil.max_thickness() >= 0.12`. The others belong in every airfoil optimization:
+The first three are the limits that Drela used for the Daedalus. To ask only for a thickness of 12% at the thickest place, replace the first one by `airfoil.max_thickness() >= 0.12`. The others belong in every airfoil optimization:
 
 - **No crossing sides:** weights can describe a shape whose upper side is below its lower side. NeuralFoil gives numbers for that, too.
 - **A round nose:** a sharp one is hard to build, and good only at one angle of attack.

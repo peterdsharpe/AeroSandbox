@@ -41,14 +41,14 @@ Besides `variable()`, `parameter()`, `subject_to()`, `minimize()`, `maximize()`,
 | `sol.show_infeasibilities()` | Which constraints the last iterate of a failed solve violates. | [When a solve fails](when-a-solve-fails.qmd) |
 | `sol.stats()` | The solver's status, iteration count, and times. | [The solver's log and settings](solver-output-and-settings.qmd) |
 
-: More methods of `Opti` (here `opti`) and of its solution `OptiSol` (here `sol`). {#tbl-api-reference-opti-methods tbl-colwidths="[36,37,27]"}
+: More methods of `Opti` (here `opti`) and of its solution `OptiSol` (here `sol`). {#tbl-api-reference-opti-methods tbl-colwidths="[42,34,24]"}
 
 Airplanes, airfoils, and analyses also have some that you would not expect:
 
 - `airfoil.get_aero_from_neuralfoil()` gives lift, drag, and moment of an [airfoil](airfoil-polars.qmd).
 - `airplane.with_control_deflections()` returns a copy with deflected controls. `airplane.mass_properties()` computes mass, center of gravity, and inertia from the shape and the densities that you give. `Wing` and `Fuselage` have it, too.
 - `run_with_stability_derivatives()` belongs to `AeroBuildup`, `VortexLatticeMethod`, and both lifting-line methods ([Stability derivatives](stability-derivatives.qmd)).
-- `get_spanwise_loads(wing)` belongs to the vortex lattice and both lifting-line methods, but not to `AeroBuildup`. It gives lift, shear, bending moment, and stall margin [along the span](vortex-lattice-and-lifting-lines.qmd).
+- `get_spanwise_loads(wing)` belongs to the vortex lattice and both lifting-line methods, but not to `AeroBuildup`. It gives lift, shear, and bending moment [along the span](vortex-lattice-and-lifting-lines.qmd), and with `include_stall_margin=True` also the stall margin.
 - All `Dynamics` classes have `add_force()`, `constrain_derivatives()` for optimization, and `simulate()` to check a result with an accurate integrator ([Dynamics classes](dynamics-classes.qmd)).
 
 ## What to import from subpackages {#sec-api-reference-library}

@@ -28,9 +28,28 @@ thrust_left = jet[1]["thrust"] / jet[0]["thrust"]
 piston_left = power_gas.piston_engine_performance(
     asb.OperatingPoint(asb.Atmosphere(altitude=5500), velocity=60), power_static=1
 )["power"]
+
+
+def saving(function):
+    """Return how much less fuel per thrust a bypass ratio of 11 needs than 5.1."""
+    return 1 - function(11) / function(5.1)
+
+
+def in_cruise(bypass_ratio):
+    engine = propulsion_turbofan.turbofan_performance(
+        asb.OperatingPoint(cruise_air, velocity=0.785 * cruise_air.speed_of_sound()),
+        thrust_static=121.4e3, bypass_ratio=bypass_ratio,
+    )
+    return engine["fuel_flow"] / engine["thrust"]
+
+
+def standing_still(bypass_ratio):
+    return propulsion_turbofan.thrust_specific_fuel_consumption_turbofan(
+        mass_turbofan=2366, bypass_ratio=bypass_ratio
+    )
 ```
 
-In cruise at 35,000 ft, the engine of an airliner has only `{python} f"{thrust_left:.0%}"` of its takeoff thrust left. A piston engine without a turbocharger has `{python} f"{piston_left:.0%}"` of its power left at 5.5 km. These functions calculate thrust or shaft power, and the fuel flow, at any altitude, speed, and throttle:
+In cruise at 35,000 ft, the engine of a Boeing 737-800 has only `{python} f"{thrust_left:.0%}"` of its takeoff thrust left. A piston engine without a turbocharger has `{python} f"{piston_left:.0%}"` of its power left at 5.5 km. These functions calculate thrust or shaft power, and the fuel flow, at any altitude, speed, and throttle:
 
 | Engine | Function | You give |
 | --- | ---- | --- |
@@ -96,7 +115,9 @@ for bypass_ratio in [1, 5.1, 11]:
     print(f"Bypass ratio {bypass_ratio:4}: {tsfc / tsfc_unit:.2f} lb/(lbf h)")
 ```
 
-With its housing (the nacelle) and its mount (the pylon), the engine is heavier than the 2,366 kg of the bare one. The fuel consumption is static, at sea level. At the real bypass ratio of 5.1, it is within about 10% of the 0.38 lb/(lbf h) usually quoted. A high bypass ratio saves fuel for the same reason as a [large propeller](propellers-and-motors.qmd): more air, and a slower jet.
+The mass includes the housing (the nacelle), the accessories, and the mount (the pylon). For the bare engine alone, the function takes about 1,950 kg. The real one weighs 2,366 kg, so the total is probably too low, too.
+
+The fuel consumption is static, at sea level. At the real bypass ratio of 5.1, it is within about 10% of the 0.38 lb/(lbf h) usually quoted. A high bypass ratio saves fuel for the same reason as a [large propeller](propellers-and-motors.qmd): more air, and a slower jet. But in cruise, it saves less: from a bypass ratio of 5.1 to 11, `{python} f"{saving(in_cruise):.0%}"` instead of `{python} f"{saving(standing_still):.0%}"`. So choose the bypass ratio with the cruise value from `turbofan_performance()`.
 
 ## Piston engines and turboprops
 
@@ -144,7 +165,7 @@ plt.show()
 - The *critical altitude* is the highest one at which the turbocharger can hold the rated power. Without a turbocharger, the model is valid up to about 15 km.
 - The turboprop starts slightly above 1, because the oncoming air is already compressed a little at the intake.
 - **The gearbox limits many turboprops** to less than their turbine could give. Pass the power of the turbine as `power_static`, and apply the limit yourself. With the rated power, the power at altitude comes out too low.
-- **Accuracy:** the power of the piston engine was within 3% of the rated power in flight tests up to 12,000 ft. For a turboprop in an altitude wind tunnel, the power was within 13%.
+- **Accuracy:** the power of the piston engine was within 3% of the rated power in flight tests up to 12,000 ft. For one turboprop of the 1950s in an altitude wind tunnel, the power was within 13%. On hot days, real turboprops may lose up to twice as much power as here.
 
 To get the thrust, multiply the power by the efficiency of the [propeller](propellers-and-motors.qmd), and divide by the airspeed.
 

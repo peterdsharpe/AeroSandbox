@@ -53,7 +53,7 @@ section:target::before { display: none !important; }
 .navbar-title { border: 0 !important; }
 
 /* Between phones and laptops, the bar has room for the bird, but not for the name */
-@media (min-width: 992px) and (max-width: 1199.98px) {
+@media (min-width: 992px) and (max-width: 1279.98px) {
   .navbar-title { display: none; }
 }
 

@@ -32,7 +32,7 @@ XFoil and AVL are separate programs, and AeroSandbox does not install them. Put 
 
 ### Does it work with PyTorch or JAX, or on a GPU?
 
-No. AeroSandbox computes with NumPy and CasADi, on the processor (CPU). You can call a PyTorch or JAX model in an optimization through [`asb.black_box`](black-box-functions.qmd), with its own derivatives.
+No. AeroSandbox computes with NumPy and CasADi, on the processor (CPU). You can call a PyTorch or JAX model in an optimization through [`asb.black_box`](black-box-functions.qmd). Switch the model to double precision first (`model.double()` in PyTorch, `jax_enable_x64` in JAX), and pass its gradient as `jacobian=`. In single precision, the default of both, a solve can report success at a wrong point.
 
 ### Which version do I have, and can an update break my code? {#sec-api-reference-versioning}
 

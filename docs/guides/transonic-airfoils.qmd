@@ -130,7 +130,7 @@ All of this is smooth, so an optimizer can cross the whole range.
 
 ## A whole wing
 
-[`AeroBuildup`](aerobuildup.qmd) uses the same model for each section of a wing, with the part of the Mach number that is perpendicular to the wing. So sweep delays the drag rise. It returns the wave drag as `D_wave`, in newtons, which is already part of the drag. Here is the wing of a small airliner with a span of 30 m, at Mach 0.8 and a lift coefficient of 0.4:
+[`AeroBuildup`](aerobuildup.qmd) uses the same model for each section of a wing, with the part of the Mach number that is perpendicular to the wing. So sweep delays the drag rise. It returns the wave drag as `D_wave`, in newtons, which is already part of the drag. Here is the wing of a small airliner with a span of 30 m, at Mach 0.8. The solver finds the angle of attack for a lift coefficient of 0.4:
 
 ```{python}
 import aerosandbox as asb
@@ -138,23 +138,26 @@ import aerosandbox.numpy as np
 
 rae2822 = asb.Airfoil("rae2822")
 air = asb.Atmosphere(altitude=10e3)  # m
-op_point = asb.OperatingPoint(
-    atmosphere=air,
-    velocity=0.8 * air.speed_of_sound(),
-    alpha=np.linspace(0, 5, 51),  # degrees
-)
 for sweep in [0, 15, 30]:  # degrees, at the leading edge
     wing = asb.Wing(symmetric=True, xsecs=[
         asb.WingXSec([y * np.tand(sweep), y, 0], chord=chord, airfoil=rae2822)
         for y, chord in [(0, 5), (15, 2)]  # m
     ])
+    opti = asb.Opti()
+    op_point = asb.OperatingPoint(
+        atmosphere=air,
+        velocity=0.8 * air.speed_of_sound(),
+        alpha=opti.variable(init_guess=0, upper_bound=5),  # degrees
+    )
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+    opti.subject_to(aero["CL"] == 0.4)
+    sol = opti.solve(verbose=False)
     CD_wave = aero["D_wave"] / (op_point.dynamic_pressure() * wing.area())
-    CD = np.interp(0.4, aero["CL"], aero["CD"])
-    CD_wave = np.interp(0.4, aero["CL"], CD_wave)
-    print(f"Sweep {sweep:2}°: CD = {CD:.4f}, "
-          f"of which wave drag: {CD_wave:.4f}")
+    print(f"Sweep {sweep:2}°: CD = {sol(aero['CD']):.4f}, "
+          f"of which wave drag: {sol(CD_wave):.4f}")
 ```
+
+The wave drag depends on the neural network: with `model_size="xlarge"`, it is about a quarter lower here.
 
 **On a swept transonic wing, expect too little lift and drag.** We compared a well-known test case, the ONERA M6 wing with 30° of sweep at Mach 0.84, with [the results of three RANS codes](https://tmbwg.github.io/turbmodels/onerawingnumerics_val_sa.html). At the same angle of attack, `AeroBuildup` gives 28% less lift. At the same lift coefficient of 0.27, it gives 20 to 30% less drag, depending on the neural network. [`LiftingLine`](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) is closer: 6% less lift and about 20% less drag at the same angle. So use these methods to compare designs, and leave a margin to the drag rise.
 

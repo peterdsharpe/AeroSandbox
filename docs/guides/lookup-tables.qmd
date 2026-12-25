@@ -1,5 +1,5 @@
 ---
-title: "Lookup tables in an optimization"
+title: "Lookup tables: interpolate data in an optimization"
 description: "Interpolate tables from CFD, wind tunnels, or CSV files, with one or more inputs, or scattered points, with smooth derivatives in Python, so that an optimizer can use them."
 execute:
   warning: false
@@ -229,7 +229,18 @@ CD = drag_model({"mach": 0.72, "alpha": 3})
 print(f"CD at Mach 0.72 and 3°: {CD:.4f}")
 ```
 
-The default method needs **at least 4 points along each axis**. It also needs a complete grid: if one run is missing, `pivot()` writes NaN there, and the model raises an error. For an incomplete grid, use `asb.UnstructuredInterpolatedModel` (next section) with `runs["mach"].to_numpy()` and the other columns.
+The default method needs **at least 4 points along each axis**. It also needs a complete grid: if one run is missing, `pivot()` writes NaN there, and the model raises an error when you call it. For an incomplete grid, use `asb.UnstructuredInterpolatedModel` (next section) with `runs["mach"].to_numpy()` and the other columns. It fills the gap with an estimate, without a warning. In the middle of a table, that is often good to some percent, but not at an edge or a corner: without the last run above, it gives a drag coefficient of 0.057 there instead of 0.091. Then rather leave out the whole row or column.
+
+With three inputs, sort the runs and reshape them, for example for `names = ["mach", "alpha", "reynolds"]`:
+
+```python
+drag_model = asb.InterpolatedModel(
+    {name: np.sort(runs[name].unique()) for name in names},
+    runs.sort_values(names)["CD"].to_numpy().reshape(
+        [runs[name].nunique() for name in names]
+    ),
+)
+```
 
 ## Scattered points {#sec-16-surrogate-modeling-interp-unstructured}
 

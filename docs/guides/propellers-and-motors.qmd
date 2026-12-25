@@ -16,7 +16,7 @@ from aerosandbox.library import propulsion_electric
 
 opening = propulsion_electric.motor_propeller_battery_performance(
     asb.Propeller.from_diameter_and_pitch(diameter=9 * 0.0254, pitch=6 * 0.0254),
-    asb.OperatingPoint(velocity=15), thrust=2, kv=920, resistance=0.14,
+    asb.OperatingPoint(velocity=15), thrust=2, kv=920, resistance=0.14 + 0.15,
     no_load_current=0.5, battery_voltage=11.1, battery_resistance=0.05,
 )
 ```
@@ -94,7 +94,7 @@ ax.set_title("Large, lightly loaded propellers waste less power")
 plt.show()
 ```
 
-This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less.
+This is why human-powered airplanes and heavy drones have such large propellers (@fig-prop-eta). At high speed, the size matters less. The factor of 0.8 is only a guess: from the blades, we get `{python} f"{opening['shaft power']:.0f}"` W.
 
 ## Thrust and power from the blades
 
@@ -144,7 +144,7 @@ from aerosandbox.library.propulsion_electric import (
 
 motor_and_battery = dict(
     kv=920,  # rpm/V
-    resistance=0.14,  # ohms
+    resistance=0.14 + 0.15,  # ohms: the motor, and its controller and wires
     no_load_current=0.5,  # A
     battery_voltage=11.1,  # V, three cells
     battery_resistance=0.05,  # ohms
@@ -172,7 +172,7 @@ print(f"Motor efficiency:     {match['motor efficiency']:.0%}")
 #| code-summary: "Show plotting code"
 steps = {
     "from the battery cells": match["battery power"],
-    "into the motor": match["motor voltage"] * match["motor current"],
+    "into the controller": match["motor voltage"] * match["motor current"],
     "at the propeller shaft": match["shaft power"],
     "thrust × airspeed": match["thrust"] * airspeed,
 }
@@ -191,10 +191,10 @@ ax.set_title(f"{efficiency:.0%} of the battery's power moves the airplane")
 plt.show()
 ```
 
-The propeller loses the most (@fig-electric-chain). Does a larger one help?
+The motor, with its controller and wires, and the propeller lose the most (@fig-electric-chain). Does a larger propeller help?
 
 ```{python}
-for diameter, pitch in [(9, 6), (11, 8), (13, 10)]:
+for diameter, pitch in [(9, 6), (11, 8), (13, 10), (13, 6)]:
     larger = asb.Propeller.from_diameter_and_pitch(
         diameter=diameter * u.inch, pitch=pitch * u.inch
     )
@@ -209,7 +209,7 @@ for diameter, pitch in [(9, 6), (11, 8), (13, 10)]:
     )
 ```
 
-With this motor, no. A larger propeller is more efficient, but it turns more slowly and needs more torque, so the motor loses more. It can pay off with a gearbox or a stronger motor. So choose propeller and motor together, for example with [this script](../examples/motor-propeller-battery.qmd).
+With this motor, no. A larger propeller with more pitch is more efficient, but it turns more slowly and needs more torque, so the motor loses more. With more diameter alone (13x6), even the propeller gets worse: for only 2 N, it turns so slowly that the airplane moves forward by more than the pitch in each turn. A larger propeller can pay off with a gearbox or a stronger motor. So choose propeller and motor together, for example with [this script](../examples/motor-propeller-battery.qmd).
 
 Two more functions are in the same module. `motor_electric_performance()` treats the motor alone: give it two of voltage, current, rpm, and torque (but not current with torque), and it returns the rest. `electric_propeller_propulsion_analysis()` does the whole chain for several motors with actuator disk theory, so it needs no blades.
 
@@ -243,7 +243,7 @@ print(f"No-load current:      {constants['no_load_current']:.2f} A")
 
 ## Good to know
 
-- **At full throttle, the calculated thrust is 15 to 50% too high** if you only count the resistance from the motor's data sheet. The speed controller (ESC), the wires, and the battery have resistance, too: typically 0.2 ohms in all for small motors.
+- **At full throttle, the calculated thrust is 15 to 50% too high** if you only count the resistance from the motor's data sheet. The speed controller (ESC), the wires, and the battery have resistance, too: typically 0.2 ohms in all for small motors. The example above includes them: 0.15 ohms with the motor, and 0.05 ohms as `battery_resistance`.
 - **A throttle above 1** means that the voltage of the battery is too low for this thrust. If the calculated thrust is negative, the propeller brakes, and the efficiencies mean nothing.
 - **Slow-flyer propellers** give about 45% more thrust than the typical blade from diameter and pitch.
 - **Very small or slow propellers:** at a Reynolds number of 24,000 (chord times speed, divided by the kinematic viscosity of the air), the calculated thrust was 35 to 55% too low.

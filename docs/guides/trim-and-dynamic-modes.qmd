@@ -146,7 +146,7 @@ for name, mode in modes.items():
     print(f"{name}: period {period}, {change} in {time:.2f} s")
 ```
 
-For the damping ratio, read `mode["damping_ratio"]`.
+For the damping ratio, read `mode["damping_ratio"]`. Use `cruise.airplane`, as here: `Trim` has set its reference point to the center of gravity. With another one, the modes are wrong.
 
 ```{python}
 #| label: fig-modes
@@ -197,6 +197,7 @@ pulled = airplane.with_control_deflections({"Elevator": elevator_up})
 V, alpha = cruise.op_point.velocity, cruise.op_point.alpha  # m/s, degrees
 start = asb.DynamicsRigidBody2DBody(  # The steady flight from above
     mass_props=mass_props,
+    z_e=-cruise.op_point.atmosphere.altitude,  # m, down
     u_b=V * np.cosd(alpha), w_b=V * np.sind(alpha), theta=np.radians(alpha),
 )
 
@@ -248,7 +249,7 @@ phugoid = 2 * np.pi / modes["phugoid"]["eigenvalue_imag"]  # s
 
 - **The short period:** the nose comes up, and within a second the angle of attack settles near `{python} f"{flight.alpha[20]:.1f}"`°, up from `{python} f"{alpha:.1f}"`°.
 - **The phugoid:** the additional lift makes the airplane climb, up to `{python} f"{np.max(flight.altitude):.0f}"` m higher, and this costs speed. Then it sinks and becomes faster again. One swing takes `{python} f"{swing:.0f}"` s, less than the `{python} f"{phugoid:.0f}"` s from `asb.get_modes`, because the airplane now flies slower.
-- **After the last swing,** the airplane flies slower than before, and hardly climbs. The elevator sets the speed. For a steady climb, add thrust.
+- **The swings die out** only after several minutes. Then the airplane flies at about 44 m/s, and hardly climbs. The elevator sets the speed. For a steady climb, add thrust.
 
 For the pitch rate, plot `np.degrees(flight.q)`.
 
@@ -258,7 +259,7 @@ For the pitch rate, plot `np.degrees(flight.q)`.
 - **`Trim` assumes** that the thrust acts along the flight path and through the center of gravity.
 - **Modes are valid for small disturbances** from level flight. They are only as good as the moments of inertia and the derivatives. The inertia is an estimate here.
 - **Trust the Dutch roll less, and the spiral least.** `AeroBuildup` predicts 38% to 73% too little yaw stability for airplanes with a fuselage, as a comparison with four airplanes showed. The period of the real Dutch roll is then shorter. It also leaves out the effect of the fuselage on the flow at the wing, which helps an airplane with a high wing to roll upright.
-- **For control design**, `asb.get_linearized_dynamics()` takes the same inputs and returns the matrices behind the modes: `"A_longitudinal"` for the states $[u, w, q, \theta]$, and `"A_lateral"` for $[v, p, r, \phi]$. They leave out the effect of the controls (the matrix $B$). For the elevator, run `AeroBuildup` twice, with deflections 1° apart. The changes of `F_w[0]` and `F_w[2]`, divided by the mass, are the entries of $B$ for $u$ and $w$ (per degree). The change of `M_b[1]`, divided by `Iyy`, is the entry for $q$.
+- **For control design**, `asb.get_linearized_dynamics()` takes the same inputs and returns the matrices behind the modes: `"A_longitudinal"` for the states $[u, w, q, \theta]$, and `"A_lateral"` for $[v, p, r, \phi]$. They leave out the effect of the controls (the matrix $B$). For the elevator, run `AeroBuildup` twice, with deflections 1° apart and `xyz_ref=mass_props.xyz_cg`. The changes of `F_w[0]` and `F_w[2]`, divided by the mass, are the entries of $B$ for $u$ and $w$ (per degree). The change of `M_b[1]`, divided by `Iyy`, is the entry for $q$.
 
 ## Related pages
 
