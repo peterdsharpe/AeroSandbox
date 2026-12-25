@@ -71,6 +71,13 @@ body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
   text-underline-offset: 4px;
 }
 
+/* Tables that code makes look like the others */
+.cell .table {
+  font-size: inherit;
+
+  > tbody > tr > * { --bs-table-bg-type: transparent !important; }
+}
+
 figcaption, details > summary { color: var(--muted) !important; }
 
 /* Code: lines of 90 characters fit into the boxes. Longer ones are only in folded code. */

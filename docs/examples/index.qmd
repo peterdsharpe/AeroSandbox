@@ -17,7 +17,7 @@ Each of these pages answers one question that comes up when you design an airpla
 <a href="motor-propeller-battery.html"><img src="motor-propeller-battery_files/figure-html/fig-example-motor-propeller-battery-output-1.png" alt="" loading="lazy"><b>Choose a motor, propeller, and battery</b><span>Which motor, propeller, and battery does my electric airplane need?</span></a>
 <a href="airfoil-choice.html"><img src="airfoil-choice_files/figure-html/fig-example-airfoil-choice-output-1.png" alt="" loading="lazy"><b>Choose an airfoil</b><span>Which airfoil should my airplane use?</span></a>
 <a href="wing-lift-distribution.html"><img src="wing-lift-distribution_files/figure-html/fig-example-wing-lift-distribution-output-1.png" alt="" loading="lazy"><b>Lift distribution of a swept wing</b><span>How is the lift spread over my wing, what drag does that cause, and where does it stall?</span></a>
-<a href="static-margin.html"><img src="static-margin_files/figure-html/fig-example-static-margin-output-1.png" alt="" loading="lazy"><b>Static margin of a light airplane</b><span>Is my airplane stable? What is its static margin?</span></a>
+<a href="static-margin.html"><img src="static-margin_files/figure-html/fig-example-static-margin-output-1.png" alt="" loading="lazy"><b>Static margin of a light airplane</b><span>Where must the center of gravity be? Is my airplane stable?</span></a>
 <a href="trim-and-modes.html"><img src="trim-and-modes_files/figure-html/fig-example-trim-and-modes-output-1.png" alt="" loading="lazy"><b>Trim and dynamic modes of a light airplane</b><span>Which elevator deflection trims my airplane at each speed, and does it settle by itself?</span></a>
 <a href="flying-wing.html"><img src="flying-wing_files/figure-html/fig-example-flying-wing-output-1.png" alt="" loading="lazy"><b>Center of gravity of a flying wing</b><span>Where do I put the center of gravity of a flying wing?</span></a>
 <a href="minimum-time-climb.html"><img src="minimum-time-climb_files/figure-html/fig-example-minimum-time-climb-output-1.png" alt="" loading="lazy"><b>Minimum-time climb</b><span>What is the fastest way to climb to a given altitude?</span></a>
@@ -51,4 +51,4 @@ These pages build a model from the first line to the result: four airplanes and 
 
 ## With an AI coding agent {#sec-examples-agents}
 
-AeroSandbox comes with a skill: a short guide that tells coding agents such as Claude Code or Codex when and how to use it, together with these scripts. Install it for all your projects with `npx skills add peterdsharpe/AeroSandbox -g`, or for one project with `uvx library-skills`. Then describe your airplane and ask your question. The four steps above still apply to a script that an agent writes for you.
+The scripts are also in [AeroSandbox's skill for AI agents](../get-started/03-ai-agents.qmd), so that your agent can start from them. The four steps above still apply to a script that an agent writes for you.

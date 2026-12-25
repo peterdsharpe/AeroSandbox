@@ -23,7 +23,7 @@ PAGE = """<!DOCTYPE html>
 <link rel="canonical" href="https://peterdsharpe.github.io/AeroSandbox/{home}">
 <script>
 const sections = {addresses};
-location.replace(sections[location.hash.slice(1)] || "{home}");
+location.replace(sections[location.hash.slice(1)] || "{home}" + location.hash);
 </script>
 <noscript><meta http-equiv="refresh" content="0; url={home}"></noscript>
 </head>

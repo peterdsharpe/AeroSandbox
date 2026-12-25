@@ -1,4 +1,5 @@
-"""How far can a sailplane glide from 1000 m into a headwind, and how fast should it fly?
+"""
+How far can a sailplane glide from 1000 m into a headwind, and how fast should it fly?
 
 Finds the speed that gives the longest distance over the ground, with and without wind.
 The drag comes from `asb.AeroBuildup` on a simple geometry of a 15 m sailplane, inside

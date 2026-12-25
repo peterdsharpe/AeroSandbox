@@ -139,13 +139,13 @@ reserve = best["segments"][2]
 unit = "kWh" if electric else "kg of fuel"
 print(f"\nLongest range: {best['distance'] / 1e3:.0f} km at {best['altitude']:.0f} m,")
 print(f"  with {best['speed']:.1f} m/s on the airspeed indicator")
-print(f"  {used(best) - used(reserve):.2f} {unit}, and {used(reserve):.2f} in reserve")
+print(f"  {used(best) - used(reserve):.4g} {unit}, and {used(reserve):.4g} in reserve")
 shortest = best["distance"] - best["segments"][1]["distance"]  # without the cruise
 if shortest < trip_distance < best["distance"]:
     trip = fly(best["speed"], best["altitude"], distance=trip_distance)
     trip_used = used(trip) - used(trip["segments"][2])
     print(f"Trip of {trip_distance / 1e3:.0f} km at the same speed and altitude:")
-    print(f"  {trip_used:.2f} {unit}, {trip['hours']:.1f} h")
+    print(f"  {trip_used:.4g} {unit}, {trip['hours']:.1f} h")
 else:
     print(f"`trip_distance` is not between {shortest / 1e3:.0f} km (climb and descent)")
     print("  and the longest range. Change it, or `altitudes`.")

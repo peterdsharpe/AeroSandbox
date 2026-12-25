@@ -27,8 +27,8 @@ airfoil = asb.Airfoil("sd7037")
 tail_airfoil = asb.Airfoil("naca0010")
 CL_max = 1.2  # of the whole wing, without flaps (assumption)
 span_efficiency = 0.85  # rectangular wing with a fuselage; 1 is the ideal (assumption)
-# Scale the fuselage (size here, mass below) with the payload: it has to hold the payload,
-# and to keep the tail well behind the wing.
+# Scale the fuselage (size here, mass below) with the payload: it has to hold the
+# payload, and to keep the tail well behind the wing.
 fuselage_length, fuselage_diameter = 1.0, 0.14  # m
 tail_area_ratio = 0.20  # area of all tail surfaces, divided by wing area (assumption)
 
@@ -121,8 +121,8 @@ opti.subject_to(
     ]
 )
 opti.minimize(total_mass)
-# If this stops with "Infeasible_Problem_Detected", sometimes only after a minute, then no
-# such airplane exists: a longer flight needs more battery, whose weight needs more
+# If this stops with "Infeasible_Problem_Detected", sometimes only after a minute, then
+# no such airplane exists: a longer flight needs more battery, whose weight needs more
 # power, and so on without end. Ask for less endurance, or assume a higher
 # battery_specific_energy or propulsion_efficiency. A lighter payload helps much less.
 # `opti.explain_infeasibility()` tells which constraints conflict.

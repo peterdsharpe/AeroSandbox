@@ -76,6 +76,7 @@ It prints these numbers, without the figure above:
 
 ```{python}
 #| echo: false
+#| classes: wrap
 print(printed)
 ```
 

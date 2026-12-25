@@ -4,16 +4,16 @@ What are my airplane's stability derivatives, neutral point and static margin?
 AeroBuildup analyzes the whole airplane at once. It includes the downwash that the wing
 leaves at the tail, and the fuselage, which makes an airplane less stable. The result
 holds for small angles in attached flow, with the controls fixed; propeller effects are
-not included. Expect the static margin to be right within a few percent of the chord. For
-small airplanes, with a tail at a Reynolds number around 100,000 or below, it can be wrong
-by 10%: see the check at the end. The yaw stability (Cnb) usually comes out too low,
-because the wing and the fuselage affect each other in ways that are not modeled.
+not included. Expect the static margin to be right within a few percent of the chord.
+For small airplanes, with a tail at a Reynolds number around 100,000 or below, it can be
+wrong by 10%: see the check at the end. The yaw stability (Cnb) usually comes out too
+low, because the wing and the fuselage affect each other in ways that are not modeled.
 """
 
 import aerosandbox as asb
 
-### Inputs: a four-seat, low-wing light airplane. The origin is the leading edge of the wing
-### root; x points aft, y to the right and z up.
+### Inputs: a four-seat, low-wing light airplane. The origin is the leading edge of the
+### wing root; x points aft, y to the right, and z up.
 x_cg = 0.50  # center of gravity [m]
 velocity = 55.0  # m/s
 alpha = 2.0  # angle of attack [deg]
@@ -55,7 +55,7 @@ fuselage = asb.Fuselage(
     ],
 )
 
-### Analysis. The first wing sets the reference area, chord and span of all coefficients.
+### Analysis. The first wing sets the reference area, chord, and span.
 airplane = asb.Airplane(
     wings=[wing, horizontal_tail, vertical_tail],
     fuselages=[fuselage],
@@ -89,9 +89,9 @@ for name, stable_sign, meaning in [
     verdict = "stable" if aero[name] * stable_sign > 0 else "UNSTABLE"
     print(f"  {name}{aero[name]:9.3f}  {verdict:9} {meaning}")
 
-### Check: the neutral point of the wing and the tails, without the fuselage, compared with
-### a vortex lattice, which has no model of fuselages. If the difference is positive, subtract
-### it from the static margin to be safe.
+### Check: the neutral point of the wing and the tails, without the fuselage, compared
+### with a vortex lattice, which has no model of fuselages. If the difference is
+### positive, subtract it from the static margin to be safe.
 airplane_without_fuselage = asb.Airplane(wings=airplane.wings, xyz_ref=airplane.xyz_ref)
 x_np_buildup, x_np_lattice = [
     method(airplane_without_fuselage, op_point).run_with_stability_derivatives()["x_np"]
@@ -100,6 +100,5 @@ x_np_buildup, x_np_lattice = [
 print("\nCheck of the neutral point without the fuselage")
 print(f"  AeroBuildup                     {x_np_buildup:7.3f} m")
 print(f"  vortex lattice                  {x_np_lattice:7.3f} m")
-print(
-    f"  difference                      {(x_np_buildup - x_np_lattice) / chord:7.1%} of the mean chord"
-)
+difference = (x_np_buildup - x_np_lattice) / chord
+print(f"  difference                      {difference:7.1%} of the mean chord")
