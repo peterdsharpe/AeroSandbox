@@ -85,7 +85,7 @@ def test_field_length_analysis_torenbeek_of_a_weak_climber():
         n_engines=1,
     )
     assert results["V_liftoff"] / results["V_obstacle"] == pytest.approx(
-        (1 + 2**0.5 * 0.03) ** -0.5, rel=1e-3
+        (1 + 2**0.5 * 0.03) ** -0.5, rel=1e-4
     )
     assert (
         results["takeoff_total_distance"]

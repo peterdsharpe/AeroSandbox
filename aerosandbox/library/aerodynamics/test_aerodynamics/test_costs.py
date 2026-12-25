@@ -1,5 +1,6 @@
 import pytest
 
+import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library.costs import (
     electric_aircraft_direct_operating_cost_analysis,
@@ -42,6 +43,67 @@ def test_modified_DAPCA_IV_by_hand():
     assert costs == pytest.approx(expected)
 
 
+def test_modified_DAPCA_IV_options():
+    """
+    Raymer, same source: factors for the labor hours in other materials (the middle of his ranges,
+    such as 1.5 to 2.0 for steel), the smaller share of quality control for cargo airplanes, and
+    interiors for 850, 1700 or 3500 dollars for each passenger. Inflation applies to all of these,
+    but not to the engines and avionics, whose costs the user gives.
+    """
+
+    def analyze(**kwargs):
+        return modified_DAPCA_IV_production_cost_analysis(
+            design_empty_weight=1000,
+            design_maximum_airspeed=80,
+            n_airplanes_produced=100,
+            n_engines_per_aircraft=1,
+            cost_per_engine=50e3,
+            cost_avionics_per_airplane=20e3,
+            n_pax=4,
+            **{"cpi_relative_to_2012_dollars": 1, **kwargs},
+        )
+
+    base = analyze()
+    for material, factor in {
+        "aluminum": 1,
+        "carbon_fiber": 1.45,
+        "fiberglass": 1.15,
+        "steel": 1.75,
+        "titanium": 1.45,
+    }.items():
+        costs = analyze(primary_structure_material=material)
+        for key in base.keys() - {"total"}:
+            assert costs[key] / base[key] == pytest.approx(
+                factor if key.endswith("_labor") else 1
+            ), (material, key)
+
+    cargo = analyze(is_cargo_airplane=True)
+    assert cargo["quality_control_labor"] / cargo[
+        "manufacturing_labor"
+    ] == pytest.approx(0.076 * 108 / 98)
+
+    for model, cost in {
+        "general_aviation": 850,
+        "regional_transport": 1700,
+        "jet_transport": 3500,
+    }.items():
+        assert analyze(per_passenger_cost_model=model)[
+            "aircraft_interiors"
+        ] == pytest.approx(cost * 4 * 100)
+    assert base["aircraft_interiors"] == pytest.approx(850 * 4 * 100)
+
+    inflated = analyze(cpi_relative_to_2012_dollars=1.5)
+    for key in base.keys() - {"total"}:
+        assert inflated[key] / base[key] == pytest.approx(
+            1 if key in ("engines", "avionics") else 1.5
+        ), key
+
+    with pytest.raises(ValueError, match="primary_structure_material"):
+        analyze(primary_structure_material="wood")
+    with pytest.raises(ValueError, match="per_passenger_cost_model"):
+        analyze(per_passenger_cost_model="airline")
+
+
 def test_modified_DAPCA_IV_unit_cost_of_boeing_737_800():
     """
     Airlines pay roughly half of the list price of a 737-800 (106 million dollars in 2019), so
@@ -64,29 +126,34 @@ def test_modified_DAPCA_IV_unit_cost_of_boeing_737_800():
 def test_electric_aircraft_direct_operating_cost():
     """
     By hand, for a mission of one hour (9 seats, 200 mi): 0.4 h of climb and descent at 75% of the
-    cruise airspeed of 222.2 mph, and 0.6 h of cruise.
+    cruise airspeed of 222.2 mph, and 0.6 h of cruise. The result is per passenger-mile.
     """
-    battery_kWh, passenger_miles = 800, 0.8 * 9 * 200
+    price, battery_kWh, passenger_miles = 3e6, 800, 0.8 * 9 * 200
     costs = electric_aircraft_direct_operating_cost_analysis(
-        production_cost_per_airframe=3e6,
+        production_cost_per_airframe=price,
         nominal_cruise_airspeed=200 / 0.9 * u.mile / u.hour,
         nominal_mission_range=200 * u.mile,
         battery_capacity=battery_kWh * 1e3 * u.watt_hour,
         num_passengers_nominal=9,
     )
     expected_per_flight = {
-        "airframe_depreciation": 0.6 * 3e6 / (1200 * 20),
+        "airframe_depreciation": 0.6 * price / (1200 * 20),
+        "airframe_financing": (np.exp(0.04 * 20) - 1) * price / (1200 * 20),
+        "insurance": 0.025 * price / 1200,  # For 11 people on board and 1200 h per year
         "airframe_maintenance": 65 + 65,
         "propulsion_maintenance": 58 + 50,
         "battery_replacement": battery_kWh * 500 / 1500,
         "energy": 0.8 * battery_kWh * 0.145,
         "crew": 150e3 / 1200,
+        "airport_landing_fees": 1.20 * 1.2 * (price / 266) / 1000,
+        "airport_terminal_fees": 50,
+        "airport_parking_fees": 35,
         "airport_passenger_facility_charge": 4.50 * 9,
     }
-    for key, value in expected_per_flight.items():
-        assert costs[key] * passenger_miles == pytest.approx(value, rel=0.01), key
-    assert costs["total"] == pytest.approx(
-        sum(value for key, value in costs.items() if key != "total")
+    expected_per_flight["indirect"] = 0.2 * sum(expected_per_flight.values())
+    expected_per_flight["total"] = sum(expected_per_flight.values())
+    assert {k: v * passenger_miles for k, v in costs.items()} == pytest.approx(
+        expected_per_flight, rel=1e-3
     )
 
 
