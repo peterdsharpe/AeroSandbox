@@ -20,7 +20,9 @@ def test_rosenbrock_in_a_circle():
     assert opti.solve(verbose=False)([x, y]) == pytest.approx([1, 1], abs=1e-4)
 
     opti.subject_to(x**2 + y**2 <= 1)
-    assert opti.solve(verbose=False)([x, y]) == pytest.approx([0.7864, 0.6177], abs=1e-4)
+    assert opti.solve(verbose=False)([x, y]) == pytest.approx(
+        [0.7864, 0.6177], abs=1e-4
+    )
 
 
 def test_rosenbrock_in_many_dimensions():
@@ -44,9 +46,7 @@ def test_wing_with_the_least_drag(log_transform):
     chord = opti.variable(init_guess=1, log_transform=log_transform)
     span = opti.variable(init_guess=2, log_transform=log_transform)
     opti.subject_to(chord * span == 1)
-    opti.minimize(
-        1.328 * (unit_Re * chord) ** -0.5 + CL**2 / (np.pi * span / chord)
-    )
+    opti.minimize(1.328 * (unit_Re * chord) ** -0.5 + CL**2 / (np.pi * span / chord))
     sol = opti.solve(verbose=False)
 
     expected = (np.pi * 1.328 * unit_Re**-0.5 / (4 * CL**2)) ** 0.4

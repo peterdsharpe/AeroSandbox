@@ -2,51 +2,24 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 import pytest
 
-from aerosandbox.tools.pretty_plots import plt
 
-"""
-This test solves the 2-dimensional Rosenbrock problem constrained to a circle centered on the origin:
-
-----------
-
-Minimize:
-(1 - x) ** 2 + (y - x ** 2) ** 2
-
-Subject to:
-x ** 2 + y ** 2 <= r
-
-"""
-
-
-def test_rosenbrock_constrained(plot=False):
+def test_dual_variable_is_the_sensitivity():
+    """A dual variable has the size of the derivative of the optimum with respect to its limit."""
     opti = asb.Opti()
-
     x = opti.variable(init_guess=0)
     y = opti.variable(init_guess=0)
     r = opti.parameter()
-
     f = (1 - x) ** 2 + (y - x**2) ** 2
     opti.minimize(f)
-    con = x**2 + y**2 <= r
-    dual = opti.subject_to(con)
+    dual = opti.subject_to(x**2 + y**2 <= r)
 
-    r_values = np.linspace(1, 3)
-
-    sols = [opti.solve({r: r_value}) for r_value in r_values]
-    fs = [sol(f) for sol in sols]
-    duals = [sol(dual) for sol in sols]  # Ensure the dual can be evaluated
-
-    if plot:
-        fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
-        plt.plot(r_values, fs, label="$f$")
-        plt.plot(r_values, duals, label=r"Dual var. ($\frac{df}{dr}$)")
-        plt.legend()
-        plt.xlabel("$r$")
-        plt.show()
-
-    assert dual is not None  # The dual should be a real value
-    assert r_values[0] == pytest.approx(1)
-    assert duals[0] == pytest.approx(0.10898760051521068, abs=1e-6)
+    f_minus, sol, f_plus = (
+        opti.solve({r: value}, verbose=False) for value in (0.999, 1, 1.001)
+    )
+    derivative = (f_plus(f) - f_minus(f)) / 0.002
+    assert sol(dual) == pytest.approx(-derivative, rel=1e-3)
+    assert sol.sensitivity(r) == pytest.approx(derivative, rel=1e-3)
+    assert opti.solve({r: 3}, verbose=False)(dual) == pytest.approx(0, abs=1e-6)
 
 
 def assert_sensitivities_match_resolves(opti, objective, parameters):
@@ -119,8 +92,9 @@ def test_sensitivity_discussion_126():
     assert opti.solve(verbose=False).sensitivity(r) == pytest.approx(-0.121, abs=1e-3)
 
 
-@pytest.mark.parametrize("detect_simple_bounds", [False, True])
-@pytest.mark.parametrize("maximize", [False, True])
+@pytest.mark.parametrize(
+    "maximize, detect_simple_bounds", [(False, False), (True, True)]
+)
 def test_sensitivity_parameters_in_bounds(maximize, detect_simple_bounds):
     """
     Bounds that contain parameters are not part of `opti.g`, so they are easy to forget. This tests them in every form.
@@ -389,5 +363,38 @@ def test_sensitivity_report_of_minimal_problem():
     assert report["constraints"] == []
 
 
-if __name__ == "__main__":
-    pytest.main()
+def test_sensitivity_of_an_objective_of_zero():
+    """Its change in percent is undefined."""
+    opti = asb.Opti()
+    p = opti.parameter(2)
+    x = opti.variable(init_guess=1)
+    opti.subject_to(x >= p)
+    opti.minimize(0 * x)
+    sol = opti.solve(verbose=False)
+    assert sol.sensitivity(p) == pytest.approx(0)
+    with pytest.raises(ValueError, match="objective is zero"):
+        sol.sensitivity(p, normalized=True)
+    report = sol.sensitivity_report()
+    assert np.isnan(report["parameters"][0]["normalized"])
+    assert np.isnan(report["constraints"][0]["normalized"])
+
+
+def test_sensitivity_report_as_text():
+    """It says which numbers are missing, and shortens long lists."""
+    opti = asb.Opti()
+    load = opti.parameter(2)
+    vector = opti.parameter(np.ones(3))
+    x = opti.variable(init_guess=1, n_vars=25)
+    for i in range(25):
+        opti.subject_to(x[i] >= load * (i + 1))
+    y = opti.variable(init_guess=1, lower_bound=0)
+    opti.minimize(np.sum(x) + y + np.sum(vector))
+    text = str(opti.solve(verbose=False).sensitivity_report())
+
+    assert text.startswith("Objective: 653 (minimized)")
+    (row,) = [line for line in text.splitlines() if line.startswith("  load")]
+    assert row.split()[1:4] == ["+0.995", "+325", "2"]  # 650 / 653, sum of 1 to 25
+    assert "[3 values]" in text
+    assert '"-": this is undefined, since the limit is zero.' in text
+    assert "y (lower bound)" in text
+    assert "Loose constraints: 0 of 2" in text

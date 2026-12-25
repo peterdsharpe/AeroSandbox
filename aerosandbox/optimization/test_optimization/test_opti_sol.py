@@ -1,0 +1,245 @@
+"""What `OptiSol` promises: values of anything that contains variables, and reports of violated constraints."""
+
+import subprocess
+import sys
+import weakref
+from collections import namedtuple
+from dataclasses import dataclass
+
+import casadi as cas
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+@pytest.fixture(scope="module")
+def solved():
+    """A solution with a vector x, which is [0, 1, 2, 3], and a scalar y, which is 3."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.arange(1.0, 5.0))
+    y = opti.variable(init_guess=2.0)
+    opti.subject_to(x >= onp.arange(4))
+    opti.minimize(np.sum(x**2) + (y - 3) ** 2)
+    return opti.solve(verbose=False), x, y
+
+
+def test_values(solved):
+    sol, x, y = solved
+    assert sol(x) == pytest.approx([0, 1, 2, 3], abs=1e-4)
+    assert isinstance(sol(y), float) and sol(y) == pytest.approx(3)
+    assert sol(np.sum(x) + y**2) == pytest.approx(15, abs=1e-3)
+    assert sol.value(y) == sol(y)  # The older name
+    assert sol.stats()["success"]
+    assert len(sol.value_variables()) == 2 and sol.value_parameters() == []
+
+
+def test_values_in_a_structure_are_the_same_as_one_by_one(solved):
+    sol, x, y = solved
+    expressions = {
+        "scalar": y,
+        "vector": x,
+        "row": x.T,
+        "one element": x[0:1],
+        "matrix": cas.reshape(cas.vertcat(x, 2 * x), 4, 2),
+        "sparse": cas.diag(x),
+        "empty": cas.MX(0, 1),
+        "constant": cas.MX(5),
+    }
+    for name, value in sol(expressions).items():
+        expected = sol._value_scalar(expressions[name])
+        assert type(value) is type(expected), name
+        if name == "sparse":
+            value, expected = value.toarray(), expected.toarray()
+        assert np.shape(value) == np.shape(expected), name
+        assert onp.array_equal(value, expected), name
+
+
+def test_a_solved_airplane_needs_one_evaluation(solved, monkeypatch):
+    sol, x, y = solved
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, i * y, 0], chord=1 + x[i], twist=x[i] * y)
+                    for i in range(4)
+                ]
+            )
+        ]
+    )
+    evaluated = []
+    evaluate = type(sol)._value_scalar
+
+    def count(self, expression):
+        if isinstance(expression, cas.MX):
+            evaluated.append(expression)
+        return evaluate(self, expression)
+
+    monkeypatch.setattr(type(sol), "_value_scalar", count)
+    solved_airplane = sol(airplane)
+
+    assert len(evaluated) == 1
+    for i, xsec in enumerate(solved_airplane.wings[0].xsecs):
+        assert xsec.xyz_le == pytest.approx([0, i * sol(y), 0])
+        assert xsec.chord == pytest.approx(1 + sol(x)[i])
+        assert xsec.twist == pytest.approx(sol(x)[i] * sol(y))
+
+
+def test_optisol_value_of_arrays_that_are_not_numbers():
+    """CasADi kills Python (segmentation fault) if you give it an array of strings, so this runs in a subprocess."""
+    code = """
+import aerosandbox as asb, numpy as np
+opti = asb.Opti()
+x = opti.variable(init_guess=1)
+opti.minimize((x - 3) ** 2)
+sol = opti.solve(verbose=False)
+for array in [np.array(["a", "b"]), np.array([b"a"]), np.array([1 + 2j]), np.array(["2020-01-01"], dtype="M8[D]")]:
+    result = sol({"x": x, "array": array})
+    assert abs(result["x"] - 3) < 1e-6
+    assert result["array"].dtype == array.dtype and np.all(result["array"] == array)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_values_of_integers_and_masks(solved):
+    sol, _, _ = solved
+    data = np.arange(3.0)
+    assert np.all(data[sol(np.array([2, 0]))] == [2, 0])
+    assert np.all(data[sol(np.array([True, False, True]))] == [0, 2])
+
+    # Arrays with a single float still become a float.
+    assert isinstance(sol(np.array([3.0])), float)
+
+
+def test_values_of_containers(solved):
+    """Many of these used to come back as another type, or with the symbolic variable still inside."""
+
+    @dataclass(frozen=True)
+    class Frozen:
+        value: object
+
+    Pair = namedtuple("Pair", "a b")
+
+    sol, _, y = solved
+    assert sol({"a": [y, 1], 2: (y, "text", None)}) == {
+        "a": [pytest.approx(3), 1],
+        2: (pytest.approx(3), "text", None),
+    }
+    for container in ({y}, frozenset([y])):
+        result = sol(container)
+        assert type(result) is type(container)
+        assert list(result) == [pytest.approx(3)]
+    assert sol(Frozen(y)).value == pytest.approx(3)
+    assert sol(np.array([y, None], dtype=object))[0] == pytest.approx(3)
+    assert sol(Pair(a=y, b=1)).a == pytest.approx(3)
+
+
+def test_values_of_objects_that_cannot_be_converted(solved):
+    """They stay as they are. A warning is optional, and used to be lost inside of containers."""
+
+    class Unconvertible:
+        __slots__ = ()  # No __dict__, and not convertible by CasADi
+
+    sol, _, _ = solved
+    x = Unconvertible()
+    assert sol([x])[0] is x
+    with pytest.warns(UserWarning, match="could not convert"):
+        sol.value([x], warn_on_unknown_types=True)
+
+
+def test_value_of_objects_that_refer_to_each_other(solved):
+    class Node:
+        pass
+
+    sol, _, x = solved
+    parent, child = Node(), Node()
+    parent.child, child.parent = child, parent
+    child.x = x
+
+    result = sol(parent)  # Used to recurse until it crashed.
+    assert result.child.x == pytest.approx(3)
+    assert result.child.parent is result
+
+
+def test_value_of_temporary_objects(solved):
+    """Objects that exist only during the conversion must not be confused with others that get the same address."""
+
+    class Node:
+        def __init__(self, value):
+            self.value = value
+
+    class LazyDict(dict):
+        def items(self):
+            return ((i, Node(Node(i * x))) for i in range(50))
+
+    sol, _, x = solved
+    assert [node.value.value for node in sol(LazyDict()).values()] == pytest.approx(
+        [3 * i for i in range(50)]
+    )
+
+
+def test_value_leaves_iterators_alone(solved, tmp_path):
+    class Log:
+        pass
+
+    sol, _, x = solved
+    (tmp_path / "log.txt").write_text("line 1")
+    log = Log()
+    log.x = x
+    with open(tmp_path / "log.txt") as log.file:
+        assert sol(log).file is log.file
+        assert log.file.read() == "line 1"
+
+
+def test_optisol_is_freed_after_use():
+    """
+    Reading values must not keep a solution in memory. For a vortex-lattice problem, each one took 18 MB until Python's
+    garbage collector ran, so a loop over solutions could take gigabytes.
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize(x**2)
+    solutions = [opti.solve(verbose=False) for _ in range(2)]
+    solutions[0]({"x": [x, asb.OperatingPoint(velocity=x)]})
+    with pytest.warns(DeprecationWarning):
+        asb.OperatingPoint(velocity=x).substitute_solution(solutions[1])
+    references = [weakref.ref(sol) for sol in solutions]
+    del solutions
+    assert [reference() for reference in references] == [None, None]
+
+
+def test_show_infeasibilities(capsys):
+    """This used to raise an error for problems with a single scalar constraint."""
+
+    def get_output(*constraints):
+        """The violations at x = 0"""
+        opti = asb.Opti()
+        x = opti.variable(init_guess=0)
+        opti.minimize(x)
+        for constraint in constraints:
+            opti.subject_to(constraint(opti, x))
+        with pytest.warns(UserWarning, match="failed"):
+            sol = opti.solve(
+                verbose=False, max_iter=0, behavior_on_failure="return_last"
+            )
+        sol.show_infeasibilities()
+        return capsys.readouterr().out
+
+    output = get_output(lambda opti, x: x >= 3)
+    assert "(violation: 3.0)" in output
+    assert "opti.subject_to(constraint(opti, x))" in output  # Where it is in the code
+
+    output = get_output(
+        lambda opti, x: x <= -2,
+        lambda opti, x: x == 7,
+        lambda opti, x: opti.bounded(4, x, 9),
+        lambda opti, x: x <= 1,
+        lambda opti, x: x <= -1e-4,
+    )
+    violations = [line for line in output.splitlines() if "violation" in line]
+    assert [line.split("violation: ")[1] for line in violations] == [
+        "2.0)",
+        "7.0)",
+        "4.0)",
+    ]
