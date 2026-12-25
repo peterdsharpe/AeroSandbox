@@ -1,3 +1,4 @@
+import aerosandbox as asb
 import aerosandbox.numpy as np
 import aerosandbox.numpy.integrate as asb_integrate
 import casadi as cas
@@ -35,13 +36,24 @@ def test_quad_numpy_backend():
     assert val == pytest.approx(2 / 3)
 
 
-def test_quad_casadi_backend():
-    t = cas.MX.sym("t")
-    val, err = np.integrate.quad(t**2, 0, 1)
-    assert float(val) == pytest.approx(1 / 3, abs=1e-6)
+def test_quad_of_unknowns():
+    """The integrand and its limits can depend on the unknowns of an optimization."""
+    opti = asb.Opti()
+    k = opti.variable(init_guess=1)
+    b = opti.variable(init_guess=2, lower_bound=0)
+    value, error = np.integrate.quad(lambda t: k * t**2, 0, b)
+    opti.subject_to([value == 9, k == 1])
+    sol = opti.solve(verbose=False)
+    assert sol(b) == pytest.approx(3)
+    assert error < 1e-8
 
-    with pytest.raises(TypeError):
-        np.integrate.quad(t**2, 0, 1, epsabs=1e-10)  # scipy-only kwarg
+    ### Where the integrand is not smooth, SciPy divides the interval
+    x = opti.parameter(0.3)
+    value, _ = np.integrate.quad(lambda t: np.fabs(t - x), 0, 1, epsabs=1e-10)
+    assert opti.value(value) == pytest.approx((0.3**2 + 0.7**2) / 2, rel=1e-6)
+
+    with pytest.raises(NotImplementedError):
+        np.integrate.quad(lambda t: np.exp(-k * t), 0, np.inf)
 
 
 def test_solve_ivp_numpy_backend_scipy_style_call():
@@ -69,24 +81,28 @@ def test_solve_ivp_numpy_backend_scipy_style_call():
         assert sol.y[0, -1] == pytest.approx(2.5 * np.exp(-0.5 * 10), rel=1e-2)
 
 
-def test_solve_ivp_casadi_backend_honors_t_eval():
-    """solve_ivp's CasADi backend should return the solution at the requested
-    t_eval points (regression test: t_eval used to be silently ignored, and
-    100 evenly-spaced points were always returned)."""
+def test_solve_ivp_of_unknowns_honors_t_eval():
+    """solve_ivp() should return the solution at the requested t_eval points (regression
+    test: t_eval used to be silently ignored, and 100 evenly-spaced points were always
+    returned)."""
+    opti = asb.Opti()
+    rate = opti.parameter(-0.5)
+    t_final = opti.parameter(10)
 
     def decay(t, y):
-        return -0.5 * cas.MX(y)
+        return rate * y
 
     t_eval = np.linspace(0, 10, 7)
     sol = np.integrate.solve_ivp(decay, t_span=(0, 10), y0=[2.5], t_eval=t_eval)
-    t = cas.evalf(sol.t).full().flatten()
-    y = cas.evalf(sol.y).full().flatten()
-    assert t == pytest.approx(t_eval)
-    assert y == pytest.approx(2.5 * np.exp(-0.5 * t_eval), rel=1e-3)
+    expected = 2.5 * np.exp(-0.5 * t_eval)
+    assert sol.t == pytest.approx(t_eval)
+    assert np.get_value(sol.y)[0] == pytest.approx(expected, rel=1e-2)
+    assert opti.value(sol.y[0]) == pytest.approx(expected, rel=1e-3)
 
     ### If t_eval is None, the default of 100 evenly-spaced points remains.
     sol = np.integrate.solve_ivp(decay, t_span=(0, 10), y0=[2.5])
-    assert cas.evalf(sol.t).full().size == 100
+    assert sol.t.shape == (100,)
+    assert sol.y.shape == (1, 100)
 
     ### t_eval outside t_span should raise, as in scipy.
     with pytest.raises(ValueError):
@@ -94,75 +110,30 @@ def test_solve_ivp_casadi_backend_honors_t_eval():
             decay, t_span=(0, 10), y0=[2.5], t_eval=np.linspace(0, 20, 5)
         )
 
-    ### Symbolic t_span combined with t_eval is not supported -> clear error.
-    tf = cas.MX.sym("tf")
+    ### An unknown t_span combined with t_eval is not supported -> clear error.
     with pytest.raises(NotImplementedError):
-        np.integrate.solve_ivp(decay, t_span=(0, tf), y0=[2.5], t_eval=t_eval)
+        np.integrate.solve_ivp(decay, t_span=(0, t_final), y0=[2.5], t_eval=t_eval)
 
-    ### ...but symbolic t_span without t_eval keeps working.
-    sol = np.integrate.solve_ivp(decay, t_span=(0, tf), y0=[2.5])
-    t_end = float(cas.evalf(cas.substitute(sol.t[-1], tf, 10.0)))
-    assert t_end == pytest.approx(10.0)
-
-
-def test_solve_ivp_casadi_expression_needs_the_order_of_the_states():
-    """The states used to be inferred in the order in which they appear in `fun`, which
-    mixed them up with those of `y0`. This is x' = v, v' = -x, so that x = cos(t)."""
-    t, x, v = cas.MX.sym("t"), cas.MX.sym("x"), cas.MX.sym("v")
-    kwargs = {
-        "fun": np.array([v, -x]),
-        "t_span": (0, 1),
-        "y0": [1, 0],
-        "t_variable": t,
-    }
-
-    with pytest.raises(ValueError, match="y_variables"):
-        np.integrate.solve_ivp(**kwargs)
-
-    for y_variables in (np.array([x, v]), (x, v)):
-        sol = np.integrate.solve_ivp(**kwargs, y_variables=y_variables)
-        assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx(
-            [np.cos(1), -np.sin(1)], abs=1e-4
-        )
-
-    ### A single state can still be inferred.
-    sol = np.integrate.solve_ivp(-x, t_span=(0, 1), y0=[1], t_variable=t)
-    assert float(cas.evalf(sol.y[-1])) == pytest.approx(np.exp(-1), abs=1e-4)
+    ### ...but an unknown t_span without t_eval keeps working.
+    sol = np.integrate.solve_ivp(decay, t_span=(0, t_final), y0=[2.5])
+    assert opti.value(sol.t[-1]) == pytest.approx(10.0)
 
 
-def test_solve_ivp_casadi_expression_with_a_state_that_is_not_in_it():
-    """x' = v, v' = 1: only `v` can be inferred, but `y0` has two states."""
-    t, x, v = cas.MX.sym("t"), cas.MX.sym("x"), cas.MX.sym("v")
-    kwargs = {
-        "fun": np.array([v, 1]),
-        "t_span": (0, 2),
-        "y0": [0, 0],
-        "t_variable": t,
-    }
-    with pytest.raises(ValueError, match="y_variables"):
-        np.integrate.solve_ivp(**kwargs)
-
-    sol = np.integrate.solve_ivp(**kwargs, y_variables=(x, v))
-    assert cas.evalf(sol.y[:, -1]).full().flatten() == pytest.approx([2, 2], abs=1e-4)
+def test_solve_ivp_of_unknowns_keeps_the_order_of_the_states():
+    """This is x' = v, v' = -k * x, so that x = cos(t)."""
+    opti = asb.Opti()
+    k = opti.parameter(1)
+    sol = np.integrate.solve_ivp(lambda t, y: [y[1], -k * y[0]], (0, 1), [1, 0])
+    assert opti.value(sol.y[:, -1]) == pytest.approx([np.cos(1), -np.sin(1)], abs=1e-4)
 
 
 def test_solve_ivp_free_final_time():
     """A symbolic `t_span` with a numeric `y0` used to raise an error."""
-    import aerosandbox as asb
-
     opti = asb.Opti()
     t_final = opti.variable(init_guess=1, lower_bound=0.1)
     sol = np.integrate.solve_ivp(lambda t, y: -y, t_span=(0, t_final), y0=[1.0])
     opti.subject_to(sol.y[0, -1] == 0.2)
     assert opti.solve(verbose=False)(t_final) == pytest.approx(np.log(5), abs=1e-4)
-
-
-def test_quad_casadi_error_estimate():
-    """The estimate must follow the integrator's tolerances; it used to be 1e-8 always."""
-    x = cas.MX.sym("x")
-    value, error = np.integrate.quad(np.exp(x), 0, 5)
-    assert float(value) == pytest.approx(np.exp(5) - 1, rel=1e-5)
-    assert float(error) == pytest.approx(1e-6 * np.exp(5), rel=0.01)
 
 
 def test_cumulative_trapezoid_checks_the_length_of_x():

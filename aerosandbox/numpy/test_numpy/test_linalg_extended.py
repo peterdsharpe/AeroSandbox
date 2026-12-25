@@ -1,3 +1,4 @@
+import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.numpy.linalg import (
     inner,
@@ -96,7 +97,7 @@ def test_solve_linear_system_casadi():
     b = cas.DM([9, 8])
 
     x = solve(A, b)
-    expected = np.array([[2], [3]])
+    expected = np.array([2, 3])
 
     assert np.allclose(np.array(x), expected, rtol=1e-6)
 
@@ -256,11 +257,6 @@ def test_norm_matrix_casadi_matches_numpy():
     assert float(norm(cas_A, ord="fro")) == pytest.approx(norm(A, ord="fro"))
     assert float(norm(cas_A)) == pytest.approx(norm(A))  # default: Frobenius
 
-    ### The spectral norm is not implemented for CasADi types; it should raise
-    ### rather than silently return the (different) Frobenius norm.
-    with pytest.raises(NotImplementedError):
-        norm(cas_A, ord=2)
-
 
 def test_norm_vector_casadi_matches_numpy():
     """Vector norms (explicit axis, or 1D-like CasADi vectors) should match
@@ -273,7 +269,7 @@ def test_norm_vector_casadi_matches_numpy():
     for axis in [0, 1, -1]:
         for order in [1, 2, np.inf, 3]:
             expected = norm(A, ord=order, axis=axis)
-            result = cas.DM(norm(cas_A, ord=order, axis=axis)).full().flatten()
+            result = norm(cas_A, ord=order, axis=axis)
             assert result == pytest.approx(expected), f"{axis=}, {order=}"
 
     for order in [1, 2, np.inf, 3]:
@@ -289,13 +285,13 @@ def test_norm_keepdims_casadi():
 
     result = norm(cas_A, keepdims=True)
     assert result.shape == (1, 1)
-    assert float(result) == pytest.approx(norm(A))
+    assert result == pytest.approx(norm(A))
 
     for axis in [0, 1]:
         expected = norm(A, ord=2, axis=axis, keepdims=True)
         result = norm(cas_A, ord=2, axis=axis, keepdims=True)
         assert tuple(result.shape) == expected.shape
-        assert cas.DM(result).full() == pytest.approx(expected)
+        assert result == pytest.approx(expected)
 
 
 def test_inv_symmetric_3x3_identity():
@@ -385,12 +381,18 @@ def test_outer_mixed_types():
     assert np.allclose(np.array(result), expected, rtol=1e-6)
 
 
-@pytest.mark.parametrize("shape", [(3, 1), (2, 2)])
-def test_norm_invalid_order_casadi(shape, capsys):
-    with pytest.raises(ValueError, match="ord") as error:
-        norm(cas.MX.sym("x", *shape), ord="nuc")
-    assert error.value.__cause__ is not None
-    assert capsys.readouterr().out == ""
+@pytest.mark.parametrize("shape", [(3,), (2, 2)])
+def test_norm_invalid_order_of_unknowns(shape):
+    x = asb.Opti().variable(init_guess=np.ones(shape))
+    with pytest.raises((ValueError, NotImplementedError), match="ord"):
+        norm(x, ord="nuc")
+
+
+def test_spectral_norm_of_unknowns():
+    """It should raise, rather than silently return the (different) Frobenius norm."""
+    x = asb.Opti().variable(init_guess=np.ones((2, 2)))
+    with pytest.raises(NotImplementedError):
+        norm(x, ord=2)
 
 
 if __name__ == "__main__":

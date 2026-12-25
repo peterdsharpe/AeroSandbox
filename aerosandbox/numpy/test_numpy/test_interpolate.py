@@ -215,13 +215,14 @@ def test_interpn_bspline_all_zero_values_shape():
     assert isinstance(result_nonzero, float)
     assert result_zero == pytest.approx(0)
 
-    ### CasADi symbolic query points: check that it runs and is zero
+    ### Unknown query points: check that it runs and is zero
     xi_sym = cas.MX.sym("xi", 7, 2)
     result_sym = np.interpn(
         points, values_zero, xi_sym, method="bspline", bounds_error=False
     )
-    assert np.length(result_sym) == 7
-    assert np.all(cas.DM(np.array(result_sym, dtype=float)) == 0)
+    assert result_sym.shape == (7,)
+    value = cas.Function("f", [xi_sym], [result_sym])(xi)
+    assert value.full() == pytest.approx(0)
 
 
 def test_interpn_fill_value_None_does_not_mutate_xi():
@@ -371,9 +372,10 @@ def test_interp_numeric_x_symbolic_fp_special_points():
     x = np.array([np.nan, -np.inf, 0, 1, 2, np.inf])
     for xp in ([0, 1, 1, 2], [0, 0, 2, 2], [1]):
         fp = np.arange(len(xp)) ** 2 + 3.0
-        assert np.interp(x, xp, cas.DM(fp)).full()[:, 0] == pytest.approx(
-            np.interp(x, xp, fp), nan_ok=True
-        )
+        symbol = cas.MX.sym("fp", len(xp))
+        result = np.reshape(symbol, -1)
+        result = cas.Function("f", [symbol], [np.interp(x, xp, result)])(fp)
+        assert result.full()[:, 0] == pytest.approx(np.interp(x, xp, fp), nan_ok=True)
 
 
 if __name__ == "__main__":

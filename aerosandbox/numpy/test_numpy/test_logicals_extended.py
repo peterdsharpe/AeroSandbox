@@ -1,5 +1,5 @@
 import aerosandbox.numpy as np
-from aerosandbox.numpy.logicals import (
+from aerosandbox.numpy import (
     clip,
     logical_and,
     logical_or,
@@ -78,7 +78,7 @@ def test_logical_and_casadi():
     x2 = cas.DM([1, 0, 1, 0])
 
     result = logical_and(x1, x2)
-    expected = np.array([[1], [0], [0], [0]])
+    expected = np.array([1, 0, 0, 0])
 
     assert np.allclose(np.array(result), expected)
 
@@ -111,7 +111,7 @@ def test_logical_or_casadi():
     x2 = cas.DM([1, 1, 0, 0])
 
     result = logical_or(x1, x2)
-    expected = np.array([[1], [1], [1], [0]])
+    expected = np.array([1, 1, 1, 0])
 
     assert np.allclose(np.array(result), expected)
 
@@ -131,7 +131,7 @@ def test_logical_not_casadi():
     x = cas.DM([1, 0, 1, 0])
 
     result = logical_not(x)
-    expected = np.array([[0], [1], [0], [1]])
+    expected = np.array([0, 1, 0, 1])
 
     assert np.allclose(np.array(result), expected)
 
@@ -160,8 +160,7 @@ def test_all_casadi_true():
     """Test all() with CasADi types (all True)."""
     a = cas.DM([1, 1, 1])
     result = all(a)
-    ### CasADi may return True or handle differently
-    assert isinstance(result, bool) or isinstance(result, cas.DM)
+    assert result
 
 
 def test_any_true_numpy():
@@ -182,8 +181,7 @@ def test_any_casadi():
     """Test any() with CasADi types."""
     a = cas.DM([0, 1, 0])
     result = any(a)
-    ### CasADi may return True or handle differently
-    assert isinstance(result, bool) or isinstance(result, cas.DM)
+    assert result
 
 
 def test_logical_and_scalar_arrays():
@@ -212,7 +210,7 @@ def test_clip_casadi_types():
     """Test clipping with CasADi types."""
     x = cas.DM([-5, 5, 15])
     result = clip(x, min=0, max=10)
-    expected = np.array([[0], [5], [10]])
+    expected = np.array([0, 5, 10])
 
     assert np.allclose(np.array(result), expected)
 

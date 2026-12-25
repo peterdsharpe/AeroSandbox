@@ -12,7 +12,7 @@ def test_sum():
 def test_sum2():
     # Check it returns the same results with casadi and numpy
     a = np.array([[1, 2, 3], [1, 2, 3]])
-    b = cas.SX(a)
+    b = cas.DM(a)
 
     assert np.all(np.sum(a) == cas.DM(np.sum(b)))
     assert np.all(np.sum(a, axis=1) == cas.DM(np.sum(b, axis=1)))
@@ -39,7 +39,7 @@ def test_mod_matches_numpy_for_casadi_types():
             )
 
         # Vector CasADi inputs
-        result = cas.DM(np.mod(cas.DM(dividends), divisor)).full().flatten()
+        result = np.mod(cas.DM(dividends), divisor)
         assert result == pytest.approx(expected)
 
 
@@ -50,7 +50,7 @@ def test_mean_2D_casadi_axis_None_returns_scalar():
     cas_a = cas.DM(a)
 
     result = np.mean(cas_a)
-    assert np.prod(result.shape) == 1  # Scalar (CasADi scalars are 1x1)
+    assert np.shape(result) == ()
     assert float(result) == pytest.approx(np.mean(a))
 
     # axis=0 / axis=1 behavior is unchanged:
@@ -90,9 +90,7 @@ def test_cumsum():
 def test_remainder_has_the_sign_of_the_divisor():
     """np.remainder() used to return a remainder centered on zero for CasADi types."""
     x = np.array([190.0, -190.0, 350.0, 360.0])
-    assert np.remainder(cas.DM(x), 360).full().flatten() == pytest.approx(
-        np.remainder(x, 360)
-    )
+    assert np.remainder(cas.DM(x), 360) == pytest.approx(np.remainder(x, 360))
 
 
 @pytest.mark.parametrize("period", [360, -360])
@@ -101,9 +99,7 @@ def test_centered_mod_at_ties(period):
     x = np.array([-180.0, 180.0, 190.0, -190.0, 540.0, 0.0])
     expected = [180, 180, -170, 170, 180, 0]
     assert np.centered_mod(x, period) == pytest.approx(expected)
-    assert np.centered_mod(cas.DM(x), period).full().flatten() == pytest.approx(
-        expected
-    )
+    assert np.centered_mod(cas.DM(x), period) == pytest.approx(expected)
 
 
 def test_prod_gradient_with_zeros():

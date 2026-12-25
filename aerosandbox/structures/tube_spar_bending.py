@@ -467,9 +467,8 @@ if __name__ == "__main__":
         diameter_function=3.5
         * u.inch,  # lambda y: (3.5 * u.inch) - (3.5 - 1.25) * u.inch * (y / half_span),
         points_per_point_load=100,
-        bending_distributed_force_function=lambda y: (
-            (lift / span) * (4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5)
-        ),  # Elliptical
+        bending_distributed_force_function=lambda y: (lift / span)
+        * (4 / np.pi * (1 - (y / half_span) ** 2) ** 0.5),  # Elliptical
         # bending_distributed_force_function=lambda y: lift / span * np.ones_like(y) # Uniform,
         elastic_modulus_function=228e9,
     )

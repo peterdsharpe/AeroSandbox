@@ -1,61 +1,50 @@
-from aerosandbox.numpy.determine_type import is_casadi_type
-import pytest
-import numpy as np
 import casadi as cas
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+NUMBERS = [
+    5,
+    5.0,
+    onp.float64(5),
+    onp.array([1, 2, 3]),
+    [onp.array(5), onp.array(7)],
+    {"a": (1, "text", None)},
+    [[1] * 10] * 10,
+]
 
 
-def test_int():
-    assert not is_casadi_type(5, recursive=True)
-    assert not is_casadi_type(5, recursive=False)
+@pytest.mark.parametrize("x", NUMBERS)
+def test_numbers(x):
+    assert np.library_of(x) is None
+    assert not np.is_symbolic(x)
+    assert np.get_value(x) is x
 
 
-def test_float():
-    assert not is_casadi_type(5.0, recursive=True)
-    assert not is_casadi_type(5.0, recursive=False)
+def test_unknowns():
+    x = asb.Opti().variable(init_guess=[1, 2, 3])
+    for y in (x, [1, x], (x, x), {"a": [[1], [x[0]]]}, cas.MX(3), [1.0, cas.MX(3)]):
+        assert np.library_of(y) == "unsolved"
+        assert np.is_symbolic(y)
+    assert np.get_value(2 * x) == pytest.approx([2, 4, 6])
 
 
-def test_numpy():
-    assert not is_casadi_type(np.array([1, 2, 3]), recursive=True)
-    assert not is_casadi_type(np.array([1, 2, 3]), recursive=False)
+def test_pytorch():
+    torch = pytest.importorskip("torch")
+    x = torch.tensor([1.0, 2.0], requires_grad=True)
+    for y in (x, [1, x], {"a": [[1], [x[0]]]}, torch.nn.Parameter(x)):
+        assert np.library_of(y) == "torch"
+        assert not np.is_symbolic(y)
+    assert np.get_value(x) == pytest.approx([1, 2])
 
+    @torch.vmap
+    def f(x):
+        assert np.is_symbolic(x)
+        return x
 
-def test_casadi():
-    assert is_casadi_type(cas.MX(np.ones(5)), recursive=False)
-    assert is_casadi_type(cas.MX(np.ones(5)), recursive=True)
-
-
-def test_numpy_list():
-    assert not is_casadi_type([np.array(5), np.array(7)], recursive=False)
-    assert not is_casadi_type([np.array(5), np.array(7)], recursive=True)
-
-
-def test_casadi_list():
-    assert not (
-        is_casadi_type([cas.MX(np.ones(5)), cas.MX(np.ones(5))], recursive=False)
-    )
-    assert is_casadi_type([cas.MX(np.ones(5)), cas.MX(np.ones(5))], recursive=True)
-
-
-def test_mixed_list():
-    assert not is_casadi_type([np.array(5), cas.MX(np.ones(5))], recursive=False)
-    assert is_casadi_type([np.array(5), cas.MX(np.ones(5))], recursive=True)
-
-
-def test_multi_level_contaminated_list():
-    a = [[1 for _ in range(10)] for _ in range(10)]
-
-    assert not is_casadi_type(a, recursive=False)
-    assert not is_casadi_type(a, recursive=True)
-
-    a[5][5] = cas.MX(1)
-
-    assert not is_casadi_type(a, recursive=False)
-    assert is_casadi_type(a, recursive=True)
-
-    a[5][5] = np.array(cas.DM(1), dtype="O")
-
-    assert not is_casadi_type(a, recursive=False)
-    assert not is_casadi_type(a, recursive=True)
+    f(x)
 
 
 if __name__ == "__main__":

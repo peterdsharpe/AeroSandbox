@@ -16,19 +16,18 @@ def test_diff_casadi_higher_order():
 
     for n in [1, 2, 3]:
         expected = np.diff(a, n=n)
-        result = cas.DM(np.diff(cas.DM(a), n=n)).full().flatten()
+        result = np.diff(cas.DM(a), n=n)
         assert len(result) == len(expected)
         assert result == pytest.approx(expected)
 
 
 def test_gradient_no_varargs_casadi():
-    # Zero varargs should default to unit spacing, even for CasADi arrays
-    # (which are always 2D, so this exercises the varargs-expansion logic).
+    # Zero varargs should default to unit spacing
     x = cas.DM([1.0, 2.0, 4.0, 7.0])
 
     grad = np.gradient(x)
 
-    assert grad.full().flatten() == pytest.approx(np.gradient([1.0, 2.0, 4.0, 7.0]))
+    assert grad == pytest.approx(np.gradient([1.0, 2.0, 4.0, 7.0]))
 
 
 def test_gradient_no_varargs_2D_higher_order():
@@ -64,7 +63,7 @@ def test_trapz_with_coordinates_is_the_total_integral():
 
 def test_gradient_two_points():
     for x in ([0.0, 2.0], cas.DM([0.0, 2.0])):
-        assert np.gradient(cas.DM([1.0, 5.0]), x).full().flatten() == pytest.approx(2)
+        assert np.gradient(cas.DM([1.0, 5.0]), x) == pytest.approx(2)
 
 
 if __name__ == "__main__":

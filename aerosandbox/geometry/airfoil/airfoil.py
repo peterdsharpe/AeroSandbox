@@ -148,9 +148,7 @@ class Airfoil(Polygon):
                     try:
                         array = np.asarray(coordinates, dtype=float)
                     except (TypeError, ValueError):
-                        array = (
-                            None  # Couldn't be interpreted as coordinates; warns below.
-                        )
+                        array = None  # Couldn't be interpreted as coordinates; warns below.
 
                 if array is not None:
                     shape = array.shape

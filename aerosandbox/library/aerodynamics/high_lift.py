@@ -356,6 +356,9 @@ def _get_steepness(a: "WingXSec", b: "WingXSec") -> float:
     """
     dy, dz = [b.xyz_le[i] - a.xyz_le[i] for i in (1, 2)]
     angle = np.arctan2d(np.fabs(dz), np.fabs(dy))
+    if not np.is_symbolic(angle):
+        return angle
+
     angles = list(np.try_values(angle))
     return angles[0] if max(angles) - min(angles) < 1e-6 else onp.nan
 

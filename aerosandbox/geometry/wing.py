@@ -1801,11 +1801,10 @@ class Wing(AeroSandboxObject):
         if self.symmetric:
             return False
         product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
-        # The sign of the product can be known even if this depends on variables, such as that of a square
+        # The sign of the product can be known even if this depends on variables, such as that of a square.
+        # It is zero for a fin with rounding errors in y.
         values = list(np.try_values(product))
-        if all(
-            value >= -1e-16 for value in values
-        ):  # Also for a fin with rounding errors in y
+        if all(value >= -1e-16 for value in values):
             return False
         if all(value < -1e-16 for value in values):
             return True

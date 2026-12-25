@@ -5,10 +5,10 @@ To add a function, add a line to `CASES` (if NumPy has it, too) or to `AEROSANDB
 and its inputs, and the shapes of the inputs to try. For each of these, the test checks:
 
 - that aerosandbox.numpy gives the same result (value and shape) as NumPy for NumPy inputs;
-- that it gives the same result if any one or all of the inputs are CasADi types; and
+- that it gives the same result if any one or all of the inputs are unknowns of an optimization; and
 - that the first derivatives from CasADi match finite differences of the NumPy result.
 
-CasADi arrays always have two dimensions, so there, an array of shape (N,) is N x 1.
+A second test does the same with tensors of PyTorch.
 """
 
 import subprocess
@@ -19,6 +19,8 @@ import numpy as onp
 import pytest
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy._unsolved import Unsolved
+from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 
 S = ()  # Shapes: a scalar, vectors, and matrices
 V = (4,)
@@ -111,6 +113,8 @@ CASES = [
     ("norm", lambda np, x: np.linalg.norm(x), ARRAYS),
     ("sum of a list", lambda np, x, y: np.sum([x, y], axis=0), [(V, V)]),
     ("max of a list", lambda np, x, y: np.max([x, y], axis=0), [(V, V)]),
+    ("sum, keepdims", lambda np, x: np.sum(x, axis=1, keepdims=True), [(M,), (SQ,)]),
+    ("max, keepdims", lambda np, x: np.max(x, axis=0, keepdims=True), ARRAYS),
     ("norm of a list", lambda np, x, y: np.linalg.norm([x, y], axis=0), [(V, V)]),
     # Making and changing arrays
     ("array of scalars", lambda np, x, y: np.array([x, y, 1.0]), [(S, S)]),
@@ -328,15 +332,19 @@ def _as_list(result) -> list:
     return list(result) if isinstance(result, (list, tuple)) else [result]
 
 
-def _as_2D(array) -> onp.ndarray:
-    array = onp.asarray(array, dtype=float)
-    return array.reshape(-1, 1) if array.ndim < 2 else array
+def _make_unknown(value: onp.ndarray) -> tuple[cas.MX, Unsolved]:
+    """An array that is known only after solving, and the column of CasADi behind it."""
+    symbol = cas.MX.sym("x", value.size)
+    return symbol, from_casadi(symbol, value)
 
 
 def _evaluate(function, inputs) -> onp.ndarray:
     """All results of the function as one long vector."""
     return onp.concatenate(
-        [_as_2D(result).ravel(order="F") for result in _as_list(function(*inputs))]
+        [
+            onp.asarray(result, dtype=float).ravel(order="F")
+            for result in _as_list(function(*inputs))
+        ]
     )
 
 
@@ -355,15 +363,15 @@ def _finite_differences(function, inputs, i: int, step: float = 1e-6) -> onp.nda
     return onp.stack(columns, axis=1)
 
 
-@pytest.mark.parametrize(
-    "module, function, shapes",
-    [
-        pytest.param(module, function, shapes, id=f"{name}-{shapes}")
-        for module, cases in ((onp, CASES), (np, AEROSANDBOX_CASES))
-        for name, function, all_shapes in cases
-        for shapes in all_shapes
-    ],
-)
+ALL_CASES = [
+    pytest.param(module, function, shapes, id=f"{name}-{shapes}")
+    for module, cases in ((onp, CASES), (np, AEROSANDBOX_CASES))
+    for name, function, all_shapes in cases
+    for shapes in all_shapes
+]
+
+
+@pytest.mark.parametrize("module, function, shapes", ALL_CASES)
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 def test_matches_numpy(module, function, shapes):
     inputs = [_make_input(shape, seed=i) for i, shape in enumerate(shapes)]
@@ -380,25 +388,29 @@ def test_matches_numpy(module, function, shapes):
         assert onp.shape(result) == onp.shape(reference)
         assert result == pytest.approx(reference, rel=1e-12, abs=1e-12)
 
-    ### AeroSandbox on CasADi inputs, where one or all of the inputs are symbolic
+    ### AeroSandbox on unknowns, where one or all of the inputs are unknown
     selections = {(i,) for i in range(len(inputs))} | {tuple(range(len(inputs)))}
     for selection in sorted(selections):
-        symbols = [cas.MX.sym(f"x{i}", *_as_2D(inputs[i]).shape) for i in selection]
+        symbols = []
         args = list(inputs)
-        for i, symbol in zip(selection, symbols):
-            args[i] = symbol
+        for i in selection:
+            symbol, args[i] = _make_unknown(inputs[i])
+            symbols.append(symbol)
         results = _as_list(function(np, *args))
         assert len(results) == len(references)
         for result, reference in zip(results, references):
-            assert isinstance(result, cas.MX)
-            assert result.shape == _as_2D(reference).shape
+            assert isinstance(result, Unsolved)
+            assert result.shape == onp.shape(reference)
+            assert np.get_value(result) == pytest.approx(
+                reference, rel=1e-12, abs=1e-12
+            )
 
-        vector = cas.veccat(*results)
+        vector = cas.veccat(*[to_casadi(result, flat=True) for result in results])
         evaluate = cas.Function(
             "f", symbols, [vector, *[cas.jacobian(vector, s) for s in symbols]]
         )
         value, *jacobians = evaluate.call(
-            [cas.DM(_as_2D(inputs[i])) for i in selection]
+            [cas.DM(inputs[i].ravel(order="F")) for i in selection]
         )
         assert value.full()[:, 0] == pytest.approx(
             _evaluate(reference_function, inputs), rel=1e-9, abs=1e-9
@@ -407,6 +419,35 @@ def test_matches_numpy(module, function, shapes):
             assert jacobian.full() == pytest.approx(
                 _finite_differences(reference_function, inputs, i), rel=1e-5, abs=1e-5
             )
+
+
+@pytest.mark.parametrize("module, function, shapes", ALL_CASES)
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_pytorch_matches_numpy(module, function, shapes):
+    torch = pytest.importorskip("torch")
+    inputs = [_make_input(shape, seed=i) for i, shape in enumerate(shapes)]
+
+    def reference_function(*args):
+        return function(module, *args)
+
+    references = _as_list(reference_function(*inputs))
+    tensors = [np.adopt(torch.tensor(x, requires_grad=True)) for x in inputs]
+    results = _as_list(function(np, *tensors))
+    assert len(results) == len(references)
+    for result, reference in zip(results, references):
+        assert tuple(result.shape) == onp.shape(reference)
+        assert np.get_value(result) == pytest.approx(reference, rel=1e-9, abs=1e-9)
+
+    ### Compare the gradient of a sum of all results, with random weights
+    weights = [_make_input(onp.shape(x), seed=i) for i, x in enumerate(references)]
+    total = sum(np.sum(result * w) for result, w in zip(results, weights))
+    gradients = torch.autograd.grad(total, tensors, materialize_grads=True)
+    weights = onp.concatenate([w.ravel(order="F") for w in weights])
+    for i, gradient in enumerate(gradients):
+        expected = weights @ _finite_differences(reference_function, inputs, i)
+        assert np.get_value(gradient).ravel(order="F") == pytest.approx(
+            expected, rel=1e-5, abs=1e-5
+        )
 
 
 ### Functions of a matrix and a 1D array, which is a row here, as in NumPy
@@ -427,21 +468,22 @@ MATRIX_AND_ROW_CASES = {
 @pytest.mark.parametrize("matrix_first", [True, False])
 @pytest.mark.parametrize("shape", [M, SQ])
 @pytest.mark.parametrize("name", MATRIX_AND_ROW_CASES)
-def test_casadi_matrix_with_1D_array(name, shape, matrix_first):
+def test_unknown_matrix_with_1D_array(name, shape, matrix_first):
     """Only a square matrix shows the difference: CasADi would read the array as a column."""
     function = MATRIX_AND_ROW_CASES[name]
     matrix = _make_input(shape, seed=0)
     row = _make_input(shape[1:], seed=1)
-    symbol = cas.MX.sym("matrix", *shape)
+    symbol, unknown = _make_unknown(matrix)
 
     expected = function(np, *((matrix, row) if matrix_first else (row, matrix)))
-    result = function(np, *((symbol, row) if matrix_first else (row, symbol)))
-    value = cas.Function("f", [symbol], [result])(matrix)
+    result = function(np, *((unknown, row) if matrix_first else (row, unknown)))
+    result = to_casadi(result)
+    value = cas.Function("f", [symbol], [result])(matrix.ravel(order="F"))
     assert value.shape == expected.shape
     assert value.full() == pytest.approx(expected)
 
 
-### Calls with arguments that only work for NumPy inputs
+### Calls with arguments that not all functions for other arrays take
 NUMPY_ONLY_CALLS = {
     "sum": lambda np, x: np.sum(x, axis=1, keepdims=True),
     "sum, by position": lambda np, x: np.sum(x, 1, float),
@@ -485,10 +527,19 @@ def test_numpy_inputs_accept_all_numpy_arguments(name):
         assert onp.array_equal(result, reference)
 
 
-def test_numpy_only_arguments_raise_for_casadi_inputs():
+@pytest.mark.parametrize(
+    "function",
+    [
+        lambda x: np.max(x, axis=0, initial=0.7),
+        lambda x: np.sum(x, where=x > 0.5),
+        lambda x: np.add(x, 1, where=onp.eye(3, 4) == 1),
+    ],
+)
+def test_arguments_that_casadi_lacks_raise(function):
     """They must not be ignored silently."""
-    with pytest.raises(TypeError, match="keepdims"):
-        np.sum(cas.MX.sym("x", 3, 4), axis=1, keepdims=True)
+    _, x = _make_unknown(_make_input(M, seed=0))
+    with pytest.raises(NotImplementedError):
+        to_casadi(function(x))
 
 
 def test_all_names_of_numpy_are_available():

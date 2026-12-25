@@ -226,15 +226,20 @@ def solve_ivp(
                 "`t_eval` and `t_span` must be numbers, or leave out `t_eval`."
             )
 
-    def compute(y0, t0, tf):
+    # Make a single step of the integration. It depends on `y0`, `t0`, `tf`, and the unknowns in the rates.
+    unknowns = [x for x in _unsolved.get_inputs(rates) if x.node not in (t.node, y.node)]
+
+    def compute(y0, t0, tf, *values):
+        given = {x.node: value for x, value in zip(unknowns, values)}
+
         def get_rates(time, state):
-            given = {t.node: time, y.node: state}
-            return _unsolved.evaluate(rates, lambda node: given.get(node, node.value))
+            given.update({t.node: time, y.node: state})
+            return _unsolved.evaluate(rates, given.get)
 
         times = t0 * (1 - fractions) + tf * fractions
         return _scipy.integrate.solve_ivp(get_rates, (t0, tf), y0, method, times).y
 
-    def to_casadi(y0, t0, tf):
+    def to_casadi(y0, t0, tf, *_):
         from aerosandbox.optimization._casadi_engine import solve_ode
 
         return solve_ode(rates, t, y, y0, t0, tf, fractions)
@@ -242,7 +247,7 @@ def solve_ivp(
     solve = _unsolved.Operation("solve_ivp", compute, to_casadi)
     return _scipy.integrate._ivp.ivp.OdeResult(
         t=t0 * (1 - fractions) + tf * fractions,
-        y=solve(y0, t0, tf),
+        y=solve(y0, t0, tf, *unknowns),
         t_events=None,
         y_events=None,
         nfev=0,
@@ -255,43 +260,56 @@ def solve_ivp(
     )
 
 
-def quad(func: Callable, a: float, b: float, **kwargs) -> tuple[float, float]:
+def quad(
+    func: Callable, a: float, b: float, args: tuple = (), **kwargs
+) -> tuple[float, float]:
     """
     Compute a definite integral, as `scipy.integrate.quad()`.
 
-    `func`, `a` and `b` may depend on the unknowns of an optimization. The error is then only what the integrator's
-    tolerances allow for each of its steps. It is not a bound: the actual error can be much larger, for example if `func`
-    oscillates.
+    `func`, `a` and `b` may depend on arrays of PyTorch or JAX, or on the unknowns of an optimization. Then, SciPy first
+    integrates with their present values, or those of the initial guess. This adds up the function at fixed points
+    between the points where SciPy divided the interval, so that the result has exact derivatives.
 
     Parameters
     ----------
     func : Callable
-        The integrand, a function of one number.
+        The integrand, a function of one number, and of those in `args`.
     a : float
         Lower limit of integration.
     b : float
         Upper limit of integration.
+    args : tuple
+        More arguments for `func`.
     **kwargs
         Other arguments of `scipy.integrate.quad()`.
 
     Returns
     -------
     tuple[float, float]
-        The integral of ``func`` from ``a`` to ``b``, and an estimate of the absolute error.
+        The integral of ``func`` from ``a`` to ``b``, and SciPy's estimate of the absolute error.
     """
-    middle = (get_value(a) + get_value(b)) / 2
-    library = library_of([a, b, func(middle, *kwargs.get("args", ()))])
-    if library is None:
-        return _scipy.integrate.quad(func, a, b, **kwargs)
-    if library != "unsolved":  # SciPy would silently drop the derivatives
+    a_value, b_value = get_value(a), get_value(b)
+    if library_of([a, b, func((a_value + b_value) / 2, *args)]) is None:
+        return _scipy.integrate.quad(func, a, b, args, **kwargs)
+
+    kwargs["full_output"] = True
+    _, error, info, *_ = _scipy.integrate.quad(
+        lambda t: get_value(func(t, *args)), a_value, b_value, **kwargs
+    )
+    if "alist" not in info or not _onp.isfinite(b_value - a_value):
         raise NotImplementedError(
-            f"`quad()` does not work with arrays of {library} yet."
+            f"Within an optimization, or with arrays of other libraries than NumPy, `quad()` needs finite limits, and does "
+            f"not take all arguments; got limits {a_value} and {b_value}, and {list(kwargs)}."
         )
-    if kwargs:
-        raise NotImplementedError(
-            f"{list(kwargs)} do not work yet if the integral depends on the unknowns of an optimization."
-        )
-    integral = solve_ivp(lambda t, y: _onp.array([func(t)]), (a, b), _onp.zeros(1)).y[
-        0, -1
-    ]
-    return integral, 1e-8 + 1e-6 * _onp.abs(integral)
+    starts, stops = (info[k][: info["last"]] for k in ("alist", "blist"))
+    if a_value == b_value:
+        starts, stops = _onp.zeros(1), _onp.ones(1)  # As fractions of the interval
+    else:
+        starts, stops = [(t - a_value) / (b_value - a_value) for t in (starts, stops)]
+    nodes, weights = _onp.polynomial.legendre.leggauss(21)
+    integral = 0.0
+    for start, stop in zip(starts, stops):
+        for node, weight in zip(nodes, weights):
+            t = a + (b - a) * (start + (stop - start) * (node + 1) / 2)
+            integral = integral + weight / 2 * (stop - start) * func(t, *args)
+    return (b - a) * integral, error

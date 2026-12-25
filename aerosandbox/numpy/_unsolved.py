@@ -387,6 +387,11 @@ def in_order(outputs, is_done=lambda node: False) -> list:
     return order
 
 
+def get_inputs(outputs) -> list[Unsolved]:
+    """Return the arrays that `outputs` depend on, and that depend on nothing else, such as variables."""
+    return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
+
+
 def evaluate(outputs, value_of_input):
     """Compute `outputs` again with NumPy, with new values for the inputs."""
     done = {}

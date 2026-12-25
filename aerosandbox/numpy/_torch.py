@@ -139,8 +139,15 @@ def _join(function):
     return join
 
 
-def _interp(x, xp, fp, left=None, right=None):
+def _interp(x, xp, fp, left=None, right=None, period=None):
     x, xp, fp = _promote([x, xp, fp])
+    if period is not None:
+        left = right = None  # As in NumPy
+        x, xp = x % period, xp % period
+        order = torch.argsort(xp)
+        xp, fp = xp[order], fp[order]
+        xp = torch.cat([xp[-1:] - period, xp, xp[:1] + period])
+        fp = torch.cat([fp[-1:], fp, fp[:1]])
     i = torch.clamp(
         torch.searchsorted(
             xp.detach().contiguous(), x.detach().contiguous(), right=True

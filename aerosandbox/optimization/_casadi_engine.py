@@ -180,14 +180,20 @@ def _interp(x, xp, fp):
         x = _column(x)
         x = cas.if_else(x < xp[0], xp[0], cas.if_else(x > xp[-1], xp[-1], x))
         return table(cas.MX(x).T, xp, _column(fp)).T
+    # The result is linear in `fp`, with weights for the two data points around each `x`. NumPy finds these: it
+    # interpolates the index of the data points.
+    import scipy.sparse
+
     index = np.interp(np.ravel(x, "F"), xp, np.arange(len(xp)))
-    weight = index - np.floor(index)
-    matrix = cas.DM(len(index), len(xp))
-    for row, (i, w) in enumerate(zip(index, weight)):
-        matrix[row, int(i)] = 1 - w
-        if w:
-            matrix[row, int(i) + 1] = w
-    return matrix @ _column(fp)
+    weight = index - np.floor(index)  # Stays NaN if `x` is NaN
+    index = np.nan_to_num(index)
+    rows = np.tile(np.arange(len(index)), 2)
+    columns = np.concatenate([np.floor(index), np.ceil(index)]).astype(int)
+    weights = scipy.sparse.csc_matrix(
+        (np.concatenate([1 - weight, weight]), (rows, columns)),
+        shape=(len(index), len(xp)),
+    )
+    return cas.DM(weights) @ _column(fp)
 
 
 def _cumsum(x, axis=None):
@@ -231,6 +237,11 @@ def _translate(node):
         and isinstance(args[0].value, (list, tuple))
     ):
         return args[0].translation[args[1]]
+    unknown = kwargs.keys() - {"axis", "keepdims", "dtype"}
+    if name in ELEMENTWISE | REDUCTIONS and (unknown or len(args) > 3):
+        raise NotImplementedError(
+            f"`np.{name}()` does not work with these arguments in an optimization yet: {sorted(unknown)}."
+        )
     if name in ELEMENTWISE:
         shape = np.shape(node.value)
         return ELEMENTWISE[name](*[_spread(x, shape) for x in args])
@@ -325,6 +336,7 @@ def solve_ode(
     fraction, state = cas.MX.sym("fraction"), cas.MX.sym("state", y.size)
     t.node.translation, y.node.translation = t0 + (tf - t0) * fraction, state
     ode = to_casadi(rates) * (tf - t0)
+    ode = ode + 1e-100 * state  # If the rates do not depend on the state, CasADi 3.8 crashes
     parameters = [
         x
         for x in cas.symvar(ode)

@@ -2,14 +2,14 @@
 
 from typing import Any
 
-from aerosandbox.numpy._dispatch import numpy as _onp
+from aerosandbox.numpy._dispatch import adopt, numpy as _onp
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 
 
 def length(a: ArrayLike | Scalar) -> int:
     """Return the number of elements of an array or a list along its first axis, or 1 for a number."""
     try:
-        return len(a)
+        return len(adopt(a))
     except TypeError:
         return 1
 
