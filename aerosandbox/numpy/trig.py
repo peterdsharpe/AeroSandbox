@@ -56,6 +56,10 @@ def radians(x: Vectorizable) -> Array:
     return asarray(x) * _deg2rad
 
 
+rad2deg = degrees
+deg2rad = radians
+
+
 def sind(x: Vectorizable) -> Array:
     """Compute the sine of an angle given in degrees.
 

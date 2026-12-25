@@ -22,28 +22,6 @@ def test_constrain_derivatives_bad_state_name_raises_valueerror():
         dyn.constrain_derivatives(opti, time, which=["bogus_name"])
 
 
-def test_constrain_derivatives_valid_names_still_work():
-    opti = asb.Opti()
-    time = onp.linspace(0, 1, 11)
-    dyn = asb.DynamicsPointMass1DVertical(
-        mass_props=asb.MassProperties(mass=1),
-        z_e=opti.variable(init_guess=onp.zeros(11)),
-        w_e=opti.variable(init_guess=onp.zeros(11)),
-    )
-    dyn.add_gravity_force()
-    dyn.constrain_derivatives(opti, time)  # "all"
-    opti.subject_to(
-        [
-            dyn.z_e[0] == 0,
-            dyn.w_e[0] == 0,
-        ]
-    )
-    sol = opti.solve(verbose=False)
-
-    # Free-fall from rest: z_e(t) = 0.5 * g * t^2 (z_e points down)
-    assert sol(dyn.z_e)[-1] == pytest.approx(0.5 * 9.81 * 1**2, rel=1e-3)
-
-
 def test_hermite_simpson_block_move_is_exact():
     """
     The minimum-effort block move has a cubic position and a linear force, so Hermite-Simpson collocation solves it
@@ -170,9 +148,19 @@ def test_trajectory_from_initial_guess_of_zeros(dynamics_class, force):
         is_forward_speed = name in ("u_e", "w_e", "speed", "u_b")
         opti.subject_to(getattr(dyn, name)[0] == (1 if is_forward_speed else 0))
 
-    speed = opti.solve(verbose=False)(dyn.speed)
+    dyn = opti.solve(verbose=False)(dyn)
+    speed = dyn.speed
     if force == "thrust":
         assert speed == pytest.approx(speed[0] + 2 * time)
+    elif force == "drag":
+        assert speed == pytest.approx(1 / (1 / speed[0] + 0.01 * time))
+    elif force == "gravity":  # Potential energy becomes kinetic energy
+        # (The largest error, for this coarse grid, is 0.22, where the slow ball starts to fall and turns quickly)
+        fall = dyn.z_e * np.ones(11)
+        assert speed**2 == pytest.approx(speed[0] ** 2 + 2 * 9.81 * fall, abs=0.3)
+        assert fall[-1] > 4.5 or "w_e" not in state_names and "z_e" not in state_names
+    elif len(state_names) > 2:  # Lift only changes the direction
+        assert speed == pytest.approx(speed[0], rel=1e-3)
 
 
 def test_direction_of_motion_is_unchanged_except_at_rest():
@@ -219,7 +207,3 @@ def test_finite_differences_of_rigid_body_angles(step):
     derivative = (climb_rate(step) - climb_rate(-step)) / (2 * step)
     assert derivative == pytest.approx(100, rel=1e-6)
     assert climb_rate(np.pi) == 0
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

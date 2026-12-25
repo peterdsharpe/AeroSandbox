@@ -25,6 +25,8 @@ def test_airfoil_name_in_other_spellings(name, same_as):
 def test_unknown_airfoil_name():
     with pytest.warns(UserWarning, match="no coordinates"):
         airfoil = asb.Airfoil("not an airfoil")
+    assert airfoil.coordinates is None
+    assert airfoil.n_points() == 0
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
         airfoil.get_aero_from_neuralfoil(alpha=3, Re=1e6)
 
@@ -33,7 +35,3 @@ def test_unknown_airfoil_name():
     )
     with pytest.raises(ValueError, match="'not an airfoil' has no coordinates"):
         asb.AeroBuildup(asb.Airplane(wings=[wing]), asb.OperatingPoint()).run()
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

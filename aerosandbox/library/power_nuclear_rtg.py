@@ -1,3 +1,5 @@
+import aerosandbox.numpy as np
+
 ### A few functions to take a WAG at the *technological* feasibility of
 #   a nuclear-RTG-powered airplane. Not at all endorsing this as a good idea,
 #   just a fascinating one that's surprisingly technologically feasible with Polonium-210.
@@ -28,36 +30,37 @@
 # Source: https://www.nrc.gov/reading-rm/doc-collections/fact-sheets/polonium.html
 # This seems to be an insurmountable issue.
 
-alpha_particle_mass_amu = 4.001506179127  # mass of an alpha particle
-po_210_mass_amu = 209.9828736  # mass of Polonium-210
-pb_206_mass_amu = 205.9744818  # mass of Lead-206
-amu = 1.6605390666050e-27  # kg, 1 atomic mass unit
+helium_4_mass_amu = 4.002603254  # mass of a Helium-4 atom
+po_210_mass_amu = 209.9828736  # mass of a Polonium-210 atom
+pb_206_mass_amu = 205.9744653  # mass of a Lead-206 atom
+po_210_half_life = 138.376 * 86400  # s
 c = 299792458  # m/s, speed of light
 
 
-def po210_specific_power(
-    days_after_formation=0,
-):
+def po210_specific_power(days_after_formation=0):
     """
-    Compute the specific power of a Polonium-210 radioisotope power source.
+    Compute the thermal power of a mass of pure Polonium-210, per kilogram of the initial mass.
 
-    Not yet implemented; currently raises NotImplementedError.
+    Fresh Polonium-210 gives about 140 kW/kg, and half of this after 138 days.
+
+    Source: https://en.wikipedia.org/wiki/Polonium-210
 
     Parameters
     ----------
     days_after_formation
         Time elapsed since the Po-210 was formed [days].
 
-    Raises
-    ------
-    NotImplementedError
-        Always, as this function is not yet implemented.
+    Returns
+    -------
+    The specific power [W/kg].
     """
-    # Source: https://en.wikipedia.org/wiki/Polonium-210
-    (
-        (po_210_mass_amu - alpha_particle_mass_amu - pb_206_mass_amu)
-        * c**2
-        / po_210_mass_amu
+    # The decay to Lead-206 and an alpha particle releases the difference in mass as energy (5.41 MeV per atom).
+    specific_energy = (
+        (po_210_mass_amu - helium_4_mass_amu - pb_206_mass_amu) / po_210_mass_amu * c**2
     )  # J/kg
-    # TODO finish
-    raise NotImplementedError()
+    decay_rate = np.log(2) / po_210_half_life  # 1/s
+    return (
+        specific_energy
+        * decay_rate
+        * np.exp(-decay_rate * days_after_formation * 86400)
+    )

@@ -174,7 +174,3 @@ def test_descriptions_of_declarations():
     assert all(
         entry["location"].startswith(THIS_FILE + ":") for entry in report["parameters"]
     )
-
-
-if __name__ == "__main__":
-    pytest.main()

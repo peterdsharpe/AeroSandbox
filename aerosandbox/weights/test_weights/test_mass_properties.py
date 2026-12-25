@@ -1,9 +1,89 @@
 import itertools
 import warnings
 
-import aerosandbox as asb
+import casadi as cas
 import numpy as onp
 import pytest
+
+import aerosandbox as asb
+
+
+def get_exact_inertia(masses, points, about):
+    """Get the inertia tensor of point masses from its definition, sum(m * (|r|^2 * identity - r * r^T))."""
+    return sum(
+        m * (onp.dot(r, r) * onp.eye(3) - onp.outer(r, r))
+        for m, r in zip(masses, points - onp.asarray(about))
+    )
+
+
+def test_adding_and_subtracting():
+    """The sum of point masses has the properties that follow from their definition. Subtracting is the opposite."""
+    rng = onp.random.default_rng(0)
+    masses, points = rng.uniform(0.1, 2, size=7), rng.normal(size=(7, 3)) + [3, 0, -1]
+
+    def add_up(selected):
+        return sum(
+            asb.MassProperties(mass=m, x_cg=x, y_cg=y, z_cg=z)
+            for m, (x, y, z) in zip(masses[selected], points[selected])
+        )
+
+    total = add_up(slice(None))
+    xyz_cg = masses @ points / masses.sum()
+    assert total.mass == pytest.approx(masses.sum())
+    assert total.xyz_cg == pytest.approx(xyz_cg)
+    assert total.inertia_tensor == pytest.approx(
+        get_exact_inertia(masses, points, about=xyz_cg)
+    )
+    about = [1.0, 2.0, -3.0]
+    assert total.get_inertia_tensor_about_point(*about) == pytest.approx(
+        get_exact_inertia(masses, points, about)
+    )
+    assert total.inv_inertia_tensor() @ total.inertia_tensor == pytest.approx(
+        onp.eye(3), abs=1e-12
+    )
+
+    # Bodies, not only points
+    front, rear = add_up(slice(0, 3)), add_up(slice(3, None))
+    assert total.allclose(front + rear)
+    assert front.allclose(total - rear)
+    assert not front.allclose(rear)
+
+    # A multiple is a stack of the same bodies at the same place
+    assert (2 * front).allclose(front + front)
+    assert (front * 3 / 3).allclose(front)
+    assert (-front).mass == -front.mass
+    with pytest.raises(TypeError, match="other MassProperties"):
+        front + 1
+
+
+def test_arrays_and_casadi():
+    """The same numbers, whether the inputs are arrays or CasADi variables."""
+
+    def compute(mass, x_cg):
+        wing = asb.MassProperties(mass=mass, x_cg=x_cg, y_cg=0.5, Ixx=3, Ixz=0.1)
+        engine = asb.MassProperties(mass=2, x_cg=-1, z_cg=0.3, Iyy=4)
+        both = wing + engine
+        return [getattr(both, name) for name in ("mass", "x_cg", "Ixx", "Iyy", "Ixz")]
+
+    masses, positions = onp.array([1.0, 5.0]), onp.array([2.0, 3.0])
+    results = compute(masses, positions)
+    symbols = cas.MX.sym("mass"), cas.MX.sym("x_cg")
+    function = cas.Function("f", symbols, compute(*symbols))
+    for i in range(2):
+        expected = [float(value) for value in function(masses[i], positions[i])]
+        assert [value[i] for value in results] == pytest.approx(expected)
+        assert compute(masses[i], positions[i]) == pytest.approx(expected)
+
+
+def test_no_mass_gives_a_warning():
+    with pytest.warns(UserWarning, match="zero mass"):
+        assert asb.MassProperties().mass == 0
+
+
+def test_repr():
+    text = repr(asb.MassProperties(mass=1.5, x_cg=0.25, Ixy=-3))
+    for part in ["Mass :            1.5", "0.25", "-3"]:
+        assert part in text
 
 
 def test_eq_with_shape_mismatched_array_attributes():
@@ -62,33 +142,6 @@ def test_len_error_message_for_mismatched_vectorized_lengths():
         len(mp)
 
 
-def test_generate_possible_set_of_point_masses_roundtrip():
-    """
-    Regression test for the internal length-scale estimate (radius of
-    gyration is sqrt(I / m), not sqrt(I) / m): the generated point masses
-    must recombine into the original mass properties, including for masses
-    far from 1 kg.
-    """
-    mp = asb.MassProperties(
-        mass=500.0,
-        x_cg=1.0,
-        y_cg=-0.5,
-        z_cg=0.25,
-        Ixx=20.0,
-        Iyy=30.0,
-        Izz=40.0,
-        Ixy=1.0,
-        Iyz=-2.0,
-        Ixz=3.0,
-    )
-    point_masses = mp.generate_possible_set_of_point_masses()
-
-    for pm in point_masses:
-        assert pm.is_point_mass()
-
-    assert mp.allclose(sum(point_masses), rtol=1e-4, atol=1e-6)
-
-
 def random_point_masses(rng, kind: str) -> asb.MassProperties:
     """
     Creates the mass properties of 6 random point masses in space, in a plane, or on a line.
@@ -108,11 +161,11 @@ def test_real_bodies_are_physically_possible(kind):
     """
     Plates and rods are on the edge of what is possible (e.g., Ixx + Iyy = Izz for a plate), so
     round-off must not matter. (Before, 24% of plates and 68% of rods were called impossible.)
-    Every such body can also be replaced by a set of point masses.
+    Every such body can also be replaced by a set of point masses, also if it weighs far more than 1 kg.
     """
     rng = onp.random.default_rng(0)
     for _ in range(30):
-        mp = random_point_masses(rng, kind)
+        mp = random_point_masses(rng, kind) * 500
         assert mp.is_physically_possible()
 
         point_masses = mp.generate_possible_set_of_point_masses()
@@ -120,8 +173,17 @@ def test_real_bodies_are_physically_possible(kind):
         assert mp.allclose(sum(point_masses), rtol=1e-6, atol=1e-6)
 
 
+def test_rods_along_the_axes_are_physically_possible():
+    for inertias in itertools.permutations((0, 1, 1)):
+        rod = asb.MassProperties(mass=1, **dict(zip(["Ixx", "Iyy", "Izz"], inertias)))
+        assert rod.is_physically_possible()
+
+
 def test_impossible_bodies():
-    for inertias in [(1, 1, 2.01), (-0.01, 1, 1)]:
+    for inertias in [
+        *itertools.permutations((1, 1, 2.01)),
+        *itertools.permutations((-0.01, 1, 1)),
+    ]:
         mp = asb.MassProperties(mass=1, **dict(zip(["Ixx", "Iyy", "Izz"], inertias)))
         assert not mp.is_physically_possible()
         with pytest.raises(ValueError, match="not physically possible"):
@@ -137,6 +199,12 @@ def test_iteration():
     assert [mp.mass for mp in asb.MassProperties(mass=onp.array([1, 2]))] == [1, 2]
     with pytest.raises(IndexError):
         asb.MassProperties(mass=3)[1]
+
+    # An array of length 1 counts as a single value
+    mp = asb.MassProperties(mass=onp.array([1, 2, 3]), x_cg=onp.array([5]), Ixx=6)
+    assert len(mp) == 3
+    assert (mp[-1].mass, mp[-1].x_cg, mp[-1].Ixx) == (3, 5, 6)
+    assert list(mp[:2].mass) == [1, 2]
 
 
 def test_AVL_mass_file(tmp_path):
@@ -159,27 +227,35 @@ def test_AVL_mass_file(tmp_path):
     )
 
 
-def test_shape_mass_properties_helpers_are_exported():
+def test_shapes():
     """
-    The mass_properties_of_* helpers should be importable from
-    aerosandbox.weights and from the top-level aerosandbox namespace,
-    just like their sibling mass_properties_from_radius_of_gyration.
+    Compare with the formulas for solid bodies, e.g., from Meriam, Kraige and Bolton, "Engineering Mechanics: Dynamics",
+    Table D/4. Also, 24 bricks make a larger brick.
     """
-    import aerosandbox.weights
+    ellipsoid = asb.mass_properties_of_ellipsoid(5, radius_x=1, radius_y=2, radius_z=3)
+    assert ellipsoid.inertia_tensor == pytest.approx(onp.diag([13, 10, 5]))
+    sphere = asb.mass_properties_of_sphere(mass=2, radius=3)
+    assert sphere.inertia_tensor == pytest.approx(2 / 5 * 2 * 3**2 * onp.eye(3))
+    prism = asb.mass_properties_of_rectangular_prism(12, 2, 3, 4)
+    assert prism.inertia_tensor == pytest.approx(onp.diag([25, 20, 13]))
+    cube = asb.mass_properties_of_cube(mass=6, side_length=2)
+    assert cube.inertia_tensor == pytest.approx(4 * onp.eye(3))
+    assert cube.xyz_cg == (0, 0, 0)
 
-    for name in [
-        "mass_properties_from_radius_of_gyration",
-        "mass_properties_of_ellipsoid",
-        "mass_properties_of_sphere",
-        "mass_properties_of_rectangular_prism",
-        "mass_properties_of_cube",
-    ]:
-        assert callable(getattr(asb, name))
-        assert callable(getattr(aerosandbox.weights, name))
+    def make_brick(x, y, z):
+        brick = asb.mass_properties_of_cube(mass=0.5, side_length=1)
+        brick.x_cg, brick.y_cg, brick.z_cg = x - 0.5, y - 1, z - 1.5
+        return brick
 
-    mp = asb.mass_properties_of_sphere(mass=2.0, radius=3.0)
-    assert mp.Ixx == pytest.approx(0.4 * 2.0 * 3.0**2)
+    bricks = sum(
+        make_brick(*i) for i in itertools.product(range(2), range(3), range(4))
+    )
+    assert bricks.allclose(prism)
 
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+    body = asb.mass_properties_from_radius_of_gyration(
+        mass=2,
+        **dict(x_cg=1, y_cg=2, z_cg=3),
+        **dict(radius_of_gyration_x=4, radius_of_gyration_y=5, radius_of_gyration_z=6),
+    )
+    assert body.xyz_cg == (1, 2, 3)
+    assert body.inertia_tensor == pytest.approx(onp.diag([32, 50, 72]))

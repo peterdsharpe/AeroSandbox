@@ -1,89 +1,11 @@
-import tempfile
-import aerosandbox as asb
-import aerosandbox.numpy as np
+"""
+Tests of the CAD export. The first one of these in each process takes some seconds, to import CadQuery.
+"""
+
 import pytest
 
-
-def w(name: str, x0: float, twist: float) -> asb.Wing:
-    """
-    Creates a symmetric wing with MH60 airfoil sections and control surfaces.
-
-    Args:
-        name: Name identifier for the wing component.
-        x0: X-axis position offset for the wing leading edge [m].
-        twist: Twist angle at the wing tip [deg]. Root twist is 5 degrees less.
-
-    Returns:
-        Wing object with two cross-sections (root and tip), positioned at the specified x-offset.
-        The wing spans 4 meters (2m each side from symmetry) with chords of 0.5m (root) and 0.4m (tip).
-    """
-    return asb.Wing(
-        name=name,
-        xsecs=[
-            asb.WingXSec(
-                xyz_le=np.array([0, 0, 0]),
-                chord=0.5,
-                twist=twist - 5,
-                airfoil=asb.Airfoil("mh60"),
-                control_surfaces=[asb.ControlSurface(symmetric=True)],
-            ),
-            asb.WingXSec(
-                xyz_le=np.array([0, 2, 0]),
-                chord=0.4,
-                twist=twist,
-                airfoil=asb.Airfoil("mh60"),
-                control_surfaces=[asb.ControlSurface(symmetric=True)],
-            ),
-        ],
-        symmetric=True,
-    ).translate(np.array([x0, 0, 0]))
-
-
-def f(name: str, x0: float) -> asb.Fuselage:
-    """
-    Creates a fuselage with a smooth profile that expands and contracts.
-
-    Args:
-        name: Name identifier for the fuselage component.
-        x0: X-axis position offset for the fuselage start [m].
-
-    Returns:
-        Fuselage object with 5 cross-sections spanning 4 meters. The radius profile starts at
-        0.1m, expands to 0.4m, maintains that width, then tapers back down through 0.2m to 0.1m.
-    """
-    return asb.Fuselage(
-        name=name,
-        xsecs=[
-            asb.FuselageXSec(xyz_c=[x0 + x, 0, 0], radius=r)
-            for x, r in [(0, 0.1), (1, 0.4), (2, 0.4), (3, 0.2), (4, 0.1)]
-        ],
-    )
-
-
-def test_cadquery_export() -> None:
-    """
-    Tests that airplane geometry can be exported to STEP CAD format with proper component naming.
-
-    Creates an airplane with two wings and a fuselage, exports it to a temporary STEP file,
-    and verifies that all component names are preserved in the exported CAD geometry.
-    This ensures that the CadQuery export pipeline correctly maintains component identity
-    for downstream CAD/CAM workflows.
-    """
-    pytest.importorskip(
-        "cadquery",
-        reason="cadquery (an optional dependency) is not installed; skipping CAD export test.",
-    )
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        fname = f"{tmpdirname}/test.step"
-        airplane = asb.Airplane(
-            wings=[w("FrontWing", 1, 0), w("BackWing", 3, 5)],
-            fuselages=[f("Fuselage", 0)],
-        )
-        airplane.export_cadquery_geometry(fname, split_leading_edge=False)
-        step_file = open(fname).read()
-        assert "'FrontWing'" in step_file
-        assert "'BackWing'" in step_file
-        assert "'Fuselage'" in step_file
+import aerosandbox as asb
+import aerosandbox.numpy as np
 
 
 def test_cadquery_kulfan_airfoil() -> None:
@@ -106,15 +28,15 @@ def test_cadquery_kulfan_airfoil() -> None:
     assert volume(sharp) == pytest.approx(volume(sharp.to_airfoil()), rel=1e-6)
 
 
-def count_open_edges(solid) -> int:
+def count_open_edges(solid, folder) -> int:
     """
-    Tessellates a CAD solid through an STL file, and counts the edges that are not shared by
+    Tessellates a CAD solid (coarsely) through an STL file, and counts the edges that are not shared by
     exactly two triangles.
     """
     trimesh = pytest.importorskip("trimesh")
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        solid.exportStl(f"{tmpdirname}/solid.stl")
-        mesh = trimesh.load(f"{tmpdirname}/solid.stl")
+    path = str(folder / "solid.stl")
+    solid.exportStl(path, tolerance=1, angularTolerance=0.5, parallel=False)
+    mesh = trimesh.load(path)
     _, counts = np.unique(mesh.edges_sorted, axis=0, return_counts=True)
     return int(np.sum(counts != 2))
 
@@ -166,7 +88,7 @@ wings = {
 
 
 @pytest.mark.parametrize("wing", wings.values(), ids=wings.keys())
-def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing) -> None:
+def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing, tmp_path) -> None:
     """
     Every wing is a valid and closed solid. Its volume matches that of the surface mesh, which
     is made independently of the CAD library, within 1.5%. (The mesh is slightly smaller, as it
@@ -188,7 +110,7 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing) -> None:
         assert part.obj.ShapeType() == "Solid"
         assert part.obj.isValid()
         assert part.obj.Volume() == pytest.approx(abs(mesh.volume), rel=0.015)
-        assert count_open_edges(part.obj) == 0
+        assert count_open_edges(part.obj, tmp_path) == 0
 
 
 def test_cadquery_deflected_control_surfaces() -> None:
@@ -237,22 +159,6 @@ def test_cadquery_control_surface_that_points_forward() -> None:
     (part,) = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
     assert part.obj.isValid()
     assert part.obj.Volume() / 1e9 == pytest.approx(wing.volume(), rel=0.1)
-
-
-def test_cadquery_step_file_contains_solids(tmp_path) -> None:
-    """
-    A wing is still a valid solid, with the same volume, after it is read back from a STEP file.
-    """
-    cq = pytest.importorskip("cadquery")
-    airplane = asb.Airplane(wings=[wings["twist_taper_sweep"]])
-    filename = str(tmp_path / "airplane.step")
-    airplane.export_cadquery_geometry(filename)
-
-    (solid,) = cq.importers.importStep(filename).solids().vals()
-    assert solid.isValid()
-    assert solid.Volume() == pytest.approx(
-        airplane.generate_cadquery_geometry().children[0].obj.Volume()
-    )
 
 
 @pytest.mark.parametrize(
@@ -310,5 +216,50 @@ def test_cadquery_propulsor_disks() -> None:
         )
 
 
-if __name__ == "__main__":
-    test_cadquery_export()
+@pytest.mark.parametrize("split_leading_edge", [True, False])
+def test_cadquery_step_file(tmp_path, split_leading_edge) -> None:
+    """
+    A STEP file has the names of all components, and valid solids with the size of the originals.
+    """
+    cq = pytest.importorskip("cadquery")
+    fuselage = asb.Fuselage(
+        name="Pod",
+        xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+            for x, r in [(0, 0), (1, 0.4), (2, 0.4), (4, 0.1)]
+        ],
+    )
+    wing = make_wing(
+        ([1, 0, 0], 0.5, 5, naca4412),
+        ([1.2, 2, 0], 0.4, 0, naca4412),
+        symmetric=True,
+        name="Front wing",
+    )
+    airplane = asb.Airplane(wings=[wing], fuselages=[fuselage])
+    path = tmp_path / "airplane.step"
+    airplane.export_cadquery_geometry(str(path), split_leading_edge=split_leading_edge)
+
+    for name in ("Front wing", "Front wing_1", "Pod"):
+        assert f"'{name}'" in path.read_text()
+    solids = cq.importers.importStep(str(path)).solids().vals()
+    assert all(solid.isValid() for solid in solids)
+
+    ### From mm to m. The volumes are not checked for single splines: there, OpenCASCADE's own integration, with few
+    ### points, gives 25% less (and the right value with more points).
+    tips = sum(xsec.xsec_area() for xsec in wing.xsecs)
+    half = wing.area("wetted") / 2 + tips
+    areas = sorted(solid.Area() / 1e6 for solid in solids)
+    assert areas == pytest.approx(
+        [half, half, fuselage.area_wetted() + fuselage.area_base()], rel=5e-3
+    )
+    if split_leading_edge:
+        volumes = sorted(solid.Volume() / 1e9 for solid in solids)
+        half = wing.volume() / 2
+        assert volumes == pytest.approx([half, half, fuselage.volume()], rel=5e-3)
+
+
+def test_cadquery_export_to_a_path(tmp_path) -> None:
+    """The type hint of `filename` is `Path | str`, as for all other exports."""
+    pytest.importorskip("cadquery")
+    airplane = asb.Airplane(wings=[wings["straight"]])
+    airplane.export_cadquery_geometry(tmp_path / "airplane.step")

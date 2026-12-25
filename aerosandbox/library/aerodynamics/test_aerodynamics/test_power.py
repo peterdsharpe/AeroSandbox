@@ -39,21 +39,53 @@ def test_turboshaft_against_real_engines(weight_lb, power_shp, OPR, sfc):
     # At part throttle, the efficiency is lower, and the loss grows.
     half = thermal_efficiency_turboshaft(mass, OPR, throttle_setting=0.5)
     quarter = thermal_efficiency_turboshaft(mass, OPR, throttle_setting=0.25)
-    assert 0 < quarter < half < thermal_efficiency_turboshaft(mass, OPR)
+    full = thermal_efficiency_turboshaft(mass, OPR)
+    assert 0 < quarter < half < full
+    # The polynomial of Geiss (his thesis, p. 18), at half throttle
+    assert half / full == pytest.approx(0.81, abs=0.01)
+
+
+def test_turboshaft_regressions():
+    """
+    Values of version 4.3 for 200 kg, near the middle of the data. Without a pressure ratio, it is
+    70% of the highest that the technology allows.
+    """
+    limit = overall_pressure_ratio_turboshaft_technology_limit(200)
+    assert limit == pytest.approx(18.621412, rel=1e-6)
+    assert power_turboshaft(200, 10) == pytest.approx(794906.21, rel=1e-6)
+    assert thermal_efficiency_turboshaft(200, 10) == pytest.approx(0.24948146, rel=1e-6)
+    for function in [power_turboshaft, thermal_efficiency_turboshaft]:
+        assert function(200) == pytest.approx(function(200, 0.7 * limit))
 
 
 @pytest.mark.parametrize(
-    "dataset, one_minute, one_hour",
+    "dataset, tolerance, data",
     [
-        ("Healthy Men", 361, 189),
-        ("First-Class Athletes", 507, 378),
-        ("World-Class Athletes", 896, 476),
+        ("Healthy Men", 0.09, {0.102: 732, 1.14: 352, 7.74: 294, 73.7: 176, 604: 70.9}),
+        (
+            "First-Class Athletes",
+            0.09,
+            {0.101: 1011, 1.36: 483, 15.9: 375, 208: 312, 1106: 237},
+        ),
+        (
+            "World-Class Athletes",
+            0.04,
+            {0.113: 1653, 0.964: 896, 16.8: 527, 443: 403, 3477: 316},
+        ),
     ],
 )
-def test_power_human(dataset, one_minute, one_hour):
-    """Watts, read from Wilson, "Bicycling Science", 2004, Fig. 2.4 (`studies/HumanPower`)."""
-    assert power_human(60, dataset) == pytest.approx(one_minute, rel=0.07)
-    assert power_human(3600, dataset) == pytest.approx(one_hour, rel=0.07)
+def test_power_human(dataset, tolerance, data):
+    """
+    Minutes and watts, read from Wilson, "Bicycling Science", 2004, Fig. 2.4 (`studies/HumanPower`),
+    up to the longest duration there.
+    """
+    for minutes, power in data.items():
+        assert power_human(minutes * 60, dataset) == pytest.approx(power, rel=tolerance)
+
+
+def test_power_human_bad_dataset_raises():
+    with pytest.raises(ValueError, match="dataset"):
+        power_human(60, "Cyclists")
 
 
 def test_mass_gas_engine():
@@ -67,9 +99,10 @@ def test_mass_gas_engine():
     )
 
 
-def test_po210_specific_power_is_not_implemented():
-    with pytest.raises(NotImplementedError):
-        po210_specific_power()
+def test_po210_specific_power():
+    """Pure Polonium-210 gives 144 W/g, and half of this after its half-life."""
+    assert po210_specific_power() == pytest.approx(144e3, rel=0.01)
+    assert po210_specific_power(138.376) == pytest.approx(po210_specific_power() / 2)
 
 
 psfc_unit = u.lbm / u.hp / u.hour
@@ -183,11 +216,18 @@ def test_piston_engine_performance_against_flight_tests(altitude, lowest, highes
     ],
 )
 def test_piston_engine_performance_fuel_flow(power_static, power, fuel_flow, tolerance):
-    engine = piston_engine_performance(
-        asb.OperatingPoint(velocity=50), power_static, throttle=power / power_static
-    )
+    inputs = {
+        "op_point": asb.OperatingPoint(velocity=50),
+        "power_static": power_static,
+        "throttle": power / power_static,
+    }
+    engine = piston_engine_performance(**inputs)
     assert engine["power"] == pytest.approx(power, rel=1e-3)
     assert engine["fuel_flow"] == pytest.approx(fuel_flow, rel=tolerance)
+    rich = piston_engine_performance(
+        **inputs, power_specific_fuel_consumption_static=0.55 * psfc_unit
+    )
+    assert rich["fuel_flow"] / engine["fuel_flow"] == pytest.approx(0.55 / 0.43, 1e-3)
 
 
 def test_piston_engine_performance_turbocharged():

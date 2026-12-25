@@ -36,6 +36,9 @@ def test_tube():
     )
     assert stresses["axial"] == pytest.approx(500 * 0.055 / I)
     assert stresses["shear"] == pytest.approx(700 * 0.055 / (2 * I))
+    indices = section.get_failure_indices(bending_moment=300, torque=700)
+    assert indices["axial_strength"] == pytest.approx(300 * 0.055 / I / 460e6)
+    assert indices["shear_strength"] == pytest.approx(stresses["shear"] / 270e6)
 
 
 def test_box_and_I_beam():
@@ -63,6 +66,9 @@ def test_box_and_I_beam():
     stresses = box.get_stresses(bending_moment=1000, torque=100)
     assert stresses["cap_axial"] == pytest.approx(1000 * h / 2 / I)
     assert stresses["web_shear"] == pytest.approx(100 / (2 * b_mid * h_mid * t))
+    aft = box.get_stresses(chordwise_bending_moment=1000)
+    assert aft["cap_axial"] == pytest.approx(1000 * b / 2 / (box.EI_chordwise / 71e9))
+    assert aft["web_axial"] == pytest.approx(aft["cap_axial"])
 
     beam = IBeamSection(**dimensions)
     I = (b * h**3 - (b - t) * (h - 2 * t) ** 3) / 12
@@ -72,6 +78,15 @@ def test_box_and_I_beam():
         1000 * Q / (I * t)
     )
     assert beam.GJ < box.GJ / 100
+
+    # In torsion, the thickest wall of an open section has the largest shear stress, T t / J (Section 5.6)
+    beam = IBeamSection(**dimensions | dict(web_thickness=3 * t))
+    J = (2 * b * t**3 + (h - 2 * t) * (3 * t) ** 3) / 3
+    assert beam.GJ == pytest.approx(27e9 * J)
+    stresses = beam.get_stresses(torque=1)
+    assert stresses["web_shear"] == pytest.approx(3 * t / J)
+    assert stresses["cap_shear"] == pytest.approx(t / J)
+    assert beam.get_stresses(chordwise_bending_moment=1)["web_axial"] == 0
 
 
 def test_skin():
@@ -90,6 +105,10 @@ def test_skin():
     assert skin.EI == pytest.approx(tube.EI, rel=3e-3)
     assert skin.EI_chordwise == pytest.approx(tube.EI, rel=3e-3)
     assert skin.GJ == pytest.approx(tube.GJ, rel=3e-3)
+    for load in ["bending_moment", "chordwise_bending_moment", "torque"]:
+        stresses, expected = [x.get_stresses(**{load: 100}) for x in (skin, tube)]
+        for key in ["axial", "shear"]:
+            assert stresses[key] == pytest.approx(expected[key], rel=0.015, abs=1)
 
     airfoil = asb.Airfoil("naca2412")
     skin = SkinSection(airfoil, chord=2.0, skin_thickness=1e-3, material=aluminum)
@@ -101,6 +120,11 @@ def test_skin():
         airfoil, 2.0, skin_thickness=1e-3, material=aluminum, x_over_c_end=0.3
     )
     assert 0.2 * skin.GJ < nose.GJ < skin.GJ
+    for start, end in [(-0.1, 1), (0, 1.1), (0.5, 0.5)]:
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            SkinSection(
+                *(airfoil, 2.0, 1e-3, aluminum), x_over_c_start=start, x_over_c_end=end
+            )
     shifted = SkinSection(
         airfoil.translate(0, 0.5), 2.0, skin_thickness=1e-3, material=aluminum
     )
@@ -126,6 +150,7 @@ def test_laminate():
     assert material.transverse_modulus == pytest.approx(10.3e9)
     assert material.shear_modulus == pytest.approx(7.17e9)
     assert material.poissons_ratio == pytest.approx(0.28)
+    assert material.axial_strength == pytest.approx(181e9 * 0.004)
 
     with pytest.raises(ValueError, match="add up"):
         laminate(0.7, 0.5, allowable_strain=0.004)
@@ -229,6 +254,15 @@ def test_buckling_of_sections():
     force /= beam.get_stresses(shear=1)["web_shear"]
     indices = beam.get_failure_indices(shear=force)
     assert indices["web_buckling"] == pytest.approx(1, rel=0.01)
+
+    # Compression counts linearly, but shear and bending with their squares (NASA TN D-8257, Eqs. 23 and 28)
+    twist = dict(torque=0.5 * torque)
+    alone = box.get_failure_indices(**twist)["web_buckling"]
+    indices = box.get_failure_indices(chordwise_bending_moment=0.5 * moment, **twist)
+    assert indices["web_buckling"] == pytest.approx(0.5 + alone)
+    assert box.get_failure_indices(torque=torque)["web_buckling"] == pytest.approx(
+        4 * alone
+    )
 
 
 def test_buckling_of_tubes():

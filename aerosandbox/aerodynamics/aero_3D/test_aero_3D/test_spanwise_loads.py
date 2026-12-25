@@ -206,6 +206,34 @@ def test_lifting_lines_take_arrays_of_length_1(AnalysisClass, name):
         assert CL[0] == CL  # This worked for an array of length 1 in `velocity`
 
 
+@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
+@pytest.mark.parametrize(
+    "pieces, symmetric",
+    [([(0, 1.5, 3), (-3, -1.5, 0)], False), ([(0, 1.5), (1.5, 3)], True)],
+    ids=["right and left", "inner and outer"],
+)
+def test_wing_in_two_pieces(AnalysisClass, pieces, symmetric):
+    """A wing that is drawn in two pieces, which touch each other, has the results of the whole wing."""
+
+    def run(pieces, symmetric):
+        wings = [
+            make_wing(
+                *[([0.2 * abs(y), y, 0.1 * abs(y)], 1 - 0.15 * abs(y), 0) for y in ys],
+                symmetric=symmetric,
+            )
+            for ys in pieces
+        ]
+        aero = AnalysisClass(
+            asb.Airplane(wings=wings, xyz_ref=[0.2, 0, 0], s_ref=5, c_ref=1, b_ref=6),
+            asb.OperatingPoint(velocity=30, alpha=5, beta=4, p=0.5),
+            spanwise_resolution=3,
+        ).run()
+        return [aero[key] for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
+
+    whole = run([(0, 1.5, 3)], symmetric=True)
+    assert run(pieces, symmetric) == pytest.approx(whole, rel=0.005, abs=1e-4)
+
+
 def test_signs_and_sides():
     """Lift bends both tips up. A fin bends towards the upper side of its airfoil."""
     airplane = make_airplane()
@@ -250,41 +278,34 @@ def test_vectorized_operating_point():
                 assert np.array(loads[key])[..., i] == pytest.approx(np.array(value))
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.VortexLatticeMethod, asb.LiftingLine])
-def test_gradients_in_opti(AnalysisClass):
-    """Compare the gradient by automatic differentiation with finite differences."""
+def test_gradients():
+    """
+    CasADi gives the same as NumPy, and its gradients match finite differences. (`test_vortex_methods_against_avl.py` does
+    the same for the forces of `LiftingLine`.)
+    """
 
-    def get_objective(alpha, y_tip):
-        loads = AnalysisClass(
+    def run(x):  # Angle of attack, and half span
+        loads = asb.VortexLatticeMethod(
             airplane=asb.Airplane(
-                wings=[make_wing(([0, 0, 0], 1, 0), ([0.5, y_tip, 0.2], 0.5, -2))]
+                wings=[make_wing(([0, 0, 0], 1, 0), ([0.5, x[1], 0.2], 0.5, -2))],
+                xyz_ref=[0, 0, 0],
             ),
-            op_point=asb.OperatingPoint(velocity=20, alpha=alpha),
-            spanwise_resolution=3,
+            op_point=asb.OperatingPoint(velocity=20, alpha=x[0]),
+            spanwise_resolution=2,
         ).get_spanwise_loads(axis_x_over_c=0.4, include_stall_margin=True)
-        return (
-            loads["root_bending_moment"]
-            + 100 * loads["stall_margin"][1]
-            + loads["torque"][0]
-        )
+        return [
+            loads["root_bending_moment"], loads["torque"][0], loads["stall_margin"][1]
+        ]  # fmt: skip
 
-    point = {"alpha": 4, "y_tip": 3}
-    opti = asb.Opti()
-    parameters = {key: opti.parameter(value=x) for key, x in point.items()}
-    objective = get_objective(**parameters)
-    result = opti.variable(init_guess=1)
-    opti.subject_to(result == objective)
-    sol = opti.solve(verbose=False)
-    assert sol(result) == pytest.approx(get_objective(**point), rel=1e-6)
-
-    for key in point:
-        finite_difference = (
-            get_objective(**{**point, key: point[key] + 1e-3})
-            - get_objective(**{**point, key: point[key] - 1e-3})
-        ) / 2e-3
-        assert sol(cas.jacobian(objective, parameters[key])) == pytest.approx(
-            finite_difference, rel=1e-4
-        )
+    x, x0 = cas.MX.sym("x", 2), np.array([4.0, 3.0])
+    y = cas.vertcat(*run(x))
+    values, jacobian = [
+        output.full() for output in cas.Function("f", [x], [y, cas.jacobian(y, x)])(x0)
+    ]
+    assert values[:, 0] == pytest.approx(run(x0), rel=1e-6)
+    for i, step in enumerate(1e-3 * np.eye(2)):
+        difference = np.array(run(x0 + step)) - np.array(run(x0 - step))
+        assert jacobian[:, i] == pytest.approx(difference / 2e-3, rel=1e-4)
 
 
 def test_errors():
@@ -372,6 +393,60 @@ def test_stall_margin():
         model_size="small",
     )["CL"]
     assert rectangular["CL_max"][0] == pytest.approx(np.max(CLs), rel=0.003)
+
+
+def test_stall_margin_with_ailerons():
+    """
+    An aileron that goes down raises both the lift and the maximum lift of its side, and one that goes up lowers them.
+    Turned the other way round, the two sides swap their loads.
+    """
+
+    def get_loads(deflection, side):
+        wing = make_wing(([0, 0, 0], 1, 0), ([0, 3, 0], 1, 0))
+        wing.xsecs[0].control_surfaces = [
+            asb.ControlSurface(symmetric=False, deflection=deflection)
+        ]
+        return asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing]),
+            asb.OperatingPoint(velocity=40, alpha=3),
+            spanwise_resolution=3,
+            chordwise_resolution=3,
+        ).get_spanwise_loads(side=side, include_stall_margin=True)
+
+    down, neutral, up = [get_loads(d, "right") for d in (10, 0, -10)]
+    left_up, left_down = [get_loads(d, "left") for d in (10, -10)]
+    for key in ("CL", "CL_max"):
+        assert np.all(down[key] > neutral[key] + 0.1)
+        assert np.all(up[key] < neutral[key] - 0.1)
+    for key in ("CL", "CL_max", "stall_margin", "bending_moment"):
+        assert left_down[key] == pytest.approx(down[key])
+        assert left_up[key] == pytest.approx(up[key])
+
+
+@pytest.mark.parametrize("mach", [0.1, 0.6])
+def test_profile_drag_of_a_very_long_wing(mach):
+    """
+    The profile drag of the vortex lattice is that of the airfoil at the same angle of attack. (Near Mach 0.6, the airfoil
+    has 25% more lift at the same angle, so the angle of attack that follows from the lift has to be smaller.)
+    """
+    op_point = asb.OperatingPoint(velocity=mach * 340.3, alpha=4)
+    airplane = asb.Airplane(
+        wings=[make_wing(([0, 0, 0], 1, 0), ([0, 100, 0], 1, 0))], xyz_ref=[0, 0, 0]
+    )
+    CD, CD_induced = [
+        asb.VortexLatticeMethod(
+            airplane,
+            op_point,
+            spanwise_resolution=4,
+            chordwise_resolution=2,
+            include_profile_drag=include_profile_drag,
+        ).run()["CD"]
+        for include_profile_drag in (True, False)
+    ]
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha=4, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
+    )
+    assert CD - CD_induced == pytest.approx(aero["CD"], rel=0.03)
 
 
 def test_stall_margin_of_a_swept_wing():

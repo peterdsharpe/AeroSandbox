@@ -227,7 +227,3 @@ def test_explain_infeasibility_prints_nothing(capfd):
     report = opti.explain_infeasibility()
     assert not report["feasible"]
     assert capfd.readouterr() == ("", "")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

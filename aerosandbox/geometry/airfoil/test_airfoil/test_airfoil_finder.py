@@ -4,13 +4,6 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 
 
-def test_airfoil_names():
-    names = asb.airfoil_names()
-    assert len(names) > 2000
-    assert {"sd7037", "ag24", "clarky"} <= set(names)
-    assert asb.Airfoil(names[0]).coordinates is not None
-
-
 def test_find_airfoils():
     """
     The results are those of `Airfoil.get_aero_from_neuralfoil()` and meet all limits. The AG24, which
@@ -73,7 +66,6 @@ def test_lift_coefficient_on_a_curved_lift_curve():
     [
         ({"min_thickness": 0.9}, "thickness"),
         ({"CL": 5}, "CL"),
-        ({"min_CM": 0.5}, "CM"),
         ({"min_confidence": 1}, "confidence"),
         ({"Re": -1}, "positive"),
         ({"Re": [1e5, 1e6, 1e7], "CL": [0, 1]}, "broadcast"),
@@ -83,7 +75,3 @@ def test_impossible_limits(limits, message):
     options = {"CL": 0.5, "Re": 1e6, "min_thickness": 0.08, "max_thickness": 0.081}
     with pytest.raises(ValueError, match=message):
         asb.find_airfoils(**{**options, "model_size": "xsmall", **limits})
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

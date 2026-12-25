@@ -1,6 +1,7 @@
+"""Tests of the scripts for OpenVSP. They read the parameters back, and rebuild the shape as OpenVSP does."""
+
 import re
 
-import numpy as onp
 import pytest
 
 import aerosandbox as asb
@@ -10,6 +11,9 @@ from aerosandbox.geometry.openvsp_io.asb_to_openvsp.fuselage_vspscript_generator
 )
 from aerosandbox.geometry.openvsp_io.asb_to_openvsp.propulsor_vspscript_generator import (
     generate_propulsor,
+)
+from aerosandbox.geometry.openvsp_io.asb_to_openvsp.wing_vspscript_generator import (
+    generate_wing,
 )
 
 
@@ -115,84 +119,102 @@ def _propulsor_normal_from_rotations(y_rot_deg: float, z_rot_deg: float) -> np.n
     return rot @ np.array([-1.0, 0.0, 0.0])
 
 
-def test_propulsor_rotations_align_normal_random_orientations():
+@pytest.mark.parametrize(
+    "normal",
+    [
+        *([-1, 0, 0], [1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]),
+        *([1, 1, 1], [-0.3, 0.2, -0.9]),
+        # An earlier version, which solved this with an optimizer, could give a wrong direction here
+        *([0.45, -0.31, 0.84], [0.44, 0.32, 0.84]),
+    ],
+)
+def test_propulsor_rotations(normal):
+    """The rotations about y and z turn a disk that points forward to the normal vector of the propulsor."""
+    normal = np.array(normal) / np.linalg.norm(np.array(normal))
+    assert _propulsor_normal_from_rotations(
+        *_get_propulsor_rotations(normal)
+    ) == pytest.approx(normal, abs=1e-6)
+
+
+def make_wing() -> asb.Wing:
+    """A wing with sweep, taper, twist, dihedral, and a vertical winglet."""
+    return asb.Wing(
+        name="Main Wing",
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=xyz, chord=c, twist=twist, airfoil=asb.Airfoil(name))
+            for xyz, c, twist, name in [
+                ([1, 0.2, 0.1], 1.1, 3, "naca4412"),
+                ([1.5, 3, 0.4], 0.8, 1, "naca2412"),
+                ([1.9, 3, 1.4], 0.3, -2, "naca0010"),
+            ]
+        ],
+    )
+
+
+def test_wing():
     """
-    For randomized orientations, the rotations written to the VSPScript must
-    map the propulsor's default normal [-1, 0, 0] onto the desired normal.
-
-    This replaces (and checks equivalence with) the previous implementation,
-    which solved the same alignment problem with an iterative optimizer; see
-    `test_propulsor_rotations_match_optimization_approach` below.
+    OpenVSP chains the sections along the span: each has a span, a sweep of its leading edge, and a dihedral, in degrees.
     """
-    rng = onp.random.default_rng(42)
-    for _ in range(100):
-        desired_normal = rng.normal(size=3)
-        desired_normal /= onp.linalg.norm(desired_normal)
+    wing = make_wing()
+    script = generate_wing(wing, include_main=False)
 
-        y_rot_deg, z_rot_deg = _get_propulsor_rotations(desired_normal)
-        achieved_normal = _propulsor_normal_from_rotations(y_rot_deg, z_rot_deg)
+    def get(parm):
+        values = _get_parm_vals(script, parm)
+        return [values[f"XSec_{i}"] for i in range(1, len(wing.xsecs))]
 
-        assert achieved_normal == pytest.approx(desired_normal, abs=1e-6)
-
-
-def test_propulsor_rotations_edge_cases():
-    for desired_normal in [
-        [-1, 0, 0],  # Default (forward-facing thrust)
-        [0, 1, 0],
-        [0, -1, 0],
-        [0, 0, 1],
-        [0, 0, -1],
-        [1, 1, 1],
-        # Aft-facing normals, where the previous optimization-based
-        # implementation could converge to a local optimum:
-        [0.45, -0.31, 0.84],
-        [0.44, 0.32, 0.84],
-    ]:
-        desired_normal = onp.array(desired_normal, dtype=float)
-        desired_normal /= onp.linalg.norm(desired_normal)
-
-        y_rot_deg, z_rot_deg = _get_propulsor_rotations(desired_normal)
-        achieved_normal = _propulsor_normal_from_rotations(y_rot_deg, z_rot_deg)
-
-        assert achieved_normal == pytest.approx(desired_normal, abs=1e-6)
-
-    ### The exact [1, 0, 0] case is special-cased in the generator:
-    assert _get_propulsor_rotations([1, 0, 0]) == (180.0, 0.0)
-
-
-def test_propulsor_rotations_match_optimization_approach():
-    """
-    Checks that the closed-form rotation solution matches the previous
-    optimization-based implementation (maximize dot(normal, desired_normal)
-    over y- and z-rotations), wherever the optimizer finds the true optimum.
-    """
-    rng = onp.random.default_rng(0)
-    for _ in range(5):
-        desired_normal = rng.normal(size=3)
-        desired_normal /= onp.linalg.norm(desired_normal)
-
-        ### The previous implementation, reproduced verbatim:
-        opti = asb.Opti()
-        y_rot = opti.variable(init_guess=0, lower_bound=-np.pi, upper_bound=np.pi)
-        z_rot = opti.variable(init_guess=0, lower_bound=-np.pi, upper_bound=np.pi)
-        rot = np.rotation_matrix_3D(angle=y_rot, axis="y") @ np.rotation_matrix_3D(
-            angle=z_rot, axis="z"
+    point = np.array(
+        [_get_parm_vals(script, f"{axis}_Rel_Location")["XForm"] for axis in "XYZ"]
+    )
+    points = [point]
+    for span, sweep, dihedral in zip(
+        get("Span"), get("Sweep"), get("Dihedral"), strict=True
+    ):
+        point = point + span * np.array(
+            [np.tand(sweep), np.cosd(dihedral), np.sind(dihedral)]
         )
-        normal = rot @ np.array([-1, 0, 0])
-        opti.maximize(np.dot(normal, desired_normal))
-        sol = opti.solve(verbose=False)
-        optimized_normal = _propulsor_normal_from_rotations(
-            np.degrees(sol(y_rot)), np.degrees(sol(z_rot))
-        )
-        if not onp.allclose(optimized_normal, desired_normal, atol=1e-6):
-            continue  # Optimizer landed on a local optimum; nothing to compare.
+        points.append(point)
+    assert np.stack(points) == pytest.approx(
+        np.stack([xsec.xyz_le for xsec in wing.xsecs])
+    )
+    assert get("Root_Chord") == [1.1, 0.8]
+    assert get("Tip_Chord") == [0.8, 0.3]
+    twists = _get_parm_vals(script, "Twist")
+    assert [twists[f"XSec_{i}"] for i in range(3)] == [3, 1, -2]
+    # Both are at the leading edge
+    for parm in ("Twist_Location", "Sweep_Location"):
+        assert set(_get_parm_vals(script, parm).values()) == {0}
+    assert _get_parm_vals(script, "Sym_Planar_Flag") == {"Sym": 2}
 
-        ### Both approaches must orient the propulsor identically:
-        closed_form_normal = _propulsor_normal_from_rotations(
-            *_get_propulsor_rotations(desired_normal)
-        )
-        assert closed_form_normal == pytest.approx(optimized_normal, abs=1e-6)
+    ### The points of each airfoil: the upper and then the lower side, both from the leading edge
+    sides = [
+        np.array(re.findall(r"vec3d\((\S+), (\S+), 0\.0\)", block), dtype=float)
+        for block in re.findall(r"array<vec3d> \w+ = \{(.*?)\}", script, re.DOTALL)
+    ]
+    assert len(sides) == 2 * len(wing.xsecs)
+    for xsec, upper, lower in zip(wing.xsecs, sides[0::2], sides[1::2]):
+        assert upper[::-1] == pytest.approx(xsec.airfoil.upper_coordinates(), abs=1e-7)
+        assert lower == pytest.approx(xsec.airfoil.lower_coordinates(), abs=1e-7)
+
+    wing.symmetric = False
+    script = generate_wing(wing)
+    assert _get_parm_vals(script, "Sym_Planar_Flag") == {"Sym": 0}
+    with pytest.raises(ValueError, match="at least 2"):
+        generate_wing(asb.Wing(xsecs=wing.xsecs[:1]))
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_whole_airplane(tmp_path):
+    """The script has each component, in a block of its own, inside of one main function."""
+    airplane = asb.Airplane(
+        wings=[make_wing()],
+        fuselages=[make_fuselage()],
+        propulsors=[asb.Propulsor(name="Rotor", radius=0.5)],
+    )
+    path = tmp_path / "airplane.vspscript"
+    script = airplane.export_OpenVSP_vspscript(path)
+    assert path.read_text() == script
+    assert re.findall(r'Add \w+ "(.*?)"', script) == ["Main Wing", "Fuse", "Rotor"]
+    assert script.count("void main()") == 1
+    for opening, closing in ("{}", "()"):
+        assert script.count(opening) == script.count(closing)
+    assert _get_parm_vals(script, "Diameter") == {"Design": 1}
