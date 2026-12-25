@@ -112,7 +112,11 @@ constraint-dependencies = ["soupsieve>=4"]
 
 [tool.pytest.ini_options]
 testpaths = ["aerosandbox"]
-addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosandbox/conftest.py`
+addopts = [
+    "-n=auto",  # In parallel, on all cores. See `aerosandbox/conftest.py`
+    "--dist=worksteal",
+    "--import-mode=importlib",  # Allows files with the same name in different folders
+]
 
 [tool.ruff]
 

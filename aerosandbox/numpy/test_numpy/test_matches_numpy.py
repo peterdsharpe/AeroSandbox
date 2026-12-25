@@ -66,6 +66,8 @@ CASES = [
             "sign",
             "degrees",
             "radians",
+            "rad2deg",
+            "deg2rad",
         ]
     ],
     ("arccosh", lambda np, x: np.arccosh(1 + x), ONE),

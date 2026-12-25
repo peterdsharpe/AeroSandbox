@@ -402,8 +402,8 @@ def test_gradient(name):
     def results(*x):
         y = function(*x)
         if isinstance(y, dict):
-            y = y.values()
-        return list(y) if not onp.isscalar(y) and onp.iterable(y) else [y]
+            return list(y.values())
+        return y if isinstance(y, (tuple, list)) else [y]
 
     x = cas.MX.sym("x", len(inputs))
     y = cas.vertcat(*results(*[x[i] for i in range(len(inputs))]))
