@@ -1,3 +1,4 @@
+import itertools
 import warnings
 
 from aerosandbox.common import ImplicitAnalysis
@@ -39,7 +40,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         Parameters
         ----------
         airfoil : Airfoil | list[Airfoil]
-            The airfoil(s) to analyze.
+            The airfoil(s) to analyze. They must not overlap.
         op_point : OperatingPoint
             The operating point (e.g., velocity and angle of attack) to analyze at.
         ground_effect : bool
@@ -68,6 +69,7 @@ class AirfoilInviscid(ImplicitAnalysis):
 
         self.ground_effect = ground_effect
 
+        self._check_for_overlap()
         self._setup_unknowns()
         self._enforce_governing_equations()
         self._calculate_forces()
@@ -84,6 +86,20 @@ class AirfoilInviscid(ImplicitAnalysis):
             )
             + "\n)"
         )
+
+    def _check_for_overlap(self):
+        """If airfoils overlap, or cross the ground, the equations still have a solution, but a meaningless one."""
+        if any(np.is_casadi_type(airfoil.coordinates) for airfoil in self.airfoils):
+            return
+        for a, b in itertools.permutations(self.airfoils, 2):
+            if np.any(a.contains_points(b.x(), b.y())):
+                raise ValueError(f"The airfoils {a.name} and {b.name} overlap.")
+        if self.ground_effect:
+            for airfoil in self.airfoils:
+                if np.min(airfoil.y()) < 0 < np.max(airfoil.y()):
+                    raise ValueError(
+                        f"The airfoil {airfoil.name} crosses the ground, y=0."
+                    )
 
     def _setup_unknowns(self):
         for airfoil in self.airfoils:

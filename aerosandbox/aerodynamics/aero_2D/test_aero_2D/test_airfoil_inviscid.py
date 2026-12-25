@@ -133,6 +133,10 @@ def test_ground_effect():
     assert a.Cl == pytest.approx(get_lift_from_pressures(a), rel=0.01)
     with pytest.warns(UserWarning, match="through the ground"):
         asb.AirfoilInviscid(airfoil, asb.OperatingPoint(alpha=5), ground_effect=True)
+    with pytest.raises(ValueError, match="crosses the ground"):
+        asb.AirfoilInviscid(
+            airfoil.translate(0, -0.2), op_point=op_point, ground_effect=True
+        )
 
     x = np.linspace(-1, 2, 7)
     u, v = a.calculate_velocity(x, np.zeros(7))
@@ -161,6 +165,9 @@ def test_several_airfoils():
         [alone, flap_alone], rel=1e-3
     )
     assert far.Cl == pytest.approx(alone + 0.4 * flap_alone, rel=1e-3)
+
+    with pytest.raises(ValueError, match="overlap"):
+        analyze(0.95, 0)
 
     # The circulation of a flap behind the trailing edge raises the lift of the airfoil in front, whose
     # downwash lowers that of the flap (A. M. O. Smith, "High-Lift Aerodynamics", J. of Aircraft 12(6), 1975).
