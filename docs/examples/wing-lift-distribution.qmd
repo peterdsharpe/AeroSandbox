@@ -1,5 +1,5 @@
 ---
-title: "Lift Distribution of a Swept Wing"
+title: "Lift distribution of a swept wing"
 description: "Compute the lift, induced drag, span efficiency and spanwise lift distribution of a swept, tapered wing in Python with a vortex lattice (AeroSandbox): a complete, tested script."
 execute:
   warning: false
@@ -116,6 +116,6 @@ Only the first wave, the elliptical one, carries lift. All the others just add d
 1. **Change the inputs** at the top. The table `sections` has one row for each place where the chord, sweep, twist or airfoil changes. Add as many as you need.
 2. **Look at where the stall starts.** If that is close to the ailerons, turning the tips nose-down helps (washout, a negative `tip_twist`). But judge it by the stall margin, not by the lift in cruise: the effect of the twist fades as the angle of attack grows. Here, `{python} f"{-washout}"` degrees of washout move the peak of the local lift coefficient in cruise from `{python} f"{peak(ex):.1f}"` to `{python} f"{peak(twisted):.1f}"` m from the centerline. The start of the stall only moves from `{python} f"{ex.y_stall:.1f}"` to `{python} f"{twisted.y_stall:.1f}"` m. A wider tip helps in the same way, but makes the wing larger and heavier.
 3. **Be careful with sweep.** On a swept-back wing, the slow air close to the surface drifts towards the tips. They can then stall earlier than the script says.
-4. **Add what the method leaves out.** For the profile drag (see [Airfoil Aerodynamics](../guides/airfoil-aerodynamics.qmd)), pass `include_profile_drag=True` to `VortexLatticeMethod`. The wing is flat, without dihedral or winglets. Above about Mach 0.6, shock waves can appear, which the method does not know.
+4. **Add what the method leaves out.** For the profile drag, the drag of the airfoil itself, pass `include_profile_drag=True` to `VortexLatticeMethod`. The wing is flat, without dihedral or winglets. Above about Mach 0.6, shock waves can appear, which the method does not know.
 
-For the other methods for whole wings and airplanes, and when to use which, see [Aircraft Aerodynamics](../guides/aircraft-aerodynamics.qmd).
+For more on this method, such as panels, flaps, and ground effect, see [Vortex lattice and lifting-line methods](../guides/vortex-lattice-and-lifting-lines.qmd). When to use which method is in [Which aerodynamic method should I use?](../accuracy/which-aerodynamic-method.qmd)

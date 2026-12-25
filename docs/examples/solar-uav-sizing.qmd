@@ -488,6 +488,6 @@ You can add each of these to the same `opti` problem.
 
 ## Related pages
 
-- [Sizing a small electric UAV](uav-sizing.qmd): the same loop of battery and mass, without the sun.
+- [Size a small electric UAV](uav-sizing.qmd): the same loop of battery and mass, without the sun.
 - [A long-range airliner](transport-aircraft-design.qmd): the same method with fuel instead of a battery.
 - [Design sweeps](../guides/design-sweeps.qmd): how to keep a sweep from failing.

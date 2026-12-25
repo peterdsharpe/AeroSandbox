@@ -1,5 +1,5 @@
 ---
-title: "Center of Gravity of a Flying Wing"
+title: "Center of gravity of a flying wing"
 description: "Where to put the center of gravity of a flying wing: compute the neutral point, the static margin and the elevon trim in Python with AeroSandbox. A complete, tested script for a radio-controlled wing."
 execute:
   warning: false
@@ -119,4 +119,4 @@ print(printed)
 4. **Trust the center of gravity more than the elevon angle.** The angle depends on the small pitching moment of the airfoil. It can be wrong by 2 to 3 degrees at cruise, and by 10 degrees or more on a very small wing or near the stall. Leave some elevon travel in both directions.
 5. **Fly the first time with the center of gravity a little farther forward.** The neutral point is an average over the useful range of lift. At a single speed, friction can move it by 5% of the mean chord, here `{python} f"{mm * 0.05 * ex.chord:.0f}"` mm, forward or back. On very small wings it moves more: a wing with a span of 0.5 m, chords of 14 cm at the root and 9 cm at the tip, and a mass of 60 g came out unstable at its cruise speed of 7 m/s, although its static margin was 8% on average, and near the stall its elevons could not balance it.
 
-For an airplane with a tail, see [Static Margin and Stability Derivatives](static-margin.qmd). Both methods are explained in [Aircraft Aerodynamics](../guides/aircraft-aerodynamics.qmd).
+For an airplane with a tail, see [Static margin of a light airplane](static-margin.qmd). Both methods are compared in [Which aerodynamic method should I use?](../accuracy/which-aerodynamic-method.qmd)

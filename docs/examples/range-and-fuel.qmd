@@ -1,5 +1,5 @@
 ---
-title: "Range and Fuel"
+title: "Range and fuel"
 description: "Compute the range of an airplane in Python with AeroSandbox: fuel or battery energy for a trip with climb, cruise, descent and reserve, and the best speed and altitude. A complete, tested script, checked with the Breguet equation."
 execute:
   warning: false
@@ -127,6 +127,6 @@ def drag(op_point, lift):
     return q_area * (CD0 + CL**2 / (np.pi * oswald_efficiency * span**2 / wing_area))
 ```
 
-The script leaves out wind. Into a headwind, the best airspeed is higher, as [Best Glide Speed in a Headwind](glide-into-headwind.qmd) shows for a glider.
+The script leaves out wind. Into a headwind, the best airspeed is higher, as [Best glide speed in a headwind](glide-into-headwind.qmd) shows for a glider.
 
-To size the airplane and its battery together, see [Sizing a Small Electric UAV](uav-sizing.qmd). To find the fastest climb, see [Minimum-Time Climb](minimum-time-climb.qmd). For a transport aircraft with all of its parts, see [Design Study: A Long-Range Transport Aircraft](../guides/transport-aircraft-design.qmd).
+To size the airplane and its battery together, see [Size a small electric UAV](uav-sizing.qmd). To find the fastest climb, see [Minimum-time climb](minimum-time-climb.qmd). For a transport aircraft with all of its parts, see [A long-range airliner](transport-aircraft-design.qmd).

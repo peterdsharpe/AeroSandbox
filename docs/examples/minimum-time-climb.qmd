@@ -1,5 +1,5 @@
 ---
-title: "Minimum-Time Climb"
+title: "Minimum-time climb"
 description: "Find the minimum-time climb of an airplane in Python with AeroSandbox: trajectory optimization by direct collocation, checked by simulation. A complete, tested script for a light business jet."
 execute:
   warning: false
@@ -86,4 +86,4 @@ print(printed)
 4. **Put in better thrust data if you have them.** The thrust here falls with altitude, but not with speed. A real turbofan also loses thrust as it speeds up, which makes the climb slower and lowers the best speed for it. For a propeller airplane, replace the line `thrust = ...` with `thrust = 0.8 * shaft_power / speed * (density / density_sea_level) ** thrust_exponent`, where 0.8 is the efficiency of the propeller, and add `shaft_power` in watts to the inputs. At low speed a propeller is less efficient than this. If the angle of attack stays at `alpha_max`, the best climb speed is only the slowest that you allow, so lower `alpha_max` or use propeller data.
 5. **Know the other limits.** The drag does not rise near the speed of sound, so do not trust results above about Mach 0.65. The mass is constant, because the script leaves out the fuel that the climb burns.
 
-The method is explained step by step in [Optimal Control](../guides/optimal-control.qmd), and the classes for the equations of motion in [The Dynamics Stack](../guides/flight-dynamics.qmd).
+The method is explained step by step in [Optimal control and trajectory optimization](../guides/optimal-control.qmd), and the classes for the equations of motion in [Dynamics classes](../guides/dynamics-classes.qmd).

@@ -3,8 +3,9 @@
     python docs/check_code.py [--jobs 4] [pages]
 
 Run this in an environment with only `aerosandbox[full]`. It takes pages (`.qmd`) and tutorials (`.ipynb`); without any,
-it takes all. The cells of a page that a reader can see, opened or folded, run in order in an empty folder. Besides, an
-open cell must not need anything from a folded or hidden one: readers copy what they see.
+it takes all. The cells of a page that a reader can see, open or folded, run in order in an empty folder. Besides, an
+open cell must not need anything from a folded or hidden one: readers copy what they see. In a tutorial, only the open
+cells run here, because its folded ones need Jupyter. (`docs/build.py` runs them there.)
 """
 
 import argparse
@@ -77,10 +78,7 @@ def check_names(cells):
     """Yield a message for each open cell that needs a name from a cell that is folded or hidden."""
     from_open, from_others = set(), set()
     for place, code, state, _ in cells:
-        code = "\n".join(
-            "" if line.lstrip().startswith(("%", "!")) else line
-            for line in code.split("\n")
-        )
+        code = re.sub(r"^( *)[%!].*", r"\1pass", code, flags=re.MULTILINE)  # %pip, ...
         defined, needed = names_in(code)
         if state == "open":
             for name in sorted(needed & from_others - from_open):
@@ -96,6 +94,9 @@ def run(path):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from plotly.basedatatypes import BaseFigure
+
+    BaseFigure.show = lambda *_, **__: None  # It would open a browser
 
     warnings.filterwarnings("ignore")
     path = path.resolve()
@@ -106,6 +107,8 @@ def run(path):
     with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
         for place, code, state, options in cells:
             if state == "hidden" or options.get("eval") == "false":
+                continue
+            if state == "folded" and path.suffix == ".ipynb":
                 continue
             count += 1
             try:
@@ -154,16 +157,19 @@ def main():
     environment = {
         **os.environ,
         "PYVISTA_OFF_SCREEN": "true",
-        "PLOTLY_RENDERER": "json",
         "OMP_NUM_THREADS": "1",
     }
 
     def check(page):
         start = time.time()
         command = [sys.executable, __file__, "--one", page]
-        result = subprocess.run(
-            command, env=environment, capture_output=True, text=True, check=False
-        )
+        for pause in (30, 60, 0):
+            result = subprocess.run(
+                command, env=environment, capture_output=True, text=True, check=False
+            )
+            if not re.search("HTTPError|URLError", result.stdout):
+                break
+            time.sleep(pause)  # The server with the data of this page is busy
         output = result.stdout.strip() or result.stderr.strip()[-1500:]
         print(f"{page.name} ({time.time() - start:.0f} s): {output}", flush=True)
         return result.returncode == 0

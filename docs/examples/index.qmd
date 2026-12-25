@@ -1,5 +1,5 @@
 ---
-title: "Worked Examples"
+title: "Worked examples"
 description: "Complete, tested Python scripts for aircraft design: size an electric UAV, choose a motor, propeller and airfoil, find the lift distribution, static margin, trim, fastest climb, range and fuel, and best glide."
 execute:
   warning: false
@@ -11,17 +11,17 @@ Each of these pages answers one question that comes up when you design an airpla
 
 | Your question | Page |
 |---|---|
-| How do I size a small electric airplane for a payload and a flight time? | [Sizing a Small Electric UAV](uav-sizing.qmd) |
-| Which motor, propeller and battery does my electric airplane need? | [Choosing a Motor, Propeller and Battery](motor-propeller-battery.qmd) |
-| Which airfoil should my airplane use? | [Choosing an Airfoil](airfoil-choice.qmd) |
-| How is the lift spread over my wing, what drag does that cause, and where does it stall? | [Lift Distribution of a Swept Wing](wing-lift-distribution.qmd) |
-| Is my airplane stable? What is its static margin? | [Static Margin and Stability Derivatives](static-margin.qmd) |
-| Which elevator deflection trims my airplane at each speed, and does it settle by itself? | [Trim and Dynamic Modes](trim-and-modes.qmd) |
-| Where do I put the center of gravity of a flying wing? | [Center of Gravity of a Flying Wing](flying-wing.qmd) |
-| What is the fastest way to climb to a given altitude? | [Minimum-Time Climb](minimum-time-climb.qmd) |
-| How far does my airplane fly, and how much fuel or battery does that take? | [Range and Fuel](range-and-fuel.qmd) |
-| Which wing gives a small glider the lowest sink rate? | [Best Wing for a Hand-Launched Glider](hand-launched-glider.qmd) |
-| How far can I glide into a headwind, and how fast should I fly? | [Best Glide Speed in a Headwind](glide-into-headwind.qmd) |
+| How do I size a small electric airplane for a payload and a flight time? | [Size a small electric UAV](uav-sizing.qmd) |
+| Which motor, propeller and battery does my electric airplane need? | [Choose a motor, propeller, and battery](motor-propeller-battery.qmd) |
+| Which airfoil should my airplane use? | [Choose an airfoil](airfoil-choice.qmd) |
+| How is the lift spread over my wing, what drag does that cause, and where does it stall? | [Lift distribution of a swept wing](wing-lift-distribution.qmd) |
+| Is my airplane stable? What is its static margin? | [Static margin of a light airplane](static-margin.qmd) |
+| Which elevator deflection trims my airplane at each speed, and does it settle by itself? | [Trim and dynamic modes of a light airplane](trim-and-modes.qmd) |
+| Where do I put the center of gravity of a flying wing? | [Center of gravity of a flying wing](flying-wing.qmd) |
+| What is the fastest way to climb to a given altitude? | [Minimum-time climb](minimum-time-climb.qmd) |
+| How far does my airplane fly, and how much fuel or battery does that take? | [Range and fuel](range-and-fuel.qmd) |
+| Which wing gives a small glider the lowest sink rate? | [Best wing for a hand-launched glider](hand-launched-glider.qmd) |
+| How far can I glide into a headwind, and how fast should I fly? | [Best glide speed in a headwind](glide-into-headwind.qmd) |
 
 ## Design studies
 
