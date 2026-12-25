@@ -163,8 +163,8 @@ def test_electric_aircraft_direct_operating_cost():
         real_interest_rate=0.05,
         electricity_cost_per_kWh=0.20,
         annual_expenses_per_crew=120e3,
-        ascent_time=0.3 * u.hour,
-        descent_time=0.2 * u.hour,
+        ascent_time=0.35 * u.hour,
+        descent_time=0.15 * u.hour,
     )
     expected_per_flight = {
         "airframe_depreciation": 0.7 * price / (flights_per_year * 15),
