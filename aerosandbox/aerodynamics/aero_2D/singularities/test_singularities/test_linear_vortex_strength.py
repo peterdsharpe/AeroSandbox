@@ -81,8 +81,9 @@ def test_strengths_as_variables():
     geometry, the loop over the panels runs with CasADi. Both must agree with numbers.
     """
     x_panels, y_panels = np.array([1, 0.4, 0, 0.6]), np.array([0, 0.2, 0, -0.1])
-    # Also points on a panel and on a node
-    x_field, y_field = np.array([0.7, 0.2, 0.4, -3]), np.array([0.1, 0.1, 0.2, 2])
+    # A grid, which keeps its shape, with points on a panel and on a node
+    x_field = np.array([[0.7, 0.2], [0.4, -3], [1, 1]])
+    y_field = np.array([[0.1, 0.1], [0.2, 2], [3, -1]])
     gamma, sigma = np.array([1, 3, -2, 0.5]), np.array([0.2, -1, 4, 2])
     expected = calculate_induced_velocity_line_singularities(
         x_field, y_field, x_panels, y_panels, gamma, sigma
@@ -95,7 +96,7 @@ def test_strengths_as_variables():
         )
         function = cas.Function("f", [g, s, scale], velocities)
         for value, reference in zip(function(gamma, sigma, 1), expected, strict=True):
-            np.testing.assert_allclose(value.full()[:, 0], reference, atol=1e-12)
+            np.testing.assert_allclose(value.full(), reference, atol=1e-12)
 
 
 def test_zero_length_case():

@@ -339,27 +339,36 @@ def calculate_induced_velocity_line_singularities(
         [x_field, y_field, x_panels, y_panels]
     ):
         ### Only the strengths are variables, and the velocities are linear in them. So, compute the coefficients of all
-        # panels with NumPy, and leave only a matrix product to the optimizer.
-        x_nodes, y_nodes = np.asarray(x_panels), np.asarray(y_panels)
-        gamma, sigma = np.array(gamma), np.array(sigma)
+        # nodes with NumPy, and leave only matrix products to the optimizer.
+        x_field, y_field = np.broadcast_arrays(x_field, y_field)
+        x_panels, y_panels = np.asarray(x_panels), np.asarray(y_panels)
 
-        for name, strength in {
-            "gamma_start": gamma[:-1],
-            "gamma_end": gamma[1:],
-            "sigma_start": sigma[:-1],
-            "sigma_end": sigma[1:],
-        }.items():
-            u, v = _calculate_induced_velocity_line_singularity(
-                x_field=np.reshape(x_field, (-1, 1)),
-                y_field=np.reshape(y_field, (-1, 1)),
-                x_panel_start=x_nodes[:-1],
-                y_panel_start=y_nodes[:-1],
-                x_panel_end=x_nodes[1:],
-                y_panel_end=y_nodes[1:],
-                **{name: 1},
-            )  # Matrices, with a row for each field point and a column for each panel
-            u_field += np.dot(u, strength)
-            v_field += np.dot(v, strength)
+        for name, strength in {"gamma": gamma, "sigma": sigma}.items():
+            from_start, from_end = [
+                _calculate_induced_velocity_line_singularity(
+                    x_field=np.reshape(x_field, (-1, 1)),
+                    y_field=np.reshape(y_field, (-1, 1)),
+                    x_panel_start=x_panels[:-1],
+                    y_panel_start=y_panels[:-1],
+                    x_panel_end=x_panels[1:],
+                    y_panel_end=y_panels[1:],
+                    **{f"{name}_{end}": 1},
+                )  # u and v: matrices with a row for each field point and a column for each panel
+                for end in ("start", "end")
+            ]
+            u, v = [
+                np.dot(
+                    np.pad(start, ((0, 0), (0, 1))) + np.pad(end, ((0, 0), (1, 0))),
+                    np.reshape(np.array(strength), -1),
+                )
+                for start, end in zip(from_start, from_end)
+            ]
+            u_field += u
+            v_field += v
+
+        if x_field.ndim == 2:
+            u_field = np.reshape(u_field, x_field.shape)
+            v_field = np.reshape(v_field, x_field.shape)
 
         return u_field, v_field
 

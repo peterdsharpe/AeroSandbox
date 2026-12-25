@@ -78,15 +78,16 @@ class AirfoilInviscid(ImplicitAnalysis):
             )
             airfoil.sigma = np.zeros(airfoil.n_points())
 
-    @staticmethod
-    def _has_sharp_trailing_edge(airfoil: Airfoil) -> bool:
-        """Whether the trailing-edge gap is negligible. (The threshold is that of XFoil.)"""
-        if np.is_casadi_type(airfoil.coordinates):
-            return False  # The shape is variable, so this is not known
+    def _has_sharp_trailing_edge(self, airfoil: Airfoil) -> bool:
+        """
+        Whether the trailing-edge gap is negligible. (The threshold is that of XFoil.) For a shape
+        with variables, the initial guess decides.
+        """
         # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
-        return Airfoil.TE_thickness(airfoil) < 1e-4 * AirfoilInviscid._get_chord(
-            airfoil
-        )
+        gap = Airfoil.TE_thickness(airfoil) / self._get_chord(airfoil)
+        if np.is_casadi_type(gap):
+            gap = self.opti.debug.value(gap, self.opti.initial())
+        return gap < 1e-4
 
     @staticmethod
     def _get_chord(airfoil: Airfoil) -> float:
@@ -302,8 +303,8 @@ class AirfoilInviscid(ImplicitAnalysis):
 
         plt.xlim(-0.5, 1.5)
         plt.ylim(-0.5, 0.5)
-        xrng = np.diff(np.array(ax.get_xlim()))
-        yrng = np.diff(np.array(ax.get_ylim()))
+        xrng = np.ptp(ax.get_xlim())
+        yrng = np.ptp(ax.get_ylim())
 
         x = np.linspace(*ax.get_xlim(), int(np.round(res * xrng / yrng)))
         y = np.linspace(*ax.get_ylim(), res)
