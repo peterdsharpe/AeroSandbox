@@ -3,33 +3,27 @@ import casadi as cas
 import pytest
 
 
-def test_softmax(plot=False):
-    # Test softmax
-    x = np.linspace(-10, 10, 100)
-    y1 = x
-    y2 = -2 * x - 3
-    hardness = 0.5
+def test_softmax_limits():
+    """More hardness brings it closer to the maximum, and it does not overflow."""
+    assert np.softmax(0, 0, hardness=1) == pytest.approx(np.log(2))
+    assert np.softmax(1000, 1001, 999, hardness=20) == pytest.approx(1001)
+    assert np.softmin(1000, 1001, 999, hardness=20) == pytest.approx(999)
+    x = np.linspace(-1000, 1000, 5)
+    assert np.softmax(x, 0) == pytest.approx([0, 0, np.log(2), 500, 1000])
+    assert np.softplus(x) == pytest.approx([0, 0, np.log(2), 500, 1000])
+    assert np.softplus(cas.DM(x)).full()[:, 0] == pytest.approx(np.softplus(x))
 
-    y_soft = np.softmax(y1, y2, hardness=hardness)
-
-    assert np.softmax(0, 0, hardness=1) == np.log(2)
-
-    if plot:
-        import matplotlib.pyplot as plt
-        import seaborn as sns
-
-        sns.set(font_scale=1)
-
-        fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
-        plt.plot(x, y1, label="y1")
-        plt.plot(x, y2, label="y2")
-        plt.plot(x, y_soft, label="softmax")
-        plt.xlabel(r"x")
-        plt.ylabel(r"y")
-        plt.title(r"Softmax")
-        plt.tight_layout()
-        plt.legend()
-        plt.show()
+    with pytest.raises(ValueError, match="exactly one"):
+        np.softmax(1, 2, hardness=1, softness=1)
+    with pytest.raises(ValueError, match="positive"):
+        np.softmax(1, 2, softness=0)
+    with pytest.raises(ValueError, match="two or more"):
+        np.softmax(1)
+    with pytest.raises(ValueError, match="exactly one"):
+        np.softmax_scalefree(1, 2, relative_softness=1, relative_hardness=1)
+    assert np.softmin_scalefree(1, 2, relative_hardness=9) == np.softmin_scalefree(
+        1, 2, relative_softness=1 / 9
+    )
 
 
 def test_sigmoid_types():
@@ -47,7 +41,11 @@ def test_sigmoid_types():
         np.sigmoid(x, sigmoid_type="tanh")
     )
 
-    with pytest.raises(ValueError):
+    assert np.sigmoid(np.array([-99, 0, 99]), normalization_range=(2, 6)) == (
+        pytest.approx([2, 4, 6])
+    )
+
+    with pytest.raises(ValueError, match="polynomial"):
         np.sigmoid(0, sigmoid_type="not_a_real_sigmoid")
 
 
@@ -77,7 +75,3 @@ def test_swish_gradient_far_from_zero():
     gradient = cas.Function("f", [x], [cas.gradient(np.swish(x), x)])
     assert float(gradient(-1000)) == pytest.approx(0)
     assert float(gradient(1000)) == pytest.approx(1)
-
-
-if __name__ == "__main__":
-    pytest.main()

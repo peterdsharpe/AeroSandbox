@@ -1,62 +1,36 @@
-from aerosandbox.numpy.determine_type import is_casadi_type
-import pytest
-import numpy as np
 import casadi as cas
+import numpy as np
+import pytest
+
+from aerosandbox.numpy.determine_type import is_casadi_type, is_iterable
 
 
-def test_int():
-    assert not is_casadi_type(5, recursive=True)
-    assert not is_casadi_type(5, recursive=False)
+@pytest.mark.parametrize(
+    "x, is_one, contains_one",
+    [
+        (5, False, False),
+        (5.0, False, False),
+        ("MX", False, False),
+        (None, False, False),
+        (np.array([1, 2, 3]), False, False),
+        ([np.array(5), {"a": (1, 2)}], False, False),
+        # An array of objects, all of which are floats:
+        ([[1], [np.array(cas.DM(1), dtype="O")]], False, False),
+        (cas.MX(1), True, True),
+        (cas.DM(1), True, True),
+        (cas.SX(1), True, True),
+        ([np.array(5), cas.MX(1)], False, True),
+        ([[1, 2], [3, (4, cas.MX(1))]], False, True),
+        ({"a": [cas.MX(1)]}, False, True),
+        (np.array([cas.MX(1), 2], dtype="O"), False, True),
+    ],
+    ids=str,
+)
+def test_is_casadi_type(x, is_one, contains_one):
+    assert is_casadi_type(x, recursive=False) is is_one
+    assert is_casadi_type(x) is contains_one
 
 
-def test_float():
-    assert not is_casadi_type(5.0, recursive=True)
-    assert not is_casadi_type(5.0, recursive=False)
-
-
-def test_numpy():
-    assert not is_casadi_type(np.array([1, 2, 3]), recursive=True)
-    assert not is_casadi_type(np.array([1, 2, 3]), recursive=False)
-
-
-def test_casadi():
-    assert is_casadi_type(cas.MX(np.ones(5)), recursive=False)
-    assert is_casadi_type(cas.MX(np.ones(5)), recursive=True)
-
-
-def test_numpy_list():
-    assert not is_casadi_type([np.array(5), np.array(7)], recursive=False)
-    assert not is_casadi_type([np.array(5), np.array(7)], recursive=True)
-
-
-def test_casadi_list():
-    assert not (
-        is_casadi_type([cas.MX(np.ones(5)), cas.MX(np.ones(5))], recursive=False)
-    )
-    assert is_casadi_type([cas.MX(np.ones(5)), cas.MX(np.ones(5))], recursive=True)
-
-
-def test_mixed_list():
-    assert not is_casadi_type([np.array(5), cas.MX(np.ones(5))], recursive=False)
-    assert is_casadi_type([np.array(5), cas.MX(np.ones(5))], recursive=True)
-
-
-def test_multi_level_contaminated_list():
-    a = [[1 for _ in range(10)] for _ in range(10)]
-
-    assert not is_casadi_type(a, recursive=False)
-    assert not is_casadi_type(a, recursive=True)
-
-    a[5][5] = cas.MX(1)
-
-    assert not is_casadi_type(a, recursive=False)
-    assert is_casadi_type(a, recursive=True)
-
-    a[5][5] = np.array(cas.DM(1), dtype="O")
-
-    assert not is_casadi_type(a, recursive=False)
-    assert not is_casadi_type(a, recursive=True)
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_is_iterable():
+    assert is_iterable([1]) and is_iterable("text") and is_iterable(np.array([1]))
+    assert not is_iterable(5) and not is_iterable(np.array(5))

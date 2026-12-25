@@ -36,12 +36,19 @@ def test_quad_numpy_backend():
 
 
 def test_quad_casadi_backend():
-    t = cas.MX.sym("t")
+    t, k = cas.MX.sym("t"), cas.MX.sym("k")
     val, err = np.integrate.quad(t**2, 0, 1)
     assert float(val) == pytest.approx(1 / 3, abs=1e-6)
 
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="epsabs"):
         np.integrate.quad(t**2, 0, 1, epsabs=1e-10)  # scipy-only kwarg
+
+    ### The other variables are parameters.
+    with pytest.raises(ValueError, match="variable_of_integration"):
+        np.integrate.quad(k * t**2, 1, 3)
+    val, err = np.integrate.quad(k * t**2, 1, 3, variable_of_integration=t)
+    f = cas.Function("f", [k], [val, cas.jacobian(val, k)])
+    assert [float(out) for out in f(5)] == pytest.approx([5 * 26 / 3, 26 / 3], rel=1e-4)
 
 
 def test_solve_ivp_numpy_backend_scipy_style_call():
@@ -55,18 +62,62 @@ def test_solve_ivp_numpy_backend_scipy_style_call():
     def parameterized_decay(t, y, k):
         return -k * y
 
-    # (errstate guard: test_all_operations_run.py sets np.seterr(all="raise")
-    # at module level, which otherwise leaks into scipy's RK45 internals here.)
-    with np.errstate(all="ignore"):
-        sol = np.integrate.solve_ivp(exponential_decay, t_span=(0, 10), y0=[2.5])
-        assert sol.success
-        assert sol.y[0, -1] == pytest.approx(2.5 * np.exp(-0.5 * 10), rel=1e-2)
+    sol = np.integrate.solve_ivp(exponential_decay, t_span=(0, 10), y0=[2.5])
+    assert sol.success
+    assert sol.y[0, -1] == pytest.approx(2.5 * np.exp(-0.5 * 10), rel=1e-2)
 
-        sol = np.integrate.solve_ivp(
-            parameterized_decay, t_span=(0, 10), y0=[2.5], args=(0.5,)
-        )
-        assert sol.success
-        assert sol.y[0, -1] == pytest.approx(2.5 * np.exp(-0.5 * 10), rel=1e-2)
+    sol = np.integrate.solve_ivp(
+        parameterized_decay, t_span=(0, 10), y0=[2.5], args=(0.5,)
+    )
+    assert sol.success
+    assert sol.y[0, -1] == pytest.approx(2.5 * np.exp(-0.5 * 10), rel=1e-2)
+
+
+@pytest.mark.parametrize("kind", ["NumPy", "CasADi function", "CasADi expression"])
+def test_solve_ivp_that_starts_late(kind):
+    """y' = 2 t - y / t with y(1) = 1 gives y = 2 / 3 t**2 + 1 / (3 t). The time is not zero at the start, and it is
+    in the equation."""
+    t, y = cas.MX.sym("t"), cas.MX.sym("y")
+    t_eval = np.array([1, 1.5, 2, 3])
+    kwargs = {"t_span": (1, 3), "y0": np.array([1.0]), "t_eval": t_eval}
+
+    def fun(t, y):
+        return 2 * t - y / t
+
+    if kind == "NumPy":
+        sol = np.integrate.solve_ivp(fun, **kwargs, rtol=1e-8)
+        times, values = sol.t, sol.y
+    else:
+        if kind == "CasADi function":
+            kwargs["y0"] = cas.MX(cas.DM(1))
+            sol = np.integrate.solve_ivp(fun, **kwargs)
+        else:
+            sol = np.integrate.solve_ivp(fun(t, y), **kwargs, t_variable=t)
+        times, values = cas.evalf(sol.t).full(), cas.evalf(sol.y).full()
+    assert times.reshape(-1) == pytest.approx(t_eval)
+    assert values.reshape(-1) == pytest.approx(
+        2 / 3 * t_eval**2 + 1 / (3 * t_eval), rel=1e-4
+    )
+
+
+def test_solve_ivp_errors():
+    t, y = cas.MX.sym("t"), cas.MX.sym("y")
+
+    def fun(t, y):
+        return -y
+
+    kwargs = {"t_span": (0, 1), "y0": [1.0]}
+    with pytest.raises(ValueError, match="`t_variable` must be specified"):
+        np.integrate.solve_ivp(t * y, **kwargs)
+    with pytest.raises(ValueError, match="`t_variable` must be None"):
+        np.integrate.solve_ivp(fun, **kwargs, t_variable=t)
+    with pytest.raises(ValueError, match="`y_variables` must be None"):
+        np.integrate.solve_ivp(fun, **kwargs, y_variables=y)
+    with pytest.raises(TypeError, match="CasADi expression"):
+        np.integrate.solve_ivp(3, **kwargs)
+    for option in ({"dense_output": True}, {"events": fun}):
+        with pytest.raises(NotImplementedError):
+            np.integrate.solve_ivp(t * y, **kwargs, t_variable=t, **option)
 
 
 def test_solve_ivp_casadi_backend_honors_t_eval():
@@ -170,7 +221,3 @@ def test_cumulative_trapezoid_checks_the_length_of_x():
     for y in (np.arange(1.0, 6.0), cas.DM(np.arange(1.0, 6.0))):
         with pytest.raises(ValueError):
             np.cumulative_trapezoid(y, [0, 1])
-
-
-if __name__ == "__main__":
-    pytest.main()
