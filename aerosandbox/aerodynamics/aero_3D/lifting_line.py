@@ -747,8 +747,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        alphas, _ = get_alphas(vortex_strengths)
-        section_aero = get_section_aerodynamics(alphas)
+        self.alphas, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(self.alphas)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
