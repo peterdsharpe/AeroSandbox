@@ -1,5 +1,5 @@
 ---
-title: "Static Margin and Stability Derivatives"
+title: "Static margin of a light airplane"
 description: "Compute the neutral point, static margin and stability derivatives of an airplane in Python with AeroSandbox: a complete, tested script, and how to use it for your own airplane."
 execute:
   warning: false
@@ -85,4 +85,4 @@ For an airplane with a fuselage, the real `Cnb` is usually higher than the scrip
 5. **Check the slowest speed, too.** Set `alpha` to the angle of attack there. The margin of this airplane changes by only about 1% of the mean chord up to 10 degrees. But with a larger model of the airfoils (`model_size="medium"`), it falls by up to 4% near 9 degrees. Close to the stall, do not rely on either.
 6. **Leave a reserve for what the model leaves out.** A propeller ahead of the center of gravity makes an airplane less stable, and so does letting go of the controls.
 
-For more on the two methods, see [Aircraft Aerodynamics](../guides/aircraft-aerodynamics.qmd). To find the elevator deflection at each speed, and how the airplane moves after a disturbance, see [Trim and Dynamic Modes](trim-and-modes.qmd). For an airplane without a tail, see [Center of Gravity of a Flying Wing](flying-wing.qmd).
+For more on the derivatives, and why the two methods can disagree, see [Stability derivatives and static margin](../guides/stability-derivatives.qmd). To find the elevator deflection at each speed, and how the airplane moves after a disturbance, see [Trim and dynamic modes of a light airplane](trim-and-modes.qmd). For an airplane without a tail, see [Center of gravity of a flying wing](flying-wing.qmd).

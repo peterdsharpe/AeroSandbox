@@ -1,0 +1,175 @@
+---
+title: "Solve differential equations as constraints"
+description: "Solve an ordinary differential equation (ODE) or a boundary value problem inside an optimization, in Python, shown on the Falkner-Skan boundary layer."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-optimal-control}
+
+If you know everything about the start, and there is nothing to optimize, `solve_ivp()` from SciPy steps a differential equation forward to the end. Many problems are different: they have conditions at both ends, an unknown number in the equation, or something to choose along the way. For these, make the whole curve a variable of an optimization problem, and the differential equation a set of constraints. The solver then finds all points of the curve at the same time.
+
+## One constraint per interval
+
+Take a differential equation of first order, $\dot x = f(x, t)$. Choose some points in time, and make the values $x_1, x_2, \dots$ at these points variables. Between two points, assume that the derivative $\dot x$ changes linearly. The change of $x$ is then the area of a trapezoid (@fig-trapezoidal):
+
+$$
+x_{i+1} - x_i = \frac{t_{i+1} - t_i}{2} \left( f_i + f_{i+1} \right)
+$$
+
+```{python}
+#| label: fig-trapezoidal
+#| fig-cap: "The equation holds at the points, and the area under the straight lines connects them."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def derivative(t):
+    return 6 * t * (1 - t) + 0.5  # Any smooth curve
+
+
+t_fine, t = np.linspace(0, 1, 300), np.linspace(0, 1, 7)
+fig, ax = plt.subplots(figsize=(7, 3.2))
+ax.plot(t_fine, derivative(t_fine), "--", color="gray", linewidth=1.5)
+ax.plot(t, derivative(t), "o-", color="C0", markersize=5)
+ax.vlines(t, 0, derivative(t), color="C0", linewidth=0.7)
+ax.fill_between(t[3:5], derivative(t[3:5]), color="C0", alpha=0.3)
+ax.text(0.583, 0.9, "area =\n$x_{i+1} - x_i$", ha="center", va="center")
+ax.text(0.37, 2.05, "true derivative", color="gray", weight="bold", ha="right")
+ax.text(0.87, 1.6, "straight lines\nbetween points", color="C0", weight="bold")
+ax.set_xlim(0, 1.25)
+ax.set_ylim(0, 2.3)
+ax.set_xlabel("Time $t$ [s]")
+ax.set_ylabel(r"Derivative $\dot{x}$ [m/s]")
+ax.set_title("Each interval gives one constraint")
+plt.show()
+```
+
+This method is called *direct collocation*, here with the trapezoidal rule. It gives many constraints, but each of them contains only a few variables. IPOPT, the solver inside `asb.Opti`, is made for such problems.
+
+Two functions write these constraints for you:
+
+- `opti.derivative_of(x, with_respect_to=t, derivative_init_guess=...)` makes a new variable that is the derivative of `x`.
+- `opti.constrain_derivative(derivative, variable=x, with_respect_to=t)` says what the derivative of `x` must be. The equation itself goes here.
+
+An equation of higher order needs a chain: `derivative_of()` for each derivative but the last, then `constrain_derivative()` for the last.
+
+## Example: a laminar boundary layer {#sec-optimal-control-falkner-skan}
+
+Air sticks to a wall, and its speed grows from zero at the wall to the speed of the outer flow. The layer in between is the *boundary layer*. If the outer speed varies along the wall as $u_e \propto x^a$, the laminar boundary layer has the same shape everywhere, given by the [Falkner-Skan equation](https://en.wikipedia.org/wiki/Falkner%E2%80%93Skan_boundary_layer). The exponent $a$ is 0 for a flat plate, positive if the flow accelerates, and negative if it slows down.
+
+The unknown is a function $F$ of the scaled distance from the wall $\eta$. Its derivative $U$ is the speed, as a fraction of the outer speed. The next derivative $S$ is the shear, which is proportional to the friction:
+
+$$
+F' = U, \qquad U' = S, \qquad S' = -\frac{1+a}{2} F S - a \left(1 - U^2\right)
+$$
+
+Two conditions hold at the wall, $F(0) = 0$ and $U(0) = 0$. The third one holds far away: $U = 1$, here at $\eta = 10$. A method that steps forward from the wall must guess $S(0)$, and correct the guess until $U$ arrives at 1. If the flow accelerates, a small error in the guess grows quickly on the way. As constraints, all three conditions are alike:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+eta = np.linspace(0, 10, 100)  # Scaled distance from the wall [-]
+
+
+def add_boundary_layer(opti, a):
+    """Add the Falkner-Skan equation, and return the speed and the shear."""
+    F = opti.variable(init_guess=eta + 10 / 3 * (1 - eta / 10) ** 3)
+    U = opti.derivative_of(
+        F, with_respect_to=eta, derivative_init_guess=1 - (1 - eta / 10) ** 2
+    )
+    S = opti.derivative_of(
+        U, with_respect_to=eta, derivative_init_guess=0.2 * (1 - eta / 10)
+    )
+    opti.constrain_derivative(
+        -(1 + a) / 2 * F * S - a * (1 - U**2),
+        variable=S,
+        with_respect_to=eta,
+    )
+    opti.subject_to([F[0] == 0, U[0] == 0, U[-1] == 1])
+    return U, S
+```
+
+The initial guess for the speed is a parabola from 0 at the wall to 1 at the far end. The other two are its integral and its derivative. Now solve for a flat plate:
+
+```{python}
+opti = asb.Opti()
+a = opti.parameter(0)  # Flat plate
+U, S = add_boundary_layer(opti, a)
+plate = opti.solve(verbose=False)
+
+print(f"Shear at the wall: {plate(S[0]):.4f}")
+```
+
+The known value for a flat plate, from Blasius, is 0.3321. There is no objective: with as many equations as unknowns, the solver finds the one curve that satisfies them all.
+
+Since `a` is a parameter, you can solve again for other flows without building the problem again:
+
+```{python}
+exponents = np.array([-0.09, 0, 0.3, 2])
+sweep = opti.solve_sweep({a: exponents}, verbose=False, return_callable=True)
+profiles = sweep(U)  # One row per exponent
+```
+
+```{python}
+#| label: fig-falkner-skan-family
+#| fig-cap: "The speed in the boundary layer for four outer flows. At the exponent of −0.09, the air next to the wall almost stands still."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(6.5, 4.5))
+labels = [
+    ("$a = -0.09$: slows down", 0.16, 4.1),
+    ("$a = 0$: flat plate", 0.55, 2.0),
+    ("$a = 0.3$", 0.70, 1.15),
+    ("$a = 2$: accelerates", 0.70, 0.30),
+]
+for i, (profile, (text, x, y)) in enumerate(zip(profiles, labels)):
+    ax.plot(profile, eta, color=f"C{i}")
+    ax.text(x, y, text, color=f"C{i}", weight="bold", ha="right" if i == 1 else "left")
+ax.set_ylim(0, 6)
+ax.set_xlabel("Speed / outer speed $U$ [-]")
+ax.set_ylabel(r"Scaled distance from the wall $\eta$ [-]")
+ax.set_title("A flow that slows down has a thicker boundary layer")
+plt.show()
+```
+
+## Let the solver find an unknown in the equation {#sec-optimal-control-inverse}
+
+At $a = -0.09$, the shear at the wall is almost zero. When it reaches zero, the flow separates from the wall. At which $a$ does this happen?
+
+If you step forward in $\eta$, you need a search around the whole solution, and for a slightly lower $a$, there is no such solution at all. Here, make `a` a variable instead of a parameter, and add the condition that you know:
+
+```{python}
+opti = asb.Opti()
+a = opti.variable(init_guess=0)  # Was a parameter
+U, S = add_boundary_layer(opti, a)
+opti.subject_to(S[0] == 0)  # New: no shear at the wall
+separation = opti.solve(verbose=False)
+
+print(f"The flow separates at a = {separation(a):.4f}")
+```
+
+The known value is −0.0904. One more unknown and one more equation leave the problem as easy as before. You can use this whenever you know a result and look for the input that gives it. In the same way, an ODE can be a part of a larger design problem, with an objective and other variables.
+
+## Good to know
+
+- **Check the number of points.** The result is exact for the constraints, but these only approximate the equation. Double the number of points: if the result changes, use more. The error of the trapezoidal rule falls to a quarter each time.
+- **More accurate methods:** both functions take `method=`. For smooth curves, `"hermite_simpson"` gets [much more accuracy from the same points](optimal-control.qmd#sec-optimal-control-hermite-simpson), if their number is odd. For the full list, see `np.integrate_discrete_intervals()`.
+- **Initial guesses matter.** Give each variable a rough curve that goes the right way, and derivatives that fit it.
+- **The points must be in increasing order**, but they need not be evenly spaced. Put more of them where the curve bends.
+
+## Related pages
+
+- [Optimal control](optimal-control.qmd): add an objective, and find the best input over time.
+- [Solve systems of nonlinear equations](solve-equations.qmd): the same idea without derivatives.
+- [Constrain a derivative](constrain-a-derivative.qmd): if you need the slope of a formula, such as $\partial C_L / \partial \alpha$, and there is no differential equation.

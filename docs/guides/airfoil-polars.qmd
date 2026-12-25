@@ -1,0 +1,183 @@
+---
+title: "Airfoil lift, drag, and moment with NeuralFoil"
+description: "Compute the lift, drag, and moment of any airfoil in Python with NeuralFoil, in milliseconds. Draw polars at several Reynolds numbers, and find the best of 2,000 airfoils."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-airfoil-aerodynamics}
+
+How much lift does an airfoil give, and how much drag comes with it? [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) answers in milliseconds. It is a neural network that has learned from tens of millions of results of XFoil, the standard program for airfoils. It is installed with AeroSandbox, needs no other program, and always gives a result. [How good this result is](../accuracy/neuralfoil.qmd) depends on the flow.
+
+## One operating point {#sec-airfoil-neuralfoil}
+
+The example is the NACA 4412, a classic airfoil of light airplanes. You need its angle of attack and its Reynolds number: airspeed times chord, divided by the kinematic viscosity of the air. A small drone flies at about 200,000, a light airplane at several million.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil = asb.Airfoil("naca4412")
+
+aero = airfoil.get_aero_from_neuralfoil(
+    alpha=5,  # Angle of attack [degrees]
+    Re=500e3,  # Reynolds number [-]
+    mach=0.0,  # Mach number [-]
+)
+for name in ["CL", "CD", "CM", "analysis_confidence"]:
+    print(f"{name:20}{aero[name]:8.4f}")
+```
+
+At this angle, the lift is `{python} f"{aero['CL'] / aero['CD']:.0f}"` times the drag. `asb.Airfoil()` knows any NACA airfoil with four digits, and more than 2,000 others by name. You can also give it [your own coordinates](airplane-geometry.qmd#sec-geometry-airfoils).
+
+The result is a dictionary. These entries are the ones that you need most often:
+
+| Key | Meaning |
+|---|------|
+| `"CL"`, `"CD"`, `"CM"` | coefficients of lift, drag, and moment. The moment is about the quarter-chord point, and negative means nose-down. |
+| `"analysis_confidence"` | how likely it is that XFoil would give the same result, from 0 to 1. Above 0.9 is good. |
+| `"Top_Xtr"`, `"Bot_Xtr"` | where the flow becomes turbulent on the upper and lower side, as a fraction of the chord |
+| `"Cpmin"` | lowest pressure coefficient on the surface |
+| `"mach_crit"`, `"mach_dd"`, `"CD_wave"` | [limits of the Mach number, and wave drag](transonic-airfoils.qmd), which is already part of `"CD"` |
+
+The other entries describe the boundary layer along both sides, such as its momentum thickness (`"upper_bl_theta_0"` and so on).
+
+## Polars at several Reynolds numbers {#sec-airfoil-polars}
+
+A *polar* shows the drag for each lift. Give arrays instead of numbers, and one call computes a whole family of polars. The arrays must have one dimension, so flatten the grid first, and give the results their shape back afterwards:
+
+```{python}
+alpha = np.linspace(-10, 15, 151)  # degrees
+Re = np.geomspace(1e4, 1e8, 5)  # 10,000 to 100 million
+alpha_grid, Re_grid = np.meshgrid(alpha, Re)
+
+polars = airfoil.get_aero_from_neuralfoil(
+    alpha=alpha_grid.flatten(),
+    Re=Re_grid.flatten(),
+    model_size="xlarge",  # The most accurate network
+)
+for name in polars:
+    polars[name] = polars[name].reshape(alpha_grid.shape)
+
+for i in range(len(Re)):
+    lift_to_drag = polars["CL"][i] / polars["CD"][i]
+    print(f"Re = {Re[i]:11,.0f}: best L/D = {np.max(lift_to_drag):4.0f}")
+```
+
+```{python}
+#| label: fig-polars
+#| fig-cap: "The NACA 4412 at five Reynolds numbers. Lines are dotted where the confidence is below 0.9."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(8, 4.5), sharey=True)
+colors = plt.cm.viridis(np.linspace(0.05, 0.85, len(Re)))
+labels = ["10,000", "100,000", "1 million", "10 million", "100 million"]
+
+for i, color in enumerate(colors):
+    CL, CD = polars["CL"][i], polars["CD"][i]
+    sure = np.where(polars["analysis_confidence"][i] > 0.9, 1, np.nan)
+    for ax, x in [(left, alpha), (right, CD)]:
+        ax.plot(x, CL, ":", color=color, linewidth=1)
+        ax.plot(x * sure, CL, color=color)
+    left.text(15.4, CL[-1], labels[i], color=color, weight="bold", va="center")
+
+left.set_xlim(-10, 23)
+left.set_xticks([-10, -5, 0, 5, 10, 15])
+left.set_xlabel("Angle of attack [degrees]")
+left.set_ylabel("Lift coefficient [-]")
+left.set_title("More speed or size, more lift...")
+right.set_xscale("log")
+right.set_xticks(
+    [0.005, 0.01, 0.02, 0.05, 0.1], ["0.005", "0.01", "0.02", "0.05", "0.1"]
+)
+right.minorticks_off()
+right.set_xlabel("Drag coefficient [-]")
+right.set_title("... and much less drag")
+plt.tight_layout()
+plt.show()
+```
+
+The Reynolds number changes the character of the flow. At 10,000, the flow is laminar and separates early, so the airfoil hardly works. At higher Reynolds numbers, the boundary layer becomes turbulent and stays attached to higher angles. The moment (`polars["CM"]`) then changes less with the angle.
+
+At a Reynolds number of 10,000, the results of XFoil itself are doubtful. So use that curve only as a trend, even where the confidence is high.
+
+## Flaps and rough surfaces
+
+The same function computes plain flaps, which are hinged and have no gap. It also has the settings that you may know from XFoil:
+
+```{python}
+flap = asb.ControlSurface(deflection=10, hinge_point=0.75)  # 10 degrees down
+cases = {
+    "clean airfoil": {},
+    "10 degrees of flap": dict(control_surfaces=[flap]),
+    "rough nose": dict(xtr_upper=0.05, xtr_lower=0.05),  # [chords]
+    "noisy wind tunnel": dict(n_crit=4),  # The default is 9
+}
+print("                       CL      CD      CM   confidence")
+for case, settings in cases.items():
+    result = airfoil.get_aero_from_neuralfoil(alpha=5, Re=500e3, **settings)
+    print(f"{case:20}{result['CL']:6.2f}{result['CD']:8.4f}"
+          f"{result['CM']:8.3f}{result['analysis_confidence']:8.2f}")
+```
+
+```{python}
+#| echo: false
+dirty = airfoil.get_aero_from_neuralfoil(
+    alpha=5, Re=500e3, xtr_upper=0.05, xtr_lower=0.05
+)
+```
+
+- **Flaps:** NeuralFoil analyzes an airfoil that is bent at the hinge. The flap adds lift, and turns the nose down. This works up to a deflection of at most about 30°, for some airfoils less. The confidence drops when the flow over the flap separates. For larger deflections, and for flaps with a slot, see [Maximum lift, flaps, slats, and stall](high-lift-and-post-stall.qmd).
+- **Roughness:** `xtr_upper` and `xtr_lower` are the places where the flow becomes turbulent at the latest, as fractions of the chord. Dirt or insects near the nose have this effect, and give this airfoil `{python} f"{dirty['CD'] / aero['CD']:.1f}"` times the drag.
+- **Turbulence of the air:** `n_crit` says how long small disturbances grow before the flow becomes turbulent. The default of 9 is an average wind tunnel, and calm air has 11 to 14.
+
+## Find the best airfoil among 2,000 {#sec-airfoil-find}
+
+If one airfoil takes milliseconds, you can analyze all of them. `asb.find_airfoils()` takes the lift coefficients and the Reynolds numbers where your airfoil must work, and returns a table of the airfoils that can do it, with the least drag first.
+
+This search is for a small glider that climbs slowly and cruises fast. The limits on thickness keep room for the spar. `min_CM` limits the nose-down moment, which the tail must balance.
+
+```{python}
+airfoils = asb.find_airfoils(
+    CL=[0.9, 0.3],  # Climb, cruise
+    Re=[100e3, 200e3],
+    min_thickness=0.08,  # Fractions of the chord
+    max_thickness=0.09,
+    min_CM=-0.06,
+)
+print(airfoils[["name", "thickness", "CD", "CM", "CD_0", "CD_1"]].head())
+
+best = asb.Airfoil(airfoils["name"].iloc[0])
+```
+
+`CD` is the mean drag over your operating points, and `CD_0`, `CD_1`, ... are the drags at each of them. If your glider spends most of its time in cruise, sort by a sum of your own:
+
+```{python}
+my_drag = 0.2 * airfoils["CD_0"] + 0.8 * airfoils["CD_1"]
+airfoils = airfoils.assign(my_drag=my_drag).sort_values("my_drag")
+print(airfoils[["name", "my_drag"]].head(3))
+```
+
+Treat the first few airfoils as equals, because their drags differ by about as much as NeuralFoil's error. Look at their polars beyond your operating points, above all near the stall, and [check your choice with XFoil](xfoil-and-mses.qmd#sec-external-xfoil). To be sure of a margin to the stall, add an operating point with a high lift coefficient.
+
+## Good to know
+
+- `model_size` sets the size of the network, from `"xsmall"` to `"xlarge"`. The default, `"medium"`, is a good balance. [How accurate each size is](../accuracy/neuralfoil.qmd#sec-airfoil-trust) depends on the Reynolds number, too.
+- NeuralFoil is fast above all with arrays: for many points at once, XFoil needs about 1,000 times as long. XFoil also leaves out points where it does not converge.
+- The results are smooth, and AeroSandbox knows their derivatives. So each input, also the shape of the airfoil, can be a variable of an optimization.
+- Some files in the airfoil database have few points. NeuralFoil analyzes a smooth curve fitted to them. To build or check that shape, use `best.to_kulfan_airfoil().to_airfoil()`.
+
+## Related pages
+
+- [How good is this airfoil?](../tutorials/airfoil-polar.html): a tutorial for a first polar, step by step.
+- [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): how far you can trust these numbers.
+- [Choose an airfoil](../examples/airfoil-choice.qmd): a complete script, from the weight of the airplane to the finished choice.
+- [Airfoil shape optimization](airfoil-design-variables.qmd): let an optimizer draw a new airfoil.
+- [AeroBuildup](aerobuildup.qmd): use NeuralFoil for a whole airplane.

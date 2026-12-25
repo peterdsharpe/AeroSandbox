@@ -1,5 +1,5 @@
 ---
-title: "Best Wing for a Hand-Launched Glider"
+title: "Best wing for a hand-launched glider"
 description: "Find the wing area and aspect ratio that give a hand-launched glider the lowest sink rate, in Python with AeroSandbox and NeuralFoil. A complete, tested script."
 execute:
   warning: false
@@ -96,4 +96,4 @@ print(printed)
 3. **Try your own airfoil.** Any name from the UIUC airfoil database works, or a `.dat` file: `asb.Airfoil(name="My airfoil", coordinates="my_airfoil.dat")`.
 4. **Remember the throw.** The script looks only at the glide in still air. A smaller, lighter wing may go higher in the launch, and a glider that circles in rising air needs a margin before the stall.
 
-For more on NeuralFoil and low Reynolds numbers, see [Airfoil Aerodynamics](../guides/airfoil-aerodynamics.qmd).
+For more on NeuralFoil and low Reynolds numbers, see [Airfoil lift, drag, and moment with NeuralFoil](../guides/airfoil-polars.qmd) and [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd).

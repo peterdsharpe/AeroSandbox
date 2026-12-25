@@ -1,0 +1,238 @@
+---
+title: "Stability derivatives and static margin"
+description: "Compute the neutral point, the static margin, and all stability derivatives of an airplane in Python, and let an optimizer size the tail for the margin that you need."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-aircraft-aero-stability}
+
+Does your airplane return to its angle of attack after a gust, or does the nose keep going up? The **static margin** tells you: it is the distance by which you could still move the center of gravity back before the airplane becomes unstable, as a fraction of the wing's mean chord. A usual choice is 5 to 15%. One call gives you this margin, and the slopes that describe stability in roll and yaw.
+
+## The static margin
+
+Our example is a small glider with a span of 2 m. Its center of gravity is 7 cm behind the leading edge of the wing. (Lengths are in meters, angles in degrees. [Define an airplane](airplane-geometry.qmd) explains the classes.)
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+sd7037, naca0008 = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
+
+wing = asb.Wing(name="Wing", symmetric=True, xsecs=[  # Root to tip
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist=2, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist=1,
+                 airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist=0, airfoil=sd7037),
+])
+tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist=-1, airfoil=naca0008)
+    for x, y, chord in [(0.65, 0, 0.12), (0.67, 0.22, 0.09)]
+])
+fin = asb.Wing(name="Fin", xsecs=[
+    asb.WingXSec(xyz_le=[0.65, 0, 0], chord=0.13, airfoil=naca0008),
+    asb.WingXSec(xyz_le=[0.7, 0, 0.2], chord=0.08, airfoil=naca0008),
+])
+body = asb.Fuselage(name="Body", xsecs=[
+    asb.FuselageXSec(xyz_c=[x, 0, -0.02], radius=r)
+    for x, r in [(-0.25, 0), (-0.1, 0.035), (0.2, 0.025), (0.78, 0.006)]
+])
+glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
+                      fuselages=[body])
+```
+
+[`AeroBuildup`](aerobuildup.qmd) computes the forces and moments, and `run_with_stability_derivatives()` also computes how they change:
+
+```{python}
+aero = asb.AeroBuildup(
+    airplane=glider,
+    op_point=asb.OperatingPoint(velocity=10, alpha=4),  # m/s, degrees
+    model_size="medium",
+).run_with_stability_derivatives()
+
+x_cg = glider.xyz_ref[0]  # m, center of gravity
+static_margin = (aero["x_np"] - x_cg) / glider.c_ref
+
+print(f"Neutral point: {100 * aero['x_np']:.1f} cm behind the leading edge")
+print(f"Static margin: {static_margin:.0%}")
+```
+
+The **neutral point** `x_np` is the place where a change of the angle of attack adds lift, but no pitching moment. If the center of gravity is ahead of it, the extra lift of a gust pushes the nose down again. The computed neutral point includes the downwash of the wing on the tail, and the effect of the fuselage. Both make an airplane less stable.
+
+The neutral point does not depend on where the center of gravity is. So you can also work backward: for a margin of 10%, the center of gravity belongs `{python} f"{100 * (aero['x_np'] - 0.1 * glider.c_ref):.1f}"` cm behind the leading edge.
+
+## Read the derivatives
+
+A **stability derivative** says how much a coefficient changes per radian of an angle, or per unit of a dimensionless rate of rotation. Its name has the coefficient first and the cause last: `Cma` is the pitching moment `Cm` due to the angle of attack (alpha).
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the code of this table"
+#| output: asis
+#| label: tbl-stability-derivatives
+#| tbl-cap: "Derivatives of the glider at 10 m/s and an angle of attack of 4°."
+rows = [
+    ("CLa", "Lift due to angle of attack", "–"),
+    ("Cma", "Nose up: the moment pushes it down again", "negative"),
+    ("Cmq", "A pitching motion slows down by itself", "negative"),
+    ("Clb", "Air from the right rolls the airplane to the left", "negative"),
+    ("Clp", "A rolling motion slows down by itself", "negative"),
+    ("Cnb", "Air from the right turns the nose into the wind", "positive"),
+    ("Cnr", "A yawing motion slows down by itself", "negative"),
+]
+print("| Name | Value | Meaning | Stable sign |")
+print("|:------|:------|:----------------------------------|:---------|")
+for name, meaning, stable_sign in rows:
+    print(f"| `{name}` | {aero[name]:+.3f} | {meaning} | {stable_sign} |")
+```
+
+There is one for each of the six coefficients (`CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`) and each of the five causes: `a` and `b` for the angle of attack and the sideslip angle, and `p`, `q`, and `r` for the rates of roll, pitch, and yaw. These rates are made dimensionless: `p * b_ref / (2 * velocity)`, `q * c_ref / (2 * velocity)`, and `r * b_ref / (2 * velocity)`. All derivatives are slopes at your operating point, from differences over a thousandth of a degree. For sideslip, there is a neutral point, too: `x_np_lateral`.
+
+If you need only some of them, save time with `run_with_stability_derivatives(beta=False, p=False, q=False, r=False)`.
+
+## Ask a second method
+
+`asb.VortexLatticeMethod` and `asb.LiftingLine` have the same function. A [vortex lattice](vortex-lattice-and-lifting-lines.qmd) computes how the lift spreads over the wings, but it leaves out friction and the fuselage. So we compare without the fuselage, at an angle of attack of 4°:
+
+```{python}
+no_body = asb.Airplane(xyz_ref=glider.xyz_ref, wings=[wing, tail, fin])
+
+print("Speed    AeroBuildup  vortex lattice")
+for airspeed in [10, 40, 100]:  # m/s
+    op_point = asb.OperatingPoint(velocity=airspeed, alpha=4)
+    buildup = asb.AeroBuildup(no_body, op_point, model_size="medium")
+    lattice = asb.VortexLatticeMethod(no_body, op_point)
+    x_np = np.array([
+        method.run_with_stability_derivatives()["x_np"]
+        for method in (buildup, lattice)
+    ])
+    margins = (x_np - x_cg) / glider.c_ref
+    print(f"{airspeed:3d} m/s {margins[0]:12.0%} {margins[1]:15.0%}")
+```
+
+Here, the two agree at 100 m/s, but not at 10 or 40 m/s. The main reason is the tail. At its low Reynolds numbers (size times speed, divided by the viscosity of the air), friction bends the lift curve of a thin airfoil (@fig-low-reynolds, right). Where the curve is flatter than the lattice assumes, the tail stabilizes less. Where it is steeper, the tail stabilizes more. So the margin can change a lot within a few degrees.
+
+```{python}
+#| label: fig-low-reynolds
+#| fig-cap: "Left: the glider without its fuselage. Right: the airfoil of the tail, at its Reynolds numbers at 10 and 40 m/s, and at a higher one."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+alpha = np.linspace(0, 7, 57)  # degrees
+slow, fast = [asb.OperatingPoint(velocity=v, alpha=alpha) for v in (10, 40)]
+
+
+def margin_of(method, op_point, **settings):
+    results = method(no_body, op_point, **settings).run_with_stability_derivatives()
+    return (results["x_np"] - x_cg) / glider.c_ref
+
+
+margin_slow = margin_of(asb.AeroBuildup, slow, model_size="medium")
+margin_fast = margin_of(asb.AeroBuildup, fast, model_size="medium")
+margin_lattice = margin_of(asb.VortexLatticeMethod, slow)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(9, 4))
+for margins, color in [
+    (margin_slow, "C0"), (margin_fast, "C2"), (margin_lattice, "C1")
+]:
+    left.plot(alpha, 100 * margins, color=color)
+left.text(2.2, 6, "AeroBuildup, 10 m/s", color="C0", weight="bold")
+left.text(3.4, 50, "AeroBuildup, 40 m/s", color="C2", weight="bold", ha="center")
+left.text(2.2, 23.5, "vortex lattice", color="C1", weight="bold")
+left.set_ylim(0, 55)
+left.set_xlabel("Angle of attack of the glider [°]")
+left.set_ylabel("Static margin [%]")
+left.set_title("The margin depends on angle and speed")
+
+for reynolds, color in [(7e4, "C0"), (2.8e5, "C2"), (1e6, "0.5")]:
+    airfoil = naca0008.get_aero_from_neuralfoil(
+        alpha=alpha, Re=reynolds, model_size="medium"
+    )
+    right.plot(alpha, airfoil["CL"], color=color)
+right.text(1.7, 0.06, "Reynolds number 70,000", color="C0", weight="bold")
+right.text(1.4, 0.3, "280,000", color="C2", weight="bold", ha="right")
+right.text(5.4, 0.66, "1,000,000", color="0.4", weight="bold", ha="right")
+right.set_xlabel("Angle of attack of the airfoil [°]")
+right.set_ylabel("Lift coefficient [-]")
+right.set_title("Friction bends the lift curve of the tail")
+plt.tight_layout()
+plt.show()
+```
+
+For your own airplane, this means:
+
+- **Check the whole range** of speeds and angles that you fly, and plan with the smallest margin. Here, it is `{python} f"{np.min(margin_slow):.0%}"`, at 10 m/s and small angles of attack.
+- **Use `model_size="medium"`** for small or slow airplanes. The default, `"xsmall"`, is less accurate at Reynolds numbers below about 200,000.
+- **If two methods disagree,** find out why. If you can't, plan with the worse answer.
+
+## Let the optimizer size the tail
+
+You can put a derivative into an optimization like any other result. How small can the tail be if the static margin must be at least 10%? We vary its half span, and ask for the margin at two angles of attack:
+
+```{python}
+opti = asb.Opti()
+half_span = opti.variable(init_guess=0.2, lower_bound=0.05)  # m
+
+new_tail = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0.65, y, 0], chord=0.1, twist=-1, airfoil=naca0008)
+    for y in (0, half_span)
+])
+design = asb.Airplane(
+    xyz_ref=[x_cg, 0, 0], wings=[wing, new_tail, fin], fuselages=[body]
+)
+derivatives = asb.AeroBuildup(
+    airplane=design,
+    op_point=asb.OperatingPoint(velocity=10, alpha=np.array([1, 4])),
+    model_size="medium",
+).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+margin = (derivatives["x_np"] - x_cg) / design.c_ref
+
+opti.subject_to(margin >= 0.10)
+opti.minimize(new_tail.area())
+sol = opti.solve(verbose=False)
+
+print(f"Span of the tail: {2 * sol(half_span):.2f} m")
+print(f"Static margin at 1°: {sol(margin)[0]:.0%}")
+print(f"Static margin at 4°: {sol(margin)[1]:.0%}")
+```
+
+The margin at 1° sets the size. For a real design, include all speeds and angles that you fly. The optimizer gets exact slopes through the whole analysis, so it needs only a few steps. [Use a derivative in a constraint](constrain-a-derivative.qmd) shows the same for other quantities.
+
+## Good to know
+
+- **Accuracy of the margin:** on 36 test airplanes without fuselages, the static margin from `AeroBuildup` differs from that of AVL, a widely used vortex lattice, by 2% of the chord in the median, and by 9% at worst. Small, slow airplanes can be worse: for our glider at 10 m/s, the two methods above differ by up to `{python} f"{np.max(np.abs(margin_slow - margin_lattice)[alpha <= 5]):.0%}"` of the chord between 0° and 5°.
+
+```{python}
+#| include: false
+def Cnb(method, wings, **settings):
+    part = asb.Airplane(
+        xyz_ref=glider.xyz_ref, wings=wings,
+        s_ref=glider.s_ref, c_ref=glider.c_ref, b_ref=glider.b_ref,
+    )
+    op_point = asb.OperatingPoint(velocity=10, alpha=4)
+    return method(part, op_point, **settings).run_with_stability_derivatives()["Cnb"]
+
+
+Cnb_fin = Cnb(asb.AeroBuildup, [fin], model_size="medium")
+Cnb_wing = Cnb(asb.AeroBuildup, [wing], model_size="medium")
+Cnb_buildup = Cnb(asb.AeroBuildup, [wing, tail, fin], model_size="medium")
+Cnb_lattice = Cnb(asb.VortexLatticeMethod, [wing, tail, fin])
+```
+
+- **`Cnb` from `AeroBuildup` is too low for airplanes with a fuselage.** For the four airplanes that we compared with measurements, it was 38 to 73% too low. So if it comes out near zero, ask a second method before you enlarge the fin. For our glider without its fuselage, `AeroBuildup` gives `{python} f"{Cnb_buildup:+.3f}"`, and the vortex lattice gives `{python} f"{Cnb_lattice:+.3f}"`.
+- **A wing with dihedral works against the fin.** In a sideslip, the half that meets the wind first gets more lift. At a positive angle of attack, this lift leans forward and pulls that half ahead, out of the wind. Here, the fin alone gives a `Cnb` of `{python} f"{Cnb_fin:+.3f}"`, and the wing alone `{python} f"{Cnb_wing:+.3f}"`.
+- **Close to the stall,** do not rely on any of these derivatives.
+- **Propellers are not included.** A propeller ahead of the center of gravity makes an airplane less stable.
+
+## Related pages
+
+- [Where may the luggage go?](../tutorials/stability-and-trim.html): a tutorial on the center of gravity.
+- [Static margin of a light airplane](../examples/static-margin.qmd): a complete script to copy, with advice for your own airplane.
+- [Trim and dynamic modes](trim-and-dynamic-modes.qmd): the elevator angle at each speed, and how the airplane moves after a gust.
+- [Run AVL from Python](avl.qmd): one more opinion on the same derivatives.

@@ -1,0 +1,377 @@
+---
+title: "Define an airplane: airfoils, wings, and fuselages"
+description: "Describe an airplane in Python with AeroSandbox: airfoils, wing sections, flaps, fuselages, and propellers, with units, axes, areas, and chords, and shapes that an optimizer can change."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-geometry}
+
+In AeroSandbox, you describe an airplane once, as an `asb.Airplane`. The same object then goes into every analysis, drawing, and export. You build it from cross-sections: airfoils make wings, circles and rounded boxes make a fuselage, and AeroSandbox connects them with straight lines. Any of the numbers can also be an unknown that an optimizer solves for.
+
+The example is a two-seat training airplane with a high wing, similar to a Cessna 152.
+
+## Parts, axes, and units {#sec-geometry-tree}
+
+| Object | What it is made of | What you give |
+|-----|-------|---------|
+| `asb.Airplane` | wings, fuselages, and propulsors | lists of these parts, and a reference point |
+| `asb.Wing` | a list of `asb.WingXSec`, from the root to the tip | leading edge, chord, twist, airfoil, and control surfaces of each |
+| `asb.Fuselage` | a list of `asb.FuselageXSec`, from the nose to the tail | center, size, and shape of each |
+| `asb.Propulsor` | a disk or a cylinder | center, direction, and radius |
+
+"XSec" is short for cross-section. If you know the program [AVL](https://web.mit.edu/drela/Public/web/avl/), you know this structure already.
+
+- **Axes:** *x* points aft, *y* to the right wing tip, and *z* up. These are called geometry axes. The origin is where you want it. Here, it is the leading edge of the wing at the root.
+- **Lengths** are in meters. If your data are in feet, multiply: `33.3 * u.foot`, after `import aerosandbox.tools.units as u`.
+- **Angles** of the shape, of attack, and of sideslip are in degrees. Radians are used for rotation rates (`p`, `q`, `r`), for the states of the [dynamics classes](dynamics-classes.qmd), and for functions that rotate coordinates, such as `Airfoil.rotate()`.
+
+## Airfoils {#sec-geometry-airfoils}
+
+An `asb.Airfoil` is a closed outline for a chord of 1. The simplest way to get one is by its name:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+wing_airfoil = asb.Airfoil("naca2412")
+tail_airfoil = asb.Airfoil("naca0012")
+
+print(f"Thickness:            {wing_airfoil.max_thickness():.3f} chords")
+print(f"Camber:               {wing_airfoil.max_camber():.3f} chords")
+print(f"Area:                 {wing_airfoil.area():.4f} chords²")
+print(f"Perimeter:            {wing_airfoil.perimeter():.3f} chords")
+print(f"Leading-edge radius:  {wing_airfoil.LE_radius():.4f} chords")
+print(f"Trailing-edge angle:  {wing_airfoil.TE_angle():.1f}°")
+```
+
+```{python}
+#| label: fig-geometry-airfoil
+#| fig-cap: "The NACA 2412, the airfoil of the wing. The faint line inside is the mean camber line."
+wing_airfoil.draw(draw_mcl=True)
+```
+
+There are three ways to make an airfoil:
+
+- **By name.** AeroSandbox calculates 4-digit NACA airfoils from their equations. It looks up all other names in its database, which is mostly the [UIUC collection](https://m-selig.ae.illinois.edu/ads/coord_database.html). Capitals, spaces, hyphens, and underscores make no difference. `asb.airfoil_names()` lists the database, and `asb.find_airfoils()` [searches it by performance](airfoil-polars.qmd#sec-airfoil-find).
+- **From a file:** `asb.Airfoil(name="My airfoil", coordinates="path/to/airfoil.dat")`, in the Selig format (one loop around the airfoil) or the Lednicer format (upper and lower surface one after the other).
+- **From an array** of points, with the shape `(N, 2)`. They run from the trailing edge over the upper surface to the nose, and back along the lower surface.
+
+::: {.callout-warning}
+An unknown name gives only a warning, and an airfoil without coordinates. Do not ignore that warning.
+:::
+
+To change an airfoil, use `repanel()`, `scale()`, `rotate()`, or `blend_with_another_airfoil()`. To optimize its shape, use [`asb.KulfanAirfoil`](airfoil-design-variables.qmd), which describes it with 18 numbers. For its lift and drag, see [airfoil polars](airfoil-polars.qmd).
+
+## Wings {#sec-geometry-wings}
+
+A wing needs at least two cross-sections. Each has a leading-edge point `xyz_le`, a `chord`, an `airfoil`, and optionally a `twist` (nose up is positive). Taper, sweep, and dihedral have no inputs of their own, because they follow from the positions and the chords.
+
+`symmetric=True` means that you describe only the right half, and AeroSandbox mirrors it.
+
+```{python}
+flap = asb.ControlSurface(name="Flap", hinge_point=0.75)
+aileron = asb.ControlSurface(
+    name="Aileron", symmetric=False, hinge_point=0.75
+)
+
+wing = asb.Wing(
+    name="Main Wing",
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(  # Root
+            xyz_le=[0, 0, 0], chord=1.63, airfoil=wing_airfoil,
+            control_surfaces=[flap],
+        ),
+        asb.WingXSec(  # Where the taper starts, 2.13 m from the center
+            xyz_le=[0, 2.13, 0.04], chord=1.63, airfoil=wing_airfoil,
+            control_surfaces=[aileron],
+        ),
+        asb.WingXSec(  # Tip, with its nose turned down by 1 degree
+            xyz_le=[0.11, 5.08, 0.09], chord=1.13, twist=-1,
+            airfoil=tail_airfoil,
+        ),
+    ],
+)
+```
+
+- **Airfoils blend.** Between the second section and the tip, the airfoil changes gradually from the NACA 2412 to the NACA 0012.
+- **Twist** turns a section about its leading edge. The axis is parallel to the line between the quarter-chord points of neighboring sections, seen from the front. Less angle at the tip, called washout, helps the root to stall first.
+- **A straight part needs no more cross-sections.** If an analysis needs more stations along the span, `wing.subdivide_sections(4)` divides each part between two cross-sections into four, and keeps the shape.
+
+### Area, span, and chord {#sec-geometry-wing-derived}
+
+You never type the area or the aspect ratio. The wing calculates them from its shape:
+
+```{python}
+print(f"Span:                {wing.span():.2f} m")
+print(f"Area:                {wing.area():.2f} m²")
+print(f"Wetted area:         {wing.area(type='wetted'):.2f} m²")
+print(f"Aspect ratio:        {wing.aspect_ratio():.2f}")
+print(f"Mean aero. chord:    {wing.mean_aerodynamic_chord():.3f} m")
+print(f"Taper ratio:         {wing.taper_ratio():.2f}")
+print(f"Quarter-chord sweep: {wing.mean_sweep_angle():.2f}°")
+print(f"Dihedral:            {wing.mean_dihedral_angle():.2f}°")
+print(f"Aerodynamic center:  x = {wing.aerodynamic_center()[0]:.2f} m")
+```
+
+The *aspect ratio* is $b^2/S$, with the span $b$ and the area $S$. The *mean aerodynamic chord* (MAC) is the average chord, weighted with the chord itself: $\bar{c} = \frac{2}{S} \int_0^{b/2} c^2 \, \mathrm{d}y$. The *aerodynamic center* is the point at a quarter of this chord. The *wetted area* is what the air touches: both sides, with the curvature of the airfoil.
+
+```{python}
+#| label: fig-geometry-planform
+#| fig-cap: "The wing from above, with its nose at the top. A control surface reaches from its own cross-section to the next one."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+y = np.array([xsec.xyz_le[1] for xsec in wing.xsecs])
+leading_edge = np.array([xsec.xyz_le[0] for xsec in wing.xsecs])
+chord = np.array([xsec.chord for xsec in wing.xsecs])
+
+fig, ax = plt.subplots(figsize=(8, 3))
+for side in [-1, 1]:
+    ax.fill_between(side * y, leading_edge, leading_edge + chord, color="0.9")
+    ax.plot(side * y, leading_edge + 0.25 * chord, "--", color="0.5", linewidth=1.2)
+    for i, color in [(0, "C0"), (1, "C2")]:
+        pair = slice(i, i + 2)
+        hinge = leading_edge + 0.75 * chord
+        ax.fill_between(
+            side * y[pair], hinge[pair], (leading_edge + chord)[pair], color=color
+        )
+ax.plot(0, wing.aerodynamic_center()[0], "o", color="C3")
+ax.text(0, 0.78, "aerodynamic center", color="C3", weight="bold", ha="center")
+ax.text(-1.06, 1.45, "flap", color="white", weight="bold", ha="center", va="center")
+ax.text(-3.6, 1.32, "aileron", color="white", weight="bold", ha="center", va="center")
+ax.text(3.6, 0.28, "quarter-chord line", color="0.4", ha="center")
+ax.invert_yaxis()
+ax.set_aspect("equal")
+ax.set_xlabel("y, to the right [m]")
+ax.set_ylabel("x, aft [m]")
+ax.set_title(f"Three cross-sections make a wing of {wing.area():.1f} m²")
+plt.show()
+```
+
+### Flaps, ailerons, and other control surfaces {#sec-geometry-control-surfaces}
+
+You attach an `asb.ControlSurface` to a cross-section, and it reaches to the next one (@fig-geometry-planform). Its inputs are:
+
+- `hinge_point`: where the hinge is, as a fraction of the chord. With 0.75, the last quarter moves.
+- `symmetric`: `True` (the default) if both sides move together (flaps, elevator), `False` if they move in opposite directions (ailerons).
+- `deflection`: in degrees. Positive is trailing edge down. For ailerons, this is the side that you described, here the right one.
+- `trailing_edge`: `False` for a device at the leading edge, such as a slat. There, a positive deflection turns the nose up, so a drooped nose has a negative one. Not every analysis supports these devices.
+
+The wing calculates their area, too:
+
+```{python}
+flap_area = wing.control_surface_area(by_name="Flap")
+print(f"Flap area, both sides: {flap_area:.2f} m²")
+```
+
+To set deflections by name, use `wing.set_control_surface_deflections({"Flap": 10})`. This changes the wing itself. For a complete airplane, `airplane.with_control_deflections({"Flap": 10})` returns a copy, and the original stays as it is.
+
+## Fuselages {#sec-geometry-fuselages}
+
+An `asb.FuselageXSec` has a center `xyz_c` and either a `radius`, or a `width` and a `height`. Its `shape` $s$ says how square it is. The outline is a *superellipse*,
+
+$$
+\left|\frac{y}{a}\right|^{s} + \left|\frac{z}{b}\right|^{s} = 1,
+$$
+
+with half the width $a$ and half the height $b$:
+
+```{python}
+#| label: fig-geometry-superellipse
+#| fig-cap: "The same width and height with five values of `shape`. The default is 2."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(8, 2.3))
+for i, shape in enumerate([1, 1.5, 2, 4, 10]):
+    xsec = asb.FuselageXSec(xyz_c=[0, 2.5 * i, 0], width=2, height=1.4, shape=shape)
+    theta = np.linspace(0, 2 * np.pi, 361)
+    _, y_outline, z_outline = xsec.get_3D_coordinates(theta=theta)
+    ax.fill(y_outline, z_outline, facecolor="0.93", edgecolor="C0", linewidth=2)
+    ax.text(2.5 * i, 0, f"shape={shape}", color="C0", ha="center", va="center")
+ax.set_aspect("equal")
+ax.grid(False)
+ax.set_yticks([-0.5, 0, 0.5])
+ax.set_xlabel("y [m]")
+ax.set_ylabel("z [m]")
+ax.set_title("From a diamond (1) to an ellipse (2) to nearly a rectangle (10)")
+plt.show()
+```
+
+The trainer has square sections around the engine, softer ones in the cabin, and a round tail:
+
+```{python}
+fuselage = asb.Fuselage(
+    name="Fuselage",
+    xsecs=[
+        # A point that closes the nose, then two sections around the engine
+        asb.FuselageXSec(xyz_c=[-1.52, 0, -1.22], radius=0),
+        asb.FuselageXSec(xyz_c=[-1.52, 0, -1.22], radius=0.46, shape=4),
+        asb.FuselageXSec(xyz_c=[-0.61, 0, -1.17], radius=0.52, shape=4),
+        # Two sections of the cabin, then the tail
+        asb.FuselageXSec(xyz_c=[0.00, 0, -0.91], radius=0.82, shape=3),
+        asb.FuselageXSec(xyz_c=[1.63, 0, -0.82], radius=0.70, shape=3),
+        asb.FuselageXSec(xyz_c=[5.16, 0, -0.67], radius=0.09),
+    ],
+)
+print(f"Length:         {fuselage.length():.2f} m")
+print(f"Wetted area:    {fuselage.area_wetted():.2f} m²")
+print(f"Volume:         {fuselage.volume():.2f} m³")
+print(f"Fineness ratio: {fuselage.fineness_ratio():.1f}")
+```
+
+The *fineness ratio* is the length divided by the diameter of a cylinder with the same length and volume. Drag estimates for fuselages depend on it.
+
+Sections stand across the *x* axis. To tilt one, for example in an upswept tail, set `xyz_normal`. For a streamlined body, take the radius at each station from half the `local_thickness()` of a symmetric airfoil, times the length.
+
+## Propellers and engines {#sec-geometry-propulsors}
+
+An `asb.Propulsor` marks where thrust is made: a disk for a propeller or a rotor, or a cylinder (`length > 0`) for a jet engine. It points forward unless you set `xyz_normal`. A cylinder begins at `xyz_c` and reaches in this direction.
+
+```{python}
+propeller = asb.Propulsor(
+    name="Propeller", xyz_c=[-1.62, 0, -1.22], radius=0.876
+)
+print(f"Disk area: {propeller.xsec_area():.2f} m²")
+```
+
+The disk area sets how much power a given thrust needs, as [Propellers, electric motors, and jet engines](propulsion.qmd) explains. If you know the blades, use `asb.Propeller` instead, which also has a chord, a twist, and an airfoil along the radius.
+
+## The complete airplane {#sec-geometry-airplane}
+
+Tail surfaces are wings, too. The fin stands on the centerline, so it is not `symmetric`. `translate()` moves a finished part, so that you can describe it from its own root:
+
+```{python}
+elevator = asb.ControlSurface(name="Elevator", hinge_point=0.75)
+
+tailplane = asb.Wing(
+    name="Horizontal Stabilizer",
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(
+            xyz_le=[0, 0, 0], chord=1.12, twist=-2, airfoil=tail_airfoil,
+            control_surfaces=[elevator],
+        ),
+        asb.WingXSec(
+            xyz_le=[0.30, 1.52, 0], chord=0.72, twist=-2,
+            airfoil=tail_airfoil,
+        ),
+    ],
+).translate([4.04, 0, -0.61])
+```
+
+```{python}
+rudder = asb.ControlSurface(name="Rudder", hinge_point=0.75)
+
+fin = asb.Wing(
+    name="Vertical Stabilizer",
+    xsecs=[
+        asb.WingXSec(
+            xyz_le=[0, 0, 0], chord=1.20, airfoil=tail_airfoil,
+            control_surfaces=[rudder],
+        ),
+        asb.WingXSec(
+            xyz_le=[0.50, 0, 1.40], chord=0.81, airfoil=tail_airfoil
+        ),
+    ],
+).translate([4.04, 0, -0.61])
+```
+
+```{python}
+airplane = asb.Airplane(
+    name="Trainer",
+    xyz_ref=[0.33, 0, -0.79],  # The center of gravity [m]
+    wings=[wing, tailplane, fin],  # The main wing comes first
+    fuselages=[fuselage],
+    propulsors=[propeller],
+)
+print(f"Reference area:  {airplane.s_ref:.2f} m²")
+print(f"Reference chord: {airplane.c_ref:.3f} m")
+print(f"Reference span:  {airplane.b_ref:.2f} m")
+```
+
+- `xyz_ref` is the point about which the analyses give moments. Use the center of gravity. ([Weights and center of gravity](weights-and-mass-properties.qmd) estimates it for an airplane like this one.)
+- The *reference* sizes turn forces into coefficients, for example $C_L = L / (q \, S_\mathrm{ref})$, where $q$ is the dynamic pressure. Unless you set `s_ref`, `c_ref`, and `b_ref` yourself, they are the area, mean aerodynamic chord, and span of the first wing in the list. Organizations define the reference area differently, so compare coefficients only if the references agree.
+
+### Draw it
+
+Always look at the airplane before you analyze it. A picture shows most mistakes at once:
+
+```{python}
+#| label: fig-geometry-three-view
+#| fig-cap: "The trainer. The light disk in front of the nose is the propeller."
+airplane.draw_three_view();
+```
+
+`airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first. For line drawings, use `airplane.draw_three_view(style="wireframe")`.
+
+Drawings show the deflections of flaps, ailerons, and other surfaces at the trailing edge. To check signs and sizes, draw `airplane.with_control_deflections({"Flap": 30, "Aileron": 15})`. Slats and other leading-edge devices are drawn without their deflection.
+
+### Wetted area of the airplane {#sec-geometry-wetted}
+
+A first estimate of friction drag needs only the area that the air touches:
+
+```{python}
+wetted_area = sum(w.area(type="wetted") for w in airplane.wings) + sum(
+    f.area_wetted() for f in airplane.fuselages
+)
+ratio = wetted_area / airplane.s_ref
+print(f"Wetted area: {wetted_area:.1f} m²")
+print(f"This is {ratio:.1f} times the reference area")
+```
+
+Raymer's textbook estimates the drag coefficient without lift as $C_{D_0} \approx C_{f_e} S_\mathrm{wet} / S_\mathrm{ref}$. For light airplanes with one propeller, his $C_{f_e}$ is 0.0055, which gives `{python} f"{0.0055 * ratio:.3f}"` here. The sum also contains the areas that are hidden where parts meet, so it is somewhat too high.
+
+## Let an optimizer choose the shape {#sec-geometry-opti}
+
+Every number in the airplane can be an [optimization variable](optimization-basics.qmd). Areas, chords, and everything else that follows from the shape then become functions of it. This example finds the wing with the highest aspect ratio that has an area of 15 m² and a span of at most 11 m:
+
+```{python}
+opti = asb.Opti()
+span = opti.variable(init_guess=10, lower_bound=0)  # m
+root_chord = opti.variable(init_guess=1.5, lower_bound=0.2)  # m
+
+new_wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(
+            xyz_le=[0, 0, 0], chord=root_chord, airfoil=wing_airfoil
+        ),
+        asb.WingXSec(
+            xyz_le=[0, span / 2, 0], chord=0.7 * root_chord,
+            airfoil=wing_airfoil,
+        ),
+    ],
+)
+opti.subject_to([new_wing.area() == 15, span <= 11])
+opti.maximize(new_wing.aspect_ratio())
+sol = opti.solve(verbose=False)
+
+best_wing = sol(new_wing)  # The same wing, now with numbers
+print(f"Span:         {best_wing.span():.2f} m")
+print(f"Root chord:   {best_wing.xsecs[0].chord:.2f} m")
+print(f"Aspect ratio: {best_wing.aspect_ratio():.2f}")
+```
+
+The span goes to its limit, and the area then sets the chord. `sol()` works on a whole object: `best_wing` is an ordinary wing that you can draw, analyze, or export. The same works for a complete airplane.
+
+## Good to know
+
+- If you misspell an input, such as `S_ref` instead of `s_ref`, you get an error that lists the inputs that exist.
+- A part with `symmetric=True` whose root is not at *y* = 0 has a gap in the middle. `wing.span()` and `wing.area()` leave it out, unless you pass `include_centerline_distance=True`.
+- `wing.area()` measures along the surface, so dihedral does not reduce it. `wing.area(type="projected")` gives the shadow from above.
+
+## Related pages
+
+- [Draw your first airplane](../tutorials/first-airplane.html): a tutorial with less detail, which ends with a Spitfire.
+- [AeroBuildup](aerobuildup.qmd): lift, drag, and moments of your airplane.
+- [Weights, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): what an airplane like this one weighs, and where it balances.
+- [Export and import](export-and-import.qmd): save the airplane, or send it to CAD, AVL, XFLR5, or OpenVSP.
+- [The wing that was too good to be true](../tutorials/wing-optimization.html): the span and the chords as unknowns, with aerodynamics.

@@ -1,5 +1,5 @@
 ---
-title: "Choosing an Airfoil"
+title: "Choose an airfoil"
 description: "Choose an airfoil in Python with AeroSandbox: rank 2,200 airfoils by drag at your airplane's lift coefficients and Reynolds numbers, compare stall and thickness, and check the choice. A complete, tested script."
 execute:
   warning: false
@@ -99,10 +99,10 @@ print(printed)
 
 1. **Set the mass, the wing area, the mean chord, the altitude and the three speeds.** For a tapered wing, run the script again with the chord near the tip.
 2. **Set what you can build:** the thickness, and the thickness near the trailing edge. A thicker wing can have a lighter spar.
-3. **For a flying wing without sweep,** set `min_CM = 0` or slightly more. Few airfoils are left then. To fly stably with its elevons neutral, such a wing needs a moment coefficient of about the lift coefficient times the static margin (see [Center of Gravity of a Flying Wing](flying-wing.qmd)). If the airfoil has less, the elevons must bend up.
+3. **For a flying wing without sweep,** set `min_CM = 0` or slightly more. Few airfoils are left then. To fly stably with its elevons neutral, such a wing needs a moment coefficient of about the lift coefficient times the static margin (see [Center of gravity of a flying wing](flying-wing.qmd)). If the airfoil has less, the elevons must bend up.
 4. **If no airfoil is left,** the error message names the limit. If the lift is out of reach, you need a larger wing, a higher stall speed, or flaps. For a wing with flaps, set `stall_speed` to the one with the flaps up.
 5. **Build the smooth shape.** Some files in the database have only a few points, and a wing that connects them with straight lines has more drag. The variable `airfoil` holds the smooth shape that was analyzed, and `airfoil.write_dat("airfoil.dat")` saves it for XFoil or your CAD program.
 6. **Keep the wing clean.** The low drag needs smooth, laminar flow over a good part of the wing. If dirt or a rough surface disturbs the flow right behind the leading edge, the drag of this airfoil in cruise is `{python} f"{dirty:.1f}"` times as high.
 7. **Do not use it for fast jets.** Above about Mach 0.6, shock waves add drag. The network only estimates it roughly, and XFoil cannot check it.
 
-How the network works, and when to trust it, is in [Airfoil Aerodynamics](../guides/airfoil-aerodynamics.qmd). To let an optimizer draw a new airfoil instead, see [Airfoil shape optimization](../guides/airfoil-aerodynamics.qmd#sec-airfoil-shape-opt). To size the wing, see [Sizing a Small Electric UAV](uav-sizing.qmd).
+How to use the network for other airfoils and speeds is in [Airfoil lift, drag, and moment with NeuralFoil](../guides/airfoil-polars.qmd), and when to trust it, in [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd). To let an optimizer draw a new airfoil instead, start with the tutorial [Can an optimizer beat a master?](../tutorials/airfoil-shape-optimization.html). To size the wing, see [Size a small electric UAV](uav-sizing.qmd).

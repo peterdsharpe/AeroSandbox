@@ -1,0 +1,454 @@
+---
+title: "Design study: a wing that bends and twists"
+description: "Aeroelastic analysis of a flexible wing in Python: a vortex lattice and a beam in one problem, the speed at which the wing diverges, and the lightest spar for a pull-up."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import matplotlib.pyplot as plt
+
+# The model of this page, solved by handing loads and shapes back and forth. For the first figure, and to count the rounds.
+_N = 20
+_y = np.linspace(0, 5, _N)
+_c = np.sqrt(np.linspace(2, 0.02, _N))
+
+
+def _solve_by_rounds(speed, tolerance=1e-3):
+    outboard = (np.arange(_N - 1)[None, :] >= np.arange(_N)[:, None]).astype(float)
+    integral = lambda f: np.concatenate([[0], np.cumsum((f[1:] + f[:-1]) / 2 * np.diff(_y))])
+    u, theta, history = np.zeros(_N), np.zeros(_N), []
+    for rounds in range(1, 200):
+        angle = np.radians(theta)
+        wing = asb.Wing(symmetric=True, xsecs=[
+            asb.WingXSec(
+                xyz_le=[-0.4 * _c[i] * np.cos(angle[i]), _y[i], 0.4 * _c[i] * np.sin(angle[i]) + u[i]],
+                chord=_c[i], twist=theta[i], airfoil=asb.Airfoil("naca0012"),
+            ) for i in range(_N)
+        ])
+        vlm = asb.VortexLatticeMethod(
+            asb.Airplane(wings=[wing], xyz_ref=[0, 0, 0]), asb.OperatingPoint(velocity=speed, alpha=5),
+            spanwise_resolution=1, chordwise_resolution=1,
+        )
+        aero = vlm.run()
+        force = vlm.forces_geometry[: _N - 1]
+        torque = vlm.moments_geometry[: _N - 1, 1] - (u[1:] + u[:-1]) / 2 * force[:, 0]
+        moment = outboard @ (force[:, 2] * vlm.vortex_centers[: _N - 1, 1]) - _y * (outboard @ force[:, 2])
+        history.append((aero["L"], force[:, 2] / np.diff(_y), wing, vlm.vortex_centers[: _N - 1, 1]))
+        new_theta = integral(np.degrees(outboard @ torque / (1e3 * _c**3)))
+        change = np.max(np.abs(new_theta - theta))
+        u, theta = integral(integral(moment / (2e4 * _c**3))), new_theta
+        if change < tolerance:
+            return rounds, u, theta, history
+
+
+_rounds, _u, _theta, _history = _solve_by_rounds(18)
+```
+
+[]{#sec-aerostructural-wing}
+
+A slender wing in flight does not have the shape that it had in the workshop. The lift bends it and twists it, and the twist changes the lift. In this study, we solve the aerodynamics and the structure of such a wing as a single problem, in about 80 lines of code. The wing carries `{python} f"{_history[-1][0] / _history[0][0]:.1f}"` times the lift of a rigid one at 18 m/s (@fig-flexible-wing), and at about 25 m/s it would twist until it breaks.
+
+```{python}
+#| echo: false
+#| label: fig-flexible-wing
+#| fig-cap: "The right half of the wing at 18 m/s and an angle of attack of 5°. Left: the shape, with everything to scale. Right: its lift."
+fig, (ax, ax2) = plt.subplots(1, 2, figsize=(8.4, 2.9), width_ratios=[1.7, 1], layout="constrained")
+_azimuth, _elevation = np.radians(-14), np.radians(16)  # of the eye
+_right = np.array([-np.sin(_azimuth), np.cos(_azimuth), 0])
+_up = np.array([
+    -np.sin(_elevation) * np.cos(_azimuth), -np.sin(_elevation) * np.sin(_azimuth), np.cos(_elevation)
+])
+for _wing, _color, _alpha in [(_history[0][2], "#9a9a9a", 0.4), (_history[-1][2], _common.SERIES[0], 0.6)]:
+    _front = np.array([xsec.xyz_le for xsec in _wing.xsecs])
+    _back = np.array([
+        xsec.xyz_le + xsec.chord * np.array([np.cosd(xsec.twist), 0, -np.sind(xsec.twist)]) for xsec in _wing.xsecs
+    ])
+    for i in range(_N - 1):
+        _corners = np.array([_front[i], _front[i + 1], _back[i + 1], _back[i]])
+        ax.fill(_corners @ _right, _corners @ _up, color=_color, alpha=_alpha, linewidth=0.5)
+ax.set_aspect("equal")
+ax.set_axis_off()
+ax.text(3.7, -0.02, "as built", color="#6b6b6b", weight="bold")
+ax.text(2.6, 0.75, "in flight", color=_common.SERIES[0], weight="bold", ha="center")
+ax2.plot(_history[0][3], _history[0][1], color="gray")
+ax2.plot(_history[-1][3], _history[-1][1], color=_common.SERIES[0])
+ax2.text(0.3, _history[0][1][0] - 14, "rigid wing", color="gray", weight="bold", va="top")
+ax2.text(2.4, _history[-1][1].max() + 8, "flexible wing", color=_common.SERIES[0], weight="bold", ha="center")
+ax2.set_ylim(0, 225)
+ax2.set_xlabel("Distance from the root [m]")
+ax2.set_ylabel("Lift per length [N/m]")
+ax2.set_title("The outer wing gains the most")
+plt.show()
+```
+
+This study extends an example from Peter Sharpe's PhD thesis. For your own wing, you do not need to write these equations: `asb.AeroelasticAnalysis` [does it for you](#sec-aerostructural-wing-library), with fewer simplifications.
+
+## Three conditions at once {#sec-aerostructural-wing-problem}
+
+The shape of a flexible wing in steady flight must satisfy all three:
+
+- **Aerodynamics:** the shape determines the loads.
+- **Structure:** the loads determine the deformation.
+- **Consistency:** the shape in flight is the shape without loads (the *jig shape*) plus the deformation.
+
+The usual way is to run an aerodynamics program, hand the loads to a structures program, hand the deformation back, and repeat until nothing changes. This works, but it gets slow when the wing is very flexible.
+
+Here, we take another way. The deformation is a set of optimization variables, and the equations of both fields are constraints. There is no objective, so the solver finds the one shape that satisfies all equations ([solving equations](../guides/solve-equations.qmd)).
+
+## The wing and its deformation {#sec-aerostructural-wing-geometry}
+
+The wing has a span of 10 m, tapers to a small tip, and could belong to a small high-altitude airplane. Its airfoil is the symmetric NACA 0012. We describe the deformation at 20 stations along the half-span, with two numbers at each:
+
+- **Heave** $u$: how far the section moves up, in meters.
+- **Twist** $\theta$: how far the section turns, in degrees, positive if the nose goes up.
+
+The section turns about the *elastic axis*, the line along which a force bends the wing without twisting it. Here it is at 40% of the chord, a typical place for a spar. We put this line at $x = 0$, so that a twist is a rotation about the $y$-axis. The edges of the aerodynamic panels are at the same stations, so we never need to transfer loads from one mesh to another.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+N = 20  # stations along the half-wing
+ys = np.linspace(0, 5, N)  # m
+chords = np.sqrt(np.linspace(2, 0.02, N))  # m
+
+
+def make_wing(heave, twist, airfoil="naca0012"):
+    """Make the wing in its deformed shape, from the heave [m] and the twist [deg]."""
+    xsecs = []
+    for i in range(N):
+        turn = np.rotation_matrix_3D(angle=np.radians(twist[i]), axis="y")
+        leading_edge = turn @ np.array([-0.4 * chords[i], ys[i], 0])
+        xsecs.append(
+            asb.WingXSec(
+                xyz_le=leading_edge + np.array([0, 0, heave[i]]),
+                chord=chords[i],
+                twist=twist[i],
+                airfoil=asb.Airfoil(airfoil),
+            )
+        )
+    return asb.Wing(symmetric=True, xsecs=xsecs)
+```
+
+First, we compute the rigid wing with a [vortex lattice](../guides/vortex-lattice-and-lifting-lines.qmd), for comparison:
+
+```{python}
+def make_vlm(wing, velocity):
+    return asb.VortexLatticeMethod(
+        airplane=asb.Airplane(wings=[wing], xyz_ref=[0, 0, 0]),
+        op_point=asb.OperatingPoint(velocity=velocity, alpha=5),
+        spanwise_resolution=1,  # one panel between two stations
+        chordwise_resolution=1,
+    )
+
+
+rigid_wing = make_wing(np.zeros(N), np.zeros(N))
+rigid_vlm = make_vlm(rigid_wing, velocity=10)  # m/s
+rigid = rigid_vlm.run()
+
+print(f"Area {rigid_wing.area():.1f} m², aspect ratio {rigid_wing.aspect_ratio():.1f}")
+print(f"Lift {rigid['L']:.0f} N, CL = {rigid['CL']:.3f}")
+```
+
+One panel along the chord puts the lift of each strip at a quarter of the chord. For a symmetric airfoil, this is the right place, and it keeps the problem small. A cambered airfoil needs at least 4 panels. With one, the lift of this wing with a DAE-11 airfoil would be too high by about 19% at an angle of attack of 4°, and by 32% at 0°.
+
+## The structure: a beam that is clamped at the root {#sec-aerostructural-wing-beam}
+
+A vortex lattice gives the air loads as point forces $F_j$, one for each panel, at the positions $y_j$. To find the loads inside the wing at a station $y_i$, cut the wing there, and add up all that acts farther out:
+
+$$
+M_i = \sum_{j \ge i} F_j \left( y_j - y_i \right),
+\qquad
+T_i = \sum_{j \ge i} \tau_j
+$$
+
+$M$ is the bending moment. $T$ is the torque about the elastic axis, and $\tau_j$ is the part that comes from panel $j$. These loads bend and twist the wing:
+
+$$
+EI \, \frac{\mathrm{d}^2 u}{\mathrm{d} y^2} = M,
+\qquad
+GJ \, \frac{\mathrm{d} \theta}{\mathrm{d} y} = T
+$$
+
+At the root, the heave, its slope, and the twist are zero. The stiffnesses $EI$ in bending and $GJ$ in torsion grow with the cube of the chord, as those of a tube with a constant wall whose diameter is proportional to the chord:
+
+```{python}
+EI = 2e4 * chords**3  # N m²
+GJ = 1e3 * chords**3  # N m²
+```
+
+This wing is very soft in torsion, so that we see its effects at low speed. A stiffer wing does the same at higher speeds.
+
+The sign of the result is known before we solve. The lift acts at 25% of the chord, and the elastic axis is behind it, at 40%. So lift turns the nose up, which makes more lift. This is called *wash-in*. (A wing that is swept back often does the opposite, because bending up reduces its angle of attack.)
+
+## Both in one problem {#sec-aerostructural-wing-coupling}
+
+The heave and the twist become variables. We build the wing from them, and run the vortex lattice on this wing. Its results are then not numbers, but formulas of the variables, with exact derivatives.
+
+```{python}
+opti = asb.Opti()
+u = opti.variable(init_guess=np.zeros(N))  # heave [m]
+theta = opti.variable(init_guess=np.zeros(N))  # twist [deg]
+velocity = opti.parameter(value=10)  # m/s
+
+vlm = make_vlm(make_wing(heave=u, twist=theta), velocity=velocity)
+aero = vlm.run()
+```
+
+Next come the loads inside the wing. The first `N - 1` panels are those of the right half, from the root to the tip. The vortex lattice gives moments about the origin. When the wing bends up, its elastic axis rises above the origin, so we subtract the moment that the chordwise force has through this height.
+
+```{python}
+force = vlm.forces_geometry[: N - 1, :]  # N, for each panel
+y_panel = vlm.vortex_centers[: N - 1, 1]  # m
+height = (u[1:] + u[:-1]) / 2  # m, of the elastic axis at each panel
+torque = vlm.moments_geometry[: N - 1, 1] - height * force[:, 0]  # N m
+
+# outboard[i, j] is 1 if panel j is farther out than station i
+outboard = (np.arange(N - 1)[None, :] >= np.arange(N)[:, None]).astype(float)
+shear = outboard @ force[:, 2]  # N
+M = outboard @ (force[:, 2] * y_panel) - ys * shear  # N m
+T = outboard @ torque  # N m
+```
+
+Last, the equations of the beam, as [differential equations](../guides/differential-equations.qmd):
+
+```{python}
+slope = opti.derivative_of(u, with_respect_to=ys, derivative_init_guess=np.zeros(N))
+opti.constrain_derivative(variable=slope, with_respect_to=ys, derivative=M / EI)
+opti.constrain_derivative(
+    variable=theta, with_respect_to=ys, derivative=np.degrees(T / GJ)
+)
+opti.subject_to([u[0] == 0, slope[0] == 0, theta[0] == 0])
+
+sol = opti.solve(verbose=False)
+
+print(f"Unknowns: {opti.nx}, equations: {opti.ng}")
+print(f"Steps of the solver: {sol.stats()['iter_count']}")
+print(f"Tip: twist {sol(theta)[-1]:+.2f}°, heave {sol(u)[-1]:.3f} m")
+print(f"Lift: {sol(aero['L']):.0f} N instead of {rigid['L']:.0f} N")
+```
+
+The solver needs only `{python} f"{sol.stats()['iter_count']}"` steps for the whole coupled problem, because it knows how each equation depends on each variable.
+
+## What the flexibility does {#sec-aerostructural-wing-results}
+
+Compare the lift of the two wings, and look at the twist that causes the difference:
+
+```{python}
+#| label: fig-twist-and-lift
+#| fig-cap: "The wing in steady flight at 10 m/s."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+widths = np.diff(ys)  # m
+y_mid = rigid_vlm.vortex_centers[: N - 1, 1]
+rigid_force = rigid_vlm.forces_geometry[: N - 1, 2]
+
+fig, ax = plt.subplots(2, 1, sharex=True, figsize=(7, 5.4))
+ax[0].plot(y_mid, rigid_force / widths, color="gray")
+ax[0].plot(y_mid, sol(force)[:, 2] / widths, color="C0")
+ax[0].text(1.6, 26, "rigid", color="gray", weight="bold")
+ax[0].text(2.75, 34.5, "flexible", color="C0", weight="bold")
+ax[0].set_ylim(bottom=0)
+ax[0].set_ylabel("Lift per length [N/m]")
+ax[0].set_title("The lift grows, and it moves outward")
+ax[1].plot(ys, sol(theta), color="C0")
+ax[1].set_ylabel("Twist [°]")
+ax[1].set_xlabel("Distance from the root [m]")
+ax[1].set_title("The nose turns up, most of all at the tip")
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| include: false
+rigid_M = np.sum(rigid_force * y_mid)  # N m, at the root
+lift_gain = sol(aero["L"]) / rigid["L"] - 1
+moment_gain = sol(M)[0] / rigid_M - 1
+```
+
+At only 10 m/s, the flexible wing has `{python} f"{lift_gain:.0%}"` more lift than the rigid one (@fig-twist-and-lift). The bending moment at the root grows even more, by `{python} f"{moment_gain:.0%}"` to `{python} f"{sol(M)[0]:.0f}"` N m, because there is more lift and it acts farther out. The torque there is `{python} f"{sol(T)[0]:.0f}"` N m. These are the loads for which you [size the spar](../guides/wing-spar.qmd).
+
+## Faster, until the wing diverges {#sec-aerostructural-wing-divergence}
+
+A small twist makes extra lift, the extra lift makes extra torque, and the torque makes extra twist. Each time around, the twist is multiplied by a factor. This factor is proportional to the dynamic pressure $q = \rho V^2 / 2$, because the air loads grow with $q$ and the stiffness does not. The sum of all rounds is a geometric series:
+
+$$
+\frac{L_\text{flexible}}{L_\text{rigid}} = \frac{1}{1 - q/q_\text{div}}
+$$
+
+At $q_\text{div}$, the factor is 1, and the twist grows without limit. This is *torsional divergence*, and it destroys the wing. If this simple theory holds, the inverse of the lift ratio is a straight line over $q$, and it reaches zero at $q_\text{div}$. We test it with the full model:
+
+```{python}
+speeds = np.array([6, 10, 12, 15, 18])  # m/s
+sweep = opti.solve_sweep({velocity: speeds}, verbose=False)
+# The CL of the rigid wing is the same at all speeds
+lift_ratios = np.array([s(aero["CL"]) / rigid["CL"] for s in sweep])
+twists = np.array([s(theta)[-1] for s in sweep])  # °, at the tip
+
+density = rigid_vlm.op_point.atmosphere.density()  # kg/m³
+q = 0.5 * density * speeds**2  # Pa
+line_slope, intercept = np.polyfit(q, 1 / lift_ratios, 1)
+q_div = -intercept / line_slope  # Pa, where the line reaches zero
+V_div = np.sqrt(2 * q_div / density)  # m/s
+
+print(f"The line starts at {intercept:.3f} (theory: 1)")
+print(f"Divergence at about {V_div:.1f} m/s")
+```
+
+```{python}
+#| label: fig-divergence
+#| fig-cap: "Lift and twist of the flexible wing. The simple theory (dashed) is fitted to the five solutions (dots)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(2, 1, sharex=True, figsize=(7, 5.4))
+V = np.linspace(0, 0.9 * V_div, 200)
+ax[0].plot(V, 1 / (intercept + line_slope * density * V**2 / 2), "--", color="gray")
+ax[0].plot(speeds, lift_ratios, "o", color="C0")
+ax[0].text(14.4, 1.75, "full model", color="C0", weight="bold", ha="right")
+ax[0].text(20.5, 3.6, "simple theory", color="gray", weight="bold", ha="right")
+ax[0].set_ylim(0, 5)
+ax[0].set_ylabel("Lift, relative to\nthe rigid wing [-]")
+ax[0].set_title("Near the divergence speed, lift and twist run away")
+ax[1].plot(speeds, twists, "o-", color="C0")
+ax[1].set_ylim(bottom=0)
+ax[1].set_ylabel("Twist of the tip [°]")
+ax[1].set_xlabel("Airspeed [m/s]")
+for a in ax:
+    a.axvline(V_div, color="C3", linewidth=1)
+ax[1].text(V_div - 0.3, 1, "divergence", color="C3", weight="bold", ha="right")
+plt.tight_layout()
+plt.show()
+```
+
+The line fits well, so this one-line theory describes the wing (@fig-divergence). It also explains why handing loads and shapes back and forth is slow: each round reduces the error only by the factor $q/q_\text{div}$. At 18 m/s, this takes `{python} f"{_rounds}"` rounds until the twist changes by less than 0.001°. At 90% of $q_\text{div}$, it takes dozens of rounds, and beyond $q_\text{div}$ it never ends.
+
+What happens if we ask for a speed beyond divergence?
+
+```{python}
+too_fast = opti.solve(parameter_mapping={velocity: 26}, verbose=False)
+print(f"Tip at 26 m/s: twist {too_fast(theta)[-1]:.0f}°, heave {too_fast(u)[-1]:.1f} m")
+```
+
+The solver reports success, and the answer is nonsense: the nose of the tip points far *down*, although the torque turned it up at every lower speed. The equations still have a solution there, but no wing can stay in it, because any small disturbance grows. A real wing stalls or breaks long before. The solver does not see this, so with a flexible wing, limit the speed in your problem, or check the divergence speed afterwards.
+
+## The same from the library, and the effect of camber {#sec-aerostructural-wing-library}
+
+`asb.AeroelasticAnalysis` solves the same problem for real wings, with large deflections, sweep, the weight of the wing and what it carries, and a tail. It takes the airplane in its jig shape, the stiffnesses at each cross-section, and the place of the elastic axis:
+
+```{python}
+analyses = {}
+for airfoil in ["naca0012", "dae11"]:
+    wing = make_wing(np.zeros(N), np.zeros(N), airfoil)
+    analyses[airfoil] = asb.AeroelasticAnalysis(
+        airplane=asb.Airplane(wings=[wing]),
+        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+        EI=EI,
+        GJ=GJ,
+        axis_x_over_c=0.4,
+    )
+    result = analyses[airfoil].run()
+    print(f"{airfoil:9} twist {result['twist'][-1]:+.2f}°, "
+          f"heave {result['heave'][-1]:.3f} m, lift {result['L']:.0f} N, "
+          f"divergence at {analyses[airfoil].get_divergence_speed():.1f} m/s")
+```
+
+```{python}
+#| include: false
+V_div_library = analyses["naca0012"].get_divergence_speed()
+```
+
+For the symmetric airfoil, the twist and the heave agree with our model within a few percent. The divergence speed is `{python} f"{1 - V_div_library / V_div:.0%}"` lower than ours, and it is the better number. About half of the difference comes from our fit to the lift, in which several shapes of twist are mixed. The rest comes from our simpler model, for example its single panel along the chord.
+
+The DAE-11 is an airfoil that one would choose for such a wing. Its camber moves the lift aft, and this makes a torque that turns the nose down and does not depend on the angle of attack. At 5°, it cancels more than half of the twist. Near 0°, the nose even turns down. But the divergence speed is almost the same, because it depends only on how the torque *changes* with the twist. So camber can hide how close a wing is to divergence.
+
+This is also why `AeroelasticAnalysis` uses 8 panels along the chord by default. With a single one, the torque from the camber is lost, and a cambered wing seems to twist several times too much.
+
+If you also give the mass of the wing (`mass_per_length` and `mass_x_over_c`), `get_flutter_speed()` estimates when the wing starts to *flutter*: a vibration in bending and torsion that draws energy from the air. Always check it, because many wings flutter at a lower speed than they diverge.
+
+## From analysis to design {#sec-aerostructural-wing-mdo}
+
+In our model, the two fields share variables and nothing else. No program hands data to another one, and no loop has to converge. This works for more than two fields, too: the [airliner](transport-aircraft-design.qmd) and the [solar airplane](solar-uav-sizing.qmd) couple aerodynamics, structure, propulsion, and energy in the same way.
+
+With an objective, the analysis becomes a design problem. If you pass `opti=` to `AeroelasticAnalysis`, it adds its unknowns and equations to your problem. We use this to find the lightest carbon tube that carries an airplane of 60 kg through a pull-up of 3 g at 25 m/s. The loads are those of the wing in the shape that it has at this moment.
+
+```{python}
+from aerosandbox.structures import TubeSection, laminate
+
+y_spar = np.linspace(0, 5, 9)  # m, fewer stations, to save time
+chord = np.sqrt(np.linspace(2, 0.02, 9))  # m
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[-0.35 * c, y, 0], chord=c, airfoil=asb.Airfoil("dae11"))
+    for y, c in zip(y_spar, chord)
+])
+
+opti = asb.Opti()
+alpha = opti.variable(init_guess=5)  # deg
+wall = opti.variable(init_guess=1e-3 * np.ones(9), lower_bound=0.5e-3)  # m
+spar = TubeSection(
+    diameter=0.09 * chord,
+    wall_thickness=wall,
+    material=laminate(fraction_0=0.6, fraction_45=0.4, allowable_strain=0.004),
+)
+```
+
+The tube must hold 1.5 times these loads, without breaking or [buckling](../guides/laminates-and-load-factors.qmd#sec-structures-sections). This solve can take a few minutes:
+
+```{python}
+settings = dict(
+    airplane=asb.Airplane(wings=[wing]), axis_x_over_c=0.35, chordwise_resolution=4
+)
+loads = asb.AeroelasticAnalysis(
+    op_point=asb.OperatingPoint(velocity=25, alpha=alpha),
+    load_factor=3,  # multiplies the weight of the wing, which relieves the lift
+    EI=spar.EI, GJ=spar.GJ,
+    mass_per_length=spar.mass_per_length + 0.5,  # kg/m, with ribs and skin
+    opti=opti, **settings,
+).run()
+
+indices = spar.get_failure_indices(
+    1.5 * loads["bending_moment"], 1.5 * loads["shear"], 1.5 * loads["torque"]
+)
+opti.subject_to(loads["L"] == 3 * 60 * 9.81)  # N
+opti.subject_to([index <= 1 for index in indices.values()])
+spar_mass = 2 * np.trapezoid(spar.mass_per_length, y_spar)  # kg, both halves
+opti.minimize(spar_mass)
+sol = opti.solve(verbose=False)
+```
+
+The optimization does not check the divergence speed, so we do it with the finished spar:
+
+```{python}
+best, loads = sol(spar), sol(loads)
+V_div_spar = asb.AeroelasticAnalysis(
+    op_point=asb.OperatingPoint(velocity=25), EI=best.EI, GJ=best.GJ, **settings
+).get_divergence_speed()
+
+print(f"Spar mass:    {sol(spar_mass):.1f} kg")
+print(f"Tip at 3 g:   heave {loads['heave'][-1]:.2f} m, "
+      f"twist {loads['twist'][-1]:+.1f}°")
+print(f"Divergence:   {V_div_spar:.0f} m/s")
+```
+
+The nose of the tip turns down here, because at 25 m/s the torque from the camber is larger than that from the lift. The wing diverges only far above this speed.
+
+This is one load case. A real spar must also carry the negative load factor and the highest speed. For this cambered wing, both need a heavier spar, because the torque from the camber grows with the dynamic pressure and does not change its direction with the lift. Add one `AeroelasticAnalysis` for each case to the same `Opti`. The twist of the jig shape, the diameter of the spar, or the planform can be variables in the same way.
+
+## Good to know
+
+- **Our own model is linear.** It holds for small deflections and an unswept elastic axis, and the largest deformations on this page stretch it. `AeroelasticAnalysis` has neither limit.
+- **Neither model stalls**, however far the wing twists. Check the margin with `get_spanwise_loads()` ([loads along the span](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-spanloads)).
+- **Both halves deform alike**, and the root is clamped. So the models say nothing about rolling, or about ailerons that lose their effect because the wing twists.
+- **The flutter speed is a first estimate.** It is that of the undeformed wing, without motions of the whole airplane. Keep a large margin.
+
+## Related pages
+
+- [Size a wing spar](../guides/wing-spar.qmd): stress, buckling, and stiffness of the spar, for given loads.
+- [Composite laminates, spar sections, and load factors](../guides/laminates-and-load-factors.qmd): how many g the wing must hold.
+- [Vortex lattice and lifting-line methods](../guides/vortex-lattice-and-lifting-lines.qmd): the aerodynamics behind this study.

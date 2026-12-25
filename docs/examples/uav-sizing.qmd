@@ -1,5 +1,5 @@
 ---
-title: "Sizing a Small Electric UAV"
+title: "Size a small electric UAV"
 description: "Size a small electric fixed-wing UAV in Python with AeroSandbox: find the wing span, chord, cruise speed and battery mass for a payload and endurance. A complete, tested script."
 execute:
   warning: false
@@ -87,6 +87,6 @@ At the end, the script builds the finished airplane as a real geometry and compu
 2. **Scale the fuselage with the payload, the battery and the wing.** Its size and mass are inputs, and the script does not change them. If the span or the battery grows much, make the fuselage longer and heavier, and run the script again.
 3. **Look at the lines marked "assumption",** above all `propulsion_efficiency` and `battery_specific_energy`. On long flights they decide whether an airplane exists at all.
 4. **If the solver stops with "Infeasible_Problem_Detected",** no airplane meets the inputs. Ask for less endurance, or assume a better battery or drivetrain. A lighter payload helps much less. To see which constraints conflict, call `print(opti.explain_infeasibility())`. For a flight of 12 hours, it names three that cannot all hold: the lift equals the weight, the total mass is the sum of the parts, and the battery holds the energy for the flight.
-5. **Add what is left out:** the energy for the climb, stability, and the stiffness of the wing. For stability, see [Static Margin and Stability Derivatives](static-margin.qmd).
+5. **Add what is left out:** the energy for the climb, stability, and the stiffness of the wing. For stability, see [Static margin of a light airplane](static-margin.qmd).
 
-To choose a real motor, propeller and battery for the result, see [Choosing a Motor, Propeller and Battery](motor-propeller-battery.qmd). That script prints the total efficiency from the battery to the thrust. Put it into `propulsion_efficiency` here and run this script again, because small propellers at low speed often stay below the value assumed here. For larger versions of the same method, see [Aircraft Sizing: SimPleAC](../guides/aircraft-sizing.qmd) and [Sizing a Solar-Electric HALE UAV](../guides/solar-uav-sizing.qmd).
+To choose a real motor, propeller and battery for the result, see [Choose a motor, propeller, and battery](motor-propeller-battery.qmd). That script prints the total efficiency from the battery to the thrust. Put it into `propulsion_efficiency` here and run this script again, because small propellers at low speed often stay below the value assumed here. For larger versions of the same method, see [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) and [A solar airplane that never lands](solar-uav-sizing.qmd).

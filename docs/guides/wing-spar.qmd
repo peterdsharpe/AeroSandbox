@@ -1,0 +1,302 @@
+---
+title: "Size a wing spar: bending, stress, and stiffness"
+description: "Size a carbon tube spar for least mass in Python: beam bending, stress, wrinkling of the thin wall, a limit on the tip deflection, and how the mass grows with span."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-structures}
+
+A spar is the beam inside a wing that carries the lift to the fuselage. With `TubeSparBendingStructure`, an optimizer finds the lightest tube that does not break, does not wrinkle, and does not bend too much. This takes a fraction of a second, so you can put the spar into the design problem of the whole airplane.
+
+## Why not estimate the mass from other airplanes? {#sec-structures-why}
+
+[Statistical weight models](weights-and-mass-properties.qmd#sec-apw-weights) are formulas fitted to the airplanes of the past. They are good for similar airplanes, and they can be wrong for unusual ones without any sign of it. A model of the physics also holds for very slender wings, several fuselages, or unusual loads.
+
+A slender wing is almost a textbook beam: long, thin, clamped at the fuselage, and loaded mostly in bending. So a simple beam model is accurate enough here.
+
+## The lightest tube that does not break {#sec-structures-spar}
+
+Our example has the size of MIT's human-powered airplane *Daedalus*: a span of 34 m and a mass of 104 kg. The spar is a round carbon tube. Its diameter is 120 mm at first, and its wall can have a different thickness at each point of the span.
+
+The spar must survive 1.75 times the lift of level flight. This is the *ultimate load factor* of Daedalus. (Most airplanes need [much more](laminates-and-load-factors.qmd#sec-structures-load-factor).)
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.structures.tube_spar_bending import TubeSparBendingStructure
+
+
+def add_spar(opti, diameter, span=34, point_forces=None):
+    """Add half of a spar to a problem. Return the beam and the mass of both halves."""
+    lift = 1.75 * 104 * 9.81  # N, at the ultimate load
+    beam = TubeSparBendingStructure(
+        opti=opti,
+        length=span / 2,  # m
+        diameter_function=diameter,  # m, a number or a function of y
+        wall_thickness_function=None,  # None: the optimizer chooses it at each point
+        bending_distributed_force_function=lambda y: (  # N/m, an elliptical lift
+            lift / span * 4 / np.pi * (1 - (2 * y / span) ** 2) ** 0.5
+        ),
+        bending_point_forces=point_forces,
+        elastic_modulus_function=96e9,  # Pa, a carbon laminate
+        points_per_point_load=50,  # number of points along the spar
+    )
+    opti.subject_to(beam.stress_axial <= 380e6)  # Pa, the allowable stress
+    opti.subject_to(beam.wall_thickness >= 0.2e-3)  # m, the thinnest wall you can make
+    return beam, 2 * beam.volume() * 1600  # kg, with 1600 kg/m³
+```
+
+`TubeSparBendingStructure` adds the equations of the bent beam to your problem. You add the limits. `beam.stress_axial` is the stress along the span at the outside of the tube, where it is highest.
+
+```{python}
+opti = asb.Opti()
+beam, spar_mass = add_spar(opti, diameter=0.12)
+opti.minimize(spar_mass)
+sol = opti.solve(verbose=False)
+
+first = sol(beam)  # The same beam, with numbers instead of variables
+first_mass = sol(spar_mass)
+print(f"Spar mass:           {first_mass:.1f} kg")
+print(f"Wall at the root:    {first.wall_thickness[0] * 1000:.2f} mm")
+print(f"Deflection of a tip: {first.u[-1]:.1f} m")
+```
+
+```{python}
+#| label: fig-spar-strength
+#| fig-cap: "The lightest spar if only the stress and the minimum thickness count, at the ultimate load."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(2, 1, figsize=(7, 5), sharex=True)
+ax[0].plot(first.y, first.wall_thickness * 1000, color="C0")
+ax[0].axhline(0.2, color="gray", linewidth=0.8, linestyle="--")
+ax[0].text(0.2, 0.24, "minimum thickness", color="gray")
+ax[0].set_ylim(bottom=0)
+ax[0].set_ylabel("Wall thickness [mm]")
+ax[0].set_title("Stress sets the wall near the root, the minimum near the tip")
+ax[1].plot(first.y, first.stress_axial / 1e6, color="C0")
+ax[1].axhline(380, color="gray", linewidth=0.8, linestyle="--")
+ax[1].text(0.2, 350, "allowable stress", color="gray", va="top")
+ax[1].set_ylim(0, 420)
+ax[1].set_ylabel("Stress [MPa]")
+ax[1].set_xlabel("Distance from the root [m]")
+plt.tight_layout()
+plt.show()
+
+thin = first.y[first.wall_thickness < 0.201e-3][0]  # m, where the thinnest wall begins
+```
+
+Up to `{python} f"{thin:.0f}"` m from the root, the wall gets thinner just as fast as the bending moment falls, so the stress stays at its limit (@fig-spar-strength). Engineers call this a *fully stressed design*. The optimizer found it without being told. Farther out, the wall can't get thinner, and the stress falls.
+
+`first.draw()` plots the shape, the load, the stress, and the dimensions of a solved beam.
+
+## Thin walls wrinkle {#sec-structures-spar-crippling}
+
+Step on an empty can, and its wall wrinkles long before the metal is crushed. This is called *crippling* or local buckling. In a bent spar, the upper side is compressed, so it can fail in this way, too. The thinner the wall ($t$) and the larger the radius ($r$), the lower is the stress at which it happens:
+
+$$
+\begin{aligned}
+\sigma_\mathrm{crippling} &= 0.605\, k\, \frac{E\,t}{r} \\
+k &= 1 - 0.901 \left(1 - e^{-\sqrt{r/t}/16}\right)
+\end{aligned}
+$$
+
+The first part is the theory for a perfect tube. Real tubes have small dents, and the factor $k$ is a lower bound on tests of real tubes (NASA SP-8007). It is for pure compression, so it is on the safe side for bending. For $E$, we take 40 GPa instead of 96 GPa: when the wall wrinkles, it also bends around the tube, and there this laminate is much softer.
+
+```{python}
+def crippling_stress(beam):
+    """Compressive stress at which the wall wrinkles [Pa]."""
+    slenderness = beam.diameter / 2 / beam.wall_thickness  # r / t
+    k = 1 - 0.901 * (1 - np.exp(-(slenderness**0.5) / 16))
+    return 0.605 * k * 40e9 / slenderness
+
+
+margin = crippling_stress(first)[:-1] / first.stress_axial[:-1]  # without the free tip
+print(f"The wall wrinkles at {np.min(margin):.0%} of the load that it must carry")
+```
+
+Our lightest spar fails. The repair is one line, because the same function works with numbers and with optimization variables:
+
+```{python}
+opti = asb.Opti()
+beam, spar_mass = add_spar(opti, diameter=0.12)
+opti.subject_to(beam.stress_axial <= crippling_stress(beam))
+opti.minimize(spar_mass)
+sol = opti.solve(verbose=False)
+
+second = sol(beam)
+second_mass = sol(spar_mass)
+print(f"Spar mass: {second_mass:.1f} kg, tip deflection: {second.u[-1]:.1f} m")
+```
+
+```{python}
+#| label: fig-spar-crippling
+#| fig-cap: "The stress in the spar and the stress at which its wall wrinkles, without and with the new constraint."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, axes = plt.subplots(2, 1, figsize=(7, 5.4), sharex=True)
+for ax, spar, title in [
+    (axes[0], first, f"Wrinkling ignored: the spar fails ({first_mass:.1f} kg)"),
+    (axes[1], second, f"Wrinkling constrained: the spar holds ({second_mass:.1f} kg)"),
+]:
+    stress, limit = spar.stress_axial / 1e6, crippling_stress(spar) / 1e6
+    ax.plot(spar.y, stress, color="C0")
+    ax.plot(spar.y, limit, color="C3", linestyle="--")
+    ax.fill_between(spar.y, limit, stress, where=stress > limit, color="C3", alpha=0.2)
+    ax.set_ylim(0, 480)
+    ax.set_ylabel("Stress [MPa]")
+    ax.set_title(title)
+axes[0].text(10.5, 330, "stress in the spar", color="C0", weight="bold")
+axes[0].text(7.5, 240, "the wall wrinkles", color="C3", weight="bold", ha="center")
+axes[1].text(5.5, 330, "stress at which the wall wrinkles", color="C3", weight="bold")
+axes[1].set_xlabel("Distance from the root [m]")
+plt.tight_layout()
+plt.show()
+```
+
+The spar that holds is `{python} f"{second_mass / first_mass - 1:.0%}"` heavier (@fig-spar-crippling). This is a general recipe: if you would check something after the solve, make it a constraint. [Buckling](buckling.qmd) has the other ways in which compressed parts fail.
+
+## Limit the deflection, and free the diameter {#sec-structures-spar-stiffness}
+
+The tips of this spar rise by `{python} f"{second.u[-1]:.1f}"` m, which is `{python} f"{second.u[-1] / 17:.0%}"` of the half-span. The beam theory in the model does not even hold for this: it assumes deflections up to about 10% of the length. So we limit the deflection to 10%. Real wings also need such a limit, for example for ground clearance and control.
+
+We also compare two spars: the tube of 120 mm, and one whose diameter the optimizer may choose, with a straight taper from root to tip.
+
+```{python}
+def size_spar(span=34, diameter=None, point_forces=None):
+    """Find the lightest spar that meets all limits."""
+    opti = asb.Opti()
+    if diameter is None:  # The optimizer chooses a straight taper
+        root = opti.variable(init_guess=0.01 * span)  # m
+        tip = opti.variable(init_guess=0.005 * span, lower_bound=0.02)  # m
+        opti.subject_to(tip <= root)
+        diameter = lambda y: root + (tip - root) * 2 * y / span
+    beam, spar_mass = add_spar(opti, diameter, span, point_forces)
+    opti.subject_to(beam.stress_axial <= crippling_stress(beam))
+    opti.subject_to(beam.u[-1] <= 0.1 * span / 2)  # The new limit
+    opti.minimize(spar_mass)
+    sol = opti.solve(verbose=False)
+    return sol(spar_mass), sol(beam)
+
+
+narrow_mass, narrow = size_spar(diameter=0.12)
+tapered_mass, tapered = size_spar()
+print(f"Diameter of 120 mm:  {narrow_mass:.1f} kg")
+print(f"Diameter optimized:  {tapered_mass:.1f} kg")
+print(f"  at the root: {tapered.diameter[0] * 1000:.0f} mm")
+print(f"  at the tip:  {tapered.diameter[-1] * 1000:.0f} mm")
+```
+
+With the tube of 120 mm, the limit on the deflection makes the spar `{python} f"{narrow_mass / second_mass:.1f}"` times as heavy. The reason is in the geometry of a thin tube. Its bending stiffness grows with $d^3 t$, and its mass with $d\,t$. If the diameter $d$ is fixed, twice the stiffness costs twice the mass. A wider tube is stiffer *and* can have a thinner wall, until the wall wrinkles.
+
+So the wide, tapered tube meets the same limits with `{python} f"{tapered_mass / narrow_mass:.0%}"` of the mass. If the optimizer pays a high price for a limit, look for an input that you fixed too early.
+
+## Batteries and engines on the wing {#sec-structures-point-loads}
+
+`bending_point_forces` takes forces at single points, as a dictionary with `{position in m: upward force in N}`. Suppose that 10 kg of batteries move from the fuselage to each half of the wing, 6 m from the root. The lift stays the same, but there the weight pulls the wing down:
+
+```{python}
+relieved_mass, relieved = size_spar(point_forces={6: -1.75 * 10 * 9.81})
+print(f"{relieved_mass:.1f} kg instead of {tapered_mass:.1f} kg")
+```
+
+This *load relief* saves `{python} f"{1 - relieved_mass / tapered_mass:.0%}"` of the spar's mass, and it is one reason why airliners have fuel and engines in and on their wings. The positions and the forces can be optimization variables, too.
+
+A heavy mass can bend the spar down. Its lower side is then compressed, and `beam.stress_axial` is negative, so also set a lower limit for the stress. And check the landing: on the ground there is no lift, and the batteries always bend the wing down.
+
+## How the mass grows with span {#sec-structures-scaling}
+
+A long wing has less induced drag, but a heavier spar. To weigh one against the other in a [wing design](before-you-trust-an-optimum.qmd#sec-wing-design-pushback), you need the mass as a function of the span. We size a spar for each of nine spans, and fit a power law:
+
+```{python}
+spans = np.geomspace(10, 60, 9)  # m
+masses = np.array([size_spar(span)[0] for span in spans])  # kg
+
+exponent, log_factor = np.polyfit(np.log(spans), np.log(masses), 1)
+print(f"Spar mass [kg] = {np.exp(log_factor):.4f} * (span [m]) ** {exponent:.2f}")
+```
+
+```{python}
+#| label: fig-spar-span
+#| fig-cap: "The lightest spar for each span, for the same airplane mass of 104 kg. Both axes are logarithmic."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+from aerosandbox.library.mass_structural import mass_wing_spar
+from matplotlib.ticker import NullFormatter, ScalarFormatter
+
+library = mass_wing_spar(span=spans, mass_supported=104, ultimate_load_factor=1.75)
+ratio = library / masses
+
+fig, ax = plt.subplots(figsize=(7, 4.2))
+ax.loglog(spans, np.exp(log_factor) * spans**exponent, color="C0", linewidth=1.2)
+ax.loglog(spans, masses, "o", color="C0")
+ax.loglog(spans, library, color="gray", linewidth=1.5)
+ours = f"our spars: span$^{{{exponent:.2f}}}$"
+ax.text(20, 11, ours, color="C0", weight="bold", ha="right")
+ax.text(24, 6, "mass_wing_spar(): span$^{1.62}$", color="gray", weight="bold")
+x_ticks, y_ticks = [10, 15, 20, 30, 40, 60], [2, 5, 10, 20, 40]
+for axis, ticks in [(ax.xaxis, x_ticks), (ax.yaxis, y_ticks)]:
+    axis.set_major_formatter(ScalarFormatter())
+    axis.set_minor_formatter(NullFormatter())
+    axis.set_ticks(ticks)
+ax.set_xlabel("Span [m]")
+ax.set_ylabel("Mass of the spar [kg]")
+ax.set_title(f"Twice the span needs {2**exponent:.1f} times the spar")
+plt.show()
+```
+
+The library has such a formula ready: `mass_wing_spar()` in `aerosandbox.library.mass_structural`. It was made in the same way, with other rules: a wall of 0.6 mm, a free diameter at each point, the stiffness of dry carbon fibers (228 GPa), an allowable stress of 326 MPa, and a limit of 10° on the local slope instead of the tip deflection. It does not check for wrinkling. It gives `{python} f"{ratio.min():.2f}"` to `{python} f"{ratio.max():.2f}"` times our masses (@fig-spar-span). So a spar mass means little without the rules behind it. The formula also covers wings with two or three fuselages (`n_booms`). If its rules fit your airplane, use it. If not, make your own as above.
+
+## The equation behind the beam {#sec-structures-beam}
+
+The model is Euler-Bernoulli beam theory. The deflection $u$ at the distance $y$ from the root follows from the load per length $q$ and the bending stiffness $EI$, where $E$ is the elastic modulus of the material and $I$ is the second moment of area of the cross-section:
+
+$$
+\frac{\mathrm{d}^2}{\mathrm{d}y^2}\left(E I \, \frac{\mathrm{d}^2 u}{\mathrm{d}y^2}\right) = q(y)
+$$
+
+At the root, the deflection and the slope are zero. At the free tip, the bending moment and the shear force are zero. For your own kind of beam, you can write this directly into an `Opti` problem, as a chain of derivatives:
+
+```{python}
+length, load, stiffness = 10, 100, 228e3  # m, N/m, N m²
+y = np.linspace(0, length, 50)  # m
+
+opti = asb.Opti()
+u = opti.variable(init_guess=np.zeros(50))  # Deflection [m]
+slope = opti.derivative_of(u, with_respect_to=y, derivative_init_guess=0)
+curvature = opti.derivative_of(slope, with_respect_to=y, derivative_init_guess=0)
+third = opti.derivative_of(curvature, with_respect_to=y, derivative_init_guess=0)
+opti.constrain_derivative(
+    variable=third, with_respect_to=y, derivative=load / stiffness
+)
+opti.subject_to([u[0] == 0, slope[0] == 0, curvature[-1] == 0, third[-1] == 0])
+sol = opti.solve(verbose=False)  # No objective: the equations have one solution
+
+exact = load * y**2 * (6 * length**2 - 4 * length * y + y**2) / (24 * stiffness)  # m
+print(f"Tip deflection: {sol(u)[-1]:.3f} m, exact: {exact[-1]:.3f} m")
+print(f"Largest error along the beam: {np.max(np.abs(sol(u) - exact)) * 1000:.3f} mm")
+```
+
+The error falls with the square of the number of points. The [equations and the design are solved together](solve-equations.qmd), which is why the spar needs no separate structural analysis for each step of the optimizer. [Differential equations](differential-equations.qmd) explains the method.
+
+## Good to know
+
+- **What the model leaves out:** torsion, sweep, shear, joints, and fittings. It has a single load case, a pull-up. A real spar also needs the downward loads and the landing.
+- **The weight of the wing itself** is left out, too. This is on the safe side for a pull-up, because the weight relieves the lift.
+- **The tube is taken to be thin.** The relative error is about $(t/d)^2$, far below 1% here. For thick walls, pass `assume_thin_tube=False`.
+- **The diameter** is the mean of the inner and outer diameter. It can be `None`, too, and the optimizer then chooses it at each point. Give it a lower limit, because the tip carries no load, and the tube would shrink to nothing there.
+- **The elastic modulus matters.** 228 GPa is a common number for carbon, but it is that of dry fibers. With resin, and with some fibers at ±45° for shear, less than half remains.
+
+## Related pages
+
+- [Composite laminates, spar sections, and load factors](laminates-and-load-factors.qmd): where the 96 GPa, the 380 MPa, and the load factor come from, and other shapes than tubes.
+- [Buckling of struts, tubes, and panels](buckling.qmd): the wrinkling formula and its limits.
+- [A wing that bends and twists](../examples/aerostructural-wing.qmd): loads that change as the wing deforms.
+- [Fit a model to data](fit-models-to-data.qmd): turn a sweep like the last one into a formula with several inputs.

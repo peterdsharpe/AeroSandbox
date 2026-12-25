@@ -1,0 +1,185 @@
+---
+title: "Which aerodynamic method should I use?"
+description: "AeroBuildup, vortex lattice (VLM), lifting line, or AVL: what each method includes, how fast it is, and which one answers your question about an airplane."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-aircraft-aero-choice}
+
+Start with `asb.AeroBuildup`. It covers the whole airplane at any attitude, and it is fast. Take a vortex lattice or a lifting line if you need to know how the lift spreads over a wing, or if you want a second opinion.
+
+| Your question | Method |
+|:-----------------------------|:-----------------------------|
+| Lift, drag, and stability of a whole airplane, at any attitude | [`asb.AeroBuildup`](../guides/aerobuildup.qmd) |
+| Loads along the span, bending moments, best twist and planform, ground effect | [`asb.VortexLatticeMethod`](../guides/vortex-lattice-and-lifting-lines.qmd), well below stall and below about Mach 0.7 |
+| Where and when a wing stalls, or friction drag that follows the lift distribution | [`asb.LiftingLine`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) |
+| Is this result right? | A method with other assumptions, or [AVL](../guides/avl.qmd) |
+
+If two methods differ by more than about 10% while the flow follows the wing (that is, before stall), find out why before you trust either. [Static margin of a glider](../guides/stability-derivatives.qmd) shows such a case.
+
+## Change the method with one word
+
+All methods take the same airplane and operating point, and return results with the same names. Here is a wing with an aspect ratio of 10:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca2412"))
+    for y in (0, 3, 5)  # m
+])
+airplane = asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0])
+op_point = asb.OperatingPoint(velocity=50, alpha=4)  # m/s, degrees
+
+for method in (asb.AeroBuildup, asb.LiftingLine, asb.VortexLatticeMethod):
+    aero = method(airplane=airplane, op_point=op_point).run()
+    print(f"CL = {aero['CL']:.3f}, CD = {aero['CD']:.4f}  {method.__name__}")
+```
+
+The lift differs by less than 10%, but the vortex lattice reports much less drag. By default, it computes only the induced drag, the part that comes with lift.
+
+## What each method computes {#sec-aircraft-aero-ladder}
+
+| Method | How it works | Where it is valid | Time |
+|:-------|:------------------|:----------------|:-------------|
+| `asb.AeroBuildup` | Airfoil data for each section, corrected for the finite span and the downwash. With fuselages. | Any angle of attack and sideslip, subsonic to supersonic. Less accurate at transonic speeds, near Mach 1. | Fast. Takes arrays of flight conditions. |
+| `asb.VortexLatticeMethod` | Computes the flow around thin surfaces, without friction. | Attached flow at small angles, below about Mach 0.7. | Fast. Takes arrays. More panels take longer. |
+| `asb.LiftingLine` | A row of vortices along the span, with airfoil data for each strip. With fuselages. | Up to the first stall, with less than about 60° of sweep. | Fast, but one flight condition at a time. |
+| `asb.NonlinearLiftingLine` | The same for wings only, as an optimization problem. | As `asb.LiftingLine`. | Slow: seconds for each condition. |
+
+You can use all four inside an [optimization](../guides/optimization-basics.qmd). AVL and XFoil are separate programs, which you can run from Python, but not inside an optimization.
+
+## The differences in numbers
+
+@tbl-aero-includes compares the methods on one airplane: the wing from above and a tail, at an angle of attack of 4° and Mach 0.15 unless noted. The first two rows are changes when a part is added, and the others are for the wing alone. The flap covers 25% of the chord and 60% of the span. ΔCm is about the quarter chord of the wing. At 20°, the lifting line is past the stall, so this value is rough. `asb.NonlinearLiftingLine` gives almost the same numbers as `asb.LiftingLine`, but it leaves out the fuselage.
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the code of this table"
+#| output: asis
+#| label: tbl-aero-includes
+#| tbl-cap: "What each method includes, in numbers. Those of AVL are from AVL 3.40, run once."
+import functools
+
+
+def make_airplane(wing=True, tail=True, fuselage=False, flap=0):
+    flap_surface = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=flap)
+    main_wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca2412"),
+                     control_surfaces=[flap_surface] if y == 0 else [])
+        for y in (0, 3, 5)
+    ])
+    tailplane = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[5, y, 0.4], chord=0.6, airfoil=asb.Airfoil("naca0010"))
+        for y in (0, 1.5)
+    ])
+    body = asb.Fuselage(xsecs=[
+        asb.FuselageXSec(
+            xyz_c=[7 * x - 1.5, 0, 0], radius=0.5 * np.sin(np.pi * x) ** 0.5
+        )
+        for x in np.linspace(0, 1, 15)
+    ])
+    return asb.Airplane(
+        wings=[main_wing] * wing + [tailplane] * tail, fuselages=[body] * fuselage,
+        xyz_ref=[0.25, 0, 0], s_ref=10, c_ref=1, b_ref=10,
+    )
+
+
+def compare(method):
+    @functools.cache
+    def run(alpha=4, mach=0.15, **parts):
+        velocity = mach * asb.Atmosphere(altitude=0).speed_of_sound()
+        op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+        return method(airplane=make_airplane(**parts), op_point=op_point).run()
+
+    def change(key, a, b):
+        return f"{a[key] - b[key]:+.3f}"
+
+    both, wing, tail = run(), run(tail=False), run(wing=False)
+    with_body, flapped = run(fuselage=True), run(tail=False, flap=10)
+    return [
+        "left out" if abs(with_body["CD"] - both["CD"]) < 1e-9 else
+        f"{change('CD', with_body, both)}, {change('Cm', with_body, both)}",
+        f"{both['CL'] - wing['CL'] - tail['CL']:+.3f}",
+        f"{wing['CD']:.3f}",
+        f"{wing['CL']:.2f} to {run(tail=False, mach=0.6)['CL']:.2f}",
+        f"{run(tail=False, mach=0.8)['CD']:.3f}",
+        f"{run(tail=False, alpha=12)['CL']:.2f}, {run(tail=False, alpha=20)['CL']:.2f}",
+        f"{change('CL', flapped, wing)}, {change('Cm', flapped, wing)}",
+    ]
+
+
+columns = {
+    "": ["Fuselage (ΔCD, ΔCm)", "Downwash on the tail (ΔCL)", "Wing CD",
+         "Wing CL, Mach 0.15 to 0.6", "Wing CD at Mach 0.8", "Wing CL at 12°, 20°",
+         "Flap by 10° (ΔCL, ΔCm)", "Supersonic", "Arrays of flight conditions",
+         "Inside an optimization"],
+    "AeroBuildup": compare(asb.AeroBuildup) + ["yes", "yes", "yes"],
+    "LiftingLine": compare(asb.LiftingLine) + ["yes", "no", "yes"],
+    "VLM": compare(asb.VortexLatticeMethod) + ["no", "yes", "yes"],
+    "AVL": ["not run", "-0.019", "0.009", "0.52 to 0.61", "0.019",
+            "1.18, 1.80", "+0.327, -0.067", "no", "no", "no"],
+}
+for row in [columns.keys(), [":---"] * len(columns), *zip(*columns.values())]:
+    print("| " + " | ".join(row) + " |")
+```
+
+Three differences matter most (@fig-method-gaps):
+
+- **Friction.** By default, the vortex lattice and AVL count only induced drag. Here, that is little more than half of the drag of the wing.
+- **Stall.** The lift of the vortex lattice and AVL still climbs in a straight line at 20°, where the airfoil is near its maximum.
+- **Shock waves.** At Mach 0.8, the drag of the wing comes mostly from shock waves, which the vortex lattice and AVL leave out.
+
+```{python}
+#| label: fig-method-gaps
+#| fig-cap: "The wing alone, with two methods. Left: at Mach 0.15. Right: at an angle of attack of 4°."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+speed_of_sound = asb.Atmosphere(altitude=0).speed_of_sound()  # m/s
+angles = np.linspace(-4, 24, 57)  # degrees
+mach = np.linspace(0.15, 0.85, 29)
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(9, 4))
+for method, color in [(asb.AeroBuildup, "C0"), (asb.VortexLatticeMethod, "C1")]:
+    by_angle = asb.OperatingPoint(velocity=0.15 * speed_of_sound, alpha=angles)
+    by_mach = asb.OperatingPoint(velocity=mach * speed_of_sound, alpha=4)
+    left.plot(angles, method(airplane, by_angle).run()["CL"], color=color)
+    right.plot(mach, method(airplane, by_mach).run()["CD"], color=color)
+
+left.text(21, 2.0, "vortex lattice", color="C1", weight="bold", ha="right")
+left.text(24, 0.95, "AeroBuildup", color="C0", weight="bold", ha="right")
+left.set_xlabel("Angle of attack [°]")
+left.set_ylabel("Lift coefficient [-]")
+left.set_title("Without friction, a wing never stalls")
+right.text(0.45, 0.022, "AeroBuildup", color="C0", weight="bold", ha="center")
+right.text(0.45, 0.004, "vortex lattice", color="C1", weight="bold", ha="center")
+right.set_ylim(bottom=0)
+right.set_xlabel("Mach number [-]")
+right.set_ylabel("Drag coefficient [-]")
+right.set_title("Above Mach 0.7, shock waves add drag")
+plt.tight_layout()
+plt.show()
+```
+
+## Good to know
+
+- **Propellers and jets** are in none of the methods.
+- **A fuselage changes the flow over the wing.** Only AVL includes this. `asb.AeroBuildup` includes one such effect: a fuselage acts as an end plate for a fin that stands on it.
+- **Short, wide wings:** at small angles, `asb.LiftingLine` gives up to 15% more lift than the vortex lattice for an unswept wing with an aspect ratio of 4, and up to 30% more at 2.
+- **Friction in a vortex lattice:** set `include_profile_drag=True` to add the drag of the airfoils.
+- **Geometry for `asb.AeroBuildup`:** draw wings through the fuselage to the middle of the airplane. Give a wing a few sections if it has twist, taper, or flaps on a part of its span.
+
+## Related pages
+
+- [Comparison with a wind tunnel](wind-tunnel-comparison.qmd): all methods against measurements of a swept wing.
+- [Accuracy of NeuralFoil](neuralfoil.qmd): the airfoil data that `asb.AeroBuildup` and the lifting lines rely on.
+- [Speed up a slow optimization](../guides/speed-up-a-solve.qmd): what to do if the method takes most of the time.

@@ -1,0 +1,202 @@
+---
+title: "Use a derivative in a constraint or an objective"
+description: "How to take the derivative (gradient) of your own Python function by automatic differentiation, and use it as a constraint or an objective in an optimization."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+Some requirements limit a slope. For example, an airplane is stable in pitch if its pitching moment falls when the angle of attack grows. AeroSandbox can take the derivative of your own functions exactly, by automatic differentiation, and you can use the result like any other expression. This takes two lines of CasADi, the library on which `asb.Opti` is built. The stability derivatives of a whole airplane are ready to use, without any extra code.
+
+## The recipe
+
+As a small example, find the point at which the curve $x^4$ has a slope of 1.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import casadi as cas
+
+
+def f(x):
+    return x**4
+
+
+s = cas.MX.sym("s")  # a symbol that stands for the input of f
+slope = cas.Function("slope", [s], [cas.gradient(f(s), s)])  # s -> df/ds
+
+opti = asb.Opti()
+x = opti.variable(init_guess=10)
+opti.subject_to(slope(x) == 1)
+sol = opti.solve(verbose=False)
+
+print(f"x = {sol(x):.6f}, by hand: {(1 / 4) ** (1 / 3):.6f}")
+```
+
+There are two steps:
+
+1. Call your function with a symbol, and differentiate the result with `cas.gradient()`.
+2. Make a function of it with `cas.Function()`. Its arguments are a name, the list of inputs, and the list of outputs.
+
+You can call `slope()` with an optimization variable, or with a number. The detour through the symbol `s` is necessary: `cas.gradient(f(x), x)` raises an error for most optimization variables. AeroSandbox scales them, so `x` is already an expression, and CasADi differentiates only with respect to pure symbols.
+
+## An airplane: the slowest speed that is easy to hold
+
+A small jet of 5,000 kg approaches the runway with flaps and landing gear out. A low speed is good, because it makes the landing short. But below some speed, the drag *grows* when the airplane gets slower. A gust that takes away 2 m/s then causes more drag, which slows the airplane further, and the pilot must correct the thrust all the time.
+
+If the thrust and the flight path stay constant, a small error $\Delta V$ of the speed follows
+
+$$
+m \, \frac{\mathrm{d}\,\Delta V}{\mathrm{d}t} = -\frac{\mathrm{d}D}{\mathrm{d}V} \, \Delta V,
+$$
+
+where $m$ is the mass and $D$ the drag. The error fades with the time constant $m / (\mathrm{d}D/\mathrm{d}V)$. We want it to be at most 100 seconds, so the slope of the drag has to be at least 50 N per m/s:
+
+```{python}
+mass = 5000  # kg
+weight = mass * 9.81  # N
+
+
+def drag(airspeed):  # N, in level flight
+    pressure = 0.5 * 1.225 * airspeed**2  # Pa
+    CL = weight / (pressure * 22)  # wing area 22 m²
+    CD = 0.075 + CL**2 / (np.pi * 8 * 0.75)  # with flaps and landing gear
+    return pressure * 22 * CD
+
+
+s = cas.MX.sym("s")
+drag_slope = cas.Function("drag_slope", [s], [cas.gradient(drag(s), s)])
+
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=70)  # m/s
+opti.subject_to(drag_slope(airspeed) >= mass / 100)  # N/(m/s)
+opti.minimize(airspeed)
+sol = opti.solve(verbose=False)
+
+print(f"Slowest speed: {sol(airspeed):.1f} m/s")
+```
+
+```{python}
+#| label: fig-drag-slope
+#| fig-cap: "The drag of the jet with flaps and landing gear out. The optimizer finds the lowest speed at which the slope is steep enough."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+speeds = np.linspace(42, 85, 200)
+best = sol(airspeed)
+least = speeds[np.argmin(drag(speeds))]
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(speeds, drag(speeds), color="C0")
+ax.text(77.5, drag(75.5) - 60, "drag", color="C0", weight="bold")
+near = np.array([best - 9, best + 9])
+ax.plot(near, drag(best) + mass / 100 * (near - best), color="C3", linewidth=1.5)
+ax.plot(best, drag(best), "o", color="C3", markersize=8)
+ax.text(best + 1, drag(best) - 220, "slope of 50 N per m/s", color="C3", weight="bold")
+ax.axvspan(42, least, color="0.93")
+ax.text(least - 0.6, 7750, "slower means\nmore drag", color="0.4", ha="right", va="top")
+ax.set_xlim(42, 88)
+ax.set_ylim(5700, 7900)
+ax.set_xlabel("Airspeed [m/s]")
+ax.set_ylabel("Drag [N]")
+ax.set_title(f"Below {least:.0f} m/s, the speed does not come back by itself")
+plt.show()
+```
+
+Without the constraint, this small model has no slowest speed, and the solve fails. A complete design would also keep a margin to the stall.
+
+The formula in `drag()` is short enough to differentiate by hand. The recipe stays the same if you replace it by a long calculation, or by a model such as [NeuralFoil](airfoil-polars.qmd).
+
+## Stability derivatives of an airplane are ready to use
+
+For a whole airplane, call `run_with_stability_derivatives()` in place of `run()`. `asb.AeroBuildup`, `asb.VortexLatticeMethod`, `asb.LiftingLine`, and `asb.NonlinearLiftingLine` have it. With the first three, the results can also be expressions that depend on optimization variables. `NonlinearLiftingLine` gives numbers only. You get:
+
+- **Derivatives of the coefficients** `CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn` (lift, drag, side force, and the moments in roll, pitch, and yaw) with respect to the angle of attack (`Cma`), the sideslip angle (`Cnb`), and the rates of roll, pitch, and yaw (`Clp`, `Cmq`, `Cnr`). They are per radian; the rates are made nondimensional.
+- **The neutral point** `x_np`, from which you get the [static margin](stability-derivatives.qmd), and its counterpart for sideslip, `x_np_lateral`.
+
+These come from finite differences with a very small step.
+
+As an example, how far behind the wing must the tail of a glider be, to make it clearly stable in pitch, with `Cma` at most -1? The glider is a function of the tail position, and of the elevator deflection, which we need later. Its center of gravity is fixed, 0.08 m behind the leading edge of the wing:
+
+```{python}
+foil = asb.Airfoil("naca0012")
+flight = asb.OperatingPoint(velocity=15, alpha=3)  # m/s, degrees
+
+
+def make_glider(tail_position=1, deflection=0):  # m, degrees
+    elevator = asb.ControlSurface("Elevator", deflection=deflection)
+    wing_sections = [  # position of the leading edge [m], chord [m]
+        asb.WingXSec([0, 0, 0], 0.25, airfoil=foil),
+        asb.WingXSec([0, 1.5, 0], 0.25, airfoil=foil),
+    ]
+    tail_sections = [
+        asb.WingXSec(
+            [tail_position, 0, 0], 0.15, airfoil=foil, control_surfaces=[elevator]
+        ),
+        asb.WingXSec([tail_position, 0.4, 0], 0.15, airfoil=foil),
+    ]
+    wing = asb.Wing(xsecs=wing_sections, symmetric=True)
+    tail = asb.Wing(xsecs=tail_sections, symmetric=True)
+    return asb.Airplane(xyz_ref=[0.08, 0, 0], wings=[wing, tail])
+```
+
+The constraint on `Cma` is one line. We need no derivatives for sideslip and rotation, so we turn them off to save time:
+
+```{python}
+opti = asb.Opti()
+tail_position = opti.variable(init_guess=1, lower_bound=0.3)  # m
+
+aero = asb.AeroBuildup(
+    make_glider(tail_position), flight, model_size="medium"
+).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+
+opti.subject_to(aero["Cma"] <= -1)  # per radian
+opti.minimize(tail_position)
+sol = opti.solve(verbose=False)
+
+print(f"Tail position: {sol(tail_position):.2f} m, Cma: {sol(aero['Cma']):.2f}")
+```
+
+So the leading edge of the tail must be at least `{python} f"{sol(tail_position):.2f}"` m behind that of the wing.
+
+For all other derivatives, use the recipe above. An example is the effect of the elevator on the pitching moment:
+
+```{python}
+def pitching_moment(deflection):  # coefficient; the deflection is in degrees
+    glider = make_glider(deflection=deflection)
+    return asb.AeroBuildup(glider, flight, model_size="medium").run()["Cm"]
+
+
+s = cas.MX.sym("s")
+effect = cas.Function("effect", [s], [cas.gradient(pitching_moment(s), s)])
+difference = (pitching_moment(0.01) - pitching_moment(-0.01)) / 0.02
+
+print(f"Derivative:        {float(effect(0)):.5f} per degree")
+print(f"Finite difference: {difference:.5f} per degree")
+```
+
+## Good to know
+
+- `cas.gradient()` is for an output that is a single number. For several outputs, use `cas.jacobian()`, which returns a matrix.
+- If your function works on each element of a vector, as `drag()` does, make its derivative with a single symbol as above, and call it with the vector: `drag_slope(speeds)` returns the slope at each speed.
+- A function with a kink (from `abs()`, `max()`, or linear interpolation) has a slope that jumps, and an optimizer cannot handle jumps well. [Smooth the function](kinks-and-smoothing.qmd) first, so that its slope has no kinks either.
+- A derivative inside a problem makes each iteration slower, because the solver differentiates it two more times.
+- Do not use this for the rate of change of a variable over *time*. For that, there are `opti.derivative_of()` and `opti.constrain_derivative()`, which [optimal control](optimal-control.qmd) uses.
+- If you only want to know how the *best* objective changes with an input, you need none of this: [ask the solution for its sensitivities](sensitivities.qmd).
+
+::: {.callout-note collapse="true"}
+## What automatic differentiation does
+
+It applies the chain rule to every operation of your code. The result is the exact derivative, up to rounding, and not an approximation with a step size. `Opti` uses it for all your constraints and objectives, which is why you never have to supply derivatives. To learn more, watch [this video](https://www.youtube.com/watch?v=wG_nF1awSSY), or read the [survey by Baydin et al.](https://arxiv.org/abs/1502.05767)
+:::
+
+## Related pages
+
+- [Stability derivatives and static margin](stability-derivatives.qmd): what they mean, and how to design with them.
+- [Kinks](kinks-and-smoothing.qmd): how to make a function smooth.
+- [Use your own code in an optimization](black-box-functions.qmd): derivatives for code that CasADi cannot differentiate.

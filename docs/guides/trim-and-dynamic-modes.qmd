@@ -1,0 +1,200 @@
+---
+title: "Trim and dynamic modes of an airplane"
+description: "Find the angle of attack, elevator, and thrust for steady flight with asb.Trim, and the phugoid, short period, Dutch roll, and spiral with asb.get_modes."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-dynamics-stack-trim}
+
+An airplane is in *trim* if it flies steadily by itself: lift carries the weight, thrust balances drag, and no moment turns the nose. `asb.Trim` finds the angle of attack, the elevator deflection, and the thrust for this. `asb.get_modes` then says what happens after a gust: does the airplane return to steady flight, how fast, and with which oscillations?
+
+## A light airplane
+
+The example is a two-seat airplane, close to a Cessna 152. For trim, it needs an elevator:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil, symmetric = asb.Airfoil("naca2412"), asb.Airfoil("naca0012")
+elevator = asb.ControlSurface(name="Elevator", hinge_point=0.6)  # At 60% chord
+
+wing = asb.Wing(symmetric=True, xsecs=[  # Lengths in meters
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=1.63, airfoil=airfoil),
+    asb.WingXSec(xyz_le=[0, 2.13, 0.04], chord=1.63, airfoil=airfoil),
+    asb.WingXSec(xyz_le=[0.11, 5.08, 0.09], chord=1.13, airfoil=symmetric),
+])
+tail = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(
+        xyz_le=[4.04, 0, -0.61], chord=1.12, twist=-2, airfoil=symmetric,
+        control_surfaces=[elevator],  # From this section to the next
+    ),
+    asb.WingXSec(
+        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist=-2, airfoil=symmetric
+    ),
+])
+```
+
+```{python}
+fin = asb.Wing(xsecs=[
+    asb.WingXSec(xyz_le=[4.04, 0, -0.30], chord=1.12, airfoil=symmetric),
+    asb.WingXSec(xyz_le=[4.24, 0, 0.91], chord=0.81, airfoil=symmetric),
+])
+fuselage = asb.Fuselage(xsecs=[
+    asb.FuselageXSec(xyz_c=[x, 0, z], radius=radius, shape=3)
+    for x, z, radius in [
+        (-1.52, -1.22, 0), (-1.50, -1.22, 0.46), (-0.61, -1.17, 0.52),
+        (0, -0.91, 0.82), (1.63, -0.82, 0.70), (5.16, -0.67, 0.09),
+    ]
+])
+airplane = asb.Airplane(wings=[wing, tail, fin], fuselages=[fuselage])
+
+mass_props = asb.mass_properties_from_radius_of_gyration(
+    mass=635,  # kg
+    x_cg=0.45, z_cg=-0.6,  # m, assumed: below the wing
+    radius_of_gyration_x=1.3,  # m, estimated, as the next two
+    radius_of_gyration_y=1.4,
+    radius_of_gyration_z=1.7,
+)
+```
+
+## Find the trim at many speeds
+
+Name the control surfaces that `Trim` may move. It takes an array of speeds:
+
+```{python}
+trim = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=np.linspace(25, 55, 7)),  # m/s
+    mass_props=mass_props,  # Moments are about its center of gravity
+    controls=["Elevator"],
+)
+
+print("V [m/s]  alpha [deg]  elevator [deg]  thrust [N]  static margin")
+for values in zip(
+    trim.op_point.velocity, trim.op_point.alpha, trim.deflections["Elevator"],
+    trim.thrust, trim.static_margin,
+):
+    print("{:7.0f}{:13.1f}{:16.1f}{:12.0f}{:15.0%}".format(*values))
+```
+
+- **Slow flight** needs a high angle of attack, and more up elevator to hold it. A negative deflection is up.
+- **The thrust** equals the drag in level flight. It is lowest near `{python} f"{trim.op_point.velocity[np.argmin(trim.thrust)]:.0f}"` m/s, where the ratio of lift to drag is best.
+- **The static margin** is positive, so this airplane is stable in pitch. It grows at low speed, mostly because the wing is above the center of gravity: at a high angle of attack, the lift tilts forward and pushes the nose down.
+
+The result is also an airplane: `trim.airplane` has the deflected elevator, and `trim.aero` contains all coefficients.
+
+## Turns, climbs, and more controls
+
+- **Turns and climbs:** `bank_angle=` and `flight_path_angle=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians.
+- **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
+- **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
+- **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two.
+- **Inside an optimization**, pass `opti=opti`. `Trim` then adds its unknowns and equations to your problem.
+
+For example, this finds the best glide of the trimmed airplane. The speed and the flight path angle are variables, and the thrust must be zero:
+
+```{python}
+opti = asb.Opti()
+speed = opti.variable(init_guess=35, lower_bound=25)  # m/s
+glide_angle = opti.variable(init_guess=-3)  # degrees, negative for a descent
+glide = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=speed),
+    mass_props=mass_props,
+    controls=["Elevator"],
+    flight_path_angle=glide_angle,
+    opti=opti,
+)
+opti.subject_to(glide.thrust == 0)
+opti.maximize(glide_angle)
+sol = opti.solve(verbose=False)
+print(f"Best glide angle: {sol(glide_angle):.1f} degrees")
+print(f"Speed: {sol(speed):.0f} m/s")
+```
+
+(The real airplane goes down about twice as steeply, since this model has no landing gear, no struts, and no stopped propeller. See [How far does a Cessna 152 glide?](engine-out-glide.qmd))
+
+## What happens after a gust? {#sec-dynamics-stack-modes}
+
+After a small disturbance, the motion of an airplane is a sum of five *modes*. Each has its own speed of decay, and some of them oscillate. `asb.get_modes` computes them from the [stability derivatives](stability-derivatives.qmd) and the mass properties. Find the trim first, because a mode is a small motion about steady flight:
+
+```{python}
+cruise = asb.Trim(
+    airplane=airplane,
+    op_point=asb.OperatingPoint(velocity=50),  # m/s
+    mass_props=mass_props,
+    controls=["Elevator"],
+)
+aero = asb.AeroBuildup(
+    airplane=cruise.airplane, op_point=cruise.op_point
+).run_with_stability_derivatives()
+modes = asb.get_modes(cruise.airplane, cruise.op_point, mass_props, aero)
+
+for name, mode in modes.items():
+    decay = mode["eigenvalue_real"]  # 1/s
+    frequency = mode["eigenvalue_imag"]  # rad/s
+    period = f"{2 * np.pi / frequency:.1f} s" if frequency > 0 else "none"
+    change = "halves" if decay < 0 else "doubles"
+    time = np.log(2) / abs(decay)  # s
+    print(f"{name}: period {period}, {change} in {time:.2f} s")
+```
+
+For the damping ratio, read `mode["damping_ratio"]`.
+
+```{python}
+#| label: fig-modes
+#| fig-cap: "Each mode after a disturbance of size 1, with the controls held still. The time axes differ."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(1, 5, figsize=(9, 2.5), sharey=True)
+panels = {
+    "roll_subsidence": ("Roll\nsubsidence", 1, "C2"),
+    "short_period": ("Short\nperiod", 2, "C2"),
+    "dutch_roll": ("Dutch\nroll", 10, "C2"),
+    "phugoid": ("Phugoid\n", 100, "C3"),
+    "spiral": ("Spiral\n", 100, "C3"),
+}
+for ax, (name, (title, duration, color)) in zip(axes, panels.items()):
+    t = np.linspace(0, duration, 300)  # s
+    decay, frequency = modes[name]["eigenvalue_real"], modes[name]["eigenvalue_imag"]
+    ax.plot(t, np.exp(decay * t) * np.cos(frequency * t), color=color)
+    ax.set_title(title, color=color)
+    ax.set_xlabel("Time [s]")
+axes[0].set_ylim(-1.2, 4)
+axes[0].set_ylabel("Disturbance [-]")
+plt.tight_layout()
+plt.show()
+```
+
+- **Roll subsidence:** a rolling motion stops almost at once, because the wing resists it.
+- **Short period:** the nose turns back to its angle of attack, mostly in one swing.
+- **Dutch roll:** the airplane yaws and rolls from side to side.
+- **Phugoid:** a slow exchange of speed and height, with little damping.
+- **Spiral:** a slow roll into a turn. Here it grows, which is common. At 25 m/s, near the stall, it is about ten times faster.
+
+The first three settle within seconds, so a [trajectory of minutes](dynamics-classes.qmd#sec-dynamics-stack-fidelity) can leave them out. The last two are slow, and a pilot corrects them without thinking.
+
+## Good to know
+
+- **If there is no trim, you get an error.** It names the first speed that fails, and the likely cause, such as a speed below the stall.
+- **`Trim` assumes** that the thrust acts along the flight path and through the center of gravity.
+- **Modes are valid for small disturbances** from level flight. They are only as good as the moments of inertia and the derivatives. The inertia is an estimate here.
+- **Trust the Dutch roll less, and the spiral least.** `AeroBuildup` predicts 38% to 73% too little yaw stability for airplanes with a fuselage, as a comparison with four airplanes showed. The period of the real Dutch roll is then shorter. It also leaves out the effect of the fuselage on the flow at the wing, which helps an airplane with a high wing to roll upright.
+- **For control design**, `asb.get_linearized_dynamics()` takes the same inputs and returns the matrices behind the modes: `"A_longitudinal"` for the states $[u, w, q, \theta]$, and `"A_lateral"` for $[v, p, r, \phi]$.
+
+## Related pages
+
+- [Where may the luggage go?](../tutorials/stability-and-trim.html): a tutorial on trim and the center of gravity.
+- [Trim and dynamic modes of a light airplane](../examples/trim-and-modes.qmd): a complete script.
+- [Static margin](../examples/static-margin.qmd): where to put the wing or the center of gravity.
+- [Stability derivatives](stability-derivatives.qmd): what the numbers behind the modes mean.
+- [Weights and mass properties](weights-and-mass-properties.qmd): how to get the center of gravity and the inertia.

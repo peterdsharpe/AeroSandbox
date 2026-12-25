@@ -1,0 +1,240 @@
+---
+title: "NaN and infinity: keep a model inside its domain"
+description: "Why an optimization stops with Invalid_Number_Detected (NaN or infinity), how to find the expression that causes it, and four ways to write models without it."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-robust-nans}
+
+If a solve stops with `Invalid_Number_Detected`, your model gave NaN ("not a number") or infinity, usually at the initial guess. `print(opti.check())` names the constraint or the objective that is not finite, and the variables behind it. Then change the formula, the guess, or the limits, so that the model always gives a finite number. A constraint alone is not enough, because the solver also visits points that break constraints.
+
+## An example: the tightest turn
+
+How tight can a light airplane turn without losing altitude? In a level turn with the load factor $n$ (lift divided by weight), the radius is
+
+$$ R = \frac{V^2}{g \sqrt{n^2 - 1}}. $$
+
+The load factor is limited by the wing, by the structure, and by the engine:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def turn(airspeed, CL):  # Wing loading 800 N/m², wing area 10 m²
+    pressure = 0.5 * 1.225 * airspeed**2  # Pa
+    load_factor = pressure * CL / 800
+    CD = 0.03 + CL**2 / (np.pi * 8 * 0.9)
+    power = pressure * 10 * CD * airspeed  # W
+    limits = [
+        CL <= 1.6,  # The wing stalls
+        load_factor >= 1,  # The airplane stays level
+        load_factor <= 3.8,  # The structure breaks
+        power <= 150e3,  # The engine gives no more
+    ]
+    return load_factor, limits
+```
+
+With an initial guess of 20 m/s for the airspeed, the solver does not even start:
+
+```{python}
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=20)  # m/s
+CL = opti.variable(init_guess=1)
+load_factor, limits = turn(airspeed, CL)
+opti.subject_to(limits)
+
+root = np.sqrt(load_factor**2 - 1)
+radius = airspeed**2 / (9.81 * root)  # m
+opti.minimize(radius)
+
+try:
+    opti.solve(verbose=False)
+except RuntimeError:
+    print(opti.debug.stats()["return_status"])
+```
+
+## Find the expression
+
+`opti.check()` evaluates the model and its derivatives at the initial guess, without solving anything. It works before the first solve, too.
+
+```{python}
+print(opti.check())
+```
+
+The parentheses name the file and the line where you declared each variable. (In a notebook, a number stands for the cell.) The bad formula is somewhere between these variables and the objective. To find it, evaluate one intermediate result after the other at the initial guess, and look for the first bad one:
+
+```{python}
+steps = {"load_factor": load_factor, "root": root, "radius": radius}
+for name, step in steps.items():
+    print(f"{name:12} {opti.debug.value(step, opti.initial()):.3f}")
+```
+
+At 20 m/s, the wing carries only a part of the weight. The load factor is below 1, so the root of a negative number appears. This is not a numerical problem: at this speed, the airplane cannot fly level.
+
+These functions need care:
+
+| Expression | NaN or infinite if |
+|---|---|
+| `np.sqrt(x)`, or `x**p` with a fraction `p` | `x < 0` |
+| The slope of `x**p` with `p < 1`, such as `np.sqrt(x)` | `x == 0`, too |
+| The second derivative of `x**p` with `p` between 1 and 2 | `x == 0` |
+| The slope of `np.linalg.norm(v)` | All elements of `v` are 0 |
+| `np.log(x)` | `x <= 0` |
+| `a / x` | `x == 0` |
+| `np.arcsin(x)`, `np.arccos(x)` | `x` is outside of -1 to 1. At exactly -1 and 1, the slope is infinite |
+
+## A constraint does not keep the solver out
+
+Our model already contains `load_factor >= 1`. That does not help, for two reasons:
+
+- **Constraints hold at the solution, not on the way.** The solver may start outside of the limits, and may leave them between two iterations. It needs a value and a slope there to find its way back.
+- **Limits are relaxed a little.** IPOPT, the solver, moves all of them outward by about $10^{-8}$ (its option `bound_relax_factor`). With `x >= 0`, it may evaluate your model at $x = -10^{-8}$.
+
+So write a model that gives finite numbers around the allowed region, too. Here are four ways, the best one first.
+
+## 1. Change the formula
+
+The tightest turn is the one with the smallest $R$, and also the one with the largest $1/R^2$. This form has no root, and no division by something that can be zero:
+
+$$ \frac{1}{R^2} = \frac{g^2\,(n^2 - 1)}{V^4} $$
+
+```{python}
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=20)  # m/s, the same guess as before
+CL = opti.variable(init_guess=1)
+load_factor, limits = turn(airspeed, CL)
+opti.subject_to(limits)
+
+curvature_squared = 9.81**2 * (load_factor**2 - 1) / airspeed**4  # 1/m²
+opti.maximize(1e4 * curvature_squared)  # The factor brings it close to 1
+
+history = []
+sol = opti.solve(
+    verbose=False,
+    callback=lambda i: history.append(opti.debug.value(load_factor)),
+)
+print(f"Radius:      {sol(curvature_squared) ** -0.5:.1f} m")
+print(f"Airspeed:    {sol(airspeed):.1f} m/s")
+print(f"Load factor: {sol(load_factor):.2f}")
+```
+
+Now the solver starts at the same guess, and passes through the region without a level turn (@fig-turn):
+
+```{python}
+#| label: fig-turn
+#| fig-cap: "The load factor in each iteration. Below 1, the first formula gives NaN, and the second one gives a number that leads the solver out."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 3.5))
+ax.axhspan(0, 1, color="C3", alpha=0.12, linewidth=0)
+ax.text(13, 0.4, "no level turn: the root gives NaN", color="C3", ha="right")
+ax.plot(history, ".-", color="C0", markersize=9)
+ax.set_ylim(0, 4)
+ax.set_xlabel("Iteration [-]")
+ax.set_ylabel("Load factor [-]")
+ax.set_title("The solver breaks the constraint on its way to the solution")
+plt.show()
+```
+
+The same idea works in constraints. Instead of $\sqrt{x^2 + y^2} \le R$, write $x^2 + y^2 \le R^2$. Instead of $\ln x \ge c$, write $x \ge e^c$.
+
+## 2. Use a limit that is realistic
+
+The friction drag of a strut is proportional to chord$^{0.8}$. At a chord of zero, this has an infinite slope. The solver goes there, since no strut has the least drag, and fails:
+
+```{python}
+for smallest_chord in [0, 0.01]:  # m
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.3, lower_bound=smallest_chord)  # m
+    drag = 2 * chord**0.8  # N, for one meter of the strut, at 20 m/s
+    opti.minimize(drag)
+    try:
+        sol = opti.solve(verbose=False)
+        print(f"Limit {smallest_chord} m: chord = {sol(chord):.3f} m")
+    except RuntimeError:
+        status = opti.debug.stats()["return_status"]
+        print(f"Limit {smallest_chord} m: {status}")
+```
+
+The status is a different one here, because the numbers go bad only at the end. `opti.check()` finds nothing, since it looks at the initial guess.
+
+A chord of zero is not a design. Take the smallest one that you would build: small compared to normal values, but much larger than $10^{-8}$.
+
+This works because the limit is on a single variable. If your initial guess obeys such a limit, the solver stays inside it, except for the $10^{-8}$. (It may leave the limit only if it has trouble meeting the constraints.) A limit on a computed quantity, such as `load_factor >= 1`, gives no such protection.
+
+## 3. Protect the argument with `np.softmax()`
+
+If a formula needs a root or a logarithm, keep its argument above a small positive number. `np.softmax(a, b, softness=s)` is a smooth form of `max(a, b)`, [without a kink](kinks-and-smoothing.qmd#sec-robust-smoothing):
+
+```{python}
+#| label: fig-sqrt-guard
+#| fig-cap: "A square root with a protected argument: np.sqrt(np.softmax(0.01, x, softness=0.05))."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+x = np.linspace(-1, 1, 401)
+fig, ax = plt.subplots(figsize=(7, 3.5))
+ax.plot(x[x >= 0], np.sqrt(x[x >= 0]), "--", color="gray")
+ax.plot(x, np.sqrt(np.softmax(0.01, x, softness=0.05)), color="C0")
+ax.text(0.4, 0.5, "square root", color="gray", weight="bold")
+ax.text(-1, 0.15, "protected: finite for every x", color="C0", weight="bold")
+ax.set_ylim(0, 1.05)
+ax.set_xlabel("Argument x [-]")
+ax.set_ylabel("Result [-]")
+ax.set_title("The protected root is finite everywhere, and close to exact above 0.1")
+plt.show()
+```
+
+```{python}
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=20)  # m/s
+CL = opti.variable(init_guess=1)
+load_factor, limits = turn(airspeed, CL)
+opti.subject_to(limits)
+
+root = np.sqrt(np.softmax(0.01, load_factor**2 - 1, softness=0.05))
+radius = airspeed**2 / (9.81 * root)  # m
+opti.minimize(radius)
+sol = opti.solve(verbose=False)
+print(f"Radius: {sol(radius):.1f} m")
+```
+
+Don't use 0 as the smallest value. Far below zero, `np.softmax(0, x, softness=s)` is rounded to exactly 0, about where `x` is below `-37 * s`, and there the slope of the root is infinite again.
+
+## 4. Use a logarithm for positive quantities
+
+A mass, a chord, or a density is never negative. With `log_transform=True`, the solver works with the logarithm of the variable, so that every value it tries is positive:
+
+```{python}
+opti = asb.Opti()
+total_mass = opti.variable(init_guess=1000, log_transform=True)  # kg
+
+payload = 100  # kg
+structure = 0.4 * total_mass**1.05  # kg, NaN for a negative mass
+opti.subject_to(total_mass >= payload + structure)
+opti.minimize(total_mass)
+sol = opti.solve(verbose=False)
+print(f"Total mass: {sol(total_mass):.0f} kg")
+```
+
+The initial guess must be positive. A problem that is convex (it has only one optimum) can lose this property when you use the logarithm. So use it for quantities that are always positive and that you multiply rather than add. It also [helps with scaling](scaling.qmd#sec-faq-scaling-failure).
+
+## Good to know
+
+- **`Invalid_Number_Detected` at iteration 0** comes from the initial guess: use `opti.check()`. If the solve stops later, the solver found the bad point on its way. Then `opti.debug.value(x)` gives the last values.
+- **A bad derivative is as bad as a bad value.** `opti.check()` looks at the first and second derivatives, too.
+- **Some analyses give NaN on purpose**, such as `asb.AeroBuildup` for a negative airspeed or chord. This keeps the solver away from airplanes that fly backwards. Set a lower limit for these variables and start above it, or use `log_transform=True`.
+
+## Related pages
+
+- [When a solve fails](when-a-solve-fails.qmd): the other error messages of the solver.
+- [Kinks](kinks-and-smoothing.qmd): the other reason why a solver stops close to the solution.
+- [Scaling](scaling.qmd): how the size of numbers affects the solver.

@@ -1,5 +1,5 @@
 ---
-title: "Trim and Dynamic Modes"
+title: "Trim and dynamic modes of a light airplane"
 description: "Find the elevator deflection that trims an airplane at each speed, and its dynamic modes (phugoid, short period, Dutch roll, roll, spiral), in Python with AeroSandbox. A complete, tested script for a light airplane."
 execute:
   warning: false
@@ -112,10 +112,10 @@ A slowly growing spiral is common and no fault, as long as the pilot has time to
 
 ## Use it for your own airplane
 
-1. **Enter the shape,** as explained in [Static Margin and Stability Derivatives](static-margin.qmd). `controls` holds the name of the control surface that trims the airplane.
+1. **Enter the shape,** as explained in [Static margin of a light airplane](static-margin.qmd). `controls` holds the name of the control surface that trims the airplane.
 2. **Enter the weights.** Heavy parts far from the center, such as an engine in the nose or fuel in the wings, matter most for the inertia. If you know the mass, center of gravity and inertia, give them directly. The motions need all three inertias.
 3. **Look at the static margin first.** If it is negative, the airplane is unstable: move the center of gravity forward.
 4. **If the table says "NO TRIM",** it also says why. Either the airplane flies too slowly for its weight, or the elevator is too small, or the center of gravity is too far forward or back.
 5. **Know the limits.** The motions hold for small disturbances, well below the stall and the speed of sound. The script leaves out the propeller, and the drag of parts such as a landing gear, so the real phugoid dies out faster. With a fuselage, AeroBuildup finds too little yaw stability. The real Dutch roll is then faster and less damped, and the real spiral is less stable: where the script gives many minutes, or says that it settles, the bank may double in less than a minute.
 
-To fly the airplane through larger maneuvers, see [The Dynamics Stack](../guides/flight-dynamics.qmd).
+For more on both steps, see [Trim and dynamic modes of an airplane](../guides/trim-and-dynamic-modes.qmd). To fly an airplane through larger maneuvers, see [Dynamics classes](../guides/dynamics-classes.qmd).

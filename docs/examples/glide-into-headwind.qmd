@@ -1,5 +1,5 @@
 ---
-title: "Best Glide Speed in a Headwind"
+title: "Best glide speed in a headwind"
 description: "How far a sailplane glides into a headwind, and the best speed to fly: a complete, tested Python script with AeroSandbox, and the speed-polar tangent that glider pilots use."
 execute:
   warning: false
@@ -88,9 +88,9 @@ print(printed)
 
 ## Use it for your own airplane
 
-1. **Enter the shape and the mass** of your airplane. The page on the static margin, [Static Margin and Stability Derivatives](static-margin.qmd), explains how wings and fuselages are described.
+1. **Enter the shape and the mass** of your airplane. The page on the static margin, [Static margin of a light airplane](static-margin.qmd), explains how wings and fuselages are described.
 2. **Set the wind.** A negative `headwind` is a tailwind: then the best speed is lower than in still air.
 3. **Read the speed as true airspeed** at the middle height. The airspeed indicator shows less, by the square root of the air density divided by its value at sea level: here `{python} f"{1 - (ex.atmo.density() / 1.225) ** 0.5:.0%}"` less.
 4. **Keep a reserve.** The script leaves out sinking air, and the height that you need for the circuit and the landing. It also assumes the same wind at every height, and a landing place at sea level.
 
-For more on `AeroBuildup`, see [Aircraft Aerodynamics](../guides/aircraft-aerodynamics.qmd).
+For more on `AeroBuildup`, see [Lift and drag of a whole airplane](../guides/aerobuildup.qmd).
