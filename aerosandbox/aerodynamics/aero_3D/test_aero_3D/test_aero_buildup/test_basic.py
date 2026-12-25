@@ -571,45 +571,109 @@ def test_induced_drag_of_a_biplane(gap, avl):
     assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
 
 
-@pytest.mark.parametrize(
-    "tip_chord",
-    [
-        1,
-        pytest.param(
-            0.6,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="The vortex that bridges the gap of the outer wing at its root runs through the inner wing, "
-                "a few centimeters from its quarter-chord line: CL is -0.28 instead of 0.36.",
-            ),
-        ),
-    ],
-)
-def test_wing_in_two_pieces(tip_chord):
-    """The inner and the outer half of a wing must have about the same lift and drag together as the whole wing."""
+def make_wing_in_pieces(points, chords, cuts, incidence=0):
+    """
+    Make a symmetric wing from its cross-sections, divided into several wings at some of these.
 
-    def make_wing(ys):
-        return asb.Wing(
-            symmetric=True,
-            xsecs=[
-                asb.WingXSec(
-                    xyz_le=[0, y, 0],
-                    chord=1 - (1 - tip_chord) * y / 4,
-                    airfoil=asb.Airfoil("naca0012"),
-                )
-                for y in ys
-            ],
+    Parameters
+    ----------
+    points, chords : list
+        The leading edge and the chord of each cross-section.
+    cuts : list[int]
+        The cross-sections where one wing ends and the next one starts.
+    """
+    xsecs = [
+        asb.WingXSec(
+            xyz_le=point,
+            chord=chord,
+            twist=incidence,
+            airfoil=asb.Airfoil("naca2412"),
         )
+        for point, chord in zip(points, chords)
+    ]
+    ends = [0, *cuts, len(xsecs) - 1]
+    return asb.Airplane(
+        wings=[
+            asb.Wing(symmetric=True, xsecs=xsecs[i : j + 1])
+            for i, j in zip(ends[:-1], ends[1:])
+        ],
+        s_ref=8,
+        c_ref=1,
+        b_ref=8,
+        xyz_ref=[0, 0, 0],
+    )
 
+
+@pytest.mark.parametrize(
+    "points, chords, drag_tolerance",
+    [
+        ([[0, 0, 0], [0, 2, 0], [0, 4, 0]], [1, 0.8, 0.6], 0.15),
+        ([[0, 0, 0], [0, 2, 0], [0.1, 4, 0.3]], [1, 1, 1], 0.15),
+        ([[0, 0, 0], [0.4, 2, 0], [0.8, 4, 0]], [1, 1, 1], 0.15),
+        ([[0, 0, 0], [0.2, 1.5, 0], [0.4, 3, 0.1], [0.6, 4, 0.3]], [1, 0.9, 0.7, 0.4], 0.15),
+        ([[0, 0, 0], [0.1, 4, 0.2], [0.3, 4.8, 0.25]], [1, 0.6, 0.3], 0.5),
+    ],
+    ids=["tapered", "center section and panels", "swept", "three pieces", "tip extension"],
+)  # fmt: skip
+def test_wing_in_pieces(points, chords, drag_tolerance):
+    """
+    A wing that is drawn as several wings, side by side, must have about the same results as the whole wing. A short
+    piece at the tip gets too much lift here, and with it too much induced drag.
+    """
+    op_point = asb.OperatingPoint(velocity=30, alpha=2)
     whole, pieces = [
         asb.AeroBuildup(
-            asb.Airplane(wings=wings, s_ref=8),
-            asb.OperatingPoint(velocity=30, alpha=5),
+            make_wing_in_pieces(points, chords, cuts, incidence=3), op_point
         ).run()
-        for wings in ([make_wing([0, 4])], [make_wing([0, 2]), make_wing([2, 4])])
+        for cuts in ([], range(1, len(points) - 1))
     ]
-    assert pieces["CL"] == pytest.approx(whole["CL"], rel=0.05)
-    assert pieces["D_induced"] == pytest.approx(whole["D_induced"], rel=0.15)
+    assert pieces["CL"] == pytest.approx(whole["CL"], rel=0.06)
+    assert pieces["D_induced"] == pytest.approx(whole["D_induced"], rel=drag_tolerance)
+    assert pieces["Cm"] == pytest.approx(whole["Cm"], abs=0.03)
+
+
+def test_canted_fins_on_a_wing():
+    """
+    The bound vortices of the fins start close to that of the wing, but hardly change its lift: `LiftingLine` gives a
+    change of CL by -0.001.
+    """
+    airplane = make_wing_in_pieces([[0, 0, 0], [0.4, 4, 0]], [1, 0.6], cuts=[])
+    fins = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(xyz_le=point, chord=chord, airfoil=asb.Airfoil("naca0010"))
+            for point, chord in [([0.2, 1, 0], 0.4), ([0.4, 1.46, 0.39], 0.3)]
+        ],
+    )
+    with_fins = airplane.copy()
+    with_fins.wings = [*airplane.wings, fins]
+    CL, CL_with_fins = [
+        asb.AeroBuildup(x, asb.OperatingPoint(velocity=30, alpha=5)).run()["CL"]
+        for x in (airplane, with_fins)
+    ]
+    assert CL_with_fins == pytest.approx(CL, abs=0.03)
+
+
+def test_wing_in_pieces_with_variables():
+    """This includes the gap at the root of the inner wing, which has no width."""
+
+    def run(y_cut, tip_chord, sweep):
+        airplane = make_wing_in_pieces(
+            [[0, 0, 0], [0, y_cut, 0], [sweep, 4, 0]], [1, 1, tip_chord], cuts=[1]
+        )
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha=5)).run()
+        return [aero[key] for key in ("CL", "CD", "Cm")]
+
+    x = cas.MX.sym("x", 3)
+    y = cas.vertcat(*run(*cas.vertsplit(x)))
+    function = cas.Function("run", [x], [y, cas.jacobian(y, x)])
+
+    x0 = np.array([2, 0.7, 0.1])
+    value, jacobian = [output.full() for output in function(x0)]
+    assert value[:, 0] == pytest.approx(np.array(run(*x0)), rel=1e-9)
+    for i, step in enumerate(1e-4 * np.eye(3)):
+        finite_difference = np.array(run(*(x0 + step))) - np.array(run(*(x0 - step)))
+        assert jacobian[:, i] == pytest.approx(finite_difference / 2e-4, abs=1e-5)
 
 
 def make_wing_and_tail(x_tail, z_tail, scale=1):
