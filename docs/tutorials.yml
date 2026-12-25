@@ -12,12 +12,16 @@ sections:
 
   - title: Airfoils and wings
     text: Which shape is best, and when should you not believe the answer?
-    tutorials: [airfoil-shape-optimization]
+    tutorials: [wing-shape-optimization, wing-stall, airfoil-shape-optimization, why-flaps-work]
 
   - title: Whole airplanes
     text: Will it fly, how well, and how big must it be?
-    tutorials: [glider-performance, stability-and-trim, aircraft-sizing]
+    tutorials: [glider-performance, stability-and-trim, aircraft-sizing, from-idea-to-cad]
 
   - title: Flights
-    text: The best path through the air, and the paths that people flew.
-    tutorials: [engine-failure-after-takeoff]
+    text: The best path through the air, and one that a phone recorded.
+    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, party-balloon, replay-a-flight]
+
+  - title: Beyond airplanes
+    text: The optimizer doesn't know what an airplane is. It takes everything that you can write as a formula.
+    tutorials: [hanging-cable, flow-solver]
