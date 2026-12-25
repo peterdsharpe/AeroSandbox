@@ -12,7 +12,7 @@ from aerosandbox.numpy.determine_type import (
     _casadi_axis,
     is_casadi_type,
 )
-from aerosandbox.numpy.array import _to_casadi, asarray, max, ravel
+from aerosandbox.numpy.array import _to_casadi, asarray, max, min, ravel
 from aerosandbox.numpy.linalg_top_level import dot
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar, VectorLike
 from numpy.linalg import *
@@ -270,7 +270,7 @@ def norm(
             else:
                 ord = "fro"
 
-        is_inf_ord = ord == "inf" or (not isinstance(ord, str) and _onp.isinf(ord))
+        is_inf_ord = ord == "inf" or ord == _onp.inf
 
         if axis is None:
             ### Matrix norms, matching numpy.linalg.norm() conventions.
@@ -280,19 +280,11 @@ def norm(
                 norm = _cas.mmax(sum(abs(x), axis=0))
             elif is_inf_ord:  # Maximum row sum
                 norm = _cas.mmax(sum(abs(x), axis=1))
-            elif ord == 2:
-                raise NotImplementedError(
-                    "The spectral norm (`ord=2`) of a matrix is not implemented for CasADi types.\n"
-                    "For the Frobenius norm, use `ord='fro'`; for vector norms, specify `axis`."
-                )
             else:
-                try:
-                    norm = sum(abs(x) ** ord, axis=axis) ** (1 / ord)
-                except Exception as e:
-                    raise ValueError(
-                        "Couldn't interpret `ord` sensibly! Tried to interpret it as a floating-point order "
-                        "as a last-ditch effort, but that didn't work."
-                    ) from e
+                raise NotImplementedError(
+                    f"For CasADi types, a matrix has only the norms of order 1, `inf` and 'fro', not {ord!r}. (Order 2 is "
+                    f"the spectral norm.) For the norms of its rows or columns, specify `axis`."
+                )
         else:
             ### Vector norms (either of a 1D-like array, or along the given axis).
             if ord == 1:
@@ -303,6 +295,8 @@ def norm(
                 norm = sum(x**2, axis=axis) ** 0.5
             elif is_inf_ord:
                 norm = max(abs(x), axis=axis)
+            elif ord == -_onp.inf:
+                norm = min(abs(x), axis=axis)
             elif ord == "fro" or ord == "frobenius":
                 if axis_specified_by_user:
                     raise ValueError(

@@ -30,26 +30,15 @@ def test_manual_products():
 
 def test_norms_that_casadi_types_do_not_have():
     matrix, vector = cas.MX.sym("A", 2, 2), cas.MX.sym("x", 3)
-    with pytest.raises(NotImplementedError, match="spectral"):
-        np.linalg.norm(matrix, ord=2)
+    # NumPy has the matrix norms of order 2, -1 and "nuc". It has none of order 3, which was the norm of all elements here.
+    for ord in (2, 3, -1, "nuc"):
+        with pytest.raises(NotImplementedError, match="spectral"):
+            np.linalg.norm(matrix, ord=ord)
     with pytest.raises(ValueError, match="axis"):
         np.linalg.norm(matrix, ord="fro", axis=0)
-    for x in (matrix, vector):
-        with pytest.raises(ValueError, match="ord") as error:
-            np.linalg.norm(x, ord="nuc")
-        assert error.value.__cause__ is not None
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="For CasADi types, this takes the norm of all elements.",
-)
-@pytest.mark.parametrize("ord", [3, -1])
-def test_matrix_norms_of_other_orders(ord):
-    """NumPy has no matrix norm of order 3, and that of order -1 is another one, which is not implemented."""
-    with pytest.raises((ValueError, NotImplementedError)):
-        np.linalg.norm(cas.DM([[1, 2], [3, 4]]), ord=ord)
+    with pytest.raises(ValueError, match="ord") as error:
+        np.linalg.norm(vector, ord="nuc")
+    assert error.value.__cause__ is not None
 
 
 def test_cross_with_an_invalid_axis():

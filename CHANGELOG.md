@@ -44,6 +44,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
   - The estimated error of `quad` comes from a comparison of two rules, and `full_output=True` gives only the number of evaluations, no longer CasADi's outputs. `quad` no longer takes an array of upper limits, which worked by accident.
   - `solve_ivp` gives the same solutions as before; only the derivatives change.
 - `asb.black_box()` functions raise an error for unknown keyword arguments. They ignored them, so a typing error in a name silently left the default value.
+- `np.linalg.norm()` of a matrix of variables raises an error for the orders that it does not have, such as 3 and -1. It gave another number, without an error, and so did order `-inf` of a vector, which is right now.
 - Small repairs: `qp(x, y, show=False)` keeps the labels of its axes. `asb.Wing(name="Wing v1.2").save()` adds `.asb` to the name of the file. `time_function(repeats=3)` runs the function 3 times (and once to warm up), not 4 times. An `InterpolatedModel` that needs a dictionary says so if it gets a number.
 - **Changes numeric output:** The classes for rigid-body dynamics take the products of inertia `Ixy` and `Iyz` of `mass_props` in geometry axes, as `asb.Trim` and `draw()` do. They took them as if in body axes, where both have the opposite sign. This matters only for airplanes whose left and right sides differ. If you gave them in body axes, change their signs.
 - **Changes numeric output:** `MSES` trips the boundary layer on the right side. `xtr_upper` and `xtr_lower` were swapped.
