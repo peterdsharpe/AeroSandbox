@@ -196,10 +196,10 @@ def test_draw_cp():
 
 
 @pytest.mark.xfail(
-    np.lib.NumpyVersion(np.__version__) >= "2.5.0",
+    np.lib.NumpyVersion(np.__version__) >= "2.4.0",
     raises=TypeError,
     strict=True,
-    reason="`draw_streamlines()` calls `int()` on an array with 1 element, which NumPy 2.5 does not allow.",
+    reason="`draw_streamlines()` calls `int()` on an array with 1 element, which NumPy 2.4 and later do not allow.",
 )
 def test_draw_streamlines():
     a = asb.AirfoilInviscid(
