@@ -141,7 +141,7 @@ def differentiate(model, x_value):
 def compare(monkeypatch, model, x_value):
     """Compare the block with the graph of NeuralFoil, and return the values, Jacobian and Hessian."""
     results, function = differentiate(model, x_value)
-    monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    monkeypatch.setattr(_neuralfoil_block, "is_in_optimization", lambda inputs: False)
     expected_results, graph = differentiate(model, x_value)
     monkeypatch.undo()
     assert function.n_instructions() < graph.n_instructions()
@@ -180,7 +180,7 @@ def make_problem():
 
 def test_optimization(monkeypatch):
     """All ways to solve a problem give the same optimum."""
-    monkeypatch.setattr(kulfan_airfoil, "is_in_optimization", lambda inputs: False)
+    monkeypatch.setattr(_neuralfoil_block, "is_in_optimization", lambda inputs: False)
     opti, alpha, _, aero = make_problem()
     sol = opti.solve(verbose=False)
     alpha_opt, CM_opt = sol(alpha), sol(aero["CM"])

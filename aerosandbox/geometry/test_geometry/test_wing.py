@@ -5,6 +5,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 from aerosandbox import Airfoil, ControlSurface, Wing, WingXSec
 
 
@@ -274,16 +275,14 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
             spanwise_resolution=2,
         ).run()["CL"],
     }
-    semispan, chord = cas.MX.sym("semispan"), cas.MX.sym("chord")
-    wing = make_wing(semispan, chord)
+    symbols = cas.MX.sym("semispan"), cas.MX.sym("chord")
+    wing = make_wing(*(from_casadi(x, 1.0) for x in symbols))
     assert [wing._section_has_span(i) for i in range(3)] == [True, False, True]
 
     for name, f in outputs.items():
-        value = f(wing)
+        value = to_casadi(f(wing))
         evaluate = cas.Function(
-            "f",
-            [semispan, chord],
-            [value, cas.gradient(value, semispan), cas.gradient(value, chord)],
+            "f", symbols, [value, *(cas.gradient(value, x) for x in symbols)]
         )
         results = [float(result) for result in evaluate(4, 1)]
         h = 1e-4
@@ -327,8 +326,14 @@ def test_symbolic_section_that_can_have_a_span_is_not_a_step(init_guess):
 
 
 def test_which_symbolic_sections_have_a_span():
-    """Only a section whose cross-sections have the same expressions for y and z is a step."""
-    x, b = cas.MX.sym("x"), cas.MX.sym("b")
+    """
+    Only a section whose cross-sections have the same y and z for all values of the variables is a step.
+
+    `Wing` can only try the initial guess and some random values. So if the last case with a span had an initial guess
+    of 1, it could find none between 3 and 4.
+    """
+    opti = asb.Opti()
+    x, b = opti.variable(init_guess=0), opti.variable(init_guess=3.5)
 
     def has_span(yz_a, yz_b, transform=lambda wing: wing):
         wing = make_simple_wing(([0, *yz_a], 1), ([x, *yz_b], 1))
@@ -356,21 +361,8 @@ def test_which_symbolic_sections_have_a_span():
     for name, section in with_span.items():
         assert has_span(*section) == [True], name
 
-    class BlackBox(cas.Callback):
-        def __init__(self):
-            cas.Callback.__init__(self)
-            self.construct("black_box", {})
-
-        def eval(self, arg):
-            return [2 * arg[0]]
-
-    black_box = BlackBox()
+    black_box = asb.black_box(lambda b: 2 * b)
     assert has_span((b, 0), (black_box(b), 0)) == [True]
-
-    b = cas.SX.sym("b")
-    x = 1
-    assert has_span((b / 2, 0), (b / 2, 0)) == [False]
-    assert has_span((b / 2, 0), (b, 0)) == [True]
 
 
 def test_control_surface_without_effect_gives_a_warning():

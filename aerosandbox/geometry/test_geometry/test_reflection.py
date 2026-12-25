@@ -15,7 +15,6 @@ def test_np_vector():
 
 def test_cas_vector():
     output = reflect_over_XZ_plane(cas.DM(vec))
-    assert isinstance(output, cas.DM)
     assert np.all(output == np.array([0, -1, 2]))
 
 
@@ -36,7 +35,6 @@ def test_np_square():
 
 def test_cas_square():
     output = reflect_over_XZ_plane(cas.DM(square))
-    assert isinstance(output, cas.DM)
     assert np.all(output == np.array([[0, -1, 2], [3, -4, 5], [6, -7, 8]]))
 
 
@@ -56,7 +54,6 @@ def test_np_rectangular_tall():
 
 def test_cas_rectangular_tall():
     output = reflect_over_XZ_plane(cas.DM(rectangular_tall))
-    assert isinstance(output, cas.DM)
     assert np.all(
         output
         == np.array(

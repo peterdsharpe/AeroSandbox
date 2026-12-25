@@ -67,10 +67,9 @@ def test_isa_atmosphere_against_ussa1976_layer_bases():
 
 def test_isa_atmosphere_casadi_matches_numpy():
     """
-    The ISA functions are dual-backend (NumPy + CasADi); both backends
-    should produce identical numerics.
+    Within an optimization, the ISA functions should give the same numbers.
     """
-    import casadi as cas
+    import aerosandbox as asb
     from aerosandbox.atmosphere._isa_atmo_functions import (
         pressure_isa,
         temperature_isa,
@@ -81,8 +80,10 @@ def test_isa_atmosphere_casadi_matches_numpy():
     pressure_numpy = pressure_isa(altitudes_test)
     temperature_numpy = temperature_isa(altitudes_test)
 
-    pressure_casadi = pressure_isa(cas.DM(altitudes_test)).full().flatten()
-    temperature_casadi = temperature_isa(cas.DM(altitudes_test)).full().flatten()
+    opti = asb.Opti()
+    altitudes = opti.parameter(altitudes_test)
+    pressure_casadi = opti.value(pressure_isa(altitudes))
+    temperature_casadi = opti.value(temperature_isa(altitudes))
 
     assert pressure_casadi == pytest.approx(pressure_numpy, rel=1e-12)
     assert temperature_casadi == pytest.approx(temperature_numpy, rel=1e-12)

@@ -279,16 +279,21 @@ def test_load_in_new_session(tmp_path):
 # saved as data. Only list tools here. A class that holds a design or results, such as those of an
 # analysis, should inherit from `asb.AeroSandboxObject` instead.
 _NOT_OBJECTS = {
+    "Array",
     "BlackBox",
     "Figure3D",
     "GFG",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
     "LogAutoMinorLocator",
     "NaturalUnivariateSpline",
+    "NoValueYet",
+    "Node",
+    "Operation",
     "Opti",
     "OptiSol",
     "OptimizationState",
     "Timer",
+    "Unsolved",
     "WingStrips",
     "WingStructureGenerator",
     "WingWake",
@@ -1204,7 +1209,7 @@ def test_save_optimization_variables(tmp_path):
     opti = asb.Opti()
     wing = asb.Wing(xsecs=[asb.WingXSec(chord=opti.variable(init_guess=1))])
     opti.minimize((wing.xsecs[0].chord - 2) ** 2)
-    with pytest.raises(ValueError, match=r"`Wing\.xsecs\[0\]\.chord` is a CasADi"):
+    with pytest.raises(ValueError, match=r"`Wing\.xsecs\[0\]\.chord` is known only"):
         wing.save(tmp_path / "wing.asb")
 
     # CasADi has its own way to pickle them
@@ -1212,7 +1217,7 @@ def test_save_optimization_variables(tmp_path):
         wing.save(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
     with cas.global_unpickle_context():
         symbolic = asb.load(tmp_path / "wing.asb", verbose=False, allow_pickle=True)
-    assert isinstance(symbolic.xsecs[0].chord, cas.MX)
+    assert np.is_symbolic(symbolic.xsecs[0].chord)
 
     solved = opti.solve(verbose=False)(wing)
     solved.save(tmp_path / "wing.asb", verbose=False)

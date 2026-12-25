@@ -527,9 +527,7 @@ def test_black_box_of_scalars_works_elementwise(jacobian):
     """Called with a vector, a function of scalars is applied to each element, as in 4.2.12."""
     wrapped = black_box(lambda v: 0.02 * float(v) ** 3 + 50 / v, jacobian=jacobian)
     speeds = np.array([1.0, 2.0, 3.0])
-    np.testing.assert_allclose(
-        wrapped(speeds).full().flatten(), 0.02 * speeds**3 + 50 / speeds
-    )
+    np.testing.assert_allclose(wrapped(speeds), 0.02 * speeds**3 + 50 / speeds)
 
     opti = asb.Opti()
     speeds = opti.variable(init_guess=5, n_vars=4, lower_bound=1, upper_bound=20)

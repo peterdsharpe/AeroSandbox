@@ -387,7 +387,7 @@ required_keys = "CL CD Cma Cmq CYb CYr Clb Clp Clr Cnb Cnr".split()
 
 def test_output_types():
     """
-    Scalar inputs give floats. Vectors of CasADi variables work in `get_modes()`, but raise a
+    Scalar inputs give floats. Vectors of variables work in `get_modes()`, but raise a
     clear error in `get_linearized_dynamics()`.
     """
     inputs = make_random_airplanes(1, seed=4)
@@ -402,7 +402,7 @@ def test_output_types():
 
     velocity = asb.Opti().variable(init_guess=np.array([10, 20]))
     inputs["op_point"] = asb.OperatingPoint(velocity=velocity)
-    assert asb.get_modes(**inputs)["spiral"]["eigenvalue_real"].shape == (2, 1)
+    assert asb.get_modes(**inputs)["spiral"]["eigenvalue_real"].shape == (2,)
     with pytest.raises(ValueError, match="must be scalars"):
         asb.get_linearized_dynamics(**inputs)
 

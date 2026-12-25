@@ -53,8 +53,8 @@ def test_quadratic_bezier_patch_casadi_symbolic_passthrough():
         dydx_b=-1 - s,
     )
 
-    assert np.is_casadi_type(x, recursive=False)
-    assert np.is_casadi_type(y, recursive=False)
+    assert np.is_symbolic(x)
+    assert np.is_symbolic(y)
 
     ### Substituting a numeric value in should give the same answer as the all-numeric path
     x_num, y_num = quadratic_bezier_patch_from_tangents(

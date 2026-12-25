@@ -188,8 +188,6 @@ def test_general_aviation_landing_gear_casadi():
     Checks that the GA landing-gear mass models also evaluate correctly when
     given CasADi symbolic inputs (dual-backend check).
     """
-    import casadi
-
     opti = asb.Opti()
     main_gear_length = opti.variable(init_guess=26 * u.inch)
     nose_gear_length = opti.variable(init_guess=20 * u.inch)
@@ -204,7 +202,7 @@ def test_general_aviation_landing_gear_casadi():
         nose_gear_length=nose_gear_length,
         design_mass_TOGW=2450 * u.lbm,
     )
-    assert isinstance(mass_main, casadi.MX)
+    assert np.is_symbolic(mass_main)
 
     sol = opti.solve(verbose=False)
 

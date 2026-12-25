@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 import casadi as cas
 import pytest
 from aerosandbox.aerodynamics.aero_3D.test_aero_3D.geometries.conventional import (
@@ -1657,9 +1658,10 @@ def test_wing_given_from_tip_to_tip_in_optimization(has_root):
     With variables in the geometry, nobody can tell that both halves are mirror images. The results and their gradients
     must be the same anyway.
     """
-    y, z, x = [cas.MX.sym(name) for name in "yzx"]
-    variables = cas.vertcat(y, z, x)
     x0 = np.array([4, 0.8, 0.7])
+    symbols = [cas.MX.sym(name) for name in "yzx"]
+    y, z, x = [from_casadi(symbol, value) for symbol, value in zip(symbols, x0)]
+    variables = cas.vertcat(*symbols)
 
     def make_function(wing):
         aero = asb.AeroBuildup(
@@ -1667,9 +1669,9 @@ def test_wing_given_from_tip_to_tip_in_optimization(has_root):
             asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2, r=0.1),
         ).run()
         outputs = cas.vertcat(*[aero[k] for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
-        hessian, _ = cas.hessian(aero["CD"], variables)
+        hessian, _ = cas.hessian(to_casadi(aero["CD"]), variables)
         return cas.Function(
-            "f", [y, z, x], [outputs, cas.jacobian(outputs, variables), hessian]
+            "f", symbols, [outputs, cas.jacobian(outputs, variables), hessian]
         )
 
     half, full = [
