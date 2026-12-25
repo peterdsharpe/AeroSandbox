@@ -1,6 +1,8 @@
+import casadi as cas
+import pytest
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
 
 
 def test_elliptic_fuselage():
@@ -43,9 +45,14 @@ def test_elliptic_fuselage():
     ],
 )
 def test_perimeter_of_superellipses(width, height, shape, perimeter):
-    """The formula in the code is a fit, within 1% of the exact perimeter."""
+    """The formula in the code is a fit, within 1% of the exact perimeter. It also works on variables."""
     xsec = asb.FuselageXSec(width=width, height=height, shape=shape)
     assert xsec.xsec_perimeter() == pytest.approx(perimeter, rel=0.01)
+
+    x = cas.MX.sym("x", 3)
+    xsec = asb.FuselageXSec(width=x[0], height=x[1], shape=x[2])
+    function = cas.Function("f", [x], [xsec.xsec_perimeter()])
+    assert float(function([width, height, shape])) == pytest.approx(perimeter, rel=0.01)
 
 
 def test_points_on_the_surface():
@@ -61,6 +68,11 @@ def test_points_on_the_surface():
     )
     expected = np.array([[3, 2, 2], [3, 1, 4], [3, 0, 2], [3, 1, 0]])
     assert points == pytest.approx(expected, abs=1e-6)
+    same_point = [
+        np.array(fuselage.xsecs[1].get_3D_coordinates(np.radians(angle)))
+        for angle in (-30, 330)
+    ]
+    assert same_point[0] == pytest.approx(same_point[1])
     x, y, z = fuselage.xsecs[1].get_3D_coordinates()
     assert np.abs(y - 1) ** 4 + np.abs((z - 2) / 2) ** 4 == pytest.approx(1)
     assert x == pytest.approx(3) and len(x) == 60
@@ -145,7 +157,7 @@ def test_fineness_ratio():
     length / max_diameter (not length / max_radius).
     """
     length = 10
-    r_max = 1.0
+    r_max = 0.7
     true_fineness_ratio = length / (2 * r_max)
 
     x = np.sinspace(0, length, 501)
@@ -234,8 +246,6 @@ def test_frame_with_symbolic_normal():
     sol = opti.solve(verbose=False)
     assert sol(tilt) == pytest.approx(60)
     assert sol(fuselage).volume() == pytest.approx(2)
-
-    import casadi as cas
 
     x = cas.MX.sym("x")
     for output in ["volume", "area_wetted"]:
