@@ -215,11 +215,18 @@ def test_piston_engine_performance_against_flight_tests(altitude, lowest, highes
     ],
 )
 def test_piston_engine_performance_fuel_flow(power_static, power, fuel_flow, tolerance):
-    engine = piston_engine_performance(
-        asb.OperatingPoint(velocity=50), power_static, throttle=power / power_static
-    )
+    inputs = {
+        "op_point": asb.OperatingPoint(velocity=50),
+        "power_static": power_static,
+        "throttle": power / power_static,
+    }
+    engine = piston_engine_performance(**inputs)
     assert engine["power"] == pytest.approx(power, rel=1e-3)
     assert engine["fuel_flow"] == pytest.approx(fuel_flow, rel=tolerance)
+    rich = piston_engine_performance(
+        **inputs, power_specific_fuel_consumption_static=0.55 * psfc_unit
+    )
+    assert rich["fuel_flow"] / engine["fuel_flow"] == pytest.approx(0.55 / 0.43, 1e-3)
 
 
 def test_piston_engine_performance_turbocharged():

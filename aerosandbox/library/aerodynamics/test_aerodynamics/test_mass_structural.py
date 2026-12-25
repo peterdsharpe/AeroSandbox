@@ -17,7 +17,7 @@ def test_mass_hpa_wing_leading_edge_sheeting():
     Compares the secondary structure with the formulas in Table 2 of Cruz, "Weight Analysis of
     the Daedalus Human Powered Aircraft", with the geometry of the Daedalus wing.
     """
-    span, area, n_ribs, t_over_c = 34.1, 30.9, 98, 0.128
+    span, area, n_ribs, t_over_c = 34.1, 30.9, 98, 0.14
     chord = area / span
     rib_spacing_to_chord = span**2 / (n_ribs * area)
 
@@ -107,6 +107,9 @@ def test_mass_hpa_stabilizer_and_tail_boom():
         assert mass_hpa_stabilizer(
             span, chord, dynamic_pressure, n_ribs=n_ribs, t_over_c=0.10
         ) == pytest.approx(fittings * (factor * spar + ribs + leading_edge + covering))
+    assert mass_hpa_stabilizer(
+        span, chord, 31.4, n_ribs=n_ribs, t_over_c=0.10, include_spar=False
+    ) == pytest.approx(fittings * (ribs + leading_edge + covering))
 
 
 def test_mass_wing_spar():
@@ -131,16 +134,19 @@ def test_mass_wing_spar():
 
 def test_mass_surfaces():
     """Solid aluminum: volume times density. Balsa: skin, ribs, spar, and 20% of glue."""
-    assert mass_surface_solid(chord=0.2, span=1, mean_t_over_c=0.08) == pytest.approx(
+    assert mass_surface_solid(chord=0.2, span=1) == pytest.approx(
         0.2 * 1 * 0.016 * 2700
+    )
+    assert mass_surface_solid(0.2, 1, density=30, mean_t_over_c=0.1) == pytest.approx(
+        0.2 * 1 * 0.020 * 30
     )
 
     skin = 0.061 * 2 * 0.2
-    ribs = 10 * 0.016 * 0.2 * 0.003 * 200
-    spar = 0.2113 * 1.5 * (0.016 / 0.0254) ** 2
-    assert mass_surface_balsa_monokote_cf(chord=0.2, span=1) == pytest.approx(
-        1.2 * (skin + ribs + spar)
-    )
+    ribs = 10 * 0.020 * 0.2 * 0.003 * 200
+    spar = 0.2113 * 1.5 * (0.020 / 0.0254) ** 2
+    assert mass_surface_balsa_monokote_cf(
+        chord=0.2, span=1, mean_t_over_c=0.10
+    ) == pytest.approx(1.2 * (skin + ribs + spar))
 
 
 if __name__ == "__main__":

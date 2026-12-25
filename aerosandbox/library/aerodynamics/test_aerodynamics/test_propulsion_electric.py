@@ -160,6 +160,7 @@ def test_motor_propeller_battery_consistency():
             9 * u.inch, 6 * u.inch, airfoil=SimpleAirfoil("naca4412")
         ),
         "op_point": asb.OperatingPoint(velocity=np.array([0, 15])),
+        "esc_efficiency": 0.9,
         **motor_and_battery,
     }
     a = motor_propeller_battery_performance(throttle=0.7, **inputs)
@@ -171,7 +172,7 @@ def test_motor_propeller_battery_consistency():
     np.testing.assert_allclose(a["motor voltage"], 0.7 * a["battery voltage"])
     np.testing.assert_allclose(
         a["battery power"],
-        a["shaft power"] / a["motor efficiency"] / 0.98 / a["battery efficiency"],
+        a["shaft power"] / a["motor efficiency"] / 0.9 / a["battery efficiency"],
     )
     np.testing.assert_allclose(
         a["overall efficiency"][1:],
@@ -416,6 +417,7 @@ def test_mass_ESC():
 def test_mass_battery_pack():
     """1 kWh, at 240 Wh/kg of the cells, which are 70% of the pack: 5.95 kg."""
     assert mass_battery_pack(1000) == pytest.approx(5.952, abs=1e-3)
+    assert mass_battery_pack(1000, 200, 0.5) == pytest.approx(10)
 
 
 def test_mass_wires():
@@ -459,6 +461,28 @@ def test_mass_wires():
     assert insulated["mass_insulator"] == pytest.approx(
         np.pi * 6.62e-3 * 2e-3 * 10 * 1700, rel=2e-3
     )
+
+    # A stranded wire that is half air is 2^0.5 times as thick. Its insulator, 1 mm of a better
+    # material, is around that; the mass also counts the insulator between the strands.
+    stranded = mass_wires(
+        **kwargs,
+        material="copper",
+        max_voltage=6000,
+        wire_packing_factor=0.5,
+        insulator_density=1000,
+        insulator_dielectric_strength=24e6,
+        return_dict=True,
+    )
+    assert stranded["insulator_thickness"] == pytest.approx(1e-3, rel=1e-2)
+    radius = (2 * 16.78e-6 / np.pi) ** 0.5 + stranded["insulator_thickness"]
+    assert stranded["mass_insulator"] == pytest.approx(
+        (np.pi * radius**2 - 16.78e-6) * 10 * 1000
+    )
+    # At a low voltage, its strength does not matter, but it cannot be made thinner than this.
+    thick = mass_wires(
+        **kwargs, max_voltage=10, insulator_min_thickness=3e-3, return_dict=True
+    )
+    assert thick["insulator_thickness"] == pytest.approx(3e-3, rel=1e-3)
 
 
 if __name__ == "__main__":

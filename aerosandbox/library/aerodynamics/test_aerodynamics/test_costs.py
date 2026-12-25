@@ -98,6 +98,22 @@ def test_modified_DAPCA_IV_options():
             1 if key in ("engines", "avionics") else 1.5
         ), key
 
+    rates = analyze(
+        engineering_wrap_rate_2012_dollars=2 * 115,
+        tooling_wrap_rate_2012_dollars=3 * 118,
+        quality_control_wrap_rate_2012_dollars=4 * 108,
+        manufacturing_wrap_rate_2012_dollars=5 * 98,
+        n_flight_test_aircraft=2,
+    )
+    for key, factor in {
+        "engineering_labor": 2,
+        "tooling_labor": 3,
+        "quality_control_labor": 4,
+        "manufacturing_labor": 5,
+        "flight_test": (2 / 4) ** 1.21,
+    }.items():
+        assert rates[key] / base[key] == pytest.approx(factor), key
+
     with pytest.raises(ValueError, match="primary_structure_material"):
         analyze(primary_structure_material="wood")
     with pytest.raises(ValueError, match="per_passenger_cost_model"):
@@ -125,15 +141,15 @@ def test_modified_DAPCA_IV_unit_cost_of_boeing_737_800():
 
 def test_electric_aircraft_direct_operating_cost():
     """
-    By hand, for 9 seats and 320 mi at 200 mph: 0.4 h of climb and descent at 75% of the cruise
-    airspeed, and 1.3 h of cruise. The result is per passenger-mile.
+    By hand, for 9 seats and 315 mi at 200 mph: 0.5 h of climb and descent at 75% of the cruise
+    airspeed, and 1.2 h of cruise. The result is per passenger-mile.
     """
     price, hours, battery_kWh = 5e6, 1.7, 800
     flights_per_year = 900 / hours
     costs = electric_aircraft_direct_operating_cost_analysis(
         production_cost_per_airframe=price,
         nominal_cruise_airspeed=200 * u.mile / u.hour,
-        nominal_mission_range=320 * u.mile,
+        nominal_mission_range=315 * u.mile,
         battery_capacity=battery_kWh * 1e3 * u.watt_hour,
         num_passengers_nominal=9,
         num_crew=2,
@@ -147,6 +163,8 @@ def test_electric_aircraft_direct_operating_cost():
         real_interest_rate=0.05,
         electricity_cost_per_kWh=0.20,
         annual_expenses_per_crew=120e3,
+        ascent_time=0.3 * u.hour,
+        descent_time=0.2 * u.hour,
     )
     expected_per_flight = {
         "airframe_depreciation": 0.7 * price / (flights_per_year * 15),
@@ -166,7 +184,7 @@ def test_electric_aircraft_direct_operating_cost():
     }
     expected_per_flight["indirect"] = 0.2 * sum(expected_per_flight.values())
     expected_per_flight["total"] = sum(expected_per_flight.values())
-    passenger_miles = 0.75 * 9 * 320
+    passenger_miles = 0.75 * 9 * 315
     assert {k: v * passenger_miles for k, v in costs.items()} == pytest.approx(
         expected_per_flight, rel=1e-3
     )
@@ -178,21 +196,22 @@ def test_jet_transport_direct_operating_cost_domestic():
     1993. The source uses maintenance data of the engine's maker, instead of the general formula. It
     rounds the prices to 0.1 million dollars.
     """
-    costs = jet_transport_direct_operating_cost_analysis(
-        mass_takeoff_max=158000 * u.lbm,
-        mass_landing_max=146448 * u.lbm,
-        mass_airframe=76587 * u.lbm,
-        price_airframe=33.7e6,
-        n_engines=2,
-        thrust_static_per_engine=26610 * u.lbf,
-        price_per_engine=4.10e6,
-        n_seats=150,
-        flight_time=(1.622 - 0.22) * u.hour,
-        fuel_mass=7061 * u.lbm,
-        flights_per_year=2100,
-        fuel_price=0.65 / (6.7 * u.lbm),
-        cpi_relative_to_1993_dollars=1,
-    )
+    kwargs = {
+        "mass_takeoff_max": 158000 * u.lbm,
+        "mass_landing_max": 146448 * u.lbm,
+        "mass_airframe": 76587 * u.lbm,
+        "price_airframe": 33.7e6,
+        "n_engines": 2,
+        "thrust_static_per_engine": 26610 * u.lbf,
+        "price_per_engine": 4.10e6,
+        "n_seats": 150,
+        "flight_time": (1.622 - 0.22) * u.hour,
+        "fuel_mass": 7061 * u.lbm,
+        "flights_per_year": 2100,
+        "fuel_price": 0.65 / (6.7 * u.lbm),
+        "cpi_relative_to_1993_dollars": 1,
+    }
+    costs = jet_transport_direct_operating_cost_analysis(**kwargs)
     expected = {
         "cockpit_crew": (850, 0.002),
         "cabin_crew": (417, 0.002),
@@ -209,6 +228,15 @@ def test_jet_transport_direct_operating_cost_domestic():
     assert costs.keys() == expected.keys()
     for key, (value, tolerance) in expected.items():
         assert costs[key] == pytest.approx(value, rel=tolerance), key
+
+    # Crews are also paid while the airplane taxis; loans cost in proportion to their interest rate.
+    changed = jet_transport_direct_operating_cost_analysis(
+        **kwargs, taxi_time=0.5 * u.hour, interest_rate=0.04
+    )
+    factors = {"cockpit_crew": 1.902 / 1.622, "cabin_crew": 1.902 / 1.622}
+    factors["interest"] = 0.5
+    for key in costs.keys() - {"total"}:
+        assert changed[key] == pytest.approx(factors.get(key, 1) * costs[key]), key
 
 
 def test_jet_transport_direct_operating_cost_international():

@@ -381,10 +381,13 @@ def test_gear_load_factor():
         expected * (2 / 3) ** 0.25
     )
 
-    # Raymer Eq. 15.30: a nose gear of 80 in with 2 wheels
-    assert raymer_ct.mass_nose_landing_gear(
-        80 * u.inch, 95e3 * u.lbm, gear_load_factor=3
-    ) == pytest.approx(0.032 * 95e3**0.646 * 4.5**0.2 * 80**0.5 * 2**0.45 * u.lbm)
+    # Raymer Eq. 15.30: a nose gear of 80 in with 2 or 4 wheels
+    for n_wheels, kwargs in [(2, {}), (4, {"n_wheels": 4})]:
+        assert raymer_ct.mass_nose_landing_gear(
+            80 * u.inch, 95e3 * u.lbm, gear_load_factor=3, **kwargs
+        ) == pytest.approx(
+            0.032 * 95e3**0.646 * 4.5**0.2 * 80**0.5 * n_wheels**0.45 * u.lbm
+        )
 
     for function, exponent, n_gear in [
         (raymer_ct.mass_nose_landing_gear, 0.2, 1),
@@ -394,6 +397,7 @@ def test_gear_load_factor():
         assert function(1.0, 1000, gear_load_factor=3) / function(
             1.0, 1000
         ) == pytest.approx((3 / n_gear) ** exponent)
+        assert function(1.0, 1000, n_gear=3) == function(1.0, 1000, gear_load_factor=3)
 
 
 def test_fixed_gear_is_lighter_by_1_4_percent_of_takeoff_mass():
@@ -555,6 +559,16 @@ def test_cargo_transport_tails_and_fuselage():
         * 1.25**0.1,
         rel=2e-3,
     )
+
+    # The radii of gyration are 30% and 100% of the distance to the tail, unless given.
+    hstab_args, vstab_args = (hstab, 68e3, 3.75, 15, 2), (hstab, 68e3, 3.75, 15)
+    assert raymer_ct.mass_hstab(
+        *hstab_args, aircraft_y_radius_of_gyration=0.6 * 15
+    ) == pytest.approx(2**0.704 * raymer_ct.mass_hstab(*hstab_args))
+    assert raymer_ct.mass_vstab(
+        *vstab_args, aircraft_z_radius_of_gyration=2 * 15
+    ) == pytest.approx(2**0.875 * raymer_ct.mass_vstab(*vstab_args))
+
     vstab = make_wing(280, 2)
     assert raymer_ct.mass_vstab(
         vstab,
