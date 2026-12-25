@@ -58,7 +58,9 @@ def test_derivatives_of_integrals(function, reverse, request):
     if reverse:
         request.applymarker(
             pytest.mark.xfail(
-                strict=True, reason="CVODES does not control the error of this integral."
+                strict=True,
+                raises=AssertionError,
+                reason="CVODES does not control the error of this integral.",
             )
         )
     t, k = cas.MX.sym("t"), cas.MX.sym("k")

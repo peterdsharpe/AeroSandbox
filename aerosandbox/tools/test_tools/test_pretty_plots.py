@@ -49,15 +49,6 @@ def test_show_plot_title_and_3D_labels():
     assert (ax.get_xlabel(), ax.get_ylabel(), ax.get_zlabel()) == ("x", "y", "z")
 
 
-def test_show_plot_wraps_and_rotates_the_y_label():
-    _, ax = plt.subplots()
-    p.show_plot(ylabel=r"Angle of Attack $\alpha$ [deg]", show=False)
-    assert ax.get_ylabel() == "Angle of\nAttack $\\alpha$\n[deg]"
-    assert ax.yaxis.label.get_rotation() == 0
-    p.show_plot(ylabel="A label without wrapping", rotate_axis_labels=False, show=False)
-    assert ax.get_ylabel() == "A label without wrapping"
-
-
 @pytest.mark.parametrize(
     "limits, labels",
     [

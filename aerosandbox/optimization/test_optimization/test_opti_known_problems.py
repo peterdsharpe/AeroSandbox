@@ -1,5 +1,7 @@
 """Whole optimization problems with published or closed-form solutions."""
 
+import math
+
 import numpy as onp
 import pytest
 
@@ -168,8 +170,36 @@ def test_racecar():
     assert onp.min(sol(speed_limit - v)) == pytest.approx(0, abs=1e-6)
 
 
+def test_racecar_through_an_adaptive_integrator():
+    """
+    The same car, but its throttle is a polynomial: a Bezier curve with 10 coefficients. This differentiates twice
+    through an ODE that depends on time.
+
+    The best time agrees with multiple shooting with steps of RK4, without `solve_ivp()`, which gives 1.968358.
+    """
+    n = 10
+    opti = asb.Opti()
+    t_final = opti.variable(init_guess=2, lower_bound=1e-2)
+    coefficients = opti.variable(init_guess=np.ones(n), lower_bound=0, upper_bound=1)
+
+    def derivative(t, state):
+        s = t / t_final
+        throttle = sum(
+            coefficients[i] * math.comb(n - 1, i) * s**i * (1 - s) ** (n - 1 - i)
+            for i in range(n)
+        )
+        return np.array([state[1], throttle - state[1]])
+
+    result = np.solve_ivp(derivative, t_span=(0, t_final), y0=[0, 0])
+    x, v = result.y[0, :], result.y[1, :]
+    opti.subject_to([v <= 1 - np.sin(2 * np.pi * x) / 2, x[-1] >= 1])
+    opti.minimize(t_final)
+    assert opti.solve(verbose=False)(t_final) == pytest.approx(1.968358, abs=1e-5)
+
+
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="CVODES does not control the error of the gradient if the ODE depends on time.",
 )
 def test_optimal_control_through_an_adaptive_integrator():

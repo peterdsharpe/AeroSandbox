@@ -31,7 +31,11 @@ def test_black_box_arguments():
         wrapped(1, 2, a=3)
 
 
-@pytest.mark.xfail(strict=True, reason="It ignores them, without an error.")
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="It ignores them, without an error.",
+)
 def test_black_box_unknown_keyword_arguments():
     """A typing error in the name of an argument must not silently leave its default value."""
     with pytest.raises(TypeError, match="speeed"):

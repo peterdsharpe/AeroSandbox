@@ -8,6 +8,7 @@ import aerosandbox.tools.units as u
     {
         # Exact by definition (NIST SP 811, Appendix B.8)
         "foot": 0.3048,
+        "yard": 0.9144,
         "mile": 1609.344,
         "naut_mile": 1852,
         "lbm": 0.45359237,
@@ -18,12 +19,14 @@ import aerosandbox.tools.units as u
         "mph": 0.44704,
         "fps": 0.3048,
         "gallon_us": 3.785411784e-3,
+        "quart": 9.46352946e-4,
         "gallon_imperial": 4.54609e-3,
         "atm": 101325,
         "btu": 1055.05585262,
         "kcal": 4184,
         "watt_hour": 3600,
         "year": 365.2425 * 86400,
+        "month": 365.2425 * 86400 / 12,
         # Rounded there
         "slug": 14.593902937206,
         "knot": 0.514444444444,

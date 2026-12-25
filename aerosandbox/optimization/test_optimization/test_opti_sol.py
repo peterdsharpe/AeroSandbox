@@ -56,34 +56,68 @@ def test_values_in_a_structure_are_the_same_as_one_by_one(solved):
         assert onp.array_equal(value, expected), name
 
 
-def test_a_solved_airplane_needs_one_evaluation(solved, monkeypatch):
+def test_a_solved_airplane_needs_one_pass_through_the_model(solved, monkeypatch):
     sol, x, y = solved
     airplane = asb.Airplane(
         wings=[
             asb.Wing(
                 xsecs=[
-                    asb.WingXSec(xyz_le=[0, i * y, 0], chord=1 + x[i], twist=x[i] * y)
+                    asb.WingXSec(
+                        xyz_le=[0, i * y, 0],
+                        chord=1 + x[i],
+                        twist=x[i] * y,
+                        airfoil=asb.Airfoil("naca0012"),
+                    )
                     for i in range(4)
                 ]
             )
         ]
     )
-    evaluated = []
-    evaluate = type(sol)._value_scalar
+    one_by_one = []
+    evaluate = asb.OptiSol._value_scalar
 
     def count(self, expression):
         if isinstance(expression, cas.MX):
-            evaluated.append(expression)
+            one_by_one.append(expression)
         return evaluate(self, expression)
 
-    monkeypatch.setattr(type(sol), "_value_scalar", count)
+    monkeypatch.setattr(asb.OptiSol, "_value_scalar", count)
     solved_airplane = sol(airplane)
 
-    assert len(evaluated) == 1
+    # CasADi keeps every expression that it evaluates one by one, so these may only be the variables themselves.
+    assert all(expression.is_symbolic() for expression in one_by_one)
     for i, xsec in enumerate(solved_airplane.wings[0].xsecs):
         assert xsec.xyz_le == pytest.approx([0, i * sol(y), 0])
         assert xsec.chord == pytest.approx(1 + sol(x)[i])
         assert xsec.twist == pytest.approx(sol(x)[i] * sol(y))
+
+
+def test_each_value_belongs_to_its_expression(solved):
+    """Also if an object holds what cannot be converted, such as a vector as a dictionary key."""
+    sol, x, y = solved
+
+    class Model:
+        def __init__(self):
+            self.scales = {x: 1000}
+            self.mass = 100 * y
+
+    result = sol({"model": Model(), "speed": 20 * y, "mass": 100 * y})
+    assert result["speed"] == pytest.approx(20 * sol(y))
+    assert result["mass"] == pytest.approx(100 * sol(y))
+
+
+def test_a_subclass_can_intercept_each_expression(solved):
+    sol, x, y = solved
+
+    class Rounded(asb.OptiSol):
+        def _value_scalar(self, x):
+            return np.round(super()._value_scalar(x))
+
+    rounded = Rounded(sol.opti, sol._sol)
+    assert rounded([1.2 * y, 1.3 * y]) == [
+        np.round(1.2 * sol(y)),
+        np.round(1.3 * sol(y)),
+    ]
 
 
 def test_optisol_value_of_arrays_that_are_not_numbers():

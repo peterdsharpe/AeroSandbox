@@ -248,6 +248,11 @@ CASES = [
     ),
     ("outer", lambda np, x, y: np.outer(x, y), [(V, V), (V, V3)]),
     ("cross", lambda np, x, y: np.cross(x, y), [(V3, V3), (SQ, SQ), ((4, 3), (4, 3))]),
+    (
+        "cross, axis=-1",
+        lambda np, x, y: np.cross(x, y, axis=-1),
+        [(V3, V3), ((4, 3), (4, 3))],
+    ),
     ("cross, axis=1", lambda np, x, y: np.cross(x, y, axis=1), [((4, 3), (4, 3))]),
     (
         "cross, axis=0",
