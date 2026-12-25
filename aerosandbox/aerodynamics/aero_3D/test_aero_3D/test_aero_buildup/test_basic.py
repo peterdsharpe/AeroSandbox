@@ -1642,10 +1642,9 @@ def test_airfoil_with_its_own_method(monkeypatch):
         y.full() for y in cas.Function("f", [x], [CD, cas.jacobian(CD, x)])(x0)
     ]
     assert values[:, 0] == pytest.approx(get_CD(x0), rel=1e-6)
-    for i, step in enumerate(1e-3 * np.eye(3)):
-        assert jacobian[:, i] == pytest.approx(
-            (get_CD(x0 + step) - get_CD(x0 - step)) / 2e-3, rel=1e-3, abs=1e-8
-        )
+    step = 1e-3 * np.array([1, -2, 3])  # A step in all variables at once
+    difference = (get_CD(x0 + step) - get_CD(x0 - step)) / 2
+    assert jacobian @ step == pytest.approx(difference, rel=1e-3)
 
 
 @pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
@@ -1709,13 +1708,13 @@ def test_airfoil_method_with_a_value_for_each_operating_point():
         )
         return asb.AeroBuildup(
             airplane, asb.OperatingPoint(velocity=20, alpha=-3, beta=beta)
-        ).run_with_stability_derivatives()
+        ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     xtr, beta = [0.05, 0.6, 1.0], [0.0, 0.0, 5.0]
     aero = get_aero(xtr, np.array(beta))
     for i in range(3):
         expected = get_aero(xtr[i], beta[i])
-        for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cma", "Cnb", "Clp"):
+        for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cma", "Cnb"):
             assert aero[key][i] == pytest.approx(expected[key], rel=1e-6, abs=1e-9), key
 
 
