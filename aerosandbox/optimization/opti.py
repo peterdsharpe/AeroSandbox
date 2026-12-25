@@ -1040,7 +1040,8 @@ class Opti(cas.Opti):
         parameter_mapping : dict[cas.MX, float] | None
             [Optional] Allows you to specify values for parameters. Dictionary where the key
             is the parameter and the value is the value to be set to. (For a vector parameter,
-            this is an array, or a scalar for all elements.)
+            this is an array, or a scalar for all elements.) A parameter keeps its value, also in
+            later solves, until you set it again.
 
             Example:
 
@@ -1058,7 +1059,8 @@ class Opti(cas.Opti):
             [Optional] The maximum number of iterations allowed before giving up.
         max_runtime : float
             [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
-            looks at the clock after each iteration.
+            looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
+            counted.)
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1307,7 +1309,8 @@ class Opti(cas.Opti):
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
             NumPy broadcasting rules), and one solve is performed for each element of the
-            broadcasted result.
+            broadcasted result. Afterwards, each parameter keeps the last value of the sweep, also
+            in a later `Opti.solve()`, until you set it again.
         update_initial_guesses_between_solves : bool
             If True, each successful solve is used to warm-start the next one (via
             `Opti.set_initial_from_sol()`). Useful for continuation of a sweep along a

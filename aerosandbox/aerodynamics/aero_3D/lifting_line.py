@@ -142,7 +142,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         op_point : OperatingPoint
             The OperatingPoint that you want to analyze the Airplane at.
         xyz_ref : list[float] | None
-            The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`.
+            The moment reference point, in geometry axes. Defaults to `airplane.xyz_ref`, which is
+            the origin unless you set it.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics. One of
             "xsmall", "small", "medium", "large", or "xlarge".

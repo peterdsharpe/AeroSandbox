@@ -67,6 +67,10 @@ class _StabilityDerivatives:
             With `beta=True`, there is also 'x_np_lateral', the same for sideslip and the yawing
             moment [m].
 
+            Moments are about `xyz_ref`, the origin by default. Only if it is the center of gravity,
+            a negative 'Cma' and a positive 'Cnb' mean that the airplane is stable in pitch and yaw.
+            The neutral points hardly depend on it.
+
             The derivatives with respect to the rates are nondimensional: 'CLp' and 'CLr' are with
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
