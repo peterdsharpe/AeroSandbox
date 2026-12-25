@@ -34,7 +34,7 @@ REPOSITORY = DOCS.parent
 PAGES = (
     DOCS / "tutorials"
 )  # Written by this script, like everything in DOWNLOADS and CACHE
-DOWNLOADS = DOCS / "notebooks"
+DOWNLOADS = DOCS / "downloads"
 CACHE = DOCS / "_cache"
 SITE = "https://peterdsharpe.github.io/AeroSandbox/tutorials/"
 GITHUB = "peterdsharpe/AeroSandbox/blob/main/"
@@ -126,7 +126,7 @@ def write_tutorial(topic, path):
     first.source = f"""::: {{.tutorial-bar}}
 [{facts}]{{.facts}}
 [Open in Colab](https://colab.research.google.com/github/{GITHUB}{quote(str(source.relative_to(REPOSITORY)))}){{.btn .btn-primary}}
-[Download notebook](../notebooks/{topic}.ipynb){{.btn .btn-outline-primary download="{topic}.ipynb"}}
+[Download notebook](../downloads/{topic}.ipynb){{.btn .btn-outline-primary download="{topic}.ipynb"}}
 :::
 
 ![]({topic}.png){{.lead fig-alt="{alt}"}}

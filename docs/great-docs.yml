@@ -37,7 +37,7 @@ quarto:
 
 # Pages
 site_root:
-  files: [tutorials/*.png, notebooks/*.ipynb]
+  files: [tutorials/*.png, downloads/*.ipynb]
 sections:
   - title: Get started
     dir: get-started
