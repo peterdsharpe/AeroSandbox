@@ -198,7 +198,12 @@ def solve_ivp(
     args = args or ()
     y0 = _onp.asarray(y0)
     t0, tf = t_span
-    if not is_symbolic([y0, t0, tf, fun(t0, y0, *args)]):
+    library = library_of([y0, t0, tf, fun(t0, y0, *args)])
+    if library not in (None, "unsolved"):
+        raise NotImplementedError(
+            f"`solve_ivp()` does not work with arrays of {library} yet."
+        )
+    if library is None:
         return _scipy.integrate.solve_ivp(
             fun,
             t_span,

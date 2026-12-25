@@ -1,8 +1,9 @@
 """
 Solve an `Opti` problem with derivatives from PyTorch instead of CasADi: `opti.solve(engine="torch")`.
 
-This turns the same record of formulas as the CasADi engine (see `aerosandbox.numpy._unsolved`) into a function of PyTorch. CasADi only
-passes this function on to IPOPT. The matrices of derivatives are dense, so this is for up to some hundred variables.
+This turns the same record of formulas as the CasADi engine (see `aerosandbox.numpy._unsolved`) into a function of PyTorch.
+CasADi only passes this function on to IPOPT. The matrices of derivatives are dense, so this is for up to some hundred
+variables.
 """
 
 import operator
