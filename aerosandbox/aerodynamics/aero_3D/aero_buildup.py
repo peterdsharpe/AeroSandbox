@@ -1236,7 +1236,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Compute general fuselage properties
         q = op_point.dynamic_pressure()
-        eta = jorgensen_eta(fuselage.fineness_ratio())
+        volume = fuselage.volume()
+        fineness_ratio = fuselage.fineness_ratio()
+        eta = jorgensen_eta(fineness_ratio)
 
         span_effective = softmax_scalefree(
             [xsec.width for xsec in fuselage.xsecs]
@@ -1351,7 +1353,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         rho_V_squared = op_point.atmosphere.density() * op_point.velocity**2
         potential_flow_factor = rho_V_squared * munk_apparent_mass_factor(
             # The fineness ratio of an ellipsoid of revolution with the same length and volume
-            (np.pi / 6 * length**3 / (fuselage.volume() + 1e-100)) ** 0.5
+            (np.pi / 6 * length**3 / (volume + 1e-100)) ** 0.5
         )
 
         sin_local_alpha_moment_direction = [
@@ -1424,7 +1426,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ### Skin friction drag
         form_factor = fuselage_form_factor(
-            fineness_ratio=fuselage.fineness_ratio(),
+            fineness_ratio=fineness_ratio,
             ratio_of_corner_radius_to_body_width=0.5,
         )
         C_f_ideal = (
@@ -1441,7 +1443,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         if self.include_wave_drag:
             sears_haack_drag_area = transonic.sears_haack_drag_from_volume(
-                volume=fuselage.volume(), length=length
+                volume=volume, length=length
             )  # Units of area
             sears_haack_C_D_wave = sears_haack_drag_area / S_ref
 
@@ -1485,8 +1487,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         ]
         mean_aerodynamic_radii = [(area / np.pi + 1e-100) ** 0.5 for area in sect_areas]
 
+        Re_per_length = op_point.reynolds(reference_length=1)
         Re_n_sect = [
-            s * op_point.reynolds(reference_length=2 * radius)
+            s * Re_per_length * 2 * radius
             for s, radius in zip(sin_generalized_alphas, mean_aerodynamic_radii)
         ]
         mach_n_sect = [s * mach for s in sin_generalized_alphas]
