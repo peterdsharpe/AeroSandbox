@@ -126,7 +126,8 @@ def quad(
         ]
 
         for limit in (a, b):
-            if not np.is_casadi_type(limit) and not np.isfinite(limit):
+            is_symbolic = isinstance(limit, (_cas.MX, _cas.SX))
+            if not is_symbolic and not _cas.DM(limit).is_regular():  # Infinite or NaN
                 raise ValueError(
                     "For a CasADi-type `func`, the limits of integration must be finite. For an integral of f(t) from "
                     "a to infinity, substitute t = a + x / (1 - x): integrate f(t) / (1 - x)**2 over x from 0 to 1."

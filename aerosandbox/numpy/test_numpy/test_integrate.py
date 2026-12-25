@@ -258,8 +258,9 @@ def test_quad_casadi_limits():
     assert float(value) == pytest.approx(-19)
     assert gradient.full().flatten() == pytest.approx([-27, 12])
 
-    with pytest.raises(ValueError, match="finite"):
-        np.integrate.quad(np.exp(-t), 0, np.inf)
+    for infinity in (np.inf, cas.DM.inf()):
+        with pytest.raises(ValueError, match="finite"):
+            np.integrate.quad(np.exp(-t), 0, infinity)
 
 
 @pytest.mark.parametrize("function", ["decay", "bell curve", "resonance"])
