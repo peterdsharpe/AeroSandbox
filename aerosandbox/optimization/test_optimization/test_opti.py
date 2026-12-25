@@ -436,17 +436,18 @@ def test_callback():
     x = opti.variable(init_guess=5)
     opti.minimize((x - 1) ** 4)
 
-    values = {}
+    calls = []
     sol = opti.solve(
-        verbose=False, callback=lambda i: values.update({i: opti.debug.value(x)})
+        verbose=False, callback=lambda i: calls.append((i, opti.debug.value(x)))
     )
     n = sol.stats()["iter_count"]
-    assert list(values) == list(range(n + 1))
-    assert (values[0], values[n]) == (5, pytest.approx(sol(x)))
+    assert [i for i, _ in calls] == list(range(n + 1))
+    assert (calls[0][1], calls[-1][1]) == (5, pytest.approx(sol(x)))
 
+    opti.solve(verbose=False)
     opti.minimize((x - 2) ** 2)
     opti.solve(verbose=False)
-    assert len(values) == n + 1
+    assert len(calls) == n + 1
 
 
 @pytest.fixture
