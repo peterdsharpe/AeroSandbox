@@ -176,7 +176,7 @@ class _AirfoilStack(Airfoil):
             def take(values):
                 if np.length(values) > 1:
                     values = values[cases]
-                if not np.is_symbolic(values) and (
+                if np.library_of(values) is None and (
                     len(cases) == 1 or np.all(values == np.max(values))
                 ):
                     return float(np.max(values))

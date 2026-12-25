@@ -639,7 +639,7 @@ class Opti(cas.Opti):
             warnings.warn(
                 f"No initial guess set for Opti.variable(). Defaulting to {init_guess}"
                 f"{' (log-transformed variable)' if log_transform else ''}.",
-                stacklevel=2,
+                stacklevel=3,
             )
 
         length_init_guess = np.length(init_guess)
