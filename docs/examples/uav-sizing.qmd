@@ -79,7 +79,7 @@ print(printed)
 
 **Two limits shape the result.** The airplane must stall below `{python} f"{ex.stall_speed_limit:.0f}"` m/s, so that you can launch it by hand or with a bungee, and cruise at least `{python} f"{100 * (ex.cruise_to_stall_speed - 1):.0f}"`% faster than it stalls. With these inputs, the lightest airplane sits exactly at both limits. If you want a different airplane, change these two first.
 
-At the end, the script builds the finished airplane as a real geometry and computes its drag again with `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tail, and the fuselage. The two values differ by `{python} f"{ex.check_drag / ex.design_drag - 1:.0%}"`.
+At the end, the script builds the finished airplane as a real geometry and computes its drag again with `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tail, and the fuselage. The two values differ by `{python} f"{ex.check_drag / ex.design_drag - 1:.1%}"`.
 
 ## Use it for your own airplane
 
