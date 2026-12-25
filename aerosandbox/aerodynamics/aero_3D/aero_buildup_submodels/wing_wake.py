@@ -29,16 +29,6 @@ def interpolation_matrix(x, nodes):
     )
 
 
-def with_variables_at_one(expressions: list) -> np.ndarray:
-    """Return the values of numbers, or of expressions if all variables in them are 1, as a vector."""
-    if not np.is_casadi_type(expressions):
-        return np.array(expressions)
-    expression = cas.vertcat(*expressions)
-    symbols = cas.symvar(expression)
-    function = cas.Function("f", symbols, [expression])
-    return function.call([1] * len(symbols))[0].full()[:, 0]
-
-
 def probably_has_two_halves(wing: Wing) -> bool:
     """
     Return whether a wing with `symmetric=False` runs from tip to tip, or guess it if this depends on variables.
@@ -51,7 +41,8 @@ def probably_has_two_halves(wing: Wing) -> bool:
     has_two_halves = wing._has_two_halves()
     if isinstance(has_two_halves, bool):
         return has_two_halves
-    return bool(with_variables_at_one([has_two_halves])[0])
+    symbols = cas.symvar(has_two_halves)
+    return bool(cas.Function("f", symbols, [has_two_halves])(*[1] * len(symbols)))
 
 
 class WingWake:

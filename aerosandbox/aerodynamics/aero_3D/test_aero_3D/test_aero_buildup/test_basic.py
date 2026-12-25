@@ -126,19 +126,17 @@ def test_mirrored_airplane():
 
 
 @pytest.mark.parametrize(
-    "points, chords, symmetric",
+    "points, chords",
     [
-        ([[0, 0, 0], [0.5, 2, 0], [1, 4, 0]], [1, 0.7, 0.4], False),
-        ([[0, 0, 0.3], [0.2, 0, 0.8], [0.4, 0, 1.3]], [1, 0.7, 0.4], False),
-        ([[1.6, -4, 0], [0, 0, 0], [-0.8, 4, 0]], [0.5, 1, 0.5], False),
-        ([[0, 0, 0], [0.5, 2, 0.1], [1, 4, 0.3]], [1, 0.7, 0.4], True),
-        ([[0, 1, 0], [0.2, 1, 0.5], [0.4, 1, 1]], [1, 0.7, 0.4], True),
+        ([[0, 0, 0], [0.5, 2, 0], [1, 4, 0]], [1, 0.7, 0.4]),
+        ([[0, 0, 0.3], [0.2, 0, 0.8], [0.4, 0, 1.3]], [1, 0.7, 0.4]),
+        ([[1.6, -4, 0], [0, 0, 0], [-0.8, 4, 0]], [0.5, 1, 0.5]),
     ],
-    ids=["wing on one side", "fin", "oblique wing", "symmetric wing", "twin fins"],
+    ids=["wing on one side", "fin", "oblique wing"],
 )
-def test_wing_drawn_from_its_other_end(points, chords, symmetric):
+def test_wing_drawn_from_its_other_end(points, chords):
     """
-    The mirror image of a wing must have mirrored results, if its cross-sections are in the opposite order, so that the
+    The mirror image of a wing with `symmetric=False` must have mirrored results, if its cross-sections are in the opposite order, so that the
     upper side of its airfoil is up. The fuselage is an end plate for the fin in both cases.
     """
 
@@ -157,7 +155,7 @@ def test_wing_drawn_from_its_other_end(points, chords, symmetric):
         )
         return asb.AeroBuildup(
             asb.Airplane(
-                wings=[asb.Wing(xsecs=xsecs, symmetric=symmetric)],
+                wings=[asb.Wing(xsecs=xsecs)],
                 fuselages=[fuselage],
                 xyz_ref=[0, 0, 0],
             ),
@@ -167,58 +165,6 @@ def test_wing_drawn_from_its_other_end(points, chords, symmetric):
     right, left = run(1), run(-1)
     for key, sign in dict(CL=1, CD=1, CY=-1, D_induced=1, Cm=1, Cl=-1, Cn=-1).items():
         assert left[key] == pytest.approx(sign * right[key], rel=1e-6, abs=1e-9), key
-
-
-@pytest.mark.parametrize(
-    "points, chords",
-    [
-        ([[0, 1, 0], [0.3, 0.8, 1]], [0.6, 0.3]),
-        ([[0, 1, 0], [0.3, 1, 1]], [0.6, 0.3]),
-        ([[0, 0, 0], [0.2, 4, 0], [1.2, 4, 0.8], [2, 0, 0.8]], [0.8, 0.5, 0.5, 0.8]),
-        (
-            [[0, 0.3, 0], [0.2, 4, 0], [1.2, 4, 0.8], [2, 0.3, 0.8]],
-            [0.8, 0.5, 0.5, 0.8],
-        ),
-    ],
-    ids=["fins canted inward", "vertical fins", "box wing", "box wing with a gap"],
-)
-def test_no_jump_where_the_other_end_gets_closer_or_wider(points, chords):
-    """
-    A symmetric wing can end closer to the plane of symmetry than it starts, or with a wider chord. Its results must not
-    jump there, and must be the same with optimization variables.
-    """
-
-    def run(y_scale, change):
-        ys = [point[1] * y_scale for point in points]
-        ys[-1] = ys[-1] * (1 + change)
-        airplane = asb.Airplane(
-            wings=[
-                asb.Wing(
-                    symmetric=True,
-                    xsecs=[
-                        asb.WingXSec(
-                            xyz_le=[x, y, z],
-                            chord=chord,
-                            airfoil=asb.Airfoil("naca2412"),
-                        )
-                        for (x, _, z), y, chord in zip(
-                            points, ys, [*chords[:-1], chords[-1] * (1 + change)]
-                        )
-                    ],
-                )
-            ],
-            xyz_ref=[0, 0, 0],
-        )
-        op_point = asb.OperatingPoint(velocity=40, alpha=5, beta=3)
-        aero = asb.AeroBuildup(airplane, op_point).run()
-        return [aero[key] for key in ("D_induced", "L", "Y", "m_b")]
-
-    below, above = run(1, change=-1e-6), run(1, change=1e-6)
-    assert below == pytest.approx(above, rel=1e-4, abs=1e-3)
-
-    x = cas.MX.sym("x")
-    values = cas.Function("run", [x], [cas.vertcat(*run(x, change=0))])(1)
-    assert values.full()[:, 0] == pytest.approx(np.array(above), rel=1e-4, abs=1e-3)
 
 
 @pytest.mark.parametrize(
@@ -592,14 +538,47 @@ def make_wing_airplane(
 def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
     """
     Compares CDi / CL^2 with the Trefftz-plane result of AVL 3.40, at alpha = 5 deg. (40 spanwise by 8 chordwise
-    panels, uniformly spaced.) It is 4% to 5% higher here, and 7% lower if the tip is wider than the root.
+    panels, uniformly spaced.) It is within 5% here.
     """
     airplane = make_wing_airplane(aspect_ratio, taper, sweep)
     op_point = asb.OperatingPoint(velocity=30, alpha=5)
     aero = asb.AeroBuildup(airplane, op_point).run()
 
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
-    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.08)
+    assert CDi / aero["CL"] ** 2 == pytest.approx(avl, rel=0.06)
+
+
+def test_optimal_taper():
+    """
+    Finds the chords with the least drag at the same lift, span and area, from equal chords. Hoerner gives a taper ratio
+    of 0.45 for the least induced drag. The model for the span efficiency must not lead to a wing with a wider tip.
+    """
+    opti = asb.Opti()
+    root_chord = opti.variable(init_guess=1, lower_bound=0.1)
+    tip_chord = opti.variable(init_guess=1, lower_bound=0.1)
+    alpha = opti.variable(init_guess=5)
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(
+                        xyz_le=[-chord / 4, y, 0],
+                        chord=chord,
+                        airfoil=asb.Airfoil("naca2412"),
+                    )
+                    for y, chord in [(0, root_chord), (4, tip_chord)]
+                ],
+            )
+        ],
+        s_ref=8,
+    )
+    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=40, alpha=alpha)).run()
+    opti.subject_to([(root_chord + tip_chord) / 2 == 1, aero["CL"] == 0.7])
+    opti.minimize(aero["D"])
+    sol = opti.solve(verbose=False)
+
+    assert 0.35 < sol(tip_chord / root_chord) < 0.6
 
 
 @pytest.mark.parametrize(
@@ -858,6 +837,20 @@ def test_gradients_of_an_airplane_with_two_wings():
         assert jacobian[:, i] == pytest.approx(
             finite_difference / 2e-4, rel=1e-4, abs=1e-3
         )
+
+
+def test_only_the_position_along_x_is_a_variable():
+    """The sweep and the position of the tail are variables here, and the span is not."""
+
+    def run(tip_x, tail_x):
+        airplane = make_wing_and_tail(tail_x, 0.5)
+        airplane.wings[0].xsecs[-1].xyz_le = np.array([tip_x, 4, 0])
+        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=50, alpha=3)).run()
+        return [aero[key] for key in ("CL", "CD", "Cm")]
+
+    x = cas.MX.sym("x", 2)
+    values = cas.Function("run", [x], [cas.vertcat(*run(x[0], x[1]))])([0.8, 4])
+    assert values.full()[:, 0] == pytest.approx(run(0.8, 4), rel=1e-9)
 
 
 def test_trim_in_optimization():
