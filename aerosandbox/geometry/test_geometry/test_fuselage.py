@@ -465,5 +465,5 @@ def test_volume_and_wetted_area_match_mesh(seed):
     )
     points, faces = fuselage.mesh_body(method="tri", tangential_resolution=200)
     mesh = trimesh.Trimesh(points, faces)
-    assert fuselage.volume() == pytest.approx(abs(mesh.volume), rel=0.01)
+    assert fuselage.volume() == pytest.approx(mesh.volume, rel=0.01)
     assert fuselage.area_wetted() == pytest.approx(mesh.area, rel=0.03)

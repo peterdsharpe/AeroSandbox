@@ -401,6 +401,26 @@ def test_draw_airplane_without_wings_and_fuselages():
             assert len(ax.collections if style == "shaded" else ax.lines) >= 3
 
 
+def test_mesh_body():
+    """The mesh of a whole airplane has the volume of its parts, as all of its faces point outward."""
+    radii = [(-1, 0), (0, 0.3), (3, 0.3), (4, 0)]
+    fuselage = Fuselage(xsecs=[FuselageXSec([x, 0, 0], radius=r) for x, r in radii])
+    wings = [make_wing(2, 1, symmetric=True), make_wing(1, 0.5)]
+    airplane = Airplane(wings=wings, fuselages=[fuselage])
+
+    points, triangles = airplane.mesh_body(method="tri")
+    a, b, c = (points[triangles[:, i]] for i in range(3))
+    volume = np.sum(a * np.cross(b, c)) / 6  # By the divergence theorem
+    parts = [part.volume() for part in (*wings, fuselage)]
+    assert volume == pytest.approx(sum(parts), rel=0.01)
+    assert len(airplane.mesh_body(stack_meshes=False)) == 3
+
+    points, quads = Airplane(wings=wings).mesh_body(thin_wings=True)
+    diagonals = [points[quads[:, i + 2]] - points[quads[:, i]] for i in (0, 1)]
+    area = np.sum(np.linalg.norm(np.cross(*diagonals), axis=1)) / 2
+    assert area == pytest.approx(4 + 0.5)
+
+
 @pytest.mark.parametrize("backend", ["pyvista", "trimesh"])
 def test_draw_with_mesh_backends_includes_propulsors(backend):
     pytest.importorskip(backend)
@@ -471,3 +491,10 @@ def test_draw_parts():
         assert len(part.draw(backend="matplotlib", show=False).collections) == 1
         assert len(part.draw_wireframe(show=False).lines) > 5
         assert part.draw_three_view(show=False).shape == (2, 2)
+
+
+def test_draw_with_plotly():
+    pytest.importorskip("plotly")
+    figure = make_airplane_with_rotors().draw(backend="plotly", show=False)
+    (mesh,) = [trace for trace in figure.data if trace.type == "mesh3d"]
+    assert (min(mesh.y), max(mesh.y)) == pytest.approx((-1.9, 1.9))

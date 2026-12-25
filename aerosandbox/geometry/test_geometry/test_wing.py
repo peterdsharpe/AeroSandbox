@@ -650,6 +650,29 @@ def test_subdivided_wing_keeps_its_shape():
     assert aero["CL"] == pytest.approx(0.691, rel=0.03)
 
 
+def test_control_surface_area():
+    """The part of the area of a section that is behind the hinge, or in front of it for a slat, on both sides."""
+    wing = make_simple_wing(
+        *[([0, y, z], 2) for y, z in [(0, 0), (1, 0), (3, 1), (4, 2)]], symmetric=True
+    )
+    wing.xsecs[0].control_surfaces = [ControlSurface(name="flap", hinge_point=0.7)]
+    wing.xsecs[1].control_surfaces = [
+        ControlSurface(name="aileron", hinge_point=0.75),
+        ControlSurface(name="slat", hinge_point=0.1, trailing_edge=False),
+    ]
+    areas = {
+        "flap": 0.3 * 2 * 1,
+        "aileron": 0.25 * 2 * 5**0.5,
+        "slat": 0.1 * 2 * 5**0.5,
+    }
+    for name, area in areas.items():
+        assert wing.control_surface_area(by_name=name) == pytest.approx(2 * area)
+    assert wing.control_surface_area() == pytest.approx(2 * sum(areas.values()))
+    assert wing.control_surface_area("aileron", type="xy") == pytest.approx(
+        2 * 0.25 * 2 * 2
+    )
+
+
 def test_control_surface_names_are_unique():
     """A flap that spans two sections is one control surface."""
     wing = make_simple_wing(*[([0, y, 0], 1) for y in range(4)])
