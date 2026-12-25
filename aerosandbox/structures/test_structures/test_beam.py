@@ -80,8 +80,9 @@ def test_point_loads():
             P * a**2 * (3 * L - a) / (6 * EI), rel=2e-3
         )
 
-    with pytest.raises(ValueError, match="not on the beam"):
-        CantileverBeam(y=y, EI=EI, point_forces={L + 1: P})
+    for a in (-1, L + 1):
+        with pytest.raises(ValueError, match="not on the beam"):
+            CantileverBeam(y=y, EI=EI, point_forces={a: P})
 
 
 def test_torsion():
@@ -115,6 +116,14 @@ def test_inertia_relief():
     )
     assert beam.bending_moment == pytest.approx(0, abs=1e-9)
     assert beam.heave == pytest.approx(0, abs=1e-9)
+
+
+def test_bad_input():
+    for y in ([0, 1, 1], [2, 1, 0], [0]):
+        with pytest.raises(ValueError, match="must increase"):
+            CantileverBeam(y=y, EI=EI)
+    with pytest.raises(ValueError, match="`force_per_length` must be a single value"):
+        CantileverBeam(y=np.linspace(0, L, 5), EI=EI, force_per_length=np.ones(4))
 
 
 def test_agrees_with_tube_spar_bending_structure():

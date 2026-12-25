@@ -1,124 +1,86 @@
+import casadi as cas
 import pytest
+
 import aerosandbox.numpy as np
-from aerosandbox.structures.buckling import plate_buckling_critical_load
-
-"""
-Validates `plate_buckling_critical_load()` against the plate-buckling-stress equation from
-NACA TN 3781 ("Handbook of Structural Stability, Part I: Buckling of Flat Plates",
-Gerard & Becker, 1957):
-
-    sigma_cr = k_c * pi^2 * E / (12 * (1 - nu^2)) * (t/b)^2    [NACA TN 3781, Eq. (1)]
-
-with buckling coefficients for infinitely long plates in compression [NACA TN 3781, Table 7]:
-
-    k_c = 4.00   (simply supported on all edges)
-    k_c = 6.98   (clamped on all edges)
-    k_c = 0.425  (one unloaded edge simply supported, other free; long-plate limit of Eq. (18) at nu = 0.3)
-
-The critical load is the critical stress times the loaded cross-sectional area (width * thickness).
-
-This is a regression test for a historical bug where the tabulated coefficients already
-included the pi^2 / (12 * (1 - nu^2)) factor (at nu = 0.3), which was then multiplied in
-again, making results ~9.5% too low.
-"""
+from aerosandbox.structures.buckling import (
+    column_buckling_critical_load,
+    plate_buckling_critical_load,
+    thin_walled_tube_crippling_buckling_critical_load,
+)
 
 
-def expected_critical_load(k_c, width, wall_thickness, elastic_modulus, poissons_ratio):
-    sigma_cr = (
-        k_c
-        * np.pi**2
-        * elastic_modulus
-        / (12 * (1 - poissons_ratio**2))
-        * (wall_thickness / width) ** 2
-    )
-    return sigma_cr * width * wall_thickness
-
-
-def test_plate_buckling_pin_pin_handbook_value():
+def test_column_buckling():
     """
-    Hand-computed handbook value:
+    Compare with Euler's formula, P = pi^2 * E * I / (K * L)^2. In theory, the effective length factor K is 1 for pinned
+    ends, 1/2 for clamped ones, 2 for a free end, and 0.699 for one pinned and one clamped end (pi / x, with
+    x = tan(x) = 4.4934). The recommended values for design are those of the AISC's "Steel Construction Manual".
+    """
+    E, I, L = 200e9, 1e-8, 2.0
+    pinned = 4934.8  # [N]; = pi^2 * 2000 / 4
+    for ends, K, K_recommended in [
+        (["pin-pin"], 1, 1.0),
+        (["pin-clamp", "clamp-pin"], np.pi / 4.4934, 0.8),
+        (["clamp-clamp"], 1 / 2, 0.65),
+        (["clamp-free", "free-clamp"], 2, 2.1),
+    ]:
+        for boundary_condition_type in ends:
+            theory = column_buckling_critical_load(
+                E, I, L, boundary_condition_type, use_recommended_design_values=False
+            )
+            assert theory == pytest.approx(pinned / K**2, rel=3e-3)
+            design = column_buckling_critical_load(E, I, L, boundary_condition_type)
+            assert design == pytest.approx(pinned / K_recommended**2, rel=1e-4)
 
-    E = 70 GPa, nu = 0.3, t = 2 mm, b = 200 mm, simply supported ("pin-pin") sides:
+    with pytest.raises(ValueError, match="boundary_condition_type"):
+        column_buckling_critical_load(E, I, L, "free-free")
+
+
+def test_crippling_of_tubes():
+    """
+    An aluminum can: E = 70 GPa, with a radius of 33 mm and a wall of 0.1 mm. In theory, it buckles at a stress of
+    E * t / r / sqrt(3 * (1 - nu^2)), which is 0.605 * E * t / r for nu = 0.3: 128.3 MPa, times the area of 20.73 mm^2.
+    Raymer's value for design is 0.3 instead of 0.605.
+    """
+    can = dict(elastic_modulus=70e9, wall_thickness=1e-4, radius=0.033)
+    theory = thin_walled_tube_crippling_buckling_critical_load(
+        **can, use_recommended_design_values=False
+    )
+    assert theory == pytest.approx(128.3e6 * 20.73e-6, rel=1e-3)
+    design = thin_walled_tube_crippling_buckling_critical_load(**can)
+    assert design == pytest.approx(theory * 0.3 / 0.605)
+
+
+def test_plate_buckling():
+    """
+    Compare with NACA TN 3781 ("Handbook of Structural Stability, Part I: Buckling of Flat Plates", Gerard and Becker,
+    1957), Eq. 1 and Table 7: for E = 70 GPa, nu = 0.3, t = 2 mm, b = 200 mm, and simply supported sides, by hand,
 
         sigma_cr = 4.00 * pi^2 * 70e9 / (12 * (1 - 0.09)) * (0.002 / 0.2)^2 = 2.5307e7 Pa
         P_cr = sigma_cr * (0.2 * 0.002) = 1.0123e4 N
+
+    For other sides, the coefficient is 6.98 (clamped) or 0.425 (one simply supported, one free) instead of 4.00. A
+    previous version had the factor of pi^2 / (12 * (1 - nu^2)) twice, which gave results 9.5% too low.
     """
-    load = plate_buckling_critical_load(
-        length=1.0,
-        width=0.2,
-        wall_thickness=0.002,
-        elastic_modulus=70e9,
-        poissons_ratio=0.3,
-        side_boundary_condition_type="pin-pin",
-    )
-    assert load == pytest.approx(10122.7, rel=1e-4)
-
-
-@pytest.mark.parametrize(
-    "side_boundary_condition_type, k_c",
-    [
+    plate = dict(length=1.0, width=0.2, wall_thickness=0.002, elastic_modulus=70e9)
+    for sides, coefficient in [
         ("pin-pin", 4.00),
         ("clamp-clamp", 6.98),
         ("pin-free", 0.425),
         ("free-pin", 0.425),
-    ],
-)
-def test_plate_buckling_matches_naca_tn3781(side_boundary_condition_type, k_c):
-    kwargs = dict(
-        length=1.0,
-        width=0.1,
-        wall_thickness=0.001,
-        elastic_modulus=228e9,
-        poissons_ratio=0.33,
-    )
-    load = plate_buckling_critical_load(
-        side_boundary_condition_type=side_boundary_condition_type, **kwargs
-    )
-    assert load == pytest.approx(
-        expected_critical_load(
-            k_c=k_c,
-            width=kwargs["width"],
-            wall_thickness=kwargs["wall_thickness"],
-            elastic_modulus=kwargs["elastic_modulus"],
-            poissons_ratio=kwargs["poissons_ratio"],
-        ),
-        rel=1e-12,
-    )
-
-
-def test_plate_buckling_invalid_boundary_condition_raises():
-    with pytest.raises(ValueError):
-        plate_buckling_critical_load(
-            length=1.0,
-            width=0.1,
-            wall_thickness=0.001,
-            elastic_modulus=70e9,
-            side_boundary_condition_type="clamp-pin",
+    ]:
+        load = plate_buckling_critical_load(
+            **plate, poissons_ratio=0.3, side_boundary_condition_type=sides
         )
+        assert load == pytest.approx(10122.7 * coefficient / 4, rel=1e-4)
 
-
-def test_plate_buckling_casadi_backend():
-    """
-    The function should also work symbolically with the CasADi backend and give
-    identical numerics.
-    """
-    import casadi as cas
-
-    float_load = plate_buckling_critical_load(
-        length=1.0,
-        width=0.2,
-        wall_thickness=0.002,
-        elastic_modulus=70e9,
-        poissons_ratio=0.3,
+    # The default is clamped sides, and the Poisson's ratio of aluminum; and it takes CasADi's types
+    load = plate_buckling_critical_load(**plate | dict(elastic_modulus=cas.MX(70e9)))
+    assert float(cas.evalf(load)) == pytest.approx(
+        10122.7 * 6.98 / 4 * (1 - 0.3**2) / (1 - 0.33**2), rel=1e-4
     )
-    cas_load = plate_buckling_critical_load(
-        length=1.0,
-        width=0.2,
-        wall_thickness=0.002,
-        elastic_modulus=cas.MX(70e9),
-        poissons_ratio=0.3,
-    )
-    assert float(cas.evalf(cas_load)) == pytest.approx(float_load, rel=1e-12)
+
+    with pytest.raises(ValueError, match="side_boundary_condition_type"):
+        plate_buckling_critical_load(**plate, side_boundary_condition_type="clamp-pin")
 
 
 def test_plate_buckling_free_free_is_a_wide_column():
@@ -140,7 +102,3 @@ def test_plate_buckling_free_free_is_a_wide_column():
     assert plate_buckling_critical_load(length=2, **kwargs) == pytest.approx(
         92.1 / 4, rel=1e-3
     )
-
-
-if __name__ == "__main__":
-    pytest.main()
