@@ -16,6 +16,8 @@ A patch lies between two neighboring cross-sections, and between the ends of a p
 parameter, with derivatives in closed form (`_Airfoils`, `_Superellipses`).
 """
 
+import threading
+
 import numpy as onp
 
 import aerosandbox.numpy as np
@@ -429,7 +431,9 @@ def _frames(origins, u_axes, v_axes, rows, shape):
 
 
 _COLUMNS = 6  # Of `_search()`'s answer before the one-hot ones
-_sample_cache = {}  # Geometry's numbers: the samples of its patches
+# Geometry's numbers: the samples of its patches, the most recently used last
+_sample_cache = {}
+_sample_lock = threading.Lock()
 
 
 def _orientations(origins, u_axes, v_axes):
@@ -476,11 +480,13 @@ def _search(
 
     ### First guess: the closest of some samples of the parameter, each on its straight line. The samples depend only
     ### on the geometry: while its numbers stay the same (as when only the points are variables), they are reused.
-    key = b"".join(
-        onp.ascontiguousarray(x).tobytes()
-        for x in (origins, u_axes, v_axes, first, second)
-    )
-    if key not in _sample_cache:
+    arrays = [
+        onp.ascontiguousarray(x) for x in (origins, u_axes, v_axes, first, second)
+    ]
+    key = tuple((x.shape, x.dtype.str, x.tobytes()) for x in arrays)
+    with _sample_lock:
+        entry = _sample_cache.pop(key, None)
+    if entry is None:
         fractions = onp.linspace(0, 1, _SAMPLES)
         samples = (
             lo[:, :, None] + fractions * (hi - lo)[:, :, None]
@@ -500,10 +506,12 @@ def _search(
             ),
             axis=-1,
         )
-        if len(_sample_cache) >= 16:  # Of the last few geometries only
-            _sample_cache.pop(next(iter(_sample_cache)))
-        _sample_cache[key] = samples, a, b, spacing
-    samples, a, b, spacing = _sample_cache[key]
+        entry = samples, a, b, spacing
+    with _sample_lock:
+        _sample_cache[key] = entry
+        while len(_sample_cache) > 16:  # Of the last few geometries only
+            del _sample_cache[next(iter(_sample_cache))]
+    samples, a, b, spacing = entry
     ### (As products of matrices, (point, 3) by (3, section * piece * sample): this is most of the work)
     along = b - a
     a_flat, along_flat = a.reshape(-1, 3), along.reshape(-1, 3)
