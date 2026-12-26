@@ -144,6 +144,34 @@ def test_rocket_with_the_least_thrust():
     assert opti.solve(verbose=False)(a_max) == pytest.approx(0.02181991952, rel=1e-4)
 
 
+def test_rocket_with_many_points():
+    """
+    The least fuel to climb 10 km in 100 s, and to stop there. The best final mass was 301.93 with 100 points and 301.984
+    with 10,000. With 3,000, the solver took 86 s instead of 2 s when it kept the scaling of its first matrix.
+    """
+    n = 3000
+    opti = asb.Opti()
+    t = np.linspace(0, 100, n)
+    altitude = opti.variable(init_guess=np.linspace(0, 1e3, n))
+    speed = opti.derivative_of(altitude, t, derivative_init_guess=10)
+    mass = opti.variable(init_guess=np.linspace(500, 400, n), lower_bound=1)
+    thrust = opti.variable(init_guess=5e3, n_vars=n, lower_bound=0, scale=1e3)
+    opti.constrain_derivative(-5e-4 * thrust, mass, t)
+    opti.constrain_derivative((thrust - 0.01 * speed**2) / mass - 9.81, speed, t)
+    opti.subject_to(
+        [
+            altitude[0] == 0,
+            speed[0] == 0,
+            mass[0] == 500,
+            altitude[-1] == 1e4,
+            speed[-1] == 0,
+        ]
+    )
+    opti.maximize(mass[-1])
+    sol = opti.solve(verbose=False, max_runtime=40)
+    assert sol(mass[-1]) == pytest.approx(301.98, abs=0.01)
+
+
 def test_racecar():
     """
     The shortest time for a race car with a speed limit that depends on the position, from
