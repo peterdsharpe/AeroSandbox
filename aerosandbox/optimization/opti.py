@@ -1406,6 +1406,11 @@ class Opti:
             "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
             "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
             "value_parameters": "Use `opti.value(p)`.",
+            "return_status": "Use `sol.stats()['return_status']`, or `opti.debug.stats()` after a failed solve.",
+            "solve_limited": "Use `opti.solve(behavior_on_failure='return_last')`.",
+            "to_function": "Write a function that returns `opti.solve({p: value})(x)`.",
+            "copy": "Make the problem again, for example in a function that returns it.",
+            "set_domain": "IPOPT has no integer variables: solve once for each integer, as with `opti.solve_sweep()`.",
         }.get(name)
         message = f"`Opti` has no attribute `{name}`."
         if advice:

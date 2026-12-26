@@ -94,24 +94,33 @@ def test_integrators(method):
     assert gradients[0] == pytest.approx(gradients[1], rel=1e-5, abs=1e-6)
 
 
-@pytest.mark.parametrize("function", FUNCTIONS)
-def test_jax(function):
+@pytest.fixture
+def jax_with_double_precision():
+    """`with jax.enable_x64(True)` is not enough: JAX runs the solver in another thread, which does not see that."""
     jax = pytest.importorskip("jax")
-    with jax.enable_x64(True):
-        p = jax.numpy.array(P)
-        gradient = jax.grad(function)(p)
-        for i, step in enumerate(1e-4 * onp.eye(3)):
-            slope = (function(P + step) - function(P - step)) / 2e-4
-            assert gradient[i] == pytest.approx(slope, rel=1e-5, abs=1e-6)
-        if function is integrate:  # Its steps depend on the values
-            return
+    before = jax.config.jax_enable_x64
+    jax.config.update("jax_enable_x64", True)
+    yield jax
+    jax.config.update("jax_enable_x64", before)
 
-        ### The solver runs when the compiled function runs, once for each point
-        points = p * jax.numpy.array([[1.0], [0.98], [1.03]])
-        gradients = jax.jit(jax.vmap(jax.grad(function)))(points)
-        for point, gradient in zip(points, gradients):
-            expected = onp.asarray(jax.grad(function)(point))
-            assert gradient == pytest.approx(expected, rel=1e-6, abs=1e-8)
+
+@pytest.mark.parametrize("function", FUNCTIONS)
+def test_jax(function, jax_with_double_precision):
+    jax = jax_with_double_precision
+    p = jax.numpy.array(P)
+    gradient = jax.grad(function)(p)
+    for i, step in enumerate(1e-4 * onp.eye(3)):
+        slope = (function(P + step) - function(P - step)) / 2e-4
+        assert gradient[i] == pytest.approx(slope, rel=1e-5, abs=1e-6)
+    if function is integrate:  # Its steps depend on the values
+        return
+
+    ### The solver runs when the compiled function runs, once for each point
+    points = p * jax.numpy.array([[1.0], [0.98], [1.03]])
+    gradients = jax.jit(jax.vmap(jax.grad(function)))(points)
+    for point, gradient in zip(points, gradients):
+        expected = onp.asarray(jax.grad(function)(point))
+        assert gradient == pytest.approx(expected, rel=1e-6, abs=1e-8)
 
 
 def test_long_trajectory():

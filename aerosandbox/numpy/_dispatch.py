@@ -118,7 +118,7 @@ numpy = _namespace(_numpy)
 numpy.linalg = _namespace(_numpy.linalg, "linalg.")
 
 
-def give_up(out, inputs: tuple) -> None:
+def invalidate(out, inputs: tuple) -> None:
     """
     Make sure that nobody uses `out`, where NumPy would store a result that has no place in one of its arrays.
 
