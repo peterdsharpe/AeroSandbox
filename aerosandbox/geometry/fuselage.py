@@ -480,7 +480,7 @@ class Fuselage(AeroSandboxObject):
             name=f"Fuselage '{self.name}'",
         )
 
-    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the fuselage, and negative inside.
 
@@ -490,8 +490,6 @@ class Fuselage(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
-        rounding : float
-            The radius of a ball that rounds the edges [m]. See `Airplane.signed_distance()`.
 
         Returns
         -------
@@ -525,7 +523,7 @@ class Fuselage(AeroSandboxObject):
             curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
             has_length=[k is None or np.any(k != 0) for k in known_steps],
         )
-        return signed_distance_to_loft(points, loft, rounding)
+        return signed_distance_to_loft(points, loft)
 
     def x_centroid_projected(
         self,

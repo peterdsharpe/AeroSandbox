@@ -423,7 +423,7 @@ def _frames(origins, u_axes, v_axes, rows, shape):
     )
 
 
-_COLUMNS = 7  # Of `_search()`'s answer before the one-hot ones
+_COLUMNS = 6  # Of `_search()`'s answer before the one-hot ones
 
 
 def _orientations(origins, u_axes, v_axes):
@@ -445,7 +445,6 @@ def _search(
     second,
     data,
     is_open,
-    rounding,
     has_length,
 ):
     """
@@ -504,9 +503,7 @@ def _search(
         onp.maximum(*(onp.linalg.norm(onp.diff(x, axis=2), axis=-1) for x in (a, b))),
         axis=-1,
     )
-    ### (With `rounding`, also those within 2 `rounding`: inside, the ball that rounds an edge touches both of its
-    ### surfaces within 2 `rounding` of the point; outside, both at the same point of the edge.)
-    reach = onp.min(sampled, axis=(1, 2)) + 2 * float(rounding[0])
+    reach = onp.min(sampled, axis=(1, 2))
     candidates = sampled - spacing <= reach[:, None, None]
     i_point, i_section, i_piece = onp.nonzero(candidates)
     p = points[i_point]
@@ -760,189 +757,31 @@ def _search(
     )
     sign = onp.where(at_point & ~is_face, 1.0, sign)
 
-    ### The answer, as numbers: for the closest, and for the next closest of what is on the other side of an edge
-    ### (for `rounding`: as close as it, plus `rounding`, and on the same side)
+    ### The answer, as numbers
     lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)
     hi_flat = onp.broadcast_to(hi, (n_sections, n_pieces)).reshape(-1)
     n_patches = n_sections * n_pieces
     face_xsecs = onp.array([i for i, _, _ in faces], int)
-
-    face_xsecs = onp.array([i for i, _, _ in faces], int)
-    face_normals = (
-        onp.stack([onp.broadcast_to(n, points.shape) for _, n, _ in faces], 1)
-        if faces
-        else onp.zeros((len(points), 0, 3))
-    )  # Outward
-    patch_orientations = onp.broadcast_to(orientation, (n_sections, n_pieces)).reshape(
-        -1
+    result = onp.zeros((len(points), _COLUMNS + n_patches + n_xsecs))
+    result[rows, _COLUMNS + best] = (
+        1  # Also for a face, so that its numbers are those of a patch
     )
-
-    def encode(patch, face, is_face, sign):
-        result = onp.zeros((len(points), _COLUMNS + n_patches + n_xsecs))
-        result[rows, _COLUMNS + patch] = (
-            1  # Also for a face, so that its numbers are those of a patch
-        )
-        ### The outward normal is this times the patch's (or the cross-section's)
-        result[:, 6] = patch_orientations[patch]
-        result[:, 0] = param.reshape(len(points), -1)[rows, patch]
-        result[:, 1] = t.reshape(len(points), -1)[rows, patch]
-        result[:, 2] = (
-            (result[:, 0] > lo_flat[patch])
-            & (result[:, 0] < hi_flat[patch])
-            & moves.reshape(len(points), -1)[rows, patch]
-        )
-        result[:, 3] = (result[:, 1] > 0) & (result[:, 1] < 1)
-        result[:, 4] = sign
-        if faces:
-            result[rows, _COLUMNS + n_patches + face_xsecs[face]] = is_face
-            height = onp.sum(
-                (points - origins[face_xsecs[face]]) * normals[face_xsecs[face]], -1
-            )
-            result[:, 5] = onp.where(is_face, sign * onp.sign(height), 0)
-            outward = onp.sign(
-                onp.sum(face_normals[rows, face] * normals[face_xsecs[face]], -1)
-            )
-            result[:, 6] = onp.where(is_face, outward, result[:, 6])
-        return result
-
-    first_row = encode(best, face, is_face, sign)
-
-    ### For `rounding`: of the other surfaces that make an edge with the closest one, the one whose rolling ball moves
-    ### the distance most
-    r = float(rounding[0])
-    other, change, kind = (
-        onp.zeros(len(points), int),
-        onp.zeros(len(points)),
-        onp.zeros(len(points)),
+    result[:, 0] = param.reshape(len(points), -1)[rows, best]
+    result[:, 1] = t.reshape(len(points), -1)[rows, best]
+    result[:, 2] = (
+        (result[:, 0] > lo_flat[best])
+        & (result[:, 0] < hi_flat[best])
+        & moves.reshape(len(points), -1)[rows, best]
     )
-    if r > 0:
-        best_normal = normal.reshape(len(points), -1, 3)[rows, best]
-        if faces:
-            best_normal = onp.where(
-                is_face[:, None], face_normals[rows, face], best_normal
-            )
-        ### Each other surface: its closest point (on a face's plane, the point's projection) and outward normal
-        other_points = closest.reshape(len(points), -1, 3)
-        other_normals = normal.reshape(len(points), -1, 3)
-        usable = onp.isfinite(flat) & (
-            onp.arange(n_patches) != onp.where(is_face, -1, best)[:, None]
+    result[:, 3] = (result[:, 1] > 0) & (result[:, 1] < 1)
+    result[:, 4] = sign
+    if faces:
+        result[rows, _COLUMNS + n_patches + face_xsecs[face]] = is_face
+        height = onp.sum(
+            (points - origins[face_xsecs[face]]) * normals[face_xsecs[face]], -1
         )
-        if faces:
-            heights = onp.sum(
-                (points[:, None] - origins[face_xsecs]) * face_normals, -1
-            )
-            ### On a face, the point's projection if it is over the face, else the point of its rim across the
-            ### closest patch (which goes on to the rim, so that a face stays the partner of the patches next to it)
-            best_section, best_piece = best // n_pieces, best % n_pieces
-            (start, *_), (end, *_) = _patch_points(
-                curves,
-                tuple(x[best_section, best_piece] for x in fa),
-                tuple(x[best_section, best_piece] for x in fb),
-                first[best_section, best_piece],
-                second[best_section, best_piece],
-                param.reshape(len(points), -1)[rows, best],
-            )
-            at_start = face_xsecs == best_section[:, None]
-            at_end = face_xsecs == best_section[:, None] + 1
-            rim = onp.where(at_start[..., None], start[:, None], end[:, None])
-            over = onp.isfinite(face_distances)
-            on_face = onp.where(
-                over[..., None],
-                points[:, None] - heights[..., None] * face_normals,
-                rim,
-            )
-            other_points = onp.concatenate([other_points, on_face], 1)
-            other_normals = onp.concatenate([other_normals, face_normals], 1)
-            meets = over | ((at_start | at_end) & ~is_face[:, None])
-            usable = onp.concatenate(
-                [
-                    usable,
-                    meets
-                    & ~(is_face[:, None] & (onp.arange(len(faces)) == face[:, None])),
-                ],
-                1,
-            )
-        s1 = onp.sum(to_point * best_normal, -1)[:, None]
-        s2 = onp.sum((points[:, None] - other_points) * other_normals, -1)
-        cosine = onp.sum(best_normal[:, None] * other_normals, -1)
-        ### A convex edge is rounded from inside; a concave one, from outside
-        apart = other_points - best_closest[:, None]
-        tolerance = tie[:, None]
-        ### (Where both are closest at the same point of their edge: convex from outside, concave from inside)
-        same = onp.linalg.norm(apart, axis=-1) <= tolerance
-        ### (Up to rounding errors: along an edge, as from a patch to its rim, the way is in the tangent plane)
-        slack = 1e-9 * onp.linalg.norm(apart, axis=-1)
-        toward_best = onp.sum(best_normal[:, None] * apart, -1)
-        toward_other = onp.sum(other_normals * apart, -1)
-        convex = onp.where(
-            same, (sign > 0)[:, None], (toward_best <= slack) & (toward_other >= -slack)
-        )
-        concave = onp.where(
-            same, (sign < 0)[:, None], (toward_best >= -slack) & (toward_other <= slack)
-        )
-        value_in, touches_in = _rolling_ball(s1, s2, cosine, r)
-        value_out, touches_out = _rolling_ball(-s1, -s2, cosine, r)
-        moved = onp.where(usable & convex & touches_in, value_in - s1, 0)
-        moved = onp.where(
-            usable & concave & touches_out & ~(convex & touches_in),
-            -value_out - s1,
-            moved,
-        )
-        other = onp.argmax(onp.abs(moved), -1)
-        change = moved[rows, other]
-        kind = onp.where(change > 0, 1.0, onp.where(change < 0, -1.0, 0.0))
-        ### Deeper inside, where another surface is almost as close (at the middle between two walls), the depth is a
-        ### smooth minimum of both (see `_distance()`): of a local minimum of the distance to it, not at its border
-        depth, depths = -s1[:, 0], -s2
-        interior = (param.reshape(len(points), -1) > lo_flat) & (
-            param.reshape(len(points), -1) < hi_flat
-        )
-        interior = (
-            interior
-            & (t.reshape(len(points), -1) > 0)
-            & (t.reshape(len(points), -1) < 1)
-        )
-        if faces:
-            interior = onp.concatenate([interior, onp.isfinite(face_distances)], 1)
-        width = r * _fade(depth / r - 1)
-        apart = (
-            usable
-            & interior
-            & (depths > 0)
-            & (depths - depth[:, None] < width[:, None])
-        )
-        deeper = onp.argmin(onp.where(apart, depths, onp.inf), -1)
-        middle = (kind == 0) & (sign < 0) & onp.any(apart, -1)
-        other = onp.where(middle, deeper, other)
-        kind = onp.where(middle, 2.0, kind)
-    other_is_face = other >= n_patches
-    second_row = encode(
-        onp.where(other_is_face, 0, other),
-        onp.where(other_is_face, other - n_patches, 0),
-        other_is_face,
-        onp.where(kind == 2, -1.0, 1.0),
-    )
-    return onp.concatenate([first_row, second_row, kind[:, None]], axis=1)
-
-
-def _rolling_ball(s1, s2, cosine, rounding):
-    """
-    The signed distance to the intersection of two half-spaces, from the signed distances to their planes and the
-    cosine of the angle between their outward normals, with their edge rounded by a ball of radius `rounding` that
-    rolls inside; and whether that ball touches both planes where it is closest to the point (else the distance is
-    that to one plane, as without rounding).
-
-    The center of the ball is where both signed distances are -`rounding`; from it, the point is x = `rounding` + s1
-    along the first normal and y = `rounding` + s2 along the second. So it is alpha * n1 + beta * n2 away (in the
-    plane of the normals), with alpha, beta = (x - c y, y - c x) / (1 - c^2), and the distance is that minus
-    `rounding`. At the border of where the ball touches both (alpha = 0 or beta = 0), this is the plane's distance,
-    with the same derivative.
-    """
-    x, y = rounding + s1, rounding + s2
-    alpha, beta = x - cosine * y, y - cosine * x  # Times 1 - c^2
-    touches = (alpha > 0) & (beta > 0) & (cosine**2 < 1)
-    squared = np.where(touches, (x * alpha + y * beta) / nonzero(1 - cosine**2), 1)
-    return square_root(squared) - rounding, touches
+        result[:, 5] = onp.where(is_face, sign * onp.sign(height), 0)
+    return result
 
 
 ### The distance, in the library of the inputs
@@ -955,7 +794,7 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
     """
     n_sections, n_pieces = np.shape(first)[:2]
     n_patches = n_sections * n_pieces
-    param, t, free_param, free_t, sign, face_sign, outward = (
+    param, t, free_param, free_t, sign, face_sign = (
         info[..., i] for i in range(_COLUMNS)
     )
     patch, face = (
@@ -1006,57 +845,10 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
     height = _dot(points - face @ origins, face_normal)
     on_face = np.sum(face, axis=-1) > 0
     distance = np.where(on_face, face_sign * height, to_side)
-    closest = np.where(
-        on_face[..., None], points - height[..., None] * face_normal, closest
-    )
-    ### At the stepped point, to first order: so its first derivatives are exact
-    normal = np.cross(tangent + bend * sp + d_along * st, along + d_along * sp)
-    normal = np.where(on_face[..., None], face_normal, normal)
-    normal = (
-        outward[..., None]
-        * normal
-        / nonzero(square_root(_dot(normal, normal)))[..., None]
-    )
-    return distance, closest, normal
+    return distance
 
 
-def _distance(curves, points, info, rounding, *arrays):
-    """
-    The signed distance, from the closest point; with `rounding`, to the surface with its edges rounded by a ball of
-    that radius (see `_rolling_ball()`): from inside at convex edges, from outside at concave ones.
-    """
-    width = (np.shape(info)[-1] - 1) // 2
-    distance, closest, normal = _closest(curves, points, info[..., :width], *arrays)
-    if np.is_number(rounding) and np.all(rounding == 0):
-        return distance
-    other_closest, other_normal = _closest(
-        curves, points, info[..., width : 2 * width], *arrays
-    )[1:]
-    kind = info[
-        ..., -1
-    ]  # 1 at a convex edge, -1 at a concave one, 2 between walls, 0 where nothing changes
-    edge = np.where(kind == 2, 0, kind)
-    s1 = edge * _dot(points - closest, normal)
-    s2 = edge * _dot(points - other_closest, other_normal)
-    rounded = edge * _rolling_ball(s1, s2, _dot(normal, other_normal), rounding)[0]
-    ### Between walls: a smooth minimum of both depths, smaller by up to `width` / 6 where both are as deep, and the
-    ### same wherever they differ by more than `width`. Its width grows from 0 at the depth `rounding` (where the
-    ### ball's rounding of an edge ends, so they meet without a jump) to `rounding` at twice that depth.
-    depth = -distance
-    other_depth = square_root(_dot(points - other_closest, points - other_closest))
-    width = rounding * _fade(depth / rounding - 1)
-    h = np.maximum(width - (other_depth - depth), 0) / nonzero(width)
-    between = -(depth - h**3 * width / 6)
-    return np.where(kind == 2, between, np.where(kind != 0, rounded, distance))
-
-
-def _fade(x):
-    """0 below 0, 1 above 1, and smooth between: 3 x^2 - 2 x^3, so that its slope is continuous."""
-    x = np.clip(x, 0, 1)
-    return x**2 * (3 - 2 * x)
-
-
-def signed_distance_to_loft(points, loft, rounding=0.0):
+def signed_distance_to_loft(points, loft):
     """Return the signed distance from points (..., 3) to a loft, exactly; see the top of this module."""
     first, second = loft.curves.ends()
     arrays = [loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second]
@@ -1074,12 +866,11 @@ def signed_distance_to_loft(points, loft, rounding=0.0):
         *arrays,
         loft.curves.xsec_data(),
         loft.is_open * onp.ones(1),
-        rounding * onp.ones(1),
     ]
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
-    info = _with_values(search, (np.shape(flat)[0], 2 * width + 1), inputs)
-    distance = _distance(loft.curves, flat, info, rounding, *arrays)
+    info = _with_values(search, (np.shape(flat)[0], width), inputs)
+    distance = _closest(loft.curves, flat, info, *arrays)
     return np.reshape(distance, shape)
 
 

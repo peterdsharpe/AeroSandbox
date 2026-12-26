@@ -113,24 +113,6 @@ def test_plate_has_no_inside():
     assert onp.all(plate.signed_distance(points) >= 0)
 
 
-def test_rounding_rolls_a_ball():
-    """At the edge of a flat end, as a ball of radius `rounding` that rolls inside leaves it."""
-    r = 0.1
-    x, rho = onp.array(
-        [[-0.05, 0.55], [0.05, 0.45], [0, 0.5], [0.3, 0.3], [-0.2, 0.3]]
-    ).T
-    side, end = rho - 0.5, -x
-    exact = onp.where(
-        (side + r > 0) & (end + r > 0),
-        onp.hypot(side + r, end + r) - r,
-        onp.maximum(side, end),
-    )
-    points = onp.stack([x, rho, 0 * x], axis=1)
-    assert cylinder().signed_distance(points, r) == pytest.approx(exact, abs=1e-9)
-    can = asb.Propulsor(xyz_c=[0, 0, 0], xyz_normal=[1, 0, 0], radius=0.5, length=4)
-    assert can.signed_distance(points, r) == pytest.approx(exact, abs=1e-9)
-
-
 def test_symmetric_wing():
     wing = straight_wing(symmetric=True)
     points = onp.array([[0.3, 1, 0.2], [0.3, 0, 0], [0.3, 0, 0.2], [0.3, 2.5, 0]])
@@ -396,7 +378,7 @@ WEIGHTS = onp.random.default_rng(4).normal(size=len(POINTS))
 
 def _total(q, points, part=None):
     shape = _airplane(q) if part is None else getattr(_airplane(q), part)[0]
-    return np.sum(shape.signed_distance(points, 0.01) * WEIGHTS)
+    return np.sum(shape.signed_distance(points) * WEIGHTS)
 
 
 def _finite_differences(part=None):
@@ -407,10 +389,7 @@ def _finite_differences(part=None):
     ]
     shape = _airplane(Q) if part is None else getattr(_airplane(Q), part)[0]
     by_points = [
-        (
-            shape.signed_distance(POINTS + h * e, 0.01)
-            - shape.signed_distance(POINTS - h * e, 0.01)
-        )
+        (shape.signed_distance(POINTS + h * e) - shape.signed_distance(POINTS - h * e))
         / 2
         / h
         * WEIGHTS
@@ -498,7 +477,7 @@ def test_packing(guess):
             for i in range(2)
         ]
     )
-    opti.subject_to(body.signed_distance(points, rounding=0.01) <= -0.02)
+    opti.subject_to(body.signed_distance(points) <= -0.02)
     opti.minimize(length)
     sol = opti.solve(verbose=False)
     assert sol(length) == pytest.approx(1.04, abs=2e-3)

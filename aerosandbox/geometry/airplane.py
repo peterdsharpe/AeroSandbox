@@ -1086,7 +1086,7 @@ class Airplane(AeroSandboxObject):
             for component in components
         )
 
-    def signed_distance(self, points: ArrayLike, rounding: Scalar = 0.0) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the airplane, and negative inside.
 
@@ -1101,9 +1101,11 @@ class Airplane(AeroSandboxObject):
         near and far, inside and outside, with no point on the wrong side, also at noses, tips, winglets, wings that
         fold back, tilted cross-sections, and airfoils as thin as a plate (which have no inside).
 
-        * The distance has kinks where two points of the surface are closest: deep inside, midway between walls; at
-          the edges of flat ends, of blunt trailing edges and between sections; and where parts meet. An optimizer
-          can get stuck at a kink: then use `rounding`, about 1% of the size of the parts.
+        * The distance has kinks where two points of the surface are as close: inside, midway between two walls (such
+          as the upper and the lower skin of a wing), and along edges (of flat ends, of blunt trailing edges, between
+          sections, and where parts meet). An optimizer can stall where a constraint is active at a kink. Then choose
+          points that each lie near one wall: for a tube, points on its surface, not its axis with a depth of its
+          radius. See the guide "Does it fit?".
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
@@ -1123,26 +1125,14 @@ class Airplane(AeroSandboxObject):
 
         * Control surfaces count as not deflected.
 
-        * The derivatives are exact, the second ones too, as an optimizer such as IPOPT uses them; with `rounding`,
-          the second ones are close where it rounds an edge. In an `Opti`, the search for the closest points runs
-          in NumPy each time the optimizer asks for values, outside of CasADi's graph.
+        * The derivatives are exact, the second ones too, as an optimizer such as IPOPT uses them. In an `Opti`, the
+          search for the closest points runs in NumPy each time the optimizer asks for values, outside of CasADi's
+          graph.
 
         Parameters
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
-        rounding : float
-            The radius [m] of a ball that rounds the edges of each part: convex edges as a ball rolling inside would,
-            and concave ones as one rolling outside would. Where it touches both surfaces of an edge, this is the
-            exact distance to the rounded surface (to the tangent planes there, where the surfaces are curved).
-            Rounding takes material away at convex edges: a sharp edge with an angle w moves back by
-            rounding * (1 / sin(w / 2) - 1), such as 0.4 * rounding at a right angle and 6.7 * rounding at a
-            trailing edge of 15 degrees, and parts thinner than 2 * rounding vanish there. So outside, the true
-            surface can be closer than the distance says; leave that margin when keeping things away. Deeper inside
-            than `rounding`, where two walls are almost as close (within `rounding`), the depth is a smooth minimum
-            of both, smaller by up to rounding / 6; where that meets the rounding of a concave edge, the depth can jump
-            by up to about rounding / 5. It may be a number, a tensor, or a variable of `Opti`.
-
         Returns
         -------
         np.ndarray
@@ -1163,7 +1153,7 @@ class Airplane(AeroSandboxObject):
                 f"Airplane '{self.name}' has no wings, fuselages, or propulsors to compute a distance to."
             )
         return np.min(
-            np.stack([part.signed_distance(points, rounding) for part in parts]), axis=0
+            np.stack([part.signed_distance(points) for part in parts]), axis=0
         )
 
     @renamed_arguments

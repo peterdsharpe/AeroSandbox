@@ -840,7 +840,7 @@ class Wing(AeroSandboxObject):
 
         return mass_props
 
-    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the wing, and negative inside.
 
@@ -851,8 +851,6 @@ class Wing(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
-        rounding : float
-            The radius of a ball that rounds the edges [m]. See `Airplane.signed_distance()`.
 
         Returns
         -------
@@ -886,7 +884,7 @@ class Wing(AeroSandboxObject):
             has_length=self._get_span_directions()[1],
             is_open=self.symmetric & (xyz_le[0, 1] == 0),
         )
-        return signed_distance_to_loft(points, loft, rounding)
+        return signed_distance_to_loft(points, loft)
 
     def get_control_surface_names(self) -> list[str]:
         """

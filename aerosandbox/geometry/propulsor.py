@@ -1,7 +1,6 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
 from aerosandbox.geometry.common import _as_points, square_root
-from aerosandbox.geometry._signed_distance import _rolling_ball
 from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
@@ -135,7 +134,7 @@ class Propulsor(AeroSandboxObject):
         """
         return self.xsec_area() * self.length
 
-    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the propulsor, and negative inside.
 
@@ -146,8 +145,6 @@ class Propulsor(AeroSandboxObject):
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
-        rounding : float
-            The radius of a ball that rounds the edges of the propulsor [m]. See `Airplane.signed_distance()`.
 
         Returns
         -------
@@ -161,18 +158,11 @@ class Propulsor(AeroSandboxObject):
         half_length = self.length / 2
         ### In the plane through the axis, the distance to a rectangle (a line, without a length)
         side, end = r - self.radius, np.abs(x - half_length) - half_length
-        distance = np.where(
+        return np.where(
             (side > 0) & (end > 0),
             square_root(np.maximum(side, 0) ** 2 + np.maximum(end, 0) ** 2),
             np.maximum(side, end),
         )
-        if np.is_number(rounding) and np.all(rounding == 0):
-            return distance
-        ### Its edges, rounded by a ball; a disk without a length has none
-        rounded, touches = _rolling_ball(
-            side, end, 0 * side, np.where(self.length > 0, rounding, 0)
-        )
-        return np.where(touches, rounded, distance)
 
     def compute_frame(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
