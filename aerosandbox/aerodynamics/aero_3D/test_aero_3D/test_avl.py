@@ -332,7 +332,7 @@ def test_working_directory_does_not_change_results(tmp_path, monkeypatch):
     """
     monkeypatch.chdir(tmp_path)
     airplane = make_flapped_wing_airplane()
-    for xsec in airplane.wings[0].xsecs:
+    for xsec in airplane.parts[0].xsecs:  # The first wing, as given
         xsec.airfoil = asb.Airfoil("naca4412")
 
     results = []

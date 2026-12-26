@@ -1143,7 +1143,7 @@ def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
             return aero
 
     airplane = make_wing_and_tail_airplane()
-    for xsec in airplane.wings[0].xsecs:
+    for xsec in airplane.parts[0].xsecs:  # The first wing, as given
         xsec.airfoil = AirfoilWithStallDrag("naca2412")
     analysis = asb.NonlinearLiftingLine(airplane, make_op_point())
     for method in (analysis.run, analysis.run_with_stability_derivatives):
