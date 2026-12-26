@@ -1090,12 +1090,11 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
         model_size="medium", **kwargs
     ).run_with_stability_derivatives(p=False)
 
-    assert "CLp" not in aero
+    assert not aero.keys() & {"CLp", "CDp"}  # "CDp" used to be the profile drag
     for key in ("CLa", "CDa", "Cma", "x_np", "CYb", "Cnb", "CLq", "Cmq", "Cnr"):
         assert aero[key] == pytest.approx(expected[key], rel=0.03)
 
-    # "CDp" can be the derivative by the roll rate or the profile drag, so the latter has another name, too.
-    assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
+    assert aero["CDi"] + aero["CD_profile"] == pytest.approx(aero["CD"])
 
     # Each run solves only its own equations
     CL, n_variables = aero["CL"], analysis.opti.nx
