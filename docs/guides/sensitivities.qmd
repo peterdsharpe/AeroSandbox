@@ -122,6 +122,13 @@ ax.set_title("A price holds only nearby")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (1.49, 20.42, "least power", "C0"), (1.24, 20.37, "sensitivity", "C3"))
+```
+
 A price is the slope at one point, so it holds only nearby (@fig-price). Raising the limit by 0.1 does not save ten times as much, because the price falls to zero as the limit approaches `{python} f"{sol(CL):.2f}"`, the best lift coefficient. For large changes, [solve again](design-sweeps.qmd).
 
 ## Are the numbers right?

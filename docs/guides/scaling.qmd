@@ -80,6 +80,14 @@ ax.set_title("The scale can be rough, but not absent")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[1].remove()
+_common.card(ax, (2e5, 0.25, "scale too small", "C3"), (1e10, 2.2, "large enough", "C0"))
+```
+
 The scale can be wrong by a factor of ten or a hundred, and nothing changes. (Don't build this airplane: two thirds of its mass is battery, and the model has no structure that grows with it.)
 
 ## A slow solve

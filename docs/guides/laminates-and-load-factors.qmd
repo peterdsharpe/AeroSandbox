@@ -3,7 +3,6 @@ title: "Composite laminates, spar sections, and load factors"
 description: "How strong a wing must be, and how to size its spar in Python: load factors of FAR Part 23 (V-n diagram), carbon laminates, and box, I-beam, and tube sections."
 execute:
   warning: false
-card: "fig-box-spar-output-1.png"
 ---
 
 ```{python}
@@ -50,6 +49,20 @@ for mass in [600, 450]:  # kg, full and almost empty
 
 plot_flight_envelope(envelope, show=False)
 plt.title("A gust in fast cruise gives the highest load factor")
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+plot_flight_envelope(envelope, show=False)
+_ax = plt.gca()
+_ax.get_legend().remove()
+for _line in _ax.lines[8:]:
+    _line.remove()
+_ax.set_xlabel("Airspeed")
+_ax.set_ylabel("Load factor", rotation="vertical", ha="center", va="bottom")
+_common.card(_ax, (56, 1.5, "allowed", "C0"), (13, 3.3, "gusts", "C1"))
 ```
 
 In @fig-flight-envelope, $V_S$ is the stall speed. Below $V_A$, the wing stalls before a pull-up can overload it, and below $V_B$, before a gust can. $V_C$ and $V_D$ are the cruise and dive speeds that you gave.

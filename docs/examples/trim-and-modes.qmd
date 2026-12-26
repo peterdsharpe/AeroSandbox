@@ -63,6 +63,13 @@ ax.set_title("Slower flight takes more angle of attack, and more up elevator")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (53, 7, "angle of attack", "C0"), (45, -3.5, "elevator", "C3"))
+```
+
 The slope of the elevator curve is a sign of stability. Up elevator lifts the nose, and the airplane settles at a lower speed. If the airplane were unstable in pitch, the curve would slope the other way.
 
 ## The script

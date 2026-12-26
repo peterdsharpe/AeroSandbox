@@ -105,6 +105,14 @@ ax.set_title("With less drag, the same motor can lift more weight")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_ylim(top=47)
+_common.card(ax, (0.028, 43.5, "limit of the motor", "C3"), (0.039, 36, "heavy", "C0"), (0.039, 11, "light", "C0"))
+```
+
 Each point of the figure is an optimum of its own, with its own airspeed. For the slope of these lines at one point, you need no sweep: [the sensitivities](sensitivities.qmd) of a single solution give it.
 
 ## Warm starts: begin at the last solution

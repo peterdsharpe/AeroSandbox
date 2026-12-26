@@ -104,6 +104,13 @@ plt.tight_layout()
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(left, (1.5, 1.8, "large, fast", "C1"), (10.5, 0.05, "small, slow", "C4"))
+```
+
 The Reynolds number changes the character of the flow. At 10,000, the flow is laminar and separates early, so the airfoil hardly works. At higher Reynolds numbers, the boundary layer becomes turbulent and stays attached to higher angles. The moment (`polars["CM"]`) then changes less with the angle.
 
 At a Reynolds number of 10,000, the results of XFoil itself are doubtful. So use that curve only as a trend, even where the confidence is high.

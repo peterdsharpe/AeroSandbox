@@ -3,7 +3,6 @@ title: "AeroBuildup: lift and drag of a whole airplane"
 description: "Compute the lift, drag, and moments of a complete airplane in Python, for one flight condition or a whole drag polar at once, with friction and stall included."
 execute:
   warning: false
-card: "fig-aerobuildup-polars-output-1.png"
 ---
 
 ```{python}
@@ -150,6 +149,14 @@ for ax in axes[1]:
     ax.set_xlabel("Angle of attack [°]")
 plt.tight_layout()
 plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+axes[1, 1].set_ylim(top=28)
+_common.card(axes[1, 1], (4, 25.5, "best glide", "C3"))
 ```
 
 ```{python}

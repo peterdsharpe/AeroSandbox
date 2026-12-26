@@ -52,6 +52,13 @@ ax.set_title("More battery needs more battery")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (6.2, 14.5, "battery", "C0"), (7.8, 5.2, "airframe"), (6, 1.05, "payload"))
+```
+
 There is a limit. At 12 hours, no airplane meets the inputs: every extra gram of battery needs more power, and so still more battery. The solver then reports that the problem is infeasible, which is the right answer.
 
 ## The script

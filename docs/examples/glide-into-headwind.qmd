@@ -57,6 +57,13 @@ ax.set_title("The line that just touches the curve gives the best speed")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (60, 1.05, "still air", "C0"), (150, 0.5, "headwind", "C3"))
+```
+
 You can read this off the graph that glider pilots use. The slope of a line in @fig-example-glide-into-headwind is the height lost per distance covered over the ground, so the flattest line that still touches the curve belongs to the longest glide. In still air it starts at zero speed. With a headwind, it starts at the speed of the wind, because an airplane that flies as fast as the wind stands still over the ground.
 
 ## The script

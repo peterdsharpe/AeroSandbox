@@ -143,6 +143,14 @@ grid.tick_params(length=0)
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+top.lines[-1].remove()
+_common.card(top, (12, 4, "SciPy", top.lines[-1].get_color()), (500, 0.03, "AeroSandbox", "C0"))
+```
+
 - **With an exact gradient**, SciPy is as fast or faster, thanks to L-BFGS-B: with 2,000 variables, it takes `{python} rounded(median['L-BFGS-B, exact gradient', 2000])` s, and AeroSandbox `{python} rounded(median['AeroSandbox', 2000])` s. BFGS is slower at every size, and SLSQP from about 20 variables on. Both work with a full matrix: one number for each pair of variables. You must write the gradient, or get it from a tool such as JAX or CasADi.
 - **Constraints:** L-BFGS-B accepts only bounds. For other constraints, SciPy has SLSQP, which solves a series of simpler problems, and trust-constr. From 20 variables on, both were slower in this test.
 - **With finite differences**, 200 variables are about the limit in 30 s.

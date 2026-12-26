@@ -93,6 +93,13 @@ plt.show()
 thin = first.y[first.wall_thickness < 0.201e-3][0]  # m, where the thinnest wall begins
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax[0], (13, 0.33, "minimum", "0.45"))
+```
+
 Up to `{python} f"{thin:.0f}"` m from the root, the wall gets thinner just as fast as the bending moment falls, so the stress stays at its limit (@fig-spar-strength). Engineers call this a *fully stressed design*. Farther out, the wall can't get thinner, and the stress falls.
 
 `first.draw()` plots the shape, the load, the stress, and the dimensions of a solved beam.

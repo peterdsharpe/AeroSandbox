@@ -35,6 +35,14 @@ ax.set_title(f"The center of gravity is {100 * (ex.x_np - ex.x_cg):.0f} cm ahead
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set(xlim=(-3, 6.5), ylim=(-1, 5.4))
+_common.card(ax, (-0.6, -0.6, "CG", "C3"), (2.9, -0.6, "neutral point", "C0"), axes=False)
+```
+
 ## The script
 
 Copy it from here, or download [`stability_and_static_margin.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/stability_and_static_margin.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.

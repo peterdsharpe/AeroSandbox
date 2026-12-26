@@ -152,6 +152,15 @@ for part in from_avl.wings + from_avl.fuselages:
 from_avl.draw_three_view();
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_view = from_avl.draw_three_view(show=False)[1, 1]
+_view.set_box_aspect(None, zoom=1.65)
+_common.card(_view, axes=False)
+```
+
 Check a few things after you read a file:
 
 - **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.

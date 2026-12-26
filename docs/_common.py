@@ -30,6 +30,7 @@ import aerosandbox
 import matplotlib as mpl
 import matplotlib.pyplot as plt  # noqa: F401  (re-exported for convenience in cells)
 import numpy as np  # noqa: F401  (re-exported for convenience in cells)
+from IPython.display import Image, display
 from matplotlib.patheffects import withStroke
 
 # If the project uses JAX and you want deterministic float64 CPU renders, enable:
@@ -123,6 +124,57 @@ def annotate_event(ax, x, text, color=TEXT_SECONDARY):
         fontsize=8,
         rotation=0,
     )
+
+
+def card(ax, *words, axes=True):
+    """Show one plot of a figure as the picture on the page's card: large words, no numbers, and nothing but this plot.
+
+    The overview of Guides, Examples, or Accuracy shows it at a third of the width of a figure. Call it in a hidden cell
+    after the figure:
+
+        #| label: card
+        #| echo: false
+        #| classes: content-hidden
+        _common.card(ax, (60, 2.5, "loops", "C3"), (120, 0.07, "vectors", "C0"))
+
+    `words` replace all texts in the plot: x, y, text, and color (black if left out). Choose `axes=False` for a drawing.
+    Start new names in that cell with `_`, since the text of the page may still use its own, such as `i`.
+    """
+    fig = ax.figure
+    for other in fig.axes:
+        if other is not ax:
+            other.remove()
+    fig.set_layout_engine("none")
+    fig.set_size_inches(3.6, 2.4)
+    for side in ("left", "center", "right"):
+        ax.set_title("", loc=side)
+    for text in [*fig.texts, *ax.texts]:
+        if text.get_text():  # An arrow has none
+            text.remove()
+    ax.grid(False, which="both")
+
+    if axes:
+        ax.set_position([0.09, 0.13, 0.87, 0.82])
+        ax.tick_params(which="both", length=0, labelbottom=False, labelleft=False)
+        for axis in (ax.xaxis, ax.yaxis):
+            name = re.sub(r" *\[.*?\]", "", axis.get_label_text())
+            axis.set_label_text(name, size=11, color=TEXT_SECONDARY)
+    elif ax.name == "3d":
+        ax.set_position([0, -0.25, 1, 1.5])  # A square, as wide as the picture
+    else:
+        ax.set_position([0.03, 0.04, 0.94, 0.92])
+        ax.axis("off")
+
+    for x, y, text, *color in words:
+        color = color[0] if color else TEXT_PRIMARY
+        outline = [] if color == "white" else [withStroke(linewidth=3, foreground="white")]
+        ax.text(x, y, text, color=color, size=12, weight="bold", ha="center", va="center", path_effects=outline, zorder=10)
+
+    picture = io.BytesIO()
+    with plt.rc_context({"savefig.bbox": "standard"}):  # Not "tight": all cards have the same size
+        fig.savefig(picture, dpi=200)
+    plt.close(fig)
+    display(Image(picture.getvalue()))
 
 
 # --- Worked examples ---------------------------------------------------------

@@ -139,6 +139,15 @@ ax.set_aspect("equal")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[2].remove()
+ax.set(xlim=(-2, 2), ylim=(-1.05, 1.7))
+_common.card(ax, (-1, 1.52, "start", "C0"), (1.33, 0.33, "best point", "C3"), (0, -0.6, "allowed", "0.45"), axes=False)
+```
+
 You will need these forms often:
 
 | You want | You write |

@@ -66,6 +66,16 @@ ax.set_title(f"{ex.n_equal} airfoils are equally good in drag, so the maximum li
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in ax.lines[4:]:
+    _line.remove()
+ax.set(xlabel="Drag", ylabel="Maximum lift")
+_common.card(ax, (6.5, 1.53, "SD7043", "C3"))
+```
+
 The figure also shows two well-known airfoils. They meet the limits too, but have `{python} f"{extra[list(names).index('clarky')]:.0f}"`% and `{python} f"{extra[list(names).index('naca2412')]:.0f}"`% more drag than the best airfoil here. They were made for larger and faster airplanes.
 
 ## The script

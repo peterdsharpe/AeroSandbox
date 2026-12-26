@@ -96,6 +96,15 @@ ax.set_title("The drag rises ten times between Mach 0.75 and 0.85")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in [*ax.lines[:3], *ax.lines[4:]]:
+    _line.remove()
+_common.card(ax, (0.55, 0.06, "drag rise", "C0"))
+```
+
 - **MSES** agrees with AeroSandbox up to the start of the drag rise. Its rise is steeper, before the program stops converging.
 - **SU2** agrees with AeroSandbox within about 10% from Mach 0.83 to 0.9. At Mach 0.8, AeroSandbox gives `{python} f"{1 - aero['CD'][i] / np.interp(0.8, others['SU2']['mach'], others['SU2']['CD']):.0%}"` less drag. The notes that come with the SU2 results call the drag before the rise suspect, and say that no finer meshes were tried. So trust that curve for the shape of the rise, and not for the level before it.
 - **XFoil** misses the wave drag completely.

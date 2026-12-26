@@ -3,7 +3,7 @@ title: "Frequently asked questions"
 description: "Short answers to common questions about AeroSandbox: installation, versions, PyTorch and GPUs, initial guesses, results, gradients, frozen variables, old files, airfoil names, and help."
 execute:
   warning: false
-card: "?"
+card: "Does the initial guess matter?"
 ---
 
 ```{python}

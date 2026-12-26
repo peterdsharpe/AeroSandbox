@@ -83,6 +83,14 @@ ax.set_ylim(0)
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_ylabel("Added lift")
+_common.card(ax, (27, 1.25, "Fowler", "C3"), (49.5, 1.12, "slotted", "C1"), (51, 0.7, "plain", "C0"))
+```
+
 - On average, these additions to the maximum lift differ by 14% from the measurements that the Datcom lists. With slats and leading-edge flaps, the maximum lift is off by about 0.15.
 - Plain and split flaps share the same charts for maximum lift and drag, so their values are the same.
 - If the flap moves aft, also give `chord_extension`, for example 0.2 for a Fowler flap. It does not change the maximum lift. But without it, the nose-down moment is much too small.

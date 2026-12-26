@@ -126,6 +126,13 @@ ax.set_title("Loops cost far more time than vectors")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (50, 2.6, "loops", "C3"), (120, 0.07, "vectors", "C0"))
+```
+
 With 300 points, the loops take more than ten times as long as the vectors, and the gap grows with the size of the problem.
 
 The same holds for analyses. They take arrays, too, so ask for all angles of attack at once:

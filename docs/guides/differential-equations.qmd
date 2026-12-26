@@ -52,6 +52,14 @@ ax.set_title("Each interval gives one constraint")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set(xlabel="Time", ylabel="Derivative", xlim=(0, 1.05))
+_common.card(ax, (0.585, 0.9, "area", "C0"))
+```
+
 This method is called *direct collocation*, here with the trapezoidal rule. It gives many constraints, but each of them contains only a few variables. IPOPT, the solver inside `asb.Opti`, is made for such problems.
 
 Two functions write these constraints for you:

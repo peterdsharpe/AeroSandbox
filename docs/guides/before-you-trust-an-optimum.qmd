@@ -138,6 +138,15 @@ ax.set_title("The simple model has a flat optimum, the better one a sharp one")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[4].remove()
+ax.set(ylabel="Drag", ylim=(0.7, 2.6))
+_common.card(ax, (12, 0.85, "better model", "C0"), (450, 0.85, "simple model", "C3"))
+```
+
 @fig-two-models shows two signs of a weak model. The optimum of the simple model is absurd, and many other designs are almost as good: every aspect ratio from about `{python} f"{round(near[0], -1):.0f}"` to `{python} f"{round(near[-1], -2):,.0f}"` comes within 10% of the least drag. In the better model, an aspect ratio twice as high as the best one costs `{python} f"{100 * doubled:.0f}"`% more drag.
 
 ## What holds each variable back

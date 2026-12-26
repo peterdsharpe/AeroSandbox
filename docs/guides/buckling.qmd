@@ -125,6 +125,14 @@ plt.show()
 slenderness = sol(radius / wall)
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[3].remove()
+_common.card(ax, (61, 34, "buckling", "C0"), (59, 16, "crippling", "C3"), (37.5, 27, "best"))
+```
+
 The load for column buckling grows with the square of the radius (@fig-strut-shapes). This is why struts are tubes and not rods. But the wall gets thinner, and the load for crippling falls with the square of the radius. The best radius is where both lines meet. For a shorter strut or a higher load, the lines cross above the strength of the material, and then crushing sets the mass.
 
 ## How the ends are held

@@ -49,6 +49,13 @@ ax.grid(False)
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (112, 9.8, "fastest climb", "C3"))
+```
+
 At each altitude, the jet flies a little faster than the speed with the highest excess power. The extra speed is not lost: it is stored energy, which the jet turns into height later.
 
 ## The script

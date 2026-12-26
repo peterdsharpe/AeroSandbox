@@ -215,6 +215,13 @@ plt.tight_layout()
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(top, (11, 1.75, "vortex lattice", "C1"), (19, 0.95, "AeroBuildup", "C0"))
+```
+
 ## Good to know
 
 - **Propellers and jets** are in none of the methods.

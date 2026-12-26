@@ -270,6 +270,15 @@ ax.set_title("With friction, the drag follows the measurements until the stall")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in ax.lines[0], ax.lines[2], ax.lines[4]:
+    _line.remove()
+_common.card(ax, (0.1, 0.8, "wind tunnel"), (0.098, 1.27, "AeroBuildup", "C0"), (0.05, 0.2, "vortex lattice", "C1"))
+```
+
 The methods with airfoil data follow the measured drag from its minimum up to the stall (@fig-validation-drag), but they are somewhat low. At lift coefficients from 0.1 to 0.8, the drag of `AeroBuildup` is `{python} f"{100 * buildup_drag.min():.0f} to {buildup_drag.max():.0%}"` below the measurement, and that of `LiftingLine` `{python} f"{100 * line_drag.min():.0f} to {line_drag.max():.0%}"`. At 0.3, both are `{python} f"{drag_error(buildup, 0.3):.0%}"` below it.
 
 **AVL with the friction drag from XFoil is closer:** between `{python} f"{-avl_drag.min():.0%}"` above and `{python} f"{avl_drag.max():.0%}"` below the measurement. The drag that comes with lift is nearly the same in all of these methods, so the difference is the friction drag of the airfoil. This airfoil was made for laminar flow, and its friction depends strongly on where the flow becomes turbulent. NeuralFoil, which the methods of AeroSandbox use, assumes smooth air (`n_crit=9`), and agrees there with a new run of XFoil. In more turbulent air (`n_crit=4`), the airfoil would have `{python} f"{more_drag:.0%}"` more drag at a lift coefficient of 0.4. We don't know with which settings the older XFoil results behind the gray curve were made. So don't take the curve as a proof that AVL's drag is better. It shows how much the friction of the airfoil matters.

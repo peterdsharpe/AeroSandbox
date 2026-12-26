@@ -162,6 +162,14 @@ ax.set_title("A turbocharger keeps the full power up to its critical altitude")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_ylim(top=1.2)
+_common.card(ax, (6.5, 1.1, "turbocharger", "C1"), (4.7, 0.83, "turboprop", "C3"), (2.6, 0.5, "piston", "C0"))
+```
+
 - The *critical altitude* is the highest one at which the turbocharger can hold the rated power. Without a turbocharger, the model is valid up to about 15 km.
 - The turboprop starts slightly above 1, because the oncoming air is already compressed a little at the intake.
 - **The gearbox limits many turboprops** to less than their turbine could give. Pass the power of the turbine as `power_static`, and apply the limit yourself. With the rated power, the power at altitude comes out too low.

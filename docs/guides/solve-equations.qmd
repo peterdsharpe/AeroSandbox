@@ -89,6 +89,14 @@ ax.set_title("Two equations, two solutions")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[4].remove()
+_common.card(ax, (108, 5000, "drag", "C0"), (78, 4330, "thrust", "C1"))
+```
+
 Both solutions are real (@fig-drag). At `{python} f"{fast:.0f}"` m/s, most of the drag is friction. At `{python} f"{slow:.0f}"` m/s, most of it comes with the lift. If you want only one of them, add an inequality, such as `opti.subject_to(CL <= 1)`, and start near it.
 
 To check the result by hand, eliminate the lift coefficient. This leaves a quadratic equation for the dynamic pressure:

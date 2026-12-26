@@ -72,6 +72,16 @@ plt.show()
 ```
 
 ```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_x, _y = top.lines[0].get_data()
+bottom.fill(_x, 0.24 + 0.6 * _y, facecolor="#dce9f9", edgecolor="C0", linewidth=2)  # To scale
+bottom.set_ylim(top=0.35)
+_common.card(bottom, axes=False)
+```
+
+```{python}
 #| echo: false
 upper_x, lower_x = dae11.upper_coordinates()[:, 0], dae11.lower_coordinates()[:, 0]
 fit_error = np.max(

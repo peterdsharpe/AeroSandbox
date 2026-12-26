@@ -167,6 +167,15 @@ if xfoil_found:
     plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[1].remove()
+ax.set_ylabel("Skin friction")
+_common.card(ax, (0.7, 0.0066, "turbulent", "C3"), (0.23, 0.0032, "laminar", "C3"))
+```
+
 ## Settings of `asb.XFoil`
 
 | Argument | Meaning |

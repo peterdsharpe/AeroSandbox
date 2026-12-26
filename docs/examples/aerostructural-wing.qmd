@@ -86,6 +86,13 @@ ax2.set_title("The outer wing gains the most")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (2.6, 0.85, "in flight", "C0"), (3.9, -0.1, "as built", "0.45"), axes=False)
+```
+
 This study extends an example from Peter Sharpe's PhD thesis. For your own wing, you do not need to write these equations: `asb.AeroelasticAnalysis` [does it for you](#sec-aerostructural-wing-library), with fewer simplifications.
 
 ## Three conditions at once {#sec-aerostructural-wing-problem}

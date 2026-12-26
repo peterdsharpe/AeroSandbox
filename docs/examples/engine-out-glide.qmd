@@ -153,6 +153,13 @@ ax.set_title("Landing gear, struts, and a stopped propeller cost half of the ran
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (3.2, 250, "with all\ndrag", "C0"), (15, 700, "smooth shape", "0.45"))
+```
+
 ## How to fly it
 
 ```{python}

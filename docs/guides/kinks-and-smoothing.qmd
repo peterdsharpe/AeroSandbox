@@ -77,6 +77,13 @@ ax.set_title("The smallest engine is at the kink of max(cruise, climb)")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (10, 77, "cruise", "C0"), (10.5, 48.5, "climb", "C3"), (7.5, 62.5, "best"))
+```
+
 []{#sec-robust-optimizer-view}
 
 The solver, IPOPT, uses the slope and the curvature of your model to predict where the optimum is. At a kink, both are useless: the slope jumps, and the curvature is infinite. So give it functions that are *continuously differentiable*: without jumps, and without jumps of the slope. (It also needs [finite numbers](invalid-numbers.qmd) and [reasonable scales](scaling.qmd).)
