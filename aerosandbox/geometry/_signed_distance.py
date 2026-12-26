@@ -29,9 +29,11 @@ _SAMPLES = 24
 # Where a step, or the bracket, is this small relative to the bracket of the samples, Newton's method has converged:
 # some hundred times the precision of float64, which rounding errors of the distance's derivatives reach
 _CONVERGED = 1e-13
-# Its steps, at most: the bracket halves at least every three steps (see `_search()`), so this many make it smaller
-# than `_CONVERGED`
-_STEPS = 3 * int(onp.ceil(-onp.log2(_CONVERGED)))
+# Its steps, at most: each one bisects the bracket or is at most half the step before it (see `_search()`). So after
+# `_HALVINGS` bisections, the bracket is smaller than `_CONVERGED`; and after each, at most that many steps follow
+# before one is smaller than it
+_HALVINGS = int(onp.ceil(-onp.log2(_CONVERGED)))
+_STEPS = (_HALVINGS + 1) ** 2
 
 
 def _dot(a, b):
@@ -566,9 +568,7 @@ def _search(
     ### Newton's method on each of them: for each parameter, t is the closest point of the straight line. Each stops
     ### once its step is as small as the precision of the numbers.
     low, high = lo_c.copy(), hi_c.copy()
-    widths = onp.full(
-        (2, len(param)), onp.inf
-    )  # Of the bracket, one and two steps before
+    previous = onp.full(len(param), onp.inf)  # The step before
     active = onp.arange(len(param))
     for _ in range(_STEPS):
         if len(active) == 0:
@@ -602,19 +602,20 @@ def _search(
             curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1))
         )
         ### The slope says on which side of x the closest point is: the bracket shrinks to that side. A step that
-        ### leaves the bracket bisects it instead, and so does one where the bracket is not half as wide as two steps
-        ### before. So it halves at least every three steps: if it did not over the two steps before the last one,
-        ### the last one bisected it. (Near curvature without bound, such as the tips of a superellipse of exponent
-        ### below 2, Newton's method alone can take hundreds.)
+        ### leaves the bracket bisects it instead, and so does one that is not at most half the step before (as near
+        ### curvature without bound, at the tips of a superellipse of exponent below 2, where Newton's method alone
+        ### can take hundreds of steps)
         low[active] = onp.where(slope < 0, onp.maximum(low[active], x), low[active])
         high[active] = onp.where(slope > 0, onp.minimum(high[active], x), high[active])
         width = high[active] - low[active]
         new = onp.clip(x + step, lo_c[active], hi_c[active])
         bisect = (
-            (new < low[active]) | (new > high[active]) | (width > widths[1, active] / 2)
+            (new < low[active])
+            | (new > high[active])
+            | (onp.abs(new - x) > previous[active] / 2)
         )
         new = onp.where(bisect, (low[active] + high[active]) / 2, new)
-        widths[1, active], widths[0, active] = widths[0, active], width
+        previous[active] = onp.abs(new - x)
         param[active] = new
         scale = _CONVERGED * (hi_c[active] - lo_c[active])
         active = active[(onp.abs(new - x) > scale) & (width > scale)]
