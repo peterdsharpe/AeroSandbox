@@ -1,6 +1,7 @@
-# Builds the documentation site and checks it. It runs all code of all pages, with AeroSandbox from PyPI.
+# Builds the documentation site and checks it. It runs all code of all pages: `.github/install-for-docs.sh` says with which
+# AeroSandbox.
 #
-# - After a release (once PyPI has the package), or by hand from `main`: everything from scratch. Then it goes online.
+# - After a release, or by hand: everything from scratch. Then it goes online, if it has the version that PyPI gives.
 # - For changes of the pages: only what has changed runs again. The result is an artifact of the run, "github-pages".
 
 name: Documentation
@@ -11,18 +12,18 @@ on:
     types: [ completed ]
   workflow_dispatch:
   push:
-    branches: [ main ]
-    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+    branches: [ main, '[0-9]+.[0-9]+' ]
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml', '.github/install-for-docs.sh' ]
   pull_request:
-    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml' ]
+    paths: [ 'docs/**', 'tutorial/*.ipynb', '.github/workflows/docs.yml', '.github/install-for-docs.sh' ]
 
 permissions:
   contents: read
 
 env:
-  publish: ${{ github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
-  # After a release, exactly this version (the name of the "branch" is the tag), or else the newest one
-  PACKAGE: aerosandbox[full]${{ github.event_name == 'workflow_run' && format('=={0}', github.event.workflow_run.head_branch) || '' }}
+  publish: ${{ github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' }}
+  # Where links to files of this repository lead: to the release (the name of its "branch" is the tag), or to this commit
+  REF: ${{ github.event.workflow_run.head_branch || github.sha }}
 
 jobs:
   build:
@@ -51,9 +52,8 @@ jobs:
           [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
           echo ~/programs >> "$GITHUB_PATH"
       - name: Install AeroSandbox and Great Docs
-        run: |  # Installers see a new version a few minutes after its release
-          uv venv --python 3.13
-          timeout 20m bash -c 'until uv pip install --refresh -r docs/requirements.txt "$PACKAGE"; do sleep 30; done'
+        run: |
+          .github/install-for-docs.sh -r docs/requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Load the results of earlier runs
         if: env.publish == 'false'
@@ -97,14 +97,13 @@ jobs:
           PYVISTA_OFF_SCREEN: 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1-mesa-dri
-          uv venv --python 3.13
-          timeout 20m bash -c 'until uv pip install --refresh "$PACKAGE"; do sleep 30; done'
+          .github/install-for-docs.sh
           .venv/bin/python docs/check_code.py --jobs 4
 
   publish:
 
     needs: [ build, code ]
-    if: github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       pages: write
