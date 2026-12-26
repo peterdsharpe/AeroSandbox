@@ -90,6 +90,21 @@ def find_in(x, f: Callable):
     return next((found for i in x if (found := find_in(i, f)) is not None), None)
 
 
+def refuse_derivatives(program: str, *inputs) -> None:
+    """Raise an error if somebody can ask for derivatives by an input of another program, which cannot compute any."""
+
+    def get_reason(x):
+        if np.library_of(x) in ("torch", "jax") and np.needs_derivatives(x):
+            return (
+                f"{program} is another program, so its results have no derivatives. For the results alone, pass numbers, such "
+                "as `np.get_value(x)`. (It cannot run in `jax.jit()`.)"
+            )
+
+    reason = find_in(inputs, get_reason)
+    if reason:
+        raise NotImplementedError(reason)
+
+
 def are_known_to_be_equal(a, b) -> bool:
     """
     Return whether two objects are the same or have equal values, so that one can stand for both.

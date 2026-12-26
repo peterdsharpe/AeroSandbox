@@ -3,7 +3,7 @@ from typing import Any
 
 import aerosandbox.numpy as np
 from aerosandbox.atmosphere import Atmosphere
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox.common import AeroSandboxObject, map_tensors
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.performance.operating_point import OperatingPoint
 
@@ -164,6 +164,9 @@ class Mission(AeroSandboxObject):
                 "Give `fuel_flow` or `electric_power` (or both, for a hybrid)."
             )
 
+    def _add_segment(self, segment: dict[str, Any]) -> None:
+        self.segments.append(map_tensors(np.adopt, segment))
+
     def climb(
         self,
         altitude: float,
@@ -196,7 +199,7 @@ class Mission(AeroSandboxObject):
             raise ValueError(
                 "Give a `climb_rate`, or give the `Mission` a function `thrust_available` to climb with that."
             )
-        self.segments.append(
+        self._add_segment(
             {
                 "type": "climb",
                 "altitude": altitude,
@@ -240,7 +243,7 @@ class Mission(AeroSandboxObject):
             else:
                 descent_rate = -descent_rate
 
-        self.segments.append(
+        self._add_segment(
             {
                 "type": "descend",
                 "altitude": altitude,
@@ -272,7 +275,7 @@ class Mission(AeroSandboxObject):
         equivalent_airspeed : float | None
             The equivalent airspeed [m/s].
         """
-        self.segments.append(
+        self._add_segment(
             {
                 "type": "cruise",
                 "distance": distance,
@@ -304,7 +307,7 @@ class Mission(AeroSandboxObject):
         equivalent_airspeed : float | None
             The equivalent airspeed [m/s].
         """
-        self.segments.append(
+        self._add_segment(
             {
                 "type": "loiter",
                 "time": time,
@@ -391,6 +394,9 @@ class Mission(AeroSandboxObject):
               "thrust" [N], "fuel_flow" [kg/s], "electric_power" [W], and "op_point" (an
               `asb.OperatingPoint`). With `thrust_available`, it has a key "thrust_available" [N] too.
         """
+        mass_initial, mass_final = np.adopt(mass_initial), np.adopt(mass_final)
+        energy, distance = np.adopt(energy), np.adopt(distance)
+
         ### Check that the inputs fit the segments
         if len(self.segments) == 0:
             raise ValueError(
@@ -439,6 +445,7 @@ class Mission(AeroSandboxObject):
             # Start with the cruise that gives the lighter airplane, so that no pass needs more thrust than the
             # flight itself: the longest if we fly forward, the shortest if we fly backward from the final mass.
             cruise = distance if mass_final is None else 0 * distance
+            has_converged = False
             for iteration in range(100):
                 mission.segments = [
                     {**segment, "distance": cruise} if _is_open(segment) else segment
@@ -452,7 +459,9 @@ class Mission(AeroSandboxObject):
                     if iteration == 4:
                         return result
                 elif abs(excess) <= 1e-8 * distance:
-                    return result
+                    if has_converged or np.is_number(excess):
+                        return result
+                    has_converged = True  # Derivatives need one pass more
                 cruise = cruise - excess
                 if not np.is_symbolic(cruise) and cruise < 0:
                     raise ValueError(
@@ -710,9 +719,8 @@ class Mission(AeroSandboxObject):
 
         path = {"altitude": altitude, "velocity": velocity}
         if self.thrust_available is not None:
-            path["thrust_available"] = self.thrust_available(op_point) * np.ones(
-                n_points
-            )
+            thrust = np.adopt(self.thrust_available(op_point))
+            path["thrust_available"] = thrust * np.ones(n_points)
 
         if changes_altitude:
             # Change in potential and kinetic energy, relative to that in potential energy
@@ -726,7 +734,7 @@ class Mission(AeroSandboxObject):
             weight = mass * _g
             state = {
                 "mass": mass,
-                "drag": self.drag(op_point, weight) * np.ones(n_points),
+                "drag": np.adopt(self.drag(op_point, weight)) * np.ones(n_points),
             }
 
             climb_gradient = np.zeros(n_points)  # Sine of the flight path angle
@@ -734,7 +742,7 @@ class Mission(AeroSandboxObject):
                 if segment["type"] == "climb":
                     thrust = path["thrust_available"]
                 else:
-                    thrust = np.zeros(n_points)
+                    thrust = 0 * state["drag"]
                 climb_gradient = (thrust - state["drag"]) / (weight * energy_factor)
             else:
                 thrust = state["drag"]
@@ -755,7 +763,8 @@ class Mission(AeroSandboxObject):
             ]:
                 state[key] = np.zeros(n_points)
                 if function is not None:
-                    state[key] = function(op_point, thrust) * np.ones(n_points)
+                    flow = np.adopt(function(op_point, thrust))
+                    state[key] = flow * np.ones(n_points)
 
             return state
 

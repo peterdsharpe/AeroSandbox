@@ -444,7 +444,7 @@ def airplane_response_to_gust(
     Wing bending and pitching are not modeled. They can raise or lower the loads, so this does
     not replace the dynamic analysis that 14 CFR 25.341 requires for transports.
 
-    Each input is a single number, or a scalar CasADi variable. To compare several gusts or
+    Each input is a single number, or a variable of an optimization. To compare several gusts or
     airplanes, call this function for each, as in the example.
 
     Parameters
@@ -497,6 +497,7 @@ def airplane_response_to_gust(
     H = 30 m: 3.91 g
     H = 107 m: 2.19 g
     """
+    mean_geometric_chord, velocity = np.adopt(mean_geometric_chord), np.adopt(velocity)
     if gust_gradient_distance is None:
         gust_gradient_distance = 12.5 * mean_geometric_chord
 
