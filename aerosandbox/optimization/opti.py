@@ -1267,9 +1267,7 @@ class Opti(cas.Opti):
             # Not `self.set_value()`, which in AeroSandbox 5.0 holds also for later solves
             super().set_value(k, v)
 
-        self._warn_if_mapped_values_are_used(
-            "This solve", [p for k in mapped_by_user for p in cas.symvar(k)]
-        )
+        self._warn_if_mapped_values_are_used("This solve", parameter_mapping)
         self._mapped_parameters.update(
             {hash(p): p for k in mapped_by_user for p in cas.symvar(k)}
         )
@@ -1360,18 +1358,23 @@ class Opti(cas.Opti):
         return sol
 
     def _warn_if_mapped_values_are_used(
-        self, user: str, mapped_now: Sequence[cas.MX] = ()
+        self, user: str, parameter_mapping: dict | None = None
     ) -> None:
         """
         Warn if `user` (such as "This solve") uses a value that `parameter_mapping` of an earlier solve gave to a
-        parameter, other than its own `mapped_now`: in AeroSandbox 5.0, such a value holds only for its solve.
+        parameter, rather than the value it has in AeroSandbox 5.0: its set value, with only the elements from its
+        own `parameter_mapping` (already applied).
         """
-        mapped_now = set(map(hash, mapped_now))
         names = []
         for key, p in self._mapped_parameters.items():
-            if key in mapped_now or np.array_equal(
-                super().value(p), self._set_values[key]
-            ):
+            now = super().value(p)
+            super().set_value(p, self._set_values[key])
+            for k, v in (parameter_mapping or {}).items():
+                if key in map(hash, cas.symvar(k)):
+                    super().set_value(k, v)
+            in_version_5 = super().value(p)
+            super().set_value(p, now)
+            if np.array_equal(now, in_version_5):
                 continue
             declaration = self._parameter_declarations[self.debug.get_meta(p).i]
             description, location = _describe_declaration(declaration)

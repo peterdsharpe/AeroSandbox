@@ -408,6 +408,14 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
     with warnings.catch_warnings():
         warnings.simplefilter("error", Version5Warning)
         assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
+    # Then another element: in AeroSandbox 5.0, the first one is back to its set value
+    opti.set_value(p, [1, 2])
+    opti.solve({p[0]: 5}, verbose=False)
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve({p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        assert opti.solve({p[0]: 5, p[1]: 6}, verbose=False)(x) == pytest.approx([5, 6])
 
 
 ### `Opti.solve()`
