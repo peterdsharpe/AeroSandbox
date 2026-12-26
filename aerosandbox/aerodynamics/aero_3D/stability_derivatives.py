@@ -79,18 +79,8 @@ class _StabilityDerivatives:
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
         """
-        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
-        # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
-        # c_ref / 2 from the center of rotation.
-        radians = {
-            "alpha_deg": np.degrees(1),
-            "beta_deg": np.degrees(1),
-            "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
-            "q": 2 * self.op_point.velocity / airplane.c_ref,
-            "r": 2 * self.op_point.velocity / airplane.b_ref,
-        }
-        radians = {name: radian for name, radian in radians.items() if is_needed[name]}
+        radians = self._get_radians(alpha, beta, p, q, r)
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
         analysis = self._sharing_geometry()
@@ -135,6 +125,22 @@ class _StabilityDerivatives:
                 results[key] = self.xyz_ref[0] - results[moment] / force * length
 
         return _float_results(results)
+
+    def _get_radians(self, alpha, beta, p, q, r) -> dict:
+        """
+        Return one radian of each attribute of the operating point that is needed. For the rates, this is the change of
+        angle that they cause at b_ref / 2 or c_ref / 2 from the center of rotation.
+        """
+        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r}
+        airplane = self.airplane
+        radians = {
+            "alpha_deg": np.degrees(1),
+            "beta_deg": np.degrees(1),
+            "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
+            "q": 2 * self.op_point.velocity / airplane.c_ref,
+            "r": 2 * self.op_point.velocity / airplane.b_ref,
+        }
+        return {name: radian for name, radian in radians.items() if is_needed[name]}
 
     def _sharing_geometry(self) -> "_StabilityDerivatives":
         """
@@ -240,7 +246,8 @@ def _differentiate(
     if all(cas.is_equal(symbol, changes) for symbol in cas.symvar(jacobian)):
         jacobian = _onp.array(cas.Function("jacobian", [changes], [jacobian])(zeros))
     else:
-        jacobian = cas.substitute(jacobian, changes, zeros)
+        # Not `cas.substitute()`, which would make a copy of the graph, not shared with that of the results
+        jacobian = cas.graph_substitute(jacobian, [changes], [zeros])
     sizes = _onp.cumsum([0] + [column.numel() for column in columns])
     return {
         name: {

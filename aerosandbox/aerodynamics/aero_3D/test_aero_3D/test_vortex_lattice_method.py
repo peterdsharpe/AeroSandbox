@@ -1169,3 +1169,39 @@ def test_analysis_saved_with_an_older_version():
     velocities = analysis.copy().get_velocity_at_points(np.array([[0, 0, 5.0]]))
     assert velocities.shape == (1, 3)
     assert analysis.copy().calculate_streamlines().ndim == 3
+
+
+def test_symbolic_stability_derivatives_in_one_solve():
+    """
+    For variables, the strengths at the operating point and their derivatives by its changes come from one solve with
+    several right-hand sides, since the influence matrix does not depend on them. This equals the general way.
+    """
+    import casadi as cas
+    from collections import Counter
+
+    from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+        _StabilityDerivatives,
+    )
+
+    x = cas.MX.sym("x", 2)  # A chord and the angle of attack
+    airplane = _airplane_with_tail()
+    airplane.wings[0].xsecs[0].chord = x[0]
+    op_point = asb.OperatingPoint(
+        velocity=20, alpha_deg=x[1], beta_deg=3, p=0.2, q=0.1, r=-0.1
+    )
+
+    def analyze():
+        return asb.VortexLatticeMethod(
+            airplane, op_point, spanwise_resolution=1, chordwise_resolution=2
+        )
+
+    one_solve = analyze().run_with_stability_derivatives()
+    general = _StabilityDerivatives.run_with_stability_derivatives(analyze())
+    keys = [k for k in general if k[:2] in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
+    keys = [k for k in keys if len(k) <= 3] + ["x_np", "x_np_lateral"]
+    f = cas.Function("f", [x], [cas.vertcat(*[one_solve[k] for k in keys])])
+    g = cas.Function("g", [x], [cas.vertcat(*[general[k] for k in keys])])
+    for value in ([1.0, 3.0], [0.6, -2.0]):
+        assert f(value).full() == pytest.approx(g(value).full(), rel=1e-12, abs=1e-14)
+    solves = Counter(f.instruction_id(i) for i in range(f.n_instructions()))
+    assert solves[cas.OP_SOLVE] == 1
