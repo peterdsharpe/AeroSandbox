@@ -297,6 +297,25 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
             run(alpha=1.0, velocity=10.0)
 
 
+@pytest.mark.parametrize(
+    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+)
+def test_stability_derivatives_of_a_batch_against_a_loop(Analysis):
+    """The exact derivatives of a batch of operating points are those of each point."""
+    airplane = make_airplane(P[0])
+    alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
+
+    def run(**state):
+        op_point = asb.OperatingPoint(beta=1.0, q=0.2, **state)
+        return Analysis(airplane, op_point).run_with_stability_derivatives()
+
+    batch = run(alpha=alpha, velocity=velocity)
+    for i, j in onp.ndindex(2, 3):
+        point = run(alpha=alpha[i, 0], velocity=velocity[j])
+        for key in ("CL", "CLa", "Cma", "Cnb", "Clp", "CDq", "Cnr", "x_np"):
+            assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), key
+
+
 def test_trim_refuses_batches_of_operating_points():
     op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
     with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):

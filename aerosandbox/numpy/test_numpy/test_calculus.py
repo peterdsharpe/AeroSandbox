@@ -52,6 +52,45 @@ def test_trapz():
     assert float(np.trapz(cas.DM(y), x)) == pytest.approx(7.5)
 
 
+def test_jacobian_by_forward_mode():
+    """
+    For numbers, `jacobian_of()` runs the function once, on arrays that carry their derivatives (`_dual.py`). Its rules for
+    NumPy's functions give the derivatives of CasADi, and those of central differences.
+    """
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    rng = onp.random.default_rng(0)
+    A, B = rng.uniform(0.5, 1.5, (3, 4)), rng.uniform(0.5, 1.5, 4)
+    M = rng.uniform(0.5, 1.5, (4, 4)) + 4 * onp.eye(4)
+
+    def f(x):
+        y = np.array(x * 2)
+        y[0, 1:3] = x[1, :2] ** 2  # In a copy
+        parts = [
+            np.sin(x) * np.exp(x) / (1 + x**2) - np.arctan2(x, 2.0) + np.hypot(x, 1.0),
+            np.maximum(x, 1.0) + np.log(x) ** 2 + np.sqrt(x) + np.tanh(x) + np.abs(-x) + x**x,
+            np.sum(x, axis=0), np.max(x, axis=1), np.min(x, keepdims=True), np.prod(x, axis=1),
+            np.cumsum(x, axis=1), np.mean(x, axis=-1), np.cumprod(x, axis=0), x.T, y,
+            np.stack([x, A], axis=1), np.moveaxis(x[None], 0, -1), np.tile(x, 2), np.tril(x),
+            np.hstack([x[:, 0], [1.0]]), x[[0, 2], :][:, [1, 3]], x[0, [1, 2]], x[1:, ::2], np.flip(x, 0),
+            np.diff(np.ravel(x)), x @ B, B @ x.T, x.T @ x, np.linalg.solve(M + x[0, 0], B * x[1, 1]),
+            np.linalg.inv(M * x[2, 2]), np.linalg.det(M + x[0, 1]), np.linalg.norm(x), np.cross(x[:, :3], A[:, :3]),
+            np.where(x > 1, x**2, 3.0), np.clip(x, 0.8, 1.2), np.interp(x, [0.5, 1.0, 1.5], [1.0, 2.0, 5.0]),
+            np.sort(x, axis=0), np.array([[x[0, 0], 1.0], [x[1, 1], x[2, 3]]]), np.dot(x[0], B), np.einsum("ij,j->i", x, B),
+        ]  # fmt: skip
+        return np.concatenate([np.ravel(part) for part in parts])
+
+    x = A.copy()
+    jacobian = jacobian_of(f, x)
+    assert jacobian.shape == onp.shape(f(x)) + x.shape
+    assert jacobian == pytest.approx(jacobian_of(f, x, like=asb.Opti().variable(x)), rel=1e-12, abs=1e-12)
+    step = 1e-6
+    for i in onp.ndindex(x.shape):
+        change = step * (onp.arange(x.size).reshape(x.shape) == onp.ravel_multi_index(i, x.shape))
+        difference = (f(x + change) - f(x - change)) / (2 * step)
+        assert jacobian[(...,) + i] == pytest.approx(difference, rel=1e-6, abs=1e-6)
+
+
 def test_gradient_of_a_function():
     """A limit on a slope, and slopes by numbers, with another variable in the function, and of a slope."""
     assert np.gradient_of(lambda x: x**4, 2.0) == pytest.approx(32)

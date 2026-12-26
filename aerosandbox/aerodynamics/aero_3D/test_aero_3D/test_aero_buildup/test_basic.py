@@ -548,6 +548,59 @@ def test_exact_stability_derivatives(library):
             ), coefficient + name[0]
 
 
+def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
+    """
+    A limit on the neutral point, with IPOPT's exact Hessian: the exact derivatives give the optimum of central
+    differences, and NeuralFoil's block gives the third derivatives that this needs, not NeuralFoil's own graph.
+    """
+    from aerosandbox.geometry.airfoil._neuralfoil_block import _NeuralFoil
+
+    def refuse(*args):
+        raise AssertionError("NeuralFoil's graph")
+
+    monkeypatch.setattr(_NeuralFoil, "formulas", refuse)
+    tensors, runs = _NeuralFoil.tensors, []
+    monkeypatch.setattr(_NeuralFoil, "tensors", lambda *a: runs.append(1) or tensors(*a))
+
+    def solve(exact: bool):
+        opti = asb.Opti()
+        alpha = opti.variable(init_guess=3.0)
+        tail_chord = opti.variable(init_guess=0.3, lower_bound=0.05)
+        airplane = make_wing_airplane(airfoil="naca2412")
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[3, y, 0], chord=tail_chord, airfoil=asb.Airfoil("naca0010"))
+                for y in (0, 1)
+            ],
+        )
+        airplane.wings.append(tail)
+
+        def run(alpha):
+            op_point = asb.OperatingPoint(velocity=20, alpha=alpha)
+            return asb.AeroBuildup(airplane, op_point)
+
+        if exact:
+            aero = run(alpha).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+            x_np = aero["x_np"]
+        else:
+            aero = run(alpha).run()
+            step = 1e-4
+            ahead, behind = [run(alpha + sign * np.degrees(step)).run() for sign in (1, -1)]
+            CLa, Cma = [(ahead[key] - behind[key]) / (2 * step) for key in ("CL", "Cm")]
+            x_np = -Cma / CLa * airplane.c_ref
+        opti.subject_to([aero["CL"] == 0.5, x_np >= 0.6])
+        opti.minimize(aero["CD"] + 0.01 * tail_chord)
+        sol = opti.solve(verbose=False)
+        return sol(alpha), sol(tail_chord), sol(x_np)
+
+    exact = solve(exact=True)
+    assert runs  # The third derivatives
+    differences = solve(exact=False)
+    assert exact[2] == pytest.approx(0.6, abs=1e-8)  # The limit holds
+    assert exact == pytest.approx(differences, rel=1e-5)
+
+
 def make_wing_airplane(
     aspect_ratio=8, taper=1, sweep=0, dihedral=0, airfoil="naca0012", flap=0
 ):
