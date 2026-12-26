@@ -11,6 +11,53 @@ def as_vectors(vector) -> np.ndarray:
     return np.stack(np.broadcast_arrays(*vector), axis=-1)
 
 
+class _ComponentLoads:
+    """
+    The loads of one part of an airplane, such as a wing, in all axes and as lift, drag, and moments: from its force
+    `F_g` [N] and its moment `M_g` [Nm] in geometry axes, arrays of shape (..., 3), and its `op_point`.
+    """
+
+    def _convert(self, vector, to_axes: str) -> np.ndarray:
+        components = np.unstack(vector, axis=-1)
+        return as_vectors(
+            self.op_point.convert_axes(
+                *components, from_axes="geometry", to_axes=to_axes
+            )
+        )
+
+    F_b = property(
+        lambda self: self._convert(self.F_g, "body"),
+        doc="Force in body axes [N], (..., 3).",
+    )
+    F_w = property(
+        lambda self: self._convert(self.F_g, "wind"),
+        doc="Force in wind axes [N], (..., 3).",
+    )
+    M_b = property(
+        lambda self: self._convert(self.M_g, "body"),
+        doc="Moment in body axes [Nm], (..., 3).",
+    )
+    M_w = property(
+        lambda self: self._convert(self.M_g, "wind"),
+        doc="Moment in wind axes [Nm], (..., 3).",
+    )
+    L = property(lambda self: -self.F_w[..., 2], doc="Lift [N], in wind axes.")
+    Y = property(lambda self: self.F_w[..., 1], doc="Side force [N], in wind axes.")
+    D = property(lambda self: -self.F_w[..., 0], doc="Drag [N], in wind axes.")
+    l_b = property(
+        lambda self: self.M_b[..., 0],
+        doc="Rolling moment [Nm], in body axes. Positive is roll-right.",
+    )
+    m_b = property(
+        lambda self: self.M_b[..., 1],
+        doc="Pitching moment [Nm], in body axes. Positive is nose-up.",
+    )
+    n_b = property(
+        lambda self: self.M_b[..., 2],
+        doc="Yawing moment [Nm], in body axes. Positive is nose-right.",
+    )
+
+
 def get_loads(op_point, F_g, M_g, airplane, **other_results) -> _Results:
     """
     Return the forces and moments in all axes, and their coefficients, from the force and the moment in geometry axes.

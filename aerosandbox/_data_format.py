@@ -76,7 +76,6 @@ _FUNCTIONS = {
 
 # The modules with classes of AeroSandbox objects that `import aerosandbox` does not import
 _OTHER_MODULES = [
-    "aerosandbox.aerodynamics.aero_3D.linear_potential_flow",
     "aerosandbox.atmosphere.thermodynamics.gas",
     "aerosandbox.library.gust_pitch_control",
     "aerosandbox.structures.tube_spar_bending",

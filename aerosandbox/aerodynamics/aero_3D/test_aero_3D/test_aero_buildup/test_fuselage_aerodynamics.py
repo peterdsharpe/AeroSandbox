@@ -334,7 +334,9 @@ def test_induced_drag():
         analysis.op_point.dynamic_pressure() * np.pi * 0.6**2
     )
     assert with_it.D - without.D == pytest.approx(D_induced, rel=0.05)
-    assert (with_it.L, with_it.Y) == pytest.approx((without.L, without.Y))
+    assert np.array([with_it.L, with_it.Y]) == pytest.approx(
+        np.array([without.L, without.Y])
+    )
     assert analysis.run()["D_induced"] == pytest.approx(D_induced, rel=0.05)
 
 

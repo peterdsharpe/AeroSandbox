@@ -396,12 +396,6 @@ _NOT_OBJECTS = {
     "WingStructureGenerator",
     "WingWake",
     "XFoil.XFoilError",
-    # `LinearPotentialFlow` is not ready for use
-    "LinearPotentialFlow.Elements",
-    "LinearPotentialFlow.FuselagePrescribedSourceLineElements",
-    "LinearPotentialFlow.PanelElements",
-    "LinearPotentialFlow.WingHorseshoeVortexElements",
-    "LinearPotentialFlow.WingLiftingLineElements",
 }
 
 
@@ -643,7 +637,6 @@ _NOT_DATA = {
     "MSES": "runs another program",
     "XFoil": "runs another program",
     "FittedModel": "contains a function",
-    "LinearPotentialFlow": "is not ready for use",
     "Mission": "contains functions",
 }
 
@@ -1581,7 +1574,7 @@ def test_substitute_solution():
         analysis_specific_options={"a": {"b": (chord, None)}},
     )
     solved = wing.copy().substitute_solution(sol, inplace=False)
-    assert isinstance(wing.xsecs[0].chord, cas.MX)
+    assert np.is_symbolic(wing.xsecs[0].chord)
     assert wing.substitute_solution(sol) is None
     for result in (solved, wing):
         assert result.name == "Wing"

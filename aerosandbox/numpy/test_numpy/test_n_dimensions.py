@@ -176,6 +176,14 @@ def test_derivative_of_a_norm_of_zero(ord):
     assert slopes([0, 0, 0, 0, 0, 2])[0].full() == pytest.approx(onp.eye(6)[[1, 5]] * [[0], [1]])  # fmt: skip
 
 
+def test_zeros_of_a_constant_leave_out_what_they_multiply():
+    """As CasADi does with a single zero, and as `np.array([0, y, z])` did in 4.x: fewer nonzeros for the solver."""
+    x = cas.MX.sym("x", 6)
+    v = from_casadi(x, onp.zeros((2, 3)))
+    for y in (v * onp.array([0, 1, 1]), onp.array([[0, 1, 0], [0, 0, 2]]) @ v.T):
+        assert cas.jacobian(to_casadi(y), x).nnz() == 4
+
+
 def test_distances_of_all_pairs():
     """Three drones swap places. The distance of each one to itself is zero, where a square root has no slope."""
     start = onp.array([[0, 0, 0], [10, 0, 0], [5, 8, 0]])

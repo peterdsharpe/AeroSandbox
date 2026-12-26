@@ -220,7 +220,7 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
                 )
 
 
-def runs_on_batches(one_at_a_time: bool = False) -> Callable:
+def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
     """
     Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
 

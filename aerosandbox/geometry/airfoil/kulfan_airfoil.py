@@ -7,7 +7,6 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
-from aerosandbox.numpy._unsolved import Unsolved
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
 from typing import TYPE_CHECKING
 
@@ -142,18 +141,16 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    # NeuralFoil has a way of its own for CasADi's matrices, with other shapes. Variables take the way of all other arrays.
-    with Unsolved.as_themselves():
-        nf_aero = nf.get_aero_from_kulfan_parameters(
-            kulfan_parameters=kulfan_parameters,
-            alpha=alpha,
-            Re=Re,
-            n_crit=n_crit,
-            xtr_upper=xtr_upper,
-            xtr_lower=xtr_lower,
-            model_size=model_size,
-            include_boundary_layer=include_boundary_layer,
-        )
+    nf_aero = nf.get_aero_from_kulfan_parameters(
+        kulfan_parameters=kulfan_parameters,
+        alpha=alpha,
+        Re=Re,
+        n_crit=n_crit,
+        xtr_upper=xtr_upper,
+        xtr_lower=xtr_lower,
+        model_size=model_size,
+        include_boundary_layer=include_boundary_layer,
+    )
     aero = {key: nf_aero[key] for key in ("analysis_confidence", "CL", "CD", "CM")}
     aero["Top_Xtr"] = nf_aero["transition"]["upper"]
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]

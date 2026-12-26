@@ -143,7 +143,7 @@ tail.xsecs[0].chord = 0.5
 
 If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, and will go.
 
-**Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. But for a batch, such as `alpha=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
+**Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components, and so were `.F_g`, `.M_g`, `.F_w`, and the others of each wing and fuselage in `aero["wing_aero_components"]`. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. But for a batch, such as `alpha=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
 
 ```python
 # Version 4: the x-components. Version 5, for a batch: the first vector
@@ -155,8 +155,9 @@ Fx = aero["F_g"][..., 0]
 
 To pass the components on, write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`: with `*aero["F_w"]`, a trajectory of three points would pass its three vectors as the components, without an error. (With any other number of points, this is an error.) [The table of results](results.qmd) has all names and shapes.
 
-Three changes are less common:
+Four changes are less common:
 
+- **`isinstance(x, casadi.MX)` is false for variables.** They were matrices of CasADi. Code that picks out what has a variable in it this way, as in `[r == 0 for r in residuals if isinstance(r, cas.MX)]`, now finds nothing. Write `np.is_symbolic(r)` (in version 4, `np.is_casadi_type(r)`). CasADi's own functions, such as `casadi.vertcat(x, y)`, still take variables.
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
 - **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
 - **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
@@ -190,7 +191,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
 | `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |
 | `KeyError: 'CDi' is now 'CD_induced'`, and the same for `'wing_aero'` and `'Xnp'` | One name for one quantity in all analyses: see [the table of results](results.qmd). | The name in the message |
-| `takes from 1 to 5 positional arguments`, from `add_force(*aero["F_w"])` | The vectors of a batch are arrays of shape `(n, 3)` now. | `add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")` |
+| `takes from 1 to 5 positional arguments` or `got multiple values for argument 'axes'`, from `add_force(*aero["F_w"], ...)` | The vectors of a batch are arrays of shape `(n, 3)` now. | `add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")` |
 | `give the one that belongs to with_respect_to as axis=` | `opti.derivative_of()` used the last axis of an array with two or more. A trajectory of vectors has the shape `(n, 3)`, with time first. | `axis=0` |
 | `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
