@@ -29,6 +29,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
 )
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 import warnings
 from typing import Any, Callable, TYPE_CHECKING
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -101,9 +102,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
-        n_crit: float = 9.0,
-        xtr_upper: float = 1.0,
-        xtr_lower: float = 1.0,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -135,15 +136,15 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
-        n_crit : float
-            The e^N criterion of transition of the boundary layer, for NeuralFoil. Its default of 9, also that of
-            XFoil, stands for very quiet air. Lower values stand for more disturbed air, and give earlier
-            transition. This adds drag, except at low Reynolds numbers, where it can shorten laminar separation
-            bubbles.
-        xtr_upper : float
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for NeuralFoil. 9 is the default of XFoil and
+            NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a
+            dirty one. Lower values give earlier transition. This adds drag, except at low Reynolds numbers, where
+            it can shorten laminar separation bubbles.
+        xtr_upper : Scalar
             Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
-        xtr_lower : float
+        xtr_lower : Scalar
             Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
             An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
