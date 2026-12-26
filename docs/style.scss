@@ -152,9 +152,6 @@ details pre code { white-space: pre-wrap !important; }
 /* Plots have a light background: turn them dark in dark mode, and keep their hues */
 body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
 
-/* `#| classes: keep-colors` is for color maps: bright stays bright */
-body.quarto-dark main .cell.keep-colors img { filter: none; }
-
 main :is(img, video) {
   max-width: 100%;
   height: auto;
