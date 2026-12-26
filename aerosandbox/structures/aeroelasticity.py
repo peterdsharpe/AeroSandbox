@@ -8,7 +8,12 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_single_operating_point,
 )
 from aerosandbox.aerodynamics.aero_3D.vortex_lattice_method import VortexLatticeMethod
-from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis
+from aerosandbox.common import (
+    AeroSandboxObject,
+    ImplicitAnalysis,
+    find_in,
+    get_numbers,
+)
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -640,6 +645,14 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 "`asb.AeroelasticAnalysis(..., opti=opti)`."
             )
 
+    def _compute_residuals(self, rotations: np.ndarray) -> np.ndarray:
+        """Compute by how much the rotations of the beam's elements differ from those that the loads cause."""
+        shape = self._compute_shape(rotations)
+        vlm = self._make_vlm(shape)
+        vlm.run()
+        _, moments = self._compute_internal_loads(shape, vlm)
+        return rotations - self._compute_rotations(shape, moments)
+
     def run(self) -> dict[str, Any]:
         """
         Find the shape of the wing in flight, and the air loads on it.
@@ -689,6 +702,24 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             self.opti.subject_to(
                 (self._compute_rotations(shape, moments) - rotations) * beam.n == 0
             )
+        elif find_in(self, np.library_of) in ("torch", "jax"):
+            self._check_that_inputs_are_numeric()
+            # Solve with numbers, and then differentiate the equations
+            numbers = get_numbers(self)
+            numbers.run()
+            step = 1e-6
+            jacobian = np.stack(
+                [
+                    numbers._compute_residuals(numbers._rotations + step * direction)
+                    - numbers._compute_residuals(numbers._rotations - step * direction)
+                    for direction in np.eye(n_unknowns)
+                ],
+                axis=1,
+            ) / (2 * step)
+            rotations = np.differentiate_root(
+                self._compute_residuals, numbers._rotations, jacobian
+            )
+            shape, vlm, aero, forces, moments = compute(rotations)
         else:
             self._check_that_inputs_are_numeric()
 
@@ -726,6 +757,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                     "too soft for them. Compare the airspeed with `get_divergence_speed()`, and check "
                     "the units of `EI` and `GJ` [N m^2]."
                 )
+            self._rotations = rotations
 
         def get_local(vectors, j):
             """Get a component of vectors at the stations, along the axes of the deformed beam."""
@@ -745,7 +777,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             "y": y,
             "z": z,
             "heave": np.array([shape.points[i][2] for i in beam.xsecs]) - z,
-            "twist": shape.twist[beam.xsecs],
+            "twist": shape.twist[np.array(beam.xsecs)],
             "shear": get_local(forces, 2),
             "bending_moment": get_local(moments, 0),
             "chordwise_bending_moment": -get_local(moments, 2),

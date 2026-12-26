@@ -311,8 +311,17 @@ CASES = [
         lambda np, A, b: np.linalg.solve(A + 2 * onp.eye(3), b),
         [(SQ, V3), (SQ, M)],
     ),
-    ("inv", lambda np, A: np.linalg.inv(A + 2 * onp.eye(3)), [(SQ,)]),
-    ("pinv", lambda np, A: np.linalg.pinv(A), [((4, 2),)]),
+    (
+        "solve, triangular matrix",
+        lambda np, A, b: np.linalg.solve(np.tril(A) + 2 * onp.eye(3), b),
+        [(SQ, V3)],
+    ),
+    (
+        "inv",
+        lambda np, A: np.linalg.inv(A + 2 * onp.eye(A.shape[0])),
+        [(SQ,), ((1, 1),)],
+    ),
+    ("pinv", lambda np, A: np.linalg.pinv(A), [((4, 2),), ((2, 4),), ((1, 1),)]),
     ("det", lambda np, A: np.linalg.det(A), [(SQ,), ((2, 2),)]),
 ]
 

@@ -31,20 +31,24 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 u.Unsolved.reported_class = cas.MX
 
 
-def _get_jacobian_options(y: cas.MX, x: cas.MX) -> dict:
+def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
     """
-    Return options for `cas.jacobian(y, x)` that avoid a bug in CasADi.
+    Return the options for CasADi's Jacobian of g by x: use the mode of differentiation that needs fewer directions.
 
-    Up to CasADi 3.8.2, the Jacobian of `vector + number` in reverse mode is wrong for several directions at once: only the
-    first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success. One direction at a
-    time is right, but slower, so this is only for reverse mode. Remove this once we require a CasADi with
-    https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    Reverse mode takes one direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number`
+    wrong: only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
+    Forward mode is right, and faster with several directions, up to twice for `AeroBuildup` at many operating points.
+
+    Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
     """
-    sparsity = cas.jacobian_sparsity(y, x)
-    n_forward = sparsity.uni_coloring(sparsity.T).size2()
-    n_reverse = sparsity.T.uni_coloring(sparsity).size2()
-    is_forward = n_forward <= 2 * n_reverse  # About what CasADi itself would choose
-    return {"helper_options": {"ad_weight": 0} if is_forward else {"max_num_dir": 1}}
+    # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
+    # a direction costs twice as much in reverse mode.
+    entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
+    forward = np.max(cas.sum2(entries).full(), initial=0)
+    reverse = np.max(cas.sum1(entries).full(), initial=0)
+    if forward <= 2 * reverse:
+        return {"helper_options": {"ad_weight": 0}}
+    return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
 
 
 MOVES = set(
@@ -397,11 +401,23 @@ def _interp(x, xp, fp):
     return cas.DM(weights) @ _column(fp)
 
 
+def _solve(A, b):
+    # If no solver is named, CasADi up to 3.8.2 takes special ones for triangular matrices, whose derivatives are wrong, and
+    # `cas.inv()` has the same fault for a single element: https://github.com/casadi/casadi/pull/4553
+    return cas.solve(cas.MX(A), cas.MX(b), "qr")
+
+
+def _pinv(A):
+    if A.shape[0] >= A.shape[1]:
+        return _solve(A.T @ A, A.T)
+    return _solve(A @ A.T, A).T
+
+
 OTHERS = {
     "matmul": _matmul,
-    "solve": _each_matrix(lambda a, b: cas.solve(cas.MX(a), cas.MX(b))),
-    "inv": _each_matrix(cas.inv),
-    "pinv": _each_matrix(cas.pinv),
+    "solve": _each_matrix(_solve),
+    "inv": _each_matrix(lambda A: _solve(A, np.eye(A.shape[0]))),
+    "pinv": _each_matrix(_pinv),
     "det": _by_elements(_det),
     "cholesky": _by_elements(lambda a: cas.chol(a).T),
     "cumsum": _accumulate(operator.add),
