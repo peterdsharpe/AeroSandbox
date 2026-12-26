@@ -516,7 +516,9 @@ def test_exact_stability_derivatives(library):
     elif library == "Opti":
         alpha = asb.Opti().variable(init_guess=state["alpha"])
         aero = analyze(alpha=alpha).run_with_stability_derivatives()
-        aero = {key: np.get_value(value) for key, value in aero.items() if key[0] == "C"}
+        aero = {
+            key: np.get_value(value) for key, value in aero.items() if key[0] == "C"
+        }
     elif library == "jax":
         jax = pytest.importorskip("jax")
         jax.config.update("jax_enable_x64", True)
@@ -527,7 +529,9 @@ def test_exact_stability_derivatives(library):
         if library == "torch":
             aero = analyze(alpha=alpha[0]).run_with_stability_derivatives()
         else:
-            keys = [c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"]
+            keys = [
+                c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"
+            ]
 
             def get_derivatives(alpha):
                 aero = analyze(alpha=alpha).run_with_stability_derivatives()
@@ -1880,7 +1884,10 @@ def test_airfoil_method_that_takes_only_scalars(alpha):
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))
-    with pytest.warns(UserWarning, match=r"AirfoilWithStallDrag.get_aero_from_neuralfoil\(\) needs numbers"):
+    with pytest.warns(
+        UserWarning,
+        match=r"AirfoilWithStallDrag.get_aero_from_neuralfoil\(\) needs numbers",
+    ):
         aero = get_aero(AirfoilWithStallDrag("naca2412"))
     for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key

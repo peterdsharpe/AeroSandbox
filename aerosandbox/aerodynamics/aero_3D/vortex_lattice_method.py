@@ -988,7 +988,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 *profile_force, from_axes="geometry", to_axes="wind"
             )[0]
         results = get_loads(
-            self.op_point, force_geometry, moment_geometry, self.airplane, **other_results
+            self.op_point,
+            force_geometry,
+            moment_geometry,
+            self.airplane,
+            **other_results,
         )
         if self.include_profile_drag:
             results["D_induced"] = results["D"] - results["D_profile"]

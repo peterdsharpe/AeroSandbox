@@ -1148,7 +1148,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             / 2
         ) / 3
 
-        sect_directions = sect_directions[None, :, :]  # For all pairs of operating points and sections
+        # For all pairs of operating points and sections
+        sect_directions = sect_directions[None, :, :]
         along_axis = dot(sect_directions, velocity_direction)[..., None]
         force_directions = along_axis * velocity_direction - sect_directions
         moment_directions = np.cross(velocity_direction, sect_directions)

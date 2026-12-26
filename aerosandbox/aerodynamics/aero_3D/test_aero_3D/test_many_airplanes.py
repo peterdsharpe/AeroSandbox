@@ -237,14 +237,17 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
             )
 
     if Analysis is not asb.AeroBuildup:
-        airplane.wings[0].xsecs[0].twist = onp.zeros(2)  # A batch of airplanes
+        surface = asb.ControlSurface(deflection=onp.zeros(2))  # A batch of airplanes
+        airplane.wings[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(ValueError, match="batch of airplanes"):
             run(alpha=1.0, velocity=10.0)
 
 
 def test_solvers_refuse_batches_of_operating_points():
     op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
-    with pytest.raises(ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"):
+    with pytest.raises(
+        ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
+    ):
         asb.NonlinearLiftingLine(make_airplane(P[0]), op_point).run()
     with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
         asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

@@ -5,6 +5,7 @@ The results of the aerodynamic analyses of airplanes, by one table of names, uni
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results, _Results
 
+
 def as_vectors(vector) -> np.ndarray:
     """Turn a list of the x, y, and z components of a vector into an array whose last axis is xyz."""
     return np.stack(np.broadcast_arrays(*vector), axis=-1)

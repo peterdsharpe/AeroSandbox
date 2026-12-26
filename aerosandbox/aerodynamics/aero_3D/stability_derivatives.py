@@ -36,14 +36,16 @@ def _get_own_airfoil_method(error: Exception) -> str | None:
     return method
 
 
-def _refuse_batches_of_geometry(subject: str, xsecs: list, surfaces: list) -> None:
-    """Raise an error for an airplane with arrays where a part has a single number, such as a batch of deflections."""
-    for name, part in [("chord", x) for x in xsecs] + [("twist", x) for x in xsecs] + [
+def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
+    """
+    Raise an error for control surfaces with arrays, such as a batch of deflections. (The wings check their sizes.)
+    """
+    for name, part in [
         (attribute, surface)
         for surface in surfaces
         for attribute in ("deflection", "hinge_point")
     ]:
-        shape = np.shape(getattr(part, name, 0.0))
+        shape = np.shape(getattr(part, name))
         if shape != ():
             raise ValueError(
                 f"{subject} can't take a batch of airplanes, but here a {type(part).__name__} has a `{name}` of shape "
@@ -72,7 +74,7 @@ def _prepares_airplane(method: Callable) -> Callable:
         for part in (airplane, *bodies, *xsecs, *surfaces, *airplane.propulsors):
             check_options(self, part)
         if not getattr(self, "_takes_batches_of_geometry", False):
-            _refuse_batches_of_geometry(type(self).__name__, xsecs, surfaces)
+            _refuse_batches_of_geometry(type(self).__name__, surfaces)
         self.airplane = airplane._with_fixed_references()
         try:
             return method(self, *args, **kwargs)
@@ -156,7 +158,11 @@ class _StabilityDerivatives:
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
         """
-        names = [name for name, needed in dict(alpha=alpha, beta=beta, p=p, q=q, r=r).items() if needed]
+        names = [
+            name
+            for name, needed in dict(alpha=alpha, beta=beta, p=p, q=q, r=r).items()
+            if needed
+        ]
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
         # c_ref / 2 from the center of rotation.
@@ -219,7 +225,9 @@ class _StabilityDerivatives:
             results = analysis.run()
             return np.stack([results[key] for key in coefficients])
 
-        tensor = find_in(self, lambda x: x if np.library_of(x) in ("torch", "jax") else None)
+        tensor = find_in(
+            self, lambda x: x if np.library_of(x) in ("torch", "jax") else None
+        )
         if tensor is not None:  # In their precision
             radians = {k: convert_like(v, tensor) for k, v in radians.items()}
         try:
