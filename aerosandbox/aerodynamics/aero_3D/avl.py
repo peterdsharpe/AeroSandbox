@@ -452,6 +452,8 @@ class AVL(ExplicitAnalysis):
             )
             for name in ("F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):
                 res[name] = as_vectors(res[name])
+            if "Xnp" in res:  # The name of the other analyses
+                res["x_np"] = res.pop("Xnp")
 
             return _Results(res)
 

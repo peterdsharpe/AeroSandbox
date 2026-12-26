@@ -203,8 +203,8 @@ start = asb.DynamicsRigidBody2DBody(  # The steady flight from above
 def equations_of_motion(t, state):
     dyn = start.get_new_instance_with_state(state)
     aero = asb.AeroBuildup(pulled, dyn.op_point, xyz_ref=mass_props.xyz_cg).run()
-    dyn.add_force(*aero["F_w"], axes="wind")
-    dyn.add_moment(*aero["M_b"], axes="body")
+    dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")
+    dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
     dyn.add_force(Fx=cruise.thrust, axes="wind")  # N, held constant
     dyn.add_gravity_force()
     return dyn.unpack_state(dyn.state_derivatives())

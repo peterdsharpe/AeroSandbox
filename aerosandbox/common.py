@@ -55,6 +55,7 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
 _RENAMED_RESULTS = {
     "wing_aero": "'wing_aero_components', a list with the results of each wing",
     "CDi": "'CD_induced'",
+    "Xnp": "'x_np'",
 }
 
 

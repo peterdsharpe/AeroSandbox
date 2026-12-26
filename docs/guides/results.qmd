@@ -1,0 +1,63 @@
+---
+title: "Results of the analyses"
+description: "The names, units, and shapes of the results of AeroBuildup, the vortex lattice method, the lifting lines, and AVL, and how batches of flight conditions shape them."
+---
+
+All analyses of a whole airplane return a dictionary with the same names for the same quantities. This page lists them, with the analyses that give each one: `AeroBuildup` (A), `VortexLatticeMethod` (V), `LiftingLine` (L), `NonlinearLiftingLine` (N), and `AVL`.
+
+## Shapes {#sec-results-shapes}
+
+A flight condition can be a batch: the inputs of `asb.OperatingPoint` can be arrays of any shape, and they combine as in NumPy. So `velocity` of shape `(3,)` and `alpha` of shape `(2, 1)` are a batch of shape `(2, 3)`, all pairs of the two. Each result has the shape of the batch, `...` below, followed by its own axes: a vector has one more axis, of length 3, for $x$, $y$, and $z$. For a single flight condition, without arrays, a number is a number and a vector has the shape `(3,)`.
+
+```{python}
+import aerosandbox as asb
+import numpy as np
+
+foil = asb.Airfoil("naca2412")
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
+    asb.WingXSec(xyz_le=[0.02, 1, 0], chord=0.15, airfoil=foil),
+])
+op_point = asb.OperatingPoint(velocity=np.array([10.0, 20, 30]), alpha=np.array([[0.0], [5.0]]))
+aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+
+print(aero["CL"].shape, aero["F_w"].shape)  # (2, 3) and (2, 3, 3)
+lift = -aero["F_w"][..., 2]  # The z-component at each flight condition, as aero["L"]
+```
+
+So `aero["F_w"][0]` is the vector of the first flight condition. To pass the three components of a vector on, as to a [dynamics class](dynamics-classes.qmd), write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
+
+`LiftingLine` runs once for each flight condition of a batch. `NonlinearLiftingLine` and `Trim`, which contain a solver, take no batch of two or more axes, and say so. Only `AeroBuildup` also takes arrays in the airplane, such as a deflection for each flight condition; for many different airplanes, see [Thousands of different airplanes at once](many-airplanes.qmd).
+
+## The table {#sec-results-table}
+
+| Name | Meaning | Unit | Shape | Analyses |
+|---|---|---|---|---|
+| `"F_g"`, `"F_b"`, `"F_w"` | force in geometry, body, and wind axes | N | `(..., 3)` | all |
+| `"M_g"`, `"M_b"`, `"M_w"` | moment about `xyz_ref`, in the same axes | N m | `(..., 3)` | all |
+| `"L"`, `"Y"`, `"D"` | lift, side force, and drag, in wind axes | N | `(...)` | all |
+| `"l_b"`, `"m_b"`, `"n_b"` | rolling, pitching, and yawing moment, in body axes | N m | `(...)` | all |
+| `"CL"`, `"CY"`, `"CD"` | their coefficients, with `s_ref` | - | `(...)` | all |
+| `"Cl"`, `"Cm"`, `"Cn"` | coefficients of the moments, with `s_ref` and `b_ref`, `c_ref`, `b_ref` | - | `(...)` | all |
+| `"D_profile"`, `"CD_profile"` | drag without the induced drag: friction, pressure, and waves | N, - | `(...)` | A, V with `include_profile_drag=True`, N |
+| `"D_induced"`, `"CD_induced"` | induced drag | N, - | `(...)` | A, V with `include_profile_drag=True`, N |
+| `"D_wave"`, `"CD_wave"` | wave drag, which the profile drag includes | N, - | `(...)` | A |
+| `"analysis_confidence"` | the lowest confidence of NeuralFoil in any airfoil, from 0 to 1 | - | `(...)` | A |
+| `"CL_over_CD"` | lift-to-drag ratio | - | `(...)` | N |
+| `"residuals"` | how far each equation of the solver is from zero | - | | N |
+| `"wing_aero_components"` | the results of each wing, in a list: `.F_g`, `.L`, `.D`, ... | | | A, L |
+| `"fuselage_aero_components"` | the same for each fuselage | | | A, L |
+
+`run_with_stability_derivatives()` adds the derivatives, per radian, of `"CL"`, `"CD"`, `"CY"`, `"Cl"`, `"Cm"`, and `"Cn"` with respect to alpha, beta, and the nondimensional rates: `"CLa"`, `"Cmq"`, `"Cnr"`, and so on (see [Stability derivatives](stability-derivatives.qmd)). With them come the neutral points `"x_np"` and `"x_np_lateral"` [m], of shape `(...)`. AVL has these, too, and also keys of its own, such as `"CDff"` and `"e"` (see [AVL](avl.qmd)).
+
+## Names that changed in version 5 {#sec-results-renamed}
+
+An old name raises a `KeyError` that gives the new one.
+
+| Before | Now | Analysis |
+|---|---|---|
+| `"CDi"` | `"CD_induced"` | `NonlinearLiftingLine` |
+| `"CDp"` | `"CD_profile"` (`"CDp"` is the derivative with respect to the roll rate) | `NonlinearLiftingLine` |
+| `"wing_aero"`, all wings together | `"wing_aero_components"`, one for each wing | `LiftingLine` |
+| `"Xnp"` | `"x_np"` | `AVL` |
+| `"F_g"` and the other vectors as lists of `[x, y, z]` | arrays whose last axis is xyz | all |

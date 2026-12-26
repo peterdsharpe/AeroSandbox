@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-Where along the span does a wing carry its lift, how much bending must its spar carry, and where does the wing stall first? A **vortex lattice method** (VLM) computes the lift of each small panel of a wing, without friction. A **lifting line** computes the lift of each strip, and follows the airfoil into the stall. Both take the same inputs as [`AeroBuildup`](aerobuildup.qmd), and give results with the same names.
+Where along the span does a wing carry its lift, how much bending must its spar carry, and where does the wing stall first? A **vortex lattice method** (VLM) computes the lift of each small panel of a wing, without friction. A **lifting line** computes the lift of each strip, and follows the airfoil into the stall. Both take the same inputs as [`AeroBuildup`](aerobuildup.qmd), and give results with [the same names](results.qmd).
 
 ## Run a vortex lattice {#sec-aircraft-aero-vlm}
 

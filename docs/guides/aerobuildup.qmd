@@ -89,7 +89,7 @@ The setting `model_size` chooses the size of that network. The default, `"xsmall
 ::: {.callout-note collapse="true"}
 ## Force and moment vectors in three axis systems
 
-The forces and moments also come as vectors `[x, y, z]`. The ending of the name says in which axes:
+The forces and moments also come as vectors, arrays whose last axis is $x$, $y$, $z$. The ending of the name says in which axes:
 
 | Axes | Forces, moments | Directions |
 |---|---|---|
@@ -97,7 +97,7 @@ The forces and moments also come as vectors `[x, y, z]`. The ending of the name 
 | Body | `F_b`, `M_b` | $x$ out of the nose, $y$ to the right wing tip, $z$ down |
 | Wind | `F_w`, `M_w` | $x$ in the direction of flight, $z$ down |
 
-So the lift is `-F_w[2]`, and the drag is `-F_w[0]`. The moments `l_b`, `m_b`, and `n_b` are the three parts of `M_b`.
+So the lift is `-F_w[..., 2]`, and the drag is `-F_w[..., 0]`. The moments `l_b`, `m_b`, and `n_b` are the three parts of `M_b`. All results, and their shapes, are in [the table of results](results.qmd).
 :::
 
 ## A whole polar in one call
