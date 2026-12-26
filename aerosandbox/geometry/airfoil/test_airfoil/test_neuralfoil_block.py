@@ -105,6 +105,26 @@ def airplane(opti, x):
     return {k: aero[k] for k in ("CL", "CD", "Cm")}
 
 
+def blended_airfoils(opti, x):
+    """
+    Between cross-sections with different airfoils, these are blended by fractions that depend on the chords, which are
+    variables here. The block takes these fractions as inputs, also on a subdivided wing, where blends are blended again.
+    """
+    airfoils = [asb.Airfoil("naca2412"), asb.Airfoil("e387"), asb.Airfoil("naca0010")]
+    xsecs = [
+        asb.WingXSec(xyz_le=[0.1 * i, i, 0], chord=chord, airfoil=airfoil)
+        for i, (chord, airfoil) in enumerate(zip([x[1], x[2], 0.3], airfoils))
+    ]
+    aero = asb.AeroBuildup(
+        airplane=asb.Airplane(
+            wings=[asb.Wing(symmetric=True, xsecs=xsecs).subdivide_sections(2)]
+        ),
+        op_point=asb.OperatingPoint(velocity=30, alpha=x[0]),
+        model_size="xsmall",
+    ).run()
+    return {k: aero[k] for k in ("CL", "CD", "Cm")}
+
+
 def derivatives_in_the_model(opti, x):
     """If a constraint contains a derivative, then the optimizer needs third derivatives."""
     alpha, Re = x[0] * np.ones(2), 1e6 * x[1]
@@ -140,6 +160,7 @@ CASES = {
     ),
     airplane: np.array([50.0, 3.0, 0.5, 5.0]),
     derivatives_in_the_model: np.array([3.0, 0.5]),
+    blended_airfoils: np.array([3.0, 0.8, 0.5]),
 }
 
 
@@ -172,6 +193,20 @@ def compare(monkeypatch, model, x_value):
 def test_equals_graph_of_neuralfoil(monkeypatch, model):
     results = compare(monkeypatch, model, CASES[model])
     assert all(np.all(np.isfinite(result)) for result in results)
+
+
+def test_blends_are_one_input(monkeypatch):
+    """The 18 Kulfan parameters of blended airfoils depend on one fraction each, which is the only input for them."""
+    get_block, actives = _block._get_block, []
+
+    def record(*args):
+        actives.append(args[5])
+        return get_block(*args)
+
+    monkeypatch.setattr(_block, "_get_block", record)
+    differentiate(blended_airfoils, CASES[blended_airfoils])
+    assert actives and all(32 in active and 18 <= min(active) for active in actives)
+    assert max(max(active) for active in actives) == 32  # The directions are numbers
 
 
 def test_nan(monkeypatch):
@@ -224,7 +259,9 @@ def test_optimization(monkeypatch):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             sol = opti.solve(verbose=False, **options)
-        assert any("`jit=True` has no effect" in str(w.message) for w in caught) == ("jit" in options)
+        assert any("`jit=True` has no effect" in str(w.message) for w in caught) == (
+            "jit" in options
+        )
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-7)
         assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-7)
     assert opti.check()["problems"] == []

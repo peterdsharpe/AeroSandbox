@@ -1,9 +1,11 @@
 import copy
 import warnings
+from itertools import pairwise
 
 import aerosandbox.numpy as np
 from aerosandbox.common import are_known_to_be_equal
-from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil
+from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
+from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
 
 
 def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
@@ -22,11 +24,21 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
     )
 
 
-def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
-    """Return the airfoil halfway between two cross-sections of a wing."""
+def _get_airfoil_between(
+    xsec_a: WingXSec, xsec_b: WingXSec, span_fraction=0.5
+) -> Airfoil:
+    """
+    Return the airfoil between two cross-sections of a wing, for analyses.
+
+    As in `Wing.subdivide_sections()`, each airfoil counts in proportion to its chord, but this blends their Kulfan
+    parameters, which NeuralFoil takes. So, numbers and optimization variables give the same results.
+    """
+    a, b = xsec_a.airfoil, xsec_b.airfoil
     if are_known_to_be_equal(a, b):
         return a
-    airfoil = a.blend_with_another_airfoil(b, blend_fraction=0.5)
+    weight_a = (1 - span_fraction) * xsec_a.chord
+    weight_b = span_fraction * xsec_b.chord
+    airfoil = _VariableBlend(a, b, weight_b / (weight_a + weight_b + 1e-100))
     if (
         _has_own_aerodynamics(a) or _has_own_aerodynamics(b)
     ) and not _has_own_aerodynamics(airfoil):
@@ -37,6 +49,21 @@ def _get_airfoil_between(a: Airfoil, b: Airfoil) -> Airfoil:
             stacklevel=3,
         )
     return airfoil
+
+
+def _get_airfoils_of_strips(wing, ratio: int, spacing_function) -> list[Airfoil]:
+    """
+    Return the airfoil in the middle of each section with a span, from root to tip, of the wing after
+    `wing.subdivide_sections(ratio, spacing_function)`, or of the wing itself if `ratio` is 1.
+    """
+    fractions = spacing_function(0, 1, ratio + 1) if ratio > 1 else np.array([0.0, 1.0])
+    middles = (fractions[:-1] + fractions[1:]) / 2
+    return [
+        _get_airfoil_between(a, b, middle)
+        for i, (a, b) in enumerate(pairwise(wing.xsecs))
+        if wing._section_has_span(i)
+        for middle in middles
+    ]
 
 
 class _KulfanAirfoilStack(KulfanAirfoil):
@@ -56,6 +83,27 @@ class _KulfanAirfoilStack(KulfanAirfoil):
             leading_edge_weight=np.array([af.leading_edge_weight for af in airfoils]),
             TE_thickness=np.array([af.TE_thickness for af in airfoils]),
         )
+        if any(af._blend is not None for af in airfoils):
+            blends = [
+                af._blend
+                or (
+                    0.0,
+                    # Indexed, not unpacked, since they can be optimization variables. Only the changes must be numbers.
+                    [
+                        *(af.upper_weights[i] for i in range(8)),
+                        *(af.lower_weights[i] for i in range(8)),
+                        af.leading_edge_weight,
+                        af.TE_thickness,
+                    ],
+                    [0.0] * 18,
+                )
+                for af in airfoils
+            ]
+            self._blend = (
+                np.array([fraction for fraction, _, _ in blends]),
+                [np.array([start[i] for _, start, _ in blends]) for i in range(18)],
+                [np.array([change[i] for _, _, change in blends]) for i in range(18)],
+            )
         distinct_airfoils = {id(af): af for af in airfoils}
         max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
         self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
@@ -74,6 +122,13 @@ class _KulfanAirfoilStack(KulfanAirfoil):
         new.leading_edge_weight = self.leading_edge_weight[indices]
         new.TE_thickness = self.TE_thickness[indices]
         new._max_thickness = self._max_thickness[indices]
+        if self._blend is not None:
+            fraction, start, change = self._blend
+            new._blend = (
+                fraction[indices],
+                [x[indices] for x in start],
+                [x[indices] for x in change],
+            )
         return new
 
 

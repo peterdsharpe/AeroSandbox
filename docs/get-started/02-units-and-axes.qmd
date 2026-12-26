@@ -3,7 +3,7 @@ title: Units, axes, and names
 description: "The conventions of AeroSandbox: SI units, angles in degrees or radians, geometry, body, and wind axes, and what the names of inputs and results mean."
 ---
 
-All of AeroSandbox follows the same few rules. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
+All of AeroSandbox follows the same few rules. [Which way is up?](../tutorials/key-concepts.html) shows them on a model glider, in 10 minutes. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
 
 ## Two imports
 

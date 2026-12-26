@@ -39,6 +39,10 @@ class Wing(AeroSandboxObject):
 
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
+
+    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
+    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
+    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
     """
 
     def __init__(
@@ -1423,13 +1427,6 @@ class Wing(AeroSandboxObject):
                 a_weight = 1 - s
                 b_weight = s
 
-                if are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil):
-                    blended_airfoil = xsec_a.airfoil
-                else:
-                    blended_airfoil = xsec_a.airfoil.blend_with_another_airfoil(
-                        airfoil=xsec_b.airfoil, blend_fraction=b_weight
-                    )
-
                 # The surface between two cross-sections is ruled, so the vector from the leading to
                 # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                 chord_x, chord_z = [
@@ -1447,13 +1444,15 @@ class Wing(AeroSandboxObject):
                         xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist=np.arctan2d(chord_z, chord_x),
-                        airfoil=blended_airfoil,
+                        airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
                         control_surfaces=xsec_a.control_surfaces,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
 
         new_xsecs.append(copy.copy(self.xsecs[-1]))
+        for xsec in new_xsecs:  # So that each can be deflected on its own
+            xsec.control_surfaces = [surf.copy() for surf in xsec.control_surfaces]
 
         return Wing(
             name=self.name,
@@ -1889,6 +1888,57 @@ def _twist_axes(yg: np.ndarray, twist: np.ndarray) -> tuple[np.ndarray, np.ndarr
     x = np.array([[1, 0, 0]])
     normal = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
     return cos * x - sin * normal, cos * normal + sin * x
+
+
+def _get_airfoil_of_loft(
+    xsec_a: "WingXSec", xsec_b: "WingXSec", span_fraction: float
+) -> Airfoil:
+    """
+    Return the airfoil of the surface between two cross-sections, at a fraction of the span between them.
+
+    The surface is ruled: its points vary linearly along the span. Airfoils are these points divided by the chord,
+    so each of the two counts in proportion to its chord.
+    """
+    airfoil_a, airfoil_b = xsec_a.airfoil, xsec_b.airfoil
+    if are_known_to_be_equal(airfoil_a, airfoil_b):
+        return airfoil_a
+
+    weight_a = (1 - span_fraction) * xsec_a.chord
+    weight_b = span_fraction * xsec_b.chord
+    fraction = weight_b / (weight_a + weight_b + 1e-100)
+    blend = airfoil_a.blend_with_another_airfoil(
+        airfoil=airfoil_b, blend_fraction=fraction
+    )
+    if type(blend) is Airfoil:
+        blend = _AirfoilOfLoft(
+            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
+        )
+    return blend
+
+
+class _AirfoilOfLoft(Airfoil):
+    """
+    A blend of the coordinates of two airfoils, whose camber and thickness are the same blend of theirs.
+
+    That is so for the blend by an optimization variable, too (see `KulfanAirfoil.blend_with_another_airfoil()`), so
+    analyses that use the camber, such as `VortexLatticeMethod`, give the same results with numbers and variables.
+    """
+
+    def __init__(self, name, coordinates, airfoil_a, airfoil_b, blend_fraction):
+        super().__init__(name=name, coordinates=coordinates)
+        self._airfoils = (airfoil_a, airfoil_b)
+        self._blend_fraction = blend_fraction
+
+    def _blend_values(self, a, b):
+        return a + self._blend_fraction * (b - a)
+
+    def local_camber(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(*(af.local_camber(x_over_c) for af in self._airfoils))
+
+    def local_thickness(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(
+            *(af.local_thickness(x_over_c) for af in self._airfoils)
+        )
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

@@ -93,6 +93,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Misspelled arguments of `Wing`, `Airfoil`, and `get_kulfan_coordinates()`, such as `Wing(symetric=True)`. They were ignored, with a warning.
 - The methods `span()`, `area()`, and `mean_aerodynamic_chord()` of a wing no longer take a vector as a chord, not even with one element. (`AeroBuildup` never did.) With `_sectional=True`, they return arrays, not lists.
 - Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.
+- `Airplane.with_control_deflections()` with a name that no control surface has, such as a typing error. In 4.5, this was a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
 
 **Values of variables**
@@ -138,6 +139,35 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 -----
 
 # Released versions
+
+## 4.5.0
+
+This version corrects how AeroSandbox fills in wings and fuselages between their cross-sections, and repairs the exports to AVL, OpenVSP, STEP, and XFLR5. Your results change if a wing changes its airfoil from one cross-section to the next (in all analyses, and most if the wing is tapered), if a wing changes its twist from one cross-section to the next (in `AeroBuildup`), or if a fuselage turns past vertical. Code for 4.4 runs unchanged, except for one new error and one new warning, below, and the meaning of the controls in the AVL files that AeroSandbox writes.
+
+- **Changes numeric output: wings whose airfoil changes along the span,** most if they are tapered, had the wrong airfoils between two cross-sections, in `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine`, `AeroBuildup`, and `Wing.subdivide_sections()`. Between two cross-sections, each airfoil now counts in proportion to its chord, not only to its distance, as in AVL.
+  - A wing with a taper ratio of 0.3 from a NACA 4412 to a NACA 0012 had a `CL` of 0.50 at 3 degrees in the vortex lattice, and now has 0.573, as in AVL. A swept wing with more camber at the tip had 0.413, and now has 0.336, also as in AVL. A finer mesh did not help. In both lifting lines, `CL` of these wings changes by 16% and -20%.
+  - In `AeroBuildup`, each half of the part between two cross-sections had the airfoil of its end. The first wing had a `CL` of 0.270 at 0 degrees, and now has 0.317, as when it is made of 20 exact cross-sections.
+  - Of the airplanes in our tutorials, examples, and tests, this gives a Cessna 152 0.004 to 0.007 more `CL` at every angle of attack: 1% to 2% more at 3 degrees, but 4% to 7% more at 0 degrees. A trainer from an AVL file gets 1% less lift in `AeroBuildup`. The others change by less than 0.5% from this.
+  - `high_lift_wing()` uses this lift. For seven wings that get thinner towards the tip (NACA TN 1270), its maximum lift falls by 0.5% to 6% with `Cl_max_method="datcom"`, to 7% to 14% below the measurements (before: 3% to 11%), and by about 1% with "neuralfoil", to 5% to 23% above them.
+  - For NeuralFoil, all analyses blend the Kulfan parameters of the airfoils, and `VortexLatticeMethod` blends their camber, both with numbers and with optimization variables. So an optimum gives the same results when you evaluate it again with numbers.
+  - Such wings take longer: in `AeroBuildup`, about 20% longer on average, with numbers and in an optimization. If their chords are optimization variables, the airfoils in between depend on them now, and each step of an optimization with `LiftingLine` takes about 1.5 times as long as in 4.4.1. Other wings take as long as before.
+- **Changes numeric output in `AeroBuildup`: wings whose twist changes from one cross-section to the next,** also with one airfoil. Both halves of the part between two cross-sections had its mean twist. Now each strip has the twist of the straight surface where it lies. With 4 degrees of washout, a wing with 30 degrees of sweep had a `Cm` of -0.429, and now has -0.370, as when it is made of 40 cross-sections. Lift changes less, by up to 2% on our test wings. In our example of a flying wing, the elevator angle at 1.3 times the stall speed changes from 9.4 to 9.2 degrees up. This does not change wings with the same twist at every cross-section.
+- **Changes numeric output: fuselages that turn past vertical,** such as a pipe that rises and runs back, were pinched shut at that point. A tube bent into an arch had 8% too little volume.
+- **`Fuselage.subdivide_sections()`** keeps the shape between cross-sections with different `shape`s, within 0.7% in volume on average. Before, the volume was 4% too large on average, and up to 42% in extreme cases.
+- **OpenVSP export:**
+  - Vertical fins had no surface at all, and steep ones were stretched.
+  - Fuselages folded through themselves where cross-sections are close to each other. Lines between cross-sections are now straight, as in AeroSandbox. For a Cessna 152, the areas and volumes in OpenVSP 3.57.1 now agree with those of AeroSandbox within 0.2%.
+  - Names, the directions of cross-sections (`xyz_normal`), the length of propulsors, and the deflections of control surfaces were left out.
+  - A wheel, or a duct that ends where it starts, no longer stops the export.
+- **`Airplane.export_AVL()`:** control surfaces have their names, and the control variables in AVL are their deflections in degrees. A flap over several sections is one control. Before, the names were such as `deflections_0_0`, and the gain was the deflection, so that controls without one did nothing. If you set these variables to 1 in AVL, now set them to the deflection. (`asb.AVL` itself gave the right results.)
+- **STEP export:** flat plates, diamond airfoils, and fuselages with `shape`s other than 2 keep their corners. A plate of 4% thickness became 28% thick, and boxy fuselages had up to 9% too much volume. In OpenVSP, plates and diamond airfoils keep their shape, too.
+- **`draw()`** uses the `color` of wings, fuselages, and propulsors with PyVista (the default), Plotly, and trimesh, too.
+- `Airplane.with_control_deflections()` warns about a name that no control surface has, such as a typing error. It names those that the airplane has.
+- **New error, where results were meaningless:** `AeroBuildup` with a fuselage that folds back on itself, such as a U-shaped body, or a duct that is drawn with its inner side (leave that out). Its drag was NaN, or had a `CD` as large as 1e8.
+- `Wing.subdivide_sections()` copies the control surfaces: a deflection of the new wing no longer changes the old one.
+- `Airplane.export_XFLR5_xml()` works if the name of the airplane contains `&` or `<`.
+- **New tutorial:** [Which way is up?](https://peterdsharpe.github.io/AeroSandbox/tutorials/key-concepts.html) shows the axes, signs, and units of AeroSandbox on a model glider.
+- **Known fault, not new:** at Reynolds numbers of about 100,000, such as on model airplanes, `AeroBuildup` can give a rudder too little effect, and on a fin alone with a NACA 0012 airfoil even the wrong sign. Check the rudders of small airplanes with `LiftingLine` ([why](https://peterdsharpe.github.io/AeroSandbox/guides/aerobuildup.html#how-it-works-and-what-it-leaves-out)).
 
 ## 4.4.1
 

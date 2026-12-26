@@ -717,6 +717,12 @@ def _build_AVL_surface(
                 # A file that `AVL.write_avl()` wrote, with the deflections as gains
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name
+            elif match := re.fullmatch(
+                r"deflection=(\S+) (.*)", inner["control_comments"][name]
+            ):
+                # A file that `Airplane.export_AVL()` wrote
+                deflection = float(match[1])
+                surface_name = match[2]
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,

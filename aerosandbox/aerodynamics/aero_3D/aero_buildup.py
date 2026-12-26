@@ -1,5 +1,5 @@
 import copy
-from itertools import product
+from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.atmosphere import Atmosphere
@@ -1246,6 +1246,16 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         ##### Alias a few things for convenience
         op_point = self.op_point
         length = fuselage.length()
+        length_along_body = sum(
+            np.linalg.norm(b.xyz_c - a.xyz_c) for a, b in pairwise(fuselage.xsecs)
+        )
+        if np.is_number([length, length_along_body]) and length_along_body > 2 * length:
+            raise ValueError(
+                f"The fuselage '{fuselage.name}' folds back on itself: its cross-sections run over "
+                f"{length_along_body:.3g} m, but its ends are only {length:.3g} m apart. `AeroBuildup` can only "
+                "analyze a body that runs from its nose to its tail. For a duct, such as a nacelle that is drawn with "
+                "its inner side, leave out the cross-sections of the inner side."
+            )
         Re_per_length = op_point.reynolds(1)
         mach = op_point.mach()
         fuse_options = self.get_options(fuselage)

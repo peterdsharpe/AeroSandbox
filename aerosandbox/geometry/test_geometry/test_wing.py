@@ -631,6 +631,7 @@ def test_subdivided_wing_keeps_its_shape():
             for y, c, t in [(0, 2, 8), (5, 0.4, -2)]
         ],
     )
+    wing.xsecs[0].control_surfaces = [asb.ControlSurface("flap")]
     subdivided = wing.subdivide_sections(4)
     trailing_edge = np.stack(subdivided.mesh_line(x_nondim=1), axis=0)
     assert np.allclose(np.diff(trailing_edge, 2, axis=0), 0)
@@ -639,12 +640,80 @@ def test_subdivided_wing_keeps_its_shape():
 
     for xsec in subdivided.xsecs:  # These do not belong to the original
         xsec.twist = 99
+    subdivided.set_control_surface_deflections({"flap": 10})
     assert [xsec.twist for xsec in wing.xsecs] == [8, -2]
+    assert wing.xsecs[0].control_surfaces[0].deflection == 0
 
     aero = asb.VortexLatticeMethod(
         asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha=2)
     ).run()
     assert aero["CL"] == pytest.approx(0.691, rel=0.03)
+
+
+def test_lift_of_a_tapered_wing_with_changing_airfoils():
+    """
+    The surface between two cross-sections is ruled, so their airfoils count in proportion to their chords. Subdividing
+    keeps this shape. Before, they counted only by their distance, which gave this wing 26% less lift with any number of
+    sections.
+    """
+    chords = np.array([1, 0.3])
+    airfoils = [Airfoil("ag35"), Airfoil("naca0012")]
+
+    def make_wing(chords):
+        return Wing(
+            symmetric=True,
+            xsecs=[
+                WingXSec(xyz_le=[x, y, 0], chord=c, airfoil=airfoil)
+                for x, y, c, airfoil in zip(
+                    (0, 0.2), (0, 4), (chords[0], chords[1]), airfoils
+                )
+            ],
+        )
+
+    wing = make_wing(chords)
+    middle = wing.subdivide_sections(2).xsecs[1]
+    x = np.linspace(0.05, 0.95, 5)
+    camber = sum(c * af.local_camber(x) for c, af in zip(chords, airfoils)) / 1.3
+    assert middle.airfoil.local_camber(x) == pytest.approx(camber, abs=2e-4)
+    assert wing.subdivide_sections(4).volume() == pytest.approx(wing.volume(), rel=0.01)
+
+    def get_lift(airplane_wing, n):
+        return asb.LiftingLine(
+            asb.Airplane(wings=[airplane_wing], s_ref=1, c_ref=1, b_ref=1),
+            asb.OperatingPoint(velocity=20),
+            spanwise_resolution=n,
+        ).run()["L"]
+
+    lift = get_lift(wing, 4)
+    assert get_lift(wing, 1) == pytest.approx(lift, rel=0.12)
+
+    ### If the chords are variables, so are the airfoils in between
+    opti = asb.Opti()
+    symbolic_wing = make_wing(opti.variable(init_guess=chords))
+    symbolic_lift = get_lift(symbolic_wing, 4)
+    assert opti.value(symbolic_lift, opti.initial()) == pytest.approx(lift, rel=1e-9)
+    symbolic_volume = symbolic_wing.subdivide_sections(4).volume()
+    assert opti.value(symbolic_volume, opti.initial()) == pytest.approx(
+        wing.volume(), rel=0.01
+    )
+
+    ### An optimized airfoil on another wing, in AeroBuildup too. The optimum, evaluated again with numbers, is the same.
+    opti = asb.Opti()
+    root = asb.KulfanAirfoil("naca0012")
+    root.upper_weights = opti.variable(
+        root.upper_weights, lower_bound=0, upper_bound=0.3
+    )
+    other = Wing(
+        symmetric=True,
+        xsecs=[WingXSec(xyz_le=[3, y, 0], chord=0.5, airfoil=root) for y in (0, 1)],
+    )
+    airplane = asb.Airplane(wings=[wing, other], s_ref=1, c_ref=1, b_ref=1)
+    for analysis in (asb.LiftingLine, asb.AeroBuildup):
+        aero = analysis(airplane, asb.OperatingPoint(velocity=20)).run()
+        opti.minimize(-aero["L"])
+        solution = opti.solve(verbose=False, max_iter=30)
+        result = analysis(solution(airplane), asb.OperatingPoint(velocity=20)).run()
+        assert result["L"] == pytest.approx(solution(aero["L"]), rel=1e-9)
 
 
 def test_control_surface_area():

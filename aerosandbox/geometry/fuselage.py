@@ -287,7 +287,7 @@ class Fuselage(AeroSandboxObject):
         xsecs = self._stack_xsecs()
         x = xsecs.xyz_c[:, 0]
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
-        xg, yg, zg = xsecs.compute_frame()
+        xg, yg, zg = self._compute_frames()
         sizes, widths, heights = xsecs._size_and_proportions()
 
         def get_triangle_areas(ends: slice):
@@ -388,7 +388,7 @@ class Fuselage(AeroSandboxObject):
             The computed volume.
         """
         xsecs = self._stack_xsecs()
-        xg, yg, zg = xsecs.compute_frame()
+        xg, yg, zg = self._compute_frames()
         widths, heights = xsecs.width, xsecs.height
         shape_factors = xsecs._area_shape_factor()
 
@@ -466,9 +466,7 @@ class Fuselage(AeroSandboxObject):
         # The small offset keeps the derivative with respect to the `shape` finite.
         theta = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
         return _mass_properties_of_loft(
-            outlines=[
-                np.stack(xsec.get_3D_coordinates(theta), axis=1) for xsec in self.xsecs
-            ],
+            outlines=self._get_outlines(theta),
             center_line=[xsec.xyz_c for xsec in self.xsecs],
             density=density,
             areal_density=areal_density,
@@ -541,10 +539,7 @@ class Fuselage(AeroSandboxObject):
 
         t = np.linspace(0, 2 * np.pi, tangential_resolution + 1)[:-1]
 
-        points = np.concatenate(
-            [np.stack(xsec.get_3D_coordinates(theta=t), axis=1) for xsec in self.xsecs],
-            axis=0,
-        )
+        points = np.concatenate(self._get_outlines(t), axis=0)
 
         faces = []
 
@@ -642,7 +637,7 @@ class Fuselage(AeroSandboxObject):
 
         def get_points(fuselage: "Fuselage") -> np.ndarray:
             xsecs = stack_xsecs(fuselage)
-            _, y_axis, z_axis = xsecs.compute_frame()
+            _, y_axis, z_axis = _without_jumps(*xsecs.compute_frame())
 
             def on_ring(i):
                 exponent = 2 / xsecs.shape[i]
@@ -686,7 +681,7 @@ class Fuselage(AeroSandboxObject):
                 )
 
         xsecs = self._stack_xsecs()
-        _, yg, zg = xsecs.compute_frame()
+        _, yg, zg = self._compute_frames()
         y = np.array(y_nondim) * xsecs.width / 2
         z = np.array(z_nondim) * xsecs.height / 2
         return list(xsecs.xyz_c + y[:, None] * yg + z[:, None] * zg)
@@ -799,21 +794,39 @@ class Fuselage(AeroSandboxObject):
 
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
+                if s == 0:
+                    new_xsecs.append(copy.copy(xsec_a))
+                    continue
+
                 a_weight = 1 - s
                 b_weight = s
+                width = xsec_a.width * a_weight + xsec_b.width * b_weight
+                height = xsec_a.height * a_weight + xsec_b.height * b_weight
+
+                # The points of the surface vary linearly, not the shape. So, find the superellipse through its corners,
+                # which are at 2^(-1/shape) of the half width and height. Each end counts in proportion to its size.
+                b_share = (
+                    xsec_b.width * b_weight / (width + 1e-100)
+                    + xsec_b.height * b_weight / (height + 1e-100)
+                ) / 2
+                corner_ratio = 2 ** (1 / xsec_a.shape - 1 / xsec_b.shape)
+                shape = 1 / (
+                    1 / xsec_a.shape
+                    - np.log(1 + b_share * (corner_ratio - 1)) / np.log(2)
+                )
 
                 new_xsecs.append(
                     FuselageXSec(
                         xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
                         xyz_normal=normals[i] * a_weight + normals[i + 1] * b_weight,
-                        width=xsec_a.width * a_weight + xsec_b.width * b_weight,
-                        height=xsec_a.height * a_weight + xsec_b.height * b_weight,
-                        shape=xsec_a.shape * a_weight + xsec_b.shape * b_weight,
+                        width=width,
+                        height=height,
+                        shape=shape,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
 
-        new_xsecs.append(self.xsecs[-1])
+        new_xsecs.append(copy.copy(self.xsecs[-1]))
 
         return Fuselage(
             name=self.name,
@@ -821,6 +834,30 @@ class Fuselage(AeroSandboxObject):
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
         )
+
+    def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Compute the local frames of all cross-sections, without a jump from one to the next.
+
+        They are those of `FuselageXSec.compute_frame()`, but that one jumps by 180 degrees about the x-axis where a
+        body turns past vertical. Such frames are turned back here; see `_without_jumps()`.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray, np.ndarray]
+            The axes (xg_local, yg_local, zg_local), each with a row for each cross-section.
+        """
+        return _without_jumps(*self._stack_xsecs().compute_frame())
+
+    def _get_outlines(self, theta: np.ndarray) -> list[np.ndarray]:
+        """Get points on the perimeters of all cross-sections, as Nx3 arrays; see `FuselageXSec.get_3D_coordinates()`."""
+        xg, yg, zg = self._compute_frames()
+        return [
+            np.stack(
+                xsec.get_3D_coordinates(theta, _frame=(xg[i], yg[i], zg[i])), axis=1
+            )
+            for i, xsec in enumerate(self.xsecs)
+        ]
 
     def _compute_frame_of_FuselageXSec(
         self, index: int
@@ -852,6 +889,20 @@ class Fuselage(AeroSandboxObject):
         )
 
         return self.xsecs[index].compute_frame()
+
+
+def _without_jumps(
+    xg: np.ndarray, yg: np.ndarray, zg: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Turn frames (each axis with a row for each cross-section) by 180 degrees about their x-axes where they differ from
+    the frame before by more than 90 degrees. (If two x-axes are opposite, there is no answer, and nothing is turned.)
+    """
+    alignments = np.sum(yg[:-1] * yg[1:] + zg[:-1] * zg[1:], axis=1)
+    jumps = np.where(alignments < -1e-9, 1, 0)
+    signs = 1 - 2 * np.mod(np.cumsum(jumps), 2)
+    signs = np.concatenate([np.ones(1), signs])[:, None]
+    return xg, signs * yg, signs * zg
 
 
 def _compute_frame_from_normal(
@@ -1191,7 +1242,9 @@ class FuselageXSec(AeroSandboxObject):
         return _compute_frame_from_normal(self.xyz_normal)
 
     def get_3D_coordinates(
-        self, theta: Vectorizable | None = None
+        self,
+        theta: Vectorizable | None = None,
+        _frame: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> tuple[Vectorizable, Vectorizable, Vectorizable]:
         """
         Sample points from the perimeter of this FuselageXSec.
@@ -1231,7 +1284,7 @@ class FuselageXSec(AeroSandboxObject):
         y = (self.width / 2) * np.abs(ct) ** (2 / self.shape) * np.where(ct > 0, 1, -1)
         z = (self.height / 2) * np.abs(st) ** (2 / self.shape) * np.where(st > 0, 1, -1)
 
-        xg_local, yg_local, zg_local = self.compute_frame()
+        _, yg_local, zg_local = self.compute_frame() if _frame is None else _frame
 
         return (
             self.xyz_c[0] + y * yg_local[0] + z * zg_local[0],

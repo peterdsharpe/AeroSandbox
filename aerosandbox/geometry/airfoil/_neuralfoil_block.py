@@ -20,6 +20,9 @@ from aerosandbox.optimization import _block
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32
+# The block has more input columns: a fraction f, and then directions D, numbers that f multiplies and adds to the inputs.
+# A blend of two airfoils by a variable fraction is then one input, not 18, which makes its derivatives much faster.
+N_COLUMNS = 2 * N_INPUTS + 1
 OUTPUTS = [
     "analysis_confidence",
     "CL",
@@ -231,13 +234,14 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
 
 
 def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _Sweep]:
-    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the inputs."""
+    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`."""
     m = _load_matrices(model_size)
-    X = np.frombuffer(X).reshape(N_INPUTS, n).T
+    X = np.frombuffer(X).reshape(N_COLUMNS, n).T
+    D = X[:, N_INPUTS + 1 :]
     s = _Sweep()
 
     ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
-    x = _multiply(X, m.select)
+    x = _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS : N_INPUTS + 1] * D, m.select)
     y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
     a, Re = x[:, 18], x[:, 21]
     sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
@@ -250,7 +254,10 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     limited = [17, 23, 24, 25]
     y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
     dy[:, limited] = y[:, limited] == x[:, limited]
-    slopes = np.repeat(m.select[None, active], n, axis=0)
+    directions = np.concatenate(
+        [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
+    )
+    slopes = directions[:, list(active)] @ m.select
     unlimited = s.input(x, slopes)
     x = s.elementwise(unlimited, y, dy, ddy)
 
@@ -296,7 +303,7 @@ class _NeuralFoil(NamedTuple):
 
     model_size: str
     name = "neuralfoil"
-    n_inputs, n_outputs = N_INPUTS, N_OUTPUTS
+    n_inputs, n_outputs = N_COLUMNS, N_OUTPUTS
 
     @property
     def max_points(self):
@@ -326,7 +333,8 @@ def agrees_with_neuralfoil(model_size: str) -> bool:
     beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
     inputs = np.stack([inputs, beyond], axis=1)
     try:
-        (Y, *_), _ = _run(inputs.tobytes(), 2, model_size, active=())
+        X = np.concatenate([inputs, np.zeros((N_INPUTS + 1, 2))])  # No blend
+        (Y, *_), _ = _run(X.tobytes(), 2, model_size, active=())
         aero = _evaluate_neuralfoil(list(inputs), model_size)
         return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
     except Exception:  # noqa: BLE001 - whatever a later version changes
@@ -352,11 +360,17 @@ def is_in_optimization(inputs: list) -> bool:
     )
 
 
+def _blend(columns: list) -> list:
+    """Return the inputs of NeuralFoil from the input columns of the block. See `N_COLUMNS`."""
+    fraction, directions = columns[N_INPUTS], columns[N_INPUTS + 1 :]
+    return [x + fraction * d for x, d in zip(columns[:N_INPUTS], directions)]
+
+
 def _get_formulas(inputs: list, model_size: str) -> cas.MX:
     """Return the outputs [point, output] as a graph of NeuralFoil's own formulas."""
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil([anp.adopt(x) for x in inputs], model_size)
+    aero = _evaluate_neuralfoil(_blend([anp.adopt(x) for x in inputs]), model_size)
     return cas.horzcat(*[cas.vec(aero[key]) for key in OUTPUTS])
 
 
@@ -375,15 +389,24 @@ def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
 def _to_formula(inputs: list, model_size: str) -> np.ndarray:
     from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-    aero = _evaluate_neuralfoil(inputs, model_size)
+    aero = _evaluate_neuralfoil(_blend(inputs), model_size)
     return anp.stack([anp.reshape(aero[key], -1) for key in OUTPUTS], axis=1)
 
 
 _neuralfoil = Operation("neuralfoil", _to_numbers, _to_graph, _to_formula)
 
 
-def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict:
-    """See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`."""
+def evaluate_neuralfoil_fast(
+    inputs: list, model_size: str, fraction=0.0, directions: list | None = None
+) -> dict:
+    """
+    See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`.
+
+    The inputs of NeuralFoil are `inputs[i] + fraction * directions[i]`, where `directions` are numbers, for the first
+    ones of the inputs.
+    """
+    directions = [*(directions or []), *[0.0] * (N_INPUTS - len(directions or []))]
+    inputs = [*inputs, fraction, *directions]
     Y = _neuralfoil(inputs, model_size)
     is_scalar = all(np.ndim(x) == 0 for x in inputs)
     return {key: Y[0, i] if is_scalar else Y[:, i] for i, key in enumerate(OUTPUTS)}

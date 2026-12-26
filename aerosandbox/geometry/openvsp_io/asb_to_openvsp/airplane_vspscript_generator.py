@@ -33,6 +33,7 @@ def generate_airplane(
         A VSPScript file as a string.
     """
     script = ""
+    airplane = airplane._with_deflected_shape()
 
     for wing in airplane.wings:
         script += f"""\

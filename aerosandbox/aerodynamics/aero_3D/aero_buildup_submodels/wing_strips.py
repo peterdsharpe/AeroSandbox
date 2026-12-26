@@ -9,6 +9,7 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _get_airfoil_between,
     _has_own_aerodynamics,
 )
 from aerosandbox.common import are_known_to_be_equal
@@ -25,8 +26,8 @@ class WingStrips:
     All that AeroBuildup needs to know about the geometry of the wings of an airplane, as arrays over their strips.
 
     Each wing section has two strips, at the points of Gauss-Legendre quadrature over its span. So, their sums are exact
-    for cubic functions, such as the roll damping of a tapered section: chord * y * y. The inner strip has the airfoil of
-    the inner cross-section, and the outer strip that of the outer one.
+    for cubic functions, such as the roll damping of a tapered section: chord * y * y. Each strip has the airfoil of the
+    straight surface between the cross-sections there (see `Wing.subdivide_sections()`).
 
     The order of the strips is by wing, then by section and strip from root to tip, and then by side: if the wing is
     symmetric, the right side of each strip comes before its left side.
@@ -218,7 +219,7 @@ class WingStrips:
         vectors = properties["quarter_chords"][1:] - properties["quarter_chords"][:-1]
         vectors = vectors[sections]
         directions = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
-        xg, yg, zg = wing._compute_frames_of_sections(sections)
+        _, yg, _ = wing._compute_frames_of_sections(sections)
         # Where the mean aerodynamic chord is, from the inner to the outer cross-section
         MAC_fractions = (chords_a + 2 * chords_b) / (3 * (chords_a + chords_b))
         aerodynamic_centers = wing.aerodynamic_center(_sectional=True)[sections]
@@ -251,13 +252,37 @@ class WingStrips:
             + (fractions - MAC_fractions[section])[:, None] * vectors[section]
             + properties["neutral_point_deviation"] * np.array([1, 0, 0])
         )
+        # The normal of the straight surface between the cross-sections, at the quarter chord of each strip. So the twist
+        # counts as it is there, and two cross-sections give the same as many on the same surface.
+        chord_vectors = wing._compute_points(1) - stack_attribute(wing.xsecs, "xyz_le")
+        chord_vector_a, chord_vector_b = (
+            chord_vectors[sections],
+            chord_vectors[sections + 1],
+        )
+        chord_vector = chord_vector_a[section] + fractions[:, None] * (
+            chord_vector_b[section] - chord_vector_a[section]
+        )
+        zg = np.cross(chord_vector, vectors[section])
+        zg = zg / np.linalg.norm(zg, axis=1, keepdims=True)
+        yg = yg[section]
+        xg = np.cross(yg, zg)
+        direction = directions[section]
+
+        # Both sides of a strip share its airfoil
+        airfoils = {}
+        for i, fraction in zip(sections[section], fractions):
+            if (i, fraction) not in airfoils:
+                airfoils[i, fraction] = _get_airfoil_between(
+                    wing.xsecs[i], wing.xsecs[i + 1], fraction
+                )
+
         mirror = np.stack([np.ones(len(side)), side, np.ones(len(side))], axis=1)
         surfaces = [wing.xsecs[i].control_surfaces for i in sections[section]]
         return {
             "side": side,
             "position": start + fractions * (end - start),
             "mean_side": mean_side,
-            "airfoils": [wing.xsecs[i].airfoil for i in sections[section] + is_outer],
+            "airfoils": [airfoils[key] for key in zip(sections[section], fractions)],
             "surfaces": [
                 surfs if s == 1 else [_mirror(surface) for surface in surfs]
                 for surfs, s in zip(surfaces, side)
@@ -266,14 +291,13 @@ class WingStrips:
             "span": properties["sectional_spans"][sections][section] / 2,
             "area": area,
             "yz_direction": properties["sectional_directions"][sections][section],
-            "tan_sweep": (
-                np.sum(directions * xg, axis=1) / np.sum(directions * yg, axis=1)
-            )[section],
+            "tan_sweep": np.sum(direction * xg, axis=1)
+            / np.sum(direction * yg, axis=1),
             "aerodynamic_center": aerodynamic_center * mirror,
-            "xg": xg[section] * mirror,
-            "yg": yg[section] * mirror,
-            "zg": zg[section] * mirror,
-            "quarter_chord_direction": directions[section] * mirror,
+            "xg": xg * mirror,
+            "yg": yg * mirror,
+            "zg": zg * mirror,
+            "quarter_chord_direction": direction * mirror,
         }
 
     @staticmethod

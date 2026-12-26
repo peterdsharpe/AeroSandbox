@@ -1,3 +1,5 @@
+import itertools
+import re
 import subprocess
 import tempfile
 import warnings
@@ -608,9 +610,49 @@ class AVL(ExplicitAnalysis):
             names = {(w, i, j): f"deflections_{i % 3}_{j}" for w, i, j in surfaces}
         return names
 
+    def _get_control_names(self) -> dict[tuple[int, int, int], str]:
+        """
+        Name the AVL control variable of each control surface in a file for users.
+
+        This is the name of the control surface, so surfaces with the same name are one control. AVL can't do this for
+        surfaces of one wing that have only one section in between (it would deflect, too), or that have an end in common
+        but different hinges. Then, the outer one gets a number.
+
+        Returns
+        -------
+        dict[tuple[int, int, int], str]
+            As in `_get_control_variable_names()`.
+        """
+        names = {}
+        meanings: dict[str, str] = {}  # The name of the surface, for each name in AVL
+        for w, wing in enumerate(self.airplane.wings):
+            used: list[dict[str, tuple]] = [{}, {}]  # On the last sections
+            for i, xsec in enumerate(wing.xsecs[:-1]):
+                used.append({})
+                *_, two_before, before, here = used
+                for j, surf in enumerate(xsec.control_surfaces):
+                    # AVL reads up to the first space, and confuses names of more than 15 letters
+                    base = re.sub(r"[^\w.+-]+", "_", surf.name, flags=re.ASCII)
+                    hinge = (surf.hinge_point, surf.trailing_edge, surf.symmetric)
+                    for k in itertools.count(1):
+                        suffix = "" if k == 1 else f"_{k}"
+                        name = base[: 15 - len(suffix)] + suffix
+                        if (
+                            meanings.get(name, surf.name) == surf.name
+                            and name not in here
+                            and before.get(name, hinge) == hinge
+                            and (name in before or name not in two_before)
+                        ):
+                            break
+                    meanings[name] = surf.name
+                    here[name] = hinge
+                    names[w, i, j] = name
+        return names
+
     def write_avl(
         self,
         filepath: Path | str | None = None,
+        _for_export: bool = False,
     ) -> str:
         """
         Write a .avl file corresponding to this airplane to a filepath.
@@ -630,6 +672,9 @@ class AVL(ExplicitAnalysis):
             The .avl file refers to the sidecar files by their bare names, so AVL finds them
             only if it is started in the folder of the .avl file. (AVL looks up names relative
             to the folder it is started in, and cuts off long paths.)
+
+        The controls in this file are for `AVL.run()`: each has the deflection of one control surface as its gain. For a
+        file to use in AVL, with controls by their names, see `Airplane.export_AVL()`.
 
         Returns
         -------
@@ -676,7 +721,11 @@ class AVL(ExplicitAnalysis):
         )
 
         airfoil_counter = 0
-        control_variable_names = self._get_control_variable_names()
+        control_variable_names = (
+            self._get_control_names()
+            if _for_export
+            else self._get_control_variable_names()
+        )
 
         for wing_index, wing in enumerate(airplane.wings):
             wing_options = self.get_options(wing)
@@ -749,7 +798,8 @@ class AVL(ExplicitAnalysis):
             )
 
             ### Build up a buffer of the control surface strings to write to each section
-            control_surface_commands: list[list[str]] = [[] for _ in wing.xsecs]
+            # By their names, as AVL reads only one of each name
+            control_surface_commands: list[dict[str, str]] = [{} for _ in wing.xsecs]
             for i, xsec in enumerate(wing.xsecs[:-1]):
                 for j, surf in enumerate(xsec.control_surfaces):
                     xhinge = (
@@ -759,16 +809,24 @@ class AVL(ExplicitAnalysis):
 
                     # The deflection is written as the gain [deg deflection / unit control
                     # variable]. The run keystrokes then set all control variables to 1.
+                    # In a file for users, the control variable is the deflection [deg].
+                    name = control_variable_names[wing_index, i, j]
+                    if _for_export:
+                        gain = 1
+                        comment = f"deflection={surf.deflection:.8g} {surf.name}"
+                    else:
+                        gain = f"{surf.deflection:.8g}"
+                        comment = surf.name
                     command = clean(
                         f"""\
                         CONTROL
                         #name, gain, Xhinge, XYZhvec, SgnDup
-                        {control_variable_names[wing_index, i, j]} {surf.deflection:.8g} {xhinge:.8g} 0 0 0 {sign_dup}  # {surf.name}
+                        {name} {gain} {xhinge:.8g} 0 0 0 {sign_dup}  # {comment}
                         """
                     )
 
-                    control_surface_commands[i].append(command)
-                    control_surface_commands[i + 1].append(command)
+                    control_surface_commands[i][name] = command
+                    control_surface_commands[i + 1][name] = command
 
             ### Write the commands for each wing section
             for i, xsec in enumerate(wing.xsecs):
@@ -817,7 +875,7 @@ class AVL(ExplicitAnalysis):
                 """
                 )
 
-                for control_surface_command in control_surface_commands[i]:
+                for control_surface_command in control_surface_commands[i].values():
                     avl_file += control_surface_command
 
         for i, fuse in enumerate(airplane.fuselages):

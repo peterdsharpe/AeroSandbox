@@ -113,6 +113,46 @@ def test_cadquery_wings_are_valid_closed_solids(wing: asb.Wing, tmp_path) -> Non
         assert count_open_edges(part.obj, tmp_path) == 0
 
 
+def test_cadquery_corners() -> None:
+    """
+    Flat plates, diamond airfoils, and boxy or diamond-shaped fuselages keep their corners, also in a loft to a smooth
+    airfoil. Before, one smooth curve went around them: this plate was 28% thick instead of 4%.
+    """
+    pytest.importorskip("cadquery")
+    plate = asb.Airfoil(
+        "plate", coordinates=[[1, 0.02], [0, 0.02], [0, -0.02], [1, -0.02]]
+    )
+    diamond = asb.Airfoil(
+        "diamond", coordinates=[[1, 0], [0.6, 0.1], [0, 0], [0.6, -0.1], [1, 0]]
+    )
+    ends = [(plate, plate), (diamond, plate), (naca4412, plate)]
+    airplane = asb.Airplane(
+        wings=[
+            make_wing(([0, 0, 0], 1, 0, a), ([0, 2, 0], 0.5, 0, b)) for a, b in ends
+        ],
+        fuselages=[
+            asb.Fuselage(
+                xsecs=[
+                    asb.FuselageXSec([x, 0, 0], width=1, height=0.6, shape=shape)
+                    for x in (0, 2)
+                ]
+            )
+            for shape in (1, 100)
+        ],
+    )
+    parts = [part.obj for part in airplane.generate_cadquery_geometry().children]
+    assert all(part.isValid() for part in parts)
+    assert [part.Volume() / 1e9 for part in parts] == pytest.approx(
+        [
+            part.mass_properties(density=1).mass
+            for part in (*airplane.wings, *airplane.fuselages)
+        ],
+        rel=0.01,
+    )
+    assert [len(part.Faces()) for part in parts] == [6, 8, 6, 6, 6]
+    assert parts[0].BoundingBox().zlen == pytest.approx(40)
+
+
 def test_cadquery_deflected_control_surfaces() -> None:
     """
     The control surfaces of the exported wing have their deflections, opposite on the two sides for an
