@@ -342,8 +342,11 @@ def _search(
     frames_a = tuple(x[i_section, i_piece] for x in fa)
     frames_b = tuple(x[i_section, i_piece] for x in fb)
     data_a, data_b = first[i_section, i_piece], second[i_section, i_piece]
-    lo_c, hi_c = lo[i_section, i_piece], hi[i_section, i_piece]
-    param = samples[i_section, i_piece, nearest[i_point, i_section, i_piece]]
+    k = nearest[i_point, i_section, i_piece]
+    param = samples[i_section, i_piece, k]
+    ### The closest point is between the samples next to the closest one: Newton's method stays there
+    lo_c = samples[i_section, i_piece, onp.maximum(k - 1, 0)]
+    hi_c = samples[i_section, i_piece, onp.minimum(k + 1, _SAMPLES - 1)]
 
     def at(param):
         (a, da, dda), (b, db, ddb) = _patch_points(
@@ -513,7 +516,15 @@ def _search(
     ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
     ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
     ### concave one, with negative ones. (Two opposite normals, as of a flat plate, have nothing inside.)
-    tied = (flat <= (smallest + tie)[:, None])[..., None]
+    ### (Only those that are as close at the same point: as close at other points, as at the middle of a tube, have
+    ### the same sign as the closest.)
+    same_point = (
+        onp.linalg.norm(
+            closest.reshape(len(points), -1, 3) - best_closest[:, None], axis=-1
+        )
+        <= tie[:, None]
+    )
+    tied = ((flat <= (smallest + tie)[:, None]) & same_point)[..., None]
     tied_normals = onp.where(tied, normal.reshape(len(points), -1, 3), 0)
     if curves.smooth:  # The pieces of a curve are one surface: where they meet, their normals count once
         tied_normals = tied_normals.reshape(len(points), n_sections, n_pieces, 3)
@@ -531,7 +542,8 @@ def _search(
         t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
     )
     for j, (i, n, over) in enumerate(faces):
-        meets = (face_distances[:, j] <= smallest + tie) | (
+        on_plane = onp.abs(onp.sum((best_closest - origins[i]) * n, -1)) <= tie
+        meets = ((face_distances[:, j] <= smallest + tie) & on_plane) | (
             xsec_of_edge == i
         )  # Also where it meets the side
         pseudo = pseudo + onp.where(meets[:, None], n, 0)
@@ -888,12 +900,15 @@ def _for_each_case(f, inputs):
         )
     from aerosandbox.numpy._torch import get_cases
 
-    cases = [get_cases(x) for x in inputs]
+    cases = [get_cases(x) if isinstance(x, torch.Tensor) else [x] for x in inputs]
     n = max(len(c) for c in cases)
     results = onp.stack(
         [f(*[c[i if len(c) > 1 else 0] for c in cases]) for i in range(n)]
     )
-    tensor = torch.as_tensor(results, dtype=torch.get_default_dtype())
+    floating = [x.dtype for x in batched if x.is_floating_point()]
+    tensor = torch.as_tensor(
+        results, dtype=floating[0] if floating else torch.get_default_dtype()
+    )
     return np.adopt(_functorch._add_batch_dim(tensor, 0, level))
 
 

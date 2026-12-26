@@ -442,4 +442,4 @@ def test_packing(guess):
     opti.minimize(length)
     sol = opti.solve(verbose=False)
     assert sol(length) == pytest.approx(1.04, abs=2e-3)
-    assert sol(z) == pytest.approx(0, abs=1e-3)
+    assert onp.all(sol(body.signed_distance(points)) <= -0.02 + 1e-6)
