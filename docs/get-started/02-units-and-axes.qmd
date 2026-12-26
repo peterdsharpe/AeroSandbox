@@ -35,7 +35,7 @@ print(f"{speed:.1f} m/s = {speed / u.mph:.0f} mph")
 | twist, sweep, dihedral, deflections of flaps and rudders | states of the `Dynamics` classes, such as `gamma` and `phi` |
 | angles of `asb.Trim`, such as `bank_angle_deg` | derivatives, such as `CLa` [1/rad] |
 
-`np.radians()` and `np.degrees()` convert between them.
+`np.radians()` and `np.degrees()` convert between them. An input or a result in degrees has a name that ends in `_deg`, such as `alpha_deg`, `twist_deg`, or `deflection_deg`.
 
 ## Axes
 
