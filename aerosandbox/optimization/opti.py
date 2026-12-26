@@ -1411,7 +1411,7 @@ class Opti:
     def __getattr__(self, name: str):
         """Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5."""
         advice = {
-            "solver": "Pass the options to `opti.solve(options={'ipopt.tol': 1e-6})`.",
+            "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",
             "stats": "Use `sol.stats()`, or `opti.debug.stats()` after a failed solve.",
             "np": "Use `opti.p.size`.",
@@ -1432,9 +1432,12 @@ class Opti:
     def casadi(self, x: Vectorizable):
         """Return an array as a matrix of CasADi, for what only CasADi can do. See `array()` for the way back."""
         import casadi as cas
+        from aerosandbox.optimization._block import keep_blocks
         from aerosandbox.optimization._casadi_engine import to_casadi
 
-        return cas.MX(to_casadi(x))
+        x = cas.MX(to_casadi(x))
+        keep_blocks(x)
+        return x
 
     def array(self, expression) -> Unsolved:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
@@ -1529,6 +1532,8 @@ class Opti:
         parameter_mapping: dict[Unsolved, float] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
@@ -1566,6 +1571,16 @@ class Opti:
             [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
             looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
             counted.)
+        tolerance : float
+            [Optional] The relative tolerance of the solver: IPOPT's `tol`, which applies to the
+            largest error of the optimality conditions of the scaled problem. Smaller values take
+            more iterations. Constraints can still be violated by about 1e-8 relative to their
+            limits, which IPOPT relaxes by that much.
+        exact_hessian : bool
+            [Optional] If False, the solver approximates the second derivatives from the change of
+            the first ones (limited-memory BFGS). This usually takes more iterations, but each is
+            faster: worth it if second derivatives are slow, such as those of a black box with
+            finite differences, or not needed, as for solving equations.
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1581,20 +1596,20 @@ class Opti:
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
             speedups, but may also lead to unexpected behavior, and may not work on all
-            platforms. This has no effect if the problem contains NeuralFoil, which runs in fast
-            NumPy code that cannot be compiled to C++. (For the same reason, such a problem fails
-            with a compiler error if you pass `options={"jit": True}` instead.)
+            platforms. This has no effect, with a warning, if the problem contains a function of
+            Python: a `black_box()`, or NeuralFoil, which runs in fast NumPy code. These cannot be
+            compiled to C++. (For the same reason, such a problem fails with a compiler error if
+            you pass `options={"jit": True}` instead.)
         detect_simple_bounds : bool
             Passed through to the CasADi solver interface as the `detect_simple_bounds`
             option.
         expand : bool
             Passed through to the CasADi solver interface as the `expand` option.
         options : dict | None
-            [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
-            for a list of available options.
-
-            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
-            the shape of an airfoil.
+            [Optional] Options that go to the engine unchanged, and override the arguments above.
+            The engine is CasADi's `nlpsol()` with IPOPT, whose own options begin with `ipopt.`,
+            such as `{"ipopt.mu_strategy": "monotone"}`, which is worth a try if a solve fails, or if
+            you optimize the shape of an airfoil. See the IPOPT documentation for a list of them.
         behavior_on_failure : Literal["raise", "return_last"]
             [Optional] What should we do if the optimization fails? Options are:
 
@@ -1631,6 +1646,8 @@ class Opti:
         settings = {
             "max_iter": max_iter,
             "max_runtime": max_runtime,
+            "tolerance": tolerance,
+            "exact_hessian": exact_hessian,
             "callback": callback,
             "verbose": verbose,
             "warm_start_duals": self._warm_start_duals,

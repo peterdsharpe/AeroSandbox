@@ -259,6 +259,49 @@ Set the double precision like this, for the whole script: `with jax.enable_x64(T
 
 The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(jax.grad(get_drag))` again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
 
+## Your own network inside an optimization {#sec-gradients-network}
+
+The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its first and second derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
+
+```{python}
+import torch
+
+torch.manual_seed(0)
+network = torch.nn.Sequential(
+    torch.nn.Linear(2, 32), torch.nn.Tanh(), torch.nn.Linear(32, 1)
+)
+
+# Train it, in single precision, on (x₂ - x₁ / 2)²
+samples = 4 * torch.rand(1000, 2) - 2
+targets = (samples[:, 1:] - samples[:, :1] / 2) ** 2
+optimizer = torch.optim.Adam(network.parameters(), lr=0.01)
+for _ in range(500):
+    optimizer.zero_grad()
+    torch.mean((network(samples) - targets) ** 2).backward()
+    optimizer.step()
+
+surrogate = asb.black_box(network, n_in=[2], library="torch")
+
+opti = asb.Opti()
+first = np.linspace(-1, 1, 100)
+second = opti.variable(init_guess=np.zeros(100), lower_bound=-2, upper_bound=2)
+inputs = np.stack([first, second], axis=1)  # 100 points of 2 inputs
+opti.minimize(np.sum(surrogate(inputs)))
+sol = opti.solve(verbose=False)
+
+print(f"{sol.stats()['iter_count']} iterations")
+print("First input: ", first[[0, 50, 99]].round(3))
+print("Best second: ", sol(second)[[0, 50, 99]].round(3))
+```
+
+The best second input is about half the first one, as it should be, within the error of the network.
+
+The function is written for one point: it gets an argument of `n_in` numbers, and returns one number (or `n_out`). Called with more axes in front, as here, it is applied to each point, and the solver sees derivatives that connect each point only with itself: 100 points of 2 inputs give 100 small blocks, not a matrix of 200 by 200. So thousands of points stay fast.
+
+It runs under `torch.func.vmap()`, for all points at once. So it must not decide with a Python `if` on its inputs (use `torch.where()`), nor call `.item()`. Call `network.eval()` if the network has dropout, and wrap one with batch normalization as `lambda x: network(x[None])[0]`.
+
+The solver works in double precision. A network, that is, a `torch.nn.Module`, runs with its weights in double precision there, so you can pass one that you trained in single precision, and its weights may still need gradients. A function that calls a network inside, such as that `lambda`, gets tensors in double precision, so convert the network: `network.double()`. (Converting the inputs to single precision would work, but then the solver gets the rounding errors of single precision, and needs more iterations.) Functions of JAX work the same way with `library="jax"`, and run with double precision enabled.
+
 ## When to use this, and when `Opti` {#sec-gradients-when}
 
 | You want to | Use |
@@ -267,7 +310,7 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 | know what one more kilogram costs at the optimum | `asb.Opti`, with [`sol.sensitivity()`](sensitivities.qmd) |
 | know the effect of many inputs on a result | tensors: one `backward()` gives all derivatives |
 | use an analysis inside a neural network or a probabilistic model | tensors, or arrays of JAX |
-| use a neural network inside an optimization | `asb.Opti`, with the network as a [black box](black-box-functions.qmd) |
+| use a neural network inside an optimization | `asb.Opti`, with `asb.black_box(network, library="torch")` ([see above](#sec-gradients-network)) |
 
 ## Good to know {#sec-gradients-limits}
 
@@ -279,7 +322,7 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 - **First and second derivatives of an optimum are exact.** Higher ones are wrong, without an error. The same goes for all analyses that solve equations.
 - **`torch.vmap()` does not go through a solver.** Put several cases into one problem, as above, or use a loop. `jax.vmap()` works, and solves one case after the other.
 - **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()`, and not with `events` or `dense_output`.
-- **Some results never have derivatives:** those of `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs, and those of `asb.black_box()`, which takes no tensors.
+- **Some results never have derivatives:** those of `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs, and those of `asb.black_box()` of a function without `library`.
 
 ## Related pages
 

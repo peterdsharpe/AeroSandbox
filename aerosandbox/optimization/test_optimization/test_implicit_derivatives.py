@@ -44,7 +44,7 @@ def optimize(p):
     )
     goal = np.array([[p[1], 3, 0.2], [0.1, 5, -5]])
     opti.maximize(-np.sum((x - goal) ** 2 * p[0]) - y**4 - x[0, 0] * y * p[1])
-    sol = opti.solve(verbose=False, options={"ipopt.tol": 1e-12})
+    sol = opti.solve(verbose=False, tolerance=1e-12)
     return np.sum(sol(product) ** 2) + sol(y) * p[1]
 
 
@@ -137,7 +137,7 @@ def test_long_trajectory():
         opti.constrain_derivative(force - p[0] * v**2, v, time)
         opti.subject_to([x[0] == 0, x[-1] == p[1], v[0] == 0, v[-1] == 0])
         opti.minimize(np.trapezoid(force**2, time))
-        sol = opti.solve(verbose=False, options={"ipopt.tol": 1e-10})
+        sol = opti.solve(verbose=False, tolerance=1e-10)
         return sol(np.trapezoid(force**2 * x, time))
 
     p0 = onp.array([0.5, 1.0, 5.0])
