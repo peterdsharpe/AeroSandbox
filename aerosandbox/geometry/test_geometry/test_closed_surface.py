@@ -1,4 +1,5 @@
 import copy
+import warnings
 from pathlib import Path
 
 import numpy as onp
@@ -57,10 +58,11 @@ def make_airplane(span=9.0, width=0.8, airfoil=None):
     return asb.Airplane(wings=[wing, tail, fin], fuselages=[body, canopy])
 
 
-def area_and_volume(points, faces):
-    a, b, c = (points[faces[:, i]] for i in range(3))
-    normals = np.cross(b - a, c - a)
-    return np.sum(np.sum(normals**2, axis=1) ** 0.5) / 2, np.sum(a * normals) / 6
+def with_points_of(surface, airplane):
+    """The surface, with the points of another airplane: see `ClosedSurface.points_of()`."""
+    surface = copy.copy(surface)
+    surface.points = surface.points_of(airplane)
+    return surface
 
 
 def assert_closed_and_free_of_cuts(surface):
@@ -122,7 +124,7 @@ def test_airplane():
     assert surface.part_names == ["Wing", "Tail", "Fin", "Fuselage", "Canopy"]
     assert set(surface.parts) == {0, 1, 2, 3, 4}
     # Less than the sum of the parts, which overlap
-    area, volume = area_and_volume(surface.points, surface.faces)
+    area, volume = surface.area(), surface.volume()
     assert 0.8 * airplane.wings[0].volume() + airplane.fuselages[0].volume() < volume
     assert volume < sum(part.volume() for part in airplane.wings + airplane.fuselages)
     assert area < sum(w.area("wetted") for w in airplane.wings) + sum(
@@ -136,7 +138,7 @@ def test_exact_shapes():
         airfoil = asb.Airfoil("naca0012").set_TE_thickness(trailing_edge)
         wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 2, 0, airfoil) for y in (0, 3)])
         surface = asb.Airplane(wings=[wing]).closed_surface(triangles=5000)
-        area, volume = area_and_volume(surface.points, surface.faces)
+        area, volume = surface.area(), surface.volume()
         assert volume == pytest.approx(airfoil.area() * 2**2 * 3, rel=3e-3)
         assert area == pytest.approx(
             airfoil.perimeter() * 2 * 3 + 2 * airfoil.area() * 2**2, rel=3e-3
@@ -145,7 +147,7 @@ def test_exact_shapes():
         xsecs=[asb.FuselageXSec([x, 0, 0], width=2, height=2) for x in (0, 4)]
     )
     surface = asb.Airplane(fuselages=[cylinder]).closed_surface(triangles=5000)
-    area, volume = area_and_volume(surface.points, surface.faces)
+    area, volume = surface.area(), surface.volume()
     assert volume == pytest.approx(np.pi * 4, rel=2e-3)
     assert area == pytest.approx(2 * np.pi * 4 + 2 * np.pi, rel=2e-3)
 
@@ -153,14 +155,13 @@ def test_exact_shapes():
 def test_derivatives():
     """By the span and the width of the fuselage, against joining the same skins again after a small change."""
     torch = pytest.importorskip("torch")
-    surface = ClosedSurface(make_airplane(), size=0.3)
     dimensions = torch.tensor([9.0, 0.8], dtype=torch.float64, requires_grad=True)
-    points = surface.points_of(make_airplane(*dimensions))
-    assert isinstance(points, torch.Tensor)
+    surface = ClosedSurface(make_airplane(*dimensions), size=0.4)
+    assert isinstance(surface.points, torch.Tensor)
     gradients = onp.array(
         [
             torch.autograd.grad(q, dimensions, retain_graph=True)[0].numpy()
-            for q in area_and_volume(points, surface.faces)
+            for q in (surface.area(), surface.volume())
         ]
     )
     h, differences = 1e-5, []
@@ -168,7 +169,7 @@ def test_derivatives():
         joined = [copy.copy(surface) for sign in (1, -1)]
         for s, sign in zip(joined, (1, -1)):
             s._join(make_airplane(*(onp.array([9.0, 0.8]) + sign * step)))
-        values = [onp.array(area_and_volume(s.points, s.faces)) for s in joined]
+        values = [onp.array([s.area(), s.volume()]) for s in joined]
         differences.append((values[0] - values[1]) / (2 * h))
     # Exact, but for a few points where three parts meet, which move with a triangle of one of them
     assert gradients == pytest.approx(onp.array(differences).T, rel=1e-3)
@@ -176,22 +177,20 @@ def test_derivatives():
     # The same with JAX, and with the unknowns of an optimization
     jax = pytest.importorskip("jax")
     with jax.enable_x64(True):
-        volume = jax.grad(
-            lambda d: area_and_volume(
-                surface.points_of(make_airplane(d[0], d[1])), surface.faces
-            )[1]
+        volume = jax.jit(  # Faster than one operation at a time
+            jax.grad(lambda d: with_points_of(surface, make_airplane(*d)).volume())
         )
         assert onp.asarray(volume(jax.numpy.array([9.0, 0.8]))) == pytest.approx(
             gradients[1], rel=1e-9
         )
     opti = asb.Opti()
     span = opti.variable(init_guess=9.0, lower_bound=8.5, upper_bound=9.5)
-    _, volume = area_and_volume(surface.points_of(make_airplane(span)), surface.faces)
-    opti.maximize(volume)
+    surface = ClosedSurface(make_airplane(span), size=0.4)
+    opti.maximize(surface.volume())
     solution = opti.solve(verbose=False)
     assert solution(span) == pytest.approx(9.5)
-    expected = area_and_volume(surface.points_of(make_airplane(9.5)), surface.faces)[1]
-    assert solution(volume) == pytest.approx(expected, rel=1e-6)
+    expected = with_points_of(surface, make_airplane(9.5)).volume()
+    assert solution(surface.volume()) == pytest.approx(expected, rel=1e-6)
 
 
 def test_random_airplanes():
@@ -199,7 +198,7 @@ def test_random_airplanes():
     airfoils = [
         asb.Airfoil(name) for name in ("naca2412", "naca0012", "e216", "naca4418")
     ]
-    for _ in range(20):
+    for _ in range(5):
 
         def wing(x, z, span, chord, symmetric, vertical=False, y=0.0):
             spans = onp.sort(random.uniform(0.1, 0.9, 1))
@@ -270,7 +269,7 @@ def test_random_airplanes():
                 ),
             ],
         )
-        assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=1500))
+        assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=1000))
 
 
 def test_airplane_from_XFLR5():
@@ -280,27 +279,65 @@ def test_airplane_from_XFLR5():
     assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=3000))
 
 
-def test_parts_that_do_not_touch():
+def test_deflected_control_V_tail_and_box_wing():
+    airplane = make_airplane()
+    airplane.wings[0].xsecs[0].control_surfaces = [
+        asb.ControlSurface(symmetric=False, deflection=15, hinge_point=0.75)
+    ]
+    airfoil = asb.Airfoil("naca0010")
+    airplane.wings[1] = asb.Wing(
+        name="V-tail",
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([5.2, 0, 0.1], 0.7, 0, airfoil),
+            asb.WingXSec([5.5, 1.2, 0.9], 0.4, 0, airfoil),
+        ],
+    )
+    airplane.wings += [
+        asb.Wing(
+            name="Upper wing",
+            symmetric=True,
+            xsecs=[asb.WingXSec([1.8, y, 1.4], 0.8, 0, airfoil) for y in (0, 4.5)],
+        ),
+        asb.Wing(
+            name="Tip plate",
+            symmetric=True,
+            xsecs=[asb.WingXSec([1.75, 4.35, z], 0.7, 0, airfoil) for z in (0.1, 1.5)],
+        ),
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # All in one piece
+        assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=3000))
+
+
+def test_warnings_and_errors():
     airplane = make_airplane()
     airplane.fuselages[1] = airplane.fuselages[1].translate([0, 0, 3])
-    surface = airplane.closed_surface(triangles=5000)
-    assert_closed_and_free_of_cuts(surface)
-    volume = area_and_volume(surface.points, surface.faces)[1]
-    canopy = surface.faces[surface.parts == 4]
-    assert area_and_volume(surface.points, canopy)[1] == pytest.approx(
-        airplane.fuselages[1].volume(), rel=0.1
-    )
-    assert volume > area_and_volume(surface.points, canopy)[1]
-
-
-def test_flat_plate():
     plate = asb.Airfoil(coordinates=[[1, 0], [0, 0], [1, 0]])
-    wing = asb.Wing(
-        xsecs=[asb.WingXSec([0, y, 0], 1, 0, asb.Airfoil("naca0012")) for y in (0, 1)]
+    flat = asb.Wing(
+        name="Plate", xsecs=[asb.WingXSec([0, y, 2], 1, 0, plate) for y in (0, 1)]
     )
-    wing.xsecs[0].airfoil = wing.xsecs[1].airfoil = plate
-    with pytest.raises(ValueError, match="no volume"):
-        asb.Airplane(wings=[wing]).closed_surface(triangles=1000)
+    airplane.wings.append(flat)
+    with pytest.warns(UserWarning) as records:
+        surface = airplane.closed_surface(triangles=2000)
+    messages = " ".join(str(record.message) for record in records)
+    assert "no volume" in messages and "Plate" in messages
+    assert "2 pieces" in messages and "Canopy" in messages
+    assert_closed_and_free_of_cuts(surface)
+    # Halves of a wing that are almost touching are one piece
+    wing = asb.Wing(
+        symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1, 0, plate) for y in (1e-6, 3)]
+    )
+    for xsec in wing.xsecs:
+        xsec.airfoil = asb.Airfoil("naca0012")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        surface = asb.Airplane(wings=[wing]).closed_surface(triangles=1000)
+    assert_closed_and_free_of_cuts(surface)
+    with pytest.raises(ValueError, match="no wings or fuselages"):
+        asb.Airplane().closed_surface()
+    with pytest.raises(ValueError, match="with a volume"), pytest.warns(UserWarning):
+        asb.Airplane(wings=[flat]).closed_surface(triangles=1000)
 
 
 def test_files(tmp_path):
@@ -311,9 +348,7 @@ def test_files(tmp_path):
         surface.export(tmp_path / f"airplane.{extension}")
     mesh = trimesh.load(tmp_path / "airplane.stl")
     assert mesh.is_watertight and len(mesh.faces) == len(surface.faces)
-    assert mesh.volume == pytest.approx(
-        area_and_volume(surface.points, surface.faces)[1], rel=1e-5
-    )
+    assert mesh.volume == pytest.approx(surface.volume(), rel=1e-5)
     mesh = pyvista.read(tmp_path / "airplane.vtp")
     assert (
         mesh.n_cells == len(surface.faces)

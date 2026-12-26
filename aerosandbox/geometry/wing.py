@@ -1536,11 +1536,12 @@ class Wing(AeroSandboxObject):
         left.symmetric = False
         return left
 
-    def _get_bodies(self) -> list["Wing"]:
+    def _get_bodies(self, size: float) -> list["Wing"]:
         """
         Return the closed bodies of this wing, with its deflected control surfaces, as wings with `symmetric=False`.
 
-        A symmetric wing is one body from tip to tip, or two if there is a gap at its root.
+        A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than half of `size`
+        [m], the size of the triangles. A root closer than that is moved onto the plane.
         """
         right, *left = self._with_deflected_shape()
         if not self.symmetric:
@@ -1549,11 +1550,13 @@ class Wing(AeroSandboxObject):
         right = copy.copy(right)
         right.symmetric = False
         y = np.abs(np.get_value(stack_attribute(right.xsecs, "xyz_le")[:, 1]))
-        if np.all(y < 1e-9):  # A fin
+        if np.all(y < size / 2):  # Such as a fin: both halves are the same at this size
             return [right]
-        if y[0] > 1e-9:
+        if y[0] >= size / 2:
             return [right, left]
-        right.xsecs = left.xsecs + right.xsecs
+        root = right.xsecs[0].copy()
+        root.xyz_le = root.xyz_le * np.array([1, 0, 1])
+        right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
         return [right]
 
     def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
@@ -1565,11 +1568,11 @@ class Wing(AeroSandboxObject):
         size : float
             About how far apart the points are along the chord, in its middle [m]. They are closer at both ends.
         """
-        skins = [body._closed_skin_of_body(size) for body in self._get_bodies()]
+        skins = [body._closed_skin_of_body(size) for body in self._get_bodies(size)]
         starts = np.cumsum([0] + [np.max(faces) + 1 for faces, _ in skins])
 
         def get_points(wing: "Wing") -> np.ndarray:
-            bodies = wing._get_bodies()
+            bodies = wing._get_bodies(size)
             return np.concatenate([f(body) for (_, f), body in zip(skins, bodies)])
 
         return np.concatenate([f + i for (f, _), i in zip(skins, starts)]), get_points

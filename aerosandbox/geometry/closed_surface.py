@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -5,6 +6,7 @@ from scipy.spatial import cKDTree
 
 import aerosandbox.numpy as np
 from aerosandbox._optional_packages import optional_package
+from aerosandbox.geometry.common import square_root
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -59,50 +61,57 @@ class ClosedSurface:
         x = [np.get_value(f(part)) for f, part in zip(self._point_functions, parts)]
         starts = np.cumsum([0] + [len(p) for p in x])
         x = np.concatenate(x)
-        tolerance = 1e-10 * np.max(np.ptp(x, axis=0))
+        tolerance = 1e-10 * np.max(np.ptp(x, axis=0))  # For rounding errors
 
         ### Join them
+        solids, faces_of_parts, ids, flat = [], [], {}, []
         first_id = manifold3d.Manifold.reserve_ids(len(parts))
-        solids, faces_of_parts = [], []
         for i, faces in enumerate(self._skins):
             # Points in the same place become one, and triangles without area go
-            pairs = cKDTree(x[starts[i] : starts[i + 1]]).query_pairs(
-                tolerance, output_type="ndarray"
-            )
-            same = np.arange(starts[i + 1] - starts[i])
+            own = x[starts[i] : starts[i + 1]]
+            pairs = cKDTree(own).query_pairs(tolerance, output_type="ndarray")
             pairs = pairs[np.argsort(-pairs[:, 0])]  # Each point i < j, the lowest last
+            same = np.arange(len(own))
             same[pairs[:, 1]] = pairs[:, 0]
             faces = starts[i] + same[same][faces]
             faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
             volume = np.sum(x[faces[:, 0]] * _get_normals(x, faces)) / 6
-            if np.abs(volume) < 1e-9 * np.max(np.ptp(x, axis=0)) ** 3:
-                raise ValueError(
-                    f"'{self.part_names[i]}' has no volume, such as a flat plate, so it has no closed surface."
+            if np.abs(volume) < 1e-9 * np.max(np.ptp(own, axis=0)) ** 3:  # Flat
+                flat.append(self.part_names[i])
+                faces = faces[:0]
+            faces_of_parts.append(faces if volume > 0 else faces[:, ::-1])
+            used, local = np.unique(faces_of_parts[-1], return_inverse=True)
+            if len(faces):
+                ids[first_id + i] = i
+                mesh = manifold3d.Mesh64(
+                    x[used],
+                    local.reshape(-1, 3),
+                    run_original_id=np.array([first_id + i], dtype=np.uint32),
+                    face_id=np.arange(len(faces), dtype=np.uint64),
                 )
-            faces = faces if volume > 0 else faces[:, ::-1]
-            faces_of_parts.append(faces)
-            used, local = np.unique(faces, return_inverse=True)
-            mesh = manifold3d.Mesh64(
-                x[used],
-                np.reshape(local, (-1, 3)).astype(np.uint64),
-                run_index=np.array([0, 3 * len(faces)], dtype=np.uint64),
-                run_original_id=np.array([first_id + i], dtype=np.uint32),
-                face_id=np.arange(len(faces), dtype=np.uint64),
+                solids += manifold3d.Manifold(mesh).decompose()  # Overlapping halves
+        if flat:
+            message = f"These parts have no volume, so the surface leaves them out: {', '.join(flat)}."
+            warnings.warn(message, stacklevel=4)
+        if not solids:
+            raise ValueError(
+                "The airplane has no wing or fuselage with a volume, so it has no surface."
             )
-            solids += manifold3d.Manifold(
-                mesh
-            ).decompose()  # Such as two halves of a wing, which can overlap
-        mesh = manifold3d.Manifold.batch_boolean(
-            solids, manifold3d.OpType.Add
-        ).to_mesh64()
-        points, self.faces = (
-            np.asarray(mesh.vert_properties)[:, :3],
-            np.asarray(mesh.tri_verts, dtype=int),
-        )
+        solid = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add)
+        pieces = sorted(solid.decompose(), key=lambda piece: -piece.num_tri())
+        apart = [
+            self.part_names[ids[i]]
+            for p in pieces[1:]
+            for i in p.to_mesh64().run_original_id
+        ]
+        if apart:
+            message = f"The surface has {len(pieces)} pieces that don't touch. These parts are not in the largest one: "
+            warnings.warn(message + ", ".join(sorted(set(apart))), stacklevel=4)
+        mesh = solid.to_mesh64()
+        points = np.asarray(mesh.vert_properties)[:, :3]
+        self.faces = np.asarray(mesh.tri_verts, dtype=int)
         run_lengths = np.diff(np.asarray(mesh.run_index, dtype=int)) // 3
-        self.parts = np.repeat(
-            np.asarray(mesh.run_original_id, dtype=int) - first_id, run_lengths
-        )
+        self.parts = np.repeat([ids[i] for i in mesh.run_original_id], run_lengths)
         offsets = np.cumsum([0] + [len(faces) for faces in faces_of_parts])
         sources = np.concatenate(faces_of_parts)[
             np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]
@@ -115,15 +124,13 @@ class ClosedSurface:
         distances = np.linalg.norm(x[sources] - points[vertices][:, None], axis=2)
         rows = _get_best_rows(np.repeat(vertices, 3), np.ravel(distances))
         is_corner = np.ravel(distances)[rows] < 10 * tolerance
-        self._corners, self._corner_sources = (
-            np.flatnonzero(is_corner),
-            np.ravel(sources)[rows][is_corner],
-        )
+        self._corners = np.flatnonzero(is_corner)
+        self._corner_sources = np.ravel(sources)[rows][is_corner]
         # 2. Where an edge of a skin goes through a triangle of another
         new = ~is_corner[vertices]
         vertices, sources, parts = vertices[new], sources[new], parts[new]
-        edges = np.reshape(
-            np.stack([sources, np.roll(sources, -1, axis=1)], axis=-1), (-1, 2)
+        edges = np.stack([sources, np.roll(sources, -1, axis=1)], axis=-1).reshape(
+            -1, 2
         )
         directions = x[edges[:, 1]] - x[edges[:, 0]]
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
@@ -137,24 +144,25 @@ class ClosedSurface:
         sines *= parts != parts[edge_rows // 3][of_vertex]
         rows = _get_best_rows(vertices, -sines)
         is_pierced = (distances[edge_rows] < 10 * tolerance) & (sines[rows] > 1e-6)
-        self._pierced, self._edges, self._planes = (
-            vertices[rows][is_pierced],
+        self._pierced = vertices[rows][is_pierced]
+        self._edges, self._planes = (
             edges[edge_rows][is_pierced],
             sources[rows][is_pierced],
         )
         # 3. Else, such as where two parts are flush, or three meet: a point that moves with a triangle of a skin
-        self._others, self._triangles = (
+        self._others, triangles = (
             vertices[rows][~is_pierced],
             sources[rows][~is_pierced],
         )
+        ones = np.ones((len(triangles), 1))
         a = np.concatenate(
-            [np.swapaxes(x[self._triangles], 1, 2), np.ones((len(self._others), 1, 3))],
-            axis=1,
+            [np.swapaxes(x[triangles], 1, 2), ones[:, None].repeat(3, 2)], axis=1
         )
-        b = np.concatenate(
-            [points[self._others], np.ones((len(self._others), 1))], axis=1
+        b = np.concatenate([points[self._others], ones], axis=1)
+        self._weights, self._triangles = (
+            (np.linalg.pinv(a) @ b[:, :, None])[:, :, 0],
+            triangles,
         )
-        self._weights = (np.linalg.pinv(a) @ b[:, :, None])[:, :, 0]
 
         self._order = np.argsort(
             np.concatenate([self._corners, self._pierced, self._others])
@@ -169,8 +177,9 @@ class ClosedSurface:
         """
         Return the points for an airplane with other dimensions, but with the same triangles.
 
-        Within an optimization, this keeps the triangles where the parts are joined: make a new `ClosedSurface` after
-        large steps (more than about 5% of a dimension).
+        The parts stay joined along the same triangles, so the result is right only for small changes: a 1% longer span
+        can already make the surface cut itself. So never export these points. In an optimization, make a new surface
+        from the solution, solve again, and repeat until the result stops changing.
 
         Parameters
         ----------
@@ -199,6 +208,20 @@ class ClosedSurface:
         )
         others = np.sum(self._weights[:, :, None] * x[self._triangles], axis=1)
         return np.concatenate([x[self._corner_sources], pierced, others])[self._order]
+
+    def area(self) -> np.ndarray:
+        """Return the area of the surface, i.e., the wetted area of the airplane [m^2]. Exact for the triangles."""
+        return (
+            np.sum(
+                square_root(np.sum(_get_normals(self.points, self.faces) ** 2, axis=1))
+            )
+            / 2
+        )
+
+    def volume(self) -> np.ndarray:
+        """Return the volume inside the surface [m^3]. Exact for the triangles."""
+        corners = self.points[self.faces[:, 0]]
+        return np.sum(corners * _get_normals(self.points, self.faces)) / 6
 
     def export(self, filename: Path | str) -> None:
         """
