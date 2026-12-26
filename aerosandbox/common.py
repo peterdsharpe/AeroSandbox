@@ -62,6 +62,11 @@ _RENAMED_RESULTS = {
 class _Results(dict):
     """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
 
+    def get(self, key, default=None):
+        if key in _RENAMED_RESULTS and key not in self:
+            return self[key]  # The error that names the new key
+        return super().get(key, default)
+
     def __missing__(self, key):
         if key in _RENAMED_RESULTS:
             raise KeyError(
@@ -143,11 +148,21 @@ def are_known_to_be_equal(a, b) -> bool:
 
 
 def _stack(trees: list):
-    """Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects."""
+    """
+    Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects. An
+    attribute of an object that is the same number in all, such as the reference area of a wing's results, stays.
+    """
     first = trees[0]
     if isinstance(first, AeroSandboxObject):
         result = copy.copy(first)
-        result.__dict__ = _stack([vars(tree) for tree in trees])
+        result.__dict__ = {
+            k: v
+            if np.ndim(v) == 0
+            and not isinstance(v, (list, tuple, dict))
+            and all(are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
+            else _stack([vars(tree)[k] for tree in trees])
+            for k, v in vars(first).items()
+        }
         return result
     if isinstance(first, dict):
         return type(first)({k: _stack([tree[k] for tree in trees]) for k in first})
@@ -179,6 +194,31 @@ def _unflatten(tree, n: int, shape: tuple):
     return tree
 
 
+def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
+    """
+    Raise an error if the airplane has arrays, such as deflections, and the batch of operating points has two or more
+    axes. The analysis would pair them with the operating points in flattened order.
+    """
+    airplane = getattr(analysis, "airplane", None)
+    surfaces = [
+        surface
+        for wing in getattr(airplane, "wings", [])
+        for xsec in wing.xsecs
+        for surface in xsec.control_surfaces
+    ]
+    for surface in surfaces:
+        for name in ("deflection", "hinge_point"):
+            own = np.shape(getattr(surface, name))
+            if own == ():
+                continue
+            if len(shape) >= 2:
+                raise ValueError(
+                    f"{type(analysis).__name__} can't take a {name} of shape {own} with a batch of operating points of "
+                    f"shape {shape}: arrays in the airplane only go with a batch of one axis. Give both as vectors, such "
+                    "as `np.ravel()` of `np.broadcast_arrays(alpha, deflection)`, and reshape the results."
+                )
+
+
 def runs_on_batches(one_at_a_time: bool = False) -> Callable:
     """
     Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
@@ -195,6 +235,7 @@ def runs_on_batches(one_at_a_time: bool = False) -> Callable:
         @functools.wraps(method)
         def wrapped(self, *args, **kwargs):
             shape = self.op_point._batch_shape()
+            _check_arrays_in_airplane(self, shape)
             if len(shape) <= (0 if one_at_a_time else 1):
                 return method(self, *args, **kwargs)
             n = int(np.prod(shape))

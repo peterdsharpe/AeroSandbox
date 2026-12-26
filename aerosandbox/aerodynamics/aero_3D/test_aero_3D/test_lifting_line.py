@@ -272,6 +272,8 @@ def test_forces_of_wings_and_fuselage_add_up():
     assert len(wings) == 2
     with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
         aero["wing_aero"]
+    with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
+        aero.get("wing_aero", [])
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
         of_wings = sum(np.array(getattr(wing, key)) for wing in wings)
         of_fuselage = np.array(getattr(fuselage, key))

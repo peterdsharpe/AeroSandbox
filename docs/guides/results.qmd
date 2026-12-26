@@ -52,12 +52,12 @@ So `aero["F_w"][0]` is the vector of the first flight condition. To pass the thr
 
 ## Names that changed in version 5 {#sec-results-renamed}
 
-An old name raises a `KeyError` that gives the new one.
+An old name raises a `KeyError` that gives the new one, also with `aero.get()`. One can't: `"CDp"` changed its meaning in version 5. In `NonlinearLiftingLine.run()`, it was the profile drag coefficient, which is now `"CD_profile"`. Now it is the derivative of `"CD"` with respect to the roll rate, as in the other analyses, and only `run_with_stability_derivatives()` gives it.
 
 | Before | Now | Analysis |
 |---|---|---|
 | `"CDi"` | `"CD_induced"` | `NonlinearLiftingLine` |
-| `"CDp"` | `"CD_profile"` (`"CDp"` is the derivative with respect to the roll rate) | `NonlinearLiftingLine` |
+| `"CDp"`, the profile drag (no error) | `"CD_profile"` | `NonlinearLiftingLine` |
 | `"wing_aero"`, all wings together | `"wing_aero_components"`, one for each wing | `LiftingLine` |
 | `"Xnp"` | `"x_np"` | `AVL` |
 | `"F_g"` and the other vectors as lists of `[x, y, z]` | arrays whose last axis is xyz | all |

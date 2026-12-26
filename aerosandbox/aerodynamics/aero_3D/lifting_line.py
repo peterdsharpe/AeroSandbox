@@ -368,8 +368,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 c_ref=self.airplane.c_ref,
                 b_ref=self.airplane.b_ref,
                 op_point=self.op_point,
-                F_g=np.sum(self.forces_geometry[self._wing_indices == i], axis=0),
-                M_g=np.sum(self.moments_geometry[self._wing_indices == i], axis=0),
+                # Lists of the components, as in `AeroBuildup`, which stay so in a batch
+                F_g=list(np.sum(self.forces_geometry[self._wing_indices == i], axis=0)),
+                M_g=list(
+                    np.sum(self.moments_geometry[self._wing_indices == i], axis=0)
+                ),
             )
             for i in range(len(self.airplane.wings))
         ]
