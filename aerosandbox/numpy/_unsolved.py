@@ -495,15 +495,21 @@ INDICES = {
 # Functions that are written with others, once, so that no engine has to know them.
 
 
+def _root(x, n):
+    """Return the nth root, but with a derivative of zero at zero, where it is infinite."""
+    is_zero = x == 0
+    return np.where(is_zero, 0, np.where(is_zero, 1, x) ** (1 / n))
+
+
 def _norm(x, ord=None, axis=None, keepdims=False):
     axes = tuple(range(np.ndim(x))) if axis is None else axis
     axes = axes if isinstance(axes, tuple) else (axes,)
     if ord is None or (ord, len(axes)) in ((2, 1), ("fro", 2)):
-        return np.sum(x**2, axis=axes, keepdims=keepdims) ** 0.5
+        return _root(np.sum(x**2, axis=axes, keepdims=keepdims), 2)
     if len(axes) == 1 and ord == 0:
         return np.sum(x != 0, axis=axes, keepdims=keepdims)
     if len(axes) == 1 and not isinstance(ord, str) and np.isfinite(ord):
-        return np.sum(np.abs(x) ** ord, axis=axes, keepdims=keepdims) ** (1 / ord)
+        return _root(np.sum(np.abs(x) ** ord, axis=axes, keepdims=keepdims), ord)
     if ord not in (1, -1, np.inf, -np.inf):
         raise NotImplementedError(f"np.linalg.norm() of a matrix with {ord=}")
     sizes = np.abs(x)
