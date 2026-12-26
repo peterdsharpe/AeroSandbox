@@ -1036,7 +1036,7 @@ class Airplane(AeroSandboxObject):
         control_surface_deflection_mappings : dict[str, float]
             A dictionary mapping control surface names to deflections.
 
-            * Keys: Control surface names. A name that no control surface has gives a `ValueError`.
+            * Keys: Control surface names. A name that no control surface has gives a warning.
 
             * Values: Deflections, in degrees. Downwards-positive, following typical
               convention.
@@ -1049,12 +1049,18 @@ class Airplane(AeroSandboxObject):
         names = [
             name for wing in self.wings for name in wing.get_control_surface_names()
         ]
-        for name in control_surface_deflection_mappings:
-            if name not in names:
-                raise ValueError(
-                    f"The airplane '{self.name}' has no control surface with the name {name!r}. "
-                    f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
-                )
+        unknown = [
+            name for name in control_surface_deflection_mappings if name not in names
+        ]
+        if unknown:
+            import warnings
+
+            warnings.warn(
+                f"The airplane '{self.name}' has no control surface with the name "
+                f"{', '.join(repr(n) for n in unknown)}, so these deflections do nothing. "
+                f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}.",
+                stacklevel=2,
+            )
 
         deflected_airplane = copy.deepcopy(self)
 

@@ -50,9 +50,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **`Airplane.export_AVL()`:** control surfaces have their names, and the control variables in AVL are their deflections in degrees. A flap over several sections is one control. Before, the names were such as `deflections_0_0`, and the gain was the deflection, so that controls without one did nothing. If you set these variables to 1 in AVL, now set them to the deflection. (`asb.AVL` itself gave the right results.)
 - **STEP export:** flat plates, diamond airfoils, and fuselages with `shape`s other than 2 keep their corners. A plate of 4% thickness became 28% thick, and boxy fuselages had up to 9% too much volume. In OpenVSP, plates and diamond airfoils keep their shape, too.
 - **`draw()`** uses the `color` of wings, fuselages, and propulsors with PyVista (the default), Plotly, and trimesh, too.
-- **New errors, where results were meaningless or missing:**
-  - `Airplane.with_control_deflections()` with a name that no control surface has.
-  - `AeroBuildup` with a fuselage that folds back on itself, such as a duct that is drawn with its inner side. Its drag was NaN, or up to 1e8 times too large. Leave out the inner side.
+- `Airplane.with_control_deflections()` warns about a name that no control surface has, such as a typing error. It names those that the airplane has.
+- **New error, where results were meaningless:** `AeroBuildup` with a fuselage that folds back on itself, such as a duct that is drawn with its inner side. Its drag was NaN, or up to 1e8 times too large. Leave out the inner side.
 - `Wing.subdivide_sections()` copies the control surfaces: a deflection of the new wing no longer changes the old one.
 - `Airplane.export_XFLR5_xml()` works if the name of the airplane contains `&` or `<`.
 

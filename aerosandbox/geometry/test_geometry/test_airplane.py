@@ -525,8 +525,9 @@ def test_draw_shows_control_surface_deflections():
     for thing in (airplane, deflected_airplane):  # The original stays as it is
         (surface,) = thing.wings[0].xsecs[0].control_surfaces
         assert surface.deflection == (30 if thing is deflected_airplane else 0)
-    with pytest.raises(ValueError, match="no control surface with the name 'flpa'"):
-        airplane.with_control_deflections({"flpa": 30})
+    with pytest.warns(UserWarning, match="no control surface with the name 'flpa'"):
+        same_airplane = airplane.with_control_deflections({"flpa": 30})
+    assert same_airplane == airplane
 
 
 def test_draw_parts():
