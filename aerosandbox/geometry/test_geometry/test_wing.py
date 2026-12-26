@@ -834,3 +834,32 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
         assert opti.debug.value(symbolic, opti.initial()) == pytest.approx(
             np.array(get_values(*[2 * end for end in ends]), dtype=float), abs=1e-9
         )
+
+
+@pytest.mark.parametrize("n", [2, 3, 4, 6])
+def test_unknown_sizes_with_any_number_of_cross_sections(n):
+    """
+    The geometry is computed on arrays over the cross-sections. An `Opti` refuses an array of shape (n, 1) with one of
+    shape (n,), so no number of cross-sections may equal that of [x, y, z], or that of the points along the chord.
+    """
+
+    def get_results(size):
+        wing = make_simple_wing(
+            *[([0.1 * i, size * i, 0.05 * i**2], size / (i + 1)) for i in range(n)],
+            symmetric=True,
+        )
+        wing.xsecs[0].control_surfaces = [ControlSurface(deflection=5)]
+        airplane = asb.Airplane(wings=[wing])
+        op_point = asb.OperatingPoint(velocity=np.array([10, 20, 30]), alpha=3)
+        return [
+            wing.aerodynamic_center(),
+            wing.volume(),
+            wing.mesh_thin_surface(chordwise_resolution=n - 1)[0],
+            wing.mesh_body(chordwise_resolution=2)[0],
+            wing.mesh_line(0.3),
+            asb.AeroBuildup(airplane, op_point).run()["CL"],
+        ]
+
+    size = asb.Opti().variable(init_guess=1.5)
+    for symbolic, expected in zip(get_results(size), get_results(1.5)):
+        assert np.get_value(symbolic) == pytest.approx(np.array(expected), abs=1e-9)
