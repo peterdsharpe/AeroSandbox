@@ -220,6 +220,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         xtr_lower : float
             Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
+            only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         """
         super().__init__()
 

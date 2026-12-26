@@ -5,6 +5,7 @@ from aerosandbox.common import (
     find_in,
     get_numbers,
 )
+from aerosandbox.aerodynamics.aero_3D.airfoil_stack import _without_default_transition
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
@@ -154,6 +155,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         xtr_lower : float
             Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
             free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `xtr_upper` and `xtr_lower` only where
+            they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         model_size : str
             The size of the NeuralFoil model to use for the airfoils. See
             `Airfoil.get_aero_from_neuralfoil()`. Larger ones are no closer to the wind tunnel data
@@ -363,8 +366,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                     Re=flatten(Re, rows),
                     mach=flatten(mach, rows),
                     n_crit=self.n_crit,
-                    xtr_upper=self.xtr_upper,
-                    xtr_lower=self.xtr_lower,
+                    **_without_default_transition(
+                        {"xtr_upper": self.xtr_upper, "xtr_lower": self.xtr_lower}
+                    ),
                     model_size=self.model_size,
                 )
                 scatter = np.eye(n_stations)[:, rows] * share[rows]
