@@ -4,8 +4,13 @@ from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
-from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
-from aerosandbox.numpy.typing import Scalar, Vectorizable
+from aerosandbox.geometry.common import (
+    _as_points,
+    nonzero,
+    square_root,
+    stack_attribute,
+)
+from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
 if TYPE_CHECKING:
     from aerosandbox.weights.mass_properties import MassProperties
@@ -530,6 +535,51 @@ class Fuselage(AeroSandboxObject):
             linear_density=linear_density,
             name=f"Fuselage '{self.name}'",
         )
+
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the fuselage, and negative inside.
+
+        See `Airplane.signed_distance()` for how to use it, and how accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+
+        def dot(a, b):
+            return np.sum(a * b, axis=-1)
+
+        from aerosandbox.geometry._signed_distance import (
+            _Loft,
+            _Superellipses,
+            signed_distance_to_loft,
+        )
+
+        points = _as_points(points)
+        if len(self.xsecs) < 2:
+            raise ValueError(
+                f"Fuselage '{self.name}' needs at least two cross-sections to have a surface."
+            )
+        xsecs = self._stack_xsecs()
+        normals, yg, zg = xsecs.compute_frame()
+        steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
+        known_steps = [np.known_value(step) for step in steps]
+        loft = _Loft(
+            origins=xsecs.xyz_c,
+            u_axes=yg * xsecs.width[:, None] / 2,
+            v_axes=zg * xsecs.height[:, None] / 2,
+            normals=normals,
+            curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
+            has_length=[k is None or np.any(k != 0) for k in known_steps],
+        )
+        return signed_distance_to_loft(points, loft)
 
     def x_centroid_projected(
         self,

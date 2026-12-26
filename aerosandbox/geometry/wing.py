@@ -8,7 +8,12 @@ from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
-from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
+from aerosandbox.geometry.common import (
+    _as_points,
+    nonzero,
+    square_root,
+    stack_attribute,
+)
 from aerosandbox.numpy._dispatch import varies_in_batch
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -955,6 +960,52 @@ class Wing(AeroSandboxObject):
             mass_props = mass_props + mirrored
 
         return mass_props
+
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the wing, and negative inside.
+
+        This is for the shape without control deflections. See `Airplane.signed_distance()` for how to use it, and how
+        accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+
+        def dot(a, b):
+            return np.sum(a * b, axis=-1)
+
+        from aerosandbox.geometry._signed_distance import (
+            _Loft,
+            _Airfoils,
+            signed_distance_to_loft,
+        )
+
+        points = _as_points(points)
+        if self.symmetric:  # The other half is the mirror image
+            points = np.stack(
+                [points[..., 0], np.abs(points[..., 1]), points[..., 2]], axis=-1
+            )
+        chords = stack_attribute(self.xsecs, "chord")[:, None]
+        xg, yg, zg = self._compute_frames()
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        loft = _Loft(
+            origins=xyz_le,
+            u_axes=xg * chords,
+            v_axes=zg * chords,
+            normals=yg,
+            curves=_Airfoils([xsec.airfoil for xsec in self.xsecs]),
+            has_length=self._get_span_directions()[1],
+            is_open=bool(self.symmetric) & (xyz_le[0, 1] == 0),
+        )
+        return signed_distance_to_loft(points, loft)
 
     def get_control_surface_names(self) -> list[str]:
         """

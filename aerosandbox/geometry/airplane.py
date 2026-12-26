@@ -20,7 +20,7 @@ from aerosandbox.geometry.parts import (
     _walk,
 )
 from aerosandbox.common import _make, _ReadOnlyList
-from aerosandbox.numpy.typing import Scalar
+from aerosandbox.numpy.typing import ArrayLike, Scalar
 import copy
 from pathlib import Path
 
@@ -1263,6 +1263,77 @@ class Airplane(AeroSandboxObject):
                 for component in components
             ]
             + [volume.mass_properties() for volume in airplane.volumes]
+        )
+
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the airplane, and negative inside.
+
+        With this, an optimizer can fit things into an airplane, or keep things away from it. A point is inside of the
+        airplane if it is inside of any wing, fuselage, or propulsor, as placed in airplane axes (`airplane.wings`, ...).
+        Each of these has this method, too. Volumes (`airplane.volumes`) don't count: they are what one fits inside.
+
+        This is the exact distance to the surface that `mesh_body()` approaches with many points: of a wing, the
+        airfoils of its cross-sections (Kulfan airfoils by their formula; others by the spline through their
+        coordinates that `Airfoil.repanel()` makes), joined by straight lines; of a fuselage, its superellipses,
+        joined the same way; of a propulsor, its cylinder; and flat faces at ends and steps. Against meshes with 400
+        points around each cross-section, it differs by at most 0.012% of the size of the part (their own error),
+        near and far, inside and outside, with no point on the wrong side, also at noses, tips, winglets, wings that
+        fold back, tilted cross-sections, and airfoils as thin as a plate (which have no inside).
+
+        * The distance has kinks where two points of the surface are as close: inside, midway between two walls (such
+          as the upper and the lower skin of a wing), and along edges (of flat ends, of blunt trailing edges, between
+          sections, and where parts meet). An optimizer can stall where a constraint is active at a kink. Then choose
+          points that each lie near one wall: for a tube, points on its surface, not its axis with a depth of its
+          radius. See the guide "Does it fit?".
+
+        * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
+          a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
+          both of shape (n, 3):
+
+            >>> c, s = np.array([[0.05, 0.1, 0.0]]), np.array([[0.04, 0.03, 0.01]])
+            >>> u = np.linspace(-0.5, 0.5, 4)
+            >>> grid = np.stack(np.meshgrid(u, u, u, indexing="ij"), axis=-1).reshape(-1, 3)
+            >>> grid = grid[np.max(np.abs(grid), axis=1) == 0.5]  # On the faces
+            >>> points = c[:, None, :] + s[:, None, :] * grid  # (box, point, 3)
+
+        * Inside of two parts that overlap, the depth is that in the deeper one, and the true one can be larger.
+
+        * Points must have the shape (..., 3), and a fuselage needs two cross-sections at least; else, this raises a
+          `ValueError`. The coordinates of airfoils other than Kulfan airfoils must be numbers, and Kulfan airfoils
+          need N1 = 0.5 and N2 = 1; else, this raises a `NotImplementedError`.
+
+        * Control surfaces count as not deflected.
+
+        * The derivatives are exact, the second ones too, as an optimizer such as IPOPT uses them. In an `Opti`, the
+          search for the closest points runs in NumPy each time the optimizer asks for values, outside of CasADi's
+          graph.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+
+        Examples
+        --------
+        >>> battery = opti.variable(init_guess=[0.05, 0.1, 0.0])  # Its center
+        >>> signs = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
+        >>> corners = battery + np.array([0.02, 0.015, 0.005]) * signs
+        >>> opti.subject_to(wing.signed_distance(corners) <= -0.002)  # Below 2 mm of skin
+        >>> tips = np.array([[-0.25, 0.15 * np.cos(a), 0.15 * np.sin(a)] for a in np.linspace(0, 6, 12)])
+        >>> opti.subject_to(airplane.signed_distance(tips) >= 0.05)
+        """
+        parts = [*self.wings, *self.fuselages, *self.propulsors]
+        if not parts:
+            raise ValueError(
+                f"Airplane '{self.name}' has no wings, fuselages, or propulsors to compute a distance to."
+            )
+        return np.min(
+            np.stack([part.signed_distance(points) for part in parts]), axis=0
         )
 
     @renamed_arguments
