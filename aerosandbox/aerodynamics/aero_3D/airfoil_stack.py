@@ -87,9 +87,10 @@ class _KulfanAirfoilStack(KulfanAirfoil):
                 af._blend
                 or (
                     0.0,
+                    # Indexed, not unpacked, since they can be optimization variables. Only the changes must be numbers.
                     [
-                        *af.upper_weights,
-                        *af.lower_weights,
+                        *(af.upper_weights[i] for i in range(8)),
+                        *(af.lower_weights[i] for i in range(8)),
                         af.leading_edge_weight,
                         af.TE_thickness,
                     ],

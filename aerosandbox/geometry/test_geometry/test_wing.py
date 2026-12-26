@@ -694,11 +694,29 @@ def test_lift_of_a_tapered_wing_with_changing_airfoils():
     opti = asb.Opti()
     symbolic_wing = make_wing(opti.variable(init_guess=chords))
     symbolic_lift = get_lift(symbolic_wing, 4)
-    assert opti.value(symbolic_lift, opti.initial()) == pytest.approx(lift, rel=5e-3)
+    assert opti.value(symbolic_lift, opti.initial()) == pytest.approx(lift, rel=1e-9)
     symbolic_volume = symbolic_wing.subdivide_sections(4).volume()
     assert opti.value(symbolic_volume, opti.initial()) == pytest.approx(
         wing.volume(), rel=0.01
     )
+
+    ### An optimized airfoil on another wing, in AeroBuildup too. The optimum, evaluated again with numbers, is the same.
+    opti = asb.Opti()
+    root = asb.KulfanAirfoil("naca0012")
+    root.upper_weights = opti.variable(
+        root.upper_weights, lower_bound=0, upper_bound=0.3
+    )
+    other = Wing(
+        symmetric=True,
+        xsecs=[WingXSec(xyz_le=[3, y, 0], chord=0.5, airfoil=root) for y in (0, 1)],
+    )
+    airplane = asb.Airplane(wings=[wing, other], s_ref=1, c_ref=1, b_ref=1)
+    for analysis in (asb.LiftingLine, asb.AeroBuildup):
+        aero = analysis(airplane, asb.OperatingPoint(velocity=20)).run()
+        opti.minimize(-aero["L"])
+        solution = opti.solve(verbose=False, max_iter=30)
+        result = analysis(solution(airplane), asb.OperatingPoint(velocity=20)).run()
+        assert result["L"] == pytest.approx(solution(aero["L"]), rel=1e-9)
 
 
 def test_control_surface_area():
