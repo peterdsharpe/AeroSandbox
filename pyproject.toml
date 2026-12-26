@@ -36,7 +36,7 @@ classifiers = [
 
 # The oldest versions that pass the tests; `test-newest-dependencies.yml` runs them with these, too
 dependencies = [
-    "casadi>=3.8.1",  # Older versions crash on large problems on Apple processors: casadi/casadi#4374
+    "casadi>=3.8.1",  # 3.7 crashes Python on Apple processors in large problems: casadi/casadi#4374
     "dill>=0.3.6",
     "matplotlib>=3.8.4",
     # No upper limit, so that neither project has to wait for the other one's
