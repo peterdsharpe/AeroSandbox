@@ -207,15 +207,21 @@ class _Jet(_Sweep):
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _JetVariable:
         n, a, e = slopes.shape
         c = self.c = _combinations(a)
-        return _JetVariable(value, slopes, np.zeros((n, len(c.I), e)), np.zeros((n, len(c.i), e)))
+        return _JetVariable(
+            value, slopes, np.zeros((n, len(c.I), e)), np.zeros((n, len(c.i), e))
+        )
 
     def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
-        return _JetVariable(_multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]])
+        return _JetVariable(
+            _multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]]
+        )
 
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
         c = self.c
-        dy, ddy, dddy = (np.asarray(f)[:, None] if np.ndim(f) else f for f in (dy, ddy, dddy))
+        dy, ddy, dddy = (
+            np.asarray(f)[:, None] if np.ndim(f) else f for f in (dy, ddy, dddy)
+        )
         a_i, a_j, a_k = d1[:, c.i], d1[:, c.j], d1[:, c.k]
         return _JetVariable(
             y,
@@ -237,7 +243,10 @@ class _Jet(_Sweep):
         return _JetVariable(
             x.value * y.value,
             x.d1 * w + y.d1 * v,
-            x.d2 * w + y.d2 * v + x.d1[:, c.I] * y.d1[:, c.J] + y.d1[:, c.I] * x.d1[:, c.J],
+            x.d2 * w
+            + y.d2 * v
+            + x.d1[:, c.I] * y.d1[:, c.J]
+            + y.d1[:, c.I] * x.d1[:, c.J],
             x.d3 * w + y.d3 * v + triple_terms,
         )
 
@@ -331,10 +340,25 @@ def _run(
     y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
     a, Re = x[:, 18], x[:, 21]
     sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
-    y[:, 18], dy[:, 18], ddy[:, 18], dddy[:, 18] = sin_2a, 2 * cos_2a, -4 * sin_2a, -8 * cos_2a
+    y[:, 18], dy[:, 18], ddy[:, 18], dddy[:, 18] = (
+        sin_2a,
+        2 * cos_2a,
+        -4 * sin_2a,
+        -8 * cos_2a,
+    )
     y[:, 19], dy[:, 19], ddy[:, 19], dddy[:, 19] = cos, -sin, -cos, sin
-    y[:, 20], dy[:, 20], ddy[:, 20], dddy[:, 20] = sin**2, sin_2a, 2 * cos_2a, -4 * sin_2a
-    y[:, 21], dy[:, 21], ddy[:, 21], dddy[:, 21] = np.log(Re), 1 / Re, -1 / Re**2, 2 / Re**3
+    y[:, 20], dy[:, 20], ddy[:, 20], dddy[:, 20] = (
+        sin**2,
+        sin_2a,
+        2 * cos_2a,
+        -4 * sin_2a,
+    )
+    y[:, 21], dy[:, 21], ddy[:, 21], dddy[:, 21] = (
+        np.log(Re),
+        1 / Re,
+        -1 / Re**2,
+        2 / Re**3,
+    )
     y[:, 26], dy[:, 26], ddy[:, 26], dddy[:, 26] = sin, cos, -sin, -cos
     # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
     limited = [17, 23, 24, 25]
@@ -503,7 +527,9 @@ def _forward(inputs: list, model_size: str):
     for i in range(0, n, N_POINTS):  # In parts, as in an optimization, for less memory
         part = slice(i, i + N_POINTS)
         X_part = np.ascontiguousarray(X[:, part])
-        (Y[part], J, *_), _ = _run(X_part.tobytes(), X_part.shape[1], model_size, active)
+        (Y[part], J, *_), _ = _run(
+            X_part.tobytes(), X_part.shape[1], model_size, active
+        )
         dY[:, part] = np.einsum("pao,kap->kpo", J, T[:, :, part])
     return Dual(Y, dY)
 

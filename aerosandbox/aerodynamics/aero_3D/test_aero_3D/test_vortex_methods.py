@@ -154,7 +154,12 @@ def test_mirrored_airplane(AnalysisClass):
         (asb.LiftingLine, {}),
         (asb.NonlinearLiftingLine, {}),
     ],
-    ids=["VortexLatticeMethod", "with a wake along the wind", "LiftingLine", "NonlinearLiftingLine"],
+    ids=[
+        "VortexLatticeMethod",
+        "with a wake along the wind",
+        "LiftingLine",
+        "NonlinearLiftingLine",
+    ],
 )
 def test_stability_derivatives_against_differences_of_run(AnalysisClass, options):
     """
@@ -184,17 +189,24 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
                 for sign in (1, -1)
             ]
             differences.append(
-                {c: (ahead[c] - behind[c]) / (2 * step) for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn")}
+                {
+                    c: (ahead[c] - behind[c]) / (2 * step)
+                    for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn")
+                }
             )
         for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
             exact = aero[coefficient + name[0]]
-            closest = min((d[coefficient] for d in differences), key=lambda d: abs(d - exact))
-            assert exact == pytest.approx(closest, rel=1e-6, abs=1e-8), coefficient + name[0]
+            closest = min(
+                (d[coefficient] for d in differences), key=lambda d: abs(d - exact)
+            )
+            assert exact == pytest.approx(closest, rel=1e-6, abs=1e-8), (
+                coefficient + name[0]
+            )
 
     state = {"alpha": 3, "beta": 2}
-    aero = analyze(AnalysisClass, airplane, **state, **options).run_with_stability_derivatives(
-        p=False, q=False, r=False
-    )
+    aero = analyze(
+        AnalysisClass, airplane, **state, **options
+    ).run_with_stability_derivatives(p=False, q=False, r=False)
     about_neutral_point, about_lateral_neutral_point = [
         analyze(
             AnalysisClass, airplane, xyz_ref=[aero[x_np], 0, 0.1], **state, **options

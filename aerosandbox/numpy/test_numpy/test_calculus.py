@@ -83,10 +83,14 @@ def test_jacobian_by_forward_mode():
     x = A.copy()
     jacobian = jacobian_of(f, x)
     assert jacobian.shape == onp.shape(f(x)) + x.shape
-    assert jacobian == pytest.approx(jacobian_of(f, x, like=asb.Opti().variable(x)), rel=1e-12, abs=1e-12)
+    assert jacobian == pytest.approx(
+        jacobian_of(f, x, like=asb.Opti().variable(x)), rel=1e-12, abs=1e-12
+    )
     step = 1e-6
     for i in onp.ndindex(x.shape):
-        change = step * (onp.arange(x.size).reshape(x.shape) == onp.ravel_multi_index(i, x.shape))
+        change = step * (
+            onp.arange(x.size).reshape(x.shape) == onp.ravel_multi_index(i, x.shape)
+        )
         difference = (f(x + change) - f(x - change)) / (2 * step)
         assert jacobian[(...,) + i] == pytest.approx(difference, rel=1e-6, abs=1e-6)
 

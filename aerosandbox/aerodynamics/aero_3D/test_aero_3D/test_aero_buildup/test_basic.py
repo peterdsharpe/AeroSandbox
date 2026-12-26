@@ -516,7 +516,9 @@ def test_exact_stability_derivatives(library):
     elif library == "Opti":
         alpha = asb.Opti().variable(init_guess=state["alpha"])
         aero = analyze(alpha=alpha).run_with_stability_derivatives()
-        aero = {key: np.get_value(value) for key, value in aero.items() if key[0] == "C"}
+        aero = {
+            key: np.get_value(value) for key, value in aero.items() if key[0] == "C"
+        }
     elif library == "jax":
         jax = pytest.importorskip("jax")
         jax.config.update("jax_enable_x64", True)
@@ -527,7 +529,9 @@ def test_exact_stability_derivatives(library):
         if library == "torch":
             aero = analyze(alpha=alpha[0]).run_with_stability_derivatives()
         else:
-            keys = [c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"]
+            keys = [
+                c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"
+            ]
 
             def get_derivatives(alpha):
                 aero = analyze(alpha=alpha).run_with_stability_derivatives()
@@ -560,7 +564,9 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
 
     monkeypatch.setattr(_NeuralFoil, "formulas", refuse)
     tensors, runs = _NeuralFoil.tensors, []
-    monkeypatch.setattr(_NeuralFoil, "tensors", lambda *a: runs.append(1) or tensors(*a))
+    monkeypatch.setattr(
+        _NeuralFoil, "tensors", lambda *a: runs.append(1) or tensors(*a)
+    )
 
     def solve(exact: bool):
         opti = asb.Opti()
@@ -570,7 +576,9 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
         tail = asb.Wing(
             symmetric=True,
             xsecs=[
-                asb.WingXSec(xyz_le=[3, y, 0], chord=tail_chord, airfoil=asb.Airfoil("naca0010"))
+                asb.WingXSec(
+                    xyz_le=[3, y, 0], chord=tail_chord, airfoil=asb.Airfoil("naca0010")
+                )
                 for y in (0, 1)
             ],
         )
@@ -581,12 +589,16 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
             return asb.AeroBuildup(airplane, op_point)
 
         if exact:
-            aero = run(alpha).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+            aero = run(alpha).run_with_stability_derivatives(
+                beta=False, p=False, q=False, r=False
+            )
             x_np = aero["x_np"]
         else:
             aero = run(alpha).run()
             step = 1e-4
-            ahead, behind = [run(alpha + sign * np.degrees(step)).run() for sign in (1, -1)]
+            ahead, behind = [
+                run(alpha + sign * np.degrees(step)).run() for sign in (1, -1)
+            ]
             CLa, Cma = [(ahead[key] - behind[key]) / (2 * step) for key in ("CL", "Cm")]
             x_np = -Cma / CLa * airplane.c_ref
         opti.subject_to([aero["CL"] == 0.5, x_np >= 0.6])

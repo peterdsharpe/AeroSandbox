@@ -313,7 +313,9 @@ def test_stability_derivatives_of_a_batch_against_a_loop(Analysis):
     for i, j in onp.ndindex(2, 3):
         point = run(alpha=alpha[i, 0], velocity=velocity[j])
         for key in ("CL", "CLa", "Cma", "Cnb", "Clp", "CDq", "Cnr", "x_np"):
-            assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), key
+            assert batch[key][i, j] == pytest.approx(point[key], rel=1e-9, abs=1e-12), (
+                key
+            )
 
 
 def test_trim_refuses_batches_of_operating_points():

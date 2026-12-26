@@ -154,7 +154,9 @@ class Dual(np.lib.mixins.NDArrayOperatorsMixin):
 
     def astype(self, dtype, **_):
         if np.dtype(dtype).kind != "f":
-            raise TypeError(f"Arrays with derivatives contain floats, and cannot become {dtype}.")
+            raise TypeError(
+                f"Arrays with derivatives contain floats, and cannot become {dtype}."
+            )
         return self
 
     def __round__(self, ndigits=0):
@@ -192,7 +194,11 @@ def values(x):
 def _lift(tangent, ndim: int):
     """Return the tangent of an array, with axes of length 1 after the directions, for a result with `ndim` axes."""
     n = ndim + 1 - tangent.ndim
-    return tangent if n <= 0 else tangent.reshape(tangent.shape[:1] + (1,) * n + tangent.shape[1:])
+    return (
+        tangent
+        if n <= 0
+        else tangent.reshape(tangent.shape[:1] + (1,) * n + tangent.shape[1:])
+    )
 
 
 def _result(value, tangent):
@@ -229,11 +235,26 @@ UFUNCS = {
     np.divide: (lambda y, a, b: 1 / b, lambda y, a, b: -y / b),
     np.power: (lambda y, a, b: b * a ** (b - 1), lambda y, a, b: y * np.log(a)),
     np.float_power: (lambda y, a, b: b * a ** (b - 1), lambda y, a, b: y * np.log(a)),
-    np.maximum: (lambda y, a, b: np.greater_equal(a, b), lambda y, a, b: np.logical_not(np.greater_equal(a, b))),
-    np.minimum: (lambda y, a, b: np.less_equal(a, b), lambda y, a, b: np.logical_not(np.less_equal(a, b))),
-    np.fmax: (lambda y, a, b: (a >= b) | np.isnan(b), lambda y, a, b: (a < b) | np.isnan(a)),
-    np.fmin: (lambda y, a, b: (a <= b) | np.isnan(b), lambda y, a, b: (a > b) | np.isnan(a)),
-    np.arctan2: (lambda y, a, b: b / (a * a + b * b), lambda y, a, b: -a / (a * a + b * b)),
+    np.maximum: (
+        lambda y, a, b: np.greater_equal(a, b),
+        lambda y, a, b: np.logical_not(np.greater_equal(a, b)),
+    ),
+    np.minimum: (
+        lambda y, a, b: np.less_equal(a, b),
+        lambda y, a, b: np.logical_not(np.less_equal(a, b)),
+    ),
+    np.fmax: (
+        lambda y, a, b: (a >= b) | np.isnan(b),
+        lambda y, a, b: (a < b) | np.isnan(a),
+    ),
+    np.fmin: (
+        lambda y, a, b: (a <= b) | np.isnan(b),
+        lambda y, a, b: (a > b) | np.isnan(a),
+    ),
+    np.arctan2: (
+        lambda y, a, b: b / (a * a + b * b),
+        lambda y, a, b: -a / (a * a + b * b),
+    ),
     np.hypot: (lambda y, a, b: a / y, lambda y, a, b: b / y),
     np.remainder: (1.0, lambda y, a, b: -np.floor(a / b)),
     np.fmod: (1.0, lambda y, a, b: -np.trunc(a / b)),
@@ -392,7 +413,9 @@ def _sum(a, axis=None, dtype=None, out=None, keepdims=False, **kwargs):
         if type(a) is not Dual:
             return np.sum(a, axis=axis, keepdims=keepdims)
     y = np.sum(a.value, axis=axis, keepdims=keepdims)
-    return Dual(y, np.sum(a.tangent, axis=_axes(axis, np.ndim(a.value)), keepdims=keepdims))
+    return Dual(
+        y, np.sum(a.tangent, axis=_axes(axis, np.ndim(a.value)), keepdims=keepdims)
+    )
 
 
 def _mean(a, axis=None, dtype=None, out=None, keepdims=False, **kwargs):
@@ -405,10 +428,18 @@ def _extreme(choose):
 
     def extreme(a, axis=None, out=None, keepdims=False, initial=None, where=None):
         if out is not None or initial is not None or where is not None:
-            raise NotImplementedError("np.max() or np.min() with `out`, `initial` or `where`")
+            raise NotImplementedError(
+                "np.max() or np.min() with `out`, `initial` or `where`"
+            )
         value, ndim = a.value, np.ndim(a.value)
-        axes = tuple(range(ndim)) if axis is None else tuple(np.atleast_1d(axis) % max(ndim, 1))
-        y = (np.max if choose is np.argmax else np.min)(value, axis=axis, keepdims=keepdims)
+        axes = (
+            tuple(range(ndim))
+            if axis is None
+            else tuple(np.atleast_1d(axis) % max(ndim, 1))
+        )
+        y = (np.max if choose is np.argmax else np.min)(
+            value, axis=axis, keepdims=keepdims
+        )
         if ndim == 0:
             return Dual(y, a.tangent)
         kept = [i for i in range(ndim) if i not in axes]
@@ -430,11 +461,16 @@ def _prod(a, axis=None, dtype=None, out=None, keepdims=False):
     # The product of all others, for each element: of those before it and of those after it
     ones = np.ones(x.shape[:-1] + (1,))
     before = np.cumprod(np.concatenate([ones, x.value[..., :-1]], axis=-1), axis=-1)
-    after = np.cumprod(np.concatenate([ones, x.value[..., :0:-1]], axis=-1), axis=-1)[..., ::-1]
+    after = np.cumprod(np.concatenate([ones, x.value[..., :0:-1]], axis=-1), axis=-1)[
+        ..., ::-1
+    ]
     y = np.prod(x.value, axis=-1)
     tangent = np.sum(x.tangent * (before * after), axis=-1)
     if keepdims:
-        y, tangent = np.expand_dims(y, axis), np.expand_dims(tangent, _axes(axis, np.ndim(y) + 1))
+        y, tangent = (
+            np.expand_dims(y, axis),
+            np.expand_dims(tangent, _axes(axis, np.ndim(y) + 1)),
+        )
     return Dual(y, tangent)
 
 
@@ -442,7 +478,9 @@ def _cumsum(a, axis=None, dtype=None, out=None):
     if axis is None:
         a = np.ravel(a)
         axis = 0
-    return Dual(np.cumsum(a.value, axis), np.cumsum(a.tangent, _axes(axis, np.ndim(a.value))))
+    return Dual(
+        np.cumsum(a.value, axis), np.cumsum(a.tangent, _axes(axis, np.ndim(a.value)))
+    )
 
 
 def _cumprod(a, axis=None, dtype=None, out=None):
@@ -455,8 +493,13 @@ def _cumprod(a, axis=None, dtype=None, out=None):
     y = np.cumprod(x.value, axis=-1)
     tangent = np.zeros_like(x.tangent)
     for i in range(n):
-        others = np.concatenate([x.value[..., :i], np.ones(x.shape[:-1] + (1,)), x.value[..., i + 1 :]], axis=-1)
-        tangent[..., i:] += x.tangent[..., i : i + 1] * np.cumprod(others, axis=-1)[None, ..., i:]
+        others = np.concatenate(
+            [x.value[..., :i], np.ones(x.shape[:-1] + (1,)), x.value[..., i + 1 :]],
+            axis=-1,
+        )
+        tangent[..., i:] += (
+            x.tangent[..., i : i + 1] * np.cumprod(others, axis=-1)[None, ..., i:]
+        )
     return np.moveaxis(Dual(y, tangent), -1, axis)
 
 
@@ -504,26 +547,39 @@ def _ravel(a, order="C"):
 def _transpose(a, axes=None):
     ndim = np.ndim(a.value)
     axes = range(ndim)[::-1] if axes is None else [i % ndim for i in axes]
-    return Dual(np.transpose(a.value, axes), np.transpose(a.tangent, [0, *(i + 1 for i in axes)]))
+    return Dual(
+        np.transpose(a.value, axes),
+        np.transpose(a.tangent, [0, *(i + 1 for i in axes)]),
+    )
 
 
 def _moveaxis(a, source, destination):
     ndim = np.ndim(a.value)
-    source, destination = (_axes(np.atleast_1d(i).tolist(), ndim) for i in (source, destination))
+    source, destination = (
+        _axes(np.atleast_1d(i).tolist(), ndim) for i in (source, destination)
+    )
     return Dual(np.moveaxis(a.value, [i - 1 for i in source], [i - 1 for i in destination]),
                 np.moveaxis(a.tangent, source, destination))  # fmt: skip
 
 
 def _swapaxes(a, axis1, axis2):
     ndim = np.ndim(a.value)
-    return Dual(np.swapaxes(a.value, axis1, axis2), np.swapaxes(a.tangent, *_axes((axis1, axis2), ndim)))
+    return Dual(
+        np.swapaxes(a.value, axis1, axis2),
+        np.swapaxes(a.tangent, *_axes((axis1, axis2), ndim)),
+    )
 
 
 def _broadcast_to(array, shape, subok=False):
     y = np.broadcast_to(values(array), shape)
     if type(array) is not Dual:
         return y
-    return Dual(y, np.broadcast_to(_lift(array.tangent, y.ndim), array.tangent.shape[:1] + y.shape))
+    return Dual(
+        y,
+        np.broadcast_to(
+            _lift(array.tangent, y.ndim), array.tangent.shape[:1] + y.shape
+        ),
+    )
 
 
 def _stack(arrays, axis=0, out=None, **kwargs):
@@ -543,7 +599,9 @@ def _concatenate(arrays, axis=0, out=None, **kwargs):
     k = _n_directions(arrays)
     if not k:
         return y
-    return Dual(y, np.concatenate([_tangent(x, k) for x in arrays], axis=axis % y.ndim + 1))
+    return Dual(
+        y, np.concatenate([_tangent(x, k) for x in arrays], axis=axis % y.ndim + 1)
+    )
 
 
 def _solve(a, b):
@@ -562,7 +620,9 @@ def _solve(a, b):
     ndim = max(np.ndim(values(a)), np.ndim(x))
     change = _lift(change, ndim)
     tangent = np.linalg.solve(values(a), change)
-    return Dual(y, tangent[..., 0] if is_vector else tangent.reshape((n,) + np.shape(y)))
+    return Dual(
+        y, tangent[..., 0] if is_vector else tangent.reshape((n,) + np.shape(y))
+    )
 
 
 def _inv(a):
@@ -580,7 +640,9 @@ def _det(a):
 def _interp(x, xp, fp, left=None, right=None, period=None):
     """Linear interpolation: the derivatives are those of the segment of each `x`, and linear in `fp`."""
     if period is not None or type(xp) is Dual:
-        raise NotImplementedError("np.interp() with `period`, or with derivatives of `xp`")
+        raise NotImplementedError(
+            "np.interp() with `period`, or with derivatives of `xp`"
+        )
     x_value, xp, fp_value = values(x), np.asarray(xp, float), values(fp)
     y = np.interp(x_value, xp, fp_value, left=values(left), right=values(right))
     # The position of each `x` among the data points, and its segment
@@ -601,7 +663,10 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
         if right is not None:
             weighted = np.where(x_value > xp[-1], 0.0, weighted)
         tangent = tangent + weighted
-    for x_end, end, is_out in ((left, xp[0], x_value < xp[0]), (right, xp[-1], x_value > xp[-1])):
+    for x_end, end, is_out in (
+        (left, xp[0], x_value < xp[0]),
+        (right, xp[-1], x_value > xp[-1]),
+    ):
         if type(x_end) is Dual:
             tangent = tangent + np.where(is_out, _lift(x_end.tangent, np.ndim(y)), 0.0)
     if np.ndim(tangent) == 0:
@@ -672,8 +737,14 @@ def move(func, args, kwargs):
 
     numbered = list(args)
     if func.__name__ in _dispatch.JOINS or func is np.block:
-        numbered[0] = tree(number, args[0]) if func is np.block else [number(x) for x in args[0]]
-        args[0] = values([as_array(x) for x in args[0]]) if func is not np.block else values(args[0])
+        numbered[0] = (
+            tree(number, args[0]) if func is np.block else [number(x) for x in args[0]]
+        )
+        args[0] = (
+            values([as_array(x) for x in args[0]])
+            if func is not np.block
+            else values(args[0])
+        )
     else:
         numbered[0] = number(args[0])
         if func is np.insert and len(args) > 2:
@@ -703,7 +774,9 @@ def _array(x, dtype=None, **_):
     x = as_array(x)
     if type(x) is Dual:
         if dtype is not None and np.dtype(dtype).kind != "f":
-            raise TypeError(f"Arrays with derivatives contain floats, and cannot become {dtype}.")
+            raise TypeError(
+                f"Arrays with derivatives contain floats, and cannot become {dtype}."
+            )
         return Dual(np.array(x.value, dtype=float), x.tangent)
     return np.array(x, dtype=dtype)
 
@@ -711,9 +784,13 @@ def _array(x, dtype=None, **_):
 def _put_item(x, new, i):
     """`x[i] = new`, but in a copy."""
     x = as_array(x)
-    x = Dual(np.array(x.value, float), x.tangent) if type(x) is Dual else np.array(x, float)
+    x = (
+        Dual(np.array(x.value, float), x.tangent)
+        if type(x) is Dual
+        else np.array(x, float)
+    )
     if type(x) is not Dual:
-            x = Dual(x, _tangent(x, _n_directions([new])))
+        x = Dual(x, _tangent(x, _n_directions([new])))
     x[i] = new
     return x
 
@@ -739,7 +816,9 @@ def call(path: str, *args, **kwargs):
         function = _functions[path] = operator.attrgetter(path)(np)
     if path in _dispatch.JOINS:
         args = ([as_array(x) for x in args[0]], *args[1:])
-    elif function is not np.block and any(type(x) is list or type(x) is tuple for x in args):
+    elif function is not np.block and any(
+        type(x) is list or type(x) is tuple for x in args
+    ):
         args = [as_array(x) for x in args]
     if kwargs:
         kwargs = {k: as_array(v) for k, v in kwargs.items()}
@@ -777,7 +856,9 @@ def jacobian(f, x):
     x = np.asarray(x, dtype=float)
     directions = np.eye(x.size).reshape((x.size,) + x.shape)
     y = as_array(f(Dual(x, directions)))
-    return np.moveaxis(tangent_of(y, x.size), 0, -1).reshape(np.shape(values(y)) + x.shape)
+    return np.moveaxis(tangent_of(y, x.size), 0, -1).reshape(
+        np.shape(values(y)) + x.shape
+    )
 
 
 def make(value, tangent) -> Dual:

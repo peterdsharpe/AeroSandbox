@@ -286,7 +286,9 @@ class Trim(ImplicitAnalysis):
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
             if is_exact:
-                jacobian = _get_jacobian_of_points(functools.partial(trim._get_errors_at, *inputs), x)
+                jacobian = _get_jacobian_of_points(
+                    functools.partial(trim._get_errors_at, *inputs), x
+                )
             else:
                 step = 0.01  # [deg]
                 differences = [
@@ -487,7 +489,8 @@ class Trim(ImplicitAnalysis):
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
-                np.is_symbolic(value) or _onp.asarray(np.get_value(value)).dtype.kind in "fi"
+                np.is_symbolic(value)
+                or _onp.asarray(np.get_value(value)).dtype.kind in "fi"
             ) and np.length(value) in (1, 3)
 
         def stack(values):

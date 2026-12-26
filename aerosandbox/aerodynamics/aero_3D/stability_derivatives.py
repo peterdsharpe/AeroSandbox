@@ -217,7 +217,9 @@ class _StabilityDerivatives:
 
         for name in radians:
             for coefficient in coefficients:
-                results[coefficient + name[0]] = derivatives[name][coefficient]  # Such as "CLa"
+                results[coefficient + name[0]] = derivatives[name][
+                    coefficient
+                ]  # Such as "CLa"
 
             if name in ("alpha", "beta"):
                 key, moment, force, length = {
@@ -268,7 +270,11 @@ class _StabilityDerivatives:
             shape = np.broadcast_shapes(np.shape(value), np.shape(radian))
             tangent = np.zeros((k,) + shape)
             tangent[i] = radian
-            setattr(analysis.op_point, name, _dual.make(np.broadcast_to(value, shape), tangent))
+            setattr(
+                analysis.op_point,
+                name,
+                _dual.make(np.broadcast_to(value, shape), tangent),
+            )
         results = analysis.run()
         derivatives = {
             name: {
@@ -329,7 +335,11 @@ class _StabilityDerivatives:
         results, incremented_results = self._run_at(incremented_op_points)
         return results, {
             name: {
-                key: (incremented_results[name, 1][key] - incremented_results[name, -1][key]) / (2 * step)
+                key: (
+                    incremented_results[name, 1][key]
+                    - incremented_results[name, -1][key]
+                )
+                / (2 * step)
                 for key in coefficients
             }
             for name in radians

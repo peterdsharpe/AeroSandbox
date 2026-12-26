@@ -599,7 +599,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
-            elif np.is_number(alphas):  # Each lift depends on its own angle only, so one direction gives all slopes
+            elif np.is_number(
+                alphas
+            ):  # Each lift depends on its own angle only, so one direction gives all slopes
                 CLas = jacobian_of(lambda x: get_section_CLs(alphas + x), 0.0)
             else:  # Only for the steps, which converge with any slope close to this, and with numbers with derivatives
                 CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
