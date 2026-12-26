@@ -4,12 +4,11 @@ from aerosandbox.common import (
     _unexpected_arguments_error,
     _warn_about_unexpected_arguments,
 )
-from itertools import pairwise
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
-from numpy import pi
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
+from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.weights.mass_properties import MassProperties
@@ -223,7 +222,9 @@ class Wing(AeroSandboxObject):
                 )
             return x * np.ones(n)
 
-        displacements = [at_xsecs(x, "displacements") for x in displacements]
+        displacements = np.stack(
+            [at_xsecs(x, "displacements") for x in displacements], axis=1
+        )
         twist = at_xsecs(twist, "twist")
 
         ### Find the vectors from the axis to the leading edge, before and after
@@ -234,21 +235,18 @@ class Wing(AeroSandboxObject):
             for i, xsec in enumerate(axis.xsecs):
                 xsec.xyz_le = points[i]
                 xsec.twist = xsec.twist + twist[i]
-            return [
-                axis._compute_xyz_of_WingXSec(i, -axis_x_over_c, 0) - points[i]
-                for i in range(n)
-            ]
+            return axis._compute_points(-axis_x_over_c) - points
 
-        displacements = [np.array([x[i] for x in displacements]) for i in range(n)]
-        points = [self._compute_xyz_of_WingXSec(i, axis_x_over_c, 0) for i in range(n)]
-        before = get_vectors_to_leading_edge(points, np.zeros(n))
-        after = get_vectors_to_leading_edge(
-            [point + d for point, d in zip(points, displacements)], twist
+        points = self._compute_points(axis_x_over_c)
+        shifts = (
+            displacements
+            + get_vectors_to_leading_edge(points + displacements, twist)
+            - get_vectors_to_leading_edge(points, np.zeros(n))
         )
 
         new_wing = self.translate([0, 0, 0])  # Copies the control surfaces, too
         for i, xsec in enumerate(new_wing.xsecs):
-            xsec.xyz_le = xsec.xyz_le + displacements[i] + after[i] - before[i]
+            xsec.xyz_le = xsec.xyz_le + shifts[i]
             xsec.twist = xsec.twist + twist[i]
         return new_wing
 
@@ -259,7 +257,7 @@ class Wing(AeroSandboxObject):
         ] = "yz",
         include_centerline_distance=False,
         _sectional: bool = False,
-    ) -> float | list[float]:
+    ) -> float | np.ndarray:
         """
         Compute the span, with options for various ways of measuring this (see `type` argument).
 
@@ -314,14 +312,14 @@ class Wing(AeroSandboxObject):
             defined on the left-hand-side of the airplane, rather than the conventional
             right-hand side) will result in the tip WingXSec being used.
         _sectional : bool
-            A boolean. If False, returns the total span. If True, returns a list of spans for
+            A boolean. If False, returns the total span. If True, returns an array of spans for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
 
         Returns
         -------
-        float | list[float]
-            The span. If `_sectional` is True, returns a list of sectional spans instead.
+        float | np.ndarray
+            The span. If `_sectional` is True, returns an array of sectional spans instead.
         """
         # Check inputs
         if include_centerline_distance and _sectional:
@@ -330,84 +328,21 @@ class Wing(AeroSandboxObject):
             )
 
         # Handle overloaded names
-        if type == "top":
-            type = "xy"
-        elif type == "front":
-            type = "yz"
-        elif type == "side":
-            type = "xz"
+        type = {"top": "xy", "front": "yz", "side": "xz"}.get(type, type)
+        if type not in ("xyz", "xy", "yz", "xz", "x", "y", "z"):
+            raise ValueError("Bad value of 'type'!")
 
-        # Figure out where the quarter-chord points of each WingXSec are
-        i_range = range(len(self.xsecs))
-
-        quarter_chord_locations = [
-            self._compute_xyz_of_WingXSec(
-                i,
-                x_nondim=0.25,
-                z_nondim=0,
-            )
-            for i in i_range
-        ]
-
-        # Compute sectional spans. (1e-30 keeps the gradient finite for a step, whose span is zero.)
-        sectional_spans = []
-
-        for inner_i, outer_i in zip(i_range, i_range[1:]):
-            quarter_chord_vector = (
-                quarter_chord_locations[outer_i] - quarter_chord_locations[inner_i]
-            )
-
-            if type == "xyz":
-                section_span = (
-                    quarter_chord_vector[0] ** 2
-                    + quarter_chord_vector[1] ** 2
-                    + quarter_chord_vector[2] ** 2
-                    + 1e-30
-                ) ** 0.5
-
-            elif type == "xy":
-                section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[1] ** 2 + 1e-30
-                ) ** 0.5
-
-            elif type == "yz":
-                section_span = (
-                    quarter_chord_vector[1] ** 2 + quarter_chord_vector[2] ** 2 + 1e-30
-                ) ** 0.5
-
-            elif type == "xz":
-                section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[2] ** 2 + 1e-30
-                ) ** 0.5
-
-            elif type == "x":
-                section_span = np.abs(quarter_chord_vector[0])
-
-            elif type == "y":
-                section_span = np.abs(quarter_chord_vector[1])
-
-            elif type == "z":
-                section_span = np.abs(quarter_chord_vector[2])
-
-            else:
-                raise ValueError("Bad value of 'type'!")
-
-            sectional_spans.append(section_span)
-
+        quarter_chords = self._compute_points(0.25)
+        vectors = quarter_chords[1:] - quarter_chords[:-1]
+        vectors = vectors[:, ["xyz".index(axis) for axis in type]]
+        sectional_spans = square_root(np.sum(vectors**2, axis=1))
         if _sectional:
             return sectional_spans
 
-        half_span = sum(sectional_spans)
+        half_span = np.sum(sectional_spans)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_span_to_XZ_plane = np.inf
-
-            for i in i_range:
-                half_span_to_XZ_plane = np.minimum(
-                    half_span_to_XZ_plane, np.abs(quarter_chord_locations[i][1])
-                )
-
-            half_span = half_span + half_span_to_XZ_plane
+            half_span = half_span + np.min(np.abs(quarter_chords[:, 1]))
 
         if self.symmetric:
             span = 2 * half_span
@@ -423,7 +358,7 @@ class Wing(AeroSandboxObject):
         ] = "planform",
         include_centerline_distance=False,
         _sectional: bool = False,
-    ) -> float | list[float]:
+    ) -> float | np.ndarray:
         """
         Compute the wing area, with options for various measurement methods (see `type` argument).
 
@@ -469,14 +404,14 @@ class Wing(AeroSandboxObject):
             * If False, this function will simply ignore this fictitious wing area. This is
               the default behavior.
         _sectional : bool
-            A boolean. If False, returns the total area. If True, returns a list of areas for
+            A boolean. If False, returns the total area. If True, returns an array of areas for
             each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
 
         Returns
         -------
-        float | list[float]
-            The wing area. If `_sectional` is True, returns a list of sectional areas instead.
+        float | np.ndarray
+            The wing area. If `_sectional` is True, returns an array of sectional areas instead.
         """
         # Check inputs
         if include_centerline_distance and _sectional:
@@ -484,69 +419,29 @@ class Wing(AeroSandboxObject):
                 "`include_centerline_distance` and `_sectional` cannot both be True!"
             )
 
-        # Handle overloaded names
-        if type == "projected" or type == "top":
-            type = "xy"
-
-        elif type == "side":
-            type = "xz"
-
-        # Compute sectional areas. Each method must compute the sectional spans and the effective chords at each
-        # cross-section to use.
-        if type == "planform":
-            sectional_spans = self.span(type="yz", _sectional=True)
-            xsec_chords = [xsec.chord for xsec in self.xsecs]
-
-        elif type == "wetted":
-            sectional_spans = self.span(type="yz", _sectional=True)
-            xsec_chords = [xsec.chord * xsec.airfoil.perimeter() for xsec in self.xsecs]
-
-        elif type == "xy":
-            sectional_spans = self.span(type="y", _sectional=True)
-            xsec_chords = [xsec.chord for xsec in self.xsecs]
-
-        elif type == "yz":
+        if type == "yz":
             raise ValueError("Area of wing projected to the YZ plane is zero.")
-
-            # sectional_spans = self.span(type="yz", _sectional=True)
-            # xsec_chords = [xsec.chord for xsec in self.xsecs]
-
-        elif type == "xz":
-            sectional_spans = self.span(type="z", _sectional=True)
-            xsec_chords = [xsec.chord for xsec in self.xsecs]
-
-        else:
+        # The type of span that goes with each type of area
+        span_types = {"planform": "yz", "wetted": "yz"}
+        span_types |= {"xy": "y", "projected": "y", "top": "y", "xz": "z", "side": "z"}
+        if type not in span_types:
             raise ValueError("Bad value of `type`!")
 
-        sectional_chords = [
-            (inner_chord + outer_chord) / 2
-            for inner_chord, outer_chord in zip(xsec_chords[1:], xsec_chords[:-1])
-        ]
-
-        sectional_areas = [
-            span * chord for span, chord in zip(sectional_spans, sectional_chords)
-        ]
+        chords = stack_attribute(self.xsecs, "chord")
+        if type == "wetted":
+            chords = chords * np.array(
+                [xsec.airfoil.perimeter() for xsec in self.xsecs]
+            )
+        sectional_spans = self.span(type=span_types[type], _sectional=True)
+        sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
         if _sectional:
             return sectional_areas
 
-        half_area = sum(sectional_areas)
+        half_area = np.sum(sectional_areas)
 
         if include_centerline_distance and self.symmetric and len(self.xsecs) > 0:
-            half_span_to_centerline = np.inf
-
-            for i in range(len(self.xsecs)):
-                quarter_chord_location = self._compute_xyz_of_WingXSec(
-                    i,
-                    x_nondim=0.25,
-                    z_nondim=0,
-                )
-
-                half_span_to_centerline = np.minimum(
-                    half_span_to_centerline, np.abs(quarter_chord_location[1])
-                )
-
-            half_area = half_area + (
-                half_span_to_centerline * self.mean_geometric_chord()
+            half_area = half_area + self.mean_geometric_chord() * np.min(
+                np.abs(self._compute_points(0.25)[:, 1])
             )
 
         if self.symmetric:  # Returns the total area of both the left and right wing halves on mirrored wings.
@@ -645,27 +540,14 @@ class Wing(AeroSandboxObject):
         float
             The length of the mean aerodynamic chord.
         """
-        sectional_areas = self.area(_sectional=True)
-        sectional_MAC_lengths = []
+        areas = self.area(_sectional=True)
+        return np.sum(self._get_sectional_MACs() * areas) / np.sum(areas)
 
-        for inner_xsec, outer_xsec in zip(self.xsecs[:-1], self.xsecs[1:]):
-            a = inner_xsec.chord
-            b = outer_xsec.chord
-            section_MAC_length = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
-
-            sectional_MAC_lengths.append(section_MAC_length)
-
-        sectional_MAC_length_area_products = [
-            MAC * area
-            for MAC, area in zip(
-                sectional_MAC_lengths,
-                sectional_areas,
-            )
-        ]
-
-        MAC_length = sum(sectional_MAC_length_area_products) / sum(sectional_areas)
-
-        return MAC_length
+    def _get_sectional_MACs(self) -> np.ndarray:
+        """Compute the mean aerodynamic chord of each section [m]."""
+        chords = stack_attribute(self.xsecs, "chord")
+        a, b = chords[:-1], chords[1:]
+        return (2 / 3) * (a**2 + a * b + b**2) / (a + b)
 
     def mean_twist_angle(self) -> float:
         """
@@ -676,20 +558,9 @@ class Wing(AeroSandboxObject):
         float
             Mean twist angle (in degrees).
         """
-
-        sectional_twists = [
-            (inner_xsec.twist + outer_xsec.twist) / 2
-            for inner_xsec, outer_xsec in zip(self.xsecs[1:], self.xsecs[:-1])
-        ]
-        sectional_areas = self.area(_sectional=True)
-
-        sectional_twist_area_products = [
-            twist * area for twist, area in zip(sectional_twists, sectional_areas)
-        ]
-
-        mean_twist = sum(sectional_twist_area_products) / sum(sectional_areas)
-
-        return mean_twist
+        twists = stack_attribute(self.xsecs, "twist")
+        areas = self.area(_sectional=True)
+        return np.sum((twists[1:] + twists[:-1]) / 2 * areas) / np.sum(areas)
 
     def mean_sweep_angle(self, x_nondim=0.25) -> float:
         """
@@ -723,7 +594,7 @@ class Wing(AeroSandboxObject):
         """
         sweeps = [
             np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
-            for root, tip in self._get_roots_and_tips(self._get_points(x_nondim))
+            for root, tip in self._get_roots_and_tips(self._compute_points(x_nondim))
         ]
         is_oblique = sweeps[0] * sweeps[-1] < 0
         return (sweeps[0] + sweeps[-1]) / 2 + is_oblique * (sweeps[-1] - sweeps[0]) / 2
@@ -757,7 +628,7 @@ class Wing(AeroSandboxObject):
         float
             The mean dihedral angle, in degrees.
         """
-        halves = self._get_roots_and_tips(self._get_points(x_nondim))
+        halves = self._get_roots_and_tips(self._compute_points(x_nondim))
         if len(halves) == 1:
             ((root, tip),) = halves
             return np.arctan2d(tip[2] - root[2], tip[1] - root[1])
@@ -768,7 +639,7 @@ class Wing(AeroSandboxObject):
 
     def aerodynamic_center(
         self, chord_fraction: float = 0.25, _sectional=False
-    ) -> np.ndarray | list[np.ndarray]:
+    ) -> np.ndarray:
         """
         Compute the location of the aerodynamic center of the wing.
 
@@ -786,69 +657,33 @@ class Wing(AeroSandboxObject):
             Sect. 3.5.3 "Controls-fixed static stability". PDF:
             https://www.sciencedirect.com/science/article/pii/B9780080982427000031
         _sectional : bool
-            A boolean. If False, returns the overall aerodynamic center. If True, returns a
-            list of the aerodynamic centers of each of the `n-1` lofted sections (between the
-            `n` wing cross-sections in wing.xsec).
+            A boolean. If False, returns the overall aerodynamic center. If True, returns
+            an array with a row for the aerodynamic center of each of the `n-1` lofted sections
+            (between the `n` wing cross-sections in wing.xsec).
 
         Returns
         -------
-        np.ndarray | list[np.ndarray]
+        np.ndarray
             The (x, y, z) coordinates of the aerodynamic center of the wing.
         """
-        sectional_areas = self.area(_sectional=True)
-        sectional_ACs = []
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        chords = stack_attribute(self.xsecs, "chord")
+        twists = stack_attribute(self.xsecs, "twist")
+        a, b = chords[:-1], chords[1:]
+        fractions = (a + 2 * b) / (3 * (a + b))  # Where the MAC is along each section
+        MAC_le = xyz_le[:-1] + (xyz_le[1:] - xyz_le[:-1]) * fractions[:, None]
 
-        for i, (inner_xsec, outer_xsec) in enumerate(
-            zip(self.xsecs[:-1], self.xsecs[1:])
-        ):
-            a = inner_xsec.chord
-            b = outer_xsec.chord
-            section_MAC_length = (2 / 3) * (a**2 + a * b + b**2) / (a + b)
-            section_MAC_le = inner_xsec.xyz_le + (
-                outer_xsec.xyz_le - inner_xsec.xyz_le
-            ) * (a + 2 * b) / (3 * (a + b))
-
-            ### Compute the AC offset vector and rotate it by the local twist angle
-            ac_offset_unrotated = np.array(
-                [
-                    chord_fraction * section_MAC_length,
-                    0,
-                    0,
-                ]
-            )
-
-            # Compute the average twist for this section
-            section_twist = (inner_xsec.twist + outer_xsec.twist) / 2
-
-            # Compute the twist axis: YZ-projected span direction, normalized
-            span_vector = outer_xsec.xyz_le - inner_xsec.xyz_le
-            span_yz = np.array([0, span_vector[1], span_vector[2]])
-
-            if self._section_has_span(i):
-                # Rotate if there's a valid twist axis
-                twist_axis = span_yz / np.linalg.norm(span_yz)
-                rot = np.rotation_matrix_3D(section_twist * pi / 180, twist_axis)
-                ac_offset = rot @ ac_offset_unrotated
-            else:
-                # Degenerate case: span is purely in X direction, no twist axis defined
-                ac_offset = ac_offset_unrotated
-
-            section_AC = section_MAC_le + ac_offset
-
-            sectional_ACs.append(section_AC)
-
+        # The MAC has the mean twist of the section. A section without a span has no axis to twist about.
+        directions, has_span = self._get_span_directions()
+        xg, _ = _twist_axes(directions, (twists[:-1] + twists[1:]) / 2 * has_span)
+        sectional_ACs = (
+            MAC_le + (chord_fraction * self._get_sectional_MACs())[:, None] * xg
+        )
         if _sectional:
             return sectional_ACs
 
-        sectional_AC_area_products = [
-            AC * area
-            for AC, area in zip(
-                sectional_ACs,
-                sectional_areas,
-            )
-        ]
-
-        aerodynamic_center = sum(sectional_AC_area_products) / sum(sectional_areas)
+        areas = self.area(_sectional=True)
+        aerodynamic_center = areas @ sectional_ACs / np.sum(areas)
 
         if self.symmetric:
             aerodynamic_center = aerodynamic_center * np.array([1, 0, 1])
@@ -868,52 +703,45 @@ class Wing(AeroSandboxObject):
         float
             Taper ratio of the Wing.
         """
-        halves = self._get_roots_and_tips([xsec.chord for xsec in self.xsecs])
+        halves = self._get_roots_and_tips(stack_attribute(self.xsecs, "chord"))
         return sum(tip / root for root, tip in halves) / len(halves)
 
-    def volume(self, _sectional: bool = False) -> float | list[float]:
+    def volume(self, _sectional: bool = False) -> float | np.ndarray:
         """
         Compute the volume of the Wing.
 
         Parameters
         ----------
         _sectional : bool
-            A boolean. If False, returns the total volume. If True, returns a list of volumes
+            A boolean. If False, returns the total volume. If True, returns an array of volumes
             for each of the `n-1` lofted sections (between the `n` wing cross-sections in
             wing.xsec).
 
         Returns
         -------
-        float | list[float]
+        float | np.ndarray
             The computed volume.
         """
-        chords = [xsec.chord for xsec in self.xsecs]
-        areas = [xsec.airfoil.area() for xsec in self.xsecs]  # For a chord of 1
-        separations = self.span(type="yz", _sectional=True)
+        chords = stack_attribute(self.xsecs, "chord")
+        # The areas of the airfoils, for a chord of 1
+        areas = np.array([xsec.airfoil.area() for xsec in self.xsecs])
+        a, b = chords[:-1], chords[1:]
 
         # The last term is the square root of the product of the areas, but it is smooth at a chord of zero, too.
-        sectional_volumes = [
-            separation
+        sectional_volumes = (
+            self.span(type="yz", _sectional=True)
             / 3
             * (
-                area_a * chord_a**2
-                + area_b * chord_b**2
-                + (area_a * area_b + 1e-30) ** 0.5 * chord_a * chord_b
+                areas[:-1] * a**2
+                + areas[1:] * b**2
+                + square_root(areas[:-1] * areas[1:]) * a * b
             )
-            for (area_a, area_b), (chord_a, chord_b), separation in zip(
-                pairwise(areas), pairwise(chords), separations
-            )
-        ]
-
-        volume = sum(sectional_volumes)
-
-        if self.symmetric:
-            volume *= 2
-
+        )
         if _sectional:
             return sectional_volumes
-        else:
-            return volume
+
+        volume = np.sum(sectional_volumes)
+        return 2 * volume if self.symmetric else volume
 
     def mass_properties(
         self,
@@ -972,24 +800,13 @@ class Wing(AeroSandboxObject):
             # The points of different airfoils must correspond to each other
             airfoils = [_resample_airfoil(airfoil) for airfoil in airfoils]
 
-        outlines = []
-        for i, (xsec, airfoil) in enumerate(zip(self.xsecs, airfoils)):
-            xg_local, _, zg_local = self._compute_frame_of_WingXSec(i)
-            x = xsec.chord * airfoil.x()
-            z = xsec.chord * airfoil.y()
-            outlines.append(
-                np.stack(
-                    [
-                        xsec.xyz_le[j] + x * xg_local[j] + z * zg_local[j]
-                        for j in range(3)
-                    ],
-                    axis=1,
-                )
-            )
-
+        points = self._compute_points(
+            np.stack([airfoil.x() for airfoil in airfoils], axis=1),
+            np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+        )
         mass_props = _mass_properties_of_loft(
-            outlines=outlines,
-            center_line=self.mesh_line(x_nondim=0.25, add_camber=False),
+            outlines=[points[:, i] for i in range(len(self.xsecs))],
+            center_line=self._compute_points(0.25),
             density=density,
             areal_density=areal_density,
             linear_density=linear_density,
@@ -1227,30 +1044,14 @@ class Wing(AeroSandboxObject):
             ]
         )
 
-        x_nondim = airfoil_nondim_coordinates[:, :, 0].T
-        y_nondim = airfoil_nondim_coordinates[:, :, 1].T
-        frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
-
-        spanwise_strips = []
-        for x_n, y_n in zip(x_nondim, y_nondim):
-            spanwise_strips.append(
-                np.stack(
-                    self.mesh_line(
-                        x_nondim=x_n,
-                        z_nondim=y_n,
-                        add_camber=False,
-                        _frames=frames,
-                    ),
-                    axis=0,
-                )
-            )
-
-        points = np.concatenate(spanwise_strips, axis=0)
+        points = self._compute_points(
+            airfoil_nondim_coordinates[:, :, 0].T, airfoil_nondim_coordinates[:, :, 1].T
+        )
+        num_i = len(self.xsecs) - 1
+        num_j = len(points) - 1
+        points = np.reshape(points, (-1, 3))
 
         faces = []
-
-        num_i = len(self.xsecs) - 1
-        num_j = len(spanwise_strips) - 1
 
         def index_of(iloc, jloc):
             return iloc + jloc * (num_i + 1)
@@ -1390,30 +1191,20 @@ class Wing(AeroSandboxObject):
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
         x_nondim = chordwise_spacing_function(0, 1, chordwise_resolution + 1)
-        frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
+        z_nondim = 0
         if add_camber:
-            cambers = [xsec.airfoil.local_camber(x_nondim) for xsec in self.xsecs]
-
-        spanwise_strips = []
-        for i, x_n in enumerate(x_nondim):
-            spanwise_strips.append(
-                np.stack(
-                    self.mesh_line(
-                        x_nondim=x_n,
-                        z_nondim=[camber[i] for camber in cambers] if add_camber else 0,
-                        add_camber=False,  # It is in `z_nondim` already
-                        _frames=frames,
-                    ),
-                    axis=0,
-                )
+            z_nondim = np.stack(
+                [xsec.airfoil.local_camber(x_nondim) for xsec in self.xsecs], axis=1
             )
-
-        points = np.concatenate(spanwise_strips)
+        points = self._compute_points(
+            x_nondim[:, None] * np.ones(len(self.xsecs)), z_nondim
+        )
+        points = np.reshape(points, (-1, 3))
 
         faces = []
 
-        num_i = np.length(spanwise_strips[0])  # spanwise
-        num_j = np.length(spanwise_strips)  # chordwise
+        num_i = len(self.xsecs)  # spanwise
+        num_j = chordwise_resolution + 1
 
         def index_of(iloc, jloc):
             return iloc + jloc * num_i
@@ -1465,7 +1256,6 @@ class Wing(AeroSandboxObject):
         x_nondim: float | Sequence[float] = 0.25,
         z_nondim: float | Sequence[float] = 0,
         add_camber: bool = True,
-        _frames: list[tuple] | None = None,
     ) -> list[np.ndarray]:
         """
         Mesh a line that goes through each of the WingXSec objects in this wing.
@@ -1492,50 +1282,22 @@ class Wing(AeroSandboxObject):
             Goes from the root to the tip. Ignores any wing symmetry (e.g., only gives one
             side).
         """
-        points_on_line: list[np.ndarray] = []
-
-        try:
-            if len(x_nondim) != len(self.xsecs):
+        for name, value in {"x_nondim": x_nondim, "z_nondim": z_nondim}.items():
+            if np.ndim(value) > 0 and np.length(value) != len(self.xsecs):
                 raise ValueError(
-                    f"If `x_nondim` is an iterable, it should be the same length as `Wing.xsecs` ({len(self.xsecs)})."
-                )
-        except TypeError:
-            pass
-
-        try:
-            if len(z_nondim) != len(self.xsecs):
-                raise ValueError(
-                    f"If `z_nondim` is an iterable, it should be the same length as `Wing.xsecs` ({len(self.xsecs)})."
-                )
-        except TypeError:
-            pass
-
-        for i, xsec in enumerate(self.xsecs):
-            try:
-                xsec_x_nondim = x_nondim[i]
-            except (TypeError, IndexError):
-                xsec_x_nondim = x_nondim
-
-            try:
-                xsec_z_nondim = z_nondim[i]
-            except (TypeError, IndexError):
-                xsec_z_nondim = z_nondim
-
-            if add_camber:
-                xsec_z_nondim = xsec_z_nondim + xsec.airfoil.local_camber(
-                    x_over_c=xsec_x_nondim
+                    f"If `{name}` is an iterable, it should be the same length as `Wing.xsecs` ({len(self.xsecs)})."
                 )
 
-            points_on_line.append(
-                self._compute_xyz_of_WingXSec(
-                    i,
-                    x_nondim=xsec_x_nondim,
-                    z_nondim=xsec_z_nondim,
-                    frame=None if _frames is None else _frames[i],
-                )
+        x_nondim = np.array(x_nondim) * np.ones(len(self.xsecs))
+        z_nondim = np.array(z_nondim)
+        if add_camber:
+            z_nondim = z_nondim + np.array(
+                [
+                    xsec.airfoil.local_camber(x_over_c=x)
+                    for xsec, x in zip(self.xsecs, x_nondim)
+                ]
             )
-
-        return points_on_line
+        return list(self._compute_points(x_nondim, z_nondim))
 
     def draw(self, *args, **kwargs):
         """
@@ -1640,6 +1402,8 @@ class Wing(AeroSandboxObject):
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
+        chords = stack_attribute(self.xsecs, "chord")
+        twists = stack_attribute(self.xsecs, "twist")
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
@@ -1664,8 +1428,8 @@ class Wing(AeroSandboxObject):
                 # The surface between two cross-sections is ruled, so the vector from the leading to
                 # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                 chord_x, chord_z = [
-                    xsec_a.chord * function(xsec_a.twist) * a_weight
-                    + xsec_b.chord * function(xsec_b.twist) * b_weight
+                    chords[i] * function(twists[i]) * a_weight
+                    + chords[i + 1] * function(twists[i + 1]) * b_weight
                     for function in (np.cosd, np.sind)
                 ]
 
@@ -1769,39 +1533,30 @@ class Wing(AeroSandboxObject):
         left.symmetric = False
         return [right, left]
 
-    def _compute_xyz_le_of_WingXSec(self, index: int):
-        return self.xsecs[index].xyz_le
+    def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
+        """
+        Compute points in the planes of the cross-sections.
 
-    def _compute_xyz_te_of_WingXSec(self, index: int):
-        return self._compute_xyz_of_WingXSec(
-            index,
-            x_nondim=1,
-            z_nondim=0,
+        Parameters
+        ----------
+        x_nondim, z_nondim
+            Where the points are, as fractions of the chord: from the leading edge along the chord line, and normal to
+            it. Each is a number, or an array whose last axis is the cross-sections, such as (n_points, n_xsecs).
+
+        Returns
+        -------
+        np.ndarray
+            The points in geometry axes [m]. The last two axes are the cross-sections and [x, y, z].
+        """
+        xg, _, zg = self._compute_frames()
+        chords = stack_attribute(self.xsecs, "chord")
+        return stack_attribute(self.xsecs, "xyz_le") + (
+            (x_nondim * chords)[..., None] * xg + (z_nondim * chords)[..., None] * zg
         )
 
-    def _compute_xyz_of_WingXSec(
-        self,
-        index,
-        x_nondim,
-        z_nondim,
-        frame=None,
-    ):
-        """Compute a point in geometry axes. If the frame of the WingXSec is known already, give it, as it is slow."""
-        if frame is None:
-            frame = self._compute_frame_of_WingXSec(index)
-        xg_local, _, zg_local = frame
-        origin = self.xsecs[index].xyz_le
-        xsec = self.xsecs[index]
-        return origin + (
-            x_nondim * xsec.chord * xg_local + z_nondim * xsec.chord * zg_local
-        )
-
-    def _get_points(self, x_nondim: float) -> list[np.ndarray]:
-        """Compute a point on the chord line of each cross-section, in geometry axes [m]."""
-        return [
-            self._compute_xyz_of_WingXSec(i, x_nondim=x_nondim, z_nondim=0)
-            for i in range(len(self.xsecs))
-        ]
+    def _compute_xyz_of_WingXSec(self, index, x_nondim, z_nondim):
+        """Compute a point on a cross-section, in geometry axes. See `_compute_points()` for all of them at once."""
+        return self._compute_points(x_nondim, z_nondim)[index]
 
     def _has_two_halves(self):
         """
@@ -1823,14 +1578,14 @@ class Wing(AeroSandboxObject):
         known = np.known_value(product < 0)
         return product < 0 if known is None else bool(known)
 
-    def _get_roots_and_tips(self, values: list) -> list[tuple]:
+    def _get_roots_and_tips(self, values: np.ndarray) -> list[tuple]:
         """
         From a value at each cross-section, such as the chord, get those at the root and the tip.
 
         Parameters
         ----------
-        values : list
-            A value for each cross-section: a scalar, or an array.
+        values : np.ndarray
+            A value for each cross-section, or a row of several.
 
         Returns
         -------
@@ -1842,18 +1597,19 @@ class Wing(AeroSandboxObject):
             equal in the second case.)
         """
         first, last = values[0], values[-1]
-        y = [xsec.xyz_le[1] for xsec in self.xsecs]
         has_two_halves = self._has_two_halves()
         if has_two_halves is False:
             return [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
-        root, n_sections = 0, 1e-30
-        for (y_a, y_b), (a, b) in zip(pairwise(y), pairwise(values)):
-            touches_plane = np.where(y_a * y_b <= 0, 1, 0)
-            root = root + touches_plane * (a + y_a / (y_a - y_b + 1e-30) * (b - a))
-            n_sections = n_sections + touches_plane
-        root = root / n_sections
+        y = stack_attribute(self.xsecs, "xyz_le")[:, 1]
+        a, b = y[:-1], y[1:]
+        touches_plane = np.where(a * b <= 0, 1, 0)
+        weights = touches_plane / np.maximum(np.sum(touches_plane), 1)
+        fractions = a / nonzero(a - b)
+        root = (weights * (1 - fractions)) @ values[:-1] + (
+            weights * fractions
+        ) @ values[1:]
 
         if np.is_symbolic(has_two_halves):
             root = np.where(has_two_halves, root, first)
@@ -1879,121 +1635,113 @@ class Wing(AeroSandboxObject):
             Whether the section has a span.
         """
         yz_a, yz_b = [self.xsecs[i].xyz_le[1:] for i in (index, index + 1)]
-        difference = yz_b - yz_a
-        if np.sum(np.get_value(difference) ** 2) > 1e-16:
+        if np.sum((np.get_value(yz_b) - np.get_value(yz_a)) ** 2) > 1e-16:
             return True  # What differs at the initial guess is not the same expression
-        known = np.known_value(difference)
+        known = np.known_value(yz_b - yz_a)
         return known is None or not np.sum(known**2) <= 1e-16
+
+    def _get_span_directions(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the direction of each section in the YZ plane, as unit vectors, and whether each one has a span.
+
+        A section without a span gets the direction of the y-axis.
+        """
+        has_span = np.array(
+            [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
+        )
+        if self.xsecs and not np.any(has_span):
+            raise ValueError(
+                f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
+            )
+        xyz_le = stack_attribute(self.xsecs, "xyz_le")
+        vectors = (xyz_le[1:] - xyz_le[:-1]) * np.array([0, 1, 1])
+        vectors = np.where(has_span[:, None], vectors, np.array([[0, 1, 0]]))
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True), has_span
+
+    def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Compute the local reference frames of all cross-sections.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray, np.ndarray]
+            The axes xg_local, yg_local, and zg_local, in geometry axes. Each is an array with a row for each
+            cross-section. All are unit vectors, but where the dihedral changes, zg_local is longer, so that the sections
+            on both sides have the thickness of their airfoils.
+        """
+        directions, has_span = self._get_span_directions()
+
+        ### Each cross-section halves the angle between the last section before it and the first one after it with a span
+        sections = np.flatnonzero(has_span)
+        after = np.searchsorted(sections, np.arange(len(self.xsecs)))
+        before = sections[np.maximum(after - 1, 0)]
+        after = sections[np.minimum(after, len(sections) - 1)]
+        yg = (directions[before] + directions[after]) / 2
+        cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
+        yg = yg / cosines
+
+        xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist"))
+        return xg, yg, zg / cosines
 
     def _compute_frame_of_WingXSec(
         self, index: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Compute the local reference frame of a cross-section. See `_compute_frames()` for all of them at once."""
+        return tuple(axis[index] for axis in self._compute_frames())
+
+    def _compute_frames_of_sections(
+        self, indices: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Compute the local reference frame of a particular cross-section (XSec) of this wing.
+        Compute the local reference frames of some sections, which must have a span.
 
         Parameters
         ----------
-        index : int
-            Which cross-section (as indexed in Wing.xsecs) should we get the frame of?
+        indices : np.ndarray
+            Which sections. Section `i` lies between xsecs `i` and `i+1`.
 
         Returns
         -------
         tuple[np.ndarray, np.ndarray, np.ndarray]
-            A tuple of (xg_local, yg_local, zg_local), where each entry refers to the
-            respective (normalized) axis of the local reference frame of the WingXSec. Given
-            in geometry axes.
+            The axes xg_local, yg_local, and zg_local, which are unit vectors in geometry axes. Each is an array with
+            a row for each of these sections.
         """
+        front, back = stack_attribute(self.xsecs, "xyz_le"), self._compute_points(1)
+        zg = np.cross(
+            back[indices + 1] - front[indices], front[indices + 1] - back[indices]
+        )
+        zg = zg / np.linalg.norm(zg, axis=1, keepdims=True)
 
-        def first_span_direction(section_indices):
-            """
-            Return the YZ-projected, normalized span vector of the first section that has a span.
-            Returns None if there is no such section.
-            """
-            for i in section_indices:
-                if self._section_has_span(i):
-                    vector = self.xsecs[i + 1].xyz_le - self.xsecs[i].xyz_le
-                    YZ_magnitude = (vector[1] ** 2 + vector[2] ** 2) ** 0.5
-                    return np.array([0, vector[1], vector[2]]) / YZ_magnitude
-            return None
+        quarter_chords = 0.75 * front + 0.25 * back
+        yg = quarter_chords[indices + 1] - quarter_chords[indices]
+        yg = yg * np.array([0, 1, 1])
+        yg = yg / np.linalg.norm(yg, axis=1, keepdims=True)
 
-        ### Compute the untwisted reference frame
-        xg_local = np.array([1, 0, 0])
-
-        n_sections = len(self.xsecs) - 1
-        if index < 0:
-            index = index + len(self.xsecs)
-        vector_before = first_span_direction(range(index - 1, -1, -1))
-        vector_after = first_span_direction(range(index, n_sections))
-
-        if vector_before is None and vector_after is None:
-            raise ValueError(
-                f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
-            )
-        elif vector_before is None:
-            yg_local = vector_after
-            z_scale = 1
-        elif vector_after is None:
-            yg_local = vector_before
-            z_scale = 1
-        else:
-            span_vector = (vector_before + vector_after) / 2
-            yg_local = span_vector / np.linalg.norm(span_vector)
-            cos_vectors = np.linalg.inner(vector_before, vector_after)
-            z_scale = np.sqrt(2 / (cos_vectors + 1))
-
-        zg_local = np.cross(xg_local, yg_local) * z_scale
-
-        ### Twist the reference frame by the WingXSec twist angle
-        rot = np.rotation_matrix_3D(self.xsecs[index].twist * pi / 180, yg_local)
-        xg_local = rot @ xg_local
-        zg_local = rot @ zg_local
-
-        return xg_local, yg_local, zg_local
+        return np.cross(yg, zg), yg, zg
 
     def _compute_frame_of_section(
         self, index: int
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Compute the local reference frame associated with a particular section.
+        """Compute the local reference frame of a section. See `_compute_frames_of_sections()` for several at once."""
+        frames = self._compute_frames_of_sections(np.array([index]))
+        return tuple(axis[0] for axis in frames)
 
-        (Note that sections and cross-sections are different! Cross-sections, or xsecs, are
-        the vertices, and sections are the parts in between. In other words, a wing with N
-        cross-sections (xsecs) will always have N-1 sections.)
 
-        Parameters
-        ----------
-        index : int
-            Which section should we get the frame of? If given `i`, this retrieves the frame
-            of the section between xsecs `i` and `i+1`.
+def _twist_axes(yg: np.ndarray, twist: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Return the x- and z-axes of frames that are twisted about their y-axes, which are normal to the x-axis of the airplane.
 
-        Returns
-        -------
-        tuple[np.ndarray, np.ndarray, np.ndarray]
-            A tuple of (xg_local, yg_local, zg_local), where each entry refers to the
-            respective (normalized) axis of the local reference frame of the section. Given in
-            geometry axes.
-        """
-        in_front = self._compute_xyz_le_of_WingXSec(index)
-        in_back = self._compute_xyz_te_of_WingXSec(index)
-        out_front = self._compute_xyz_le_of_WingXSec(index + 1)
-        out_back = self._compute_xyz_te_of_WingXSec(index + 1)
-
-        diag1 = out_back - in_front
-        diag2 = out_front - in_back
-        cross = np.cross(diag1, diag2)
-
-        zg_local = cross / np.linalg.norm(cross)
-
-        quarter_chord_vector = (0.75 * out_front + 0.25 * out_back) - (
-            0.75 * in_front + 0.25 * in_back
-        )
-        quarter_chord_vector = quarter_chord_vector * np.array([0, 1, 1])
-
-        yg_local = quarter_chord_vector / np.linalg.norm(quarter_chord_vector)
-
-        xg_local = np.cross(yg_local, zg_local)
-
-        return xg_local, yg_local, zg_local
+    Parameters
+    ----------
+    yg : np.ndarray
+        The y-axes: unit vectors in geometry axes, with a row for each frame.
+    twist : np.ndarray
+        The twist angle of each frame [degrees].
+    """
+    sin, cos = np.sind(twist)[:, None], np.cosd(twist)[:, None]
+    x = np.array([[1, 0, 0]])
+    normal = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
+    return cos * x - sin * normal, cos * normal + sin * x
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

@@ -60,7 +60,7 @@ def library_of(x) -> str | None:
 
 @functools.cache
 def _module(library: str) -> types.ModuleType:
-    """Return what AeroSandbox knows about a library. All these modules have the same functions."""
+    """Return what AeroSandbox knows about a library. The modules have the same functions, but `_unsolved` lacks a few."""
     return importlib.import_module(f"aerosandbox.numpy._{library}")
 
 
@@ -118,7 +118,7 @@ numpy = _namespace(_numpy)
 numpy.linalg = _namespace(_numpy.linalg, "linalg.")
 
 
-def give_up(out, inputs: tuple) -> None:
+def invalidate(out, inputs: tuple) -> None:
     """
     Make sure that nobody uses `out`, where NumPy would store a result that has no place in one of its arrays.
 
@@ -163,7 +163,7 @@ def is_symbolic(x) -> bool:
 
 
 def is_casadi_type(x, recursive: bool = True) -> bool:
-    """Do the same as `is_symbolic()`, whose old name this is."""
+    """Return whether `x` is, or contains, an unknown of an `Opti`. In new code, use `is_symbolic()`."""
     import warnings
 
     warnings.warn(

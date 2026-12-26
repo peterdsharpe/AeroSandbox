@@ -761,8 +761,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             with warnings.catch_warnings():  # It need not converge to be a good guess
                 warnings.simplefilter("ignore")
                 lifting_line.wing_aerodynamics()
-            if not np.is_symbolic(lifting_line.vortex_strengths):
-                return lifting_line.vortex_strengths
+            strengths = lifting_line.vortex_strengths
+            # Not if an airfoil depends on unknowns, or on arrays that JAX traces, whose values are NaN
+            if np.is_number(strengths) and np.all(np.isfinite(strengths)):
+                return strengths
 
         return np.zeros(self.n_panels)
 

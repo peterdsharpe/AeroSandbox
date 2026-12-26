@@ -2,6 +2,7 @@ from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
     calculate_induced_velocity_horseshoe,
@@ -319,11 +320,12 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         # There, vortices come much closer to collocation points than the size of the panels. In a survey
         # of random wings, the results were wrong from a ratio of about 100 on.
         for wing in self.airplane.wings:
+            chords = stack_attribute(wing.xsecs, "chord")
             for i, (a, b) in enumerate(pairwise(wing.xsecs)):
                 shape = [
                     np.linalg.norm(b.xyz_le[1:] - a.xyz_le[1:]),
                     b.xyz_le[0] - a.xyz_le[0],
-                    b.xyz_le[0] + b.chord - a.xyz_le[0] - a.chord,
+                    b.xyz_le[0] + chords[i + 1] - a.xyz_le[0] - chords[i],
                 ]
                 if np.is_symbolic(shape):
                     continue

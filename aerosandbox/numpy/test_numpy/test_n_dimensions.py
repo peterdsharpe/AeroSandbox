@@ -187,6 +187,10 @@ def test_errors_say_what_to_write():
         np.argmax(x, axis=1)
     with pytest.raises(TypeError, match="np.where"):
         x[x > 0]
+    with pytest.raises(ValueError, match=r"np.concatenate\(\[\[s\], x\]\)"):
+        np.concatenate((x[0, 0, 0], x[0, 0]))
+    with pytest.raises(TypeError, match=r"x = np.where\(x > 1, 0, x\)"):
+        x[x > 0] = 0
 
 
 def test_whole_axes_need_no_lists_of_numbers():

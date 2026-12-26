@@ -50,6 +50,23 @@ def test_pytorch():
     f(x)
 
 
+def test_tensors_of_users_stay_as_they_are():
+    """Results are of our own class, but the tensors that they come from are not turned into it."""
+    torch = pytest.importorskip("torch")
+    x = torch.tensor([1.0, 2.0], requires_grad=True)
+    weights = torch.ones(2)
+    results = [np.asarray(x), np.moveaxis(x, 0, 0), *np.broadcast_arrays(x, weights)]
+    results += [
+        np.sum(x * np.asarray(weights)),
+        np.maximum(x, weights),
+        x[:1] + results[0],
+    ]
+    assert all(type(y) is type(results[0]) is not torch.Tensor for y in results)
+    sum(np.sum(y) for y in results).backward()
+    assert all(type(y) is torch.Tensor for y in (x, weights, x.grad))
+    assert x.is_leaf
+
+
 def test_is_number():
     """Only then may a formula use the value to leave something out."""
     x = asb.Opti().variable(init_guess=0)
@@ -88,6 +105,7 @@ def test_known_value():
         halves[0] - halves[1],
         tiny,
         5 + 1e-13 * x,
+        x / 1e13,
         onp.nan * x,
         x,
         p,

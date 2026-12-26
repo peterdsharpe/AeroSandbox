@@ -551,9 +551,6 @@ class Airplane(AeroSandboxObject):
                 **kwargs,
             )
 
-        def reshape(x):
-            return np.reshape(np.array(x), (1, 3))
-
         airplane = self._with_deflected_shape()
 
         ##### Wings
@@ -607,40 +604,16 @@ class Airplane(AeroSandboxObject):
             )
 
             ### Airfoils
-            for i, xsec in enumerate(wing.xsecs):
-                xg_local, yg_local, zg_local = wing._compute_frame_of_WingXSec(i)
-                xg_local = reshape(xg_local)
-                yg_local = reshape(yg_local)
-                zg_local = reshape(zg_local)
-                origin = reshape(xsec.xyz_le)
-                scale = xsec.chord
-
-                line_upper = (
-                    origin
-                    + (
-                        xsec.airfoil.upper_coordinates()[:, 0].reshape((-1, 1))
-                        * scale
-                        * xg_local
+            for i, (xsec, xg, _, zg) in enumerate(
+                zip(wing.xsecs, *wing._compute_frames())
+            ):
+                line_upper, line_lower = [
+                    xsec.xyz_le + xsec.chord * coordinates @ np.stack([xg, zg])
+                    for coordinates in (
+                        xsec.airfoil.upper_coordinates(),
+                        xsec.airfoil.lower_coordinates(),
                     )
-                    + (
-                        xsec.airfoil.upper_coordinates()[:, 1].reshape((-1, 1))
-                        * scale
-                        * zg_local
-                    )
-                )
-                line_lower = (
-                    origin
-                    + (
-                        xsec.airfoil.lower_coordinates()[:, 0].reshape((-1, 1))
-                        * scale
-                        * xg_local
-                    )
-                    + (
-                        xsec.airfoil.lower_coordinates()[:, 1].reshape((-1, 1))
-                        * scale
-                        * zg_local
-                    )
-                )
+                ]
 
                 for line in [line_upper, line_lower]:
                     plot_line(
@@ -1092,9 +1065,7 @@ class Airplane(AeroSandboxObject):
         for wing in self._with_deflected_shape().wings:
             xsec_wires = []
 
-            for i, xsec in enumerate(wing.xsecs):
-                xg_local, _, zg_local = wing._compute_frame_of_WingXSec(i)
-
+            for xsec, xg, _, zg in zip(wing.xsecs, *wing._compute_frames()):
                 af = xsec.airfoil
                 # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
                 if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
@@ -1103,11 +1074,7 @@ class Airplane(AeroSandboxObject):
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
                 # (The chord is negative if a deflected trailing edge is ahead of the nose.)
                 chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
-                points = (
-                    xsec.xyz_le
-                    + chord * af.x().reshape((-1, 1)) * xg_local
-                    + chord * af.y().reshape((-1, 1)) * zg_local
-                )
+                points = xsec.xyz_le + chord * af.coordinates @ np.stack([xg, zg])
 
                 if split_leading_edge:
                     # Both splines include the leading-edge point, so that the wire is closed.
@@ -1544,10 +1511,7 @@ class Airplane(AeroSandboxObject):
             # XFLR5 twists each cross-section about its quarter-chord point, so the untwisted wing that
             # it starts from has its quarter-chord points where those of this (twisted) wing are.
             # (See `Wing::createSurfaces()` and `Surface::setTwist()` in the source code of XFLR5 v6.)
-            quarter_chords = [
-                wing._compute_xyz_of_WingXSec(index=i, x_nondim=0.25, z_nondim=0)
-                for i in range(len(wing.xsecs))
-            ]
+            quarter_chords = wing._compute_points(0.25)
             x_offsets = [
                 quarter_chord[0] - 0.25 * xsec.chord
                 for quarter_chord, xsec in zip(quarter_chords, wing.xsecs)

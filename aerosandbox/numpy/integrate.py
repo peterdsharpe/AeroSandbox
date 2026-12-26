@@ -206,6 +206,11 @@ def solve_ivp(
     t0, tf = t_span
     inputs = [y0, t0, tf, fun(t0, y0, *args)]
     library = library_of(inputs)
+    if library == "jax" and is_symbolic(inputs):
+        raise NotImplementedError(
+            "`solve_ivp()` chooses its steps by the values of the solution, which `jax.jit()` and `jax.vmap()` do not know. "
+            "`jax.grad()` alone works. Inside of `jax.jit()`, take steps of your own, such as with `jax.lax.scan()`."
+        )
     if library not in (None, "unsolved"):
         return _solve_ivp_with_derivatives(
             lambda t, y: _onp.asarray(fun(t, convert_like(y, inputs), *args)),
@@ -462,6 +467,10 @@ def quad(
             return _scipy.integrate.quad(get_number, a, b, args, **kwargs)
         except _NotANumber:
             pass
+    if "weight" in kwargs:
+        raise NotImplementedError(
+            "`quad()` takes a `weight` only if everything is a number. Put it into `func`, such as `np.cos(3 * t) * f(t)`."
+        )
     a_value, b_value = get_value(a), get_value(b)
     if _onp.isinf(b_value - a_value):
         raise ValueError(
@@ -473,11 +482,10 @@ def quad(
     starts, stops, error = _onp.zeros(1), _onp.ones(1), _onp.nan
     value = get_value(func((a_value + b_value) / 2, *args))
     if not _onp.isnan(value) and a_value != b_value:  # NaN while JAX traces a function
-        if "weight" not in kwargs:
-            # Details are often near a limit, such as a decay with a far upper limit, and SciPy could miss them
-            fine = _onp.array([1e-4, 1e-3, 1e-2])
-            points = _onp.concatenate([fine, 1 - fine])
-            kwargs.setdefault("points", a_value + (b_value - a_value) * points)
+        # Details are often near a limit, such as a decay with a far upper limit, and SciPy could miss them
+        fine = _onp.array([1e-4, 1e-3, 1e-2])
+        points = _onp.concatenate([fine, 1 - fine])
+        kwargs.setdefault("points", a_value + (b_value - a_value) * points)
         _, error, info, *_ = _scipy.integrate.quad(
             lambda t: get_value(func(t, *args)),
             a_value,

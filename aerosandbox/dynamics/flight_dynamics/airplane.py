@@ -19,7 +19,7 @@ def _linearized_dynamics(
     Compute the entries of the matrices that `get_linearized_dynamics()` returns.
 
     The entries are kept as nested lists, so that each one may be an array (vectorized operating
-    points) or a CasADi expression.
+    points) or a variable of an optimization.
     """
     mass_props._check_that_it_has_inertia()
 
@@ -204,7 +204,7 @@ def get_linearized_dynamics(
           sideslip angle), roll rate [rad/s], yaw rate [rad/s], and bank angle [rad].
 
         If the inputs are arrays of length N (e.g., many velocities), each matrix has the shape
-        (N, 4, 4). CasADi inputs must be scalars.
+        (N, 4, 4).
 
     Examples
     --------
@@ -217,12 +217,6 @@ def get_linearized_dynamics(
 
     def to_matrix(rows):
         entries = [entry for row in rows for entry in row]
-        if np.is_symbolic(entries):
-            if any(np.length(entry) > 1 for entry in entries):
-                raise ValueError(
-                    "CasADi inputs must be scalars here. `get_modes()` also takes vectors."
-                )
-            return np.array(rows)
         matrix = np.stack(np.broadcast_arrays(*entries), axis=-1)
         return np.reshape(matrix, (4, 4) if matrix.size == 16 else (-1, 4, 4))
 
@@ -241,7 +235,7 @@ def _factor_characteristic_polynomial(
     """
     Factor the characteristic polynomial of a real 4x4 matrix into two real quadratics.
 
-    Works elementwise on arrays and on CasADi expressions, unlike `np.linalg.eigvals()`.
+    Works elementwise on arrays, and in an optimization, unlike `np.linalg.eigvals()`.
 
     Parameters
     ----------
@@ -355,7 +349,7 @@ def get_modes(
 
     These are the eigenvalues of the linearized equations of motion; see
     `get_linearized_dynamics()` for the equations and their assumptions. Works with arrays of
-    operating points, and with CasADi variables, so that the modes can be constrained within an
+    operating points, and in an optimization, so that the modes can be constrained within an
     optimization problem.
 
     Parameters

@@ -360,10 +360,6 @@ class Trim(ImplicitAnalysis):
         }
         self._set_state(airplane, op_point, solution)
         errors = self._get_errors()
-        if np.library_of(errors) == "unsolved":
-            raise ValueError(
-                "The inputs contain optimization variables, so pass `opti` too: `asb.Trim(..., opti=opti)`."
-            )
         return np.stack([np.broadcast_to(e, (len(x),)) for e in errors], axis=1)
 
     def _set_state(

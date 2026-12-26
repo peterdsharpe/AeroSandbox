@@ -60,13 +60,9 @@ def _hinged_camber_weights(surf: "ControlSurface") -> np.ndarray:
     )
     x_apex = h * np.cos(front_angle) / (dx**2 + dy**2) ** 0.5
 
-    ### Sample the triangle. (Matrix products, as CasADi does not broadcast a column with a row.)
+    ### Sample the triangle
     x, fitting_matrix = _camber_fit()
-    camber = np.where(
-        x @ np.ones((1, np.length(x_apex))) < np.ones_like(x) @ x_apex,
-        x @ np.tan(front_angle),
-        (1 - x) @ np.tan(rear_angle),
-    )
+    camber = np.where(x < x_apex, x * np.tan(front_angle), (1 - x) * np.tan(rear_angle))
     return fitting_matrix @ camber
 
 

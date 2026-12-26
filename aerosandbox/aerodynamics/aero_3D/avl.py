@@ -4,7 +4,7 @@ import warnings
 from pathlib import Path
 
 import aerosandbox.numpy as np
-from aerosandbox.common import ExplicitAnalysis
+from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -267,6 +267,7 @@ class AVL(ExplicitAnalysis):
             AVL's own results in other axes are "CX", "CY_b" and "CZ" (forces in body axes), and
             "Cl'" and "Cn'" (moments in stability axes).
         """
+        refuse_derivatives("AVL", self)
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
 

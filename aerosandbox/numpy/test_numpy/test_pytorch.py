@@ -736,6 +736,38 @@ case([1e6], "Cl_max_airfoil")(lambda x: high_lift.Cl_max_airfoil(NACA2412, x[0])
 case([20, 0.25], "high_lift_airfoil")(
     lambda x: high_lift.high_lift_airfoil(NACA2412, "plain", *x)
 )
+add_function(unsteady.airplane_response_to_gust, [600, 12, 1.05, 5.5, 55, 15, 13])
+
+
+@case([100, 8e5, 3000, 2000, 5])
+def mission(x):
+    mission = asb.Mission(
+        drag=lambda op_point, lift: lift / 15 + 0.01 * op_point.dynamic_pressure(),
+        fuel_flow=lambda op_point, thrust: thrust * x[4] * 1e-5,
+    )
+    mission.climb(altitude=x[3], climb_rate=3, velocity=(90, x[0]))
+    mission.cruise(mach=0.35)
+    mission.descend(altitude=0, velocity=90)
+    result = mission.run(mass_initial=x[2], distance=x[1])
+    return [result["fuel"], result["time"]]
+
+
+@pytest.mark.parametrize(
+    "analyze",
+    [
+        lambda x: asb.XFoil(NACA2412, Re=x).alpha(3),
+        lambda x: asb.XFoil(NACA2412, Re=1e6).cl(x),
+        lambda x: asb.MSES(NACA2412).run(alpha=x),
+        lambda x: asb.AVL(
+            make_airplane(AIRPLANE), asb.OperatingPoint(velocity=x)
+        ).run(),
+    ],
+)
+def test_other_programs_have_no_derivatives(analyze):
+    with pytest.raises(NotImplementedError, match="is another program"):
+        analyze(torch.tensor(1.0, requires_grad=True))
+
+
 case([1, 10], "calculate_lift_due_to_transverse_gust")(
     lambda x: unsteady.calculate_lift_due_to_transverse_gust(
         np.linspace(0, 5, 9), lambda s: x[0] * (1 + 0.1 * s), x[1]
@@ -956,6 +988,9 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
         "LiftingLine, stability derivatives",
         "blade_element_momentum",
         "motor_propeller_battery",
+        "Trim",
+        "mission",
+        "airplane_response_to_gust",
     ],
 )
 def test_single_precision(name):

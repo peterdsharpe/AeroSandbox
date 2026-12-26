@@ -31,20 +31,102 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 u.Unsolved.reported_class = cas.MX
 
 
-def _get_jacobian_options(y: cas.MX, x: cas.MX) -> dict:
+def _get_jacobian_options(g: cas.MX, x: cas.MX) -> dict:
     """
-    Return options for `cas.jacobian(y, x)` that avoid a bug in CasADi.
+    Return the options for CasADi's Jacobian of g by x: use the mode of differentiation that needs fewer directions.
 
-    Up to CasADi 3.8.2, the Jacobian of `vector + number` in reverse mode is wrong for several directions at once: only the
-    first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success. One direction at a
-    time is right, but slower, so this is only for reverse mode. Remove this once we require a CasADi with
-    https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    Reverse mode takes one direction at a time. With several, CasADi up to 3.8.2 gets the Jacobian of `vector + number`
+    wrong: only the first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success.
+    Forward mode is right, and faster with several directions, up to twice for `AeroBuildup` at many operating points.
+
+    Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
     """
-    sparsity = cas.jacobian_sparsity(y, x)
-    n_forward = sparsity.uni_coloring(sparsity.T).size2()
-    n_reverse = sparsity.T.uni_coloring(sparsity).size2()
-    is_forward = n_forward <= 2 * n_reverse  # About what CasADi itself would choose
-    return {"helper_options": {"ad_weight": 0} if is_forward else {"max_num_dir": 1}}
+    # The two modes need about as many directions as the fullest row and the fullest column have entries. As in CasADi,
+    # a direction costs twice as much in reverse mode.
+    entries = cas.DM.ones(cas.jacobian_sparsity(g, x))
+    forward = np.max(cas.sum2(entries).full(), initial=0)
+    reverse = np.max(cas.sum1(entries).full(), initial=0)
+    if forward <= 2 * reverse:
+        return {"helper_options": {"ad_weight": 0}}
+    return {"helper_options": {"ad_weight": 1, "max_num_dir": 1}}
+
+
+# Steps whose derivatives are constant almost everywhere, although they are not linear
+JUMPS = {
+    getattr(cas, f"OP_{name}")
+    for name in "FLOOR CEIL SIGN FMOD REMAINDER LT LE EQ NE NOT AND OR".split()
+}
+
+
+def _has_jumps(g: cas.MX) -> bool:
+    """
+    Return whether an expression contains such steps. With `detect_simple_bounds`, CasADi takes `floor(x) <= 1.5` for a limit
+    of `x`, and then drops it: https://github.com/casadi/casadi/issues/4443
+    """
+    f = cas.Function("g", cas.symvar(g), [g])
+    return any(f.instruction_id(i) in JUMPS for i in range(f.n_instructions()))
+
+
+def _get_hessian_options(f: cas.MX, g: cas.MX, x: cas.MX, p: cas.MX) -> dict:
+    """
+    Return the option with our own function for IPOPT's second derivatives, if CasADi would need too long to prepare its own.
+
+    CasADi first looks for directions that each give several columns of the matrix. Its `star_coloring()` takes one step, of
+    about 0.3 ns, for each entry of the pattern's third power. If an objective such as `np.max(x)` or `np.linalg.norm(x)`
+    makes the matrix dense, that is a minute for 600 variables, and hours for some thousand.
+    """
+    limit, n = 1e9, x.numel()
+    if n**4 <= limit:  # The steps for a full matrix
+        return {}
+    factors = cas.MX.sym("lam_f"), cas.MX.sym("lam_g", g.numel())
+    gradient = cas.gradient(factors[0] * f + cas.dot(factors[1], g), x)
+    pattern = cas.jacobian_sparsity(gradient, x)
+    pattern = pattern + pattern.T
+    rows, columns = (np.array(i, int) for i in pattern.get_triplet())
+    n_steps = np.ones(n)
+    for _ in range(3):
+        n_steps = np.bincount(rows, n_steps[columns], minlength=n)
+    if np.sum(n_steps) <= limit:
+        return {}
+
+    directions = _get_directions(pattern, rows, columns)
+    m = max(directions) + 1
+    seeds = cas.DM(cas.Sparsity.triplet(n, m, range(n), directions), 1)
+    products = [  # (With all at once, the function would need far more memory.)
+        cas.densify(cas.jtimes(gradient, x, seeds[:, i : min(i + 64, m)]))
+        for i in range(0, m, 64)
+    ]
+    # Row i of a product is the sum of the entries of row i, over the columns of this direction. It is one entry of the matrix if
+    # it is the only one there. Otherwise, its mirror image is.
+    places = rows + n * np.array(directions)[columns]
+    is_alone = np.bincount(places)[places] == 1
+    mirror = np.lexsort((columns, rows))
+    places = np.where(is_alone, places, places[mirror])[rows <= columns]
+    hessian = cas.MX(cas.triu(pattern), cas.horzcat(*products)[places.tolist()])
+    return {"hess_lag": cas.Function("hess_lag", [x, p, *factors], [hessian])}
+
+
+def _get_directions(pattern: cas.Sparsity, rows, columns) -> list[int]:
+    """
+    Return the number of a direction for each column of a symmetric matrix, so that few directions give all entries.
+
+    The fullest columns get one each. Others share one if they have no row in common, apart from the rows of those columns.
+    """
+    n_entries = np.bincount(columns, minlength=pattern.size2())
+
+    def count(limit):
+        is_full = n_entries > limit
+        rest = columns[~is_full[rows] & ~is_full[columns]]
+        return np.sum(is_full) + np.max(np.bincount(rest), initial=0)
+
+    is_full = n_entries > min([0, *2 ** np.arange(len(n_entries).bit_length())], key=count)  # fmt: skip
+    directions = np.cumsum(is_full) - 1
+    others = np.flatnonzero(~is_full).tolist()
+    if others:
+        shared = pattern.sub(others, others)[0].uni_coloring()
+        places, numbers = shared.get_triplet()
+        directions[np.array(others)[places]] = np.sum(is_full) + np.array(numbers)
+    return directions.tolist()
 
 
 MOVES = set(
@@ -79,7 +161,9 @@ ELEMENTWISE = {
     "bitwise_and": cas.logic_and, "bitwise_or": cas.logic_or,
     "deg2rad": lambda x: x * (np.pi / 180), "radians": lambda x: x * (np.pi / 180),
     "rad2deg": lambda x: x * (180 / np.pi), "degrees": lambda x: x * (180 / np.pi),
-    "isnan": lambda x: x != x, "sinc": lambda x: cas.if_else(x == 0, 1, cas.sin(np.pi * x) / (np.pi * x)),
+    # (CasADi simplifies `x != x` to 0.)
+    "isnan": lambda x: cas.logic_not(cas.fabs(x) <= np.inf), "isfinite": lambda x: cas.fabs(x) < np.inf,
+    "sinc": lambda x: cas.if_else(x == 0, 1, cas.sin(np.pi * x) / (np.pi * x)),
 }  # fmt: skip
 
 
@@ -190,9 +274,10 @@ def _lookup(table, index):
     out = np.broadcast_shapes(*map(_shape, index))
     number = 0
     for i, n in zip(index, shape):
-        if type(i) is not u.Node:
-            i = np.where(np.less(i, 0), np.add(i, n), i)
-        number = number * n + _spread(i, out)
+        i = _spread(i, out)
+        i = cas.if_else(i < 0, i + n, i)
+        # CasADi gives NaN for a number outside of the table
+        number = cas.if_else((i >= 0) * (i < n), number * n + i, -1)
     return cas.vec(cas.MX(_broadcast(table))[number])
 
 
@@ -397,11 +482,23 @@ def _interp(x, xp, fp):
     return cas.DM(weights) @ _column(fp)
 
 
+def _solve(A, b):
+    # If no solver is named, CasADi up to 3.8.2 takes special ones for triangular matrices, whose derivatives are wrong, and
+    # `cas.inv()` has the same fault for a single element: https://github.com/casadi/casadi/pull/4553
+    return cas.solve(cas.MX(A), cas.MX(b), "qr")
+
+
+def _pinv(A):
+    if A.shape[0] >= A.shape[1]:
+        return _solve(A.T @ A, A.T)
+    return _solve(A @ A.T, A).T
+
+
 OTHERS = {
     "matmul": _matmul,
-    "solve": _each_matrix(lambda a, b: cas.solve(cas.MX(a), cas.MX(b))),
-    "inv": _each_matrix(cas.inv),
-    "pinv": _each_matrix(cas.pinv),
+    "solve": _each_matrix(_solve),
+    "inv": _each_matrix(lambda A: _solve(A, np.eye(A.shape[0]))),
+    "pinv": _each_matrix(_pinv),
     "det": _by_elements(_det),
     "cholesky": _by_elements(lambda a: cas.chol(a).T),
     "cumsum": _accumulate(operator.add),
@@ -481,9 +578,11 @@ def to_casadi(x, flat=False):
     if type(x) is not u.Unsolved:
         return x
     for node in u.in_order(x, is_done=lambda n: n.translation is not None):
-        node.translation = (
-            _translate_input(node) if node.fn is None else _translate(node)
-        )
+        column = _translate_input(node) if node.fn is None else _translate(node)
+        if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
+            # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
+            column = cas.repmat(column, np.size(node.value), 1)
+        node.translation = column
     if type(x.node.translation) is not cas.MX:
         x.node.translation = cas.MX(x.node.translation)
     return x.node.translation if flat else _matrix(x.node)
@@ -551,7 +650,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
                 for i, operation in enumerate(operations)
                 if operation == cas.OP_CONST
             ]
-            limit = 1e-12 * min([1, *filter(None, constants)])
+            limit = 1e-12 * min([1, *(min(c, 1 / c) for c in constants if c)])
             if slopes.is_constant() and np.all(np.abs(cas.DM(slopes)) <= limit):
                 column = cas.substitute(column, cas.veccat(*symbols), 0)
     finally:
@@ -740,7 +839,7 @@ class _Callback(cas.Callback):
         self._function = function
         self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
         self.iteration = 0
-        self.is_interrupted = False
+        self.error = None
         self.construct("callback", {})
 
     def get_n_in(self):
@@ -759,8 +858,8 @@ class _Callback(cas.Callback):
         results = dict(zip(cas.nlpsol_out(), results))
         try:
             self._function(self.iteration, results["x"], results["lam_g"])
-        except KeyboardInterrupt:  # CasADi does not pass it on
-            self.is_interrupted = True
+        except BaseException as error:  # CasADi does not pass it on
+            self.error = error
             return [1]  # Stop
         self.iteration += 1
         return [0]
@@ -793,6 +892,8 @@ class CasadiEngine(Engine):
         self._get_bounds = cas.Function("bounds", [p], [lower, upper])
         [f] = _get_columns([problem.f])
 
+        options = options or {}
+        detect_simple_bounds = detect_simple_bounds and not _has_jumps(g)
         all_options = {
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
@@ -819,6 +920,11 @@ class CasadiEngine(Engine):
             all_options["print_time"] = False  # No time printing
             all_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
+        approximation = options.get("ipopt.hessian_approximation")
+        # (With simple bounds, CasADi's function would get fewer multipliers.)
+        if approximation != "limited-memory" and not detect_simple_bounds:
+            all_options.update(_get_hessian_options(f, g, x, p))
+
         self._callback = None
         if callback is not None:
             # (To refer to `self` in this function would keep it in memory.)
@@ -834,7 +940,7 @@ class CasadiEngine(Engine):
             "solver",
             "ipopt",
             {"x": x, "p": p, "f": f, "g": g},
-            {**all_options, **(options or {})},
+            {**all_options, **options},
         )
 
     def solve(self, start: Values) -> tuple[Values, dict]:
@@ -850,20 +956,24 @@ class CasadiEngine(Engine):
                 lbg=lower,
                 ubg=upper,
             )
-        except SystemError as error:
-            # CasADi makes this of Ctrl-C, sometimes several times
+        except (SystemError, RuntimeError) as error:
+            # CasADi makes this of Ctrl-C, sometimes several times, or puts it into the message if it stops a function of Python
             cause = error
             while cause.__cause__ is not None:
                 cause = cause.__cause__
-            if isinstance(cause, KeyboardInterrupt):
+            if isinstance(cause, KeyboardInterrupt) or (
+                str(error).rstrip().endswith("KeyboardInterrupt")
+            ):
                 raise KeyboardInterrupt from None
             raise
         finally:
             _forget_runs_of_neuralfoil()
-        if self._callback is not None and self._callback.is_interrupted:
-            raise KeyboardInterrupt
-        values = _get_values(self.problem, result["x"], result["lam_g"])
-        return values, self._solver.stats()
+        if self._callback is not None and self._callback.error is not None:
+            raise self._callback.error
+        stats = self._solver.stats()
+        if stats["return_status"] == "NonIpopt_Exception_Thrown":
+            raise KeyboardInterrupt  # Ctrl-C while Python computed a part of the model
+        return _get_values(self.problem, result["x"], result["lam_g"]), stats
 
     @staticmethod
     def evaluate(arrays: list[u.Unsolved], values: Values) -> list[np.ndarray]:

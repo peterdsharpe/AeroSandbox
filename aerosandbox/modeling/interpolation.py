@@ -151,42 +151,17 @@ class InterpolatedModel(SurrogateModel):
         super().__call__(x)  # Checks the type of `x`
 
         if isinstance(self.x_data_coordinates, dict):
-
-            def get_shape(value):
-                try:
-                    return value.shape
-                except AttributeError:
-                    return tuple()
-
-            shape = np.broadcast_shapes(*[get_shape(v) for v in x.values()])
-            shape_for_reshaping = (int(np.prod(shape)),)
-
-            def reshape(value):
-                try:
-                    return np.reshape(value, shape_for_reshaping)
-                except ValueError:
-                    if (
-                        isinstance(value, int)
-                        or isinstance(value, float)
-                        or value.shape == tuple()
-                        or np.prod(value.shape) == 1
-                    ):
-                        return value * np.ones(shape_for_reshaping)
-                raise ValueError("Could not reshape value of one of the inputs!")
-
-            x = np.stack(
-                tuple(reshape(x[k]) for k, v in self.x_data_coordinates.items()), axis=1
-            )
+            x = [x[name] for name in self.x_data_coordinates]
+        else:
+            x = [x]
+        x = np.broadcast_arrays(*x)
 
         output = np.interpn(
             points=self.x_data_coordinates_values,
             values=self.y_data_structured,
-            xi=x,
+            xi=np.stack([np.ravel(i) for i in x], axis=1),
             method=self.method,
-            bounds_error=False,  # Can't be set true if general MX-type inputs are to be expected.
+            bounds_error=False,  # The points can be variables, whose values are not known yet
             fill_value=self.fill_value,
         )
-        try:
-            return np.reshape(output, shape)
-        except UnboundLocalError:
-            return output
+        return np.reshape(output, np.shape(x[0]))

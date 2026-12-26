@@ -132,10 +132,6 @@ def black_box(
     if fd_step_iter is not None:
         fd_options["h_iter"] = fd_step_iter
 
-    # NOTE: This is the ONLY place outside of aerosandbox.numpy where CasADi is directly
-    # imported. This exception is necessary because cas.Callback is a CasADi-specific
-    # feature for creating custom callback functions with finite-difference gradients.
-    # There is no backend-agnostic abstraction for this functionality.
     import casadi as cas
 
     options = {"enable_fd": True, "fd_method": fd_method, "fd_options": fd_options}
@@ -304,45 +300,9 @@ def black_box(
             - Positional arguments should be required.
             - Positional arguments should have the option of being passed as keyword arguments.
         """
-        inputs = []
-
-        # Check number of positional arguments in the signature
-        n_required_args = sum(
-            1
-            for parameter in signature.parameters.values()
-            if parameter.default is parameter.empty
-        )
-        n_args = len(signature.parameters)
-        if len(args) > n_args:
-            # Note: required arguments may legally be passed as keyword arguments, so only
-            # an upper-bound check applies here. (Missing required arguments are caught,
-            # per-argument, in the loop below.)
-            raise TypeError(
-                f"Takes from {n_required_args} to {n_args} positional arguments but {len(args)} were given"
-            )
-
-        for name in kwargs:
-            if name not in signature.parameters:
-                raise TypeError(f"Got an unexpected keyword argument '{name}'")
-
-        for i, (name, parameter) in enumerate(signature.parameters.items()):
-            if i < len(args):
-                input = args[i]
-                if name in kwargs:
-                    raise TypeError(
-                        f"Got multiple values for argument '{name}': {input} and {kwargs[name]}"
-                    )
-
-            elif name in kwargs:
-                input = kwargs[name]
-
-            else:
-                if parameter.default is parameter.empty:
-                    raise TypeError(f"Missing required argument '{name}'")
-                else:
-                    input = parameter.default
-
-            inputs.append(input)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        inputs = list(bound.arguments.values())
 
         ### Check the length of each input
         if len(inputs) != len(lengths):
@@ -361,10 +321,17 @@ def black_box(
 
         return operation(*[np.asarray(x) for x in inputs])
 
+    def refuse_tensors(*_):
+        raise TypeError(
+            "A black box takes no tensors of PyTorch or arrays of JAX, since their derivatives do not go through it. Call the "
+            "function itself, or pass NumPy arrays."
+        )
+
     operation = _Operation(
         "black_box",
         lambda *inputs: np.adopt(wrapped_function(*map(cas.DM, inputs))),
         lambda *inputs: wrapped_function(*inputs),
+        refuse_tensors,
     )
 
     wrapped_function_with_kwargs_support.wrapped_function = wrapped_function

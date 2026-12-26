@@ -1,4 +1,4 @@
-from aerosandbox.common import ExplicitAnalysis
+from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from typing import Literal
@@ -250,6 +250,8 @@ class MSES(ExplicitAnalysis):
             "alpha", "CL", "CD", etc. Runs that do not converge are not included. If no runs
             converge, an empty dictionary is returned.
         """
+        refuse_derivatives("MSES", self, alpha, Re, mach)
+
         ### Make all inputs iterables:
         alphas, Res, machs = np.broadcast_arrays(
             np.ravel(alpha),

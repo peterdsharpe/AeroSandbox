@@ -125,6 +125,20 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 
 # Released versions
 
+## 4.4.1
+
+- **Fixed: five faults that gave wrong results without an error.** All come from CasADi, which AeroSandbox uses for optimization, and earlier versions have most of them, too. We found no wrong result in our tutorials, examples, and tests, but please look for these in your own code:
+  - **Boolean masks for variables, or for what is calculated from them,** such as `x[time > 2]`, only selected from the first two elements, also in assignments. So `opti.subject_to(x[time > 2] >= 5)` limited the wrong elements. Now they select as in NumPy. A mask that depends on variables, such as in `x[x > 0]`, gives an error: use `np.where()` instead.
+  - **A vector plus or minus a number, minus the same vector,** was only the number, without the shape of the vector. With `x_te = x_le + chord`, `np.sum(x_te - x_le)` was one chord instead of the sum for all sections.
+  - **Some optimizations reported success, but had not found the optimum.** The result met all constraints, but a better one existed: 4% less drag in our example, a wing with 12 variable chords that carries its weight in three flight conditions (`opti.subject_to(lift >= weight)`). Your problem may be affected if both are true:
+    1. A constraint, or the calculation behind it, adds, subtracts, or compares a vector and a single number that is a variable or depends on variables, like this weight. (`lift / weight >= 1`, or one constraint for each element in a loop, was right.)
+    2. One constraint depends on more than twice as many variables as there are constraints with this number. Each element of a vector counts: here, each constraint depends on 13 variables (12 chords and a lift coefficient), and 3 constraints contain the weight. So trajectories are rarely affected, unless a constraint sums over many points, such as for the total energy.
+  - **`np.linalg.solve()` with a triangular matrix of variables,** such as from `np.tril()`, could have wrong derivatives, and `np.linalg.inv()` and `np.linalg.pinv()` of a 1x1 matrix always had, so that optimizations could miss the optimum. (With `expand=True`, a triangular matrix now gives an error, as most matrices do: leave `expand` out.)
+  - **`np.cumsum(..., axis=...)` of a matrix of variables from `np.diag()`, `np.tril()`, or `np.triu()`** lost elements.
+- **If one of these is in your code, or if you are unsure,** solve your problem again with this version, from your old result as the first guess. If the optimum stays the same, your result was right. If it changes and your code has one of these, use the new one, even if it is worse: the old one may have broken your constraints. If it is worse although your code has none of these, the solver found another local optimum (see below).
+- **Large trajectories converge more often, and faster.** The gain is largest with CasADi 3.8: a quadcopter flip with 600 to 2,500 points was solved within 300 iterations in 9 of 40 runs, and now in all 40 (with CasADi 3.7: in 29, and now in 36). Problems with fewer than about 500 points hardly change. But where a problem has several local optima, such as the shape of an airfoil, the solver may end at another one, sometimes much better or much worse: compare the results from several first guesses. (The solver now scales each matrix anew: `ipopt.mumps_permuting_scaling=0`.)
+- **Optimizations that evaluate NeuralFoil at thousands of points** need less time and memory: with 9,600 points, about half the time or less, and two thirds of the memory. The results are the same up to rounding, but see the note on local optima above.
+
 ## 4.4.0
 
 This version is faster, most of all in optimizations with airplanes and airfoils, and corrects several models. It comes with [new documentation](https://peterdsharpe.github.io/AeroSandbox/). Scripts for 4.3 run unchanged, except for the points under "What to check in your code".

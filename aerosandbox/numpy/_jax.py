@@ -93,31 +93,36 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
 
 
 def _array(x):
+    """Turn a list into an array, as NumPy does. Tuples stay if they contain only numbers: they are shapes or axes."""
     if isinstance(x, (list, tuple)) and library_of(x):
-        x = [
-            np.asarray(i)
-            if isinstance(i, (list, tuple)) and not library_of(i)
-            else _array(i)
-            for i in x
-        ]
-        return jnp.stack(jnp.broadcast_arrays(*x))
-    return x
+        return jnp.stack(jnp.broadcast_arrays(*map(_array, x)))
+    return np.asarray(x) if isinstance(x, list) else x
 
 
 def call(path: str, *args, **kwargs):
     if path == "asanyarray":
         path = "asarray"
-    if path in ("array", "asarray") or path not in _TAKES_LISTS:
+    if path in ("block", "select", "linalg.multi_dot"):
+        pass  # Their arguments stay lists
+    elif path in ("array", "asarray") or path not in _TAKES_LISTS:
         args = [_array(x) for x in args]
+        kwargs = {k: _array(v) for k, v in kwargs.items()}
     elif isinstance(args[0], (list, tuple)):
         args = (
             [x if library_of(x) else np.asarray(x) for x in map(_array, args[0])],
             *args[1:],
         )
-    if path.endswith("_like"):
-        kwargs = {k: v for k, v in kwargs.items() if k in ("dtype", "shape")}
-    kwargs = {k: v for k, v in kwargs.items() if v is not None}
+    if path.endswith("_like"):  # JAX has only one memory order, and no subclasses
+        kwargs = {k: v for k, v in kwargs.items() if k not in ("order", "subok")}
+    if path == "clip":
+        kwargs = {k.removeprefix("a_"): v for k, v in kwargs.items()}
     if path == "put_item":
         x, new, i = args
         return jnp.asarray(x).at[i].set(new)
-    return operator.attrgetter(path)(jnp)(*args, **kwargs)
+    try:
+        function = operator.attrgetter(path)(jnp)
+    except AttributeError:
+        raise NotImplementedError(
+            f"JAX has no function `jax.numpy.{path}()`."
+        ) from None
+    return function(*args, **kwargs)

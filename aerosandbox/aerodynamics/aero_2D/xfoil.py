@@ -1,4 +1,4 @@
-from aerosandbox.common import ExplicitAnalysis
+from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable, ConcreteArray
 import subprocess
@@ -626,6 +626,7 @@ class XFoil(ExplicitAnalysis):
             The keys are the columns that XFoil reports. "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
+        refuse_derivatives("XFoil", self, alpha)
         alphas = np.reshape(np.array(alpha), -1)
 
         commands = []
@@ -712,6 +713,7 @@ class XFoil(ExplicitAnalysis):
             The keys are the columns that XFoil reports. "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
+        refuse_derivatives("XFoil", self, cl)
         cls = np.reshape(np.array(cl), -1)
 
         commands = []

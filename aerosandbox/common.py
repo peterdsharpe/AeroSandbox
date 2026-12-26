@@ -90,6 +90,21 @@ def find_in(x, f: Callable):
     return next((found for i in x if (found := find_in(i, f)) is not None), None)
 
 
+def refuse_derivatives(program: str, *inputs) -> None:
+    """Raise an error if somebody can ask for derivatives by an input of another program, which cannot compute any."""
+
+    def get_reason(x):
+        if np.library_of(x) in ("torch", "jax") and np.needs_derivatives(x):
+            return (
+                f"{program} is another program, so its results have no derivatives. For the results alone, pass numbers, such "
+                "as `np.get_value(x)`. (It cannot run in `jax.jit()`.)"
+            )
+
+    reason = find_in(inputs, get_reason)
+    if reason:
+        raise NotImplementedError(reason)
+
+
 def are_known_to_be_equal(a, b) -> bool:
     """
     Return whether two objects are the same or have equal values, so that one can stand for both.
@@ -337,121 +352,31 @@ class AeroSandboxObject(ABC):
     def substitute_solution(
         self,
         sol: OptiSol,
-        inplace: bool | None = None,
+        inplace: bool = True,
     ):
-        """Substitute a solution from CasADi's solver recursively.
+        """Do the same as ``sol(self)``, the older way.
 
         .. deprecated::
-            This function is deprecated and will be removed in a future version.
-            Use ``sol(x)``, which now works recursively on complex data structures.
+            Use ``sol(x)``, which also works for lists and dictionaries of objects.
 
         Parameters
         ----------
         sol : OptiSol
-            The solution object from a solved optimization problem.
-        inplace : bool | None, optional
-            If True, modify this object in-place. If False, return a modified
-            copy. Default is True.
-
-        Returns
-        -------
-        None or AeroSandboxObject
-            If ``inplace=True``, returns None (modifies self in-place).
-            If ``inplace=False``, returns a new object with substituted values.
+            The solution of an optimization problem.
+        inplace : bool, optional
+            If True (the default), change this object. If False, return a new one.
         """
         import warnings
 
         warnings.warn(
-            "This function is deprecated and will break at some future point.\n"
-            "Use `sol(x)`, which now works recursively on complex data structures.",
+            "`x.substitute_solution(sol)` is deprecated and will go. Use `x = sol(x)`.",
             DeprecationWarning,
             stacklevel=2,
         )
-
-        # Set defaults
-        if inplace is None:
-            inplace = True
-
-        def convert(item):
-            """Convert CasADi symbolic types to numeric values recursively."""
-            # If it can be converted, do the conversion.
-            if np.is_symbolic(item):
-                return sol(item)
-
-            t = type(item)
-
-            # If it's a Python iterable, recursively convert it, and preserve the type as best as possible.
-            if issubclass(t, list):
-                return [convert(i) for i in item]
-            if issubclass(t, tuple):
-                return tuple([convert(i) for i in item])
-            if issubclass(t, set) or issubclass(t, frozenset):
-                return {convert(i) for i in item}
-            if issubclass(t, dict):
-                return {convert(k): convert(v) for k, v in item.items()}
-
-            # Skip certain Python types
-            for type_to_skip in (
-                bool,
-                str,
-                int,
-                float,
-                complex,
-                range,
-                type(None),
-                bytes,
-                bytearray,
-                memoryview,
-            ):
-                if issubclass(t, type_to_skip):
-                    return item
-
-            # Skip Opti and OptiSol types
-            for type_to_skip in (Opti, OptiSol):
-                if issubclass(t, type_to_skip):
-                    return item
-
-            # If it's any other type, try converting its attribute dictionary:
-            try:
-                newdict = {k: convert(v) for k, v in item.__dict__.items()}
-
-                if inplace:
-                    for k, v in newdict.items():
-                        setattr(item, k, v)
-
-                    return item
-
-                else:
-                    newitem = copy.copy(item)
-                    for k, v in newdict.items():
-                        setattr(newitem, k, v)
-
-                    return newitem
-
-            except AttributeError:
-                pass
-
-            # Try converting it blindly. This will catch most NumPy-array-like types.
-            try:
-                return sol(item)
-            except (NotImplementedError, TypeError, ValueError):
-                pass
-
-            # At this point, we're not really sure what type the object is. Raise a warning and return the item, then hope for the best.
-            import warnings
-
-            warnings.warn(
-                f"In solution substitution, could not convert an object of type {t}.\n"
-                f"Returning it and hoping for the best.",
-                UserWarning,
-            )
-
-            return item
-
-        result = convert(self)
-        convert = None  # It refers to itself, which would keep the solution in memory
+        solved = sol(self)
         if not inplace:
-            return result
+            return solved
+        self.__dict__ = solved.__dict__
 
 
 def load(
@@ -807,8 +732,7 @@ class ImplicitAnalysis(AeroSandboxObject):
     def save(self, *args, **kwargs) -> None:
         """Save the analysis to a file, without its optimization environment.
 
-        See `AeroSandboxObject.save()` for the arguments. The environment and its
-        solution are CasADi objects, which cannot be saved. All results of a solved
+        See `AeroSandboxObject.save()` for the arguments. All results of a solved
         analysis are kept.
         """
         analysis = self.copy()

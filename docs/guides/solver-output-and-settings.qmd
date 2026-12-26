@@ -182,7 +182,7 @@ _common.card(ax, (88, 0.5, "start", "C3"), (46, 1.42, "optimum", "C3"), (90, 1.7
 - Turn the log off for sweeps, and leave it on while you develop a model.
 - A callback makes each iteration slower, because Python evaluates your expressions again.
 - `options` override the other arguments. With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
-- AeroSandbox changes two of IPOPT's defaults: `mu_strategy` is `adaptive`, and `fast_step_computation` is `yes`. You can change them back in `options`. We compared the two strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
+- AeroSandbox changes three of IPOPT's defaults: `mu_strategy` is `adaptive`, `fast_step_computation` is `yes`, and `mumps_permuting_scaling` is `0`, which lets large trajectories converge (since version 4.4.1). You can change them back in `options`. We compared the two strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
 
 ## Related pages
 
