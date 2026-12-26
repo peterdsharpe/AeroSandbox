@@ -1,5 +1,5 @@
 from aerosandbox._renamed import renamed_arguments
-from aerosandbox.common import ExplicitAnalysis, _Results
+from aerosandbox.common import _RENAMED_RESULT_KEYS, ExplicitAnalysis, _Results
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from typing import Literal
@@ -441,7 +441,9 @@ class MSES(ExplicitAnalysis):
             # runs_output["mach"] = runs_output.pop("Ma")
             runs_output = {"mach": runs_output.pop("Ma"), **runs_output}
 
-            return _Results(runs_output)
+            return _Results(
+                runs_output, renamed=_RENAMED_RESULT_KEYS | {"alfa": "alpha_deg"}
+            )
 
 
 if __name__ == "__main__":

@@ -1059,7 +1059,7 @@ class Airplane(AeroSandboxObject):
                 f"The airplane '{self.name}' has no control surface with the name "
                 f"{', '.join(repr(n) for n in unknown)}, so these deflections do nothing. "
                 f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}.",
-                stacklevel=2,
+                stacklevel=3,  # Past `renamed_arguments`
             )
 
         deflected_airplane = copy.deepcopy(self)

@@ -2921,6 +2921,8 @@ class OptiSol:
                 return frozenset(convert(i) for i in x)
             if issubclass(t, set):
                 return {convert(i) for i in x}
+            if hasattr(t, "_map_values"):  # Results of analyses, which keep their old keys
+                return x._map_values(convert)
             if issubclass(t, dict):
                 return {convert(k): convert(v) for k, v in x.items()}
 

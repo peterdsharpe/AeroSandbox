@@ -621,7 +621,7 @@ class XFoil(ExplicitAnalysis):
 
             * A float that corresponds to an angle of attack (in degrees), in which case the
               alpha inputs are split into two sequences that diverge from the `start_at`
-              value. Successful runs are then sorted by `alpha` before returning.
+              value. Successful runs are then sorted by `alpha_deg` before returning.
 
         Returns
         -------
@@ -707,7 +707,7 @@ class XFoil(ExplicitAnalysis):
 
             * A float that corresponds to a lift coefficient, in which case the cl inputs are
               split into two sequences that diverge from the `start_at` value. Successful runs
-              are then sorted by `alpha` before returning.
+              are then sorted by `alpha_deg` before returning.
 
         Returns
         -------

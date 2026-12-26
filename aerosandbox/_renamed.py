@@ -168,6 +168,19 @@ def with_old_names(method: Callable, old_names: dict[str, str]) -> Callable:
     return wrapper
 
 
+def old_method(old: str, method: Callable) -> Callable:
+    """Return a method by its old name, which warns and calls `method`, also from an override through `super()`."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        warn(message(type(self).__name__, old, method.__name__, "method"))
+        return method(self, *args, **kwargs)
+
+    wrapper.__name__, wrapper._is_old_name = old, True
+    wrapper.__qualname__ = wrapper.__qualname__.rpartition(".")[0] + "." + old
+    return wrapper
+
+
 def module_getattr(module_globals: dict) -> Callable:
     """Return a `__getattr__` for a module, which gives a renamed function by its old name, with a warning."""
     module = module_globals["__name__"]

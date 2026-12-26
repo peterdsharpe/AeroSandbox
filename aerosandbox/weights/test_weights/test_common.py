@@ -1499,6 +1499,9 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
     with pytest.warns(Version5Warning, match="`wing_aero` is now `wing_aero_components`"):
         assert aero["wing_aero"].L == 1375.8957476582427
     assert sum(c.L for c in aero["wing_aero_components"]) == pytest.approx(aero["L"])
+    for copy in (aero.copy(), asb.Opti().solve(verbose=False)(aero)):  # Keep the old keys
+        with pytest.warns(Version5Warning, match="`wing_aero` is now"):
+            assert copy["wing_aero"].L == 1375.8957476582427
 
     state = asb.OperatingPoint(alpha_deg=5).state
     assert "alpha" not in state
@@ -1535,9 +1538,14 @@ def test_overriding_methods_with_old_names_work_with_a_warning():
 
         class MyWing(asb.Wing):
             def mean_sweep_angle(self, x_nondim=0.25):
-                return 10.0
+                return super().mean_sweep_angle(x_nondim) + 10.0
 
-    assert MyWing().mean_sweep_angle_deg() == 10
+    airfoil = asb.Airfoil("naca0012")
+    wing = MyWing(
+        xsecs=[asb.WingXSec(xyz_le=[x, x, 0], airfoil=airfoil) for x in (0, 1)]
+    )
+    with pytest.warns(Version5Warning, match="`mean_sweep_angle` is now"):
+        assert wing.mean_sweep_angle_deg() == pytest.approx(55)
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():
@@ -1561,6 +1569,12 @@ def test_each_new_name_of_an_angle_is_in_the_library():
                 names.add(node.value)
     assert set(RENAMED.values()) <= names
     assert set(RENAMED.values()).isdisjoint(RENAMED)
+
+
+class _ControlSurfaceWithSlots(asb.ControlSurface):
+    """Its pickles have a state `(dict, slots)`."""
+
+    __slots__ = ("note",)
 
 
 def test_files_and_pickles_of_version_4_have_the_new_names(tmp_path):
@@ -1636,3 +1650,8 @@ def test_files_and_pickles_of_version_4_have_the_new_names(tmp_path):
         b"\x88\x8c\x19analysis_specific_options\x94}\x94ub."
     )
     assert surface.deflection_deg == 5 and "deflection" not in vars(surface)
+
+    surface = _ControlSurfaceWithSlots(deflection_deg=5)
+    surface.note = "flap"
+    for copy in (pickle.loads(pickle.dumps(surface)), surface.copy()):
+        assert (copy.deflection_deg, copy.note) == (5, "flap")

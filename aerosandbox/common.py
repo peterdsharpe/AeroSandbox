@@ -14,7 +14,7 @@ from abc import abstractmethod, ABC
 import copy
 import functools
 import inspect
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 import dill
 from pathlib import Path
 import platform
@@ -139,6 +139,18 @@ class _Results(dict):
             return self.__missing__(key)
         return super().get(key, default)
 
+    def _map_values(self, f: Callable) -> "_Results":
+        """Return results with `f` applied to each value, which keep the old keys, as for `OptiSol.value()`."""
+        return _Results(
+            {k: f(v) for k, v in self.items()},
+            renamed=self._old_keys,
+            old_values={k: f(v) for k, v in self._old_values.items()},
+        )
+
+    def copy(self) -> "_Results":
+        """Return a shallow copy, which keeps the old keys."""
+        return self._map_values(lambda v: v)
+
 
 @functools.lru_cache
 def _get_argument_names(cls: type) -> tuple[list[str], bool]:
@@ -213,6 +225,12 @@ class AeroSandboxObject(ABC):
             if inspect.isfunction(init) and _renamed.get_rules(init)[2]:
                 cls.__init__ = _renamed.renamed_arguments(init)
                 cls.__init__._takes_old_names = True  # For `_get_argument_names()`
+            for old, new in _renamed.RENAMED.items():  # Also for `super().mean_sweep_angle()` in an override
+                method = vars(cls).get(new)
+                if inspect.isfunction(method) and (
+                    getattr(getattr(cls, old, None), "_is_old_name", True)
+                ):
+                    setattr(cls, old, _renamed.old_method(old, method))
             return
         for name, method in list(vars(cls).items()):
             if not inspect.isfunction(method):
@@ -267,7 +285,9 @@ class AeroSandboxObject(ABC):
         """Get an angle in degrees by its name of before AeroSandbox 4.6; Python calls this only for names it didn't find."""
         if name in _renamed.RENAMED and self._is_renamed(name):
             return getattr(self, self._warn_renamed(name))
-        attribute = inspect.getattr_static(type(self), name, None)
+        if name.startswith("__") and name.endswith("__"):  # Such as `__deepcopy__`, which Python looks for often
+            raise AttributeError(name, name=name, obj=self)
+        attribute = getattr(type(self), name, None)  # A property gives itself here
         if hasattr(type(attribute), "__get__"):
             # A property that raised an `AttributeError` inside: show its own error
             return attribute.__get__(self, type(self))
@@ -289,10 +309,13 @@ class AeroSandboxObject(ABC):
         _renamed.warn(_renamed.message(type(self).__name__, name, new, "attribute"))
         return new
 
-    def __setstate__(self, state: dict) -> None:
+    def __setstate__(self, state: dict | tuple) -> None:
         """Restore an object from a pickle or a copy, also one of before AeroSandbox 4.6, with other names of angles."""
         renamed = _get_renamed(type(self))
-        self.__dict__.update({renamed.get(k, k): v for k, v in state.items()})
+        state, slots = state if isinstance(state, tuple) else (state, None)  # With `__slots__`
+        self.__dict__.update({renamed.get(k, k): v for k, v in (state or {}).items()})
+        for k, v in (slots or {}).items():
+            object.__setattr__(self, renamed.get(k, k), v)
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.

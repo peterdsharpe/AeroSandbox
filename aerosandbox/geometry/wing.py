@@ -2233,7 +2233,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "An airfoil is not specified for WingXSec. Defaulting to NACA 0012.",
-                stacklevel=2,
+                stacklevel=3,  # Past `renamed_arguments`
             )
             airfoil = Airfoil("naca0012")
         if control_surfaces is None:
@@ -2258,7 +2258,7 @@ class WingXSec(AeroSandboxObject):
 
             warnings.warn(
                 "DEPRECATED: Define control surfaces using the `control_surfaces` parameter, which takes in a list of asb.ControlSurface objects.",
-                stacklevel=2,
+                stacklevel=3,  # Past `renamed_arguments`
             )
             control_surface_is_symmetric = deprecated_kwargs.pop(
                 "control_surface_is_symmetric", True
