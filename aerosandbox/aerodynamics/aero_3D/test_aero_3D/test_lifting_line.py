@@ -1110,11 +1110,12 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
 
     # A batch of one gives results of shape (1,), and the analysis keeps its solution, as for a single point
     loads = analysis.get_spanwise_loads()
-    one_point = asb.OperatingPoint(velocity=15, alpha=np.array([5.0]), beta=2)
-    analysis.op_point = one_point
-    assert np.shape(analysis.run()["CL"]) == (1,)
-    assert analysis.get_spanwise_loads()["CL"] == pytest.approx(loads["CL"])
-    analysis.op_point = one_point
+    analysis.op_point = asb.OperatingPoint(velocity=15, alpha=np.array([5.0]), beta=2)
+    for _ in range(2):  # The analysis keeps its batch
+        assert np.shape(analysis.run()["CL"]) == (1,)
+    loads_of_one = analysis.get_spanwise_loads()
+    assert loads_of_one["CL"][:, 0] == pytest.approx(loads["CL"])
+    assert np.shape(loads_of_one["root_shear"]) == (1,)
     one = analysis.run_with_stability_derivatives(p=False)
     assert np.shape(one["Cma"]) == (1,) and one["Cma"][0] == pytest.approx(aero["Cma"])
 
