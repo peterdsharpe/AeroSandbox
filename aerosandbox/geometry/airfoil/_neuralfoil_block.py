@@ -209,9 +209,10 @@ class _Jet(_Sweep):
         )
 
     def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
-        return _JetVariable(
-            _multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]]
-        )
+        # The derivatives of all orders in one product
+        sizes = np.cumsum([d.shape[1] for d in x[1:]])[:-1]
+        d = _multiply(np.concatenate(x[1:], axis=1), W)
+        return _JetVariable(_multiply(x.value, W) + b, *np.split(d, sizes, axis=1))
 
     def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
         _, d1, d2, d3 = x
@@ -220,14 +221,24 @@ class _Jet(_Sweep):
             np.asarray(f)[:, None] if np.ndim(f) else f for f in (dy, ddy, dddy)
         )
         a_i, a_j, a_k = d1[:, c.i], d1[:, c.j], d1[:, c.k]
-        return _JetVariable(
-            y,
-            dy * d1,
-            ddy * d1[:, c.I] * d1[:, c.J] + dy * d2,
-            dddy * a_i * a_j * a_k
-            + ddy * (a_i * d2[:, c.jk] + a_j * d2[:, c.ik] + a_k * d2[:, c.ij])
-            + dy * d3,
-        )
+        # In place, since these arrays are large
+        new_d2 = dy * d2
+        new_d3 = dy * d3
+        if np.any(ddy):
+            pairs = d1[:, c.I] * d1[:, c.J]
+            pairs *= ddy
+            new_d2 += pairs
+            terms = a_i * d2[:, c.jk]
+            terms += a_j * d2[:, c.ik]
+            terms += a_k * d2[:, c.ij]
+            terms *= ddy
+            new_d3 += terms
+        if np.any(dddy):
+            terms = a_i * a_j
+            terms *= a_k
+            terms *= dddy
+            new_d3 += terms
+        return _JetVariable(y, dy * d1, new_d2, new_d3)
 
     def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
         c = self.c
