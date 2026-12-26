@@ -195,7 +195,8 @@ Some detours are no longer necessary. They still work, so there is no hurry.
 | Before | Now |
 |---|---|
 | `np.reshape(x, (3, 2))` of a vector of variables | `opti.variable(init_guess=np.ones((3, 2)))` |
-| `opti=opti` in `asb.Trim`, `asb.BladeElementMomentum`, and `asb.AeroelasticAnalysis` | Nothing, if you pass a variable: they find its problem. |
+| `opti=opti` in analyses, such as `asb.Trim` | Nothing, if you pass a variable: they find its problem. |
+| `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
 
 : {tbl-colwidths="[50,50]"}
 

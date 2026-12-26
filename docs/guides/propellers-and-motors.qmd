@@ -31,7 +31,7 @@ A 9-inch propeller that pulls a small airplane with 2 N at 15 m/s needs about `{
 | `asb.BladeElementMomentum` | thrust and power at a rotation speed, from the blades, or from diameter and pitch |
 | `motor_propeller_battery_performance()` | current, rotation speed, and efficiencies, at a given thrust or throttle |
 
-All of them take arrays and optimization variables, so you can size the propulsion together with the airplane. With optimization variables, the last one also needs `opti=opti`.
+All of them take arrays and optimization variables, so you can size the propulsion together with the airplane.
 
 ## Power from the diameter
 

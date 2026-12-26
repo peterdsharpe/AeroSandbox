@@ -585,8 +585,9 @@ reference:
           contents: [rotation_matrix_2D, rotation_matrix_3D, rotation_matrix_from_euler_angles, is_valid_rotation_matrix]
         - kind: page
           path: numpy.integrate
-          summary: {name: Integrals and derivatives, desc: "Integrals of functions, of sampled data and of differential equations, and weights for finite differences."}
+          summary: {name: Integrals and derivatives, desc: "Derivatives and integrals of functions, integrals of sampled data and of differential equations, and weights for finite differences."}
           contents:
+            - gradient_of
             - quad
             - solve_ivp
             - cumulative_trapezoid
@@ -613,7 +614,6 @@ reference:
             - known_value
             - stop_derivatives
             - differentiate_root
-            - gradient_of
             - needs_derivatives
             - change_precision
             - adopt
