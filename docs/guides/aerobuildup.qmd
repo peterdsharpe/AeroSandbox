@@ -80,7 +80,7 @@ print(f"Confidence:   {aero['analysis_confidence']:.2f}")
 Here is what the results mean:
 
 - **`L`, `D`, and `Y`** are lift, drag, and side force in newtons. `l_b`, `m_b`, and `n_b` are the rolling, pitching, and yawing moments in newton meters.
-- **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the first wing in the list.
+- **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the main wing: the first one in the list, or the one that you name with `main_wing=`.
 - **`D_induced`** is the drag that comes with lift. **`D_profile`** is the rest: friction, pressure drag, and the drag of shock waves, which is also given alone as `D_wave`.
 - **`analysis_confidence`** goes from 0 to 1. The data of the airfoils come from [NeuralFoil](airfoil-polars.qmd), a neural network, and this is its confidence in the airfoil that it trusts least. A low value usually means that a part of the airplane is stalled.
 

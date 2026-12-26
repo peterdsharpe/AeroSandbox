@@ -95,7 +95,7 @@ print(opti.explain_infeasibility())
 
 After each constraint, you see where you wrote it: the file and the line, or in a notebook, a number that stands for the cell.
 
-The report proposes one change, but which requirement gives way is your decision. A hangar is hard to widen, so let's accept a stall speed of 27 m/s. It is a parameter, so you can change it without building the problem again:
+The report proposes one change, but which requirement gives way is your decision. A hangar is hard to widen, so let's accept a stall speed of 27 m/s. It is a parameter, so you can give it another value for one solve, without building the problem again:
 
 ```{python}
 sol = opti.solve(parameter_mapping={stall_speed: 27}, verbose=False)
@@ -106,11 +106,11 @@ print(f"Span:      {sol(span):.2f} m")
 
 ## See where the solver stopped {#sec-faq-debug}
 
-After a failed solve, the last point that the solver tried is still there. `opti.debug.value()` evaluates any expression at this point, and `opti.debug.stats()["return_status"]` gives the status. We go back to 25 m/s:
+After a failed solve, the last point that the solver tried is still there. `opti.debug.value()` evaluates any expression at this point, and `opti.debug.stats()["return_status"]` gives the status. We solve again with the original 25 m/s:
 
 ```{python}
 try:
-    opti.solve(parameter_mapping={stall_speed: 25}, verbose=False)
+    opti.solve(verbose=False)
 except RuntimeError:
     print(f"Status:       {opti.debug.stats()['return_status']}")
     print(f"Wing area:    {opti.debug.value(wing_area):.2f} m²")
@@ -163,6 +163,7 @@ Everything that it reports is a real mistake. But a model that passes can still 
 
 ## Good to know
 
+- **If the solve that failed had a `parameter_mapping`,** give the same one to `opti.explain_infeasibility()` and `opti.check()`. Otherwise, they look at the problem with the original values.
 - **The proposed change is one of several.** `opti.explain_infeasibility()` looks for the smallest changes relative to the size of the limits, so its answer depends on the initial guess. It changes `==` constraints only if there is no other way.
 - **It looks only near the initial guess.** A solution can exist elsewhere, so try `opti.solve_multistart()` before you give up a requirement. If it says that all constraints can hold together, try other initial guesses or better scales.
 - **`sol.show_infeasibilities()` is less reliable.** It lists the constraints that the last point violates. In our example, that is only the hangar, although the other two are as much to blame.

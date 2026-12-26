@@ -255,6 +255,8 @@ print(jax.grad(get_drag)(jax.numpy.array([3.0, 0.2, 1.0])))
 [0.22474367 3.88564116 0.00594378]
 ```
 
+Set the double precision like this, for the whole script: `with jax.enable_x64(True):` does not work together with `jax.jit()`.
+
 The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(jax.grad(get_drag))` again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
 
 ## When to use this, and when `Opti` {#sec-gradients-when}
@@ -270,9 +272,10 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 ## Good to know {#sec-gradients-limits}
 
 - **Use double precision to compare gradients.** A tensor from `torch.tensor(3.0)` has single precision, with about seven digits. The analyses work with it, but a comparison with finite differences needs more digits.
-- **A tensor and an array of NumPy don't work together,** as in `tensor * np.array([1, 2])`: PyTorch raises an error, such as `Can't call numpy() on Tensor that requires grad`. `np.asarray(tensor)`, from `aerosandbox.numpy`, gives a tensor that does, and keeps its derivatives. The classes in `asb` do this by themselves, but functions such as those in `aerosandbox.library` do not.
+- **A tensor and an array of NumPy don't work together,** as in `tensor * np.array([1, 2])`: PyTorch raises an error, such as `Can't call numpy() on Tensor that requires grad`. `np.asarray(tensor)`, from `aerosandbox.numpy`, gives a tensor that does, and keeps its derivatives. The classes in `asb` do this by themselves, but functions do not, such as those in `aerosandbox.library`, and those that you write and give to `asb.Mission`.
 - **Use functions from `np` instead of methods,** such as `np.std(x)` for `x.std()`. The methods of a tensor are those of PyTorch, and some differ from NumPy's. A function of `aerosandbox.numpy` that does not work with tensors raises a `NotImplementedError`.
 - **Don't write a tensor into an array of NumPy.** `a = np.zeros(3); a[0] = tensor` loses the derivatives without an error. Write `np.stack([tensor, 0, 0])`.
+- **SciPy needs numbers.** A function for `scipy.optimize.fsolve()` and the like must return `np.get_value(y)` instead of a tensor `y`. The solution then has no derivatives. From [an `Opti` problem](#sec-gradients-optimum), it has them.
 - **First and second derivatives of an optimum are exact.** Higher ones are wrong, without an error. The same goes for all analyses that solve equations.
 - **`torch.vmap()` does not go through a solver.** Put several cases into one problem, as above, or use a loop. `jax.vmap()` works, and solves one case after the other.
 - **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()`, and not with `events` or `dense_output`.

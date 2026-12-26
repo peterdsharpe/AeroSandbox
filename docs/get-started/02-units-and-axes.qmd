@@ -149,4 +149,4 @@ print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
 | `CLa`, `Cmq`, ... | derivatives, from `run_with_stability_derivatives()`: here by `alpha` and by the pitch rate |
 | `x_np` | neutral point [m], in geometry axes |
 
-`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the first wing, unless you set them. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.
+`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the main wing, unless you set them. That is the first one, or the one that you name with `main_wing=`. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.

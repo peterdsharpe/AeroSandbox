@@ -17,9 +17,10 @@ One change is behind almost all others. In version 4, the variables of an `asb.O
 
 ## Compare both versions {#sec-v5-compare}
 
-Save this script as `compare.py`, in the same folder as your script. It runs your script, and prints the size of each optimization problem, and its objective at two points:
+Save this script as `compare.py`, in the same folder as your script. It runs your script, and prints the size of each optimization problem, and its objective where the solver starts and where it ends:
 
 ```{.python filename="compare.py"}
+import contextlib
 import runpy
 import sys
 
@@ -29,12 +30,13 @@ solve = asb.Opti.solve
 
 
 def solve_and_print(opti, *args, **kwargs):
-    guess = opti.debug.value(opti.f, opti.initial())
     print(f">>> {opti.nx} variables, {opti.ng} constraints", flush=True)
-    print(f">>> objective at the guess:   {guess:.6g}", flush=True)
-    sol = solve(opti, *args, **kwargs)
-    print(f">>> objective at the optimum: {sol(opti.f):.6g}", flush=True)
-    return sol
+    try:
+        return solve(opti, *args, **kwargs)
+    finally:  # Also if the solver fails
+        with contextlib.suppress(Exception):
+            f = opti.debug.stats()["iterations"]["obj"]
+            print(f">>> objective: {f[0]:.6g} at the start, {f[-1]:.6g} at the end")
 
 
 asb.Opti.solve = solve_and_print
@@ -55,15 +57,15 @@ If your script needs more packages, add them, as in `--with pandas`. Without uv,
 |---|---|
 | All numbers agree in about four digits | The optimization is very probably the same. Two things can still differ: a constraint that has no effect on this optimum, and what your script computes from the solution. So also compare the results that it prints. |
 | An error, only with version 5 | It usually says what to write. See [the list](#sec-v5-errors). |
-| `Solver failed`, only with version 5 | Compare the first two lines. If they differ, the problem has changed: see the next row. If they agree, the solver probably took another path: try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart), or [look for the cause](when-a-solve-fails.qmd). |
-| A different number of constraints, or a different objective at the guess | The problem has changed: see [the next section](#sec-v5-silent). One difference is harmless: version 5 also counts constraints without a variable in them, such as `0 * x <= 1`. |
-| Only the objective at the optimum differs | If a matrix or vector starts with equal elements, the problem can still have changed: see [the next section](#sec-v5-silent). Otherwise, it probably has several local optima. Compare them with [`opti.solve_multistart()`](design-sweeps.qmd#sec-solvers-multistart). |
+| `Solver failed`, only with version 5 | Compare the numbers of constraints, and the objectives at the start. If they differ, the problem has changed: see the next row. If they agree, the solver probably took another path: try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart), or [look for the cause](when-a-solve-fails.qmd). |
+| A different number of constraints, or a different objective at the start | The problem has changed: see [the next section](#sec-v5-silent). One difference is harmless: version 5 also counts constraints without a variable in them, such as `0 * x <= 1`. |
+| Only the objective at the end differs | If a matrix or vector starts with equal elements, the problem can still have changed: see [the next section](#sec-v5-silent). Otherwise, it probably has several local optima. Compare them with [`opti.solve_multistart()`](design-sweeps.qmd#sec-solvers-multistart). |
 
 If your script doesn't optimize anything, only its printed results count. They change in few cases, which are in the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md).
 
 ## Changes without an error {#sec-v5-silent}
 
-Look for these three in your script. They concern vectors and matrices that contain variables, also those that you made with `np.reshape()` or `np.array([[x, 1], [2, y]])`.
+The first three concern vectors and matrices that contain variables, also those that you made with `np.reshape()` or `np.array([[x, 1], [2, y]])`.
 
 **`A[0]` is a row.** It was a single number, and `A[1:]` was a list of all numbers but the first.
 
@@ -117,6 +119,19 @@ print("x @ x.T:  ", x @ x.T)
 
 `<unsolved ...>` stands for an array whose value is known only after the solve. What you see is the last step of its formula, its shape, and its value at the initial guess. The shape `()` is a single number.
 
+**A value for one solve holds only for this solve.** In version 4, a parameter kept the last value from `opti.solve(parameter_mapping=...)` or `opti.solve_sweep()`, so the next solve used it, too.
+
+```python
+opti.solve(parameter_mapping={payload: 200})
+
+# Version 4: with a payload of 200. Version 5: with the value from before
+opti.solve()
+```
+
+To change a value for good, use `opti.set_value(payload, 200)`. This works in both versions.
+
+**The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
+
 Three changes are less common:
 
 - **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
@@ -151,6 +166,8 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `keyword argument`, from a function in `np` | All arguments have NumPy's names now. | [The table below](#sec-v5-names), or no name: `np.sum(x)` |
 | `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
 | `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |
+| `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
+| `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
 

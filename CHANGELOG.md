@@ -44,6 +44,8 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - **No `opti=opti` needed.** Analyses such as `Trim`, `BladeElementMomentum`, and `AeroelasticAnalysis` find the problem of the variables in their inputs by themselves.
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
 - **Speed:** `AeroBuildup` with numbers takes about 40% less time than in 4.4 (14 ms instead of 24 ms for a small airplane). Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes 25 s instead of 30 s, and 640 MB instead of 770 MB.
+- `Airplane(main_wing="Main Wing")` names the wing that the reference area, chord, and span come from. If you name none, and the first wing is smaller than another, you get a warning.
+- `opti.explain_infeasibility()` and `opti.check()` take a `parameter_mapping`, to look into a solve that failed with one.
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
@@ -56,6 +58,8 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - **`A * x`, for a square matrix `A` and a vector `x`,** multiplies each column by an element of `x`, as in NumPy. It was each row. The same goes for `+`, `-`, `/`, and comparisons. For the old result, write `A * x[:, None]`. If the matrix is not square, this is an error now. `A @ x` stays.
 - **`x @ x.T` of a vector is a number.** It was a matrix: write `np.outer(x, x)`.
 - **The order of the elements** of `opti.x`, `opti.g`, and their limits and dual variables follows NumPy, with the last axis fastest. CasADi counted along columns. These are always vectors now, also with one element.
+- **A value in `opti.solve(parameter_mapping=...)` or `opti.solve_sweep()` holds only for that solve.** The parameter kept it before, so later solves used it, too. To change it for good, use `opti.set_value()`. `opti.value()` and `opti.debug` give the values of the last solve.
+- **`s_ref`, `c_ref`, and `b_ref` of an airplane follow its geometry,** unless you set them. They were computed once, when the airplane was made. If you change a wing afterwards, the coefficients now refer to the new shape. Airplanes from old files keep their values.
 - **Several local optima:** the solver may end at another one, sometimes much better or much worse, since it sees its variables in another order, and rounds differently. This often happens with the shape of an airfoil. Compare the results from several first guesses, for example with `opti.solve_multistart()`.
 - **The dual variable of `opti.bounded(a, x, b)`** is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
 - **`NonlinearLiftingLine.run()` with `opti=`** adds its equations to that problem. It used to solve the problem.
@@ -74,6 +78,14 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Writing into a part of an array: `A[0][1] = 5` must be `A[0, 1] = 5`. The same goes for `out=`, `np.copyto()`, `np.put()`, `np.putmask()`, `np.place()`, and `np.fill_diagonal()`.
 
 **The names of arguments** are those of NumPy, also for arrays of numbers. Of ours, these are gone: `np.where(condition=, value_if_true=, value_if_false=)`, `x=` in `np.sum()`, `np.mean()`, `np.prod()`, and `np.cumsum()`, `A=` in `np.linalg.solve()` and `np.linalg.inv()`, and `newshape=` in `np.reshape()`. `np.linspace(num=5)` needs its limits. If you leave out the names, the calls work in both versions.
+
+**Airplanes and airfoils**
+
+- `NonlinearLiftingLine.run()["CDp"]`: write `"CD_profile"`. `"CDp"` is the derivative with respect to the roll rate, as in the other analyses.
+- `airfoil.TE_thickness()`: write `airfoil.TE_thickness`, as for a `KulfanAirfoil`.
+- Misspelled arguments of `Wing`, `Airfoil`, and `get_kulfan_coordinates()`, such as `Wing(symetric=True)`. They were ignored, with a warning.
+- The methods `span()`, `area()`, and `mean_aerodynamic_chord()` of a wing no longer take a vector as a chord, not even with one element. (`AeroBuildup` never did.) With `_sectional=True`, they return arrays, not lists.
+- `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
 
 **Values of variables**
 
@@ -107,13 +119,9 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `np.is_casadi_type(x)` is now `np.is_symbolic(x)`. The old name still works in this version, with a warning.
 - The modules `determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` of `aerosandbox.numpy` are gone. Import from `aerosandbox.numpy`.
 
-**Geometry**
-
-- The methods `span()`, `area()`, and `mean_aerodynamic_chord()` of a wing no longer take a vector as a chord, not even with one element. (`AeroBuildup` never did.) With `_sectional=True`, they return arrays, not lists.
-- `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
-
 ### Numbers that change
 
+- `np.round()` of a variable rounds halves to the even number, as NumPy does: 2.5 becomes 2. It became 3.
 - `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
 - A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
 
