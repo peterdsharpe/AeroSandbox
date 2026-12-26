@@ -12,7 +12,7 @@ from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _casadi_axis,
     _renamed_arguments,
-    is_symbolic,
+    _is_symbolic,
 )
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar, _CasADiType
 
@@ -49,13 +49,13 @@ def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
     --------
     numpy.array : https://numpy.org/doc/stable/reference/generated/numpy.array.html
     """
-    if is_symbolic(
+    if _is_symbolic(
         array_like, recursive=False
     ):  # If you were literally given a CasADi array, just return it
         # Handles inputs like cas.DM([1, 2, 3])
         return cast(_CasADiType, array_like)
 
-    elif not is_symbolic(array_like, recursive=True) or (
+    elif not _is_symbolic(array_like, recursive=True) or (
         dtype is not None and _onp.dtype(dtype) == object
     ):
         # If you were given a list of iterables that don't have CasADi types
@@ -68,7 +68,7 @@ def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
         array_like_seq = cast(Sequence[Any], array_like)  # Must be a nested sequence
 
         def make_row(contents: Sequence[Any]):
-            if is_symbolic(contents, recursive=False):
+            if _is_symbolic(contents, recursive=False):
                 # CasADi vectors are N x 1, and must become rows.
                 return contents.T if contents.shape[1] == 1 else contents
             try:
@@ -106,10 +106,10 @@ def asarray(a: ArrayLike, dtype: type | None = None) -> Array:
     numpy.asarray : https://numpy.org/doc/stable/reference/generated/numpy.asarray.html
     array : Always makes a copy for NumPy inputs.
     """
-    if is_symbolic(a, recursive=False):
+    if _is_symbolic(a, recursive=False):
         # CasADi array: no-op, return as-is
         return cast(_CasADiType, a)
-    elif not is_symbolic(a, recursive=True):
+    elif not _is_symbolic(a, recursive=True):
         # Pure NumPy/Python: use numpy.asarray (no-copy if already ndarray)
         return _onp.asarray(a, dtype=dtype)
     else:
@@ -120,7 +120,7 @@ def asarray(a: ArrayLike, dtype: type | None = None) -> Array:
 def _to_casadi(a: ArrayLike) -> _CasADiType:
     """Convert the input to a CasADi array, where 1D arrays become N x 1 vectors."""
     a = asarray(a)
-    return a if is_symbolic(a, recursive=False) else _cas.DM(a)
+    return a if _is_symbolic(a, recursive=False) else _cas.DM(a)
 
 
 def _broadcast_casadi(*arrays: ArrayLike) -> list[_CasADiType]:
@@ -141,7 +141,7 @@ def _broadcast_casadi(*arrays: ArrayLike) -> list[_CasADiType]:
         broadcasts these itself, and more efficiently.
     """
     is_1D = [
-        not is_symbolic(array, recursive=True) and _onp.ndim(array) == 1
+        not _is_symbolic(array, recursive=True) and _onp.ndim(array) == 1
         for array in arrays
     ]
     arrays = [_to_casadi(array) for array in arrays]
@@ -187,7 +187,7 @@ def concatenate(arrays: Sequence[ArrayLike], axis: int = 0) -> Array:
     --------
     numpy.concatenate : https://numpy.org/doc/stable/reference/generated/numpy.concatenate.html
     """
-    if not is_symbolic(arrays, recursive=True):
+    if not _is_symbolic(arrays, recursive=True):
         return _onp.concatenate(arrays, axis=axis)
 
     else:
@@ -230,13 +230,13 @@ def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
     --------
     numpy.stack : https://numpy.org/doc/stable/reference/generated/numpy.stack.html
     """
-    if not is_symbolic(arrays, recursive=True):
+    if not _is_symbolic(arrays, recursive=True):
         return _onp.stack(arrays, axis=axis)
 
     else:
         ### Validate stackability
         for array in arrays:
-            if is_symbolic(array, recursive=False):
+            if _is_symbolic(array, recursive=False):
                 if not array.shape[1] == 1:
                     raise ValueError("Can only stack Nx1 CasADi arrays!")
             else:
@@ -283,7 +283,7 @@ def hstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     stack : Preferred alternative for mixed-backend arrays.
     concatenate : Preferred alternative for mixed-backend arrays.
     """
-    if not is_symbolic(arrays, recursive=True):
+    if not _is_symbolic(arrays, recursive=True):
         return _onp.hstack(arrays)
     else:
         raise ValueError(
@@ -319,7 +319,7 @@ def vstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     stack : Preferred alternative for mixed-backend arrays.
     concatenate : Preferred alternative for mixed-backend arrays.
     """
-    if not is_symbolic(arrays, recursive=True):
+    if not _is_symbolic(arrays, recursive=True):
         return _onp.vstack(arrays)
     else:
         raise ValueError(
@@ -355,7 +355,7 @@ def dstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     stack : Preferred alternative for mixed-backend arrays.
     concatenate : Preferred alternative for mixed-backend arrays.
     """
-    if not is_symbolic(arrays, recursive=True):
+    if not _is_symbolic(arrays, recursive=True):
         return _onp.dstack(arrays)
     else:
         raise ValueError(
@@ -380,7 +380,7 @@ def length(a: ArrayLike | Scalar) -> int:
         The length of the array. Returns 1 for scalars. For CasADi arrays,
         returns the larger of the two dimensions (assuming column vectors).
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         # Take len() of the original input, not of asarray(a): a Python list
         # of CasADi expressions would become a CasADi array (which has no
         # len()), yet its length is simply the list length.
@@ -427,7 +427,7 @@ def diag(v: ArrayLike, k: int = 0) -> Array:
     --------
     numpy.diag : https://numpy.org/doc/stable/reference/generated/numpy.diag.html
     """
-    if not is_symbolic(v, recursive=False):
+    if not _is_symbolic(v, recursive=False):
         v_np = cast(_onp.ndarray, asarray(v))
         return _onp.diag(v_np, k=k)
 
@@ -506,7 +506,7 @@ def roll(
     numpy.roll : https://numpy.org/doc/stable/reference/generated/numpy.roll.html
     """
     a = asarray(a)
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, a)
         return _onp.roll(a_np, shift, axis=axis)
     else:
@@ -568,7 +568,7 @@ def max(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
     numpy.max : https://numpy.org/doc/stable/reference/generated/numpy.max.html
     """
     a = asarray(a)
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, a)
         return _onp.max(a_np, axis=axis)
 
@@ -611,7 +611,7 @@ def min(a: ArrayLike, axis: int | None = None) -> Scalar | Array:
     numpy.min : https://numpy.org/doc/stable/reference/generated/numpy.min.html
     """
     a = asarray(a)
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, a)
         return _onp.min(a_np, axis=axis)
 
@@ -660,7 +660,7 @@ def reshape(a: ArrayLike, shape: int | tuple[int, ...], order: OrderACF = "C") -
     numpy.reshape : https://numpy.org/doc/stable/reference/generated/numpy.reshape.html
     """
     a = asarray(a)
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, a)
         return _onp.reshape(a_np, shape, order=order)
     else:
@@ -712,7 +712,7 @@ def ravel(a: ArrayLike, order: OrderKACF = "C") -> Array:
     numpy.ravel : https://numpy.org/doc/stable/reference/generated/numpy.ravel.html
     """
     a = asarray(a)
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, a)
         return _onp.ravel(a_np, order=order)
     else:
@@ -749,7 +749,7 @@ def tile(A: ArrayLike, reps: int | tuple[int, ...]) -> Array:
     numpy.tile : https://numpy.org/doc/stable/reference/generated/numpy.tile.html
     """
     A = asarray(A)
-    if not is_symbolic(A, recursive=False):
+    if not _is_symbolic(A, recursive=False):
         A_np = cast(_onp.ndarray, A)
         return _onp.tile(A_np, reps)
     else:
@@ -802,7 +802,7 @@ def zeros_like(
     --------
     numpy.zeros_like : https://numpy.org/doc/stable/reference/generated/numpy.zeros_like.html
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, asarray(a))
         return _onp.zeros_like(a_np, dtype=dtype, order=order, subok=subok, shape=shape)
     else:
@@ -846,7 +846,7 @@ def ones_like(
     --------
     numpy.ones_like : https://numpy.org/doc/stable/reference/generated/numpy.ones_like.html
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, asarray(a))
         return _onp.ones_like(a_np, dtype=dtype, order=order, subok=subok, shape=shape)
     else:
@@ -890,7 +890,7 @@ def empty_like(
     --------
     numpy.empty_like : https://numpy.org/doc/stable/reference/generated/numpy.empty_like.html
     """
-    if not is_symbolic(prototype, recursive=False):
+    if not _is_symbolic(prototype, recursive=False):
         proto_np = cast(_onp.ndarray, asarray(prototype))
         return _onp.empty_like(
             proto_np, dtype=dtype, order=order, subok=subok, shape=shape
@@ -935,7 +935,7 @@ def full_like(
     --------
     numpy.full_like : https://numpy.org/doc/stable/reference/generated/numpy.full_like.html
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         a_np = cast(_onp.ndarray, asarray(a))
         return _onp.full_like(
             a_np, fill_value, dtype=dtype, order=order, subok=subok, shape=shape

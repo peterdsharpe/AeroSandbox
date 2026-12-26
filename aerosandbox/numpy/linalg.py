@@ -10,6 +10,7 @@ from aerosandbox.numpy._arithmetic_monadic import sum, abs
 from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _casadi_axis,
+    _is_symbolic,
     _renamed_arguments,
     is_symbolic,
 )
@@ -46,7 +47,7 @@ def inner(x: VectorLike, y: VectorLike, manual: bool = False) -> Scalar:
     if manual:
         return sum([xi * yi for xi, yi in zip(x, y)])
 
-    if not is_symbolic([x, y], recursive=True):
+    if not _is_symbolic([x, y], recursive=True):
         return _onp.inner(x, y)
 
     else:
@@ -86,7 +87,7 @@ def outer(x: VectorLike, y: VectorLike, manual: bool = False) -> Array:  # type:
     if manual:
         return [[xi * yi for yi in y] for xi in x]
 
-    if not is_symbolic([x, y], recursive=True):
+    if not _is_symbolic([x, y], recursive=True):
         return _onp.outer(x, y)
 
     else:

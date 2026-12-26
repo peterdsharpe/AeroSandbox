@@ -9,6 +9,7 @@ import casadi as _cas
 from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _casadi_axis,
+    _is_symbolic,
     is_symbolic,
 )
 from aerosandbox.numpy._arithmetic_dyadic import centered_mod as _centered_mod
@@ -117,7 +118,7 @@ def gradient(
     ):
         return _onp.gradient(f, *varargs, axis=axis, edge_order=edge_order)
     else:
-        if is_symbolic([f, varargs], recursive=True):
+        if _is_symbolic([f, varargs], recursive=True):
             f = _to_casadi(f)
         else:
             f = array(f)
@@ -153,7 +154,7 @@ def gradient(
         # Handle the axis argument - use a separate variable for processed axis
         axis_processed: int | tuple[int, ...]
         if axis is None:
-            if is_symbolic(f, recursive=False) and shape[1] == 1:
+            if _is_symbolic(f, recursive=False) and shape[1] == 1:
                 axis_processed = 0
             elif len(shape) <= 1:
                 axis_processed = 0
@@ -180,7 +181,7 @@ def gradient(
             # axis_processed is an int
             axis_int: int = axis_processed
             # Check validity of axis
-            if is_symbolic(f, recursive=False):
+            if _is_symbolic(f, recursive=False):
                 axis_int = _casadi_axis(shape, axis_int)
             elif axis_int < 0:
                 axis_int = len(shape) + axis_int
@@ -189,7 +190,7 @@ def gradient(
             dx_shape: list[int] = [1] * len(shape)
             dx_shape[axis_int] = shape[axis_int] - 1
             dx = reshape(dx, tuple(dx_shape))
-            if is_symbolic(f, recursive=False):  # CasADi can't broadcast matrices.
+            if _is_symbolic(f, recursive=False):  # CasADi can't broadcast matrices.
                 reps = (shape[0], 1) if axis_int == 1 else (1, shape[1])
                 dx = _cas.repmat(_to_casadi(dx), *reps)
 

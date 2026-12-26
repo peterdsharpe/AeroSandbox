@@ -325,7 +325,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     b.xyz_le[0] - a.xyz_le[0],
                     b.xyz_le[0] + b.chord - a.xyz_le[0] - a.chord,
                 ]
-                if np.is_symbolic(shape, recursive=True):
+                if np._is_symbolic(shape, recursive=True):
                     continue
                 span, shift_of_LE, shift_of_TE = np.abs(shape)
                 if wing._section_has_span(i) and (
@@ -520,7 +520,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                     sections = _get_sections(
                         other, (1, -1) if wing.symmetric or other.symmetric else (1,)
                     )
-                    if i == j or np.is_symbolic(
+                    if i == j or np._is_symbolic(
                         [end, further, sections], recursive=True
                     ):
                         continue
@@ -896,7 +896,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         def compute(z):
             left, right = self.left_vortex_vertices, self.right_vortex_vertices
             inputs = [z, points, left, right, mach, *cores.values()]
-            if np.is_symbolic(inputs, recursive=True):
+            if np._is_symbolic(inputs, recursive=True):
                 return compute_rows(z, slice(None))
             # In blocks that fit into the processor's cache, this takes about half the time
             n_rows = max(1, 20_000 // len(left))

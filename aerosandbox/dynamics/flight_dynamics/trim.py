@@ -227,7 +227,7 @@ class Trim(ImplicitAnalysis):
                 },
             )
             errors = self._get_errors()
-            if np.is_symbolic(errors, recursive=True):
+            if np._is_symbolic(errors, recursive=True):
                 raise ValueError(
                     "The inputs contain optimization variables, so pass `opti` too: "
                     "`asb.Trim(..., opti=opti)`."

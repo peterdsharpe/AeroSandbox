@@ -10,7 +10,7 @@ from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 from numpy import pi
 import casadi as cas
 import aerosandbox.numpy as np
-from aerosandbox.numpy._determine_type import is_symbolic
+from aerosandbox.numpy._determine_type import _is_symbolic
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
@@ -965,7 +965,7 @@ class Wing(AeroSandboxObject):
         if not (
             all(airfoil is airfoils[0] for airfoil in airfoils)
             or (
-                not is_symbolic(coordinates, recursive=True)
+                not _is_symbolic(coordinates, recursive=True)
                 and all(np.array_equal(c, coordinates[0]) for c in coordinates)
             )
         ):

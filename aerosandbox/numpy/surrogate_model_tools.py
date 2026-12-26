@@ -251,7 +251,7 @@ def softplus(
     float | ndarray
         The softplus function applied element-wise to ``x``.
     """
-    if _np.is_symbolic(x, recursive=False):
+    if _np._is_symbolic(x, recursive=False):
         return _np.where(
             beta * x > threshold, x, 1 / beta * _cas.log1p(_cas.exp(beta * x))
         )

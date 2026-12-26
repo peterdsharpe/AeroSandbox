@@ -35,7 +35,7 @@ _PLAIN_TYPES = frozenset(
 )
 
 
-def is_symbolic(x: Any, recursive: bool = True) -> bool:
+def _is_symbolic(x: Any, recursive: bool = True) -> bool:
     """Check whether an object is or contains a CasADi data type.
 
     Parameters
@@ -53,15 +53,6 @@ def is_symbolic(x: Any, recursive: bool = True) -> bool:
         True if the object is (or contains, if ``recursive=True``) a CasADi
         data type (MX, DM, or SX). False otherwise.
 
-    Examples
-    --------
-    >>> import casadi as cas
-    >>> is_symbolic(cas.MX.sym("x"))
-    True
-    >>> is_symbolic([1, 2, cas.MX.sym("x")], recursive=True)
-    True
-    >>> is_symbolic([1, 2, 3], recursive=True)
-    False
     """
     t = type(x)
 
@@ -74,18 +65,44 @@ def is_symbolic(x: Any, recursive: bool = True) -> bool:
     if not recursive:
         return False
     if t is _onp.ndarray:  # Only arrays of objects can contain CasADi types
-        return x.dtype.kind == "O" and any(map(is_symbolic, x.flat))
+        return x.dtype.kind == "O" and any(map(_is_symbolic, x.flat))
     if issubclass(t, (list, tuple, set)):
-        return any(map(is_symbolic, x))
+        return any(map(_is_symbolic, x))
     if issubclass(t, dict):
-        return any(map(is_symbolic, x.items()))
+        return any(map(_is_symbolic, x.items()))
     return False
+
+
+def is_symbolic(x: Any) -> bool:
+    """Check whether an object is or contains a CasADi data type, also in lists, tuples, sets, and dictionaries.
+
+    Parameters
+    ----------
+    x : Any
+        The object to evaluate.
+
+    Returns
+    -------
+    bool
+        True if the object is or contains a CasADi data type (MX, DM, or SX), at any depth. False otherwise.
+
+    Examples
+    --------
+    >>> import casadi as cas
+    >>> is_symbolic(cas.MX.sym("x"))
+    True
+    >>> is_symbolic([1, 2, cas.MX.sym("x")])
+    True
+    >>> is_symbolic([1, 2, 3])
+    False
+    """
+    return _is_symbolic(x)
 
 
 def is_casadi_type(object: Any, recursive: bool = True) -> bool:
     """The old name of `is_symbolic()`, which is its only name in AeroSandbox 5.0."""
     _version5.warn("`np.is_casadi_type(x)` is `np.is_symbolic(x)` in AeroSandbox 5.0.")
-    return is_symbolic(object, recursive)
+    return _is_symbolic(object, recursive)
 
 
 def _accepts_numpy_arguments(numpy_function: Callable) -> Callable[[F], F]:
@@ -109,7 +126,7 @@ def _accepts_numpy_arguments(numpy_function: Callable) -> Callable[[F], F]:
             try:
                 return function(*args, **kwargs)
             except TypeError:
-                if is_symbolic([args, kwargs], recursive=True):
+                if _is_symbolic([args, kwargs], recursive=True):
                     raise
                 try:
                     signature.bind(*args, **kwargs)

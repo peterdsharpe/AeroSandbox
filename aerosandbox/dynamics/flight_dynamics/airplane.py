@@ -217,7 +217,7 @@ def get_linearized_dynamics(
 
     def to_matrix(rows):
         entries = [entry for row in rows for entry in row]
-        if np.is_symbolic(entries, recursive=True):
+        if np._is_symbolic(entries, recursive=True):
             if any(np.length(entry) > 1 for entry in entries):
                 raise ValueError(
                     "CasADi inputs must be scalars here. `get_modes()` also takes vectors."

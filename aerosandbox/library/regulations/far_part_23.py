@@ -371,7 +371,7 @@ def flight_envelope(
             f"`CL_min` must be negative, since it is the lift coefficient at which the wing "
             f"stalls upside down; got {CL_min}."
         )
-    if not np.is_symbolic([V_cruise_EAS, V_dive_EAS], recursive=True) and np.any(
+    if not np._is_symbolic([V_cruise_EAS, V_dive_EAS], recursive=True) and np.any(
         V_dive_EAS <= V_cruise_EAS
     ):
         raise ValueError(

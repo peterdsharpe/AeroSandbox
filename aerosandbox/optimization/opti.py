@@ -705,7 +705,7 @@ class Opti(cas.Opti):
                     )
             else:
                 if lower_bound is not None:
-                    if not np.is_symbolic(lower_bound, recursive=False) and np.any(
+                    if not np._is_symbolic(lower_bound, recursive=False) and np.any(
                         np.array(lower_bound) < 0
                     ):
                         raise ValueError(
@@ -720,7 +720,7 @@ class Opti(cas.Opti):
                         lower_bound,
                     )
                 if upper_bound is not None:
-                    if not np.is_symbolic(upper_bound, recursive=False) and np.any(
+                    if not np._is_symbolic(upper_bound, recursive=False) and np.any(
                         np.array(upper_bound) <= 0
                     ):
                         raise ValueError(
@@ -1075,10 +1075,20 @@ class Opti(cas.Opti):
 
     def set_value(self, *args) -> None:
         """Set the value of a parameter, as `casadi.Opti.set_value()` does. It holds for later solves."""
-        super().set_value(*args)
-        if len(args) == 2:
-            self._mapped_parameters.pop(hash(args[0]), None)
-            self._set_values[hash(args[0])] = args[1]
+        if len(args) != 2:
+            return super().set_value(*args)
+        expression, value = args
+        # Also keep the value of each whole parameter, as AeroSandbox 5.0 has it: without values from `parameter_mapping`
+        for p in cas.symvar(expression):
+            if hash(p) in self._set_values:
+                now = super().value(p)
+                super().set_value(p, self._set_values[hash(p)])
+                super().set_value(expression, value)
+                self._set_values[hash(p)] = super().value(p)
+                super().set_value(p, now)
+        super().set_value(expression, value)
+        for p in cas.symvar(expression):
+            self._set_values.setdefault(hash(p), super().value(p))
 
     def solve(
         self,
@@ -1214,7 +1224,7 @@ class Opti(cas.Opti):
                     )
 
                 for var, val in zip(category_variables, category_values):
-                    if not np.is_symbolic(var, recursive=False):
+                    if not np._is_symbolic(var, recursive=False):
                         # This happens when `freeze_style="float"`: frozen variables are stored as
                         # literal floats/arrays, whose values are baked in at declaration and cannot
                         # be overridden here. (Previously, this crashed with an opaque AttributeError.)
@@ -1230,7 +1240,7 @@ class Opti(cas.Opti):
 
         ### Map any parameters to needed values
         for k, v in parameter_mapping.items():
-            if not np.is_symbolic(k, recursive=False):
+            if not np._is_symbolic(k, recursive=False):
                 raise TypeError(
                     f"All keys in `parameter_mapping` must be CasADi parameters; you gave an object of type '{type(k).__name__}'.\n"
                     f"In general, make sure all keys are the result of calling `opti.parameter()`."
@@ -1257,31 +1267,12 @@ class Opti(cas.Opti):
             # Not `self.set_value()`, which in AeroSandbox 5.0 holds also for later solves
             super().set_value(k, v)
 
-        ### A value of an earlier `parameter_mapping` holds only for its solve in AeroSandbox 5.0.
-        mapped_now = set(map(hash, mapped_by_user))
-        if stale := [
-            p
-            for key, p in self._mapped_parameters.items()
-            if key not in mapped_now
-            and not np.all(
-                self.value(p) == np.asarray(self._set_values.get(key, np.nan))
-            )
-        ]:
-            names = []
-            for p in stale:
-                declaration = self._parameter_declarations[self.debug.get_meta(p).i]
-                description, location = _describe_declaration(declaration)
-                names.append(
-                    f"`{description}` ({location})"
-                    if description
-                    else f"the parameter of {location}"
-                )
-            _version5.warn(
-                f"This solve uses the value that `parameter_mapping` of an earlier solve gave to {', '.join(names)}. "
-                "In AeroSandbox 5.0, a value in `parameter_mapping` holds only for its own solve: to keep it, use "
-                "`opti.set_value()`, or give it in `parameter_mapping` again."
-            )
-        self._mapped_parameters.update({hash(p): p for p in mapped_by_user})
+        self._warn_if_mapped_values_are_used(
+            "This solve", [p for k in mapped_by_user for p in cas.symvar(k)]
+        )
+        self._mapped_parameters.update(
+            {hash(p): p for k in mapped_by_user for p in cas.symvar(k)}
+        )
 
         self._check_parametric_constraints()
 
@@ -1367,6 +1358,34 @@ class Opti(cas.Opti):
             self.save_solution()
 
         return sol
+
+    def _warn_if_mapped_values_are_used(
+        self, user: str, mapped_now: Sequence[cas.MX] = ()
+    ) -> None:
+        """
+        Warn if `user` (such as "This solve") uses a value that `parameter_mapping` of an earlier solve gave to a
+        parameter, other than its own `mapped_now`: in AeroSandbox 5.0, such a value holds only for its solve.
+        """
+        mapped_now = set(map(hash, mapped_now))
+        names = []
+        for key, p in self._mapped_parameters.items():
+            if key in mapped_now or np.array_equal(
+                super().value(p), self._set_values[key]
+            ):
+                continue
+            declaration = self._parameter_declarations[self.debug.get_meta(p).i]
+            description, location = _describe_declaration(declaration)
+            names.append(
+                f"`{description}` ({location})"
+                if description
+                else f"the parameter of {location}"
+            )
+        if names:
+            _version5.warn(
+                f"{user} uses the value that `parameter_mapping` of an earlier solve gave to {', '.join(names)}. In "
+                "AeroSandbox 5.0, a value in `parameter_mapping` holds only for its own solve: to keep it, use "
+                "`opti.set_value()`."
+            )
 
     def solver(self, name: str, options: dict | None = None, *args) -> None:
         """
@@ -1868,6 +1887,7 @@ class Opti(cas.Opti):
         >>> opti.subject_to([S >= 10.25, b <= 12, b ** 2 / S >= 15])
         >>> print(opti.explain_infeasibility())
         """
+        self._warn_if_mapped_values_are_used("`opti.explain_infeasibility()`")
         if self.ng == 0:
             raise ValueError(
                 "This problem has no constraints, so it cannot be infeasible."
@@ -2072,6 +2092,7 @@ class Opti(cas.Opti):
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
+        self._warn_if_mapped_values_are_used("`opti.check()`")
         problems = []
 
         def add_problem(kind: str, message: str, items: Sequence[str] = ()) -> None:
@@ -2814,6 +2835,18 @@ class Opti(cas.Opti):
         "IPOPT has no integer variables: solve once for each integer, for example with `opti.solve_sweep()`.",
     )
 
+    def __copy__(self) -> "Opti":
+        """`copy.copy(opti)`, which gives an empty problem. Gone in AeroSandbox 5.0."""
+        import warnings
+
+        warnings.warn(  # At the line of `copy.copy()`, which is outside of AeroSandbox
+            "`copy.copy(opti)` is gone in AeroSandbox 5.0 (and gives an empty problem): make the problem again, for "
+            "example in a function that returns it.",
+            _version5.Version5Warning,
+            stacklevel=3,
+        )
+        return super().__copy__()
+
     @property
     def advanced(self) -> cas.OptiAdvanced:
         """Gone in AeroSandbox 5.0."""
@@ -3031,7 +3064,7 @@ class OptiSol:
 
         def convert(x):
             # If it's a CasADi type, do the conversion, and call it a day.
-            if np.is_symbolic(x, recursive=False):
+            if np._is_symbolic(x, recursive=False):
                 if isinstance(x, cas.MX):
                     x = values.get(hash(x), x)
                 return self._value_scalar(x)
@@ -3121,14 +3154,20 @@ class OptiSol:
 
     def value_variables(self):
         """
-        Return the result of `value_variables()` from the underlying CasADi `OptiSol` object.
+        Return the result of `value_variables()` from the underlying CasADi `OptiSol` object. Gone in AeroSandbox 5.0.
         """
+        _version5.warn(
+            "`sol.value_variables()` is gone in AeroSandbox 5.0: use `sol(x)` for a variable `x`."
+        )
         return self._sol.value_variables()
 
     def value_parameters(self):
         """
-        Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object.
+        Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object. Gone in AeroSandbox 5.0.
         """
+        _version5.warn(
+            "`sol.value_parameters()` is gone in AeroSandbox 5.0: use `sol(p)` for a parameter `p`."
+        )
         return self._sol.value_parameters()
 
     @functools.cached_property

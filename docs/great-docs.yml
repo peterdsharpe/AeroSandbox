@@ -238,8 +238,8 @@ reference:
             - library.aerodynamics.unsteady.indicial_gust_response
             - library.aerodynamics.unsteady.top_hat_gust
             - library.aerodynamics.unsteady.sine_squared_gust
-            - library.aerodynamics.unsteady.gaussian_pitch
-            - library.aerodynamics.unsteady.linear_ramp_pitch
+            - library.aerodynamics.unsteady.gaussian_pitch_deg
+            - library.aerodynamics.unsteady.linear_ramp_pitch_deg
         - library.gust_pitch_control.TransverseGustPitchControl
         - kind: page
           path: aerodynamics.singularities
@@ -329,10 +329,10 @@ reference:
           summary: {name: library.power_solar, desc: "Sunlight on a panel at any place and time, and the electronics behind the panel."}
           contents:
             - library.power_solar.solar_flux
-            - library.power_solar.solar_elevation_angle
-            - library.power_solar.solar_azimuth_angle
+            - library.power_solar.solar_elevation_angle_deg
+            - library.power_solar.solar_azimuth_angle_deg
             - library.power_solar.length_day
-            - library.power_solar.declination_angle
+            - library.power_solar.declination_angle_deg
             - library.power_solar.airmass
             - library.power_solar.solar_flux_outside_atmosphere_normal
             - library.power_solar.mass_MPPT
@@ -493,10 +493,6 @@ reference:
         - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
         - {name: DynamicsRigidBody2DBody, include_inherited: true}
         - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
-        - kind: page
-          path: dynamics.utilities.lti_systems
-          summary: {name: dynamics.utilities.lti_systems, desc: "The largest speed or acceleration of an oscillation."}
-          contents: [dynamics.utilities.lti_systems.peak_of_harmonic_oscillation]
 
     - title: Missions, rules and costs
       desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.
@@ -600,7 +596,7 @@ reference:
         - kind: page
           path: numpy.helpers
           summary: {name: Small helpers, desc: "Length, type and shape of arrays that may contain variables, and more."}
-          contents: [length, is_casadi_type, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
+          contents: [length, is_symbolic, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
         - kind: page
           path: numpy.typing
           summary: {name: Type hints, desc: "The names of types in the signatures of AeroSandbox. Those with `Concrete` do not include variables."}
@@ -822,14 +818,11 @@ reference:
             - tools.python.lazy_import
         - kind: page
           path: visualization
-          summary: {name: visualization, desc: "3D figures with Plotly, and helpers for carpet plots."}
+          summary: {name: visualization, desc: "3D figures with Plotly."}
           contents:
             - visualization.plotly_Figure3D.Figure3D
             - visualization.plotly.plot_point_cloud
             - visualization.plotly.spy
-            - visualization.carpet_plot_utils.patch_nans
-            - visualization.carpet_plot_utils.remove_nans
-            - visualization.carpet_plot_utils.time_limit
         - docs
         - run_tests
 

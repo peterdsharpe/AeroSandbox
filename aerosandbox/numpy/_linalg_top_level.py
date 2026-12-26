@@ -8,7 +8,11 @@ CasADi symbolic arrays.
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.array import _to_casadi
-from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, is_symbolic
+from aerosandbox.numpy._determine_type import (
+    _accepts_numpy_arguments,
+    _is_symbolic,
+    is_symbolic,
+)
 
 
 @_accepts_numpy_arguments(_onp.dot)
@@ -36,7 +40,7 @@ def dot(a, b, manual=False):
     if manual:
         return sum([ai * bi for ai, bi in zip(a, b)])
 
-    if not is_symbolic([a, b], recursive=True):
+    if not _is_symbolic([a, b], recursive=True):
         return _onp.dot(a, b)
 
     else:
@@ -95,7 +99,7 @@ def cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None, manual=False):
         cross_z = a[0] * b[1] - a[1] * b[0]
         return cross_x, cross_y, cross_z
 
-    if not is_symbolic([a, b], recursive=True):
+    if not _is_symbolic([a, b], recursive=True):
         if (
             type(a) is type(b) is _onp.ndarray
             and a.dtype == b.dtype == float
@@ -166,7 +170,7 @@ def transpose(a, axes=None):
     --------
     numpy.transpose : https://numpy.org/doc/stable/reference/generated/numpy.transpose.html
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         return _onp.transpose(a, axes=axes)
     else:
         return _cas.transpose(a)

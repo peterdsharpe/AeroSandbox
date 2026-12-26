@@ -8,7 +8,7 @@ CasADi backends.
 import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.array import _to_casadi
-from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, is_symbolic
+from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, _is_symbolic
 from aerosandbox.numpy._logicals import any
 from aerosandbox.numpy.typing import Vectorizable, Array
 
@@ -54,7 +54,7 @@ def linspace(
     --------
     numpy.linspace : https://numpy.org/doc/stable/reference/generated/numpy.linspace.html
     """
-    if not is_symbolic([start, stop, num], recursive=True):
+    if not _is_symbolic([start, stop, num], recursive=True):
         return _onp.linspace(start, stop, num)
     else:
         return _spaced_between(start, stop, _onp.linspace(0, 1, num))
@@ -89,7 +89,7 @@ def cosspace(
     .. [1] Chebyshev nodes: https://en.wikipedia.org/wiki/Chebyshev_nodes
     .. [2] Explanation video: https://youtu.be/VSvsVgGbN7I
     """
-    if is_symbolic([start, stop], recursive=True):
+    if _is_symbolic([start, stop], recursive=True):
         return _spaced_between(start, stop, cosspace(0, 1, num))
 
     mean = (stop + start) / 2
@@ -136,7 +136,7 @@ def sinspace(
     ----------
     .. [1] Explanation video: https://youtu.be/VSvsVgGbN7I
     """
-    if is_symbolic([start, stop], recursive=True):
+    if _is_symbolic([start, stop], recursive=True):
         return _spaced_between(start, stop, sinspace(0, 1, num, reverse_spacing))
 
     if reverse_spacing:
@@ -181,7 +181,7 @@ def logspace(
     --------
     numpy.logspace : https://numpy.org/doc/stable/reference/generated/numpy.logspace.html
     """
-    if not is_symbolic([start, stop, num], recursive=True):
+    if not _is_symbolic([start, stop, num], recursive=True):
         return _onp.logspace(start, stop, num)
     else:
         return 10 ** linspace(start, stop, num)
@@ -221,7 +221,7 @@ def geomspace(
     --------
     numpy.geomspace : https://numpy.org/doc/stable/reference/generated/numpy.geomspace.html
     """
-    if not is_symbolic([start, stop, num], recursive=True):
+    if not _is_symbolic([start, stop, num], recursive=True):
         return _onp.geomspace(start, stop, num)
     else:
         if any(start <= 0) or any(stop <= 0):  # (Not known yet for symbolic values)

@@ -10,7 +10,7 @@ from aerosandbox.numpy.array import _broadcast_casadi
 from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
     _renamed_arguments,
-    is_symbolic,
+    _is_symbolic,
 )
 from aerosandbox.numpy.typing import Array, Vectorizable
 
@@ -43,7 +43,7 @@ def where(
     --------
     numpy.where : https://numpy.org/doc/stable/reference/generated/numpy.where.html
     """
-    if not is_symbolic([condition, value_if_true, value_if_false], recursive=True):
+    if not _is_symbolic([condition, value_if_true, value_if_false], recursive=True):
         return _onp.where(condition, value_if_true, value_if_false)
     else:
         return _cas.if_else(
@@ -79,7 +79,7 @@ def maximum(
     numpy.maximum : https://numpy.org/doc/stable/reference/generated/numpy.maximum.html
     softmax : Differentiable alternative for optimization.
     """
-    if not is_symbolic([x1, x2], recursive=True):
+    if not _is_symbolic([x1, x2], recursive=True):
         return _onp.maximum(x1, x2)
     else:
         x1, x2 = _broadcast_casadi(x1, x2)
@@ -115,7 +115,7 @@ def minimum(
     numpy.minimum : https://numpy.org/doc/stable/reference/generated/numpy.minimum.html
     softmin : Differentiable alternative for optimization.
     """
-    if not is_symbolic([x1, x2], recursive=True):
+    if not _is_symbolic([x1, x2], recursive=True):
         return _onp.minimum(x1, x2)
     else:
         x1, x2 = _broadcast_casadi(x1, x2)

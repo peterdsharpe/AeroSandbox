@@ -425,7 +425,7 @@ def solve_ivp(
     >>> sol = solve_ivp(lorenz, t_span=(0, 40), y0=[0, 1, 1.05])
     """
     # Determine which backend to use
-    if np.is_symbolic(fun, recursive=False):
+    if np._is_symbolic(fun, recursive=False):
         backend = "casadi_expr"
     else:
         try:
@@ -478,7 +478,7 @@ def solve_ivp(
                     f"`fun` contains {y_variables} besides `t_variable`.\n"
                     f"Pass `y_variables` in the same order as `y0`, e.g. `y_variables=np.array([x, v])`."
                 )
-        if not np.is_symbolic(y_variables, recursive=False):
+        if not np._is_symbolic(y_variables, recursive=False):
             y_variables = _cas.vertcat(*y_variables)
 
     if backend == "numpy_func":
@@ -509,7 +509,7 @@ def solve_ivp(
                 "args are not yet implemented for CasADi functions."
             )
 
-        if not np.is_symbolic(y0, recursive=False):
+        if not np._is_symbolic(y0, recursive=False):
             y0 = _cas.vertcat(*y0)
 
         if backend == "casadi_func":
@@ -564,7 +564,7 @@ def solve_ivp(
             simtime_eval = np.linspace(0, 1, 100)
         else:
             # Map the requested times onto normalized time in [0, 1].
-            if np.is_symbolic(t_eval, recursive=True) or np.is_symbolic(
+            if np._is_symbolic(t_eval, recursive=True) or np._is_symbolic(
                 [t0, tf], recursive=True
             ):
                 raise NotImplementedError(

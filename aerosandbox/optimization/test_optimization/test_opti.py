@@ -4,6 +4,7 @@ What `Opti` promises: each option of its methods, on small problems whose soluti
 Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_opti_sol.py`.
 """
 
+import copy
 import re
 import warnings
 
@@ -373,6 +374,7 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
     p = opti.parameter(1)
     x = opti.variable(init_guess=3)
     opti.minimize((x - p) ** 2)
+    opti.subject_to(x >= 0)
     assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
     with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
         assert opti.solve(verbose=False)(x) == pytest.approx(2)  # As before
@@ -383,12 +385,29 @@ def test_parameter_mapping_of_an_earlier_solve_warns():
         opti.set_value(p, 4)
         assert opti.solve(verbose=False)(x) == pytest.approx(4)
         opti.solve({p: 4}, verbose=False)
-        assert opti.solve(verbose=False)(x) == pytest.approx(
-            4
-        )  # The same value as in AeroSandbox 5.0
+        # The same value as in AeroSandbox 5.0
+        assert opti.solve(verbose=False)(x) == pytest.approx(4)
         opti.solve_sweep({p: np.array([5, 6])}, verbose=False)
+    for later in [opti.check, opti.explain_infeasibility, opti.solve_multistart]:
+        with pytest.warns(Version5Warning, match="earlier solve gave to `p`") as caught:
+            later()
+        assert caught[0].filename == __file__  # The line that called it
+
+    ### An element of a vector parameter
+    opti = asb.Opti()
+    p = opti.parameter([1, 2])
+    x = opti.variable(init_guess=[0, 0])
+    opti.minimize(np.sum((x - p) ** 2))
+    assert opti.solve({p[0]: 5}, verbose=False)(x) == pytest.approx([5, 2])
     with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
-        assert opti.solve(verbose=False)(x) == pytest.approx(6)
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 2])  # As before
+    opti.set_value(p[1], 3)  # Still uses the 5
+    with pytest.warns(Version5Warning, match="earlier solve gave to `p`"):
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
+    opti.set_value(p[0], 5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        assert opti.solve(verbose=False)(x) == pytest.approx([5, 3])
 
 
 ### `Opti.solve()`
@@ -543,24 +562,34 @@ def test_methods_that_are_gone_in_version_5_warn():
     p = opti.parameter(2)
     x = opti.variable(init_guess=3)
     opti.minimize((x - p) ** 2)
-    opti.solve(verbose=False)
+    sol = opti.solve(verbose=False)
     calls = {
-        "solve_limited": lambda: opti.solve_limited().value(x) == pytest.approx(2),
-        "stats": lambda: opti.stats()["success"],
-        "return_status": lambda: opti.return_status() == "Solve_Succeeded",
-        "value_parameters": lambda: len(opti.value_parameters()) == 1,
-        "value_variables": lambda: len(opti.value_variables()) == 1,
-        "to_function": lambda: opti.to_function("f", [p], [x])(5) == pytest.approx(5),
-        "copy": lambda: isinstance(opti.copy(), cas.Opti),
-        "set_domain": lambda: opti.set_domain(opti.x, "real") is None,
-        "advanced": lambda: opti.advanced.nx == 1,
-        "np": lambda: opti.np == 1,
-        "callback": lambda: opti.callback() is None,
-        "solver": lambda: opti.solver("ipopt", {"print_time": False}) is None,
+        "opti.solve_limited()": lambda: (
+            opti.solve_limited().value(x) == pytest.approx(2)
+        ),
+        "opti.stats()": lambda: opti.stats()["success"],
+        "opti.return_status()": lambda: opti.return_status() == "Solve_Succeeded",
+        "opti.value_parameters()": lambda: len(opti.value_parameters()) == 1,
+        "opti.value_variables()": lambda: len(opti.value_variables()) == 1,
+        "opti.to_function()": lambda: (
+            opti.to_function("f", [p], [x])(5) == pytest.approx(5)
+        ),
+        "opti.copy()": lambda: isinstance(opti.copy(), cas.Opti),
+        "opti.set_domain()": lambda: opti.set_domain(opti.x, "real") is None,
+        "opti.advanced": lambda: opti.advanced.nx == 1,
+        "opti.np": lambda: opti.np == 1,
+        "opti.callback()": lambda: opti.callback() is None,
+        "opti.solver()": lambda: opti.solver("ipopt", {"print_time": False}) is None,
+        "copy.copy(opti)": lambda: copy.copy(opti).nx == 0,
+        "sol.value_parameters()": lambda: len(sol.value_parameters()) == 1,
+        "sol.value_variables()": lambda: len(sol.value_variables()) == 1,
     }
     for name, call in calls.items():
-        with pytest.warns(Version5Warning, match=rf"`opti\.{name}(\(\))?` is gone"):
+        with pytest.warns(
+            Version5Warning, match=f"`{re.escape(name)}` is gone"
+        ) as caught:
             assert call(), name
+        assert caught[0].filename == __file__, name
 
 
 ### `Opti.solve_sweep()`

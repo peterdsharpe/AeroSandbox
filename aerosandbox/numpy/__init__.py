@@ -51,10 +51,18 @@ _GONE_MODULES = {
 def __getattr__(name: str):
     if name in _LAZY_NAMES:
         return getattr(_onp, name)
-    if name in _GONE_MODULES:  # Such as `np.logicals`, which warns
+    if (
+        name in _GONE_MODULES
+    ):  # Such as `np.logicals`, which warns at the user's line, not at that of `importlib`
         import importlib
+        import warnings
+        from aerosandbox import _version5
 
-        return importlib.import_module(f"{__name__}.{name}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", _version5.Version5Warning)
+            module = importlib.import_module(f"{__name__}.{name}")
+        _version5.warn(module._MESSAGE)
+        return module
     if (
         name == "__all__"
     ):  # Only for `from aerosandbox.numpy import *`, which brings these names, too
@@ -99,7 +107,12 @@ from aerosandbox.numpy.typing import (
 )
 
 ### Export type detection utilities
-from aerosandbox.numpy._determine_type import is_symbolic, is_casadi_type, is_iterable
+from aerosandbox.numpy._determine_type import (
+    _is_symbolic,
+    is_symbolic,
+    is_casadi_type,
+    is_iterable,
+)
 
 ### Overwrite some functions
 from aerosandbox.numpy.array import *

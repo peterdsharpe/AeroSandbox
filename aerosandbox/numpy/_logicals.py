@@ -8,7 +8,7 @@ import numpy as _onp
 import casadi as _cas
 from aerosandbox.numpy.array import _broadcast_casadi
 from aerosandbox.numpy._conditionals import where
-from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, is_symbolic
+from aerosandbox.numpy._determine_type import _accepts_numpy_arguments, _is_symbolic
 from aerosandbox.numpy.typing import ArrayLike, Array, Vectorizable
 
 
@@ -44,7 +44,7 @@ def clip(
     --------
     numpy.clip : https://numpy.org/doc/stable/reference/generated/numpy.clip.html
     """
-    if not is_symbolic([x, min, max], recursive=True):
+    if not _is_symbolic([x, min, max], recursive=True):
         return _onp.clip(x, min, max)
 
     else:
@@ -77,7 +77,7 @@ def logical_and(x1: ArrayLike, x2: ArrayLike) -> Array:
     --------
     numpy.logical_and : https://numpy.org/doc/stable/reference/generated/numpy.logical_and.html
     """
-    if not is_symbolic([x1, x2], recursive=True):
+    if not _is_symbolic([x1, x2], recursive=True):
         return _onp.logical_and(x1, x2)
 
     else:
@@ -102,7 +102,7 @@ def logical_or(x1: ArrayLike, x2: ArrayLike) -> Array:
     --------
     numpy.logical_or : https://numpy.org/doc/stable/reference/generated/numpy.logical_or.html
     """
-    if not is_symbolic([x1, x2], recursive=True):
+    if not _is_symbolic([x1, x2], recursive=True):
         return _onp.logical_or(x1, x2)
 
     else:
@@ -127,7 +127,7 @@ def logical_not(x: ArrayLike) -> Array:
     --------
     numpy.logical_not : https://numpy.org/doc/stable/reference/generated/numpy.logical_not.html
     """
-    if not is_symbolic(x, recursive=False):
+    if not _is_symbolic(x, recursive=False):
         return _onp.logical_not(x)
 
     else:
@@ -158,7 +158,7 @@ def all(a: ArrayLike) -> bool:  # TODO add axis functionality for CasADi types
     these, this returns False. That makes checks like ``if np.any(x < 0): raise ...``
     skip them, but it also means that you can't use the result in a formula.
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         return _onp.all(a)
 
     else:
@@ -192,7 +192,7 @@ def any(a: ArrayLike) -> bool:  # TODO add axis functionality for CasADi types
     these, this returns False. That makes checks like ``if np.any(x < 0): raise ...``
     skip them, but it also means that you can't use the result in a formula.
     """
-    if not is_symbolic(a, recursive=False):
+    if not _is_symbolic(a, recursive=False):
         return _onp.any(a)
 
     else:
