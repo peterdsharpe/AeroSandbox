@@ -193,10 +193,16 @@ def test_equals_graph_of_neuralfoil(monkeypatch, model):
     assert all(np.all(np.isfinite(result)) for result in results)
 
 
-def test_blends_are_one_input():
+def test_blends_are_one_input(monkeypatch):
     """The 18 Kulfan parameters of blended airfoils depend on one fraction each, which is the only input for them."""
+    get_block, actives = _neuralfoil_block._get_block, []
+
+    def record(*args):
+        actives.append(args[-2])
+        return get_block(*args)
+
+    monkeypatch.setattr(_neuralfoil_block, "_get_block", record)
     differentiate(blended_airfoils, CASES[blended_airfoils])
-    actives = [args[-2] for args in _neuralfoil_block._blocks if args[-1]]
     assert actives and all(32 in active and min(active) >= 18 for active in actives)
 
 

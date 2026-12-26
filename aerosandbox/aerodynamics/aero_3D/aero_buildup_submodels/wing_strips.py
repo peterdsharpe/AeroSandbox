@@ -10,10 +10,10 @@ from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
+    _get_airfoil_between,
     _has_own_aerodynamics,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
-from aerosandbox.geometry.wing import _get_airfoil_of_loft
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -227,7 +227,7 @@ class WingStrips:
             start, end = [properties["positions"][sect_id + i] for i in (0, 1)]
             for sign, strip_end in [(-1, start), (1, end)]:
                 span_fraction = 0.5 + sign / 12**0.5
-                airfoil = _get_airfoil_of_loft(a, b, span_fraction)
+                airfoil = _get_airfoil_between(a, b, span_fraction)
                 chord = a.chord + span_fraction * (b.chord - a.chord)
                 # The mean of both strips, weighted by area, is the aerodynamic center of the section.
                 aerodynamic_center = (

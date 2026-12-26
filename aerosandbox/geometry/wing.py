@@ -2029,10 +2029,40 @@ def _get_airfoil_of_loft(
 
     weight_a = (1 - span_fraction) * xsec_a.chord
     weight_b = span_fraction * xsec_b.chord
-    return airfoil_a.blend_with_another_airfoil(
-        airfoil=airfoil_b,
-        blend_fraction=weight_b / (weight_a + weight_b + 1e-100),
+    fraction = weight_b / (weight_a + weight_b + 1e-100)
+    blend = airfoil_a.blend_with_another_airfoil(
+        airfoil=airfoil_b, blend_fraction=fraction
     )
+    if type(blend) is Airfoil:
+        blend = _AirfoilOfLoft(
+            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
+        )
+    return blend
+
+
+class _AirfoilOfLoft(Airfoil):
+    """
+    A blend of the coordinates of two airfoils, whose camber and thickness are the same blend of theirs.
+
+    That is so for the blend by an optimization variable, too (see `KulfanAirfoil.blend_with_another_airfoil()`), so
+    analyses that use the camber, such as `VortexLatticeMethod`, give the same results with numbers and variables.
+    """
+
+    def __init__(self, name, coordinates, airfoil_a, airfoil_b, blend_fraction):
+        super().__init__(name=name, coordinates=coordinates)
+        self._airfoils = (airfoil_a, airfoil_b)
+        self._blend_fraction = blend_fraction
+
+    def _blend_values(self, a, b):
+        return a + self._blend_fraction * (b - a)
+
+    def local_camber(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(*(af.local_camber(x_over_c) for af in self._airfoils))
+
+    def local_thickness(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(
+            *(af.local_thickness(x_over_c) for af in self._airfoils)
+        )
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

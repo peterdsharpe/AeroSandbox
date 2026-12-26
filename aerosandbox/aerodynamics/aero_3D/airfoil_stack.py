@@ -3,7 +3,8 @@ import warnings
 
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airfoil, ControlSurface, KulfanAirfoil, WingXSec
-from aerosandbox.geometry.wing import _get_airfoil_of_loft
+from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
+from itertools import pairwise
 
 
 def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
@@ -22,10 +23,21 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
     )
 
 
-def _get_airfoil_between(xsec_a: WingXSec, xsec_b: WingXSec) -> Airfoil:
-    """Return the airfoil halfway between two cross-sections of a wing."""
+def _get_airfoil_between(
+    xsec_a: WingXSec, xsec_b: WingXSec, span_fraction=0.5
+) -> Airfoil:
+    """
+    Return the airfoil between two cross-sections of a wing, for analyses.
+
+    As in `Wing.subdivide_sections()`, each airfoil counts in proportion to its chord, but this blends their Kulfan
+    parameters, which NeuralFoil takes. So, numbers and optimization variables give the same results.
+    """
     a, b = xsec_a.airfoil, xsec_b.airfoil
-    airfoil = _get_airfoil_of_loft(xsec_a, xsec_b, 0.5)
+    if a is b or a == b:
+        return a
+    weight_a = (1 - span_fraction) * xsec_a.chord
+    weight_b = span_fraction * xsec_b.chord
+    airfoil = _VariableBlend(a, b, weight_b / (weight_a + weight_b + 1e-100))
     if (
         _has_own_aerodynamics(a) or _has_own_aerodynamics(b)
     ) and not _has_own_aerodynamics(airfoil):
@@ -36,6 +48,21 @@ def _get_airfoil_between(xsec_a: WingXSec, xsec_b: WingXSec) -> Airfoil:
             stacklevel=3,
         )
     return airfoil
+
+
+def _get_airfoils_of_strips(wing, ratio: int, spacing_function) -> list[Airfoil]:
+    """
+    Return the airfoil in the middle of each section with a span, from root to tip, of the wing after
+    `wing.subdivide_sections(ratio, spacing_function)`, or of the wing itself if `ratio` is 1.
+    """
+    fractions = spacing_function(0, 1, ratio + 1) if ratio > 1 else np.array([0.0, 1.0])
+    middles = (fractions[:-1] + fractions[1:]) / 2
+    return [
+        _get_airfoil_between(a, b, middle)
+        for i, (a, b) in enumerate(pairwise(wing.xsecs))
+        if wing._section_has_span(i)
+        for middle in middles
+    ]
 
 
 class _KulfanAirfoilStack(KulfanAirfoil):
