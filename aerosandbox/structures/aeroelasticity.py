@@ -134,6 +134,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     - "Up" is the upper side of the airfoils, and "nose-up" is about an axis from the root to the tip.
       So for a wing that is not symmetric and runs from its root to the left, the signs flip.
     - The lift has no stall. See `VortexLatticeMethod.get_spanwise_loads(include_stall_margin=True)`.
+    - The lift and the pitching moment are inviscid. At Reynolds numbers below about 100,000, the
+      boundary layer takes away much of a cambered airfoil's pitching moment, so the twist comes out
+      too large: for a 4.8% cambered airfoil at 30,000, by 2 to 2.5 times (NeuralFoil and XFoil agree
+      on the airfoil's moment there).
 
     Examples
     --------
