@@ -28,6 +28,9 @@ OUTPUTS = [
     "Cp_crest",
 ]
 N_OUTPUTS = len(OUTPUTS)
+# The most points in one block. With more, arrays can exceed 32 MB. Then, Linux provides new memory for each of them, which
+# takes longer than the computation.
+N_POINTS = 300
 
 
 def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -291,19 +294,28 @@ class _NewestRuns(threading.local):
     def __init__(self):
         self.results = {}
 
-    def get(self, *key) -> tuple[_Variable, _Sweep]:
+    def get(self, *key, needs_sweep=False) -> tuple[_Variable, _Sweep | None]:
         """
         Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
 
-        The results take up to 500 MB, or more if a single one is larger.
+        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
         """
         results = self.results
-        results[key] = results.pop(key, None) or _run(*key)
-        while len(results) > 200 or (
-            len(results) > 1 and sum(s.nbytes for _, s in results.values()) > 5e8
-        ):
-            del results[next(iter(results))]
+        if key not in results or (needs_sweep and results[key][1] is None):
+            self._free_memory()
+            results[key] = _run(*key)
         return results[key]
+
+    def _free_memory(self):
+        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
+        results = self.results
+        if len(results) >= 400:
+            del results[next(iter(results))]
+        nbytes = 0
+        for key, (outputs, sweep) in reversed(list(results.items())):
+            nbytes += sweep.nbytes if sweep else 0
+            if nbytes > 5e8:
+                results[key] = outputs, None
 
 
 newest_runs = _NewestRuns()
@@ -419,7 +431,10 @@ class _Block(cas.Callback):
             return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
-            (Y, J, _), sweep = newest_runs.get(bytes(arg[0]), *self.key)
+            needs_sweep = self.is_gradient and self.n_directions > 0
+            (Y, J, _), sweep = newest_runs.get(
+                bytes(arg[0]), *self.key, needs_sweep=needs_sweep
+            )
             if self.is_gradient:
                 g = read(2, N_OUTPUTS)
                 result = np.zeros((max(self.n_directions, 1), N_INPUTS, n))
@@ -484,5 +499,10 @@ def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict[str, cas.MX]
     n = max(cas.MX(x).numel() for x in inputs)
     X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
     active = tuple(i for i, x in enumerate(inputs) if isinstance(x, cas.MX))
-    Y = _get_block("neuralfoil", False, 0, n, model_size, active)(X)
+    Y = cas.vertcat(
+        *[
+            _get_block("neuralfoil", False, 0, x.shape[0], model_size, active)(x)
+            for x in cas.vertsplit(X, N_POINTS)
+        ]
+    )
     return dict(zip(OUTPUTS, cas.horzsplit(Y)))

@@ -180,6 +180,21 @@ def test_nan(monkeypatch):
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
 
 
+def test_many_points(monkeypatch):
+    """Many points go into several blocks, and their Hessians also work after the memory for them was freed."""
+    model, x_value = operating_points, CASES[operating_points]
+    monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
+    expected = compare(monkeypatch, model, x_value)
+    runs = _neuralfoil_block.newest_runs.results
+    runs.clear()
+    monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
+    _, function = differentiate(model, x_value)
+    assert [n for _, n, *_ in runs] == [5, 5, 2]
+    runs.update({key: (outputs, None) for key, (outputs, _) in runs.items()})
+    for result, expected_result in zip(function(x_value), expected):
+        np.testing.assert_array_equal(result, expected_result)
+
+
 def make_problem():
     opti = asb.Opti()
     alpha = opti.variable(init_guess=3, lower_bound=-5, upper_bound=12)
