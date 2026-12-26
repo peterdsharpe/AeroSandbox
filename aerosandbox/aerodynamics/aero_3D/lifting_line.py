@@ -599,11 +599,12 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
-            elif np.is_number(
-                alphas
-            ):  # Each lift depends on its own angle only, so one direction gives all slopes
+            elif np.is_number(CLs):
+                # Each lift depends on its own angle only, so one direction gives all slopes
                 CLas = jacobian_of(lambda x: get_section_CLs(alphas + x), 0.0)
-            else:  # Only for the steps, which converge with any slope close to this, and with numbers with derivatives
+            else:
+                # Only for the steps, which converge with any slope close to this: with variables, or with numbers that
+                # carry derivatives already
                 CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
