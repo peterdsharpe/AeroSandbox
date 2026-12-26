@@ -284,7 +284,12 @@ def _product(f, *factors):
 
 def _spread(x, shape):
     """Broadcast an array, except for a single number: CasADi's formulas do it themselves."""
-    return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
+    own = _shape(x)
+    if math.prod(own) == 1:
+        return _column(x)
+    if own == shape and type(x) is u.Node:  # (As `_broadcast()` does, in less time)
+        return _dense(x.translation)
+    return _broadcast(x, shape)
 
 
 # The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
@@ -618,7 +623,7 @@ def _translate(node):
         )
     if isinstance(node.value, (list, tuple)) and name in MOVES:  # As from `np.split()`
         return _move(fn, args, kwargs)
-    shape = () if isinstance(node.value, (list, tuple)) else np.shape(node.value)
+    shape = () if isinstance(node.value, (list, tuple)) else _shape(node)
     if 0 in shape:
         return cas.DM(0, 1)
     if name in ELEMENTWISE:  # (Its result has no elements if an argument has none.)
@@ -626,7 +631,7 @@ def _translate(node):
             name = "logical_or"  # In NumPy, True + True is True
         columns = [_spread(x, shape) for x in args]
         f = ELEMENTWISE[name]
-        if any(type(c) is cas.MX for c in columns):
+        if cas.MX in map(type, columns):
             f = MX_ELEMENTWISE.get(name, f)
         if name == "multiply":
             return _product(f, *zip(args, columns))
