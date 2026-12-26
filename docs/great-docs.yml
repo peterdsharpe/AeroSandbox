@@ -61,7 +61,7 @@ sections:
       [tutorials](../tutorials/index.html).
     sidebar_groups:
       - section: Optimization
-        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, solve-equations.qmd, constrain-a-derivative.qmd, before-you-trust-an-optimum.qmd]
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, solve-equations.qmd, constrain-a-derivative.qmd, gradients-pytorch-jax.qmd, before-you-trust-an-optimum.qmd]
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics
@@ -562,7 +562,7 @@ reference:
     - title: aerosandbox.numpy
       desc: >-
         Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
-        below. All take numbers and arrays as well as the variables of an optimization.
+        below. All take numbers and arrays, the variables of an optimization, and the arrays of PyTorch and JAX.
     - subtitle: What NumPy does not have
       desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
       package: aerosandbox.numpy

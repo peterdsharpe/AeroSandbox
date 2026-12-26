@@ -72,7 +72,7 @@ for name, library in [("numpy", plain_numpy), ("aerosandbox.numpy", np)]:
         print(f"{name}: TypeError: {str(error)[:42]}...")
 ```
 
-`aerosandbox.numpy` also has [functions that NumPy does not have](#sec-numpy-more).
+`aerosandbox.numpy` also has [functions that NumPy does not have](#sec-numpy-more), and works with [the arrays of PyTorch and JAX](gradients-pytorch-jax.qmd).
 
 ## `if` statements, `max()`, and `while` {#sec-faq-no-if}
 
