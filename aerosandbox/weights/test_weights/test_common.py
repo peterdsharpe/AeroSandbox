@@ -1333,7 +1333,7 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
 
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        mp.substitute_solution(sol=None)
+        mp.substitute_solution(sol=lambda x: x)
 
     deprecations = [wi for wi in w if issubclass(wi.category, DeprecationWarning)]
     assert len(deprecations) == 1

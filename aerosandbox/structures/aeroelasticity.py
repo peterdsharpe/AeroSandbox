@@ -631,20 +631,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 )
         return twists, np.array(rotations)
 
-    def _check_that_inputs_are_numeric(self) -> None:
-        inputs = [
-            *self.op_point.state.values(),
-            *self._beam.points,
-            *self._beam.flexibilities,
-            *[mass.mass for mass in self._beam.masses],
-            self.load_factor,
-        ]
-        if any(np.is_symbolic(x) for x in inputs):
-            raise ValueError(
-                "The inputs contain optimization variables, so pass `opti` too: "
-                "`asb.AeroelasticAnalysis(..., opti=opti)`."
-            )
-
     def _compute_residuals(self, rotations: np.ndarray) -> np.ndarray:
         """Compute by how much the rotations of the beam's elements differ from those that the loads cause."""
         shape = self._compute_shape(rotations)
@@ -703,7 +689,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                 (self._compute_rotations(shape, moments) - rotations) * beam.n == 0
             )
         elif find_in(self, np.library_of) in ("torch", "jax"):
-            self._check_that_inputs_are_numeric()
             # Solve with numbers, and then differentiate the equations
             numbers = get_numbers(self)
             numbers.run()
@@ -721,8 +706,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
             shape, vlm, aero, forces, moments = compute(rotations)
         else:
-            self._check_that_inputs_are_numeric()
-
             twists, rotations_by_twist = self._compute_feedback(self.op_point.mach())
             gain = self.op_point.dynamic_pressure() * rotations_by_twist @ twists
             eigenvalues = np.linalg.eigvals(gain)
@@ -805,7 +788,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         """
         from scipy import optimize
 
-        self._check_that_inputs_are_numeric()
         speed_of_sound = self.op_point.atmosphere.speed_of_sound()
         density = self.op_point.atmosphere.density()
 
@@ -850,7 +832,6 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             The flutter speed, as true airspeed [m/s]. Infinite if the wing does not flutter below Mach
             0.95.
         """
-        self._check_that_inputs_are_numeric()
         if self.mass_x_over_c is None:
             raise ValueError(
                 "To find the flutter speed, give `mass_x_over_c`: where along the chord the center of "

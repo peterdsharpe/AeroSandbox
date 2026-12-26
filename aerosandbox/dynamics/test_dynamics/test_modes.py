@@ -415,8 +415,8 @@ def test_output_types():
     velocity = asb.Opti().variable(init_guess=np.array([10, 20]))
     inputs["op_point"] = asb.OperatingPoint(velocity=velocity)
     assert asb.get_modes(**inputs)["spiral"]["eigenvalue_real"].shape == (2,)
-    with pytest.raises(ValueError, match="must be scalars"):
-        asb.get_linearized_dynamics(**inputs)
+    dynamics = asb.get_linearized_dynamics(**inputs)
+    assert dynamics["A_lateral"].shape == (2, 4, 4)
 
 
 def test_modes_with_only_the_required_derivatives():

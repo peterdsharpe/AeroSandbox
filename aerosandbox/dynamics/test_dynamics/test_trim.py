@@ -515,7 +515,3 @@ def test_bad_input_raises_an_error():
             opti=asb.Opti(),
             **(kwargs | dict(analysis=asb.AVL)),
         )
-
-    kwargs["op_point"] = asb.OperatingPoint(velocity=asb.Opti().variable(init_guess=14))
-    with pytest.raises(ValueError, match="opti=opti"):
-        asb.Trim(controls=["Elevator"], **kwargs)
