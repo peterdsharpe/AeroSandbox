@@ -33,21 +33,25 @@ from aerosandbox.geometry.fuselage import (
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.geometry.wing import Wing, WingXSec
 
-# What is left out of a wing or a body if one of these numbers has another value than the given one
-_LEFT_OUT = {
-    "curved (blended) edges; read as straight": (
+# What is left out of a wing or a body if one of these numbers is larger than the limit, or less than minus the limit
+_LEFT_OUT = [
+    (
+        "curved (blended) edges; read as straight",
         "InLEMode OutLEMode InTEMode OutTEMode",
         0,
     ),
-    "flaps, trims, and thick edges in the shape of a cross-section; left out": (
+    ("round or sharp tips and ends; read as flat", "CapUMinOption CapUMaxOption", 1),
+    (
+        "flaps, trims, and thick edges in the shape of a cross-section; left out",
         "TE_Flap_Type LE_Trim_Type TE_Trim_Type LE_Close_Type TE_Close_Type Chevron_Type",
         0,
     ),
-    "round corners, skew, flat parts, and turns of cross-sections; left out": (
+    (
+        "round corners, skew, flat parts, and turns of cross-sections; left out",
         "Theta ShiftLE LERadiusType FlatUp FlatLow RoundRect_Skew RoundRect_VSkew",
         0,
     ),
-}
+]
 
 
 class _Notes(dict):
@@ -456,7 +460,7 @@ def _read_body(geom: dict, sections: list, note: Callable) -> tuple[np.ndarray, 
             conditions.append(lengths[i] * rotations[i] @ curvature)
         return conditions
 
-    all_sides, all_shapes = [sides[0]], [shapes[0]]
+    all_sides, all_shapes, is_new = [sides[0]], [shapes[0]], [False]
     for i in range(len(sections) - 1):
         u = np.linspace(0, 1, 8)[1:]
         new = np.stack(
@@ -478,18 +482,18 @@ def _read_body(geom: dict, sections: list, note: Callable) -> tuple[np.ndarray, 
         if np.all(off_line <= 1e-4 * np.sum(direction**2, axis=-1)):
             new, u = new[-1:], u[-1:]
         all_sides.extend(new)
+        is_new.extend(u < 1)
         all_shapes.extend(shapes[i] + u * (shapes[i + 1] - shapes[i]))
     all_sides = np.array(all_sides)
 
     ### The four curves run ahead of each other. Where all run backwards, cut them with common planes.
     x = all_sides[..., 0]
-    uneven = np.ptp(x, axis=1) > 1e-6 * np.ptp(x)
     if np.all(np.diff(x, axis=0) >= 0):
-        new_x = np.mean(x, axis=1)[uneven]
+        new_x = np.mean(x, axis=1)[is_new]
         for side in range(4):
             curve = all_sides[:, side].copy()
             for axis in range(3):
-                all_sides[uneven, side, axis] = np.interp(
+                all_sides[is_new, side, axis] = np.interp(
                     new_x, curve[:, 0], curve[:, axis]
                 )
     return all_sides, all_shapes
@@ -572,7 +576,7 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
                 Propulsor(name, T[:3, 3], -T[:3, 0], radius=diameter / 2 * scale)
                 for T in copies
             ]
-            if kind == "Propeller":
+            if kind == "Propeller" and geom.get("PropMode") != 2:  # 2 is only a disk
                 note("the blades of a propeller; read as a disk")
             continue
         if kind in ("Blank", "Hinge"):  # They have no shape
@@ -583,12 +587,9 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
             note(f"{what}; left out")
             continue
 
-        for message, (tags, normal) in _LEFT_OUT.items():
-            if any(
-                float(p.get("Value")) != normal
-                for tag in tags.split()
-                for p in xml.iter(tag)
-            ):
+        for message, names, limit in _LEFT_OUT:
+            numbers = [p.get("Value") for tag in names.split() for p in xml.iter(tag)]
+            if any(abs(float(number)) > limit for number in numbers):
                 note(message)
         curve_path = "XSec/XSecCurve/ParmContainer"
         sections = [
@@ -742,6 +743,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
     refuse_derivatives("OpenVSP", airplane)
     airplane = get_numbers(airplane)
     notes, writer = _Notes(), _Writer()
+    flat_ends = dict(CapUMinOption=1, CapUMaxOption=1)
 
     for wing in airplane.wings:
         if any(xsec.control_surfaces for xsec in wing.xsecs):
@@ -769,6 +771,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
         part = writer.add_part(
             *("Wing", 5, wing.name, xyz_le[0], (turn, 0, 0)),
             Sym=dict(Sym_Planar_Flag=2 * wing.symmetric, Sym_Ancestor=0),
+            EndCap=flat_ends,
             WingGeom=dict(RotateAirfoilMatchDideralFlag=1, CorrectAirfoilthicknessFlag=1),
         )  # fmt: skip
         surface = writer.add(writer.add(part, "WingGeom"), "XSecSurf")
@@ -810,6 +813,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
         part = writer.add_part(
             *("Fuselage", 4, fuselage.name, origin),
             Design=dict(Length=length, OrderPolicy=2),  # Any order of x
+            EndCap=flat_ends,
         )
         surface = writer.add(writer.add(part, "FuselageGeom"), "XSecSurf")
         for xsec, location in zip(fuselage.xsecs, (xyz_c - origin) / length):
@@ -817,6 +821,10 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
             place = {f"{a}LocPercent": x for a, x in zip("XYZ", location)}
             angles = _get_angles(xsec.xyz_normal)
             place |= {f"{a}Rotate": angle for a, angle in zip("XYZ", angles)}
+            for side in ("Top", "Bottom", "Left", "Right"):  # Straight, not smooth
+                place[f"{side}LRAngleEq"] = 0
+                for what in ("Angle", "Strength", "Slew"):
+                    place |= {f"{side}{end}{what}Set": 0 for end in "LR"}
             curve = dict(
                 Super_Width=xsec.width,
                 Super_Height=xsec.height,
@@ -824,7 +832,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
                 Super_N=xsec.shape,
             )
             writer.add_cross_section(
-                surface, 1, place, *((0, {}) if is_point else (3, curve))
+                surface, 0, place, *((0, {}) if is_point else (3, curve))
             )
 
     for propulsor in airplane.propulsors:
