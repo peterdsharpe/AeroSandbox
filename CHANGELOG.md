@@ -34,13 +34,13 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
-This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some get another model without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
 
 ### What is new
 
 - **Variables are arrays.** The variables of `Opti`, and all formulas with them, have the shapes, indices, and functions of NumPy's arrays, with any number of dimensions. For example, `opti.variable(init_guess=np.ones((5, 20)))` is a table, and `for row in A:`, `np.vstack()`, and `np.median()` work. If you print one, you see its shape and its initial guess. Most functions of plain NumPy work with them, too.
 - **Tensors of PyTorch and arrays of JAX.** The analyses take them for any number in the geometry, the operating point, or an airfoil, and return the same kind, with gradients, also in single precision. This includes analyses that contain a solver, such as `Trim` and `NonlinearLiftingLine`, and `np.solve_ivp()`. It does not include `XFoil`, `AVL`, and `MSES`, which are other programs, or `black_box()`. The guide [Gradients with PyTorch and JAX](https://peterdsharpe.github.io/AeroSandbox/guides/gradients-pytorch-jax.html) has examples and limits. JAX is experimental.
-- **Derivatives of an optimum.** The formulas and bounds of an `Opti` problem can contain tensors of PyTorch and arrays of JAX. `Opti` solves with their present values, and the results of `sol(...)` have first and second derivatives by them. (Higher ones are wrong.) The value of an `opti.parameter()` must still be a number: use the tensor itself instead.
+- **Derivatives of an optimum.** The formulas and bounds of an `Opti` problem can contain tensors of PyTorch and arrays of JAX. `Opti` solves with their present values, and the results of `sol(...)` have first and second derivatives with respect to them. (Higher ones are wrong.) The value of an `opti.parameter()` must still be a number: use the tensor itself instead.
 - **No `opti=opti` needed.** Analyses such as `Trim`, `BladeElementMomentum`, and `AeroelasticAnalysis` find the problem of the variables in their inputs by themselves.
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
 - **Speed:** `AeroBuildup` with numbers takes about 40% less time than in 4.4 (14 ms instead of 24 ms for a small airplane). Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes 25 s instead of 30 s, and 640 MB instead of 770 MB.
@@ -53,7 +53,7 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 To find these, compare the number of constraints (`opti.ng`) and the objective with 4.4 and with this version. `opti.ng` now also counts constraints in which no variable is left, such as `0 * x <= 1`.
 
 - **`A[0]` of a matrix `A` is a row.** It was one element. The same goes for `A[-1]` and `A[1:]`. For one element, write `A[0, 0]`.
-- **`A * x`, for a square matrix `A` and a vector `x`,** multiplies each column by an element of `x`, as in NumPy. It was each row. The same goes for `+`, `-`, `/`, and comparisons. For the old result, write `A * x[:, None]`. `A @ x` stays.
+- **`A * x`, for a square matrix `A` and a vector `x`,** multiplies each column by an element of `x`, as in NumPy. It was each row. The same goes for `+`, `-`, `/`, and comparisons. For the old result, write `A * x[:, None]`. If the matrix is not square, this is an error now. `A @ x` stays.
 - **`x @ x.T` of a vector is a number.** It was a matrix: write `np.outer(x, x)`.
 - **The order of the elements** of `opti.x`, `opti.g`, and their limits and dual variables follows NumPy, with the last axis fastest. CasADi counted along columns. These are always vectors now, also with one element.
 - **Several local optima:** the solver may end at another one, sometimes much better or much worse, since it sees its variables in another order, and rounds differently. This often happens with the shape of an airfoil. Compare the results from several first guesses, for example with `opti.solve_multistart()`.
@@ -81,8 +81,6 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `opti.subject_to(x)` without a comparison is a `TypeError` on this line. It was a `RuntimeError`.
 - `opti.subject_to(-1 <= (x <= 1))`. Write `opti.bounded(-1, x, 1)`.
 - A variable of another `Opti` in a formula is an error in `opti.solve()`, which names the line of the variable. It was an error in `opti.subject_to()`.
-
-**Functions of NumPy that no longer take variables:** `np.average()`, `np.around()`, `np.trunc()`, `np.fix()`, `np.exp2()`, `np.copysign()`, `np.heaviside()`, `np.logical_xor()`, `np.digitize()`, `np.convolve()`, `np.vdot()`, `np.nanmax()`, `np.nanmin()`, `np.linalg.slogdet()`, and some that are rarer. They raise a `NotImplementedError` when you solve. Write `np.round()` for `np.around()`, `2**x` for `np.exp2(x)`, `np.where()` for `np.heaviside()`, and `np.sum(w * x) / np.sum(w)` for `np.average(x, weights=w)`. Many others work now, such as `np.median()`, `np.sort()`, and `np.quantile()`.
 
 **`Opti` is a class of our own.** It no longer inherits from `casadi.Opti`, so CasADi's changes to that class no longer change it. These names stay: `opti.debug`, `set_initial()`, `set_value()`, `value()`, `initial()`, `bounded()`, `dual()`, `x`, `f`, `g`, `p`, `lam_g`, `lbg`, `ubg`, `nx`, and `ng`. These are gone:
 
