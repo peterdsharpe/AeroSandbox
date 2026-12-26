@@ -441,9 +441,9 @@ def mass_flight_controls(
         there are no fuselages in the airplane object, the flight controls mass will be computed
         without a fuselage.
     main_wing : asb.Wing | None
-        The main wing to use for computing the flight controls mass. If main_wing is None, or if
-        there are no wings in the airplane object, the flight controls mass will be computed
-        without a main wing.
+        The main wing to use for computing the flight controls mass. If main_wing is None, this
+        is the one that `airplane.main_wing` names, or the only wing. If there are no wings in
+        the airplane object, the flight controls mass will be computed without a main wing.
 
     Returns
     -------
@@ -472,12 +472,12 @@ def mass_flight_controls(
     if main_wing is None:
         if len(airplane.wings) == 0:
             pass
-        elif len(airplane.wings) == 1:
-            main_wing = airplane.wings[0]
+        elif len(airplane.wings) == 1 or airplane.main_wing is not None:
+            main_wing = airplane._get_main_wing()
         else:
             raise ValueError(
-                "More than one wing is present in the airplane. Please specify which wing is the main"
-                "wing using the `main_wing` argument."
+                "More than one wing is present in the airplane. Please specify which wing is the main "
+                "wing, using the `main_wing` argument of the airplane or of this function."
             )
 
     if main_wing is not None:

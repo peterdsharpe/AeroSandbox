@@ -78,7 +78,15 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     wing = make_wing(half_span=5, chord=1, symmetric=True, name="Wing")
     with pytest.warns(UserWarning, match="main_wing='Wing'") as record:
         assert Airplane(wings=[tail, wing]).s_ref == pytest.approx(1)
-    assert [w.filename for w in record] == [__file__]
+        Airplane(wings=[tail, wing], s_ref=10, b_ref=10)
+    assert "(area, chord, span)" in str(record[0].message)
+    assert "(chord)" in str(record[1].message)
+    with pytest.warns(UserWarning) as from_file:
+        path = tmp_path / "airplane.xml"
+        Airplane(wings=[tail, wing], main_wing="Tail").export_XFLR5_xml(path)
+        Airplane.from_XFLR5(path)
+    assert "'Tail', gives the reference" in str(from_file[-1].message)
+    assert {w.filename for w in [*record, from_file[-1]]} == {__file__}
     with pytest.warns(UserWarning, match="Give each wing a name"):
         Airplane(wings=[make_wing(1, 1), make_wing(5, 1)])
     for name in ("Fin", "Wing"):
@@ -88,6 +96,8 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         airplane = Airplane(wings=[tail, wing], main_wing="Wing", c_ref=3)
+        assert Airplane(wings=np.array([wing, tail])).s_ref == pytest.approx(10)
+        assert {"s_ref", "c_ref", "b_ref"} < set(dir(Airplane(wings=[wing])))
         Airplane(wings=[tail, wing], s_ref=1, c_ref=1, b_ref=1)
         Airplane(wings=[wing, wing.translate([1, 0, 0])])
         chord = asb.Opti().variable(init_guess=1)
@@ -317,8 +327,9 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
     wings = [make_wing(1, 1, name=name, symmetric=True) for name in "ABCD"]
     path = tmp_path / "airplane.xml"
 
-    def export(wings, **kwargs):
-        text = Airplane(wings=wings).export_XFLR5_xml(path, **kwargs)
+    def export(wings, main_wing=None, **kwargs):
+        airplane = Airplane(wings=wings, main_wing=main_wing)
+        text = airplane.export_XFLR5_xml(path, **kwargs)
         assert path.read_text() == text
         plane = ET.fromstring(text).find("Plane")
         # Without mass properties, there is 1 kg at the origin
@@ -333,6 +344,9 @@ def test_XFLR5_export_chooses_the_roles_of_wings(tmp_path):
         with pytest.warns(UserWarning, match="No wings were specified"):
             roles = export(wings[:n])
         assert roles == dict(zip(("MAINWING", "ELEVATOR", "FIN"), "ABC"[:n]))
+    with pytest.warns(UserWarning, match="No wings were specified"):
+        roles = export(wings[:3], main_wing="B")
+    assert roles == {"MAINWING": "B", "ELEVATOR": "A", "FIN": "C"}
 
     a, b, c, d = wings
     assert export(wings[:3], mainwing=c, elevator=a, fin=b) == dict(
