@@ -747,7 +747,7 @@ def test_save_results_in_airplane(tmp_path):
     assert loaded == airplane
     for component, cls in [
         (loaded.buildup["wing_aero_components"][0], asb.AeroBuildup),
-        (loaded.lifting_line["wing_aero"], asb.LiftingLine),
+        (loaded.lifting_line["wing_aero_components"][0], asb.LiftingLine),
     ]:
         assert type(component) is cls.AeroComponentResults
         assert component.L > 0

@@ -6,10 +6,11 @@ import warnings
 from pathlib import Path
 
 import aerosandbox.numpy as np
+from aerosandbox.aerodynamics.aero_3D.results import as_vectors
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
 )
-from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
+from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
 from aerosandbox.performance import OperatingPoint
 
@@ -451,8 +452,12 @@ class AVL(ExplicitAnalysis):
                 from_axes="body",
                 to_axes="wind",
             )
+            for name in ("F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):
+                res[name] = as_vectors(res[name])
+            if "Xnp" in res:  # The name of the other analyses
+                res["x_np"] = res.pop("Xnp")
 
-            return res
+            return _Results(res)
 
     def _convert_axes_of_results(self, body: dict[str, float]) -> dict[str, float]:
         """

@@ -47,8 +47,10 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - **No `opti=opti` needed.** Analyses such as `Trim`, `BladeElementMomentum`, and `AeroelasticAnalysis`, and also `motor_propeller_battery_performance()`, find the problem of the variables in their inputs by themselves.
 - **Slopes of your own functions:** `np.gradient_of(f, x)` is the derivative of `f` at `x`, also for a variable `x`. So a limit on a slope no longer needs CasADi: `opti.subject_to(np.gradient_of(drag, airspeed) >= 50)`.
 - **OpenVSP:** `asb.Airplane.from_OpenVSP()` reads OpenVSP models (`.vsp3`), and `airplane.export_OpenVSP()` writes them, without OpenVSP. Propellers become disks; control surfaces, hollow bodies, and meshes are left out, with a warning.
+- **Flight conditions of any shape:** the inputs of `asb.OperatingPoint` combine as in NumPy: `velocity` of shape `(3,)` and `alpha` of shape `(2, 1)` give results of shape `(2, 3)` in `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine` (which no longer needs a loop of yours), NeuralFoil's `get_aero_from_neuralfoil()`, and the axes conversions of `OperatingPoint`. A batch of one keeps its axis. `NonlinearLiftingLine` and `Trim` refuse batches of two or more axes, and the analyses other than `AeroBuildup` refuse arrays in the airplane, with a message that says what to do.
+- **One table of results:** the same names, units, and shapes in all analyses of an airplane, in the new guide "Results of the analyses". Forces and moments (`F_g`, `M_b`, ...) are arrays whose last axis is xyz, of shape `(..., 3)`. `LiftingLine` gives `"wing_aero_components"`, the results of each wing, as `AeroBuildup` does. `"CD_profile"` and `"CD_induced"` come with `"D_profile"` and `"D_induced"`.
 - **Many airplanes at once:** `torch.vmap()` and `jax.vmap()` run the geometry, `AeroBuildup`, `VortexLatticeMethod`, and `LiftingLine` for a batch of different airplanes of the same layout, with a loop's results. A batch whose airplanes differ in the layout, such as in whether a wing crosses y = 0, raises an error, and so do analyses with a solver under `torch.vmap()`. Within `jax.jit()`, the moments of `AeroBuildup` can differ by up to about 1%. See the guide "Thousands of different airplanes at once".
-- `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
+- `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. For two or more, the argument `axis` says which one is time: `axis=0` for a trajectory of vectors of shape `(n, 3)`.
 - **Speed:** `AeroBuildup` with numbers takes about a third less time than in 4.4 for a small airplane. Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes about 17% less time and 30% less memory.
 - `Airplane(main_wing="Main Wing")` names the wing that the reference area, chord, and span come from. If you name none, and the first wing is smaller than another, you get a warning.
 - `opti.explain_infeasibility()` and `opti.check()` take a `parameter_mapping`, to look into a solve that failed with one.
@@ -61,6 +63,7 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 
 To find these, compare the number of constraints (`opti.ng`) and the objective with 4.4 and with this version. `opti.ng` now also counts constraints in which no variable is left, such as `0 * x <= 1`.
 
+- **`aero["F_g"][0]` of a batch of flight conditions is the vector of the first one.** It was the x-components of all. Write `aero["F_g"][..., 0]`. The same holds for the other vectors of the results. `dyn.add_force(*aero["F_w"], axes="wind")` for a trajectory of exactly three points passes its three vectors without an error: write `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
 - **`A[0]` of a matrix `A` is a row.** It was one element. The same goes for `A[-1]` and `A[1:]`. For one element, write `A[0, 0]`.
 - **`A * x`, for a square matrix `A` and a vector `x`,** multiplies each column by an element of `x`, as in NumPy. It was each row. The same goes for `+`, `-`, `/`, and comparisons. For the old result, write `A * x[:, None]`. If the matrix is not square, this is an error now. `A @ x` stays.
 - **`x @ x.T` of a vector is a number.** It was a matrix: write `np.outer(x, x)`.
@@ -88,6 +91,8 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 
 **Airplanes and airfoils**
 
+- `NonlinearLiftingLine.run()["CDi"]`: write `"CD_induced"`. `LiftingLine.run()["wing_aero"]`, which held all wings together: write `"wing_aero_components"`, a list with one for each wing. `AVL.run()["Xnp"]`: write `"x_np"`. Each old key raises a `KeyError` with the new one.
+- `opti.derivative_of()` and `opti.constrain_derivative()` of an array with two or more axes need `axis=`, the axis of time. They took the last one.
 - `NonlinearLiftingLine.run()["CDp"]`: write `"CD_profile"`. `"CDp"` is the derivative with respect to the roll rate, as in the other analyses.
 - `airfoil.TE_thickness()`: write `airfoil.TE_thickness`, as for a `KulfanAirfoil`.
 - Misspelled arguments of `Wing`, `Airfoil`, and `get_kulfan_coordinates()`, such as `Wing(symetric=True)`. They were ignored, with a warning.

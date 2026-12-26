@@ -887,6 +887,17 @@ def test_derivative_of_vectors_with_different_lengths():
         opti.derivative_of(x, np.linspace(0, 1, 4), derivative_init_guess=1)
 
 
+def test_derivative_of_arrays_needs_axis():
+    """For arrays with two or more axes, which one belongs to time is not guessed: a trajectory of vectors is (n, 3)."""
+    opti = asb.Opti()
+    t = np.linspace(0, 1, 4)
+    with pytest.raises(ValueError, match="axis=0"):
+        opti.derivative_of(opti.variable(np.zeros((4, 3))), t, derivative_init_guess=1)
+    with pytest.raises(ValueError, match="axis=0"):
+        opti.constrain_derivative(opti.variable(np.zeros((4, 3))), np.zeros(4), t)
+    assert np.shape(opti.derivative_of(opti.variable(np.zeros(4)), t, 1)) == (4,)
+
+
 @pytest.mark.parametrize("axis", [0, 1, -1])
 @pytest.mark.parametrize("method", ["trapezoidal", "cubic", "hermite simpson"])
 def test_derivative_of_several_quantities(axis, method):

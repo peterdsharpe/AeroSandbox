@@ -434,7 +434,7 @@ def test_results_have_the_shape_of_the_operating_point():
 
         for key in ("L", "CL", "CD", "Cm", "CLa", "x_np"):
             assert np.shape(aero[key]) == np.shape(alpha)
-        assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
+        assert np.shape(aero["F_g"]) == np.shape(alpha) + (3,)  # The last axis is xyz
 
 
 @pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.VortexLatticeMethod])
@@ -1753,15 +1753,6 @@ def test_many_operating_points(monkeypatch):
     aero = run(alpha[few], flap[few])
     for key in ("CL", "CD", "Cm", "Cn", "CLa", "Cnb", "Clp", "Cmq", "x_np"):
         assert many[key][few] == pytest.approx(aero[key], rel=1e-6, abs=1e-6), key
-
-
-def test_grid_of_operating_points():
-    alpha, beta = np.meshgrid(np.linspace(0, 4, 3), np.linspace(0, 2, 2))
-    analysis = asb.AeroBuildup(
-        make_wing_airplane(), asb.OperatingPoint(velocity=30, alpha=alpha, beta=beta)
-    )
-    with pytest.raises(ValueError, match="give flattened arrays"):
-        analysis.run()
 
 
 class TrippedAirfoil(asb.Airfoil):

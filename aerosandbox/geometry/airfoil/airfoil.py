@@ -24,6 +24,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 from typing import Any
 import functools
+import inspect
 import json
 from pathlib import Path
 import os
@@ -39,11 +40,37 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
             np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
         ):
             raise ValueError(
-                f"All operating points should be given as scalars, or as 1-dimensional arrays with at least one "
-                f"element; got an array of shape {x.shape}.\n"
-                "For a grid of points, give flattened arrays, and reshape the results."
+                f"This can only be a scalar, or a vector with one value for each operating point, but it is an array of "
+                f"shape {x.shape}. (In `AeroBuildup`, this holds for arrays in the airplane, such as deflections.)"
             )
     return vectors
+
+
+def _takes_batches(method):
+    """
+    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
+    the shape of the batch. (See `aerosandbox.common.runs_on_batches()`.)
+    """
+    from aerosandbox.common import _unflatten
+
+    names = ("alpha", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        inputs = signature.bind(*args, **kwargs)
+        inputs.apply_defaults()
+        values = {name: inputs.arguments[name] for name in names}
+        shape = np.broadcast_shapes(*map(np.shape, values.values()))
+        if len(shape) <= 1:
+            return method(*args, **kwargs)
+        n = int(np.prod(shape))
+        for name, value in values.items():
+            if np.ndim(value) > 0:
+                inputs.arguments[name] = np.reshape(np.broadcast_to(value, shape), n)
+        return _unflatten(method(*inputs.args, **inputs.kwargs), n, shape)
+
+    return wrapped
 
 
 @functools.lru_cache(maxsize=256)
@@ -774,6 +801,7 @@ class Airfoil(Polygon):
         self.CD_function = CD_function
         self.CM_function = CM_function
 
+    @_takes_batches
     def get_aero_from_neuralfoil(
         self,
         alpha: Vectorizable,

@@ -1,7 +1,7 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors
+from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors, _takes_batches
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
@@ -475,6 +475,7 @@ class KulfanAirfoil(Airfoil):
         """
         return self.to_airfoil().draw(*args, draw_markers=draw_markers, **kwargs)
 
+    @_takes_batches
     def get_aero_from_neuralfoil(
         self,
         alpha: Vectorizable,

@@ -2,6 +2,7 @@ import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import runs_on_batches
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, _float_results
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
@@ -34,6 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
 )
+from aerosandbox.aerodynamics.aero_3D.results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -188,6 +190,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> aero = analysis.run_with_stability_derivatives()
     >>> neutral_point = aero["x_np"]  # [m]
     """
+
+    _takes_batches_of_geometry = True
 
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
     _wing_strips: WingStrips | None = None
@@ -425,6 +429,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
+    @runs_on_batches()
     @_prepares_airplane
     def run(
         self,
@@ -558,79 +563,25 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g_total = [a + b for a, b in zip(F_g_total, F_g)]
             M_g_total = [a + b for a, b in zip(M_g_total, M_g)]
 
-        ##### Start to assemble the output
-        output = {
-            "F_g": F_g_total,
-            "M_g": M_g_total,
-        }
-
-        ##### Add in other metrics
-        output["F_b"] = self.op_point.convert_axes(
-            F_g_total[0],
-            F_g_total[1],
-            F_g_total[2],
-            from_axes="geometry",
-            to_axes="body",
-        )
-        output["F_w"] = self.op_point.convert_axes(
-            F_g_total[0],
-            F_g_total[1],
-            F_g_total[2],
-            from_axes="geometry",
-            to_axes="wind",
-        )
-        output["M_b"] = self.op_point.convert_axes(
-            M_g_total[0],
-            M_g_total[1],
-            M_g_total[2],
-            from_axes="geometry",
-            to_axes="body",
-        )
-        output["M_w"] = self.op_point.convert_axes(
-            M_g_total[0],
-            M_g_total[1],
-            M_g_total[2],
-            from_axes="geometry",
-            to_axes="wind",
-        )
-
-        output["L"] = -output["F_w"][2]
-        output["Y"] = output["F_w"][1]
-        output["D"] = -output["F_w"][0]
-        output["l_b"] = output["M_b"][0]
-        output["m_b"] = output["M_b"][1]
-        output["n_b"] = output["M_b"][2]
-
-        ##### Compute dimensionalization factor
-        qS = dynamic_pressure * self.airplane.s_ref
-        c = self.airplane.c_ref
-        b = self.airplane.b_ref
-
-        ##### Add nondimensional forces, and nondimensional quantities.
-        output["CL"] = output["L"] / qS
-        output["CY"] = output["Y"] / qS
-        output["CD"] = output["D"] / qS
-        output["Cl"] = output["l_b"] / qS / b
-        output["Cm"] = output["m_b"] / qS / c
-        output["Cn"] = output["n_b"] / qS / b
-
-        ##### Add the component aerodynamics, for reference
-        output["wing_aero_components"] = wing_aero_components
-        output["fuselage_aero_components"] = fuselage_aero_components
-
-        ##### Add the drag breakdown
-        output["D_profile"] = D_profile
-        output["D_induced"] = D_induced
-        output["D_wave"] = sum([comp.D_wave for comp in aero_components])
-
         ##### Add the lowest confidence of any of the airfoil analyses
-        output["analysis_confidence"] = 1.0
+        analysis_confidence = 1.0
         for comp in wing_aero_components:
-            output["analysis_confidence"] = np.minimum(
-                output["analysis_confidence"], comp.analysis_confidence
+            analysis_confidence = np.minimum(
+                analysis_confidence, comp.analysis_confidence
             )
 
-        return _float_results(output)
+        return get_loads(
+            analysis.op_point,
+            F_g_total,
+            M_g_total,
+            self.airplane,
+            D_profile=D_profile,
+            D_induced=D_induced,
+            D_wave=sum([comp.D_wave for comp in aero_components]),
+            analysis_confidence=analysis_confidence,
+            wing_aero_components=wing_aero_components,
+            fuselage_aero_components=fuselage_aero_components,
+        )
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]
@@ -1319,6 +1270,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             / 2
         ) / 3
 
+        # For all pairs of operating points and sections
+        sect_directions = sect_directions[None, :, :]
         along_axis = dot(sect_directions, velocity_direction)[..., None]
         force_directions = along_axis * velocity_direction - sect_directions
         moment_directions = np.cross(velocity_direction, sect_directions)

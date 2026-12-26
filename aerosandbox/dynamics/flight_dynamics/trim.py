@@ -181,6 +181,12 @@ class Trim(ImplicitAnalysis):
             if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
 
+        if len(op_point._batch_shape()) > 1:
+            raise ValueError(
+                f"Trim takes a single operating point, or a vector of them, but here the batch has the shape "
+                f"{op_point._batch_shape()}. Flatten it, such as `op_point[i]` in a loop, or arrays with `np.ravel()`."
+            )
+
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
@@ -258,6 +264,7 @@ class Trim(ImplicitAnalysis):
                 **trim.deflections,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
+            # The plan: an exact Jacobian, once it costs no more than these differences (commit 36c4a51a has one).
             step = 0.01  # [deg]
             differences = [
                 trim._get_errors_at(*inputs, x + step * direction)
@@ -461,8 +468,8 @@ class Trim(ImplicitAnalysis):
             ) and np.length(value) in (1, 3)
 
         def stack(values):
-            if np.length(values[0]) == 3:  # A vector, such as "F_g"
-                return [stack([value[i] for value in values]) for i in range(3)]
+            if np.ndim(values[0]) == 1:  # A vector, such as "F_g"
+                return np.stack(values)
             return np.array([np.reshape(value, -1)[0] for value in values])
 
         return {

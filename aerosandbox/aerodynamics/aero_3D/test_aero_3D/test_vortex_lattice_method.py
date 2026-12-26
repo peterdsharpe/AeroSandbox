@@ -224,7 +224,7 @@ def _assert_equal_to_loop(vectorized, loop):
     for key in loop[0]:
         expected = onp.array([onp.array(aero[key], dtype=float) for aero in loop])
         assert onp.array(vectorized[key], dtype=float) == pytest.approx(
-            expected.T, rel=1e-8, abs=1e-8
+            expected, rel=1e-8, abs=1e-8
         ), key
 
 

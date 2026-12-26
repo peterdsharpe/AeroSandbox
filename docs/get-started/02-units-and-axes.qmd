@@ -111,7 +111,7 @@ plt.show()
 |:---|:---|:---|:---|:---|
 | `"geometry"` | aft, to the tail | to the right wing tip | up | where things are: `xyz_le`, `xyz_ref`; results such as `F_g` |
 | `"body"` | forward, to the nose | to the right | down | moments and rates of rotation: `M_b`, `p`, `q`, `r` |
-| `"wind"` | forward, into the oncoming air | to the right | down | forces: lift is `-F_w[2]`, drag is `-F_w[0]` |
+| `"wind"` | forward, into the oncoming air | to the right | down | forces: lift is `-F_w[..., 2]`, drag is `-F_w[..., 0]` |
 | `"stability"` | like wind, but without sideslip | to the right | down | derivatives in textbooks |
 | `"earth"` | north | east | down | flight paths: `x_e`, `y_e`, `z_e`; the altitude is `-z_e` |
 

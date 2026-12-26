@@ -769,7 +769,7 @@ def test_neuralfoil_boundary_layer(AirfoilClass, tolerance):
 
 
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
-def test_neuralfoil_takes_lists_but_no_grids(AirfoilClass):
+def test_neuralfoil_takes_lists_and_grids(AirfoilClass):
     airfoil = AirfoilClass("naca4412")
     from_lists = airfoil.get_aero_from_neuralfoil(alpha=[0, 5], Re=1e6, mach=[0, 0.3])
     from_arrays = airfoil.get_aero_from_neuralfoil(
@@ -777,9 +777,18 @@ def test_neuralfoil_takes_lists_but_no_grids(AirfoilClass):
     )
     assert np.all(from_lists["CL"] == from_arrays["CL"])
 
-    for alpha in (np.zeros((2, 3)), []):
-        with pytest.raises(ValueError, match="1-dimensional"):
-            airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
+    # A grid broadcasts as in NumPy, and gives the same as a loop
+    grid = airfoil.get_aero_from_neuralfoil(
+        alpha=np.array([[0], [5]]), Re=1e6, mach=np.array([0, 0.3, 0.5])
+    )
+    assert np.shape(grid["CL"]) == (2, 3)
+    for i, j in np.ndindex(2, 3):
+        point = airfoil.get_aero_from_neuralfoil(
+            alpha=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
+        )
+        assert grid["CL"][i, j] == pytest.approx(point["CL"], rel=1e-12)
+    with pytest.raises(ValueError, match="scalar"):
+        airfoil.get_aero_from_neuralfoil(alpha=[], Re=1e6)
 
 
 @pytest.mark.parametrize("mach", [0.6, 0.74, 0.8, 1.05])
