@@ -159,6 +159,10 @@ def _if_else(condition, x, y):
     return _binary(cas.OP_ADD, true, false)
 
 
+def _add(x, y):
+    return _binary(cas.OP_ADD, x, y) if cas.MX in (type(x), type(y)) else x + y
+
+
 def _maximum(x, y):  # `cas.fmax()` would ignore NaN.
     if type(x) is cas.MX or type(y) is cas.MX:
         return _if_else(_binary(cas.OP_LE, y, x), x, _if_else(_binary(cas.OP_LT, x, y), y, _binary(cas.OP_ADD, x, y)))  # fmt: skip
@@ -328,6 +332,10 @@ def _take(column, numbers):
         columns = np.arange(n).reshape(-1, step)
         if np.array_equal(numbers, columns.ravel("F")):  # The transpose of a matrix
             return cas.vec(cas.reshape(column, step, -1).T)
+    step = int(numbers[1] - numbers[0]) if len(numbers) > 1 else 0
+    if step > 0 and np.all(np.diff(numbers) == step):
+        # The same step as from the list, which CasADi takes element by element, and then finds to be a slice
+        return _vec(column[int(numbers[0]) : int(numbers[-1]) + 1 : step])
     return _vec(column[numbers.tolist()])  # (A row if the column has one element.)
 
 
@@ -484,7 +492,7 @@ def _reduce(x, axis, fold):
 def _sum(column, n, after):
     before = column.numel() // (n * after)
     if _is_short(n, before):
-        return sum(_get_slices(column, before, [1] * n, after))
+        return functools.reduce(_add, _get_slices(column, before, [1] * n, after), 0)
     if after == 1 == before:
         return cas.sum1(column)
     if after == 1:
