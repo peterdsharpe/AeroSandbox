@@ -1,9 +1,8 @@
 # Optimization and Math
 
-Note that this folder is a primer on the optimization syntax associated with AeroSandbox; some prior familiarity with mathematical optimization is assumed. For great primers on engineering design optimization as a field, consider the following excellent texts:
+This topic has new pages, which show all results:
 
-* **"Algorithms for Optimization" by Kochenderfer and Wheeler, 2019**: an amazingly readable and meticulously illustrated intro to optimization - really lovely read. Great details on related topics, like surrogate modeling and sampling plans, as well.
+- [Guides](https://peterdsharpe.github.io/AeroSandbox/guides/index.html)
+- [Your first optimization: up without an engine](https://peterdsharpe.github.io/AeroSandbox/tutorials/first-optimization.html)
 
-* **"Engineering Design Optimization" by Martins and Ning, 2020**: an equally enjoyable read with more of a tilt towards multidisciplinary design optimization and associated architectures. Fantastic resource, especially for gradient-based methods and big-picture things like problem formulation of coupled systems. Best of all, the authors have made the book totally free [here](https://mdobook.github.io) - an amazing contribution to the open-source community.
-
-* **"Nonlinear Optimization" by Nocedal and Wright, 2006**: the predecessor of this modern round of optimization books. Great read to get one up to speed on the fundamentals, and especially useful for those "Hey what do all those funny numbers coming out of IPOPT mean?" questions.
+You can still read [the old page](https://github.com/peterdsharpe/AeroSandbox/blob/8660b248c654866877359c08b9340e819071aa2a/tutorial/01%20-%20Optimization%20and%20Math/README.md).

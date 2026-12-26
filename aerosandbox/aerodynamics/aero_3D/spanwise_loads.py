@@ -1,4 +1,3 @@
-import functools
 import warnings
 from collections.abc import Callable
 from itertools import pairwise
@@ -481,7 +480,7 @@ class _SpanwiseLoads:
             If True, adds two arrays that show where the wing stalls first: 'CL_max', the maximum
             lift coefficient of the airfoil at each strip, from NeuralFoil, and 'stall_margin', which
             is 'CL_max' minus 'CL', averaged over about half a chord along the span. The wing begins to
-            stall where this margin first reaches zero.
+            stall where this margin first reaches zero, and is negative beyond the stall.
             NeuralFoil's maximum lift is often 10 to 30% too high for NACA airfoils. `high_lift_wing()`
             in `aerosandbox.library.aerodynamics` has a better method for these.
             Only stall at positive lift is considered.
@@ -678,13 +677,16 @@ class _SpanwiseLoads:
         }
 
         if include_stall_margin:
-            CL_max = self._compute_CL_max(strips)
+            CL_max, stall_alpha = self._compute_CL_max(strips)
+            margin = CL_max - lift_per_span / force_unit
+            if hasattr(self, "alphas"):
+                # In the lifting lines, the lift falls again beyond the stall. In a vortex lattice, it grows on.
+                alpha = np.reshape(self.alphas[strips.start : strips.stop], (-1, 1))
+                margin = np.where(alpha > stall_alpha, -margin, margin)
             loads["CL_max"] = at_strips(CL_max)
             loads["stall_margin"] = at_strips(
                 self._average_over_half_a_chord(
-                    CL_max - lift_per_span / force_unit,
-                    strip,
-                    symmetric=wings[wing].symmetric,
+                    margin, strip, symmetric=wings[wing].symmetric
                 )
             )
 
@@ -913,9 +915,10 @@ class _SpanwiseLoads:
 
     def _compute_CL_max(
         self, strips: range, method: Literal["neuralfoil", "datcom"] = "neuralfoil"
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray]:
         """
-        Compute the maximum lift coefficient of the airfoil at each strip [-]: an n x K array.
+        Compute the maximum lift coefficient of the airfoil at each strip [-], and the angle of attack along the chord
+        where NeuralFoil has it [degrees]: two n x K arrays.
 
         See `Cl_max_airfoil()` for the methods. "datcom" ignores control surfaces.
         """
@@ -932,18 +935,20 @@ class _SpanwiseLoads:
                 mach=np.concatenate([mach] * len(alphas)),
             )
             CLs, _ = look_up(np.kron(np.reshape(alphas, (-1, 1)), np.ones(Re.shape)))
-            CL_max = functools.reduce(
-                np.fmax,
-                [CLs[i * n_points : (i + 1) * n_points, :] for i in range(len(alphas))],
-            )
-            return CL_max, cos_sweeps[:n_points, :]
+            CL_max = CLs[:n_points, :]
+            stall_alpha = 0 * CL_max
+            for i, alpha in enumerate(alphas):
+                CL = CLs[i * n_points : (i + 1) * n_points, :]
+                stall_alpha = np.where(CL > CL_max, alpha, stall_alpha)
+                CL_max = np.fmax(CL_max, CL)
+            return CL_max, stall_alpha, cos_sweeps[:n_points, :]
 
-        CL_max, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)
+        CL_max, stall_alpha, cos_sweeps = get_CL_max_from_neuralfoil(Re, mach)
         if method == "neuralfoil":
-            return CL_max.T
+            return CL_max.T, stall_alpha.T
 
         Re_charts = np.maximum(Re, 3e6)
-        CL_max_at_Re_charts, _ = get_CL_max_from_neuralfoil(Re_charts, 0 * mach)
+        CL_max_at_Re_charts, _, _ = get_CL_max_from_neuralfoil(Re_charts, 0 * mach)
         airfoils, _, _ = self._describe_sections()
         Cl_max_from_charts = np.concatenate(
             [
@@ -957,10 +962,11 @@ class _SpanwiseLoads:
             ],
             axis=1,
         )
-        return np.multiply(
+        CL_max = np.multiply(
             np.multiply(Cl_max_from_charts, cos_sweeps),
             np.minimum(CL_max / CL_max_at_Re_charts, 1),
-        ).T
+        )
+        return CL_max.T, stall_alpha.T
 
     def _compute_profile_drag(
         self, forces: list[np.ndarray]

@@ -10,23 +10,21 @@ from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_lo
 
 class Fuselage(AeroSandboxObject):
     """
-    Definition for a Fuselage or other slender body (pod, fuel tank, etc.).
+    A fuselage or another slender body (pod, fuel tank, etc.), given by its cross-sections.
 
-    Anatomy of a Fuselage:
+    A fuselage consists chiefly of a collection of cross-sections, or "xsecs". A
+    cross-section is a 2D "slice" of a fuselage. These can be accessed with
+    `Fuselage.xsecs`, which gives a list of xsecs in the Fuselage. Each xsec is a
+    FuselageXSec object, a class that is defined separately.
 
-        A fuselage consists chiefly of a collection of cross-sections, or "xsecs". A
-        cross-section is a 2D "slice" of a fuselage. These can be accessed with
-        `Fuselage.xsecs`, which gives a list of xsecs in the Fuselage. Each xsec is a
-        FuselageXSec object, a class that is defined separately.
+    You may also see references to fuselage "sections", which are different from
+    cross-sections (xsecs)! Sections are the portions of the fuselage that are in between
+    xsecs. In other words, a fuselage with N cross-sections (xsecs, FuselageXSec objects)
+    will always have N-1 sections. Sections are never explicitly defined, since you can get
+    all needed information by lofting from the adjacent cross-sections. For example,
+    section 0 (the first one) is a loft between cross-sections 0 and 1.
 
-        You may also see references to fuselage "sections", which are different from
-        cross-sections (xsecs)! Sections are the portions of the fuselage that are in between
-        xsecs. In other words, a fuselage with N cross-sections (xsecs, FuselageXSec objects)
-        will always have N-1 sections. Sections are never explicitly defined, since you can get
-        all needed information by lofting from the adjacent cross-sections. For example,
-        section 0 (the first one) is a loft between cross-sections 0 and 1.
-
-        Fuselages are lofted linearly between cross-sections.
+    Fuselages are lofted linearly between cross-sections.
     """
 
     def __init__(
@@ -401,10 +399,11 @@ class Fuselage(AeroSandboxObject):
             The computed volume.
         """
         sectional_volumes = []
+        frames = [xsec.compute_frame() for xsec in self.xsecs]
 
-        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
-            xg_a, yg_a, zg_a = xsec_a.compute_frame()
-            xg_b, yg_b, zg_b = xsec_b.compute_frame()
+        for i in range(len(self.xsecs) - 1):
+            xsec_a, xsec_b = self.xsecs[i], self.xsecs[i + 1]
+            (xg_a, yg_a, zg_a), (xg_b, yg_b, zg_b) = frames[i], frames[i + 1]
 
             # The width and height vectors of the xsecs vary linearly along the section, so the
             # area vector (their cross product, times a factor for the shape) is quadratic, and
@@ -678,7 +677,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw().
+        Any
+            Same return as Airplane.draw().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -699,7 +699,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_wireframe().
+        matplotlib.axes.Axes
+            Same return as Airplane.draw_wireframe().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -720,7 +721,8 @@ class Fuselage(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_three_view().
+        np.ndarray
+            Same return as Airplane.draw_three_view().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -864,7 +866,7 @@ def _compute_frame_from_normal(
 
 class FuselageXSec(AeroSandboxObject):
     """
-    Definition for a fuselage cross-section ("X-section").
+    A cross-section ("X-section") of a fuselage: its position, size and shape.
     """
 
     def __init__(
@@ -1037,7 +1039,8 @@ class FuselageXSec(AeroSandboxObject):
 
         Returns
         -------
-        The cross-sectional area of the FuselageXSec.
+        Scalar
+            The cross-sectional area of the FuselageXSec.
         """
         return self.width * self.height * self._area_shape_factor()
 
@@ -1074,18 +1077,18 @@ class FuselageXSec(AeroSandboxObject):
         We replace this exact equation with the following closed-form approximation obtained
         from symbolic regression:
 
-            Imagine a superellipse centered on the origin of a 2D plane. Now, imagine that the
-            superellipse is stretched such that the first quadrant (e.g., x>0, y>0) goes from
-            (1, 0) to (0, h). Assume it has shape parameter s (where, as a reminder, s=1 is a
-            diamond, s=2 is a circle, s=Inf is a square).
+        Imagine a superellipse centered on the origin of a 2D plane. Now, imagine that the
+        superellipse is stretched such that the first quadrant (e.g., x>0, y>0) goes from
+        (1, 0) to (0, h). Assume it has shape parameter s (where, as a reminder, s=1 is a
+        diamond, s=2 is a circle, s=Inf is a square).
 
-            Then, the perimeter of that single quadrant is:
+        Then, the perimeter of that single quadrant is:
 
             h + (((((s-0.88487077) * h + 0.2588574 / h) ^ exp(s / -0.90069205)) + h)
             + 0.09919785) ^ (-1.4812293 / s)
 
-            See `AeroSandbox/studies/SuperellipseProperties` for details about how this was
-            obtained.
+        See `AeroSandbox/studies/SuperellipseProperties` for details about how this was
+        obtained.
 
         We can extrapolate from here to the general case of a superellipse, as shown in the
         code below.
@@ -1098,9 +1101,12 @@ class FuselageXSec(AeroSandboxObject):
 
         * In the s -> infinity limit (square), the error is +0.1%.
 
+        * These are for equal width and height. For other ratios, the error stays below 1%.
+
         Returns
         -------
-        The perimeter of the FuselageXSec.
+        Scalar
+            The perimeter of the FuselageXSec.
         """
         width, height = self.width, self.height
         perimeter = (

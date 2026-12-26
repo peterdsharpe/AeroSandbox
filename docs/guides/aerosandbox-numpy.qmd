@@ -1,0 +1,124 @@
+---
+title: "Why aerosandbox.numpy instead of NumPy?"
+description: "aerosandbox.numpy is NumPy that also works with optimization variables. What to write instead of if statements, max(), and loops, and which functions are missing."
+execute:
+  warning: false
+card: "np.where(x > 0, a, b)"
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-optimization-basics-numpy}
+
+`aerosandbox.numpy` works like NumPy for numbers and arrays, and it also works for optimization variables. So you write each model once, and use it for a quick check, for a plot, and in an optimization. In all code that may handle a variable, write `import aerosandbox.numpy as np` instead of `import numpy as np`.
+
+## One model for numbers, arrays, and variables
+
+How fast should a 2 kg electric airplane fly to stay in the air as long as possible? It should fly at the speed that needs the least power. This function computes the power for level flight:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def power(airspeed):  # Airspeed in m/s, result in W
+    pressure = 0.5 * 1.225 * airspeed**2  # Pa
+    CL = 20 / (pressure * 0.5)  # Weight 20 N, wing area 0.5 m²
+    CD = 0.03 + CL**2 / (np.pi * 8 * 0.9)  # Aspect ratio 8
+    # Above a lift coefficient of 1, the flow begins to separate:
+    CD = CD + np.where(CL > 1, 0.5 * (CL - 1) ** 2, 0)
+    return pressure * 0.5 * CD * airspeed
+
+
+print(f"One number: {power(10.0):.2f} W")
+print("An array:  ", np.round(power(np.array([8.0, 10.0, 12.0])), 2), "W")
+
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=10)  # m/s
+opti.minimize(power(airspeed))
+sol = opti.solve(verbose=False)
+print(f"The best:   {sol(airspeed):.2f} m/s, {sol(power(airspeed)):.2f} W")
+```
+
+In the first two calls, `np.where()` is NumPy's own function, with the same results and the same speed. In the third, it is one that the optimizer can use.
+
+## Why plain NumPy is not enough {#sec-faq-why-asb-numpy}
+
+An optimization variable has no value until the problem is solved. When you calculate with it, nothing is computed: each step is recorded as a formula.
+
+```{python}
+print(type(airspeed))
+print(0.5 * 1.225 * airspeed**2)
+```
+
+(The factor 10 is the [scale](scaling.qmd) of the variable, which comes from the initial guess.) `MX` is the type for formulas in [CasADi](https://web.casadi.org/), the library that AeroSandbox uses to compute derivatives. From the recorded formula, it gets the exact first and second derivatives of your model, which the solver needs in every iteration. This is called [automatic differentiation](https://en.wikipedia.org/wiki/Automatic_differentiation).
+
+So every function between the variables and the objective must be able to record itself. Some functions of plain NumPy can, because CasADi steps in, and others fail:
+
+```{python}
+import numpy as plain_numpy
+
+for name, library in [("numpy", plain_numpy), ("aerosandbox.numpy", np)]:
+    try:
+        speeds = library.array([10.0, airspeed])
+        print(f"{name}: {library.sqrt(speeds)}")
+    except TypeError as error:
+        print(f"{name}: TypeError: {str(error)[:42]}...")
+```
+
+Which plain functions work also depends on the versions of NumPy and CasADi. With `aerosandbox.numpy`, you don't have to know.
+
+## `if` statements, `max()`, and loops {#sec-faq-no-if}
+
+`if CL > 1:` needs an answer now, but a variable has no value yet. So Python stops:
+
+```{python}
+try:
+    if airspeed > 8:
+        print("fast")
+except RuntimeError as error:
+    print("RuntimeError:", str(error).split(": ")[-1])
+```
+
+The other branch would also be lost: the optimizer must know both, since it may cross from one to the other. `np.where(condition, value_if_true, value_if_false)` keeps both, as in `power()` above. The same error comes from `and`, `or`, `while`, `max()`, and `0 < x < 1`, because each of them contains a hidden `if`.
+
+| Instead of | Write |
+|---|---|
+| `if x > 3: y = a`, `else: y = b` | `y = np.where(x > 3, a, b)` |
+| `max(a, b)`, `min(a, b)` | `np.maximum(a, b)`, or better [`np.softmax(a, b, softness=...)`](kinks-and-smoothing.qmd#sec-robust-smoothing) |
+| `x > 0 and x < 1` | `np.logical_and(x > 0, x < 1)` |
+| `opti.subject_to(0 <= x <= 1)` | `opti.subject_to([x >= 0, x <= 1])` |
+| `math.sin(x)` | `np.sin(x)` |
+| `y[i] = x`, with a NumPy array `y` | Collect the values in a list, then `np.array(values)` |
+| `y[1:]`, for the rows of a matrix `y` | `y[1:, :]`. With one index, a matrix of variables gives single numbers, column by column. |
+| `for value in x`, `len(x)` | `for i in range(np.length(x))` with `x[i]`, or array operations |
+| `while error > 1e-6: ...` | [A constraint](solve-equations.qmd): `opti.subject_to(error == 0)` |
+| `float(x)`, `f"{x:.2f}"` | `sol(x)` after the solve |
+
+An `if` that depends on ordinary inputs, such as `if has_flaps:`, is no problem.
+
+Take care that the two branches of `np.where()` meet. In `power()`, the additional drag starts at zero with a slope of zero, so the optimizer sees a smooth curve. A step or a sharp bend at the switch can stop it, or give a wrong result: [Kinks](kinks-and-smoothing.qmd) shows why, and how to smooth them.
+
+## Functions that NumPy does not have
+
+- **Smooth switches**: `np.softmax()`, `np.softmin()`, `np.softplus()`, `np.blend()`, and `np.sigmoid()`.
+- **Angles in degrees**: `np.sind()`, `np.cosd()`, `np.tand()`, `np.arcsind()`, `np.arccosd()`, and `np.arctan2d()`.
+- **Rotations**: `np.rotation_matrix_3D(angle, axis)`, with the angle in radians.
+- **Spacing**: `np.cosspace()` and `np.sinspace()` put more points at both ends or at one end.
+- **Integrals over data points**: `np.cumulative_trapezoid()` and `np.integrate_discrete_intervals()`.
+
+## Good to know
+
+- **A few functions don't accept variables**: `sort`, `argmax`, `median`, `percentile`, `polyfit`, `histogram`, and `isnan`, for example. They raise a `TypeError`. If you need one of them, or another one that fails, please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues). The file [`test_matches_numpy.py`](https://github.com/peterdsharpe/AeroSandbox/blob/main/aerosandbox/numpy/test_numpy/test_matches_numpy.py) compares many of the supported functions with NumPy.
+- **`np.any()` and `np.all()` return `False`** for a condition on a variable, without an error. So a check of inputs such as `if np.any(x < 0): raise ...` is skipped, but you can't use the result in a formula.
+- **`np.round()`, `np.floor()`, and `np.sign()` work, but have a slope of zero.** The optimizer cannot see that a change would help.
+- **Programs and compiled code**, such as XFoil or a CFD solver, cannot be recorded. `asb.black_box` [connects them](black-box-functions.qmd) in another way.
+
+## Related pages
+
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): smooth replacements for all three.
+- [Lookup tables](lookup-tables.qmd): use measured data in an optimization.
+- [Derivatives of your own functions](constrain-a-derivative.qmd): what else the recorded formula can do.

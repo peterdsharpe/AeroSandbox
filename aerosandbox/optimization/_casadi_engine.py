@@ -643,18 +643,28 @@ def solve_ode(
     """Integrate `rates`, which depend on `t` and `y`, and return `y` at some fractions of the time from `t0` to `tf`."""
     fraction, state = cas.MX.sym("fraction"), cas.MX.sym("state", y.size)
     t.node.translation, y.node.translation = t0 + (tf - t0) * fraction, state
-    ode = to_casadi(rates) * (tf - t0)
-    # CasADi 3.8 crashes if the rates do not depend on the state
-    ode = ode + 1e-100 * state
-    parameters = [
-        x
-        for x in cas.symvar(ode)
-        if not cas.is_equal(x, fraction) and not cas.is_equal(x, state)
-    ]
-    problem = {"x": state, "p": cas.vertcat(*parameters), "t": fraction, "ode": ode}
-    options = {"abstol": 1e-8, "reltol": 1e-6}
+    ode = cas.MX(to_casadi(rates) * (tf - t0))
+    parameters = cas.vertcat(
+        *[
+            x
+            for x in cas.symvar(ode)
+            if not cas.is_equal(x, fraction) and not cas.is_equal(x, state)
+        ]
+    )
+    # If no state or no parameter has an influence on `ode`, CasADi reads memory that nobody has set, or crashes. So the first
+    # state and the last parameter get one, too small to change a result.
+    inputs = cas.veccat(state, parameters)
+    ode[0] += 1e-100 * (inputs[0] + inputs[-1])
+    problem = {"x": state, "p": parameters, "t": fraction, "ode": ode}
+    options = {
+        "abstol": 1e-8,
+        "reltol": 1e-6,
+        # The derivatives by the parameters are quadratures. By default, CVODES does not control their error, and they are
+        # wrong if `ode` depends on time.
+        "quad_err_con": True,
+    }
     integrator = cas.integrator("integrator", "cvodes", problem, 0, fractions, options)
-    return integrator(x0=y0, p=cas.vertcat(*parameters))["xf"]
+    return integrator(x0=y0, p=parameters)["xf"]
 
 
 ##### The engine
@@ -765,11 +775,15 @@ class CasadiEngine(Engine):
         all_options = {
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
-            "ipopt.max_cpu_time": max_runtime,
+            "ipopt.max_wall_time": max_runtime,
             "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
+            # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
+            "ipopt.mumps_permuting_scaling": 0,
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
+            # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
+            "show_eval_warnings": verbose,
         }
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"

@@ -18,23 +18,21 @@ from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_lo
 
 class Wing(AeroSandboxObject):
     """
-    Definition for a Wing.
+    A wing, a tail or a fin, given by its cross-sections.
 
-    Anatomy of a Wing:
+    A wing consists chiefly of a collection of cross-sections, or "xsecs". A cross-section
+    is a 2D "slice" of a wing. These can be accessed with `Wing.xsecs`, which gives a list
+    of xsecs in the Wing. Each xsec is a WingXSec object, a class that is defined
+    separately.
 
-        A wing consists chiefly of a collection of cross-sections, or "xsecs". A cross-section
-        is a 2D "slice" of a wing. These can be accessed with `Wing.xsecs`, which gives a list
-        of xsecs in the Wing. Each xsec is a WingXSec object, a class that is defined
-        separately.
+    You may also see references to wing "sections", which are different than
+    cross-sections (xsecs)! Sections are the portions of the wing that are in between
+    xsecs. In other words, a wing with N cross-sections (xsecs, WingXSec objects) will
+    always have N-1 sections. Sections are never explicitly defined, since you can get all
+    needed information by lofting from the adjacent cross-sections. For example, section 0
+    (the first one) is a loft between cross-sections 0 and 1.
 
-        You may also see references to wing "sections", which are different than
-        cross-sections (xsecs)! Sections are the portions of the wing that are in between
-        xsecs. In other words, a wing with N cross-sections (xsecs, WingXSec objects) will
-        always have N-1 sections. Sections are never explicitly defined, since you can get all
-        needed information by lofting from the adjacent cross-sections. For example, section 0
-        (the first one) is a loft between cross-sections 0 and 1.
-
-        Wings are lofted linearly between cross-sections.
+    Wings are lofted linearly between cross-sections.
 
     If the wing is symmetric across the XZ plane, just define the right half and supply
     `symmetric=True` in the constructor.
@@ -1143,6 +1141,9 @@ class Wing(AeroSandboxObject):
         """
         Mesh the outer mold line surface of the wing.
 
+        This is the shape without control deflections, as the analyses use it. (`Airplane.draw()` and the exports show
+        them.)
+
         Uses the `(points, faces)` standard mesh format. For reference on this format, see the
         documentation in `aerosandbox.geometry.mesh_utilities`.
 
@@ -1390,15 +1391,17 @@ class Wing(AeroSandboxObject):
 
         x_nondim = chordwise_spacing_function(0, 1, chordwise_resolution + 1)
         frames = [self._compute_frame_of_WingXSec(i) for i in range(len(self.xsecs))]
+        if add_camber:
+            cambers = [xsec.airfoil.local_camber(x_nondim) for xsec in self.xsecs]
 
         spanwise_strips = []
-        for x_n in x_nondim:
+        for i, x_n in enumerate(x_nondim):
             spanwise_strips.append(
                 np.stack(
                     self.mesh_line(
                         x_nondim=x_n,
-                        z_nondim=0,
-                        add_camber=add_camber,
+                        z_nondim=[camber[i] for camber in cambers] if add_camber else 0,
+                        add_camber=False,  # It is in `z_nondim` already
                         _frames=frames,
                     ),
                     axis=0,
@@ -1549,7 +1552,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw().
+        Any
+            Same return as Airplane.draw().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -1570,7 +1574,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_wireframe().
+        matplotlib.axes.Axes
+            Same return as Airplane.draw_wireframe().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -1591,7 +1596,8 @@ class Wing(AeroSandboxObject):
 
         Returns
         -------
-        Same return as Airplane.draw_three_view().
+        np.ndarray
+            Same return as Airplane.draw_three_view().
         """
         from aerosandbox.geometry.airplane import Airplane
 
@@ -2031,7 +2037,7 @@ def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil
 
 class WingXSec(AeroSandboxObject):
     """
-    Definition for a wing cross-section ("X-section").
+    A cross-section ("X-section") of a wing: its position, chord, twist, airfoil and control surfaces.
     """
 
     def __init__(
@@ -2236,14 +2242,15 @@ class WingXSec(AeroSandboxObject):
 
         Returns
         -------
-        The (dimensional) cross-sectional area of the WingXSec.
+        Scalar
+            The (dimensional) cross-sectional area of the WingXSec.
         """
         return self.airfoil.area() * self.chord**2
 
 
 class ControlSurface(AeroSandboxObject):
     """
-    Definition for a control surface.
+    A control surface on a wing, such as an aileron, an elevator, a rudder, a flap or a slat.
 
     A control surface is attached to a particular WingXSec via WingXSec's
     `control_surfaces=[]` parameter.

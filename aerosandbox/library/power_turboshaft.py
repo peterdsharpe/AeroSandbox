@@ -90,12 +90,12 @@ def thermal_efficiency_turboshaft(
     Based on data for both civilian and military turboshafts, available in:
     `aerosandbox/library/datasets/turbine_engines/data.xlsx`
 
-    See studies in `/AeroSandbox/studies/TurboshaftStudies/make_turboshaft_fits.py` for model
+    See studies in `/AeroSandbox/studies/TurboshaftStudies/make_fit_thermal_efficiency.py` for model
     details.
 
     Thermal efficiency knockdown at partial power is based on:
-        Ingmar Geiß, "Sizing of the Series Hybrid-electric Propulsion System of General Aviation
-        Aircraft", 2020. PhD Thesis, University of Stuttgart. Page 18, Figure 3.2.
+    Ingmar Geiß, "Sizing of the Series Hybrid-electric Propulsion System of General Aviation
+    Aircraft", 2020. PhD Thesis, University of Stuttgart. Page 18, Figure 3.2.
 
     Parameters
     ----------
@@ -173,27 +173,27 @@ def turboshaft_performance(
 
     Accuracy:
 
-        * Power of the Allison XT38 in NACA's altitude wind tunnel, at the rated speed and turbine
-          temperature, 5,000 to 45,000 ft, Mach 0.3 to 0.6: within 13%. The real engine lost power
-          faster with altitude (from 12% too low here at 15,000 ft to 13% too high at 35,000 ft, at
-          Mach 0.3), and with the temperature of the air: in air 50 K colder, it had 40% more power,
-          not 20%. So on hot days, real engines may lose up to twice as much power as here. Its fuel
-          consumption rose by 20 to 35% from 5,000 to 35,000 ft, unlike here and unlike that of the
-          modern engines below. (NACA RM E53L18a, 1954, Table I.)
+    * Power of the Allison XT38 in NACA's altitude wind tunnel, at the rated speed and turbine
+      temperature, 5,000 to 45,000 ft, Mach 0.3 to 0.6: within 13%. The real engine lost power
+      faster with altitude (from 12% too low here at 15,000 ft to 13% too high at 35,000 ft, at
+      Mach 0.3), and with the temperature of the air: in air 50 K colder, it had 40% more power,
+      not 20%. So on hot days, real engines may lose up to twice as much power as here. Its fuel
+      consumption rose by 20 to 35% from 5,000 to 35,000 ft, unlike here and unlike that of the
+      modern engines below. (NACA RM E53L18a, 1954, Table I.)
 
-        * Two engine decks from NASA's Aviary, above the altitude where their flat rating ends. An
-          engine of 4,465 hp has 1.40 to 1.49 times the power given here: a constant ratio, as
-          expected for a flat-rated engine. An engine of 1,120 hp has 1.08 times the power given
-          here at Mach 0.2, and 1.30 times at Mach 0.6. Fuel consumption of both at full throttle,
-          relative to the static one: within 8%.
+    * Two engine decks from NASA's Aviary, above the altitude where their flat rating ends. An
+      engine of 4,465 hp has 1.40 to 1.49 times the power given here: a constant ratio, as
+      expected for a flat-rated engine. An engine of 1,120 hp has 1.08 times the power given
+      here at Mach 0.2, and 1.30 times at Mach 0.6. Fuel consumption of both at full throttle,
+      relative to the static one: within 8%.
 
-        * Fuel flow at part throttle, relative to full throttle: 6% above the first of these decks
-          and 2% below the second, on average, at 30 to 70% throttle. For the PW127F at sea level
-          (data by ATR), 8% below at 30% of the rated power.
+    * Fuel flow at part throttle, relative to full throttle: 6% above the first of these decks
+      and 2% below the second, on average, at 30 to 70% throttle. For the PW127F at sea level
+      (data by ATR), 8% below at 30% of the rated power.
 
-        * The estimate of the static fuel consumption, for 612 engines in
-          `aerosandbox/library/datasets/turbine_engines/data.xlsx`: 11% standard deviation. Recent
-          engines are at the low end.
+    * The estimate of the static fuel consumption, for 612 engines in
+      `aerosandbox/library/datasets/turbine_engines/data.xlsx`: 11% standard deviation. Recent
+      engines are at the low end.
 
     See `/AeroSandbox/studies/EngineLapseStudies/compare_turboshaft.py` for details.
 

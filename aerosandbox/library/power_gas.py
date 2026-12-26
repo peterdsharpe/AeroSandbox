@@ -49,13 +49,13 @@ def piston_engine_performance(
 
     Accuracy:
 
-        * Power: within 3% of the rated power, for three Liberty 12 engines measured in flight, up to
-          12,000 ft. (Gove, "The Variation in Engine Power with Altitude Determined from
-          Measurements in Flight with a Hub Dynamometer", NACA TR 295, 1928, Fig. 2.)
+    * Power: within 3% of the rated power, for three Liberty 12 engines measured in flight, up to
+      12,000 ft. (Gove, "The Variation in Engine Power with Altitude Determined from
+      Measurements in Flight with a Hub Dynamometer", NACA TR 295, 1928, Fig. 2.)
 
-        * Fuel flow with the default fuel consumption: 1% more than the Lycoming O-235 uses in
-          economy cruise (5.8 gal/hr for 77 hp, 65% of its power); 13% more than the Rotax 912 UL
-          uses at 75% power (15 L/hr for 44.7 kW).
+    * Fuel flow with the default fuel consumption: 1% more than the Lycoming O-235 uses in
+      economy cruise (5.8 gal/hr for 77 hp, 65% of its power); 13% more than the Rotax 912 UL
+      uses at 75% power (15 L/hr for 44.7 kW).
 
     Source: Gagg, R. F., and Ferrar, E. V., "Altitude Performance of Aircraft Engines Equipped with
     Gear-Driven Superchargers", SAE Transactions, Vol. 29, 1934.

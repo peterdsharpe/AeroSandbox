@@ -34,7 +34,7 @@ def finite_difference_coefficients(
         the derivative that you're interested in, plus 1.
 
         The order of accuracy of your derivative depends in part on the number of grid
-        points that you provide. Specifically::
+        points that you provide. Specifically:
 
             order_of_accuracy = n_grid_points - derivative_degree
 

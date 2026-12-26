@@ -1,0 +1,148 @@
+---
+pagetitle: "AeroSandbox: design and optimize airplanes in Python"
+description: "Design and optimize airplanes in Python: aerodynamics, structures, propulsion, and flight paths in one model, with an optimizer that knows all derivatives."
+page-layout: custom
+toc: false
+body-classes: front-page
+---
+
+```{=html}
+<header class="hero">
+  <picture>
+    <source media="(max-width: 767px)" srcset="assets/sacos-first-flight-phone.jpg">
+    <img src="assets/sacos-first-flight.jpg" alt="The solar airplane SACOS takes off at sunrise, seen from behind" fetchpriority="high">
+  </picture>
+  <div class="hero-text">
+    <p><b>AeroSandbox</b></p>
+    <h1>Design and optimize airplanes in&nbsp;Python</h1>
+    <p>Describe the airplane, say what must hold and what should be best. AeroSandbox finds the wing, the speed, and the flight path that fit together.</p>
+    <p class="actions">
+      <a class="btn btn-primary" href="get-started/installation.html">Get started</a>
+      <a class="btn btn-light" href="tutorials/index.html">Tutorials</a>
+      <button class="btn btn-dark" title="Copy" onclick="navigator.clipboard.writeText('pip install &quot;aerosandbox[full]&quot;'); this.lastElementChild.className = 'bi bi-check2'"><code>pip install "aerosandbox[full]"</code> <i class="bi bi-copy"></i></button>
+    </p>
+  </div>
+  <p class="credit">First flight of <a href="https://www.electra.aero/news/sacos-first-flight">SACOS</a>, a solar airplane first sketched in AeroSandbox</p>
+</header>
+```
+
+:::::: {.band .example}
+::::: {}
+## Nobody told it about ellipses
+
+Find the wing with the least drag for its span, area, and lift. The solver may choose the chord at 16 stations between root and tip.
+
+```{python}
+#| echo: false
+#| output: asis
+import _front_page_animation as front_page
+
+print(f'```{{.python filename="wing.py"}}\n{front_page.CODE}```')
+```
+:::::
+
+::::: {}
+```{python}
+#| echo: false
+from IPython.display import HTML, Markdown
+
+HTML(front_page.SVG)
+```
+
+```{python}
+#| echo: false
+first, last = front_page.history[0], front_page.history[-1]
+Markdown(f"""
+**After {len(front_page.history) - 1} iterations, it arrives at the ellipse** that Ludwig Prandtl derived in 1918. Its induced drag is {last["drag"]:.4f} N, only {last["excess"]:.2f}% above the least that is possible. With 16 stations, the tips stay a little blunt.
+
+[\\*Prandtl's least drag for the lift at that iteration. The first guess lifts {first["lift"]:.1f} N, not the 10 N that we asked for.]{{.small}}
+""")
+```
+:::::
+::::::
+
+::: {.band}
+```{=html}
+<div class="cards doors">
+<a href="tutorials/index.html"><b>Learn</b><span>Tutorials of 5 to 15 minutes, from the first optimization to whole airplanes</span></a>
+<a href="examples/index.html"><b>Solve a task</b><span>Complete scripts: size a drone, place the center of gravity, choose a propeller</span></a>
+<a href="reference/index.html"><b>Look up</b><span>Public classes and functions, with units, equations, and source</span></a>
+<a href="accuracy/which-aerodynamic-method.html"><b>Check the accuracy</b><span>Each method against the wind tunnel and other programs</span></a>
+</div>
+```
+:::
+
+::: {.band}
+## What do you want to find out?
+
+```{=html}
+<div class="cards">
+<a href="tutorials/first-airplane.html"><img src="tutorials/first-airplane.png" alt="A Spitfire, built from 42 slices" loading="lazy"><b>How do I describe an airplane to a computer?</b></a>
+<a href="tutorials/why-flaps-work.html"><img src="tutorials/why-flaps-work.png" alt="Air flows around a wing and its flap, colored by speed" loading="lazy"><b>Why do flaps work?</b></a>
+<a href="tutorials/stability-and-trim.html"><img src="tutorials/stability-and-trim.png" alt="A small airplane, and where its center of gravity may be" loading="lazy"><b>Where may the luggage go?</b></a>
+<a href="tutorials/wingsuit-descent.html"><img src="tutorials/wingsuit-descent.png" alt="Three paths of a wingsuit pilot down a mountain" loading="lazy"><b>What is the fastest way down a mountain in a wingsuit?</b></a>
+<a href="tutorials/from-idea-to-cad.html"><img src="tutorials/from-idea-to-cad.png" alt="A small camera airplane with its span, mass, battery, speed, and flight time" loading="lazy"><b>How do I get from an idea to a CAD file?</b></a>
+<a href="tutorials/flow-solver.html"><img src="tutorials/flow-solver.png" alt="Streamlines of the air in a room with two fans" loading="lazy"><b>Where does the air go when a fan runs in a room?</b></a>
+</div>
+```
+
+::: {.more}
+[All 19 tutorials](tutorials/index.html)
+:::
+:::
+
+::: {.band}
+## What it can do
+
+- **[Optimize](guides/optimization-basics.qmd)** with thousands of variables [in seconds](accuracy/optimizer-speed.qmd): you write the model in NumPy, and AeroSandbox takes its derivatives. A solution also tells you [what each requirement costs](guides/sensitivities.qmd).
+- **[Geometry](guides/airplane-geometry.qmd):** wings, fuselages, and whole airplanes, with drawings, areas, mass, and inertia, as [STEP, AVL, XFLR5, and OpenVSP files](guides/export-and-import.qmd), too.
+- **[Airfoils](guides/airfoil-polars.qmd):** polars in milliseconds with NeuralFoil, [the best of 2,000 airfoils](examples/airfoil-choice.qmd) for your airplane, or [a shape of your own](guides/airfoil-design-variables.qmd).
+- **[Aerodynamics of airplanes](guides/aerobuildup.qmd):** a buildup with friction, stall, and wave drag, [a vortex lattice and lifting lines](guides/vortex-lattice-and-lifting-lines.qmd), [stability derivatives](guides/stability-derivatives.qmd), and [trim and dynamic modes](guides/trim-and-dynamic-modes.qmd).
+- **[Propulsion](guides/propellers-and-motors.qmd):** [propellers with motors and batteries](examples/motor-propeller-battery.qmd), and [turbofans, turboprops, and piston engines](guides/jet-and-piston-engines.qmd) over altitude and speed.
+- **[Structures](guides/wing-spar.qmd) and [weights](guides/weights-and-mass-properties.qmd):** spars, laminates, [buckling](guides/buckling.qmd), [wings that bend and twist](examples/aerostructural-wing.qmd), and statistical weights from light airplanes to airliners.
+- **Flight:** [the atmosphere](guides/atmosphere-and-flight-conditions.qmd), [range and fuel](examples/range-and-fuel.qmd), [trajectories](guides/optimal-control.qmd), and [flight dynamics](guides/dynamics-classes.qmd), simulated or optimized.
+- **Your own models:** [fit data](guides/fit-models-to-data.qmd), [interpolate tables](guides/lookup-tables.qmd), or [wrap any Python function](guides/black-box-functions.qmd). Or leave out the airplane, and use `asb.Opti` for any problem.
+:::
+
+::: {.band}
+## Airplanes designed with AeroSandbox
+
+```{=html}
+<div class="cards">
+<a href="https://github.com/peterdsharpe/DawnDesignTool"><img class="photo" src="assets/dawn.jpg" alt="SACOS over the runway" loading="lazy"><b>Dawn, later SACOS</b><span>Solar airplane for climate science, first flown in 2022 by Electra.aero</span></a>
+<a href="https://github.com/peterdsharpe/solar-seaplane-preliminary-sizing"><img class="photo" src="assets/seaway-mini.jpg" alt="Rendering of SEAWAY-Mini" loading="lazy"><b>SEAWAY-Mini</b><span>Solar-electric seaplane with a span of 13 feet</span></a>
+<a href="https://github.com/peterdsharpe/Feather-RC-Glider"><img src="assets/feather.png" alt="Drawing of Feather" loading="lazy"><b>Feather</b><span>Motor glider with a span of 1 meter and a mass of 62 grams</span></a>
+</div>
+```
+:::
+
+:::::: {.band .example}
+::::: {}
+## For AI agents
+
+Give your coding agent [the AeroSandbox skill](get-started/03-ai-agents.qmd): one page on when and how to use the library, with eleven tested scripts.
+
+``` {.bash}
+npx skills add peterdsharpe/AeroSandbox -g
+```
+
+Every page here also exists as Markdown: replace `.html` by `.md`.
+:::::
+
+::::: {}
+## License and citation
+
+AeroSandbox is free, also for commercial use, under the [MIT license](https://github.com/peterdsharpe/AeroSandbox/blob/main/LICENSE.txt). In a paper, please cite [Peter Sharpe's thesis](https://dspace.mit.edu/handle/1721.1/157809), which also explains the theory:
+
+``` {.bibtex}
+@phdthesis{aerosandbox,
+  title  = {Accelerating Practical Engineering Design
+            Optimization with Computational Graph
+            Transformations},
+  author = {Sharpe, Peter D.},
+  school = {Massachusetts Institute of Technology},
+  year   = {2024}
+}
+```
+:::::
+::::::

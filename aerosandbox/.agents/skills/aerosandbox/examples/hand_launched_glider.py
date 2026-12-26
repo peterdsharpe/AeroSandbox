@@ -119,6 +119,6 @@ grid_best = np.argmin(np.array(grid_sink_rates))
 grid_sink_rate = grid_sink_rates[grid_best]
 print(
     f"\nCheck: the best of {len(aspect_ratios)} aspect ratios is "
-    f"{aspect_ratios[grid_best]:.1f}. It sinks at {grid_sink_rate:.3f} m/s "
-    f"({grid_sink_rate - best_sink_rate:+.4f} m/s from the optimum)."
+    f"{aspect_ratios[grid_best]:.1f}. It sinks at {grid_sink_rate:.3f} m/s,\n"
+    f"{grid_sink_rate - best_sink_rate:+.4f} m/s from the optimum."
 )

@@ -1,0 +1,272 @@
+---
+title: "max(), abs(), and if in an optimization"
+description: "Gradient-based optimizers get stuck at kinks. How to rewrite max(), abs(), and if exactly, or smooth them with softmax and blend, in Python with AeroSandbox."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-robust-optimization-models}
+
+A kink is a point where a curve suddenly changes its slope, as `max()` and `abs()` do. If the best design is at a kink, the solver often cannot finish, because it looks for a point where the slope is zero. You can rewrite most kinks exactly, with one more variable. The others you can round off with `np.softmax()` and `np.blend()`.
+
+## An engine for cruise and climb {#sec-robust-continuity}
+
+A light airplane needs power to cruise at 70 m/s, and power to climb at 4 m/s after takeoff. A larger wing needs more power in cruise, and less in the climb, because the airplane can climb at a lower speed. The engine must be strong enough for both, so we look for the wing with the smallest `max()` of the two:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def drag(airspeed, CL, wing_area):  # N, for an aspect ratio of 8
+    CD = 0.03 + CL**2 / (np.pi * 8 * 0.9)
+    return 0.5 * 1.225 * airspeed**2 * wing_area * CD
+
+
+def cruise_power(wing_area):  # kW, for a weight of 8000 N, at 70 m/s
+    CL = 8000 / (0.5 * 1.225 * 70**2 * wing_area)
+    return drag(70, CL, wing_area) * 70 / 1000
+
+
+def climb_power(wing_area):  # kW, at 4 m/s of climb, with CL = 1.1
+    airspeed = np.sqrt(2 * 8000 / (1.225 * wing_area * 1.1))
+    return (drag(airspeed, 1.1, wing_area) * airspeed + 8000 * 4) / 1000
+
+
+opti = asb.Opti()
+wing_area = opti.variable(init_guess=12)  # m²
+cruise, climb = cruise_power(wing_area), climb_power(wing_area)
+opti.minimize(np.maximum(cruise, climb))
+
+try:
+    opti.solve(verbose=False)
+except RuntimeError:
+    print(opti.debug.stats()["return_status"])
+    print(f"Last wing area: {opti.debug.value(wing_area):.2f} m²")
+```
+
+There is only one variable, but the solver gives up after 1,000 iterations. @fig-kink shows why. Left of the best point, the slope is negative. Right of it, the slope is positive. It is zero nowhere.
+
+```{python}
+#| label: fig-kink
+#| fig-cap: "Power for cruise and climb. The engine needs the larger of the two."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+areas = np.linspace(5, 12, 200)
+needed = np.maximum(cruise_power(areas), climb_power(areas))
+best = np.argmin(needed)
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(areas, needed, color="C0", linewidth=7, alpha=0.25)
+ax.plot(areas, cruise_power(areas), color="C0", linewidth=1.5)
+ax.plot(areas, climb_power(areas), color="C3", linewidth=1.5)
+ax.plot(areas[best], needed[best], "o", color="black")
+ax.text(7.5, needed[best] + 2.5, "best wing:\na kink", weight="bold", ha="center")
+ax.text(10.3, 74, "cruise", color="C0", weight="bold", ha="right")
+ax.text(10.3, 49, "climb", color="C3", weight="bold")
+ax.set_xlabel("Wing area [m²]")
+ax.set_ylabel("Power [kW]")
+ax.set_title("The smallest engine is at the kink of max(cruise, climb)")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (10, 77, "cruise", "C0"), (10.5, 48.5, "climb", "C3"), (7.5, 62.5, "best"))
+```
+
+[]{#sec-robust-optimizer-view}
+
+The solver, IPOPT, uses the slope and the curvature of your model to predict where the optimum is. At a kink, both are useless: the slope jumps, and the curvature is infinite. So give it functions that are *continuously differentiable*: without jumps, and without jumps of the slope. (It also needs [finite numbers](invalid-numbers.qmd) and [reasonable scales](scaling.qmd).)
+
+A kink that the solver never meets does no harm. One at the optimum usually does. Typical signs are `Maximum_Iterations_Exceeded`, `Error_In_Step_Computation`, or `Restoration_Failed`, while the last values are already close to a sensible result.
+
+## Exact: one more variable {#sec-robust-epigraph}
+
+Make the engine a variable, and require that it is strong enough for each case:
+
+```{python}
+opti = asb.Opti()
+wing_area = opti.variable(init_guess=12)  # m²
+engine_power = opti.variable(init_guess=60)  # kW
+
+opti.subject_to([
+    engine_power >= cruise_power(wing_area),
+    engine_power >= climb_power(wing_area),
+])
+opti.minimize(engine_power)
+sol = opti.solve(verbose=False)
+
+print(f"Wing area:    {sol(wing_area):.2f} m²")
+print(f"Engine power: {sol(engine_power):.2f} kW")
+print(f"Iterations:   {sol.stats()['iter_count']}")
+```
+
+This is the same problem without a kink, and the result is exact. The minimization pulls `engine_power` down until it touches the larger of the two. In mathematics, this is called an *epigraph formulation*.
+
+Use it if you minimize a `max()`, or if a `max()` must stay below a limit. The same works for `abs()`, since $|x| = \max(x, -x)$, and in reverse for a `min()` that you maximize or keep above a limit. In the other direction, nothing pulls the new variable onto the curve, so you need the next method.
+
+## Approximate: `np.softmax()` {#sec-robust-smoothing}
+
+`np.softmax()` rounds off the corner of `max()`. Its `softness` has the unit of the inputs. Choose a difference that does not matter to you, here 0.5 kW:
+
+```{python}
+opti = asb.Opti()
+wing_area = opti.variable(init_guess=12)  # m²
+cruise, climb = cruise_power(wing_area), climb_power(wing_area)
+engine_power = np.softmax(cruise, climb, softness=0.5)  # kW
+opti.minimize(engine_power)
+sol = opti.solve(verbose=False)
+
+print(f"Wing area:    {sol(wing_area):.2f} m²")
+print(f"Engine power: {sol(engine_power):.2f} kW")
+```
+
+The result is a little too high, never too low: at most by `softness * np.log(n)` for `n` inputs, which is `{python} f"{0.5 * np.log(2):.2f}"` kW here. The error is largest where the inputs are equal, as at our optimum.
+
+With less softness, the error gets smaller, but the corner gets sharper. If you take it too far, the solver can have the old problem again. For a very exact result, reduce it in steps: declare `softness = opti.parameter(0.5)`, solve, call `opti.set_initial_from_sol(sol)`, and solve again with `opti.solve({softness: 0.05})`.
+
+`np.softmin()` does the same for `min()`, and `np.softplus(x, beta=1 / softness)` for `max(x, 0)`. For `abs(x)`, write `np.softmax(x, -x, softness=...)`. If you don't know the size of your inputs, `np.softmax_scalefree()` takes 1% of it as softness.
+
+## `if`, and `np.blend()`
+
+Some switches are not a `max()`. The friction of the air on a fin is low as long as its boundary layer (the slow air next to the surface) is laminar. At a Reynolds number of about 500,000, it becomes turbulent, and the friction jumps up. Which chord gives a fin of 0.1 m² the least friction at 20 m/s?
+
+`np.where()` is an `if` that accepts variables. `np.blend(switch, value_high, value_low)` is its smooth form: it returns `value_high` for a large positive `switch`, `value_low` for a large negative one, and the mean of both at zero. Almost all of the change happens between -2 and 2, so divide the switch by the width that you want.
+
+```{python}
+def friction_drag(chord, smooth):  # N, for a fin of 0.1 m² at 20 m/s
+    Re = 1.225 * 20 * chord / 1.8e-5
+    laminar, turbulent = 1.328 / Re**0.5, 0.074 / Re**0.2
+    if smooth:
+        CF = np.blend(np.log10(Re / 5e5) / 0.05, turbulent, laminar)
+    else:
+        CF = np.where(Re > 5e5, turbulent, laminar)
+    return 0.5 * 1.225 * 20**2 * 2 * 0.1 * CF
+
+
+for smooth in [False, True]:
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=0.2, lower_bound=0.05, upper_bound=2)
+    opti.minimize(friction_drag(chord, smooth))
+    sol = opti.solve(verbose=False)
+    drag_found = sol(friction_drag(chord, smooth))
+    name = "np.blend" if smooth else "np.where"
+    print(f"{name}: chord {sol(chord):.2f} m, {drag_found:.3f} N")
+```
+
+```{python}
+#| include: false
+jump = 5e5 * 1.8e-5 / (1.225 * 20)  # Chord in m where the Reynolds number is 500,000
+```
+
+With `np.where()`, the solver reports success, with much more drag than necessary. Before the jump, a longer chord has less drag, and the slope does not show that a jump follows. So the solver steps over it, and ends at the limit of 2 m (@fig-blend). With `np.blend()`, the drag rises smoothly, and the solver stops before the rise. The exact best is directly before the jump, at `{python} f"{jump:.2f}"` m and `{python} f"{friction_drag(0.9999 * jump, False):.3f}"` N. A narrower switch (here, the width is 0.05 on the logarithmic scale) comes closer, but is harder to solve.
+
+```{python}
+#| label: fig-blend
+#| fig-cap: "Friction drag of a fin of 0.1 m² at 20 m/s. The dots show where the solver stops."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+chords = np.geomspace(0.05, 2, 2000)
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.semilogx(chords, friction_drag(chords, False), "--", color="C3", linewidth=1.5)
+ax.semilogx(chords, friction_drag(chords, True), color="C0")
+ax.plot(2, friction_drag(2.0, False), "o", color="C3", markersize=9, clip_on=False)
+ax.plot(sol(chord), drag_found, "o", color="C0", markersize=9)
+style = dict(weight="bold", ha="right")
+ax.text(1.8, 0.155, "np.where:\nmissed the best", color="C3", **style)
+ax.text(0.28, 0.075, "np.blend: stops\nbefore the jump", color="C0", **style)
+ax.set_xticks([0.05, 0.1, 0.2, 0.5, 1, 2], ["0.05", "0.1", "0.2", "0.5", "1", "2"])
+ax.minorticks_off()
+ax.set_ylim(0.05, 0.3)
+ax.set_xlabel("Chord [m]")
+ax.set_ylabel("Friction drag [N]")
+ax.set_title("A jump gives the solver no warning, a smooth rise does")
+plt.show()
+```
+
+A smooth curve can still have several valleys. From an initial guess of 1 m, the solver ends at 2 m with `np.blend()`, too. So try several starting points. `spread=0.9` varies the guess by up to 90%, here from 0.1 m to 1.9 m:
+
+```{python}
+opti = asb.Opti()
+chord = opti.variable(init_guess=1, lower_bound=0.05, upper_bound=2)  # m
+opti.minimize(friction_drag(chord, smooth=True))
+solutions = opti.solve_multistart(spread=0.9)  # The best one comes first
+print(f"Best chord: {solutions[0](chord):.2f} m")
+```
+
+If there is nothing between two choices, such as one engine or two, don't blend them. Solve both cases, and compare.
+
+## Which one? Prefer `np.softmax()` {#sec-robust-convexity}
+
+A function is *convex* if it is shaped like a bowl, so that it has only one valley. `np.softmax()` keeps a convex problem convex, and `np.blend()` does not: it can add a valley that your model does not have. Take $|x| + 0.02 x^2 - 1.2 x$, which has its only minimum at $x = 5$, and start at 0:
+
+```{python}
+def minimize(function):
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0)
+    opti.minimize(function(x) + 0.02 * x**2 - 1.2 * x)
+    return opti.solve(verbose=False)(x)
+
+
+print(f"np.softmax: x = {minimize(lambda x: np.softmax(x, -x)):.2f}")
+print(f"np.blend:   x = {minimize(lambda x: np.blend(x, x, -x)):.2f}")
+```
+
+```{python}
+#| label: fig-convexity-trap
+#| fig-cap: "The function |x| + 0.02x² - 1.2x (dashed) and its two smooth forms."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+x = np.linspace(-1, 8, 500)
+rest = 0.02 * x**2 - 1.2 * x
+soft, blended = np.softmax(x, -x) + rest, np.blend(x, x, -x) + rest
+trap = np.argmin(np.where(x < 2, blended, 9))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(x, np.abs(x) + rest, "--", color="gray", linewidth=1.5)
+ax.plot(x, soft, color="C0")
+ax.plot(x, blended, color="C3")
+ax.plot(x[trap], blended[trap], "o", color="C3")
+ax.plot(x[np.argmin(soft)], soft.min(), "o", color="C0")
+ax.text(1, -0.74, "np.blend: a valley\nthat does not exist", color="C3")
+ax.text(5, -0.36, "np.softmax: the right one", color="C0", ha="center")
+ax.set_ylim(-0.85, 1.5)
+ax.set_xlabel("x [-]")
+ax.set_ylabel("Objective [-]")
+ax.set_title("np.blend can add a local minimum")
+plt.show()
+```
+
+`np.blend()` returned a wrong result, and again without an error. So use it only where `np.softmax()` cannot do the job, and then solve from several starting points.
+
+## What to replace in your model
+
+| Your model contains | Problem | Better |
+|---|---|---|
+| `np.maximum(a, b)`, `np.fmax(a, b)`, `np.max(x)` | Kink where the largest value changes | One more variable, or `np.softmax()` |
+| `np.abs(x)`, `np.fabs(x)`, `np.sqrt(x**2)` | Kink at `x = 0` | The same, with `x` and `-x` |
+| `np.clip(x, 0, None)` | Kink at the limit | `np.softplus(x, beta=...)` |
+| `np.where(condition, a, b)` | Jump or kink at the switch | `np.blend(switch, a, b)`, or formulas that meet with the same slope |
+| `np.floor(x)`, `np.round(x)` | Slope of zero, and jumps | Treat `x` as a continuous number, or solve for each whole number |
+| Tables with linear interpolation | Kink at every data point | [Smooth interpolation](lookup-tables.qmd), or [a fitted model](fit-models-to-data.qmd) |
+
+## Good to know
+
+- **`softness` or `hardness`**: `np.softmax(..., hardness=h)` is the same as `softness=1 / h`.
+- **`np.softmax()` errs on the high side, `np.blend()` on the low side** when it replaces a `max()`. For an engine that must be strong enough, high is the safe side.
+
+## Related pages
+
+- [Why `aerosandbox.numpy`?](aerosandbox-numpy.qmd#sec-faq-no-if): what to write instead of an `if` statement.
+- [Design sweeps and several starting points](design-sweeps.qmd#sec-solvers-multistart): more about `opti.solve_multistart()`.
+- [When a solve fails](when-a-solve-fails.qmd): find out whether a kink is the cause.

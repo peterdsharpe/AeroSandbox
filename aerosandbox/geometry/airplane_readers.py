@@ -602,7 +602,7 @@ def read_AVL(
                         )
                     continue
                 for fuselage in copies[:]:
-                    mirrored = fuselage.copy()
+                    mirrored = fuselage.deepcopy()
                     mirrored.name += " (mirrored)"
                     for xsec in mirrored.xsecs:
                         xsec.xyz_c = xsec.xyz_c * np.array([1, -1, 1]) + np.array(

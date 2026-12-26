@@ -1,0 +1,143 @@
+---
+title: "Find your way in the library: classes, methods, and modules"
+description: "Where to find each class and function of AeroSandbox in Python: what is in asb, what to import from the subpackages, useful methods of Opti, and what the type hints mean."
+card: "from aerosandbox.library import …"
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-api-reference-namespaces}
+
+[]{#sec-api-reference-full-docs}
+
+The [API reference](../reference/index.html) lists all classes and functions by task, with a page for each one. In Python, `help(asb.Trim)` prints the same text. This page is shorter: the methods that are easy to miss, the main functions outside of `asb`, and how to see whether a function works in an optimization.
+
+Three imports are enough for almost everything:
+
+```python
+import aerosandbox as asb  # Opti, Airplane, AeroBuildup, ...
+import aerosandbox.numpy as np  # NumPy for optimization, too
+import aerosandbox.tools.units as u  # 100 * u.knot is in m/s
+```
+
+All main classes are in `asb`: write `asb.Wing`, not `aerosandbox.geometry.wing.Wing`.
+
+## Methods that are easy to miss
+
+Besides `variable()`, `parameter()`, `subject_to()`, `minimize()`, `maximize()`, and `solve()` ([Optimization basics](optimization-basics.qmd)), an optimization problem and its solution have these methods:
+
+| Method | What it does | Page |
+|:---|:---|:---|
+| `opti.derivative_of()`, `opti.constrain_derivative()` | Turn a differential equation into constraints. | [Optimal control](optimal-control.qmd) |
+| `opti.solve_sweep()` | Solves for many values of the parameters. | [Design sweeps](design-sweeps.qmd) |
+| `opti.solve_multistart()` | Solves from several initial guesses, and returns the distinct local optima. | [Design sweeps](design-sweeps.qmd) |
+| `opti.check()` | Looks for mistakes in the model, without solving it. | [When a solve fails](when-a-solve-fails.qmd) |
+| `opti.explain_infeasibility()` | Names the constraints that conflict, and a small change that resolves it. | [When a solve fails](when-a-solve-fails.qmd) |
+| `opti.set_initial_from_sol()` | Starts the next solve from an earlier solution. | [Design sweeps](design-sweeps.qmd) |
+| `sol.sensitivity()`, `sol.sensitivity_report()` | How much the optimum changes with a parameter; which constraints drive the design. | [Sensitivities](sensitivities.qmd) |
+| `sol.show_infeasibilities()` | Which constraints the last iterate of a failed solve violates. | [When a solve fails](when-a-solve-fails.qmd) |
+| `sol.stats()` | The solver's status, iteration count, and times. | [The solver's log and settings](solver-output-and-settings.qmd) |
+
+: More methods of `Opti` (here `opti`) and of its solution `OptiSol` (here `sol`). {#tbl-api-reference-opti-methods tbl-colwidths="[42,34,24]"}
+
+Airplanes, airfoils, and analyses also have some that you would not expect:
+
+- `airfoil.get_aero_from_neuralfoil()` gives lift, drag, and moment of an [airfoil](airfoil-polars.qmd).
+- `airplane.with_control_deflections()` returns a copy with deflected controls. `airplane.mass_properties()` computes mass, center of gravity, and inertia from the shape and the densities that you give. `Wing` and `Fuselage` have it, too.
+- `run_with_stability_derivatives()` belongs to `AeroBuildup`, `VortexLatticeMethod`, and both lifting-line methods ([Stability derivatives](stability-derivatives.qmd)).
+- `get_spanwise_loads(wing)` belongs to the vortex lattice and both lifting-line methods, but not to `AeroBuildup`. It gives lift, shear, and bending moment [along the span](vortex-lattice-and-lifting-lines.qmd), and with `include_stall_margin=True` also the stall margin.
+- All `Dynamics` classes have `add_force()`, `constrain_derivatives()` for optimization, and `simulate()` to check a result with an accurate integrator ([Dynamics classes](dynamics-classes.qmd)).
+
+## What to import from subpackages {#sec-api-reference-library}
+
+These names are not in `asb`. Import them with `from <module> import <name>`. Every module here starts with `aerosandbox.`, for example `from aerosandbox.library.power_solar import solar_flux`.
+
+| Module | Names |
+|:-------------|:------------------|
+| `structures` | `CantileverBeam` (a spar in bending and torsion); `TubeSection`, `BoxSection`, `IBeamSection`, `SkinSection` (stiffness, stresses, and margins of cross-sections); `Material`; `laminate` (carbon fiber layups) |
+| `structures.tube_spar_bending` | `TubeSparBendingStructure` (a tube spar, sized within an `Opti` problem) |
+| `structures.buckling` | `column_buckling_critical_load`, `thin_walled_tube_crippling_buckling_critical_load`, `plate_buckling_critical_load` |
+| `library.aerodynamics` | `high_lift_wing`, `high_lift_airfoil`, `Cl_max_airfoil` (maximum lift, flaps, slats); `induced_drag`, `oswalds_efficiency`, `optimal_taper_ratio`, `induced_drag_ratio_from_ground_effect`; `Cf_flat_plate`, `Cd_cylinder`, `fuselage_upsweep_drag_area`; `mach_crit_Korn`, `Cd_wave_Korn`, `approximate_CD_wave`, `sears_haack_drag`; `CDA_...` (drag of gaps, joints, rivets, linkages) |
+| `library.aerodynamics.unsteady` | `airplane_response_to_gust`; `wagners_function`, `kussners_function`, and lift over time due to gusts and pitching |
+| `library.propulsion_electric` | `motor_propeller_battery_performance` (the operating point where all three match), `motor_electric_performance`, `motor_electric_constants`, `mass_motor_electric`, `mass_ESC`, `mass_battery_pack`, `mass_wires` |
+| `library.propulsion_propeller` | `propeller_shaft_power_from_thrust`, `mass_hpa_propeller`, `mass_gearbox` |
+| `library.propulsion_turbofan` | `turbofan_performance` (thrust and fuel flow in flight), `thrust_turbofan`, `thrust_specific_fuel_consumption_turbofan`, `mass_turbofan` |
+| `library.power_turboshaft` | `turboshaft_performance`, `power_turboshaft`, `thermal_efficiency_turboshaft` |
+| `library.power_gas` | `piston_engine_performance`, `mass_gas_engine` |
+| `library.power_solar` | `solar_flux`, `solar_elevation_angle`, `solar_azimuth_angle`, `length_day`, `mass_MPPT` |
+| `library.power_human` | `power_human` |
+| `library.mass_structural` | `material_densities`, `material_areal_densities` (tables); `mass_wing_spar`, `mass_surface_balsa_monokote_cf`, `mass_surface_solid`, `mass_hpa_wing` |
+| `library.weights` | `raymer_cargo_transport_weights`, `raymer_general_aviation_weights`, `torenbeek_weights`: modules with `mass_wing`, `mass_fuselage`, and more statistical component weights |
+| `library.regulations.far_part_23` | `flight_envelope`, `plot_flight_envelope` (V-n diagram), `limit_load_factors`, `gust_load_factors`, `design_gust_velocity` |
+| `library.regulations.far_part_25` | `limit_load_factors` |
+| `library.field_lengths` | `field_length_analysis_torenbeek`, `field_length_analysis` (takeoff and landing distances) |
+| `library.costs` | `modified_DAPCA_IV_production_cost_analysis`, `jet_transport_direct_operating_cost_analysis`, `electric_aircraft_direct_operating_cost_analysis` |
+| `library.winds` | `wind_speed_world_95`, `wind_speed_conus_summer_99`, `tropopause_altitude` |
+| `library.landing_gear` | `tire_size` |
+| `atmosphere.thermodynamics.gas` | `PerfectGas` (states and processes of an ideal gas) |
+| `atmosphere.thermodynamics.isentropic_flow` | `area_over_choked_area` and the ratios of static to total temperature, pressure, and density |
+| `library.aerodynamics.normal_shock_relations` | `mach_number_after_normal_shock` and the ratios of pressure, density, and temperature |
+| `geometry.polygon` | `Polygon` (area, centroid, and second moments of any 2D shape) |
+| `geometry.nosecone_shapes` | `karman`, `haack_series`, `LV_haack`, `tangent` |
+| `tools.string_formatting` | `eng_string` (numbers with SI prefixes) |
+| `tools.pretty_plots` | `show_plot`, `contour`, `plot_smooth`, `plot_with_bootstrapped_uncertainty` |
+| `tools.webplotdigitizer_reader` | `read_webplotdigitizer_csv` |
+
+: Classes and functions outside of `asb`. {#tbl-api-reference-library}
+
+```{=html}
+<style>
+td code { font-size: 0.75em; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 800px) { /* Each row is a block, with the explanation below the name */
+  main .table colgroup, main .table thead { display: none; }
+  main .table, main .table tbody { display: block; width: 100%; }
+  main .table tr { display: block; padding: 0.7rem 0; border-bottom: 1px solid var(--line, #dfe6ea); }
+  main .table td { display: block; min-width: 0; padding: 0.15rem 0; border: 0; }
+  main .table td code { font-size: 0.85em; }
+}
+</style>
+```
+
+`aerosandbox.numpy` has everything that NumPy has, and some functions of its own: trigonometry in degrees (`cosd`, `sind`, `tand`, `arctan2d`, ...), spacings (`cosspace`, `sinspace`), smooth switches (`softmax`, `softmin`, `softplus`, `blend`, `sigmoid`), rotation matrices (`rotation_matrix_3D`), and integrals of sampled data (`cumulative_trapezoid`, `integrate_discrete_intervals`).
+
+## Units and type hints {#sec-api-reference-conventions}
+
+Inputs and results are in SI units. Angles are in degrees or radians, depending on what they are: [Units, axes, and names](../get-started/02-units-and-axes.qmd) has the rules.
+
+The type hints in the documentation say whether you can use a function in an optimization:
+
+| Type hint | You can pass |
+|:---|:---|
+| `Scalar` | a number or an optimization variable |
+| `Vectorizable` | a number, an array, or an optimization variable |
+| `Array`, `ArrayLike` | an array or an optimization variable (`ArrayLike`: also a list) |
+| `ConcreteScalar`, `ConcreteArray`, ... | only numbers, for files, plots, and external programs such as `asb.XFoil` |
+
+: Type hints, defined in `aerosandbox.numpy.typing`. {#tbl-api-reference-types}
+
+For example, the altitude of an `Atmosphere` is `Vectorizable`:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+print(asb.Atmosphere(altitude=11000).pressure())  # Pa
+print(asb.Atmosphere(altitude=np.array([0, 10000, 20000])).pressure())
+
+opti = asb.Opti()
+altitude = opti.variable(init_guess=10000)  # m
+pressure = asb.Atmosphere(altitude=altitude).pressure()
+print(type(pressure))  # an expression for the optimizer
+```
+
+`help()` and error messages can show such a hint written out, as a long list of types. If the list contains `casadi.MX`, the function takes optimization variables. If it does not, [wrap the function as a black box](black-box-functions.qmd).
+
+## Related pages
+
+- [Optimization basics](optimization-basics.qmd): how to use `Opti`, which everything else builds on.
+- [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd): what each analysis can do, and how accurate it is.
+- [Worked examples](../examples/index.qmd): complete scripts that use these classes.
+- [Versions and deprecations](faq.qmd#sec-api-reference-versioning): what an update can change.

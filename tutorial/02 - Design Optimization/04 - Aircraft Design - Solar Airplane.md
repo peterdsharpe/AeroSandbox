@@ -1,5 +1,7 @@
 # Solar Airplane
 
-For a practical example of more highly-detailed aircraft design optimization with thousands of variables and dozens of subsystems, see the AeroSandbox-based [Dawn Design Tool](https://github.com/peterdsharpe/DawnDesignTool).
+This topic has a new page, which shows all results:
 
-This design tool is used for the design of high-altitude long-endurance (HALE) solar aircraft that fly for weeks or months at a time over regions of interest.
+- [Design study: a solar airplane that never lands](https://peterdsharpe.github.io/AeroSandbox/examples/solar-uav-sizing.html)
+
+You can still read [the old page](https://github.com/peterdsharpe/AeroSandbox/blob/8660b248c654866877359c08b9340e819071aa2a/tutorial/02%20-%20Design%20Optimization/04%20-%20Aircraft%20Design%20-%20Solar%20Airplane.md).

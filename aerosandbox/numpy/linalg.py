@@ -19,13 +19,13 @@ def inv_symmetric_3x3(
 ) -> tuple[Scalar, Scalar, Scalar, Scalar, Scalar, Scalar]:
     """Explicitly compute the inverse of a symmetric 3x3 matrix.
 
-    Input matrix (note symmetry)::
+    Input matrix (note symmetry):
 
         [m11, m12, m13]
         [m12, m22, m23]
         [m13, m23, m33]
 
-    Output matrix (note symmetry)::
+    Output matrix (note symmetry):
 
         [a11, a12, a13]
         [a12, a22, a23]

@@ -38,10 +38,11 @@ def contour(
     Can take inputs with either contour or tricontour syntax.
 
     See syntax here:
-        https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.contour.html
-        https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.contourf.html
-        https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.tricontour.html
-        https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.tricontourf.html
+
+    * https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.contour.html
+    * https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.contourf.html
+    * https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.tricontour.html
+    * https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.tricontourf.html
 
     Parameters
     ----------

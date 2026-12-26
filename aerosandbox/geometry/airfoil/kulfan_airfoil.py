@@ -1,5 +1,4 @@
 import functools
-import importlib.util
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
 from aerosandbox.geometry.airfoil._neuralfoil_block import (
@@ -12,8 +11,9 @@ from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
 )
 import warnings
+from aerosandbox.numpy._unsolved import Unsolved
 from aerosandbox.numpy.typing import Vectorizable, ArrayLike, Scalar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from aerosandbox.geometry import ControlSurface
@@ -124,54 +124,6 @@ def _get_Cp_at_crest(
     )
 
 
-@functools.cache
-def _get_neuralfoil_backend():
-    """Return NeuralFoil's functions for arrays, but for arrays of any library."""
-    spec = importlib.util.find_spec("neuralfoil._backend_numpy")
-    backend = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(backend)
-    backend.np = np
-    return backend
-
-
-def _get_aero_from_kulfan_parameters(
-    kulfan_parameters: dict[str, Vectorizable],
-    alpha: Vectorizable,
-    Re: Vectorizable,
-    n_crit: Vectorizable,
-    xtr_upper: Vectorizable,
-    xtr_lower: Vectorizable,
-    model_size: str,
-    include_boundary_layer: bool,
-) -> dict[str, Any]:
-    """
-    Do the same as `neuralfoil.get_aero_from_kulfan_parameters()`, for arrays of any library.
-
-    That function itself takes only NumPy's arrays (NeuralFoil 0.4). Once it takes others, this can go.
-    """
-    from neuralfoil import _core
-    from neuralfoil.main import _load_model
-
-    model, backend = _load_model(model_size), _get_neuralfoil_backend()
-    columns = _core.encode_inputs(
-        kulfan_parameters, alpha, Re, 0.0, n_crit, xtr_upper, xtr_lower, backend
-    )
-    n = max(map(np.length, columns))
-    x = np.stack([np.ones(n) * column for column in columns], axis=1)
-    y = _core.evaluate_fused(x, list(model.layers), model.distribution, backend)
-    aero = _core.decode_outputs(
-        y, Re, backend, include_boundary_layer, model.theta_denominator_floor
-    )
-
-    def get_first_point(x):
-        return (
-            {k: get_first_point(v) for k, v in x.items()} if type(x) is dict else x[0]
-        )
-
-    is_scalar = all(np.ndim(column) == 0 for column in columns)
-    return get_first_point(aero) if is_scalar else aero
-
-
 def _evaluate_neuralfoil(
     inputs: list[Vectorizable], model_size: str, include_boundary_layer: bool = True
 ) -> dict[str, Vectorizable]:
@@ -198,20 +150,18 @@ def _evaluate_neuralfoil(
         leading_edge_weight=inputs[16] + camber_weights[8],
         TE_thickness=inputs[17],
     )
-    if np.is_number(inputs):
-        get_aero = nf.get_aero_from_kulfan_parameters
-    else:
-        get_aero = _get_aero_from_kulfan_parameters
-    nf_aero = get_aero(
-        kulfan_parameters=kulfan_parameters,
-        alpha=alpha,
-        Re=Re,
-        n_crit=n_crit,
-        xtr_upper=xtr_upper,
-        xtr_lower=xtr_lower,
-        model_size=model_size,
-        include_boundary_layer=include_boundary_layer,
-    )
+    # NeuralFoil has a way of its own for CasADi's matrices, with other shapes. Variables take the way of all other arrays.
+    with Unsolved.as_themselves():
+        nf_aero = nf.get_aero_from_kulfan_parameters(
+            kulfan_parameters=kulfan_parameters,
+            alpha=alpha,
+            Re=Re,
+            n_crit=n_crit,
+            xtr_upper=xtr_upper,
+            xtr_lower=xtr_lower,
+            model_size=model_size,
+            include_boundary_layer=include_boundary_layer,
+        )
     aero = {key: nf_aero[key] for key in ("analysis_confidence", "CL", "CD", "CM")}
     aero["Top_Xtr"] = nf_aero["transition"]["upper"]
     aero["Bot_Xtr"] = nf_aero["transition"]["lower"]
@@ -443,9 +393,9 @@ class KulfanAirfoil(Airfoil):
 
         The new coordinates are such that:
 
-            - The leading edge (LE) is at (0, 0)
-            - The trailing edge (TE) is at (1, 0)
-            - The chord length is equal to 1
+        - The leading edge (LE) is at (0, 0)
+        - The trailing edge (TE) is at (1, 0)
+        - The chord length is equal to 1
 
         The trailing-edge (TE) point is defined as the midpoint of the line segment connecting
         the first and last coordinate points (the upper- and lower-surface TE points,

@@ -1,10 +1,17 @@
-from aerosandbox.tools.inspect_tools import (
-    get_function_argument_names_from_source_code,
-    codegen,
-)
+import inspect
+from pathlib import Path
+
 import numpy as np
 import pytest
-import inspect
+
+import aerosandbox as asb
+from aerosandbox.tools.inspect_tools import (
+    codegen,
+    get_caller_source_code,
+    get_caller_source_location,
+    get_function_argument_names_from_source_code,
+    get_source_code_from_location,
+)
 
 
 def test_function_argument_names_from_source_code():
@@ -51,6 +58,36 @@ def test_function_argument_names_from_source_code():
             assert (
                 get_function_argument_names_from_source_code(input) == expected_output
             )
+
+
+def test_caller_source_location():
+    def inner(stacklevel):
+        return get_caller_source_location(stacklevel=stacklevel)
+
+    def outer(stacklevel):
+        return inner(stacklevel)  # Level 2
+
+    filename, line, code = outer(2)
+    assert (filename.name, code.strip()) == (
+        "test_inspect_tools.py",
+        "return inner(stacklevel)  # Level 2",
+    )
+    assert Path(filename).read_text().splitlines()[line - 1] + "\n" == code
+    with pytest.raises(ValueError, match="truncate_stacklevel=True"):
+        get_caller_source_location(10**6, truncate_stacklevel=False)
+
+
+def test_source_code_of_calls_over_several_lines():
+    # fmt: off
+    code = get_caller_source_code(
+        stacklevel=1,
+    )
+    # fmt: on
+    assert code.startswith("    code = get_caller_source_code(\n")
+    assert code.endswith("    )\n") and code.count("\n") == 3
+
+    with pytest.raises(FileNotFoundError):
+        get_source_code_from_location("nope.py", 1, "f(")
 
 
 def test_codegen_builtins():
@@ -117,6 +154,24 @@ def test_codegen_reproduces_numpy_values_exactly(x):
         assert result.dtype == x.dtype
 
 
-if __name__ == "__main__":
-    test_function_argument_names_from_source_code()
-    pytest.main()
+def test_codegen_of_objects():
+    """A small airplane part, that is written as code, and read again."""
+    wing = asb.Wing(
+        name="Wing",
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1 - y / 9) for y in (0, 4)],
+    )
+    code, imports = codegen(wing)
+    namespace = {}
+    exec("\n".join(imports), namespace)
+    result = eval(code, namespace)
+    assert isinstance(result, asb.Wing)
+    assert (result.name, result.span()) == ("Wing", wing.span())
+    assert result.xsecs[1].chord == wing.xsecs[1].chord
+
+
+@pytest.mark.parametrize("x", [[], (), {}, set(), {1: ()}], ids=str)
+def test_codegen_of_empty_containers(x):
+    code, imports = codegen(x)
+    assert eval(code) == x and type(eval(code)) is type(x)
+    assert not imports

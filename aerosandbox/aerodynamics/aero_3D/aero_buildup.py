@@ -1,4 +1,5 @@
 import copy
+from itertools import product
 
 from aerosandbox import ExplicitAnalysis
 from aerosandbox.common import AeroSandboxObject, _float_results
@@ -96,10 +97,10 @@ def _analyze_airfoils(
 
 class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     """
-    A workbook-style aerodynamics buildup.
+    A fast estimate of the aerodynamic forces and moments on a whole airplane, built up from its parts, with friction.
 
-    This is a fast estimate of the viscous forces and moments on a whole airplane. It works at any angle of attack and
-    sideslip, takes arrays of operating points, and can be used inside an optimization.
+    It works at any angle of attack and sideslip, takes arrays of operating points, and can be used inside an
+    optimization.
 
     What it includes:
 
@@ -109,12 +110,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     - Induced drag: of each wing, and of the wings on each other, from the flow in the Trefftz plane.
     - The flow that wings induce on each other, such as the downwash of the wing on the tail.
     - Fuselages: lift and moments from slender-body theory with viscous crossflow; friction, base and wave drag. A
-      fuselage also acts as an end plate for a fin whose first cross-section lies on its surface.
+      fuselage also acts as an end plate for a fin that starts or ends on its surface.
 
     What it leaves out:
 
     - The distribution of lift within each section of a wing (between two cross-sections), so each wing should have a few
       sections if it has twist, taper or partial-span control surfaces.
+    - The effect of twist on induced drag, for which it takes the lift distribution of an untwisted wing. In truth, 8
+      degrees of washout add about 20% at a lift coefficient of 0.4. To choose the twist, use `LiftingLine` or
+      `VortexLatticeMethod`.
     - The lift that a control surface causes beyond its own span. This makes the pitching moment of flaps and elevons on
       swept wings inaccurate: for a flying wing with 24 degrees of sweep, 5 degrees of the inner flaps change `Cm` by
       0.036, instead of 0.015 in AVL. To trim flying wings, use `VortexLatticeMethod(include_profile_drag=True)`.
@@ -197,7 +201,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xyz_ref : np.ndarray | list[float] | None
             The reference point for the aerodynamic forces and moments. This is the point about
             which the moments are taken, and the point at which the forces are applied. Defaults
-            to the airplane's xyz_ref.
+            to `airplane.xyz_ref`, which is the origin unless you set it.
         model_size : str
             The size of the NeuralFoil model to use for 2D airfoil aerodynamics: "xsmall", "small",
             "medium", "large", or "xlarge". Larger models are slower and closer to XFoil. This
@@ -721,16 +725,20 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Slender Missile with Application to a Wing-Body-Vertical-Tail Configuration", J. Aeronautical Sciences, 1953; and
         Nielsen, "Missile Aerodynamics", 1960, Ch. 10.
 
-        The root (the first cross-section) belongs on the surface of the fuselage, since the factor applies to the part of
-        the fin that is outside of the fuselage. A root that is drawn inside of the fuselage gives too much lift, here as
-        in the rest of AeroBuildup. The effect fades out for a root that does not touch the fuselage, which includes one
-        behind its tail. At a gap of one fuselage radius, it is gone.
+        The root (the end that is closer to the axis of the fuselage, whichever cross-section comes first) belongs on the
+        surface of the fuselage, since the factor applies to the part of the fin that is outside of the fuselage. A root
+        that is drawn inside of the fuselage gives too much lift, here as in the rest of AeroBuildup. The effect fades out
+        for a root that does not touch the fuselage, which includes one behind its tail. At a gap of one fuselage radius,
+        it is gone.
         """
-        root = wing._compute_xyz_of_WingXSec(0, x_nondim=0.5, z_nondim=0)
-        tip = wing._compute_xyz_of_WingXSec(-1, x_nondim=0.5, z_nondim=0)
+        ends = [
+            wing._compute_xyz_of_WingXSec(i, x_nondim=0.5, z_nondim=0) for i in (0, -1)
+        ]
 
         factor = 1.0
-        for fuselage in self.airplane.fuselages:
+        for fuselage, (root, tip) in product(
+            self.airplane.fuselages, (ends, ends[::-1])
+        ):
             # Interpolate the center (y, z) and the size of the fuselage at the root of the fin
             sections = [
                 [xsec.xyz_c[1], xsec.xyz_c[2], xsec.width, xsec.height]
@@ -770,7 +778,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
             attachment = (1 - np.minimum(gap_squared / radius**2, 1)) ** 2
             ratio = np.minimum(radius / tip_distance, 1)
-            factor = factor + attachment * (6 * ratio + ratio**2)
+            factor = factor + np.where(
+                tip_distance > root_distance, attachment * (6 * ratio + ratio**2), 0
+            )
 
         return factor
 
@@ -992,8 +1002,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         Re = np.maximum(of_points(op_point.reynolds(1)) * of_strips(strips.chord), 1)
 
         ##### Find the self-downwash, which makes the lift slope of a finite wing smaller than that of its airfoils, by
-        # AR_3D_factor. Despite this being a tuned heuristic, it is surprisingly accurate! (<20% lift coefficient error
-        # against wind tunnel experiment, even at as low as AR = 0.5.)
+        # AR_3D_factor. This is a tuned heuristic for attached flow. At low aspect ratios, it leaves out the lift of the
+        # vortices that form over the leading edges and the tips: measured delta wings have 23% to 32% more lift at an
+        # aspect ratio of 1, and about twice as much at 0.5.
         # Most of this factor is a downwash, which increases alpha_{CL_max}. The rest is a slight decrease in CL_max.
         # The loads that are equal on both sides of a wing, and those that are opposite, shed different wakes.
         AR_3D_factor, AR_3D_factor_opposite = [
@@ -1232,12 +1243,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Compute general fuselage properties
         q = op_point.dynamic_pressure()
-        eta = jorgensen_eta(fuselage.fineness_ratio())
+        volume = fuselage.volume()
+        fineness_ratio = fuselage.fineness_ratio()
+        eta = jorgensen_eta(fineness_ratio)
 
         span_effective = softmax_scalefree(
             [xsec.width for xsec in fuselage.xsecs]
             + [xsec.height for xsec in fuselage.xsecs],
         )
+        oswalds_efficiency = 0.95
 
         ##### Initialize storage for total forces and moments, in geometry axes.
         F_g = [0.0, 0.0, 0.0]
@@ -1356,7 +1370,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         rho_V_squared = op_point.atmosphere.density() * op_point.velocity**2
         potential_flow_factor = rho_V_squared * munk_apparent_mass_factor(
             # The fineness ratio of an ellipsoid of revolution with the same length and volume
-            (np.pi / 6 * length**3 / (fuselage.volume() + 1e-100)) ** 0.5
+            (np.pi / 6 * length**3 / (volume + 1e-100)) ** 0.5
         )
 
         sin_local_alpha_moment_direction = [
@@ -1429,7 +1443,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ### Skin friction drag
         form_factor = fuselage_form_factor(
-            fineness_ratio=fuselage.fineness_ratio(),
+            fineness_ratio=fineness_ratio,
             ratio_of_corner_radius_to_body_width=0.5,
         )
         C_f_ideal = (
@@ -1446,7 +1460,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         if self.include_wave_drag:
             sears_haack_drag_area = transonic.sears_haack_drag_from_volume(
-                volume=fuselage.volume(), length=length
+                volume=volume, length=length
             )  # Units of area
             sears_haack_C_D_wave = sears_haack_drag_area / S_ref
 
@@ -1485,93 +1499,33 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             M_g[i] += moment_due_to_drag_profile[i]
 
         ##### Now, we need to add in the viscous aerodynamics from crossflow sources
-        sin_generalized_alphas = [
-            (sum(comp**2 for comp in s) + 1e-100) ** 0.5
-            for s in sin_local_alpha_force_direction
-        ]
-        mean_aerodynamic_radii = [(area / np.pi + 1e-100) ** 0.5 for area in sect_areas]
+        Re_per_length = op_point.reynolds(reference_length=1)
 
-        Re_n_sect = [
-            s * op_point.reynolds(reference_length=2 * radius)
-            for s, radius in zip(sin_generalized_alphas, mean_aerodynamic_radii)
-        ]
-        mach_n_sect = [s * mach for s in sin_generalized_alphas]
-
-        C_d_n_sect = [
-            np.where(
-                Re_n_sect[i] != 0,
-                aerolib.Cd_cylinder(
-                    Re_D=Re_n_sect[i], mach=mach_n_sect[i]
-                ),  # Replace with 1.20 from Jorgensen Table 1 if this isn't working well
-                0,
-            )
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        vel_dot_x = [
-            np.dot(vel_direction_g, sect_directions[i], manual=True)
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-        normal_directions_g_unnormalized = [
-            [
-                vel_direction_g[j] - vel_dot_x[i] * sect_directions[i][j]
-                for j in range(3)
+        for direction, area, sect_length, midpoint in zip(
+            sect_directions, sect_areas, sect_lengths, sect_xyz_midpoints
+        ):
+            # The flow across the axis of the section, as a fraction of the airspeed
+            along_axis = np.dot(vel_direction_g, direction, manual=True)
+            crossflow = [
+                vel_direction_g[i] - along_axis * direction[i] for i in range(3)
             ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-        for i in range(len(fuselage.xsecs) - 1):
-            normal_directions_g_unnormalized[i][2] += (
-                1e-100  # Hack to avoid divide-by-zero in 0-AoA case
+            # Its magnitude has a kink at zero, where a cylinder has an infinite drag coefficient. So the smallest value
+            # is 1e-4, which is an angle of 0.006 degrees.
+            speed = (sum(component**2 for component in crossflow) + 1e-8) ** 0.5
+            radius = (area / np.pi + 1e-100) ** 0.5
+            C_d = aerolib.Cd_cylinder(  # Replace with 1.20 from Jorgensen Table 1 if this isn't working well
+                Re_D=speed * Re_per_length * 2 * radius, mach=speed * mach
             )
-
-        normal_directions_g_mag = [
-            (sum(comp**2 for comp in n) + 1e-100) ** 0.5
-            for n in normal_directions_g_unnormalized
-        ]
-        normal_directions_g = [
-            [
-                normal_directions_g_unnormalized[i][j] / normal_directions_g_mag[i]
-                for j in range(3)
+            force = [
+                rho_V_squared * eta * C_d * radius * sect_length * speed * component
+                for component in crossflow
             ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        lift_viscous_crossflow = [
-            [
-                sect_lengths[i]
-                * rho_V_squared
-                * eta
-                * C_d_n_sect[i]
-                * normal_directions_g[i][j]
-                * sum(c**2 for c in sin_local_alpha_force_direction[i])
-                * mean_aerodynamic_radii[i]
-                for j in range(3)
-            ]
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        moment_viscous_crossflow = [
-            np.cross(
-                [sect_xyz_midpoints[i][j] - self.xyz_ref[j] for j in range(3)],
-                lift_viscous_crossflow[i],
-                manual=True,
+            moment = np.cross(
+                [midpoint[i] - self.xyz_ref[i] for i in range(3)], force, manual=True
             )
-            for i in range(len(fuselage.xsecs) - 1)
-        ]
-
-        F_g_viscous_crossflow = [
-            sum(lift_viscous_crossflow[i][j] for i in range(len(fuselage.xsecs) - 1))
-            for j in range(3)
-        ]
-
-        M_g_viscous_crossflow = [
-            sum(moment_viscous_crossflow[i][j] for i in range(len(fuselage.xsecs) - 1))
-            for j in range(3)
-        ]
-
-        for i in range(3):
-            F_g[i] += F_g_viscous_crossflow[i]
-            M_g[i] += M_g_viscous_crossflow[i]
+            for i in range(3):
+                F_g[i] += force[i]
+                M_g[i] += moment[i]
 
         ### Compute the induced drag, if relevant
         if include_induced_drag:
@@ -1580,7 +1534,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
 
             D_induced = (lift**2 + sideforce**2) / (
-                (q + 1e-100) * np.pi * span_effective**2  # Avoids 0 / 0 at rest
+                (q + 1e-100)  # Avoids 0 / 0 at rest
+                * np.pi
+                * span_effective**2
+                * oswalds_efficiency
             )
 
             D_induced_g = op_point.convert_axes(
@@ -1591,8 +1548,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 to_axes="geometry",
             )
 
+            moment_due_to_D_induced = np.cross(
+                drag_moment_arm, D_induced_g, manual=True
+            )
+
             for i in range(3):
                 F_g[i] += D_induced_g[i]
+                M_g[i] += moment_due_to_D_induced[i]
 
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
@@ -1602,7 +1564,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             F_g=F_g,
             M_g=M_g,
             span_effective=span_effective,
-            oswalds_efficiency=0.95,
+            oswalds_efficiency=oswalds_efficiency,
             sectional_loads=[(F_g, drag_moment_arm)],
             D_wave=drag_wave,
         )

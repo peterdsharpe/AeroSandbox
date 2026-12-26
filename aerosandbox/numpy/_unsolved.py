@@ -11,6 +11,7 @@ too, there is an error. The exceptions are `y = x; y += 1`, which leaves `x` as 
 keeps its elements when `x` changes later.
 """
 
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -72,6 +73,22 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         from before version 5 keep working. To tell the two apart, ask for `type(x)`.
         """
         return self.reported_class or type(self)
+
+    @classmethod
+    @contextlib.contextmanager
+    def as_themselves(cls):
+        """Do not pass for the arrays of an engine here, for code that treats these in another way."""
+        reported_class, cls.reported_class = cls.reported_class, None
+        try:
+            yield
+        finally:
+            cls.reported_class = reported_class
+
+    def __array_namespace__(self, *, api_version=None):
+        """Return the module with the functions for these arrays, as Python's array API standard asks."""
+        import aerosandbox.numpy
+
+        return aerosandbox.numpy
 
     def __reduce__(self):
         # By default, `pickle` refuses an object whose `__class__` is not its type
@@ -992,7 +1009,7 @@ _CONVERSIONS = {  # NumPy never hands these over
     "asarray": lambda x, dtype=None: as_array(x),
     "asanyarray": lambda x, dtype=None: as_array(x),
     "full": lambda shape, x, dtype=None: np.ones(shape) * x,
-    "full_like": lambda a, x, dtype=None: np.ones(np.shape(a)) * x,
+    "full_like": lambda a, x, dtype=None: np.ones(as_array(a).shape) * x,
 }
 
 

@@ -116,9 +116,6 @@ def Cf_flat_plate(
 
     Don't forget to double it (two sides) if you want a drag coefficient.
 
-    You can view all of these functions graphically using
-    `aerosandbox.library.aerodynamics.test_aerodynamics.test_Cf_flat_plate.py`
-
     Parameters
     ----------
     Re_L : Vectorizable
@@ -202,7 +199,8 @@ def Cl_flat_plate(alpha, Re_c=None):
 
     Returns
     -------
-    Approximate lift coefficient.
+    Vectorizable
+        Approximate lift coefficient.
     """
     if Re_c is not None:
         warnings.warn(
@@ -223,7 +221,8 @@ def Cd_flat_plate_normal():
 
     Returns
     -------
-    Drag coefficient
+    float
+        Drag coefficient
 
     References
     ----------
@@ -413,7 +412,6 @@ def Cd_wave_e216(Cl, mach, sweep=0.0):
 
     A curve fit I did to Eppler 216 airfoil data.
     Within -0.4 < CL < 0.75 and 0 < mach < ~0.9, has R^2 = 0.9982.
-    See: C:\Projects\GitHub\firefly_aerodynamics\MSES Interface\analysis\e216
 
     Parameters
     ----------
@@ -426,7 +424,8 @@ def Cd_wave_e216(Cl, mach, sweep=0.0):
 
     Returns
     -------
-    Wave drag coefficient.
+    Vectorizable
+        Wave drag coefficient.
     """
 
     warnings.warn(
@@ -563,7 +562,6 @@ def Cd_wave_rae2822(Cl, mach, sweep=0.0):
 
     A curve fit I did to RAE2822 airfoil data.
     Within -0.4 < CL < 0.75 and 0 < mach < ~0.9, has R^2 = 0.9982.
-    See: C:\Projects\GitHub\firefly_aerodynamics\MSES Interface\analysis\rae2822
 
     Parameters
     ----------
@@ -576,7 +574,8 @@ def Cd_wave_rae2822(Cl, mach, sweep=0.0):
 
     Returns
     -------
-    Wave drag coefficient.
+    Vectorizable
+        Wave drag coefficient.
     """
 
     warnings.warn(

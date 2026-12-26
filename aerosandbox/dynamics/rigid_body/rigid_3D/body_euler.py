@@ -38,29 +38,34 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
     * and angle parameterized in Euler angles
 
     State variables:
-        x_e: x-position, in Earth axes. [meters]
-        y_e: y-position, in Earth axes. [meters]
-        z_e: z-position, in Earth axes. [meters]
-        u_b: x-velocity, in body axes. [m/s]
-        v_b: y-velocity, in body axes. [m/s]
-        w_b: z-velocity, in body axes. [m/s]
-        phi: roll angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        theta: pitch angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        psi: yaw angle. Uses yaw-pitch-roll Euler angle convention. [rad]
-        p: x-angular-velocity, in body axes. [rad/sec]
-        q: y-angular-velocity, in body axes. [rad/sec]
-        r: z-angular-velocity, in body axes. [rad/sec]
+
+    * `x_e`: x-position, in Earth axes. [meters]
+    * `y_e`: y-position, in Earth axes. [meters]
+    * `z_e`: z-position, in Earth axes. [meters]
+    * `u_b`: x-velocity, in body axes. [m/s]
+    * `v_b`: y-velocity, in body axes. [m/s]
+    * `w_b`: z-velocity, in body axes. [m/s]
+    * `phi`: roll angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `theta`: pitch angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `psi`: yaw angle. Uses yaw-pitch-roll Euler angle convention. [rad]
+    * `p`: x-angular-velocity, in body axes. [rad/sec]
+    * `q`: y-angular-velocity, in body axes. [rad/sec]
+    * `r`: z-angular-velocity, in body axes. [rad/sec]
 
     Control variables:
-        Fx_b: Force along the body-x axis. [N]
-        Fy_b: Force along the body-y axis. [N]
-        Fz_b: Force along the body-z axis. [N]
-        Mx_b: Moment about the body-x axis. [Nm]
-        My_b: Moment about the body-y axis. [Nm]
-        Mz_b: Moment about the body-z axis. [Nm]
-        hx_b: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
-        hy_b: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
-        hz_b: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
+
+    * `Fx_b`: Force along the body-x axis. [N]
+    * `Fy_b`: Force along the body-y axis. [N]
+    * `Fz_b`: Force along the body-z axis. [N]
+    * `Mx_b`: Moment about the body-x axis. [Nm]
+    * `My_b`: Moment about the body-y axis. [Nm]
+    * `Mz_b`: Moment about the body-z axis. [Nm]
+    * `hx_b`: Angular momentum (e.g., propellers) about the body-x axis. [kg*m^2/sec]
+    * `hy_b`: Angular momentum (e.g., propellers) about the body-y axis. [kg*m^2/sec]
+    * `hz_b`: Angular momentum (e.g., propellers) about the body-z axis. [kg*m^2/sec]
+
+    The mass properties, `mass_props`, are in geometry axes (x aft, y toward the right wingtip, z up), as
+    `Airplane.mass_properties()` gives them.
     """
 
     def __init__(
@@ -180,11 +185,12 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         N = self.Mz_b
         self.mass_props._check_that_it_has_inertia()
         mass = self.mass_props.mass
+        # From geometry axes to body axes, x and z change their signs.
         Ixx = self.mass_props.Ixx
         Iyy = self.mass_props.Iyy
         Izz = self.mass_props.Izz
-        Ixy = self.mass_props.Ixy
-        Iyz = self.mass_props.Iyz
+        Ixy = -self.mass_props.Ixy
+        Iyz = -self.mass_props.Iyz
         Ixz = self.mass_props.Ixz
         hx = self.hx_b
         hy = self.hy_b
@@ -376,8 +382,15 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
         Add a force (in whichever axis system you choose) to this Dynamics instance.
 
         Note that, for this class, the default axis system is `axes="body"` (this class's native
-        axis system), which differs from other Dynamics classes. See
-        `_DynamicsPointMassBaseClass.add_force()` for full documentation.
+        axis system), which differs from other Dynamics classes. So always give `axes` in code that
+        works with several of them.
+
+        Parameters
+        ----------
+        Fx, Fy, Fz : Vectorizable
+            Force in the x-, y- and z-direction in the axis system chosen. [N]
+        axes : Literal["geometry", "body", "wind", "stability", "earth"]
+            The axis system that the specified force is in.
         """
         Fx_b, Fy_b, Fz_b = self.convert_axes(
             x_from=Fx, y_from=Fy, z_from=Fz, from_axes=axes, to_axes="body"

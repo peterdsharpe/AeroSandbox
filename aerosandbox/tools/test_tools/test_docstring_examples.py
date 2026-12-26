@@ -7,11 +7,11 @@ take as given. So a user may need to import the function that an example is abou
 
 import ast
 import doctest
+import functools
 import importlib
 import re
 from pathlib import Path
 
-import matplotlib
 import matplotlib.pyplot as plt
 import pytest
 
@@ -54,7 +54,6 @@ SKIPPED = {
     "aerosandbox.aerodynamics.aero_2D.mses:.MSES": "Needs MSES.",
     "aerosandbox.aerodynamics.aero_2D.xfoil:.XFoil": "Needs XFoil.",
     "aerosandbox.aerodynamics.aero_3D.avl:.AVL": "Needs AVL.",
-    "aerosandbox.dynamics.point_mass.common_point_mass:._DynamicsPointMassBaseClass.state": "An outline.",
     "aerosandbox.geometry.airplane:.Airplane.from_AVL": "Needs a file from AVL.",
     "aerosandbox.geometry.airplane:.Airplane.from_XFLR5": "Needs a file from XFLR5.",
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",
@@ -62,6 +61,14 @@ SKIPPED = {
     "aerosandbox.tools.pretty_plots.quickplot:.qp": "Opens a browser, and needs plotly.",
     "aerosandbox.visualization.carpet_plot_utils:.time_limit": "An outline.",
     "aerosandbox.weights.mass_properties:.MassProperties.from_AVL": "Needs a file from AVL.",
+}
+
+# Examples that take seconds with the default mesh: the class to replace, and the options that it gets
+COARSER_MESHES = {
+    "aerosandbox.structures.aeroelasticity:.AeroelasticAnalysis": (
+        "AeroelasticAnalysis",
+        {"spanwise_resolution": 4, "chordwise_resolution": 2},
+    ),
 }
 
 
@@ -123,7 +130,10 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
     if "plotly" in (name + DOCSTRINGS[name]).lower():
         pytest.importorskip("plotly")
     monkeypatch.chdir(tmp_path)
-    matplotlib.use("Agg")  # Opens no windows
+    if name in COARSER_MESHES:
+        cls, options = COARSER_MESHES[name]
+        coarser = functools.partial(getattr(asb, cls), **options)
+        monkeypatch.setattr(asb, cls, coarser)
 
     airplane = _make_airplane()
     module = importlib.import_module(name.split(":")[0])

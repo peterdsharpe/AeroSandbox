@@ -4,11 +4,11 @@ How is the lift spread over my wing, what drag does that cause, and where does i
 A vortex lattice covers the wing with flat panels, and gives the induced drag, and the
 lift, shear force and bending moment along the span, of a wing with any number of
 cross-sections. Then the script slows the airplane down in level flight, until the first
-part of the wing reaches the largest lift coefficient of its airfoil. That comes from
+part of the wing reaches the maximum lift coefficient of its airfoil. That comes from
 NeuralFoil and is often 10 to 30% too high for NACA airfoils, so trust the place of the
 stall more than its speed. Left out are profile drag, dihedral, winglets, the fuselage,
 and the drift of the boundary layer towards the tips of a swept-back wing, which lets
-them stall earlier. The script holds up to about Mach 0.6.
+them stall earlier. The script holds up to about Mach 0.7.
 """
 
 import aerosandbox as asb
@@ -68,8 +68,9 @@ span_efficiency = CL**2 / (np.pi * aspect_ratio * aero["CD"])
 alphas = np.linspace(alpha, 45, 12)
 velocities = velocity * np.sqrt(CL / (CL + aero["CLa"] * np.radians(alphas - alpha)))
 sweep = analyze(velocities, alphas).get_spanwise_loads(wing, include_stall_margin=True)
-# The margin is the largest lift coefficient of the airfoil minus the local one, averaged
-# over about half a chord. It has a row for each strip and a column for each angle.
+# The margin is the maximum lift coefficient of the airfoil minus the local one,
+# averaged over about half a chord. It has a row for each strip and a column for each
+# angle.
 margins = sweep["stall_margin"]
 alpha_stall = min(np.interp(0, -margin, alphas) for margin in margins)  # First zero
 if alpha_stall <= alpha:
@@ -98,15 +99,16 @@ print("  y [m]   lift per span   elliptical   shear   bending   local CL      ma
 print("                  [N/m]        [N/m]     [N]     [N m]")
 for i in np.linspace(0, len(y) - 1, 7).round().astype(int):
     print(
-        f"{y[i]:7.2f}{loads['lift_per_span'][i]:16.{digits}f}{elliptical[i]:13.{digits}f}"
+        f"{y[i]:7.2f}{loads['lift_per_span'][i]:16.{digits}f}"
+        f"{elliptical[i]:13.{digits}f}"
         f"{loads['shear'][i]:8.{digits}f}{loads['bending_moment'][i]:10.{digits}f}"
         f"{stall['CL'][i]:11.3f}{stall['stall_margin'][i]:12.3f}"
     )
 
 ### Checks
-# 1. The span efficiency from the loading, with Prandtl's lifting-line theory: as a sum of
-#    sine waves in the angle theta, with y = span / 2 * cos(theta), only the first wave
-#    carries lift (it is the elliptical loading). The others only add drag.
+# 1. The span efficiency from the loading, with Prandtl's lifting-line theory: as a sum
+#    of sine waves in the angle theta, with y = span / 2 * cos(theta), only the first
+#    wave carries lift (it is the elliptical loading). The others only add drag.
 n = np.arange(1, 16, 2)  # Symmetry leaves only the odd waves
 sines = np.sin(np.outer(np.arccos(2 * y / span), n))
 waves = np.linalg.lstsq(sines, loads["lift_per_span"], rcond=None)[0]

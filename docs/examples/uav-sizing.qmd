@@ -1,0 +1,99 @@
+---
+title: "Size a small electric UAV"
+description: "Size a small electric fixed-wing UAV in Python with AeroSandbox: find the wing span, chord, cruise speed, and battery mass for a payload and endurance. A complete, tested script."
+execute:
+  warning: false
+---
+
+[]{#sec-example-uav-sizing}
+
+```{python}
+#| echo: false
+import _common
+from _common import np, plt
+
+ex, printed = _common.run_example("size_electric_uav.py")
+sol = ex.sol
+```
+
+In an electric airplane, everything depends on everything else. A longer flight needs a bigger battery, a heavier airplane needs more wing and more power, and more power needs a bigger battery again. Instead of going around this loop by hand, the script on this page treats the span, chord, cruise speed, and battery mass as unknowns of a single optimization problem, and finds the lightest airplane that does the job.
+
+To carry `{python} f"{ex.payload_mass:.0f}"` kg for one hour, the airplane weighs `{python} f"{sol(ex.total_mass):.1f}"` kg in total, with a span of `{python} f"{sol(ex.span):.1f}"` m and a battery of `{python} f"{1000 * sol(ex.battery_mass):.0f}"` g, and cruises at `{python} f"{sol(ex.speed):.0f}"` m/s. @fig-example-uav-sizing shows how fast this grows with the length of the flight.
+
+```{python}
+#| echo: false
+#| label: fig-example-uav-sizing
+#| fig-cap: "The lightest airplane for each flight time, with a 2 kg payload. Each point is a complete run of the script. The fuselage stays that of the one-hour airplane, so the masses for long flights are too low."
+hours = np.array([0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+designs = [
+    _common.run_example("size_electric_uav.py", endurance=3600 * h)[0] for h in hours
+]
+battery = np.array([d.sol(d.battery_mass) for d in designs])
+total = np.array([d.sol(d.total_mass) for d in designs])
+payload = np.full_like(total, ex.payload_mass)
+
+fig, ax = plt.subplots(figsize=(8, 4.6))
+ax.stackplot(
+    hours, payload, total - battery - payload, battery,
+    colors=["#d9d9d9", "#a9c8ee", _common.SERIES[0]], linewidth=0,
+)
+ax.plot(hours, total, "o", color=_common.SERIES[0], markersize=4)
+for x, text, y, color in [
+    (8.6, "Payload", 1.0, _common.TEXT_PRIMARY),
+    (8.6, "Airframe, motor\nand electronics", np.interp(8.6, hours, payload + (total - battery - payload) / 2), _common.TEXT_PRIMARY),
+    (8.6, "Battery", np.interp(8.6, hours, total - battery / 2), "white"),
+]:
+    ax.text(x, y, text, ha="center", va="center", color=color, fontweight="bold")
+ax.set_xlim(hours[0], hours[-1])
+ax.set_ylim(bottom=0)
+ax.set_xlabel("Flight time [h]")
+ax.set_ylabel("Mass [kg]")
+ax.set_title("More battery needs more battery")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (6.2, 14.5, "battery", "C0"), (8.3, 3.7, "airframe"), (6, 1.05, "payload"))
+```
+
+There is a limit. At 12 hours, no airplane meets the inputs: every extra gram of battery needs more power, and so still more battery. The solver then reports that the problem is infeasible, which is the right answer.
+
+## The script
+
+Copy it from here, or download [`size_electric_uav.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/size_electric_uav.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.
+
+```{python}
+#| echo: false
+#| output: asis
+_common.show_script("size_electric_uav.py")
+```
+
+It prints these numbers, without the figure above:
+
+```{python}
+#| echo: false
+print(printed)
+```
+
+## How it works
+
+**The loop is a constraint.** The total mass is one of the unknowns. Several parts of the airplane depend on it: the spar carries the weight, and the motor and the battery supply the power that the weight takes. One line then says that the total equals the sum of the parts, and the solver makes this true together with everything else. There is nothing to iterate by hand.
+
+**The wing is a trade.** A long, narrow wing has little induced drag. But its spar is heavy, and at a low Reynolds number (speed times chord, divided by the kinematic viscosity of the air) its airfoil has more drag. The script gets the drag of the airfoil at the actual Reynolds number from NeuralFoil, a fast neural-network model of airfoils that comes with AeroSandbox, and the mass of the spar from the bending moment.
+
+**Two limits shape the result.** The airplane must stall below `{python} f"{ex.stall_speed_limit:.0f}"` m/s, so that you can launch it by hand or with a bungee, and cruise at least `{python} f"{100 * (ex.cruise_to_stall_speed - 1):.0f}"`% faster than it stalls. With these inputs, the lightest airplane sits exactly at both limits. If you want a different airplane, change these two first.
+
+At the end, the script builds the finished airplane as a real geometry and computes its drag again with `AeroBuildup`, AeroSandbox's method that adds up the drag of the wing, the tail, and the fuselage. The two values differ by `{python} f"{ex.check_drag / ex.design_drag - 1:.1%}"`.
+
+## Use it for your own airplane
+
+1. **Set the mission:** payload, endurance, altitude, and the limit on the stall speed.
+2. **Scale the fuselage with the payload, the battery, and the wing.** Its size and mass are inputs, and the script does not change them. If the span or the battery grows much, make the fuselage longer and heavier, and run the script again.
+3. **Look at the lines marked "assumption",** above all `propulsion_efficiency` and `battery_specific_energy`. On long flights they decide whether an airplane exists at all.
+4. **If the solver stops with "Infeasible_Problem_Detected",** no airplane meets the inputs. Ask for less endurance, or assume a better battery or drivetrain. A lighter payload helps much less. To see which constraints conflict, call `print(opti.explain_infeasibility())`. For a flight of 12 hours, it names three that cannot all hold: the lift equals the weight, the total mass is the sum of the parts, and the battery holds the energy for the flight.
+5. **Add what is left out:** the energy for the climb, stability, and the stiffness of the wing. For stability, see [Static margin of a light airplane](static-margin.qmd).
+
+To choose a real motor, propeller, and battery for the result, see [Choose a motor, propeller, and battery](motor-propeller-battery.qmd). That script prints the total efficiency from the battery to the thrust. Put it into `propulsion_efficiency` here and run this script again, because small propellers at low speed often stay below the value assumed here. For larger versions of the same method, see [Aircraft sizing with weight, fuel, and range](aircraft-sizing.qmd) and [A solar airplane that never lands](solar-uav-sizing.qmd).

@@ -325,15 +325,15 @@ class Mission(AeroSandboxObject):
 
         Give the mass at one end:
 
-            * `mass_initial`, to fly forward from the takeoff.
-            * `mass_final`, to fly backward from the landing. This answers "how much fuel does this
-              flight need?" without a guess of the takeoff mass.
+        * `mass_initial`, to fly forward from the takeoff.
+        * `mass_final`, to fly backward from the landing. This answers "how much fuel does this
+          flight need?" without a guess of the takeoff mass.
 
         If a cruise has no distance, or a loiter no time, also give one of these, which it follows from:
 
-            * The mass at the other end. The difference of the two is the fuel.
-            * The `energy`, for airplanes with batteries only.
-            * The `distance` of the whole mission, for a cruise.
+        * The mass at the other end. The difference of the two is the fuel.
+        * The `energy`, for airplanes with batteries only.
+        * The `distance` of the whole mission, for a cruise.
 
         Method: at each point along a segment, the forces and the flows follow from the mass there.
         Their integral (parabolas through groups of three points) gives the logarithm of the mass,
@@ -575,9 +575,9 @@ class Mission(AeroSandboxObject):
 
         The diagram has three corners:
 
-            1. The maximum payload, with fuel up to the maximum takeoff mass.
-            2. Full tanks, with payload up to the maximum takeoff mass.
-            3. Full tanks, without payload (the ferry range).
+        1. The maximum payload, with fuel up to the maximum takeoff mass.
+        2. Full tanks, with payload up to the maximum takeoff mass.
+        3. Full tanks, without payload (the ferry range).
 
         Parameters
         ----------

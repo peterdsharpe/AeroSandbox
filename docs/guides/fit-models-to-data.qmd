@@ -1,0 +1,307 @@
+---
+title: "Fit a model to data"
+description: "Turn measured or simulated data into a smooth function for an optimizer: nonlinear curve fitting in Python, outliers, one-sided bounds, and polynomials."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-16-surrogate-modeling-fitting}
+
+You have a list of measurements, and an optimizer needs a smooth function. `asb.FittedModel` turns one into the other: you write a formula with unknown parameters, and it finds the parameters that match your data best. The result is a function that you can call with numbers, with arrays, and with optimization variables.
+
+## Fit, table, or black box? {#sec-16-surrogate-modeling-three-ways}
+
+[]{#sec-16-surrogate-modeling-choosing}
+
+A fit is one of several ways to bring data or foreign code into an optimization. If you have the choice, take the first line of this table that applies to you.
+
+| You have | Use | Remember |
+|---|---|---|
+| data, and an idea of the formula behind them | `asb.FittedModel` | It averages out noise, and it is a short formula that you can publish. It is only as good as your formula. |
+| one smooth curve, and no formula | [a polynomial](#sec-16-surrogate-modeling-polynomials) | Keep to the range of the data. |
+| exact data on a dense grid | [`asb.InterpolatedModel`](lookup-tables.qmd) | It goes through every point, so it copies the noise, too. |
+| exact data at scattered points | [`asb.UnstructuredInterpolatedModel`](lookup-tables.qmd#sec-16-surrogate-modeling-interp-unstructured) | If the points are few, a fit is often better. |
+| code that you cannot change | [`asb.black_box`](black-box-functions.qmd) | The code must be smooth and fast, and have few inputs. |
+
+## A first fit {#sec-16-surrogate-modeling-first-fit}
+
+A flight test gave the drag of a small airplane at twelve lift coefficients. (We made up these data, so that we know the right answer.) At moderate angles of attack, the drag of an airplane follows a parabola, $C_D = C_{D_0} + k \, C_L^2$. We look for $C_{D_0}$ and $k$:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+CL_data = np.array([0.15, 0.24, 0.33, 0.41, 0.50, 0.58,
+                    0.67, 0.75, 0.84, 0.93, 1.02, 1.10])
+CD_data = np.array([0.0285, 0.0245, 0.0304, 0.0319, 0.0357, 0.0399,
+                    0.0428, 0.0500, 0.0557, 0.0340, 0.0721, 0.0790])
+
+
+def drag_polar(CL, p):
+    return p["CD0"] + p["k"] * CL**2
+
+
+fit = asb.FittedModel(
+    model=drag_polar,
+    x_data=CL_data,
+    y_data=CD_data,
+    parameter_guesses={"CD0": 0.02, "k": 0.05},
+    verbose=False,
+)
+print(f"CD0 = {fit.parameters['CD0']:.4f}")
+print(f"k   = {fit.parameters['k']:.4f}")
+print(f"Drag coefficient at a lift coefficient of 0.6: {fit(0.6):.4f}")
+```
+
+The formula can contain any function of `aerosandbox.numpy`, and its parameters can stand anywhere in it, for example in an exponent. Then the first guesses matter more, because the fit is an optimization, and it can end at the nearest good solution instead of the best one.
+
+## One bad point: choose how errors count {#sec-16-surrogate-modeling-norms}
+
+The data come from $C_{D_0} = 0.025$ and $k = 0.045$, but our $k$ is too low. The tenth measurement is far off, perhaps because a sensor failed, and it pulls the curve down.
+
+By default, the fit makes the sum of the squared errors as small as possible. So an error that is ten times larger counts a hundred times as much. The argument `residual_norm_type` changes this rule:
+
+```{python}
+def best_glide(polar):
+    """The best lift-to-drag ratio in the range of the data."""
+    opti = asb.Opti()
+    CL = opti.variable(init_guess=0.5, lower_bound=0.15, upper_bound=1.1)
+    opti.maximize(CL / polar(CL))
+    return opti.solve(verbose=False)(CL / polar(CL))
+
+
+fits = {}
+for norm in ["L1", "L2", "Linf"]:
+    fits[norm] = asb.FittedModel(
+        model=drag_polar,
+        x_data=CL_data,
+        y_data=CD_data,
+        parameter_guesses={"CD0": 0.02, "k": 0.05},
+        residual_norm_type=norm,
+        verbose=False,
+    )
+    p = fits[norm].parameters
+    print(f"{norm:4}: CD0 = {p['CD0']:.4f}, k = {p['k']:.4f}, "
+          f"best lift-to-drag ratio {best_glide(fits[norm]):.1f}")
+```
+
+The right answers are 0.0250, 0.0450, and `{python} f"{1 / (2 * (0.025 * 0.045) ** 0.5):.1f}"`. @fig-norms shows what the three rules do:
+
+- **`"L2"`** (the default) counts the squared errors. It is the best choice for normal measurement noise.
+- **`"L1"`** counts the plain errors. A few bad points hardly move it, so use it for data that nobody has checked.
+- **`"Linf"`** makes the largest error as small as possible. Use it if you must guarantee an accuracy, and only for data without bad points. Here, one bad point halves $C_{D_0}$.
+
+```{python}
+#| label: fig-norms
+#| fig-cap: "The same twelve points and the same formula, fitted with three rules for the errors."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+CL = np.linspace(0.1, 1.15, 100)
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(CL_data, CD_data, "o", color="black", markersize=5)
+for norm, color, name, height in [
+    ("L1", "C1", "L1", 0.002),
+    ("L2", "C0", "L2 (default)", -0.001),
+    ("Linf", "C3", "Linf", -0.001),
+]:
+    ax.plot(CL, fits[norm](CL), color=color)
+    y = fits[norm](1.15) + height
+    ax.text(1.16, y, name, color=color, weight="bold", va="center")
+ax.text(0.93, 0.0305, "bad point", ha="center", va="top")
+ax.set_xlim(0.1, 1.33)
+ax.set_ylim(0, 0.09)
+ax.set_xlabel("Lift coefficient [-]")
+ax.set_ylabel("Drag coefficient [-]")
+ax.set_title("One bad point moves two of the three fits")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(
+    ax, (1.23, 0.085, "L1", "C1"), (1.23, 0.076, "L2", "C0"), (1.25, 0.066, "Linf", "C3"), (0.93, 0.024, "bad point")
+)
+```
+
+## Fits that stay on the safe side {#sec-16-surrogate-modeling-bounds}
+
+A fit is sometimes too high and sometimes too low, and an optimizer goes where it is too low. If your airplane must reach the performance that you calculate, fit an *upper bound* of the drag: a curve that is nowhere below a data point, and otherwise as close as possible. Remove bad points first, because a bound must respect every one of them.
+
+```{python}
+good = CD_data != 0.0340  # Leave out the bad point
+
+for fit_type in ["best", "upper bound", "lower bound"]:
+    bound = asb.FittedModel(
+        model=drag_polar,
+        x_data=CL_data[good],
+        y_data=CD_data[good],
+        parameter_guesses={"CD0": 0.02, "k": 0.05},
+        fit_type=fit_type,
+        verbose=False,
+    )
+    print(f"{fit_type:11}: best lift-to-drag ratio {best_glide(bound):.1f}")
+```
+
+With the upper bound, you calculate with too much drag rather than too little, so the airplane should be at least as good as you promise. The two bounds together show how much the scatter of the data matters for your result.
+
+## Small numbers next to large ones
+
+An airplane of 5 kg and one of 50,000 kg can be in the same data set. If you fit their masses as above, an error of 100 kg counts the same for both, and the small airplane does not matter. With `put_residuals_in_logspace=True`, relative errors count instead. For this, the data and the values of the formula must be positive.
+
+## When a polynomial is enough {#sec-16-surrogate-modeling-polynomials}
+
+For one smooth curve without noise, a polynomial is less work: fit it with `np.polyfit()`, and evaluate it with `np.polyval()`, which also accepts optimization variables. Here, we compute the drag of a wing at eleven angles of attack. Then we compare three polynomials with the points that they were fitted to, and with 101 points in the same range:
+
+```{python}
+airfoil = asb.Airfoil("sd7037")
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=0.25, airfoil=airfoil),  # m
+        asb.WingXSec(xyz_le=[0.05, 1.25, 0], chord=0.20, airfoil=airfoil),
+    ],
+)
+
+
+def analyze(alpha):
+    op_point = asb.OperatingPoint(velocity=20, alpha=alpha)  # m/s, degrees
+    return asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+
+
+points = analyze(np.linspace(-2, 8, 11))
+check = analyze(np.linspace(-2, 8, 101))
+for degree in [2, 4, 6]:
+    polar = np.polyfit(points["CL"], points["CD"], degree)
+    at_points, between = [
+        100 * np.max(np.abs(np.polyval(polar, aero["CL"]) / aero["CD"] - 1))
+        for aero in (points, check)
+    ]
+    print(f"Degree {degree}: up to {at_points:.1f}% off at the points, "
+          f"{between:.1f}% between them")
+```
+
+From degree 4 to 6, the fit comes closer to its own points, but not to the points between them. So check there. Three more warnings:
+
+- **Stay inside the data.** Outside, a polynomial can go anywhere. Give the variable bounds, as in `best_glide()` above.
+- **Stay below stall.** Beyond it, the wing has the same lift coefficient at two different drags, and no function of $C_L$ can describe that.
+- **A polar belongs to one Reynolds number.** If the airspeed or the size changes in your optimization, put [the analysis itself](aerobuildup.qmd) into it.
+
+## Several inputs: the wind over the United States {#sec-16-surrogate-modeling-wind-fit}
+
+Solar airplanes that stay up for weeks need a place with little wind. AeroSandbox contains the wind speed over the United States in summer that is exceeded only 1% of the time, for 93 latitudes and 37 altitudes:
+
+```{python}
+from pathlib import Path
+
+folder = Path(asb.__file__).parent / "library/datasets/winds_conus_summer"
+altitudes = np.load(folder / "altitudes.npy")  # m
+latitudes = np.load(folder / "latitudes.npy")  # degrees north
+winds = np.load(folder / "wind_99_vs_latitudes_altitudes.npy")  # m/s
+altitude_grid, latitude_grid = np.meshgrid(
+    altitudes, latitudes, indexing="ij"  # Same shape as winds: 37 x 93
+)
+```
+
+With several inputs, `x_data` is a dictionary, and the formula gets one, too. Two preparations help:
+
+- **Scale the data to numbers near 1.** We use altitudes in units of 10 km, and wind speeds in units of 10 m/s. The reason is on [the page about scaling](scaling.qmd).
+- **Give each point a weight.** The altitudes of this grid are close together near the ground. Without weights, the lowest kilometers would count most, so each point gets the height of its layer.
+
+```{python}
+def wind_model(x, p):
+    altitude, latitude = x["altitude"], x["latitude"]
+    background = (
+        p["a"] + p["b"] * latitude + p["c"] * altitude
+        + p["d"] * altitude**2 + p["e"] * altitude * latitude
+    )
+    jet_speed = p["jet"] + p["jet_north"] * latitude  # Stronger in the north
+    height = (altitude - p["jet_altitude"]) / p["jet_width"]
+    return background + jet_speed * np.exp(-(height**2))
+
+
+layer_heights = np.abs(np.gradient(altitudes))  # m
+```
+
+The formula follows from a look at the data: a wind that changes slowly with altitude and latitude, plus the *jet stream*, a band of strong wind near 11 km. Its width must not become zero, so this parameter gets a bound.
+
+```{python}
+wind_fit = asb.FittedModel(
+    model=wind_model,
+    x_data={
+        "altitude": altitude_grid.flatten() / 10e3,  # in 10 km
+        "latitude": (latitude_grid.flatten() - 37.5) / 10,  # in 10 degrees
+    },
+    y_data=winds.flatten() / 10,  # in 10 m/s
+    parameter_guesses={
+        "a": 1, "b": 0, "c": 0, "d": 0, "e": 0,
+        "jet": 3, "jet_north": 0, "jet_altitude": 1.1, "jet_width": 0.4,
+    },
+    parameter_bounds={"jet_width": (0.05, None)},
+    weights=np.repeat(layer_heights, len(latitudes)),
+    verbose=False,
+)
+print(f"R²:             {wind_fit.goodness_of_fit('R^2'):.3f}")
+print(f"Typical error:  {10 * wind_fit.goodness_of_fit('rms'):.1f} m/s")
+print(f"Largest error:  {10 * wind_fit.goodness_of_fit('Linf'):.1f} m/s")
+print(f"Jet stream at:  {10 * wind_fit.parameters['jet_altitude']:.1f} km")
+```
+
+Nine numbers now replace `{python} f"{winds.size:,}"` values, and some of them have a meaning, such as the altitude of the jet stream. But an R² close to 1, the value of a perfect fit, does not tell you where the fit is bad. Plot it against the data:
+
+```{python}
+#| include: false
+layer = (altitudes > 15e3) & (altitudes < 30e3)
+column = np.argmin(np.abs(latitudes - 48))
+calm_data = winds[layer, column].min()
+calm_fit = 10 * np.min(
+    wind_fit({"altitude": np.linspace(1.5, 3, 200), "latitude": 1.05})
+)
+```
+
+```{python}
+#| label: fig-wind-fit
+#| fig-cap: "Wind speed that is exceeded 1% of the time in summer: data (dots) and fit (lines)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7, 4.6))
+heights = np.linspace(altitudes.min(), altitudes.max(), 200)
+for latitude, color, x in [(28, "C2", 27.5), (38, "C1", 47.5), (48, "C0", 65)]:
+    column = np.argmin(np.abs(latitudes - latitude))
+    ax.plot(winds[:, column], altitudes / 1e3, "o", color=color, markersize=4)
+    speeds = 10 * wind_fit(
+        {"altitude": heights / 10e3, "latitude": (latitude - 37.5) / 10}
+    )
+    ax.plot(speeds, heights / 1e3, color=color)
+    ax.text(x, 10.6, f"{latitude}° north", color=color, weight="bold")
+ax.set_xlim(0, 75)
+ax.set_xlabel("Wind speed [m/s]")
+ax.set_ylabel("Altitude [km]")
+ax.set_title("The fit has the right shape, but misses the calm layers")
+plt.show()
+```
+
+Between the strong winds, near 20 km, is a calm layer: the place for our solar airplane. But at 48° north, the fit says that the wind there is at least `{python} f"{calm_fit:.0f}"` m/s, and the data say `{python} f"{calm_data:.0f}"` m/s. A better formula or higher weights in this layer would help. The largest error is at the ground in the north, where our weights are small. It does not matter for this airplane. For exact data like these, [a lookup table](lookup-tables.qmd#sec-16-surrogate-modeling-interp-nd) is the better choice.
+
+If you need this wind model, you don't have to fit it: `wind_speed_conus_summer_99()` in `aerosandbox.library.winds` is a similar fit, with 18 parameters.
+
+## Good to know
+
+- `goodness_of_fit()` can also give the mean error (`"mae"`) and the largest error (`"Linf"`). It ignores the weights.
+- Data with a missing value (NaN) raise an error, so remove such points first.
+- Inside the formula, write `x = x + 3` instead of `x += 3`, which would change your data.
+- To keep a fit, copy its `parameters` into your code. A saved `FittedModel` contains Python code, so it needs `fit.save("fit.asb", allow_pickle=True)`.
+
+## Related pages
+
+- [Lookup tables](lookup-tables.qmd): the same wind data without a formula, and the calmest altitude at every latitude.
+- [Use your own code or program in an optimization](black-box-functions.qmd): how to get the data from an external program.
+- [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): what a formula must avoid, so that an optimizer can use it.

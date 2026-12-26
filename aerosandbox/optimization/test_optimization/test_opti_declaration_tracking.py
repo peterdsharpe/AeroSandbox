@@ -14,7 +14,6 @@ from pathlib import Path
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import pytest
 
 
 def get_reported_location(declaration_string: str) -> tuple[str, int]:
@@ -174,7 +173,3 @@ def test_descriptions_of_declarations():
     assert all(
         entry["location"].startswith(THIS_FILE + ":") for entry in report["parameters"]
     )
-
-
-if __name__ == "__main__":
-    pytest.main()

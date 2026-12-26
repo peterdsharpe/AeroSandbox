@@ -222,7 +222,7 @@ def softplus(
 ):
     """Compute the softplus function element-wise.
 
-    A smooth approximation of the ReLU function::
+    A smooth approximation of the ReLU function:
 
         softplus(x) = (1/beta) * log(1 + exp(beta * x))
 
@@ -254,10 +254,9 @@ def sigmoid(
 ):
     """Compute a sigmoid function.
 
-    From Wikipedia (https://en.wikipedia.org/wiki/Sigmoid_function):
-
-        A sigmoid function is a mathematical function having a characteristic
-        "S"-shaped curve or sigmoid curve.
+    From Wikipedia (https://en.wikipedia.org/wiki/Sigmoid_function): "A sigmoid
+    function is a mathematical function having a characteristic "S"-shaped curve
+    or sigmoid curve."
 
     Parameters
     ----------
@@ -274,19 +273,19 @@ def sigmoid(
         documentation as "N". This parameter is given as a two-element tuple
         (min, max).
 
-        After normalization::
+        After normalization:
 
             sigmoid(-Inf) == normalization_range[0]
             sigmoid(Inf) == normalization_range[1]
 
-        In the special case of N = (0, 1)::
+        In the special case of N = (0, 1):
 
             sigmoid(-Inf) == 0
             sigmoid(Inf) == 1
             sigmoid(0) == 0.5
             d(sigmoid)/dx at x=0 == 0.5
 
-        In the special case of N = (-1, 1)::
+        In the special case of N = (-1, 1):
 
             sigmoid(-Inf) == -1
             sigmoid(Inf) == 1
@@ -295,7 +294,8 @@ def sigmoid(
 
     Returns
     -------
-    The value of the sigmoid.
+    Vectorizable
+        The value of the sigmoid.
     """
     ### Sigmoid equations given here under the (-1, 1) normalization:
     if sigmoid_type in ("tanh", "logistic"):
@@ -326,7 +326,7 @@ def swish(
     """Compute the swish function element-wise.
 
     A smooth approximation of the ReLU function, applied element-wise to an
-    array ``x``::
+    array ``x``:
 
         Swish(x) = x / (1 + exp(-beta * x)) = x * logistic(beta * x) = x * (0.5 + 0.5 * tanh(beta*x/2))
 
@@ -384,8 +384,9 @@ def blend(
 
     Returns
     -------
-    A value that is a blend between value_switch_low and value_switch_high, with
-    the weighting dependent on the value of the 'switch' parameter.
+    Vectorizable
+        A value that is a blend between value_switch_low and value_switch_high, with
+        the weighting dependent on the value of the 'switch' parameter.
     """
 
     def blend_function(x):

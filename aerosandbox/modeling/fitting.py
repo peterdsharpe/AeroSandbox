@@ -1,13 +1,15 @@
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import Opti
 from typing import Callable, Literal, Sequence
-from aerosandbox.modeling.surrogate_model import SurrogateModel
+from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
 import copy
 
 
 class FittedModel(SurrogateModel):
     """
-    A model that is fitted to data. Maps from R^N -> R^1.
+    A formula of your choice, fitted to data with any number of inputs and one output.
+
+    An optimization finds the parameters of the formula, so write it with `aerosandbox.numpy`.
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
@@ -35,15 +37,15 @@ class FittedModel(SurrogateModel):
 
     The output of the model (`y` in the example above) is always a float or array.
 
-    See the docstring of the __init__ method of FittedModel for more details on how to
-    instantiate and use FittedModel.
+    See the documentation of the parameters for more details on how to instantiate and use
+    FittedModel.
 
     Notes
     -----
     One might have expected a fitted model to be a literal Python function rather than a Python
     class - the benefit of having FittedModel as a class rather than a function is that you can
     easily save (pickle) classes including data (e.g. parameters, x_data, y_data), but you can't
-    do that with functions. And, because the FittedModel class has a __call__ method, you can
+    do that with functions. And, because the FittedModel class has a `__call__` method, you can
     basically still just think of it like a function.
 
     Since the model itself is a function, saving a FittedModel to a file needs
@@ -178,10 +180,11 @@ class FittedModel(SurrogateModel):
         def flatten(input):
             return np.array(input).flatten()
 
-        if hasattr(x_data, "items") and np.ndim(x_data) != 1:
-            x_data: dict = {k: flatten(v) for k, v in x_data.items()}
-        else:  # If it's not dict-like, assume it's a 1D dataset. (A pandas Series has `items`, too.)
-            x_data: np.ndarray = flatten(x_data)
+        x_data = _as_arrays(x_data)
+        if isinstance(x_data, dict):
+            x_data = {k: flatten(v) for k, v in x_data.items()}
+        else:
+            x_data = flatten(x_data)
         y_data = flatten(y_data)
         n_datapoints = np.length(y_data)
 

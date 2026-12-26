@@ -1,0 +1,215 @@
+---
+title: "Standard atmosphere and flight conditions"
+description: "The standard atmosphere in Python: density, temperature, and speed of sound at any altitude, on hot days, and in water, with Mach number, Reynolds number, and airspeeds."
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-atmosphere-propulsion-weights}
+
+`asb.Atmosphere` gives you the density, temperature, pressure, speed of sound, and viscosity of the air at an altitude. With a speed and an angle of attack, it becomes an `asb.OperatingPoint`, the flight condition that every aerodynamic analysis in AeroSandbox takes. The example is an airliner in cruise at 35,000 ft, and on its way there.
+
+## The air at an altitude {#sec-apw-atmosphere}
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+import aerosandbox.tools.units as u
+
+air = asb.Atmosphere(altitude=35000 * u.foot)
+
+print(f"Temperature:         {air.temperature():.1f} K")
+print(f"Pressure:            {air.pressure():.0f} Pa")
+print(f"Density:             {air.density():.3f} kg/m³")
+print(f"Speed of sound:      {air.speed_of_sound():.1f} m/s")
+print(f"Dynamic viscosity:   {air.dynamic_viscosity():.2e} kg/(m s)")
+print(f"Kinematic viscosity: {air.kinematic_viscosity():.2e} m²/s")
+```
+
+AeroSandbox works in SI units: meters, kilograms, seconds, kelvins. `u.foot` is the length of a foot in meters, so multiply to convert to SI units, and divide to convert back.
+
+`altitude` can also be an array, or an optimization variable. Then the results are arrays or functions of that variable.
+
+### Two models
+
+`method="isa"` is the International Standard Atmosphere (ISA) of 1976 itself. Use it to reproduce the numbers in tables. Its temperature falls steadily up to 11 km, stays constant up to 20 km, and then rises. The graph has a corner at each change. Corners [can stop an optimizer](kinks-and-smoothing.qmd). The default, `method="differentiable"`, rounds them off:
+
+```{python}
+#| label: fig-atmosphere
+#| fig-cap: "Temperature in the two models. Right: the same curves near 11 km."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+altitude = np.linspace(0, 40e3, 2001)  # m
+smooth = asb.Atmosphere(altitude)
+isa = asb.Atmosphere(altitude, method="isa")
+
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.8))
+for ax in axes:
+    ax.plot(altitude / 1000, isa.temperature(), color="0.7", linewidth=5)
+    ax.plot(altitude / 1000, smooth.temperature(), color="C0")
+    ax.set_xlabel("Altitude [km]")
+axes[0].set_ylabel("Temperature [K]")
+axes[0].set_title("The two models agree closely")
+axes[1].set_title("The default has no corner")
+axes[1].set_xlim(9, 13)
+axes[1].set_ylim(214, 230)
+axes[1].text(9.1, 221.5, "ISA", color="0.5", weight="bold")
+axes[1].text(10.7, 219.5, "default (differentiable)", color="C0", weight="bold")
+plt.tight_layout()
+plt.show()
+
+temperature_error = np.max(np.abs(smooth.temperature() - isa.temperature()))  # K
+density_error = np.max(np.abs(smooth.density() / isa.density() - 1))
+pressure_error = np.max(np.abs(smooth.pressure() / isa.pressure() - 1))
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(axes[0], (24, 275, "standard", "0.45"), (24, 262, "AeroSandbox", "C0"))
+```
+
+Up to 40 km, the default differs from the ISA by at most `{python} f"{temperature_error:.1f}"` K in temperature, `{python} f"{density_error:.1%}"` in density, and `{python} f"{pressure_error:.2%}"` in pressure. The weather changes the air by much more from day to day.
+
+## Hot days
+
+On a hot day, the air is thinner, so wings give less lift and engines less power. `temperature_deviation` makes the air warmer or colder than the standard, at the same pressure. This is Denver, 1,655 m above the sea, on a summer afternoon that is 20 K warmer than the standard:
+
+```{python}
+denver = asb.Atmosphere(altitude=1655, temperature_deviation=20)  # m, K
+
+print(f"Temperature:      {denver.temperature() - 273.15:.0f} °C")
+print(f"Density:          {denver.density():.3f} kg/m³")
+print(f"Density altitude: {denver.density_altitude():.0f} m")
+```
+
+The *density altitude* is the altitude at which the standard atmosphere has this density. An airplane in Denver on that day takes off as if the airport were `{python} f"{denver.density_altitude() - 1655:.0f}"` m higher. It needs more runway, and ignoring this has caused accidents.
+
+## Speed and angles: `OperatingPoint` {#sec-apw-operating-point}
+
+```{python}
+cruise = asb.OperatingPoint(
+    atmosphere=air,
+    velocity=230,  # True airspeed [m/s]
+    alpha=2,  # Angle of attack [degrees]
+)
+mean_chord = 4.2  # m
+
+print(f"Dynamic pressure:    {cruise.dynamic_pressure():.0f} Pa")
+print(f"Mach number:         {cruise.mach():.2f}")
+print(f"Reynolds number:     {cruise.reynolds(mean_chord) / 1e6:.0f} million")
+print(f"Equivalent airspeed: {cruise.equivalent_airspeed():.0f} m/s")
+print(f"Indicated airspeed:  {cruise.indicated_airspeed():.0f} m/s")
+```
+
+An `OperatingPoint` also has the sideslip angle `beta` [degrees], and the rotation rates `p`, `q`, and `r` [rad/s] in roll, pitch, and yaw. All of them are zero unless you set them.
+
+The three airspeeds are easy to mix up:
+
+| Airspeed | What it is |
+|--|--------|
+| true | the speed through the air: the input `velocity` |
+| equivalent | the speed at sea level with the same dynamic pressure; loads on the structure depend on it |
+| indicated | what the airspeed indicator in the cockpit shows (without its instrument errors) |
+
+At low speed near sea level, all three are the same. The indicated airspeed is slightly higher than the equivalent one, because the air in the pitot tube is compressed.
+
+## Example: where a climb changes from airspeed to Mach number
+
+An airliner climbs at a constant indicated airspeed, here 280 knots. The air gets thinner and colder, so its Mach number rises. When it reaches 0.78, the airplane keeps that Mach number instead. At this *crossover altitude*, both conditions are true. `Opti` [solves the two equations](solve-equations.qmd):
+
+```{python}
+opti = asb.Opti()
+altitude = opti.variable(init_guess=8000)  # m
+true_airspeed = opti.variable(init_guess=200)  # m/s
+
+climb = asb.OperatingPoint(asb.Atmosphere(altitude), velocity=true_airspeed)
+opti.subject_to([
+    climb.indicated_airspeed() == 280 * u.knot,
+    climb.mach() == 0.78,
+])
+sol = opti.solve(verbose=False)
+
+crossover = sol(altitude)
+print(f"Crossover altitude: {crossover:.0f} m ({crossover / u.foot:.0f} ft)")
+print(f"True airspeed:      {sol(true_airspeed) / u.knot:.0f} knots")
+```
+
+```{python}
+#| label: fig-crossover
+#| fig-cap: "The climb at 280 knots indicated airspeed, then at Mach 0.78."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+heights = np.linspace(0, 12000, 121)  # m
+layers = asb.Atmosphere(heights)
+
+opti = asb.Opti()  # The true airspeed for 280 knots indicated, at each altitude
+speeds = opti.variable(init_guess=200, n_vars=121)
+points = asb.OperatingPoint(layers, velocity=speeds)
+opti.subject_to(points.indicated_airspeed() == 280 * u.knot)
+speeds = opti.solve(verbose=False)(speeds)
+speed_at_mach = 0.78 * layers.speed_of_sound()
+flown = np.minimum(speeds, speed_at_mach)
+
+fig, ax = plt.subplots(figsize=(8, 4))
+ax.plot(heights / 1000, speeds / u.knot, "--", color="0.7", linewidth=1.5)
+ax.plot(heights / 1000, speed_at_mach / u.knot, "--", color="0.7", linewidth=1.5)
+ax.plot(heights / 1000, flown / u.knot, color="C0", linewidth=3)
+ax.plot(crossover / 1000, np.max(flown) / u.knot, "o", color="C3", markersize=8)
+ax.text(crossover / 1000, 425, "crossover", color="C3", weight="bold", ha="center")
+ax.text(5.7, 335, "280 knots indicated", color="C0", weight="bold")
+ax.text(1.5, 518, "Mach 0.78", color="0.45")
+ax.text(10.8, 495, "280 knots\nindicated", color="0.45", ha="right")
+ax.set_xlabel("Altitude [km]")
+ax.set_ylabel("True airspeed [knots]")
+ax.set_title("An airliner is fastest at the crossover altitude")
+plt.show()
+```
+
+Up to the crossover, the true airspeed grows, although the pilot sees 280 knots all the time. Above it, the airplane gets slower, because the speed of sound falls with the temperature (@fig-crossover). From about 11 km, both stay constant.
+
+## Water and other fluids
+
+For water, the air on Mars, or a wind tunnel, `asb.UniformFluid` takes four properties, and goes wherever an `Atmosphere` does. This is a hydrofoil 1 m below the surface of the sea. Water boils where its pressure falls below the vapor pressure, about 1,700 Pa at 15 °C. This is called *cavitation*, and the lowest pressure coefficient $C_p$ on the foil tells you whether it happens:
+
+```{python}
+water = asb.UniformFluid(  # Sea water at 15 °C, 1 m below the surface
+    density=1026,  # kg/m³
+    dynamic_viscosity=1.22e-3,  # kg/(m s)
+    speed_of_sound=1507,  # m/s
+    pressure=101325 + 1026 * 9.81 * 1,  # Pa
+)
+speeds = np.array([10, 15])  # m/s
+foil = asb.OperatingPoint(water, velocity=speeds, alpha=3)
+Cp_boiling = (1700 - water.pressure()) / foil.dynamic_pressure()
+
+Cp_lowest = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
+    alpha=3, Re=foil.reynolds(0.2), mach=0  # For a chord of 0.2 m
+)["Cpmin"]
+for i in range(2):
+    print(
+        f"{speeds[i]} m/s: water boils below Cp = {Cp_boiling[i]:.2f}, "
+        f"lowest Cp on the foil = {Cp_lowest[i]:.2f}"
+    )
+```
+
+The foil cavitates at 15 m/s, but not at 10 m/s.
+
+## Good to know
+
+- The atmosphere is valid from -5 to 80 km. Outside, you get a warning, but not for optimization variables, which have no value yet. So give an altitude variable limits.
+- `indicated_airspeed()` is valid for subsonic flight only.
+- A `UniformFluid` has no altitude and no temperature. What needs them, such as `OperatingPoint.total_temperature()`, raises an error.
+- `convert_axes()` of an `OperatingPoint` turns vectors between geometry, body, wind, and stability axes, for example to get lift and drag from forces along the airplane.
+
+## Related pages
+
+- [AeroBuildup](aerobuildup.qmd): lift and drag of an airplane at an `OperatingPoint`.
+- [Jet engines, piston engines, and turboprops](jet-and-piston-engines.qmd): how much thrust and power are left at altitude.
+- [Minimum-time climb](../examples/minimum-time-climb.qmd): the best climb of an airplane through this atmosphere.

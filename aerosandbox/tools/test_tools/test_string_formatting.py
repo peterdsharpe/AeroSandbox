@@ -1,6 +1,13 @@
 import pytest
 
-from aerosandbox.tools.string_formatting import eng_string
+from aerosandbox.tools.string_formatting import (
+    eng_string,
+    has_balanced_parentheses,
+    hash_string,
+    latex_sci_notation_string,
+    trim_string,
+    wrap_text_ignoring_mathtext,
+)
 
 
 def test_eng_string_si_suffixes():
@@ -44,5 +51,47 @@ def test_eng_string_infinity():
     assert eng_string(-float("inf")) == "-inf"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+def test_eng_string_without_prefixes():
+    assert eng_string(1230.0, si=False) == "1.23e3"
+    assert eng_string(1.23e-8, format="%.2f", si=False) == "12.30e-9"
+
+
+def test_latex_sci_notation_string():
+    assert latex_sci_notation_string(3000, format="%.0e") == r"3 \times 10^{3}"
+    assert latex_sci_notation_string(-0.0123) == r"-1.23 \times 10^{-2}"
+    assert latex_sci_notation_string(1.5) == "1.50"
+
+
+def test_trim_string():
+    assert trim_string("abcdef", length=6) == "abcdef"
+    assert trim_string("abcdefg", length=6) == "abcde…"
+
+
+def test_hash_string():
+    """The last 32 bits of the MD5 checksum, here from the examples of RFC 1321"""
+    assert hash_string("") == 0xECF8427E
+    assert hash_string("abc") == 0x28E17F72
+
+
+def test_has_balanced_parentheses():
+    assert has_balanced_parentheses("f(a, (b))[")
+    assert not has_balanced_parentheses("f(a, (b)")
+    assert not has_balanced_parentheses("f[a", left="[", right="]")
+    assert not has_balanced_parentheses(")(")
+
+
+@pytest.mark.parametrize(
+    "text, width, expected",
+    [
+        ("Angle of Attack", 40, "Angle of Attack"),
+        ("Angle of Attack", 9, "Angle of\nAttack"),
+        (r"Angle of Attack $\alpha$ [deg]", 16, "Angle of Attack\n$\\alpha$ [deg]"),
+        # A formula stays together, and takes about half as much space as its code.
+        (r"Flux $\frac{c d}{\lambda}$ now", 14, "Flux\n$\\frac{c d}{\\lambda}$ now"),
+        (r"Flux $\frac{c d}{\lambda}$ now", 11, "Flux\n$\\frac{c d}{\\lambda}$\nnow"),
+        (r"$ax^2+bx+c$", 4, "\n$ax^2+bx+c$"),
+        (r"Price in \$ and \$", 40, r"Price in \$ and \$"),
+    ],
+)
+def test_wrap_text_ignoring_mathtext(text, width, expected):
+    assert wrap_text_ignoring_mathtext(text, width=width) == expected

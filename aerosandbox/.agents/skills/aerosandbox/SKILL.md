@@ -20,7 +20,7 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 |---|---|---|
 | Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is outside the range that the model knows. A high one does not rule out stall: sweep `alpha` to find it. For small airplanes (Reynolds numbers below 2e5), pass `model_size="medium"`. |
 | Lift along the span, induced drag, bending moment, where a wing stalls | `vlm = asb.VortexLatticeMethod(airplane, op_point)`, `vlm.run()`, `vlm.get_spanwise_loads(wing, include_stall_margin=True)` | Lift is inviscid. `CD` and `D` are the induced drag only, unless you pass `include_profile_drag=True`; do so to judge a winglet or a longer span. Leaves out fuselages. |
-| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. For a flying wing, pass `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)`: on swept wings, the default overstates the effect of elevons. |
+| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. For a flying wing, compare with `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)`: with sweep, the default is inaccurate for elevons, and a lattice leaves out the friction that matters on small wings. |
 | Phugoid, short period, Dutch roll | `asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)` | Trim first; `aero` is from `AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()`. |
 | Mass, center of gravity, inertia | `airplane.mass_properties(density=, areal_density=)`, `asb.MassProperties(mass=, x_cg=, Ixx=, ...)` | Add them up with `+`. |
 | Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. |
@@ -33,7 +33,7 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 
 `help(asb.Trim)` and the like say what a tool includes and leaves out, with an example that runs.
 
-Results for airplanes are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. (For airfoils, the moment coefficient is `CM`.) `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). For a flying wing, or a small airplane whose tail flies at a Reynolds number around 1e5 or below, compare `x_np` without fuselages to that of `VortexLatticeMethod`: they can differ by 10% of the chord, and the smaller static margin is the safe one. `s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, are attributes, not methods.
+Results for airplanes are dictionaries: `CL`, `CD`, `Cm`, `L`, `D`. (For airfoils, the moment coefficient is `CM`.) `run_with_stability_derivatives()` adds derivatives such as `CLa` and `Cma`, per radian, and the neutral point `x_np`. The static margin is `(x_np - airplane.xyz_ref[0]) / airplane.c_ref`, so set `xyz_ref` to the center of gravity (the default is the origin). For a flying wing, or a small airplane whose tail flies at a Reynolds number around 1e5 or below, compare `x_np` without fuselages to that of `VortexLatticeMethod`: they can differ by 10% of the chord, and the smaller static margin is the safe one. `x_np` also moves with `alpha` and the speed, by several percent of the chord: to place the center of gravity, take its smallest value over all flight conditions (arrays work), not the one in cruise. `s_ref`, `c_ref` and `b_ref`, the reference area, chord and span, are attributes, not methods.
 
 ## Geometry
 
@@ -89,7 +89,7 @@ For a trajectory, make each state a variable with `n_vars=N`, time a `np.linspac
 
 ## Complete examples
 
-The folder `examples/`, next to this file, has tested scripts. If one answers the question at hand, read it first, then change its inputs:
+The folder `examples/`, next to this file, has tested scripts. If it is missing, find them in the installed package: `python -c "import aerosandbox; print(aerosandbox.__path__[0] + '/.agents/skills/aerosandbox/examples')"`. If one answers the question at hand, read it first, then change its inputs:
 
 | Script | Question it answers |
 |---|---|

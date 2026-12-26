@@ -11,7 +11,7 @@ matplotlib.use("Agg")
 
 # For each script: names of variables, and the values they should have at the end.
 EXPECTED = {
-    "choose_airfoil.py": {"CD": [0.00715, 0.0120], "CD_plate": [0.00479, 0.00563]},
+    "choose_airfoil.py": {"CD": [0.00738, 0.0113], "CD_plate": [0.00479, 0.00563]},
     "glide_into_headwind.py": {"speed_wind": 31.2, "distance_wind": 25250},
     "hand_launched_glider.py": {"wing_area": 0.273, "sink_rate": 0.306},
     "minimum_time_climb.py": {"climb_time": 541.7, "simulated_altitude": 10000},
@@ -19,7 +19,7 @@ EXPECTED = {
     "size_electric_uav.py": {"span": 2.34, "total_mass": 4.07, "check_drag": 2.33},
     "flying_wing_center_of_gravity.py": {"x_cg": 0.177, "x_np": 0.197},
     "motor_propeller_battery.py": {"shaft_power": 63.4, "cells": 3},
-    "stability_and_static_margin.py": {"x_np": 0.725, "x_np_lattice": 0.772},
+    "stability_and_static_margin.py": {"x_np": 0.721, "x_np_forward": 0.678},
     "trim_and_dynamic_modes.py": {"static_margin": 0.105, "period": 33.7},
     "swept_wing_lift_distribution.py": {
         "CL": 0.581,

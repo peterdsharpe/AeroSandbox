@@ -19,22 +19,15 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 2. Then, do these steps:
 	1. On your computer, open up a terminal in the AeroSandbox root directory. (To check that you're in the right place, view your current directory with either `dir` or `ls` depending on your OS; you should see a file called `pyproject.toml`.)
 	2. If you already have an AeroSandbox installation on your computer, first uninstall that (`pip uninstall aerosandbox`).
-	3. Install the cloned copy of your repository in editable mode (`-e`), and with all optional dependencies (`pip install -e ".[full,test,docs]"`). Alternatively, if you use [uv](https://docs.astral.sh/uv/), run `uv sync --all-extras` to create a `.venv` with an editable install and all optional dependencies.
-	4. Switch to the develop branch for normal use (`git checkout develop`)
-	5. *While on the develop branch*, create a new branch if you want to make changes (`git checkout -b feature/insert-your-feature-name-here`)
+	3. Install the cloned copy of your repository in editable mode (`-e`), and with all optional dependencies (`pip install -e ".[full,test]"`). Alternatively, if you use [uv](https://docs.astral.sh/uv/), run `uv sync --all-extras` to create a `.venv` with an editable install and all optional dependencies.
+	4. Create a new branch for your changes (`git checkout -b insert-your-feature-name-here`).
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
 	2. Verify that your code (at least loosely) follows the coding standards in this document.
 	3. Make sure your work is committed and pushed.
-	4. Create a pull request on GitHub targeting the `develop` branch of the main ASB repository.
+	4. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
 
-We use the Git branching model [posted here](https://nvie.com/posts/a-successful-git-branching-model/) (this is by far the most common model Git branching model, so if you've used Git before on a collaborative project, you probably already know this). Main points:
-
-1. Never commit directly to `master`!
-2. Add features in new branches named `feature/insert-name-here`. Be sure to branch these features off of `develop`, not off of `master`!
-3. When your feature is ready in your feature branch:
-	1. First, merge `develop` into your feature branch to get latest changes and check that all unit tests still pass (run `pytest` in terminal in the project root directory).
-	2. Submit a pull request to merge it back into `develop` and wait for a core developer to approve.
+There is one long-lived branch, `main`. It has the newest state, in which all tests pass, and every branch starts from it and returns to it. Released versions are [tags](https://github.com/peterdsharpe/AeroSandbox/releases), such as `v4.4.0`.
 
 Some other guidelines:
 
@@ -48,6 +41,21 @@ Some other guidelines:
 	* "blah" (not acceptable)
 
   One exception to the rule: if you're just adding/changing comments or documentation with no code changes, you can just write "docs" (or similar) as your commit message and be done.
+
+### Releases
+
+For core developers. Releasing a version takes two steps:
+
+1. Commit "Version X.Y.Z" to `main`: set the version in `pyproject.toml`, run `uv lock`, and give the entries under "Unreleased" in `CHANGELOG.md` a heading with the version.
+2. When the tests of this commit have passed, [draft a new release](https://github.com/peterdsharpe/AeroSandbox/releases/new) with the new tag `vX.Y.Z`, copy its entries from the changelog, and publish it. (Or: `gh release create vX.Y.Z --notes-file ...`)
+
+Publishing starts [a workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/release.yml) that builds the package, tests it with the oldest and the newest dependencies, and uploads it to PyPI.
+
+### Documentation
+
+The pages of [the documentation](https://peterdsharpe.github.io/AeroSandbox/) are in `docs/` (Quarto files) and `tutorial/` (notebooks without stored results). `python docs/build.py` runs all their code and builds the site; its first lines say what to install, and how to preview a single page. For a small correction, just edit the file: every pull request that changes a page gets a build, which you can download from the run on GitHub.
+
+The code on the pages runs with the latest AeroSandbox from PyPI, since that is what readers have. So a page about a new function must wait for the release. After each release, the site is updated by itself. In between, core developers can start [the workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/docs.yml) on `main`.
 
 ## On Project Structure
 
@@ -114,7 +122,7 @@ This is all pretty standard across all scientific computing in Python:
 
   The only exception is when units are explicitly noted as a suffix in a variable name: for example `battery_capacity_watt_hours` is in units of watt-hours, and `altitude_ft` is in units of feet.
 
-* Every new user-facing function is required to be documented by a docstring of some sort, with no exceptions. [Google-style docstrings](https://sphinxcontrib-napoleon.readthedocs.io/en/latest/example_google.html) are preferred but not required - as long as your docstring is intelligible to an average engineer who might come across it, you're fine. It is highly recommended (but not required) that you also do the following:
+* Every new user-facing function needs a docstring in [NumPy style](https://numpydoc.readthedocs.io/en/latest/format.html), with no exceptions. It becomes a page of the [API reference](https://peterdsharpe.github.io/AeroSandbox/reference/index.html), so add the new name to `docs/great-docs.yml` too, under `reference:` (a test tells you if you forget). It is highly recommended (but not required) that you also do the following:
 
     * Document the purpose, function, and expected input type(s) of every input parameter within this docstring.
     * [Type hint](https://realpython.com/lessons/type-hinting/) all functions that you write.
@@ -142,19 +150,26 @@ This is all pretty standard across all scientific computing in Python:
         coffee_brands: Sequence[str]  # Use Sequence for input parameters that are only iterated/indexed
     ) -> bool:  # <-- this is a type hint for a return!
         """
-        This function tells me if my dog is happy today.
-  
-        Example:
+        Tell me if my dog is happy today.
+
+        Parameters
+        ----------
+        temperature : float
+            The temperature outside [K].
+        n_boats : int
+            The number of boats I see on the Charles River.
+        coffee_brands : Sequence[str]
+            The names of various brands of coffee.
+
+        Returns
+        -------
+        bool
+            Whether or not my dog is happy.
+
+        Examples
+        --------
         >>> if is_my_dog_happy(300, 10, ["Illy", "Peet's"]):
         >>>     celebrate()
-  
-        Args:
-            temperature: The temperature outside, in Kelvin [float]
-            n_boats: The number of boats I see on the Charles River [int]
-            coffee_brands: An iterable of the names of various brands of coffee [Sequence[str]]
-  
-        Returns:
-            Whether or not my dog is happy [bool]
         """
         return True  # Of course my dog is always happy!
     ```
@@ -170,14 +185,19 @@ This is all pretty standard across all scientific computing in Python:
         density: float | None = None,   # Optional parameter using | None instead of Optional
     ) -> float | np.ndarray:  # Returns the same type as the input
         """
-        Computes dynamic pressure.
-        
-        Args:
-            velocity: Velocity value(s) [float or np.ndarray]
-            density: Air density. If None, uses standard atmosphere [float or None]
-            
-        Returns:
-            Dynamic pressure value(s) [float or np.ndarray]
+        Compute the dynamic pressure.
+
+        Parameters
+        ----------
+        velocity : float | np.ndarray
+            The airspeed [m/s].
+        density : float | None
+            The air density [kg/m^3]. If None, that of the standard atmosphere at sea level.
+
+        Returns
+        -------
+        float | np.ndarray
+            The dynamic pressure [Pa].
         """
         if density is None:
             density = 1.225  # Standard sea level density

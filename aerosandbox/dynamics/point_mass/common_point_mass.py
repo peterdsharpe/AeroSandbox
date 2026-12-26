@@ -56,13 +56,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         Keys are strings that give the names of the variables.
         Values are the variables themselves.
 
-        This method should look something like:
-
-            >>> {
-            >>>     "x_e": self.x_e,
-            >>>     "u_e": self.u_e,
-            >>>     ...
-            >>> }
+        For example, `{"x_e": dyn.x_e, "u_e": dyn.u_e}`.
 
         Returns
         -------
@@ -89,7 +83,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             A new instance of this same Dynamics class.
         """
 
@@ -249,12 +243,12 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         index : int | slice
             The index that is being called; e.g.,:
 
-                >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
-                >>> first_dyn = dyn[0]
+            >>> dyn = asb.DynamicsPointMass1DHorizontal(x_e=np.linspace(0, 10, 11), u_e=1)
+            >>> first_dyn = dyn[0]
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             A new Dynamics instance, where each attribute is subscripted at the given value, if
             possible.
         """
@@ -433,7 +427,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         Returns
         -------
-        _DynamicsPointMassBaseClass
+        Dynamics
             The simulated trajectory at the points of `time`, as an instance of the same class, with
             the forces applied.
 
@@ -907,48 +901,29 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                     )
 
                 if draw_wingtip_ribbon:
-                    left_wingtip_points = (
-                        np.array(
-                            self.convert_axes(
-                                0,
-                                scale_vehicle_model * vehicle_bounds[1, 0],
-                                0,
-                                from_axes="body",
-                                to_axes="earth",
-                            )
-                        ).T
-                        + path
-                    )
-                    plotter.add_mesh(
-                        pv.Spline(left_wingtip_points),
-                        color="pink",
-                    )
-                    right_wingtip_points = (
-                        np.array(
-                            self.convert_axes(
-                                0,
-                                scale_vehicle_model * vehicle_bounds[1, 1],
-                                0,
-                                from_axes="body",
-                                to_axes="earth",
-                            )
-                        ).T
-                        + path
-                    )
-                    plotter.add_mesh(
-                        pv.Spline(right_wingtip_points),
-                        color="pink",
-                    )
+                    wingtips = [
+                        path
+                        + np.stack(
+                            [
+                                component * np.ones(len(self))
+                                for component in self.convert_axes(
+                                    0,
+                                    scale_vehicle_model * y,
+                                    0,
+                                    from_axes="body",
+                                    to_axes="earth",
+                                )
+                            ],
+                            axis=1,
+                        )
+                        for y in vehicle_bounds[1]
+                    ]
+                    for points in wingtips:
+                        plotter.add_mesh(pv.Spline(points), color="pink")
 
                     grid = pv.StructuredGrid()
-                    grid.points = np.concatenate(
-                        [
-                            left_wingtip_points,
-                            right_wingtip_points,
-                        ],
-                        axis=0,
-                    )
-                    grid.dimensions = len(left_wingtip_points), 2, 1
+                    grid.points = np.concatenate(wingtips, axis=0)
+                    grid.dimensions = len(self), 2, 1
 
                     plotter.add_mesh(
                         grid,

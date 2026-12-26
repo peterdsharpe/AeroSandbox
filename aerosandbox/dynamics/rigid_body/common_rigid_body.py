@@ -88,9 +88,10 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
             KE = 0.5 * omega^T @ I @ omega
 
         where `omega = [p, q, r]` is the angular velocity vector and `I` is the inertia tensor
-        (about the center of mass), including the products of inertia. Note that
-        `MassProperties.Ixy`, `.Iyz`, and `.Ixz` are the inertia-tensor *elements* (i.e.,
-        I12 = -sum(m * x * y), etc.); see the `MassProperties` docstring.
+        (about the center of mass), including the products of inertia, both in body axes.
+        `mass_props` is in geometry axes, where x and z point the other way, so `Ixy` and `Iyz`
+        change their signs. They are the inertia-tensor *elements* (i.e., I12 = -sum(m * x * y),
+        etc.); see the `MassProperties` docstring.
 
         Returns
         -------
@@ -102,9 +103,9 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
             + self.mass_props.Iyy * self.q**2
             + self.mass_props.Izz * self.r**2
         ) + (
-            self.mass_props.Ixy * self.p * self.q
-            + self.mass_props.Iyz * self.q * self.r
-            + self.mass_props.Ixz * self.p * self.r
+            self.mass_props.Ixz * self.p * self.r
+            - self.mass_props.Ixy * self.p * self.q
+            - self.mass_props.Iyz * self.q * self.r
         )
 
     @property

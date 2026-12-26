@@ -1,0 +1,361 @@
+---
+title: "Accuracy of airplane aerodynamics: comparison with a wind tunnel"
+description: "Validation of AeroBuildup, a vortex lattice, lifting lines, and AVL: lift, drag, and pitching moment of a swept wing, compared with NACA wind-tunnel measurements."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-aircraft-aero-validation}
+
+This page is a validation of the methods for whole wings against measurements. Before the wing stalls, all four methods of AeroSandbox find the slope of the lift of this swept wing within a few percent of the measurement. Those that include friction give up to about 20% too little drag. After the stall, none of them shows how strongly the nose of this wing pitches up. So design with them, and keep a margin to the stall.
+
+## The wing
+
+NACA, the predecessor of NASA, tested this flying wing in the early 1950s and published the results in the report RM A50K27. It has a sweep of 36° at its leading edge, and no fuselage or tail. The airfoil is a NACA 64(1)-A612, given here by a fit to its coordinates.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil = asb.KulfanAirfoil(
+    name="NACA 64(1)-A612",
+    lower_weights=[-0.1271, -0.05, -0.1172, 0.0092, -0.1513, 0.0536,
+                   0.041, 0.0008],
+    upper_weights=[0.1424, 0.1966, 0.2249, 0.302, 0.2472, 0.2871,
+                   0.3348, 0.2526],
+    leading_edge_weight=0.1083,
+)
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.412, airfoil=airfoil),  # m
+    asb.WingXSec(xyz_le=[1.1362, 1.549, 0], chord=0.206, airfoil=airfoil),
+])
+flying_wing = asb.Airplane(
+    wings=[wing],
+    xyz_ref=[0.585, 0, 0],  # m, the reference point for moments in the report
+    c_ref=0.32,  # m, the reference chord in the report
+)
+airspeed = 91.3  # m/s, for the Reynolds number of the test
+reynolds = asb.OperatingPoint(velocity=airspeed).reynolds(flying_wing.c_ref)
+
+print(f"Aspect ratio:    {wing.aspect_ratio():.1f}")
+print(f"Reynolds number: {reynolds / 1e6:.1f} million")
+```
+
+```{python}
+#| label: fig-flying-wing
+#| fig-cap: "The model that was tested, from above."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+front = [xsec.xyz_le[0] for xsec in wing.xsecs]
+back = [xsec.xyz_le[0] + xsec.chord for xsec in wing.xsecs]
+tip = wing.xsecs[-1].xyz_le[1]
+fig, ax = plt.subplots(figsize=(7, 3.7))
+ax.fill(
+    [-tip, 0, tip, tip, 0, -tip],
+    [front[1], front[0], front[1], back[1], back[0], back[1]],
+    facecolor="0.88",
+    edgecolor="0.4",
+)
+ax.text(0.95, 0.5, "sweep: 36°", color="0.3", weight="bold")
+ax.set_aspect("equal")
+ax.invert_yaxis()  # The nose is at the top
+ax.set_xlabel("Distance from the centerline [m]")
+ax.set_ylabel("Distance aft of the nose [m]")
+ax.set_title("A flying wing with a span of 3.1 m")
+plt.show()
+```
+
+## Run the four methods
+
+`AeroBuildup` and the vortex lattice take all angles of attack at once. The two lifting lines take one at a time:
+
+```{python}
+def sweep(method, alpha, **settings):
+    """Run a method at each angle of attack [degrees]."""
+    runs = []
+    for angle in alpha:
+        op_point = asb.OperatingPoint(velocity=airspeed, alpha=angle)
+        runs.append(method(flying_wing, op_point, **settings).run())
+    return {key: np.array([run[key] for run in runs]) for key in runs[0]}
+
+
+alpha = np.linspace(-7, 14, 43)  # degrees
+all_angles = asb.OperatingPoint(velocity=airspeed, alpha=alpha)
+buildup = asb.AeroBuildup(flying_wing, all_angles).run()
+lattice = asb.VortexLatticeMethod(
+    flying_wing, all_angles, spanwise_resolution=5
+).run()
+
+alpha_line = np.linspace(-6, 14, 21)
+line = sweep(asb.LiftingLine, alpha_line)
+alpha_nonlinear = np.linspace(-6, 6, 5)
+nonlinear = sweep(
+    asb.NonlinearLiftingLine, alpha_nonlinear, spanwise_resolution=6
+)
+```
+
+The measurements were read from the plots of the report. For comparison, there are also results of AVL, a widely used vortex lattice, with the friction drag of the airfoil from XFoil.
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the measurements and the results of AVL and XFoil"
+from scipy import interpolate
+
+# Wind tunnel, read from the plots of NACA RM A50K27
+wt_CL = {
+    "alpha": [-5.97, -4.97, -3.98, -2.93, -1.93, -0.93, 0.07, 1.07, 2.07, 3.07, 4.11,
+              5.11, 6.11, 7.19, 8.10, 9.18, 10.18, 11.18, 12.17, 13.17],
+    "CL": [-0.101, -0.023, 0.053, 0.137, 0.213, 0.286, 0.364, 0.438, 0.516, 0.596,
+           0.663, 0.737, 0.796, 0.815, 0.844, 0.872, 0.903, 0.941, 0.971, 0.998],
+}
+wt_CD = {
+    "CL": [0.051, 0.134, 0.212, 0.288, 0.362, 0.438, 0.514, 0.595, 0.663, 0.739,
+           0.798, 0.843, 0.873, 0.907, 0.943, 0.975, 1.007, 1.034, 1.064, 1.086],
+    "CD": [0.0083, 0.0084, 0.0093, 0.0103, 0.0108, 0.0135, 0.0149, 0.0186, 0.0227,
+           0.0273, 0.0314, 0.0387, 0.0437, 0.0496, 0.0573, 0.0655, 0.0746, 0.0891,
+           0.1032, 0.1245],
+}
+wt_Cm = {
+    "CL": [-0.106, -0.026, 0.056, 0.137, 0.215, 0.290, 0.442, 0.516, 0.596, 0.659,
+           0.736, 0.795, 0.808, 0.817, 0.834, 0.871, 0.903, 0.944, 0.973, 1.010],
+    "Cm": [-0.100, -0.099, -0.106, -0.109, -0.111, -0.117, -0.127, -0.132, -0.135,
+           -0.142, -0.140, -0.132, -0.104, -0.099, -0.077, -0.059, -0.041, -0.021,
+           0.001, 0.028],
+}
+# The report gives Cm vs. CL; recover alpha by interpolating the CL-vs-alpha data.
+wt_Cm["alpha"] = interpolate.interp1d(
+    wt_CL["CL"], wt_CL["alpha"], fill_value="extrapolate"
+)(wt_Cm["CL"])
+
+avl = {
+    "alpha": [-4.91, -3.69, -2.46, -1.23, 0.01, 1.25, 2.49, 3.74, 5.00, 6.26],
+    "CL": [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
+    "CD": [0.0097, 0.0091, 0.0095, 0.0101, 0.0122, 0.0155, 0.0197, 0.0248, 0.0311,
+           0.0471],
+    "Cm": [-0.108, -0.111, -0.114, -0.117, -0.121, -0.124, -0.126, -0.129, -0.130,
+           -0.114],
+}
+```
+
+## Lift
+
+```{python}
+#| label: fig-validation-lift
+#| fig-cap: "Lift of the swept wing. The dots are measurements in the wind tunnel, and the squares are `NonlinearLiftingLine`, computed up to 6°."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+curves = [  # angles [°], results, color
+    (avl["alpha"], avl, "0.4"),
+    (alpha, lattice, "C1"),
+    (alpha_line, line, "C2"),
+    (alpha, buildup, "C0"),
+]
+squares = dict(
+    color="C4", linestyle="", marker="s", markersize=7, markerfacecolor="none"
+)
+dots = dict(color="black", linestyle="", marker="o", markersize=4, zorder=5)
+
+fig, ax = plt.subplots(figsize=(7.5, 4.6))
+for angles, results, color in curves:
+    ax.plot(angles, results["CL"], "--" if results is avl else "-", color=color)
+ax.plot(alpha_nonlinear, nonlinear["CL"], **squares)
+ax.plot(wt_CL["alpha"], wt_CL["CL"], **dots)
+for x, y, text, color, side in [
+    (14.2, 1.36, "vortex lattice", "C1", "left"),
+    (14.2, 1.26, "AeroBuildup", "C0", "left"),
+    (14.2, 1.14, "LiftingLine", "C2", "left"),
+    (5.0, 0.93, "AVL + XFoil", "0.4", "right"),
+    (10.5, 0.8, "wind tunnel", "black", "left"),
+    (-3.8, -0.02, "NonlinearLiftingLine", "C4", "left"),
+]:
+    ax.text(x, y, text, color=color, weight="bold", ha=side, va="center")
+ax.set_xlim(-7, 17.5)
+ax.set_xlabel("Angle of attack [°]")
+ax.set_ylabel("Lift coefficient [-]")
+ax.set_title("Up to about 6°, the lift agrees")
+plt.show()
+```
+
+Up to about 6°, the air follows the surface of the wing, and the four methods of AeroSandbox are close to the measured lift (@fig-validation-lift). The lift of AVL rises 7% too fast, because AVL adds lift for the thickness of the airfoil ([you can switch this off](../guides/avl.qmd)). Here are the slopes of the lift between -4° and 4°:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the code of this table"
+#| output: asis
+def lift_slope(angles, CL):
+    """Slope of the lift coefficient between -4 and 4 degrees [1/rad]."""
+    return (np.interp(4, angles, CL) - np.interp(-4, angles, CL)) / np.radians(8)
+
+
+measured = lift_slope(wt_CL["alpha"], wt_CL["CL"])
+print("| Source | Slope of the lift [1/rad] | Difference |\n|:---|:---|:---|")
+print(f"| Wind tunnel | {measured:.2f} | |")
+for name, angles, results in [
+    ("`asb.AeroBuildup`", alpha, buildup),
+    ("`asb.VortexLatticeMethod`", alpha, lattice),
+    ("`asb.LiftingLine`", alpha_line, line),
+    ("`asb.NonlinearLiftingLine`", alpha_nonlinear, nonlinear),
+    ("AVL", avl["alpha"], avl),
+]:
+    slope = lift_slope(angles, results["CL"])
+    print(f"| {name} | {slope:.2f} | {slope / measured - 1:+.1%} |")
+```
+
+`AeroBuildup` is as close as the others, although it uses formulas for the lift distribution and does not solve for it.
+
+```{python}
+#| include: false
+def too_high_at_12(angles, results):
+    CL_measured = np.interp(12, wt_CL["alpha"], wt_CL["CL"])
+    return np.interp(12, angles, results["CL"]) / CL_measured - 1
+
+
+def drag_error(results, CL):
+    """How much too low the drag is, as a fraction."""
+    CD_measured = np.interp(CL, wt_CD["CL"], wt_CD["CD"])
+    return 1 - np.interp(CL, results["CL"], results["CD"]) / CD_measured
+
+
+attached = np.linspace(0.1, 0.8, 71)  # lift coefficients before the stall
+buildup_drag, line_drag = drag_error(buildup, attached), drag_error(line, attached)
+avl_drag = drag_error(avl, attached)
+
+# Friction drag of the airfoil, with smooth and with rough air
+smooth, rough = (
+    airfoil.get_aero_from_neuralfoil(
+        alpha=np.linspace(-3, 3, 61), Re=reynolds, n_crit=n_crit, model_size="large"
+    )
+    for n_crit in (9, 4)
+)
+more_drag = np.interp(0.4, rough["CL"], rough["CD"]) / np.interp(0.4, smooth["CL"], smooth["CD"]) - 1
+```
+
+Above about 7°, the measured lift rises more slowly, because the wing begins to stall. The methods with airfoil data follow only in part. At 12°, the lift of `AeroBuildup` is `{python} f"{too_high_at_12(alpha, buildup):.0%}"` too high, that of `LiftingLine` `{python} f"{too_high_at_12(alpha_line, line):.0%}"`, and that of the vortex lattice, which has no stall, `{python} f"{too_high_at_12(alpha, lattice):.0%}"`.
+
+## Drag
+
+```{python}
+#| label: fig-validation-drag
+#| fig-cap: "Drag of the swept wing at each lift. The colors are the same as before."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7.5, 4.6))
+for _, results, color in curves:
+    style = "--" if results is avl else "-"
+    ax.plot(results["CD"], results["CL"], style, color=color)
+ax.plot(nonlinear["CD"], nonlinear["CL"], **squares)
+ax.plot(wt_CD["CD"], wt_CD["CL"], **dots)
+for x, y, text, color, side in [
+    (0.036, 1.18, "vortex lattice", "C1", "right"),
+    (0.068, 1.25, "AeroBuildup", "C0", "left"),
+    (0.073, 1.16, "LiftingLine", "C2", "left"),
+    (0.046, 0.73, "AVL + XFoil", "0.4", "left"),
+    (0.105, 0.94, "wind tunnel", "black", "left"),
+    (0.012, -0.09, "NonlinearLiftingLine", "C4", "left"),
+]:
+    ax.text(x, y, text, color=color, weight="bold", ha=side, va="center")
+ax.set_xlim(0, 0.13)
+ax.set_xlabel("Drag coefficient [-]")
+ax.set_ylabel("Lift coefficient [-]")
+ax.set_title("With friction, the drag follows the measurements until the stall")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in ax.lines[0], ax.lines[2], ax.lines[4]:
+    _line.remove()
+_common.card(ax, (0.1, 0.8, "wind tunnel"), (0.098, 1.27, "AeroBuildup", "C0"), (0.05, 0.2, "vortex lattice", "C1"))
+```
+
+The methods with airfoil data follow the measured drag from its minimum up to the stall (@fig-validation-drag), but they are somewhat low. At lift coefficients from 0.1 to 0.8, the drag of `AeroBuildup` is `{python} f"{100 * buildup_drag.min():.0f} to {buildup_drag.max():.0%}"` below the measurement, and that of `LiftingLine` `{python} f"{100 * line_drag.min():.0f} to {line_drag.max():.0%}"`. At 0.3, both are `{python} f"{drag_error(buildup, 0.3):.0%}"` below it.
+
+**AVL with the friction drag from XFoil is closer:** between `{python} f"{-avl_drag.min():.0%}"` above and `{python} f"{avl_drag.max():.0%}"` below the measurement. The drag that comes with lift is nearly the same in all of these methods, so the difference is the friction drag of the airfoil. This airfoil was made for laminar flow, and its friction depends strongly on where the flow becomes turbulent. NeuralFoil, which the methods of AeroSandbox use, assumes smooth air (`n_crit=9`), and agrees there with a new run of XFoil. In more turbulent air (`n_crit=4`), the airfoil would have `{python} f"{more_drag:.0%}"` more drag at a lift coefficient of 0.4. We don't know with which settings the older XFoil results behind the gray curve were made. So don't take the curve as a proof that AVL's drag is better. It shows how much the friction of the airfoil matters.
+
+The vortex lattice gives only the drag that comes with lift. The drag from friction and pressure is missing, and at low lift, that is almost all of the drag. To add it, set `include_profile_drag=True`.
+
+## Pitching moment
+
+```{python}
+#| include: false
+order = np.argsort(wt_Cm["alpha"])
+measured_Cm = {key: np.array(wt_Cm[key])[order] for key in ("alpha", "Cm")}
+
+
+def moment_error(angles, results):
+    checked = np.linspace(-5, 5, 41)
+    Cm_measured = np.interp(checked, measured_Cm["alpha"], measured_Cm["Cm"])
+    return np.max(np.abs(np.interp(checked, angles, results["Cm"]) - Cm_measured))
+
+
+def moment_fall(angles, results):
+    """Fall of the moment coefficient from -4 to 4 degrees."""
+    return -np.diff(np.interp([-4, 4], angles, results["Cm"]))[0]
+
+
+def stability(fall, angles, CL):
+    """Distance from the reference point to the neutral point, in chords."""
+    return fall / (lift_slope(angles, CL) * np.radians(8))
+
+
+fall_measured = moment_fall(measured_Cm["alpha"], measured_Cm)
+falls = [moment_fall(a, r) for a, r, _ in [*curves, (alpha_nonlinear, nonlinear, "")]]
+missing = [
+    stability(fall_measured, wt_CL["alpha"], wt_CL["CL"])
+    - stability(moment_fall(a, r), a, r["CL"])
+    for a, r, _ in [*curves, (alpha_nonlinear, nonlinear, "")]
+]
+```
+
+```{python}
+#| label: fig-validation-moment
+#| fig-cap: "Pitching moment of the swept wing about the reference point of the report. Higher means nose-up."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+fig, ax = plt.subplots(figsize=(7.5, 4.6))
+for angles, results, color in curves:
+    ax.plot(angles, results["Cm"], "--" if results is avl else "-", color=color)
+ax.plot(alpha_nonlinear, nonlinear["Cm"], **squares)
+ax.plot(wt_Cm["alpha"], wt_Cm["Cm"], **dots)
+for x, y, text, color, side in [
+    (14.2, -0.136, "vortex lattice", "C1", "left"),
+    (14.2, -0.111, "AeroBuildup", "C0", "left"),
+    (14.2, -0.066, "LiftingLine", "C2", "left"),
+    (5.9, -0.108, "AVL + XFoil", "0.4", "right"),
+    (11.6, 0.011, "wind tunnel", "black", "right"),
+    (-6, -0.091, "NonlinearLiftingLine", "C4", "left"),
+]:
+    ax.text(x, y, text, color=color, weight="bold", ha=side, va="center")
+ax.set_xlim(-7, 17.5)
+ax.set_xlabel("Angle of attack [°]")
+ax.set_ylabel("Pitching moment coefficient [-]")
+ax.set_title("No method shows the full pitch-up at the stall")
+plt.show()
+```
+
+At about 6°, the measured moment turns sharply nose-up (@fig-validation-moment). This is typical of swept wings, and dangerous: the tips stall first, and the lift that remains acts further forward. The slow air near the surface drifts along a swept wing toward the tips, and makes them stall early. A method that treats each section of a wing separately cannot include this drift, so none of the curves shows the full pitch-up. The vortex lattice shows none at all.
+
+Before the stall, from -5° to 5°, the lifting line and the vortex lattice are within `{python} f"{np.ceil(1000 * max(moment_error(alpha_line, line), moment_error(alpha, lattice))) / 1000:.3f}"` of the measured coefficient, and `AeroBuildup` within `{python} f"{np.ceil(1000 * moment_error(alpha, buildup)) / 1000:.3f}"`. But the measured coefficient falls faster: from -4° to 4°, by `{python} f"{fall_measured:.3f}"`, against `{python} f"{min(falls):.3f} to {max(falls):.3f}"` for the methods and AVL. So this wing is more stable in pitch than they say, by `{python} f"{100 * min(missing):.0f} to {max(missing):.0%}"` of the chord.
+
+## Good to know
+
+- **Stay away from the stall.** Limit your designs to the range where the methods are right, for example with the [`stall_margin`](../guides/vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-spanloads) along the span.
+- **This is one wing** at one Reynolds number. Don't use the errors as corrections for your airplane.
+- **Stability** was checked separately: the [static margin](../guides/stability-derivatives.qmd) against AVL on 36 airplanes, and yaw stability against measurements of four airplanes.
+
+## Related pages
+
+- [Which aerodynamic method should I use?](which-aerodynamic-method.qmd): the answer by question, with the time that each method takes.
+- [Accuracy of NeuralFoil](neuralfoil.qmd): the airfoil data behind `asb.AeroBuildup` and the lifting lines.
+- [Run AVL from Python](../guides/avl.qmd): make the comparison with AVL for your own airplane.

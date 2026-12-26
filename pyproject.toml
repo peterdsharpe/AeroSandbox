@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "AeroSandbox"
-version = "4.3.2"
+version = "4.4.0"
 description = "AeroSandbox is a Python package that helps you design and optimize aircraft and other engineered systems."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -42,7 +42,7 @@ dependencies = [
     # No upper limit, so that neither project has to wait for the other one's
     # release. Instead, each tests the other one's latest release, and
     # NeuralFoil deprecates names before it removes them.
-    "neuralfoil>=0.4.0",
+    "neuralfoil>=0.4.3",
     "numpy>=2.0.0",
     "pandas>=2.2.2",
     "scipy>=1.15.0",
@@ -62,19 +62,16 @@ full = [
 ]
 test = [
     "nbval>=0.11.0",
-    "openpyxl>=3.1.5",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist[psutil]>=3.8.0",
+    "pyyaml>=6.0.2",
     "shapely>=2.1.2",
-]
-docs = [
-    "furo>=2025.9.25",
-    "sphinx>=8.1.3",
-    "sphinx-autoapi>=3.6.1",
 ]
 
 [project.urls]
 Homepage = "https://peterdsharpe.github.io/AeroSandbox/"
+Documentation = "https://peterdsharpe.github.io/AeroSandbox/get-started/installation.html"
 Source = "https://github.com/peterdsharpe/AeroSandbox"
 "Bug Reports" = "https://github.com/peterdsharpe/AeroSandbox/issues"
 
@@ -98,6 +95,7 @@ dev = [
     "plotly>=6.4.0",
     "pytest>=8.4.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist[psutil]>=3.8.0",
     "pyvista>=0.46.4",
     "shapely>=2.1.2",
     "sympy>=1.14.0",
@@ -110,6 +108,7 @@ constraint-dependencies = ["soupsieve>=4"]
 
 [tool.pytest.ini_options]
 testpaths = ["aerosandbox"]
+addopts = "-n auto --dist worksteal"  # In parallel, on all cores. See `aerosandbox/conftest.py`
 
 [tool.ruff]
 
@@ -121,8 +120,7 @@ testpaths = ["aerosandbox"]
 "aerosandbox/numpy/linalg.py" = ["F403", "F405"]
 # Allow unused imports in __init__.py files (re-exports for public API)
 "**/__init__.py" = ["F401"]
-# Allow imports not at top in studies/tutorials/ignore (may need setup before imports)
+# Allow imports not at top in studies/ignore (may need setup before imports)
 "studies/**/*.py" = ["E402"]
-"tutorial/**/*.py" = ["E402"]
 "aerosandbox/**/ignore/**/*.py" = ["E402"]
 "aerosandbox/**/*_derivations/**/*.py" = ["E402"]

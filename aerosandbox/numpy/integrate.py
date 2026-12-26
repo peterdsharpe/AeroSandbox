@@ -423,7 +423,9 @@ def quad(
 
     `func`, `a` and `b` may depend on arrays of PyTorch or JAX, or on the unknowns of an optimization. Then, SciPy first
     integrates with their present values, or those of the initial guess. This adds up the function at fixed points
-    between the points where SciPy divided the interval, so that the result has exact derivatives.
+    between the points where SciPy divided the interval, so that the result has exact derivatives. If `func` contains an
+    analysis of an airplane or an airfoil, it is much faster to run that once with a vector of values, and to use
+    `np.trapezoid()`.
 
     Parameters
     ----------
@@ -457,14 +459,20 @@ def quad(
             pass
     a_value, b_value = get_value(a), get_value(b)
     if _onp.isinf(b_value - a_value):
-        raise NotImplementedError(
-            "With arrays of other libraries than NumPy, the limits must be finite."
+        raise ValueError(
+            "With arrays of other libraries than NumPy, the limits of integration must be finite. For an integral of f(t) "
+            "from a to infinity, substitute t = a + x / (1 - x): integrate f(t) / (1 - x)**2 over x from 0 to 1."
         )
 
     ### Get the intervals into which SciPy divides this one, as fractions of it
     starts, stops, error = _onp.zeros(1), _onp.ones(1), _onp.nan
     value = get_value(func((a_value + b_value) / 2, *args))
     if not _onp.isnan(value) and a_value != b_value:  # NaN while JAX traces a function
+        if "weight" not in kwargs:
+            # Details are often near a limit, such as a decay with a far upper limit, and SciPy could miss them
+            fine = _onp.array([1e-4, 1e-3, 1e-2])
+            points = _onp.concatenate([fine, 1 - fine])
+            kwargs.setdefault("points", a_value + (b_value - a_value) * points)
         _, error, info, *_ = _scipy.integrate.quad(
             lambda t: get_value(func(t, *args)),
             a_value,

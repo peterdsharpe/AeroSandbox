@@ -1,0 +1,197 @@
+---
+title: "Solve systems of nonlinear equations"
+description: "Solve nonlinear equations in Python with AeroSandbox's Opti class, find all solutions, and find a design that meets every constraint, without an objective."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-solvers-feasibility}
+
+To solve equations with `asb.Opti`, write each one as a constraint and leave out the objective. This works for one equation or for thousands, needs no derivatives from you, and accepts inequalities as well. The same method finds a design that meets all requirements, if you do not care which one.
+
+## An example: how fast does a jet fly?
+
+A small jet flies level at sea level, with 4,100 N of thrust. The lift must equal the weight, and the drag must equal the thrust. These are two equations for two unknowns, the airspeed and the lift coefficient. The thrust is a parameter: a number that you can change between solves.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+thrust = opti.parameter(4100)  # N
+
+airspeed = opti.variable(init_guess=100)  # m/s
+CL = opti.variable(init_guess=0.5)  # lift coefficient
+
+pressure = 0.5 * 1.225 * airspeed**2  # Pa
+lift = pressure * 22 * CL  # N, wing area 22 m²
+drag = pressure * 22 * (0.022 + CL**2 / (np.pi * 8 * 0.8))  # N, aspect ratio 8
+
+opti.subject_to(lift == 49000)  # N, the weight
+opti.subject_to(drag == thrust)
+sol = opti.solve(verbose=False)
+
+print(f"Airspeed: {sol(airspeed):.1f} m/s, lift coefficient: {sol(CL):.2f}")
+```
+
+There is no `opti.minimize()`, so the solver only looks for values that meet the constraints. Such a problem is called a *feasibility problem*.
+
+## Find the other solutions
+
+Nonlinear equations can have several solutions, or none. Which one you get depends on the initial guess. `opti.solve_multistart()` solves the problem from 20 different guesses, and returns every solution that it finds:
+
+```{python}
+solutions = opti.solve_multistart(verbose=False)
+
+for s in solutions:
+    print(f"Airspeed: {s(airspeed):5.1f} m/s, lift coefficient: {s(CL):.2f}")
+```
+
+```{python}
+#| include: false
+fast, slow = sorted((s(airspeed) for s in solutions), reverse=True)
+```
+
+```{python}
+#| label: fig-drag
+#| fig-cap: "The drag of the jet in level flight. With 4,100 N of thrust, it can fly at two speeds."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+speeds = np.linspace(46, 125, 300)
+pressures = 0.5 * 1.225 * speeds**2
+CLs = 49000 / (pressures * 22)
+drags = pressures * 22 * (0.022 + CLs**2 / (np.pi * 8 * 0.8))
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(speeds, drags, color="C0")
+ax.text(115, 5000, "drag", color="C0", weight="bold", ha="right")
+ax.axhline(4100, color="C1")
+ax.text(78, 4160, "thrust", color="C1", weight="bold", ha="center")
+for s in solutions:
+    ax.plot(s(airspeed), 4100, "o", color="C3", markersize=8, zorder=5)
+    side, shift = ("left", 1.5) if s(airspeed) > 74 else ("right", -1.5)
+    label = f"{s(airspeed):.0f} m/s"
+    ax.text(s(airspeed) + shift, 3920, label, color="C3", weight="bold", ha=side)
+ax.axhline(3000, color="0.6", linestyle="--")
+ax.text(78, 2850, "too little thrust", color="0.4", ha="center")
+ax.set_xlim(40, 128)
+ax.set_ylim(2600, 5400)
+ax.set_xlabel("Airspeed [m/s]")
+ax.set_ylabel("Force [N]")
+ax.set_title("Two equations, two solutions")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[4].remove()
+_common.card(ax, (108, 5000, "drag", "C0"), (78, 4330, "thrust", "C1"))
+```
+
+Both solutions are real (@fig-drag). At `{python} f"{fast:.0f}"` m/s, most of the drag is friction. At `{python} f"{slow:.0f}"` m/s, most of it comes with the lift. If you want only one of them, add an inequality, such as `opti.subject_to(CL <= 1)`, and start near it.
+
+To check the result by hand, eliminate the lift coefficient. This leaves a quadratic equation for the dynamic pressure:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the comparison"
+W, S, T, k = 49000, 22, 4100, 1 / (np.pi * 8 * 0.8)
+root = np.sqrt(T**2 - 4 * 0.022 * k * W**2)
+for q in [(T + root) / (2 * S * 0.022), (T - root) / (2 * S * 0.022)]:
+    print(f"By hand: {np.sqrt(2 * q / 1.225):.4f} m/s")
+print("Opti:   ", ", ".join(f"{s(airspeed):.4f} m/s" for s in solutions))
+```
+
+## When the solver finds no solution
+
+With only 3,000 N of thrust, the jet cannot fly level at any speed. `behavior_on_failure="return_last"` returns the point at which the solver gave up:
+
+```{python}
+weak = opti.solve(
+    parameter_mapping={thrust: 3000},
+    behavior_on_failure="return_last",
+    verbose=False,
+)
+
+print(weak.stats()["return_status"])
+print(f"Airspeed: {weak(airspeed):.1f} m/s")
+print(f"Lift: {weak(lift):.0f} N, drag: {weak(drag):.0f} N")
+```
+
+Here, this point is useful: the lift still equals the weight, and only the thrust is too small. It is the speed with the least drag, so the jet needs at least `{python} f"{weak(drag):,.0f}"` N. Check such a point before you use it, because from another initial guess, the solver can stop at a meaningless one.
+
+But the same message can appear although a solution exists. Here is the original jet, with a poor initial guess of 10 m/s:
+
+```{python}
+opti.set_initial(airspeed, 10)  # m/s
+lost = opti.solve(
+    parameter_mapping={thrust: 4100},
+    behavior_on_failure="return_last",
+    verbose=False,
+)
+
+print(lost.stats()["return_status"])
+print(f"Airspeed: {lost(airspeed):.3f} m/s, lift coefficient: {lost(CL):,.0f}")
+```
+
+These numbers have no physical meaning: the solver stopped far away from any solution. So `Infeasible_Problem_Detected` means "I found no solution near here". The solver reduces the violation of the constraints step by step, and it can reach a point where no small step helps. Three things to do:
+
+- Give a better initial guess: a speed at which such an airplane flies.
+- Keep the variables in their physical range. As written, these equations also hold at negative speeds. With `log_transform=True`, the airspeed stays positive, and then this poor guess works, too.
+- Let `opti.solve_multistart()` try other guesses. Limit the variables first, or it can also return solutions with negative speeds.
+
+## Find any design that meets the requirements
+
+A pilot can reduce the thrust, so the jet can fly at any speed at which the drag is *at most* 4,100 N. With an inequality in place of the second equation, there are infinitely many solutions, and you get one of them:
+
+```{python}
+opti = asb.Opti()
+
+airspeed = opti.variable(init_guess=150)  # m/s
+CL = opti.variable(init_guess=0.5)
+
+pressure = 0.5 * 1.225 * airspeed**2  # Pa
+opti.subject_to(pressure * 22 * CL == 49000)
+opti.subject_to(pressure * 22 * (0.022 + CL**2 / (np.pi * 8 * 0.8)) <= 4100)
+
+any_speed = opti.solve(verbose=False)
+print(f"Airspeed: {any_speed(airspeed):.1f} m/s")
+```
+
+This answers the question "is it possible at all?". The speed itself has no meaning: you get the same one each time, but another initial guess can give another. It is not even the allowed speed closest to the guess, because the solver keeps a distance from the limits of inequalities while it works.
+
+If you need a definite answer, say which solution you prefer. For example, the one closest to 120 m/s:
+
+```{python}
+opti.minimize((airspeed - 120) ** 2)
+closest = opti.solve(verbose=False)
+
+print(f"Airspeed: {closest(airspeed):.1f} m/s")
+```
+
+## Equations inside a design problem
+
+You can combine both: write the equations of the physics as constraints *and* minimize something. The optimizer then solves the equations and finds the design at the same time. It does not solve the equations again for every design that it tries. This is known as *simultaneous analysis and design* (SAND). It is how AeroSandbox handles [trajectories](optimal-control.qmd) and [wings that bend and twist](../examples/aerostructural-wing.qmd).
+
+## Good to know
+
+- **As many independent equations as unknowns:** usually, there is a finite number of solutions.
+- **Fewer equations than unknowns:** there are infinitely many, so add an objective. If you minimize the sum of squares of the unknowns, you get the smallest solution, as `np.linalg.lstsq()` does for linear equations.
+- **More equations than unknowns:** they contradict each other, unless some repeat others. `print(opti.check())` finds this. For the best compromise, [minimize the errors](fit-models-to-data.qmd).
+- An unknown that is a vector is one variable, as in `opti.variable(init_guess=np.ones(100))`, and one constraint can hold for all its elements.
+- For a small system, `scipy.optimize.fsolve()` is an alternative. `Opti` helps if there are inequalities, if there are many unknowns, or if the equations are part of a design problem.
+
+## Related pages
+
+- [Solve differential equations as constraints](differential-equations.qmd): the same idea for functions of time or space.
+- [When a solve fails](when-a-solve-fails.qmd): the tools that find constraints in conflict.
+- [Design sweeps and several starting points](design-sweeps.qmd#sec-solvers-multistart): the settings of `solve_multistart()`.

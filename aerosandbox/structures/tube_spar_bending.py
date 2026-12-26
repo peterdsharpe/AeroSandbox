@@ -7,8 +7,6 @@ from typing import Callable
 class TubeSparBendingStructure(asb.ImplicitAnalysis):
     """
     Model the bending of a cantilever tube spar using Euler-Bernoulli beam theory.
-
-    See the `__init__` method for details and usage examples.
     """
 
     @asb.ImplicitAnalysis.initialize

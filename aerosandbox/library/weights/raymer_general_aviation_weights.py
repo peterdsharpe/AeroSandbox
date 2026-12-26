@@ -23,8 +23,8 @@ def mass_wing(
     Compute the mass of a wing of a general aviation aircraft, according to Raymer's Aircraft
     Design: A Conceptual Approach.
 
-    Note: Torenbeek's wing mass model is likely more accurate; see `mass_wing()` in
-    `torenbeek_weights.py` (same directory).
+    Note: Torenbeek's wing mass model is likely more accurate; see
+    `aerosandbox.library.weights.torenbeek_weights.mass_wing()`.
 
     Parameters
     ----------

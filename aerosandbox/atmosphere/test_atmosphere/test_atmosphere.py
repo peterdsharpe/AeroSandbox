@@ -1,113 +1,81 @@
-from aerosandbox import Atmosphere
-import pytest
-import aerosandbox.numpy as np
-import pandas as pd
+import warnings
 from pathlib import Path
 
-"""
-Validates the Atmosphere class against data from the International Standard Atmosphere (ISA).
+import casadi as cas
+import pandas as pd
+import pytest
 
-Some deviation is allowed, as the ISA model is not C1-continuous, but we want our to be C1-continuous for optimization. 
-"""
-
-isa_data = pd.read_csv(str(Path(__file__).parent / "../isa_data/isa_sample_values.csv"))
-altitudes = isa_data["Altitude [m]"].values
-pressures = isa_data["Pressure [Pa]"].values
-temperatures = isa_data["Temperature [K]"].values
-densities = isa_data["Density [kg/m^3]"].values
-speeds_of_sound = isa_data["Speed of Sound [m/s]"].values
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox import Atmosphere
 
 
-def test_isa_atmosphere():
-    for altitude, pressure, temperature, density, speed_of_sound in zip(
-        altitudes, pressures, temperatures, densities, speeds_of_sound
-    ):
-        atmo = Atmosphere(altitude=altitude, method="isa")
-
-        if (
-            altitude >= atmo._valid_altitude_range[0]
-            and altitude <= atmo._valid_altitude_range[1]
-        ):
-            fail_message = f"FAILED @ {altitude} m"
-
-            assert atmo.pressure() == pytest.approx(pressure, abs=100), fail_message
-            assert atmo.temperature() == pytest.approx(temperature, abs=1), fail_message
-            assert atmo.density() == pytest.approx(density, abs=0.01), fail_message
-            assert atmo.speed_of_sound() == pytest.approx(speed_of_sound, abs=1), (
-                fail_message
-            )
-
-
-def test_isa_atmosphere_against_ussa1976_layer_bases():
+def test_isa_against_table():
     """
-    Regression test: the ISA implementation should reproduce the official
-    U.S. Standard Atmosphere 1976 (NASA-TM-X-74335) pressures at the layer
-    base altitudes essentially exactly. This requires using the standard's
-    g_0 = 9.80665 m/s^2 in the hydrostatic relation; a previous version used
-    g = 9.81, which gave pressures up to ~0.4% low at high altitudes.
-
-    Reference values are geopotential altitudes and pressures from the
-    USSA1976 tables (which the ISA shares below 32 km, per ISO 2533).
+    The International Standard Atmosphere up to 30 km, from the Engineering Toolbox; see `isa_data/CITATION.md`. Its
+    altitudes are geometric ones, and ours are geopotential ones: h = r * z / (r + z), with r = 6356.766 km. (Without
+    this, the pressure at 30 km would be off by 2%.)
     """
-    ussa1976_pressures = {  # Geopotential altitude [m] -> Pressure [Pa]
-        0: 101325.0,
-        11000: 22632.06,
-        20000: 5474.889,
-        32000: 868.0187,
-        47000: 110.9063,
-        51000: 66.93887,
-        71000: 3.956420,
-    }
-    for altitude, pressure in ussa1976_pressures.items():
-        atmo = Atmosphere(altitude=altitude, method="isa")
-        assert atmo.pressure() == pytest.approx(pressure, rel=1e-5), (
-            f"FAILED @ {altitude} m"
-        )
+    table = pd.read_csv(Path(__file__).parent / "../isa_data/isa_sample_values.csv")
+    z = table["Altitude [m]"].values
+    atmo = Atmosphere(altitude=6356766 * z / (6356766 + z), method="isa")
+    for column, values, tolerance in [
+        ("Temperature [K]", atmo.temperature(), 3e-4),
+        ("Pressure [Pa]", atmo.pressure(), 5e-4),
+        ("Density [kg/m^3]", atmo.density(), 5e-4),
+        # (At 10 km, the table says 299.8, where sqrt(1.4 * R * 223.25) is 299.5)
+        ("Speed of Sound [m/s]", atmo.speed_of_sound(), 1e-3),
+        ("Kinematic Viscosity [m^2/s]", atmo.kinematic_viscosity(), 1e-3),
+    ]:
+        assert values == pytest.approx(table[column].values, rel=tolerance), column
 
 
-def test_isa_atmosphere_casadi_matches_numpy():
+def test_isa_against_ussa1976_layer_bases():
     """
-    Within an optimization, the ISA functions should give the same numbers.
+    Regression test: the ISA implementation should reproduce the official U.S. Standard Atmosphere 1976
+    (NASA-TM-X-74335) at the base of each layer essentially exactly. (These are geopotential altitudes. The ISA is the
+    same below 32 km, per ISO 2533.) This requires the standard's g_0 = 9.80665 m/s^2 in the hydrostatic relation; a
+    previous version used g = 9.81, which gave pressures up to ~0.4% low at high altitudes.
     """
-    import aerosandbox as asb
-    from aerosandbox.atmosphere._isa_atmo_functions import (
-        pressure_isa,
-        temperature_isa,
-    )
-
-    altitudes_test = np.array([0.0, 5e3, 11e3, 32e3, 71e3])
-
-    pressure_numpy = pressure_isa(altitudes_test)
-    temperature_numpy = temperature_isa(altitudes_test)
-
-    opti = asb.Opti()
-    altitudes = opti.parameter(altitudes_test)
-    pressure_casadi = opti.value(pressure_isa(altitudes))
-    temperature_casadi = opti.value(temperature_isa(altitudes))
-
-    assert pressure_casadi == pytest.approx(pressure_numpy, rel=1e-12)
-    assert temperature_casadi == pytest.approx(temperature_numpy, rel=1e-12)
+    altitude, pressure, temperature = np.array(
+        [
+            [0, 101325.0, 288.15],
+            [11000, 22632.06, 216.65],
+            [20000, 5474.889, 216.65],
+            [32000, 868.0187, 228.65],
+            [47000, 110.9063, 270.65],
+            [51000, 66.93887, 270.65],
+            [71000, 3.956420, 214.65],
+        ]
+    ).T
+    atmo = Atmosphere(altitude=altitude, method="isa")
+    assert atmo.pressure() == pytest.approx(pressure, rel=1e-5)
+    assert atmo.temperature() == pytest.approx(temperature)
+    # Below sea level, the temperature goes on to rise
+    assert Atmosphere(altitude=-2000, method="isa").temperature() == 301.15
 
 
-@pytest.mark.filterwarnings("ignore:The atmosphere model is only valid")
-def test_diff_atmosphere():
-    altitudes = np.linspace(-50e2, 150e3, 1000)
-    atmo_isa = Atmosphere(altitude=altitudes, method="isa")
-    atmo_diff = Atmosphere(altitude=altitudes)
-    temp_isa = atmo_isa.temperature()
-    pressure_isa = atmo_isa.pressure()
-    temp_diff = atmo_diff.temperature()
-    pressure_diff = atmo_diff.pressure()
-    assert max(abs((temp_isa - temp_diff) / temp_isa)) < 0.025, (
-        "temperature failed for differentiable model"
-    )
-    assert max(abs((pressure_isa - pressure_diff) / pressure_isa)) < 0.01, (
-        "pressure failed for differentiable model"
-    )
+def test_other_properties():
+    """
+    At sea level, from the U.S. Standard Atmosphere 1976: a viscosity of 1.7894e-5 kg/(m s), and a mean free path of
+    6.6332e-8 m. (Ours follows from the viscosity instead of the collision diameter, which gives 4% less.) A deviation of
+    the temperature changes the density, but not the pressure.
+    """
+    atmo = Atmosphere(altitude=0, method="isa")
+    assert atmo.dynamic_viscosity() == pytest.approx(1.7894e-5, rel=1e-4)
+    assert atmo.mean_free_path() == pytest.approx(6.6332e-8, rel=0.05)
+    assert atmo.knudsen(1e-6) == pytest.approx(atmo.mean_free_path() / 1e-6)
+    assert atmo.ratio_of_specific_heats() == 1.4
+
+    hot = Atmosphere(altitude=0, method="isa", temperature_deviation=20)
+    assert hot.temperature() == pytest.approx(308.15)
+    assert hot.pressure() == pytest.approx(101325)
+    assert hot.density() == pytest.approx(1.225 * 288.15 / 308.15, rel=1e-5)
+    assert hot.speed_of_sound() == pytest.approx(340.294 * (308.15 / 288.15) ** 0.5)
 
 
-def test_diff_atmosphere_errors_in_docstring():
-    """The errors of the default model that the docstring of Atmosphere quotes, relative to the ISA."""
+def test_default_model_agrees_with_isa():
+    """The errors of the default model that the docstring of `Atmosphere` quotes, relative to the ISA."""
     for max_altitude, max_dT, max_drho, max_dp in [
         (18e3, 1.05, 0.005, 1e-4),
         (80e3, 1.75, 0.0065, 1e-3),
@@ -120,7 +88,63 @@ def test_diff_atmosphere_errors_in_docstring():
         assert np.max(np.abs(atmo.pressure() / isa.pressure() - 1)) < max_dp
 
 
-def test_diff_atmosphere_at_altitudes_of_any_shape():
+@pytest.mark.filterwarnings("ignore:The atmosphere model is only valid")
+def test_default_model_outside_of_its_range():
+    """Down to -5 km and up to 150 km, it stays within 1% (pressure) and 2.5% (temperature) of the extrapolated ISA."""
+    altitudes = np.linspace(-5e3, 150e3, 1000)
+    isa = Atmosphere(altitude=altitudes, method="isa")
+    atmo = Atmosphere(altitude=altitudes)
+    assert atmo.temperature() == pytest.approx(isa.temperature(), rel=0.025)
+    assert atmo.pressure() == pytest.approx(isa.pressure(), rel=0.01)
+
+
+def test_default_model_is_smooth():
+    """
+    The derivatives from CasADi agree with finite differences, and the slope of the temperature has no jump. In the ISA,
+    it jumps at 11 km, from -6.5 K/km to zero, which stops an optimizer.
+    """
+    x = cas.MX.sym("x")
+    atmo = Atmosphere(altitude=x)
+    f = cas.Function(
+        "f", [x], [cas.gradient(atmo.temperature(), x), cas.gradient(atmo.density(), x)]
+    )
+    altitude = np.linspace(8e3, 14e3, 601)
+    slope, density_slope = [y.full().flatten() for y in f(altitude.reshape(1, -1))]
+    above, below = [Atmosphere(altitude=altitude + step) for step in (0.1, -0.1)]
+    assert slope == pytest.approx(
+        (above.temperature() - below.temperature()) / 0.2, abs=1e-8
+    )
+    assert density_slope == pytest.approx(
+        (above.density() - below.density()) / 0.2, rel=1e-6
+    )
+    assert slope[[0, -1]] == pytest.approx([-6.5e-3, 0], abs=2e-4)
+    assert np.max(np.abs(np.diff(slope))) < 0.05 * 6.5e-3  # For steps of 10 m
+
+
+def test_isa_atmosphere_in_an_optimization():
+    """
+    Within an optimization, the ISA functions should give the same numbers.
+    """
+    from aerosandbox.atmosphere._isa_atmo_functions import (
+        pressure_isa,
+        temperature_isa,
+    )
+
+    altitudes_test = np.array([-1e3, 0.0, 5e3, 11e3, 15e3, 32e3, 71e3])
+
+    pressure_numpy = pressure_isa(altitudes_test)
+    temperature_numpy = temperature_isa(altitudes_test)
+
+    opti = asb.Opti()
+    altitudes = opti.parameter(altitudes_test)
+    pressure_in_opti = opti.value(pressure_isa(altitudes))
+    temperature_in_opti = opti.value(temperature_isa(altitudes))
+
+    assert pressure_in_opti == pytest.approx(pressure_numpy, rel=1e-12)
+    assert temperature_in_opti == pytest.approx(temperature_numpy, rel=1e-12)
+
+
+def test_default_model_at_altitudes_of_any_shape():
     """The default model used to refuse 2D altitudes, which the ISA model accepted."""
     altitudes = np.linspace(0, 20e3, 12).reshape(3, 4)
     atmo = Atmosphere(altitude=altitudes)
@@ -153,8 +177,6 @@ def test_density_altitude_on_a_hot_day():
 
 
 def test_density_altitude_casadi():
-    import casadi as cas
-
     x = cas.MX.sym("x")
     y = Atmosphere(altitude=x, temperature_deviation=10).density_altitude()
     f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
@@ -173,10 +195,6 @@ def test_density_altitude_casadi():
 
 
 def test_warns_outside_of_valid_range():
-    import warnings
-
-    import casadi as cas
-
     for altitude in [150e3, np.array([0, 90e3]), -6e3]:
         with pytest.warns(UserWarning, match="only valid from -5 to 80 km"):
             Atmosphere(altitude=altitude)
@@ -205,35 +223,3 @@ def test_bad_method_raises_lazily_if_mutated_after_construction():
         atmo.pressure()
     with pytest.raises(ValueError, match="method"):
         atmo.temperature()
-
-
-def plot_isa_residuals():
-    atmo = Atmosphere(altitude=altitudes, method="isa")
-
-    import matplotlib.pyplot as plt
-    import seaborn as sns
-
-    sns.set(palette=sns.color_palette("husl"))
-
-    fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
-    plt.plot(altitudes, atmo.pressure() - pressures)
-    plt.xlabel(r"Altitude [m]")
-    plt.ylabel(r"Pressure Difference [Pa]")
-    plt.title(r"Pressure Difference between ASB ISA Model and ISA Table")
-    plt.tight_layout()
-    plt.legend()
-    plt.show()
-
-    fig, ax = plt.subplots(1, 1, figsize=(6.4, 4.8), dpi=200)
-    plt.plot(altitudes, atmo.temperature() - temperatures)
-    plt.xlabel(r"Altitude [m]")
-    plt.ylabel(r"Temperature Difference [K]")
-    plt.title(r"Temperature Difference between ASB ISA Model and ISA Table")
-    plt.tight_layout()
-    plt.legend()
-    plt.show()
-
-
-if __name__ == "__main__":
-    # plot_isa_residuals()
-    pytest.main()

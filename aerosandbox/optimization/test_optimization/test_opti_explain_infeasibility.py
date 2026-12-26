@@ -6,7 +6,7 @@ import aerosandbox.numpy as np
 
 def test_explain_infeasibility_wing():
     """
-    The infeasible wing of docs/book, chapter "FAQ and troubleshooting".
+    The infeasible wing of docs/guides/troubleshooting.qmd.
 
     By hand: the stall speed needs a wing area of at least 10.25 m^2, so that an aspect ratio of 15 needs a span of
     12.40 m. Relaxing the span limit (by 3.3%) is a smaller change than relaxing either of the others (by 6.3%).
@@ -72,7 +72,9 @@ def test_explain_infeasibility_block_move():
         assert change["relative"] == pytest.approx(1 / 3, abs=2e-3)
         assert change["absolute"] == pytest.approx(1, abs=6e-3)
     assert "`x[-1] == 1`" in str(report)
-    assert "`v (definition as a derivative)` (all 100 elements, " in str(report)
+    assert (
+        "`v (definition as a derivative)` (all 100 elements, " in report["conflict"][2]
+    )
 
 
 @pytest.mark.parametrize("log_transform", [False, True])
@@ -227,7 +229,3 @@ def test_explain_infeasibility_prints_nothing(capfd):
     report = opti.explain_infeasibility()
     assert not report["feasible"]
     assert capfd.readouterr() == ("", "")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

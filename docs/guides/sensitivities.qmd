@@ -1,0 +1,183 @@
+---
+title: "Sensitivities: what does each requirement cost?"
+description: "One solve also tells you what drives the best design: its sensitivity to every input, and the price of every constraint (shadow prices, dual variables)."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-solvers-duals}
+
+What does one more kilogram cost? Should you work on the drag, or on the wing area? After a solve, AeroSandbox can tell you how much the best result would change with each input and each limit of your problem. These numbers are called *sensitivities*, and they cost no further solve.
+
+## An example: flying with the least power
+
+An electric airplane flies level, at the speed that needs the least power. If it flies faster, friction costs more. If it flies slower, the wing must work harder, and the drag that comes with lift grows. The optimizer finds the speed in between.
+
+The inputs whose price we want to know are parameters, made with `opti.parameter()`. A parameter is a number that the optimizer cannot change, but that you can change between solves.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+
+weight = opti.parameter(8000, name="Weight [N]")
+wing_area = opti.parameter(10, name="Wing area [m²]")
+air_density = opti.parameter(1.225, name="Air density [kg/m³]")
+CD0 = opti.parameter(0.030, name="Drag coefficient without lift")
+CL_max = opti.parameter(1.6, name="Maximum lift coefficient")
+
+airspeed = opti.variable(init_guess=30)  # m/s
+CL = opti.variable(init_guess=1)
+
+pressure = 0.5 * air_density * airspeed**2  # Pa
+CD = CD0 + CL**2 / (np.pi * 8 * 0.9)  # aspect ratio 8, span efficiency 0.9
+power = pressure * wing_area * CD * airspeed  # W
+
+lift_price = opti.subject_to(pressure * wing_area * CL == weight)
+stall_price = opti.subject_to(CL <= CL_max)
+opti.minimize(power)
+sol = opti.solve(verbose=False)
+
+print(f"Power:            {sol(power) / 1000:.1f} kW")
+print(f"Airspeed:         {sol(airspeed):.1f} m/s")
+print(f"Lift coefficient: {sol(CL):.2f}")
+```
+
+## Ask for all of them at once
+
+```{python}
+print(sol.sensitivity_report())
+```
+
+Read the first column. It says by how many percent the least power changes if an input grows by 1%, after you optimize again:
+
+- **Weight** matters most. 1% more weight costs `{python} f"{sol.sensitivity(weight, normalized=True):.1f}"`% more power.
+- **Wing area and air density** have a minus sign: more of them saves power.
+- **A higher limit on the lift coefficient** saves nothing here. The airplane flies at `{python} f"{sol(CL):.2f}"`, below its limit of 1.6, so the limit does not matter.
+
+A constraint is *tight* if the best design touches its limit. The report lists only those, because a loose constraint has no price. The last column says where you wrote each input or constraint. (In a notebook, a number stands for the cell.)
+
+For a single number in the units of your problem, use `sol.sensitivity()`:
+
+```{python}
+watts_per_newton = sol.sensitivity(weight)
+print(f"One more kilogram costs {9.81 * watts_per_newton:.0f} W")
+```
+
+## The price of a limit
+
+`opti.subject_to()` returns the *dual variable* of the constraint, also known as its Lagrange multiplier or shadow price. It says how much the objective would improve if the limit moved by one unit.
+
+Suppose that our airplane has a simpler wing, which stalls at a lift coefficient of 1.3:
+
+```{python}
+simpler = opti.solve(parameter_mapping={CL_max: 1.3}, verbose=False)
+
+print(f"Lift coefficient: {simpler(CL):.2f}")
+print(f"Power:            {simpler(power) / 1000:.2f} kW")
+print(f"Price of the limit: {simpler(stall_price):.0f} W per unit")
+```
+
+Now the airplane flies at its limit, and the limit has a price. Flaps that raise it by 0.01 would save `{python} f"{0.01 * simpler(stall_price):.0f}"` W. Whether they are worth it depends on what they weigh, and you know the price of weight, too.
+
+```{python}
+#| label: fig-price
+#| fig-cap: "The least power for each maximum lift coefficient. The price at 1.3 is the slope of the curve there."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+limits = np.linspace(1.15, 1.6, 40)
+least_power = np.array([
+    opti.solve(parameter_mapping={CL_max: limit}, verbose=False)(power)
+    for limit in limits
+]) / 1000  # kW
+opti.set_value(CL_max, 1.6)  # A sweep leaves its last value behind
+start = simpler(power) / 1000
+price = simpler(stall_price) / 1000  # kW per unit
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(limits, least_power, color="C0")
+ax.plot(limits, start - price * (limits - 1.3), "--", color="C3", linewidth=1.5)
+ax.plot(1.3, start, "o", color="C3")
+for text, x, y, offset, style in [
+    ("simpler wing", 1.3, start, (8, 6), dict(color="C3", weight="bold")),
+    ("what the price promises", 1.35, start - 0.05 * price, (-8, -14),
+     dict(color="C3", ha="right")),
+    ("least power", 1.55, least_power[-1], (0, 8),
+     dict(color="C0", weight="bold", ha="center")),
+]:
+    ax.annotate(text, (x, y), offset, textcoords="offset points", **style)
+drop = np.ptp(least_power)
+ax.set_ylim(least_power.min() - 0.2 * drop, least_power.max() + 0.05 * drop)
+ax.set_xlabel("Maximum lift coefficient [-]")
+ax.set_ylabel("Least power [kW]")
+ax.set_title("A price holds only nearby")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (1.49, 20.42, "least power", "C0"), (1.24, 20.37, "sensitivity", "C3"))
+```
+
+A price is the slope at one point, so it holds only nearby (@fig-price). Raising the limit by 0.1 does not save ten times as much, because the price falls to zero as the limit approaches `{python} f"{sol(CL):.2f}"`, the best lift coefficient. For large changes, [solve again](design-sweeps.qmd).
+
+## Are the numbers right?
+
+This example is small enough to solve by hand. The lift must equal the weight, and if you put this into the formula for the power, you get
+
+$$
+P = W^{3/2} \sqrt{\frac{2}{\rho S}} \; \frac{C_D}{C_L^{3/2}}.
+$$
+
+At the best speed, the total drag is four times the drag without lift, whatever the inputs are. So the least power is proportional to $W^{3/2} \rho^{-1/2} S^{-1/2} C_{D_0}^{1/4}$, and these exponents are the percentages in the report. We can also change each input a little and solve again:
+
+```{python}
+#| code-fold: true
+#| code-summary: "Show the comparison"
+print("Input      sensitivity   by solving again   by hand")
+for name, parameter, exponent in [
+    ("weight", weight, 1.5),
+    ("area", wing_area, -0.5),
+    ("density", air_density, -0.5),
+    ("CD0", CD0, 0.25),
+]:
+    value = sol(parameter)
+    more, less = [
+        opti.solve(parameter_mapping={parameter: factor * value}, verbose=False)(power)
+        for factor in (1.0001, 0.9999)
+    ]
+    opti.set_value(parameter, value)
+    again = (more - less) / 0.0002 / sol(power)
+    sensitivity = sol.sensitivity(parameter, normalized=True)
+    print(f"{name:10}{sensitivity:12.4f}{again:19.4f}{exponent:10.2f}")
+```
+
+## Good to know
+
+- Sensitivities need a solution that converged. Otherwise, `sol.sensitivity()` raises an error.
+- They hold for small changes. They do not know that another constraint may become tight on the way.
+- A dual variable from `subject_to()` has no sign. For an inequality, the direction is clear, since a tighter limit never helps. For an equality, use `sol.sensitivity()`, which has a sign.
+- Dual variables have the units of your objective. If you minimize the power in kilowatts, prices are in kilowatts, too.
+- If two tight constraints say the same thing, the price is split between them, and the split is arbitrary.
+
+::: {.callout-note collapse="true"}
+## Why this costs no further solve
+
+At the optimum, the gradient of the Lagrangian $\mathcal{L} = f + \lambda^\top g$ with respect to the design variables is zero. So if a parameter $p$ changes a little, the change of the design has no effect of its own, and $\mathrm{d}f^*/\mathrm{d}p = \partial\mathcal{L}/\partial p$. The solver has already computed the multipliers $\lambda$, and automatic differentiation gives the rest. Geometric programming tools such as GPkit print the same numbers. Here, the problem does not have to be convex.
+:::
+
+## Related pages
+
+- [Design sweeps](design-sweeps.qmd): what happens far from the best design.
+- [Aircraft sizing](../examples/aircraft-sizing.qmd): the sensitivities of a complete airplane, 15 at a time.
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd): a price of zero, or a very high one, can be a sign of missing physics.

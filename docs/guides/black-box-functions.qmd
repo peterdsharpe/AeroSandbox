@@ -1,0 +1,240 @@
+---
+title: "Use your own code or program in an optimization"
+description: "Put any Python function or external program into a gradient-based optimization: as a black box with finite differences or your own derivatives, or as a table."
+execute:
+  warning: false
+card: "asb.black_box(function)"
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-faq-external}
+
+`asb.Opti` needs the derivatives of everything that it optimizes. It gets them by itself from code that uses `aerosandbox.numpy`, but it can't look into a compiled library, or into a program such as XFoil. There are three solutions. Try them in this order:
+
+1. **Use an equivalent that has derivatives.** [NeuralFoil](airfoil-polars.qmd) replaces XFoil, and [`asb.AeroBuildup`](aerobuildup.qmd) or [`asb.VortexLatticeMethod`](vortex-lattice-and-lifting-lines.qmd) replace AVL. Your own Python function often needs only [other imports](aerosandbox-numpy.qmd).
+2. **Make a table.** Run the program for a set of inputs before the optimization, and use [a fit](fit-models-to-data.qmd) or [an interpolation](lookup-tables.qmd) of the results.
+3. **Wrap the code as a black box.** `asb.black_box()` calls your function during the optimization.
+
+This page shows the third way, and then the second one for an external program.
+
+## Wrap a Python function {#sec-16-surrogate-modeling-black-box}
+
+A streamlined pod must hold 50 liters and have little drag at 30 m/s. Suppose that you have a function for its drag. It searches for the friction coefficient with SciPy, so AeroSandbox can't look inside:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from scipy.optimize import brentq
+
+
+def pod_drag(length, diameter):  # m
+    """Friction of a flat plate, times a factor for the shape."""
+    reynolds = 1.225 * 30 * length / 1.81e-5
+
+    def schoenherr(cf):  # Zero at the right friction coefficient
+        return 0.242 / np.sqrt(cf) - np.log10(reynolds * cf)
+
+    cf = brentq(schoenherr, 1e-4, 1e-1)
+    ratio = diameter / length
+    form_factor = 1 + 1.5 * ratio**1.5 + 7 * ratio**3
+    wetted_area = np.pi**2 / 4 * diameter * length  # m², slender ellipsoid
+    return 0.5 * 1.225 * 30**2 * wetted_area * cf * form_factor  # N
+
+
+print(f"Drag: {pod_drag(length=1, diameter=0.31):.2f} N")
+```
+
+A short, thick pod has a high form factor. A long, thin one has much surface for the same volume. Which is best? If you call this function with optimization variables, it fails, because SciPy needs numbers. So we wrap it. Everything else in the problem stays as usual, such as the constraint for the volume:
+
+```{python}
+wrapped_drag = asb.black_box(pod_drag)
+
+opti = asb.Opti()
+length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)  # m
+diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)  # m
+opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)  # m³
+opti.minimize(wrapped_drag(length, diameter))
+sol = opti.solve(verbose=False)
+
+print(f"Length:   {sol(length):.3f} m")
+print(f"Diameter: {sol(diameter):.3f} m")
+print(f"Drag:     {pod_drag(sol(length), sol(diameter)):.2f} N")
+```
+
+The best pod is about `{python} f"{sol(length) / sol(diameter):.0f}"` times as long as it is thick.
+
+To find a derivative, the wrapper moves each input a little and looks how much the output changes. This is called *finite differences*.
+
+## Better: write it for AeroSandbox
+
+This function is short enough to translate. You don't even need the search: the friction coefficient becomes a variable, and its equation a constraint.
+
+```{python}
+opti = asb.Opti()
+length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)  # m
+diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)  # m
+cf = opti.variable(init_guess=0.003, lower_bound=1e-4)
+
+reynolds = 1.225 * 30 * length / 1.81e-5
+ratio = diameter / length
+form_factor = 1 + 1.5 * ratio**1.5 + 7 * ratio**3
+wetted_area = np.pi**2 / 4 * diameter * length  # m²
+opti.subject_to([
+    0.242 / np.sqrt(cf) == np.log10(reynolds * cf),
+    np.pi / 6 * length * diameter**2 == 0.050,  # m³
+])
+opti.minimize(0.5 * 1.225 * 30**2 * wetted_area * cf * form_factor)
+native = opti.solve(verbose=False)
+
+print(f"Length:   {native(length):.3f} m")
+print(f"Diameter: {native(diameter):.3f} m")
+```
+
+The result is the same, but now the derivatives are exact, and a gradient costs only a few evaluations of the model, however many inputs it has. See [how to solve equations](solve-equations.qmd) for more on this method.
+
+## Give your own derivatives {#sec-16-surrogate-modeling-black-box-jacobian}
+
+Some codes can compute their own derivatives, for example a CFD (computational fluid dynamics) solver with an adjoint method. Pass them as `jacobian=`: a function with the same inputs, which returns one derivative for each input. For our pod, we get them on paper. Then we count how often the code runs with and without them:
+
+```{python}
+def pod_drag_jacobian(length, diameter):
+    drag = pod_drag(length, diameter)  # N
+    ratio = diameter / length
+    form_factor = 1 + 1.5 * ratio**1.5 + 7 * ratio**3
+    wetted_area = np.pi**2 / 4 * diameter * length  # m²
+    cf = drag / (0.5 * 1.225 * 30**2 * wetted_area * form_factor)
+    # By how many percent things change if an input grows by 1%:
+    cf_by_length = -1 / (1 + 0.242 / 2 * np.log(10) / np.sqrt(cf))
+    form_by_ratio = (2.25 * ratio**1.5 + 21 * ratio**3) / form_factor
+    return (
+        drag / length * (1 + cf_by_length - form_by_ratio),  # N/m
+        drag / diameter * (1 + form_by_ratio),  # N/m
+    )
+```
+
+```{python}
+calls = 0
+
+
+def count_calls(function):
+    def counted(length, diameter):
+        global calls
+        calls += 1
+        return function(length, diameter)
+
+    return counted
+
+
+for name, jacobian in [
+    ("Finite differences", None),
+    ("Own derivatives", count_calls(pod_drag_jacobian)),
+]:
+    calls = 0
+    drag = asb.black_box(count_calls(pod_drag), jacobian=jacobian)
+    opti = asb.Opti()
+    length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)
+    diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)
+    opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)
+    opti.minimize(drag(length, diameter))
+    sol = opti.solve(verbose=False)
+    print(f"{name:18}: length {sol(length):.3f} m, {calls} calls")
+```
+
+```{python}
+#| include: false
+calls_without_second = []
+for jacobian in [None, count_calls(pod_drag_jacobian)]:
+    calls = 0
+    drag = asb.black_box(count_calls(pod_drag), jacobian=jacobian)
+    opti = asb.Opti()
+    length = opti.variable(init_guess=1, lower_bound=0.3, upper_bound=5)
+    diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)
+    opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)
+    opti.minimize(drag(length, diameter))
+    opti.solve(
+        verbose=False, options={"ipopt.hessian_approximation": "limited-memory"}
+    )
+    calls_without_second.append(calls)
+```
+
+Most of the calls that remain are for the second derivatives, which the wrapper gets from finite differences of your derivatives. With `options={"ipopt.hessian_approximation": "limited-memory"}` in `opti.solve()`, the solver does without them. This also helps without derivatives of your own: here, it takes `{python} calls_without_second[0]` calls with finite differences, and `{python} calls_without_second[1]` with our derivatives. Use it if your code is slow or noisy.
+
+Wrong derivatives make a solve fail, or lead it to a wrong design. So compare yours with finite differences once. The solver can do that for you:
+
+```{.python}
+opti.solve(options={
+    "ipopt.derivative_test": "first-order",
+    "ipopt.point_perturbation_radius": 1e-3,
+})
+```
+
+If all is well, the log says "No errors detected by derivative checker".
+
+A function can also take and return arrays. `n_in` lists the length of each input, and `n_out` is the length of the output: `asb.black_box(drag, n_in=[5, 1])` is for a function of an array of 5 numbers and a single number.
+
+## Use an external program {#sec-external-patterns}
+
+For XFoil, AVL, and MSES, AeroSandbox contains the code that runs them ([XFoil and MSES](xfoil-and-mses.qmd), [AVL](avl.qmd)). For any other program, write a function that starts it, waits, and reads the result. Our "program" is two lines of Python in a process of its own. It computes the power that an airplane needs at an airspeed:
+
+```{python}
+import subprocess
+import sys
+
+program = """
+speed = float(input())
+print("Power [W]:", 0.00919 * speed**3 + 241 / speed)
+"""
+
+
+def run_program(airspeed):  # m/s
+    result = subprocess.run(
+        [sys.executable, "-c", program],  # The command and its arguments
+        input=str(airspeed),  # What you would type
+        capture_output=True,
+        text=True,
+        timeout=30,  # s, so that a program that hangs does not block you
+        check=True,  # Raise an error if the program reports one
+    )
+    return float(result.stdout.split(":")[1])  # W
+```
+
+Even a fast program takes some milliseconds to start, and an optimizer calls it hundreds of times. So run it before the optimization, and optimize with a table. At the end, run it once more, at the best design:
+
+```{python}
+airspeeds = np.linspace(6, 30, 13)  # m/s
+powers = np.array([run_program(airspeed) for airspeed in airspeeds])  # W
+power_model = asb.InterpolatedModel(airspeeds, powers)
+
+opti = asb.Opti()
+airspeed = opti.variable(init_guess=15, lower_bound=6, upper_bound=30)
+opti.minimize(power_model(airspeed))
+sol = opti.solve(verbose=False)
+
+print(f"Best airspeed:  {sol(airspeed):.2f} m/s")
+print(f"The table says: {sol(power_model(airspeed)):.2f} W")
+print(f"The program:    {run_program(sol(airspeed)):.2f} W")
+```
+
+Programs of this kind have three common problems:
+
+- **Missing results.** Many programs leave out the points at which they do not converge. So match the results by the values that the program reports, and never by their position in the list.
+- **Files in the way.** If a program reads and writes files, give each run a folder of its own, with `tempfile.TemporaryDirectory()` and `cwd=`.
+- **Different versions.** Two builds of the same program can write different columns. Keep the output of a run that fails, and run the program by hand with the same input.
+
+## Good to know
+
+- **Give a black box inputs near 1.** The steps of the finite differences can be too small for large numbers, and then rounding errors spoil the derivatives. In our tests, solves with the altitude in meters often needed three times as many iterations as with kilometers. If you can't change the units, set the step with `fd_step=`. It counts for all inputs.
+- **Your function must be smooth.** Finite differences make noise larger, for example from a solver that stops early. For a little noise, try `fd_method="smoothing"`.
+- **Your function must work outside of the bounds, too.** The steps can go a little beyond them. If the function raises an error there, the solve can fail.
+- **The cost grows with the number of inputs.** For $n$ inputs, a gradient takes about $4n$ calls, and the second derivatives take about $16n^2$, in each iteration. With your own derivatives, only the second ones need finite differences.
+- A black box assumes that each output depends on each input. In large problems, this also makes the solver slower.
+
+## Related pages
+
+- [Lookup tables](lookup-tables.qmd): how to make a table from the results of a program.
+- [Fit a model to data](fit-models-to-data.qmd): the better choice if the results are noisy.
+- [Run XFoil and MSES](xfoil-and-mses.qmd) and [run AVL](avl.qmd): check a finished design with an independent program.

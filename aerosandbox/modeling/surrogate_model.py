@@ -3,11 +3,18 @@ from abc import abstractmethod
 import aerosandbox.numpy as np
 
 
+def _as_arrays(x_data) -> np.ndarray | dict[str, np.ndarray]:
+    """Convert data to an array, or to a dictionary of arrays. It can also be a column or a table of pandas."""
+    if hasattr(x_data, "items") and np.ndim(x_data) != 1:
+        return {k: np.array(v) for k, v in x_data.items()}
+    return np.array(x_data)
+
+
 class SurrogateModel(AeroSandboxObject):
     """
     An abstract class for a surrogate model, which is effectively a callable.
 
-    A SurrogateModel only has the __call__ method, and all subclasses must explicitly overwrite
+    A SurrogateModel only has the `__call__` method, and all subclasses must explicitly overwrite
     this. The only reason it is not a callable is that you want to be able to save it to disk
     (via pickling) while also having the capability to save associated data (for example,
     constants associated with a particular model, or underlying data).

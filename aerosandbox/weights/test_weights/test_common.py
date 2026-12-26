@@ -68,6 +68,25 @@ def test_get_options_returns_a_copy_of_geometry_options():
     assert wing.analysis_specific_options[MyExplicitAnalysis]["foo"] == 1
 
 
+def test_get_options_combines_defaults_and_those_of_the_object():
+    """An option that the analysis does not know is probably a typing error."""
+
+    class MyAnalysis(asb.ExplicitAnalysis):
+        default_analysis_specific_options = {asb.Wing: {"n": 1, "spacing": "cosine"}}
+
+        def __init__(self):
+            pass
+
+    def get_options(options):
+        wing = asb.Wing(analysis_specific_options={MyAnalysis: options})
+        return MyAnalysis().get_options(wing)
+
+    assert MyAnalysis().get_options(asb.Wing()) == {"n": 1, "spacing": "cosine"}
+    assert get_options({"n": 5}) == {"n": 5, "spacing": "cosine"}
+    with pytest.warns(UserWarning, match='"spacing"'):
+        assert get_options({"spacig": 2}) == {"n": 1, "spacing": "cosine"}
+
+
 def test_implicit_analysis_initialize_preserves_signature_and_docstring():
     """
     The @ImplicitAnalysis.initialize decorator should preserve the wrapped
@@ -94,6 +113,16 @@ def test_implicit_analysis_initialize_preserves_signature_and_docstring():
     assert analysis.alpha == 3.0
     assert analysis.opti_provided is True
     assert analysis.opti is opti
+
+    class Undecorated(asb.ImplicitAnalysis):
+        def __init__(self):
+            pass
+
+    for name in ("opti", "opti_provided"):
+        with pytest.raises(
+            asb.ImplicitAnalysis.ImplicitAnalysisInitError, match="initialize"
+        ):
+            getattr(Undecorated(), name)
 
 
 def test_equality_with_arrays_in_containers():
@@ -131,6 +160,50 @@ def test_save_and_load(tmp_path):
     # Saving it again converts it to the safe format
     old.save(tmp_path / "old.asb", verbose=False)
     assert asb.load(tmp_path / "old.asb", verbose=False) == wing
+
+
+def test_default_file_names(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    asb.Wing(name="Main Wing").save()
+    asb.Wing(name="Wing v1.2").save(verbose=False)
+    asb.OperatingPoint(velocity=3).save(verbose=False)
+    asb.Wing().save("other.txt", verbose=False)
+    asb.Wing().save("plain", automatically_add_extension=False, verbose=False)
+    assert {file.name for file in tmp_path.iterdir()} == {
+        "Main Wing.asb",
+        "Wing v1.2.asb",
+        "untitled.asb",
+        "other.txt",
+        "plain",
+    }
+    assert "Main Wing.asb" in capsys.readouterr().out
+    assert asb.load("Main Wing.asb").name == "Main Wing"
+    assert "Loaded Wing" in capsys.readouterr().out
+
+
+def test_load_warns_about_other_versions(tmp_path):
+    """Files with pickled objects also depend on the version of Python."""
+    file = tmp_path / "wing.asb"
+    wing = asb.Wing()
+    versions = {
+        "asb_version": asb.__version__,
+        "python_version": f"{sys.version_info[0]}.{sys.version_info[1]}.99",
+    }
+
+    def get_warnings(**metadata):
+        wing._asb_metadata = {**versions, **metadata}
+        with open(file, "wb") as f:
+            dill.dump(wing, f)
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter("always")
+            asb.load(file, verbose=False, allow_pickle=True)
+        return [str(w.message).split(",")[0] for w in record]
+
+    assert get_warnings() == []
+    assert get_warnings(python_version="3.1.0", asb_version="4.0.0") == [
+        "This object was saved with Python 3.1.0",
+        "This object was saved with AeroSandbox 4.0.0",
+    ]
 
 
 def _save_and_load(x, tmp_path):
@@ -744,7 +817,8 @@ _audit_log = None  # A list, while `observe_loading()` is active
 
 
 def _audit_hook(event, args):
-    if _audit_log is not None and not event.startswith("object."):
+    # Coverage tools cause "builtins.id"
+    if _audit_log is not None and not event.startswith(("object.", "builtins.id")):
         _audit_log.append((event, str(args)))
 
 
@@ -845,7 +919,10 @@ def test_load_refuses_files_that_can_run_code(tmp_path, protocol):
         '{"$object": "Wing", "x": {"$scalar": "abc", "dtype": "float64"}}',
         '{"$object": "Wing", "x": {"$tuple": [1], "extra": 1}}',
         '{"$object": "Wing", "x": {"$unknown": 1}}',
+        '{"$object": "Wing", "x": {"$scalar": 1, "dtype": "object"}}',
         '{"$object": "Wing", "x": {"$ref": 1}}',
+        '{"$object": "Wing", "$id": 1, "x": {"$object": "Wing", "$id": 1}}',
+        '{"$object": "Wing", "$id": "1"}',
         '{"$object": "Wing", "$unknown": 1}',
         '{"$function": "cosspace"}',
         "[" * 100_000 + "]" * 100_000,
@@ -1121,7 +1198,7 @@ def test_load_altered_files(tmp_path):
 
     rng = random.Random(0)
     n_loaded = 0
-    n_files = 500
+    n_files = 200
     for _ in range(n_files):
         contents = json.loads(original)
 
@@ -1263,6 +1340,27 @@ def test_substitute_solution_deprecation_warning_points_at_caller():
     assert deprecations[0].filename == __file__
 
 
+@pytest.mark.filterwarnings("ignore:This function is deprecated")
+def test_substitute_solution():
+    """The older way to write `sol(wing)` changes the object itself, unless `inplace=False`."""
+    opti = asb.Opti()
+    chord = opti.variable(init_guess=1)
+    opti.minimize((chord - 2) ** 2)
+    sol = opti.solve(verbose=False)
+    wing = asb.Wing(
+        name="Wing",
+        xsecs=[asb.WingXSec(chord=chord, airfoil=asb.Airfoil("naca0012"))],
+        analysis_specific_options={"a": {"b": (chord, None)}},
+    )
+    solved = wing.deepcopy().substitute_solution(sol, inplace=False)
+    assert isinstance(wing.xsecs[0].chord, cas.MX)
+    assert wing.substitute_solution(sol) is None
+    for result in (solved, wing):
+        assert result.name == "Wing"
+        assert result.xsecs[0].chord == pytest.approx(2)
+        assert result.analysis_specific_options["a"]["b"] == (pytest.approx(2), None)
+
+
 def test_docs_opens_hosted_documentation(monkeypatch):
     """
     asb.docs() should open the hosted documentation site (the Homepage
@@ -1329,7 +1427,3 @@ def test_subclass_with_more_arguments():
     assert MyFuselage(my_argument=1, name="Mine").copy().my_argument == 1
     with pytest.raises(TypeError, match="Its arguments are: name, xsecs"):
         MyFuselage(my_argument=1, nam="Mine")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

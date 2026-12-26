@@ -872,7 +872,7 @@ def high_lift_wing(
     loads = vlm.get_spanwise_loads()
     strips = range(*vlm._strips[0, "right"])
     margins = vlm._average_over_half_a_chord(
-        vlm._compute_CL_max(strips, Cl_max_method) - loads["CL"],
+        vlm._compute_CL_max(strips, Cl_max_method)[0] - loads["CL"],
         vlm._describe_strips(strips),
         symmetric=True,
     )

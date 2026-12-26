@@ -1,0 +1,392 @@
+/* The look of the site, on top of Great Docs. Everything else comes from there. */
+
+/*-- scss:defaults --*/
+$font-family-sans-serif: "Inter", system-ui, sans-serif;
+$primary: #0b6e99;
+
+/*-- scss:rules --*/
+@font-face {
+  font-family: "Inter";
+  src: url("assets/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --accent: #0b6e99;
+  --muted: #566a74;
+  --line: #dfe6ea;
+  --card: #f5f8fa;
+}
+
+body.quarto-dark {
+  --accent: #56bce0;
+  --muted: #9fb0b9;
+  --line: #2a363d;
+  --card: #1a2329;
+  --gd-bg-primary: #12191d;
+  --gd-bg-tertiary: #1a2329;
+  --gd-sidebar-bg: #12191d;
+  --gd-code-bg: #1a2329;
+}
+
+/* Great Docs sets these element by element, hence !important */
+body, p, h1, h2, h3, h4, .navbar, .navbar .menu-text, .navbar-title, .sidebar-item-text, #TOC a, .table, .btn { font-family: "Inter", system-ui, sans-serif !important; }
+
+html, body { --gd-active-link: var(--accent) !important; }
+
+#quarto-sidebar a.active { color: var(--accent) !important; }
+
+h1, h2, h3 {
+  font-weight: 650 !important;
+  text-wrap: balance;
+}
+
+/* A link to a section: its heading lands below the bar at the top, which is higher on phones */
+html {
+  scroll-padding-top: 90px;
+
+  @media (max-width: 991px) { scroll-padding-top: 170px; }
+}
+
+section:target::before { display: none !important; }
+
+.navbar-title { border: 0 !important; }
+
+/* On small phones, and between phones and laptops, the bar has room for the bird, but not for the name and GitHub's numbers */
+@media (max-width: 379.98px), (min-width: 992px) and (max-width: 1279.98px) {
+  .navbar-title, .repo-stats { display: none !important; }
+}
+
+/* The keys work without a button, too: "?" shows them */
+#gd-keyboard-btn-container { display: none !important; }
+
+/* Labels for old links, []{#sec-...}, take no space */
+main p:has(> span[id^="sec-"]:empty) { margin: 0; }
+
+.nav-page a { color: var(--muted) !important; }
+
+/* Room for the button that leads back to the top */
+.nav-footer-right { padding-right: 3.5rem; }
+
+/* The description of a page is for search engines */
+#title-block-header .description { display: none; }
+
+.btn-primary, .btn-dark { color: white !important; }
+
+.btn-light { color: #10242e !important; }
+
+.panel-tabset .nav-link { color: var(--accent) !important; }
+
+/* Dark mode: calm boxes around code, and readable captions */
+body.quarto-dark :is(div.sourceCode, pre, .code-with-filename-file) {
+  border-color: var(--line) !important;
+  background: var(--card) !important;
+}
+
+.table:not(.gd-summary-table) a {
+  font: inherit !important;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* Tables that code makes look like the others */
+.cell .table {
+  font-size: inherit;
+
+  > tbody > tr > * { --bs-table-bg-type: transparent !important; }
+}
+
+figcaption, details > summary { color: var(--muted) !important; }
+
+/* The wide layout of Great Docs (`wide_layout` in great-docs.yml) needs 1368 px. Laptops get as much of it as fits. */
+html.gd-wide-capable[data-gd-width="wide"] {
+  @media (max-width: 1367.98px) { --gd-wide-t: 0.8 !important; }
+  @media (max-width: 1279.98px) { --gd-wide-t: 0.65 !important; }
+}
+
+/* Code: lines of 88 characters fit into the boxes, on a laptop, too. Longer ones are only in folded code. */
+div.sourceCode pre code { font-size: 0.96em !important; }
+
+@media (min-width: 1200px) and (max-width: 1439.98px) {
+  :is(div.sourceCode, .cell-output) pre code { font-size: 0.91em !important; }
+}
+
+details pre code { white-space: pre-wrap !important; }
+
+/* Outputs: no empty line at the end. `#| classes: wrap` is for printed sentences. */
+.cell-output pre { margin-bottom: 0 !important; }
+
+.wrap .cell-output pre code { white-space: pre-wrap !important; }
+
+.cut { mask-image: linear-gradient(to left, transparent, black 2.5rem); }  /* See scripts.html */
+
+/* 3D figures sleep until a click, so that the page scrolls below them. See scripts.html. */
+.figure-3d {
+  position: relative;
+
+  &:not(.awake) {
+    cursor: pointer;
+
+    > * { pointer-events: none; }
+
+    &::after {
+      content: "Click to turn it";
+      position: absolute;
+      right: 0.7rem;
+      bottom: 0.4rem;
+      color: var(--muted);
+      font-size: 0.8rem;
+
+      @media (pointer: coarse) { content: "Tap to turn it"; }
+    }
+  }
+}
+
+/* Scripts of the examples: the inputs at their top show, and the rest scrolls */
+.script div.sourceCode pre {
+  max-height: 34rem;
+  overflow-y: auto !important;
+}
+
+/* Plots have a light background: turn them dark in dark mode, and keep their hues */
+body.quarto-dark :is(main img:not(.photo), .cards img:not(.photo), .js-plotly-plot) { filter: invert(0.91) hue-rotate(180deg); }
+
+main :is(img, video) {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Cards: the gallery and the front page. Mostly there are four of them, so never three in a row. */
+.cards {
+  display: grid;
+  gap: 1.1rem;
+
+  @media (min-width: 560px) { grid-template-columns: repeat(2, 1fr); }
+  @media (min-width: 1200px) { grid-template-columns: repeat(4, 1fr); }
+
+  a {
+    display: flex;
+    flex-direction: column;
+    padding-bottom: 1rem;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    color: inherit;
+    text-decoration: none !important;
+  }
+
+  img {
+    width: 100%;
+    aspect-ratio: 3 / 2;
+    object-fit: contain;
+    background: white;
+
+    &.photo { object-fit: cover; }
+  }
+
+  a > code {  // Instead of a picture
+    display: grid;
+    aspect-ratio: 3 / 2;
+    place-content: center;
+    padding: 0.5rem;
+    background: var(--gd-code-bg, #f2f5f5);
+    font-size: 0.9rem;
+    text-align: center;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  b, span, small {
+    margin: 0.8rem 1rem 0;
+    overflow-wrap: anywhere;
+  }
+
+  span, small {
+    margin-top: 0.25rem;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+}
+
+.doors b { color: var(--accent); }
+
+/* Pages with cards are wider than others (`page-layout: full`), but lines of text should not be */
+main.column-page-right :is(p, ol) { max-width: 790px; }
+
+/* Tutorials: what you need, and the buttons */
+.tutorial-bar p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.facts {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+/* Cards on the overview of the guides */
+main a.section-card {
+  border-color: var(--line) !important;
+
+  .section-card-title { color: var(--accent) !important; }
+}
+
+/* API reference: the index lists the names below each module, lighter than the entries */
+.reference-names a {
+  border: 0 !important;
+  font: 400 0.8rem "Inter", sans-serif !important;
+  text-decoration: none !important;
+}
+
+/* Front page */
+.front-page {
+  #quarto-content, main {
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .band {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 4rem 1.5rem 0 !important;
+  }
+
+  h2 {
+    margin-top: 0;
+    border: 0;
+    font-size: 1.75rem;
+  }
+
+  .cards:not(.doors) {  // Six pictures
+    @media (min-width: 992px) { grid-template-columns: repeat(3, 1fr); }
+  }
+
+  .more { margin-top: 1rem; }
+}
+
+.example {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.5rem;
+
+  @media (min-width: 1000px) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+}
+
+.hero {
+  position: relative;
+  height: clamp(600px, 78vh, 820px);
+  margin-top: -14px;
+
+  @media (max-width: 767.98px) { height: max(700px, 80vh); }
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 80%;
+  }
+}
+
+.hero-text {
+  position: absolute;
+  inset: 0 0 auto;
+  padding: clamp(1.8rem, 6vh, 4rem) 1.25rem 0;
+  color: #10242e;
+  font-size: 1.12rem;
+  text-align: center;
+
+  h1 {
+    font-size: clamp(2.15rem, 4.6vw, 3.9rem);
+    line-height: 1.06;
+  }
+
+  p {
+    max-width: 37em;
+    margin: 0.7rem auto;
+  }
+
+  .btn {
+    margin: 0.2rem;
+    padding: 0.6rem 1.2rem;
+    font-weight: 600;
+  }
+
+  .btn-dark {
+    padding: 0.6rem 1rem;
+    background: #10242e;
+    white-space: nowrap;
+  }
+
+  code {
+    background: none !important;
+    color: inherit !important;
+    font-size: min(0.9rem, 3.6vw);
+  }
+}
+
+.credit {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.7rem;
+  margin: 0 0 0 1rem;
+  font-size: 0.8rem;
+
+  &, a { color: white !important; }
+}
+
+body.quarto-dark .hero {
+  img { filter: brightness(0.5); }
+
+  .hero-text { color: white; }
+}
+
+/* The wing on the front page (_front_page_animation.py) */
+svg.wing {
+  width: 100%;
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  fill: var(--muted);
+  font-size: 12px;
+
+  .planform, circle { fill: var(--accent); }
+  .guess, .ellipse { fill: none; stroke: var(--muted); }
+  .grid { stroke: var(--line); }
+  .ellipse, .least { stroke: #e07a2c; stroke-dasharray: 5 4; }
+  .value { fill: currentColor; font-size: 20px; font-weight: 650; }
+  .ellipse-note { fill: #d2691e; }
+  .still { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  svg.wing .moving { display: none; }
+  svg.wing .still { display: inline; }
+}
+
+/* Phones: the header in one row instead of two, and pages that never scroll sideways */
+@media (max-width: 991.98px) {
+  .navbar .navbar-toggler { position: static; }
+
+  .navbar .navbar-brand-container.mx-auto {
+    flex: 1 1 0;
+    margin: 0 !important;
+    justify-content: flex-start;
+  }
+
+  .navbar .quarto-navbar-tools { flex: 0 0 auto; }
+
+  .quarto-page-breadcrumbs a { color: var(--muted) !important; }
+
+  main { overflow-wrap: break-word; }
+
+  main :not(pre) > :is(code, a, .doc-object-name) { white-space: normal; }
+
+  .doc-api-page td:first-child { overflow-wrap: anywhere; }
+
+  .katex-display { overflow: auto hidden; }
+}

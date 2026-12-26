@@ -1,0 +1,265 @@
+---
+title: "Transonic airfoils and wings: drag rise"
+description: "Compute the critical Mach number, the drag-divergence Mach number, and the wave drag of an airfoil or a swept wing in Python, and see how accurate they are."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-airfoil-transonic}
+
+Close to the speed of sound, the drag of an airfoil rises steeply. With AeroSandbox, you can find the Mach number where this begins, and estimate the drag beyond it. The estimate takes milliseconds and works inside an optimization. It is good at moderate lift and poor at high lift, so check a finished design with a transonic flow code, such as [MSES](xfoil-and-mses.qmd#sec-external-mses).
+
+## Critical Mach number and drag divergence
+
+Air speeds up as it flows over an airfoil. So it can reach the speed of sound there although the airplane is slower. Two Mach numbers describe what happens:
+
+- At the **critical Mach number**, the flow first becomes sonic somewhere on the surface.
+- At the **drag-divergence Mach number**, somewhat higher, shock waves make the drag rise steeply. The extra drag is called *wave drag*.
+
+Each analysis with NeuralFoil returns both, and the wave drag as well. The example is the RAE 2822, a well-known airfoil for research on transonic flow:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+airfoil = asb.Airfoil("rae2822")
+mach = np.linspace(0, 1.2, 481)
+aero = airfoil.get_aero_from_neuralfoil(alpha=1, Re=6.5e6, mach=mach)
+
+print(f"Critical Mach number:        {aero['mach_crit']:.3f}")
+print(f"Drag-divergence Mach number: {aero['mach_dd']:.3f}")
+
+i = np.argmin(np.abs(mach - 0.8))
+print(f"Drag at Mach 0.8:            {aero['CD'][i]:.4f}")
+print(f"of which wave drag:          {aero['CD_wave'][i]:.4f}")
+```
+
+Both Mach numbers depend on the angle of attack and the Reynolds number, but not on `mach`, so there is one value for the whole sweep. `CD_wave` is already part of `CD`.
+
+## Compared with XFoil, MSES, and SU2
+
+Three other programs have computed the same airfoil at the same angle and Reynolds number. XFoil has no model of shock waves. MSES computes the flow outside the boundary layer with the Euler equations, and SU2 solves the Reynolds-averaged Navier-Stokes equations (RANS).
+
+```{python}
+#| label: fig-transonic
+#| fig-cap: "Drag of the RAE 2822 at an angle of attack of 1° and a Reynolds number of 6.5 million. SU2's high drag before the rise is probably an error of that run."
+#| code-fold: true
+#| code-summary: "Show the code that loads the other results and plots them"
+import matplotlib.pyplot as plt
+import pandas as pd
+
+folder = (  # In AeroSandbox's repository
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
+    "docs/data/rae2822/"
+)
+others = {
+    name: pd.read_json(folder + file, lines=True).sort_values("mach")
+    for name, file in [
+        ("XFoil", "xfoil6.csv"),
+        ("MSES", "mses.csv"),
+        ("SU2", "su2.csv"),
+    ]
+}
+
+fig, ax = plt.subplots(figsize=(7, 4.8))
+for name, color, x, y in [
+    ("XFoil", "C3", 0.83, 0.0051),
+    ("MSES", "C2", 0.50, 0.0040),
+    ("SU2", "C4", 0.30, 0.0098),
+]:
+    style = dict(linestyle="", marker=".", markevery=4) if name == "XFoil" else {}
+    ax.plot(
+        others[name]["mach"], others[name]["CD"], color=color, linewidth=1.4, **style
+    )
+    ax.text(x, y, name, color=color, weight="bold")
+ax.plot(mach, aero["CD"], color="C0")
+ax.text(1.03, 0.19, "AeroSandbox\nwith NeuralFoil", color="C0", weight="bold")
+for value, name, side in [
+    (aero["mach_crit"], "critical ", "right"),
+    (aero["mach_dd"], " drag divergence", "left"),
+]:
+    ax.axvline(value, color="0.6", linewidth=0.8, linestyle="--")
+    ax.text(value, 0.45, name, color="0.4", ha=side, va="top", size=9)
+ax.set_yscale("log")
+ax.set_yticks(
+    [0.005, 0.01, 0.02, 0.05, 0.1, 0.2], ["0.005", "0.01", "0.02", "0.05", "0.1", "0.2"]
+)
+ax.set_ylim(0.0035, 0.5)
+ax.set_xlabel("Mach number [-]")
+ax.set_ylabel("Drag coefficient [-]")
+ax.set_title("The drag rises ten times between Mach 0.75 and 0.85")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in [*ax.lines[:3], *ax.lines[4:]]:
+    _line.remove()
+_common.card(ax, (0.55, 0.06, "drag rise", "C0"))
+```
+
+- **MSES** agrees with AeroSandbox up to the start of the drag rise. Its rise is steeper, before the program stops converging.
+- **SU2** agrees with AeroSandbox within about 10% from Mach 0.83 to 0.9. At Mach 0.8, AeroSandbox gives `{python} f"{1 - aero['CD'][i] / np.interp(0.8, others['SU2']['mach'], others['SU2']['CD']):.0%}"` less drag. The notes that come with the SU2 results call the drag before the rise suspect, and say that no finer meshes were tried. So trust that curve for the shape of the rise, and not for the level before it.
+- **XFoil** misses the wave drag completely.
+
+## How accurate is it? {#accuracy}
+
+The model was fitted to the NACA 0012 and to NASA's supercritical SC(2) airfoils. Its errors in the drag-divergence Mach number are given as RMS (root mean square), which is the typical size of an error:
+
+| Airfoils | Lift | Error in the Mach number |
+|---|---|---|
+| NACA 0012 and SC(2), used for the fit | moderate | about 0.015 (RMS) |
+| three NACA 64A airfoils, new to the model | moderate | 0.02 to 0.05 (RMS) |
+| SC1095, an airfoil for helicopters | lift coefficient above 0.5 | up to almost 0.1 too high |
+
+So there are two weak spots:
+
+- **High lift:** above a lift coefficient of about 0.5, the drag rise can come too late in the model.
+- **Lift beyond drag divergence:** do not trust it. For the airfoil above, the lift in SU2 falls to about zero by Mach 0.85, where the model still gives most of it.
+
+::: {.callout-note collapse="true"}
+## How the model works
+
+NeuralFoil predicts the pressure along the surface without the effects of Mach number, and AeroSandbox adds these.
+
+- **Critical Mach number:** where the point of lowest pressure becomes sonic, with a pressure correction close to that of Kármán and Tsien.
+- **Drag divergence:** depends on the pressure at the *crest*, the point where the surface is parallel to the oncoming air. Behind the crest, the surface faces aft. When the supersonic region reaches there, its suction pulls the airfoil aft, and that is drag.
+- **Wave drag:** an empirical formula, which begins slightly below the drag-divergence Mach number.
+- **Lift:** drops when the shocks separate the flow (buffet).
+
+All of this is smooth, so an optimizer can cross the whole range.
+:::
+
+## A whole wing
+
+[`AeroBuildup`](aerobuildup.qmd) uses the same model for each section of a wing, with the part of the Mach number that is perpendicular to the wing. So sweep delays the drag rise. It returns the wave drag as `D_wave`, in newtons, which is already part of the drag. Here is the wing of a small airliner with a span of 30 m, at Mach 0.8. The solver finds the angle of attack for a lift coefficient of 0.4:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+rae2822 = asb.Airfoil("rae2822")
+air = asb.Atmosphere(altitude=10e3)  # m
+for sweep in [0, 15, 30]:  # degrees, at the leading edge
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec([y * np.tand(sweep), y, 0], chord=chord, airfoil=rae2822)
+        for y, chord in [(0, 5), (15, 2)]  # m
+    ])
+    opti = asb.Opti()
+    op_point = asb.OperatingPoint(
+        atmosphere=air,
+        velocity=0.8 * air.speed_of_sound(),
+        alpha=opti.variable(init_guess=0, upper_bound=5),  # degrees
+    )
+    aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+    opti.subject_to(aero["CL"] == 0.4)
+    sol = opti.solve(verbose=False)
+    CD_wave = aero["D_wave"] / (op_point.dynamic_pressure() * wing.area())
+    print(f"Sweep {sweep:2}°: CD = {sol(aero['CD']):.4f}, "
+          f"of which wave drag: {sol(CD_wave):.4f}")
+```
+
+The wave drag depends on the neural network: with `model_size="xlarge"`, it is about a quarter lower here.
+
+**On a swept transonic wing, expect too little lift and drag.** We compared a well-known test case, the ONERA M6 wing with 30° of sweep at Mach 0.84, with [the results of three RANS codes](https://tmbwg.github.io/turbmodels/onerawingnumerics_val_sa.html). At the same angle of attack, `AeroBuildup` gives 28% less lift. At the same lift coefficient of 0.27, it gives 20 to 30% less drag, depending on the neural network. [`LiftingLine`](vortex-lattice-and-lifting-lines.qmd#sec-aircraft-aero-ll) is closer: 6% less lift and about 20% less drag at the same angle. So use these methods to compare designs, and leave a margin to the drag rise.
+
+## Optimize an airfoil for Mach 0.8
+
+What is the best airfoil at Mach 0.8 and a Reynolds number of 500,000? Airplanes that stay high up for days can meet such conditions, and handbooks have little data for them. We let an optimizer draw it, starting from the NACA 0012. It must be 10% thick at one third of the chord, to have room for a spar. How such an optimization works is explained in [Airfoil shape optimization](airfoil-design-variables.qmd).
+
+```{python}
+#| label: fig-transonic-opt
+#| fig-cap: "The airfoil with the best lift-to-drag ratio at Mach 0.8 and a Reynolds number of 500,000, according to the model."
+#| code-fold: true
+#| code-summary: "Show the optimization and the plotting code"
+import matplotlib.pyplot as plt
+
+
+def best_airfoil(min_thickness):
+    """The shape with the best lift-to-drag ratio, and its aerodynamics."""
+    start = asb.KulfanAirfoil("naca0012")
+    opti = asb.Opti()
+    shape = asb.KulfanAirfoil(
+        name="Optimized",
+        lower_weights=opti.variable(
+            start.lower_weights, lower_bound=-0.5, upper_bound=0.25
+        ),
+        upper_weights=opti.variable(
+            start.upper_weights, lower_bound=-0.25, upper_bound=0.5
+        ),
+        leading_edge_weight=opti.variable(0, lower_bound=-0.5, upper_bound=0.5),
+        TE_thickness=0,
+    )
+    alpha = opti.variable(init_guess=0, lower_bound=-20, upper_bound=20)
+    result = shape.get_aero_from_neuralfoil(alpha=alpha, Re=500e3, mach=0.8)
+
+    def waviness(foil):
+        weights = [foil.lower_weights, foil.upper_weights]
+        return sum(np.sum(np.diff(np.diff(w)) ** 2) for w in weights)
+
+    opti.subject_to(
+        [
+            result["analysis_confidence"] > 0.95,
+            shape.local_thickness(np.linspace(0.01, 0.99, 50)) > 0,
+            shape.local_thickness(0.33) >= min_thickness,
+            shape.lower_weights[0] < -0.05,  # A round nose
+            shape.upper_weights[0] > 0.05,
+            shape.TE_angle() >= 6,  # degrees
+            waviness(shape) < 2 * waviness(start),
+        ]
+    )
+    opti.maximize(result["CL"] / result["CD"])
+    sol = opti.solve(
+        verbose=False,
+        options={"ipopt.mu_strategy": "monotone", "ipopt.start_with_resto": "yes"},
+    )
+    return sol(shape), sol(result)
+
+
+optimized, at_best = best_airfoil(min_thickness=0.10)
+start = asb.KulfanAirfoil("naca0012")
+
+fig, ax = plt.subplots(figsize=(7, 2.6))
+ax.plot(start.x(), start.y(), "--", color="0.6", linewidth=1.2)
+ax.fill(
+    optimized.x(), optimized.y(), facecolor="#dbe7f5", edgecolor="C0", linewidth=1.5
+)
+ax.text(0.45, 0.075, "NACA 0012 (start)", color="0.45", weight="bold", ha="center")
+ax.text(0.42, 0.0, "optimized", color="C0", weight="bold", ha="center")
+ax.set_aspect("equal")
+ax.set_ylim(-0.09, 0.11)
+ax.set_xlabel("Distance along the chord [chords]")
+ax.set_ylabel("Height [chords]")
+ax.set_title("A flat upper side, and camber near the trailing edge")
+plt.show()
+```
+
+```{python}
+#| echo: false
+of_start = start.get_aero_from_neuralfoil(
+    alpha=np.linspace(-2, 8, 101), Re=500e3, mach=0.8
+)
+start_LD = np.max(of_start["CL"] / of_start["CD"])
+best_LD = at_best["CL"] / at_best["CD"]
+sliver, of_sliver = best_airfoil(min_thickness=0)
+```
+
+The result looks like the *supercritical* airfoils that NASA developed in the 1960s and 1970s. The flat upper side keeps the shock weak, and the camber near the trailing edge makes up for the lost lift. Its lift-to-drag ratio is `{python} f"{best_LD:.0f}"`, and the NACA 0012 reaches `{python} f"{start_LD:.0f}"` at most.
+
+Two warnings come with this result:
+
+- The best lift coefficient is `{python} f"{at_best['CL']:.2f}"`, where the drag rise can come [too late in the model](#accuracy). So this airfoil is a candidate for a check with MSES or a RANS code, and it is not a finished design.
+- Without the limit on thickness, the optimizer returns an airfoil only `{python} f"{sliver.max_thickness():.0%}"` thick, with a lift-to-drag ratio of `{python} f"{of_sliver['CL'] / of_sliver['CD']:.0f}"`. No wing structure fits into that, but the aerodynamic model does not include structure.
+
+## Related pages
+
+- [Run XFoil and MSES from Python](xfoil-and-mses.qmd#sec-external-mses): the check for a transonic design.
+- [Airfoil shape optimization](airfoil-design-variables.qmd): how the optimization works, and which limits it needs.
+- [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): how far to trust it below the speed of sound.

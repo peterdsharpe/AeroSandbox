@@ -1,6 +1,6 @@
 # Examples
 
-Each script answers one design question with AeroSandbox, from the inputs at its top to a printed result and a second calculation that checks it. Copy the closest one and change its inputs; the text at the top of each script says what it assumes and what it leaves out. [The AeroSandbox Book](https://peterdsharpe.github.io/AeroSandbox/examples.html) has a page for each script, which explains how it works.
+Each script answers one design question with AeroSandbox, from the inputs at its top to a printed result and a second calculation that checks it. Copy the closest one and change its inputs; the text at the top of each script says what it assumes and what it leaves out. [The documentation](https://peterdsharpe.github.io/AeroSandbox/examples/index.html) has a page for each script, which explains how it works.
 
 | Script | Question |
 |---|---|

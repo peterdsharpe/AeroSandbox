@@ -350,7 +350,9 @@ _FUNCTIONS = dict(
         x, (reps,) if isinstance(reps, int) else tuple(reps)
     ),
     repeat=lambda x, n, axis=None: torch.repeat_interleave(x, n, axis),
-    roll=lambda x, shift, axis=None: torch.roll(x, shift, axis),
+    roll=lambda x, shift, axis=None: torch.roll(
+        x, shift if np.ndim(axis) == np.ndim(shift) else (shift,) * len(axis), axis
+    ),
     take=lambda x, i, axis=None: (
         x.reshape(-1)[i]
         if axis is None

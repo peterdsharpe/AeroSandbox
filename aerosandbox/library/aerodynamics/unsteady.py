@@ -33,7 +33,7 @@ def calculate_reduced_time(
     """
     Calculate reduced time from time in seconds and velocity history in m/s.
 
-    For constant velocity it reduces to s = 2*U*t/c. The reduced time is the number of
+    For constant velocity it reduces to `s = 2*U*t/c`. The reduced time is the number of
     semichords travelled by the airfoil/aircraft, i.e. 2 / chord * integral from t0 to t of
     velocity dt.
 

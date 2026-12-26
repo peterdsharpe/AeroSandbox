@@ -1,7 +1,7 @@
 AeroSandbox Changelog
 =====================
 
-This log keeps track of any major or breaking changes to AeroSandbox. It is not intended to be a comprehensive log of all changes (for that, see [the commit history](https://github.com/peterdsharpe/AeroSandbox/commits/master)), but attempts to catalog all highlights major changes that practical industry users might care about. For this reason, patch versions might have no changelog entries at all.
+This log keeps track of any major or breaking changes to AeroSandbox. It is not intended to be a comprehensive log of all changes (for that, see [the commit history](https://github.com/peterdsharpe/AeroSandbox/commits/main)), but attempts to catalog all highlights major changes that practical industry users might care about. For this reason, patch versions might have no changelog entries at all.
 
 ## Guidance for writing code that doesn't break
 
@@ -32,7 +32,7 @@ my_function(
 
 Also, for at least one version before a breaking change, AeroSandbox development will make a good effort to provide a deprecation warning for any breaking changes.
 
-# In-progress (develop) version
+# Unreleased
 
 - **Arrays of any library:** every analysis takes tensors of PyTorch and arrays of JAX, for any number in the geometry, the operating point, or an airfoil, and returns the same kind, with gradients. This includes analyses that contain a solver, such as `NonlinearLiftingLine` and `Trim`, and `np.solve_ivp()`. It does not include `black_box()`.
 - **Derivatives of an optimum:** the formulas and bounds of an `Opti` problem can contain tensors of PyTorch and arrays of JAX. `Opti` solves with their values, and the results of `sol(...)` have first and second derivatives by them. With `jax.jit()` and `jax.vmap()`, the solver runs when the compiled function runs; `torch.vmap()` does not work. An initial guess and a scale only use the values, and the value of an `opti.parameter()` must be a number: use the tensor itself instead.
@@ -77,19 +77,86 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
 - `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
 - A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
-- `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.
-- **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`. Coordinates can also be a DataFrame, a `np.matrix`, or text: they become an array of floats.
-- Solving the same `Opti` problem again, with other values of its parameters or from another initial guess, is faster, and so is `Opti.solve_sweep()`: `Opti` keeps its solver while the problem and the settings stay the same. For an airplane with `AeroBuildup`, each further solve takes 0.2 s instead of 0.7 s.
 - Large models are built and solved faster, since a formula that a script or an analysis repeats, such as the area of a wing, is now a single step for the optimizer. In our three largest scripts, more than half of all steps were repetitions. Results stay the same, except for rounding.
-- Optimizations with NeuralFoil are faster, and so are those with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model. Results stay the same, except for rounding. If a problem has several local optima, the optimizer may now end at another one, since rounding can decide which one it finds.
-  - Models that contain a derivative of an airfoil's results, such as a limit on `dCL/dalpha`, get slower, by up to 1.6 times in our tests.
-  - If a `casadi.Function` of the variables of an `Opti` contains NeuralFoil, you can no longer save it or generate C code from it. Saving gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
+- **Large trajectories converge more often, and faster.** The solver computes a new scaling for each matrix, and no longer keeps that of the first one (`ipopt.mumps_permuting_scaling=0`). The trouble got worse with CasADi 3.8: the flip of a quadcopter with 600 to 2,500 points was solved from 9 of 40 first guesses, and now from all 40 (with CasADi 3.7: 36 instead of 29). Problems with fewer than about 500 points hardly change. But where a problem has several local optima, such as the shape of an airfoil, the solver may end at another one.
+- **Optimizations that evaluate NeuralFoil at thousands of points,** such as long trajectories with `AeroBuildup`, are faster and need less memory: a problem with 9,600 points takes 7 s instead of 22 s, and 0.65 GB instead of 0.97 GB. With a variable airfoil shape, this begins at some hundred points. The results stay the same.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
 
-# Latest (master / release), and previous versions
+# Released versions
+
+## 4.4.0
+
+This version is faster, most of all in optimizations with airplanes and airfoils, and corrects several models. It comes with [new documentation](https://peterdsharpe.github.io/AeroSandbox/). Scripts for 4.3 run unchanged, except for the points under "What to check in your code".
+
+### What is new
+
+- **New documentation** at [peterdsharpe.github.io/AeroSandbox](https://peterdsharpe.github.io/AeroSandbox/): 19 new tutorials, 40 guides, 17 examples, comparisons with wind tunnels and other programs, and an API reference by task. It replaces the AeroSandbox Book, Read the Docs, and the notebooks in `tutorial/`. The old notebooks say where their topics have moved.
+- **Faster optimizations** with NeuralFoil, and so with `AeroBuildup`, which uses it: about 7 times in the tutorial on turning back after an engine failure, and 4 times for the shape of an airfoil with the "large" model.
+- **Faster repeated solves:** `Opti` keeps its solver while the problem and the settings stay the same. For an airplane with `AeroBuildup`, each further solve, also in `opti.solve_sweep()`, takes 0.2 s instead of 0.7 s.
+- **Faster analyses:** `AeroBuildup` with numbers takes half the time (36 ms instead of 69 ms for a small airplane), `LiftingLine` a third less, `VortexLatticeMethod` a sixth less, and `AirfoilInviscid` a tenth (1.5 s instead of 15 s for a NACA airfoil).
+- **`AirfoilInviscid`** can optimize the shape and the position of its airfoils. This gave an error.
+- **`InterpolatedModel` and `UnstructuredInterpolatedModel`** take columns and tables of pandas, such as `InterpolatedModel(df["alpha"], df["CD"])`.
+- **Drawings:** `draw(backend="plotly")` shows light and shade instead of a mesh of black lines. `draw_three_view()` works with Matplotlib's constrained layout.
+- **Messages:** `opti.solve(verbose=False)` prints nothing. It still printed warnings about steps from which the solver recovers. The texts of `opti.check()` and `opti.explain_infeasibility()` fit into a notebook. About 200 docstrings are clearer or corrected.
+
+### What to check in your code
+
+- **Integrals with `np.integrate.quad` in an optimization.** It now uses fixed points: 336, denser near both limits. Smooth functions become more accurate (typically 10 digits instead of 5), also with a far upper limit. But functions with more than about 100 waves in the range, a narrow peak away from the limits, or a jump can now be off: add up the integrals of several parts of the range, with limits at the peaks and jumps. If the second output, the estimated error, is not small compared with the result, do not trust the result. `quad` no longer takes an array of upper limits, which worked by accident, and `full_output=True` gives only the number of evaluations.
+- **Several local optima:** the optimizer may now end at another one, since the faster code rounds differently.
+- **`opti.solve(max_runtime=...)`** counts seconds on the clock, not of processor time. So it also stops a model that waits for another program. The status is then `Maximum_WallTime_Exceeded`, not `Maximum_CpuTime_Exceeded`.
+- **No C code from models with NeuralFoil:** `opti.solve(options={"jit": True})` fails for them, and `jit=True` has no effect. A `casadi.Function` with NeuralFoil and variables of an `Opti` can no longer be saved: that gives no error, but loading does. Write such a function with symbols of its own (`casadi.MX.sym`) instead.
+- **A derivative of an airfoil's results inside a model**, such as a limit on `dCL/dalpha`, makes it slower, by up to 1.6 times in our tests.
+- **Products of inertia:** the classes for rigid-body dynamics take `Ixy` and `Iyz` of `mass_props` in geometry axes, as `asb.Trim` and `draw()` do. They took them as if in body axes, where both have the opposite sign. This matters only for airplanes whose left and right sides differ. If you gave them in body axes, change their signs.
+- **New errors, where results were meaningless or wrong:**
+  - An airfoil whose points do not reach the trailing edge on one side. Without the last 5% of one side, lift was up to 19% off.
+  - Airfoils that overlap, or cross the ground, in `AirfoilInviscid`. (An angle of attack in ground effect gives a warning, since the air then flows through the ground.)
+  - Unknown keyword arguments of an `asb.black_box()` function. A typing error in a name silently left the default value.
+  - `np.linalg.norm()` of a matrix of variables with an order that it does not have, such as 3 and -1.
+- AeroSandbox needs NeuralFoil 0.4.2 or newer.
+
+### Numbers that change
+
+- **Airfoils made of points**, and airplanes with them, are more accurate near stall. The leading edge mostly lies between two of the points, and is now found there. Until now, it was the nearest point, which gave a slightly wrong angle of attack and nose shape.
+  - At 12 degrees, the mean difference from XFoil falls from 0.030 to 0.025 in `CL`, and from 8.3% to 6.3% in `CD` (109 random airfoils of the database, Reynolds numbers of 200,000 and 2 million). Up to 5 degrees, it stays about the same: 0.010 and 2.8%.
+  - How much your airfoil changes depends on its points at the nose. For half of the airfoils in the database, it is below 0.0004 in `CL` and 0.2% in `CD` up to 5 degrees, and below 0.005 and 1.3% at 12 degrees. For 1 in 20, it is above 0.09 and 25% at 12 degrees. A wing with the `e387` changes by up to 0.06 in `CL` and 4.5% in `CD`, and one with the `naca2412` by less than 0.001 and 0.2%.
+  - The boundary layer and the `analysis_confidence` near stall change more than `CL` and `CD`.
+  - The parameters that `to_kulfan_airfoil()` gives change much more than the shape: for the `e387`, the `leading_edge_weight` is 0.35, not 0.64. If you compare such parameters, or start an optimization from them, compute them again. Coordinates made of Kulfan parameters (8 per side) still give these back.
+- **`AeroBuildup`, wings with a tip wider than the root:** the induced drag was 2 to 3 times too high at a taper ratio of 2. Now it is within 10% of AVL up to 3, without sweep. `oswalds_efficiency()` had the same fault.
+- **`AeroBuildup`, wings on one side of the airplane,** such as a fin, or an oblique wing: it no longer matters from which end you draw them. A wing with a taper ratio of 0.4 had 3.6 times the induced drag if you drew it from its tip to its root, and a fin drawn from the top down could lose a third of its side force. (If a chord is an optimization variable, the first cross-section still counts as the root.) Other wings on one side change, too:
+  - The neutral point of a swept one moves, by up to 12% of its chord at 30 degrees of sweep. `Cm` of an oblique wing changes by up to 0.08.
+  - A fin with its tip in a second fuselage, such as the bullet fairing of a T-tail, had far too much side force since 4.3.0. In one of our airplanes, that of the whole airplane is 27% smaller now.
+  - A fuselage at the tip of a wing, such as a nacelle on a pylon, gives it more side force.
+- **`np.integrate.quad` and `np.solve_ivp` in optimizations** have the right derivatives. They were wrong if the integrand or the ODE depended on time, so optimizations failed, or ended at a wrong optimum and reported success: moving a block in the best time took 3.10 s instead of 2.45 s. With two or more variables in an integrand, Python could crash.
+- **`AirfoilInviscid`** in ground effect gave too much lift: 5% to 11% at a height of half a chord, and 18% to 24% at 0.15 chords, the more the airfoil is cambered. With several airfoils, the share of each one was wrong: that of a flap by 19% in one case. Their sum hardly changes.
+- **`stall_margin`** of `get_spanwise_loads()` is negative on a stalled wing with `LiftingLine` and `NonlinearLiftingLine`, too. It was positive there, as if the wing had a reserve.
+- **NeuralFoil beyond a physical limit** takes the limit, in optimizations too: a negative trailing-edge thickness or `n_crit` counts as 0, and a forced transition before 0 or after 1 as 0 or 1. These gave absurd results. Give such optimization variables bounds, since beyond a limit their derivatives are zero.
+- **`AeroBuildup.fuselage_aerodynamics()`** includes the moment of the induced drag, and a span efficiency of 0.95, as `run()` does.
+- **`MSES`** trips the boundary layer on the right side: `xtr_upper` and `xtr_lower` were swapped.
+- **Costs:** `electric_aircraft_direct_operating_cost_analysis()` takes $1.20 of landing fees per 1000 lb, not per 1000 kg (1.5% more for a 9-seat airplane), and `modified_DAPCA_IV_production_cost_analysis()` gives dollars of 2024, not of 2023 (2.9% more).
+- **An `Airfoil` with the deprecated polar arguments,** but without a lift function, has more lift at a higher Mach number, not less.
+- **The old tutorials** had errors. If you used them, check these: the friction on both sides of the wing (wing drag: the "optimal" wing of the first, deliberately naive model has an aspect ratio of 170 and a lift-to-drag ratio of 89, not 296 and 155), a true airspeed that rises with altitude (aircraft noise), what the optimal turnback after an engine failure asks of the pilot, no flow through the walls (flow in a room), and the profile drag in the best lift-to-drag ratio (vortex lattice method).
+
+### Repairs
+
+- `AeroBuildup` and `LiftingLine` can optimize the shape of a fuselage at an angle of attack of exactly 0. The solver stopped with `Invalid_Number_Detected`.
+- `XFoil(include_bl_data=True)` gives the right boundary layer data with XFoil 6.99, too. That version writes more columns than older ones, which shifted all data by up to four columns, without an error.
+- `Airplane.from_AVL()` puts the two copies of a body with `YDUPLICATE` on both sides, not both on the left.
+- `Airfoil.scale()` with a negative `scale_x` keeps a blunt trailing edge.
+- `AirfoilInviscid.draw_streamlines()` works with the newest NumPy, `np.deg2rad()` and `np.rad2deg()` take optimization variables with CasADi 3.7, and order `-inf` of `np.linalg.norm()` of a vector of variables is right.
+- `Airplane.export_cadquery_geometry()` takes a `Path`, `Polygon.contains_points()` a number together with an array, and `calculate_fuselage_influences()` of both lifting lines several fuselages.
+- `draw()` works for a level turn without bank, `qp(x, y, show=False)` keeps the labels of its axes, and `asb.Wing(name="Wing v1.2").save()` adds `.asb` to the name of the file.
+- `time_function(repeats=3)` runs the function 3 times (and once to warm up), not 4 times. `po210_specific_power()` is finished. An `InterpolatedModel` that needs a dictionary says so if it gets a number.
+
+## 4.3.3
+
+- `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.
+- **Changes numeric output:** `Airfoil` accepts points in the opposite order, which start on the lower surface, and turns them around. You also get these if you flip an airfoil upside down with `coordinates * [1, -1]`. Until now, such an airfoil had a negative thickness and area, and wrong results without an error: a NACA 2412 wing lost 3% of its lift in `AeroBuildup`, and 17% in `LiftingLine`. Coordinates can also be a DataFrame, a `np.matrix`, or text: they become an array of floats.
+- **Changes numeric output:** `AeroBuildup` works again for a wing that is drawn as several wings side by side, such as a center section and two outer panels, or a wing and its tip extension. Since 4.3.0, lift and drag could be far off without a warning: a tapered wing in two pieces had a `CL` of -0.18 instead of 0.53. Now, the lift is within 9% of that of the same wing in one piece (13% with 30 degrees of sweep), and the induced drag within about 20%. But a short piece at the tip still gets too much lift: if it has an eighth of the half span, the induced drag is 35% to 60% too high. So if you can, draw such a wing as one `Wing`.
+  - The same fault changed the lift of wings that pass closer to each other than a quarter of the chord. Twin fins on a wing, canted by 50 degrees, changed its `CL` by 0.15, and now by about 0.01. A biplane with a gap of a tenth of the chord has 7% to 12% less lift.
+  - Other airplanes hardly change: the side force of the fin by up to 2%, and `Cm` by about 0.001 if the wing has a gap at the fuselage.
 
 ## 4.3.2
 

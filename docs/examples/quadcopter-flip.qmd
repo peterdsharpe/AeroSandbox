@@ -1,0 +1,154 @@
+---
+title: "Minimum-time flip of a quadcopter"
+description: "Trajectory optimization with rigid-body dynamics in Python: the fastest flip of a quadcopter from rest to rest, and a simulation that checks it."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-dynamics-stack-quadcopter}
+
+A quadcopter hovers, makes a full flip, and hovers again one meter to the right. How fast can it do this? In less than a second. You only give the equations of motion, the limits of the rotors, and the start and the end, and the optimizer finds the maneuver.
+
+## The quadcopter
+
+We look at it from the side, so there are two rotors. It weighs 0.1 kg, and the rotors are 0.1 m apart. Each gives a thrust between 0 and 1 N, so both together can lift about twice the weight. The only way to turn is a difference between the two.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+mass_props = asb.MassProperties(
+    mass=0.1,  # kg
+    Iyy=5e-4,  # kg m², for the rotation in our plane
+    Ixx=1, Izz=1,  # No effect in 2D, but they must not be zero
+)
+
+
+def add_forces(dyn, left, right):
+    """Add the thrust of the left and the right rotor [N], and the weight."""
+    dyn.add_force(Fz=-(left + right), axes="body")  # Up, in the vehicle's axes
+    dyn.add_moment(My=(right - left) * 0.05, axes="body")  # Arm: 0.05 m
+    dyn.add_gravity_force()
+```
+
+`add_forces()` is a function because we need it twice: for the optimization, and for the check at the end.
+
+## The fastest flip
+
+The states of `asb.DynamicsRigidBody2DBody` are the position (`x_e`, `z_e`), the velocity in the axes of the vehicle (`u_b`, `w_b`), the pitch angle `theta` in radians, and its rate `q`. All are variables at 80 points in time, and so are the two thrusts. The final time is a variable, too:
+
+```{python}
+opti = asb.Opti()
+n = 80
+final_time = opti.variable(init_guess=1, lower_bound=0)  # s
+time = np.linspace(0, final_time, n)
+# Thrust of each rotor [N]
+left = opti.variable(init_guess=0.7, n_vars=n, lower_bound=0, upper_bound=1)
+right = opti.variable(init_guess=0.6, n_vars=n, lower_bound=0, upper_bound=1)
+
+dyn = asb.DynamicsRigidBody2DBody(
+    mass_props=mass_props,
+    x_e=opti.variable(init_guess=np.linspace(0, 1, n)),
+    z_e=opti.variable(init_guess=0, n_vars=n),
+    u_b=opti.variable(init_guess=0, n_vars=n),
+    w_b=opti.variable(init_guess=0, n_vars=n),
+    theta=opti.variable(init_guess=np.linspace(0, -2 * np.pi, n)),
+    q=opti.variable(init_guess=0, n_vars=n),
+)
+add_forces(dyn, left, right)
+dyn.constrain_derivatives(opti, time)  # The equations of motion
+```
+
+At the start, all states are zero. At the end, only `x_e` and the pitch angle are not:
+
+```{python}
+end = {"x_e": 1, "theta": np.radians(-360)}  # Negative: nose down
+
+for name, values in dyn.state.items():
+    opti.subject_to(values[0] == 0)
+    opti.subject_to(values[-1] == end.get(name, 0))
+
+opti.minimize(final_time)
+sol = opti.solve(verbose=False)
+flip = sol(dyn)  # The same object, with numbers
+print(f"The flip takes {sol(final_time):.2f} s")
+```
+
+```{python}
+#| label: fig-flip
+#| fig-cap: "The quadcopter at every fifth point in time, and the thrust of its rotors. In the upper picture, a longer bar on a rotor means more thrust."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, (path, *plots) = plt.subplots(
+    3, 1, figsize=(8, 7), height_ratios=[3.2, 1, 1], constrained_layout=True
+)
+path.plot(flip.x_e, flip.altitude, color="lightgray", zorder=0)
+for i in range(0, n, 5):
+    at = flip[i]
+    along = np.array([np.cos(at.theta), np.sin(at.theta)])
+    up = np.array([-along[1], along[0]])
+    center = np.array([at.x_e, at.altitude])
+    ends = np.array([center - 0.05 * along, center + 0.05 * along])
+    path.plot(*ends.T, color="black", linewidth=3)
+    for rotor, thrust, color in zip(ends, (sol(left)[i], sol(right)[i]), ("C0", "C3")):
+        bar = np.array([rotor, rotor + 0.07 * thrust * up])
+        path.plot(*bar.T, color=color, linewidth=3)
+path.set_aspect("equal")
+path.set_xlabel("Distance [m]")
+path.set_ylabel("Altitude [m]")
+path.set_title(f"A flip in {sol(final_time):.2f} seconds")
+for ax, thrust, name, color in zip(
+    plots, (left, right), ("Left rotor", "Right rotor"), ("C0", "C3")
+):
+    ax.plot(sol(time), sol(thrust), color=color)
+    ax.set_ylabel("Thrust [N]")
+    ax.set_title(name, color=color)
+plots[1].set_xlabel("Time [s]")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(path, (0.5, 0.17, "left rotor", "C0"), (0.5, 0.08, "right rotor", "C3"), axes=False)
+```
+
+The quadcopter jumps up and to the right, turns over near the top, and stops at the target (@fig-flip). Each rotor is almost always either off or at full thrust. Such a control is called *bang-bang*. It is typical for the least time. The right rotor does the same as the left one, but backward in time: one starts the rotation, and the other stops it.
+
+## Does it work in a simulation? {#sec-dynamics-stack-simulate}
+
+The optimized flip obeys the equations of motion only by the trapezoidal rule between its 80 points. So apply the two thrusts to the exact equations, from the same start:
+
+```{python}
+flown = flip.simulate(
+    time=sol(time),
+    add_forces=add_forces,
+    controls={"left": sol(left), "right": sol(right)},
+)
+miss = np.hypot(flown.x_e[-1] - 1, flown.z_e[-1])  # m, from the target
+turn = np.degrees(flown.theta[-1] - flip.theta[-1])
+print(f"Error at the end: {1000 * miss:.0f} mm and {abs(turn):.1f} degrees")
+```
+
+After a full flip, the simulated quadcopter ends within a centimeter of its target, so 80 points are enough here. If the error is too large for you, use more points.
+
+## Good to know
+
+- **The end decides the direction of the flip.** For a backflip, set `theta` to +360° at the end, and change its initial guess to match. It takes longer: to move to the right, the quadcopter must first lean to the right, against the direction of the flip. It also needs more points: with 80, the error in the simulation is several times larger.
+- **The initial guess is a rough storyboard:** move to the right, turn once. A problem like this can have several local optima, and the guess decides which one the solver finds.
+- **Keep the default integration method for bang-bang control.** `method="hermite_simpson"` is better for smooth motion, but across the jumps of the thrust, it is less accurate.
+- **Nothing steers in the simulation.** On a longer flight, an unstable vehicle drifts away from its path, even if the optimized path is good. A real one needs a controller.
+
+## Related pages
+
+- [Optimal control](../guides/optimal-control.qmd): the method, step by step, on a simpler problem.
+- [Dynamics classes](../guides/dynamics-classes.qmd): all classes with their states, axes, and units.
+- [How far does a Cessna 152 glide without its engine?](engine-out-glide.qmd): an airplane, with a model of its aerodynamics.

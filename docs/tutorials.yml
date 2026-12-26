@@ -1,0 +1,37 @@
+# The gallery of tutorials, in the order of the site. Each entry is a notebook tutorial/<topic>.ipynb without stored
+# results. Its first cell says its title, question, minutes and what readers must know: see docs/build.py.
+
+header:
+  title: Tutorials
+  description: Each one answers a question in 5 to 15 minutes. Read it here, open it in Colab, or download the notebook.
+  page-layout: full  # Four cards in a row, instead of a table of contents
+  toc: false
+
+sections:
+  - title: Start here
+    text: You know some Python, and nothing about airplanes or optimization. After these four, you can read all others.
+    tutorials: [first-optimization, first-airplane, airfoil-polar, wing-optimization]
+
+  - title: Airfoils and wings
+    text: Which shape is best, and when should you not believe the answer?
+    tutorials: [wing-shape-optimization, wing-stall, airfoil-shape-optimization, why-flaps-work]
+
+  - title: Whole airplanes
+    text: Will it fly, how well, and how big must it be?
+    tutorials: [glider-performance, stability-and-trim, aircraft-sizing, from-idea-to-cad]
+
+  - title: Flights
+    text: The best path through the air, and one that a phone recorded.
+    tutorials: [engine-failure-after-takeoff, wingsuit-descent, quiet-climb, replay-a-flight]
+
+  - title: Beyond airplanes
+    text: Nothing here has wings. What you can write as a formula, you can simulate and optimize.
+    tutorials: [party-balloon, hanging-cable, flow-solver]
+
+  - title: Longer stories
+    text: From the examples, with every step of the model.
+    cards: |
+      <a href="../examples/quadcopter-flip.html"><img src="../examples/quadcopter-flip_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>Flip a quadcopter</b><span>How fast can it turn over, and what does each rotor do?</span></a>
+      <a href="../examples/engine-out-glide.html"><img src="../examples/engine-out-glide_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>A Cessna without its engine</b><span>How far does it glide, and why only half as far as its shape promises?</span></a>
+      <a href="../examples/solar-uav-sizing.html"><img src="../examples/solar-uav-sizing_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>A solar airplane that never lands</b><span>Can it fly through the night on what it collects by day?</span></a>
+      <a href="../examples/aerostructural-wing.html"><img src="../examples/aerostructural-wing_files/figure-html/card-output-1.png" alt="" loading="lazy"><b>A wing that bends and twists</b><span>At which speed does the air twist it off?</span></a>

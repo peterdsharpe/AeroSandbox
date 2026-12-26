@@ -1,56 +1,49 @@
-from aerosandbox.geometry.airfoil.airfoil_families import (
-    get_NACA_coordinates,
-    get_UIUC_coordinates,
-    get_kulfan_coordinates,
-    get_kulfan_parameters,
-)
-import aerosandbox.numpy as np
 import pytest
 
+import aerosandbox.numpy as np
+from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
+from aerosandbox.geometry.airfoil.airfoil_families import (
+    get_kulfan_coordinates,
+    get_kulfan_parameters,
+    get_NACA_coordinates,
+)
 
-def test_get_NACA_coordinates():
-    coords = get_NACA_coordinates(name="naca4408", n_points_per_side=100)
-    assert len(coords) == 199
 
-
-def test_get_UIUC_coordinates():
-    coords = get_UIUC_coordinates(
-        name="dae11",
+def test_NACA_airfoil_from_a_name_or_numbers():
+    by_name = get_NACA_coordinates("naca4408", n_points_per_side=50)
+    by_numbers = get_NACA_coordinates(
+        max_camber=0.04, camber_loc=0.4, thickness=0.08, n_points_per_side=50
     )
-    assert len(coords) != 0
+    assert by_name.shape == (99, 2)
+    assert by_name == pytest.approx(by_numbers)
+
+    for kwargs in [dict(name="naca4408", thickness=0.1), dict(max_camber=0.1)]:
+        with pytest.raises(ValueError, match="specify"):
+            get_NACA_coordinates(**kwargs)
 
 
-def test_get_kulfan_coordinates_default_not_mutated():
+def test_deprecated_continuous_LE_radius():
     """
-    Using the deprecated `enforce_continuous_LE_radius` kwarg used to write into the module-level
-    default `lower_weights` array, corrupting all subsequent calls that rely on the default.
+    This makes the first lower weight the opposite of the first upper one. It used to write that into the array of the
+    caller, and into the default weights of all later calls.
     """
     before = get_kulfan_coordinates()
-
-    with pytest.warns(DeprecationWarning) as record:
-        get_kulfan_coordinates(
-            upper_weights=0.35 * np.ones(8),
-            enforce_continuous_LE_radius=True,
-        )
-    assert record[0].filename == __file__  # Python only shows it if it is in user code
-
-    after = get_kulfan_coordinates()
-
-    assert np.allclose(before, after)
-
-
-def test_get_kulfan_coordinates_caller_array_not_mutated():
     lower_weights = -0.3 * np.ones(8)
-    lower_weights_original = lower_weights.copy()
-
-    with pytest.warns(DeprecationWarning):
-        get_kulfan_coordinates(
+    with pytest.warns(DeprecationWarning) as record:
+        coordinates = get_kulfan_coordinates(
             lower_weights=lower_weights,
             upper_weights=0.35 * np.ones(8),
             enforce_continuous_LE_radius=True,
         )
-
-    assert np.allclose(lower_weights, lower_weights_original)
+        get_kulfan_coordinates(
+            upper_weights=0.35 * np.ones(8), enforce_continuous_LE_radius=True
+        )
+    assert record[0].filename == __file__  # Python only shows it if it is in user code
+    assert coordinates == pytest.approx(
+        get_kulfan_coordinates(np.array([-0.35] + 7 * [-0.3]), 0.35 * np.ones(8))
+    )
+    assert np.all(lower_weights == -0.3)
+    assert np.all(get_kulfan_coordinates() == before)
 
 
 @pytest.mark.parametrize(
@@ -68,8 +61,6 @@ def test_get_kulfan_parameters_does_not_overfit(x, n_weights_per_side):
     With about as many weights as points, the fit went through all points, but swung wildly in between: a NACA 4412 with
     19 points got a weight of 14,704. It should have about the shape of the airfoil, and weights of about its size.
     """
-    from aerosandbox.geometry.airfoil import Airfoil
-
     airfoil = Airfoil("naca4412").repanel(100).normalize()
     upper = np.interp(x, *airfoil.upper_coordinates()[::-1].T)
     lower = np.interp(x, *airfoil.lower_coordinates().T)
@@ -94,13 +85,64 @@ def test_get_kulfan_parameters_does_not_overfit(x, n_weights_per_side):
         )
 
 
+def test_leading_edge_between_two_points():
+    """
+    The points of this airfoil miss its nose, which has the weights 0.15 and -0.15. With the nearest point as the leading
+    edge, the first weights were 0.08 and -0.23, the angle of attack was off by 0.06 degrees, and drag by 1.8%.
+    """
+    s = np.linspace(1, -1, 60)
+    s = s + 0.01 * (1 - s**2)
+    assert np.min(np.abs(s)) > 0.005  # The nose is at s = 0
+    coordinates = np.stack([s**2, 0.15 * s * (1 - s**2)], axis=1)
+    airfoil = Airfoil(coordinates=coordinates)
+
+    fit = get_kulfan_parameters(coordinates)
+    assert fit["upper_weights"] == pytest.approx(0.15, abs=0.01)
+    assert fit["lower_weights"] == pytest.approx(-0.15, abs=0.01)
+    assert airfoil.normalize().n_points() == 60  # Users only get their own points
+
+    exact = KulfanAirfoil(
+        upper_weights=0.15 * np.ones(8), lower_weights=-0.15 * np.ones(8)
+    )
+    aero, exact_aero = (
+        af.get_aero_from_neuralfoil(alpha=5, Re=1e6) for af in (airfoil, exact)
+    )
+    assert aero["CL"] == pytest.approx(exact_aero["CL"], rel=1e-3)
+    assert aero["CD"] == pytest.approx(exact_aero["CD"], rel=3e-3)
+
+
+@pytest.mark.parametrize("n_points_per_side", [20, 200])
+def test_leading_edge_at_a_point(n_points_per_side):
+    """
+    Coordinates made of Kulfan parameters give these back, also if the nose is much rounder above than below. A parabola
+    through the points around the nose has the same curvature on both sides, so it misses this leading edge.
+    """
+    parameters = dict(
+        upper_weights=np.linspace(0.3, 0.2, 8),
+        lower_weights=np.linspace(-0.1, 0.05, 8),
+        leading_edge_weight=0.1,
+        TE_thickness=0.002,
+    )
+    airfoil = KulfanAirfoil(**parameters).to_airfoil(n_points_per_side)
+    fit = get_kulfan_parameters(airfoil.rotate(0.1).coordinates)
+    for key, value in parameters.items():
+        assert fit[key] == pytest.approx(value, abs=1e-6), key
+
+
+def test_outline_with_a_gap():
+    """Without the last 5% of the lower side, lift was 19% off, without a warning."""
+    airfoil = Airfoil("naca2412")
+    coordinates = airfoil.coordinates
+    is_missing = (coordinates[:, 0] > 0.95) & (np.arange(len(coordinates)) > 200)
+    with pytest.raises(ValueError, match="far apart along the chord"):
+        Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
+
+
 def test_get_kulfan_parameters_without_normalization():
     """
     The spline of `repanel()` can move the leading edge to an x of about -1e-5, whose square root is NaN. This gave the
     error "SVD did not converge".
     """
-    from aerosandbox.geometry.airfoil import Airfoil
-
     airfoil = Airfoil("ag10").normalize().repanel(50)
     assert airfoil.x().min() < 0
     parameters = get_kulfan_parameters(airfoil.coordinates, normalize_coordinates=False)
@@ -114,32 +156,25 @@ def test_get_kulfan_parameters_without_normalization():
         get_kulfan_parameters(2 * airfoil.coordinates, normalize_coordinates=False)
 
 
-def test_get_kulfan_parameters_opti_method():
+@pytest.mark.parametrize("use_leading_edge_modification", [True, False])
+def test_both_fitting_methods_find_the_same_parameters(use_leading_edge_modification):
     """
-    get_kulfan_parameters(method="opti") used to crash with NameError (unimported `asb`).
-    Check that it runs, and that the fitted parameters reconstruct the original airfoil closely.
+    Kulfan parameters come back from coordinates made of them. (The "opti" method crashed with a NameError.)
     """
-    from aerosandbox.geometry.airfoil import Airfoil
-
-    af = Airfoil("naca2412").normalize()
-
-    parameters = get_kulfan_parameters(
-        coordinates=af.coordinates,
-        method="opti",
+    parameters = dict(
+        lower_weights=np.array([-0.18, -0.1, -0.12, -0.05]),
+        upper_weights=np.array([0.2, 0.25, 0.2, 0.3]),
+        leading_edge_weight=0.1 * use_leading_edge_modification,
+        TE_thickness=0.01,
     )
-
-    af_reconstructed = Airfoil(
-        name="Reconstructed",
-        coordinates=get_kulfan_coordinates(**parameters),
-    )
-
-    x = np.linspace(0.01, 0.99, 21)
-    assert (
-        np.max(np.abs(af_reconstructed.local_thickness(x) - af.local_thickness(x)))
-        < 5e-3
-    )
-    assert np.max(np.abs(af_reconstructed.local_camber(x) - af.local_camber(x))) < 5e-3
-
-
-if __name__ == "__main__":
-    pytest.main()
+    coordinates = get_kulfan_coordinates(**parameters, n_points_per_side=200)
+    for method, tolerance in [("least_squares", 1e-3), ("opti", 5e-3)]:
+        fit = get_kulfan_parameters(
+            coordinates,
+            n_weights_per_side=4,
+            normalize_coordinates=False,
+            use_leading_edge_modification=use_leading_edge_modification,
+            method=method,
+        )
+        for key, value in parameters.items():
+            assert fit[key] == pytest.approx(value, abs=tolerance), (method, key)

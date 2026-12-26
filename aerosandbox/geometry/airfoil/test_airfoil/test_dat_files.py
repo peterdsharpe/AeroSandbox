@@ -40,5 +40,24 @@ def test_dat_file_with_a_title_of_two_numbers(title, lednicer):
     np.testing.assert_allclose(get_coordinates_from_raw_dat(lines), airfoil.coordinates)
 
 
-if __name__ == "__main__":
-    pytest.main([__file__])
+@pytest.mark.parametrize("extension", ["", ".dat"])
+def test_written_file_gives_the_same_airfoil(tmp_path, extension):
+    """The name of a file can be given with or without its extension."""
+    airfoil = asb.Airfoil("e387")
+    text = airfoil.write_dat(tmp_path / "foil.dat")
+    assert (tmp_path / "foil.dat").read_text() == text
+    assert text.splitlines()[0] == "e387"
+    assert airfoil.write_dat(include_name=False) == text.partition("\n")[2]
+
+    read = asb.Airfoil("From a file", coordinates=str(tmp_path / "foil") + extension)
+    np.testing.assert_allclose(read.coordinates, airfoil.coordinates, atol=1e-6)
+
+
+def test_solidworks_curve(tmp_path):
+    """Each line of a `.sldcrv` file has x, y, and z."""
+    airfoil = asb.Airfoil("e387")
+    text = airfoil.write_sldcrv(tmp_path / "foil.sldcrv")
+    points = np.loadtxt(tmp_path / "foil.sldcrv")
+    assert text == (tmp_path / "foil.sldcrv").read_text()
+    np.testing.assert_allclose(points[:, :2], airfoil.coordinates, atol=1e-6)
+    assert np.all(points[:, 2] == 0)

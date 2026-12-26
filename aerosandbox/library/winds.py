@@ -9,7 +9,7 @@ def wind_speed_conus_summer_99(altitude, latitude):
     Compute the 99th-percentile wind speed over the continental United States (CONUS) in July-Aug.
 
     Returns the 99th-percentile wind speed magnitude, using an aggregate of data from 1972 to
-    2019. Fits at C:\Projects\GitHub\Wind_Analysis
+    2019.
 
     Parameters
     ----------
@@ -20,7 +20,8 @@ def wind_speed_conus_summer_99(altitude, latitude):
 
     Returns
     -------
-    99th-percentile wind speed over the continental United States in the summertime. [m/s]
+    Vectorizable
+        99th-percentile wind speed over the continental United States in the summertime. [m/s]
     """
     latitude_norm = (latitude - 37.5) / 11.5
     a = (altitude - 24200) / 24200
@@ -164,7 +165,8 @@ def wind_speed_world_95(altitude, latitude, day_of_year):
 
     Returns
     -------
-    The 95th-percentile wind speed, in meters per second.
+    Vectorizable
+        The 95th-percentile wind speed, in meters per second.
     """
 
     lowest_altitude = altitudes_world[0]
@@ -231,7 +233,8 @@ def tropopause_altitude(latitude, day_of_year):
 
     Returns
     -------
-    The tropopause altitude, in meters.
+    Vectorizable
+        The tropopause altitude, in meters.
     """
     return tropopause_altitude_model({"latitude": latitude, "day of year": day_of_year})
 

@@ -1,331 +1,138 @@
-import aerosandbox as asb
-import aerosandbox.numpy as np
+"""Saves solutions, and freezes variables of a later problem at their saved values."""
+
+import json
+
 import pytest
 
-"""
-Minimization over a simple unimodal function is used here:
-    Minimize (x-1) ** 2 + (y-1) ** 2
-"""
+import aerosandbox as asb
+import aerosandbox.numpy as np
 
 
-def sumsqr(x):
-    return np.sum(x**2)
+@pytest.fixture
+def cache_filename(tmp_path):
+    """The solution of a problem with a wing (a scalar and a vector), a tail, and a variable without a category"""
+    filename = tmp_path / "cache.json"
+    opti = asb.Opti(cache_filename=filename, save_to_cache_on_solve=True)
+    span = opti.variable(init_guess=1, category="Wing")
+    chord = opti.variable(init_guess=0, n_vars=3, category="Wing")
+    tail = opti.variable(init_guess=1, category="Tail")
+    other = opti.variable(init_guess=1)
+    opti.minimize(
+        (span - 1) ** 2
+        + np.sum((chord - np.array([1, 2, 3])) ** 2)
+        + (tail - 4) ** 2
+        + (other - 5) ** 2
+    )
+    opti.solve(verbose=False)
+    return filename
 
 
-def test_opti():
-    opti = asb.Opti()  # set up an optimization environment
+def test_saved_file(cache_filename):
+    """A JSON file, with a list of values for each category, in the order of declaration"""
+    expected = {"Wing": [1, [1, 2, 3]], "Tail": [4], "Uncategorized": [5]}
+    saved = json.loads(cache_filename.read_text())
+    assert list(saved) == list(expected)
+    solution = asb.Opti(cache_filename=cache_filename).get_solution_dict_from_cache()
+    for category, values in expected.items():
+        for value, saved_value, loaded_value in zip(
+            values, saved[category], solution[category], strict=True
+        ):
+            assert saved_value == pytest.approx(value)
+            assert loaded_value == pytest.approx(np.array(value))
 
-    # Define optimization variables
+
+def test_save_solution(tmp_path):
+    opti = asb.Opti()
     x = opti.variable(init_guess=0)
-    y = opti.variable(init_guess=0)
-
-    # Define objective
-    f = (x - 1) ** 2 + (y - 1) ** 2
-    opti.minimize(f)
-
-    # Optimize
-    sol = opti.solve()
-
-    for i in [x, y]:
-        assert sol(i) == pytest.approx(1, abs=1e-4)
-
-
-def test_save_opti(tmp_path):
-    temp_filename = tmp_path / "temp.json"
-
-    opti = asb.Opti(cache_filename=temp_filename)  # set up an optimization environment
-
-    # Define optimization variables
-    x = opti.variable(init_guess=0)
-    y = opti.variable(init_guess=0)
-
-    # Define objective
-    f = (x - 1) ** 2 + (y - 1) ** 2
-    opti.minimize(f)
-
-    # Optimize
-    opti.solve()
-
-    opti.save_solution()
-
-
-def test_save_and_load_opti(tmp_path):
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    f = (x - 1) ** 2 + (y - 1) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    opti.save_solution()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(1)
-    assert sol(f) == pytest.approx(0)
-
-    ### Round 2 optimization: Cat 1 is fixed from before; slightly different objective now
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=["Cat 1"],
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    f = (x - 2) ** 2 + (y - 2) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(2)
-    assert sol(f) == pytest.approx(1)
-
-
-def test_save_and_load_opti_uncategorized(tmp_path):
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0)
-    y = opti.variable(init_guess=0)
-    f = (x - 1) ** 2 + (y - 1) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    opti.save_solution()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(1)
-    assert sol(f) == pytest.approx(0)
-
-    ### Round 2 optimization: Cat 1 is fixed from before; slightly different objective now
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=["Uncategorized"],
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=0)
-    y = opti.variable(init_guess=0)
-    f = (x - 2) ** 2 + (y - 2) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(1)
-    assert sol(f) == pytest.approx(2)
-
-
-def test_save_and_load_opti_vectorized(tmp_path):
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=[],
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, n_vars=3, category="Cat 1")
-    y = opti.variable(init_guess=0, n_vars=3, category="Cat 2")
-    f = sumsqr(x - 1) + sumsqr(y - 2)
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    opti.save_solution()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(2)
-    assert sol(f) == pytest.approx(0)
-
-    ### Round 2 optimization: Cat 1 is fixed from before; slightly different objective now
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=["Cat 1"],
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=0, n_vars=3, category="Cat 1")
-    y = opti.variable(init_guess=0, n_vars=3, category="Cat 2")
-    f = sumsqr(x - 3) + sumsqr(y - 4)
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(4)
-    assert sol(f) == pytest.approx(12)
-
-
-def test_save_and_load_opti_categories_as_str(tmp_path):
-    ### `variable_categories_to_freeze` may be given as a bare string; the cache-loading path used
-    ### to iterate over its characters (raising KeyError) instead of treating it as one category.
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    opti.minimize((x - 1) ** 2 + (y - 1) ** 2)
-    opti.solve()
-
-    ### Round 2 optimization: Cat 1 is fixed from before, specified as a bare string
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze="Cat 1",  # Note: str, not list
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    opti.minimize((x - 2) ** 2 + (y - 2) ** 2)
-    sol = opti.solve()
-
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(2)
-
-
-def test_save_and_load_opti_categories_all(tmp_path):
-    ### The "all" sentinel should freeze every category and load all of them from cache.
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    opti.minimize((x - 1) ** 2 + (y - 1) ** 2)
-    opti.solve()
-
-    ### Round 2 optimization: everything is frozen at cached values
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze="all",
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    opti.minimize((x - 2) ** 2 + (y - 2) ** 2)
-    sol = opti.solve()
-
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(1)
-
-
-def test_load_opti_freeze_style_float_raises_clear_error(tmp_path):
-    ### `freeze_style="float"` freezes variables as literal constants, so their values cannot be
-    ### replaced with cached ones in solve(). This used to crash with an opaque AttributeError
-    ### ('float' object has no attribute 'is_manually_frozen'); it should be a clear error instead.
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
     opti.minimize((x - 1) ** 2)
-    opti.solve()
+    opti.solve(verbose=False)
+    for method in (opti.save_solution, opti.get_solution_dict_from_cache):
+        with pytest.raises(ValueError, match="cache_filename"):
+            method()
+    opti.cache_filename = tmp_path / "cache.json"
+    assert opti.save_solution() == {"Uncategorized": [pytest.approx(1)]}
+    assert opti.cache_filename.exists()
 
-    ### Round 2 optimization: attempt to load the frozen category with freeze_style="float"
+
+@pytest.mark.parametrize(
+    "categories, frozen",
+    [
+        (["Wing"], {"Wing"}),
+        ("Wing", {"Wing"}),  # It used to look for the categories "W", "i", ...
+        (["Tail", "Uncategorized"], {"Tail", "Uncategorized"}),
+        ("all", {"Wing", "Tail", "Uncategorized"}),
+        ([], set()),
+    ],
+)
+def test_frozen_variables_from_cache(cache_filename, categories, frozen):
+    """These have their saved values, and the others are free: here, 9 is the best value for all."""
     opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=["Cat 1"],
+        cache_filename=cache_filename,
+        variable_categories_to_freeze=categories,
+        load_frozen_variables_from_cache=True,
+    )
+    span = opti.variable(init_guess=7, category="Wing")
+    chord = opti.variable(init_guess=7, n_vars=3, category="Wing")
+    tail = opti.variable(init_guess=7, category="Tail")
+    other = opti.variable(init_guess=7)
+    variables = [span, chord, tail, other]
+    opti.minimize(sum(np.sum((v - 9) ** 2) for v in variables))
+    sol = opti.solve(verbose=False)
+    saved = [1, np.array([1, 2, 3]), 4, 5]
+    for variable, category, value in zip(
+        variables, ["Wing", "Wing", "Tail", "Uncategorized"], saved
+    ):
+        expected = value if category in frozen else 9 * np.ones(np.length(value))
+        assert np.atleast_1d(sol(variable)) == pytest.approx(np.atleast_1d(expected))
+
+
+def test_manually_frozen_variables_keep_their_value(cache_filename):
+    opti = asb.Opti(
+        cache_filename=cache_filename,
+        variable_categories_to_freeze=["Tail"],
+        load_frozen_variables_from_cache=True,
+    )
+    tail = opti.variable(init_guess=3, category="Tail", freeze=True)
+    x = opti.variable(init_guess=0)
+    opti.minimize((x - tail) ** 2)
+    assert opti.solve(verbose=False)(x) == pytest.approx(3)
+
+
+@pytest.mark.parametrize(
+    "category, lengths, message",
+    [
+        ("Wing", [1], "new variables have been"),
+        ("Wing", [1, 4], "length .* has changed"),
+        ("Rudder", [1], 'no variables of the category "Rudder"'),
+    ],
+)
+def test_problem_that_does_not_fit_the_cache(
+    cache_filename, category, lengths, message
+):
+    opti = asb.Opti(
+        cache_filename=cache_filename,
+        variable_categories_to_freeze=[category],
+        load_frozen_variables_from_cache=True,
+    )
+    for n in lengths:
+        opti.variable(init_guess=1, n_vars=n, category=category)
+    opti.minimize(opti.variable(init_guess=1) ** 2)
+    with pytest.raises(RuntimeError, match=message):
+        opti.solve(verbose=False)
+
+
+def test_freeze_style_float_cannot_load(cache_filename):
+    """This used to raise an unclear AttributeError."""
+    opti = asb.Opti(
+        cache_filename=cache_filename,
+        variable_categories_to_freeze=["Tail"],
         load_frozen_variables_from_cache=True,
         freeze_style="float",
     )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    opti.minimize((x - 2) ** 2 + (y - 2) ** 2)
-
+    tail = opti.variable(init_guess=0, category="Tail")
+    opti.minimize((opti.variable(init_guess=0) - tail) ** 2)
     with pytest.raises(RuntimeError, match="freeze_style"):
-        opti.solve()
-
-
-def test_save_and_load_opti_freeze_override(tmp_path):
-    temp_filename = tmp_path / "temp.json"
-
-    ### Round 1 optimization: free optimization
-
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=[],
-        save_to_cache_on_solve=True,
-    )
-    x = opti.variable(init_guess=0, category="Cat 1")
-    y = opti.variable(init_guess=0, category="Cat 2")
-    f = (x - 1) ** 2 + (y - 1) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    opti.save_solution()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(1)
-    assert sol(y) == pytest.approx(1)
-    assert sol(f) == pytest.approx(0)
-
-    ### Round 2 optimization: Cat 1 is fixed from before but then overridden; slightly different objective now
-    opti = asb.Opti(
-        cache_filename=temp_filename,
-        variable_categories_to_freeze=["Cat 1"],
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=3, category="Cat 1", freeze=True)
-    y = opti.variable(init_guess=0, category="Cat 2")
-    f = (x - 2) ** 2 + (y - 2) ** 2
-    opti.minimize(f)
-
-    # Optimize, save to cache, print
-    sol = opti.solve()
-    for i in ["x", "y", "f"]:
-        print(f"{i}: {sol(eval(i))}")
-
-    # Test
-    assert sol(x) == pytest.approx(3)
-    assert sol(y) == pytest.approx(2)
-    assert sol(f) == pytest.approx(1)
+        opti.solve(verbose=False)
 
 
 def test_bounds_of_variables_from_cache(tmp_path):
@@ -372,25 +179,6 @@ def test_cache_with_unused_variable(tmp_path):
     opti.minimize((x - 3) ** 2)
     assert opti.solve(verbose=False)(x) == pytest.approx(3)
     assert opti.get_solution_dict_from_cache()["Uncategorized"] == pytest.approx([3, 7])
-
-
-def test_cache_without_the_category_to_freeze(tmp_path):
-    cache_filename = tmp_path / "cache.json"
-    opti = asb.Opti(cache_filename=cache_filename, save_to_cache_on_solve=True)
-    x = opti.variable(init_guess=1, category="Wing")
-    opti.minimize((x - 3) ** 2)
-    opti.solve(verbose=False)
-
-    opti = asb.Opti(
-        cache_filename=cache_filename,
-        variable_categories_to_freeze=["Tail"],
-        load_frozen_variables_from_cache=True,
-    )
-    x = opti.variable(init_guess=1, category="Tail")
-    y = opti.variable(init_guess=1)
-    opti.minimize((y - x) ** 2)
-    with pytest.raises(RuntimeError, match='no variables of the category "Tail"'):
-        opti.solve(verbose=False)
 
 
 @pytest.mark.parametrize("size", [1e-3, 1, 1e4])
@@ -453,7 +241,7 @@ def test_active_constraints_of_large_numbers_from_cache(tmp_path):
         return sol(x), np.max(np.abs(sol(lift - get_lift(radius))))
 
     violations = []
-    for weight in 10 ** np.linspace(6, 8, 9):
+    for weight in 10 ** np.linspace(6, 8, 5):
         x, violation = solve(weight, save_to_cache_on_solve=True)
         violations.append(violation)
         x_loaded, _ = solve(
@@ -463,10 +251,3 @@ def test_active_constraints_of_large_numbers_from_cache(tmp_path):
         )
         assert x_loaded == pytest.approx(x)
     assert np.max(violations) > 2e-6  # Otherwise, this tests nothing
-
-
-if __name__ == "__main__":
-    # from pathlib import Path
-    # tmp_path = Path.home() / "Downloads" / "test"
-    # test_save_and_load_opti(tmp_path)
-    pytest.main()

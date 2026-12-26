@@ -29,6 +29,13 @@ def airfoil_names() -> list[str]:
     )
 
 
+@functools.cache
+def _load_database() -> tuple[list[Airfoil], np.ndarray]:
+    """Return all airfoils in the database, and their thicknesses."""
+    airfoils = [Airfoil(name) for name in airfoil_names()]
+    return airfoils, np.array([af.max_thickness() for af in airfoils])
+
+
 def find_airfoils(
     CL: ArrayLike,
     Re: ArrayLike,
@@ -117,8 +124,7 @@ def find_airfoils(
         raise ValueError("`CL` must be finite, `Re` positive, and `mach` not negative.")
 
     ### Load the airfoils that have the right thickness
-    airfoils = [Airfoil(name) for name in airfoil_names()]
-    thicknesses = np.array([af.max_thickness() for af in airfoils])
+    airfoils, thicknesses = _load_database()
     is_ok = (thicknesses >= min_thickness) & (thicknesses <= max_thickness)
     if not np.any(is_ok):
         raise ValueError(

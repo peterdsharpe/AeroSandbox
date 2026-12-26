@@ -1,12 +1,11 @@
 from typing import Literal
 import aerosandbox.numpy as np
-from aerosandbox.modeling.surrogate_model import SurrogateModel
+from aerosandbox.modeling.surrogate_model import SurrogateModel, _as_arrays
 
 
 class InterpolatedModel(SurrogateModel):
     """
-    A model that is interpolated to structured (i.e., gridded) N-dimensional data. Maps from
-    R^N -> R^1.
+    An interpolation of a table: data on a grid, with any number of inputs and one output.
 
     You can evaluate this model at a given point by calling it just like a function, e.g.:
 
@@ -28,8 +27,8 @@ class InterpolatedModel(SurrogateModel):
 
     The output of the model (`y` in the example above) is always a float or array.
 
-    See the docstring of the __init__ method of InterpolatedModel for more details on how to
-    instantiate and use InterpolatedModel.
+    See the documentation of the parameters for more details on how to instantiate and use
+    InterpolatedModel.
 
     Notes
     -----
@@ -37,7 +36,7 @@ class InterpolatedModel(SurrogateModel):
     Python class - the benefit of having InterpolatedModel as a class rather than a function is
     that you can easily save (pickle) classes including data (e.g. parameters, x_data, y_data),
     but you can't do that with functions. And, because the InterpolatedModel class has a
-    __call__ method, you can basically still just think of it like a function.
+    `__call__` method, you can basically still just think of it like a function.
     """
 
     def __init__(
@@ -101,10 +100,12 @@ class InterpolatedModel(SurrogateModel):
             by the coordinates specified in `x_data_coordinates`. If fill_value is None, then
             the interpolator will attempt to extrapolate if the interpolation method allows.
         """
-        try:
+        x_data_coordinates = _as_arrays(x_data_coordinates)
+        y_data_structured = np.array(y_data_structured)
+        if isinstance(x_data_coordinates, dict):
             x_data_coordinates_values = tuple(x_data_coordinates.values())
-        except AttributeError:  # If x_data_coordinates is not a dict
-            x_data_coordinates_values = tuple([x_data_coordinates])
+        else:
+            x_data_coordinates_values = (x_data_coordinates,)
 
         ### Validate inputs
         for coordinates in x_data_coordinates_values:
@@ -147,6 +148,8 @@ class InterpolatedModel(SurrogateModel):
         )  # C-order, to match the flattening of `x_data` above.
 
     def __call__(self, x):
+        super().__call__(x)  # Checks the type of `x`
+
         if isinstance(self.x_data_coordinates, dict):
 
             def get_shape(value):

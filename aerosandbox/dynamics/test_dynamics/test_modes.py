@@ -120,6 +120,12 @@ def test_modes_are_the_eigenvalues_of_random_airplanes():
     assert not np.any(
         is_same(modes["roll_subsidence"], modes["dutch_roll"])[overdamped]
     )
+    faster_three = lateral.real[onp.arange(N)[:, None], onp.argsort(np.abs(lateral))]
+    faster_three = faster_three[:, 1:]
+    roll_damping = dynamics["A_lateral"][:, [1], [1]]
+    closest = onp.argmin(np.abs(faster_three - roll_damping), axis=1)
+    closest = faster_three[onp.arange(N), closest]
+    assert np.all(is_same(modes["roll_subsidence"], closest)[overdamped])
 
     ### A vectorized call gives the same as scalar ones
     i = 7
@@ -381,6 +387,12 @@ def test_modes_against_AVL():
     ).items():
         assert abs(eigenvalue(modes[name]) - value) < 0.01 * abs(value), name
 
+    # Lanchester's approximation of the phugoid: a frequency of sqrt(2) * g / V, and a damping ratio of
+    # CD / CL / sqrt(2)
+    phugoid = modes["phugoid"]
+    assert phugoid["eigenvalue_imag_approx"] == pytest.approx(0.15415, rel=1e-4)
+    assert phugoid["damping_ratio_approx"] == pytest.approx(0.010412, rel=1e-4)
+
 
 required_keys = "CL CD Cma Cmq CYb CYr Clb Clp Clr Cnb Cnr".split()
 
@@ -423,6 +435,21 @@ def test_modes_with_only_the_required_derivatives():
         x, y = eigenvalue(approximate[name]), eigenvalue(exact[name])
         error = (np.abs(x - y) / np.abs(y))[is_conventional]
         assert onp.median(error) < 0.12, name
+
+    ### Without a lift slope, it is that of an elliptical wing, by Helmbold's formula for any aspect ratio; and the
+    ### drag due to lift is CL^2 / (pi * AR). The forces due to w are -(CLa + CD) and CL - CDa, times q S / (m V).
+    AR = inputs["airplane"].b_ref ** 2 / inputs["airplane"].s_ref
+    beta_squared = 1 - inputs["op_point"].mach() ** 2  # Prandtl and Glauert
+    CLa = 2 * np.pi * AR / (2 + np.sqrt(AR**2 * beta_squared + 4))
+    CDa = 2 * aero["CL"] * CLa / (np.pi * AR)
+    A = asb.get_linearized_dynamics(**inputs)["A_longitudinal"]
+    scale = (
+        inputs["op_point"].dynamic_pressure()
+        * inputs["airplane"].s_ref
+        / (inputs["mass_props"].mass * inputs["op_point"].velocity)
+    )
+    assert -A[:, 1, 1] / scale == pytest.approx(CLa + aero["CD"], rel=0.05)
+    assert A[:, 0, 1] / scale == pytest.approx(aero["CL"] - CDa, rel=0.05, abs=0.03)
 
 
 def test_modes_are_differentiable():

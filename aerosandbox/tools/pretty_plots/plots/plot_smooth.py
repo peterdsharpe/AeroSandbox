@@ -17,25 +17,14 @@ def plot_smooth(
     Plot a curve that interpolates a 2D dataset.
 
     Same as matplotlib.pyplot.plot(), with the following changes:
-        * uses B-splines to draw a smooth curve rather than a jagged polyline
-        * By default, plots in line format `fmt='.-'` rather than `fmt='-'`.
+
+    * Uses B-splines to draw a smooth curve rather than a jagged polyline.
+    * By default, plots in line format `fmt='.-'` rather than `fmt='-'`.
 
     Other than that, almost all matplotlib.pyplot.plot() syntax can be used. See syntax here:
     https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.plot.html
 
-    Example usage:
-        >>> import aerosandbox.numpy as np
-        >>>
-        >>> t = np.linspace(0, 1, 12)  # Parametric variable
-        >>> x = np.cos(2 * np.pi * t)
-        >>> y = np.cos(2 * np.pi * t ** 4) - t
-        >>>
-        >>> plot_smooth(
-        >>>     x, y, 'o--', color='purple'
-        >>> )
-        >>> plt.show()
-
-    * Note: if `function_of` is None, a true 2D interpolation is performed - it is not assumed
+    Note: if `function_of` is None, a true 2D interpolation is performed - it is not assumed
     y is a function of x, or vice versa. So, with few points or steep slopes, the curve can double
     back in x. If y is a function of x, use `function_of="x"`, which prevents this.
 
@@ -75,6 +64,21 @@ def plot_smooth(
     tuple[np.ndarray, np.ndarray]
         A tuple `(x, y)` of the resampled points on the interpolated curve. Both `x` and `y`
         are 1D ndarrays.
+
+    Examples
+    --------
+    >>> import matplotlib.pyplot as plt
+    >>> import aerosandbox.numpy as np
+    >>> from aerosandbox.tools.pretty_plots import plot_smooth
+    >>>
+    >>> t = np.linspace(0, 1, 12)  # Parametric variable
+    >>> x = np.cos(2 * np.pi * t)
+    >>> y = np.cos(2 * np.pi * t ** 4) - t
+    >>>
+    >>> plot_smooth(
+    >>>     x, y, 'o--', color='purple'
+    >>> )
+    >>> plt.show()
     """
     ### Parse *args
     argslist = list(args)

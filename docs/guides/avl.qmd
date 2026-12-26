@@ -1,0 +1,243 @@
+---
+title: "Run AVL from Python"
+description: "Run AVL, Mark Drela's vortex lattice program, from Python: lift, induced drag, stability derivatives, and control surfaces of an AeroSandbox airplane."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-external-avl}
+
+AVL (Athena Vortex Lattice), by Mark Drela and Harold Youngren, is a well-known program for the aerodynamics and stability of airplanes. With `asb.AVL`, you run it on an `asb.Airplane`: you need no input file and no AVL commands. This gives you a second opinion on a design from a program that many engineers trust.
+
+[Download AVL](https://web.mit.edu/drela/Public/web/avl/), and put it into a folder of your `PATH`, or give its place with `asb.AVL(..., avl_command="/path/to/avl")`.
+
+## Run AVL on an airplane
+
+Our airplane is a glider with a span of 14 m (all lengths are in meters):
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from shutil import which
+
+avl_found = which("avl") is not None  # The cells below need AVL
+print("AVL is ready." if avl_found else "AVL not found.")
+
+wing_foil = asb.Airfoil("naca2412")
+tail_foil = asb.Airfoil("naca0010")
+elevator = asb.ControlSurface(name="Elevator", hinge_point=0.7)
+
+airplane = asb.Airplane(
+    name="Glider",
+    xyz_ref=[0.4, 0, 0],  # m, the center of gravity
+    wings=[
+        asb.Wing(name="Wing", symmetric=True, xsecs=[
+            asb.WingXSec([0, 0, 0], chord=1.0, twist=2, airfoil=wing_foil),
+            asb.WingXSec([0.2, 7, 0.4], chord=0.6, airfoil=wing_foil),
+        ]),
+        asb.Wing(name="Tail", symmetric=True, xsecs=[
+            asb.WingXSec([4, 0, 0.6], chord=0.6, airfoil=tail_foil,
+                         control_surfaces=[elevator]),
+            asb.WingXSec([4.2, 1.4, 0.6], chord=0.4, airfoil=tail_foil),
+        ]),
+        asb.Wing(name="Fin", xsecs=[
+            asb.WingXSec([4, 0, 0], chord=0.8, airfoil=tail_foil),
+            asb.WingXSec([4.2, 0, 1.2], chord=0.5, airfoil=tail_foil),
+        ]),
+    ],
+    fuselages=[asb.Fuselage(name="Fuselage", xsecs=[
+        asb.FuselageXSec([x, 0, 0], radius=radius)
+        for x, radius in [(-2, 0), (-1.7, 0.2), (-1, 0.35),
+                          (0, 0.35), (1, 0.2), (4.8, 0.08)]
+    ])],
+)
+```
+
+One call runs AVL at one flight condition. It returns a dictionary with about ninety results:
+
+```{python}
+op_point = asb.OperatingPoint(velocity=30, alpha=3)  # m/s, degrees
+
+if avl_found:
+    aero = asb.AVL(airplane, op_point, timeout=60).run()
+    for key in ["CL", "CD", "CDff", "e", "Cm",
+                "CLa", "Cma", "Cnb", "Clb", "Xnp"]:
+        print(f"{key:4} = {aero[key]:8.4f}")
+```
+
+| Key | Meaning |
+|---|-------|
+| `"CL"`, `"CD"`, `"Cm"` | coefficients of lift, induced drag, and pitching moment |
+| `"CDff"`, `"e"` | induced drag computed from the wake far behind the airplane, and the span efficiency that belongs to it |
+| `"CLa"`, `"Cma"` | how lift and pitching moment change with the angle of attack, per radian |
+| `"Cnb"`, `"Clb"` | how yawing and rolling moment change with the sideslip angle, per radian |
+| `"Cmq"`, `"Clp"`, `"Cnr"`, … | damping: moments from pitch, roll, and yaw rates |
+| `"Xnp"` | position of the neutral point [m]. The static margin is `(Xnp - x_cg) / c_ref`. |
+| `"F_b"`, `"F_w"`, `"F_g"` | force [N] in body, wind, and geometry axes; the moments [N m] are `"M_b"`, `"M_w"`, and `"M_g"` |
+
+AVL computes a flow without viscosity, so its `"CD"` is only the induced drag, and there is no stall.
+
+The keys mean the same as in the other analyses of AeroSandbox, so you can compare them directly. Only the neutral point has another name: `"x_np"` in the others. `"CL"`, `"CD"`, `"CY"`, and their derivatives are in wind axes. The moments `"Cl"`, `"Cm"`, `"Cn"`, and the rates are in body axes, about the point `xyz_ref` of the airplane. AVL's own printout uses stability axes for some of them, so a few of its numbers differ.
+
+## Run it with and without the fuselage
+
+If AVL and another analysis disagree, find out which part of the airplane is the reason. Start with the fuselage: AVL treats it as a slender body, which also changes the flow at the wing and the tail. AVL's manual advises caution with this. So always run AVL without fuselages, too:
+
+```{python}
+no_fuselage = asb.Airplane(
+    name="Glider without fuselage",
+    xyz_ref=airplane.xyz_ref,
+    wings=airplane.wings,
+)
+buildup = asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
+vlm = asb.VortexLatticeMethod(
+    no_fuselage, op_point
+).run_with_stability_derivatives()
+
+
+def report(name, CLa, neutral_point, CD):
+    static_margin = (neutral_point - 0.4) / airplane.c_ref
+    print(f"{name:26} {CLa:5.2f} {static_margin:14.0%} {CD:9.4f}")
+
+
+print("                             CLa  static margin       CD")
+report("AeroBuildup", buildup["CLa"], buildup["x_np"], buildup["CD"])
+report("Vortex lattice, wings only", vlm["CLa"], vlm["x_np"], vlm["CD"])
+if avl_found:
+    aero_wings = asb.AVL(no_fuselage, op_point, timeout=60).run()
+    report("AVL", aero["CLa"], aero["Xnp"], aero["CD"])
+    report("AVL, wings only",
+           aero_wings["CLa"], aero_wings["Xnp"], aero_wings["CD"])
+```
+
+```{python}
+#| include: false
+slope_gap = elevator_gap = np.nan
+if avl_found:
+    slope_gap = aero_wings["CLa"] / vlm["CLa"] - 1
+    moved = no_fuselage.with_control_deflections({"Elevator": 5})
+    moved_Cm = asb.AVL(moved, op_point, timeout=60).run()["Cm"]
+    elevator_effect = (moved_Cm - aero_wings["Cm"]) / 5  # per degree
+    elevator_gap = np.abs((buildup["Cm"] - aero_wings["Cm"]) / elevator_effect)
+    elevator_gap = np.asarray(elevator_gap).item()  # degrees
+```
+
+- **AVL with the fuselage** has a much smaller static margin than the others. Its `"CD"` is also far too low: it does not fit the span efficiency `"e"`, and `"CDff"` shows no such drop. Without the fuselage, AVL is close to the others, so the difference comes from its model of the fuselage. Where a wing runs through a fuselage, as here, don't trust AVL's results with the fuselage.
+- **The two vortex lattice methods** differ by `{python} f"{slope_gap:.0%}"` in the lift slope `"CLa"`, because AVL adds lift for the thickness of the airfoil. More lift also means more induced drag. To compare without this, set the option `"cl_alpha_factor"` to 1 on each `asb.WingXSec` ("Change the settings of AVL", below, shows how).
+- **`asb.AeroBuildup`** has the highest drag, since it includes friction.
+
+@fig-moment shows the same in a picture. The slope of each line is the stability in pitch:
+
+```{python}
+#| label: fig-moment
+#| fig-cap: "Pitching moment about the center of gravity. The steeper a line falls, the more stable is the airplane."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+angles = np.linspace(-4, 8, 7)  # degrees
+points = asb.OperatingPoint(velocity=30, alpha=angles)
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.plot(angles, asb.AeroBuildup(airplane, points).run()["Cm"], color="C0")
+ax.text(8.2, asb.AeroBuildup(airplane, points).run()["Cm"][-1], "AeroBuildup",
+        color="C0", weight="bold", va="center")
+if avl_found:
+    for plane, style, name in [
+        (airplane, "o:", "AVL"), (no_fuselage, "o--", "AVL, wings only")
+    ]:
+        moments = [
+            asb.AVL(
+                plane, asb.OperatingPoint(velocity=30, alpha=angle), timeout=60
+            ).run()["Cm"]
+            for angle in angles
+        ]
+        ax.plot(angles, moments, style, color="0.4", markersize=4)
+        ax.text(8.2, moments[-1], name, color="0.4", weight="bold", va="center")
+ax.set_xlim(-4, 11)
+ax.set_xlabel("Angle of attack [°]")
+ax.set_ylabel("Pitching moment coefficient [-]")
+ax.set_title("AVL's fuselage takes away much of the stability")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+if avl_found:
+    ax.lines[1].remove()  # With the fuselage
+    ax.set_ylabel("Pitching moment")
+    _common.card(ax, (5.5, 0.01, "AVL", "0.45"), (0.7, -0.1, "AeroBuildup", "C0"))
+```
+
+The lines also differ in height. At 3 degrees, AeroBuildup and AVL without the fuselage differ by an amount that `{python} f"{elevator_gap:.1f}"` degrees of elevator would balance. This is a normal difference between methods. How they compare with a wind tunnel is on [the page about accuracy](../accuracy/wind-tunnel-comparison.qmd).
+
+## Move a control surface
+
+Control surfaces of the airplane also exist in AVL. `with_control_deflections()` returns a copy of the airplane with new deflections. Positive means trailing edge down:
+
+```{python}
+if avl_found:
+    for deflection in [-5, 0, 5]:  # degrees
+        moved = airplane.with_control_deflections({"Elevator": deflection})
+        result = asb.AVL(moved, op_point, timeout=60).run()
+        print(f"Elevator at {deflection:2} degrees: Cm = {result['Cm']:7.4f}")
+```
+
+To get the effect of a control surface, run AVL at two deflections and take the difference. AVL's own keys `"CLd01"`, `"Cmd01"`, … say how much a coefficient changes if you double the deflection of the first surface, `"Cmd02"` of the second, and so on, in the order of `airplane.wings`. They are zero while the surface is not deflected. On a wing with more than three sections, some share a number: the first with the fourth, the second with the fifth, and so on.
+
+For the deflection that trims the airplane, use [`asb.Trim`](trim-and-dynamic-modes.qmd), which also works with AVL: `analysis=functools.partial(asb.AVL, timeout=60)`. That can take minutes, so trim with `asb.AeroBuildup`, the default, first.
+
+## Change the settings of AVL
+
+Settings that only AVL understands are stored with the part of the airplane that they belong to. Other analyses ignore them. Here, the wing gets more vortices along its span (the default is 12 for each section), and the airplane gets friction drag:
+
+```{python}
+airplane.wings[0].analysis_specific_options[asb.AVL] = {
+    "spanwise_resolution": 24
+}
+airplane.analysis_specific_options[asb.AVL] = {
+    "profile_drag_coefficient": 0.012
+}
+```
+
+The arguments of `asb.AVL` itself:
+
+- **`timeout`** is the time limit, only 5 seconds by default. AVL is fast, but on a busy computer or with many vortices, it can need more. So we use 60 seconds here. If 60 seconds are not enough either, look for a mistake in the geometry.
+- **`ground_effect=True`** mirrors the airplane at the ground, for takeoff and landing. `ground_effect_height` is the height of the ground in the coordinates of the airplane, so it is negative if the ground is below the origin.
+- **`verbose=True`** shows what AVL prints, and **`working_directory="my_folder"`** keeps all files. Use both if a run fails.
+
+## Use AVL by hand
+
+For what AeroSandbox does not cover, such as AVL's plots, write the input files and open them in AVL. This works without AVL on your computer:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+folder = Path(tempfile.mkdtemp())  # Or a folder of your own
+airplane.export_AVL(folder / "glider.avl")
+
+print(*sorted(path.name for path in folder.iterdir()), sep="\n")
+```
+
+The `.avl` file contains the wings and the control surfaces. The files next to it contain one airfoil for each section (`.af0`, …) and the shape of the fuselage (`.fuse0`). Keep them together. On Windows, `asb.AVL(...).open_interactive()` opens AVL with the airplane in a window.
+
+You can also send AVL commands from Python: `run(run_command="...")` types them in AVL's `OPER` menu before the calculation.
+
+## Good to know
+
+- Each angle of attack needs a run of its own. For whole polars, [`asb.AeroBuildup`](aerobuildup.qmd) and [`asb.VortexLatticeMethod`](vortex-lattice-and-lifting-lines.qmd) are much faster.
+- An optimizer can't use AVL, because it gets no derivatives. [Optimize with another analysis](black-box-functions.qmd), and check the best design with AVL.
+- Propellers and jet engines are not included.
+
+## Related pages
+
+- [Stability derivatives and static margin](stability-derivatives.qmd): what these numbers mean, and how to get them without AVL.
+- [Export and import airplanes](export-and-import.qmd): read an `.avl` file that you already have.
+- [Which aerodynamic method?](../accuracy/which-aerodynamic-method.qmd): when each of these analyses is right.

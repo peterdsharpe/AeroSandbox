@@ -3,7 +3,7 @@ import aerosandbox.numpy as np
 
 def reflect_over_XZ_plane(input_vector):
     """
-    Take in a vector or an array and flip the y-coordinates.
+    Mirror points from one side of the airplane to the other, by flipping their y-coordinates.
 
     Parameters
     ----------
@@ -12,36 +12,12 @@ def reflect_over_XZ_plane(input_vector):
 
     Returns
     -------
-    Vector with flipped sign on y-coordinate.
+    Array
+        Vector with flipped sign on y-coordinate.
     """
-    if not np.is_symbolic(input_vector):
-        shape = input_vector.shape
-        if len(shape) == 1:
-            return input_vector * np.array([1, -1, 1])
-        elif len(shape) == 2:
-            if not shape[1] == 3:
-                raise ValueError(
-                    "The function expected either a 3-element vector or a Nx3 array!"
-                )
-            return input_vector * np.array([1, -1, 1])
-        else:
-            raise ValueError(
-                "The function expected either a 3-element vector or a Nx3 array!"
-            )
-
-    else:
-        if input_vector.shape[1] == 1:
-            return input_vector * np.array([1, -1, 1])
-        elif input_vector.shape[1] == 3:
-            return np.stack(
-                (
-                    input_vector[:, 0],
-                    -1 * input_vector[:, 1],
-                    input_vector[:, 2],
-                ),
-                axis=1,
-            )
-        else:
-            raise ValueError(
-                "This function expected either a 3-element vector or an Nx3 array!"
-            )
+    input_vector = np.asarray(input_vector)
+    if input_vector.ndim not in (1, 2) or input_vector.shape[-1] != 3:
+        raise ValueError(
+            "The function expected either a 3-element vector or a Nx3 array!"
+        )
+    return input_vector * np.array([1, -1, 1])

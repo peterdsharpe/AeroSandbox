@@ -20,14 +20,12 @@ if TYPE_CHECKING:
 
 class Airplane(AeroSandboxObject):
     """
-    Definition for an airplane.
+    An airplane, made of wings, fuselages and propulsors.
 
-    Anatomy of an Airplane:
-
-        An Airplane consists chiefly of a collection of wings and fuselages. These can be
-        accessed with `Airplane.wings` and `Airplane.fuselages`, which gives a list of those
-        respective components. Each wing is a Wing object, and each fuselage is a Fuselage
-        object.
+    An Airplane consists chiefly of a collection of wings and fuselages. These can be
+    accessed with `Airplane.wings` and `Airplane.fuselages`, which gives a list of those
+    respective components. Each wing is a Wing object, and each fuselage is a Fuselage
+    object.
     """
 
     def __init__(
@@ -51,12 +49,11 @@ class Airplane(AeroSandboxObject):
             Name of the airplane [optional]. It can help when debugging to give the airplane a
             sensible name.
         xyz_ref : np.ndarray | Sequence[float] | None
-            An array-like that gives the x-, y-, and z- reference point of the airplane, used
-            when computing moments and stability derivatives. Generally, this should be the
-            center of gravity.
+            The point [x, y, z] about which moments are computed. Set it to the center of gravity:
+            the default is the origin, [0, 0, 0], and about another point, stability derivatives
+            such as `Cma` and `Cnb` do not tell whether the airplane is stable.
 
-            # In a future version, this will be deprecated and replaced with
-            asb.MassProperties.
+            (In a future version, this will be deprecated and replaced with `asb.MassProperties`.)
         wings : Sequence[Wing] | None
             A list of Wing objects that are a part of the airplane.
         fuselages : Sequence[Fuselage] | None
@@ -65,13 +62,13 @@ class Airplane(AeroSandboxObject):
             A list of Propulsor objects that are a part of the airplane.
         s_ref : float | None
             Reference area. If undefined, it's set from the area of the first Wing object.
-            # Note: will be deprecated
+            (Note: will be deprecated.)
         c_ref : float | None
             Reference chord. If undefined, it's set from the mean aerodynamic chord of the
-            first Wing object. # Note: will be deprecated
+            first Wing object. (Note: will be deprecated.)
         b_ref : float | None
             Reference span. If undefined, it's set from the span of the first Wing object.
-            # Note: will be deprecated
+            (Note: will be deprecated.)
         analysis_specific_options : dict[type, dict[str, Any]] | None
             Analysis-specific options are additional constants or modeling assumptions that
             should be passed on to specific analyses and associated with this specific
@@ -205,6 +202,8 @@ class Airplane(AeroSandboxObject):
         """
         Return a surface mesh of the Airplane, in (points, faces) format.
 
+        This is the shape without control deflections, as the analyses use it. (`draw()` and the exports show them.)
+
         For reference on this format, see the documentation in
         `aerosandbox.geometry.mesh_utilities`.
 
@@ -225,8 +224,9 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        A (points, faces) tuple in standard mesh format if `stack_meshes` is True; otherwise,
-        a list of (points, faces) tuples in standard mesh format.
+        tuple | list[tuple]
+            A (points, faces) tuple in standard mesh format if `stack_meshes` is True; otherwise,
+            a list of (points, faces) tuples in standard mesh format.
         """
         if thin_wings:
             wing_meshes = [
@@ -297,8 +297,9 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        The plotted object, in its associated backend format. Also displays the object if
-        `show` is True.
+        Any
+            The plotted object, in its associated backend format. Also displays the object if
+            `show` is True.
         """
         if show_kwargs is None:
             show_kwargs = {}
@@ -423,7 +424,7 @@ class Airplane(AeroSandboxObject):
                         points[f[2]],
                         points[f[3]],
                     ),
-                    outline=True,
+                    outline=False,
                 )
             return fig.draw(**show_kwargs)
 
@@ -810,6 +811,7 @@ class Airplane(AeroSandboxObject):
                 ncols=preset_view_angles.shape[1],
                 figsize=(8, 8),
                 computed_zorder=False,
+                layout="none",  # `subplots_adjust()` below places them
             )
         else:
             if not len(axs.shape) == 2:
@@ -857,6 +859,7 @@ class Airplane(AeroSandboxObject):
                     )
 
                 p.set_preset_3d_view_angle(preset_view)
+                ax.locator_params(nbins=5)  # So that the tick labels do not touch
 
                 if preset_view == "XY" or preset_view == "-XY":
                     ax.set_zticks([])
@@ -865,9 +868,9 @@ class Airplane(AeroSandboxObject):
                 if preset_view == "YZ" or preset_view == "-YZ":
                     ax.set_xticks([])
 
-        axs[1, 0].set_xlabel("$x_g$ [m]")
-        axs[1, 0].set_ylabel("$y_g$ [m]")
-        axs[0, 0].set_zlabel("$z_g$ [m]")
+        axs[1, 0].set_xlabel("$x_g$ [m]", labelpad=8)
+        axs[1, 0].set_ylabel("$y_g$ [m]", labelpad=8)
+        axs[0, 0].set_zlabel("$z_g$ [m]", labelpad=8)
         axs[0, 0].set_xticklabels([])
         axs[0, 1].set_yticklabels([])
         axs[0, 1].set_zticklabels([])
@@ -890,11 +893,14 @@ class Airplane(AeroSandboxObject):
 
     def is_entirely_symmetric(self):
         """
-        Return whether the airplane is geometrically entirely symmetric across the XZ-plane.
+        Return whether all wings of the airplane are symmetric across the XZ-plane, with their control deflections.
+
+        Fuselages and propulsors are not checked.
 
         Returns
         -------
-        Whether the airplane is entirely symmetric. [boolean]
+        bool
+            Whether all wings are entirely symmetric.
         """
         for wing in self.wings:
             if not wing.is_entirely_symmetric():
@@ -923,7 +929,8 @@ class Airplane(AeroSandboxObject):
 
         Returns
         -------
-        The (x, y, z) coordinates of the aerodynamic center of the airplane.
+        np.ndarray
+            The (x, y, z) coordinates of the aerodynamic center of the airplane.
         """
         wing_areas = [wing.area(type="projected") for wing in self.wings]
         ACs = [wing.aerodynamic_center(chord_fraction) for wing in self.wings]
@@ -1219,7 +1226,7 @@ class Airplane(AeroSandboxObject):
             minimum_airfoil_TE_thickness=minimum_airfoil_TE_thickness,
             split_leading_edge=split_leading_edge,
         )
-        assembly.export(filename)
+        assembly.export(str(filename))
 
     @classmethod
     def from_AVL(

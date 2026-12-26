@@ -1,5 +1,6 @@
 import pytest
 
+import aerosandbox.numpy as np
 from aerosandbox.library.aerodynamics.components import (
     CDA_control_linkage,
     CDA_control_surface_gaps,
@@ -7,54 +8,33 @@ from aerosandbox.library.aerodynamics.components import (
     CDA_protruding_bolt_or_rivet,
 )
 
-ALL_DOCUMENTED_JOINT_KINDS = [
-    "butt_joint_with_inside_joiner",
-    "butt_joint_with_inside_weld",
-    "butt_joint_with_outside_joiner",
-    "butt_joint_with_outside_weld",
-    "lap_joint_forward_facing_step",
-    "lap_joint_backward_facing_step",
-    "lap_joint_forward_facing_step_with_bevel",
-    "lap_joint_backward_facing_step_with_bevel",
-    "lap_joint_forward_facing_step_with_rounded_bevel",
-    "lap_joint_backward_facing_step_with_rounded_bevel",
-    "flush_lap_joint_forward_facing_step",
-    "flush_lap_joint_backward_facing_step",
-]
 
-
-@pytest.mark.parametrize("kind", ALL_DOCUMENTED_JOINT_KINDS)
-def test_all_documented_sheet_metal_joint_kinds_are_valid(kind):
+def test_sheet_metal_joints():
     """
-    Every `kind` listed in the docstring should be accepted.
-
-    Notably, "lap_joint_forward_facing_step_with_rounded_bevel" used to raise
-    ValueError due to a typo ('lap joint_...') in the internal lookup table.
+    Each `kind` in the docstring is accepted. ("lap_joint_forward_facing_step_with_rounded_bevel" used to raise an
+    error, because of a typo.) The drag coefficients, on the frontal area of the sheet, are those of version 4.3.
     """
-    CDA = CDA_perpendicular_sheet_metal_joint(
-        joint_width=1.0,
-        sheet_metal_thickness=0.001,
-        kind=kind,
-    )
-    assert CDA > 0
-
-
-def test_sheet_metal_joint_rounded_bevel_value():
-    CDA = CDA_perpendicular_sheet_metal_joint(
-        joint_width=2.0,
-        sheet_metal_thickness=0.001,
-        kind="lap_joint_forward_facing_step_with_rounded_bevel",
-    )
-    assert CDA == pytest.approx(0.04 * 2.0 * 0.001)
-
-
-def test_sheet_metal_joint_invalid_kind_raises():
-    with pytest.raises(ValueError):
-        CDA_perpendicular_sheet_metal_joint(
-            joint_width=1.0,
-            sheet_metal_thickness=0.001,
-            kind="not_a_joint",
+    for kind, CD in {
+        "butt_joint_with_inside_joiner": 0.01,
+        "butt_joint_with_inside_weld": 0.01,
+        "butt_joint_with_outside_joiner": 0.70,
+        "butt_joint_with_outside_weld": 0.51,
+        "lap_joint_forward_facing_step": 0.40,
+        "lap_joint_backward_facing_step": 0.22,
+        "lap_joint_forward_facing_step_with_bevel": 0.11,
+        "lap_joint_backward_facing_step_with_bevel": 0.24,
+        "lap_joint_forward_facing_step_with_rounded_bevel": 0.04,
+        "lap_joint_backward_facing_step_with_rounded_bevel": 0.16,
+        "flush_lap_joint_forward_facing_step": 0.13,
+        "flush_lap_joint_backward_facing_step": 0.07,
+    }.items():
+        CDA = CDA_perpendicular_sheet_metal_joint(
+            joint_width=2.0, sheet_metal_thickness=0.001, kind=kind
         )
+        assert CDA == pytest.approx(CD * 2.0 * 0.001), kind
+
+    with pytest.raises(ValueError, match="kind"):
+        CDA_perpendicular_sheet_metal_joint(1.0, 0.001, kind="not_a_joint")
 
 
 @pytest.mark.parametrize(
@@ -72,28 +52,52 @@ def test_CDA_control_linkage(Re_l, linkage_length, is_covered, is_top, CDA):
     ) == pytest.approx(CDA, rel=0.15)
 
 
+def test_CDA_control_linkage_stays_the_same():
+    """Values of version 4.3."""
+    is_covered = np.array([False, False, True, True])
+    is_top = np.array([False, True, False, True])
+    assert CDA_control_linkage(1e5, 0.055, is_covered, is_top) == pytest.approx(
+        [5.363471e-4, 5.974393e-4, 4.033718e-4, 4.493175e-4], rel=1e-6
+    )
+
+
 def test_CDA_control_surface_gaps():
     """
     Hoerner, "Fluid Dynamic Drag", 1965, p. 5-13: drag coefficients of 0.5 for side gaps (on gap
     width times wing thickness), and of 0.025 for the hinge gap (on gap width times span).
     """
-    assert CDA_control_surface_gaps(
-        local_chord=1.0,
-        control_surface_span=2.0,
-        local_thickness_over_chord=0.12,
-        side_gap_width=0.01,
-        hinge_gap_width=0.005,
-    ) == pytest.approx(2 * 0.5 * 0.01 * 0.12 + 0.025 * 0.005 * 2.0)
+    kwargs = {
+        "local_chord": 0.5,
+        "control_surface_span": 2.0,
+        "local_thickness_over_chord": 0.12,
+        "side_gap_width": 0.01,
+        "hinge_gap_width": 0.005,
+    }
+    side_gap = 0.5 * 0.01 * 0.12 * 0.5
+    hinge_gap = 0.025 * 0.005 * 2.0
+    assert CDA_control_surface_gaps(**kwargs) == pytest.approx(2 * side_gap + hinge_gap)
+    assert CDA_control_surface_gaps(**kwargs, n_side_gaps=1) == pytest.approx(
+        side_gap + hinge_gap
+    )
+
+    # By default, the gaps are 0.6% (sides, or 1% of the span if more) and 3% (hinge) of the chord wide
+    del kwargs["side_gap_width"], kwargs["hinge_gap_width"]
+    assert CDA_control_surface_gaps(**kwargs) == pytest.approx(
+        CDA_control_surface_gaps(**kwargs, side_gap_width=0.02, hinge_gap_width=0.015)
+    )
 
 
 def test_CDA_protruding_bolt_or_rivet():
-    """Hoerner's drag coefficients on frontal area: 0.32 for a round head, 0.80 for a hex bolt."""
+    """Drag coefficients on the area of the circle, after Hoerner. Values of version 4.3."""
     area = 3.14159265 / 4 * 0.01**2
-    for kind, CD in [("round_head_bolt", 0.32), ("hex_bolt", 0.80)]:
+    for kind, CD in {
+        "flush_rivet": 0.002,
+        "round_rivet": 0.04,
+        "flat_head_bolt": 0.02,
+        "round_head_bolt": 0.32,
+        "cylindrical_bolt": 0.42,
+        "hex_bolt": 0.80,
+    }.items():
         assert CDA_protruding_bolt_or_rivet(0.01, kind) == pytest.approx(CD * area)
     with pytest.raises(ValueError):
         CDA_protruding_bolt_or_rivet(0.01, "nail")
-
-
-if __name__ == "__main__":
-    pytest.main([__file__])

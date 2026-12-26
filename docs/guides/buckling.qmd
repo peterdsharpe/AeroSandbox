@@ -1,0 +1,213 @@
+---
+title: "Buckling of struts, tubes, and panels"
+description: "Buckling loads of columns, thin-walled tubes, and plates in Python, and how to use them as constraints when you size a strut for least mass."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-structures-buckling}
+
+A slender part under compression often fails long before its material does: it bends sideways, or its wall wrinkles. For such parts, a stiffer shape helps, and a stronger alloy does not. AeroSandbox has formulas for columns, thin-walled tubes, and flat plates, and all of them work as constraints in an optimization.
+
+## Three ways to fail
+
+Our example is a strut that supports the wing of a light airplane. It is an aluminum tube, 1.5 m long, with a pin joint at each end. When a gust pushes the wing down, the strut must carry 20 kN of compression. There are three ways to fail:
+
+- **Column buckling:** the whole strut bends sideways, like a ruler that you press between your hands. This depends on the stiffness and the length, but not on the strength. Euler's formula gives the load: $P = \pi^2 E I / (K L)^2$, where $K$ depends on the joints.
+- **Crippling:** the thin wall wrinkles, like that of a can that you step on. The stress at which this happens is $0.3\,E\,t/r$, for the wall thickness $t$ and the radius $r$.
+- **Crushing:** the stress exceeds the yield strength of the material.
+
+Here are all three for a tube with a radius of 30 mm and a wall of 1 mm:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.structures.buckling import (
+    column_buckling_critical_load,
+    thin_walled_tube_crippling_buckling_critical_load,
+)
+
+# Aluminum 7075-T6: stiffness [Pa], yield strength [Pa], and density [kg/m³]
+E, strength, density = 71e9, 460e6, 2810
+length = 1.5  # m
+
+
+def failure_loads(radius, wall):
+    """Compression at which a tube fails in each way [N]."""
+    return {
+        "column buckling": column_buckling_critical_load(
+            elastic_modulus=E, moment_of_inertia=np.pi * radius**3 * wall, length=length
+        ),
+        "crippling": thin_walled_tube_crippling_buckling_critical_load(
+            elastic_modulus=E, wall_thickness=wall, radius=radius
+        ),
+        "crushing": strength * 2 * np.pi * radius * wall,
+    }
+
+
+for name, load in failure_loads(radius=0.030, wall=0.001).items():
+    print(f"{name:16}{load / 1000:6.1f} kN")
+print(f"Mass: {density * 2 * np.pi * 0.030 * 0.001 * length:.2f} kg")
+```
+
+The strut fails at the lowest of the three loads. This tube would hold `{python} f"{failure_loads(0.030, 0.001)['column buckling'] / 1000:.0f}"` kN, more than it needs, and the strength of the alloy is far from used.
+
+## Find the lightest strut
+
+In an optimization, each way to fail becomes a constraint of its own:
+
+```{python}
+opti = asb.Opti()
+radius = opti.variable(init_guess=0.030, lower_bound=0.005)  # m
+wall = opti.variable(init_guess=0.001, lower_bound=0.0001)  # m
+
+loads = failure_loads(radius, wall)
+prices = {name: opti.subject_to(20e3 / load <= 1) for name, load in loads.items()}
+
+mass = density * 2 * np.pi * radius * wall * length  # kg
+opti.minimize(mass)
+sol = opti.solve(verbose=False)
+
+print(f"Radius {sol(radius) * 1000:.1f} mm, wall {sol(wall) * 1000:.2f} mm")
+print(f"Mass   {sol(mass):.2f} kg")
+for name in loads:
+    load, price = sol(loads[name]), sol(prices[name])
+    print(f"{name:16}{load / 1000:6.1f} kN   price {price:.3f} kg")
+```
+
+The best strut is at the limit of two failures at the same time: column buckling and crippling. The third one does not matter, and its [price](sensitivities.qmd) is zero. (The price is the mass saved per unit of the limit: with a limit of 1.01 instead of 1 for crippling, the strut would be `{python} f"{10 * sol(prices['crippling']):.1f}"` g lighter.) So a stronger alloy would save nothing here, and a stiffer material would.
+
+This is also the reason for separate constraints. You could compute the lowest load with `min()`, but it has a [kink that disturbs the optimizer](kinks-and-smoothing.qmd), and it does not tell you which failure counts. (`np.softmin()` is a smooth version, if you need a single number.)
+
+## Same mass, other shapes
+
+Why is this radius the best? Take the same amount of aluminum, and form it into tubes of different radii. A wider tube has a thinner wall:
+
+```{python}
+radii = np.linspace(0.010, 0.070, 300)  # m
+area = 2 * np.pi * sol(radius) * sol(wall)  # m², the same for all
+same_mass = failure_loads(radii, wall=area / (2 * np.pi * radii))
+```
+
+```{python}
+#| label: fig-strut-shapes
+#| fig-cap: "The load at which struts of the same mass fail. The strut holds only the lowest of the three (gray band)."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, ax = plt.subplots(figsize=(7, 4.2))
+lowest = np.min(np.stack(list(same_mass.values())), axis=0) / 1000
+ax.plot(radii * 1000, lowest, color="black", linewidth=6, alpha=0.3)
+for (name, load), color, x, dx, ha in [
+    (("column buckling", same_mass["column buckling"]), "C0", 0.048, 1.5, "left"),
+    (("crippling", same_mass["crippling"]), "C3", 0.029, -1, "right"),
+    (("crushing", same_mass["crushing"]), "gray", 0.061, 0, "center"),
+]:
+    ax.plot(radii * 1000, load / 1000, color=color, linewidth=1.5)
+    y = np.interp(x, radii, load / 1000)
+    dy = -2 if dx > 0 else 1
+    ax.text(x * 1000 + dx, y + dy, name, color=color, ha=ha, weight="bold")
+best = sol(radius) * 1000
+ax.plot(best, 20, "o", color="black")
+ax.annotate("best strut", (best, 20), (best, 12), ha="center", weight="bold")
+ax.set_ylim(0, 60)
+ax.set_xlabel("Radius of the tube [mm]")
+ax.set_ylabel("Load at failure [kN]")
+ax.set_title("Too narrow: the strut bends. Too wide: its wall wrinkles.")
+plt.show()
+
+slenderness = sol(radius / wall)
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[3].remove()
+_common.card(ax, (61, 34, "buckling", "C0"), (59, 16, "crippling", "C3"), (37.5, 27, "best"))
+```
+
+The load for column buckling grows with the square of the radius (@fig-strut-shapes). This is why struts are tubes and not rods. But the wall gets thinner, and the load for crippling falls with the square of the radius. The best radius is where both lines meet. For a shorter strut or a higher load, the lines cross above the strength of the material, and then crushing sets the mass.
+
+## How the ends are held
+
+`column_buckling_critical_load()` takes the joints as `boundary_condition_type`. The more the ends are held, the smaller is $K$, and the more load the column carries. A welded joint is never perfectly rigid, so by default the function uses the more careful values that the American Institute of Steel Construction recommends:
+
+| Ends | $K$ by default | $K$ in theory |
+|:--|:-:|:-:|
+| `"pin-pin"` (default) | 1.00 | 1.00 |
+| `"clamp-pin"` | 0.80 | 0.70 |
+| `"clamp-clamp"` | 0.65 | 0.50 |
+| `"clamp-free"` | 2.10 | 2.00 |
+
+The load depends on $K^2$, so clamped ends carry `{python} f"{1 / 0.65**2:.1f}"` times as much as pin joints. For the values of the theory, pass `use_recommended_design_values=False`.
+
+## Very thin tubes {#sec-structures-thin-tubes}
+
+A perfect tube would wrinkle at $0.605\,E\,t/r$. Real tubes have small dents, so the function uses 0.3 by default, a common design value from Raymer's textbook. But the thinner the wall is, the more dents matter. Tests show that 0.3 is safe only up to $r/t$ of about 170. Our strut has `{python} f"{slenderness:.0f}"`.
+
+For thinner walls, use the theory with a factor that is a lower bound on the tests (NASA SP-8007, for $r/t$ up to 1500):
+
+```{python}
+def careful_crippling_load(radius, wall):
+    """Compression at which a real tube wrinkles, for r/t up to 1500 [N]."""
+    factor = 1 - 0.901 * (1 - np.exp(-((radius / wall) ** 0.5) / 16))
+    return factor * thin_walled_tube_crippling_buckling_critical_load(
+        E, wall, radius, use_recommended_design_values=False
+    )
+
+
+for wall in [0.5e-3, 0.2e-3, 0.1e-3, 0.05e-3]:  # m
+    simple = thin_walled_tube_crippling_buckling_critical_load(E, wall, 0.05)
+    ratio = simple / careful_crippling_load(0.05, wall)
+    print(f"r/t = {0.05 / wall:5.0f}: the default gives {ratio:.2f} times this value")
+```
+
+A tube that bends is compressed on one side, and wrinkles in the same way. The [wing spar](wing-spar.qmd#sec-structures-spar-crippling) shows this.
+
+## Flat panels {#sec-structures-plate-buckling}
+
+The skin on top of a wing is compressed when the wing bends up. Between two stringers (the stiffeners along the span), it is a flat plate that can buckle. For a long plate of width $b$ and thickness $t$, the stress is
+
+$$
+\sigma = k \, \frac{\pi^2 E}{12\,(1 - \nu^2)} \left(\frac{t}{b}\right)^2,
+$$
+
+where $\nu$ is Poisson's ratio of the material, and $k$ depends on how the two long sides are held. Here is an aluminum skin of 1.6 mm, with 150 mm between the stringers:
+
+```{python}
+from aerosandbox.structures.buckling import plate_buckling_critical_load
+
+thickness, width = 1.6e-3, 0.150  # m
+for sides, k in [("pin-pin", 4.00), ("clamp-clamp", 6.98), ("pin-free", 0.425)]:
+    load = plate_buckling_critical_load(
+        length=0.5,  # m, between two ribs
+        width=width,
+        wall_thickness=thickness,
+        elastic_modulus=E,
+        poissons_ratio=0.33,
+        side_boundary_condition_type=sides,
+    )
+    print(f"{sides:12} k = {k:<6} {load / (width * thickness) / 1e6:5.1f} MPa")
+```
+
+These stresses are small compared with the yield strength of `{python} f"{strength / 1e6:.0f}"` MPa. This is why thin skins need stringers: half the width gives four times the stress. Rivets and glue hold the sides better than hinges and worse than clamps, so `"pin-pin"` is the careful choice. Choose it yourself, because the default is `"clamp-clamp"`. `"pin-free"` is for a flange with one free side, as in an I-beam.
+
+## Good to know
+
+- **Include a safety factor.** The formulas give the load at which a part fails. Multiply your load by 1.5, or by what your rules demand. A strut at the limit of two failures at once is sensitive to small errors in its shape.
+- **Column buckling assumes an elastic material.** If the stress is above about half of the yield strength, a real column fails earlier than Euler's formula says. Our best strut has `{python} f"{20e3 / area / 1e6:.0f}"` MPa, so it is at the edge.
+- **A plate is taken to be long.** The load does not depend on `length`, unless both sides are free (`"free-free"`). Plates shorter than a few widths carry more.
+- **The material is taken to be equally stiff in all directions.** For carbon laminates, use the [sections](laminates-and-load-factors.qmd#sec-structures-sections), which check strength and buckling together.
+
+## Related pages
+
+- [Size a wing spar](wing-spar.qmd): the wrinkling of a thin wall in a beam that bends.
+- [Composite laminates, spar sections, and load factors](laminates-and-load-factors.qmd): box spars, I-beams, and skins with all their checks built in.
+- [Sensitivities](sensitivities.qmd): how to read the price of a constraint.

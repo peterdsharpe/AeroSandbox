@@ -177,7 +177,7 @@ def calculate_induced_velocity_horseshoe(
         # end.
         a_dot_leg = norm_a**2 - a_dot_b
         leg_squared = a_dot_leg + norm_b**2 - a_dot_b
-        t = np.clip(a_dot_leg / leg_squared, 0, 1)
+        t = np.clip(a_dot_leg / (leg_squared + 1e-100), 0, 1)  # The leg can be a point
         term1 = term1 * _get_solid_core_factor(
             np.maximum(norm_a**2 - 2 * t * a_dot_leg + t**2 * leg_squared, 0),
             bound_solid_core_radius,

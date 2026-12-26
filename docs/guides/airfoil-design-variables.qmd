@@ -1,0 +1,306 @@
+---
+title: "Airfoil shape optimization with Kulfan (CST) parameters"
+description: "Describe an airfoil with 18 Kulfan (CST) parameters in Python, and optimize its shape with NeuralFoil: limits that keep it buildable, and one or several operating points."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+An optimizer can draw an airfoil for you in less than a minute. It needs three things: a shape that depends on a few numbers, limits that keep this shape buildable, and all the operating points at which you fly. If you forget the last one, you get an airfoil that is good at one lift coefficient and poor right next to it.
+
+The example is the airfoil of a human-powered airplane. In 1988, MIT's Daedalus flew 115 km from Crete to Santorini, with pedals and a propeller. Mark Drela had designed its airfoils, among them the DAE-11, by hand. Ten years later, he used the same task to show [what can go wrong in airfoil optimization](https://doi.org/10.1142/9789812815774_0019).
+
+## An airfoil in 18 numbers {#sec-airfoil-kulfan}
+
+[]{#sec-geometry-kulfan}
+
+A file with coordinates is a bad set of variables. There are too many of them, and moving one point gives the airfoil a bump. The Kulfan parameters, also called CST (class-shape transformation), describe a smooth airfoil with 8 weights for each side, one weight for the leading edge, and the thickness of the trailing edge.
+
+In AeroSandbox, this is an `asb.KulfanAirfoil`. You can fit one to any airfoil:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+dae11 = asb.Airfoil("dae11")  # Coordinates from the database
+fitted = dae11.to_kulfan_airfoil()  # Least-squares fit
+
+print(f"Points in the file:  {len(dae11.coordinates)}")
+print(f"Upper weights:       {np.round(fitted.upper_weights, 2)}")
+print(f"Lower weights:       {np.round(fitted.lower_weights, 2)}")
+print(f"Leading-edge weight: {fitted.leading_edge_weight:.2f}")
+print(f"Trailing edge:       {fitted.TE_thickness:.4f} chords thick")
+```
+
+```{python}
+#| label: fig-kulfan
+#| fig-cap: "Top: the DAE-11 from its file (dots), and the fit (line). Bottom: what each of the 8 upper weights adds to the upper side, if it grows by 1."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 5), sharex=True)
+top.plot(dae11.x(), dae11.y(), ".", color="0.5", markersize=6)
+top.plot(fitted.x(), fitted.y(), color="C0", linewidth=1.2)
+top.set_aspect("equal")
+top.set_ylabel("Height [chords]")
+top.set_title("18 numbers describe the airfoil...")
+
+x = np.linspace(0, 1, 401)
+flat = np.zeros(8)
+for i, color in enumerate(plt.cm.viridis(np.linspace(0.05, 0.85, 8))):
+    weights = np.zeros(8)
+    weights[i] = 1
+    bump = asb.KulfanAirfoil(
+        lower_weights=flat, upper_weights=weights, leading_edge_weight=0, TE_thickness=0
+    ).upper_coordinates(x)[:, 1]
+    bottom.plot(x, bump, color=color, linewidth=1.5)
+    peak = np.argmax(bump)
+    bottom.text(
+        x[peak], bump[peak] + 0.006, str(i), color=color, weight="bold", ha="center"
+    )
+bottom.set_ylim(0, 0.2)
+bottom.set_xlabel("Distance along the chord [chords]")
+bottom.set_ylabel("Added height [chords]")
+bottom.set_title("... because each weight moves a smooth bump")
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_x, _y = top.lines[0].get_data()
+bottom.fill(_x, 0.24 + 0.6 * _y, facecolor="#dce9f9", edgecolor="C0", linewidth=2)  # To scale
+bottom.set_ylim(top=0.35)
+_common.card(bottom, axes=False)
+```
+
+```{python}
+#| echo: false
+upper_x, lower_x = dae11.upper_coordinates()[:, 0], dae11.lower_coordinates()[:, 0]
+fit_error = np.max(
+    np.abs(
+        np.concatenate(
+            [
+                fitted.upper_coordinates(upper_x)[:, 1]
+                - dae11.upper_coordinates()[:, 1],
+                fitted.lower_coordinates(lower_x)[:, 1]
+                - dae11.lower_coordinates()[:, 1],
+            ]
+        )
+    )
+)
+```
+
+The largest error of the fit is `{python} f"{fit_error:.2%}"` of the chord. You can use a `KulfanAirfoil` in place of an `asb.Airfoil`, for example in a wing. `fitted.kulfan_parameters` returns all its numbers as a dictionary. You can also make one by name, `asb.KulfanAirfoil("naca2412")`, or from weights of your own.
+
+::: {.callout-note collapse="true"}
+## The formula
+
+With the distance along the chord $x$, the height of the upper side is
+
+$$
+y(x) = \sqrt{x}\,(1 - x) \sum_{i=0}^{7} w_i \binom{7}{i} x^i (1-x)^{7-i} \;+\; w_\mathrm{LE}\, x\,(1-x)^{8.5} \;+\; \frac{x\, t_\mathrm{TE}}{2},
+$$
+
+all in chords. The factor $\sqrt{x}\,(1-x)$ makes a round nose and a sharp trailing edge. The sum is a polynomial with the weights $w_i$. The leading-edge weight $w_\mathrm{LE}$ bends the nose up or down, and $t_\mathrm{TE}$ is the thickness of the trailing edge. The lower side has its own weights, and the last term is negative.
+:::
+
+## Turn the shape into variables
+
+Now the 17 weights become variables of an optimization. They start from the symmetric NACA 0012, which is a bad airfoil for this airplane, and so a fair test. The trailing edge is sharp.
+
+```{python}
+start = asb.KulfanAirfoil("naca0012")
+
+def make_airfoil(opti):
+    return asb.KulfanAirfoil(
+        name="Optimized",
+        lower_weights=opti.variable(
+            init_guess=start.lower_weights, lower_bound=-0.5, upper_bound=0.25
+        ),
+        upper_weights=opti.variable(
+            init_guess=start.upper_weights, lower_bound=-0.25, upper_bound=0.5
+        ),
+        leading_edge_weight=opti.variable(
+            init_guess=0, lower_bound=-1, upper_bound=1
+        ),
+        TE_thickness=0,
+    )
+```
+
+## Limits that keep it buildable {#sec-airfoil-shape-opt}
+
+A wing needs room for a spar, but the aerodynamic model does not include that. Without limits, the optimizer returns a thin sheet, because thin airfoils have less drag. So write down what you need, as limits on the shape:
+
+```{python}
+def waviness(airfoil):
+    """How much the weights jump up and down from one to the next."""
+    return sum(
+        np.sum(np.diff(np.diff(weights)) ** 2)
+        for weights in [airfoil.lower_weights, airfoil.upper_weights]
+    )
+
+def limits(airfoil):
+    return [
+        airfoil.local_thickness(0.33) >= 0.128,  # Room for the spar [chords]
+        airfoil.local_thickness(0.90) >= 0.014,  # Room between the skins
+        airfoil.TE_angle() >= 6.03,  # Angle at the trailing edge [degrees]
+        airfoil.local_thickness() > 0,  # The sides must not cross
+        airfoil.lower_weights[0] < -0.05,  # A round nose
+        airfoil.upper_weights[0] > 0.05,
+        waviness(airfoil) < 2 * waviness(start),  # No jumps in the weights
+    ]
+```
+
+The first three are the limits that Drela used for the Daedalus. To ask only for a thickness of 12% at the thickest place, replace the first one by `airfoil.max_thickness() >= 0.12`. The others belong in every airfoil optimization:
+
+- **No crossing sides:** weights can describe a shape whose upper side is below its lower side. NeuralFoil gives numbers for that, too.
+- **A round nose:** a sharp one is hard to build, and good only at one angle of attack.
+- **A smooth surface:** the air reacts strongly to waves in the surface, and NeuralFoil is less accurate there. Weights without jumps give a smooth surface. This limit is strict: the weights of the DAE-11 above do jump, although its surface is smooth. To start from such an airfoil, set a higher limit.
+
+## One operating point
+
+The airplane flies at a lift coefficient of 1.25 and a Reynolds number of 500,000. Its weight and wing area are fixed, so if it flies slower, the lift coefficient grows and the Reynolds number falls. `design_airfoil()` finds the shape with the least drag for one or several lift coefficients:
+
+```{python}
+def design_airfoil(CL, importance=1):
+    opti = asb.Opti()
+    airfoil = make_airfoil(opti)
+    alpha = opti.variable(  # One angle of attack for each point [degrees]
+        init_guess=np.degrees(CL / (2 * np.pi)),
+        lower_bound=-5,
+        upper_bound=18,
+    )
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03
+    )
+    opti.subject_to(limits(airfoil))
+    opti.subject_to([
+        aero["CL"] == CL,
+        aero["CM"] >= -0.133,  # The tail and its boom must balance this
+        aero["analysis_confidence"] > 0.9,
+        np.diff(alpha) > 0,  # More lift must need a larger angle
+    ])
+    opti.minimize(np.mean(importance * aero["CD"]))
+    sol = opti.solve(verbose=False, options={
+        "ipopt.mu_strategy": "monotone", "ipopt.start_with_resto": "yes"
+    })
+    return sol(airfoil), sol(aero)
+```
+
+The limit on the confidence keeps the shapes in the range where NeuralFoil agrees with XFoil. The two [options of the solver](solver-output-and-settings.qmd) help with airfoils: the first makes it more robust, and the second begins with a search for a shape that meets all limits.
+
+Now ask for the best airfoil at one point, the lift coefficient of 1.25:
+
+```{python}
+one_point, aero = design_airfoil(CL=np.array([1.25]))
+print(f"Optimized: CD = {aero['CD']:.4f}")
+```
+
+```{python}
+#| echo: false
+def polar(airfoil):
+    """Drag over lift, up to the stall."""
+    result = airfoil.get_aero_from_neuralfoil(
+        alpha=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
+    )
+    stall = np.argmax(result["CL"])
+    return result["CL"][: stall + 1], result["CD"][: stall + 1]
+
+
+def drag(airfoil, CL):
+    return np.interp(CL, *polar(airfoil))
+
+
+saving = 1 - drag(one_point, 1.25) / drag(dae11, 1.25)
+penalty = drag(one_point, 1.35) / drag(dae11, 1.35)
+```
+
+At a lift coefficient of 1.25, the new airfoil has `{python} f"{saving:.0%}"` less drag than the DAE-11. But at 1.35, only a little above the design point, it has `{python} f"{penalty:.1f}"` times the drag of the DAE-11 (gray in @fig-multipoint). A small gust would be enough. The optimizer did what we asked: it found the best airfoil for exactly one point.
+
+## Several operating points {#sec-airfoil-multipoint}
+
+So tell it where you really fly. We use the six points of Drela's paper, and give the slow end of the range more weight, because the climb decides whether the pilot can keep up:
+
+```{python}
+CL_points = np.array([0.8, 1.0, 1.2, 1.4, 1.5, 1.6])
+importance = np.array([5, 6, 7, 8, 9, 10])
+
+six_points, aero = design_airfoil(CL_points, importance)
+for CL, CD in zip(CL_points, aero["CD"]):
+    print(f"CL = {CL:.1f}: CD = {CD:.4f}")
+```
+
+```{python}
+#| label: fig-multipoint
+#| fig-cap: "Shapes and polars at a Reynolds number of 500,000. The airfoil by LINDOP is from Drela's paper: he optimized it with XFoil."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+import pandas as pd
+
+url = (  # In AeroSandbox's repository
+    "https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/"
+    "docs/data/drela_opt6_90_dof.dat"
+)
+points = pd.read_csv(url, sep=r"\s+", skiprows=1, header=None).to_numpy()
+lindop = asb.Airfoil(name="LINDOP", coordinates=points)
+
+fig, (top, ax) = plt.subplots(2, 1, figsize=(7, 7), height_ratios=[1, 2.6])
+for airfoil, color, name, x, y in [
+    (one_point, "0.55", "one point", 0.0245, 1.33),
+    (dae11, "C3", "DAE-11, by hand", 0.0200, 1.77),
+    (lindop, "C2", "LINDOP with XFoil", 0.0142, 0.62),
+    (six_points, "C0", "six points", 0.0165, 1.52),
+]:
+    result = airfoil.get_aero_from_neuralfoil(
+        alpha=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
+    )
+    ax.plot(result["CD"], result["CL"], color=color, linewidth=1.6)
+    ax.text(x, y, name, color=color, weight="bold", va="center")
+    if airfoil is not one_point:
+        top.plot(airfoil.x(), airfoil.y(), color=color, linewidth=1.4)
+top.set_aspect("equal")
+top.set_xlabel("Distance along the chord [chords]")
+top.set_ylabel("Height [chords]")
+top.set_title("Nearly the shape that an expert drew by hand...")
+ax.axhspan(0.8, 1.6, color="0.93", zorder=0)
+ax.text(0.0395, 0.85, "range of the six points", color="0.4", ha="right")
+ax.set_xlim(0, 0.04)
+ax.set_ylim(0, 1.85)
+ax.set_xlabel("Drag coefficient [-]")
+ax.set_ylabel("Lift coefficient [-]")
+ax.set_title("... and nearly the same drag over the whole range")
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| echo: false
+difference = abs(drag(six_points, 1.25) / drag(dae11, 1.25) - 1)
+```
+
+From a symmetric airfoil, the optimizer arrives at an airfoil as good as the DAE-11: at a lift coefficient of 1.25, their drags differ by `{python} f"{difference:.1%}"`. The low drag now covers the whole range, for a few seconds more of computing.
+
+## Good to know
+
+- **Check the winner.** An optimizer tends to find the shapes for which the model gives too little drag. The limit on the confidence helps, but does not exclude it. So run the final shape in another program, such as [XFoil](xfoil-and-mses.qmd#sec-external-xfoil). For the airfoils on this page, XFoil confirms the drag at the design points within 3%, and also the high drag right above the single point.
+- **The confidence does not rule out a stall.** Leave out `np.diff(alpha) > 0`, and the optimizer places the point at 1.5 beyond the stall, at a larger angle than the point at 1.6, while the confidence stays above 0.9.
+- **Use `"medium"`, the default network, for optimization.** It is fast. With the largest networks, optimizers more often find a shape whose drag is wrong. Use `"xlarge"` to check the result.
+- **If the solver finds no solution,** `opti.solve(behavior_on_failure="return_last")` returns its last shape, so that you can look at it. More help is in [When a solve fails](when-a-solve-fails.qmd).
+- **To use the shape elsewhere,** save it: `six_points.to_airfoil().write_dat("new.dat")`.
+
+## Related pages
+
+- [Can an optimizer beat a master?](../tutorials/airfoil-shape-optimization.html): the tutorial on airfoil optimization.
+- [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): what the confidence says, and what it doesn't.
+- [Transonic airfoils](transonic-airfoils.qmd): the same method at Mach 0.8, where it finds a supercritical airfoil.
+- [Find the best airfoil among 2,000](airfoil-polars.qmd#sec-airfoil-find): often, somebody has already drawn it.
+- [Before you trust an optimum](before-you-trust-an-optimum.qmd): the same traps in other design problems.

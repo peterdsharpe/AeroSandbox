@@ -11,7 +11,7 @@ def modified_DAPCA_IV_production_cost_analysis(
     cost_per_engine: float,
     cost_avionics_per_airplane: float,
     n_pax: int,
-    cpi_relative_to_2012_dollars: float = 1.327,  # updated for 2024
+    cpi_relative_to_2012_dollars: float = 1.366,  # for 2024
     n_flight_test_aircraft: int = 4,
     is_cargo_airplane: bool = False,
     primary_structure_material: Literal[
@@ -258,7 +258,7 @@ def electric_aircraft_direct_operating_cost_analysis(
     non-airframe assets, and taxes.
 
     Airframe maintenance costs are estimated from:
-        Moore, et al., "Unlocking Low-Cost Regional Air Mobility through...", AIAA Aviation 2023.
+    Moore, et al., "Unlocking Low-Cost Regional Air Mobility through...", AIAA Aviation 2023.
 
     Airport fees estimated for the Phoenix-Mesa Gateway Airport, due to public availability of
     the fee schedule:
@@ -319,19 +319,19 @@ def electric_aircraft_direct_operating_cost_analysis(
         A dictionary of operating costs per passenger-mile, in present-day dollars, with the
         following keys:
 
-            * "airframe_depreciation"
-            * "airframe_financing"
-            * "insurance"
-            * "airframe_maintenance"
-            * "propulsion_maintenance"
-            * "battery_replacement"
-            * "energy"
-            * "crew"
-            * "airport_landing_fees"
-            * "airport_terminal_fees"
-            * "airport_parking_fees"
-            * "airport_passenger_facility_charge"
-            * "indirect"
+        * "airframe_depreciation"
+        * "airframe_financing"
+        * "insurance"
+        * "airframe_maintenance"
+        * "propulsion_maintenance"
+        * "battery_replacement"
+        * "energy"
+        * "crew"
+        * "airport_landing_fees"
+        * "airport_terminal_fees"
+        * "airport_parking_fees"
+        * "airport_passenger_facility_charge"
+        * "indirect"
 
         One key, "total", is also included, which is the sum of all of the above costs. Once
         again, this is expressed in units of present-day dollars per passenger-mile.
@@ -419,14 +419,14 @@ def electric_aircraft_direct_operating_cost_analysis(
     ### Crew cost
     costs_per_flight["crew"] = num_crew * annual_expenses_per_crew / flights_per_year
 
-    ### Airport landing fees
+    ### Airport landing fees. In 2020, Atlanta took $0.95 per 1000 lb, and Dallas $2.23.
     estimated_max_gross_landing_weight = (  # Model is very approximate, because landing fees are small
         production_cost_per_airframe
         / 266  # typical cost per kg empty weight
         * 1.2  # Rough ratio of landing weight to empty weight
     )
     costs_per_flight["airport_landing_fees"] = (
-        1.20 * estimated_max_gross_landing_weight / 1000
+        1.20 * estimated_max_gross_landing_weight / (1000 * u.lbm)
     )
 
     ### Airport terminal use fees
@@ -480,8 +480,8 @@ def jet_transport_direct_operating_cost_analysis(
     This is the "DOC+I" method, the method of the Air Transport Association with interest, cabin
     crew, and fees added, from:
 
-        Liebeck, R. H., et al., "Advanced Subsonic Airplane Design & Economic Studies", NASA
-        CR-195443, 1995, Section II.G.
+    Liebeck, R. H., et al., "Advanced Subsonic Airplane Design & Economic Studies", NASA
+    CR-195443, 1995, Section II.G.
 
     It is for airplanes with 150 to 600 seats. All inputs can be optimization variables.
 
@@ -541,17 +541,17 @@ def jet_transport_direct_operating_cost_analysis(
     dict[str, float]
         A dictionary of the costs of one flight, in present-day dollars, with the following keys:
 
-            * "cockpit_crew"
-            * "cabin_crew"
-            * "landing_fees"
-            * "navigation_fees"
-            * "airframe_maintenance"
-            * "engine_maintenance"
-            * "fuel"
-            * "depreciation"
-            * "interest"
-            * "insurance"
-            * "total", which is the sum of all of the above.
+        * "cockpit_crew"
+        * "cabin_crew"
+        * "landing_fees"
+        * "navigation_fees"
+        * "airframe_maintenance"
+        * "engine_maintenance"
+        * "fuel"
+        * "depreciation"
+        * "interest"
+        * "insurance"
+        * "total", which is the sum of all of the above.
 
     Examples
     --------

@@ -6,6 +6,7 @@ import copy
 import functools
 import json
 import linecache
+import textwrap
 import types
 import weakref
 import aerosandbox.numpy as np
@@ -207,6 +208,20 @@ class _Report(dict):
         return self._text
 
 
+def _wrap(text: str) -> str:
+    """Wrap long lines, which a notebook would cut off. Indented lines are items of a list, and stay recognizable."""
+    return "\n".join(
+        textwrap.fill(
+            line,
+            width=88,
+            subsequent_indent=" " * 8 if line.startswith(" ") else "",
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+        for line in text.split("\n")
+    )
+
+
 def _format_table(rows: list[Sequence[str]], align: str) -> list[str]:
     """
     Pads the cells of a table to columns. `align` has one character ("<" or ">") per column.
@@ -366,7 +381,7 @@ def _find_overdetermined_part(
 
 class Opti:
     """
-    The base class for mathematical optimization.
+    An optimization problem: its variables, its constraints, and its objective.
 
     For detailed usage, see the docstrings in its key methods:
 
@@ -401,9 +416,6 @@ class Opti:
         """
         Initialize a new optimization environment.
 
-        For more usage information, see the docstrings of the key methods listed in the class
-        docstring above.
-
         Parameters
         ----------
         variable_categories_to_freeze : Sequence[str] | str | None
@@ -435,8 +447,8 @@ class Opti:
             (e.g., one between frozen variables only) evaluates False. If False (default), a
             RuntimeError is raised at `Opti.subject_to()`, since the problem is infeasible
             as-written, or at `Opti.solve()`, if it is the values of parameters or frozen
-            variables given there that violate it. If True, such constraints are silently ignored
-            - useful when freezing variables would otherwise make some constraints trivially
+            variables given there that violate it. If True, such constraints are silently ignored,
+            which is useful when freezing variables would otherwise make some constraints trivially
             violated.
         freeze_style : Literal["parameter", "float"]
             Determines how frozen variables are implemented under the hood. Options are:
@@ -654,7 +666,8 @@ class Opti:
             quantities that become nonsensical if negative (e.g., mass). Log-transforming
             these variables can also help maintain convexity.
         category : str
-            [Optional] What category of variables does this belong to? # TODO expand docs
+            [Optional] What category of variables does this belong to? You can freeze all variables
+            of a category; see `variable_categories_to_freeze` in the constructor of `Opti`.
         lower_bound : Vectorizable | None
             [Optional] If provided, defines a bounds constraint on the new variable that
             keeps the variable above a given value.
@@ -1357,7 +1370,8 @@ class Opti:
         parameter_mapping : dict[Unsolved, float] | None
             [Optional] Allows you to specify values for parameters. Dictionary where the key
             is the parameter and the value is the value to be set to. (For a vector parameter,
-            this is an array, or a scalar for all elements.)
+            this is an array, or a scalar for all elements.) A parameter keeps its value, also in
+            later solves, until you set it again.
 
             Example:
 
@@ -1374,8 +1388,9 @@ class Opti:
         max_iter : int
             [Optional] The maximum number of iterations allowed before giving up.
         max_runtime : float
-            [Optional] Gives the maximum allowable runtime before giving up, in seconds of processor
-            time. If several threads work at the same time, their times add up.
+            [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
+            looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
+            counted.)
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1386,7 +1401,7 @@ class Opti:
             (e.g., for plotting), use the `Opti.debug.value(x)` syntax for each variable `x`.
         verbose : bool
             Controls the verbosity of the solver. If True, IPOPT will print its progress to
-            the console.
+            the console, and CasADi warns if a value of the model is invalid (NaN or infinite).
         jit : bool
             Experimental. If True, the optimization problem will be compiled to C++ and then
             JIT-compiled using the CasADi JIT compiler. This can lead to significant
@@ -1402,6 +1417,9 @@ class Opti:
         options : dict | None
             [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
             for a list of available options.
+
+            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
+            the shape of an airfoil.
         behavior_on_failure : Literal["raise", "return_last"]
             [Optional] What should we do if the optimization fails? Options are:
 
@@ -1604,7 +1622,8 @@ class Opti:
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
             NumPy broadcasting rules), and one solve is performed for each element of the
-            broadcasted result.
+            broadcasted result. Afterwards, each parameter keeps the last value of the sweep, also
+            in a later `Opti.solve()`, until you set it again.
         update_initial_guesses_between_solves : bool
             If True, each successful solve is used to warm-start the next one (via
             `Opti.set_initial_from_sol()`). Useful for continuation of a sweep along a
@@ -1812,11 +1831,6 @@ class Opti:
         from scipy.stats import qmc
 
         solve_kwargs = {"verbose": False, "max_iter": 200, **(solve_kwargs or {})}
-        # Starts from random points often leave the domain of the model for a moment.
-        solve_kwargs["options"] = {
-            "show_eval_warnings": False,
-            **(solve_kwargs.get("options") or {}),
-        }
 
         ### Find the size of each element: its value for one `scale`, or for one unit of the logarithm.
         variables = self._problem.variables
@@ -2090,7 +2104,6 @@ class Opti:
                     relaxed,
                 ),
                 detect_simple_bounds=True,  # For `changes >= 0`
-                options={"show_eval_warnings": False},
             )
             start = {c.dual.node: np.zeros(c.dual.shape) for c in relaxed}
             values, stats = engine.solve(
@@ -2165,7 +2178,7 @@ class Opti:
         max_rows = 20
         if feasible:
             lines = [
-                "All constraints can hold together: this found a point where they do. So, if the solve failed, this was",
+                "All constraints can hold together: this found a point where they do. So, if the solve failed, this was "
                 "for another reason. Try other initial guesses, and look for mistakes with `print(opti.check())`.",
             ]
         else:
@@ -2185,14 +2198,13 @@ class Opti:
 
             lines += [
                 "",
-                "These changes are small relative to the limits at the initial guess. Other changes can work, too.",
-                "If the problem is nonconvex, there can also be a solution far from this guess, without any changes.",
-                "To look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
+                "These changes are small relative to the limits at the initial guess. Other changes can work, too. If "
+                "the problem is nonconvex, there can also be a solution far from this guess, without any changes. To "
+                "look for one, try other initial guesses, for example with `opti.solve_multistart()`.",
             ]
 
-        return _Report(
-            "\n".join(lines), feasible=feasible, conflict=conflict, changes=changes
-        )
+        text = _wrap("\n".join(lines))
+        return _Report(text, feasible=feasible, conflict=conflict, changes=changes)
 
     def check(self) -> _Report:
         """
@@ -2403,7 +2415,7 @@ class Opti:
                 "The model can still be infeasible (see `opti.explain_infeasibility()`), unbounded, or badly scaled.",
             ]
 
-        return _Report("\n".join(lines), problems=problems)
+        return _Report(_wrap("\n".join(lines)), problems=problems)
 
     def find_variable_declaration(
         self,
@@ -2698,7 +2710,7 @@ class Opti:
             implicit derivatives are better for complex, potentially-unstable systems with
             many states.
 
-            # TODO implement explicit
+            (Explicit derivatives are not implemented yet.)
         axis : int
             The axis of `variable` that belongs to `with_respect_to`, if it has several. By
             default, this is the last one, as in `np.diff()` and `np.trapezoid()`.

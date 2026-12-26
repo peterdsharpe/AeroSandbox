@@ -1,39 +1,20 @@
+"""What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
+
+import aerosandbox as asb
 import aerosandbox.numpy as np
-import casadi as cas
 import pytest
 
 
-def test_linspace_matches_numpy_for_casadi_types():
-    expected = np.linspace(1, 100, 5)
-    result = np.linspace(cas.DM(1), cas.DM(100), 5)
-    assert result == pytest.approx(expected)
+def test_ends_are_exact():
+    """Points at the root and tip of a wing, for example, must not move by rounding."""
+    for function in (np.linspace, np.cosspace, np.sinspace):
+        points = function(0.1, 0.7, 23)
+        assert (points[0], points[-1]) == (0.1, 0.7)
+        assert np.all(np.diff(points) > 0)
 
 
-def test_logspace_matches_numpy_for_casadi_types():
-    expected = np.logspace(0, 2, 5)
-    result = np.logspace(cas.DM(0), cas.DM(2), 5)
-    assert result == pytest.approx(expected)
-
-
-def test_geomspace_matches_numpy_for_casadi_types():
-    """np.geomspace() with CasADi inputs should be geometrically spaced
-    (regression test: it used to return linearly-spaced values)."""
-    expected = np.geomspace(1, 100, 5)  # [1, 3.162..., 10, 31.62..., 100]
-    result = np.geomspace(cas.DM(1), cas.DM(100), 5)
-    assert result == pytest.approx(expected)
-
-
-def test_geomspace_with_symbolic_ends():
-    x = cas.MX.sym("x")
-    result = cas.Function("f", [x], [np.geomspace(x, 1e4, 5)])(1)
-    assert result.full().flatten() == pytest.approx(np.geomspace(1, 1e4, 5))
-
-
-def test_reversed_sinspace_casadi():
-    expected = np.sinspace(1, 3, 5, reverse_spacing=True)
-    result = np.sinspace(cas.DM(1), 3, 5, reverse_spacing=True)
-    assert result == pytest.approx(expected)
-
-
-if __name__ == "__main__":
-    pytest.main()
+def test_geomspace_of_unknowns():
+    """This used to return linearly-spaced values, and to fail for symbolic ends."""
+    opti = asb.Opti()
+    result = opti.value(np.geomspace(opti.parameter(1), 1e4, 5))
+    assert result == pytest.approx([1, 10, 100, 1000, 10000])

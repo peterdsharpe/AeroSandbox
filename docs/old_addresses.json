@@ -1,0 +1,372 @@
+{
+ "01-optimization-basics.html": {
+  "title": "Optimization Basics",
+  "sections": {
+   "sec-optimization-basics": "The shape of an engineering design problem",
+   "sec-optimization-basics-lifecycle": "The Opti lifecycle",
+   "sec-optimization-basics-constraints": "Adding a constraint",
+   "sec-optimization-basics-vectorized": "Vectorized variables",
+   "sec-optimization-basics-numpy": "Why aerosandbox.numpy exists"
+  }
+ },
+ "02-robust-optimization-models.html": {
+  "title": "Building Robust Optimization Models",
+  "sections": {
+   "sec-robust-optimization-models": "Building Robust Optimization Models",
+   "sec-robust-optimizer-view": "How the optimizer sees your model",
+   "sec-robust-continuity": "Kinks: continuity and differentiability",
+   "sec-robust-epigraph": "Fix 1: reformulate the kink away exactly",
+   "sec-robust-smoothing": "Fix 2: smooth the kink",
+   "sec-robust-convexity": "Convexity is worth protecting",
+   "sec-robust-nans": "NaNs: staying inside the domain",
+   "sec-robust-scaling": "Scaling: keep everything near 1",
+   "sec-robust-checklist": "When a solve fails: a field guide"
+  }
+ },
+ "03-solvers-and-solutions.html": {
+  "title": "Solvers and Solutions",
+  "sections": {
+   "sec-solvers-and-solutions": "Solvers and Solutions",
+   "sec-solvers-cruise": "A running example: minimum-power cruise",
+   "sec-solvers-output": "Reading the solver's output",
+   "sec-solvers-options": "Controlling the solver",
+   "sec-solvers-duals": "Solutions carry sensitivities",
+   "sec-solvers-sweeps": "Design sweeps",
+   "sec-solvers-multistart": "Solving from several initial guesses",
+   "sec-solvers-feasibility": "Feasibility problems: optimization without an objective",
+   "sec-solvers-failures": "When the solver fails"
+  }
+ },
+ "04-geometry.html": {
+  "title": "Defining Aircraft Geometry",
+  "sections": {
+   "sec-geometry": "Defining Aircraft Geometry",
+   "sec-geometry-tree": "The geometry tree and its conventions",
+   "sec-geometry-airfoils": "Airfoils",
+   "sec-geometry-kulfan": "The Kulfan (CST) parameterization",
+   "sec-geometry-wings": "Wings",
+   "sec-geometry-wing-derived": "Derived quantities",
+   "sec-geometry-control-surfaces": "Control surfaces",
+   "sec-geometry-fuselages": "Fuselages",
+   "sec-geometry-propulsors": "Propulsors",
+   "sec-geometry-airplane": "Assembling the Airplane",
+   "sec-geometry-save": "Saving and exporting",
+   "sec-geometry-wetted": "Total wetted area",
+   "sec-geometry-mass": "Mass properties",
+   "sec-geometry-mass-from-shape": "Mass from the shape",
+   "sec-geometry-opti": "Geometry as optimization variables"
+  }
+ },
+ "05-airfoil-aerodynamics.html": {
+  "title": "Airfoil Aerodynamics",
+  "sections": {
+   "sec-airfoil-aerodynamics": "Airfoil Aerodynamics",
+   "sec-airfoil-neuralfoil": "Airfoil analysis in milliseconds",
+   "sec-airfoil-polars": "Polars: performance across alpha and Re",
+   "sec-airfoil-find": "Finding an airfoil",
+   "sec-airfoil-post-stall": "Post-stall: the full ±180° envelope",
+   "sec-airfoil-high-lift": "Maximum lift, flaps, and slats",
+   "sec-airfoil-transonic": "Transonic behavior and drag rise",
+   "sec-airfoil-trust": "When to trust NeuralFoil",
+   "sec-airfoil-kulfan": "The Kulfan parameterization: airfoils as design variables",
+   "sec-airfoil-shape-opt": "Airfoil shape optimization",
+   "sec-airfoil-multipoint": "Case study: multipoint design of a human-powered-aircraft airfoil"
+  }
+ },
+ "06-aircraft-aerodynamics.html": {
+  "title": "Aircraft Aerodynamics",
+  "sections": {
+   "sec-aircraft-aerodynamics": "Aircraft Aerodynamics",
+   "sec-aircraft-aero-ladder": "The fidelity ladder",
+   "sec-aircraft-aero-testcase": "The running example",
+   "sec-aircraft-aero-aerobuildup": "AeroBuildup: the workhorse",
+   "sec-aircraft-aero-stability": "Stability derivatives",
+   "sec-aircraft-aero-vlm": "Vortex lattice method",
+   "sec-aircraft-aero-spanloads": "Loads along the span",
+   "sec-aircraft-aero-ground": "Near the ground",
+   "sec-aircraft-aero-liftingline": "Lifting-line methods",
+   "sec-aircraft-aero-ll": "asb.LiftingLine: a lift distribution that can stall",
+   "sec-aircraft-aero-choice": "Which method, when",
+   "sec-aircraft-aero-validation": "Validation: four methods vs. the wind tunnel"
+  }
+ },
+ "07-atmosphere-propulsion-weights.html": {
+  "title": "Atmosphere, Propulsion, and Weights",
+  "sections": {
+   "sec-atmosphere-propulsion-weights": "Atmosphere, Propulsion, and Weights",
+   "sec-apw-atmosphere": "The atmosphere model",
+   "sec-apw-operating-point": "Flight conditions: OperatingPoint",
+   "sec-apw-propulsion": "Propulsion models",
+   "sec-apw-weights": "Weight buildups",
+   "sec-apw-mass-properties": "Assembling mass properties"
+  }
+ },
+ "08-structures.html": {
+  "title": "Structures",
+  "sections": {
+   "sec-structures": "Structures",
+   "sec-structures-why": "Why physics-based structures?",
+   "sec-structures-beam": "Beam bending as an optimization problem",
+   "sec-structures-spar": "Sizing a tube spar",
+   "sec-structures-spar-crippling": "The failure mode we forgot",
+   "sec-structures-point-loads": "Loads at a point",
+   "sec-structures-spar-stiffness": "The price of stiffness",
+   "sec-structures-buckling": "Buckling: how compression members really fail",
+   "sec-structures-plate-buckling": "Plate buckling",
+   "sec-structures-sections": "Sections, laminates, and beams without unknowns",
+   "sec-structures-load-factor": "Where the load factor comes from",
+   "sec-structures-scaling": "From a physics model to a scaling law"
+  }
+ },
+ "09-wing-design.html": {
+  "title": "Wing Design: A Cautionary Tale",
+  "sections": {
+   "sec-wing-design": "Wing Design: A Cautionary Tale",
+   "sec-wing-design-problem": "The problem",
+   "sec-wing-design-naive": "A naive drag model",
+   "sec-wing-design-autopsy": "The autopsy",
+   "sec-wing-design-practical": "Asking the right question",
+   "sec-wing-design-pushback": "Models must push back"
+  },
+  "moved": {
+   "sec-wing-design": "tutorials/wing-optimization.html",
+   "sec-wing-design-problem": "tutorials/wing-optimization.html",
+   "sec-wing-design-naive": "tutorials/wing-optimization.html",
+   "sec-wing-design-autopsy": "tutorials/wing-optimization.html",
+   "sec-wing-design-practical": "tutorials/wing-optimization.html"
+  }
+ },
+ "10-aircraft-sizing-simpleac.html": {
+  "title": "Aircraft Sizing: SimPleAC",
+  "sections": {
+   "sec-aircraft-sizing-simpleac": "Aircraft Sizing: SimPleAC",
+   "sec-simpleac-problem": "The SimPleAC problem",
+   "sec-simpleac-model": "The model",
+   "sec-simpleac-results": "The optimal airplane",
+   "sec-simpleac-gpkit": "Cross-check: geometric programming agrees",
+   "sec-simpleac-sensitivities": "Sensitivities for free",
+   "sec-simpleac-sweeps": "From local sensitivities to design sweeps"
+  }
+ },
+ "11-optimal-control.html": {
+  "title": "Optimal Control",
+  "sections": {
+   "sec-optimal-control-block-move": "Optimal control: the block move",
+   "sec-optimal-control": "An ODE is just a set of constraints",
+   "sec-optimal-control-falkner-skan": "Solving a hard ODE: the Falkner–Skan boundary layer",
+   "sec-optimal-control-inverse": "Inverse problems come free",
+   "sec-optimal-control-direct": "Integrating directly",
+   "sec-optimal-control-free-final-time": "Free final time and bang-bang control",
+   "sec-optimal-control-convergence": "Trust, but verify: refine the discretization",
+   "sec-optimal-control-hermite-simpson": "More accuracy per point: Hermite–Simpson",
+   "sec-optimal-control-simulate": "Fly it again: dyn.simulate()",
+   "sec-optimal-control-recipe": "The recipe"
+  }
+ },
+ "12-dynamics-stack.html": {
+  "title": "The Dynamics Stack",
+  "sections": {
+   "sec-dynamics-stack": "Why a dynamics engine?",
+   "sec-dynamics-stack-family": "The Dynamics family",
+   "sec-dynamics-stack-frames": "Three axis systems",
+   "sec-dynamics-stack-fidelity": "Choosing a fidelity level",
+   "sec-dynamics-stack-quadcopter": "Case study 1: a minimum-time quadcopter flip",
+   "sec-dynamics-stack-simulate": "Does it really fly?",
+   "sec-dynamics-stack-cessna": "Case study 2: engine-out glide of a Cessna 152",
+   "sec-dynamics-stack-trim": "Steady flight: trim and natural modes",
+   "sec-dynamics-stack-modes": "What happens after a gust?",
+   "sec-dynamics-stack-scipy": "Dynamics without an optimizer"
+  }
+ },
+ "13-aerostructural-wing.html": {
+  "title": "Design Study: An Aeroelastic Wing",
+  "sections": {
+   "sec-aerostructural-wing": "Design Study: An Aeroelastic Wing",
+   "sec-aerostructural-wing-problem": "The problem: wings fight back",
+   "sec-aerostructural-wing-geometry": "A wing parameterized by its own deformation",
+   "sec-aerostructural-wing-beam": "The structure: a beam that feels the air",
+   "sec-aerostructural-wing-coupling": "Closing the loop: one Opti, two disciplines",
+   "sec-aerostructural-wing-results": "What flexibility does to the loads",
+   "sec-aerostructural-wing-divergence": "Flying faster: the road to torsional divergence",
+   "sec-aerostructural-wing-library": "The same analysis from the library, and what camber does",
+   "sec-aerostructural-wing-mdo": "MDO without an MDO framework"
+  }
+ },
+ "14-transport-aircraft-design.html": {
+  "title": "Design Study: A Long-Range Transport Aircraft",
+  "sections": {
+   "sec-transport-aircraft-design": "Design Study: A Long-Range Transport Aircraft",
+   "sec-transport-problem": "The design problem",
+   "sec-transport-formulation": "Parameters vs. variables",
+   "sec-transport-geometry": "Geometry",
+   "sec-transport-aero": "Cruise aerodynamics",
+   "sec-transport-propulsion": "Propulsion: the rubber engine",
+   "sec-transport-weights": "Weights",
+   "sec-transport-closure": "Closing the design",
+   "sec-transport-results": "Results: the Jet A baseline",
+   "sec-transport-mission": "Flying the mission",
+   "sec-transport-lh2": "Switching to hydrogen",
+   "sec-transport-sweeps": "Tradeoff sweeps",
+   "sec-transport-limitations": "What we simplified"
+  }
+ },
+ "15-solar-uav-sizing.html": {
+  "title": "Sizing a Solar-Electric HALE UAV",
+  "sections": {
+   "sec-solar-uav-sizing": "The mission: an airplane that never lands",
+   "sec-solar-physics": "The physics: cheap to collect, expensive to store",
+   "sec-solar-formulation": "The sizing problem",
+   "sec-solar-model": "The model",
+   "sec-solar-results": "The design point",
+   "sec-solar-sweeps": "Interrogating the design space",
+   "sec-solar-limitations": "What this model leaves out"
+  }
+ },
+ "16-surrogate-modeling.html": {
+  "title": "Surrogate Modeling",
+  "sections": {
+   "sec-16-surrogate-modeling-three-ways": "Three ways to make anything differentiable",
+   "sec-16-surrogate-modeling-fitting": "Fitting analytical models to data",
+   "sec-16-surrogate-modeling-first-fit": "A first fit",
+   "sec-16-surrogate-modeling-norms": "Choosing the error norm",
+   "sec-16-surrogate-modeling-bounds": "Bounding fits: surrogates that never under-promise",
+   "sec-16-surrogate-modeling-polynomials": "When a polynomial is enough",
+   "sec-16-surrogate-modeling-wind-fit": "A real fit: continental-U.S. wind speeds",
+   "sec-16-surrogate-modeling-interpolation": "Lookup tables you can optimize through",
+   "sec-16-surrogate-modeling-interp-1d": "Interpolation in one dimension",
+   "sec-16-surrogate-modeling-interp-nd": "N-dimensional tables and vectorized solves",
+   "sec-16-surrogate-modeling-interp-unstructured": "Unstructured data: point clouds",
+   "sec-16-surrogate-modeling-black-box": "Wrapping black-box functions",
+   "sec-16-surrogate-modeling-black-box-jacobian": "Vectors, and derivatives of your own",
+   "sec-16-surrogate-modeling-choosing": "Choosing your surrogate: a field guide"
+  }
+ },
+ "17-external-tools.html": {
+  "title": "Interfacing with External Tools",
+  "sections": {
+   "sec-external-tools": "The role of external tools",
+   "sec-external-guard": "The guarded-execution pattern",
+   "sec-external-xfoil": "XFoil",
+   "sec-external-avl": "AVL",
+   "sec-external-mses": "MSES",
+   "sec-external-export": "Exporting and importing geometry",
+   "sec-external-import": "Reading AVL and XFLR5 files",
+   "sec-external-patterns": "File-based interfaces: patterns and gotchas"
+  }
+ },
+ "90-api-reference.html": {
+  "title": "A Map of the API",
+  "sections": {
+   "sec-api-reference-namespaces": "One import, three namespaces",
+   "sec-api-reference-top-level": "Everything in asb",
+   "sec-api-reference-map": "The subpackage map",
+   "sec-api-reference-library": "What to import from subpackages",
+   "sec-api-reference-full-docs": "Where the full reference lives",
+   "sec-api-reference-conventions": "Reading docstrings and type hints",
+   "sec-api-reference-versioning": "Versioning and deprecation policy"
+  },
+  "moved": {
+   "sec-api-reference-top-level": "reference/index.html",
+   "sec-api-reference-map": "reference/index.html"
+  }
+ },
+ "91-faq-troubleshooting.html": {
+  "title": "FAQ and Troubleshooting",
+  "sections": {
+   "sec-faq-first-response": "First response to a failed solve",
+   "sec-faq-zoo": "The failure zoo, reproduced live",
+   "sec-faq-scaling-failure": "The fifth failure: scaling",
+   "sec-faq-debug": "The opti.debug workflow",
+   "sec-faq-nan-forensics": "NaN forensics: finding the bad expression",
+   "sec-faq-return-codes": "IPOPT return codes, decoded",
+   "sec-faq-performance": "Performance: when the solve works but crawls",
+   "sec-faq-questions": "Frequently asked questions",
+   "sec-faq-why-asb-numpy": "Why do I have to use aerosandbox.numpy instead of regular NumPy?",
+   "sec-faq-no-if": "Why can't I use if statements on an optimization variable?",
+   "sec-faq-init-guess": "Does the initial guess really matter?",
+   "sec-faq-extract": "How do I get results out of a solution — and feed them back in?",
+   "sec-faq-gradients": "Do I need to supply gradients or Hessians?",
+   "sec-faq-external": "Can I optimize through XFoil, AVL, or my own external solver?",
+   "sec-faq-freeze": "How do I freeze design variables for an off-design study?",
+   "sec-faq-absurd": "My solve succeeded, but the design looks absurd. Is that a bug?",
+   "sec-faq-install": "Something's broken at install or import time",
+   "sec-faq-load": "I can't load an old .asb file",
+   "sec-faq-airfoil-name": "AeroSandbox doesn't know my airfoil",
+   "sec-faq-help": "Where to ask for help"
+  }
+ },
+ "example-airfoil-choice.html": {
+  "title": "Choosing an Airfoil",
+  "sections": {
+   "sec-example-airfoil-choice": "Choosing an Airfoil"
+  }
+ },
+ "example-flying-wing.html": {
+  "title": "Center of Gravity of a Flying Wing",
+  "sections": {
+   "sec-example-flying-wing": "Center of Gravity of a Flying Wing"
+  }
+ },
+ "example-glide-into-headwind.html": {
+  "title": "Best Glide Speed in a Headwind",
+  "sections": {
+   "sec-example-glide-into-headwind": "Best Glide Speed in a Headwind"
+  }
+ },
+ "example-hand-launched-glider.html": {
+  "title": "Best Wing for a Hand-Launched Glider",
+  "sections": {
+   "sec-example-hand-launched-glider": "Best Wing for a Hand-Launched Glider"
+  }
+ },
+ "example-minimum-time-climb.html": {
+  "title": "Minimum-Time Climb",
+  "sections": {
+   "sec-example-minimum-time-climb": "Minimum-Time Climb"
+  }
+ },
+ "example-motor-propeller-battery.html": {
+  "title": "Choosing a Motor, Propeller and Battery",
+  "sections": {
+   "sec-example-motor-propeller-battery": "Choosing a Motor, Propeller and Battery"
+  }
+ },
+ "example-range-and-fuel.html": {
+  "title": "Range and Fuel",
+  "sections": {
+   "sec-example-range-and-fuel": "Range and Fuel"
+  }
+ },
+ "example-static-margin.html": {
+  "title": "Static Margin and Stability Derivatives",
+  "sections": {
+   "sec-example-static-margin": "Static Margin and Stability Derivatives"
+  }
+ },
+ "example-trim-and-modes.html": {
+  "title": "Trim and Dynamic Modes",
+  "sections": {
+   "sec-example-trim-and-modes": "Trim and Dynamic Modes"
+  }
+ },
+ "example-uav-sizing.html": {
+  "title": "Sizing a Small Electric UAV",
+  "sections": {
+   "sec-example-uav-sizing": "Sizing a Small Electric UAV"
+  }
+ },
+ "example-wing-lift-distribution.html": {
+  "title": "Lift Distribution of a Swept Wing",
+  "sections": {
+   "sec-example-wing-lift-distribution": "Lift Distribution of a Swept Wing"
+  }
+ },
+ "examples.html": {
+  "title": "Worked Examples",
+  "sections": {
+   "sec-examples": "Worked Examples",
+   "sec-examples-use": "How to use a script",
+   "sec-examples-agents": "With an AI coding agent"
+  }
+ }
+}

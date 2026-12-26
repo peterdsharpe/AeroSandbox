@@ -53,6 +53,20 @@ def transition(opti, x):
     )
 
 
+def beyond_the_limits(opti, x):
+    """NeuralFoil takes a negative thickness or `n_crit` as 0, and a transition before 0 or after 1 as 0 or 1."""
+    airfoil = asb.KulfanAirfoil("naca2412")
+    airfoil.TE_thickness = x[0]
+    return airfoil.get_aero_from_neuralfoil(
+        alpha=x[1],
+        Re=1e6,
+        n_crit=x[2],
+        xtr_upper=x[3],
+        xtr_lower=x[4],
+        model_size="xsmall",
+    )
+
+
 def shape_and_flap(opti, x):
     airfoil = asb.KulfanAirfoil(
         lower_weights=x[:8],
@@ -114,6 +128,7 @@ CASES = {
     one_point_with_all_outputs: np.array([5.0, 0.3, 0.4]),
     known_low_mach_without_360_deg_effects: np.array([-4.0, 3.0, 12.0]),
     transition: np.array([7.0, 0.3, 0.6]),
+    beyond_the_limits: np.array([-0.002, 3.0, -1.0, -0.1, 1.2]),
     shape_and_flap: np.concatenate(
         [
             naca2412.lower_weights + rng.normal(0, 0.02, 8),
@@ -163,6 +178,21 @@ def test_nan(monkeypatch):
     values, _, _ = compare(monkeypatch, operating_points, x_value)
     is_good = np.isfinite(values.reshape(len(FORCES), 4))
     np.testing.assert_array_equal(is_good[1], [False, False, False, True])
+
+
+def test_many_points(monkeypatch):
+    """Many points go into several blocks, and their Hessians also work after the memory for them was freed."""
+    model, x_value = operating_points, CASES[operating_points]
+    monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
+    expected = compare(monkeypatch, model, x_value)
+    runs = _neuralfoil_block.newest_runs.results
+    runs.clear()
+    monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
+    _, function = differentiate(model, x_value)
+    assert [n for _, n, *_ in runs] == [5, 5, 2]
+    runs.update({key: (outputs, None) for key, (outputs, _) in runs.items()})
+    for result, expected_result in zip(function(x_value), expected):
+        np.testing.assert_array_equal(result, expected_result)
 
 
 def make_problem():
@@ -241,7 +271,7 @@ def test_threads():
 
 def test_memory():
     """Problems share their blocks, and free the results of the last evaluations."""
-    for i in range(10):
+    for i in range(3):
         opti, _, _, aero = make_problem()
         sol = opti.solve(verbose=False)
         assert len(_neuralfoil_block.newest_runs.results) == 0

@@ -1,0 +1,251 @@
+---
+title: "Maximum lift, flaps, stall, and takeoff distance"
+description: "Estimate the maximum lift coefficient (CLmax), the stall speed, and the takeoff and landing distance of an airplane with flaps in Python, and airfoil lift and drag beyond the stall."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-airfoil-high-lift}
+
+The maximum lift coefficient (CLmax) sets the stall speed, and with it the length of the runway. AeroSandbox estimates it for an airfoil, for flaps and slats, and for a complete wing. It is one of the hardest numbers to predict, with typical errors from 5% to 20%. Far beyond the stall, up to 180°, you get lift and drag, too.
+
+## The airfoil without flaps
+
+The example is a light airplane of 1,000 kg with the NACA 2412. In a wind tunnel, at a Reynolds number (airspeed times chord, divided by the kinematic viscosity of the air) of 9 million, this airfoil reached a maximum lift coefficient of 1.68. Two methods estimate it:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+from aerosandbox.library.aerodynamics import Cl_max_airfoil
+
+airfoil = asb.Airfoil("naca2412")
+for method in ["neuralfoil", "datcom"]:
+    Cl_max = Cl_max_airfoil(airfoil, Re=9e6, method=method)
+    print(f"{method:12}{Cl_max:.2f}")
+```
+
+Both are close here, but not for every airfoil. Choose the method by the kind of airfoil. The errors are for 55 NACA airfoils at a Reynolds number of 9 million. RMS (root mean square) is the typical size of an error:
+
+| Method | Where it comes from | Use it for | Error (RMS) |
+|--|---|---|---|
+| `"neuralfoil"` (default) | the peak of NeuralFoil's lift curve | modern airfoils, and Reynolds numbers below about 500,000 | 20%, mostly too high, as in XFoil |
+| `"datcom"` | charts of the USAF Datcom, a handbook made from wind tunnel tests | NACA airfoils with 4 or 5 digits, and the 6-series | 4.5% |
+
+For modern airfoils, `"datcom"` is up to 30% too low.
+
+## What flaps and slats add
+
+`high_lift_airfoil()` computes what a flap or a slat adds to the lift, drag, and moment of the airfoil. It uses the charts of the Datcom.
+
+```{python}
+from aerosandbox.library.aerodynamics import high_lift_airfoil
+
+print("Flaps with 25% of the chord, 40 degrees down, add")
+print("              Cl_max      Cd      Cm")
+for device in ["plain", "split", "slotted", "fowler"]:
+    flap = high_lift_airfoil(
+        airfoil, device, deflection=40, chord_fraction=0.25
+    )
+    print(f"{device:12}{flap['delta_Cl_max']:8.2f}"
+          f"{flap['delta_Cd']:8.3f}{flap['delta_Cm']:8.2f}")
+```
+
+A plain flap is hinged. A split flap is hinged too, but only the lower side of the airfoil moves. A slotted flap lets air through a gap, which keeps the flow attached. A Fowler flap also moves aft. Other types are `"double-slotted"`, `"leading-edge flap"`, and `"slat"`.
+
+```{python}
+#| label: fig-flaps
+#| fig-cap: "What flaps with 25% of the chord add to the maximum lift coefficient of the NACA 2412."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+deflections = np.linspace(0, 60, 121)  # degrees
+fig, ax = plt.subplots(figsize=(7, 4))
+for device, color, x, y in [
+    ("plain", "C0", 50, 0.77),
+    ("slotted", "C1", 50.5, 1.22),
+    ("fowler", "C3", 31, 1.27),
+]:
+    flap = high_lift_airfoil(airfoil, device, deflections, chord_fraction=0.25)
+    ax.plot(deflections, flap["delta_Cl_max"], color=color)
+    name = {"plain": "plain or split", "fowler": "Fowler"}.get(device, device)
+    ax.text(x, y, name, color=color, weight="bold", ha="right" if x < 40 else "left")
+ax.set_xlabel("Deflection of the flap [°]")
+ax.set_ylabel("Added maximum lift coefficient [-]")
+ax.set_title("A slot pays off at large deflections")
+ax.set_xlim(0, 62)
+ax.set_ylim(0)
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_ylabel("Added lift")
+_common.card(ax, (27, 1.25, "Fowler", "C3"), (49.5, 1.12, "slotted", "C1"), (51, 0.7, "plain", "C0"))
+```
+
+- On average, these additions to the maximum lift differ by 14% from the measurements that the Datcom lists. With slats and leading-edge flaps, the maximum lift is off by about 0.15.
+- Plain and split flaps share the same charts for maximum lift and drag, so their values are the same.
+- If the flap moves aft, also give `chord_extension`, for example 0.2 for a Fowler flap. It does not change the maximum lift. But without it, the nose-down moment is much too small.
+- There is no method for the drag of slats and leading-edge flaps: `delta_Cd` is NaN.
+
+## The stall speed of a wing with flaps
+
+Flaps cover only a part of the span, and the wing stalls where the first section reaches its limit. `high_lift_wing()` accounts for both. It reads the size and the deflection of the flaps from the control surfaces of the wing, and you say of which type they are.
+
+```{python}
+from aerosandbox.library.aerodynamics import high_lift_wing
+
+flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=40)
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(
+            [0, 0, 0], chord=1.6, airfoil=airfoil, control_surfaces=[flap]
+        ),
+        # The flap ends here:
+        asb.WingXSec([0, 2.1, 0], chord=1.6, airfoil=airfoil),
+        asb.WingXSec([0.1, 5, 0], chord=1.1, airfoil=airfoil),
+    ],
+)
+landing = high_lift_wing(
+    wing,
+    asb.OperatingPoint(velocity=25),  # m/s. Sets the Reynolds number
+    devices={"Flap": "slotted"},
+    Cl_max_method="datcom",
+)
+weight = 1000 * 9.81  # N
+for flaps, name in [("up", "CL_max_clean"), ("down", "CL_max")]:
+    CL_max = landing[name]
+    stall_speed = np.sqrt(2 * weight / (1.225 * wing.area() * CL_max))
+    print(f"Flaps {flaps:5}CL_max = {CL_max:.2f}, stall: {stall_speed:.1f} m/s")
+```
+
+```{python}
+#| echo: false
+slotted = high_lift_airfoil(airfoil, "slotted", deflection=40, chord_fraction=0.25)
+share = landing["delta_CL_max"] / slotted["delta_Cl_max"]
+```
+
+The wing keeps only `{python} f"{share:.0%}"` of what the flap adds to the airfoil. Leave a margin in your stall speed: for four light airplanes with NACA airfoils, measured at full scale with flaps up and down, the typical error (RMS) of the maximum lift is 13% with `"datcom"`, and 18% with `"neuralfoil"`.
+
+The fuselage, the air behind the propeller, and the load on the tail are not part of the estimate. All three functions also work with the variables of an optimization.
+
+::: {.callout-warning}
+## The sign of a slat
+`high_lift_airfoil()` counts a slat that is turned down as positive. On a wing, a slat is a `ControlSurface` with `trailing_edge=False`, and turned down it has a **negative** deflection.
+:::
+
+## Takeoff and landing distance
+
+`field_length_analysis_torenbeek()` turns the maximum lift coefficient into the length of runway that an airplane needs, with formulas from the textbook by Torenbeek. Our example is the Cessna 172S, because its [published distances](https://cessna.txtav.com/en/piston/cessna-skyhawk) can serve as a check:
+
+```{python}
+from aerosandbox.library.field_lengths import field_length_analysis_torenbeek
+
+
+def distances(CL_max):
+    return field_length_analysis_torenbeek(
+        design_mass_TOGW=1157,  # kg
+        thrust_at_liftoff=2350,  # N, fits the published rate of climb
+        lift_over_drag_climb=9,  # Assumed
+        CL_max=CL_max,
+        s_ref=16.2,  # m²
+        n_engines=1,
+        obstacle_height=15.2,  # m, or 50 feet
+    )
+
+
+takeoff = distances(CL_max=1.7)  # Flaps at 10°, assumed
+landing = distances(CL_max=1.9)  # Full flaps: the published stall speed
+print("                       computed   published")
+for name, result, key, published in [
+    ("Takeoff, on the ground", takeoff, "takeoff_ground_roll_distance", 293),
+    ("Takeoff, over 15 m", takeoff, "takeoff_total_distance", 497),
+    ("Landing, on the ground", landing, "landing_ground_roll_distance", 175),
+    ("Landing, over 15 m", landing, "landing_total_distance", 407),
+]:
+    print(f"{name:23}{result[key]:6.0f} m{published:10d} m")
+```
+
+```{python}
+#| include: false
+def roll(which, thrust=2350, **settings):
+    return field_length_analysis_torenbeek(
+        design_mass_TOGW=1157, thrust_at_liftoff=thrust, lift_over_drag_climb=9,
+        CL_max={"takeoff": 1.7, "landing": 1.9}[which],
+        s_ref=16.2, n_engines=1, obstacle_height=15.2, **settings,
+    )[f"{which}_ground_roll_distance"]
+
+
+longer = roll("takeoff", 0.9 * 2350) / roll("takeoff") - 1
+high = roll("takeoff", 0.85 * 2350, atmosphere=asb.Atmosphere(altitude=1500))
+too_long = roll("landing") / 175 - 1
+quick = roll("landing", inertia_time=2)
+delay = (roll("landing") - quick) / 2.5 * 4.5  # m, at a constant speed
+```
+
+- **Takeoff** agrees within 10%, but only because we chose the thrust that fits the published rate of climb. (In a steady climb, the thrust is the weight times the sum of two ratios: rate of climb / airspeed, and 1 / lift-to-drag ratio. Here, the airspeed is 38 m/s.) With 10% less thrust, the airplane rolls `{python} f"{longer:.0%}"` further.
+- **Landing** takes `{python} f"{too_long:.0%}"` more distance on the ground than the published value. By default, the function lets 4.5 seconds pass between the touchdown and full braking, which is `{python} f"{delay:.0f}"` m here. With `inertia_time=2`, it gives `{python} f"{quick:.0f}"` m. Published distances are usually for the shortest landing, with full braking.
+- **For another airport,** give `atmosphere=asb.Atmosphere(altitude=1500)`, and also the smaller thrust that your engine has there. With 15% less, this airplane rolls `{python} f"{high:.0f}"` m before it takes off. For short grass, `friction_coefficient=0.045` makes the takeoff longer. (It does not change the landing.)
+- **With two or more engines,** `"balanced_field_length"` is the runway that you need if one engine fails during the takeoff. Check that `"flight_path_angle_climb_one_engine_out"` is positive. If it is not, the airplane cannot climb with one engine, although you still get a length.
+
+## Beyond the stall: lift and drag at any angle {#sec-airfoil-post-stall}
+
+The root of a propeller blade, a tail-sitter in transition, or an airplane in a spin has angles of attack far beyond the stall, sometimes with the air coming from behind. `get_aero_from_neuralfoil()` gives results at every angle. Up to about 15° in both directions, they come from the neural network. Around 20°, they change smoothly to a model of a flat plate that was fitted to wind tunnel data.
+
+```{python}
+all_angles = np.linspace(-180, 180, 721)  # degrees
+stalled = airfoil.get_aero_from_neuralfoil(alpha=all_angles, Re=1e6)
+
+for angle in [10, 45, 90]:
+    i = np.argmin(np.abs(all_angles - angle))
+    CL, CD = stalled["CL"][i], stalled["CD"][i]
+    print(f"{angle} degrees: CL = {CL:.2f}, CD = {CD:.3f}")
+```
+
+```{python}
+#| label: fig-poststall
+#| fig-cap: "Lift, drag, and moment of the NACA 2412 at a Reynolds number of 1 million. The change of model is at the edges of the gray range."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(3, 1, figsize=(7, 6.5), sharex=True)
+for ax, name, quantity in zip(axes, ["CL", "CD", "CM"], ["Lift", "Drag", "Moment"]):
+    ax.axvspan(-20, 20, color="0.93", zorder=0)
+    ax.plot(all_angles, stalled[name], color="C0")
+    ax.set_ylabel(f"{quantity}\ncoefficient [-]")
+axes[0].text(-26, 1.5, "neural network", color="0.4", ha="right", va="center", size=9)
+axes[0].annotate(
+    "", (-10, 1.5), (-25, 1.5), arrowprops=dict(arrowstyle="->", color="0.4")
+)
+axes[0].text(100, 0.9, "flat plate", color="0.4", ha="center", va="center", size=9)
+axes[0].set_ylim(-1.8, 2)
+axes[0].set_title("Beyond the stall, the model is a flat plate")
+axes[1].set_yscale("log")
+axes[2].set_xlabel("Angle of attack [°]")
+axes[2].set_xticks(np.arange(-180, 181, 45))
+plt.tight_layout()
+plt.show()
+```
+
+At 45°, the plate still lifts, but its drag is as large as its lift. At 90°, the drag is hundreds of times that of the airfoil in cruise.
+
+The flat plate is the same for all airfoils. This describes separated flow fairly well. Near ±180°, the flow comes from behind, and a real airfoil's lift and drag depend on its shape again. So the results there are rough.
+
+This full range is also useful for optimization: [AeroBuildup](aerobuildup.qmd) gives a finite result at any angle that the solver tries on its way.
+
+## Related pages
+
+- [Accuracy of NeuralFoil](../accuracy/neuralfoil.qmd): why its maximum lift is often too high, although its confidence is high.
+- [Airfoil lift, drag, and moment](airfoil-polars.qmd): polars below the stall, and plain flaps with small deflections.
+- [Define an airplane](airplane-geometry.qmd#sec-geometry-control-surfaces): control surfaces of a wing.
+- [Why do flaps work?](../tutorials/why-flaps-work.html): a tutorial on the flow around an airfoil with a flap.

@@ -1,0 +1,272 @@
+---
+title: "Optimal control and trajectory optimization"
+description: "Find the best control over time by direct collocation in Python: least effort, least time, checks of the discretization, and a recipe for your own problem."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+When should a pilot pull up, and how hard should a motor push at each moment? In *optimal control*, the unknown is a whole curve over time. With `asb.Opti`, you declare the motion and the control as variables, with one value per point in time, and add the equations of motion as constraints. The solver finds the best curve, together with any other design variables that you have.
+
+## Move a block with the least effort {#sec-optimal-control-block-move}
+
+A block of 1 kg lies on a surface without friction. In one second, it must move by one meter, from rest to rest. Which force $u(t)$ does this with the least effort, $\int u^2 \, \mathrm{d}t$? (The problem comes from Matthew Kelly's tutorial [*An Introduction to Trajectory Optimization*](https://epubs.siam.org/doi/10.1137/16M1062569), which is a good companion to this page.)
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+mass = 1  # kg
+n_points = 50
+time = np.linspace(0, 1, n_points)  # s
+
+opti = asb.Opti()
+position = opti.variable(init_guess=np.linspace(0, 1, n_points))  # m
+velocity = opti.derivative_of(
+    position, with_respect_to=time, derivative_init_guess=1
+)  # m/s
+force = opti.variable(init_guess=0, n_vars=n_points)  # N, the control
+
+opti.constrain_derivative(
+    force / mass, variable=velocity, with_respect_to=time
+)  # Newton's law
+opti.subject_to([position[0] == 0, velocity[0] == 0])  # Start at rest
+opti.subject_to([position[-1] == 1, velocity[-1] == 0])  # End at rest
+
+effort = np.trapezoid(force**2, time)  # N² s
+opti.minimize(effort)
+sol = opti.solve(verbose=False)
+print(f"Least effort: {sol(effort):.3f} N² s")
+```
+
+`derivative_of()` makes the velocity the derivative of the position. `constrain_derivative()` adds Newton's law: the derivative of the velocity is the force divided by the mass. Both connect neighboring points by the trapezoidal rule. This is called *direct collocation*, and [Solve differential equations as constraints](differential-equations.qmd) explains it with a picture.
+
+This problem has an exact solution, $u = 6 - 12t$, with an effort of 12 N² s. The result is `{python} f"{100 * (sol(effort) / 12 - 1):.2f}"`% off, and the force lies on the exact line (@fig-block-moves, left).
+
+## If the final time is free {#sec-optimal-control-free-final-time}
+
+Now move the block as fast as possible. This needs a limit for the force, here 1 N in both directions. Otherwise, the time would shrink toward zero.
+
+Make the final time a variable, and make the points in time from it. `np.linspace()` accepts a variable, so the time steps shrink and stretch with it:
+
+```{python}
+opti = asb.Opti()
+final_time = opti.variable(init_guess=1, lower_bound=0)  # s
+time = np.linspace(0, final_time, n_points)
+
+position = opti.variable(init_guess=np.linspace(0, 1, n_points))
+velocity = opti.derivative_of(
+    position, with_respect_to=time, derivative_init_guess=1
+)
+fast_force = opti.variable(
+    init_guess=0, n_vars=n_points, lower_bound=-1, upper_bound=1
+)
+opti.constrain_derivative(
+    fast_force / mass, variable=velocity, with_respect_to=time
+)
+opti.subject_to([position[0] == 0, velocity[0] == 0])
+opti.subject_to([position[-1] == 1, velocity[-1] == 0])
+
+opti.minimize(final_time)
+fast = opti.solve(verbose=False)
+print(f"Least time: {fast(final_time):.4f} s")
+```
+
+```{python}
+#| label: fig-block-moves
+#| fig-cap: "The best force for each goal. Dots are the points of the optimization, and gray lines are the exact solutions."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(8, 3.4))
+left.plot([0, 1], [6, -6], color="gray", linewidth=4, alpha=0.4)
+left.plot(np.linspace(0, 1, n_points), sol(force), ".", color="C0")
+left.set_title("Least effort: a straight line")
+right.plot([0, 1, 1, 2], [1, 1, -1, -1], color="gray", linewidth=4, alpha=0.4)
+right.plot(fast(time), fast(fast_force), ".", color="C1")
+right.set_title("Least time: full force, then full brake")
+for ax in (left, right):
+    ax.set_xlabel("Time [s]")
+    ax.set_ylabel("Force [N]")
+plt.tight_layout()
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(right, (0.5, 0.8, "full force", "C1"), (1.5, -0.8, "full brake", "C1"))
+```
+
+The exact answer is 2 s: one second of full force, then one second of full braking. A control that is always at one of its limits is called *bang-bang*. The theory (Pontryagin's principle) predicts it when the control enters the equations linearly and the goal is the least time.
+
+The change from full force to full brake lies between two points in time. More points narrow down when it happens, but the force in that one interval is never exact.
+
+## Integrate directly, without collocation {#sec-optimal-control-direct}
+
+The force on this block depends neither on its position nor on its velocity. Then the velocity is an ordinary integral of the force, and the position is an integral of the velocity. `np.cumulative_trapezoid()` computes such running integrals of variables, and the force remains as the only unknown:
+
+```{python}
+time = np.linspace(0, 1, n_points)  # s
+
+opti = asb.Opti()
+force = opti.variable(init_guess=0, n_vars=n_points)  # N
+velocity = np.cumulative_trapezoid(force / mass, time, initial=0)  # m/s
+position = np.cumulative_trapezoid(velocity, time, initial=0)  # m
+opti.subject_to([position[-1] == 1, velocity[-1] == 0])
+
+effort = np.trapezoid(force**2, time)
+opti.minimize(effort)
+direct = opti.solve(verbose=False)
+print(f"Least effort: {direct(effort):.3f} N² s, with {opti.nx} variables")
+```
+
+The result is the same, with a third of the variables. Use this for the energy used along a flight, or for the shear force and the bending moment along a wing. As soon as a derivative depends on the quantity itself, such as drag on velocity, use collocation. It is also faster for long trajectories, because here every position depends on every earlier force.
+
+## Did you use enough points? {#sec-optimal-control-convergence}
+
+The solver satisfies the constraints exactly, but the constraints only approximate the motion between the points. So solve with more points, and see whether the answer still changes. For this, put the problem into a function. From here on, the block has some friction, 1 N per m/s, because without it, the more accurate method below is already exact with 5 points:
+
+```{python}
+def least_effort(n_points, method="trapezoidal"):
+    """Return the least effort to move the block against friction [N² s]."""
+    time = np.linspace(0, 1, n_points)
+    opti = asb.Opti()
+    position = opti.variable(init_guess=np.linspace(0, 1, n_points))
+    velocity = opti.derivative_of(
+        position, with_respect_to=time, derivative_init_guess=1, method=method
+    )
+    force = opti.variable(init_guess=0, n_vars=n_points)
+    acceleration = (force - 1 * velocity) / mass
+    opti.constrain_derivative(
+        acceleration, variable=velocity, with_respect_to=time, method=method
+    )
+    opti.subject_to([position[0] == 0, velocity[0] == 0])
+    opti.subject_to([position[-1] == 1, velocity[-1] == 0])
+    effort = np.sum(  # Over all intervals
+        np.integrate_discrete_intervals(force**2, time, method=method)
+    )
+    opti.minimize(effort)
+    return opti.solve(verbose=False)(effort)
+
+
+for n in (11, 21, 41):
+    print(f"{n} points: {least_effort(n):.3f} N² s")
+```
+
+```{python}
+#| label: fig-convergence
+#| fig-cap: "The error of the least effort against the exact solution. The higher-order method needs far fewer points."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+exact = (np.e + 1) / (3 - np.e)  # N² s
+points = np.array([5, 9, 17, 33, 65, 129])
+errors = {
+    method: np.array([abs(least_effort(n, method) / exact - 1) for n in points])
+    for method in ("trapezoidal", "hermite_simpson")
+}
+
+fig, ax = plt.subplots(figsize=(7, 4))
+ax.loglog(points, 100 * errors["trapezoidal"], "o-", color="C0")
+ax.loglog(points, 100 * errors["hermite_simpson"], "o-", color="C1")
+ax.text(35, 1, "trapezoidal (default)", color="C0", weight="bold")
+ax.text(6, 2e-5, "hermite_simpson", color="C1", weight="bold")
+ax.set_xticks(points, points)
+ax.minorticks_off()
+ax.set_xlabel("Number of points [-]")
+ax.set_ylabel("Error of the least effort [%]")
+ax.set_title("Twice the points: a quarter of the error, or a sixteenth")
+plt.show()
+```
+
+With the default, twice as many points give a quarter of the error (@fig-convergence). This also holds for the least time above, although its force jumps. For a real problem you have no exact solution, so compare each result with the one before. Work with 30 to 50 points per phase of the motion, and check with more at the end. The time per iteration grows only in proportion to the number of points.
+
+### Fewer points for smooth curves {#sec-optimal-control-hermite-simpson}
+
+The trapezoidal rule connects points by straight lines. `method="hermite_simpson"` puts a parabola through each group of three points. Here, `{python} f"{points[0]}"` points with this method are more accurate than `{python} f"{points[3]}"` with the default. It has three conditions:
+
+- **An odd number of points**, evenly spaced or with smoothly changing steps. Do not use `np.cosspace()`: its steps change so much at the ends that some points get a negative weight, and the optimizer then finds a solution that looks better than any real motion.
+- **The same method everywhere**, in all derivatives and in the integral of the objective, as in the function above.
+- **A smooth solution.** If the control jumps, as in bang-bang control, this method loses its advantage. Keep the default there.
+
+## Simulate the result {#sec-optimal-control-simulate}
+
+There is a second check: apply the optimized control to the real equations of motion. Where does the block end up? The [dynamics classes](dynamics-classes.qmd) can do this with `simulate()`, which steps forward with an accurate solver. It needs the forces as a function. Use the same function in the optimization, so that the two cannot differ:
+
+```{python}
+def add_forces(dyn, force):
+    dyn.add_force(Fx=force, axes="earth")
+    dyn.add_force(Fx=-1 * dyn.u_e, axes="earth")  # Friction, 1 N per m/s
+
+
+time = np.linspace(0, 1, 21)  # s
+opti = asb.Opti()
+force = opti.variable(init_guess=0, n_vars=21)
+dyn = asb.DynamicsPointMass1DHorizontal(
+    mass_props=asb.MassProperties(mass=mass),
+    x_e=opti.variable(init_guess=np.linspace(0, 1, 21)),  # Position [m]
+    u_e=opti.variable(init_guess=1, n_vars=21),  # Velocity [m/s]
+)
+add_forces(dyn, force)
+dyn.constrain_derivatives(opti, time)  # All equations of motion at once
+opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0])
+opti.subject_to([dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
+opti.minimize(np.trapezoid(force**2, time))
+sol = opti.solve(verbose=False)
+```
+
+```{python}
+optimized = sol(dyn)  # The same object, with numbers
+simulated = optimized.simulate(time, add_forces, controls={"force": sol(force)})
+miss = abs(simulated.x_e[-1] - 1)  # m
+print(f"The block misses its target by {1000 * miss:.1f} mm")
+```
+
+```{python}
+#| include: false
+opti = asb.Opti()
+force = opti.variable(init_guess=0, n_vars=21)
+dyn = asb.DynamicsPointMass1DHorizontal(
+    mass_props=asb.MassProperties(mass=mass),
+    x_e=opti.variable(init_guess=np.linspace(0, 1, 21)),
+    u_e=opti.variable(init_guess=1, n_vars=21),
+)
+add_forces(dyn, force)
+dyn.constrain_derivatives(opti, time, method="hermite_simpson")
+opti.subject_to([dyn.x_e[0] == 0, dyn.u_e[0] == 0, dyn.x_e[-1] == 1, dyn.u_e[-1] == 0])
+opti.minimize(np.trapezoid(force**2, time))
+mixed = opti.solve(verbose=False)
+flown = mixed(dyn).simulate(time, add_forces, controls={"force": mixed(force)})
+miss_mixed = abs(flown.x_e[-1] - 1)  # m
+```
+
+If the miss is too large for your purpose, use more points or, for a smooth solution, the more accurate method. If the final time is a variable, pass `sol(time)`. Between the points, `simulate()` interpolates the control linearly, so a small miss always remains. It does not steer either: an unstable vehicle drifts away from the optimized path, even if that path is good.
+
+## A recipe for your own problem {#sec-optimal-control-recipe}
+
+1. **Time:** `np.linspace(0, final_time, n_points)`. The final time can be a variable.
+2. **States:** one variable with `opti.variable()`, and its derivatives with `opti.derivative_of()`. Give each a rough curve as initial guess.
+3. **Controls:** one value per point, with limits as `lower_bound` and `upper_bound`.
+4. **Physics:** `opti.constrain_derivative()` for the last derivative.
+5. **Conditions:** `opti.subject_to()` for the start, the end, and limits on the way.
+6. **Goal:** `opti.minimize()` for a final value or an integral.
+7. **Checks:** more points, and for a vehicle, `simulate()`.
+
+## Good to know
+
+- **Conditions are not guesses.** `position[0] == 0` must hold in the result. An `init_guess` only says where the solver starts. Even a straight line from start to end helps a lot.
+- **Keep variables near 1.** The final time is part of every equation of motion. If it is thousands of seconds, give it a matching initial guess, and maybe a `scale` or `log_transform=True`. See [Scaling](scaling.qmd).
+- **Do not mix integration methods.** With `"hermite_simpson"` for the motion and the trapezoidal rule for the effort, the optimizer exploits the difference between them, and the block above misses its target by `{python} f"{100 * miss_mixed:.0f}"` cm.
+
+## Related pages
+
+- [Dynamics classes](dynamics-classes.qmd): ready equations of motion for airplanes, rockets, and drones.
+- [Minimum-time flip of a quadcopter](../examples/quadcopter-flip.qmd): the same steps for a vehicle that turns.
+- [How far does a Cessna 152 glide without its engine?](../examples/engine-out-glide.qmd): a trajectory with a model of the aerodynamics.
+- [When a solve fails](when-a-solve-fails.qmd): what to do if the solver finds no trajectory.

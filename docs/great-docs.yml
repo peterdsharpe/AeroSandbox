@@ -1,0 +1,861 @@
+# Settings of the documentation site. `python docs/build.py` builds it: see there.
+# All options: https://posit-dev.github.io/great-docs/user-guide/configuration.html
+
+module: aerosandbox
+display_name: AeroSandbox
+repo: https://github.com/peterdsharpe/AeroSandbox
+site_url: https://peterdsharpe.github.io/AeroSandbox/
+source: {branch: main}
+
+# Look
+logo: {light: assets/kingfisher.png, show_title: true}
+favicon: assets/favicon.png
+accent_color: {light: "#0b6e99", dark: "#56bce0"}  # The blue of the kingfisher
+navbar_color: {light: "#ffffff", dark: "#12191d"}
+social_cards:
+  # The full address: Great Docs writes a wrong one for a file here
+  image: https://peterdsharpe.github.io/AeroSandbox/assets/social-card.jpg
+  twitter_card: summary_large_image
+wide_layout: {default: wide, content_scale: 1.15, sidebar_scale: 1.1, min_viewport: 1200}  # See style.scss
+hero: false  # The front page has its own
+show_homepage_metadata: false
+show_release_badge: false
+package_info_page: false
+changelog: false  # That of Great Docs lists the releases on GitHub, which begin with 4.4.0. docs/build.py writes ours.
+sidebar_filter: {enabled: false}  # It knows no methods. The search does.
+attribution: false
+quarto:
+  format:
+    html:
+      theme: [flatly, style.scss]
+      toc-title: On this page
+      lightbox: false  # That of Great Docs drops the captions and the descriptions of pictures
+      shift-heading-level-by: 0  # Else sections become titles, and the search has no entries for them
+      fig-width: 8
+      fig-height: 4.5
+      fig-dpi: 150
+      html-math-method: {method: katex, url: "https://cdn.jsdelivr.net/npm/katex@0.19.2/dist/"}  # Else @latest
+  website:
+    page-footer:
+      left: "AeroSandbox by [Peter Sharpe](https://peterdsharpe.github.io), MIT license"
+      center: "&nbsp;"
+      right: "[What's new](https://peterdsharpe.github.io/AeroSandbox/get-started/whats-new.html) · [Questions](https://github.com/peterdsharpe/AeroSandbox/discussions) · [Bugs](https://github.com/peterdsharpe/AeroSandbox/issues) · [PyPI](https://pypi.org/project/AeroSandbox/)"
+
+include_in_header:
+  - {file: scripts.html}
+
+# Pages
+site_root:
+  files: [tutorials/*.png, downloads/*.ipynb]
+sections:
+  - title: Get started
+    dir: get-started
+    sidebar_groups:
+      - {section: Get started, contents: [installation.qmd, units-and-axes.qmd, ai-agents.qmd, whats-new.qmd]}  # docs/build.py writes the last one
+  - title: Tutorials
+    dir: tutorials
+  - title: Guides
+    dir: guides
+    overview: >-  # docs/build.py writes the page with the cards
+      Each guide covers one topic in depth, in 5 to 10 minutes. New here? Start with the
+      [tutorials](../tutorials/index.html).
+    sidebar_groups:
+      - section: Optimization
+        contents: [optimization-basics.qmd, aerosandbox-numpy.qmd, sensitivities.qmd, design-sweeps.qmd, solve-equations.qmd, constrain-a-derivative.qmd, before-you-trust-an-optimum.qmd]
+      - section: Trouble with the solver
+        contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
+      - section: Airplanes and aerodynamics
+        contents: [airplane-geometry.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd]
+      - section: Propulsion, weights, and structures
+        contents: [propellers-and-motors.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
+      - section: Trajectories and flight dynamics
+        contents: [optimal-control.qmd, differential-equations.qmd, dynamics-classes.qmd, trim-and-dynamic-modes.qmd]
+      - section: Data and other programs
+        contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd]
+      - section: Help
+        contents: [faq.qmd, api-overview.qmd]
+  - title: Examples
+    dir: examples
+    sidebar_groups:
+      - section: Scripts
+        contents: [uav-sizing.qmd, motor-propeller-battery.qmd, airfoil-choice.qmd, wing-lift-distribution.qmd, static-margin.qmd, trim-and-modes.qmd, flying-wing.qmd, minimum-time-climb.qmd, range-and-fuel.qmd, hand-launched-glider.qmd, glide-into-headwind.qmd]
+      - section: Studies, step by step
+        contents: [aircraft-sizing.qmd, solar-uav-sizing.qmd, transport-aircraft-design.qmd, aerostructural-wing.qmd, engine-out-glide.qmd, quadcopter-flip.qmd]
+  - title: Accuracy
+    dir: accuracy
+    overview: >-
+      How well the results agree with wind tunnels and with other programs, where they fail, and how fast the optimizer is.
+    sidebar_groups:
+      - section: Comparisons
+        contents: [which-aerodynamic-method.qmd, neuralfoil.qmd, wind-tunnel-comparison.qmd, optimizer-speed.qmd]
+navbar_order: [Get started, Tutorials, Guides, Examples, Accuracy, API reference]
+llms_txt: {index: llms.txt}  # docs/build.py writes it
+skill: {enabled: false}  # get-started/ai-agents.qmd says how to install ours. The page of Great Docs has wrong addresses.
+
+# API reference, by task. Each entry is a page: a class or a function by itself, or (`kind: page`) all functions of a
+# module. `test_reference.py` fails if a public name is missing here, or if a name here does not exist.
+parser: numpy
+interlinks:
+  aliases: [asb]
+  sources:
+    numpy: {url: "https://numpy.org/doc/stable/", aliases: [np]}
+members_on_same_page: true
+api_reference_extension: reference_extension.py
+reference:
+  title: API reference
+  desc: >-
+    All public classes and functions of AeroSandbox, by task. Units are SI. Angles are in degrees, except where
+    the text says otherwise, such as in the `Dynamics` classes. Names without a dot are in `asb`
+    (`import aerosandbox as asb`). The others are in the module that their page names.
+  sections:
+    - title: Optimization
+      desc: Declare variables, constraints and an objective, solve, and read the solution.
+      contents:
+        - Opti
+        - OptiSol
+
+    - title: Geometry
+      desc: Describe an airplane by its parts, draw it, and measure it.
+      contents:
+        - Airplane
+        - Wing
+        - WingXSec
+        - ControlSurface
+        - Fuselage
+        - FuselageXSec
+        - Propulsor
+        - reflect_over_XZ_plane
+        - geometry.polygon.Polygon
+        - kind: page
+          path: geometry.nosecone_shapes
+          summary: {name: geometry.nosecone_shapes, desc: "Shapes of noses with little drag."}
+          contents:
+            - geometry.nosecone_shapes.haack_series
+            - geometry.nosecone_shapes.karman
+            - geometry.nosecone_shapes.LV_haack
+            - geometry.nosecone_shapes.tangent
+
+    - title: Flight conditions
+      desc: The air (or another fluid) around the airplane, and how the airplane moves through it.
+      contents:
+        - OperatingPoint
+        - Atmosphere
+        - {name: UniformFluid, include_inherited: true}
+        - atmosphere.thermodynamics.gas.PerfectGas
+        - kind: page
+          path: atmosphere.thermodynamics
+          summary: {name: atmosphere.thermodynamics, desc: "Isentropic and choked flow of a perfect gas."}
+          contents:
+            - atmosphere.thermodynamics.isentropic_flow.temperature_over_total_temperature
+            - atmosphere.thermodynamics.isentropic_flow.pressure_over_total_pressure
+            - atmosphere.thermodynamics.isentropic_flow.density_over_total_density
+            - atmosphere.thermodynamics.isentropic_flow.area_over_choked_area
+            - atmosphere.thermodynamics.choked_flow.mass_flow_rate
+        - kind: page
+          path: library.aerodynamics.normal_shock_relations
+          summary: {name: library.aerodynamics.normal_shock_relations, desc: "What changes across a normal shock."}
+          contents:
+            - library.aerodynamics.normal_shock_relations.mach_number_after_normal_shock
+            - library.aerodynamics.normal_shock_relations.density_ratio_across_normal_shock
+            - library.aerodynamics.normal_shock_relations.temperature_ratio_across_normal_shock
+            - library.aerodynamics.normal_shock_relations.pressure_ratio_across_normal_shock
+            - library.aerodynamics.normal_shock_relations.total_pressure_ratio_across_normal_shock
+        - kind: page
+          path: atmosphere.atmosphere
+          summary: {name: atmosphere.atmosphere, desc: "Physical constants of air."}
+          contents:
+            - atmosphere.atmosphere.gas_constant_universal
+            - atmosphere.atmosphere.gas_constant_air
+            - atmosphere.atmosphere.molecular_mass_air
+            - atmosphere.atmosphere.effective_collision_diameter
+
+    - title: Aerodynamics of airplanes
+      desc: Forces, moments, stability derivatives and lift distributions. If in doubt, start with `AeroBuildup`.
+      contents:
+        - {name: AeroBuildup, include_inherited: true}
+        - {name: VortexLatticeMethod, include_inherited: true}
+        - {name: LiftingLine, include_inherited: true}
+        - {name: NonlinearLiftingLine, include_inherited: true}
+        - AVL
+    - subtitle: Formulas for one effect
+      desc: Fast estimates for early design. All but the unsteady ones are also in `aerosandbox.library.aerodynamics` itself.
+      contents:
+        - kind: page
+          path: library.aerodynamics.high_lift
+          summary: {name: library.aerodynamics.high_lift, desc: "Maximum lift, with flaps and slats."}
+          contents:
+            - library.aerodynamics.high_lift.Cl_max_airfoil
+            - library.aerodynamics.high_lift.high_lift_airfoil
+            - library.aerodynamics.high_lift.high_lift_wing
+        - kind: page
+          path: library.aerodynamics.inviscid
+          summary: {name: library.aerodynamics.inviscid, desc: "Induced drag and lift of plain wings, and ground effect."}
+          contents:
+            - library.aerodynamics.inviscid.induced_drag
+            - library.aerodynamics.inviscid.oswalds_efficiency
+            - library.aerodynamics.inviscid.optimal_taper_ratio
+            - library.aerodynamics.inviscid.CL_over_Cl
+            - library.aerodynamics.inviscid.induced_drag_ratio_from_ground_effect
+        - kind: page
+          path: library.aerodynamics.viscous
+          summary: {name: library.aerodynamics.viscous, desc: "Drag of plates, cylinders and upswept fuselages."}
+          contents:
+            - library.aerodynamics.viscous.Cf_flat_plate
+            - library.aerodynamics.viscous.Cl_flat_plate
+            - library.aerodynamics.viscous.Cd_flat_plate_normal
+            - library.aerodynamics.viscous.Cd_cylinder
+            - library.aerodynamics.viscous.fuselage_upsweep_drag_area
+        - kind: page
+          path: library.aerodynamics.transonic
+          summary: {name: library.aerodynamics.transonic, desc: "Wave drag, and the Mach number at which it starts."}
+          contents:
+            - library.aerodynamics.transonic.mach_crit_Korn
+            - library.aerodynamics.transonic.Cd_wave_Korn
+            - library.aerodynamics.transonic.approximate_CD_wave
+            - library.aerodynamics.transonic.sears_haack_drag
+            - library.aerodynamics.transonic.sears_haack_drag_from_volume
+        - kind: page
+          path: library.aerodynamics.components
+          summary: {name: library.aerodynamics.components, desc: "Drag of small parts: linkages, gaps, rivets and joints."}
+          contents:
+            - library.aerodynamics.components.CDA_control_linkage
+            - library.aerodynamics.components.CDA_control_surface_gaps
+            - library.aerodynamics.components.CDA_protruding_bolt_or_rivet
+            - library.aerodynamics.components.CDA_perpendicular_sheet_metal_joint
+        - kind: page
+          path: library.aerodynamics.unsteady
+          summary: {name: library.aerodynamics.unsteady, desc: "Lift over time in gusts and pitching maneuvers."}
+          contents:
+            - library.aerodynamics.unsteady.airplane_response_to_gust
+            - library.aerodynamics.unsteady.calculate_lift_due_to_transverse_gust
+            - library.aerodynamics.unsteady.calculate_lift_due_to_pitching_profile
+            - library.aerodynamics.unsteady.pitching_through_transverse_gust
+            - library.aerodynamics.unsteady.added_mass_due_to_pitching
+            - library.aerodynamics.unsteady.calculate_reduced_time
+            - library.aerodynamics.unsteady.wagners_function
+            - library.aerodynamics.unsteady.kussners_function
+            - library.aerodynamics.unsteady.indicial_pitch_response
+            - library.aerodynamics.unsteady.indicial_gust_response
+            - library.aerodynamics.unsteady.top_hat_gust
+            - library.aerodynamics.unsteady.sine_squared_gust
+            - library.aerodynamics.unsteady.gaussian_pitch
+            - library.aerodynamics.unsteady.linear_ramp_pitch
+        - library.gust_pitch_control.TransverseGustPitchControl
+        - kind: page
+          path: aerodynamics.singularities
+          summary: {name: aerodynamics.singularities, desc: "Velocities around vortices and sources, to write a potential-flow method of your own."}
+          contents:
+            - aerodynamics.aero_2D.singularities.calculate_induced_velocity_line_singularities
+            - aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities.calculate_induced_velocity_horseshoe
+            - aerodynamics.aero_3D.singularities.point_source.calculate_induced_velocity_point_source
+
+    - title: Airfoils
+      desc: Find, shape and analyze airfoils. For most tasks, use `Airfoil.get_aero_from_neuralfoil()`.
+      contents:
+        - {name: Airfoil, include_inherited: true}
+        - {name: KulfanAirfoil, include_inherited: true}
+        - airfoil_names
+        - find_airfoils
+        - AirfoilInviscid
+        - XFoil
+        - MSES
+        - kind: page
+          path: geometry.airfoil.airfoil_families
+          summary: {name: geometry.airfoil.airfoil_families, desc: "Coordinates of airfoils as arrays, from names, files and shape parameters."}
+          contents:
+            - geometry.airfoil.airfoil_families.get_NACA_coordinates
+            - geometry.airfoil.airfoil_families.get_UIUC_coordinates
+            - geometry.airfoil.airfoil_families.get_file_coordinates
+            - geometry.airfoil.airfoil_families.get_coordinates_from_raw_dat
+            - geometry.airfoil.airfoil_families.get_kulfan_coordinates
+            - geometry.airfoil.airfoil_families.get_kulfan_parameters
+        - library.airfoils.diamond_airfoil
+        - kind: page
+          path: aerodynamics.aero_2D.airfoil_polar_functions
+          summary: {name: aerodynamics.aero_2D.airfoil_polar_functions, desc: "Lift, drag and moment of an airfoil far beyond stall."}
+          contents: [aerodynamics.aero_2D.airfoil_polar_functions.airfoil_coefficients_post_stall]
+
+    - title: Propulsion and power
+      desc: Propellers, engines, motors, batteries and solar panels.
+      contents:
+        - {name: Propeller, include_inherited: true}
+        - PropellerXSec
+        - BladeElementMomentum
+        - kind: page
+          path: library.propulsion_electric
+          summary: {name: library.propulsion_electric, desc: "Motors, speed controllers, batteries and wires."}
+          contents:
+            - library.propulsion_electric.motor_propeller_battery_performance
+            - library.propulsion_electric.motor_electric_performance
+            - library.propulsion_electric.motor_electric_constants
+            - library.propulsion_electric.motor_resistance_from_no_load_current
+            - library.propulsion_electric.electric_propeller_propulsion_analysis
+            - library.propulsion_electric.mass_motor_electric
+            - library.propulsion_electric.mass_ESC
+            - library.propulsion_electric.mass_battery_pack
+            - library.propulsion_electric.mass_wires
+        - kind: page
+          path: library.propulsion_propeller
+          summary: {name: library.propulsion_propeller, desc: "Power and mass of propellers, and mass of gearboxes."}
+          contents:
+            - library.propulsion_propeller.propeller_shaft_power_from_thrust
+            - library.propulsion_propeller.mass_hpa_propeller
+            - library.propulsion_propeller.mass_gearbox
+        - kind: page
+          path: library.propulsion_turbofan
+          summary: {name: library.propulsion_turbofan, desc: "Thrust, fuel flow and mass of turbofans."}
+          contents:
+            - library.propulsion_turbofan.turbofan_performance
+            - library.propulsion_turbofan.thrust_turbofan
+            - library.propulsion_turbofan.thrust_specific_fuel_consumption_turbofan
+            - library.propulsion_turbofan.mass_turbofan
+            - library.propulsion_turbofan.m_dot_corrected_over_m_dot
+        - kind: page
+          path: library.power_turboshaft
+          summary: {name: library.power_turboshaft, desc: "Power, efficiency and fuel flow of turboshafts and turboprops."}
+          contents:
+            - library.power_turboshaft.turboshaft_performance
+            - library.power_turboshaft.power_turboshaft
+            - library.power_turboshaft.thermal_efficiency_turboshaft
+            - library.power_turboshaft.overall_pressure_ratio_turboshaft_technology_limit
+        - kind: page
+          path: library.power_gas
+          summary: {name: library.power_gas, desc: "Power, fuel flow and mass of piston engines."}
+          contents:
+            - library.power_gas.piston_engine_performance
+            - library.power_gas.mass_gas_engine
+        - kind: page
+          path: library.power_solar
+          summary: {name: library.power_solar, desc: "Sunlight on a panel at any place and time, and the electronics behind the panel."}
+          contents:
+            - library.power_solar.solar_flux
+            - library.power_solar.solar_elevation_angle
+            - library.power_solar.solar_azimuth_angle
+            - library.power_solar.length_day
+            - library.power_solar.declination_angle
+            - library.power_solar.airmass
+            - library.power_solar.solar_flux_outside_atmosphere_normal
+            - library.power_solar.mass_MPPT
+        - library.power_human.power_human
+        - library.power_nuclear_rtg.po210_specific_power
+        - kind: page
+          path: library.propulsion_small_solid_rocket
+          summary: {name: library.propulsion_small_solid_rocket, desc: "Small solid rocket motors with a slow-burning propellant."}
+          contents:
+            - library.propulsion_small_solid_rocket.burn_rate_coefficient
+            - library.propulsion_small_solid_rocket.c_star
+            - library.propulsion_small_solid_rocket.dubious_min_combustion_pressure
+            - library.propulsion_small_solid_rocket.gamma
+            - library.propulsion_small_solid_rocket.expansion_ratio_from_pressure
+            - library.propulsion_small_solid_rocket.thrust_coefficient
+
+    - title: Structures
+      desc: Stresses, deflections and buckling of spars and skins, and wings that bend in flight.
+      contents:
+        - AeroelasticAnalysis
+        - structures.CantileverBeam
+        - {name: structures.TubeSection, include_inherited: true}
+        - {name: structures.BoxSection, include_inherited: true}
+        - {name: structures.IBeamSection, include_inherited: true}
+        - {name: structures.SkinSection, include_inherited: true}
+        - structures.Material
+        - structures.laminate
+        - structures.tube_spar_bending.TubeSparBendingStructure
+        - kind: page
+          path: structures.buckling
+          summary: {name: structures.buckling, desc: "Loads at which columns, tubes and plates buckle."}
+          contents:
+            - structures.buckling.column_buckling_critical_load
+            - structures.buckling.thin_walled_tube_crippling_buckling_critical_load
+            - structures.buckling.plate_buckling_critical_load
+
+    - title: Weights and mass properties
+      desc: >-
+        Mass, center of gravity and inertia. `Airplane`, `Wing` and `Fuselage` have a method `mass_properties()`,
+        which computes these from the shape and the densities.
+      contents:
+        - MassProperties
+        - mass_properties_from_radius_of_gyration
+        - mass_properties_of_ellipsoid
+        - mass_properties_of_sphere
+        - mass_properties_of_rectangular_prism
+        - mass_properties_of_cube
+    - subtitle: Statistics by kind of airplane
+      desc: >-
+        Masses of components, from formulas that others fitted to existing airplanes. Raymer and Torenbeek give
+        formulas for the same parts: use one source for the whole airplane, or compare them.
+      contents:
+        - kind: page
+          path: library.weights.raymer_general_aviation_weights
+          summary: {name: library.weights.raymer_general_aviation_weights, desc: "Small airplanes, from Raymer's textbook."}
+          contents:
+            - library.weights.raymer_general_aviation_weights.mass_wing
+            - library.weights.raymer_general_aviation_weights.mass_hstab
+            - library.weights.raymer_general_aviation_weights.mass_vstab
+            - library.weights.raymer_general_aviation_weights.mass_fuselage
+            - library.weights.raymer_general_aviation_weights.mass_main_landing_gear
+            - library.weights.raymer_general_aviation_weights.mass_nose_landing_gear
+            - library.weights.raymer_general_aviation_weights.mass_engines_installed
+            - library.weights.raymer_general_aviation_weights.mass_fuel_system
+            - library.weights.raymer_general_aviation_weights.mass_flight_controls
+            - library.weights.raymer_general_aviation_weights.mass_hydraulics
+            - library.weights.raymer_general_aviation_weights.mass_avionics
+            - library.weights.raymer_general_aviation_weights.mass_electrical
+            - library.weights.raymer_general_aviation_weights.mass_air_conditioning_and_anti_ice
+            - library.weights.raymer_general_aviation_weights.mass_furnishings
+        - kind: page
+          path: library.weights.raymer_cargo_transport_weights
+          summary: {name: library.weights.raymer_cargo_transport_weights, desc: "Airliners and freighters, from Raymer's textbook."}
+          contents:
+            - library.weights.raymer_cargo_transport_weights.mass_wing
+            - library.weights.raymer_cargo_transport_weights.mass_hstab
+            - library.weights.raymer_cargo_transport_weights.mass_vstab
+            - library.weights.raymer_cargo_transport_weights.mass_fuselage
+            - library.weights.raymer_cargo_transport_weights.mass_main_landing_gear
+            - library.weights.raymer_cargo_transport_weights.mass_nose_landing_gear
+            - library.weights.raymer_cargo_transport_weights.mass_nacelles
+            - library.weights.raymer_cargo_transport_weights.mass_engine_controls
+            - library.weights.raymer_cargo_transport_weights.mass_starter
+            - library.weights.raymer_cargo_transport_weights.mass_fuel_system
+            - library.weights.raymer_cargo_transport_weights.mass_flight_controls
+            - library.weights.raymer_cargo_transport_weights.mass_APU
+            - library.weights.raymer_cargo_transport_weights.mass_instruments
+            - library.weights.raymer_cargo_transport_weights.mass_hydraulics
+            - library.weights.raymer_cargo_transport_weights.mass_electrical
+            - library.weights.raymer_cargo_transport_weights.mass_avionics
+            - library.weights.raymer_cargo_transport_weights.mass_furnishings
+            - library.weights.raymer_cargo_transport_weights.mass_air_conditioning
+            - library.weights.raymer_cargo_transport_weights.mass_anti_ice
+            - library.weights.raymer_cargo_transport_weights.mass_handling_gear
+            - library.weights.raymer_cargo_transport_weights.mass_military_cargo_handling_system
+        - kind: page
+          path: library.weights.torenbeek_weights
+          summary: {name: library.weights.torenbeek_weights, desc: "Wings, fuselages and propellers, from Torenbeek's textbook."}
+          contents:
+            - library.weights.torenbeek_weights.mass_wing
+            - library.weights.torenbeek_weights.mass_wing_simple
+            - library.weights.torenbeek_weights.mass_wing_basic_structure
+            - library.weights.torenbeek_weights.mass_wing_high_lift_devices
+            - library.weights.torenbeek_weights.mass_wing_spoilers_and_speedbrakes
+            - library.weights.torenbeek_weights.mass_fuselage
+            - library.weights.torenbeek_weights.mass_fuselage_simple
+            - library.weights.torenbeek_weights.mass_propeller
+        - kind: page
+          path: library.weights.raymer_miscellaneous
+          summary: {name: library.weights.raymer_miscellaneous, desc: "Passengers, seats and lavatories, from Raymer's textbook."}
+          contents:
+            - library.weights.raymer_miscellaneous.mass_passenger
+            - library.weights.raymer_miscellaneous.mass_seat
+            - library.weights.raymer_miscellaneous.mass_lavatories
+        - kind: page
+          path: library.weights.raymer_fudge_factors
+          summary: {name: library.weights.raymer_fudge_factors, desc: "Factors for composites, braced wings and other unusual structures, from Raymer's textbook."}
+          contents:
+            - library.weights.raymer_fudge_factors.advanced_composites
+            - library.weights.raymer_fudge_factors.braced_wing
+            - library.weights.raymer_fudge_factors.braced_biplane
+            - library.weights.raymer_fudge_factors.wood_fuselage
+            - library.weights.raymer_fudge_factors.steel_tube_fuselage
+            - library.weights.raymer_fudge_factors.flying_boat_hull
+            - library.weights.raymer_fudge_factors.carrier_based_fuselage
+            - library.weights.raymer_fudge_factors.carrier_based_landing_gear
+        - kind: page
+          path: library.weights.nicolai_weights_light_metal_utility
+          summary: {name: library.weights.nicolai_weights_light_metal_utility, desc: "Landing gear of light utility airplanes, from Nicolai's textbook."}
+          contents: [library.weights.nicolai_weights_light_metal_utility.mass_landing_gear]
+        - library.landing_gear.tire_size
+        - kind: page
+          path: library.mass_structural
+          summary: {name: library.mass_structural, desc: "Densities of materials, and structures of very light airplanes."}
+          contents:
+            - library.mass_structural.material_densities
+            - library.mass_structural.material_areal_densities
+            - library.mass_structural.mass_wing_spar
+            - library.mass_structural.mass_surface_balsa_monokote_cf
+            - library.mass_structural.mass_surface_solid
+            - library.mass_structural.mass_hpa_wing
+            - library.mass_structural.mass_hpa_stabilizer
+            - library.mass_structural.mass_hpa_tail_boom
+
+    - title: Dynamics and trajectories
+      desc: >-
+        Trim an airplane, find its natural modes, and optimize or simulate how it moves. Angles in the `Dynamics`
+        classes are in radians, except for `alpha` and `beta`.
+      contents:
+        - Trim
+        - get_modes
+        - get_linearized_dynamics
+        - {name: DynamicsPointMass1DHorizontal, include_inherited: true}
+        - {name: DynamicsPointMass1DVertical, include_inherited: true}
+        - {name: DynamicsPointMass2DCartesian, include_inherited: true}
+        - {name: DynamicsPointMass2DSpeedGamma, include_inherited: true}
+        - {name: DynamicsPointMass3DCartesian, include_inherited: true}
+        - {name: DynamicsPointMass3DSpeedGammaTrack, include_inherited: true}
+        - {name: DynamicsRigidBody2DBody, include_inherited: true}
+        - {name: DynamicsRigidBody3DBodyEuler, include_inherited: true}
+        - kind: page
+          path: dynamics.utilities.lti_systems
+          summary: {name: dynamics.utilities.lti_systems, desc: "The largest speed or acceleration of an oscillation."}
+          contents: [dynamics.utilities.lti_systems.peak_of_harmonic_oscillation]
+
+    - title: Missions, rules and costs
+      desc: Range, endurance and field lengths, the loads that regulations ask for, winds, and what it all costs.
+      contents:
+        - Mission
+        - kind: page
+          path: library.field_lengths
+          summary: {name: library.field_lengths, desc: "Distances for takeoff and landing."}
+          contents:
+            - library.field_lengths.field_length_analysis_torenbeek
+            - library.field_lengths.field_length_analysis
+        - kind: page
+          path: library.regulations.far_part_23
+          summary: {name: library.regulations.far_part_23, desc: "Load factors, gusts and the V-n diagram of small airplanes."}
+          contents:
+            - library.regulations.far_part_23.flight_envelope
+            - library.regulations.far_part_23.plot_flight_envelope
+            - library.regulations.far_part_23.limit_load_factors
+            - library.regulations.far_part_23.gust_load_factors
+            - library.regulations.far_part_23.design_gust_velocity
+        - library.regulations.far_part_25.limit_load_factors
+        - kind: page
+          path: library.winds
+          summary: {name: library.winds, desc: "Strong winds by altitude, place and season, and the height of the tropopause."}
+          contents:
+            - library.winds.wind_speed_world_95
+            - library.winds.wind_speed_conus_summer_99
+            - library.winds.tropopause_altitude
+        - kind: page
+          path: library.costs
+          summary: {name: library.costs, desc: "What it costs to develop, build and operate an airplane."}
+          contents:
+            - library.costs.modified_DAPCA_IV_production_cost_analysis
+            - library.costs.jet_transport_direct_operating_cost_analysis
+            - library.costs.electric_aircraft_direct_operating_cost_analysis
+
+    - title: Models from data and other code
+      desc: Turn measurements, tables or a function that you can't change into something that an optimization can use.
+      contents:
+        - {name: FittedModel, include_inherited: true}
+        - {name: InterpolatedModel, include_inherited: true}
+        - {name: UnstructuredInterpolatedModel, include_inherited: true}
+        - black_box
+        - modeling.surrogate_model.SurrogateModel
+        - kind: page
+          path: modeling.splines
+          summary: {name: modeling.splines, desc: "Smooth curves through given ends and slopes."}
+          contents:
+            - modeling.splines.cubic_hermite_patch
+            - modeling.splines.linear_hermite_patch
+            - modeling.splines.cosine_hermite_patch
+            - modeling.splines.quadratic_bezier_patch_from_tangents
+
+    - title: Save, load and exchange
+      desc: >-
+        Each object has a method `save()`, and `load` reads the file. To exchange airplanes with other programs, use
+        the methods of `Airplane`: `from_AVL()`, `from_XFLR5()`, `export_AVL()`, `export_XFLR5_xml()`,
+        `export_cadquery_geometry()` (STEP files) and `export_OpenVSP_vspscript()`.
+      contents:
+        - load
+        - AeroSandboxObject
+
+    - title: aerosandbox.numpy
+      desc: >-
+        Use `import aerosandbox.numpy as np` instead of `import numpy as np`. You get all of NumPy, and the functions
+        below. They take numbers and arrays as well as the variables of an optimization.
+    - subtitle: What NumPy does not have
+      desc: Functions that you often need for airplanes and optimizations. Some are like those of SciPy.
+      package: aerosandbox.numpy
+      contents:
+        - kind: page
+          path: numpy.trig
+          summary: {name: Angles in degrees, desc: "Sine, cosine, tangent and their inverses, in degrees."}
+          contents: [sind, cosd, tand, arcsind, arccosd, arctan2d]
+        - kind: page
+          path: numpy.surrogate_model_tools
+          summary: {name: Smooth functions, desc: "Maxima, minima and switches without kinks, which an optimizer handles better."}
+          contents: [softmax, softmin, softmax_scalefree, softmin_scalefree, softplus, blend, sigmoid, swish]
+        - kind: page
+          path: numpy.spacing
+          summary: {name: Spacing of points, desc: "Points that are dense at one end or at both ends of an interval."}
+          contents: [cosspace, sinspace]
+        - kind: page
+          path: numpy.rotations
+          summary: {name: Rotations, desc: "Rotation matrices in two and three dimensions."}
+          contents: [rotation_matrix_2D, rotation_matrix_3D, rotation_matrix_from_euler_angles, is_valid_rotation_matrix]
+        - kind: page
+          path: numpy.integrate
+          summary: {name: Integrals and derivatives, desc: "Integrals of functions, of sampled data and of differential equations, and weights for finite differences."}
+          contents:
+            - quad
+            - solve_ivp
+            - cumulative_trapezoid
+            - integrate_discrete_intervals
+            - integrate_discrete_squared_curvature
+            - finite_difference_coefficients
+        - kind: page
+          path: numpy.interpolate
+          summary: {name: Interpolation on a grid, desc: "Interpolation of a table in any number of dimensions."}
+          contents: [interpn, is_data_structured]
+        - kind: page
+          path: numpy.helpers
+          summary: {name: Small helpers, desc: "Length, type and shape of arrays that may contain variables, and more."}
+          contents: [length, is_casadi_type, is_iterable, assert_equal_shape, centered_mod, linalg.inv_symmetric_3x3]
+        - kind: page
+          path: numpy.typing
+          summary: {name: Type hints, desc: "The names of types in the signatures of AeroSandbox. Those with `Concrete` do not include variables."}
+          contents:
+            - typing.Scalar
+            - typing.Vector
+            - typing.Array
+            - typing.Vectorizable
+            - typing.ArrayLike
+            - typing.VectorLike
+            - typing.PointLike
+            - typing.ConcreteScalar
+            - {name: typing.ConcreteVector, members: false}
+            - {name: typing.ConcreteArray, members: false}
+            - typing.ConcreteVectorizable
+            - typing.ConcreteArrayLike
+            - typing.ConcreteVectorLike
+            - typing.ConcretePointLike
+    - subtitle: What differs from NumPy
+      desc: With numbers, these do what NumPy does. With the variables of an optimization, they also work.
+      package: aerosandbox.numpy
+      contents:
+        - kind: page
+          path: numpy.array
+          summary: {name: Make and join arrays, desc: "New arrays, and arrays made from other arrays."}
+          contents:
+            - array
+            - asarray
+            - zeros_like
+            - ones_like
+            - empty_like
+            - full_like
+            - linspace
+            - logspace
+            - geomspace
+            - concatenate
+            - stack
+            - hstack
+            - vstack
+            - dstack
+            - tile
+            - roll
+            - reshape
+            - ravel
+            - transpose
+            - diag
+        - kind: page
+          path: numpy.arithmetic
+          summary: {name: Arithmetic, desc: "Sums, products, extremes, rounding, remainders and angles."}
+          contents:
+            - sum
+            - cumsum
+            - prod
+            - mean
+            - max
+            - min
+            - maximum
+            - minimum
+            - abs
+            - round
+            - add
+            - multiply
+            - mod
+            - remainder
+            - hypot
+            - degrees
+            - radians
+            - rad2deg
+            - deg2rad
+        - kind: page
+          path: numpy.logicals
+          summary: {name: Conditions, desc: "Choices between values, limits, and logical operations."}
+          contents: [where, clip, logical_and, logical_or, logical_not, all, any]
+        - kind: page
+          path: numpy.calculus
+          summary: {name: Calculus and interpolation, desc: "Differences, derivatives, integrals and interpolation of sampled data, and polynomials."}
+          contents: [diff, gradient, trapezoid, interp, polyval]
+        - kind: page
+          path: numpy.linalg
+          summary: {name: Linear algebra, desc: "Products of vectors, norms, inverses and systems of equations."}
+          contents:
+            - dot
+            - cross
+            - outer
+            - linalg.inner
+            - linalg.outer
+            - linalg.norm
+            - linalg.solve
+            - linalg.inv
+            - linalg.pinv
+            - linalg.det
+
+    - subtitle: The rest of NumPy
+      desc: |
+        These are NumPy's own functions: see [its documentation](https://numpy.org/doc/stable/reference/).
+        Of these, the ones that work element by element also take the variables of an optimization:
+        `absolute`, `acos`, `acosh`, `arccos`, `arccosh`, `arcsin`, `arcsinh`, `arctan`, `arctan2`,
+        `arctanh`, `asin`, `asinh`, `atan`, `atan2`, `atanh`, `cbrt`, `ceil`, `copysign`, `cos`, `cosh`,
+        `divide`, `equal`{.gd-no-link}, `exp`, `exp2`, `expm1`, `fabs`, `float_power`, `floor`, `floor_divide`,
+        `fmax`, `fmin`, `greater`, `greater_equal`, `heaviside`, `less`, `less_equal`, `log`, `log10`,
+        `log1p`, `log2`, `logaddexp`, `logaddexp2`, `logical_xor`, `negative`, `not_equal`, `positive`,
+        `pow`, `power`, `reciprocal`, `sign`, `signbit`, `sin`, `sinh`, `sqrt`, `square`, `subtract`,
+        `tan`, `tanh`, `true_divide`, `trunc`.
+
+        Expect the others to need numbers:
+        `allclose`{.gd-no-link}, `amax`, `amin`, `angle`, `append`,
+        `apply_along_axis`, `apply_over_axes`, `arange`, `argmax`, `argmin`, `argpartition`, `argsort`,
+        `argwhere`, `around`, `array2string`, `array_equal`, `array_equiv`, `array_repr`, `array_split`,
+        `array_str`, `asanyarray`, `asarray_chkfinite`, `ascontiguousarray`, `asfortranarray`,
+        `asmatrix`, `astype`, `atleast_1d`, `atleast_2d`, `atleast_3d`, `average`, `bartlett`,
+        `base_repr`, `binary_repr`, `bincount`, `bitwise_and`, `bitwise_count`, `bitwise_invert`,
+        `bitwise_left_shift`, `bitwise_not`, `bitwise_or`, `bitwise_right_shift`, `bitwise_xor`,
+        `blackman`, `block`, `bmat`, `bool`, `bool_`, `broadcast`, `broadcast_arrays`,
+        `broadcast_shapes`, `broadcast_to`, `busday_count`, `busday_offset`, `busdaycalendar`, `byte`,
+        `bytes_`, `c_`, `can_cast`, `cdouble`, `char`, `character`, `choose`, `clongdouble`,
+        `column_stack`, `common_type`, `complex128`, `complex256`, `complex64`, `complexfloating`,
+        `compress`, `concat`, `conj`, `conjugate`, `convolve`, `copy`, `copyto`, `core`, `corrcoef`,
+        `correlate`, `count_nonzero`, `cov`, `csingle`, `ctypeslib`, `cumprod`, `cumulative_prod`,
+        `cumulative_sum`, `datetime64`, `datetime_as_string`, `datetime_data`, `delete`, `diag_indices`,
+        `diag_indices_from`, `diagflat`, `diagonal`, `digitize`, `divmod`, `double`, `dsplit`, `dtype`,
+        `dtypes`, `e`, `ediff1d`, `einsum`, `einsum_path`, `emath`, `empty`, `errstate`, `euler_gamma`,
+        `exceptions`, `expand_dims`, `extract`, `eye`, `f2py`, `False_`, `fft`, `fill_diagonal`, `finfo`,
+        `fix`, `flatiter`, `flatnonzero`, `flexible`, `flip`, `fliplr`, `flipud`, `float128`, `float16`,
+        `float32`, `float64`, `floating`, `fmod`, `format_float_positional`, `format_float_scientific`,
+        `frexp`, `from_dlpack`, `frombuffer`, `fromfile`, `fromfunction`, `fromiter`, `frompyfunc`,
+        `fromregex`, `fromstring`, `full`, `gcd`, `generic`, `genfromtxt`, `get_include`,
+        `get_printoptions`, `getbufsize`, `geterr`, `geterrcall`, `half`, `hamming`, `hanning`,
+        `histogram`, `histogram2d`, `histogram_bin_edges`, `histogramdd`, `hsplit`, `i0`, `identity`,
+        `iinfo`, `imag`, `index_exp`, `indices`, `inexact`, `inf`, `info`, `inner`{.gd-no-link}, `insert`, `int16`,
+        `int32`, `int64`, `int8`, `int_`, `intc`, `integer`, `intersect1d`, `intp`, `invert`,
+        `is_busday`, `isclose`, `iscomplex`, `iscomplexobj`, `isdtype`, `isfinite`, `isfortran`, `isin`,
+        `isinf`, `isnan`, `isnat`, `isneginf`, `isposinf`, `isreal`, `isrealobj`, `isscalar`,
+        `issubdtype`, `iterable`, `ix_`, `kaiser`, `kron`, `lcm`, `ldexp`, `left_shift`, `lexsort`,
+        `lib`, `little_endian`, `load`{.gd-no-link}, `loadtxt`, `long`, `longdouble`, `longlong`, `ma`,
+        `mask_indices`, `matmul`, `matrix`, `matrix_transpose`, `matvec`, `may_share_memory`, `median`,
+        `memmap`, `meshgrid`, `mgrid`, `min_scalar_type`, `mintypecode`, `modf`, `moveaxis`, `nan`,
+        `nan_to_num`, `nanargmax`, `nanargmin`, `nancumprod`, `nancumsum`, `nanmax`, `nanmean`,
+        `nanmedian`, `nanmin`, `nanpercentile`, `nanprod`, `nanquantile`, `nanstd`, `nansum`, `nanvar`,
+        `ndarray`, `ndenumerate`, `ndim`, `ndindex`, `nditer`, `nested_iters`, `newaxis`, `nextafter`,
+        `nonzero`, `number`, `object_`, `ogrid`, `ones`, `packbits`, `pad`, `partition`, `percentile`,
+        `permute_dims`, `pi`, `piecewise`, `place`, `poly`, `poly1d`, `polyadd`, `polyder`, `polydiv`,
+        `polyfit`, `polyint`, `polymul`, `polynomial`, `polysub`, `printoptions`, `promote_types`, `ptp`,
+        `put`, `put_along_axis`, `putmask`, `quantile`, `r_`, `random`, `ravel_multi_index`, `real`,
+        `real_if_close`, `rec`, `recarray`, `record`, `repeat`, `require`, `resize`, `result_type`,
+        `right_shift`, `rint`, `rollaxis`, `roots`, `rot90`, `s_`, `save`, `savetxt`, `savez`,
+        `savez_compressed`, `ScalarType`, `sctypeDict`, `searchsorted`, `select`, `set_printoptions`,
+        `setbufsize`, `setdiff1d`, `seterr`, `seterrcall`, `setxor1d`, `shape`, `shares_memory`, `short`,
+        `show_config`, `show_runtime`, `signedinteger`, `sinc`, `single`, `size`, `sort`, `sort_complex`,
+        `split`, `squeeze`, `std`, `str_`, `strings`, `swapaxes`, `take`, `take_along_axis`, `tensordot`,
+        `test`, `testing`, `timedelta64`, `trace`, `tri`, `tril`, `tril_indices`, `tril_indices_from`,
+        `trim_zeros`, `triu`, `triu_indices`, `triu_indices_from`, `True_`, `typecodes`, `typename`,
+        `ubyte`, `ufunc`, `uint`, `uint16`, `uint32`, `uint64`, `uint8`, `uintc`, `uintp`, `ulong`,
+        `ulonglong`, `union1d`, `unique`, `unique_all`, `unique_counts`, `unique_inverse`,
+        `unique_values`, `unpackbits`, `unravel_index`, `unsignedinteger`, `unstack`, `unwrap`, `ushort`,
+        `vander`, `var`, `vdot`, `vecdot`, `vecmat`, `vectorize`, `void`, `vsplit`, `zeros`.
+
+    - title: Tools
+      desc: Units, plots and helpers for scripts.
+      contents:
+        - {name: tools.units, members: false}
+        - kind: page
+          path: tools.pretty_plots
+          summary: {name: tools.pretty_plots, desc: "Matplotlib plots that look good, such as smooth curves and contours with labels."}
+          contents:
+            - tools.pretty_plots.show_plot
+            - tools.pretty_plots.set_ticks
+            - tools.pretty_plots.equal
+            - tools.pretty_plots.plot_smooth
+            - tools.pretty_plots.plot_color_by_value
+            - tools.pretty_plots.plot_with_bootstrapped_uncertainty
+            - tools.pretty_plots.contour
+            - tools.pretty_plots.pie
+            - tools.pretty_plots.qp
+            - tools.pretty_plots.hline
+            - tools.pretty_plots.vline
+            - tools.pretty_plots.labellines.labelLine
+            - tools.pretty_plots.labellines.labelLines
+            - tools.pretty_plots.figure3d
+            - tools.pretty_plots.ax_is_3d
+            - tools.pretty_plots.set_preset_3d_view_angle
+            - tools.pretty_plots.palettes
+            - tools.pretty_plots.get_discrete_colors_from_colormap
+            - tools.pretty_plots.get_last_line_color
+            - tools.pretty_plots.adjust_lightness
+            - tools.pretty_plots.set_style
+        - kind: page
+          path: tools.string_formatting
+          summary: {name: tools.string_formatting, desc: "Numbers with SI prefixes, and other text."}
+          contents:
+            - tools.string_formatting.eng_string
+            - tools.string_formatting.latex_sci_notation_string
+            - tools.string_formatting.trim_string
+            - tools.string_formatting.hash_string
+            - tools.string_formatting.has_balanced_parentheses
+            - tools.string_formatting.wrap_text_ignoring_mathtext
+        - kind: page
+          path: tools.code_benchmarking
+          summary: {name: tools.code_benchmarking, desc: "Measure how long code takes."}
+          contents:
+            - tools.code_benchmarking.Timer
+            - tools.code_benchmarking.time_function
+        - kind: page
+          path: tools.statistics
+          summary: {name: tools.statistics, desc: "Noise and uncertainty of measured data over time."}
+          contents:
+            - tools.statistics.time_series_uncertainty_quantification.estimate_noise_standard_deviation
+            - tools.statistics.time_series_uncertainty_quantification.bootstrap_fits
+        - kind: page
+          path: tools.webplotdigitizer_reader
+          summary: {name: tools.webplotdigitizer_reader, desc: "Read data that you took from a picture of a plot."}
+          contents: [tools.webplotdigitizer_reader.read_webplotdigitizer_csv]
+        - kind: page
+          path: tools.python
+          summary: {name: tools.python, desc: "Run scripts, convert notebooks to scripts, and import modules late."}
+          contents:
+            - tools.python.run_python_file
+            - tools.python.run_all_python_files
+            - tools.python.convert_ipynb_to_py
+            - tools.python.lazy_import
+        - kind: page
+          path: visualization
+          summary: {name: visualization, desc: "3D figures with Plotly, and helpers for carpet plots."}
+          contents:
+            - visualization.plotly_Figure3D.Figure3D
+            - visualization.plotly.plot_point_cloud
+            - visualization.plotly.spy
+            - visualization.carpet_plot_utils.patch_nans
+            - visualization.carpet_plot_utils.remove_nans
+            - visualization.carpet_plot_utils.time_limit
+        - docs
+        - run_tests
+
+    - title: Write your own analysis
+      desc: The base classes of all analyses. Yours then gets options, saving and use inside an optimization.
+      contents:
+        - ExplicitAnalysis
+        - ImplicitAnalysis
+
+    - title: Deprecated
+      desc: >-
+        These still work, but give a warning, which says what to use instead. The same goes for two methods:
+        `Airplane.export_XFLR()` is now `export_XFLR5_xml()`, and instead of `substitute_solution(sol)`, which all
+        objects have, call `sol(...)` with the object.
+      contents:
+        - kind: page
+          path: deprecated
+          summary: {name: Deprecated names, desc: "Fits to three airfoils, and names that have changed."}
+          contents:
+            - library.aerodynamics.viscous.Cl_2412
+            - library.aerodynamics.viscous.Cd_profile_2412
+            - library.aerodynamics.viscous.Cl_e216
+            - library.aerodynamics.viscous.Cd_profile_e216
+            - library.aerodynamics.viscous.Cd_wave_e216
+            - library.aerodynamics.viscous.Cl_rae2822
+            - library.aerodynamics.viscous.Cd_profile_rae2822
+            - library.aerodynamics.viscous.Cd_wave_rae2822
+            - library.power_solar.peak_sun_hours_per_day_on_horizontal
+            - numpy.trapz

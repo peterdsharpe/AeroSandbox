@@ -1,0 +1,109 @@
+<script>
+/* Code, outputs, and formulas that go on beyond the right edge fade out there (`.cut` in style.scss) */
+document.addEventListener("DOMContentLoaded", () => {
+  for (const box of document.querySelectorAll("main pre, main .katex-display, main .math.display")) {
+    const mark = () => box.classList.toggle("cut", box.scrollWidth - box.scrollLeft - box.clientWidth > 3);
+    box.addEventListener("scroll", mark, { passive: true });
+    new ResizeObserver(mark).observe(box);
+  }
+});
+
+/* On a phone, a tap on a figure opens it alone, to zoom in */
+document.addEventListener("DOMContentLoaded", () => {
+  if (matchMedia("(pointer: coarse)").matches)
+    for (const image of document.querySelectorAll("main figure img"))
+      if (!image.closest("a")) image.addEventListener("click", () => { location.href = image.src; });
+});
+
+/* 3D figures. Their library is large, so it loads when a reader comes near the first one. (docs/build.py leaves their
+   scripts to this one.) They catch every swipe and the mouse wheel, so a figure turns only after a click on it. */
+document.addEventListener("DOMContentLoaded", () => {
+  let library;
+  const load = (address) => library ||= new Promise((done) =>
+    document.head.append(Object.assign(document.createElement("script"), { src: address, onload: done })));
+
+  const near = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      near.unobserve(target);
+      const script = target.querySelector("script[data-library]");
+      load(script.dataset.library).then(() =>
+        script.replaceWith(Object.assign(document.createElement("script"), { textContent: script.textContent })));
+    }
+  }, { rootMargin: "800px" });
+
+  for (const script of document.querySelectorAll("script[data-library]")) {
+    const figure = script.parentElement;
+    figure.classList.add("figure-3d");
+    near.observe(figure);
+    document.addEventListener("click", ({ target }) => figure.classList.toggle("awake", figure.contains(target)));
+    figure.addEventListener("pointerleave", ({ pointerType, buttons }) => {
+      if (pointerType === "mouse" && !buttons) figure.classList.remove("awake");
+    });
+  }
+});
+
+/* Quarto's search finds only the whole query, word for word. This one finds sections with all words, in any order.
+   What explains comes first, and the API reference after it, unless the query looks like a name in the code. */
+document.addEventListener("DOMContentLoaded", () => {
+  const SMALL_WORDS = new Set(
+    ("a an and are as at be by can do does for from get how i in is it my of on or should that the there this to use " +
+      "what when where which why with").split(" "));
+  const lower = (text) => (text || "").toLowerCase();
+
+  const escaped = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+  function wordsOf(query) {
+    const all = (lower(query).replace(/['’]s\b/g, "").match(/[\p{L}\p{N}_.°]+/gu) || [])
+      .flatMap((word) => /\d/.test(word) ? word : word.split("."))  // 0.5, but asb.Wing: asb, wing
+      .map((word) => word.replace(/^\.+|\.+$/g, ""))
+      .map((word) => word.length > 4 && !word.includes("_") ? word.replace(/([^s])s$/, "$1") : word)  // airfoils: airfoil
+      .filter((word) => word);
+    const words = all.filter((word) => !SMALL_WORDS.has(word));
+    return words.length ? words : all;
+  }
+
+  window.fuseSearch = async (query, fuse, options) => {
+    const words = wordsOf(query);
+    if (!words.length) return [];
+    const found = fuse.search(
+      { $and: words.map((word) => ({ $or: ["title", "section", "text"].map((key) => ({ [key]: word })) })) },
+      { ...options, limit: 500 });
+
+    const phrase = lower(query).trim();
+    const isName = /[._(]|[a-z][A-Z]|[A-Z]{2}[a-z]/.test(query);
+    const wholeWords = words.map((word) => new RegExp(`(?<![\\p{L}\\p{N}_])${escaped(word)}s?(?![\\p{L}\\p{N}_])`, "iu"));
+    // In the reference, the entry of a class has the texts of all its methods. "Source name(" is where one begins.
+    const definedIn = (text) => isName && words.find((word) => new RegExp(`Source\\s+${escaped(word)}\\(`, "i").test(text));
+    const points = ({ href, title, section, text }) => {
+      let sum = 0;
+      words.forEach((word, i) => {
+        const worth = lower(title).includes(word) ? 8 : lower(section).includes(word) ? 5 : lower(text).includes(word) ? 1 : 0;
+        const partCounts = !isName && word.length > 3;  // "mac" is not Mach, and "CLa" is not class
+        if (partCounts || wholeWords[i].test(`${title} ${section} ${text}`)) sum += worth + 3;
+      });
+      if (words.length > 1 && lower(`${title} ${section} ${text}`).includes(phrase)) sum += 8;
+      if (href.startsWith("reference/")) sum += definedIn(text) ? 30 : isName && words.includes(lower(title)) ? 10 : -7;
+      if (/index\.html|whats-new/.test(href) || lower(section) === "related pages") sum -= 10;
+      return sum;
+    };
+    const results = found.map(({ item }) => ({ item, sum: points(item) })).sort((a, b) => b.sum - a.sum);
+    return results.slice(0, options.limit).map(({ item }) => {
+      let [page, place] = item.href.split("#");
+      let section = item.section;
+      const method = place === "methods" && definedIn(item.text);
+      if (method) [place, section] = [method, `${method}()`];
+      const href = `${page}?q=${encodeURIComponent(query)}${place ? "#" + place : ""}`;
+      return { ...item, section, href, text: excerpt(method ? `${method}()` : phrase, words, item.text) };
+    });
+  };
+
+  /* A piece of the text around the phrase, or else around the first word, with all words marked */
+  function excerpt(phrase, words, text) {
+    const places = [phrase, ...words].map((word) => lower(text).indexOf(word)).filter((place) => place >= 0);
+    const start = text.lastIndexOf(" ", Math.max((places[0] || 0) - 50, 0)) + 1;
+    const pattern = words.map(escaped).join("|");
+    return text.slice(start, start + 220).replace(new RegExp(pattern, "gi"), "<mark class='search-match'>$&</mark>");
+  }
+});
+</script>

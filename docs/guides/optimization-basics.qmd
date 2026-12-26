@@ -1,0 +1,201 @@
+---
+title: "Optimization basics: variables, constraints, and an objective"
+description: "How to write an engineering design problem in Python: declare variables, add constraints, choose an objective, and solve it with AeroSandbox's Opti class."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-optimization-basics}
+
+A design problem has three parts: the numbers that you may choose (*variables*), the rules that they must obey (*constraints*), and one number that should be as small or as large as possible (the *objective*). You write these in Python with the `asb.Opti` class, and a solver finds the best values. The same few calls work for 2 variables and for thousands.
+
+## A test problem with a known answer
+
+The [Rosenbrock function](https://en.wikipedia.org/wiki/Rosenbrock_function) is a classic test for optimizers:
+
+$$ f(x, y) = (1-x)^2 + 100\,(y-x^2)^2 $$
+
+Both terms are squares, so the smallest possible value is 0, at $x = 1$ and $y = 1$. Around this point, the function looks like a long, curved valley with an almost flat floor (@fig-01-rosenbrock). An optimizer finds the valley easily, but needs many steps to follow it.
+
+```{python}
+#| label: fig-01-rosenbrock
+#| fig-cap: "Lines of equal value of the Rosenbrock function."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+import numpy as np
+
+X, Y = np.meshgrid(np.linspace(-2, 2, 400), np.linspace(-1, 3, 400))
+Z = (1 - X) ** 2 + 100 * (Y - X**2) ** 2
+
+fig, ax = plt.subplots(figsize=(6, 5))
+levels = [0.3, 1, 3, 10, 30, 100, 300, 1000]
+lines = ax.contour(X, Y, Z, levels, colors="gray", linewidths=0.7)
+ax.clabel(lines, fmt="%g", fontsize=7)
+ax.plot(1, 1, "*", color="C3", markersize=14)
+style = dict(color="C3", weight="bold", backgroundcolor="white")
+ax.text(1.15, 0.55, "minimum\nat (1, 1)", **style)
+ax.set_xlabel("x [-]")
+ax.set_ylabel("y [-]")
+ax.set_title("A curved valley with an almost flat floor")
+ax.set_aspect("equal")
+plt.show()
+```
+
+Real design problems are often similar: smooth, nonlinear, with several local optima, and with variables of very different sizes. Most of them also have constraints, and the best design usually sits on one or more of them.
+
+## The five steps of every problem {#sec-optimization-basics-lifecycle}
+
+```{python}
+import aerosandbox as asb
+
+
+def rosenbrock(x, y):
+    return (1 - x) ** 2 + 100 * (y - x**2) ** 2
+
+
+opti = asb.Opti()  # 1. Start a problem
+
+x = opti.variable(init_guess=0)  # 2. Declare the variables
+y = opti.variable(init_guess=0)
+
+# 3. Add constraints with opti.subject_to(). Here, there are none yet.
+
+opti.minimize(rosenbrock(x, y))  # 4. Set the objective
+
+sol = opti.solve(verbose=False)  # 5. Solve (without the solver's log)
+
+print(f"x = {sol(x):.6f}")
+print(f"y = {sol(y):.6f}")
+print(f"f = {sol(rosenbrock(x, y)):.1e}")
+```
+
+The solver finds the known answer in `{python} f"{sol.stats()['iter_count']}"` iterations, which takes milliseconds. Two things in this code are useful in every problem:
+
+- **Your model is ordinary Python.** `rosenbrock()` knows nothing about the optimizer. You can write models with functions and classes as usual, and put variables into them.
+- **`sol(...)` gives the value of any expression** at the optimum, whether it is a variable or a result that you compute from variables.
+
+`init_guess` is the point where the search starts, and it is also used to [scale the variable](scaling.qmd). Choose values that are physically sensible: in a problem with several local optima, the guess decides which one you find. If you are in doubt, `opti.solve_multistart()` [tries several starting points](design-sweeps.qmd#sec-solvers-multistart).
+
+The solver is [IPOPT](https://coin-or.github.io/Ipopt/). It uses exact first and second derivatives, which [CasADi](https://web.casadi.org/) computes from your code. You don't have to supply any.
+
+## Add a constraint {#sec-optimization-basics-constraints}
+
+Now we look for the lowest point of the valley inside the circle $x^2 + y^2 \le 1$. The old minimum at (1, 1) is outside, so the new one should be on the circle.
+
+We start at (-1.5, 1.5), which is also outside. The initial guess does not have to obey the constraints; only the solution does. The `callback` function runs once in each iteration, and we use it to record the path of the solver.
+
+```{python}
+import aerosandbox.numpy as np  # Works like NumPy, also for variables
+
+opti = asb.Opti()
+x = opti.variable(init_guess=-1.5)
+y = opti.variable(init_guess=1.5)
+
+opti.subject_to(x**2 + y**2 <= 1)
+opti.minimize(rosenbrock(x, y))
+
+path = []
+sol = opti.solve(
+    verbose=False,
+    callback=lambda i: path.append(opti.debug.value(np.array([x, y]))),
+)
+
+print(f"x = {sol(x):.4f}, y = {sol(y):.4f}")
+print(f"radius = {sol((x**2 + y**2) ** 0.5):.4f}")
+```
+
+The radius is 1: the best point touches the constraint. Such a constraint is called *active* or *tight*.
+
+```{python}
+#| label: fig-01-constrained-path
+#| fig-cap: "The path of the solver from a start outside of the circle to the best point on it."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+path = np.array(path)
+angle = np.linspace(0, 2 * np.pi, 200)
+
+fig, ax = plt.subplots(figsize=(6, 5))
+ax.contour(X, Y, Z, levels, colors="lightgray", linewidths=0.7)
+ax.fill(np.cos(angle), np.sin(angle), color="gray", alpha=0.15, linewidth=0)
+ax.text(0, -0.6, "allowed", color="gray", ha="center")
+ax.plot(path[:, 0], path[:, 1], ".-", color="C0", linewidth=1.5)
+ax.text(-1.9, 1.7, "start", color="C0", weight="bold")
+ax.plot(sol(x), sol(y), "*", color="C3", markersize=14)
+ax.text(1.1, 0.45, "best point\nin the circle", color="C3", weight="bold")
+ax.plot(1, 1, "*", color="gray", markersize=10)
+ax.text(1.1, 1.0, "minimum without\nthe constraint", color="gray")
+ax.set_xlim(-2, 2.2)
+ax.set_ylim(-1.1, 2)
+ax.set_xlabel("x [-]")
+ax.set_ylabel("y [-]")
+ax.set_title("The guess may break the constraint, the solution doesn't")
+ax.set_aspect("equal")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.lines[2].remove()
+ax.set(xlim=(-2, 2), ylim=(-1.05, 1.7))
+_common.card(ax, (-1, 1.52, "start", "C0"), (1.33, 0.33, "best point", "C3"), (0, -0.6, "allowed", "0.45"), axes=False)
+```
+
+You will need these forms often:
+
+| You want | You write |
+|---|---|
+| Equality, for example in level flight | `opti.subject_to(lift == weight)` |
+| Several constraints at once | `opti.subject_to([x >= 0, x <= 5])` |
+| Limits of one variable | `opti.variable(init_guess=1, lower_bound=0, upper_bound=5)` |
+| The largest value | `opti.maximize(f)`, the same as `opti.minimize(-f)` |
+
+`<` and `<=` mean the same to the solver. The order of the declarations does not matter, as long as all of them come before `opti.solve()`.
+
+## Vectors of variables {#sec-optimization-basics-vectorized}
+
+The altitude of an airplane at 100 points in time is 100 variables. Declare them as one vector: give an array as initial guess, and use array operations as in NumPy. A constraint between vectors applies to each pair of elements.
+
+Here, 100 variables should be as close to zero as possible, and each has its own lower limit $b_i$:
+
+```{python}
+b = np.linspace(-1, 1, 100)  # The lower limits
+
+opti = asb.Opti()
+x = opti.variable(init_guess=np.ones(100))  # One vector of 100 variables
+opti.subject_to(x >= b)  # 100 constraints
+opti.minimize(np.sum(x**2))
+sol = opti.solve(verbose=False)
+
+for i in [0, 25, 75, 99]:
+    print(f"b[{i:2}] = {b[i]:5.2f}   x[{i:2}] = {sol(x)[i]:5.2f}")
+```
+
+Where the limit is negative, $x_i$ reaches zero. Where the limit is positive, $x_i$ stops there. Each constraint is active only where it is needed.
+
+- `opti.variable(init_guess=1, n_vars=100)` is short for a vector in which all guesses are 1.
+- `x[0]`, `x[10:20]`, and `x[-1]` work as usual, for example in `opti.subject_to(x[0] == 0)`.
+- Variables can be scalars or vectors, but not matrices. If you need a matrix, make a vector and use `np.reshape()`.
+- A vector is [much faster](speed-up-a-solve.qmd) than a list of scalar variables.
+
+These cells use `aerosandbox.numpy` instead of `numpy`. Do that in all code that handles variables: [the reason is here](aerosandbox-numpy.qmd).
+
+## Good to know
+
+- **The solver finds a local optimum.** It satisfies the [KKT conditions](https://en.wikipedia.org/wiki/Karush%E2%80%93Kuhn%E2%80%93Tucker_conditions), the mathematical test for an optimum with constraints. If the problem is not convex (bowl-shaped), there can be a better one elsewhere.
+- **If a solve fails, two functions look for the cause.** `print(opti.check())` looks for mistakes such as a division by zero, and names the variables behind them. `print(opti.explain_infeasibility())` lists the constraints that seem to contradict each other, seen from your initial guess.
+
+## Related pages
+
+- [Your first optimization: up without an engine](../tutorials/first-optimization.html): the same ideas as a tutorial, with a glider in rising air.
+- [When a solve fails](when-a-solve-fails.qmd): what the error messages mean, and what to do.
+- [Kinks](kinks-and-smoothing.qmd), [invalid numbers](invalid-numbers.qmd), and [scaling](scaling.qmd): how to write models that the solver can handle.
+- [The wing that was too good to be true](../tutorials/wing-optimization.html): the same steps for a wing, and why its first result is nonsense.
+- [Sensitivities](sensitivities.qmd): what each requirement costs.

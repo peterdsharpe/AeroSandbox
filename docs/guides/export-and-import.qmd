@@ -1,0 +1,179 @@
+---
+title: "Export and import airplanes: STEP, AVL, XFLR5, OpenVSP"
+description: "Save an AeroSandbox airplane, export it to CAD (STEP), AVL, XFLR5, or OpenVSP from Python, and read airplanes from AVL and XFLR5 files."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+You can export an AeroSandbox airplane to CAD and to other aerodynamics programs, and read airplanes from AVL and XFLR5. AeroSandbox reads and writes the files itself, so you don't need to install these programs. The methods of `asb.Airplane`:
+
+| Program | Export and import |
+|---|-----|
+| AeroSandbox | `save()`, and the function `asb.load()` |
+| CAD (STEP) | `export_cadquery_geometry()` |
+| [AVL](avl.qmd) | `export_AVL()`, `from_AVL()` |
+| [XFLR5](https://www.xflr5.tech/) | `export_XFLR5_xml()`, `from_XFLR5()` |
+| [OpenVSP](https://openvsp.org/) | `export_OpenVSP_vspscript()` |
+
+Our example is a glider with three wings (wing, tail, fin) and a fuselage:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+folder = Path(tempfile.mkdtemp())  # Or a folder of your own
+
+wing_foil = asb.Airfoil("naca2412")
+tail_foil = asb.Airfoil("naca0010")
+elevator = asb.ControlSurface(name="Elevator", hinge_point=0.7)
+
+airplane = asb.Airplane(
+    name="Glider",
+    xyz_ref=[0.4, 0, 0],  # m, the center of gravity
+    wings=[
+        asb.Wing(name="Wing", symmetric=True, xsecs=[
+            asb.WingXSec([0, 0, 0], chord=1.0, twist=2, airfoil=wing_foil),
+            asb.WingXSec([0.2, 7, 0.4], chord=0.6, airfoil=wing_foil),
+        ]),
+        asb.Wing(name="Tail", symmetric=True, xsecs=[
+            asb.WingXSec([4, 0, 0.6], chord=0.6, airfoil=tail_foil,
+                         control_surfaces=[elevator]),
+            asb.WingXSec([4.2, 1.4, 0.6], chord=0.4, airfoil=tail_foil),
+        ]),
+        asb.Wing(name="Fin", xsecs=[
+            asb.WingXSec([4, 0, 0], chord=0.8, airfoil=tail_foil),
+            asb.WingXSec([4.2, 0, 1.2], chord=0.5, airfoil=tail_foil),
+        ]),
+    ],
+    fuselages=[asb.Fuselage(name="Fuselage", xsecs=[
+        asb.FuselageXSec([x, 0, 0], radius=radius)
+        for x, radius in [(-2, 0), (-1.7, 0.2), (-1, 0.35),
+                          (0, 0.35), (1, 0.2), (4.8, 0.08)]
+    ])],
+)
+```
+
+## Save and load {#sec-geometry-save}
+
+```{python}
+airplane.save(folder / "glider.asb", verbose=False)
+
+loaded = asb.load(folder / "glider.asb", verbose=False)
+print("The same airplane:", loaded == airplane)
+```
+
+The file is text (JSON). You can read it, share it, and compare two versions of a design with `git diff`. `save()` also works for other AeroSandbox objects, such as a wing or a flight condition.
+
+- **Files from other people are safe:** `asb.load()` never runs code from a file. The exception is `asb.load(..., allow_pickle=True)`, which files from AeroSandbox 4.2 and earlier need. It can run any code that somebody put into the file, so use it only for files that you trust.
+- **After an optimization**, save the solution: `sol(airplane).save("glider.asb")`. An airplane that still contains optimization variables can't be saved.
+
+## CAD: STEP files for SolidWorks, Fusion, or FreeCAD {#sec-external-export}
+
+STEP is the format that nearly every CAD program reads:
+
+```{python}
+airplane.export_cadquery_geometry(str(folder / "glider.step"))
+```
+
+Each wing half and each fuselage becomes a closed solid, so you can cut it, or give it a thickness. Four things to know:
+
+- A wing with a step, such as at the end of a deflected flap, becomes several solids that touch each other.
+- Control surfaces have the deflections of the airplane, except for slats and other devices at the leading edge.
+- The dimensions in the file are in millimeters, the usual unit of STEP files.
+- Sharp trailing edges get a thickness of 0.1% of the chord, because sharper ones often give invalid solids. You can change this with `minimum_airfoil_TE_thickness=`, but keep it above 0.
+
+This export uses the package CadQuery, which `pip install "aerosandbox[full]"` installs. Give the file name as text, as here: with CadQuery 2.8, a `Path` causes an error.
+
+## AVL, XFLR5, and OpenVSP
+
+AVL and XFLR5 can also use the mass of the airplane, for example to compute how it moves in flight. So we export that, too:
+
+```{python}
+mass_props = asb.mass_properties_from_radius_of_gyration(
+    mass=350,  # kg
+    x_cg=0.4,  # m
+    radius_of_gyration_x=2.5,  # m
+    radius_of_gyration_y=1.2,
+    radius_of_gyration_z=2.7,
+)
+
+airplane.export_AVL(folder / "glider.avl")
+mass_props.export_AVL_mass_file(folder / "glider.mass")
+
+airplane.export_XFLR5_xml(
+    folder / "glider.xml",
+    mass_props=mass_props,
+    mainwing=airplane.wings[0],
+    elevator=airplane.wings[1],
+    fin=airplane.wings[2],
+)
+
+airplane.export_OpenVSP_vspscript(folder / "glider.vspscript")
+
+print(*sorted(path.name for path in folder.iterdir()), sep="\n")
+```
+
+- **AVL** reads `glider.avl`, and the files next to it with the airfoils (`.af0`, …) and the fuselage (`.fuse0`). Keep them together.
+- **XFLR5:** choose *File → Import → Import from XML*. This export has no fuselage and no control surfaces, and it has room for one wing, one elevator, and one fin. XFLR5 does not accept moments of inertia, so AeroSandbox writes a set of point masses with the same mass and the same moments of inertia as your airplane.
+- **OpenVSP:** choose *File → Run Script*. The script builds the wings, fuselages, and propellers as normal OpenVSP parts that you can edit. From there, you can use OpenVSP's own tools, for example to make a mesh for CFD (computational fluid dynamics).
+
+## Read AVL and XFLR5 files {#sec-external-import}
+
+If you already have an airplane in AVL or XFLR5, you don't have to draw it again. Here, we read the two files that we have just written, and compare the lift of the three airplanes:
+
+```{python}
+from_avl = asb.Airplane.from_AVL(folder / "glider.avl")
+from_xflr5 = asb.Airplane.from_XFLR5(folder / "glider.xml")
+
+op_point = asb.OperatingPoint(velocity=30, alpha=3)  # m/s, degrees
+for source, plane in [
+    ("Original", airplane), ("AVL", from_avl), ("XFLR5", from_xflr5)
+]:
+    aero = asb.VortexLatticeMethod(plane, op_point).run()
+    print(f"{source:8}: {len(plane.wings)} wings, "
+          f"fuselages: {len(plane.fuselages)}, CL = {aero['CL']:.3f}")
+```
+
+```{python}
+#| label: fig-imported
+#| fig-cap: "The glider, as read from the AVL file."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+for part in from_avl.wings + from_avl.fuselages:
+    part.color = "cornflowerblue"
+from_avl.draw_three_view();
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_view = from_avl.draw_three_view(show=False)[1, 1]
+_view.set_box_aspect(None, zoom=1.65)
+_common.card(_view, axes=False)
+```
+
+Check a few things after you read a file:
+
+- **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.
+- **Units.** AVL files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does.
+- **Center of gravity and masses.** `asb.MassProperties.from_AVL("glider.mass")` and `asb.MassProperties.from_XFLR5("glider.xml")` read them.
+- **Control surfaces.** They have the names from AVL, and no deflection. Set it with `airplane.with_control_deflections()`.
+- **Airfoils.** An XFLR5 file contains only their names. AeroSandbox looks for `.dat` files in the same folder, and then in its own database. You can also give them with `airfoils=`, a dictionary of names and airfoils.
+- **Project files of XFLR5** (`.xfl`) can't be read. Export the plane to XML in XFLR5 first.
+
+Settings that only AVL understands, such as its numbers of vortices, are kept for [`asb.AVL`](avl.qmd).
+
+## Related pages
+
+- [Define an airplane](airplane-geometry.qmd): the wings, airfoils, and fuselages that you export here.
+- [Run AVL](avl.qmd): AeroSandbox can also start AVL and read its results.
+- [Estimate weight, center of gravity, and moments of inertia](weights-and-mass-properties.qmd): the mass properties of the airplane that you export.

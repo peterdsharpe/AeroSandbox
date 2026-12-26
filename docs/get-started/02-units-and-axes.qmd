@@ -1,0 +1,152 @@
+---
+title: Units, axes, and names
+description: "The conventions of AeroSandbox: SI units, angles in degrees or radians, geometry, body, and wind axes, and what the names of inputs and results mean."
+---
+
+All of AeroSandbox follows the same few rules. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
+
+## Two imports
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+```
+
+`aerosandbox.numpy` does what NumPy does, and also works with the variables of an optimization. Use it in everything that you want to optimize. [Why aerosandbox.numpy instead of NumPy?](../guides/aerosandbox-numpy.qmd) gives the reason.
+
+## Units
+
+**Everything is in SI units**: m, kg, s, N, Pa, J, W, K. So you can multiply and divide without conversion factors. If a quantity has another unit, its name ends with it: `endurance_hours`, `battery_capacity_watt_hours`.
+
+For other units, multiply by the factors in `aerosandbox.tools.units`, and divide to get back:
+
+```{python}
+import aerosandbox.tools.units as u
+
+speed = 100 * u.knot
+print(f"{speed:.1f} m/s = {speed / u.mph:.0f} mph")
+```
+
+**Angles are in degrees or radians, depending on what they are:**
+
+| Degrees | Radians |
+|:---|:---|
+| angle of attack `alpha`, sideslip `beta` | rates of rotation `p`, `q`, `r` [rad/s] |
+| twist, sweep, dihedral, deflections of flaps and rudders | states of the `Dynamics` classes, such as `gamma` and `phi` |
+| angles of `asb.Trim`, such as `bank_angle` | derivatives, such as `CLa` [1/rad] |
+
+`np.radians()` and `np.degrees()` convert between them.
+
+## Axes
+
+You build an airplane in **geometry axes**. Their origin is where you want it, and a frequent choice is the front of the wing's root. **Body axes** start at the center of gravity. In both, *y* points to the right wing tip, but *x* and *z* are reversed (@fig-axes).
+
+```{python}
+#| echo: false
+#| label: fig-axes
+#| fig-cap: "The two systems of axes that you meet first, on an airplane seen from behind."
+import _common
+from _common import plt
+
+naca = asb.Airfoil("naca0012")
+
+
+def surface(points, symmetric=True):
+    return asb.Wing(symmetric=symmetric, xsecs=[
+        asb.WingXSec(xyz_le=[x, y, z], chord=c, airfoil=naca) for x, y, z, c in points
+    ])
+
+
+parts = [
+    surface([(0, 0, 0.12, 0.42), (0.05, 1.0, 0.16, 0.36), (0.16, 1.7, 0.24, 0.2)]),
+    surface([(2.0, 0, 0.12, 0.3), (2.1, 0.5, 0.12, 0.2)]),
+    surface([(1.9, 0, 0.12, 0.42), (2.12, 0, 0.62, 0.22)], symmetric=False),
+    asb.Fuselage(xsecs=[
+        asb.FuselageXSec(xyz_c=[x, 0, 0], radius=r)
+        for x, r in [(-0.7, 0), (-0.62, 0.07), (-0.4, 0.13), (0, 0.15), (0.4, 0.12), (1, 0.06), (2.3, 0.03)]
+    ]),
+]
+view = np.array([0.8, -0.62, 0.62])  # from behind, the left, and above
+view = view / np.linalg.norm(view)
+right = np.cross([0, 0, 1], view)
+right = right / np.linalg.norm(right)
+up = np.cross(view, right)
+flat = np.stack([right, up], axis=1)  # from 3D to the page
+
+faces = []
+for part in parts:
+    points, quads = part.mesh_body(method="quad")
+    for quad in points[quads]:
+        normal = np.cross(quad[2] - quad[0], quad[3] - quad[1])
+        if (size := np.linalg.norm(normal)) > 1e-9:
+            light = abs(normal @ [-0.3, -0.35, 0.88]) / size
+            faces.append((quad.mean(axis=0) @ view, quad @ flat, 0.62 + 0.34 * light))
+faces.sort(key=lambda face: face[0])
+
+fig, axes = plt.subplots(1, 2, figsize=(8, 3.5), sharex=True, sharey=True, layout="constrained")
+for ax, title, origin, color, arrows in [
+    (axes[0], "Geometry axes: where things are", [0, 0, 0.12], _common.SERIES[0],
+     [("x", [2.9, 0, 0]), ("y", [0, 2.2, 0]), ("z", [0, 0, 0.95])]),
+    (axes[1], "Body axes: moments, rotation", [0.12, 0, 0], _common.SERIES[3],
+     [("x", [-1.5, 0, 0]), ("y", [0, 2.2, 0]), ("z", [0, 0, -0.85])]),
+]:
+    for _, outline, gray in faces:
+        ax.fill(*outline.T, color=str(gray), edgecolor=str(gray), linewidth=0.3)
+    start = np.array(origin) @ flat
+    for name, arrow in arrows:
+        end = (np.array(origin) + arrow) @ flat
+        ax.plot(*(end + 0.25 * (end - start) / np.linalg.norm(end - start)), alpha=0)
+        ax.annotate("", end, start, arrowprops=dict(
+            arrowstyle="-|>", color=color, linewidth=2, shrinkA=0, shrinkB=0, mutation_scale=16))
+        beyond = end + 0.13 * (end - start) / np.linalg.norm(end - start)
+        ax.text(*beyond, name, color=color, fontsize=15, fontweight="bold", ha="center", va="center")
+    ax.plot(*start, "o", color=color, markersize=6)
+    ax.set_title(title, color=color, loc="center", fontsize=12)
+    ax.set_aspect("equal")
+    ax.axis("off")
+plt.show()
+```
+
+| Axes | x | y | z | Used for |
+|:---|:---|:---|:---|:---|
+| `"geometry"` | aft, to the tail | to the right wing tip | up | where things are: `xyz_le`, `xyz_ref`; results such as `F_g` |
+| `"body"` | forward, to the nose | to the right | down | moments and rates of rotation: `M_b`, `p`, `q`, `r` |
+| `"wind"` | forward, into the oncoming air | to the right | down | forces: lift is `-F_w[2]`, drag is `-F_w[0]` |
+| `"stability"` | like wind, but without sideslip | to the right | down | derivatives in textbooks |
+| `"earth"` | north | east | down | flight paths: `x_e`, `y_e`, `z_e`; the altitude is `-z_e` |
+
+`OperatingPoint.convert_axes()` converts vectors between the first four.
+
+A positive **moment** rolls to the right, with the right wing down (`l_b`), lifts the nose (`m_b`), or turns it to the right (`n_b`). A positive **deflection** moves the back edge of a flap or an elevator down.
+
+## Names in results
+
+An analysis of an airplane gives you a dictionary:
+
+```{python}
+airplane = asb.Airplane(
+    wings=[
+        asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")),
+                asb.WingXSec(xyz_le=[0, 1, 0], chord=0.2, airfoil=asb.Airfoil("sd7037")),
+            ],
+        )
+    ],
+    xyz_ref=[0.05, 0, 0],  # center of gravity
+)
+aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
+
+print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
+```
+
+| Name | Meaning |
+|:---|:---|
+| `L`, `Y`, `D` | lift, side force, drag [N] |
+| `CL`, `CY`, `CD` | the same without units: divided by the dynamic pressure and `airplane.s_ref` |
+| `Cl`, `Cm`, `Cn` | roll, pitch, and yaw moment about `airplane.xyz_ref`, without units: also divided by `b_ref`, `c_ref`, or `b_ref` |
+| `CLa`, `Cmq`, ... | derivatives, from `run_with_stability_derivatives()`: here by `alpha` and by the pitch rate |
+| `x_np` | neutral point [m], in geometry axes |
+
+`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the first wing, unless you set them. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.

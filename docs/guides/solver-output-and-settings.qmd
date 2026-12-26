@@ -1,0 +1,191 @@
+---
+title: "Read the IPOPT log and change the solver's settings"
+description: "What the columns of IPOPT's log mean (inf_pr, inf_du, alpha_pr), how to limit iterations and time, pass IPOPT options, and follow a solve with a callback."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+[]{#sec-solvers-and-solutions}
+
+`opti.solve()` prints a log with one line per iteration. Two columns matter most: `inf_pr` says how badly the constraints are violated, and `inf_du` says how far the design is from an optimum. In a healthy solve, both fall to almost zero, and the log ends with `Optimal Solution Found`. The log comes from [IPOPT](https://coin-or.github.io/Ipopt/), the open-source solver that AeroSandbox uses.
+
+## An example: flying with the least power {#sec-solvers-cruise}
+
+An electric airplane flies level, at the speed that needs the least power. The optimizer chooses the airspeed and the lift coefficient. We start it far from the answer, at 100 m/s, so that there is something to see.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+
+airspeed = opti.variable(init_guess=100)  # m/s
+CL = opti.variable(init_guess=0.3)  # lift coefficient
+
+weight = 8000  # N
+wing_area = 10  # m²
+pressure = 0.5 * 1.225 * airspeed**2  # Pa, at sea level
+CD = 0.030 + CL**2 / (np.pi * 8 * 0.9)  # aspect ratio 8, span efficiency 0.9
+power = pressure * wing_area * CD * airspeed  # W
+
+opti.subject_to(pressure * wing_area * CL == weight)
+opti.subject_to(CL <= 1.6)  # stall
+opti.minimize(power)
+```
+
+## Read the log {#sec-solvers-output}
+
+```{python}
+sol = opti.solve()
+```
+
+The first part counts the variables and the constraints. It is a quick check that the problem is the one that you wanted to write. "Nonzeros" are the entries of the derivative matrices that can differ from zero. The fewer there are, the faster each iteration is.
+
+Then comes the table, with one row per iteration (on a phone, scroll sideways):
+
+| Column | Meaning |
+|---|--------|
+| `iter` | The number of the iteration. An `r` after it means *restoration*: IPOPT ignores the objective for a while, and only looks for a design that meets the constraints. |
+| `objective` | The value that you minimize, here in watts. |
+| `inf_pr` | *Primal infeasibility*: the largest violation of a constraint, in the units of that constraint. |
+| `inf_du` | *Dual infeasibility*: how far the design is from an optimum. At an optimum, no small change improves the objective without violating a constraint. |
+| `lg(mu)` | The logarithm of the barrier parameter, which keeps the design away from the limits of inequalities. It becomes very negative toward the end of the solve. |
+| `||d||` | The size of the step, in scaled variables. |
+| `lg(rg)` | The logarithm of the regularization. A `-` means that none was needed: the problem looks convex here. |
+| `alpha_du`, `alpha_pr` | The part of the step that IPOPT took, from 0 to 1. The letter says which test accepted the step. |
+| `ls` | The number of step sizes that it tried. 1 is ideal. |
+
+At the start, `inf_pr` was `{python} f"{abs(0.5 * 1.225 * 100**2 * 10 * 0.3 - 8000):,.0f}"`: the airplane had that many newtons too much lift. Near the end, the exponents of `inf_pr` and `inf_du` fall faster with each row, which is typical of Newton's method close to a solution.
+
+These are signs of trouble:
+
+- **`inf_pr` stops at a large value:** the constraints may contradict each other.
+- **`alpha_pr` stays tiny, or `ls` is often large:** the steps are poor, usually because of bad [scaling](scaling.qmd).
+- **The objective runs toward minus infinity:** the model lacks a cost or a limit.
+- **Hundreds of iterations:** the cause is usually in the model as well.
+
+[When a solve fails](when-a-solve-fails.qmd) says what to do about each one, and explains the messages after `EXIT`.
+
+### The same information in Python
+
+`sol.stats()` returns a dictionary with the status, the number of iterations, and their history:
+
+```{python}
+stats = sol.stats()
+
+print(stats["success"], stats["return_status"], stats["iter_count"], sep=", ")
+print("Power [kW]:", np.round(np.array(stats["iterations"]["obj"]) / 1000, 1))
+```
+
+The history also has the other columns, such as `inf_pr` and `inf_du`. There, `inf_pr` is scaled by IPOPT, so its numbers differ from the log. If a solve raises an error, there is no `sol`, but `opti.debug.stats()` returns the same dictionary.
+
+## Change the settings {#sec-solvers-options}
+
+The most useful settings are arguments of `opti.solve()`:
+
+| Argument | Default | What it does |
+|---|---|--------|
+| `verbose` | `True` | `False` turns off the output, that is, the log. |
+| `max_iter` | `1000` | The largest number of iterations. |
+| `max_runtime` | `1e20` | Time limit in seconds. Before AeroSandbox 4.4, only processor time counts, so a model that waits for another program needs `options={"ipopt.max_wall_time": 60}`. |
+| `behavior_on_failure` | `"raise"` | What a failed solve does: raise an error, or, with `"return_last"`, give a warning and return the last iteration. |
+| `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. They stay for the next solves, too. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
+| `callback` | `None` | A function that is called at each iteration (see below). |
+| `options` | `None` | Any other option of IPOPT or CasADi. |
+
+Here, we allow three iterations only:
+
+```{python}
+unfinished = opti.solve(
+    max_iter=3, behavior_on_failure="return_last", verbose=False
+)
+print(unfinished.stats()["return_status"])
+print(f"Airspeed: {unfinished(airspeed):.1f} m/s, not {sol(airspeed):.1f} m/s")
+```
+
+With `"return_last"`, always look at `stats()["success"]` before you use the numbers. They are neither optimal nor sure to meet the constraints.
+
+The names of IPOPT's options begin with `ipopt.`, and its documentation [lists all of them](https://coin-or.github.io/Ipopt/OPTIONS.html). For example, this makes the tolerance much tighter than its default of 10⁻⁸:
+
+```{python}
+precise = opti.solve(options={"ipopt.tol": 1e-12}, verbose=False)
+
+print(precise.stats()["iter_count"], "iterations instead of", stats["iter_count"])
+```
+
+## Follow a solve with a callback
+
+A callback is a function that `opti.solve()` calls at each iteration, with the number of the iteration. Inside it, `opti.debug.value()` gives the present value of any expression. So you can print your own quantities, update a plot, or record the path of the optimizer:
+
+```{python}
+path = []
+
+
+def record(iteration):
+    path.append([opti.debug.value(airspeed), opti.debug.value(CL)])
+
+
+opti.solve(callback=record, verbose=False)
+speeds, lift_coefficients = np.array(path).T
+
+print("Airspeed [m/s]:", np.round(speeds, 1))
+```
+
+```{python}
+#| label: fig-path
+#| fig-cap: "The path of the optimizer. Each dot is one iteration, and the gray lines connect designs with the same power."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+V, C = np.meshgrid(np.linspace(20, 105, 200), np.linspace(0.2, 1.8, 200))
+P = 0.5 * 1.225 * V**3 * 10 * (0.030 + C**2 / (np.pi * 8 * 0.9)) / 1000
+
+fig, ax = plt.subplots(figsize=(7, 4.3))
+lines = ax.contour(V, C, P, [10, 20, 40, 80, 160], colors="0.75", linewidths=1)
+ax.clabel(lines, fmt="%d kW", fontsize=8)
+level = np.linspace(27, 105, 200)
+ax.plot(level, 8000 / (0.5 * 1.225 * level**2 * 10), color="C0")
+box = dict(facecolor="white", edgecolor="none", pad=1)
+ax.text(38.5, 0.95, "lift = weight", color="C0", weight="bold", bbox=box)
+ax.axhspan(1.6, 1.8, color="0.9")
+ax.text(103, 1.7, "stalled", color="0.4", ha="right", va="center")
+ax.plot(speeds, lift_coefficients, "o-", color="C3", markersize=5, linewidth=1.2)
+ax.text(98, 0.225, "start", color="C3", weight="bold", ha="right")
+ax.text(33, 1.45, "optimum", color="C3", weight="bold")
+ax.set_xlim(20, 105)
+ax.set_ylim(0.2, 1.8)
+ax.set_xlabel("Airspeed [m/s]")
+ax.set_ylabel("Lift coefficient [-]")
+ax.set_title("On its way, the optimizer may violate the constraints")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.collections[0].remove()
+_common.card(ax, (88, 0.5, "start", "C3"), (46, 1.42, "optimum", "C3"), (90, 1.7, "stalled", "0.45"))
+```
+
+@fig-path shows why you should not trust a design from the middle of a solve. The start has too much lift, and the middle of the path has too little. Some iterations even need less power than the optimum (as little as `{python} f"{min(stats['iterations']['obj']) / 1000:.1f}"` instead of `{python} f"{sol(power) / 1000:.1f}"` kW), but their lift is smaller than the weight, so the airplane would sink.
+
+## Good to know
+
+- IPOPT often needs 10 to 100 iterations, even for large problems. If it reaches 1,000, a higher `max_iter` rarely helps: look for the cause in the model.
+- Turn the log off for sweeps, and leave it on while you develop a model.
+- A callback makes each iteration slower, because Python evaluates your expressions again.
+- `options` override the other arguments. With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
+- AeroSandbox changes two of IPOPT's defaults: `mu_strategy` is `adaptive`, and `fast_step_computation` is `yes`. You can change them back in `options`. We compared the two strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
+
+## Related pages
+
+- [When a solve fails](when-a-solve-fails.qmd): the messages of IPOPT, and the tools that find the cause.
+- [Sensitivities](sensitivities.qmd): what else a solution knows, such as the price of each constraint.
+- [Speed up a slow optimization](speed-up-a-solve.qmd): what to do if the log is fine but slow.

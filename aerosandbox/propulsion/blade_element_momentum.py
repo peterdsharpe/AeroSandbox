@@ -14,53 +14,53 @@ class BladeElementMomentum(ImplicitAnalysis):
     they give to the air. This leaves one unknown and one equation per station: the inflow angle,
     as in:
 
-        * Ning, "A simple solution method for the blade element momentum equations with guaranteed
-          convergence", Wind Energy, 2014. https://doi.org/10.1002/we.1636
+    * Ning, "A simple solution method for the blade element momentum equations with guaranteed
+      convergence", Wind Energy, 2014. https://doi.org/10.1002/we.1636
 
-        * Ning, "Using blade element momentum methods with gradient-based design optimization",
-          Structural and Multidisciplinary Optimization, 2021.
-          https://doi.org/10.1007/s00158-021-02883-6
+    * Ning, "Using blade element momentum methods with gradient-based design optimization",
+      Structural and Multidisciplinary Optimization, 2021.
+      https://doi.org/10.1007/s00158-021-02883-6
 
     The equation used here is Ning's, multiplied by its denominators. In this form, it has no
     singularities, and the same equation holds from hover (static thrust) to windmilling.
 
     Assumptions and limits:
 
-        * The flow is axial: only the component of the freestream along the propeller's axis
-          counts. An edgewise component (e.g., on the rotors of a quadcopter in fast forward
-          flight) is neglected, and so are the airplane's rotation rates.
+    * The flow is axial: only the component of the freestream along the propeller's axis
+      counts. An edgewise component (e.g., on the rotors of a quadcopter in fast forward
+      flight) is neglected, and so are the airplane's rotation rates.
 
-        * The propeller may not move backwards through the air (e.g., a quadcopter in descent),
-          because momentum theory does not hold there. Neither does it when the propeller brakes
-          very hard, which gives a warning.
+    * The propeller may not move backwards through the air (e.g., a quadcopter in descent),
+      because momentum theory does not hold there. Neither does it when the propeller brakes
+      very hard, which gives a warning.
 
-        * The hub and the tip are modeled with Prandtl's loss factors. The hub itself (inboard of the
-          first cross-section) has no thrust and no drag.
+    * The hub and the tip are modeled with Prandtl's loss factors. The hub itself (inboard of the
+      first cross-section) has no thrust and no drag.
 
-        * Stalled sections use the 2D post-stall model of `Airfoil.get_aero_from_neuralfoil()`,
-          which covers 360 degrees. Stall delay due to rotation is not modeled.
+    * Stalled sections use the 2D post-stall model of `Airfoil.get_aero_from_neuralfoil()`,
+      which covers 360 degrees. Stall delay due to rotation is not modeled.
 
-        * Near stall, a station can have several solutions. With numbers, this gives the one with the
-          smallest angle of attack. An optimizer can end at another one, which can change thrust by
-          about 2%. To check an optimum, analyze it once more with numbers.
+    * Near stall, a station can have several solutions. With numbers, this gives the one with the
+      smallest angle of attack. An optimizer can end at another one, which can change thrust by
+      about 2%. To check an optimum, analyze it once more with numbers.
 
-        * In hover, a station without any lift has no torque either, since no air passes through the
-          disk to carry it away. In reality, there is still the torque of the profile drag.
+    * In hover, a station without any lift has no torque either, since no air passes through the
+      disk to carry it away. In reality, there is still the torque of the profile drag.
 
-        * Most of the error comes from the blade's geometry and the section data. Compared with the
-          wind tunnel data of the UIUC Propeller Database, for blades with a measured geometry:
+    * Most of the error comes from the blade's geometry and the section data. Compared with the
+      wind tunnel data of the UIUC Propeller Database, for blades with a measured geometry:
 
-            * For 77 propellers (9 to 19 inches, Reynolds numbers of 50,000 to 130,000), taken as NACA
-              4412 blades because most of their airfoils are not known: from static thrust to 3/4 of
-              the advance ratio of the best efficiency, the median error of thrust and power is 8%, and
-              1 point in 10 is off by more than 21%. At the best efficiency, where both are small, these
-              become 15% and 35%. Most errors are on the low side.
+        * For 77 propellers (9 to 19 inches, Reynolds numbers of 50,000 to 130,000), taken as NACA
+          4412 blades because most of their airfoils are not known: from static thrust to 3/4 of
+          the advance ratio of the best efficiency, the median error of thrust and power is 8%, and
+          1 point in 10 is off by more than 21%. At the best efficiency, where both are small, these
+          become 15% and 35%. Most errors are on the low side.
 
-            * With the right airfoils (16 propellers), the median errors are 4% and 7%.
+        * With the right airfoils (16 propellers), the median errors are 4% and 7%.
 
-            * With the thin, wide blades of slow-flyers (13 propellers), they are 16% and 25%.
+        * With the thin, wide blades of slow-flyers (13 propellers), they are 16% and 25%.
 
-            * At a Reynolds number of 24,000 (1 propeller), thrust is 35 to 55% too low.
+        * At a Reynolds number of 24,000 (1 propeller), thrust is 35 to 55% too low.
 
     Examples
     --------
@@ -110,7 +110,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         model_size: str = "small",
     ):
         """
-        Set up a blade element momentum analysis. Use `run()` to get its results.
+        Set up a blade element momentum analysis.
+
+        Use `run()` to get its results.
 
         Parameters
         ----------
@@ -173,33 +175,33 @@ class BladeElementMomentum(ImplicitAnalysis):
         dict[str, Vectorizable]
             A dictionary. Results for the whole propeller, which are arrays if any input is one:
 
-                - "thrust" : thrust, positive forwards [N]
-                - "torque" : torque that the shaft must give [N m]
-                - "power" : shaft power [W]
-                - "efficiency" : thrust * airspeed / power [-]. Zero in hover. This assumes a propeller
-                  that gives thrust. It means nothing if thrust or power is negative (when the
-                  propeller brakes or windmills), and can then be more than 1.
-                - "figure_of_merit" : in hover, the ideal power for this thrust divided by the actual
-                  power [-]
-                - "J" : advance ratio, V / (n * D), where n is in revolutions per second [-]
-                - "CT" : thrust coefficient, thrust / (rho * n^2 * D^4) [-]
-                - "CP" : power coefficient, power / (rho * n^3 * D^5) [-]
-                - "CQ" : torque coefficient, torque / (rho * n^2 * D^5) [-]
+            - "thrust" : thrust, positive forwards [N]
+            - "torque" : torque that the shaft must give [N m]
+            - "power" : shaft power [W]
+            - "efficiency" : thrust * airspeed / power [-]. Zero in hover. This assumes a propeller
+              that gives thrust. It means nothing if thrust or power is negative (when the
+              propeller brakes or windmills), and can then be more than 1.
+            - "figure_of_merit" : in hover, the ideal power for this thrust divided by the actual
+              power [-]
+            - "J" : advance ratio, V / (n * D), where n is in revolutions per second [-]
+            - "CT" : thrust coefficient, thrust / (rho * n^2 * D^4) [-]
+            - "CP" : power coefficient, power / (rho * n^3 * D^5) [-]
+            - "CQ" : torque coefficient, torque / (rho * n^2 * D^5) [-]
 
             Results along the blade. These have one row per station, from hub to tip. If any input
             is an array, they have one column per operating point:
 
-                - "r" : radius of each station [m]. Always 1D.
-                - "chord", "twist" : chord [m] and twist [degrees] of each station. Always 1D.
-                - "phi" : inflow angle, between the local flow and the propeller's disk [degrees]
-                - "alpha" : angle of attack [degrees]
-                - "Re", "mach" : Reynolds and Mach numbers, without induced velocities [-]
-                - "CL", "CD" : lift and drag coefficients of the section [-]
-                - "velocity" : speed of the local flow, with induced velocities [m/s]
-                - "axial_induced_velocity" : at the blades, positive backwards [m/s]
-                - "swirl_velocity" : at the blades, positive in the direction of rotation [m/s]
-                - "thrust_per_length" : of one blade [N/m]
-                - "torque_per_length" : of one blade [N m/m]
+            - "r" : radius of each station [m]. Always 1D.
+            - "chord", "twist" : chord [m] and twist [degrees] of each station. Always 1D.
+            - "phi" : inflow angle, between the local flow and the propeller's disk [degrees]
+            - "alpha" : angle of attack [degrees]
+            - "Re", "mach" : Reynolds and Mach numbers, without induced velocities [-]
+            - "CL", "CD" : lift and drag coefficients of the section [-]
+            - "velocity" : speed of the local flow, with induced velocities [m/s]
+            - "axial_induced_velocity" : at the blades, positive backwards [m/s]
+            - "swirl_velocity" : at the blades, positive in the direction of rotation [m/s]
+            - "thrust_per_length" : of one blade [N/m]
+            - "torque_per_length" : of one blade [N m/m]
         """
         propeller = self.propeller
         xsecs = propeller.xsecs

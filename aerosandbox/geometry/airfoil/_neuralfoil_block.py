@@ -31,6 +31,9 @@ OUTPUTS = [
     "Cp_crest",
 ]
 N_OUTPUTS = len(OUTPUTS)
+# The most points in one block. With more, arrays can exceed 32 MB. Then, Linux provides new memory for each of them, which
+# takes longer than the computation.
+N_POINTS = 300
 
 
 def _multiply(x: np.ndarray, W: np.ndarray) -> np.ndarray:
@@ -243,8 +246,13 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     y[:, 20], dy[:, 20], ddy[:, 20] = sin**2, sin_2a, 2 * cos_2a
     y[:, 21], dy[:, 21], ddy[:, 21] = np.log(Re), 1 / Re, -1 / Re**2
     y[:, 26], dy[:, 26], ddy[:, 26] = sin, cos, -sin
+    # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
+    limited = [17, 23, 24, 25]
+    y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
+    dy[:, limited] = y[:, limited] == x[:, limited]
     slopes = np.repeat(m.select[None, active], n, axis=0)
-    x = s.elementwise(s.input(x, slopes), y, dy, ddy)
+    unlimited = s.input(x, slopes)
+    x = s.elementwise(unlimited, y, dy, ddy)
 
     ### The network, as in `neuralfoil._core.hidden_layers()`
     h = branch = s.squareplus(s.linear(x, *m.first))
@@ -254,10 +262,12 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
         branch = s.squareplus(s.linear(branch, *m.hidden[i]))
         h = s.add(h, s.linear(branch, *m.hidden[i + 1]))
 
-    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`
+    ### Pressure coefficients at the stations, and their mean at the crest of each side, see `_get_Cp_at_crest()`.
+    # That takes the trailing-edge thickness as it is given.
     Cp = s.linear(s.square(s.linear(h, *m.ue)), -np.eye(64), 1.0)
     height = s.add(
-        s.multiply(s.linear(x, m.shape), s.linear(x, m.cos)), s.linear(x, m.sin)
+        s.multiply(s.linear(unlimited, m.shape), s.linear(x, m.cos)),
+        s.linear(x, m.sin),
     )
     crest = s.linear(s.log_sum_exp(height, 32), -np.ones((1, 32)))
     weight = s.exp(s.add(height, crest))
@@ -287,19 +297,28 @@ class _NewestRuns(threading.local):
     def __init__(self):
         self.results = {}
 
-    def get(self, *key) -> tuple[_Variable, _Sweep]:
+    def get(self, *key, needs_sweep=False) -> tuple[_Variable, _Sweep | None]:
         """
         Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
 
-        The results take up to 500 MB, or more if a single one is larger.
+        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
         """
         results = self.results
-        results[key] = results.pop(key, None) or _run(*key)
-        while len(results) > 200 or (
-            len(results) > 1 and sum(s.nbytes for _, s in results.values()) > 5e8
-        ):
-            del results[next(iter(results))]
+        if key not in results or (needs_sweep and results[key][1] is None):
+            self._free_memory()
+            results[key] = _run(*key)
         return results[key]
+
+    def _free_memory(self):
+        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
+        results = self.results
+        if len(results) >= 400:
+            del results[next(iter(results))]
+        nbytes = 0
+        for key, (outputs, sweep) in reversed(list(results.items())):
+            nbytes += sweep.nbytes if sweep else 0
+            if nbytes > 5e8:
+                results[key] = outputs, None
 
 
 newest_runs = _NewestRuns()
@@ -392,14 +411,13 @@ class _Block(cas.Callback):
 
         These are rare: they occur if the objective or a constraint contains a derivative.
         """
-        _, model_size, active = self.key
+        n, model_size, active = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [
-            x if i in active else cas.stop_diff(x, 1)
-            for i, x in enumerate(cas.horzsplit(inputs[0]))
-        ]
+        columns = [cas.MX.sym("x", n) for _ in range(N_INPUTS)]
         Y = _get_formulas(columns, model_size)
-        f = cas.Function("values", inputs[:1], [Y])
+        is_active = [i in active for i in range(N_INPUTS)]
+        f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
+        f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
         f = f.reverse(1) if self.is_gradient else f
         result = f.forward(self.n_directions)(*inputs)
         return cas.Function(self.name(), inputs, [cas.densify(result)])
@@ -413,7 +431,10 @@ class _Block(cas.Callback):
             return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
 
         with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
-            (Y, J, _), sweep = newest_runs.get(bytes(arg[0]), *self.key)
+            needs_sweep = self.is_gradient and self.n_directions > 0
+            (Y, J, _), sweep = newest_runs.get(
+                bytes(arg[0]), *self.key, needs_sweep=needs_sweep
+            )
             if self.is_gradient:
                 g = read(2, N_OUTPUTS)
                 result = np.zeros((max(self.n_directions, 1), N_INPUTS, n))
@@ -433,7 +454,8 @@ class _Block(cas.Callback):
 @functools.cache
 def agrees_with_neuralfoil(model_size: str) -> bool:
     """
-    Return whether the block gives the results of NeuralFoil, at one point where all inputs matter.
+    Return whether the block gives the results of NeuralFoil, at a point where all inputs matter, and at one beyond
+    the limits of the inputs.
 
     The block copies parts of NeuralFoil that a later version can change. Then, optimizations use NeuralFoil's own graph.
     """
@@ -442,10 +464,13 @@ def agrees_with_neuralfoil(model_size: str) -> bool:
     weights, camber_weights = np.linspace(0.1, 0.3, 8), np.linspace(-0.02, 0.05, 9)
     inputs = [*weights, *(-0.4 * weights), 0.1, 0.005, 4, 3e5, 7, 0.4, 0.6]
     inputs = np.array([*inputs, *camber_weights])
+    beyond = inputs.copy()
+    beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
+    inputs = np.stack([inputs, beyond], axis=1)
     try:
-        (Y, *_), _ = _run(inputs.tobytes(), 1, model_size, active=())
+        (Y, *_), _ = _run(inputs.tobytes(), 2, model_size, active=())
         aero = _evaluate_neuralfoil(list(inputs), model_size)
-        return np.allclose(Y[0], [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
+        return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
     except Exception:  # noqa: BLE001 - whatever a later version changes
         return False
 
@@ -483,7 +508,12 @@ def _to_graph(inputs: list, model_size: str) -> cas.MX:
     n = max(cas.MX(x).numel() for x in inputs)
     X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
     active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
-    return _get_block("neuralfoil", False, 0, n, model_size, active)(X)
+    return cas.vertcat(
+        *[
+            _get_block("neuralfoil", False, 0, x.shape[0], model_size, active)(x)
+            for x in cas.vertsplit(X, N_POINTS)
+        ]
+    )
 
 
 def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
