@@ -10,7 +10,7 @@ from aerosandbox.common import (
     _runs_on_batches,
     check_options,
     find_in,
-    map_arrays,
+    _map_arrays,
     map_tensors,
 )
 from aerosandbox.numpy._unsolved import NoValueYet
@@ -284,11 +284,11 @@ class _StabilityDerivatives:
             for i, name in enumerate(radians)
         }
         # What `run()` sets, but as plain numbers
-        attributes = map_arrays(_dual.get_value, vars(analysis), ("dual",))
+        attributes = _map_arrays(_dual.get_value, vars(analysis), ("dual",))
         self.__dict__.update(
             {k: v for k, v in attributes.items() if k not in ("op_point", "airplane")}
         )
-        return map_arrays(_dual.get_value, results, ("dual",)), derivatives
+        return _map_arrays(_dual.get_value, results, ("dual",)), derivatives
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor

@@ -77,20 +77,20 @@ class _Results(dict):
 
 def map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
-    return map_arrays(f, x, ("torch", "jax"))
+    return _map_arrays(f, x, ("torch", "jax"))
 
 
-def map_arrays(f: Callable, x, libraries: tuple):
+def _map_arrays(f: Callable, x, libraries: tuple):
     """Return a copy of a data structure where `f` was applied to the arrays of these libraries."""
     if isinstance(x, AeroSandboxObject):
         result = copy.copy(x)
-        result.__dict__ = map_arrays(f, x.__dict__, libraries)
+        result.__dict__ = _map_arrays(f, x.__dict__, libraries)
         return result
     if isinstance(x, (list, tuple)):
-        items = [map_arrays(f, i, libraries) for i in x]
+        items = [_map_arrays(f, i, libraries) for i in x]
         return type(x)(*items) if hasattr(x, "_fields") else type(x)(items)
     if isinstance(x, dict):
-        return {k: map_arrays(f, v, libraries) for k, v in x.items()}
+        return {k: _map_arrays(f, v, libraries) for k, v in x.items()}
     return f(x) if np.library_of(x) in libraries else x
 
 
@@ -110,7 +110,7 @@ def get_numbers(x):
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 
-    return map_arrays(get_number, x, ("torch", "jax", "dual"))
+    return _map_arrays(get_number, x, ("torch", "jax", "dual"))
 
 
 def find_in(x, f: Callable):

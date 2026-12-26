@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _runs_on_batches, find_in, get_numbers, map_arrays
+from aerosandbox.common import _runs_on_batches, find_in, get_numbers, _map_arrays
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -762,7 +762,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 x.value, np.concatenate([x.tangent, np.zeros((m,) + np.shape(x.value))])
             )
 
-        analysis = map_arrays(add_directions, self, ("dual",))
+        analysis = _map_arrays(add_directions, self, ("dual",))
         analysis._given_vortex_strengths = _dual.make(
             strengths, np.concatenate([np.zeros((k, m)), np.eye(m)])
         )
@@ -781,7 +781,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             return _dual.Dual(x.value, tangent)
 
         # What `run()` sets, and the solver of the numbers
-        attributes = map_arrays(total, vars(analysis), ("dual",))
+        attributes = _map_arrays(total, vars(analysis), ("dual",))
         attributes |= {
             k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")
         }
@@ -792,7 +792,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 if k not in ("op_point", "airplane", "_given_vortex_strengths")
             }
         )
-        return map_arrays(total, results, ("dual",))
+        return _map_arrays(total, results, ("dual",))
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]
