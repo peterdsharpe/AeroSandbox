@@ -692,10 +692,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             alphas, alpha_influences = get_alphas(vortex_strengths)
             CLs = get_section_CLs(alphas)
-            if np.library_of(alphas) in ("torch", "jax"):
+            if np.library_of(CLs) in ("torch", "jax"):
                 CLas = np.stop_derivatives(
                     np.gradient_of(
-                        lambda x: np.sum(get_section_CLs(x)), alphas, like=alphas
+                        lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
             else:

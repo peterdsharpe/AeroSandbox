@@ -952,6 +952,7 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
         "AeroBuildup, geometry",
         "AeroBuildup, stability derivatives",
         "LiftingLine, geometry",
+        "LiftingLine, airfoil",
         "LiftingLine, stability derivatives",
         "blade_element_momentum",
         "motor_propeller_battery",
