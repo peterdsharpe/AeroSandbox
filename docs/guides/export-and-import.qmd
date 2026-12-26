@@ -1,6 +1,6 @@
 ---
 title: "Export and import airplanes: STEP, AVL, XFLR5, OpenVSP"
-description: "Save an AeroSandbox airplane, export it to CAD (STEP), AVL, XFLR5, or OpenVSP from Python, and read airplanes from AVL and XFLR5 files."
+description: "Save an AeroSandbox airplane, export it to CAD (STEP), AVL, XFLR5, or OpenVSP from Python, and read airplanes from AVL, XFLR5, and OpenVSP files."
 execute:
   warning: false
 ---
@@ -10,7 +10,7 @@ execute:
 import _common  # The look of the figures
 ```
 
-You can export an AeroSandbox airplane to CAD and to other aerodynamics programs, and read airplanes from AVL and XFLR5. AeroSandbox reads and writes the files itself, so you don't need to install these programs. The methods of `asb.Airplane`:
+You can export an AeroSandbox airplane to CAD and to other aerodynamics programs, and read airplanes from AVL, XFLR5, and OpenVSP. AeroSandbox reads and writes the files itself, so you don't need to install these programs. The methods of `asb.Airplane`:
 
 | Program | Export and import |
 |---|-----|
@@ -18,7 +18,7 @@ You can export an AeroSandbox airplane to CAD and to other aerodynamics programs
 | CAD (STEP) | `export_cadquery_geometry()` |
 | [AVL](avl.qmd) | `export_AVL()`, `from_AVL()` |
 | [XFLR5](https://www.xflr5.tech/) | `export_XFLR5_xml()`, `from_XFLR5()` |
-| [OpenVSP](https://openvsp.org/) | `export_OpenVSP_vspscript()` |
+| [OpenVSP](https://openvsp.org/) | `export_OpenVSP()`, `from_OpenVSP()`, and the script `export_OpenVSP_vspscript()` |
 
 Our example is a glider with three wings (wing, tail, fin) and a fuselage:
 
@@ -116,26 +116,28 @@ airplane.export_XFLR5_xml(
     fin=airplane.wings[2],
 )
 
-airplane.export_OpenVSP_vspscript(folder / "glider.vspscript")
+airplane.export_OpenVSP(folder / "glider.vsp3")
 
 print(*sorted(path.name for path in folder.iterdir()), sep="\n")
 ```
 
 - **AVL** reads `glider.avl`, and the files next to it with the airfoils (`.af0`, …) and the fuselage (`.fuse0`). Keep them together.
 - **XFLR5:** choose *File → Import → Import from XML*. This export has no fuselage and no control surfaces, and it has room for one wing, one elevator, and one fin. XFLR5 does not accept moments of inertia, so AeroSandbox writes a set of point masses with the same mass and the same moments of inertia as your airplane.
-- **OpenVSP:** choose *File → Run Script*. The script builds the wings, fuselages, and propellers as normal OpenVSP parts that you can edit. From there, you can use OpenVSP's own tools, for example to make a mesh for CFD (computational fluid dynamics).
+- **OpenVSP:** choose *File → Open*. The wings, fuselages, and propellers are normal OpenVSP parts that you can edit. From there, you can use OpenVSP's own tools, for example to make a mesh for CFD (computational fluid dynamics). Control surfaces are not written. Lengths are in meters. (`export_OpenVSP_vspscript()` writes a script that builds the same parts: choose *File → Run Script*.)
 
-## Read AVL and XFLR5 files {#sec-external-import}
+## Read AVL, XFLR5, and OpenVSP files {#sec-external-import}
 
-If you already have an airplane in AVL or XFLR5, you don't have to draw it again. Here, we read the two files that we have just written, and compare the lift of the three airplanes:
+If you already have an airplane in AVL, XFLR5, or OpenVSP, you don't have to draw it again. Here, we read the three files that we have just written, and compare the lift of the four airplanes:
 
 ```{python}
 from_avl = asb.Airplane.from_AVL(folder / "glider.avl")
 from_xflr5 = asb.Airplane.from_XFLR5(folder / "glider.xml")
+from_openvsp = asb.Airplane.from_OpenVSP(folder / "glider.vsp3")
 
 op_point = asb.OperatingPoint(velocity=30, alpha=3)  # m/s, degrees
 for source, plane in [
-    ("Original", airplane), ("AVL", from_avl), ("XFLR5", from_xflr5)
+    ("Original", airplane), ("AVL", from_avl), ("XFLR5", from_xflr5),
+    ("OpenVSP", from_openvsp),
 ]:
     aero = asb.VortexLatticeMethod(plane, op_point).run()
     print(f"{source:8}: {len(plane.wings)} wings, "
@@ -163,14 +165,25 @@ _common.card(_view, axes=False)
 
 Check a few things after you read a file:
 
-- **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.
-- **Units.** AVL files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does.
+- **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it: with the line numbers for AVL and XFLR5, and with the names of the parts for OpenVSP.
+- **Units.** AVL and OpenVSP files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does. For OpenVSP, give the length of the unit in meters: `asb.Airplane.from_OpenVSP("c130.vsp3", scale=0.3048)` for a model in feet.
 - **Center of gravity and masses.** `asb.MassProperties.from_AVL("glider.mass")` and `asb.MassProperties.from_XFLR5("glider.xml")` read them.
 - **Control surfaces.** They have the names from AVL, and no deflection. Set it with `airplane.with_control_deflections()`.
 - **Airfoils.** An XFLR5 file contains only their names. AeroSandbox looks for `.dat` files in the same folder, and then in its own database. You can also give them with `airfoils=`, a dictionary of names and airfoils.
 - **Project files of XFLR5** (`.xfl`) can't be read. Export the plane to XML in XFLR5 first.
 
 Settings that only AVL understands, such as its numbers of vortices, are kept for [`asb.AVL`](avl.qmd).
+
+### What AeroSandbox reads from OpenVSP
+
+AeroSandbox reads the `.vsp3` file itself, without OpenVSP. It gets wings, fuselages, pods, ellipsoids, stacks, and propellers, at their places in the airplane, with their symmetry:
+
+- **Wings** have straight edges between their cross-sections, and the airfoils of the model: NACA airfoils, CST airfoils, and airfoils from files. Curved (blended) edges become straight.
+- **Bodies** get superellipses as cross-sections, with the same width, height, and area as OpenVSP's. Where OpenVSP's smooth skin curves between two cross-sections of the model, AeroSandbox adds some, so the volume stays close to OpenVSP's.
+- **Propellers** become disks, without blades.
+- **Left out:** control surfaces, hollow bodies (some nacelles are drawn that way), meshes, and parts made by scripts, and also masses and colors. One warning names the parts that lose something.
+
+In tests with 52 public models, 102 of 105 wings had their area within 0.1% of OpenVSP's, and all 48 bodies their volume within 4%.
 
 ## Related pages
 
