@@ -1,7 +1,7 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
 from aerosandbox.geometry.common import _as_points, square_root
-from aerosandbox.geometry.signed_distance import _rolling_ball
+from aerosandbox.geometry._signed_distance import _rolling_ball
 from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np

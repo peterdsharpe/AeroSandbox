@@ -76,7 +76,7 @@ _common.card(ax, (_b[0] * 1000, _b[2] * 1000, "battery", "black"))
 
 ## The largest spar {#sec-fit-spar}
 
-The largest straight tube from the root to 60% of the span of a tapered wing with dihedral: points along its axis must be deeper inside than its radius.
+The largest straight tube from the root to 60% of the span of a tapered wing with dihedral: points along its axis must be deeper inside than its radius. The tube touches the upper and the lower skin at once, where the depth has a kink, so `rounding` smooths it (see below).
 
 ```{python}
 opti = asb.Opti()
@@ -91,7 +91,7 @@ wing = asb.Wing(symmetric=True, xsecs=[
 ])
 y = np.linspace(0, 1.1, 23)
 axis = np.stack([np.linspace(x[0], x[1], 23), y, np.linspace(z[0], z[1], 23)], axis=1)
-opti.subject_to(wing.signed_distance(axis) <= -radius)
+opti.subject_to(wing.signed_distance(axis, rounding=0.001) <= -radius)
 opti.maximize(radius)
 sol = opti.solve(verbose=False)
 print(f"Largest diameter: {2 * sol(radius) * 1000:.1f} mm")

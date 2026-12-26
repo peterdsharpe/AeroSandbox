@@ -502,7 +502,7 @@ class Fuselage(AeroSandboxObject):
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
-        from aerosandbox.geometry.signed_distance import (
+        from aerosandbox.geometry._signed_distance import (
             Loft,
             _Superellipses,
             signed_distance_to_loft,
