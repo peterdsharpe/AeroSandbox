@@ -1411,7 +1411,7 @@ class Opti:
     def __getattr__(self, name: str):
         """Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5."""
         advice = {
-            "solver": "Pass the options to `opti.solve(options={'ipopt.tol': 1e-6})`.",
+            "solver": "Pass the settings to `opti.solve(tolerance=1e-6)`.",
             "callback": "Pass the function to `opti.solve(callback=...)`.",
             "stats": "Use `sol.stats()`, or `opti.debug.stats()` after a failed solve.",
             "np": "Use `opti.p.size`.",
@@ -1529,6 +1529,9 @@ class Opti:
         parameter_mapping: dict[Unsolved, float] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
+        barrier_strategy: Literal["adaptive", "monotone"] = "adaptive",
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
@@ -1566,6 +1569,17 @@ class Opti:
             [Optional] Gives the maximum allowable runtime before giving up, in seconds. The solver
             looks at the clock after each iteration. (Before AeroSandbox 4.4, only processor time
             counted.)
+        tolerance : float
+            [Optional] How close to optimal and feasible a solution must be, relative to the
+            sizes of the problem's derivatives. Smaller values take more iterations.
+        exact_hessian : bool
+            [Optional] If False, the solver approximates the second derivatives from the change of
+            the first ones (limited-memory BFGS). This usually takes more iterations, but each is
+            faster: worth it if second derivatives are slow, such as those of a black box with
+            finite differences, or not needed, as for solving equations.
+        barrier_strategy : Literal["adaptive", "monotone"]
+            [Optional] How the solver approaches the limits of the inequality constraints. "monotone"
+            is slower, but worth a try if a solve fails, or if you optimize the shape of an airfoil.
         callback : Callable[[int], Any] | None
             [Optional] A function to be called at each iteration of the optimization
             algorithm. Useful for printing progress or displaying intermediate results.
@@ -1590,11 +1604,10 @@ class Opti:
         expand : bool
             Passed through to the CasADi solver interface as the `expand` option.
         options : dict | None
-            [Optional] A dictionary of options to pass to IPOPT. See the IPOPT documentation
-            for a list of available options.
-
-            `{"ipopt.mu_strategy": "monotone"}` is worth a try if a solve fails, or if you optimize
-            the shape of an airfoil.
+            [Optional] Options that go to the engine unchanged, and override the arguments above.
+            The engine is CasADi's `nlpsol()` with IPOPT, whose own options begin with `ipopt.`,
+            such as `{"ipopt.start_with_resto": "yes"}`. See the IPOPT documentation for a list of
+            them.
         behavior_on_failure : Literal["raise", "return_last"]
             [Optional] What should we do if the optimization fails? Options are:
 
@@ -1631,6 +1644,9 @@ class Opti:
         settings = {
             "max_iter": max_iter,
             "max_runtime": max_runtime,
+            "tolerance": tolerance,
+            "exact_hessian": exact_hessian,
+            "barrier_strategy": barrier_strategy,
             "callback": callback,
             "verbose": verbose,
             "warm_start_duals": self._warm_start_duals,

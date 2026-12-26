@@ -22,6 +22,7 @@ import casadi as cas
 import numpy as np
 
 from aerosandbox.numpy import _unsolved as u
+from aerosandbox.optimization import _block
 from aerosandbox.optimization._engine import Engine, Problem, Values
 
 # Users can use NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
@@ -825,12 +826,6 @@ def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
     return {**_to_values(problem.variables, x), **_to_values(duals, lam_g)}
 
 
-def _forget_runs_of_neuralfoil():
-    from aerosandbox.geometry.airfoil import _neuralfoil_block
-
-    _neuralfoil_block.newest_runs.results.clear()  # To free their memory
-
-
 class _Callback(cas.Callback):
     """What CasADi calls after each iteration."""
 
@@ -873,6 +868,9 @@ class CasadiEngine(Engine):
         problem: Problem,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
+        barrier_strategy: str = "adaptive",
         callback=None,
         verbose: bool = False,
         warm_start_duals: bool = False,
@@ -881,8 +879,6 @@ class CasadiEngine(Engine):
         expand: bool = False,
         options: dict | None = None,
     ):
-        from aerosandbox.geometry.airfoil import _neuralfoil_block
-
         self.problem, constraints = problem, problem.constraints
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
@@ -898,7 +894,8 @@ class CasadiEngine(Engine):
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
             "ipopt.max_wall_time": max_runtime,
-            "ipopt.mu_strategy": "adaptive",
+            "ipopt.tol": tolerance,
+            "ipopt.mu_strategy": barrier_strategy,
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
@@ -908,9 +905,11 @@ class CasadiEngine(Engine):
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
         }
+        if not exact_hessian:
+            all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
-        if jit and not _neuralfoil_block.is_in_graph(cas.veccat(f, g)):
+        if jit and not _block.has_callbacks(cas.veccat(f, g)):
             all_options["jit"] = True
             # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
             all_options["jit_options"] = {"flags": ["-O3"]}
@@ -920,7 +919,7 @@ class CasadiEngine(Engine):
             all_options["print_time"] = False  # No time printing
             all_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
-        approximation = options.get("ipopt.hessian_approximation")
+        approximation = {**all_options, **options}.get("ipopt.hessian_approximation")
         # (With simple bounds, CasADi's function would get fewer multipliers.)
         if approximation != "limited-memory" and not detect_simple_bounds:
             all_options.update(_get_hessian_options(f, g, x, p))
@@ -967,7 +966,7 @@ class CasadiEngine(Engine):
                 raise KeyboardInterrupt from None
             raise
         finally:
-            _forget_runs_of_neuralfoil()
+            _block.forget_runs()
         if self._callback is not None and self._callback.error is not None:
             raise self._callback.error
         stats = self._solver.stats()
@@ -987,7 +986,7 @@ class CasadiEngine(Engine):
         function = cas.Function("evaluate", symbols, columns)
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs]
         results = function.call(points)
-        _forget_runs_of_neuralfoil()
+        _block.forget_runs()
         return [
             result.full().reshape(np.shape(x)).copy()
             for result, x in zip(results, arrays)

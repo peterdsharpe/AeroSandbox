@@ -9,6 +9,7 @@ import pytest
 
 import aerosandbox as asb
 from aerosandbox.geometry.airfoil import _neuralfoil_block
+from aerosandbox.optimization import _block
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
 
@@ -185,7 +186,7 @@ def test_many_points(monkeypatch):
     model, x_value = operating_points, CASES[operating_points]
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     expected = compare(monkeypatch, model, x_value)
-    runs = _neuralfoil_block.newest_runs.results
+    runs = _block.newest_runs.results
     runs.clear()
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     _, function = differentiate(model, x_value)
@@ -274,12 +275,12 @@ def test_memory():
     for i in range(3):
         opti, _, _, aero = make_problem()
         sol = opti.solve(verbose=False)
-        assert len(_neuralfoil_block.newest_runs.results) == 0
+        assert len(_block.newest_runs.results) == 0
         sol(aero["CL"])
         if i == 0:
-            n_blocks = len(_neuralfoil_block._blocks)
-    assert len(_neuralfoil_block._blocks) == n_blocks
-    assert len(_neuralfoil_block.newest_runs.results) == 0
+            n_blocks = len(_block._blocks)
+    assert len(_block._blocks) == n_blocks
+    assert len(_block.newest_runs.results) == 0
 
 
 def test_functions_of_users():

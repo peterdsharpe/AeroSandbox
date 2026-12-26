@@ -475,7 +475,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                     verbose=False,
                     max_iter=100,  # Solutions take 3 to 20 steps
                     # Second derivatives don't help to solve equations, and take most of the run time.
-                    options={"ipopt.hessian_approximation": "limited-memory"},
+                    exact_hessian=False,
                 )
             except NotImplementedError:  # Such as in `torch.vmap()`
                 raise

@@ -92,11 +92,14 @@ The most useful settings are arguments of `opti.solve()`:
 |---|---|--------|
 | `verbose` | `True` | `False` turns off the output, that is, the log. |
 | `max_iter` | `1000` | The largest number of iterations. |
-| `max_runtime` | `1e20` | Time limit in seconds. Before AeroSandbox 4.4, only processor time counts, so a model that waits for another program needs `options={"ipopt.max_wall_time": 60}`. |
+| `max_runtime` | `1e20` | Time limit in seconds, by the clock (before AeroSandbox 4.4, processor time). |
+| `tolerance` | `1e-8` | How close to optimal and feasible the solution must be, relative to the sizes of the derivatives. |
+| `exact_hessian` | `True` | `False` approximates the second derivatives from the change of the first ones: more iterations, but each is faster. For black boxes with finite differences, and for solving equations. |
+| `barrier_strategy` | `"adaptive"` | `"monotone"` is slower, but worth a try if a solve fails, or for [airfoil shapes](airfoil-design-variables.qmd). |
 | `behavior_on_failure` | `"raise"` | What a failed solve does: raise an error, or, with `"return_last"`, give a warning and return the last iteration. |
 | `parameter_mapping` | `None` | New values for inputs that you made with `opti.parameter()`, as in `{payload: 3000}`. They hold only for this solve. To change an input for good, use `opti.set_value()`. For many values, use [`solve_sweep()`](design-sweeps.qmd). |
 | `callback` | `None` | A function that is called at each iteration (see below). |
-| `options` | `None` | Any other option of IPOPT or CasADi. |
+| `options` | `None` | Any other option of IPOPT or CasADi, passed to them unchanged. |
 
 Here, we allow three iterations only:
 
@@ -110,10 +113,10 @@ print(f"Airspeed: {unfinished(airspeed):.1f} m/s, not {sol(airspeed):.1f} m/s")
 
 With `"return_last"`, always look at `stats()["success"]` before you use the numbers. They are neither optimal nor sure to meet the constraints.
 
-The names of IPOPT's options begin with `ipopt.`, and its documentation [lists all of them](https://coin-or.github.io/Ipopt/OPTIONS.html). For example, this makes the tolerance much tighter than its default of 10⁻⁸:
+For example, this makes the tolerance much tighter than its default of 10⁻⁸:
 
 ```{python}
-precise = opti.solve(options={"ipopt.tol": 1e-12}, verbose=False)
+precise = opti.solve(tolerance=1e-12, verbose=False)
 
 print(precise.stats()["iter_count"], "iterations instead of", stats["iter_count"])
 ```
@@ -181,8 +184,8 @@ _common.card(ax, (88, 0.5, "start", "C3"), (46, 1.42, "optimum", "C3"), (90, 1.7
 - IPOPT often needs 10 to 100 iterations, even for large problems. If it reaches 1,000, a higher `max_iter` rarely helps: look for the cause in the model.
 - Turn the log off for sweeps, and leave it on while you develop a model.
 - A callback makes each iteration slower, because Python evaluates your expressions again.
-- `options` override the other arguments. With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
-- AeroSandbox changes three of IPOPT's defaults: `mu_strategy` is `adaptive`, `fast_step_computation` is `yes`, and `mumps_permuting_scaling` is `0`, which lets large trajectories converge (since version 4.4.1). You can change them back in `options`. We compared the two strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
+- `options` go to CasADi and IPOPT unchanged, and override the other arguments. The names of IPOPT's options begin with `ipopt.`, and its documentation [lists all of them](https://coin-or.github.io/Ipopt/OPTIONS.html). With `options={"ipopt.max_iter": 50}`, `max_iter` has no effect.
+- AeroSandbox changes three of IPOPT's defaults: `mu_strategy` (our `barrier_strategy`) is `adaptive`, `fast_step_computation` is `yes`, and `mumps_permuting_scaling` is `0`, which lets large trajectories converge (since version 4.4.1). You can change the last two back in `options`. We compared the two barrier strategies on 859 different problems from tests, tutorials, and real designs: IPOPT's own default, `monotone`, solved as many, but needed 19% more iterations. Only for [airfoil shapes](airfoil-design-variables.qmd) is it the better choice.
 
 ## Related pages
 

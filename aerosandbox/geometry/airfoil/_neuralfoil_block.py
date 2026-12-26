@@ -2,13 +2,12 @@
 NeuralFoil as one block in the graph of an optimization, for speed.
 
 CasADi evaluates large matrix products slowly, and most of the time of an optimization with NeuralFoil goes into these. So
-`evaluate_neuralfoil_fast()` adds a single node to the graph: a `casadi.Callback`, which computes values, Jacobians and
-Hessians with NumPy. They equal those of the graph that NeuralFoil itself builds from CasADi variables.
+`evaluate_neuralfoil_fast()` adds a single node to the graph (see `aerosandbox.optimization._block`), which computes values,
+Jacobians and Hessians with NumPy. They equal those of the graph that NeuralFoil itself builds from CasADi variables.
 """
 
 import functools
 import re
-import threading
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -17,6 +16,7 @@ import numpy as np
 
 import aerosandbox.numpy as anp
 from aerosandbox.numpy._unsolved import Operation
+from aerosandbox.optimization import _block
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32
@@ -291,164 +291,22 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     return s.elementwise(outputs, y, dy, ddy), s
 
 
-class _NewestRuns(threading.local):
-    """Results of `_run()` for its arguments, from the oldest to the newest. Each thread has its own."""
+class _NeuralFoil(NamedTuple):
+    """NeuralFoil of one model size, as a model for `aerosandbox.optimization._block`."""
 
-    def __init__(self):
-        self.results = {}
+    model_size: str
+    name = "neuralfoil"
+    n_inputs, n_outputs = N_INPUTS, N_OUTPUTS
 
-    def get(self, *key, needs_sweep=False) -> tuple[_Variable, _Sweep | None]:
-        """
-        Run, or reuse results: the optimizer asks for values, Jacobian and Hessian at the same inputs, one by one.
+    @property
+    def max_points(self):
+        return N_POINTS
 
-        A run that is repeated for its sweep keeps its place among the older ones, so it loses the sweep first.
-        """
-        results = self.results
-        if key not in results or (needs_sweep and results[key][1] is None):
-            self._free_memory()
-            results[key] = _run(*key)
-        return results[key]
+    def run(self, X: bytes, n: int, active: tuple) -> tuple[_Variable, _Sweep]:
+        return _run(X, n, self.model_size, active)
 
-    def _free_memory(self):
-        """Keep the newest sweeps, up to 500 MB. Older runs keep only their small values and slopes, up to 400 runs."""
-        results = self.results
-        if len(results) >= 400:
-            del results[next(iter(results))]
-        nbytes = 0
-        for key, (outputs, sweep) in reversed(list(results.items())):
-            nbytes += sweep.nbytes if sweep else 0
-            if nbytes > 5e8:
-                results[key] = outputs, None
-
-
-newest_runs = _NewestRuns()
-_blocks = {}
-
-
-def _get_block(*args) -> "_Block":
-    """Return a block, a new one if necessary. CasADi needs these to stay alive, so all problems share them."""
-    if args not in _blocks:
-        _blocks.setdefault(args, _Block(*args))
-    return _blocks[args]
-
-
-class _Block(cas.Callback):
-    """
-    NeuralFoil for n points as a function of CasADi: the outputs Y for the inputs X, both [point, entry].
-
-    Or, for weights g [point, output], the gradient by X of the sum of g * Y. Or, for either of these, its changes along
-    some directions dX (and dg). From these, CasADi gets the Jacobian and the Hessian of an optimization problem.
-    """
-
-    def __init__(
-        self, name, is_gradient: bool, n_directions: int, n, model_size, active
-    ):
-        super().__init__()
-        self.is_gradient, self.n_directions = is_gradient, n_directions
-        self.key = n, model_size, active
-
-        # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
-        X, Y = cas.Sparsity.dense(n, N_INPUTS), cas.Sparsity.dense(n, N_OUTPUTS)
-        no_X, no_Y = cas.Sparsity(*X.shape), cas.Sparsity(*Y.shape)
-        inputs, output, no_output = [X], Y, no_Y
-        if is_gradient:
-            inputs, output, no_output = [X, no_Y, Y], X, no_X
-        if n_directions > 0:
-            changes = [cas.repmat(s, 1, n_directions) for s in inputs]
-            inputs = [*inputs, no_output, *changes]
-            output = cas.repmat(output, 1, n_directions)
-        self._inputs, self._output = inputs, output
-        self.construct(name)
-
-    has_forward = has_jac_sparsity = has_eval_buffer = lambda self, *args: True
-
-    def has_reverse(self, nadj):
-        return nadj == 1 or self.is_gradient or self.n_directions > 0
-
-    def get_n_in(self):
-        return len(self._inputs)
-
-    def get_sparsity_in(self, i):
-        return self._inputs[i]
-
-    def get_sparsity_out(self, i):
-        return self._output
-
-    def get_jac_sparsity(self, oind, iind, symmetric):
-        """Return which outputs depend on which inputs. The points do not depend on each other."""
-        if self.n_directions > 0:
-            return self._graph.jac_sparsity(oind, iind)
-        n, _, active = self.key
-        X, Y = cas.DM(1, N_INPUTS), cas.DM.ones(1, N_OUTPUTS)
-        X[0, list(active)] = 1
-        output, input = X if self.is_gradient else Y, (X, 0 * X, Y)[iind]
-        return cas.kron(cas.sparsify(output.T @ input), cas.DM.eye(n)).sparsity()
-
-    def get_forward(self, nfwd, name, inames, onames, opts):
-        if self.n_directions > 0:
-            return self._graph.forward(nfwd)
-        return _get_block(name, self.is_gradient, nfwd, *self.key)
-
-    def get_reverse(self, nadj, name, inames, onames, opts):
-        if self.n_directions > 0:
-            return self._graph.reverse(nadj)
-        if not self.is_gradient:
-            return _get_block(name, True, 0, *self.key)
-
-        # Second derivatives are symmetric, so these are changes along directions again: of the gradient and of the values
-        forward = self.forward(nadj)
-        inputs = [cas.MX.sym("x", forward.sparsity_in(i)) for i in range(5)]
-        X, _, g, _, dX = inputs
-        values = _get_block("neuralfoil", False, 0, *self.key)
-        dY = values.forward(nadj)(X, 0, dX)
-        results = [forward(X, 0, g, 0, dX, 0, 0), cas.MX(*dY.shape), dY]
-        return cas.Function(name, inputs, results)
-
-    @functools.cached_property
-    def _graph(self) -> cas.Function:
-        """
-        The same function as a graph of CasADi, for the still higher derivatives.
-
-        These are rare: they occur if the objective or a constraint contains a derivative.
-        """
-        n, model_size, active = self.key
-        inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [cas.MX.sym("x", n) for _ in range(N_INPUTS)]
-        Y = _get_formulas(columns, model_size)
-        is_active = [i in active for i in range(N_INPUTS)]
-        f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
-        f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
-        f = f.reverse(1) if self.is_gradient else f
-        result = f.forward(self.n_directions)(*inputs)
-        return cas.Function(self.name(), inputs, [cas.densify(result)])
-
-    def eval_buffer(self, arg, res):
-        """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
-        n, _, active = self.key
-        active = list(active)
-
-        def read(i, n_columns):
-            return np.frombuffer(arg[i]).reshape(-1, n_columns, n)
-
-        with np.errstate(all="ignore"):  # The optimizer may try inputs that give NaN
-            needs_sweep = self.is_gradient and self.n_directions > 0
-            (Y, J, _), sweep = newest_runs.get(
-                bytes(arg[0]), *self.key, needs_sweep=needs_sweep
-            )
-            if self.is_gradient:
-                g = read(2, N_OUTPUTS)
-                result = np.zeros((max(self.n_directions, 1), N_INPUTS, n))
-                if self.n_directions > 0:
-                    H, dX = sweep.hessian(g[0].T), read(4, N_INPUTS)[:, active]
-                    result[:, active] = np.einsum("nij,djn->din", H, dX)
-                    g = read(6, N_OUTPUTS)  # From here on, the changes of g
-                result[:, active] += np.einsum("nio,don->din", J, g)
-            elif self.n_directions > 0:
-                result = np.einsum("nio,din->don", J, read(2, N_INPUTS)[:, active])
-            else:
-                result = Y.T
-        np.frombuffer(res[0])[:] = result.ravel()
-        return 0
+    def formulas(self, columns: list) -> cas.MX:
+        return _get_formulas(columns, self.model_size)
 
 
 @functools.cache
@@ -505,15 +363,7 @@ def _get_formulas(inputs: list, model_size: str) -> cas.MX:
 def _to_graph(inputs: list, model_size: str) -> cas.MX:
     if not is_in_optimization(inputs):
         return _get_formulas(inputs, model_size)
-    n = max(cas.MX(x).numel() for x in inputs)
-    X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
-    active = tuple(i for i, x in enumerate(inputs) if type(x) is cas.MX)
-    return cas.vertcat(
-        *[
-            _get_block("neuralfoil", False, 0, x.shape[0], model_size, active)(x)
-            for x in cas.vertsplit(X, N_POINTS)
-        ]
-    )
+    return _block.apply(_NeuralFoil(model_size), inputs)
 
 
 def _to_numbers(inputs: list, model_size: str) -> np.ndarray:
