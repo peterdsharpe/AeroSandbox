@@ -1,7 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import runs_on_batches
+from aerosandbox.common import _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.performance import OperatingPoint
@@ -26,7 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _get_sections,
     _SpanwiseLoads,
 )
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -268,7 +268,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             + "\n)"
         )
 
-    @runs_on_batches()
+    @_runs_on_batches()
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """

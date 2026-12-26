@@ -2,7 +2,7 @@ import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import runs_on_batches
+from aerosandbox.common import _runs_on_batches
 from aerosandbox.atmosphere import Atmosphere
 from aerosandbox.common import AeroSandboxObject, _float_results
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
@@ -35,7 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
     _stack_control_surfaces,
 )
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -429,7 +429,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
-    @runs_on_batches()
+    @_runs_on_batches()
     @_prepares_airplane
     def run(
         self,

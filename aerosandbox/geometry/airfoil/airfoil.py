@@ -49,7 +49,7 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
 def _takes_batches(method):
     """
     Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
-    the shape of the batch. (See `aerosandbox.common.runs_on_batches()`.)
+    the shape of the batch. (See `aerosandbox.common._runs_on_batches()`.)
     """
     from aerosandbox.common import _unflatten
 

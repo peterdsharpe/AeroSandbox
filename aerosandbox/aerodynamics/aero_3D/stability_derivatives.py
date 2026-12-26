@@ -6,10 +6,10 @@ import aerosandbox.numpy as np
 from aerosandbox.common import (
     _float_results,
     _Results,
+    _runs_on_batches,
     check_options,
     find_in,
     map_tensors,
-    runs_on_batches,
 )
 from aerosandbox.performance import OperatingPoint
 
@@ -85,7 +85,7 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
-    @runs_on_batches()
+    @_runs_on_batches()
     @_prepares_airplane
     def run_with_stability_derivatives(
         self,

@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results, find_in, get_numbers, runs_on_batches
+from aerosandbox.common import _float_results, _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -17,7 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_points_on_strip,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
-from aerosandbox.aerodynamics.aero_3D.results import get_loads
+from aerosandbox.aerodynamics.aero_3D._results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -318,7 +318,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
-    @runs_on_batches(one_at_a_time=True)
+    @_runs_on_batches(one_at_a_time=True)
     @_prepares_airplane
     def run(self) -> dict:
         """
