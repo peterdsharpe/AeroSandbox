@@ -248,6 +248,25 @@ def test_wing(roll):
         generate_wing(asb.Wing(xsecs=wing.xsecs[:1]))
 
 
+def test_wing_of_a_flat_plate():
+    """OpenVSP draws a smooth curve through the points, which made a plate given by its four corners much thicker."""
+    plate = asb.Airfoil(
+        "plate", coordinates=[[1, 0.02], [0, 0.02], [0, -0.02], [1, -0.02]]
+    )
+    wing = asb.Wing(
+        xsecs=[asb.WingXSec([0, y, 0], chord=1, airfoil=plate) for y in (0, 1)]
+    )
+    for block in re.findall(
+        r"array<vec3d> \w+ = \{(.*?)\}", generate_wing(wing), re.DOTALL
+    ):
+        points = np.array(
+            re.findall(r"vec3d\((\S+), (\S+), 0\.0\)", block), dtype=float
+        )
+        x, y = points.T
+        assert np.all((np.abs(np.abs(y) - 0.02) < 1e-9) | (np.abs(x) < 1e-9))
+        assert np.max(np.abs(np.diff(x))) < 0.05
+
+
 def test_whole_airplane(tmp_path):
     """
     The script has each component with its name, in a block of its own, inside of one main function. Engines have their

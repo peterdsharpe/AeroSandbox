@@ -103,8 +103,17 @@ Update();
     for i in range(len(wing.xsecs)):
         xsec = wing.xsecs[i]
 
-        upper = xsec.airfoil.upper_coordinates()[::-1]  # VSP wants front to back order
-        lower = xsec.airfoil.lower_coordinates()  # Front to back order
+        upper = xsec.airfoil.upper_coordinates()
+        lower = xsec.airfoil.lower_coordinates()
+        # OpenVSP draws smooth curves through the points, so airfoils with corners, such as flat plates, need many points
+        (new_upper, upper_has_corners), (new_lower, lower_has_corners) = (
+            Airfoil._resample_sides(xsec.airfoil)
+        )
+        if upper_has_corners:
+            upper = new_upper
+        if lower_has_corners:
+            lower = new_lower
+        upper = upper[::-1]  # VSP wants front to back order
 
         up_pnt_vecs = ", ".join([f"vec3d({p[0]:.8g}, {p[1]:.8g}, 0.0)" for p in upper])
         lo_pnt_vecs = ", ".join([f"vec3d({p[0]:.8g}, {p[1]:.8g}, 0.0)" for p in lower])
