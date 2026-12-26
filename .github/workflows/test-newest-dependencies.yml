@@ -8,7 +8,7 @@ on:
   push:
     branches:
       - main
-      - '[0-9]+.[0-9]+'
+      - '[0-9]+.x'  # The line of the last major version, such as 4.x
   schedule:
     - cron: '0 6 * * 1'  # Mondays at 06:00 UTC
   workflow_dispatch:
