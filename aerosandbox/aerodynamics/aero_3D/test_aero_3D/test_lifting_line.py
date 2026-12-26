@@ -1134,7 +1134,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line_with_opti():
     alpha = opti.variable(init_guess=4.0)
     tail_chord = opti.variable(init_guess=0.25, lower_bound=0.1, upper_bound=0.4)
     airplane = make_wing_and_tail_airplane()
-    for xsec in airplane.wings[1].xsecs:
+    for xsec in airplane.parts[1].xsecs:  # The tail, as given
         xsec.chord = tail_chord
 
     def analyze(alpha, **kwargs):
