@@ -17,20 +17,24 @@ env:
 jobs:
   build:
 
-    name: ${{ matrix.tests.name }}, Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.tests.name }}, Python ${{ matrix.python-version }}${{ matrix.os != 'ubuntu-latest' && format(', {0}', matrix.os) || '' }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
+        os: [ ubuntu-latest ]
         python-version: [ '3.11' , '3.14' ]
         tests:
           - { name: package and examples, options: --no-dev, arguments: aerosandbox examples }
           - { name: tutorials, options: --extra full, arguments: tutorial --nbval-lax --nbval-cell-timeout 360 }
         include:
           - python-version: '3.14'
+            os: ubuntu-latest
             tests: { name: "package with all extras, AVL and XFoil", options: --extra full, arguments: aerosandbox docs/test_reference.py }
             programs: true
+          - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
+          - { python-version: '3.14', os: macos-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
 
     steps:
       - uses: actions/checkout@v5
@@ -51,8 +55,10 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q gfortran libx11-dev
           [ -x ~/programs/xfoil ] || .github/install-avl-and-xfoil.sh ~/programs
           echo ~/programs >> "$GITHUB_PATH"
+      - name: Let the tutorials load their data from this commit, without a server
+        if: matrix.tests.name == 'tutorials'
+        run: sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
       - name: Test the ${{ matrix.tests.name }}
+        shell: bash
         run: |
-          # Tutorials load data from GitHub. Here, they take the files of this commit, and need no server.
-          sed -i "s#https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD#$PWD#" tutorial/*.ipynb
           uv run --python ${{ matrix.python-version }} --extra test ${{ matrix.tests.options }} pytest ${{ matrix.tests.arguments }}
