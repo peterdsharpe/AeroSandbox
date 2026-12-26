@@ -137,7 +137,7 @@ def integrate_discrete_intervals(
 
     dx = x[1:] - x[:-1]
 
-    method = str(method).lower().replace(" ", "_")  # ty: ignore[invalid-assignment]
+    method = str(method).lower().replace(" ", "_")  # ty: ignore[invalid-assignment]  # Any case, spaces
 
     if (
         method in ["cubic", "cubic_spline"]
