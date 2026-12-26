@@ -244,7 +244,7 @@ There are only two exceptions to this SI-everywhere rule:
    * `aircraft_endurance` → Seconds
    * `aircraft_endurance_hours` → Hours
 
-2. Angles in geometry (e.g., twist, sweep, and control surface deflections), angle of attack (`alpha`, α), and sideslip angle (`beta`, β) are given in degrees, due to long-standing aerospace convention. Angular rates, and the angles that are states of the `Dynamics` classes (e.g., flight path angle and Euler angles), use radians.
+2. Angles in geometry (e.g., twist, sweep, and control surface deflections), angle of attack (`alpha_deg`, α), and sideslip angle (`beta_deg`, β) are given in degrees, due to long-standing aerospace convention, and their names end in `_deg`. Angular rates, and the angles that are states of the `Dynamics` classes (e.g., flight path angle and Euler angles), use radians.
  
 Also, in case of any confusion on the units of a function's inputs and outputs, units are listed on all function docstrings.
 

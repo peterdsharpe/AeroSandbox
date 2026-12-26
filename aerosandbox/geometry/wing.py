@@ -1,3 +1,4 @@
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
@@ -180,10 +181,12 @@ class Wing(AeroSandboxObject):
             xsec.xyz_le = xsec.xyz_le + np.array(xyz)
         return new_wing
 
+    @renamed_arguments
     def deform(
         self,
         displacements: Sequence[ArrayLike] = (0, 0, 0),
-        twist: ArrayLike = 0.0,
+        *,
+        twist_deg: ArrayLike = 0.0,
         axis_x_over_c: float = 0.25,
     ) -> "Wing":
         """
@@ -202,7 +205,7 @@ class Wing(AeroSandboxObject):
             [m]. So the third is the heave, and the first bends the wing aft. Each is a single value, or
             an array with one value for each cross-section. (For an array of points, with one row for
             each cross-section, pass its transpose.)
-        twist : ArrayLike
+        twist_deg : ArrayLike
             The twist that is added to that of the cross-sections, positive nose-up [degrees]. A single
             value, or an array with one value for each cross-section. As in `WingXSec`, it turns the
             wing about an axis from the first to the last cross-section. So on a wing that runs to the
@@ -221,7 +224,7 @@ class Wing(AeroSandboxObject):
 
         >>> wing = wing.subdivide_sections(10)
         >>> y_over_b = np.linspace(0, 1, len(wing.xsecs))
-        >>> wing.deform([0, 0, 0.5 * y_over_b**2], twist=-2 * y_over_b, axis_x_over_c=0.35)
+        >>> wing.deform([0, 0, 0.5 * y_over_b**2], twist_deg=-2 * y_over_b, axis_x_over_c=0.35)
         """
         n = len(self.xsecs)
 
@@ -236,7 +239,7 @@ class Wing(AeroSandboxObject):
         displacements = np.stack(
             [at_xsecs(x, "displacements") for x in displacements], axis=1
         )
-        twist = at_xsecs(twist, "twist")
+        twist_deg = at_xsecs(twist_deg, "twist_deg")
 
         ### Find the vectors from the axis to the leading edge, before and after
         # The direction of each chord line follows from the twist and from the dihedral of the axis.
@@ -245,20 +248,20 @@ class Wing(AeroSandboxObject):
             axis.xsecs = [copy.copy(xsec) for xsec in self.xsecs]
             for i, xsec in enumerate(axis.xsecs):
                 xsec.xyz_le = points[i]
-                xsec.twist = xsec.twist + twist[i]
+                xsec.twist_deg = xsec.twist_deg + twist[i]
             return axis._compute_points(-axis_x_over_c) - points
 
         points = self._compute_points(axis_x_over_c)
         shifts = (
             displacements
-            + get_vectors_to_leading_edge(points + displacements, twist)
+            + get_vectors_to_leading_edge(points + displacements, twist_deg)
             - get_vectors_to_leading_edge(points, np.zeros(n))
         )
 
         new_wing = self.copy()
         for i, xsec in enumerate(new_wing.xsecs):
             xsec.xyz_le = xsec.xyz_le + shifts[i]
-            xsec.twist = xsec.twist + twist[i]
+            xsec.twist_deg = xsec.twist_deg + twist_deg[i]
         return new_wing
 
     def span(
@@ -512,14 +515,14 @@ class Wing(AeroSandboxObject):
         # Returns a boolean of whether the wing is totally symmetric (i.e.), every xsec has symmetric control surfaces.
         for xsec in self.xsecs:  # To be symmetric, all
             for surf in xsec.control_surfaces:
-                if not (surf.symmetric or surf.deflection == 0):
+                if not (surf.symmetric or surf.deflection_deg == 0):
                     return False
 
         if not self.symmetric:  # If the wing itself isn't mirrored (e.g., vertical stabilizer), check that it's symmetric
             for xsec in self.xsecs:
                 if not xsec.xyz_le[1] == 0:  # Surface has to be right on the centerline
                     return False
-                if not xsec.twist == 0:  # Surface has to be untwisted
+                if not xsec.twist_deg == 0:  # Surface has to be untwisted
                     return False
                 if not np.allclose(
                     xsec.airfoil.local_camber(), 0
@@ -560,7 +563,7 @@ class Wing(AeroSandboxObject):
         a, b = chords[:-1], chords[1:]
         return (2 / 3) * (a**2 + a * b + b**2) / (a + b)
 
-    def mean_twist_angle(self) -> float:
+    def mean_twist_angle_deg(self) -> float:
         """
         Return the mean twist angle (in degrees) of the wing, weighted by area.
 
@@ -569,11 +572,11 @@ class Wing(AeroSandboxObject):
         float
             Mean twist angle (in degrees).
         """
-        twists = stack_attribute(self.xsecs, "twist")
+        twists = stack_attribute(self.xsecs, "twist_deg")
         areas = self.area(_sectional=True)
         return np.sum((twists[1:] + twists[:-1]) / 2 * areas) / np.sum(areas)
 
-    def mean_sweep_angle(self, x_nondim=0.25) -> float:
+    def mean_sweep_angle_deg(self, x_nondim=0.25) -> float:
         """
         Return the mean sweep angle (in degrees) of the wing, relative to the x-axis.
 
@@ -610,7 +613,7 @@ class Wing(AeroSandboxObject):
         is_oblique = sweeps[0] * sweeps[-1] < 0
         return (sweeps[0] + sweeps[-1]) / 2 + is_oblique * (sweeps[-1] - sweeps[0]) / 2
 
-    def mean_dihedral_angle(self, x_nondim=0.25) -> float:
+    def mean_dihedral_angle_deg(self, x_nondim=0.25) -> float:
         """
         Return the mean dihedral angle (in degrees) of the wing, relative to the XY plane.
 
@@ -679,7 +682,7 @@ class Wing(AeroSandboxObject):
         """
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         chords = stack_attribute(self.xsecs, "chord")
-        twists = stack_attribute(self.xsecs, "twist")
+        twists = stack_attribute(self.xsecs, "twist_deg")
         a, b = chords[:-1], chords[1:]
         fractions = (a + 2 * b) / (3 * (a + b))  # Where the MAC is along each section
         MAC_le = xyz_le[:-1] + (xyz_le[1:] - xyz_le[:-1]) * fractions[:, None]
@@ -903,16 +906,18 @@ class Wing(AeroSandboxObject):
             )
         )
 
+    @renamed_arguments
     def set_control_surface_deflections(
         self,
-        control_surface_mappings: dict[str, float],
+        *,
+        deflections_deg: dict[str, float],
     ) -> None:
         """
         Set the deflection of all control surfaces on this wing, based on the provided mapping.
 
         Parameters
         ----------
-        control_surface_mappings : dict[str, float]
+        deflections_deg : dict[str, float]
             A dictionary mapping control surface names to their deflection angles, in degrees.
 
             Note: control surface names are set in the asb.ControlSurface constructor.
@@ -924,8 +929,8 @@ class Wing(AeroSandboxObject):
         """
         for xsec in self.xsecs:
             for control_surface in xsec.control_surfaces:
-                if control_surface.name in control_surface_mappings.keys():
-                    control_surface.deflection = control_surface_mappings[
+                if control_surface.name in deflections_deg.keys():
+                    control_surface.deflection_deg = deflections_deg[
                         control_surface.name
                     ]
 
@@ -1466,7 +1471,7 @@ class Wing(AeroSandboxObject):
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
         chords = stack_attribute(self.xsecs, "chord")
-        twists = stack_attribute(self.xsecs, "twist")
+        twists = stack_attribute(self.xsecs, "twist_deg")
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
@@ -1497,7 +1502,7 @@ class Wing(AeroSandboxObject):
                     WingXSec(
                         xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
-                        twist=np.arctan2d(chord_z, chord_x),
+                        twist_deg=np.arctan2d(chord_z, chord_x),
                         airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
                         # Copies, so that each can be deflected on its own
                         control_surfaces=[
@@ -1542,7 +1547,8 @@ class Wing(AeroSandboxObject):
                 if surf.trailing_edge:
                     sign = 1 if surf.symmetric else side
                     deflections[surf.hinge_point] = (
-                        deflections.get(surf.hinge_point, 0) + sign * surf.deflection
+                        deflections.get(surf.hinge_point, 0)
+                        + sign * surf.deflection_deg
                     )
             return {k: v for k, v in deflections.items() if v != 0}
 
@@ -1552,7 +1558,7 @@ class Wing(AeroSandboxObject):
             airfoil = xsec.airfoil
             for hinge_point in sorted(deflections, reverse=True):  # From back to front
                 airfoil = airfoil.add_control_surface(
-                    deflection=deflections[hinge_point], hinge_point_x=hinge_point
+                    deflection_deg=deflections[hinge_point], hinge_point_x=hinge_point
                 )
             # Rescale, so that the trailing edge is at x/c = 1 again
             x_TE = (airfoil.x()[0] + airfoil.x()[-1]) / 2
@@ -1881,7 +1887,7 @@ class Wing(AeroSandboxObject):
         cosines = np.linalg.norm(yg, axis=1, keepdims=True)  # Of half of that angle
         yg = yg / cosines
 
-        xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist"))
+        xg, zg = _twist_axes(yg, stack_attribute(self.xsecs, "twist_deg"))
         return xg, yg, zg / cosines
 
     def _compute_frame_of_WingXSec(
@@ -2044,7 +2050,8 @@ class WingXSec(AeroSandboxObject):
         self,
         xyz_le: ArrayLike | None = None,
         chord: Scalar = 1.0,
-        twist: Scalar = 0.0,
+        *,
+        twist_deg: Scalar = 0.0,
         airfoil: Airfoil | None = None,
         control_surfaces: list["ControlSurface"] | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
@@ -2060,7 +2067,7 @@ class WingXSec(AeroSandboxObject):
             cross-section, in geometry axes.
         chord : Scalar
             Chord of the wing at this cross-section.
-        twist : Scalar
+        twist_deg : Scalar
             Twist angle, in degrees, as defined about the leading edge.
 
             The twist axis is computed with the following procedure:
@@ -2167,20 +2174,12 @@ class WingXSec(AeroSandboxObject):
 
         self.xyz_le = np.array(xyz_le)
         self.chord = chord
-        self.twist = twist
+        self.twist_deg = twist_deg
         self.airfoil = airfoil
         self.control_surfaces = control_surfaces
         self.analysis_specific_options = analysis_specific_options
 
         ### Handle deprecated arguments
-        if "twist_angle" in deprecated_kwargs.keys():
-            import warnings
-
-            warnings.warn(
-                "DEPRECATED: 'twist_angle' has been renamed 'twist', and will break in future versions.",
-                stacklevel=2,
-            )
-            self.twist = deprecated_kwargs.pop("twist_angle")
         if (
             "control_surface_is_symmetric" in deprecated_kwargs
             or "control_surface_hinge_point" in deprecated_kwargs
@@ -2206,7 +2205,7 @@ class WingXSec(AeroSandboxObject):
                 ControlSurface(
                     hinge_point=control_surface_hinge_point,
                     symmetric=control_surface_is_symmetric,
-                    deflection=control_surface_deflection,
+                    deflection_deg=control_surface_deflection,
                 )
             )
 
@@ -2214,7 +2213,7 @@ class WingXSec(AeroSandboxObject):
             raise _unexpected_arguments_error(WingXSec, deprecated_kwargs)
 
     def __repr__(self) -> str:
-        return f"WingXSec (Airfoil: {self.airfoil.name}, chord: {self.chord}, twist: {self.twist})"
+        return f"WingXSec (Airfoil: {self.airfoil.name}, chord: {self.chord}, twist_deg: {self.twist_deg})"
 
     def translate(self, xyz: np.ndarray | Sequence[float]) -> "WingXSec":
         """
@@ -2258,7 +2257,8 @@ class ControlSurface(AeroSandboxObject):
         self,
         name: str = "Untitled",
         symmetric: bool = True,
-        deflection: float = 0.0,
+        *,
+        deflection_deg: float = 0.0,
         hinge_point: float = 0.75,
         trailing_edge: bool = True,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
@@ -2274,7 +2274,7 @@ class ControlSurface(AeroSandboxObject):
         symmetric : bool
             Is the control surface symmetric? If False, control surface is anti-symmetric.
             (e.g., True for flaps, False for ailerons.)
-        deflection : float
+        deflection_deg : float
             Control deflection, in degrees. Downwards-positive.
         hinge_point : float
             The location of the control surface hinge, as a fraction of chord. A float in the
@@ -2318,7 +2318,7 @@ class ControlSurface(AeroSandboxObject):
 
         self.name = name
         self.symmetric = symmetric
-        self.deflection = deflection
+        self.deflection_deg = deflection_deg
         self.hinge_point = hinge_point
         self.trailing_edge = trailing_edge
         self.analysis_specific_options = analysis_specific_options
@@ -2327,7 +2327,7 @@ class ControlSurface(AeroSandboxObject):
         keys = [
             "name",
             "symmetric",
-            "deflection",
+            "deflection_deg",
             "hinge_point",
         ]
         if not self.trailing_edge:
@@ -2345,13 +2345,13 @@ if __name__ == "__main__":
                 xyz_le=[0, 0, 0],
                 chord=1,
                 airfoil=Airfoil("naca4412"),
-                twist=0,
+                twist_deg=0,
                 control_surfaces=[
                     ControlSurface(
                         name="Elevator",
                         trailing_edge=True,
                         hinge_point=0.75,
-                        deflection=5,
+                        deflection_deg=5,
                     )
                 ],
             ),
@@ -2359,13 +2359,13 @@ if __name__ == "__main__":
                 xyz_le=[0.5, 1, 0],
                 chord=0.5,
                 airfoil=Airfoil("naca4412"),
-                twist=0,
+                twist_deg=0,
             ),
             WingXSec(
                 xyz_le=[0.7, 1, 0.3],
                 chord=0.3,
                 airfoil=Airfoil("naca0012"),
-                twist=0,
+                twist_deg=0,
             ),
         ]
     ).translate([1, 0, 0])

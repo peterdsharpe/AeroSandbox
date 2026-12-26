@@ -117,7 +117,7 @@ def test_reference_values_follow_the_main_wing(tmp_path):
             xsec.chord = 2
         assert [copy.s_ref, copy.c_ref, copy.b_ref] == pytest.approx([20, 3, 10])
         copy.s_ref = 7
-        op_point = asb.OperatingPoint(velocity=10, alpha=3)
+        op_point = asb.OperatingPoint(velocity=10, alpha_deg=3)
         aero = asb.AeroBuildup(copy, op_point).run()
         qS = op_point.dynamic_pressure() * 7
         assert aero["CL"] == pytest.approx(aero["L"] / qS)
@@ -256,7 +256,7 @@ def test_XFLR5_export_geometry(tmp_path, twin_fins):
     def make_tapered_wing(*xsecs, **kwargs):
         return Wing(
             xsecs=[
-                WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+                WingXSec(xyz_le=xyz_le, chord=chord, twist_deg=twist, airfoil=airfoil)
                 for xyz_le, chord, twist in xsecs
             ],
             **kwargs,
@@ -311,8 +311,8 @@ def test_XFLR5_export_of_a_vertical_wing_with_twist(tmp_path):
         return asb.Wing(
             name=name,
             xsecs=[
-                asb.WingXSec([0, 0, 0], twist=1),
-                asb.WingXSec([0, *xyz_tip], twist=1),
+                asb.WingXSec([0, 0, 0], twist_deg=1),
+                asb.WingXSec([0, *xyz_tip], twist_deg=1),
             ],
             **kwargs,
         )
@@ -577,15 +577,15 @@ def test_draw_shows_control_surface_deflections():
 
     assert min(get_lowest_points(airplane)) > -0.065  # Half the airfoil thickness
 
-    deflected_airplane = airplane.with_control_deflections({"flap": 30})
+    deflected_airplane = airplane.with_control_deflections(deflections_deg={"flap": 30})
     assert get_lowest_points(deflected_airplane) == pytest.approx(
         [-0.3 * np.sind(30)] * 3, abs=0.01
     )
     for thing in (airplane, deflected_airplane):  # The original stays as it is
         (surface,) = thing.wings[0].xsecs[0].control_surfaces
-        assert surface.deflection == (30 if thing is deflected_airplane else 0)
+        assert surface.deflection_deg == (30 if thing is deflected_airplane else 0)
     with pytest.raises(ValueError, match="no control surface with the name 'flpa'"):
-        airplane.with_control_deflections({"flpa": 30})
+        airplane.with_control_deflections(deflections_deg={"flpa": 30})
 
 
 def test_draw_parts():

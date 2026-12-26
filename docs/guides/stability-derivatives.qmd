@@ -27,13 +27,13 @@ import aerosandbox.numpy as np
 sd7037, naca0008 = asb.Airfoil("sd7037"), asb.Airfoil("naca0008")
 
 wing = asb.Wing(name="Wing", symmetric=True, xsecs=[  # Root to tip
-    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist=2, airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist=1,
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.18, twist_deg=2, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.01, 0.5, 0.02], chord=0.16, twist_deg=1,
                  airfoil=sd7037),
-    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist=0, airfoil=sd7037),
+    asb.WingXSec(xyz_le=[0.05, 1, 0.1], chord=0.1, twist_deg=0, airfoil=sd7037),
 ])
 tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
-    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist=-1, airfoil=naca0008)
+    asb.WingXSec(xyz_le=[x, y, 0], chord=chord, twist_deg=-1, airfoil=naca0008)
     for x, y, chord in [(0.65, 0, 0.12), (0.67, 0.22, 0.09)]
 ])
 fin = asb.Wing(name="Fin", xsecs=[
@@ -53,7 +53,7 @@ glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
 ```{python}
 aero = asb.AeroBuildup(
     airplane=glider,
-    op_point=asb.OperatingPoint(velocity=10, alpha=4),  # m/s, degrees
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=4),  # m/s, degrees
     model_size="medium",
 ).run_with_stability_derivatives()
 
@@ -74,7 +74,7 @@ The neutral point does not depend on where the center of gravity is. So you can 
 angles = np.linspace(0, 6, 7)  # degrees
 flights = asb.OperatingPoint(
     velocity=np.repeat([10, 15], 7),  # m/s, each speed with each angle
-    alpha=np.tile(angles, 2),
+    alpha_deg=np.tile(angles, 2),
 )
 x_np = asb.AeroBuildup(
     glider, flights, model_size="medium"
@@ -120,7 +120,7 @@ for name, meaning, stable_sign in rows:
 
 **`Cma`, `Cmq`, `Cnb`, and `Cnr` depend on the reference point `xyz_ref` of the airplane.** Set it to the center of gravity, as here. By default, it is the origin, and then `Cma` can be negative although the airplane is unstable.
 
-There is one for each of the six coefficients (`CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`) and each of the five causes: `a` and `b` for the angle of attack and the sideslip angle, and `p`, `q`, and `r` for the rates of roll, pitch, and yaw. These rates are made dimensionless: `p * b_ref / (2 * velocity)`, `q * c_ref / (2 * velocity)`, and `r * b_ref / (2 * velocity)`. All derivatives are slopes at your operating point, from differences over a thousandth of a degree. For sideslip, there is a neutral point, too: `x_np_lateral`.
+There is one for each of the six coefficients (`CL`, `CD`, `CY`, `Cl`, `Cm`, `Cn`) and each of the five causes: `a` and `b` for the angle of attack and the sideslip angle, and `p`, `q`, and `r` for the rates of roll, pitch, and yaw. These rates are made dimensionless: `p * b_ref / (2 * velocity)`, `q * c_ref / (2 * velocity)`, and `r * b_ref / (2 * velocity)`. All derivatives are exact slopes at your operating point, by automatic differentiation of the analysis. For sideslip, there is a neutral point, too: `x_np_lateral`.
 
 If you need only some of them, save time with `run_with_stability_derivatives(beta=False, p=False, q=False, r=False)`.
 
@@ -133,7 +133,7 @@ no_body = asb.Airplane(xyz_ref=glider.xyz_ref, wings=[wing, tail, fin])
 
 print("Speed    AeroBuildup  vortex lattice")
 for airspeed in [10, 40, 100]:  # m/s
-    op_point = asb.OperatingPoint(velocity=airspeed, alpha=4)
+    op_point = asb.OperatingPoint(velocity=airspeed, alpha_deg=4)
     buildup = asb.AeroBuildup(no_body, op_point, model_size="medium")
     lattice = asb.VortexLatticeMethod(no_body, op_point)
     x_np = np.array([
@@ -154,7 +154,7 @@ Here, the two agree at 100 m/s, but not at 10 or 40 m/s. The main reason is the 
 import matplotlib.pyplot as plt
 
 alpha = np.linspace(0, 7, 57)  # degrees
-slow, fast = [asb.OperatingPoint(velocity=v, alpha=alpha) for v in (10, 40)]
+slow, fast = [asb.OperatingPoint(velocity=v, alpha_deg=alpha) for v in (10, 40)]
 
 
 def margin_of(method, op_point, **settings):
@@ -181,7 +181,7 @@ top.set_title("The margin depends on angle and speed")
 
 for reynolds, color, style in [(7e4, "C0", "-"), (2.8e5, "C0", "--"), (1e6, "0.5", "-")]:
     airfoil = naca0008.get_aero_from_neuralfoil(
-        alpha=alpha, Re=reynolds, model_size="medium"
+        alpha_deg=alpha, Re=reynolds, model_size="medium"
     )
     bottom.plot(alpha, airfoil["CL"], style, color=color)
 bottom.text(1.7, 0.06, "Reynolds number 70,000", color="C0", weight="bold")
@@ -217,7 +217,7 @@ opti = asb.Opti()
 half_span = opti.variable(init_guess=0.2, lower_bound=0.05)  # m
 
 new_tail = asb.Wing(symmetric=True, xsecs=[
-    asb.WingXSec(xyz_le=[0.65, y, 0], chord=0.1, twist=-1, airfoil=naca0008)
+    asb.WingXSec(xyz_le=[0.65, y, 0], chord=0.1, twist_deg=-1, airfoil=naca0008)
     for y in (0, half_span)
 ])
 design = asb.Airplane(
@@ -225,7 +225,7 @@ design = asb.Airplane(
 )
 derivatives = asb.AeroBuildup(
     airplane=design,
-    op_point=asb.OperatingPoint(velocity=10, alpha=np.array([1, 4])),
+    op_point=asb.OperatingPoint(velocity=10, alpha_deg=np.array([1, 4])),
     model_size="medium",
 ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
 margin = (derivatives["x_np"] - x_cg) / design.c_ref
@@ -252,7 +252,7 @@ def Cnb(method, wings, **settings):
         xyz_ref=glider.xyz_ref, wings=wings,
         s_ref=glider.s_ref, c_ref=glider.c_ref, b_ref=glider.b_ref,
     )
-    op_point = asb.OperatingPoint(velocity=10, alpha=4)
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
     return method(part, op_point, **settings).run_with_stability_derivatives()["Cnb"]
 
 

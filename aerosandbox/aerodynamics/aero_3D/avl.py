@@ -43,8 +43,8 @@ class AVL(ExplicitAnalysis):
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -380,8 +380,12 @@ class AVL(ExplicitAnalysis):
             )
 
             ##### Clean up results
-            for key_to_lowerize in ["Alpha", "Beta", "Mach"]:
-                res[key_to_lowerize.lower()] = res.pop(key_to_lowerize)
+            for old, new in {
+                "Alpha": "alpha_deg",
+                "Beta": "beta_deg",
+                "Mach": "mach",
+            }.items():
+                res[new] = res.pop(old)
 
             for key in list(res.keys()):
                 if "tot" in key:
@@ -476,8 +480,8 @@ class AVL(ExplicitAnalysis):
             "CL", "CD" and "CY" in wind axes, and the derivatives of these and of "Cl", "Cm" and
             "Cn" (body axes) with respect to alpha, beta, the rates and the control variables.
         """
-        sa, ca = np.sind(self.op_point.alpha), np.cosd(self.op_point.alpha)
-        sb, cb = np.sind(self.op_point.beta), np.cosd(self.op_point.beta)
+        sa, ca = np.sind(self.op_point.alpha_deg), np.cosd(self.op_point.alpha_deg)
+        sb, cb = np.sind(self.op_point.beta_deg), np.cosd(self.op_point.beta_deg)
 
         def to_wind_axes(CX, CY, CZ):
             x, y, z = self.op_point.convert_axes(
@@ -558,8 +562,8 @@ class AVL(ExplicitAnalysis):
         r_bar = self.op_point.r * self.airplane.b_ref / (2 * self.op_point.velocity)
 
         run_file_contents += [
-            f"a a {float(self.op_point.alpha)}",
-            f"b b {float(self.op_point.beta)}",
+            f"a a {float(self.op_point.alpha_deg)}",
+            f"b b {float(self.op_point.beta_deg)}",
             f"r r {float(p_bar)}",
             f"p p {float(q_bar)}",
             f"y y {float(r_bar)}",
@@ -818,9 +822,9 @@ class AVL(ExplicitAnalysis):
                     name = control_variable_names[wing_index, i, j]
                     if _for_export:
                         gain = 1
-                        comment = f"deflection={surf.deflection:.8g} {surf.name}"
+                        comment = f"deflection={surf.deflection_deg:.8g} {surf.name}"
                     else:
-                        gain = f"{surf.deflection:.8g}"
+                        gain = f"{surf.deflection_deg:.8g}"
                         comment = surf.name
                     command = clean(
                         f"""\
@@ -837,7 +841,7 @@ class AVL(ExplicitAnalysis):
             for i, xsec in enumerate(wing.xsecs):
                 xsec_options = self.get_options(xsec)
 
-                xsec_def_line = f"{xsec.xyz_le[0]:.8g} {xsec.xyz_le[1]:.8g} {xsec.xyz_le[2]:.8g} {xsec.chord:.8g} {xsec.twist:.8g}"
+                xsec_def_line = f"{xsec.xyz_le[0]:.8g} {xsec.xyz_le[1]:.8g} {xsec.xyz_le[2]:.8g} {xsec.chord:.8g} {xsec.twist_deg:.8g}"
                 if not wing_options["wing_level_spanwise_spacing"]:
                     xsec_def_line += f"   {xsec_options['spanwise_resolution']}   {spacing(xsec_options['spanwise_spacing'])}"
 
@@ -1136,7 +1140,7 @@ if __name__ == "__main__":
             trailing_edge=True,
             hinge_point=0.75,
             symmetric=True,
-            deflection=10,
+            deflection_deg=10,
         )
     )
     ### Do the AVL run
@@ -1145,8 +1149,8 @@ if __name__ == "__main__":
         op_point=OperatingPoint(
             atmosphere=asb.Atmosphere(altitude=0),
             velocity=1,
-            alpha=0.433476,
-            beta=0,
+            alpha_deg=0.433476,
+            beta_deg=0,
             p=0,
             q=0,
             r=0,

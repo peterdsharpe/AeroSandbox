@@ -357,7 +357,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
-    from aerosandbox.common import _make, _to_store
+    from aerosandbox.common import _get_renamed, _make, _to_store
 
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
@@ -432,7 +432,10 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             check(type(id_) is int and id_ not in objects, "a `$id` is wrong")
             objects[id_] = obj
 
+        # Files of AeroSandbox 4 name angles in degrees without `_deg`
+        renamed = _get_renamed(cls)
         for k, v in attributes.items():
+            k = renamed.get(k, k)
             check(
                 _is_attribute_name(k, cls),
                 f"{k!r} is not a valid attribute of `{name}`",

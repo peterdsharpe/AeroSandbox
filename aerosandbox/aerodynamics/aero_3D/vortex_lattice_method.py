@@ -1,4 +1,3 @@
-import copy
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
@@ -89,8 +88,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -190,7 +189,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True.
             The ground is parallel to the x-y plane of the geometry axes at any angle of
             attack. So if the tail of a pitched airplane comes much closer to the ground, pitch the
-            geometry instead of changing `alpha`.
+            geometry instead of changing `alpha_deg`.
         free_surface_height : float | None
             The z-location of the water surface above a hydrofoil, in geometry axes [m]. By default,
             there is no surface. For the water, use `asb.UniformFluid` as the atmosphere of the
@@ -250,7 +249,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -310,7 +309,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
 
-            If the operating point is vectorized (e.g., `alpha=np.linspace(-5, 10, 50)`), each
+            If the operating point is vectorized (e.g., `alpha_deg=np.linspace(-5, 10, 50)`), each
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
@@ -1055,34 +1054,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                         fraction_on_surface = 1 - fraction_on_surface
                     sign = 1 if surf.symmetric else side
                     strip_deflections = strip_deflections + (
-                        sign * np.radians(surf.deflection) * fraction_on_surface
+                        sign * np.radians(surf.deflection_deg) * fraction_on_surface
                     )
                 deflections.append(strip_deflections)
 
         return np.concatenate(deflections)
-
-    def _run_at(
-        self, incremented_op_points: dict[str, OperatingPoint]
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """
-        Solve for all operating points together, since they share one influence matrix. (If the trailing
-        vortices follow the wind, they don't.) See `_StabilityDerivatives`.
-        """
-        uses_run_of_subclass = type(self).run is not VortexLatticeMethod.run
-        if uses_run_of_subclass or self.align_trailing_vortices_with_wind:
-            return super()._run_at(incremented_op_points)
-
-        self._make_lattice()
-        solutions = self._solve([self.op_point, *incremented_op_points.values()])
-
-        incremented_results = {}
-        for (name, op_point), solution in zip(
-            incremented_op_points.items(), solutions[1:]
-        ):
-            analysis = copy.copy(self)
-            analysis.op_point = op_point
-            incremented_results[name] = analysis._save_solution(solution)
-        return self._save_solution(solutions[0]), incremented_results
 
     def get_induced_velocity_at_points(
         self,
@@ -1353,8 +1329,8 @@ if __name__ == "__main__":
         op_point=asb.OperatingPoint(
             atmosphere=asb.Atmosphere(altitude=0),
             velocity=10,
-            alpha=0,
-            beta=0,
+            alpha_deg=0,
+            beta_deg=0,
             p=0,
             q=0,
             r=0,

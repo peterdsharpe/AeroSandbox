@@ -41,6 +41,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - **Breaking:** `Opti` no longer inherits from `casadi.Opti`, so CasADi's changes to that class no longer change it. The names that projects use stay: `opti.debug`, `set_initial()`, `set_value()`, `value()`, `initial()`, `bounded()`, `dual()`, `x`, `f`, `g`, `p`, `lam_g`, `lbg`, `ubg`, `nx`, and `ng`. Problems with many constraints are built faster, and a solution needs less memory.
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
 This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
 
 It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
 
@@ -57,6 +58,7 @@ It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple p
 - **OpenVSP:** `asb.Airplane.from_OpenVSP()` reads OpenVSP models (`.vsp3`), and `airplane.export_OpenVSP()` writes them, without OpenVSP. Propellers become disks; control surfaces, hollow bodies, and meshes are left out, with a warning.
 - **Flight conditions of any shape:** the inputs of `asb.OperatingPoint` combine as in NumPy: `velocity` of shape `(3,)` and `alpha` of shape `(2, 1)` give results of shape `(2, 3)` in `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine` (which no longer needs a loop of yours), NeuralFoil's `get_aero_from_neuralfoil()`, and the axes conversions of `OperatingPoint`. A batch of one keeps its axis, also in `NonlinearLiftingLine`, which gave a single point. `NonlinearLiftingLine` refuses larger batches, and `Trim` batches of two or more axes, and the analyses other than `AeroBuildup` refuse arrays in the airplane, with a message that says what to do.
 - **One table of results:** the same names, units, and shapes in all analyses of an airplane, in the new guide "Results of the analyses". Forces and moments (`F_g`, `M_b`, ...) are arrays whose last axis is xyz, of shape `(..., 3)`, also those of each wing and fuselage (`aero["wing_aero_components"][0].F_g`). `LiftingLine` gives `"wing_aero_components"`, the results of each wing, as `AeroBuildup` does. `"CD_profile"` and `"CD_induced"` come with `"D_profile"` and `"D_induced"`.
+- **Exact stability derivatives:** `run_with_stability_derivatives()` of `AeroBuildup`, `VortexLatticeMethod`, `LiftingLine`, and `NonlinearLiftingLine` differentiates the analysis automatically, in forward mode, instead of taking finite differences over 0.001 degrees, which were off by up to 2.5e-5 relative for the rates. With numbers, a single run carries the derivatives along, and takes at most as long as the differences did: up to 20% less for `AeroBuildup`, 15% to 35% less for `VortexLatticeMethod` and `LiftingLine`, and 70% less for `NonlinearLiftingLine`, which gets them from its equations. Variables of an `Opti` get CasADi's derivatives, and tensors those of PyTorch or JAX, also in `torch.vmap()`. NeuralFoil and `black_box(library=...)` give IPOPT the third derivatives that a limit on a stability derivative needs, so such a problem no longer falls back to NeuralFoil's own graph, but it takes about 1.2 to 1.4 times as long as with the differences. `Trim` and `AeroelasticAnalysis` take exact Jacobians in their steps, too. Only an airfoil whose own `get_aero_from_neuralfoil()` needs numbers (with a warning), AVL in `Trim`, and `NonlinearLiftingLine` with tensors still use differences.
 - **Many airplanes at once:** `torch.vmap()` and `jax.vmap()` run the geometry, `AeroBuildup`, `VortexLatticeMethod`, and `LiftingLine` for a batch of different airplanes of the same layout, with a loop's results. A batch whose airplanes differ in the layout, such as in whether a wing crosses y = 0, raises an error, and so do analyses with a solver under `torch.vmap()`. Within `jax.jit()`, the moments of `AeroBuildup` can differ by up to about 1%. See the guide "Thousands of different airplanes at once".
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. For two or more, the argument `axis` says which one is time: `axis=0` for a trajectory of vectors of shape `(n, 3)`.
 - **Speed:** `AeroBuildup` with numbers takes about a third less time than in 4.4 for a small airplane. Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes about 17% less time and 30% less memory.
@@ -87,6 +89,31 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `sol(x)` gives the initial guess of a variable that the problem does not use. It was NaN or an error. `opti.check()` lists such variables.
 
 ### What gives an error now
+
+**Angles in degrees** have `_deg` in their names, so that a name without a suffix is SI (radians for an angle). An old name, as an argument, attribute, key of results, method, or function, raises an error that names the new one. Arguments in degrees, and those after them, are given by name only: `asb.OperatingPoint(atmosphere, 20, 5)` is an error. Values and units do not change, nor do the stability derivatives (per radian), `np.sind()` and its family, or the angles in radians, such as `p`, `q`, `r` and the angles of the `Dynamics` classes. `.asb` files and pickles of 4.x load with the new names, and so do the polar caches of `Airfoil.generate_polars()`. The table is in the guide "Move a script to AeroSandbox 5":
+
+| Version 4 | Version 5 | Where |
+|---|---|---|
+| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
+| `alphas` | `alphas_deg` | `Airfoil.generate_polars()` and `plot_polars()`; the attribute of `LiftingLine` and `NonlinearLiftingLine` |
+| `twist`, `twist_angle` | `twist_deg` | `WingXSec`, `PropellerXSec`, `Wing.deform()`, `CantileverBeam`; results of `BladeElementMomentum` and `AeroelasticAnalysis` |
+| `deflection` | `deflection_deg` | `ControlSurface`, `Airfoil.add_control_surface()`, `high_lift_airfoil()` |
+| `control_surface_mappings`, `control_surface_deflection_mappings`, `deflections` | `deflections_deg` | `Wing.set_control_surface_deflections()`, `Airplane.with_control_deflections()`, and the attribute of `Trim` |
+| `bank_angle`, `flight_path_angle` | `bank_angle_deg`, `flight_path_angle_deg` | `Trim` |
+| `phi` | `phi_deg` | results of `BladeElementMomentum` |
+| `alfa` | `alpha_deg` | results of `MSES` |
+| `mset_alpha` | `mset_alpha_deg` | `MSES` |
+| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
+| `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
+| `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
+| `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
+| `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
+| `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
+| `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
+| `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
+| `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
 
 **The shapes of arrays**
 
@@ -129,6 +156,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 | `opti.copy()`, `copy.copy(opti)` | Make the problem again, for example in a function that returns it. |
 | `opti.solve_limited()` | `opti.solve(behavior_on_failure="return_last")` |
 | `opti.value_parameters()`, `opti.value_variables()` | `opti.value(p)` for a parameter `p`, and `opti.initial()` |
+| `sol.value_variables()`, `sol.value_parameters()`, as in `opti.set_initial(sol.value_variables())` | `opti.set_initial_from_sol(sol)` to start from a solution, and `sol(p)` for the value of a parameter `p` |
 | `opti.to_function()` | A function that returns `opti.solve({p: value})(x)` |
 | `opti.set_domain()` | IPOPT has no integer variables: solve once for each integer, for example with `opti.solve_sweep()`. |
 | `opti.advanced`, `opti.np` | - |
@@ -149,6 +177,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `np.round()` and `np.around()` of a variable round halves to the even number, as NumPy does: 2.5 becomes 2. `np.round()` rounded them up, so 2.5 became 3.
 - `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
 - A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
+- Stability derivatives are exact now, so they differ from those of earlier versions by the error of the finite differences: up to 2.5e-5 relative, mostly in the derivatives by the rates, such as `CDq` and `CLq`.
 
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 

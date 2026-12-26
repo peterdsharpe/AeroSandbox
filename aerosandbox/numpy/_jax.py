@@ -62,6 +62,10 @@ def gradient(f, x: jax.Array) -> jax.Array:
     return jax.grad(f)(x)
 
 
+def jacobian(f, x: jax.Array) -> jax.Array:
+    return jax.jacfwd(f)(x)
+
+
 vectorize = jax.vmap
 
 

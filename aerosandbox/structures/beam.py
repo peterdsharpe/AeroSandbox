@@ -67,7 +67,7 @@ class CantileverBeam(AeroSandboxObject):
         The slope of this deflection along the beam [-].
     chordwise_deflection : np.ndarray
         The aft deflection [m]. Zero if `EI_chordwise` is not given.
-    twist : np.ndarray
+    twist_deg : np.ndarray
         The nose-up twist [degrees]. Zero if `GJ` is not given.
 
     Examples
@@ -228,4 +228,4 @@ class CantileverBeam(AeroSandboxObject):
             twist = twist + torque * np.concatenate(
                 [np.zeros(1), np.cumsum(mean_flexibility * loaded_length)]
             )
-        self.twist = np.degrees(twist)
+        self.twist_deg = np.degrees(twist)

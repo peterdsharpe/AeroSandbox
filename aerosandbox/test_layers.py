@@ -17,6 +17,7 @@ LAYERS = {
     "tools": 0,
     "visualization": 0,
     "_optional_packages": 0,
+    "_renamed": 0,
     # Optimization, with the base classes of all objects, how to save them, and models for optimization
     "optimization": 1,
     "common": 1,

@@ -21,10 +21,10 @@ class FakeXFoil:
         self.airfoil = airfoil
         self.Re = Re
 
-    def alpha(self, alpha):
-        alpha = onp.reshape(onp.asarray(alpha, dtype=float), -1)
+    def alpha(self, *, alpha_deg):
+        alpha = onp.reshape(onp.asarray(alpha_deg, dtype=float), -1)
         return {
-            "alpha": alpha,
+            "alpha_deg": alpha,
             "CL": 0.11 * alpha,
             "CD": 0.01 + 2e-4 * alpha**2,
             "CDp": 0.005 + 1e-4 * alpha**2,
@@ -52,17 +52,17 @@ def test_generate_polars_symmetric_data_mirroring(fake_xfoil):
     """
     af = asb.Airfoil("naca0012")
     af.generate_polars(
-        alphas=np.linspace(0, 10, 6),
+        alphas_deg=np.linspace(0, 10, 6),
         Res=np.geomspace(1e5, 1e6, 2),
         make_symmetric_polars=True,
     )
     data = af.xfoil_data
 
-    n = len(data["alpha"]) // 2
+    n = len(data["alpha_deg"]) // 2
     first = {k: v[:n] for k, v in data.items()}
     second = {k: v[n:] for k, v in data.items()}
 
-    for key in ["alpha", "CL", "CM", "Chinge"]:  # Antisymmetric quantities
+    for key in ["alpha_deg", "CL", "CM", "Chinge"]:  # Antisymmetric quantities
         assert second[key] == pytest.approx(-first[key])
 
     for key in ["CD", "CDp", "Re", "Cpmin", "Xcpmin"]:  # Symmetric quantities
@@ -85,7 +85,7 @@ def test_generate_polars_cache(fake_xfoil, tmp_path, monkeypatch, folder):
     """
     monkeypatch.chdir(tmp_path)
     kwargs = dict(
-        alphas=np.linspace(-5, 5, 6),
+        alphas_deg=np.linspace(-5, 5, 6),
         Res=np.geomspace(1e5, 1e6, 2),
         cache_filename=f"{folder}polars_cache.json",
     )
@@ -94,7 +94,9 @@ def test_generate_polars_cache(fake_xfoil, tmp_path, monkeypatch, folder):
 
     monkeypatch.setattr(FakeXFoil, "alpha", None)
     second.generate_polars(**kwargs)
-    assert second.xfoil_data["CL"] == pytest.approx(0.11 * second.xfoil_data["alpha"])
+    assert second.xfoil_data["CL"] == pytest.approx(
+        0.11 * second.xfoil_data["alpha_deg"]
+    )
     assert second.CL_function(4, 3e5) == first.CL_function(4, 3e5)
 
 
@@ -107,10 +109,10 @@ def test_polars_from_XFoil_data():
     af = asb.Airfoil("naca0012")
     af.generate_polars(cache_filename=Path(__file__).parent / "naca0012.json")
     data = af.xfoil_data
-    is_attached = (np.abs(data["alpha"]) < 9) & (data["Re"] > 2e5)
+    is_attached = (np.abs(data["alpha_deg"]) < 9) & (data["Re"] > 2e5)
     assert np.sum(is_attached) > 50
     alpha, Re, CL, CD, CM = (
-        data[key][is_attached] for key in ("alpha", "Re", "CL", "CD", "CM")
+        data[key][is_attached] for key in ("alpha_deg", "Re", "CL", "CD", "CM")
     )
     assert af.CL_function(alpha, Re) == pytest.approx(CL, abs=0.03)
     assert af.CD_function(alpha, Re) == pytest.approx(CD, rel=0.05)
@@ -143,8 +145,8 @@ def test_plot_polars(fake_xfoil):
     """Lift, drag, moment, and lift-to-drag ratio, with a line for each Reynolds number."""
     af = asb.Airfoil("naca0012")
     alphas, Res = np.linspace(-5, 5, 6), np.array([1e5, 1e6])
-    af.generate_polars(alphas=alphas, Res=Res)
-    af.plot_polars(alphas=alphas, Res=Res, show=False)
+    af.generate_polars(alphas_deg=alphas, Res=Res)
+    af.plot_polars(alphas_deg=alphas, Res=Res, show=False)
     axes = plt.gcf().axes
     for ax, function in zip(
         axes, [af.CL_function, af.CD_function, af.CM_function], strict=False
@@ -163,7 +165,7 @@ def test_generate_polars_at_a_single_reynolds_number(fake_xfoil, Re):
     """
     af = asb.Airfoil("naca0012")
     af.generate_polars(
-        alphas=np.linspace(-8, 12, 21),
+        alphas_deg=np.linspace(-8, 12, 21),
         Res=np.array([Re]),
         include_compressibility_effects=False,
     )
@@ -175,8 +177,8 @@ def test_generate_polars_accepts_lists(fake_xfoil):
     alphas, Res = [-5, 0, 5], [1e5, 1e6]
     CLs = []
     for kwargs in [
-        dict(alphas=alphas, Res=Res),
-        dict(alphas=np.array(alphas), Res=np.array(Res)),
+        dict(alphas_deg=alphas, Res=Res),
+        dict(alphas_deg=np.array(alphas), Res=np.array(Res)),
     ]:
         af = asb.Airfoil("naca0012")
         af.generate_polars(**kwargs)

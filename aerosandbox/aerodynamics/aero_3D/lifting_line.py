@@ -2,6 +2,7 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox.common import _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -19,9 +20,11 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D._results import _ComponentLoads, get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _get_own_airfoil_method,
     _prepares_airplane,
     _StabilityDerivatives,
 )
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _compute_forward_directions,
     _get_positions_along_wings,
@@ -95,8 +98,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -179,7 +182,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             )
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -394,7 +397,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -585,6 +588,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         def get_section_CLs(alphas):
             return get_section_aerodynamics(alphas)["CL"]
 
+        # An airfoil's own method may need numbers. Then the slopes come from differences, as they only guide the steps.
+        has_exact_slopes = [True]
+
         def get_residuals(vortex_strengths):
             """
             Compute by how much the lift coefficients differ, the slopes of the airfoils' ones, and the
@@ -599,7 +605,19 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                     )
                 )
             else:
-                CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
+                CLas = None
+                if np.is_number(CLs) and has_exact_slopes[0]:
+                    # Each lift depends on its own angle only, so one direction gives all slopes
+                    try:
+                        CLas = jacobian_of(lambda x: get_section_CLs(alphas + x), 0.0)
+                    except NoValueYet as error:
+                        if _get_own_airfoil_method(error) is None:
+                            raise
+                        has_exact_slopes[0] = False
+                if CLas is None:
+                    # Only for the steps, which converge with any slope close to this: with variables, with numbers
+                    # that carry derivatives already, or with an airfoil's own method that needs numbers
+                    CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
                 CLas,
@@ -653,8 +671,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        self.alphas, _ = get_alphas(vortex_strengths)
-        section_aero = get_section_aerodynamics(self.alphas)
+        self.alphas_deg, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
@@ -1215,8 +1233,8 @@ if __name__ == "__main__":
         airplane=airplane,
         op_point=OperatingPoint(
             velocity=100,
-            alpha=5,
-            beta=0,
+            alpha_deg=5,
+            beta_deg=0,
         ),
         xyz_ref=[0.25, 0, 0],
         spanwise_resolution=5,
@@ -1233,8 +1251,8 @@ if __name__ == "__main__":
             airplane=airplane,
             op_point=OperatingPoint(
                 velocity=100,
-                alpha=5,
-                beta=0,
+                alpha_deg=5,
+                beta_deg=0,
             ),
             xyz_ref=[0.25, 0, 0],
             spanwise_resolution=resolution,

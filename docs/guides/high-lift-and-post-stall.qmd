@@ -49,7 +49,7 @@ print("Flaps with 25% of the chord, 40 degrees down, add")
 print("              Cl_max      Cd      Cm")
 for device in ["plain", "split", "slotted", "fowler"]:
     flap = high_lift_airfoil(
-        airfoil, device, deflection=40, chord_fraction=0.25
+        airfoil, device, deflection_deg=40, chord_fraction=0.25
     )
     print(f"{device:12}{flap['delta_Cl_max']:8.2f}"
           f"{flap['delta_Cd']:8.3f}{flap['delta_Cm']:8.2f}")
@@ -71,7 +71,7 @@ for device, color, x, y in [
     ("slotted", "C1", 50.5, 1.22),
     ("fowler", "C3", 31, 1.27),
 ]:
-    flap = high_lift_airfoil(airfoil, device, deflections, chord_fraction=0.25)
+    flap = high_lift_airfoil(airfoil, device, deflection_deg=deflections, chord_fraction=0.25)
     ax.plot(deflections, flap["delta_Cl_max"], color=color)
     name = {"plain": "plain or split", "fowler": "Fowler"}.get(device, device)
     ax.text(x, y, name, color=color, weight="bold", ha="right" if x < 40 else "left")
@@ -103,7 +103,7 @@ Flaps cover only a part of the span, and the wing stalls where the first section
 ```{python}
 from aerosandbox.library.aerodynamics import high_lift_wing
 
-flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=40)
+flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection_deg=40)
 wing = asb.Wing(
     symmetric=True,
     xsecs=[
@@ -130,7 +130,7 @@ for flaps, name in [("up", "CL_max_clean"), ("down", "CL_max")]:
 
 ```{python}
 #| echo: false
-slotted = high_lift_airfoil(airfoil, "slotted", deflection=40, chord_fraction=0.25)
+slotted = high_lift_airfoil(airfoil, "slotted", deflection_deg=40, chord_fraction=0.25)
 share = landing["delta_CL_max"] / slotted["delta_Cl_max"]
 ```
 
@@ -203,7 +203,7 @@ The root of a propeller blade, a tail-sitter in transition, or an airplane in a 
 
 ```{python}
 all_angles = np.linspace(-180, 180, 721)  # degrees
-stalled = airfoil.get_aero_from_neuralfoil(alpha=all_angles, Re=1e6)
+stalled = airfoil.get_aero_from_neuralfoil(alpha_deg=all_angles, Re=1e6)
 
 for angle in [10, 45, 90]:
     i = np.argmin(np.abs(all_angles - angle))

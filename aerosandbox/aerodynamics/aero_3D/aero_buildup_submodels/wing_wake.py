@@ -130,7 +130,7 @@ class WingWake:
             # The bridging vortex has half the circulation at the roots, since AeroBuildup counts half of the gap as a
             # part of the span. As there, this fades out if the wing is vertical, as with twin fins.
             roots = (self.distribution[:1] + self.distribution[n : n + 1]) / 2
-            share = 0.5 * np.cosd(wing.mean_dihedral_angle()) ** 2
+            share = 0.5 * np.cosd(wing.mean_dihedral_angle_deg()) ** 2
             self.distribution = np.concatenate([self.distribution, share * roots])
 
         ### Go from sections to strips

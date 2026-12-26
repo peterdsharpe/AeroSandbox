@@ -1390,11 +1390,14 @@ class Opti:
                 [i.symbol for i in own if used.pop(i.symbol.node, None) is not None]
                 for own in (self._variables, self._parameters)
             ]
-            tensors = [x for x in used.values() if x.node.library]
+            # Arrays of PyTorch and JAX, and inputs that stand for their values (see `_unsolved.make_fixed()`)
+            tensors = [
+                x for x in used.values() if x.node.library or _unsolved.is_fixed(x.node)
+            ]
             if len(tensors) < len(used):
                 raise ValueError(
                     "The objective or a constraint depends on something that does not belong to this `Opti`: "
-                    + ", ".join(repr(x) for x in used.values() if not x.node.library)
+                    + ", ".join(repr(x) for x in used.values() if x not in tensors)
                 )
             self._problem_so_far = Problem(
                 variables, parameters + tensors, f, constraints
@@ -1667,7 +1670,7 @@ class Opti:
             "max_runtime": max_runtime,
             "tolerance": tolerance,
             "exact_hessian": exact_hessian,
-            "callback": callback,
+            "callback": callback is not None,  # The function goes to `engine.solve()`
             "verbose": verbose,
             "warm_start_duals": self._warm_start_duals,
             "jit": jit,
@@ -1688,17 +1691,15 @@ class Opti:
 
         # If nothing changed, the engine is kept: a new one would differentiate the whole problem again.
         if self._engine is None or settings != self._engine_settings:
-            self._engine = _get_engine()(
-                self._problem,
-                **{**settings, "callback": callback and on_iteration},
-            )
+            self._engine = _get_engine()(self._problem, **settings)
             self._engine_settings = settings
-        engine = self._engine
-        if callback is not None:
-            # The callback refers to this `Opti`, so an engine that is kept would keep both in memory
-            self._engine = None
 
-        run = functools.partial(self._run, engine, behavior_on_failure)
+        run = functools.partial(
+            self._run,
+            self._engine,
+            behavior_on_failure,
+            callback=callback and on_iteration,
+        )
         used = {x.node for x in self._problem.variables}
         traced = {
             i.symbol.node: i.traced_value
@@ -1719,10 +1720,11 @@ class Opti:
         behavior_on_failure: Literal["raise", "return_last"],
         start: Values,
         has_derivatives: bool = True,
+        callback: Callable[[int, Values], Any] | None = None,
     ) -> "OptiSol":
         """Solve the problem from a point."""
         self._is_solved = False
-        values, stats = engine.solve(start)
+        values, stats = engine.solve(start, callback)
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, values, stats, has_derivatives)

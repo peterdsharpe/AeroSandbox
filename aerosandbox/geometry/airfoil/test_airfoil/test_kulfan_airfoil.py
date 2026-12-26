@@ -25,7 +25,7 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
     assert kulfan.TE_thickness == TE_thickness
     assert airfoil.TE_thickness == pytest.approx(TE_thickness, abs=1e-12)
-    assert kulfan.TE_angle() == pytest.approx(airfoil.TE_angle(), abs=0.01)
+    assert kulfan.TE_angle_deg() == pytest.approx(airfoil.TE_angle_deg(), abs=0.01)
     assert kulfan.LE_radius() == pytest.approx(airfoil.LE_radius(), rel=0.01)
     assert kulfan.area() == pytest.approx(airfoil.area(), rel=1e-4)
     for key in ("local_thickness", "local_camber"):
@@ -94,7 +94,7 @@ def test_what_a_KulfanAirfoil_cannot_do():
         lower_weights=-0.1 * np.ones(5), upper_weights=0.2 * np.ones(5)
     )
     with pytest.raises(NotImplementedError, match="8 CST coefficients"):
-        five_weights.get_aero_from_neuralfoil(alpha=0, Re=1e6)
+        five_weights.get_aero_from_neuralfoil(alpha_deg=0, Re=1e6)
 
 
 @pytest.mark.parametrize(

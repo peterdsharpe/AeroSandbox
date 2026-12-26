@@ -34,7 +34,9 @@ if y_sections[0] != 0 or np.any(np.diff(y_sections) <= 0):
 wing = asb.Wing(
     symmetric=True,
     xsecs=[
-        asb.WingXSec([x, y, 0], chord=chord, twist=twist, airfoil=asb.Airfoil(airfoil))
+        asb.WingXSec(
+            [x, y, 0], chord=chord, twist_deg=twist, airfoil=asb.Airfoil(airfoil)
+        )
         for x, y, chord, twist, airfoil in sections
     ],
 )
@@ -46,7 +48,9 @@ aspect_ratio = span**2 / area
 def analyze(velocity, alpha):
     return asb.VortexLatticeMethod(
         airplane,
-        asb.OperatingPoint(asb.Atmosphere(altitude), velocity=velocity, alpha=alpha),
+        asb.OperatingPoint(
+            asb.Atmosphere(altitude), velocity=velocity, alpha_deg=alpha
+        ),
         spanwise_resolution=int(np.ceil(spanwise_panels / (len(sections) - 1))),
     )
 
@@ -114,9 +118,9 @@ sines = np.sin(np.outer(np.arccos(2 * y / span), n))
 waves = np.linalg.lstsq(sines, loads["lift_per_span"], rcond=None)[0]
 span_efficiency_from_loading = waves[0] ** 2 / np.sum(n * waves**2)
 # 2. The lift slope from the DATCOM formula, meant for wings with straight edges
-sweep_angle = wing.mean_sweep_angle(x_nondim=0.5)
+sweep_angle = wing.mean_sweep_angle_deg(x_nondim=0.5)
 lift_slope_formula = (2 * np.pi) * CL_over_Cl(
-    aspect_ratio, vlm.op_point.mach(), sweep_angle, Cl_is_compressible=False
+    aspect_ratio, vlm.op_point.mach(), sweep_deg=sweep_angle, Cl_is_compressible=False
 )
 # 3. The lift at the first stall with DATCOM's charts, from wind-tunnel tests of NACA
 #    airfoils: a poor check for others, and at Reynolds numbers below about 500,000

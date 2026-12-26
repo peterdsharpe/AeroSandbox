@@ -27,13 +27,13 @@ speed = 100 * u.knot
 print(f"{speed:.1f} m/s = {speed / u.mph:.0f} mph")
 ```
 
-**Angles are in degrees or radians, depending on what they are:**
+**Angles are in degrees or radians, depending on what they are.** A name with `_deg` is in degrees; a name without a suffix is SI, so radians for an angle. Arguments in degrees are given by name, such as `alpha_deg=5`, never by position.
 
 | Degrees | Radians |
 |:---|:---|
-| angle of attack `alpha`, sideslip `beta` | rates of rotation `p`, `q`, `r` [rad/s] |
-| twist, sweep, dihedral, deflections of flaps and rudders | states of the `Dynamics` classes, such as `gamma` and `phi` |
-| angles of `asb.Trim`, such as `bank_angle` | derivatives, such as `CLa` [1/rad] |
+| angle of attack `alpha_deg`, sideslip `beta_deg` | rates of rotation `p`, `q`, `r` [rad/s] |
+| `twist_deg`, `deflection_deg` of flaps and rudders, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | states of the `Dynamics` classes, such as `gamma` and `phi` |
+| angles of `asb.Trim`, such as `bank_angle_deg` | derivatives, such as `CLa` [1/rad] |
 
 `np.radians()` and `np.degrees()` convert between them.
 
@@ -136,7 +136,7 @@ airplane = asb.Airplane(
     ],
     xyz_ref=[0.05, 0, 0],  # center of gravity
 )
-aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
+aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=15, alpha_deg=3)).run()
 
 print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
 ```

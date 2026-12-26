@@ -86,7 +86,7 @@ def _linearized_dynamics(
     Cn = [aero["Cnb"] / V, b_hat * aero.get("Cnp", 0), b_hat * aero["Cnr"]]
 
     # Rotate the rates, and then the moments, from body axes to stability axes
-    ca, sa = np.cosd(op_point.alpha), np.sind(op_point.alpha)
+    ca, sa = np.cosd(op_point.alpha_deg), np.sind(op_point.alpha_deg)
     CY, Cl, Cn = [
         [D_v, ca * D_p + sa * D_r, ca * D_r - sa * D_p]
         for D_v, D_p, D_r in (CY, Cl, Cn)

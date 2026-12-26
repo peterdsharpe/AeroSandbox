@@ -40,8 +40,8 @@ class DynamicsPointMass1DHorizontal(DynamicsPointMass3DCartesian):
         self.w_e = 0
 
         # Initialize indirect control variables
-        self.alpha = 0
-        self.beta = 0
+        self.alpha_deg = 0
+        self.beta_deg = 0
         self.bank = 0
 
         # Initialize control variables

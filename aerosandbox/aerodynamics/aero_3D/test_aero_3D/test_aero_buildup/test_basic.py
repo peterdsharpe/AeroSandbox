@@ -1,3 +1,5 @@
+import functools
+
 import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
@@ -32,7 +34,7 @@ def make_whole_airplane(mirrored=False) -> asb.Airplane:
 def test_totals_and_axes():
     """The totals are the sums of the parts, in all axes, and moments move with the reference point."""
     airplane = make_whole_airplane()
-    op_point = asb.OperatingPoint(velocity=270, alpha=4, beta=5)
+    op_point = asb.OperatingPoint(velocity=270, alpha_deg=4, beta_deg=5)
     aero = asb.AeroBuildup(airplane, op_point).run()
     components = aero["wing_aero_components"] + aero["fuselage_aero_components"]
     assert len(components) == 5
@@ -111,7 +113,12 @@ def test_mirrored_airplane():
         return asb.AeroBuildup(
             make_whole_airplane(mirrored=side == -1),
             asb.OperatingPoint(
-                velocity=250, alpha=2, beta=6 * side, p=2 * side, q=0.5, r=1 * side
+                velocity=250,
+                alpha_deg=2,
+                beta_deg=6 * side,
+                p=2 * side,
+                q=0.5,
+                r=1 * side,
             ),
         ).run_with_stability_derivatives()
 
@@ -150,7 +157,7 @@ def test_wing_drawn_from_its_other_end(points, chords):
             )
             for (x, y, z), chord in zip(points, chords)
         ][::side]
-        xsecs[i_flap].control_surfaces = [asb.ControlSurface(deflection=5)]
+        xsecs[i_flap].control_surfaces = [asb.ControlSurface(deflection_deg=5)]
         fuselage = asb.Fuselage(
             xsecs=[asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0.3) for x in (-3, 4)]
         )
@@ -160,7 +167,7 @@ def test_wing_drawn_from_its_other_end(points, chords):
                 fuselages=[fuselage],
                 xyz_ref=[0, 0, 0],
             ),
-            asb.OperatingPoint(velocity=50, alpha=5, beta=3 * side),
+            asb.OperatingPoint(velocity=50, alpha_deg=5, beta_deg=3 * side),
         ).run()
 
     right, left = run(1), run(-1)
@@ -231,8 +238,8 @@ def test_units(Analysis):
                 pressure=1e5 / slug * foot * minute**2,
             ),
             velocity=200 / foot * minute,
-            alpha=2,
-            beta=3,
+            alpha_deg=2,
+            beta_deg=3,
             p=2 * minute,
             q=1 * minute,
             r=0.5 * minute,
@@ -283,12 +290,12 @@ def test_infinitely_long_wing():
             asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 5e11)
         ]
     )
-    op_point = asb.OperatingPoint(velocity=40, alpha=5)
+    op_point = asb.OperatingPoint(velocity=40, alpha_deg=5)
     aero = asb.AeroBuildup(
         asb.Airplane(wings=[wing]), op_point, xyz_ref=[-1, 0, 0]
     ).run()
     expected = airfoil.get_aero_from_neuralfoil(
-        alpha=5, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="xsmall"
+        alpha_deg=5, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="xsmall"
     )
     CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / 5e11
     assert aero["CL"] == pytest.approx(expected["CL"], rel=0.03)
@@ -325,7 +332,7 @@ def test_measured_lift_of_delta_wings(aspect_ratio, measured, tolerance):
     )
     aero = asb.AeroBuildup(
         asb.Airplane(wings=[wing]),
-        asb.OperatingPoint(velocity=30, alpha=np.array([5, 10, 15, 20])),
+        asb.OperatingPoint(velocity=30, alpha_deg=np.array([5, 10, 15, 20])),
     ).run()
     assert aero["CL"] == pytest.approx(np.array(measured), rel=tolerance)
 
@@ -333,9 +340,13 @@ def test_measured_lift_of_delta_wings(aspect_ratio, measured, tolerance):
 @pytest.mark.parametrize(
     "points, op_point, avl",
     [
-        ([[0, 0, 0], [0, 1, 0]], dict(alpha=5), (0.437, 0, 0, 0)),
-        ([[0, 0, 0], [0, 1, 1]], dict(alpha=5, beta=5), (0.447, -0.193, -0.220, 0.019)),
-        ([[0, 1, 0], [0, 1, 1]], dict(beta=5), (0, -0.250, -0.125, 0.040)),
+        ([[0, 0, 0], [0, 1, 0]], dict(alpha_deg=5), (0.437, 0, 0, 0)),
+        (
+            [[0, 0, 0], [0, 1, 1]],
+            dict(alpha_deg=5, beta_deg=5),
+            (0.447, -0.193, -0.220, 0.019),
+        ),
+        ([[0, 1, 0], [0, 1, 1]], dict(beta_deg=5), (0, -0.250, -0.125, 0.040)),
     ],
     ids=["flat", "V", "twin fins"],
 )
@@ -371,7 +382,7 @@ def test_control_surfaces(deflection, avl):
     Compares what a deflection changes with AVL 3.40, at alpha = 3 deg. A positive deflection moves the trailing edge down
     (on the right side, for ailerons), or to the left for a fin. The main effects are within 16% here.
     """
-    op_point = asb.OperatingPoint(velocity=60, alpha=3)
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=3)
     deflected, neutral = [
         asb.AeroBuildup(make_airplane_with_control_surfaces(**kwargs), op_point).run()
         for kwargs in (deflection, {})
@@ -395,7 +406,7 @@ def test_wave_drag_and_analysis_confidence():
     """Sweep delays the wave drag, and stall lowers the confidence of NeuralFoil."""
 
     def run(mach, alpha, sweep=0, **kwargs):
-        op_point = asb.OperatingPoint(velocity=mach * 340, alpha=alpha)
+        op_point = asb.OperatingPoint(velocity=mach * 340, alpha_deg=alpha)
         return asb.AeroBuildup(
             make_wing_airplane(sweep=sweep), op_point, **kwargs
         ).run()
@@ -429,7 +440,7 @@ def test_results_have_the_shape_of_the_operating_point():
 
     for alpha in (5, np.array([5.0]), np.linspace(0, 5, 3)):
         aero = asb.AeroBuildup(
-            airplane=airplane, op_point=asb.OperatingPoint(velocity=20, alpha=alpha)
+            airplane=airplane, op_point=asb.OperatingPoint(velocity=20, alpha_deg=alpha)
         ).run_with_stability_derivatives()
 
         for key in ("L", "CL", "CD", "Cm", "CLa", "x_np"):
@@ -438,7 +449,7 @@ def test_results_have_the_shape_of_the_operating_point():
 
 
 @pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.VortexLatticeMethod])
-@pytest.mark.parametrize("name", ["velocity", "alpha"])
+@pytest.mark.parametrize("name", ["velocity", "alpha_deg"])
 def test_one_nan_does_not_change_the_other_points(AnalysisClass, name):
     """
     Flight data often have gaps. A speed of NaN used to turn off the transonic model for all points, which halved the drag
@@ -457,7 +468,7 @@ def test_one_nan_does_not_change_the_other_points(AnalysisClass, name):
             )
         ]
     )
-    state = {"velocity": np.array([100.0, 270.0]), "alpha": np.array([2.0, 2.0])}
+    state = {"velocity": np.array([100.0, 270.0]), "alpha_deg": np.array([2.0, 2.0])}
 
     def get_results():
         aero = AnalysisClass(airplane, asb.OperatingPoint(**state)).run()
@@ -482,7 +493,7 @@ def test_stability_derivatives_of_array_operating_points():
     def derivatives(alpha, beta):
         return asb.AeroBuildup(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=20, alpha=alpha, beta=beta),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=alpha, beta_deg=beta),
         ).run_with_stability_derivatives()
 
     together = derivatives(alpha, beta)
@@ -495,6 +506,128 @@ def test_stability_derivatives_of_array_operating_points():
 
     assert list(alpha) == [0, 3, 6]
     assert list(beta) == [0.0, 2.0, -1.0]
+
+
+@pytest.mark.parametrize("library", ["numbers", "Opti", "torch", "torch.vmap", "jax"])
+def test_exact_stability_derivatives(library):
+    """
+    The stability derivatives are exact, by automatic differentiation in the library of the inputs: they equal central
+    differences of `run()`, within the error of these.
+    """
+    airplane = make_whole_airplane()
+    state = dict(velocity=20.0, alpha_deg=4.0, beta_deg=3.0, p=0.1, q=0.2, r=-0.1)
+    radians = dict(alpha_deg=np.degrees(1), beta_deg=np.degrees(1))
+    radians |= dict(p=40 / airplane.b_ref, q=40 / airplane.c_ref, r=40 / airplane.b_ref)
+
+    def analyze(**changes):
+        return asb.AeroBuildup(airplane, asb.OperatingPoint(**{**state, **changes}))
+
+    if library == "numbers":
+        aero = analyze().run_with_stability_derivatives()
+    elif library == "Opti":
+        alpha = asb.Opti().variable(init_guess=state["alpha_deg"])
+        aero = analyze(alpha_deg=alpha).run_with_stability_derivatives()
+        aero = {
+            key: np.get_value(value) for key, value in aero.items() if key[0] == "C"
+        }
+    elif library == "jax":
+        jax = pytest.importorskip("jax")
+        jax.config.update("jax_enable_x64", True)
+        aero = analyze(alpha_deg=jax.numpy.array(4.0)).run_with_stability_derivatives()
+    else:
+        torch = pytest.importorskip("torch")
+        alpha = torch.tensor([state["alpha_deg"], 2.0], dtype=torch.float64)
+        if library == "torch":
+            aero = analyze(alpha_deg=alpha[0]).run_with_stability_derivatives()
+        else:
+            keys = [
+                c + v for c in ("CL", "CD", "CY", "Cl", "Cm", "Cn") for v in "abpqr"
+            ]
+
+            def get_derivatives(alpha):
+                aero = analyze(alpha_deg=alpha).run_with_stability_derivatives()
+                return torch.stack([torch.as_tensor(aero[key]) for key in keys])
+
+            aero = dict(zip(keys, torch.vmap(get_derivatives)(alpha)[0]))
+
+    step = 1e-6  # The rates change the drag much in a step of 1e-4
+    for name, radian in radians.items():
+        ahead, behind = [
+            analyze(**{name: state[name] + sign * step * radian}).run()
+            for sign in (1, -1)
+        ]
+        for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
+            assert float(aero[coefficient + name[0]]) == pytest.approx(
+                difference, rel=1e-5, abs=1e-7
+            ), coefficient + name[0]
+
+
+def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
+    """
+    A limit on the neutral point, with IPOPT's exact Hessian: the exact derivatives give the optimum of central
+    differences, and NeuralFoil's block gives the third derivatives that this needs, not NeuralFoil's own graph.
+    """
+    from aerosandbox.geometry.airfoil._neuralfoil_block import _NeuralFoil
+
+    def refuse(*args):
+        raise AssertionError("NeuralFoil's graph")
+
+    monkeypatch.setattr(_NeuralFoil, "formulas", refuse)
+    tensors, runs = _NeuralFoil.tensors, []
+    monkeypatch.setattr(
+        _NeuralFoil, "tensors", lambda *a: runs.append(1) or tensors(*a)
+    )
+
+    def solve(exact: bool):
+        opti = asb.Opti()
+        alpha = opti.variable(init_guess=3.0)
+        tail_chord = opti.variable(init_guess=0.3, lower_bound=0.05)
+        airplane = make_wing_airplane(airfoil="naca2412")
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=[3, y, 0], chord=tail_chord, airfoil=asb.Airfoil("naca0010")
+                )
+                for y in (0, 1)
+            ],
+        )
+        airplane.wings.append(tail)
+
+        def run(alpha):
+            op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)
+            return asb.AeroBuildup(airplane, op_point)
+
+        if exact:
+            aero = run(alpha).run_with_stability_derivatives(
+                beta=False, p=False, q=False, r=False
+            )
+            x_np = aero["x_np"]
+        else:
+            aero = run(alpha).run()
+            step = 1e-4
+            ahead, behind = [
+                run(alpha + sign * np.degrees(step)).run() for sign in (1, -1)
+            ]
+            CLa, Cma = [(ahead[key] - behind[key]) / (2 * step) for key in ("CL", "Cm")]
+            x_np = -Cma / CLa * airplane.c_ref
+        opti.subject_to([aero["CL"] == 0.5, x_np >= 0.6])
+        opti.minimize(aero["CD"] + 0.01 * tail_chord)
+        sol = opti.solve(verbose=False)
+        if exact:  # Also after the solve, and without parameters of the user's
+            later = run(alpha).run_with_stability_derivatives(
+                beta=False, p=False, q=False, r=False
+            )
+            assert sol(later["x_np"]) == pytest.approx(sol(x_np), rel=1e-12)
+            assert sol.sensitivity_report()["parameters"] == []
+        return sol(alpha), sol(tail_chord), sol(x_np)
+
+    exact = solve(exact=True)
+    assert runs  # The third derivatives
+    differences = solve(exact=False)
+    assert exact[2] == pytest.approx(0.6, abs=1e-8)  # The limit holds
+    assert exact == pytest.approx(differences, rel=1e-5)
 
 
 def make_wing_airplane(
@@ -516,7 +649,7 @@ def make_wing_airplane(
                         chord=chord,
                         airfoil=asb.Airfoil(airfoil),
                         control_surfaces=[
-                            asb.ControlSurface(hinge_point=0.75, deflection=flap)
+                            asb.ControlSurface(hinge_point=0.75, deflection_deg=flap)
                         ],
                     )
                     for y, chord in [(0, 1), (half_span, taper)]
@@ -542,7 +675,7 @@ def test_induced_drag_of_a_wing(aspect_ratio, taper, sweep, avl):
     panels, uniformly spaced.) It is within 5% here.
     """
     airplane = make_wing_airplane(aspect_ratio, taper, sweep)
-    op_point = asb.OperatingPoint(velocity=30, alpha=5)
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=5)
     aero = asb.AeroBuildup(airplane, op_point).run()
 
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / airplane.s_ref
@@ -574,7 +707,9 @@ def test_optimal_taper():
         ],
         s_ref=8,
     )
-    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=40, alpha=alpha)).run()
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=40, alpha_deg=alpha)
+    ).run()
     opti.subject_to([(root_chord + tip_chord) / 2 == 1, aero["CL"] == 0.7])
     opti.minimize(aero["D"])
     sol = opti.solve(verbose=False)
@@ -597,7 +732,7 @@ def test_lift_of_camber_and_flaps(wing, avl):
     panels, uniformly spaced.) It is within 7% here.
     """
     aero = asb.AeroBuildup(
-        make_wing_airplane(**wing), asb.OperatingPoint(velocity=50, alpha=0)
+        make_wing_airplane(**wing), asb.OperatingPoint(velocity=50, alpha_deg=0)
     ).run()
     assert aero["CL"] == pytest.approx(avl, rel=0.1)
 
@@ -612,7 +747,7 @@ def test_roll_due_to_sideslip_from_sweep(sweep, avl):
     """
     Clb, Clb_unswept = [
         asb.AeroBuildup(
-            make_wing_airplane(sweep=s), asb.OperatingPoint(velocity=50, alpha=4)
+            make_wing_airplane(sweep=s), asb.OperatingPoint(velocity=50, alpha_deg=4)
         ).run_with_stability_derivatives(alpha=False, p=False, q=False, r=False)["Clb"]
         for s in (sweep, 0)
     ]
@@ -627,7 +762,7 @@ def test_induced_drag_of_a_biplane(gap, avl):
     """
     wing = make_wing_airplane().wings[0]
     biplane = asb.Airplane(wings=[wing, wing.translate([0, 0, gap])], s_ref=16)
-    op_point = asb.OperatingPoint(velocity=30, alpha=5)
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=5)
     aero = asb.AeroBuildup(biplane, op_point).run()
 
     CDi = aero["D_induced"] / op_point.dynamic_pressure() / biplane.s_ref
@@ -649,7 +784,7 @@ def make_wing_in_pieces(points, chords, cuts, incidence=0):
         asb.WingXSec(
             xyz_le=point,
             chord=chord,
-            twist=incidence,
+            twist_deg=incidence,
             airfoil=asb.Airfoil("naca2412"),
         )
         for point, chord in zip(points, chords)
@@ -683,7 +818,7 @@ def test_wing_in_pieces(points, chords, drag_tolerance):
     A wing that is drawn as several wings, side by side, must have about the same results as the whole wing. A short
     piece at the tip gets too much lift here, and with it too much induced drag.
     """
-    op_point = asb.OperatingPoint(velocity=30, alpha=2)
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=2)
     whole, pieces = [
         asb.AeroBuildup(
             make_wing_in_pieces(points, chords, cuts, incidence=3), op_point
@@ -711,7 +846,7 @@ def test_canted_fins_on_a_wing():
     with_fins = airplane.copy()
     with_fins.wings = [*airplane.wings, fins]
     CL, CL_with_fins = [
-        asb.AeroBuildup(x, asb.OperatingPoint(velocity=30, alpha=5)).run()["CL"]
+        asb.AeroBuildup(x, asb.OperatingPoint(velocity=30, alpha_deg=5)).run()["CL"]
         for x in (airplane, with_fins)
     ]
     assert CL_with_fins == pytest.approx(CL, abs=0.03)
@@ -724,7 +859,9 @@ def test_wing_in_pieces_with_variables():
         airplane = make_wing_in_pieces(
             [[0, 0, 0], [0, y_cut, 0], [sweep, 4, 0]], [1, 1, tip_chord], cuts=[1]
         )
-        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30, alpha=5)).run()
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=30, alpha_deg=5)
+        ).run()
         return [aero[key] for key in ("CL", "CD", "Cm")]
 
     x = cas.MX.sym("x", 3)
@@ -781,7 +918,7 @@ def test_neutral_point_with_a_tail_or_a_canard(x_tail, z_tail, avl):
     first tail.
     """
     aero = asb.AeroBuildup(
-        make_wing_and_tail(x_tail, z_tail), asb.OperatingPoint(velocity=50, alpha=3)
+        make_wing_and_tail(x_tail, z_tail), asb.OperatingPoint(velocity=50, alpha_deg=3)
     ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
     assert aero["x_np"] == pytest.approx(avl, abs=0.04)
 
@@ -800,7 +937,9 @@ def test_wing_with_a_step_and_a_tail():
         outside.xyz_le = inside.xyz_le + np.array([0, step_width, 0])
         outside.chord = tip.chord = chord_outside
         airplane.wings[0].xsecs = [root, inside, outside, tip]
-        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=50, alpha=3)).run()
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)
+        ).run()
         return [aero[key] for key in ("CL", "CD", "Cm")]
 
     assert run(0.5, step_width=0) == pytest.approx(run(0.5, step_width=1e-4), rel=5e-3)
@@ -809,7 +948,9 @@ def test_wing_with_a_step_and_a_tail():
     middle = without_step.wings[0].xsecs[0].copy()
     middle.xyz_le = middle.xyz_le + np.array([0, 1, 0])
     without_step.wings[0].xsecs.insert(1, middle)
-    aero = asb.AeroBuildup(without_step, asb.OperatingPoint(velocity=50, alpha=3)).run()
+    aero = asb.AeroBuildup(
+        without_step, asb.OperatingPoint(velocity=50, alpha_deg=3)
+    ).run()
     assert run(1, step_width=0) == pytest.approx(
         [aero[key] for key in ("CL", "CD", "Cm")], rel=1e-10
     )
@@ -821,7 +962,7 @@ def test_gradients_of_an_airplane_with_two_wings():
     def run(x):
         aero = asb.AeroBuildup(
             make_wing_and_tail(4, 0.5, scale=x[1]),
-            asb.OperatingPoint(velocity=50, alpha=x[0], beta=2),
+            asb.OperatingPoint(velocity=50, alpha_deg=x[0], beta_deg=2),
         ).run()
         return [aero[key] for key in ("L", "D", "m_b", "n_b")]
 
@@ -846,7 +987,9 @@ def test_only_the_position_along_x_is_a_variable():
     def run(tip_x, tail_x):
         airplane = make_wing_and_tail(tail_x, 0.5)
         airplane.wings[0].xsecs[-1].xyz_le = np.array([tip_x, 4, 0])
-        aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=50, alpha=3)).run()
+        aero = asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=50, alpha_deg=3)
+        ).run()
         return [aero[key] for key in ("CL", "CD", "Cm")]
 
     x = cas.MX.sym("x", 2)
@@ -862,10 +1005,10 @@ def test_trim_in_optimization():
 
     airplane = make_wing_and_tail(4, 0.5)
     airplane.wings[1].xsecs[0].control_surfaces = [
-        asb.ControlSurface(name="elevator", deflection=elevator, hinge_point=0.7)
+        asb.ControlSurface(name="elevator", deflection_deg=elevator, hinge_point=0.7)
     ]
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=50, alpha=alpha), xyz_ref=[0.2, 0, 0]
+        airplane, asb.OperatingPoint(velocity=50, alpha_deg=alpha), xyz_ref=[0.2, 0, 0]
     ).run()
     opti.subject_to([aero["CL"] == 0.5, aero["Cm"] == 0])
     sol = opti.solve(verbose=False)
@@ -952,7 +1095,7 @@ def test_measured_roll_due_to_dihedral(airfoil, wing, measured):
     Clb, Clb_flat = [
         asb.AeroBuildup(
             make_vee(dihedral=dihedral, airfoil=airfoil, n_sections=2, **wing),
-            asb.OperatingPoint(velocity=36, alpha=2),
+            asb.OperatingPoint(velocity=36, alpha_deg=2),
         ).run_with_stability_derivatives(alpha=False, p=False, q=False, r=False)["Clb"]
         for dihedral in (5, 0)
     ]
@@ -976,7 +1119,7 @@ def test_measured_vee_tail():
             asb.OperatingPoint(velocity=8, **kwargs),
         ).run()
 
-    ratio = run(38.8, beta=4)["CY"] / run(0, alpha=4)["CL"]
+    ratio = run(38.8, beta_deg=4)["CY"] / run(0, alpha_deg=4)["CL"]
     assert ratio == pytest.approx(-0.0149 / 0.0675, rel=0.25)
 
 
@@ -999,7 +1142,7 @@ def test_vee_tail_behind_a_wing():
     tail = make_wing([[4, 0, 0], [4, np.cosd(35), np.sind(35)]], [0.5, 0.5], "naca0010")
     aero = asb.AeroBuildup(
         asb.Airplane(wings=[wing, tail], xyz_ref=[0.3, 0, 0]),
-        asb.OperatingPoint(velocity=60, alpha=3),
+        asb.OperatingPoint(velocity=60, alpha_deg=3),
     ).run_with_stability_derivatives(p=False, q=False, r=False)
     assert -aero["Cma"] / aero["CLa"] == pytest.approx(0.188, abs=0.015)
     assert aero["Cnb"] == pytest.approx(0.0447, rel=0.15)
@@ -1036,7 +1179,7 @@ def test_number_of_sections_does_not_matter():
                 c_ref=0.25,
                 b_ref=2,
             ),
-            asb.OperatingPoint(velocity=60, alpha=3, beta=2),
+            asb.OperatingPoint(velocity=60, alpha_deg=3, beta_deg=2),
         ).run_with_stability_derivatives()
 
     one, many = run(1), run(6)
@@ -1058,7 +1201,10 @@ def test_tapered_wing_with_changing_airfoils_and_twist():
             xsecs=[
                 asb.WingXSec([0, 0, 0], 1, airfoil=asb.Airfoil("naca4412")),
                 asb.WingXSec(
-                    [2.3, 4, 0], tip_chord, tip_twist, asb.Airfoil("naca0012")
+                    [2.3, 4, 0],
+                    tip_chord,
+                    twist_deg=tip_twist,
+                    airfoil=asb.Airfoil("naca0012"),
                 ),
             ],
         )
@@ -1067,7 +1213,9 @@ def test_tapered_wing_with_changing_airfoils_and_twist():
         )
 
     def run(airplane):
-        return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=3)).run()
+        return asb.AeroBuildup(
+            airplane, asb.OperatingPoint(velocity=20, alpha_deg=3)
+        ).run()
 
     airplane = make_airplane(0.3, -4)
     one = run(airplane)
@@ -1100,7 +1248,7 @@ def test_rate_derivatives_of_a_tapered_wing():
         aspect_ratio=6, taper=0.5, sweep=20, dihedral=5, airfoil="naca2412"
     )
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=30, alpha=3)
+        airplane, asb.OperatingPoint(velocity=30, alpha_deg=3)
     ).run_with_stability_derivatives(alpha=False, beta=False, q=False)
     assert aero["Clp"] == pytest.approx(-0.4130, rel=0.05)
     assert aero["Cnp"] == pytest.approx(-0.0520, rel=0.33)
@@ -1110,10 +1258,10 @@ def test_rate_derivatives_of_a_tapered_wing():
 @pytest.mark.parametrize(
     "aspect_ratio, dihedral, op_point, avl",
     [
-        (8, 35, dict(alpha=5), 0.0552),
-        (4, 60, dict(beta=5), 0.1176),
-        (4, 45, dict(alpha=3, beta=5), 0.1289),
-        (8, 0, dict(alpha=5), 0.0410),
+        (8, 35, dict(alpha_deg=5), 0.0552),
+        (4, 60, dict(beta_deg=5), 0.1176),
+        (4, 45, dict(alpha_deg=3, beta_deg=5), 0.1289),
+        (8, 0, dict(alpha_deg=5), 0.0410),
     ],
 )
 def test_induced_drag_of_equal_and_opposite_loads(
@@ -1162,7 +1310,7 @@ def test_induced_drag_with_winglets():
         )
         aero = asb.AeroBuildup(
             asb.Airplane(wings=[wing], s_ref=8),
-            asb.OperatingPoint(velocity=60, alpha=4),
+            asb.OperatingPoint(velocity=60, alpha_deg=4),
         ).run()
         return aero["D_induced"] / aero["CL"] ** 2
 
@@ -1173,7 +1321,7 @@ def test_wing_alone_has_the_drag_of_the_airplane():
     """The two ways to include the induced drag of a wing must agree."""
     airplane = make_vee(aspect_ratio=6, dihedral=20)
     analysis = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=50, alpha=4, beta=5, p=0.5)
+        airplane, asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=5, p=0.5)
     )
     aero = analysis.run()
     wing_aero = analysis.wing_aerodynamics(airplane.wings[0])
@@ -1187,7 +1335,7 @@ def test_gradient_with_respect_to_dihedral(dihedral):
 
     def run(x):
         aero = asb.AeroBuildup(
-            make_vee(4, x), asb.OperatingPoint(velocity=50, alpha=4, beta=3)
+            make_vee(4, x), asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3)
         ).run()
         return [aero[key] for key in ("L", "D", "Y", "l_b", "n_b")]
 
@@ -1233,7 +1381,7 @@ def test_gradients_of_twin_fins_with_a_fuselage():
                 fuselages=[fuselage],
                 xyz_ref=[0.3, 0, 0],
             ),
-            asb.OperatingPoint(velocity=50, alpha=4, beta=3),
+            asb.OperatingPoint(velocity=50, alpha_deg=4, beta_deg=3),
         ).run()
         return [aero[key] for key in ("L", "D", "Y", "m_b", "n_b")]
 
@@ -1270,7 +1418,7 @@ def test_induced_drag_of_toed_twin_fins(dihedral, bend):
         symmetric=True,
         xsecs=[
             asb.WingXSec(
-                xyz_le=xyz_le, chord=0.5, twist=4, airfoil=asb.Airfoil("naca0010")
+                xyz_le=xyz_le, chord=0.5, twist_deg=4, airfoil=asb.Airfoil("naca0010")
             )
             for xyz_le in points
         ],
@@ -1290,7 +1438,7 @@ def get_normalized_induced_drag(points):
             for y, z in points
         ],
     )
-    op_point = asb.OperatingPoint(velocity=60, alpha=4)
+    op_point = asb.OperatingPoint(velocity=60, alpha_deg=4)
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing], s_ref=8), op_point).run()
     return aero["D_induced"] / op_point.dynamic_pressure() / 8 / aero["CL"] ** 2
 
@@ -1351,7 +1499,8 @@ def test_dihedral_in_optimization():
 
     def run(dihedral, span):
         aero = asb.AeroBuildup(
-            make_tail(dihedral, span), asb.OperatingPoint(velocity=50, alpha=2, beta=2)
+            make_tail(dihedral, span),
+            asb.OperatingPoint(velocity=50, alpha_deg=2, beta_deg=2),
         ).run()
         return aero["CL"], aero["CY"]
 
@@ -1393,7 +1542,7 @@ def make_fin_on_fuselage(gap=0, radius=0.5, x=9):
 
 
 def get_side_force_of_fin(airplane):
-    op_point = asb.OperatingPoint(velocity=50, beta=3)
+    op_point = asb.OperatingPoint(velocity=50, beta_deg=3)
     aero = asb.AeroBuildup(airplane, op_point).run()
     return -aero["wing_aero_components"][0].Y
 
@@ -1456,7 +1605,7 @@ def test_fin_that_crosses_the_plane_of_symmetry():
         for xsec, sign in zip(airplane.wings[0].xsecs, (-1, 1)):
             xsec.xyz_le = xsec.xyz_le + np.array([0, sign * y, 0])
         return asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=50, beta=5, p=0.5)
+            airplane, asb.OperatingPoint(velocity=50, beta_deg=5, p=0.5)
         ).run()
 
     centered, rounded, tilted = [analyze(y) for y in (0, 1e-17, 1e-3)]
@@ -1470,7 +1619,7 @@ def test_pointed_wing_tip():
     pointed, blunt = [
         asb.AeroBuildup(
             make_wing_airplane(aspect_ratio=3, taper=taper, sweep=40),
-            asb.OperatingPoint(velocity=50, alpha=5),
+            asb.OperatingPoint(velocity=50, alpha_deg=5),
         ).run()
         for taper in (0, 1e-6)
     ]
@@ -1482,7 +1631,7 @@ def test_zero_airspeed():
     """At zero airspeed, such as at the start of a takeoff, the forces and moments are zero instead of NaN."""
     aero = asb.AeroBuildup(
         make_whole_airplane(),
-        asb.OperatingPoint(velocity=np.array([0.0, 20.0]), alpha=3),
+        asb.OperatingPoint(velocity=np.array([0.0, 20.0]), alpha_deg=3),
     ).run()
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b"):
         assert np.all(np.isfinite(aero[key]))
@@ -1494,7 +1643,8 @@ def test_gradients_with_flow_along_the_normal_of_a_wing():
     """The gradients must be finite if the flow is exactly normal to a wing, such as the fin at 90 degrees of sideslip."""
     x = cas.MX.sym("x", 2)
     aero = asb.AeroBuildup(
-        make_whole_airplane(), asb.OperatingPoint(velocity=20, alpha=x[0], beta=x[1])
+        make_whole_airplane(),
+        asb.OperatingPoint(velocity=20, alpha_deg=x[0], beta_deg=x[1]),
     ).run()
     y = cas.vertcat(aero["L"], aero["D"], aero["Y"], aero["m_b"], aero["n_b"])
     jacobian = cas.Function("jacobian", [x], [cas.jacobian(y, x)])
@@ -1505,7 +1655,7 @@ def test_gradients_with_flow_along_the_normal_of_a_wing():
 
 def test_fuselage_is_no_end_plate_for_a_fin_behind_it():
     """The end-plate effect must fade out behind the end of the fuselage, and ahead of its nose, within one radius."""
-    op_point = asb.OperatingPoint(velocity=50, beta=3)
+    op_point = asb.OperatingPoint(velocity=50, beta_deg=3)
     factors = [
         asb.AeroBuildup(airplane, op_point)._end_plate_factor_of_fuselages(
             airplane.wings[0]
@@ -1530,7 +1680,7 @@ def test_sweep_in_sideslip_with_flow_from_behind():
     from_front, from_behind = [
         asb.AeroBuildup(
             make_wing_airplane(sweep=30),
-            asb.OperatingPoint(velocity=50, alpha=alpha, beta=10),
+            asb.OperatingPoint(velocity=50, alpha_deg=alpha, beta_deg=10),
         ).run()
         for alpha in (5, 175)
     ]
@@ -1566,9 +1716,9 @@ def make_airplane_with_control_surfaces(
                 [1, 1, 0.6],
                 "naca2412",
                 [
-                    asb.ControlSurface(symmetric=False, deflection=aileron),
+                    asb.ControlSurface(symmetric=False, deflection_deg=aileron),
                     asb.ControlSurface(
-                        trailing_edge=False, hinge_point=0.15, deflection=slat
+                        trailing_edge=False, hinge_point=0.15, deflection_deg=slat
                     ),
                 ],
                 symmetric=True,
@@ -1577,14 +1727,14 @@ def make_airplane_with_control_surfaces(
                 [[4, 0, 0], [4.1, 0.2, 0], [4.2, 1, 0]],
                 [0.6, 0.6, 0.4],
                 "naca0012",
-                [asb.ControlSurface(deflection=elevator)],
+                [asb.ControlSurface(deflection_deg=elevator)],
                 symmetric=True,
             ),
             make_wing(
                 [[4, 0, 0.1], [4.1, 0, 0.3], [4.3, 0, 1]],
                 [0.6, 0.6, 0.4],
                 fin_airfoil,
-                [asb.ControlSurface(deflection=rudder)],
+                [asb.ControlSurface(deflection_deg=rudder)],
             ),
         ],
         xyz_ref=[0.3, 0, 0],
@@ -1608,7 +1758,7 @@ def test_symmetric_flow(kwargs):
     airplane = make_airplane_with_control_surfaces(**kwargs)
     beta = np.array([0, 1e-9])  # The first point is analyzed as symmetric
     aero = asb.AeroBuildup(
-        airplane, asb.OperatingPoint(velocity=30, alpha=4, beta=beta)
+        airplane, asb.OperatingPoint(velocity=30, alpha_deg=4, beta_deg=beta)
     ).run()
     for key in ("CL", "CY", "CD", "Cl", "Cm", "Cn", "D_wave", "analysis_confidence"):
         assert aero[key][0] == pytest.approx(aero[key][1], rel=1e-7, abs=1e-9), key
@@ -1624,7 +1774,7 @@ def test_deflections_that_are_arrays():
     def run(elevator):
         return asb.AeroBuildup(
             make_airplane_with_control_surfaces(elevator=elevator),
-            asb.OperatingPoint(velocity=30, alpha=3),
+            asb.OperatingPoint(velocity=30, alpha_deg=3),
         ).run_with_stability_derivatives()
 
     elevator = np.array([-5.0, 0.0, 3.0])
@@ -1658,9 +1808,11 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
 
     def get_n_nodes(airplane, n_points):
-        velocity, alpha = cas.MX.sym("velocity", n_points), cas.MX.sym("a", n_points)
+        opti = asb.Opti()
+        velocity = opti.variable(init_guess=np.full(n_points, 20.0))
+        alpha = opti.variable(init_guess=np.full(n_points, 3.0))
         analysis = asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=velocity, alpha=alpha)
+            airplane, asb.OperatingPoint(velocity=velocity, alpha_deg=alpha)
         )
         if with_derivatives:
             aero = analysis.run_with_stability_derivatives()
@@ -1668,7 +1820,8 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
         else:
             aero = analysis.run()
             outputs = [aero[key] for key in ("L", "D", "Cm")]
-        return cas.Function("f", [velocity, alpha], outputs).n_nodes()
+        outputs = [opti.casadi(x) for x in outputs]
+        return cas.Function("f", cas.symvar(cas.vertcat(*outputs)), outputs).n_nodes()
 
     airplane = make_airplane_with_control_surfaces()
     n_nodes = get_n_nodes(airplane, n_points=7)
@@ -1703,15 +1856,17 @@ def test_symbolic_geometry_at_many_operating_points(airfoils):
             wings=[wing], xyz_ref=[0, 0, 0], s_ref=1, c_ref=1, b_ref=1
         )
         aero = asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=velocity, alpha=x[2])
+            airplane, asb.OperatingPoint(velocity=velocity, alpha_deg=x[2])
         ).run_with_stability_derivatives(beta=False, p=False, r=False)
         return [aero[key] for key in ("L", "D", "m_b", "Cma")]
 
-    x, x0 = cas.MX.sym("x", 3), np.array([0.5, 2.0, 4.0])
-    y = cas.vertcat(*run(x))
-    f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
-    value, jacobian = [output.full() for output in f(x0)]
-    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
+    from aerosandbox.numpy._dispatch import jacobian_of
+
+    x0 = np.array([0.5, 2.0, 4.0])
+    x = asb.Opti().variable(x0)
+    value = np.get_value(np.concatenate(run(x)))
+    assert value == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
+    jacobian = jacobian_of(lambda x: np.concatenate(run(x)), x0, like=x)
 
     step = 1e-4
     for i in range(3):
@@ -1727,27 +1882,27 @@ def test_many_operating_points(monkeypatch):
     For NumPy arrays, NeuralFoil gets the analyses in blocks: all in one call would need gigabytes of memory for some
     thousand operating points. The results are the same.
     """
-    import neuralfoil as nf
+    from aerosandbox.geometry.airfoil import _neuralfoil_block
 
-    original = nf.get_aero_from_kulfan_parameters
+    original = _neuralfoil_block._run
     cases = []
 
-    def counted(*args, **kwargs):
-        cases.append(np.length(kwargs["alpha"]))
-        return original(*args, **kwargs)
+    def counted(X, n, *args):
+        cases.append(n)
+        return original(X, n, *args)
 
-    monkeypatch.setattr(nf, "get_aero_from_kulfan_parameters", counted)
+    monkeypatch.setattr(_neuralfoil_block, "_run", counted)
 
     def run(alpha, flap):
         airplane = make_wing_airplane(airfoil="naca2412", flap=flap)
-        op_point = asb.OperatingPoint(velocity=30, alpha=alpha, beta=2)
+        op_point = asb.OperatingPoint(velocity=30, alpha_deg=alpha, beta_deg=2)
         return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
 
     n = 1003  # Above 1000, each stability derivative has its own run
     alpha, flap = np.linspace(-5, 10, n), np.linspace(5, -5, n)
     many = run(alpha, flap)
-    assert sum(cases) > 20 * n
-    assert max(cases) <= 2000
+    assert sum(cases) >= n  # With the derivatives, in one run
+    assert max(cases) <= _neuralfoil_block.N_POINTS
 
     few = [0, 500, n - 1]
     aero = run(alpha[few], flap[few])
@@ -1776,7 +1931,7 @@ def test_airfoil_with_its_own_method(monkeypatch):
         airfoils = [airfoil_class("naca2412"), airfoil_class("naca0010")]
 
         def make_wing(x, span, airfoil, **kwargs):
-            surface = asb.ControlSurface(deflection=3, **kwargs)
+            surface = asb.ControlSurface(deflection_deg=3, **kwargs)
             return asb.Wing(
                 symmetric=True,
                 xsecs=[
@@ -1800,7 +1955,9 @@ def test_airfoil_with_its_own_method(monkeypatch):
     airplane = make_airplane(TrippedAirfoil)
 
     def get_results(airplane):
-        op_point = asb.OperatingPoint(velocity=20, alpha=np.array([-4, 4, 12]), beta=3)
+        op_point = asb.OperatingPoint(
+            velocity=20, alpha_deg=np.array([-4, 4, 12]), beta_deg=3
+        )
         return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
 
     results = get_results(airplane)
@@ -1812,10 +1969,12 @@ def test_airfoil_with_its_own_method(monkeypatch):
 
     ### The drag rises by as much as that of the airfoil
     airfoil_CDs = [
-        airfoil.get_aero_from_neuralfoil(alpha=1.5, Re=1.2e6, model_size="small")["CD"]
+        airfoil.get_aero_from_neuralfoil(alpha_deg=1.5, Re=1.2e6, model_size="small")[
+            "CD"
+        ]
         for airfoil in (asb.Airfoil("naca2412"), airplane.wings[0].xsecs[0].airfoil)
     ]
-    op_point = asb.OperatingPoint(velocity=20, alpha=2)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=2)
     clean, tripped = [
         asb.AeroBuildup(a, op_point).run()["D_profile"] / op_point.dynamic_pressure()
         for a in (make_airplane(asb.Airfoil), airplane)
@@ -1831,8 +1990,8 @@ def test_airfoil_with_its_own_method(monkeypatch):
     x0 = np.array([-4.0, 2.0, 3.0])
 
     def get_CD(x):
-        airplane.wings[0].xsecs[0].control_surfaces[0].deflection = x[2]
-        op_point = asb.OperatingPoint(velocity=20, alpha=x[:2])
+        airplane.wings[0].xsecs[0].control_surfaces[0].deflection_deg = x[2]
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=x[:2])
         return asb.AeroBuildup(airplane, op_point).run()["CD"]
 
     CD = get_CD(x)
@@ -1845,35 +2004,75 @@ def test_airfoil_with_its_own_method(monkeypatch):
     assert jacobian @ step == pytest.approx(difference, rel=1e-3)
 
 
-@pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
-def test_airfoil_method_that_takes_only_scalars(alpha):
+@pytest.mark.parametrize(
+    "alpha, Analysis",
+    [
+        (2, asb.AeroBuildup),
+        (np.linspace(-2, 6, 3), asb.AeroBuildup),
+        (2, functools.partial(asb.LiftingLine, spanwise_resolution=1)),
+    ],
+    ids=["AeroBuildup", "AeroBuildup, 3 points", "LiftingLine"],
+)
+def test_airfoil_method_that_takes_only_scalars(alpha, Analysis):
     """
-    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives. For several, it
-    is called for each of them if it does not take arrays.
+    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives, which then come
+    from finite differences, with a warning. For several, it is called for each of them if it does not take arrays.
+    `Trim` works with it, too.
     """
 
     class AirfoilWithStallDrag(asb.Airfoil):
-        def get_aero_from_neuralfoil(self, alpha, **kwargs):
-            aero = super().get_aero_from_neuralfoil(alpha=alpha, **kwargs)
-            if alpha > 10:
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            aero = super().get_aero_from_neuralfoil(alpha_deg=alpha_deg, **kwargs)
+            if float(alpha_deg) > 10:
                 aero["CD"] += 0.1
             return aero
 
-    def get_aero(airfoil):
+    def make_airplane(airfoil):
         wing = asb.Wing(
             symmetric=True,
             xsecs=[
                 asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=airfoil) for y in (0, 3)
             ],
         )
-        return asb.AeroBuildup(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=alpha)
+        tail = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec(
+                    xyz_le=[3, y, 0],
+                    chord=0.5,
+                    airfoil=asb.Airfoil("naca0010"),
+                    control_surfaces=[asb.ControlSurface(name="e")],
+                )
+                for y in (0, 1)
+            ],
+        )
+        return asb.Airplane(wings=[wing, tail])
+
+    def get_aero(airfoil):
+        return Analysis(
+            make_airplane(airfoil), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))
-    aero = get_aero(AirfoilWithStallDrag("naca2412"))
+    with pytest.warns(UserWarning, match="needs numbers"):
+        aero = get_aero(AirfoilWithStallDrag("naca2412"))
     for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
+
+    if np.ndim(alpha) == 0:
+        trims = [
+            asb.Trim(
+                airplane=make_airplane(airfoil),
+                op_point=asb.OperatingPoint(velocity=20),
+                mass_props=asb.MassProperties(mass=20, x_cg=0.4),
+                controls=["e"],
+                analysis=Analysis,
+            )
+            for airfoil in (asb.Airfoil("naca2412"), AirfoilWithStallDrag("naca2412"))
+        ]
+        assert np.get_value(trims[1].op_point.alpha_deg) == pytest.approx(
+            np.get_value(trims[0].op_point.alpha_deg), rel=1e-6
+        )
 
 
 def test_airfoil_method_with_a_value_for_each_operating_point():
@@ -1905,7 +2104,7 @@ def test_airfoil_method_with_a_value_for_each_operating_point():
             ]
         )
         return asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=20, alpha=-3, beta=beta)
+            airplane, asb.OperatingPoint(velocity=20, alpha_deg=-3, beta_deg=beta)
         ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     xtr, beta = [0.05, 0.6, 1.0], [0.0, 0.0, 5.0]
@@ -1931,8 +2130,8 @@ def test_airfoil_method_that_replaces_neuralfoil():
                 upper_weights=0.1 * np.ones(6),
             )
 
-        def get_aero_from_neuralfoil(self, alpha, **kwargs):
-            return {"CL": 0.1 * alpha, "CD": np.linspace(0.01, 0.02, n), "CM": 0}
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            return {"CL": 0.1 * alpha_deg, "CD": np.linspace(0.01, 0.02, n), "CM": 0}
 
     airfoil = AirfoilWithTable()
     wing = asb.Wing(
@@ -1942,7 +2141,7 @@ def test_airfoil_method_that_replaces_neuralfoil():
         ],
     )
     airplane = asb.Airplane(wings=[wing])
-    op_point = asb.OperatingPoint(velocity=270, alpha=np.linspace(0, 4, n))
+    op_point = asb.OperatingPoint(velocity=270, alpha_deg=np.linspace(0, 4, n))
     aero = asb.AeroBuildup(airplane, op_point).run()
     CD_profile = aero["D_profile"] / op_point.dynamic_pressure() / airplane.s_ref
     assert CD_profile == pytest.approx(np.linspace(0.01, 0.02, n), rel=1e-6)
@@ -1954,8 +2153,8 @@ def test_symmetric_airfoil_with_lift_from_its_own_method():
     """Such an airfoil has no camber, but its zero-lift angle has to come from its own method."""
 
     class ShiftedAirfoil(asb.Airfoil):
-        def get_aero_from_neuralfoil(self, alpha, **kwargs):
-            return super().get_aero_from_neuralfoil(alpha=alpha + 2, **kwargs)
+        def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+            return super().get_aero_from_neuralfoil(alpha_deg=alpha_deg + 2, **kwargs)
 
     def get_CL(airfoil, alpha):
         wing = asb.Wing(
@@ -1965,7 +2164,7 @@ def test_symmetric_airfoil_with_lift_from_its_own_method():
             ],
         )
         return asb.AeroBuildup(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha=alpha)
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20, alpha_deg=alpha)
         ).run()["CL"]
 
     assert get_CL(ShiftedAirfoil("naca0012"), alpha=1) == pytest.approx(
@@ -1988,11 +2187,11 @@ def make_wing_both_ways(right_half, deflections, has_root=True):
         return asb.WingXSec(
             xyz_le=[x, side * y, z],
             chord=chord,
-            twist=twist,
+            twist_deg=twist,
             airfoil=asb.Airfoil(airfoil),
             control_surfaces=[
                 asb.ControlSurface(
-                    deflection=right if side == 1 else left, symmetric=symmetric
+                    deflection_deg=right if side == 1 else left, symmetric=symmetric
                 )
             ],
         )
@@ -2091,8 +2290,8 @@ def test_wing_given_from_tip_to_tip(right_half, deflections, has_root, has_tail)
             ),
             asb.OperatingPoint(
                 velocity=50,
-                alpha=np.array([4, 4, 3, 14]),
-                beta=np.array([0, 5, -4, 0]),
+                alpha_deg=np.array([4, 4, 3, 14]),
+                beta_deg=np.array([0, 5, -4, 0]),
                 p=np.array([0, 0, 0.5, 0]),
                 q=np.array([0, 0, 0.3, 0]),
                 r=np.array([0, 0, 0.2, 0]),
@@ -2120,7 +2319,7 @@ def test_wing_given_from_tip_to_tip_in_optimization():
     def make_function(wing):
         aero = asb.AeroBuildup(
             asb.Airplane(wings=[wing], s_ref=5, c_ref=1, b_ref=8),
-            asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2, r=0.1),
+            asb.OperatingPoint(velocity=50, alpha_deg=3, beta_deg=4, p=0.2, r=0.1),
         ).run()
         outputs = cas.vertcat(*[aero[k] for k in ("CL", "CD", "CY", "Cl", "Cm", "Cn")])
         hessian, _ = cas.hessian(to_casadi(aero["CD"]), variables)
@@ -2193,7 +2392,7 @@ def test_wing_with_variables_on_both_or_one_side(init_guess, get_ends, tolerance
                 c_ref=1,
                 b_ref=8,
             ),
-            asb.OperatingPoint(velocity=50, alpha=3, beta=4, p=0.2),
+            asb.OperatingPoint(velocity=50, alpha_deg=3, beta_deg=4, p=0.2),
         ).run()
 
     symbolic = analyze(*get_ends(opti.variable(init_guess=init_guess)))
@@ -2235,7 +2434,7 @@ def test_roll_damping_of_wings_whose_halves_differ(points, chords, CD_induced, C
         c_ref=1,
         b_ref=8,
     )
-    op_point = asb.OperatingPoint(velocity=50, alpha=3, p=1)
+    op_point = asb.OperatingPoint(velocity=50, alpha_deg=3, p=1)
     aero = asb.AeroBuildup(airplane, op_point).run()
     assert aero["Cl"] == pytest.approx(1.1 * Cl, rel=0.12)
     assert aero["D_induced"] / op_point.dynamic_pressure() / 8 == pytest.approx(
@@ -2266,7 +2465,7 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
     is_implicit = Analysis is asb.NonlinearLiftingLine
     aero = Analysis(
         asb.Airplane(wings=[wing]),
-        asb.OperatingPoint(velocity=velocity, alpha=3),
+        asb.OperatingPoint(velocity=velocity, alpha_deg=3),
         **({} if Analysis is asb.AeroBuildup else dict(spanwise_resolution=2)),
         **(dict(opti=opti) if is_implicit else {}),
     ).run()

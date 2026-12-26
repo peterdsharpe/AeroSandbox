@@ -1,6 +1,7 @@
 import warnings
 
 import aerosandbox.numpy as np
+from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Literal
 from aerosandbox.atmosphere import Atmosphere
@@ -57,7 +58,7 @@ def solar_flux_outside_atmosphere_normal(
     return 1367 * (1 + 0.034 * np.cosd(360 * (day_of_year) / 365.25))
 
 
-def declination_angle(
+def declination_angle_deg(
     day_of_year: Vectorizable,
 ) -> Vectorizable:
     """
@@ -80,8 +81,10 @@ def declination_angle(
     return -23.4398 * np.cosd(360 / 365.25 * (day_of_year + 10))
 
 
-def solar_elevation_angle(
-    latitude: Vectorizable,
+@renamed_arguments
+def solar_elevation_angle_deg(
+    *,
+    latitude_deg: Vectorizable,
     day_of_year: Vectorizable,
     time: Vectorizable,
 ) -> Vectorizable:
@@ -95,7 +98,7 @@ def solar_elevation_angle(
 
     Parameters
     ----------
-    latitude : Vectorizable
+    latitude_deg : Vectorizable
         Local geographic latitude [degrees]. Positive for north, negative for south.
     day_of_year : Vectorizable
         Julian day (1 == Jan. 1, 365 == Dec. 31).
@@ -108,20 +111,22 @@ def solar_elevation_angle(
         Solar elevation angle [degrees] (angle between horizon and sun). Returns negative values
         if the sun is below the horizon.
     """
-    declination = declination_angle(day_of_year)
+    declination = declination_angle_deg(day_of_year)
 
-    sin_solar_elevation_angle = np.sind(declination) * np.sind(latitude) + np.cosd(
+    sin_solar_elevation_angle = np.sind(declination) * np.sind(latitude_deg) + np.cosd(
         declination
-    ) * np.cosd(latitude) * np.cosd(time / 86400 * 360)
+    ) * np.cosd(latitude_deg) * np.cosd(time / 86400 * 360)
 
-    solar_elevation_angle = np.arcsind(
+    solar_elevation_angle_deg = np.arcsind(
         _prepare_for_inverse_trig(sin_solar_elevation_angle)
     )  # in degrees
-    return solar_elevation_angle
+    return solar_elevation_angle_deg
 
 
-def solar_azimuth_angle(
-    latitude: Vectorizable,
+@renamed_arguments
+def solar_azimuth_angle_deg(
+    *,
+    latitude_deg: Vectorizable,
     day_of_year: Vectorizable,
     time: Vectorizable,
 ) -> Vectorizable:
@@ -132,7 +137,7 @@ def solar_azimuth_angle(
 
     Parameters
     ----------
-    latitude : Vectorizable
+    latitude_deg : Vectorizable
         Local geographic latitude [degrees]. Positive for north, negative for south.
     day_of_year : Vectorizable
         Julian day (1 == Jan. 1, 365 == Dec. 31).
@@ -148,14 +153,16 @@ def solar_azimuth_angle(
 
         * Output ranges from 0 to 360 degrees.
     """
-    declination = declination_angle(day_of_year)
+    declination = declination_angle_deg(day_of_year)
     sdec = np.sind(declination)
     cdec = np.cosd(declination)
-    slat = np.sind(latitude)
-    clat = np.cosd(latitude)
+    slat = np.sind(latitude_deg)
+    clat = np.cosd(latitude_deg)
     ctime = np.cosd(time / 86400 * 360)
 
-    elevation = solar_elevation_angle(latitude, day_of_year, time)
+    elevation = solar_elevation_angle_deg(
+        latitude_deg=latitude_deg, day_of_year=day_of_year, time=time
+    )
     cele = np.cosd(elevation)
 
     cos_azimuth = (sdec * clat - cdec * slat * ctime) / cele
@@ -164,13 +171,15 @@ def solar_azimuth_angle(
 
     is_solar_morning = np.mod(time, 86400) > 43200
 
-    solar_azimuth_angle = np.where(is_solar_morning, azimuth_raw, 360 - azimuth_raw)
+    solar_azimuth_angle_deg = np.where(is_solar_morning, azimuth_raw, 360 - azimuth_raw)
 
-    return solar_azimuth_angle
+    return solar_azimuth_angle_deg
 
 
+@renamed_arguments
 def airmass(
-    solar_elevation_angle: Vectorizable,
+    *,
+    solar_elevation_angle_deg: Vectorizable,
     altitude: Vectorizable = 0.0,
     method="Young",
 ) -> Vectorizable:
@@ -221,7 +230,7 @@ def airmass(
 
     Parameters
     ----------
-    solar_elevation_angle : Vectorizable
+    solar_elevation_angle_deg : Vectorizable
         Solar elevation angle [degrees] (angle between horizon and sun). Note that we use the
         true solar elevation angle, rather than the apparent one. The discrepancy comes from the
         fact that light refracts (curves) as it passes through the atmosphere's density gradient,
@@ -266,24 +275,24 @@ def airmass(
     earth_radius = 6371e3  # [m]
     refraction_at_horizon = 0.56  # [deg]
 
-    airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle)) * (
+    airmass_upwards = sea_level_airmass(np.fabs(solar_elevation_angle_deg)) * (
         pressure_ratio(altitude)
     )
     airmass_downwards = (
         2
         * sea_level_airmass(0)
-        * pressure_ratio(np.fmax(lowest_altitude_of_ray(solar_elevation_angle), 0))
+        * pressure_ratio(np.fmax(lowest_altitude_of_ray(solar_elevation_angle_deg), 0))
         - airmass_upwards
     )
     sun_is_visible = (
         lowest_altitude_of_ray(
-            np.fmin(solar_elevation_angle + refraction_at_horizon, 0)
+            np.fmin(solar_elevation_angle_deg + refraction_at_horizon, 0)
         )
         >= 0
     )
 
     return np.where(
-        solar_elevation_angle >= 0, airmass_upwards, airmass_downwards
+        solar_elevation_angle_deg >= 0, airmass_upwards, airmass_downwards
     ) + np.where(
         sun_is_visible,
         0,
@@ -291,13 +300,15 @@ def airmass(
     )
 
 
+@renamed_arguments
 def solar_flux(
-    latitude: Vectorizable,
+    *,
+    latitude_deg: Vectorizable,
     day_of_year: Vectorizable,
     time: Vectorizable,
     altitude: Vectorizable = 0.0,
-    panel_azimuth_angle: Vectorizable = 0.0,
-    panel_tilt_angle: Vectorizable = 0.0,
+    panel_azimuth_angle_deg: Vectorizable = 0.0,
+    panel_tilt_angle_deg: Vectorizable = 0.0,
     air_quality: Literal["typical", "clean", "polluted"] = "typical",
     albedo: Vectorizable = 0.2,
     **deprecated_kwargs,
@@ -320,7 +331,7 @@ def solar_flux(
 
     Parameters
     ----------
-    latitude : Vectorizable
+    latitude_deg : Vectorizable
         Local geographic latitude [degrees]. Positive for north, negative for south.
     day_of_year : Vectorizable
         The day of the year, represented in the Julian day format (i.e., 1 == Jan. 1,
@@ -338,7 +349,7 @@ def solar_flux(
     altitude : Vectorizable
         Altitude of the panel above sea level [meters]. This affects atmospheric absorption and
         scattering characteristics.
-    panel_azimuth_angle : Vectorizable
+    panel_azimuth_angle_deg : Vectorizable
         The azimuth angle of the panel normal [degrees] (the compass direction in which the
         panel normal is tilted). Irrelevant if the panel tilt angle is 0 (e.g., the panel is
         horizontal).
@@ -346,7 +357,7 @@ def solar_flux(
         * 0 corresponds to North, 90 corresponds to East.
 
         * Input ranges from 0 to 360 degrees.
-    panel_tilt_angle : Vectorizable
+    panel_tilt_angle_deg : Vectorizable
         The angle between the panel normal and vertical (zenith) [degrees].
 
         * Note: this angle convention is different than the solar elevation angle convention!
@@ -419,18 +430,19 @@ def solar_flux(
             f"solar_flux() received deprecated keyword argument(s) "
             f"{', '.join(repr(key) for key in deprecated_kwargs)}, which are ignored.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=3,  # Past `renamed_arguments`
         )
 
     flux_outside_atmosphere = solar_flux_outside_atmosphere_normal(
         day_of_year=day_of_year
     )
 
-    solar_elevation = solar_elevation_angle(latitude, day_of_year, time)
-    solar_azimuth = solar_azimuth_angle(latitude, day_of_year, time)
+    location = dict(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)
+    solar_elevation = solar_elevation_angle_deg(**location)
+    solar_azimuth = solar_azimuth_angle_deg(**location)
 
     relative_airmass = airmass(
-        solar_elevation_angle=solar_elevation,
+        solar_elevation_angle_deg=solar_elevation,
         altitude=altitude,
     )
 
@@ -461,11 +473,11 @@ def solar_flux(
     # Indicates that absorption and scattering happen in a 18:10 ratio, at least in AM1.5 conditions. We extrapolate
     # this to all conditions.
 
-    panel_tilt_angle = np.mod(panel_tilt_angle, 360)
+    panel_tilt_angle_deg = np.mod(panel_tilt_angle_deg, 360)
     fraction_of_panel_facing_sky = np.where(
-        panel_tilt_angle < 180,
-        1 - panel_tilt_angle / 180,
-        -1 + panel_tilt_angle / 180,
+        panel_tilt_angle_deg < 180,
+        1 - panel_tilt_angle_deg / 180,
+        -1 + panel_tilt_angle_deg / 180,
     )
 
     diffuse_irradiance = scattering_losses * (
@@ -479,10 +491,10 @@ def solar_flux(
     # than this one: at sea level, by a factor of 1.1 at 15 degrees, 1.2 at 10, and 1.8 at 5.
 
     cosine_of_angle_between_panel_normal_and_sun = np.cosd(solar_elevation) * np.sind(
-        panel_tilt_angle
-    ) * np.cosd(panel_azimuth_angle - solar_azimuth) + np.sind(
+        panel_tilt_angle_deg
+    ) * np.cosd(panel_azimuth_angle_deg - solar_azimuth) + np.sind(
         solar_elevation
-    ) * np.cosd(panel_tilt_angle)
+    ) * np.cosd(panel_tilt_angle_deg)
     cosine_of_angle_between_panel_normal_and_sun = np.fmax(
         cosine_of_angle_between_panel_normal_and_sun, 0
     )  # Accounts for if you have a downwards-pointing panel while the sun is above you.
@@ -498,8 +510,9 @@ def solar_flux(
     return flux_on_panel
 
 
+@renamed_arguments
 def peak_sun_hours_per_day_on_horizontal(
-    latitude: Vectorizable, day_of_year: Vectorizable
+    *, latitude_deg: Vectorizable, day_of_year: Vectorizable
 ) -> Vectorizable:
     """
     Compute how many hours of equivalent peak sun you get per day.
@@ -509,7 +522,7 @@ def peak_sun_hours_per_day_on_horizontal(
 
     Parameters
     ----------
-    latitude : Vectorizable
+    latitude_deg : Vectorizable
         Latitude [degrees].
     day_of_year : Vectorizable
         Julian day (1 == Jan. 1, 365 == Dec. 31).
@@ -524,14 +537,14 @@ def peak_sun_hours_per_day_on_horizontal(
     warnings.warn(
         "Use `solar_flux()` function from this module instead and integrate, which allows far greater granularity.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     time = np.linspace(0, 86400, 1000)
-    fluxes = solar_flux(latitude, day_of_year, time)
+    fluxes = solar_flux(latitude_deg=latitude_deg, day_of_year=day_of_year, time=time)
     energy_per_area = np.sum(np.trapz(fluxes) * np.diff(time))
 
     duration_of_equivalent_peak_sun = energy_per_area / solar_flux(
-        latitude, day_of_year, time=0.0
+        latitude_deg=latitude_deg, day_of_year=day_of_year, time=0.0
     )
 
     sun_hours = duration_of_equivalent_peak_sun / 3600
@@ -539,13 +552,16 @@ def peak_sun_hours_per_day_on_horizontal(
     return sun_hours
 
 
-def length_day(latitude: Vectorizable, day_of_year: Vectorizable) -> Vectorizable:
+@renamed_arguments
+def length_day(
+    *, latitude_deg: Vectorizable, day_of_year: Vectorizable
+) -> Vectorizable:
     """
     Give the duration where the sun is above the horizon on a given day.
 
     Parameters
     ----------
-    latitude : Vectorizable
+    latitude_deg : Vectorizable
         Local geographic latitude [degrees]. Positive for north, negative for south.
     day_of_year : Vectorizable
         Julian day (1 == Jan. 1, 365 == Dec. 31).
@@ -555,9 +571,11 @@ def length_day(latitude: Vectorizable, day_of_year: Vectorizable) -> Vectorizabl
     Vectorizable
         The duration where the sun is above the horizon on a given day [seconds].
     """
-    dec = declination_angle(day_of_year)
+    dec = declination_angle_deg(day_of_year)
 
-    constant = -np.sind(dec) * np.sind(latitude) / (np.cosd(dec) * np.cosd(latitude))
+    constant = (
+        -np.sind(dec) * np.sind(latitude_deg) / (np.cosd(dec) * np.cosd(latitude_deg))
+    )
 
     sun_time_nondim = 2 * np.arccos(_prepare_for_inverse_trig(constant))
     sun_time = sun_time_nondim / (2 * np.pi) * 86400
@@ -586,6 +604,8 @@ def mass_MPPT(power: Vectorizable) -> Vectorizable:
     return constant * power**exponent
 
 
+__getattr__ = module_getattr(globals())  # Names the new names of renamed functions
+
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import aerosandbox.tools.pretty_plots as p
@@ -604,7 +624,7 @@ if __name__ == "__main__":
     hour = time / 3600
 
     base_kwargs = dict(
-        latitude=23.5,
+        latitude_deg=23.5,
         day_of_year=172,
         time=time,
     )
@@ -631,8 +651,8 @@ if __name__ == "__main__":
             hour,
             solar_flux(
                 **base_kwargs,
-                panel_tilt_angle=90 - solar_elevation_angle(**base_kwargs),
-                panel_azimuth_angle=solar_azimuth_angle(**base_kwargs),
+                panel_tilt_angle_deg=90 - solar_elevation_angle_deg(**base_kwargs),
+                panel_azimuth_angle_deg=solar_azimuth_angle_deg(**base_kwargs),
                 air_quality=q,
             ),
             color=quality_colors[q],
@@ -681,19 +701,19 @@ z [deg],AM [-],Solar Flux Lower Bound [W/m^2],Solar Flux Upper Bound [W/m^2]
 
     fluxes = solar_flux(
         **base_kwargs,
-        panel_tilt_angle=90 - solar_elevation_angle(**base_kwargs),
-        panel_azimuth_angle=solar_azimuth_angle(**base_kwargs),
+        panel_tilt_angle_deg=90 - solar_elevation_angle_deg(**base_kwargs),
+        panel_azimuth_angle_deg=solar_azimuth_angle_deg(**base_kwargs),
     )
-    elevations = solar_elevation_angle(**base_kwargs)
+    elevations = solar_elevation_angle_deg(**base_kwargs)
 
     fig, ax = plt.subplots()
     for q in quality_colors.keys():
         plt.plot(
-            solar_elevation_angle(**base_kwargs),
+            solar_elevation_angle_deg(**base_kwargs),
             solar_flux(
                 **base_kwargs,
-                panel_tilt_angle=90 - solar_elevation_angle(**base_kwargs),
-                panel_azimuth_angle=solar_azimuth_angle(**base_kwargs),
+                panel_tilt_angle_deg=90 - solar_elevation_angle_deg(**base_kwargs),
+                panel_azimuth_angle_deg=solar_azimuth_angle_deg(**base_kwargs),
                 air_quality=q,
             ),
             color=quality_colors[q],

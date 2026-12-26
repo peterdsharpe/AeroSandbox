@@ -1,8 +1,10 @@
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     _float_results,
+    _Results,
     _unexpected_arguments_error,
 )
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.geometry.polygon import Polygon
 from aerosandbox.geometry.airfoil.airfoil_families import (
@@ -53,7 +55,7 @@ def _takes_batches(method):
     """
     from aerosandbox.common import _unflatten
 
-    names = ("alpha", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
+    names = ("alpha_deg", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
     signature = inspect.signature(method)
 
     @functools.wraps(method)
@@ -110,7 +112,7 @@ class Airfoil(Polygon):
     Examples
     --------
     >>> airfoil = asb.Airfoil("naca2412")
-    >>> aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6, mach=0)
+    >>> aero = airfoil.get_aero_from_neuralfoil(alpha_deg=5, Re=1e6, mach=0)
     >>> CL, CD, CM = aero["CL"], aero["CD"], aero["CM"]
     """
 
@@ -372,9 +374,11 @@ class Airfoil(Polygon):
             np.asarray(self.coordinates, dtype=float).tobytes()
         )
 
+    @renamed_arguments
     def generate_polars(
         self,
-        alphas=np.linspace(-13, 13, 27),
+        *,
+        alphas_deg=np.linspace(-13, 13, 27),
         Res=np.geomspace(1e3, 1e8, 12),
         cache_filename: str | None = None,
         xfoil_kwargs: dict[str, Any] | None = None,
@@ -401,8 +405,8 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        alphas
-            The range of alphas to sample from XFoil at [degrees].
+        alphas_deg
+            The range of angles of attack to sample from XFoil at [degrees].
         Res
             The range of Reynolds numbers to sample from XFoil at [dimensionless].
         cache_filename : str | None
@@ -445,7 +449,7 @@ class Airfoil(Polygon):
                 "Cannot generate polars for an airfoil that you don't have the coordinates of!"
             )
 
-        alphas, Res = np.asarray(alphas), np.asarray(Res)
+        alphas_deg, Res = np.asarray(alphas_deg), np.asarray(Res)
 
         ### Set defaults
         if xfoil_kwargs is None:
@@ -477,7 +481,11 @@ class Airfoil(Polygon):
         if cache_filename is not None:
             try:
                 with open(cache_filename, "r") as f:
-                    data = {k: np.array(v) for k, v in json.load(f).items()}
+                    data = {
+                        # Caches of AeroSandbox 4 have "alpha"
+                        ("alpha_deg" if k == "alpha" else k): np.array(v)
+                        for k, v in json.load(f).items()
+                    }
             except FileNotFoundError:
                 pass
 
@@ -494,8 +502,10 @@ class Airfoil(Polygon):
             def get_run_data(
                 Re,
             ):  # Get the data for an XFoil alpha sweep at one specific Re.
-                run_data = XFoil(airfoil=self, Re=Re, **xfoil_kwargs).alpha(alphas)
-                run_data["Re"] = Re * np.ones_like(run_data["alpha"])
+                run_data = XFoil(airfoil=self, Re=Re, **xfoil_kwargs).alpha(
+                    alpha_deg=alphas_deg
+                )
+                run_data["Re"] = Re * np.ones_like(run_data["alpha_deg"])
                 return run_data  # Data is a dict where keys are figures of merit [str] and values are 1D ndarrays.
 
             from tqdm import tqdm
@@ -551,7 +561,7 @@ class Airfoil(Polygon):
         ### Make the interpolators for attached aerodynamics
         from aerosandbox.modeling import UnstructuredInterpolatedModel
 
-        attached_alphas_to_use = alphas[::2] if len(alphas) > 20 else alphas
+        attached_alphas_to_use = alphas_deg[::2] if len(alphas_deg) > 20 else alphas_deg
 
         alpha_resample = np.concatenate(
             [
@@ -569,7 +579,7 @@ class Airfoil(Polygon):
         )  # This is the list of points that we're going to resample from the XFoil runs for our InterpolatedModel, using an RBF.
 
         x_data = {
-            "alpha": data["alpha"],
+            "alpha": data["alpha_deg"],
             "ln_Re": np.log(data["Re"]),
         }
         x_data_resample = {"alpha": alpha_resample, "ln_Re": np.log(Re_resample)}
@@ -596,8 +606,8 @@ class Airfoil(Polygon):
         from aerosandbox.library.aerodynamics import transonic
 
         ### Determine if separated
-        alpha_stall_positive = np.max(data["alpha"])  # Across all Re
-        alpha_stall_negative = np.min(data["alpha"])  # Across all Re
+        alpha_stall_positive = np.max(data["alpha_deg"])  # Across all Re
+        alpha_stall_negative = np.min(data["alpha_deg"])  # Across all Re
 
         def separation_parameter(alpha, Re=0):
             """
@@ -616,7 +626,7 @@ class Airfoil(Polygon):
         )
 
         CL_if_separated, CD_if_separated, CM_if_separated = (
-            airfoil_coefficients_post_stall(airfoil=self, alpha=alpha_resample)
+            airfoil_coefficients_post_stall(airfoil=self, alpha_deg=alpha_resample)
         )
 
         CD_if_separated = CD_if_separated + np.median(data["CD"])
@@ -663,7 +673,7 @@ class Airfoil(Polygon):
                 CL = CL_mach_0 / prandtl_glauert_beta
 
                 mach_crit = transonic.mach_crit_Korn(
-                    CL=CL, t_over_c=self.max_thickness(), sweep=0, kappa_A=0.95
+                    CL=CL, t_over_c=self.max_thickness(), sweep_deg=0, kappa_A=0.95
                 )
 
                 ### Accounts approximately for the lift drop due to buffet.
@@ -732,7 +742,7 @@ class Airfoil(Polygon):
                 t_over_c = self.max_thickness()
 
                 mach_crit = transonic.mach_crit_Korn(
-                    CL=CL, t_over_c=t_over_c, sweep=0, kappa_A=0.92
+                    CL=CL, t_over_c=t_over_c, sweep_deg=0, kappa_A=0.92
                 )
                 mach_dd = mach_crit + (0.1 / 80) ** (1 / 3)
                 CD_wave = np.where(
@@ -819,10 +829,12 @@ class Airfoil(Polygon):
         self.CD_function = CD_function
         self.CM_function = CM_function
 
+    @renamed_arguments
     @_takes_batches
     def get_aero_from_neuralfoil(
         self,
-        alpha: Vectorizable,
+        *,
+        alpha_deg: Vectorizable,
         Re: Vectorizable,
         mach: Vectorizable = 0.0,
         n_crit: Vectorizable = 9.0,
@@ -841,7 +853,7 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        alpha : Vectorizable
+        alpha_deg : Vectorizable
             Angle of attack [degrees].
         Re : Vectorizable
             Reynolds number [dimensionless].
@@ -873,14 +885,14 @@ class Airfoil(Polygon):
             A dictionary of aerodynamic outputs (e.g., "CL", "CD", "CM", "Cpmin", ...): floats if
             all inputs are scalars, and arrays otherwise.
         """
-        alpha, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
-            alpha, Re, mach, n_crit, xtr_upper, xtr_lower
+        alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower = _as_vectors(
+            alpha_deg, Re, mach, n_crit, xtr_upper, xtr_lower
         )
 
         ### Normalize the inputs and evaluate
         normalization_outputs = self._normalize_to_kulfan_airfoil()
         normalized_airfoil = normalization_outputs["airfoil"]
-        delta_alpha = normalization_outputs["rotation_angle"]  # degrees
+        delta_alpha = normalization_outputs["rotation_angle_deg"]
         x_translation_LE = normalization_outputs["x_translation"]
         y_translation_LE = normalization_outputs["y_translation"]
         scale = normalization_outputs["scale_factor"]
@@ -893,7 +905,7 @@ class Airfoil(Polygon):
         )
 
         raw_aero = normalized_airfoil.get_aero_from_neuralfoil(
-            alpha=alpha + delta_alpha,
+            alpha_deg=alpha_deg + delta_alpha,
             Re=Re / scale,
             mach=mach,
             n_crit=n_crit,
@@ -906,17 +918,19 @@ class Airfoil(Polygon):
 
         ### Move the moment reference from the airfoil's quarter-chord point to (0.25, 0)
         # Lift and drag act along the wind axes, so first convert them to this airfoil's axes
-        CN = raw_aero["CL"] * np.cosd(alpha) + raw_aero["CD"] * np.sind(alpha)
-        CA = raw_aero["CD"] * np.cosd(alpha) - raw_aero["CL"] * np.sind(alpha)
+        CN = raw_aero["CL"] * np.cosd(alpha_deg) + raw_aero["CD"] * np.sind(alpha_deg)
+        CA = raw_aero["CD"] * np.cosd(alpha_deg) - raw_aero["CL"] * np.sind(alpha_deg)
         raw_aero["CM"] = raw_aero["CM"] + scale * (
             CA * y_translation_qc - CN * x_translation_qc
         )
 
         return _float_results(raw_aero)
 
+    @renamed_arguments
     def plot_polars(
         self,
-        alphas: np.ndarray | list[float] = np.linspace(-20, 20, 500),
+        *,
+        alphas_deg: np.ndarray | list[float] = np.linspace(-20, 20, 500),
         Res: np.ndarray | list[float] = 10 ** np.arange(3, 9),
         mach: float = 0.0,
         show: bool = True,
@@ -930,7 +944,7 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        alphas : np.ndarray | list[float]
+        alphas_deg : np.ndarray | list[float]
             The angles of attack to plot at [degrees].
         Res : np.ndarray | list[float]
             The Reynolds numbers to plot at [dimensionless].
@@ -972,20 +986,26 @@ class Airfoil(Polygon):
             Re_colors = [p.adjust_lightness(color, 0.7) for color in Re_colors]
 
         for i, Re in enumerate(Res):
-            kwargs = dict(alpha=alphas, Re=Re, mach=mach)
+            kwargs = dict(alpha=alphas_deg, Re=Re, mach=mach)
 
             plt.sca(ax[0, 0])
-            plt.plot(alphas, self.CL_function(**kwargs), color=Re_colors[i], alpha=0.7)
+            plt.plot(
+                alphas_deg, self.CL_function(**kwargs), color=Re_colors[i], alpha=0.7
+            )
 
             plt.sca(ax[0, 1])
-            plt.plot(alphas, self.CD_function(**kwargs), color=Re_colors[i], alpha=0.7)
+            plt.plot(
+                alphas_deg, self.CD_function(**kwargs), color=Re_colors[i], alpha=0.7
+            )
 
             plt.sca(ax[1, 0])
-            plt.plot(alphas, self.CM_function(**kwargs), color=Re_colors[i], alpha=0.7)
+            plt.plot(
+                alphas_deg, self.CM_function(**kwargs), color=Re_colors[i], alpha=0.7
+            )
 
             plt.sca(ax[1, 1])
             plt.plot(
-                alphas,
+                alphas_deg,
                 self.CL_function(**kwargs) / self.CD_function(**kwargs),
                 color=Re_colors[i],
                 alpha=0.7,
@@ -1275,7 +1295,7 @@ class Airfoil(Polygon):
         """
         return np.linalg.norm(self.coordinates[0, :] - self.coordinates[-1, :])
 
-    def TE_angle(self) -> float:
+    def TE_angle_deg(self) -> float:
         """
         Return the trailing edge angle of the airfoil, in degrees.
         """
@@ -1449,7 +1469,7 @@ class Airfoil(Polygon):
                 - "scale_factor": the amount by which the airfoil was scaled (if >1, the airfoil
                   had to get bigger)
 
-                - "rotation_angle": the angle (in degrees) by which the airfoil was rotated about
+                - "rotation_angle_deg": the angle (in degrees) by which the airfoil was rotated about
                   the LE. Sign convention is that positive angles rotate the airfoil
                   counter-clockwise.
 
@@ -1458,7 +1478,7 @@ class Airfoil(Polygon):
                 - "x_translation" is the amount by which the airfoil's LE had to be translated
                   in the x-direction to get it to the origin.
 
-                - "rotation_angle" is the angle (in degrees) by which the airfoil had to be
+                - "rotation_angle_deg" is the angle (in degrees) by which the airfoil had to be
                   rotated (CCW).
 
         Returns
@@ -1469,7 +1489,7 @@ class Airfoil(Polygon):
             - A copy of the airfoil with the new coordinates (default), or
 
             - A dictionary with keys "airfoil", "x_translation", "y_translation",
-              "scale_factor", and "rotation_angle". See the documentation for the `return_dict`
+              "scale_factor", and "rotation_angle_deg". See the documentation for the `return_dict`
               parameter for more information.
         """
 
@@ -1511,17 +1531,21 @@ class Airfoil(Polygon):
         if not return_dict:
             return newfoil
         else:
-            return {
-                "airfoil": newfoil,
-                "x_translation": x_translation,
-                "y_translation": y_translation,
-                "scale_factor": scale_factor,
-                "rotation_angle": np.degrees(rotation_angle),
-            }
+            return _Results(
+                {
+                    "airfoil": newfoil,
+                    "x_translation": x_translation,
+                    "y_translation": y_translation,
+                    "scale_factor": scale_factor,
+                    "rotation_angle_deg": np.degrees(rotation_angle),
+                }
+            )
 
+    @renamed_arguments
     def add_control_surface(
         self,
-        deflection: float = 0.0,
+        *,
+        deflection_deg: float = 0.0,
         hinge_point_x: float = 0.75,
         modify_coordinates: bool = True,
         modify_polars: bool = True,
@@ -1534,7 +1558,7 @@ class Airfoil(Polygon):
 
         Parameters
         ----------
-        deflection : float
+        deflection_deg : float
             Deflection angle [degrees]. Downwards-positive.
         hinge_point_x : float
             Chordwise location of the hinge, as a fraction of chord (x/c).
@@ -1553,7 +1577,7 @@ class Airfoil(Polygon):
         if modify_coordinates:
             # Find the hinge point
             hinge_point_y = np.where(
-                deflection > 0,
+                deflection_deg > 0,
                 self.local_camber(hinge_point_x)
                 - self.local_thickness(hinge_point_x) / 2,
                 self.local_camber(hinge_point_x)
@@ -1564,15 +1588,15 @@ class Airfoil(Polygon):
             hinge_point = np.reshape(np.array([hinge_point_x, hinge_point_y]), (1, 2))
 
             def is_behind_hinge(xy: np.ndarray) -> np.ndarray:
-                return (xy[:, 0] - hinge_point_x) * np.cosd(deflection / 2) - (
+                return (xy[:, 0] - hinge_point_x) * np.cosd(deflection_deg / 2) - (
                     xy[:, 1] - hinge_point_y
-                ) * np.sind(deflection / 2) > 0
+                ) * np.sind(deflection_deg / 2) > 0
 
             orig_u = self.upper_coordinates()
             orig_l = self.lower_coordinates()[1:, :]
 
             rotation_matrix = np.rotation_matrix_2D(
-                angle=-np.radians(deflection),
+                angle=-np.radians(deflection_deg),
             )
 
             def T(xy):
@@ -1620,7 +1644,7 @@ class Airfoil(Polygon):
                 # Polar functions can exist without coordinates; then, use the changes of a typical airfoil.
                 section = self if self.coordinates is not None else Airfoil("naca0012")
                 surface = ControlSurface(
-                    deflection=deflection, hinge_point=hinge_point_x
+                    deflection_deg=deflection_deg, hinge_point=hinge_point_x
                 )
 
                 def aero_with_and_without_deflection(alpha, Re, mach):
@@ -1636,7 +1660,8 @@ class Airfoil(Polygon):
 
                     aeros = [
                         section.get_aero_from_neuralfoil(
-                            *inputs, control_surfaces=surfaces
+                            **dict(zip(("alpha_deg", "Re", "mach"), inputs)),
+                            control_surfaces=surfaces,
                         )
                         for surfaces in ([surface], [])
                     ]
@@ -2338,13 +2363,13 @@ if __name__ == "__main__":
 
     fig, ax = plt.subplots(4, 2, figsize=(6.4, 6.4), dpi=200)
 
-    alpha = np.linspace(-90, 90, 500)
+    alpha_deg = np.linspace(-90, 90, 500)
     sizes = ["xsmall", "small", "medium", "large", "xlarge"]
     colors = plt.cm.rainbow(np.linspace(0, 1, len(sizes)))[::-1]
 
     for i, ms in enumerate(sizes):
         aero = af.get_aero_from_neuralfoil(
-            alpha=alpha,
+            alpha_deg=alpha_deg,
             Re=1e6,
             mach=0.3,
             model_size=ms,
@@ -2358,7 +2383,7 @@ if __name__ == "__main__":
             ax.T.flatten(),
             ["CL", "CD", "CM", "Cpmin", "mach_crit", "Top_Xtr", "Bot_Xtr", "Cpmin_0"],
         ):
-            a.plot(alpha, aero[key], **kwargs)
+            a.plot(alpha_deg, aero[key], **kwargs)
             if key == "CD":
                 a.set_yscale("log")
             a.set_ylabel(key)
@@ -2367,7 +2392,7 @@ if __name__ == "__main__":
 
     # af.draw()
     # af.generate_polars(
-    #     alphas=np.linspace(-10, 15, 61),
+    #     alphas_deg=np.linspace(-10, 15, 61),
     # )
     # af.plot_polars(
     #     Res=np.geomspace(1e4, 1e6, 6)

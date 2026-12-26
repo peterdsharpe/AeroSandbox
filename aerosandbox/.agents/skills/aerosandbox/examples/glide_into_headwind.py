@@ -82,7 +82,7 @@ opti = asb.Opti()
 wind = opti.parameter()  # m/s, headwind: a fixed number in each solve
 speed = opti.variable(init_guess=35, lower_bound=3, upper_bound=100)  # m/s, airspeed
 alpha = opti.variable(init_guess=0, lower_bound=-6, upper_bound=8)  # deg
-op_point = asb.OperatingPoint(atmosphere=atmo, velocity=speed, alpha=alpha)
+op_point = asb.OperatingPoint(atmosphere=atmo, velocity=speed, alpha_deg=alpha)
 aero = asb.AeroBuildup(airplane, op_point).run()
 
 # In a steady glide, the weight has a part along the flight path, which balances the
@@ -108,7 +108,7 @@ speed_wind, distance_wind = sol(speed), sol(distance)
 alphas = np.linspace(-3.5, 8, 116)
 airspeed = 30 * np.ones_like(alphas)
 for _ in range(5):  # repeat, because the coefficients depend a little on the speed
-    op_point = asb.OperatingPoint(atmosphere=atmo, velocity=airspeed, alpha=alphas)
+    op_point = asb.OperatingPoint(atmosphere=atmo, velocity=airspeed, alpha_deg=alphas)
     aero = asb.AeroBuildup(airplane, op_point).run()
     force_coefficient = np.sqrt(aero["CL"] ** 2 + aero["CD"] ** 2)
     dynamic_pressure = weight / (airplane.s_ref * force_coefficient)

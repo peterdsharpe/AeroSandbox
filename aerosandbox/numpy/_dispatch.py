@@ -3,7 +3,8 @@ NumPy's functions, for the arrays of several libraries.
 
 `numpy` is NumPy's own namespace, except that a call with arrays of PyTorch or JAX goes to that library, see `_torch.py` and
 `_jax.py`. The unknowns of an optimization need no such step: NumPy itself hands its functions over to them, through its own
-protocols, see `_unsolved.py`. NumPy only does not look into lists, so the call passes by there, too.
+protocols, see `_unsolved.py`, and so it does for numbers that carry their derivatives, see `_dual.py`. NumPy only does not
+look into lists, so the call passes by there, too.
 
 So AeroSandbox writes each formula once, with the functions from here, and it does not know which library it works with.
 """
@@ -36,7 +37,8 @@ _libraries = _Libraries()
 
 def library_of(x) -> str | None:
     """
-    Return "torch" or "jax" if `x` is, or contains, an array of that library, and "unsolved" for unknowns of an `Opti`.
+    Return "torch" or "jax" if `x` is, or contains, an array of that library, "unsolved" for unknowns of an `Opti`, and "dual"
+    for numbers that carry their derivatives, inside AeroSandbox (see `_dual.py`).
 
     If there are both, this is "unsolved": the problem then also records what is done to the other arrays.
 
@@ -250,6 +252,21 @@ def gradient_of(f, x, like=None):
     if library in (None, "unsolved"):
         return _module("unsolved").gradient(f, x)
     return _module(library).gradient(f, convert_like(x, like))
+
+
+def jacobian_of(f, x, like=None):
+    """
+    Return the derivatives of `f(x)` by `x`, in the shape of `f(x)` and then that of `x`, by forward mode: for few inputs.
+
+    The arguments are those of `gradient_of()`. For numbers, `f` gets them with their derivatives (see `_dual.py`).
+    """
+    like = x if like is None else like
+    library = library_of(like)
+    if library in (None, "dual"):
+        return _module("dual").jacobian(f, x)
+    if library == "unsolved":
+        return _module(library).jacobian(f, x)
+    return _module(library).jacobian(f, convert_like(x, like))
 
 
 def vectorize(f, like):

@@ -1,3 +1,4 @@
+from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.common_point_mass import (
     _DynamicsPointMassBaseClass,
 )
@@ -30,8 +31,8 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
 
     Indirect control variables:
 
-    * `alpha`: Angle of attack. [degrees]
-    * `beta`: Sideslip angle. [degrees]
+    * `alpha_deg`: Angle of attack. [degrees]
+    * `beta_deg`: Sideslip angle. [degrees]
     * `bank`: Bank angle. [radians]
 
     Control variables:
@@ -54,8 +55,9 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
         speed: Vectorizable = 0,
         gamma: Vectorizable = 0,
         track: Vectorizable = 0,
-        alpha: Vectorizable = 0,
-        beta: Vectorizable = 0,
+        *,
+        alpha_deg: Vectorizable = 0,
+        beta_deg: Vectorizable = 0,
         bank: Vectorizable = 0,
     ):
         # Initialize state variables
@@ -68,8 +70,8 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
         self.track = track
 
         # Initialize indirect control variables
-        self.alpha = alpha
-        self.beta = beta
+        self.alpha_deg = alpha_deg
+        self.beta_deg = beta_deg
         self.bank = bank
 
         # Initialize control variables
@@ -90,14 +92,16 @@ class DynamicsPointMass3DSpeedGammaTrack(_DynamicsPointMassBaseClass):
 
     @property
     def control_variables(self) -> dict[str, Vectorizable]:
-        return {
-            "alpha": self.alpha,
-            "beta": self.beta,
-            "bank": self.bank,
-            "Fx_w": self.Fx_w,
-            "Fy_w": self.Fy_w,
-            "Fz_w": self.Fz_w,
-        }
+        return _Results(
+            {
+                "alpha_deg": self.alpha_deg,
+                "beta_deg": self.beta_deg,
+                "bank": self.bank,
+                "Fx_w": self.Fx_w,
+                "Fy_w": self.Fy_w,
+                "Fz_w": self.Fz_w,
+            }
+        )
 
     def state_derivatives(self) -> dict[str, Vectorizable]:
         d_speed = self.Fx_w / self.mass_props.mass

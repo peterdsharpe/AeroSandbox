@@ -1,3 +1,4 @@
+from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.point_3D.speed_gamma_track import (
     DynamicsPointMass3DSpeedGammaTrack,
 )
@@ -24,7 +25,7 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
 
     Indirect control variables:
 
-    * `alpha`: Angle of attack. [degrees]
+    * `alpha_deg`: Angle of attack. [degrees]
 
     Control variables:
 
@@ -43,7 +44,8 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
         z_e: Vectorizable = 0,
         speed: Vectorizable = 0,
         gamma: Vectorizable = 0,
-        alpha: Vectorizable = 0,
+        *,
+        alpha_deg: Vectorizable = 0,
     ):
         # Initialize state variables
         self.mass_props = MassProperties(mass=0) if mass_props is None else mass_props
@@ -56,8 +58,8 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
         self.bank = 0
 
         # Initialize indirect control variables
-        self.alpha = alpha
-        self.beta = 0
+        self.alpha_deg = alpha_deg
+        self.beta_deg = 0
         self.bank = 0
 
         # Initialize control variables
@@ -76,11 +78,13 @@ class DynamicsPointMass2DSpeedGamma(DynamicsPointMass3DSpeedGammaTrack):
 
     @property
     def control_variables(self) -> dict[str, Vectorizable]:
-        return {
-            "alpha": self.alpha,
-            "Fx_w": self.Fx_w,
-            "Fz_w": self.Fz_w,
-        }
+        return _Results(
+            {
+                "alpha_deg": self.alpha_deg,
+                "Fx_w": self.Fx_w,
+                "Fz_w": self.Fz_w,
+            }
+        )
 
     def state_derivatives(self) -> dict[str, Vectorizable]:
         derivatives = super().state_derivatives()

@@ -70,7 +70,7 @@ SetParmVal( wid, "X_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[0]} );
 SetParmVal( wid, "Y_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[1]} );
 SetParmVal( wid, "Z_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[2]} );
 SetParmVal( wid, "X_Rel_Rotation", "XForm", {directions[0]} );
-SetParmVal( wid, "Twist", "XSec_0", {wing.xsecs[0].twist} );
+SetParmVal( wid, "Twist", "XSec_0", {wing.xsecs[0].twist_deg} );
 SetParmVal( wid, "Twist_Location", "XSec_0", 0.0 );
 SetParmVal( wid, "Sym_Ancestor", "Sym", 0.0 ); // Global Origin
 SetParmVal( wid, "Sym_Planar_Flag", "Sym", {"2.0" if wing.symmetric else "0.0"} ); // 0 = None, 2 = XZ sym.
@@ -88,7 +88,7 @@ SetParmVal( wid, "Tip_Chord", "XSec_{i + 1}", {xsec_b.chord} );
 SetParmVal( wid, "Span", "XSec_{i + 1}", {dyz_le[i]});
 SetParmVal( wid, "Sweep", "XSec_{i + 1}", {sweep_le[i]} );
 SetParmVal( wid, "Sweep_Location", "XSec_{i + 1}", 0.0 );
-SetParmVal( wid, "Twist", "XSec_{i + 1}", {xsec_b.twist} );
+SetParmVal( wid, "Twist", "XSec_{i + 1}", {xsec_b.twist_deg} );
 SetParmVal( wid, "Twist_Location", "XSec_{i + 1}", 0.0 );
 SetParmVal( wid, "Dihedral", "XSec_{i + 1}", {dihedrals[i]} );
 SetParmVal( wid, "SectTess_U", "XSec_{i + 1}", 10 );
@@ -152,16 +152,28 @@ if __name__ == "__main__":
         name="Main Wing",
         xsecs=[
             WingXSec(
-                xyz_le=[1, 0, 0], chord=1.1, twist=-20, airfoil=Airfoil(name="dae11")
+                xyz_le=[1, 0, 0],
+                chord=1.1,
+                twist_deg=-20,
+                airfoil=Airfoil(name="dae11"),
             ),
             WingXSec(
-                xyz_le=[1, 2, 0], chord=0.9, twist=40, airfoil=Airfoil(name="NACA4412")
+                xyz_le=[1, 2, 0],
+                chord=0.9,
+                twist_deg=40,
+                airfoil=Airfoil(name="NACA4412"),
             ),
             WingXSec(
-                xyz_le=[2, 5, 0], chord=0.5, twist=0, airfoil=Airfoil(name="NACA3412")
+                xyz_le=[2, 5, 0],
+                chord=0.5,
+                twist_deg=0,
+                airfoil=Airfoil(name="NACA3412"),
             ),
             WingXSec(
-                xyz_le=[2, 10, 5], chord=0.25, twist=0, airfoil=Airfoil(name="NACA2412")
+                xyz_le=[2, 10, 5],
+                chord=0.25,
+                twist_deg=0,
+                airfoil=Airfoil(name="NACA2412"),
             ),
         ],
     )

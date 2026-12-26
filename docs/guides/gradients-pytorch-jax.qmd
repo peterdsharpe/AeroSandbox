@@ -50,7 +50,7 @@ def make_airplane(span, chord, tail_length):  # m
     return asb.Airplane(wings=[wing, tail])
 ```
 
-Which dimension costs the most drag? Give the function tensors with `requires_grad=True`, and call `backward()` on the drag. One call gives its derivatives with respect to all dimensions. (`alpha` is the angle of attack, between the wing and the air that comes toward it.)
+Which dimension costs the most drag? Give the function tensors with `requires_grad=True`, and call `backward()` on the drag. One call gives its derivatives with respect to all dimensions. (`alpha_deg` is the angle of attack in degrees, between the wing and the air that comes toward it.)
 
 ```{python}
 import torch
@@ -65,7 +65,7 @@ def make_inputs():
 
 
 x = make_inputs()
-flight = asb.OperatingPoint(velocity=12, alpha=2)  # m/s, degrees
+flight = asb.OperatingPoint(velocity=12, alpha_deg=2)  # m/s, degrees
 drag = asb.AeroBuildup(make_airplane(**x), flight).run()["D"]  # N
 drag.backward()
 
@@ -111,7 +111,7 @@ trim = asb.Trim(
 )
 trim.thrust.backward()  # In level flight, the thrust is equal to the drag
 
-print(f"Drag: {trim.thrust:.3f} N, at {trim.op_point.alpha:.2f} degrees")
+print(f"Drag: {trim.thrust:.3f} N, at {trim.op_point.alpha_deg:.2f} degrees")
 for name, value in x_level.items():
     print(f"  {name:12} {value.grad:+.4f} N per meter")
 ```
@@ -261,7 +261,7 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 
 ## Your own network inside an optimization {#sec-gradients-network}
 
-The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its first and second derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
+The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
 
 ```{python}
 import torch

@@ -5,11 +5,29 @@ import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
+from aerosandbox.aerodynamics.aero_3D.stability_derivatives import _warn_of_differences
 from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
+from aerosandbox.numpy._unsolved import NoValueYet
 from aerosandbox.geometry import Airplane
 from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
+
+
+def _get_jacobian_of_points(f: Callable, x: _onp.ndarray) -> _onp.ndarray:
+    """
+    Return the Jacobian [point, error, unknown] of the errors `f(x)` [point, error] by the unknowns `x` [point, unknown], of
+    which each point depends only on its own row: exact, in one run on numbers that carry their derivatives (see
+    `aerosandbox.numpy._dual`), along each unknown of all points at once.
+    """
+    from aerosandbox.numpy import _dual
+
+    n, m = x.shape
+    tangent = _onp.zeros((m, n, m))
+    for j in range(m):
+        tangent[j, :, j] = 1
+    errors = f(_dual.make(x, tangent))
+    return _onp.moveaxis(_dual.tangent_of(errors, m), 0, -1)
 
 
 class Trim(ImplicitAnalysis):
@@ -42,9 +60,9 @@ class Trim(ImplicitAnalysis):
     Attributes
     ----------
     op_point : OperatingPoint
-        The operating point in trim, with its `alpha` [deg], `beta` [deg], and angular rates `p`,
+        The operating point in trim, with its `alpha_deg` and `beta_deg`, and angular rates `p`,
         `q`, and `r` [rad/s].
-    deflections : dict[str, float | np.ndarray]
+    deflections_deg : dict[str, float | np.ndarray]
         The deflection of each control surface in `controls` [deg].
     thrust : float | np.ndarray
         The thrust [N]. Negative if the airplane needs a brake to hold this flight path.
@@ -66,7 +84,7 @@ class Trim(ImplicitAnalysis):
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
     >>> )
-    >>> trim.op_point.alpha, trim.deflections["Elevator"], trim.thrust, trim.aero["CD"]
+    >>> trim.op_point.alpha_deg, trim.deflections_deg["Elevator"], trim.thrust, trim.aero["CD"]
 
     Get its dynamic modes in trim:
 
@@ -84,7 +102,7 @@ class Trim(ImplicitAnalysis):
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
-    >>>     flight_path_angle=glide_angle,
+    >>>     flight_path_angle_deg=glide_angle,
     >>>     opti=opti,
     >>> )
     >>> opti.subject_to(trim.thrust == 0)
@@ -100,8 +118,9 @@ class Trim(ImplicitAnalysis):
         op_point: OperatingPoint,
         mass_props: MassProperties,
         controls: Sequence[str],
-        bank_angle: Vectorizable = 0.0,
-        flight_path_angle: Vectorizable = 0.0,
+        *,
+        bank_angle_deg: Vectorizable = 0.0,
+        flight_path_angle_deg: Vectorizable = 0.0,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
     ):
@@ -127,10 +146,10 @@ class Trim(ImplicitAnalysis):
             The names of up to three control surfaces of the airplane that trim it. Their
             deflections in `airplane` are replaced; those of other control surfaces (e.g., flaps)
             are kept.
-        bank_angle : Vectorizable
+        bank_angle_deg : Vectorizable
             The bank angle: that of the lift vector, about the flight path. Positive is a turn to
             the right. [degrees]
-        flight_path_angle : Vectorizable
+        flight_path_angle_deg : Vectorizable
             The angle between the flight path and the horizon. Positive is a climb. [degrees]
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
@@ -176,7 +195,7 @@ class Trim(ImplicitAnalysis):
             )
 
         for name, angle in dict(
-            bank_angle=bank_angle, flight_path_angle=flight_path_angle
+            bank_angle_deg=bank_angle_deg, flight_path_angle_deg=flight_path_angle_deg
         ).items():
             if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
@@ -190,19 +209,22 @@ class Trim(ImplicitAnalysis):
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
-        self.bank_angle = bank_angle
-        self.flight_path_angle = flight_path_angle
+        self.bank_angle_deg = bank_angle_deg
+        self.flight_path_angle_deg = flight_path_angle_deg
         self.analysis = analysis
         self.g = g
 
         ##### Set up the unknowns
         n = max(
-            np.length(x) for x in (op_point, mass_props, bank_angle, flight_path_angle)
+            np.length(x)
+            for x in (op_point, mass_props, bank_angle_deg, flight_path_angle_deg)
         )
-        unknowns = ["alpha", *self.controls] + (["beta"] if len(controls) >= 2 else [])
+        unknowns = ["alpha_deg", *self.controls] + (
+            ["beta_deg"] if len(controls) >= 2 else []
+        )
 
         init_guess = 0.0 if n == 1 else _onp.zeros(n)
-        lower_bound = {name: -20 if name == "alpha" else -30 for name in unknowns}
+        lower_bound = {name: -20 if name == "alpha_deg" else -30 for name in unknowns}
         upper_bound = {name: 30 for name in unknowns}
 
         ##### Solve
@@ -219,7 +241,14 @@ class Trim(ImplicitAnalysis):
             self._set_state(airplane, op_point, solution)
             self.opti.subject_to([error == 0 for error in self._get_errors()])
 
-        inputs = airplane, op_point, mass_props, bank_angle, flight_path_angle, g
+        inputs = (
+            airplane,
+            op_point,
+            mass_props,
+            bank_angle_deg,
+            flight_path_angle_deg,
+            g,
+        )
         library = find_in(inputs, np.library_of)
         is_traced = library == "jax" and find_in(
             inputs, lambda x: np.is_symbolic(x) or None
@@ -231,8 +260,23 @@ class Trim(ImplicitAnalysis):
             return
 
         get_errors = functools.partial(self._get_errors_at, airplane, op_point)
+        # Exact derivatives, except for analyses that are black boxes (AVL) or that have a solver of their own
+        example = analysis(airplane=airplane, op_point=op_point)
+        is_exact = getattr(example, "_has_exact_derivatives", lambda: False)()
 
-        def get_jacobian(x, errors):
+        def get_exact_jacobian(get_errors, x):
+            """The exact Jacobian, or None if an airfoil's own method needs numbers. Then, differences, with a warning."""
+            nonlocal is_exact
+            try:
+                return _get_jacobian_of_points(get_errors, x)
+            except NoValueYet as error:
+                _warn_of_differences(error, "Jacobian in `Trim`", stacklevel=6)
+                is_exact = False
+                return None
+
+        def get_jacobian(x, errors, get_errors=get_errors):
+            if is_exact and (jacobian := get_exact_jacobian(get_errors, x)) is not None:
+                return jacobian
             step = 0.01  # [deg]; large enough for AVL, whose output is rounded
             return _onp.stack(
                 [
@@ -248,30 +292,37 @@ class Trim(ImplicitAnalysis):
         x = _onp.zeros((n, len(unknowns)))
         if library in ("torch", "jax"):
             # Solve with numbers, and then differentiate the equations
-            *inputs, mass_props, bank_angle, flight_path_angle, g = get_numbers(inputs)
+            *inputs, mass_props, bank_angle_deg, flight_path_angle_deg, g = get_numbers(
+                inputs
+            )
             trim = Trim(
                 *inputs,
                 mass_props,
                 self.controls,
-                bank_angle,
-                flight_path_angle,
-                analysis,
-                g,
+                bank_angle_deg=bank_angle_deg,
+                flight_path_angle_deg=flight_path_angle_deg,
+                analysis=analysis,
+                g=g,
             )
             solution = {
-                "alpha": trim.op_point.alpha,
-                "beta": trim.op_point.beta,
-                **trim.deflections,
+                "alpha_deg": trim.op_point.alpha_deg,
+                "beta_deg": trim.op_point.beta_deg,
+                **trim.deflections_deg,
             }
             x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
-            # The plan: an exact Jacobian, once it costs no more than these differences (commit 36c4a51a has one).
-            step = 0.01  # [deg]
-            differences = [
-                trim._get_errors_at(*inputs, x + step * direction)
-                - trim._get_errors_at(*inputs, x - step * direction)
-                for direction in _onp.eye(len(unknowns))
-            ]
-            jacobian = _onp.stack(differences, axis=2) / (2 * step)
+            jacobian = None
+            if is_exact:
+                jacobian = get_exact_jacobian(
+                    functools.partial(trim._get_errors_at, *inputs), x
+                )
+            if jacobian is None:
+                step = 0.01  # [deg]
+                differences = [
+                    trim._get_errors_at(*inputs, x + step * direction)
+                    - trim._get_errors_at(*inputs, x - step * direction)
+                    for direction in _onp.eye(len(unknowns))
+                ]
+                jacobian = _onp.stack(differences, axis=2) / (2 * step)
             get_errors(np.differentiate_root(get_errors, x, jacobian))
             return
 
@@ -361,7 +412,7 @@ class Trim(ImplicitAnalysis):
         """
         Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point.
         """
-        names = ["alpha", *self.controls, "beta"][: x.shape[1]]
+        names = ["alpha_deg", *self.controls, "beta_deg"][: x.shape[1]]
         solution = {
             name: x[:, i] if len(x) > 1 else x[0, i] for i, name in enumerate(names)
         }
@@ -378,20 +429,22 @@ class Trim(ImplicitAnalysis):
         """
         Set the attributes that describe the flight condition, for given values of the unknowns.
         """
-        self.deflections = {name: solution[name] for name in self.controls}
-        self.airplane = airplane.with_control_deflections(self.deflections)
+        self.deflections_deg = {name: solution[name] for name in self.controls}
+        self.airplane = airplane.with_control_deflections(
+            deflections_deg=self.deflections_deg
+        )
         self.airplane.xyz_ref = list(self.mass_props.xyz_cg)
 
         self.op_point = op_point.copy()
-        self.op_point.alpha = solution["alpha"]
-        self.op_point.beta = solution.get("beta", op_point.beta)
+        self.op_point.alpha_deg = solution["alpha_deg"]
+        self.op_point.beta_deg = solution.get("beta_deg", op_point.beta_deg)
 
         # In a steady turn, the airplane rotates about the vertical, which is in wind axes:
-        turn_rate = self.g * np.tand(self.bank_angle) / op_point.velocity  # [rad/s]
+        turn_rate = self.g * np.tand(self.bank_angle_deg) / op_point.velocity  # [rad/s]
         down = (
-            -np.sind(self.flight_path_angle),
-            np.cosd(self.flight_path_angle) * np.sind(self.bank_angle),
-            np.cosd(self.flight_path_angle) * np.cosd(self.bank_angle),
+            -np.sind(self.flight_path_angle_deg),
+            np.cosd(self.flight_path_angle_deg) * np.sind(self.bank_angle_deg),
+            np.cosd(self.flight_path_angle_deg) * np.cosd(self.bank_angle_deg),
         )
         self.op_point.p, self.op_point.q, self.op_point.r = self.op_point.convert_axes(
             *[turn_rate * component for component in down],
@@ -401,7 +454,7 @@ class Trim(ImplicitAnalysis):
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
-            self.flight_path_angle
+            self.flight_path_angle_deg
         )
 
     def _get_errors(self) -> list[Vectorizable]:
@@ -409,7 +462,9 @@ class Trim(ImplicitAnalysis):
         Get the errors of the equations, as coefficients (e.g., of `CL`), which are zero in trim.
         """
         weight = self.mass_props.mass * self.g
-        lift = weight * np.cosd(self.flight_path_angle) / np.cosd(self.bank_angle)
+        lift = (
+            weight * np.cosd(self.flight_path_angle_deg) / np.cosd(self.bank_angle_deg)
+        )
 
         ### Gyroscopic moments, in body axes. (The mass properties are in geometry axes.)
         p, q, r = self.op_point.p, self.op_point.q, self.op_point.r
@@ -454,7 +509,9 @@ class Trim(ImplicitAnalysis):
         results = []
         for i in range(n):
             airplane = self.airplane.with_control_deflections(
-                {name: get_item(x, i) for name, x in self.deflections.items()}
+                deflections_deg={
+                    name: get_item(x, i) for name, x in self.deflections_deg.items()
+                }
             )
             airplane.xyz_ref = [get_item(x, i) for x in self.airplane.xyz_ref]
             op_point = self.op_point.get_new_instance_with_state(
@@ -464,7 +521,8 @@ class Trim(ImplicitAnalysis):
 
         def is_numeric(value):  # Not, e.g., the results of single wings
             return (
-                np.is_symbolic(value) or _onp.asarray(value).dtype.kind in "fi"
+                np.is_symbolic(value)
+                or _onp.asarray(np.get_value(value)).dtype.kind in "fi"
             ) and np.length(value) in (1, 3)
 
         def stack(values):

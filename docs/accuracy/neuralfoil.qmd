@@ -36,7 +36,7 @@ import aerosandbox.numpy as np
 
 airfoil = asb.Airfoil("naca4412")
 alpha = np.linspace(-4, 18, 89)  # degrees
-aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=2e6)
+aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=2e6)
 
 i = np.argmax(aero["CL"])
 print(f"Maximum CL: {aero['CL'][i]:.2f} at {alpha[i]:.1f} degrees")
@@ -151,7 +151,7 @@ measured = {
 angles = np.linspace(5, 20, 61)
 computed, confidence = {}, {}
 for name in measured:
-    result = asb.Airfoil(f"naca{name}").get_aero_from_neuralfoil(alpha=angles, Re=9e6)
+    result = asb.Airfoil(f"naca{name}").get_aero_from_neuralfoil(alpha_deg=angles, Re=9e6)
     peak = np.argmax(result["CL"])
     computed[name] = result["CL"][peak]
     confidence[name] = result["analysis_confidence"][peak]
