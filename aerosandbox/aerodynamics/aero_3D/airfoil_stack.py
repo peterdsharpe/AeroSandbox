@@ -29,7 +29,7 @@ _NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
 
 def _without_default_transition(kwargs: dict) -> dict:
     """
-    Leave out the transition arguments that are plain numbers equal to NeuralFoil's defaults.
+    Leave out the transition arguments that are numbers equal to NeuralFoil's defaults (not tensors or variables).
 
     An airfoil's own `get_aero_from_neuralfoil()` gets the rest, so that one that sets its own trip, as in
     `super().get_aero_from_neuralfoil(**kwargs, xtr_upper=0.1)`, keeps working.
@@ -39,8 +39,8 @@ def _without_default_transition(kwargs: dict) -> dict:
         for k, v in kwargs.items()
         if not (
             k in _NEURALFOIL_DEFAULTS
-            and isinstance(v, (int, float))
-            and not isinstance(v, bool)
+            and np.is_number(v)
+            and np.ndim(v) == 0
             and v == _NEURALFOIL_DEFAULTS[k]
         )
     }
