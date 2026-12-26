@@ -458,6 +458,7 @@ def _search(
     is_open,
     eps,
     has_length,
+    with_ends=True,
 ):
     """
     Find the closest point of the surface to each point, with the values of the inputs only.
@@ -700,10 +701,11 @@ def _search(
         return n if onp.dot(n, origins[j] - origins[i]) >= 0 else -n
 
     ### (Not of a cross-section without area: a face that is a line or a point has no inside.)
-    if not is_open and inside(sections[0]) is not None:
+    ### (Without them, with `with_ends` False: the side wall alone, for `signed_distance_to_loft(split_ends=True)`)
+    if with_ends and not is_open and inside(sections[0]) is not None:
         i = sections[0]
         faces.append((i, -along_loft(i, i + 1), inside(i)))
-    if inside(sections[-1] + 1) is not None:
+    if with_ends and inside(sections[-1] + 1) is not None:
         i = sections[-1] + 1
         faces.append((i, -along_loft(i, i - 1), inside(i)))
     for k in onp.flatnonzero(~has_length):
@@ -926,8 +928,16 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
     return distance
 
 
-def signed_distance_to_loft(points, loft):
-    """Return the signed distance from points (..., 3) to a loft, exactly; see the top of this module."""
+def signed_distance_to_loft(points, loft, split_ends=False):
+    """
+    Return the signed distance from points (..., 3) to a loft, exactly; see the top of this module.
+
+    With `split_ends`, an array (..., 3) instead: the signed distance to its side wall (the loft without its two end
+    faces; steps stay in it), and to the planes of the first and the last cross-section that has a length beside it,
+    positive away from the body. Inside, their maximum is the signed distance, as an end face meets the side wall at a
+    convex rim; outside, it has the right sign. Where the loft is open at its start (the root of a symmetric wing at
+    y = 0), there is no first face: that column repeats the side wall's distance.
+    """
     first, second = loft.curves.ends()
     arrays = [loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second]
     shape = np.shape(points)[:-1]
@@ -937,7 +947,9 @@ def signed_distance_to_loft(points, loft):
         with onp.errstate(
             all="ignore"
         ):  # Of branches of `np.where()` that do not count
-            return _search(loft.curves, *values, loft.has_length)
+            return _search(
+                loft.curves, *values, loft.has_length, with_ends=not split_ends
+            )
 
     inputs = [
         flat,
@@ -949,7 +961,24 @@ def signed_distance_to_loft(points, loft):
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
-    return np.reshape(_closest(loft.curves, flat, info, *arrays), shape)
+    distance = _closest(loft.curves, flat, info, *arrays)
+    if not split_ends:
+        return np.reshape(distance, shape)
+
+    sections = onp.flatnonzero(onp.asarray(loft.has_length, bool))
+
+    def end_plane(i, j):
+        """Signed distance to the plane of cross-section i, positive on the side away from its neighbor j."""
+        normal = loft.normals[i] / np.linalg.norm(loft.normals[i])
+        toward = _dot(loft.origins[j] - loft.origins[i], normal)
+        return np.where(toward >= 0, -1, 1) * _dot(flat - loft.origins[i], normal)
+
+    start = sections[0]
+    planes = [
+        np.where(loft.is_open, distance, end_plane(start, start + 1)),
+        end_plane(sections[-1] + 1, sections[-1]),
+    ]
+    return np.reshape(np.stack([distance, *planes], axis=-1), (*shape, 3))
 
 
 def _precision(*arrays):
