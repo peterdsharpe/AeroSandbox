@@ -1,0 +1,788 @@
+"""
+Signed distances from points to the surfaces of wings and fuselages: negative inside, in meters.
+
+A part is a loft: closed curves in the planes of its cross-sections, joined by straight lines between the points with
+the same parameter on two neighbors (as in `mesh_body()`), with flat faces at its ends and at steps. The distance is
+that to the closest point of this surface, exactly. It is found in two stages:
+
+1. With the values of the inputs only, in NumPy: each point is compared with samples of each patch of the surface,
+   Newton's method finds the closest point on each patch, and the closest one of all counts. The sign comes from the
+   normal of the surface there, or at an edge, from the sum of the normals of the patches that meet there.
+2. With the inputs themselves, in their library: one more step of Newton's method from that point. It does not change
+   the value, but gives it the first and second derivatives of the true distance, by the implicit function theorem.
+   So the search in 1. needs no derivatives.
+
+A patch lies between two neighboring cross-sections, and between the ends of a piece of their curves: a function of a
+parameter, with derivatives in closed form (`_Airfoils`, `_Superellipses`).
+"""
+
+import numpy as onp
+
+import aerosandbox.numpy as np
+from aerosandbox.geometry.common import nonzero, square_root
+from aerosandbox.numpy._dispatch import convert_like
+
+# Samples of each patch for the first guess: so many that each piece has one closest point between two samples
+_SAMPLES = 24
+# Steps of Newton's method in NumPy: it reaches the precision of the numbers in fewer, and then stops changing
+_STEPS = 25
+
+
+def _dot(a, b):
+    return np.sum(a * b, axis=-1)
+
+
+### Curves. Each gives, for an array `data` (..., numbers) of each end of a patch, and a parameter (...), the
+### coordinates u and v in the plane of the cross-section, with their first and second derivatives by the parameter.
+
+
+def _monomials(coefficients, exponents, angle):
+    """
+    Return sum(coefficients * sin(angle / 2) ** a * cos(angle / 2) ** b) and its first and second derivatives by angle.
+
+    `exponents` is an array (2, term) of integers a and b; `coefficients` (..., term); `angle` (...), from 0 to pi.
+    """
+    a, b = exponents
+    s, c = np.sin(angle / 2)[..., None], np.cos(angle / 2)[..., None]
+
+    def term(
+        da, db
+    ):  # s ** (a + da) * c ** (b + db). A negative exponent comes only with a factor of zero.
+        return s ** onp.maximum(a + da, 0) * c ** onp.maximum(b + db, 0)
+
+    first = a / 2 * term(-1, 1) - b / 2 * term(1, -1)
+    second = (
+        a * (a - 1) / 4 * term(-2, 2)
+        - (a * (b + 1) + b * (a + 1)) / 4 * term(0, 0)
+        + b * (b - 1) / 4 * term(2, -2)
+    )
+    return tuple(np.sum(coefficients * t, axis=-1) for t in (term(0, 0), first, second))
+
+
+class _Airfoils:
+    """
+    The airfoils of a wing, in three pieces: the upper side, the lower side, and the trailing edge.
+
+    On each, a parameter runs from 0 to pi. On the sides, x/c = sin(angle / 2) ** 2, from the leading edge to the
+    trailing edge, as in `mesh_body()`; on the trailing edge, from its upper to its lower corner. Kulfan's formula
+    (with N1 = 0.5 and N2 = 1) is a sum of powers of sin(angle / 2) and cos(angle / 2), with exact derivatives also at
+    the leading edge. Other airfoils become Kulfan airfoils first, with `to_kulfan_airfoil()`.
+    """
+
+    orientations = onp.array(
+        [-1, 1, -1]
+    )  # Of each piece: counterclockwise (1), seen along the normal of the plane
+
+    def __init__(self, airfoils):
+        from scipy.special import comb
+
+        from aerosandbox.geometry.airfoil import KulfanAirfoil
+
+        airfoils = [
+            a if isinstance(a, KulfanAirfoil) else a.to_kulfan_airfoil()
+            for a in airfoils
+        ]
+        for a in airfoils:
+            if not (onp.all(a.N1 == 0.5) and onp.all(a.N2 == 1)):
+                raise NotImplementedError(
+                    "`signed_distance()` needs Kulfan airfoils with N1 = 0.5 and N2 = 1."
+                )
+        sizes = sorted(
+            {np.length(a.upper_weights) for a in airfoils}
+            | {np.length(a.lower_weights) for a in airfoils}
+        )
+        n = sizes[-1]
+        ### Terms: the Bernstein polynomials of order n - 1 times the class function, x, 1 - x (for the trailing
+        ### edge), and the modification of the leading edge, for each number of weights
+        exponents = [(2 * i + 1, 2 * (n - 1 - i) + 2) for i in range(n)]
+        exponents += [(2, 0), (0, 2)] + [(2, 2 * k + 1) for k in sizes]
+        self.exponents = onp.array(exponents).T
+
+        def raise_order(weights):
+            """Weights of the same polynomial, with the Bernstein polynomials of order n - 1."""
+            m = np.length(weights) - 1
+            return [
+                sum(
+                    weights[i] * comb(m, i) * comb(n - 1 - m, j - i) / comb(n - 1, j)
+                    for i in range(max(0, j - (n - 1 - m)), min(m, j) + 1)
+                )
+                for j in range(n)
+            ]
+
+        def side(a, weights, sign):
+            bernstein = [w * comb(n - 1, j) for j, w in enumerate(raise_order(weights))]
+            modification = [
+                a.leading_edge_weight * (k == np.length(weights)) for k in sizes
+            ]
+            return [*bernstein, sign * a.TE_thickness / 2, 0, *modification]
+
+        x_side = [0] * n + [1, 0] + [0] * len(sizes)  # x = sin^2
+        x_edge = [0] * n + [1, 1] + [0] * len(sizes)  # x = sin^2 + cos^2 = 1
+        rows = []
+        for a in airfoils:
+            edge = (
+                [0] * n + [-a.TE_thickness / 2, a.TE_thickness / 2] + [0] * len(sizes)
+            )
+            rows.append(
+                np.stack(
+                    [
+                        np.stack(
+                            np.concatenate(
+                                [
+                                    np.array(x_side, float),
+                                    np.stack(side(a, a.upper_weights, 1)),
+                                ]
+                            )
+                        ),
+                        np.stack(
+                            np.concatenate(
+                                [
+                                    np.array(x_side, float),
+                                    np.stack(side(a, a.lower_weights, -1)),
+                                ]
+                            )
+                        ),
+                        np.stack(
+                            np.concatenate([np.array(x_edge, float), np.stack(edge)])
+                        ),
+                    ]
+                )
+            )
+        self.data = np.stack(rows)  # (cross-section, piece, numbers)
+
+    def xsec_data(self):
+        return self.data
+
+    def ends(self):
+        """The data of both ends of each patch, (section, piece, numbers)."""
+        return self.data[:-1], self.data[1:]
+
+    def ranges(self, first):
+        """The range of the parameter on each patch, from the values of the data of its first end."""
+        return onp.zeros(first.shape[:2]), onp.full(first.shape[:2], onp.pi)
+
+    def evaluate(self, data, other, end, angle):
+        k = np.shape(self.exponents)[1]
+        return (
+            *_monomials(data[..., :k], self.exponents, angle),
+            *_monomials(data[..., k:], self.exponents, angle),
+        )
+
+    def is_inside(self, data, u, v):
+        """Whether points (u, v) in the plane are inside, for `data` (..., piece, numbers) of their cross-sections."""
+        k = np.shape(self.exponents)[1]
+        angle = 2 * onp.arcsin(onp.sqrt(onp.clip(u, 0, 1)))
+        upper = _monomials(data[..., 0, k:], self.exponents, angle)[0]
+        lower = _monomials(data[..., 1, k:], self.exponents, angle)[0]
+        return (u > 0) & (u < 1) & (v < upper) & (v > lower)
+
+
+class _Superellipses:
+    """
+    The cross-sections of a fuselage, in four pieces: the top, the bottom, the right, and the left.
+
+    On the top and the bottom, the parameter is u (from -1 to 1 along the width), and v follows from it; on the sides,
+    the other way round. So both have finite derivatives, also where those of the angle in `get_3D_coordinates()` are
+    infinite. The pieces meet where |u| = |v|. On the second cross-section of a section, the point is the one with the
+    same angle there, as in `mesh_body()`: its u is the first one's to the power (first shape / second shape).
+    """
+
+    orientations = onp.array([-1, 1, 1, -1])
+    _charts = onp.array([0, 0, 1, 1])  # Whether the parameter is v
+    _signs = onp.array([1, -1, 1, -1])
+
+    def __init__(self, shapes):
+        self.shapes = shapes  # (cross-section,)
+
+    def xsec_data(self):
+        return self.shapes[:, None, None] * onp.ones((1, 4, 1))
+
+    def ends(self):
+        n = self.shapes * onp.ones(4)[:, None]  # (piece, cross-section)
+        charts, signs = (
+            onp.broadcast_to(x[:, None], np.shape(n))
+            for x in (self._charts, self._signs)
+        )
+        data = np.transpose(np.stack([n, charts + 0 * n, signs + 0 * n]), (2, 1, 0))
+        ### The parameter is u (or v) on the end with the larger shape: on the other one, its power is then smooth
+        reference = np.maximum(data[:-1, :, :1], data[1:, :, :1])
+        return (
+            np.concatenate([data[:-1], reference], axis=-1),
+            np.concatenate([data[1:], reference], axis=-1),
+        )
+
+    def ranges(self, first):
+        limit = 2 ** (-1 / first[..., 3])  # Where |u| = |v|
+        return -limit, limit
+
+    def evaluate(self, data, other, end, x):
+        n, chart, sign = data[..., 0], data[..., 1], data[..., 2]
+        r = data[..., 3] / n  # At least 1
+        ax = np.abs(x)
+        x, dx, ddx = (
+            np.sign(x) * _power(ax, r),
+            r * _power(ax, r - 1),
+            r * (r - 1) * np.sign(x) * _power(ax, r - 2),
+        )
+        ### The other coordinate: y = (1 - |x|^n)^(1/n), and its derivatives by x
+        ax = np.abs(x)
+        g = 1 - _power(ax, n)
+        y = _power(g, 1 / n)
+        dy = -np.sign(x) * _power(ax, n - 1) * _power(g, 1 / n - 1)
+        ddy = -(n - 1) * _power(ax, n - 2) * _power(g, 1 / n - 2)
+        y, dy, ddy = sign * y, sign * (dy * dx), sign * (ddy * dx**2 + dy * ddx)
+        first = (x, dx, ddx)
+        second = (y, dy, ddy)
+        return tuple(
+            np.where(chart > 0, b, a)
+            for a, b in zip((*first, *second), (*second, *first))
+        )
+
+    def is_inside(self, data, u, v):
+        n = data[..., 0, 0]
+        return onp.abs(u) ** n + onp.abs(v) ** n < 1
+
+
+def _power(x, exponent):
+    """x ** exponent for x >= 0, also at zero, where a negative power comes only with a factor of zero."""
+    return np.where(x > 0, nonzero(x) ** exponent, np.where(exponent == 0, 1, 0))
+
+
+### The search, in NumPy
+
+
+def _frames(origins, u_axes, v_axes, rows, shape):
+    return tuple(
+        onp.broadcast_to(x[rows][:, None, :], shape) for x in (origins, u_axes, v_axes)
+    )
+
+
+def _orientations(origins, u_axes, v_axes):
+    """For each section: 1 if it goes along the normal of the planes of its cross-sections (u x v), else -1."""
+    normals = onp.cross(u_axes[:-1] + u_axes[1:], v_axes[:-1] + v_axes[1:])
+    return onp.where(
+        onp.sum(normals * (origins[1:] - origins[:-1]), axis=-1) < 0, -1, 1
+    )
+
+
+def _search(
+    curves,
+    points,
+    origins,
+    u_axes,
+    v_axes,
+    normals,
+    first,
+    second,
+    data,
+    is_open,
+    has_length,
+):
+    """
+    Find the closest point of the surface to each point, with the values of the inputs only.
+
+    Returns an array (point, 6 + section * piece + cross-section): which patch (as one-hot columns), its parameter and t
+    (0 to 1 from the first to the second cross-section), whether each of them is free (not at its end), the sign of the
+    distance, and a one-hot column of the cross-section of a flat face, if that is closest.
+    """
+    n_xsecs, n_pieces = len(origins), np.shape(first)[1]
+    is_open = bool(is_open)
+    lo, hi = curves.ranges(first)
+    n_sections = n_xsecs - 1
+    shape = (n_sections, n_pieces, 3)
+    fa, fb = (
+        _frames(origins, u_axes, v_axes, slice(None, -1), shape),
+        _frames(origins, u_axes, v_axes, slice(1, None), shape),
+    )
+    p = points[:, None, None, :]  # (point, section, piece, 3)
+    orientation = (
+        _orientations(origins, u_axes, v_axes)[:, None] * curves.orientations[None, :]
+    )
+
+    ### First guess: the closest of some samples of the parameter, each on its straight line
+    fractions = onp.linspace(0, 1, _SAMPLES)
+    samples = (
+        lo[:, :, None] + fractions * (hi - lo)[:, :, None]
+    )  # (section, piece, sample)
+    (a, *_), (b, *_) = _patch_points(
+        curves,
+        tuple(x[:, :, None] for x in fa),
+        tuple(x[:, :, None] for x in fb),
+        first[:, :, None],
+        second[:, :, None],
+        samples,
+    )
+    q = points[:, None, None, None, :]
+    along = b - a
+    t = onp.clip(onp.sum((q - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1)
+    d2 = onp.sum((a + t[..., None] * along - q) ** 2, axis=-1)
+    nearest = onp.argmin(d2, axis=-1)
+    sampled = onp.sqrt(onp.take_along_axis(d2, nearest[..., None], -1)[..., 0])
+    sampled = onp.where(
+        has_length[None, :, None], sampled, onp.inf
+    )  # A step is a face; see below
+    ### Only patches that can be closer than the closest sample need Newton's method: no point of a patch is farther
+    ### than this from the straight line of a sample
+    spacing = onp.max(
+        onp.maximum(*(onp.linalg.norm(onp.diff(x, axis=2), axis=-1) for x in (a, b))),
+        axis=-1,
+    )
+    candidates = sampled - spacing <= onp.min(sampled, axis=(1, 2))[:, None, None]
+    i_point, i_section, i_piece = onp.nonzero(candidates)
+    p = points[i_point]
+    frames_a = tuple(x[i_section, i_piece] for x in fa)
+    frames_b = tuple(x[i_section, i_piece] for x in fb)
+    data_a, data_b = first[i_section, i_piece], second[i_section, i_piece]
+    lo_c, hi_c = lo[i_section, i_piece], hi[i_section, i_piece]
+    param = samples[i_section, i_piece, nearest[i_point, i_section, i_piece]]
+
+    def at(param):
+        (a, da, dda), (b, db, ddb) = _patch_points(
+            curves, frames_a, frames_b, data_a, data_b, param
+        )
+        return a, da, dda, b, db, ddb
+
+    ### Newton's method on each of them: for each parameter, t is the closest point of the straight line
+    low, high = lo_c.copy(), hi_c.copy()
+    for _ in range(_STEPS):
+        a, da, dda, b, db, ddb = at(param)
+        along, d_along = b - a, db - da
+        t = onp.clip(
+            onp.sum((p - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1
+        )
+        w = t[..., None]
+        offset = a + w * along - p
+        tangent = da + w * d_along
+        slope = onp.sum(offset * tangent, -1)
+        curvature = onp.sum(tangent**2, -1) + onp.sum(
+            offset * (dda + w * (ddb - dda)), -1
+        )
+        free_t = (t > 0) & (t < 1)
+        coupling = onp.sum(tangent * along, -1) + onp.sum(offset * d_along, -1)
+        curvature = curvature - onp.where(
+            free_t, coupling**2 / nonzero(onp.sum(along**2, -1)), 0
+        )
+        step = -slope / onp.where(
+            curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1))
+        )
+        ### A step that leaves the range ends at its end; one that the slope says goes the wrong way is halved
+        low = onp.where(slope < 0, onp.maximum(low, param), low)
+        high = onp.where(slope > 0, onp.minimum(high, param), high)
+        new = onp.clip(param + step, lo_c, hi_c)
+        new = onp.where((new < low) | (new > high), (low + high) / 2, new)
+        converged = onp.all(onp.abs(new - param) <= 1e-13 * (hi_c - lo_c))
+        param = new
+        if converged:  # To the precision of the numbers
+            break
+
+    a, da, dda, b, db, ddb = at(param)
+    along = b - a
+    t = onp.clip(onp.sum((p - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1)
+    w = t[..., None]
+    tangent = da + w * (db - da)
+    tangent = onp.where(
+        onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db
+    )  # At a point, as at its side
+    normal = orientation[i_section, i_piece][:, None] * onp.cross(tangent, along)
+    normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
+    mirrored = onp.where(  # Where the first section begins, the mirror image goes on: its normal counts there, too
+        ((i_section == 0) & (t == 0) & is_open)[:, None],
+        normal * onp.array([1, -1, 1]),
+        onp.nan,
+    )
+
+    def full(values, fill):  # From the candidates to (point, section, piece, ...)
+        out = onp.full(
+            (len(points), n_sections, n_pieces, *values.shape[1:]), fill, float
+        )
+        out[i_point, i_section, i_piece] = values
+        return out
+
+    closest = full(a + w * along, 0.0)
+    distance = full(onp.linalg.norm(p - (a + w * along), axis=-1), onp.inf)
+    param, t, normal, mirrored = (
+        full(param, 0.0),
+        full(t, 0.0),
+        full(normal, 0.0),
+        full(mirrored, onp.nan),
+    )
+    w = t[..., None]
+
+    ### Flat faces at the ends and at steps: where the point's projection is inside the face, its distance to the plane
+    def inside(i):
+        q = points - origins[i]
+        g11, g12, g22 = (
+            onp.dot(x, y)
+            for x, y in (
+                (u_axes[i], u_axes[i]),
+                (u_axes[i], v_axes[i]),
+                (v_axes[i], v_axes[i]),
+            )
+        )
+        det = g11 * g22 - g12**2
+        if det <= 0:
+            return onp.zeros(len(points), bool)
+        r1, r2 = q @ u_axes[i], q @ v_axes[i]
+        u, v = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+        return curves.is_inside(data[i], u, v)
+
+    sections = onp.flatnonzero(has_length)
+    faces = []  # (cross-section, outward normal, whether the point is over the face)
+
+    def along_loft(i, j):
+        n = normals[i] / onp.linalg.norm(normals[i])
+        return n if onp.dot(n, origins[j] - origins[i]) >= 0 else -n
+
+    if not is_open:
+        i = sections[0]
+        faces.append((i, -along_loft(i, i + 1), inside(i)))
+    i = sections[-1] + 1
+    faces.append((i, -along_loft(i, i - 1), inside(i)))
+    for k in onp.flatnonzero(~has_length):
+        before, after = max(k - 1, 0), min(k + 2, n_xsecs - 1)
+        forward = normals[k] / onp.linalg.norm(normals[k])
+        forward = (
+            forward
+            if onp.dot(forward, origins[after] - origins[before]) >= 0
+            else -forward
+        )
+        in_first, in_second = inside(k), inside(k + 1)
+        faces.append(
+            (
+                k,
+                onp.where((in_first & ~in_second)[:, None], forward, -forward),
+                in_first != in_second,
+            )
+        )
+    face_distances = (
+        onp.stack(
+            [
+                onp.where(
+                    over,
+                    onp.abs(
+                        onp.sum(
+                            (points - origins[i]) * onp.broadcast_to(n, points.shape),
+                            -1,
+                        )
+                    ),
+                    onp.inf,
+                )
+                for i, n, over in faces
+            ],
+            axis=-1,
+        )
+        if faces
+        else onp.full((len(points), 0), onp.inf)
+    )
+
+    ### The closest of all, and the sign: from the normals of all that are as close (where patches meet at an edge)
+    flat = distance.reshape(len(points), -1)
+    smallest = onp.minimum(flat.min(-1), face_distances.min(-1, initial=onp.inf))
+    tie = 1e-9 * (
+        smallest
+        + onp.max(onp.ptp(origins, axis=0))
+        + onp.max(onp.linalg.norm(u_axes, axis=-1))
+    )
+    best = onp.argmin(flat, axis=-1)
+    rows = onp.arange(len(points))
+    best_closest = closest.reshape(len(points), -1, 3)[rows, best]
+    is_face = face_distances.min(-1, initial=onp.inf) < flat.min(-1)
+    face = face_distances.argmin(-1) if faces else onp.zeros(len(points), int)
+    if faces:
+        face_point = onp.stack([origins[i] for i, _, _ in faces])[face]
+        face_normal = onp.stack(
+            [onp.broadcast_to(n, points.shape) for _, n, _ in faces], 1
+        )[rows, face]
+        on_face = (
+            points
+            - onp.sum((points - face_point) * face_normal, -1, keepdims=True)
+            * face_normal
+        )
+        best_closest = onp.where(is_face[:, None], on_face, best_closest)
+    to_point = points - best_closest
+
+    ### The sign, from the normal of whatever is closest. Where several are as close (at an edge), from the sum of
+    ### their normals: outside a convex edge, the way to the point is a sum of them with positive factors; inside a
+    ### concave one, with negative ones. (Two opposite normals, as of a flat plate, have nothing inside.)
+    tied = (flat <= (smallest + tie)[:, None])[..., None]
+    pseudo = onp.sum(onp.where(tied, normal.reshape(len(points), -1, 3), 0), axis=1)
+    pseudo = pseudo + onp.nansum(
+        onp.where(tied, mirrored.reshape(len(points), -1, 3), 0), axis=1
+    )
+    t_best = t.reshape(len(points), -1)[rows, best]
+    section = best // n_pieces
+    xsec_of_edge = onp.where(
+        t_best == 0, section, onp.where(t_best == 1, section + 1, -1)
+    )
+    for j, (i, n, over) in enumerate(faces):
+        meets = (face_distances[:, j] <= smallest + tie) | (
+            xsec_of_edge == i
+        )  # Also where it meets the side
+        pseudo = pseudo + onp.where(meets[:, None], n, 0)
+    sign = onp.where(onp.sum(to_point * pseudo, -1) < 0, -1.0, 1.0)
+    ### The tip of a cone, at a cross-section of zero size, is closest only from outside
+    sizes = onp.linalg.norm(u_axes, axis=-1) + onp.linalg.norm(v_axes, axis=-1)
+    at_point = ((t_best == 0) & (sizes[section] == 0)) | (
+        (t_best == 1) & (sizes[section + 1] == 0)
+    )
+    sign = onp.where(at_point & ~is_face, 1.0, sign)
+
+    ### The answer, as numbers
+    n_patches = n_sections * n_pieces
+    result = onp.zeros((len(points), 6 + n_patches + n_xsecs))
+    result[rows, 6 + best] = (
+        1  # Also for a face, so that its numbers are those of a patch
+    )
+    result[:, 0] = param.reshape(len(points), -1)[rows, best]
+    result[:, 1] = t.reshape(len(points), -1)[rows, best]
+    lo_flat = onp.broadcast_to(lo, (n_sections, n_pieces)).reshape(-1)[best]
+    hi_flat = onp.broadcast_to(hi, (n_sections, n_pieces)).reshape(-1)[best]
+    result[:, 2] = (result[:, 0] > lo_flat) & (result[:, 0] < hi_flat)
+    result[:, 3] = (result[:, 1] > 0) & (result[:, 1] < 1)
+    result[:, 4] = sign
+    if faces:
+        xsec_of_face = onp.array([i for i, _, _ in faces])[face]
+        result[rows, 6 + n_patches + xsec_of_face] = is_face
+        face_sign = onp.sign(onp.sum((points - face_point) * normals[xsec_of_face], -1))
+        result[:, 5] = onp.where(is_face, sign * face_sign, 0)
+    return result
+
+
+### The distance, in the library of the inputs
+
+
+def _distance(curves, points, info, origins, u_axes, v_axes, normals, first, second):
+    """
+    The signed distance from the closest point that `_search()` found, after one more step of Newton's method there,
+    in the library of the inputs. (The step is zero, but its derivatives are not.)
+    """
+    n_sections, n_pieces = np.shape(first)[:2]
+    n_patches = n_sections * n_pieces
+    param, t, free_param, free_t, sign, face_sign = (info[..., i] for i in range(6))
+    patch, face = info[..., 6 : 6 + n_patches], info[..., 6 + n_patches :]
+
+    def gather(
+        table,
+    ):  # From (section, piece, ...) to (point, ...), for the closest patch of each point
+        return patch @ np.reshape(table * onp.ones((1, n_pieces, 1)), (n_patches, -1))
+
+    frames_a = tuple(gather(x[:-1, None, :]) for x in (origins, u_axes, v_axes))
+    frames_b = tuple(gather(x[1:, None, :]) for x in (origins, u_axes, v_axes))
+    (a, da, dda), (b, db, ddb) = _patch_points(
+        curves, frames_a, frames_b, gather(first), gather(second), param
+    )
+    w = t[..., None]
+    along, d_along = b - a, db - da
+    offset = a + w * along - points
+    tangent = da + w * d_along
+    bend = dda + w * (ddb - dda)
+    g_param, g_t = _dot(offset, tangent), _dot(offset, along)
+    h_pp = _dot(tangent, tangent) + _dot(offset, bend)
+    h_pt = _dot(tangent, along) + _dot(offset, d_along)
+    h_tt = _dot(along, along)
+    both = free_param * free_t
+    det = nonzero(h_pp * h_tt - h_pt**2)
+    step_param = np.where(
+        both > 0,
+        (h_pt * g_t - h_tt * g_param) / det,
+        free_param * -g_param / nonzero(h_pp),
+    )
+    step_t = np.where(
+        both > 0, (h_pt * g_param - h_pp * g_t) / det, free_t * -g_t / nonzero(h_tt)
+    )
+    sp, st = step_param[..., None], step_t[..., None]
+    closest = (
+        offset
+        + points
+        + tangent * sp
+        + along * st
+        + bend * sp**2 / 2
+        + d_along * sp * st
+    )
+    to_side = sign * square_root(_dot(closest - points, closest - points))
+    to_face = face_sign * _dot(points - face @ origins, face @ normals)
+    return np.where(np.sum(face, axis=-1) > 0, to_face, to_side)
+
+
+def signed_distance_to_loft(points, loft):
+    """Return the signed distance from points (..., 3) to a loft, exactly; see the top of this module."""
+    first, second = loft.curves.ends()
+    arrays = [loft.origins, loft.u_axes, loft.v_axes, loft.normals, first, second]
+    shape = np.shape(points)[:-1]
+    flat = np.reshape(points, (-1, 3))
+
+    def search(*values):
+        with onp.errstate(
+            all="ignore"
+        ):  # Of branches of `np.where()` that do not count
+            return _search(loft.curves, *values, loft.has_length)
+
+    inputs = [flat, *arrays, loft.curves.xsec_data(), loft.is_open * onp.ones(1)]
+    n_patches = np.shape(first)[0] * np.shape(first)[1]
+    info = _with_values(
+        search, (np.shape(flat)[0], 6 + n_patches + len(loft.has_length) + 1), inputs
+    )
+    distance = _distance(loft.curves, flat, info, *arrays)
+    return np.reshape(distance, shape)
+
+
+def _with_values(f, shape, inputs):
+    """
+    Return f(*inputs) for the values of the inputs, as an array of their library without derivatives. `f` takes and
+    returns arrays of NumPy, of shape `shape`. In an optimization, it is one step of the graph; when JAX traces, it
+    runs later, with the values.
+    """
+    library = np.library_of(inputs)
+    if library is None:
+        return f(*inputs)
+    if library == "unsolved":
+        from aerosandbox.numpy._unsolved import Operation
+
+        shapes = [np.shape(x) for x in inputs]
+
+        def compute(*flat):
+            return f(
+                *[onp.reshape(onp.asarray(x, float), s) for x, s in zip(flat, shapes)]
+            )
+
+        def to_casadi(*matrices):
+            return _NumbersOnly(compute, [int(onp.prod(s)) for s in shapes], shape)(
+                *matrices
+            )
+
+        return Operation("signed_distance_search", compute, to_casadi)(
+            *[np.reshape(x, (-1,)) for x in inputs]
+        )
+    if np.is_symbolic(inputs):
+        if library == "jax":
+            from aerosandbox.numpy._dispatch import call_later
+
+            return call_later(lambda *values: (f(*values),), (shape,), list(inputs))[0]
+        return _for_each_case(f, inputs)
+    values = [onp.asarray(np.get_value(x), float) for x in inputs]
+    return convert_like(f(*values), inputs)
+
+
+def _for_each_case(f, inputs):
+    """Under `torch.vmap()`: run `f` for each case of the batch, and return the results as a batch, too."""
+    import torch
+    from torch._C import _functorch
+
+    batched = [x for x in inputs if np.is_symbolic(x)]
+    level = _functorch.maybe_get_level(batched[0])
+    if any(np.is_symbolic(_functorch.get_unwrapped(x)) for x in batched):
+        raise NotImplementedError(
+            "`signed_distance()` works under one `torch.vmap()`, not under several."
+        )
+    from aerosandbox.numpy._torch import get_cases
+
+    cases = [get_cases(x) for x in inputs]
+    n = max(len(c) for c in cases)
+    results = onp.stack(
+        [f(*[c[i if len(c) > 1 else 0] for c in cases]) for i in range(n)]
+    )
+    tensor = torch.as_tensor(results, dtype=torch.get_default_dtype())
+    return np.adopt(_functorch._add_batch_dim(tensor, 0, level))
+
+
+_kept_callbacks = []  # CasADi takes no reference to the Python objects of its callbacks
+
+
+def _NumbersOnly(compute, sizes, shape):
+    """A function of CasADi that computes numbers from the values of its inputs, with derivatives of zero."""
+    import casadi as cas
+
+    class Callback(cas.Callback):
+        def __init__(self):
+            cas.Callback.__init__(self)
+            self.construct("signed_distance_search", {})
+
+        def get_n_in(self):
+            return len(sizes)
+
+        def get_n_out(self):
+            return 1
+
+        def get_sparsity_in(self, i):
+            return cas.Sparsity.dense(sizes[i], 1)
+
+        def get_sparsity_out(self, i):
+            return cas.Sparsity.dense(*shape)
+
+        def has_jacobian(self):
+            return True
+
+        def get_jacobian(self, name, inames, onames, opts):
+            symbols = [cas.MX.sym(f"x{i}", k) for i, k in enumerate(sizes)]
+            output = cas.MX.sym("y", *shape)
+            zeros = [cas.MX(cas.Sparsity(int(onp.prod(shape)), k)) for k in sizes]
+            return cas.Function(name, [*symbols, output], zeros, inames, onames, opts)
+
+        def eval(self, arguments):
+            ### The optimizer asks for values, Jacobians, and Hessians at the same point, one after the other
+            values = [onp.asarray(a).ravel() for a in arguments]
+            key = b"".join(v.tobytes() for v in values)
+            if key not in results:
+                results.clear()
+                results[key] = cas.DM(compute(*values))
+            return [results[key]]
+
+    results = {}
+    callback = Callback()
+    _kept_callbacks.append(callback)
+
+    def apply(*matrices):
+        return callback(
+            *[m if isinstance(m, cas.MX) else cas.DM(onp.ravel(m)) for m in matrices]
+        )
+
+    return apply
+
+
+### The parts of a loft, as arrays
+
+
+class Loft:
+    """
+    Cross-sections in planes, joined by straight lines.
+
+    Parameters: `origins`, `u_axes`, `v_axes` (cross-section, 3): a point (u, v) of a curve is at
+    `origin + u * u_axis + v * v_axis`. `normals` (cross-section, 3): of the planes, along the loft. `curves`: an
+    `_Airfoils` or `_Superellipses`. `has_length` (section,): False for a step. `is_open`: whether the loft goes on
+    before its first cross-section, as a wing does in its mirror image.
+    """
+
+    def __init__(
+        self, origins, u_axes, v_axes, normals, curves, has_length, is_open=False
+    ):
+        self.origins, self.u_axes, self.v_axes, self.normals = (
+            origins,
+            u_axes,
+            v_axes,
+            normals,
+        )
+        self.curves, self.has_length, self.is_open = (
+            curves,
+            onp.asarray(has_length, bool),
+            is_open,
+        )
+
+
+def _patch_points(curves, frames_a, frames_b, data_a, data_b, param):
+    """
+    Points A and B of both ends of patches, and their first and second derivatives by the parameter, (..., 3) each.
+    """
+    out = []
+    for end, (origin, u_axis, v_axis), data, other in (
+        (0, frames_a, data_a, data_b),
+        (1, frames_b, data_b, data_a),
+    ):
+        u, du, ddu, v, dv, ddv = curves.evaluate(data, other, end, param)
+        out.append(
+            (
+                origin + u[..., None] * u_axis + v[..., None] * v_axis,
+                du[..., None] * u_axis + dv[..., None] * v_axis,
+                ddu[..., None] * u_axis + ddv[..., None] * v_axis,
+            )
+        )
+    return out

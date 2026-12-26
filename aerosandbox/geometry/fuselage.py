@@ -6,8 +6,6 @@ import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.geometry.common import (
     _as_points,
-    intersect_signed_distances,
-    locate_between_xsecs,
     nonzero,
     square_root,
     stack_attribute,
@@ -504,6 +502,12 @@ class Fuselage(AeroSandboxObject):
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
+        from aerosandbox.geometry.signed_distance import (
+            Loft,
+            _Superellipses,
+            signed_distance_to_loft,
+        )
+
         points = _as_points(points)
         if len(self.xsecs) < 2:
             raise ValueError(
@@ -513,66 +517,15 @@ class Fuselage(AeroSandboxObject):
         normals, yg, zg = xsecs.compute_frame()
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
         known_steps = [np.known_value(step) for step in steps]
-        t, to_ends = locate_between_xsecs(
-            points,
+        loft = Loft(
             origins=xsecs.xyz_c,
+            u_axes=yg * xsecs.width[:, None] / 2,
+            v_axes=zg * xsecs.height[:, None] / 2,
             normals=normals,
-            steps=steps,
-            has_length=np.array([k is None or np.any(k != 0) for k in known_steps]),
+            curves=_Superellipses(xsecs.shape * np.ones(len(self.xsecs))),
+            has_length=[k is None or np.any(k != 0) for k in known_steps],
         )
-
-        def interpolate(values):
-            fractions = t[..., None] if np.ndim(values) == 2 else t
-            return values[:-1] + fractions * (values[1:] - values[:-1])
-
-        ### The superellipse at this place, with a point as fractions of its half width and half height
-        vectors = points[..., None, :] - interpolate(xsecs.xyz_c)
-        ### The axes at this place, normal to each other again, also between tilted cross-sections
-        normal = interpolate(normals)
-        normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)
-        y_axis = interpolate(yg)
-        y_axis = y_axis - dot(y_axis, normal)[..., None] * normal
-        y_axis = y_axis / np.linalg.norm(y_axis, axis=-1, keepdims=True)
-        y, z = dot(vectors, y_axis), dot(vectors, np.cross(normal, y_axis))
-        ### At a point, the size is not zero, but a micrometer: there, the formulas divide by it
-        half_width = np.maximum(interpolate(xsecs.width) / 2, 1e-6)
-        half_height = np.maximum(interpolate(xsecs.height) / 2, 1e-6)
-        shape = interpolate(xsecs.shape * np.ones(len(self.xsecs)))
-        u, v = np.abs(y) / half_width, np.abs(z) / half_height
-
-        ### `level` is 1 on the superellipse, and grows like the distance from its center
-        ### 1e-12: on an axis, y or z is zero, and a power of zero by `shape` has no derivative there. A smooth step
-        ### through zero (as with `np.where`) made IPOPT stall in a test of packing boxes.
-        larger = np.maximum(u, v) + 1e-12
-        level = larger * (
-            (u / larger + 1e-12) ** shape + (v / larger + 1e-12) ** shape
-        ) ** (1 / shape)
-        u, v = u / level, v / level  # The point on the superellipse in this direction
-        slope_y = (u + 1e-12) ** (shape - 1) / half_width
-        slope_z = (v + 1e-12) ** (shape - 1) / half_height
-        slope = np.maximum(
-            (slope_y**2 + slope_z**2) ** 0.5, 1e-9
-        )  # Zero only at the center
-
-        ### The surface is inclined, so its closest point is on another cross-section
-        lengths = nonzero(dot(steps, (normals[1:] + normals[:-1]) / 2))
-        moves_y = (
-            dot(steps, yg[:-1]) * np.where(y > 0, 1, -1)
-            + u * (xsecs.width[1:] - xsecs.width[:-1]) / 2
-        )
-        moves_z = (
-            dot(steps, zg[:-1]) * np.where(z > 0, 1, -1)
-            + v * (xsecs.height[1:] - xsecs.height[:-1]) / 2
-        )
-        inclination = (moves_y * slope_y + moves_z * slope_z) / lengths / slope
-        to_side = (level - 1) / slope / (1 + inclination**2) ** 0.5
-
-        ### Inside, no point is farther from the surface than from the box around the superellipse
-        to_box = np.maximum(np.abs(y) - half_width, np.abs(z) - half_height)
-        to_side = np.where(to_side < 0, np.maximum(to_side, to_box), to_side)
-
-        distances = intersect_signed_distances(to_side, to_ends, rounding)
-        return np.min(distances, axis=-1)
+        return signed_distance_to_loft(points, loft)
 
     def x_centroid_projected(
         self,
