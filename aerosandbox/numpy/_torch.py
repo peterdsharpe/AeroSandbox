@@ -7,7 +7,12 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, factorize, invalidate, library_of
+from aerosandbox.numpy._dispatch import (
+    JOINS,
+    factorize,
+    invalidate,
+    library_of,
+)
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
@@ -188,6 +193,16 @@ def get_value(x) -> np.ndarray:
         return np.full(x.shape, np.nan)
     with torch._C._DisableFuncTorch():
         return _without_derivatives(x).detach().cpu().numpy()
+
+
+def get_cases(x) -> np.ndarray:
+    """Return the values of all cases of the batches of `torch.vmap()`, along the first axis."""
+    x = _without_derivatives(x)
+    if not is_symbolic(x):
+        return get_value(x)[None]
+    axis = torch._C._functorch.maybe_get_bdim(x)
+    cases = get_cases(torch._C._functorch.get_unwrapped(x))
+    return np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
 
 
 def needs_derivatives(x) -> bool:

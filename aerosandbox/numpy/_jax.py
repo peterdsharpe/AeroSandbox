@@ -34,6 +34,17 @@ def get_value(x) -> np.ndarray:
     )
 
 
+def get_cases(x) -> np.ndarray | None:
+    """Return the values of all cases of the batches of `jax.vmap()`, along the first axis. `jax.jit()` knows none."""
+    x = _without_derivatives(x)
+    if hasattr(x, "batch_dim"):
+        cases = get_cases(x.val)
+        if cases is None or x.batch_dim is None:
+            return cases
+        return np.moveaxis(cases, x.batch_dim + 1, 1).reshape(-1, *x.shape)
+    return None if is_symbolic(x) else get_value(x)[None]
+
+
 def needs_derivatives(x) -> bool:
     return isinstance(x, jax.core.Tracer)
 

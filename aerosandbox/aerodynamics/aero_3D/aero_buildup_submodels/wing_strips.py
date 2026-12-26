@@ -284,12 +284,16 @@ class WingStrips:
         quarter_chords = wing._compute_points(0.25)
         chords = stack_attribute(wing.xsecs, "chord")
         end_chords = [chords[0], chords[-1]]
-        if wing.symmetric or has_two_halves is not False or np.is_symbolic(end_chords):
+        if (
+            wing.symmetric
+            or has_two_halves is not False
+            or np.library_of(end_chords) == "unsolved"
+        ):
             wing_taper = wing.taper_ratio()
         else:
             # No end of this wing is the root, so take the wider one: its mirror image, which starts at the other end, has
             # the same drag. (In an optimization, this would make the drag of equal chords a sharp maximum.)
-            wing_taper = min(end_chords) / max(end_chords)
+            wing_taper = np.minimum(*end_chords) / np.maximum(*end_chords)
         # The sweep by which the quarter-chord line has a kink in the middle. A wing on one side has none, and neither has
         # an oblique wing: seen from the other end, as in the mirror image, its sweep has the opposite sign. (For the lift
         # slope, only the size of the sweep counts.)

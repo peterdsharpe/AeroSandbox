@@ -477,6 +477,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                     # Second derivatives don't help to solve equations, and take most of the run time.
                     options={"ipopt.hessian_approximation": "limited-memory"},
                 )
+            except NotImplementedError:  # Such as in `torch.vmap()`
+                raise
             except RuntimeError as e:
                 raise RuntimeError(
                     "NonlinearLiftingLine found no solution. This happens past stall, at zero airspeed, and at\n"

@@ -65,7 +65,7 @@ sections:
       - section: Trouble with the solver
         contents: [when-a-solve-fails.qmd, kinks-and-smoothing.qmd, invalid-numbers.qmd, scaling.qmd, solver-output-and-settings.qmd, speed-up-a-solve.qmd]
       - section: Airplanes and aerodynamics
-        contents: [airplane-geometry.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd]
+        contents: [airplane-geometry.qmd, atmosphere-and-flight-conditions.qmd, aerobuildup.qmd, stability-derivatives.qmd, vortex-lattice-and-lifting-lines.qmd, airfoil-polars.qmd, high-lift-and-post-stall.qmd, transonic-airfoils.qmd, airfoil-design-variables.qmd, many-airplanes.qmd]
       - section: Propulsion, weights, and structures
         contents: [propellers-and-motors.qmd, jet-and-piston-engines.qmd, weights-and-mass-properties.qmd, wing-spar.qmd, buckling.qmd, laminates-and-load-factors.qmd]
       - section: Trajectories and flight dynamics
