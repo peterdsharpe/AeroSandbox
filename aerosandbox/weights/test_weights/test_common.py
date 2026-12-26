@@ -1707,6 +1707,27 @@ def test_old_names_of_angles_raise_errors_that_name_the_new_ones():
         asb.OperatingPoint(asb.Atmosphere(altitude=0), 10, 5)
     with pytest.raises(TypeError, match="give alpha_deg, Re, mach"):
         airfoil.get_aero_from_neuralfoil(5, 1e6)
+    with pytest.raises(TypeError, match="`alpha` is now `alpha_deg`"):
+        asb.XFoil(airfoil=airfoil, xfoil_command="none").alpha(alpha=5)
+
+    # A method that overrides one of AeroSandbox's by an old name would get the new one in its `**kwargs`
+    with pytest.raises(
+        TypeError,
+        match="MyAirfoil.get_aero_from_neuralfoil.*`alpha` is now `alpha_deg`",
+    ):
+
+        class MyAirfoil(asb.Airfoil):
+            def get_aero_from_neuralfoil(self, alpha=0, **kwargs):
+                return super().get_aero_from_neuralfoil(alpha_deg=alpha, **kwargs)
+
+    # A property that fails inside shows its own error, not that it does not exist
+    class Failing(asb.Airfoil):
+        @property
+        def area_ratio(self):
+            return self.no_such_attribute
+
+    with pytest.raises(AttributeError, match="no_such_attribute"):
+        Failing("naca0012").area_ratio
 
 
 def test_each_new_name_of_an_angle_is_in_the_library():

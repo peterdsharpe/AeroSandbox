@@ -580,6 +580,13 @@ class AeroSandboxObject(ABC):
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
         super().__init_subclass__(**kwargs)
+        for name, method in vars(cls).items():
+            base = next(
+                (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
+            )
+            if base is not None:
+                # Else, an override with `alpha` would get `alpha_deg` in its `**kwargs`
+                _renamed.check_override(f"{cls.__name__}.{name}()", method, base)
         for library in _REGISTER:
             if sys.modules.get(library) is not None:
                 _register(library, [cls])
@@ -626,6 +633,10 @@ class AeroSandboxObject(ABC):
         """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
         if name in _renamed.RENAMED:
             self._check_renamed(name)
+        attribute = inspect.getattr_static(type(self), name, None)
+        if hasattr(type(attribute), "__get__"):
+            # A property that raised an `AttributeError` inside: show its own error
+            return attribute.__get__(self, type(self))
         raise AttributeError(
             f"{type(self).__name__!r} object has no attribute {name!r}",
             name=name,

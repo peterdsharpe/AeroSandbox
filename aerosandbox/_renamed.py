@@ -3,12 +3,16 @@ The names of angles in degrees before AeroSandbox 5.0, and the errors that name 
 
 AeroSandbox 5.0 names each angle in degrees with `_deg`: `alpha_deg`, `twist_deg`, `mean_sweep_angle_deg()`. A name
 without a suffix is SI, so radians for an angle. An argument, attribute, result, method, or function by an old name
-raises an error that names the new one, and arguments in degrees are given by name only, never by position.
+raises an error that names the new one, also in a method that overrides one of AeroSandbox's. Arguments in degrees are
+given by name only, never by position, so that each call names the unit, and a later version could take angles in
+radians without changing what an old call means. The exception is a method of an external program named for its one
+angle, such as `XFoil.alpha(5)`: the program defines that angle in degrees, so its unit can't change.
 
 One table, `RENAMED`, holds all old names. An entry applies to a class, function, results, or module only where that has
 the new name, so `alpha` stays valid where it is a transparency, and `deflection` where it is in metres. The hooks that use
 it: `AeroSandboxObject` (arguments, attributes, pickles), `_Results` (keys), `_data_format.loads()` (files of 4.x),
-`renamed_arguments` (functions and methods), and `module_getattr` (functions of a module).
+`renamed_arguments` (functions and methods), and `module_getattr` (functions of a module). An old name of a function of
+a module raises an `ImportError`, not an `AttributeError`, so that `from module import old_name` shows the message.
 """
 
 import functools
@@ -96,6 +100,22 @@ def get_rules(f: Callable) -> tuple[int | None, tuple[str, ...], dict]:
         n_positional = None
     by_name_only = tuple(p.name for p in parameters if p.kind == p.KEYWORD_ONLY)
     return n_positional, by_name_only, renamed_in(p.name for p in parameters)
+
+
+def check_override(owner: str, method, base) -> None:
+    """Raise a `TypeError` if a method uses an old name of an argument that the method it overrides has by its new name."""
+    method, base = (
+        getattr(f, "__func__", f) for f in (method, base)
+    )  # staticmethod, classmethod
+    if not (callable(method) and callable(base)):
+        return
+    try:
+        names, base_names = (inspect.signature(f).parameters for f in (method, base))
+    except (TypeError, ValueError):  # Such as some built-in functions
+        return
+    old = [k for k in names if RENAMED.get(k) in base_names and RENAMED[k] not in names]
+    if old:
+        raise TypeError(" ".join(message(owner, k, RENAMED[k]) for k in old))
 
 
 def renamed_arguments(f: Callable) -> Callable:
