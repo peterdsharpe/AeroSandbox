@@ -119,8 +119,12 @@ def solve(A: ArrayLike, b: ArrayLike) -> Array:
         b_np = cast(_onp.ndarray, b)
         return _onp.linalg.solve(A_np, b_np)
 
-    else:
+    if any(isinstance(x, _cas.SX) for x in (A, b)):
         return _cas.solve(A, b)
+
+    # If no solver is named, CasADi up to 3.8.2 takes special ones for triangular matrices, whose derivatives are wrong:
+    # https://github.com/casadi/casadi/pull/4553
+    return _cas.solve(A, b, "qr")
 
 
 @_accepts_numpy_arguments(_onp.linalg.inv)
@@ -147,7 +151,7 @@ def inv(A: ArrayLike) -> Array:
         return _onp.linalg.inv(A_np)
 
     else:
-        return _cas.inv(A)
+        return solve(A, _onp.eye(A.shape[0]))
 
 
 @_accepts_numpy_arguments(_onp.linalg.pinv)
@@ -173,8 +177,10 @@ def pinv(A: ArrayLike) -> Array:
         A_np = cast(_onp.ndarray, A)
         return _onp.linalg.pinv(A_np)
 
+    elif A.shape[0] >= A.shape[1]:
+        return solve(A.T @ A, A.T)
     else:
-        return _cas.pinv(A)
+        return solve(A @ A.T, A).T
 
 
 @_accepts_numpy_arguments(_onp.linalg.det)

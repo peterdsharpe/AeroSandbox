@@ -28,6 +28,20 @@ def test_manual_products():
     assert np.cross(x, y, manual=True) == (-1, 5, -3)
 
 
+def test_derivatives_of_solve_with_a_triangular_matrix():
+    """For `MX`, CasADi up to 3.8.2 has special solvers for these, with wrong derivatives. `SX` is not affected."""
+
+    def get_jacobian(symbols):
+        L, b = symbols.sym("L", cas.Sparsity.lower(3)), symbols.sym("b", 3)
+        x = np.linalg.solve(L, b)
+        y = np.linalg.solve(cas.DM.eye(3) - cas.tril(L, False), b)
+        jacobian = cas.jacobian(cas.vertcat(x, y), cas.veccat(L, b))
+        function = cas.Function("jacobian", [L, b], [cas.densify(jacobian)])
+        return function(onp.arange(1, 10).reshape(3, 3), [1, 2, 3]).full()
+
+    assert get_jacobian(cas.MX) == pytest.approx(get_jacobian(cas.SX))
+
+
 def test_norms_that_casadi_types_do_not_have():
     matrix, vector = cas.MX.sym("A", 2, 2), cas.MX.sym("x", 3)
     # NumPy has the matrix norms of order 2, -1 and "nuc". It has none of order 3, which was the norm of all elements here.
