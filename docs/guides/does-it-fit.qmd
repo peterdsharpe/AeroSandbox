@@ -125,7 +125,7 @@ print(f"Radius: {sol(r):.2f} m, at y = {sol(y):.2f} m")
 - **Too few points.** The optimizer only sees the points that you give, and a curved surface can come closer between them. With only the corners of a box, a face came 7 mm too close to a fuselage. Use a grid on the faces, as in the first example, and check the solution with a finer one.
 - **Kinks.** Where a point ends up in the edge of a flat end or of a blunt trailing edge, the distance has a kink, and IPOPT can stop there. Pass `rounding`, about 1% of the size of the part: in a test, this turned 0 of 13 solved first guesses into 12 of 12.
 - **Several arrangements.** A box can fit at the front or at the back, on the left or on the right. These are separate optima: start the optimizer from each, or from a guess near the one you want.
-- **Not an exact distance.** Near the surface, it is within a few percent. Far away, it can be 20% too small, and outside of a blunt end of a fuselage much smaller still. It is meant for margins of a few centimeters, not for distances of meters.
+- **Not an exact distance.** It is fast, and an estimate. Near the surface, it is mostly within 0.86 to 1.15 times the true distance, too small or too large. Near winglets and other bends between sections it can be up to a third too large, and where a wing folds back over itself up to a half: add margin there. Far away, and outside of a blunt end of a fuselage, it is often much too small. It is meant for margins of a few centimeters, not for distances of meters.
 - **Control surfaces** count as not deflected.
 
 All functions take numbers, PyTorch tensors, JAX arrays, and the variables of `asb.Opti`, for the points and for the dimensions of the airplane.

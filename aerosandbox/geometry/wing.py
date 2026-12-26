@@ -8,6 +8,7 @@ from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 from aerosandbox.geometry.common import (
+    _as_points,
     intersect_signed_distances,
     locate_between_xsecs,
     nonzero,
@@ -854,7 +855,7 @@ class Wing(AeroSandboxObject):
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
-        points = np.asarray(points)
+        points = _as_points(points)
         if self.symmetric:  # The other half is the mirror image
             points = np.stack(
                 [points[..., 0], np.abs(points[..., 1]), points[..., 2]], axis=-1
@@ -864,8 +865,8 @@ class Wing(AeroSandboxObject):
         yg, has_span = self._get_span_directions()  # Of the sections
         zg = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
         spans = np.where(has_span, dot(xyz_le[1:] - xyz_le[:-1], yg), 1)
-        chord_vectors, normals, thickness_vectors = self._compute_frames()
-        chord_vectors = chord_vectors * chords[:, None]
+        unit_chords, normals, thickness_vectors = self._compute_frames()
+        chord_vectors = unit_chords * chords[:, None]
         thickness_vectors = thickness_vectors * chords[:, None]
 
         t, to_ends = locate_between_xsecs(
@@ -874,7 +875,8 @@ class Wing(AeroSandboxObject):
             normals=normals,
             steps=yg * has_span[:, None],
             has_length=has_span,
-            is_open=self.symmetric and np.known_value(xyz_le[0, 1]) == 0,
+            is_open=self.symmetric
+            & (xyz_le[0, 1] == 0),  # An array, also while JAX traces
         )
 
         def at_ends(vectors, axes):
@@ -892,11 +894,17 @@ class Wing(AeroSandboxObject):
             at_ends(chord_vectors, yg),
             at_ends(thickness_vectors, yg),
         )
+        unit_x_ends, unit_z_ends = at_ends(unit_chords, xg), at_ends(unit_chords, zg)
         y = dot(points[..., None, :] - xyz_le[:-1], yg)
         for _ in range(3):
             cos, sin = interpolate(chord_x), interpolate(chord_z)
+            unit_x, unit_z = interpolate(unit_x_ends), interpolate(unit_z_ends)
             chord = (cos**2 + sin**2) ** 0.5
-            cos, sin = cos / chord, sin / chord
+            direction = (
+                unit_x**2 + unit_z**2
+            ) ** 0.5  # From unit vectors: also at a tip of zero chord
+            cos, sin = unit_x / direction, unit_z / direction
+            chord = nonzero(chord)
             x = points[..., None, 0] - interpolate(le_x)
             z = dot(points[..., None, :], zg) - interpolate(le_z)
             x, z = x * cos + z * sin, z * cos - x * sin
@@ -908,50 +916,79 @@ class Wing(AeroSandboxObject):
                 (y - lean[..., 0]) / nonzero(spans + lean[..., 1] - lean[..., 0]), 0, 1
             )
 
-        ### The airfoil at this place and close to it: a line inside of it, and its extent above and below that line.
-        ### (The camber has an infinite slope at the leading edge, but this line does not.)
+        ### The airfoil at this place: a line inside of it, its extent above and below that line, and their slopes by
+        ### x/c. (The camber has an infinite slope at the leading edge, but this line does not.) With x/c = sin(a / 2)^2,
+        ### each side of an airfoil, divided by sin(a / 2), is a smooth even function of the angle a: a cosine series
+        ### through 32 of its points. At the edges, the slopes divide zero by zero, so x/c stays a little away from them.
         x_over_c = np.clip(x / chord, 1e-9, 1 - 1e-9)
-        x1 = np.maximum(x_over_c - 0.004, 1e-9)
-        x2 = np.minimum(x_over_c + 0.004, 1 - 1e-9)
-        stations = np.stack([x_over_c, x1, x2])
+        half_angle = np.arcsin(x_over_c**0.5)
+        root, cos = np.sin(half_angle), np.cos(half_angle)  # root = sqrt(x/c)
+        k = np.arange(32)
+        samples = (np.arange(32) + 0.5) * np.pi / 32
+        sample_root = np.sin(samples / 2)
+        transform = np.cos(np.outer(samples, k)) * np.where(k == 0, 1, 2) / 32
+        waves = [
+            np.cos(2 * half_angle[..., None] * k),
+            -k * np.sin(2 * half_angle[..., None] * k),
+        ]
         starts, ends = [], []
         for i, xsec in enumerate(self.xsecs):
-            sections = slice(max(i - 1, 0), i + 1)  # Which end or begin here
-            s = np.reshape(stations[..., sections], (-1,))
-            camber = xsec.airfoil.local_camber(s)
-            half_thickness = xsec.airfoil.local_thickness(s) / 2
-            line = camber * s**0.5
-            values = chords[i] * np.stack(
-                [line, camber + half_thickness - line, line - camber + half_thickness]
+            sl = slice(max(i - 1, 0), i + 1)  # The sections that end or begin here
+            camber = xsec.airfoil.local_camber(sample_root**2)
+            half_thickness = xsec.airfoil.local_thickness(sample_root**2) / 2
+            sides = []
+            for side in (camber + half_thickness, camber - half_thickness):
+                coefficients = (side / sample_root) @ transform
+                g, g_slope = (
+                    np.sum(coefficients * wave[..., sl, :], axis=-1) for wave in waves
+                )
+                sides.append((root[..., sl] * g, g, g_slope))
+            (upper, gu, gu_slope), (lower, gl, gl_slope) = sides
+            r, c = root[..., sl], cos[..., sl]
+            mean, mean_slope = (gu + gl) / 2, (gu_slope + gl_slope) / 2
+            line = r**2 * mean
+            line_slope = mean + r * mean_slope / c
+            upper_slope, lower_slope = (
+                gs / (2 * r) + gs_ / c for gs, gs_ in ((gu, gu_slope), (gl, gl_slope))
             )
-            values = np.reshape(values, (3, *np.shape(stations[..., sections])))
+            values = chords[i] * np.stack(
+                [
+                    line,
+                    upper - line,
+                    line - lower,
+                    line_slope,
+                    upper_slope - line_slope,
+                    line_slope - lower_slope,
+                ]
+            )
             starts.append(values[..., -1:])
             ends.append(values[..., :1])
         starts = np.concatenate(starts[:-1], axis=-1)
         ends = np.concatenate(ends[1:], axis=-1)
         airfoils = starts + t * (ends - starts)
-        lines, extents = airfoils[0], airfoils[1:]
-        spanwise_slopes = (ends - starts)[:, 0] / spans
+        lines, extents, slopes = airfoils[0], airfoils[1:3], airfoils[3:] / chord
+        spanwise_slopes = (ends - starts)[:3, 0] / spans
 
         ### How the surface moves along the chord and the span
-        dx = (x2 - x1) * chord
-        line_slope = (lines[2] - lines[1]) / dx
+        line_slope = slopes[0]
         sweep = (
             le_x[:, 1] - le_x[:, 0] + x_over_c * (chord_x[:, 1] - chord_x[:, 0])
         ) / spans
         washout = x_over_c * (chord_z[:, 1] - chord_z[:, 0]) / spans
 
         to_surfaces = []  # The upper and the lower one
-        for sign, extent, growth in zip((1, -1), extents, spanwise_slopes[1:]):
+        for sign, extent, slope, growth in zip(
+            (1, -1), extents, slopes[1:], spanwise_slopes[1:]
+        ):
             ### Near the leading edge, the surface is a parabola with this radius
-            radius = (extent[2] ** 2 - extent[1] ** 2) / dx / 2
-            height = sign * (z - lines[0])
+            radius = extent * slope
+            height = sign * (z - lines)
             above, ahead = np.maximum(height, 0), np.maximum(-x, 0)
             run = radius + ahead + sign * line_slope * above
             slant = square_root(above**2 + run**2)
             to_surface = (
                 slant
-                - square_root(np.maximum(extent[0] ** 2 + (run - ahead) ** 2, 1e-30))
+                - square_root(extent**2 + (run - ahead) ** 2)
                 + np.minimum(height, 0)
             )
             ### The surface is inclined along the span, so its closest point is on another cross-section

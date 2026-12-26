@@ -1010,15 +1010,17 @@ class Airplane(AeroSandboxObject):
             for component in components
         )
 
-    def signed_distance(self, points: ArrayLike, rounding: float = 0.0) -> np.ndarray:
+    def signed_distance(self, points: ArrayLike, rounding: Scalar = 0.0) -> np.ndarray:
         """
         Return how far points are from the surface: positive outside of the airplane, and negative inside.
 
         With this, an optimizer can fit things into an airplane, or keep things away from it. A point is inside of the
         airplane if it is inside of any wing, fuselage, or propulsor. Each of these has this method, too.
 
-        This is an estimate. Near the surface, it is within a few percent of the true distance. Far away, it can be
-        about 20% too small.
+        This is a fast estimate, not the exact distance. Near the surface, it is mostly within 0.86 to 1.15 times the
+        true distance, in either direction. It can be too large: by up to about a third near winglets and other bends
+        between sections, and by up to a half where a wing folds back over itself, so add margin there. Far away, it
+        is often smaller than the true distance. It is zero on the surface, up to a few millimeters on an airliner.
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes of shape (n, 3), with centers
@@ -1034,6 +1036,9 @@ class Airplane(AeroSandboxObject):
           the part. (In tests, IPOPT solved such problems from 0 of 13 first guesses without it, and from 12 of 12
           with it.)
 
+        * Points must have the shape (..., 3), and a fuselage needs two cross-sections at least; else, this raises a
+          `ValueError`.
+
         * Control surfaces count as not deflected.
 
         Parameters
@@ -1042,6 +1047,9 @@ class Airplane(AeroSandboxObject):
             Points in geometry axes [m], as an array of shape (..., 3).
         rounding : float
             Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
+            It also moves every other distance a little, by about rounding**2 / (4 * the distance to the nearest edge),
+            and makes it jump by about rounding**2 / 4 / (1 m) at the plane between two sections (0.02 mm for 1 cm). It
+            may be a number, a tensor, or a variable of `Opti`.
 
         Returns
         -------

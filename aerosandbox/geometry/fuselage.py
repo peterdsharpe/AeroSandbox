@@ -4,6 +4,7 @@ from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
 import copy
 from aerosandbox.geometry.common import (
+    _as_points,
     intersect_signed_distances,
     locate_between_xsecs,
     nonzero,
@@ -499,7 +500,11 @@ class Fuselage(AeroSandboxObject):
         def dot(a, b):
             return np.sum(a * b, axis=-1)
 
-        points = np.asarray(points)
+        points = _as_points(points)
+        if len(self.xsecs) < 2:
+            raise ValueError(
+                f"Fuselage '{self.name}' needs at least two cross-sections to have a surface."
+            )
         xsecs = self._stack_xsecs()
         normals, yg, zg = xsecs.compute_frame()
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
@@ -518,13 +523,22 @@ class Fuselage(AeroSandboxObject):
 
         ### The superellipse at this place, with a point as fractions of its half width and half height
         vectors = points[..., None, :] - interpolate(xsecs.xyz_c)
-        y, z = dot(vectors, interpolate(yg)), dot(vectors, interpolate(zg))
+        ### The axes at this place, normal to each other again, also between tilted cross-sections
+        normal = interpolate(normals)
+        normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)
+        y_axis = interpolate(yg)
+        y_axis = y_axis - dot(y_axis, normal)[..., None] * normal
+        y_axis = y_axis / np.linalg.norm(y_axis, axis=-1, keepdims=True)
+        y, z = dot(vectors, y_axis), dot(vectors, np.cross(normal, y_axis))
+        ### At a point, the size is not zero, but a micrometer: there, the formulas divide by it
         half_width = np.maximum(interpolate(xsecs.width) / 2, 1e-6)
         half_height = np.maximum(interpolate(xsecs.height) / 2, 1e-6)
         shape = interpolate(xsecs.shape * np.ones(len(self.xsecs)))
         u, v = np.abs(y) / half_width, np.abs(z) / half_height
 
         ### `level` is 1 on the superellipse, and grows like the distance from its center
+        ### 1e-12: on an axis, y or z is zero, and a power of zero by `shape` has no derivative there. A smooth step
+        ### through zero (as with `np.where`) made IPOPT stall in a test of packing boxes.
         larger = np.maximum(u, v) + 1e-12
         level = larger * (
             (u / larger + 1e-12) ** shape + (v / larger + 1e-12) ** shape
@@ -532,7 +546,9 @@ class Fuselage(AeroSandboxObject):
         u, v = u / level, v / level  # The point on the superellipse in this direction
         slope_y = (u + 1e-12) ** (shape - 1) / half_width
         slope_z = (v + 1e-12) ** (shape - 1) / half_height
-        slope = np.maximum((slope_y**2 + slope_z**2) ** 0.5, 1e-9)
+        slope = np.maximum(
+            (slope_y**2 + slope_z**2) ** 0.5, 1e-9
+        )  # Zero only at the center
 
         ### The surface is inclined, so its closest point is on another cross-section
         lengths = nonzero(dot(steps, (normals[1:] + normals[:-1]) / 2))

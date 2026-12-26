@@ -61,7 +61,7 @@ def intersect_signed_distances(a, b, rounding=0.0):
     each other, such as from the side and from the end face of a cylinder. `rounding` > 0 rounds the edge, a bit to the
     inside, by about this distance.
     """
-    if rounding:
+    if not (np.is_number(rounding) and np.all(rounding == 0)):
         return (a + b + ((a - b) ** 2 + rounding**2) ** 0.5) / 2
     outside = square_root(np.maximum(a, 0) ** 2 + np.maximum(b, 0) ** 2)
     return outside + np.minimum(np.maximum(a, b), 0)
@@ -94,11 +94,16 @@ def locate_between_xsecs(points, origins, normals, steps, has_length, is_open=Fa
     heights = np.sum((points[..., None, :] - origins) * normals, axis=-1)
     after_start, before_end = heights[..., :-1], -heights[..., 1:]
 
-    ### The body starts at the first section with a length, and ends at the last one
-    has_start = ~has_length | (np.cumsum(has_length) == 1)
-    has_end = ~has_length | (np.cumsum(has_length[::-1])[::-1] == 1)
+    ### The body starts at the first section with a length, and ends at the last one. A step, a section without a
+    ### length, is a face of the sections next to it, too. (Where the other cross-section of the step goes on, this
+    ### is no surface, so there, points are a bit deeper inside than this says.)
+    is_step = ~has_length
+    has_start = is_step | (np.cumsum(has_length) == 1)
+    has_start = has_start | np.concatenate([[False], is_step[:-1]])
+    has_end = is_step | (np.cumsum(has_length[::-1])[::-1] == 1)
+    has_end = has_end | np.concatenate([is_step[1:], [False]])
 
-    FAR = 1e3  # Meters below the surface
+    FAR = 1e3  # Meters below the surface: deeper than in any airplane, so a plane between two sections never counts
     from_start = np.where((after_start < 0) | has_start, -after_start, -FAR)
     from_start = np.where(is_open & (np.arange(len(steps)) == 0), -FAR, from_start)
     from_end = np.where((before_end < 0) | has_end, -before_end, -FAR)
@@ -108,3 +113,13 @@ def locate_between_xsecs(points, origins, normals, steps, has_length, is_open=Fa
     before_end = before_end / nonzero(np.sum(normals[1:] * steps, axis=-1))
     fractions = np.clip(after_start / nonzero(after_start + before_end), 0, 1)
     return fractions, np.maximum(from_start, from_end)
+
+
+def _as_points(points):
+    """Return points as an array of shape (..., 3), or raise an error."""
+    points = np.asarray(points)
+    if np.shape(points)[-1:] != (3,):
+        raise ValueError(
+            f"Points must have the shape (..., 3), with x, y, and z last, not {np.shape(points)}."
+        )
+    return points

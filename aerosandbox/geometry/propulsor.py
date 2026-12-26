@@ -1,6 +1,10 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
-from aerosandbox.geometry.common import intersect_signed_distances, square_root
+from aerosandbox.geometry.common import (
+    _as_points,
+    intersect_signed_distances,
+    square_root,
+)
 from aerosandbox.numpy.typing import ArrayLike, Vectorizable
 from typing import Any, Sequence
 import aerosandbox.numpy as np
@@ -155,7 +159,7 @@ class Propulsor(AeroSandboxObject):
         np.ndarray
             The distances [m], as an array of shape (...).
         """
-        vectors = np.asarray(points) - self.xyz_c
+        vectors = _as_points(points) - self.xyz_c
         axis = self.xyz_normal / np.linalg.norm(self.xyz_normal)
         x = np.sum(vectors * axis, axis=-1)
         r = square_root(np.maximum(np.sum(vectors**2, axis=-1) - x**2, 0))

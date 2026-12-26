@@ -93,6 +93,61 @@ def test_symmetric_wing():
     assert d[3] == pytest.approx(0.5, abs=1e-3)
 
 
+def test_symmetric_wing_with_jit():
+    """With `jax.jit`, the root of a symmetric wing is no end, either."""
+    jax = pytest.importorskip("jax")
+    points = onp.array([[0.3, 0.005, 0.0]])
+    expected = straight_wing(symmetric=True).signed_distance(points)
+    computed = jax.jit(
+        lambda span: straight_wing(symmetric=True, span=span).signed_distance(points)
+    )(2.0)
+    assert onp.asarray(computed) == pytest.approx(expected, rel=1e-5)
+    assert expected[0] < -0.05
+
+
+def test_steps_and_zero_chord():
+    """The face of a step counts from both sides, and a tip of zero chord gives numbers."""
+    body = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([x, 0, 0], radius=r)
+            for x, r in ((0, 0.15), (1, 0.15), (1, 0.3), (2, 0.3))
+        ]
+    )
+    d = body.signed_distance(onp.array([[1.001, 0.25, 0], [0.99, 0.2, 0]]))
+    assert d[0] == pytest.approx(-0.001, rel=0.05)  # Behind the step, inside
+    assert d[1] == pytest.approx(0.01, rel=0.05)  # In front of it, outside
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, 0, symmetric_airfoil),
+            asb.WingXSec([0.5, 1, 0], 0, 0, symmetric_airfoil),
+        ]
+    )
+    y = onp.array([0.5, 0.999, 1, 1.2])
+    d = wing.signed_distance(onp.stack([0 * y + 0.5, y, 0 * y], axis=1))
+    assert onp.all(onp.isfinite(d)) and d[-1] == pytest.approx(0.2, rel=0.05)
+
+
+def test_tilted_cross_sections():
+    """Cross-sections that are not normal to the axis: a point just outside is outside."""
+    body = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([0, 0, 0], xyz_normal=[1, 0, 0.4], radius=0.3),
+            asb.FuselageXSec([1, 0, 0.2], xyz_normal=[1, 0.3, 0], radius=0.4),
+        ]
+    )
+    points, _ = body.mesh_body(tangential_resolution=40)
+    centers = onp.array([[0, 0, 0]] * 40 + [[1, 0, 0.2]] * 40)
+    d = body.signed_distance(points + 0.01 * (points - centers))
+    assert onp.all(d > 0) and onp.all(d < 0.01)
+
+
+def test_errors():
+    with pytest.raises(ValueError):
+        cylinder().signed_distance(onp.zeros(4))
+    with pytest.raises(ValueError):
+        asb.Fuselage(xsecs=[asb.FuselageXSec(radius=1)]).signed_distance(onp.zeros(3))
+
+
 def test_propulsor():
     disk = asb.Propulsor(xyz_c=[0, 0, 0], xyz_normal=[-1, 0, 0], radius=1)
     points = onp.array([[0, 0.5, 0], [-0.3, 0.5, 0], [0, 2, 0], [1, 0, 2]])
