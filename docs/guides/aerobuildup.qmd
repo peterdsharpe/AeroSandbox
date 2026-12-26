@@ -53,8 +53,9 @@ glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
 ```{python}
 #| label: fig-aerobuildup-glider
 #| fig-cap: "The glider, drawn with `draw_three_view()`."
-for part in glider.wings + glider.fuselages:
-    part.color = "cornflowerblue"
+for part in glider.parts:  # As given; `glider.wings` are read-only copies
+    if isinstance(part, (asb.Wing, asb.Fuselage)):
+        part.color = "cornflowerblue"
 glider.draw_three_view();
 ```
 
@@ -245,7 +246,7 @@ Far from normal flight, the numbers are rough. At an angle of attack of 90°, ex
 import copy
 
 _with_rudder = copy.deepcopy(glider)  # The same glider, with a rudder on its fin
-_with_rudder.wings[2].xsecs[0].control_surfaces = [
+_with_rudder.parts[2].xsecs[0].control_surfaces = [  # The fin
     asb.ControlSurface(name="Rudder", hinge_point=0.7)
 ]
 

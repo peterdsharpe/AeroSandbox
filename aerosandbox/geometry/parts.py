@@ -17,7 +17,13 @@ from typing import Any, NamedTuple, Sequence
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject, _make, _read_only, _ReadOnlyList
+from aerosandbox.common import (
+    AeroSandboxObject,
+    _make,
+    _read_only,
+    _ReadOnlyDict,
+    _ReadOnlyList,
+)
 
 _FLIP = onp.array([1.0, -1.0, 1.0])  # The mirror image about the XZ plane
 _AXES = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}
@@ -241,6 +247,8 @@ def _make_read_only(x):
             for name, value in vars(x).items():
                 if type(value) is list:
                     x.__dict__[name] = value = _ReadOnlyList(value)
+                elif type(value) is dict:
+                    x.__dict__[name] = value = _ReadOnlyDict(value)
                 elif type(value) is onp.ndarray:  # Its own copy
                     value.flags.writeable = False
                 _make_read_only(value)

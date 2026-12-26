@@ -397,7 +397,8 @@ def _split(x, numbers: list, is_fixed: bool = False):
     """Return the fixed parts of `x`, and add its numbers and objects to `numbers`, unless all of it is fixed."""
     if isinstance(x, dict):
         parts = (_split(v, numbers, is_fixed) for v in x.values())
-        return _Branch(type(x), tuple(x), tuple(parts))
+        kind = dict if type(x) is _ReadOnlyDict else type(x)  # A copy of a read-only part is not
+        return _Branch(kind, tuple(x), tuple(parts))
     if isinstance(x, (list, tuple)):
         kind = list if type(x) is _ReadOnlyList else type(x)  # A copy of a read-only part is not
         return _Branch(kind, (), tuple(_split(v, numbers, is_fixed) for v in x))
@@ -453,6 +454,18 @@ class _ReadOnlyList(list):
 
     def __reduce_ex__(self, protocol):
         return list, (list(self),)
+
+
+class _ReadOnlyDict(dict):
+    """A dictionary in a read-only part (see `_read_only`), such as its options. Its copies are plain dictionaries."""
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError(f"Cannot change this dictionary: {_READ_ONLY_MESSAGE}")
+
+    __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _refuse
+
+    def __reduce_ex__(self, protocol):
+        return dict, (dict(self),)
 
 
 def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:

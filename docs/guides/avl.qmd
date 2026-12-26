@@ -198,7 +198,7 @@ For the deflection that trims the airplane, use [`asb.Trim`](trim-and-dynamic-mo
 Settings that only AVL understands are stored with the part of the airplane that they belong to. Other analyses ignore them. Here, the wing gets more vortices along its span (the default is 12 for each section), and the airplane gets friction drag:
 
 ```{python}
-airplane.wings[0].analysis_specific_options[asb.AVL] = {
+airplane.parts[0].analysis_specific_options[asb.AVL] = {  # The wing, as given
     "spanwise_resolution": 24
 }
 airplane.analysis_specific_options[asb.AVL] = {
