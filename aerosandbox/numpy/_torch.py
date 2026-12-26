@@ -20,12 +20,12 @@ class Array(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, function, types, args=(), kwargs=None):
-        """PyTorch calls this for each operation with an `Array`."""
-        if not all(issubclass(cls, t) for t in types):
-            return NotImplemented
-        # Otherwise, all that an operation asks for, such as `x.dtype`, would come through here again
-        with torch._C.DisableTorchFunctionSubclass():
-            return _wrap(function(*args, **(kwargs or {})), args)
+        result = super().__torch_function__(function, types, args, kwargs or {})
+        if type(result) is cls:
+            with torch._C.DisableTorchFunctionSubclass():
+                if not result.is_floating_point():
+                    result.precision = _get_precision(_find(args))
+        return result
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
@@ -62,7 +62,11 @@ def _apply(function, args, kwargs=None):
             dtype = _get_precision(source) or torch.float64
             args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
             result = function(*args, **kwargs)
-    return _wrap(result, [*args, *kwargs.values()])
+    args = [*args, *kwargs.values()]
+    if type(result) is torch.Tensor and id(result) not in map(id, args):
+        # This is new, so nobody else has it. `as_subclass()` would be one more step to differentiate.
+        result.__class__ = Array
+    return _wrap(result, args)
 
 
 _OPERATORS = (
@@ -97,7 +101,7 @@ Array.__format__ = lambda self, spec: format(self.as_subclass(torch.Tensor), spe
 def _getitem(self, index):
     """Also take slices with a negative step, such as `x[::-1]`, as in NumPy and JAX."""
     with torch._C.DisableTorchFunctionSubclass():
-        return _wrap(_get_item(self, index), [self])
+        return _apply(_get_item, [self, index])
 
 
 def _get_item(self, index):
