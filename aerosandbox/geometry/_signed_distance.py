@@ -831,15 +831,29 @@ def _search(
             heights = onp.sum(
                 (points[:, None] - origins[face_xsecs]) * face_normals, -1
             )
-            ### On a face, the point's projection if it is over the face, else the point of its rim
+            ### On a face, the point's projection if it is over the face, else the point of its rim across the
+            ### closest patch (which goes on to the rim, so that a face stays the partner of the patches next to it)
+            best_section, best_piece = best // n_pieces, best % n_pieces
+            (start, *_), (end, *_) = _patch_points(
+                curves,
+                tuple(x[best_section, best_piece] for x in fa),
+                tuple(x[best_section, best_piece] for x in fb),
+                first[best_section, best_piece],
+                second[best_section, best_piece],
+                param.reshape(len(points), -1)[rows, best],
+            )
+            at_start = face_xsecs == best_section[:, None]
+            at_end = face_xsecs == best_section[:, None] + 1
+            rim = onp.where(at_start[..., None], start[:, None], end[:, None])
+            over = onp.isfinite(face_distances)
             on_face = onp.where(
-                onp.isfinite(face_distances)[..., None],
+                over[..., None],
                 points[:, None] - heights[..., None] * face_normals,
-                best_closest[:, None],
+                rim,
             )
             other_points = onp.concatenate([other_points, on_face], 1)
             other_normals = onp.concatenate([other_normals, face_normals], 1)
-            meets = onp.isfinite(face_distances) | (xsec_of_edge[:, None] == face_xsecs)
+            meets = over | ((at_start | at_end) & ~is_face[:, None])
             usable = onp.concatenate(
                 [
                     usable,
@@ -856,17 +870,15 @@ def _search(
         tolerance = tie[:, None]
         ### (Where both are closest at the same point of their edge: convex from outside, concave from inside)
         same = onp.linalg.norm(apart, axis=-1) <= tolerance
+        ### (Up to rounding errors: along an edge, as from a patch to its rim, the way is in the tangent plane)
+        slack = 1e-9 * onp.linalg.norm(apart, axis=-1)
+        toward_best = onp.sum(best_normal[:, None] * apart, -1)
+        toward_other = onp.sum(other_normals * apart, -1)
         convex = onp.where(
-            same,
-            (sign > 0)[:, None],
-            (onp.sum(best_normal[:, None] * apart, -1) <= 0)
-            & (onp.sum(other_normals * apart, -1) >= 0),
+            same, (sign > 0)[:, None], (toward_best <= slack) & (toward_other >= -slack)
         )
         concave = onp.where(
-            same,
-            (sign < 0)[:, None],
-            (onp.sum(best_normal[:, None] * apart, -1) >= 0)
-            & (onp.sum(other_normals * apart, -1) <= 0),
+            same, (sign < 0)[:, None], (toward_best >= -slack) & (toward_other <= slack)
         )
         value_in, touches_in = _rolling_ball(s1, s2, cosine, r)
         value_out, touches_out = _rolling_ball(-s1, -s2, cosine, r)
@@ -1140,7 +1152,7 @@ def _NumbersOnly(compute, sizes, shape):
     """A function of CasADi that computes numbers from the values of its inputs, with derivatives of zero."""
     import casadi as cas
 
-    class Callback(cas.Callback):
+    class _ValuesCallback(cas.Callback):
         def __init__(self):
             cas.Callback.__init__(self)
             self.construct("signed_distance_search", {})
@@ -1176,7 +1188,7 @@ def _NumbersOnly(compute, sizes, shape):
             return [results[key]]
 
     results = {}
-    callback = Callback()
+    callback = _ValuesCallback()
     _kept_callbacks.append(callback)
 
     def apply(*matrices):
@@ -1190,7 +1202,7 @@ def _NumbersOnly(compute, sizes, shape):
 ### The parts of a loft, as arrays
 
 
-class Loft:
+class _Loft:
     """
     Cross-sections in planes, joined by straight lines.
 

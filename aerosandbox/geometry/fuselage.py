@@ -503,7 +503,7 @@ class Fuselage(AeroSandboxObject):
             return np.sum(a * b, axis=-1)
 
         from aerosandbox.geometry._signed_distance import (
-            Loft,
+            _Loft,
             _Superellipses,
             signed_distance_to_loft,
         )
@@ -517,7 +517,7 @@ class Fuselage(AeroSandboxObject):
         normals, yg, zg = xsecs.compute_frame()
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
         known_steps = [np.known_value(step) for step in steps]
-        loft = Loft(
+        loft = _Loft(
             origins=xsecs.xyz_c,
             u_axes=yg * xsecs.width[:, None] / 2,
             v_axes=zg * xsecs.height[:, None] / 2,

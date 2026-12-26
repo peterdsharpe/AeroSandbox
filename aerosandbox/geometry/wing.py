@@ -861,7 +861,7 @@ class Wing(AeroSandboxObject):
             return np.sum(a * b, axis=-1)
 
         from aerosandbox.geometry._signed_distance import (
-            Loft,
+            _Loft,
             _Airfoils,
             signed_distance_to_loft,
         )
@@ -874,7 +874,7 @@ class Wing(AeroSandboxObject):
         chords = stack_attribute(self.xsecs, "chord")[:, None]
         xg, yg, zg = self._compute_frames()
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
-        loft = Loft(
+        loft = _Loft(
             origins=xyz_le,
             u_axes=xg * chords,
             v_axes=zg * chords,
