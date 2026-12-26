@@ -216,10 +216,8 @@ class _StabilityDerivatives:
             results, derivatives = self._get_differences(coefficients, radians, dtype)
 
         for name in radians:
-            for coefficient in coefficients:
-                results[coefficient + name[0]] = derivatives[name][
-                    coefficient
-                ]  # Such as "CLa"
+            for coefficient in coefficients:  # Such as "CLa"
+                results[coefficient + name[0]] = derivatives[name][coefficient]
 
             if name in ("alpha", "beta"):
                 key, moment, force, length = {
