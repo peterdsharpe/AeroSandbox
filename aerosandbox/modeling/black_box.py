@@ -199,7 +199,7 @@ def black_box(
     options = {"enable_fd": True, "fd_method": fd_method, "fd_options": fd_options}
 
     def to_numpy(args) -> list[float | np.ndarray]:
-        return [float(x) if x.numel() == 1 else x.full().flatten() for x in args]
+        return [float(x) if x.numel() == 1 else x.toarray().flatten() for x in args]
 
     def to_array(x, name: str) -> np.ndarray:
         x = np.array(x)

@@ -811,6 +811,27 @@ def test_ctrl_c_stops_a_sweep(where):
         signal.signal(signal.SIGINT, handler)
 
 
+def test_ctrl_c_while_reading_the_solution(monkeypatch):
+    """
+    Ctrl-C while the solution is read out of CasADi raises a `KeyboardInterrupt`. (CasADi's `DM.full()` calls
+    `DM.toarray()`, and gave None when Ctrl-C stopped it.)
+    """
+    opti = asb.Opti()
+    x = opti.variable(init_guess=1)
+    opti.minimize((x - 2) ** 2)
+    opti.solve(verbose=False)
+    toarray = cas.DM.toarray
+
+    def interrupted(self, *args, **kwargs):
+        monkeypatch.setattr(cas.DM, "toarray", toarray)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cas.DM, "toarray", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        opti.solve(verbose=False)
+    assert opti.solve(verbose=False)(x) == pytest.approx(2)
+
+
 ### Derivatives
 
 
