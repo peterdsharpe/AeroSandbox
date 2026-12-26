@@ -9,11 +9,11 @@ from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.numpy.typing import Scalar
-from aerosandbox.weights.mass_properties import MassProperties
 import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
     from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
@@ -1006,7 +1006,7 @@ class Airplane(AeroSandboxObject):
         density: Scalar = 0.0,
         areal_density: Scalar = 0.0,
         linear_density: Scalar = 0.0,
-    ) -> MassProperties:
+    ) -> "MassProperties":
         """
         Compute the mass, center of gravity, and inertia of an airplane made of one material.
 
@@ -1477,7 +1477,7 @@ class Airplane(AeroSandboxObject):
     def export_XFLR5_xml(
         self,
         filename: Path | str,
-        mass_props: MassProperties | None = None,
+        mass_props: "MassProperties | None" = None,
         include_fuselages: bool = False,
         mainwing: Wing | None = None,
         elevator: Wing | None = None,
@@ -1520,6 +1520,8 @@ class Airplane(AeroSandboxObject):
         """
         ### Handle default arguments
         if mass_props is None:
+            from aerosandbox.weights.mass_properties import MassProperties
+
             mass_props = MassProperties(
                 mass=1,
                 x_cg=0,

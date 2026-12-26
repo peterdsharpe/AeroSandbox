@@ -19,9 +19,19 @@ from aerosandbox.numpy._dispatch import (
 )
 from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
-from aerosandbox.optimization._casadi_engine import CasadiEngine
-from aerosandbox.optimization._engine import Constraint, Engine, Problem, Values
+from aerosandbox.optimization._engine import (
+    Constraint,
+    Engine,
+    Problem,
+    Values,
+    load_casadi_engine,
+)
 from aerosandbox.tools import inspect_tools
+
+
+def _get_engine() -> type[Engine]:
+    """Return the engine that `Opti` solves with. It loads CasADi, so only when it is needed."""
+    return load_casadi_engine().CasadiEngine
 
 
 _MAPPING_HINT = (
@@ -1432,9 +1442,8 @@ class Opti:
     def casadi(self, x: Vectorizable):
         """Return an array as a matrix of CasADi, for what only CasADi can do. See `array()` for the way back."""
         import casadi as cas
-        from aerosandbox.optimization._casadi_engine import to_casadi
 
-        return cas.MX(to_casadi(x))
+        return cas.MX(load_casadi_engine().to_casadi(x))
 
     def array(self, expression) -> Unsolved:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
@@ -1668,7 +1677,7 @@ class Opti:
 
         # If nothing changed, the engine is kept: a new one would differentiate the whole problem again.
         if self._engine is None or settings != self._engine_settings:
-            self._engine = CasadiEngine(
+            self._engine = _get_engine()(
                 self._problem,
                 **{**settings, "callback": callback and on_iteration},
             )
@@ -2230,7 +2239,7 @@ class Opti:
                 )
                 for parts in relaxed
             ]
-            engine = CasadiEngine(
+            engine = _get_engine()(
                 Problem(
                     [*problem.variables, changes],
                     problem.parameters,
@@ -2397,7 +2406,7 @@ class Opti:
         problem = self._problem
         x = self.x
         rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
-        entry_rows, entry_columns, jacobian = CasadiEngine.jacobian(
+        entry_rows, entry_columns, jacobian = _get_engine().jacobian(
             rows, problem.variables
         )
 
@@ -2442,7 +2451,7 @@ class Opti:
         shift = _unsolved.make_input(0.0, "shift")
         moved = {v.node: v + shift for v in problem.variables}
         moved |= {p.node: p for p in problem.parameters}
-        entry, _, second = CasadiEngine.jacobian(
+        entry, _, second = _get_engine().jacobian(
             _unsolved.evaluate(jacobian, moved), [shift]
         )
         second_derivatives = np.zeros(len(derivatives))
@@ -3194,7 +3203,7 @@ class OptiSol:
                 arrays, {**self.values, **self._values_with_derivatives}
             )
         else:
-            values = CasadiEngine.evaluate(arrays, self.values)
+            values = _get_engine().evaluate(arrays, self.values)
         return [float(x) if np.is_number(x) and np.ndim(x) == 0 else x for x in values]
 
     def _get_numbers(self, x: Any) -> Any:
@@ -3421,7 +3430,7 @@ class OptiSol:
             for name in ("g", "lower", "upper", "dual")
         )
         m = np.size(g)
-        g_rows, g_columns, slopes = CasadiEngine.jacobian(g, variables)
+        g_rows, g_columns, slopes = _get_engine().jacobian(g, variables)
         if is_optimum:
             lagrangian = problem.f + np.sum(dual * g)
             is_equality = np.array(
@@ -3436,10 +3445,10 @@ class OptiSol:
             pull = np.where(is_equality, 1, np.where(has_limit, dual, 0))
             # `dual * distance`, or `distance` for an equation, or `dual` if there is no limit
             conditions = np.where(is_equality | has_limit, pull, dual) * distance
-            _, x_rows, gradient = CasadiEngine.jacobian(
+            _, x_rows, gradient = _get_engine().jacobian(
                 np.reshape(lagrangian, 1), variables
             )
-            i, x_columns, curvatures = CasadiEngine.jacobian(gradient, variables)
+            i, x_columns, curvatures = _get_engine().jacobian(gradient, variables)
             diagonal = n + np.arange(m)
             rows = np.concatenate([x_rows[i], g_columns, n + g_rows, diagonal])
             columns = np.concatenate([x_columns, n + g_rows, g_columns, diagonal])
@@ -3454,7 +3463,7 @@ class OptiSol:
         ### Solve, if this is still to do, and evaluate the Jacobian
         def linearize(sol: OptiSol) -> tuple[np.ndarray, np.ndarray]:
             """Return the solution, and the entries of the Jacobian."""
-            solution, entries_there = CasadiEngine.evaluate(
+            solution, entries_there = _get_engine().evaluate(
                 [_flatten(unknowns), entries], sol.values
             )
             if not sol.stats()["success"]:  # There are no derivatives
@@ -3530,7 +3539,7 @@ class OptiSol:
         parameters = problem.parameters
         gradient = np.zeros(sum(p.size for p in parameters))
         if type(lagrangian) is Unsolved and parameters:
-            _, columns, entries = CasadiEngine.jacobian(lagrangian, parameters)
+            _, columns, entries = _get_engine().jacobian(lagrangian, parameters)
             gradient[columns] = self._get_numbers(entries)
         if self._maximize:
             gradient = -gradient

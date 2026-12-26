@@ -3,7 +3,7 @@ from aerosandbox.common import (
     AeroSandboxObject,
     _unexpected_arguments_error,
 )
-from typing import Any, Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -11,8 +11,9 @@ from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy._dispatch import varies_in_batch
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
-from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
 
 
 class Wing(AeroSandboxObject):
@@ -748,7 +749,7 @@ class Wing(AeroSandboxObject):
         density: Scalar = 0.0,
         areal_density: Scalar = 0.0,
         linear_density: Scalar = 0.0,
-    ) -> MassProperties:
+    ) -> "MassProperties":
         """
         Compute the mass, center of gravity, and inertia of the wing from its shape.
 
@@ -804,6 +805,10 @@ class Wing(AeroSandboxObject):
             np.stack([airfoil.x() for airfoil in airfoils], axis=1),
             np.stack([airfoil.y() for airfoil in airfoils], axis=1),
         )
+        from aerosandbox.weights.mass_properties_of_shapes import (
+            _mass_properties_of_loft,
+        )
+
         mass_props = _mass_properties_of_loft(
             outlines=[points[:, i] for i in range(len(self.xsecs))],
             center_line=self._compute_points(0.25),
