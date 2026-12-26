@@ -1687,7 +1687,10 @@ def test_symbolic_geometry_at_many_operating_points(airfoils):
     y = cas.vertcat(*run(x))
     f = cas.Function("f", [x], [y, cas.jacobian(y, x)])
     value, jacobian = [output.full() for output in f(x0)]
-    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=1e-6)
+    # Between different airfoils, a blend by a variable fraction is one of Kulfan parameters, and by a number one of
+    # coordinates. These differ by up to 0.2%.
+    rel = 1e-6 if airfoils[0] == airfoils[1] else 3e-3
+    assert value[:, 0] == pytest.approx(np.concatenate(run(x0)), rel=rel)
 
     step = 1e-4
     for i in range(3):
@@ -1695,7 +1698,7 @@ def test_symbolic_geometry_at_many_operating_points(airfoils):
         difference = (np.concatenate(run(x0 + dx)) - np.concatenate(run(x0 - dx))) / (
             2 * step
         )
-        assert jacobian[:, i] == pytest.approx(difference, rel=2e-4, abs=2e-3)
+        assert jacobian[:, i] == pytest.approx(difference, rel=max(rel, 2e-4), abs=2e-3)
 
 
 def test_many_operating_points(monkeypatch):
