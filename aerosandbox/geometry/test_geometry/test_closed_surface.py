@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 
 import numpy as onp
 import pytest
@@ -185,9 +186,7 @@ def test_derivatives():
         )
     opti = asb.Opti()
     span = opti.variable(init_guess=9.0, lower_bound=8.5, upper_bound=9.5)
-    _, volume = area_and_volume(
-        surface.points_of(make_airplane(span)), surface.faces
-    )
+    _, volume = area_and_volume(surface.points_of(make_airplane(span)), surface.faces)
     opti.maximize(volume)
     solution = opti.solve(verbose=False)
     assert solution(span) == pytest.approx(9.5)
@@ -272,6 +271,13 @@ def test_random_airplanes():
             ],
         )
         assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=1500))
+
+
+def test_airplane_from_XFLR5():
+    """Its wing and tail have a tiny gap at the root, so that their halves overlap."""
+    folder = Path(__file__).parent / "sample_airplanes"
+    airplane = asb.Airplane.from_XFLR5(folder / "glider.xml")
+    assert_closed_and_free_of_cuts(airplane.closed_surface(triangles=3000))
 
 
 def test_parts_that_do_not_touch():

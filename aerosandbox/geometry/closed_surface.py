@@ -82,17 +82,16 @@ class ClosedSurface:
             faces = faces if volume > 0 else faces[:, ::-1]
             faces_of_parts.append(faces)
             used, local = np.unique(faces, return_inverse=True)
-            solids.append(
-                manifold3d.Manifold(
-                    manifold3d.Mesh64(
-                        x[used],
-                        np.reshape(local, (-1, 3)).astype(np.uint64),
-                        run_index=np.array([0, 3 * len(faces)], dtype=np.uint64),
-                        run_original_id=np.array([first_id + i], dtype=np.uint32),
-                        face_id=np.arange(len(faces), dtype=np.uint64),
-                    )
-                )
+            mesh = manifold3d.Mesh64(
+                x[used],
+                np.reshape(local, (-1, 3)).astype(np.uint64),
+                run_index=np.array([0, 3 * len(faces)], dtype=np.uint64),
+                run_original_id=np.array([first_id + i], dtype=np.uint32),
+                face_id=np.arange(len(faces), dtype=np.uint64),
             )
+            solids += manifold3d.Manifold(
+                mesh
+            ).decompose()  # Such as two halves of a wing, which can overlap
         mesh = manifold3d.Manifold.batch_boolean(
             solids, manifold3d.OpType.Add
         ).to_mesh64()
