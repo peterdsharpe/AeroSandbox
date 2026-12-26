@@ -108,6 +108,10 @@ class BladeElementMomentum(ImplicitAnalysis):
     # Counts and indices, which fix the layout of the model
     _decides_the_model = ("radial_resolution",)
 
+    # For analyses that were saved before AeroSandbox 5.0, which do not have these
+    xtr_upper = 1.0
+    xtr_lower = 1.0
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
