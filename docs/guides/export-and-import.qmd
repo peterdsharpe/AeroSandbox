@@ -147,6 +147,8 @@ for source, plane in [
 #| fig-cap: "The glider, as read from the AVL file."
 #| code-fold: true
 #| code-summary: "Show plotting code"
+for part in from_avl.wings + from_avl.fuselages:
+    part.color = "cornflowerblue"
 from_avl.draw_three_view();
 ```
 

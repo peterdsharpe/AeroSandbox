@@ -307,6 +307,8 @@ Always look at the airplane before you analyze it. A picture shows most mistakes
 ```{python}
 #| label: fig-geometry-three-view
 #| fig-cap: "The trainer. The light disk in front of the nose is the propeller."
+for part in airplane.wings + airplane.fuselages:
+    part.color = "cornflowerblue"
 airplane.draw_three_view();
 ```
 

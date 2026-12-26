@@ -53,8 +53,7 @@ print(f"CD: {vlm_aero['CD']:.4f} (induced drag only)")
 
 ```{python}
 #| label: fig-vlm-mesh
-#| fig-cap: "The panels of the glider. The vortices are strongest where they are dark red, and the purple lines are streamlines behind the wing."
-#| classes: keep-colors
+#| fig-cap: "The panels of the glider. The vortices are strongest at the front of the wing, away from its tips. The thin lines are streamlines behind the wing."
 #| code-fold: true
 #| code-summary: "Show plotting code"
 vlm.calculate_streamlines(length=1.2)  # m

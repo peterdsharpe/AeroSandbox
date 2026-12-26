@@ -165,6 +165,15 @@ print(f"Propeller efficiency: {match['propeller efficiency']:.0%}")
 print(f"Motor efficiency:     {match['motor efficiency']:.0%}")
 ```
 
+Or give the throttle, and get the thrust, here at 8 m/s:
+
+```{python}
+climb = motor_propeller_battery_performance(
+    propeller, asb.OperatingPoint(velocity=8), throttle=0.6, **motor_and_battery
+)
+print(f"Thrust at 60% throttle: {climb['thrust']:.1f} N")
+```
+
 ```{python}
 #| label: fig-electric-chain
 #| fig-cap: "Power after each step from the battery to the air, for 2 N of thrust at 15 m/s."

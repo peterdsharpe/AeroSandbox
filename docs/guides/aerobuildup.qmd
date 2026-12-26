@@ -12,6 +12,7 @@ import _common  # The look of the figures
 ```
 
 []{#sec-aircraft-aerodynamics}
+[]{#sec-aircraft-aero-aerobuildup}
 
 `asb.AeroBuildup` takes an airplane and a flight condition, and returns forces and moments, with friction, stall, and shock waves included. It computes a drag polar with hundreds of points in a few seconds or less, and it works inside an optimization. For most questions about an airplane, it is the method to start with.
 
@@ -53,10 +54,12 @@ glider = asb.Airplane(xyz_ref=[0.07, 0, 0], wings=[wing, tail, fin],
 ```{python}
 #| label: fig-aerobuildup-glider
 #| fig-cap: "The glider, drawn with `draw_three_view()`."
+for part in glider.wings + glider.fuselages:
+    part.color = "cornflowerblue"
 glider.draw_three_view();
 ```
 
-## One flight condition {#sec-aircraft-aero-aerobuildup}
+## One flight condition
 
 An `asb.OperatingPoint` holds the airspeed, the angle of attack `alpha`, the sideslip angle `beta`, the rates of rotation, and the [atmosphere](atmosphere-and-flight-conditions.qmd). By default, this is air at sea level.
 
