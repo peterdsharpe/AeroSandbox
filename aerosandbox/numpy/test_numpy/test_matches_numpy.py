@@ -41,6 +41,14 @@ PAIRS = [(S, S), (S, V), (V, S), (V, V), (S, M), (M, S), (M, M), (COL, M), (M, C
 
 X = onp.array([0.0, 1.0, 2.5, 4.0])  # An uneven grid, with 4 points like V
 TABLE = onp.array([1.0, 3.0, 2.0, 5.0])
+MASK = onp.array([[1, 0, 0, 1], [0, 0, 1, 0], [1, 1, 0, 1]], dtype=bool)  # Like M
+
+
+def _set_elements_of_mask(np, x):
+    x = x + 0  # A copy
+    x[X > 1] = 7
+    return x
+
 
 ### Functions that NumPy has, too: (name, function of the module and the inputs, shapes)
 CASES = [
@@ -323,6 +331,89 @@ CASES = [
     ),
     ("pinv", lambda np, A: np.linalg.pinv(A), [((4, 2),), ((2, 4),), ((1, 1),)]),
     ("det", lambda np, A: np.linalg.det(A), [(SQ,), ((2, 2),)]),
+    ("solve, diagonal", lambda np, x, y: np.linalg.solve(np.diag(x), y), [(V, V)]),
+    ("inv, triangular", lambda np, A: np.linalg.inv(np.triu(A)), [(SQ,)]),
+    # Other functions
+    ("round, in the middle", lambda np, x: np.round(np.floor(9 * x) + 0.5), ONE),
+    ("geomspace, negative", lambda np, x, y: np.geomspace(-x, -y, 5), [(S, S), (V, V)]),
+    ("log2", lambda np, x: np.log2(x), ONE),
+    ("logaddexp", lambda np, x, y: np.logaddexp(x, y), PAIRS),
+    ("logaddexp, equal", lambda np, x: np.logaddexp(x, x[1]), [(V,)]),
+    ("isclose", lambda np, x: np.isclose(x, 0.5, 0.1, atol=0.1) * x, ONE),
+    (
+        "comparisons of whole arrays",
+        lambda np, x: [f(x, 1 * x) * x for f in (np.allclose, np.array_equal)],
+        [(V,)],
+    ),
+    (
+        "isnan, isinf, isfinite",
+        lambda np, x: [
+            f(np.where(x > 0.6, np.inf, np.log(x - 0.4))) * x
+            for f in (np.isnan, np.isinf, np.isfinite)
+        ],
+        [(V,), (M,)],
+    ),
+    (
+        "nan_to_num",
+        lambda np, x: [
+            np.nan_to_num(np.where(x > 0.6, sign * np.inf, np.log(x - 0.4)), **options)
+            for sign in (1, -1)
+            for options in ({}, {"nan": 2, "posinf": 7, "neginf": -3})
+        ],
+        [(V,), (M,)],
+    ),
+    ("nansum", lambda np, x: np.nansum(np.log(x - 0.4), axis=0), ARRAYS),
+    ("ptp", lambda np, x: np.ptp(x, axis=0), ARRAYS),
+    ("real, conjugate", lambda np, x: [np.real(x), np.conjugate(x)], [(V,)]),
+    ("append", lambda np, x, y: np.append(x, y), [(V, S), (M, V)]),
+    ("append, axis=1", lambda np, x, y: np.append(x, y, axis=1), [(M, M)]),
+    ("full_like", lambda np, x: np.full_like(x, 3) * x, ARRAYS),
+    ("meshgrid", lambda np, x, y: np.stack(np.meshgrid(x, y)), [(V, V3)]),
+    (
+        "meshgrid, ij",
+        lambda np, x, y: np.stack(np.meshgrid(x, y, indexing="ij")),
+        [(V, V3)],
+    ),
+    ("pad", lambda np, x: np.pad(x, 1), ARRAYS),
+    ("trace", lambda np, x: np.trace(x, 1), [(M,), (SQ,)]),
+    ("vecdot", lambda np, x, y: np.vecdot(x, y), [(M, M), (M, V)]),
+    (
+        "products in np.linalg",
+        lambda np, x, y: [
+            np.linalg.outer(x, y),
+            np.linalg.cross(x, y),
+            np.linalg.tensordot(x, y, axes=1),
+        ],
+        [(V3, V3)],
+    ),
+    # What CasADi's own matrices do in another way, or simplify too far
+    ("mask", lambda np, x: x[X > 1], [(V,), ((4, 2),)]),
+    ("mask as a list", lambda np, x: x[[False, True, True, False]], [(V,)]),
+    ("mask and index", lambda np, x: x[X > 1, 1], [((4, 2),)]),
+    ("mask of the elements of a matrix", lambda np, x: x[MASK], [(M,)]),
+    ("assignment to a mask", _set_elements_of_mask, [(V,), ((4, 2),)]),
+    *[
+        (f"{name}, {kind}", lambda np, x, s, f=f, g=g: g(np, f(x, s)), [(V, S), (M, S)])
+        for name, f in {
+            "(x + s) - x": lambda x, s: (x + s) - x,
+            "(x - 0.3) - x": lambda x, s: (x - 0.3) - x + s,
+            "(s - x) + x": lambda x, s: (s - x) + x,
+            "(x * s) / x": lambda x, s: (x * s) / x,
+            "x - x + s": lambda x, s: x - x + s,
+            "x**0 * s": lambda x, s: x**0 * s,
+        }.items()
+        for kind, g in {
+            "alone": lambda np, y: y,
+            "sum": lambda np, y: np.sum(y),
+            "norm": lambda np, y: np.linalg.norm(y),
+            "cumsum": lambda np, y: np.cumsum(y),
+            "stack": lambda np, y: np.stack([y, y + 1]),
+            "diff": lambda np, y: np.diff(y, axis=0),
+        }.items()
+    ],
+    ("maximum(x + s, x) - x", lambda np, x, s: np.maximum(x + s, x) - x, [(V, S)]),
+    ("cumsum, diag", lambda np, x: np.cumsum(np.diag(x), axis=0), [(V,)]),
+    ("cumsum, triu", lambda np, x: np.cumsum(np.triu(x), axis=1), [(SQ,)]),
 ]
 
 
@@ -424,6 +515,7 @@ AEROSANDBOX_CASES = [
             "swish",
         ]
     ],
+    ("softplus at 0", lambda np, x: np.softplus(x - x[1]), [(V,)]),
     ("softplus, beta=3", lambda np, x: np.softplus(x, beta=3), ONE),
     ("swish, beta=3", lambda np, x: np.swish(x, beta=3), ONE),
     *[
@@ -787,6 +879,42 @@ def test_pad(shape, width, kwargs):
     assert onp.reshape(
         evaluate(value.ravel()), expected.shape, order="F"
     ) == pytest.approx(expected)
+
+
+def test_formulas_check_their_arguments():
+    """They must not give a result where NumPy raises an error."""
+    A, x = [_make_unknown(_make_input(shape, seed=0))[1] for shape in (M, V)]
+    for wrong in (
+        lambda: A[None, :, :1] @ onp.ones((2, 5, 4, 3)),
+        lambda: np.diff(x, axis=1),
+        lambda: np.dot(A, onp.ones(3)),
+        lambda: np.clip(x, 0, 1, extrapolate=True),
+        lambda: np.linspace(x, 1, -5),
+    ):
+        with pytest.raises((ValueError, TypeError)):
+            wrong()
+
+
+def test_index_that_is_an_unknown():
+    table_symbol, table = _make_unknown(onp.array([[1.0, 2], [3, 4]]))
+    symbol, x = _make_unknown(onp.full(6, 2.5))
+    result = table[1, np.searchsorted([1, 2, 3, 4, 5], x) - 3]
+    evaluate = cas.Function("f", [table_symbol, symbol], [to_casadi(result)])
+    result = evaluate([1, 2, 3, 4], [0, 1.5, 2.5, 3.5, 4.5, 9]).full()[:, 0]
+    # The index goes from -3 to 2. The table ends at -2 and 1
+    assert result == pytest.approx([onp.nan, 3, 4, 3, 4, onp.nan], nan_ok=True)
+
+
+def test_astype():
+    x = asb.Opti().variable(init_guess=onp.ones(3))
+    y = x.astype(float)
+    y[0] = 50
+    assert np.get_value(x) == pytest.approx([1, 1, 1])
+    is_large = (x > 0).astype(float)
+    symbols, total = cas.symvar(to_casadi(x)), to_casadi(is_large + is_large)
+    assert cas.Function("f", symbols, [total])([1, 1, 1]).full() == pytest.approx(2)
+    with pytest.raises(TypeError, match="contain floats"):
+        np.array(x, dtype=int)
 
 
 def test_functions_that_write_into_arrays_raise():

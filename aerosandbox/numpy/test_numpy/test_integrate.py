@@ -161,6 +161,22 @@ def test_solve_ivp_errors():
             np.solve_ivp(lambda t, y: rate * y, (0, 1), [1.0], **option)
 
 
+def test_traced_and_weighted_integrals_raise():
+    """`solve_ivp()` would never return, and `quad()` would ignore the weight."""
+    with pytest.raises(NotImplementedError, match="Put it into `func`"):
+        x = asb.Opti().variable(init_guess=1.0)
+        np.quad(lambda t: x * t, 0, 1, weight="cos", wvar=3.0)
+
+    jax = pytest.importorskip("jax")
+
+    def integrate(rate):
+        return np.solve_ivp(lambda t, y: [-rate * y[0]], (0, 1), np.ones(1)).y[0, -1]
+
+    with pytest.raises(NotImplementedError, match="`jax.grad\\(\\)` alone works"):
+        jax.jit(integrate)(2.0)
+    assert jax.grad(integrate)(2.0) == pytest.approx(-math.exp(-2), rel=1e-3)
+
+
 def test_solve_ivp_of_unknowns_honors_t_eval():
     """solve_ivp() should return the solution at the requested t_eval points (regression
     test: t_eval used to be silently ignored, and 100 evenly-spaced points were always
