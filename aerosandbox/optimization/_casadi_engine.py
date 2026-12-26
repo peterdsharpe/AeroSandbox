@@ -337,7 +337,7 @@ def _take(column, numbers):
         columns = np.arange(n).reshape(-1, step)
         if np.array_equal(numbers, columns.ravel("F")):  # The transpose of a matrix
             return cas.vec(cas.reshape(column, step, -1).T)
-    step = int(numbers[1] - numbers[0]) if len(numbers) > 1 else 0
+    step = int(numbers[1] - numbers[0]) if len(numbers) > 1 else len(numbers)
     if step > 0 and np.all(np.diff(numbers) == step):
         # The same step as from the list, which CasADi takes element by element, and then finds to be a slice
         return _vec(column[int(numbers[0]) : int(numbers[-1]) + 1 : step])
