@@ -82,7 +82,7 @@ jobs:
 
   code:
 
-    # Readers copy code from the pages, and have only `aerosandbox[full]`
+    # Readers copy code from the pages, and have only `aerosandbox[full]`, and PyTorch for the guide on gradients
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -97,7 +97,7 @@ jobs:
           PYVISTA_OFF_SCREEN: 'true'
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgl1-mesa-dri
-          .github/install-for-docs.sh
+          .github/install-for-docs.sh torch
           .venv/bin/python docs/check_code.py --jobs 4
 
   publish:

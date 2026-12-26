@@ -12,7 +12,8 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
   comes from a hidden cell of the page: see `card` in docs/_common.py.
 * It lets all pages use the installed AeroSandbox. Great Docs would use the one in this repository, but readers have
   the one from PyPI. Only the API reference describes the code of this repository.
-* It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has.
+* It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has. While the version
+  is not released ("dev"), any change of the installed AeroSandbox counts.
 * It lets links to files on GitHub lead to the version that the site shows, given by the environment variable REF.
 """
 
@@ -26,6 +27,7 @@ import subprocess
 import sys
 from html import escape
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 
 import nbformat
@@ -42,6 +44,11 @@ CACHE = DOCS / "_cache"
 SITE = "https://peterdsharpe.github.io/AeroSandbox/"
 GITHUB = "peterdsharpe/AeroSandbox/blob/main/"
 VERSIONS = " ".join(f"{name} {version(name)}" for name in ("aerosandbox", "neuralfoil"))
+if "dev" in version("aerosandbox"):  # This version still changes
+    folder = Path(find_spec("aerosandbox").origin).parent
+    files = sorted(f for f in folder.rglob("*") if f.is_file() and "__pycache__" not in f.parts)
+    code = b"".join(str(f.relative_to(folder)).encode() + f.read_bytes() for f in files)
+    VERSIONS += " " + hashlib.sha256(code).hexdigest()
 
 
 def set_up_environment():
