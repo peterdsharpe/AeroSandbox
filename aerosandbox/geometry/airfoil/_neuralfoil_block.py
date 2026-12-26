@@ -79,6 +79,7 @@ class _Sweep:
     def __init__(self):
         self.steps = []
         self.nbytes = 0
+        self.variables = []  # For `_TangentSweep`, which repeats these
 
     def _add(self, value, slopes, pull_back=None, curvatures=()) -> _Variable:
         """
@@ -87,7 +88,9 @@ class _Sweep:
         """
         self.steps.append((pull_back, curvatures))
         self.nbytes += slopes.nbytes
-        return _Variable(value, slopes, len(self.steps) - 1)
+        variable = _Variable(value, slopes, len(self.steps) - 1)
+        self.variables.append(variable)
+        return variable
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _Variable:
         return self._add(value, slopes, lambda g: [])
@@ -287,9 +290,18 @@ class _TangentSweep(_Sweep):
     None, for zero). The slopes of p by V are zero, and those of t by V are the slopes of p by X.
     """
 
-    def __init__(self, tangent_input: np.ndarray):
+    def __init__(self, tangent_input: np.ndarray, plain_variables: list | None = None):
         super().__init__()
         self.tangent_input = tangent_input  # V, encoded as the inputs are
+        # The variables of the same computation by `_Sweep`, which are the values p and their slopes, in order
+        self._plain = None if plain_variables is None else iter(plain_variables)
+
+    def _p(self, compute):
+        """Return the value and the slopes of the next p: those of `_Sweep`, if given, or else computed."""
+        if self._plain is None:
+            return compute()
+        variable = next(self._plain)
+        return variable.value, variable.slopes
 
     def _pair(
         self,
@@ -318,21 +330,23 @@ class _TangentSweep(_Sweep):
 
     def input(self, value: np.ndarray, slopes: np.ndarray) -> _Pair:
         none = lambda g: []
+        value, slopes = self._p(lambda: (value, slopes))
         return self._pair(
             value, slopes, none, (), self.tangent_input, np.zeros_like(slopes), none, ()
         )
 
     def linear(self, x: _Pair, W: np.ndarray, b=0.0) -> _Pair:
         i, ti = x.index, x.t_index
-        a = x.slopes.shape[1]
-        slopes = _multiply(np.concatenate([x.slopes, x.t_slopes], axis=1), W)
+        p, p_slopes = self._p(
+            lambda: (_multiply(x.value, W) + b, _multiply(x.slopes, W))
+        )
         return self._pair(
-            _multiply(x.value, W) + b,
-            slopes[:, :a],
+            p,
+            p_slopes,
             lambda g: [(i, _multiply(g, W.T))],
             (),
             _multiply(x.t, W),
-            slopes[:, a:],
+            _multiply(x.t_slopes, W),
             lambda g: [(ti, _multiply(g, W.T))],
             (),
         )
@@ -343,9 +357,10 @@ class _TangentSweep(_Sweep):
         i, ti, t = x.index, x.t_index, x.t
         P, T = self._of_p(x), self._of_t(x)
         # t' = f'(p) t, so dt' = f'' t dp + f' dt
+        p, p_slopes = self._p(lambda: (y, x.slopes * dy[:, None]))
         return self._pair(
-            y,
-            x.slopes * dy[:, None],
+            p,
+            p_slopes,
             lambda g: [(i, g * dy)],
             [(0.5 * ddy, P, P)],
             dy * t,
@@ -357,9 +372,12 @@ class _TangentSweep(_Sweep):
     def multiply(self, x: _Pair, y: _Pair) -> _Pair:
         xv, yv, xt, yt = x.value, y.value, x.t, y.t
         Px, Py, Tx, Ty = self._of_p(x), self._of_p(y), self._of_t(x), self._of_t(y)
+        p, p_slopes = self._p(
+            lambda: (xv * yv, x.slopes * yv[:, None] + y.slopes * xv[:, None])
+        )
         return self._pair(
-            xv * yv,
-            x.slopes * yv[:, None] + y.slopes * xv[:, None],
+            p,
+            p_slopes,
             lambda g: [(x.index, g * yv), (y.index, g * xv)],
             [(1.0, Px, Py)],
             xt * yv + xv * yt,
@@ -378,9 +396,12 @@ class _TangentSweep(_Sweep):
 
     def add(self, *terms: _Pair) -> _Pair:
         indices, t_indices = [x.index for x in terms], [x.t_index for x in terms]
+        p, p_slopes = self._p(
+            lambda: (sum(x.value for x in terms), sum(x.slopes for x in terms))
+        )
         return self._pair(
-            sum(x.value for x in terms),
-            sum(x.slopes for x in terms),
+            p,
+            p_slopes,
             lambda g: [(i, g) for i in indices],
             (),
             sum(x.t for x in terms),
@@ -433,7 +454,11 @@ def _run_tangent(
     V[:, active_of_X] = Z[N_COLUMNS:].T[:, active_of_X]
     D_matrix = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
     tangent = _multiply(V[:, :N_INPUTS] + V[:, N_INPUTS:] * D_matrix, m.select)
-    recorder = functools.partial(_TangentSweep, tangent)
+    # The values and slopes are those of NeuralFoil's own run at X, which the block usually has already
+    _, plain = newest_runs.get(
+        X.tobytes(), n, model_size, active_of_X, D, needs_sweep=True
+    )
+    recorder = functools.partial(_TangentSweep, tangent, plain.variables)
     outputs, sweep = _run(X.tobytes(), n, model_size, active_of_X, D, recorder)
     slopes = np.concatenate([outputs.t_slopes, outputs.slopes], axis=1)
     return _Variable(outputs.t, slopes, outputs.t_index), sweep
