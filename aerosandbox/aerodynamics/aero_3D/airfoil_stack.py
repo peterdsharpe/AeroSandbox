@@ -189,7 +189,7 @@ class _AirfoilStack(Airfoil):
                     hinge_point=take(surf.hinge_point),
                     trailing_edge=surf.trailing_edge,
                 )
-                for surf in control_surfaces or []
+                for surf in ([] if control_surfaces is None else control_surfaces)
             ]
             return airfoil.get_aero_from_neuralfoil(
                 alpha=take(alpha),

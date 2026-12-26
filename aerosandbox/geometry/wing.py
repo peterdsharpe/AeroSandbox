@@ -133,7 +133,7 @@ class Wing(AeroSandboxObject):
         if kwargs:
             _warn_about_unexpected_arguments(Wing, kwargs)
 
-        if self.xsecs:
+        if len(self.xsecs):
             *others, last = self.xsecs
             names = {surf.name for xsec in others for surf in xsec.control_surfaces}
             without_effect = {s.name for s in last.control_surfaces} - names
@@ -1649,7 +1649,7 @@ class Wing(AeroSandboxObject):
         has_span = np.array(
             [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
         )
-        if self.xsecs and not np.any(has_span):
+        if len(self.xsecs) and not np.any(has_span):
             raise ValueError(
                 f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )

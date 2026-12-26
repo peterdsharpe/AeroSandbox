@@ -33,7 +33,8 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
                 f"`xsecs[{i}].{name}` has the shape {np.shape(value)}, but it must be {'a vector of 3 numbers' if shape else 'a number'}. "
                 "For several sizes, make an airplane for each."
             )
-    return np.array(values) if xsecs else np.zeros((0, *shape))
+    # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
+    return np.array(values) if len(xsecs) else np.zeros((0, *shape))
 
 
 def nonzero(x):

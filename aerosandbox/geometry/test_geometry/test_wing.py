@@ -106,6 +106,10 @@ def test_twist_turns_about_the_leading_edge():
         ],
         abs=1e-3,
     )
+    # A NumPy array of cross-sections, as from `np.array(wing.xsecs)[mask]`, worked in 4.4
+    expected = Wing(symmetric=True, xsecs=wing.xsecs[::2]).area()
+    wing.xsecs = np.array(wing.xsecs)[[True, False, True]]
+    assert wing.area() == pytest.approx(expected)
 
 
 def test_is_entirely_symmetric():
