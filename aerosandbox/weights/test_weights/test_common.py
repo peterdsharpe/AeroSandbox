@@ -1387,6 +1387,8 @@ def test_docs_opens_hosted_documentation(monkeypatch):
         (asb.Propulsor, {"diameter": 1.0}, "radius"),
         (asb.KulfanAirfoil, {"name": "sd7037", "thickness": 0.1}, "TE_thickness"),
         (asb.OperatingPoint, {"airspeed": 1.0}, "velocity"),
+        (asb.Wing, {"symetric": True}, "symmetric"),
+        (asb.Airfoil, {"cordinates": None}, "coordinates"),
     ],
 )
 def test_unexpected_argument_names_the_valid_ones(cls, options, valid):
@@ -1395,25 +1397,6 @@ def test_unexpected_argument_names_the_valid_ones(cls, options, valid):
         TypeError, match=rf"'{wrong}'.* Its arguments are: .*\b{valid}\b"
     ):
         cls(**options)
-
-
-@pytest.mark.parametrize(
-    "cls, options, valid",
-    [
-        (asb.Wing, {"name": "Main", "spanwise_panels": 30}, "xsecs"),
-        (asb.Airfoil, {"name": "sd7037", "thickness": 0.1}, "coordinates"),
-    ],
-)
-def test_unexpected_arguments_that_were_ignored(cls, options, valid):
-    """Before 4.3.0, these two classes ignored such arguments. So old scripts have to run on, but with a warning."""
-    wrong = list(options)[1]
-    with pytest.warns(
-        FutureWarning,
-        match=rf"'{wrong}'.* Its arguments are: .*\b{valid}\b.* no effect",
-    ) as record:
-        obj = cls(**options)
-    assert [w.filename for w in record] == [__file__]
-    assert obj == cls(name=options["name"])
 
 
 def test_subclass_with_more_arguments():
