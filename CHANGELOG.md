@@ -86,6 +86,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `airfoil.TE_thickness()`: write `airfoil.TE_thickness`, as for a `KulfanAirfoil`.
 - Misspelled arguments of `Wing`, `Airfoil`, and `get_kulfan_coordinates()`, such as `Wing(symetric=True)`. They were ignored, with a warning.
 - The methods `span()`, `area()`, and `mean_aerodynamic_chord()` of a wing no longer take a vector as a chord, not even with one element. (`AeroBuildup` never did.) With `_sectional=True`, they return arrays, not lists.
+- Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
 
 **Values of variables**
