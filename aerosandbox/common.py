@@ -73,6 +73,10 @@ def get_numbers(x):
     """
 
     def get_number(x):
+        if np.library_of(x) == "torch" and np.is_symbolic(x):
+            raise NotImplementedError(
+                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+            )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 

@@ -1162,7 +1162,13 @@ class Airfoil(Polygon):
         """
         Return the index of the leading edge point in the airfoil coordinates.
         """
-        return int(np.argmin(self.x()))
+        index = np.known_value(np.argmin(self.x()))
+        if index is None:  # In a batch of `vmap()`
+            raise NotImplementedError(
+                "The airfoils of a batch have their leading edges at different points. Give them the same x "
+                "coordinates, such as with `KulfanAirfoil.to_airfoil()`, or use a loop."
+            )
+        return int(index)
 
     def lower_coordinates(self) -> np.ndarray:
         """

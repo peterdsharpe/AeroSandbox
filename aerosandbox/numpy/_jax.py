@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from aerosandbox.numpy._dispatch import factorize, library_of
+from aerosandbox.numpy._dispatch import factorize, library_of, only_value
 
 _TAKES_LISTS = {
     "array", "asarray", "stack", "concatenate", "hstack", "vstack", "dstack", "column_stack", "einsum",
@@ -32,6 +32,14 @@ def get_value(x) -> np.ndarray:
         if is_symbolic(x)
         else np.asarray(_without_derivatives(x))
     )
+
+
+def known_value(x) -> np.ndarray | None:
+    """With `jax.vmap()` alone, a value is certain if all cases of the batch have it. `jax.jit()` knows none."""
+    x = _without_derivatives(x)
+    if hasattr(x, "batch_dim"):
+        return only_value(known_value(x.val), x.batch_dim)
+    return None if is_symbolic(x) else get_value(x)
 
 
 def needs_derivatives(x) -> bool:

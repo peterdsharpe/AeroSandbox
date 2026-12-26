@@ -194,11 +194,19 @@ def known_value(x):
     For unknowns of an `Opti`, it is certain if the formula is the same for all their values, such as `x - x`. This is for
     decisions that cannot wait for the solution, such as whether two cross-sections of a wing are at the same place. So
     None means: use the formula that is right in any case, or raise an error.
+
+    In a batch of `torch.vmap()` or `jax.vmap()`, it is certain if all cases have the same.
     """
     library = library_of(x)
-    if library == "unsolved":
-        return _module(library).known_value(x)
-    return None if is_symbolic(x) else get_value(x)
+    return x if library is None else _module(library).known_value(x)
+
+
+def only_value(values: _numpy.ndarray | None, axis: int | None):
+    """Return the value that all cases along the axis of a batch have, or None if they differ."""
+    if values is None or axis is None:
+        return values
+    first = values.take([0], axis)
+    return first.squeeze(axis) if _numpy.all(values == first) else None
 
 
 def stop_derivatives(x):

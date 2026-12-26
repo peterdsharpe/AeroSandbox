@@ -7,7 +7,13 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, factorize, invalidate, library_of
+from aerosandbox.numpy._dispatch import (
+    JOINS,
+    factorize,
+    invalidate,
+    library_of,
+    only_value,
+)
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
@@ -188,6 +194,15 @@ def get_value(x) -> np.ndarray:
         return np.full(x.shape, np.nan)
     with torch._C._DisableFuncTorch():
         return _without_derivatives(x).detach().cpu().numpy()
+
+
+def known_value(x) -> np.ndarray | None:
+    """With `torch.vmap()`, a value is certain if all cases of the batch have it."""
+    x = _without_derivatives(x)
+    if not is_symbolic(x):
+        return get_value(x)
+    axis = torch._C._functorch.maybe_get_bdim(x)
+    return only_value(known_value(torch._C._functorch.get_unwrapped(x)), axis)
 
 
 def needs_derivatives(x) -> bool:
