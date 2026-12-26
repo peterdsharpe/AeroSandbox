@@ -136,7 +136,7 @@ class Airplane(AeroSandboxObject):
 
         if main_wing is not None:
             self._get_main_wing()  # Checks the name
-        elif s_ref is None or c_ref is None or b_ref is None:
+        else:
             self._warn_if_the_first_wing_is_small()
 
     def __getattr__(self, name: str) -> Any:
@@ -152,7 +152,7 @@ class Airplane(AeroSandboxObject):
                 "c_ref": wing.mean_aerodynamic_chord,
                 "b_ref": lambda: wing.span(include_centerline_distance=True),
             }
-        elif self.fuselages:
+        elif len(self.fuselages) > 0:
             fuselage = self.fuselages[0]
             references = {
                 "s_ref": fuselage.area_projected,
@@ -165,10 +165,13 @@ class Airplane(AeroSandboxObject):
             )
         return references[name]()
 
+    def __dir__(self) -> list[str]:
+        return [*super().__dir__(), "s_ref", "c_ref", "b_ref"]
+
     def _get_main_wing(self) -> Wing | None:
         """Return the wing that gives the reference values, if there are any wings."""
         if self.main_wing is None:
-            return self.wings[0] if self.wings else None
+            return self.wings[0] if len(self.wings) > 0 else None
         names = [wing.name for wing in self.wings]
         if names.count(self.main_wing) != 1:
             raise ValueError(
@@ -186,7 +189,9 @@ class Airplane(AeroSandboxObject):
 
     def _warn_if_the_first_wing_is_small(self) -> None:
         """Warn if the reference values come from a wing that is smaller than another one, such as a tail."""
-        if len(self.wings) < 2:
+        names_of_values = {"s_ref": "area", "c_ref": "chord", "b_ref": "span"}
+        values = [v for key, v in names_of_values.items() if key not in vars(self)]
+        if len(self.wings) < 2 or not values:
             return
         try:
             areas = [wing.area() for wing in self.wings]
@@ -204,12 +209,19 @@ class Airplane(AeroSandboxObject):
                 advice = (
                     "Give each wing a name of its own, and the right one as `main_wing`"
                 )
+            # Point to the user's line, also if AeroSandbox reads the airplane from a file
+            import sys
             import warnings
 
+            frame, stacklevel = sys._getframe(), 1
+            while frame.f_back and frame.f_globals.get("__name__", "").startswith(
+                "aerosandbox."
+            ):
+                frame, stacklevel = frame.f_back, stacklevel + 1
             warnings.warn(
-                f"The reference area, chord, and span are those of the first wing, {names[0]!r}, but {largest!r} is "
-                f"larger. {advice}. If the first one is right, write its name.",
-                stacklevel=3,
+                f"The first wing, {names[0]!r}, gives the reference values ({', '.join(values)}), but {largest!r} is larger. "
+                f"{advice}. If the first one is right, write its name.",
+                stacklevel=stacklevel,
             )
 
     def __repr__(self):
@@ -1414,14 +1426,14 @@ class Airplane(AeroSandboxObject):
         include_fuselages : bool
             Whether to include fuselages in the export.
         mainwing : Wing | None
-            The main wing of the airplane. If not specified, will default to the first wing in
-            the airplane.
+            The main wing of the airplane. If not specified, will default to the wing that
+            `Airplane.main_wing` names, or else to the first one.
         elevator : Wing | None
-            The elevator of the airplane. If not specified, will default to the second wing in
-            the airplane.
+            The elevator of the airplane. If not specified, will default to the first of the other
+            wings.
         fin : Wing | None
-            The fin of the airplane. If not specified, will default to the third wing in the
-            airplane.
+            The fin of the airplane. If not specified, will default to the second of the other
+            wings.
 
         Returns
         -------
@@ -1451,35 +1463,24 @@ class Airplane(AeroSandboxObject):
                 raise ValueError(
                     "If any wings are specified (`mainwing`, `elevator`, `fin`), then all wings must be specified."
                 )
-        else:
-            n_wings = len(self.wings)
+        elif len(self.wings) > 0:
+            import warnings
 
-            if n_wings == 0:
-                pass
-            else:
-                import warnings
-
-                warnings.warn(
-                    "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the first wing "
-                    "to `mainwing`, the second wing to `elevator`, and the third wing to `fin`. If this is not "
-                    "correct, manually specify these with (`mainwing`, `elevator`, and `fin`) arguments."
+            warnings.warn(
+                "No wings were specified (`mainwing`, `elevator`, `fin`). Automatically assigning the main wing (the "
+                "first one, unless `Airplane.main_wing` names another) to `mainwing`, and the others in their order to "
+                "`elevator` and `fin`. If this is not correct, manually specify these with (`mainwing`, `elevator`, "
+                "and `fin`) arguments."
+            )
+            if len(self.wings) > 3:
+                raise ValueError(
+                    "Could not automatically parse which wings should be assigned to which XFLR5 lifting surfaces, "
+                    "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
+                    "arguments."
                 )
-
-                if n_wings == 1:
-                    mainwing = self.wings[0]
-                elif n_wings == 2:
-                    mainwing = self.wings[0]
-                    elevator = self.wings[1]
-                elif n_wings == 3:
-                    mainwing = self.wings[0]
-                    elevator = self.wings[1]
-                    fin = self.wings[2]
-                else:
-                    raise ValueError(
-                        "Could not automatically parse which wings should be assigned to which XFLR5 lifting surfaces, "
-                        "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
-                        "arguments."
-                    )
+            main = self._get_main_wing()
+            wings = sorted(self.wings, key=lambda wing: wing is not main)
+            mainwing, elevator, fin = [*wings, None, None][:3]
 
         ### Determine where point masses should be in order to yield the specified mass properties.
         point_masses = mass_props.generate_possible_set_of_point_masses()

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
-    _reads_references_once,
+    _prepares_airplane,
 )
 from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
 from aerosandbox.geometry import Airplane, ControlSurface, Fuselage, Wing, WingXSec
@@ -231,7 +231,7 @@ class AVL(ExplicitAnalysis):
                     "Ability to auto-launch interactive AVL sessions isn't yet implemented for non-Windows OSes."
                 )
 
-    @_reads_references_once
+    @_prepares_airplane
     def run(
         self,
         run_command: str | None = None,

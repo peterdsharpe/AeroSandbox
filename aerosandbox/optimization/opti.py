@@ -24,6 +24,12 @@ from aerosandbox.optimization._engine import Constraint, Engine, Problem, Values
 from aerosandbox.tools import inspect_tools
 
 
+_MAPPING_HINT = (
+    "If you gave a `parameter_mapping`, its values held only for that call: give it to `opti.check()` and "
+    "`opti.explain_infeasibility()`, too."
+)
+
+
 def _is_unknown(x) -> bool:
     """Return whether this is an unsolved array, or a matrix of CasADi, which stands for one."""
     return not isinstance(x, (list, tuple, dict)) and is_unsolved(x)
@@ -68,16 +74,22 @@ def get_opti(x) -> "Opti | None":
 
 
 def _restores_parameters(method: Callable) -> Callable:
-    """Let a method set parameters for itself only: afterwards, also if it fails, they have the values from before."""
+    """
+    Let a method set parameters for itself only: afterwards, also if it fails, they have the values from before. So, unless
+    there is a new solution, the last one still holds.
+    """
 
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         before = [p.value.copy() for p in self._parameters]
+        solution, is_solved = self._newest_values, self._is_solved
         try:
             return method(self, *args, **kwargs)
         finally:
             for p, value in zip(self._parameters, before):
                 p.value[...] = value
+            if self._newest_values is solution:
+                self._is_solved = is_solved
 
     return wrapped
 
@@ -1063,10 +1075,10 @@ class Opti:
         if violated:
             raise _ViolatedParametricConstraint(
                 "The problem is infeasible: these constraints contain no variables that the solver can change, and "
-                "they do not hold for the current values of the parameters and frozen variables:\n"
+                "they do not hold for the values of the parameters and frozen variables in this call:\n"
                 + "\n".join(violated)
                 + "\nChange these values, or free some of the frozen variables. To solve anyway, use "
-                "`Opti(ignore_violated_parametric_constraints=True)`."
+                "`Opti(ignore_violated_parametric_constraints=True)`. " + _MAPPING_HINT
             )
 
     def minimize(
@@ -1682,8 +1694,7 @@ class Opti:
         if not stats["success"]:
             advice = (
                 "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
-                "conflict, run `print(opti.explain_infeasibility())`. If you gave this solve a `parameter_mapping`, give "
-                "it to these, too."
+                "conflict, run `print(opti.explain_infeasibility())`. " + _MAPPING_HINT
             )
             if behavior_on_failure == "raise":
                 error = _SolveFailed(
