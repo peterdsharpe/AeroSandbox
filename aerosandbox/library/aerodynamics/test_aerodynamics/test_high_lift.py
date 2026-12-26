@@ -373,9 +373,12 @@ def test_clean_wings_against_measurements(
     """
     Neely, Bollech, Westrick & Graham, "Experimental and Calculated Characteristics of Several NACA
     44-Series Wings", NACA TN 1270, 1947, Tables I and II. With measured airfoil data, the same method
-    is 0 to 0.12 low there. All wings stalled first in the inboard 60 percent of the span. (The airfoils
-    between the root and the tip are thicker since they count by their chords. This lowers the result
-    by 0.03 on average.)
+    is 0 to 0.12 low there. All wings stalled first in the inboard 60 percent of the span.
+
+    The report gives the root and a "construction tip" (its chord and twist), with parabolic tips over the outer 5% of
+    the semispan; it does not say how the sections in between were made. Here, the wing is straight from the root to the
+    construction tip, so its airfoils in between count by their chords. That lowers the result by 0.03 on average,
+    compared with a blend by the span alone.
     """
     span = 4.572
     root_chord = 2 * span / aspect_ratio / (1 + 1 / taper)

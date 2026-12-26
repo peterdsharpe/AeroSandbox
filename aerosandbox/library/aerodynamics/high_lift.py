@@ -763,7 +763,8 @@ def high_lift_wing(
     sections does (the critical-section method). The lift of each section is from
     `VortexLatticeMethod`, and its maximum is from `Cl_max_airfoil()`, times the cosine of the sweep.
     For the seven wings of NACA TN 1270, which have NACA airfoils, this is 7 to 14% below the
-    measurements with `Cl_max_method="datcom"`, because a wing can still gain some lift after its first
+    measurements (taken as straight from the root to the "construction tip" of the report, which does not say how the
+    sections in between were made) with `Cl_max_method="datcom"`, because a wing can still gain some lift after its first
     section has stalled, and 5 to 25% above with "neuralfoil". A wing can gain much more lift if it, or
     only its tip, is strongly swept: then, this is where the wing tip begins to stall.
 
