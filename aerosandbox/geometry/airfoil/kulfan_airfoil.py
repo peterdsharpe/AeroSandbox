@@ -1,7 +1,12 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors, _takes_batches
+from aerosandbox.geometry.airfoil.airfoil import (
+    Airfoil,
+    _as_vectors,
+    _blend_name,
+    _takes_batches,
+)
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
     cosine_hermite_patch,
@@ -1252,7 +1257,7 @@ class KulfanAirfoil(Airfoil):
         b_fraction = blend_fraction
 
         ### Determine parameters for the blended airfoil
-        name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
+        name = _blend_name(self.name, airfoil.name, blend_fraction)
 
         return KulfanAirfoil(
             name=name,

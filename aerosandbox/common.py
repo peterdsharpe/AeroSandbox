@@ -428,7 +428,8 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     numbers = list(numbers)
     obj = object.__new__(cls)
     for name, value in _join(layout, iter(numbers)).items():
-        setattr(obj, name, value)  # Which stores tensors as `__setattr__()` does
+        # As given, also integers, such as the axes that `vmap` takes for each number; tensors as `__setattr__()` does
+        object.__setattr__(obj, name, np.adopt(value))
     if not all(isinstance(x, AeroSandboxObject) or _is_number(x) for x in numbers):
         # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where. Then,
         # the object keeps its layout, so that it is the same tree.

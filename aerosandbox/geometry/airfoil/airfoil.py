@@ -73,6 +73,13 @@ def _takes_batches(method):
     return wrapped
 
 
+def _blend_name(a: str, b: str, fraction) -> str:
+    """The name of a blend of the airfoils named `a` and `b`, with `fraction` of `b`; a tensor's value is not needed."""
+    if np.is_number(fraction):
+        return f"{(1 - fraction) * 100:.0f}% {a}, {fraction * 100:.0f}% {b}"
+    return f"Blend of {a} and {b}"
+
+
 @functools.lru_cache(maxsize=256)
 def _normalize_and_fit_numbers(coordinates: bytes) -> dict[str, Any]:
     """
@@ -1910,10 +1917,7 @@ class Airfoil(Polygon):
         a_fraction = 1 - blend_fraction
         b_fraction = blend_fraction
 
-        if np.is_number(blend_fraction):
-            name = f"{a_fraction * 100:.0f}% {self.name}, {b_fraction * 100:.0f}% {airfoil.name}"
-        else:  # A tensor, whose value a name must not need
-            name = f"Blend of {self.name} and {airfoil.name}"
+        name = _blend_name(self.name, airfoil.name, blend_fraction)
 
         coordinates = a_fraction * foil_a.coordinates + b_fraction * foil_b.coordinates
 

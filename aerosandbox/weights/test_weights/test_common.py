@@ -885,11 +885,27 @@ def test_integers_become_floats(tmp_path):
 
 
 def test_copies_of_trees_with_other_values():
-    """JAX puts other things than numbers into a tree, such as None. A copy of it is still the same tree."""
+    """
+    JAX and PyTorch put other things than numbers into a tree, such as None, or integers for the axes of `vmap()`, which
+    stay integers. A copy of it is still the same tree.
+    """
     jax = pytest.importorskip("jax")
-    nothing = jax.tree.map(lambda x: None, _make_wing())
+    wing = _make_wing()
+    nothing = jax.tree.map(lambda x: None, wing)
     assert nothing.copy() == nothing
     assert jax.tree.structure(nothing.copy()) == jax.tree.structure(nothing)
+
+    axes = jax.tree.map(lambda x: 0, wing)
+    assert {type(x) for x in jax.tree.leaves(axes)} == {int}
+    wings = jax.tree.map(lambda x: jax.numpy.stack([x, 2 * x]), wing)
+    areas = jax.vmap(lambda w: w.area(), in_axes=(axes,))(wings)
+    assert areas == pytest.approx(
+        [wing.area(), jax.tree.map(lambda x: 2 * x, wing).area()]
+    )
+
+    torch = pytest.importorskip("torch")
+    dims = torch.utils._pytree.tree_map(lambda x: 0, wing)
+    assert {type(x) for x in torch.utils._pytree.tree_leaves(dims)} == {int}
 
 
 @pytest.mark.parametrize(
