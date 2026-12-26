@@ -130,6 +130,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         ground_effect_height: float | None = None,
         free_surface_height: float | None = None,
         include_profile_drag: bool = False,
+        n_crit: float = 9.0,
+        xtr_upper: float = 1.0,
+        xtr_lower: float = 1.0,
     ):
         """
         Initialize a VortexLatticeMethod analysis.
@@ -206,6 +209,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             where airfoils can have much less lift than in inviscid flow.) For highly cambered airfoils such
             as the S1223, this drag is up to about 30% too high at Reynolds numbers above 2e5, and much
             more below. By default, the drag is only the induced drag.
+        n_crit : float
+            The e^N criterion of transition of the boundary layer, for NeuralFoil: for the profile drag, and for the
+            maximum lift in `get_spanwise_loads()`. Its default of 9, also that of XFoil, stands for very quiet air.
+            Lower values stand for more disturbed air, and give earlier transition. This adds drag, except at low
+            Reynolds numbers, where it can shorten laminar separation bubbles.
+        xtr_upper : float
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : float
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         """
         super().__init__()
 
@@ -228,6 +242,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         self.ground_effect_height = ground_effect_height
         self.free_surface_height = free_surface_height
         self.include_profile_drag = include_profile_drag
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         if ground_effect_height is not None and not ground_effect:
             raise ValueError("`ground_effect_height` needs `ground_effect=True`.")

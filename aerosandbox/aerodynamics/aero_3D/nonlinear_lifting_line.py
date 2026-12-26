@@ -101,6 +101,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        n_crit: float = 9.0,
+        xtr_upper: float = 1.0,
+        xtr_lower: float = 1.0,
     ):
         """
         Initialize and conduct a NonlinearLiftingLine analysis.
@@ -132,6 +135,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
+        n_crit : float
+            The e^N criterion of transition of the boundary layer, for NeuralFoil. Its default of 9, also that of
+            XFoil, stands for very quiet air. Lower values stand for more disturbed air, and give earlier
+            transition. This adds drag, except at low Reynolds numbers, where it can shorten laminar separation
+            bubbles.
+        xtr_upper : float
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : float
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         opti
             An asb.Opti environment.
 
@@ -155,6 +169,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.spanwise_spacing_function = spanwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -482,6 +499,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             Re=Res,
             mach=machs,
             control_surfaces=_stack_control_surfaces(control_surfaces),
+            n_crit=self.n_crit,
+            xtr_upper=self.xtr_upper,
+            xtr_lower=self.xtr_lower,
         )
         CLs = aero["CL"]
         CDs = aero["CD"]
@@ -841,11 +861,22 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
         if self.solve and not np.is_symbolic([self.areas, self.freestream_velocities]):
-            airplane, op_point = get_numbers((self.airplane, self.op_point))
+            airplane, op_point, n_crit, xtr_upper, xtr_lower = get_numbers(
+                (
+                    self.airplane,
+                    self.op_point,
+                    self.n_crit,
+                    self.xtr_upper,
+                    self.xtr_lower,
+                )
+            )
             lifting_line = LiftingLine(
                 airplane=airplane,
                 op_point=op_point,
                 model_size="medium",
+                n_crit=n_crit,
+                xtr_upper=xtr_upper,
+                xtr_lower=xtr_lower,
                 spanwise_resolution=self.spanwise_resolution,
                 spanwise_spacing_function=self.spanwise_spacing_function,
                 vortex_core_radius=self.vortex_core_radius,

@@ -122,6 +122,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        n_crit: float = 9.0,
+        xtr_upper: float = 1.0,
+        xtr_lower: float = 1.0,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -156,6 +159,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
+        n_crit : float
+            The e^N criterion of transition of the boundary layer, for NeuralFoil. Its default of 9, also that of
+            XFoil, stands for very quiet air. Lower values stand for more disturbed air, and give earlier
+            transition. This adds drag, except at low Reynolds numbers, where it can shorten laminar separation
+            bubbles.
+        xtr_upper : float
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : float
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         """
         super().__init__()
 
@@ -173,6 +187,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.spanwise_spacing_function = spanwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -538,6 +555,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 mach=machs,
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
 
         ##### Setup Geometry

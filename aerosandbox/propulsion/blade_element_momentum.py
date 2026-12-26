@@ -116,6 +116,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         rpm: Vectorizable,
         radial_resolution: int | None = None,
         n_crit: float = 9.0,
+        xtr_upper: float = 1.0,
+        xtr_lower: float = 1.0,
         model_size: str = "small",
     ):
         """
@@ -142,6 +144,12 @@ class BladeElementMomentum(ImplicitAnalysis):
             of 9 stands for smooth blades in air with little turbulence. Rough blades or turbulent
             air have a lower value, such as 5: laminar separation bubbles are then shorter, which gives
             more thrust at Reynolds numbers below about 100,000.
+        xtr_upper : float
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : float
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         model_size : str
             The size of the NeuralFoil model to use for the airfoils. See
             `Airfoil.get_aero_from_neuralfoil()`. Larger ones are no closer to the wind tunnel data
@@ -165,6 +173,8 @@ class BladeElementMomentum(ImplicitAnalysis):
         self.rpm = rpm
         self.radial_resolution = radial_resolution
         self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
         self.model_size = model_size
 
     def __repr__(self):
@@ -218,6 +228,9 @@ class BladeElementMomentum(ImplicitAnalysis):
         is_symbolic = np.is_symbolic(
             [
                 self.rpm,
+                self.n_crit,
+                self.xtr_upper,
+                self.xtr_lower,
                 *self.op_point.state.values(),
                 *self.op_point.atmosphere.__dict__.values(),
                 *propeller.xyz_normal,
@@ -346,6 +359,8 @@ class BladeElementMomentum(ImplicitAnalysis):
                     Re=flatten(Re, rows),
                     mach=flatten(mach, rows),
                     n_crit=self.n_crit,
+                    xtr_upper=self.xtr_upper,
+                    xtr_lower=self.xtr_lower,
                     model_size=self.model_size,
                 )
                 scatter = np.eye(n_stations)[:, rows] * share[rows]
@@ -416,6 +431,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     "Vx": Vx[0, :],
                     "r": r,
                     "twist": twist,
+                    "transition": [self.n_crit, self.xtr_upper, self.xtr_lower],
                 }
             )
             initial_r = np.ravel(initial["r"])
@@ -432,7 +448,9 @@ class BladeElementMomentum(ImplicitAnalysis):
                     initial["rpm"], typical_speed / initial_r[i] * 30 / np.pi
                 ),
                 radial_resolution=resolution,
-                n_crit=self.n_crit,
+                n_crit=initial["transition"][0],
+                xtr_upper=initial["transition"][1],
+                xtr_lower=initial["transition"][2],
                 model_size=self.model_size,
             ).run()["phi_deg"]
             phi = np.reshape(
