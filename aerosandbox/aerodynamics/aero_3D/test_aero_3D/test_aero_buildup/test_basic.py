@@ -924,7 +924,7 @@ def test_trim_in_optimization():
 def test_static_margin_in_optimization(capfd):
     """
     Finds the shortest tail arm that gives a static margin of 0.2, at a given lift. The derivatives that the optimizer
-    gets of the neutral point are exact, as IPOPT's own check of them shows.
+    gets of the neutral point are exact, also the second ones, as IPOPT's own check of them shows.
     """
     opti = asb.Opti()
     x_tail = opti.variable(init_guess=4, lower_bound=1, upper_bound=10)
@@ -938,7 +938,7 @@ def test_static_margin_in_optimization(capfd):
     opti.subject_to([aero["CL"] == 0.5, aero["x_np"] - 0.25 >= 0.2])
     sol = opti.solve(
         options={
-            "ipopt.derivative_test": "first-order",
+            "ipopt.derivative_test": "second-order",
             "ipopt.derivative_test_perturbation": 1e-7,
         }
     )

@@ -1349,6 +1349,7 @@ class Opti(cas.Opti):
             sol = OptiSol(opti=self, cas_optisol=self.debug)
         finally:
             _neuralfoil_block.newest_runs.results.clear()  # To free their memory
+            _neuralfoil_block.newest_runs.tensors.clear()
             if callback is not None:
                 super().callback()  # Otherwise, later solves would call it, too.
 
@@ -3143,6 +3144,7 @@ class OptiSol:
         from aerosandbox.geometry.airfoil import _neuralfoil_block
 
         _neuralfoil_block.newest_runs.results.clear()  # To free their memory
+        _neuralfoil_block.newest_runs.tensors.clear()
         return result
 
     def stats(self) -> dict[str, Any]:

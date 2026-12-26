@@ -101,8 +101,8 @@ class _Sweep:
             lambda g: [(i, _multiply(g, W.T))],
         )
 
-    def elementwise(self, x: _Variable, y, dy, ddy) -> _Variable:
-        """Return y, an elementwise function of x with the derivatives dy and ddy."""
+    def elementwise(self, x: _Variable, y, dy, ddy, dddy=None) -> _Variable:
+        """Return y, an elementwise function of x with the derivatives dy, ddy (and dddy, which `_Jet` needs)."""
         i = x.index
         return self._add(
             y,
@@ -113,24 +113,25 @@ class _Sweep:
 
     def exp(self, x: _Variable) -> _Variable:
         y = np.exp(x.value)
-        return self.elementwise(x, y, y, y)
+        return self.elementwise(x, y, y, y, y)
 
     def square(self, x: _Variable) -> _Variable:
-        return self.elementwise(x, x.value**2, 2 * x.value, 2.0)
+        return self.elementwise(x, x.value**2, 2 * x.value, 2.0, 0.0)
 
     def squareplus(self, x: _Variable) -> _Variable:
         """Return NeuralFoil's activation function, (x + sqrt(x^2 + 1)) / 2."""
         r = np.sqrt(x.value * x.value + 1)
         y = 0.5 * (x.value + r)
-        return self.elementwise(x, y, y / r, 0.5 / (r * r * r))
+        r3 = r * r * r
+        return self.elementwise(x, y, y / r, 0.5 / r3, -1.5 * x.value / (r3 * r * r))
 
     def log_sum_exp(self, x: _Variable, n: int) -> _Variable:
         """Return log(sum(exp(x))) of each n entries of x."""
         top = x.value.reshape(len(x.value), -1, n).max(axis=2)
         p = np.exp(x.value - np.repeat(top, n, axis=1))
-        total = self.linear(self.elementwise(x, p, p, p), np.ones((n, 1)))
+        total = self.linear(self.elementwise(x, p, p, p, p), np.ones((n, 1)))
         t = total.value
-        return self.elementwise(total, top + np.log(t), 1 / t, -1 / t**2)
+        return self.elementwise(total, top + np.log(t), 1 / t, -1 / t**2, 2 / t**3)
 
     def multiply(self, x: _Variable, y: _Variable) -> _Variable:
         return self._add(
@@ -159,6 +160,97 @@ class _Sweep:
             for c, dx, dy in curvatures:
                 H = H + np.vecdot(((g * c)[:, None] * dx)[:, :, None], dy[:, None])
         return H
+
+
+class _JetVariable(NamedTuple):
+    """
+    Values [point, entry] in a `_Jet`, with their derivatives of order 1 to 3 along the active inputs: [point, input, entry],
+    and then [point, combination, entry], for each combination of inputs in `_combinations()` (the others are the same).
+    """
+
+    value: np.ndarray
+    d1: np.ndarray
+    d2: np.ndarray
+    d3: np.ndarray
+
+
+@functools.cache
+def _combinations(a: int) -> SimpleNamespace:
+    """
+    Return the pairs i <= j and the triples i <= j <= k of a inputs, as arrays of their inputs, and for each triple the
+    pairs (j, k), (i, k) and (i, j). `pair` and `triple` give the number of each combination, in any order of its inputs.
+    """
+    c = SimpleNamespace()
+    pairs = [(i, j) for i in range(a) for j in range(i, a)]
+    triples = [(i, j, k) for i in range(a) for j in range(i, a) for k in range(j, a)]
+    c.pair, c.triple = np.zeros((a, a), int), np.zeros((a, a, a), int)
+    for number, (i, j) in enumerate(pairs):
+        c.pair[i, j] = c.pair[j, i] = number
+    for number, (i, j, k) in enumerate(triples):
+        for order in ((i, j, k), (i, k, j), (j, i, k), (j, k, i), (k, i, j), (k, j, i)):
+            c.triple[order] = number
+    c.I, c.J = np.array(pairs, int).reshape(-1, 2).T
+    c.i, c.j, c.k = np.array(triples, int).reshape(-1, 3).T
+    c.jk, c.ik, c.ij = c.pair[c.j, c.k], c.pair[c.i, c.k], c.pair[c.i, c.j]
+    return c
+
+
+class _Jet(_Sweep):
+    """
+    The computation of `_Sweep`, but with all derivatives up to the third order along the active inputs, which CasADi needs
+    for problems that constrain a derivative, such as a stability derivative. Each variable carries them, see `_JetVariable`.
+    """
+
+    def input(self, value: np.ndarray, slopes: np.ndarray) -> _JetVariable:
+        n, a, e = slopes.shape
+        c = self.c = _combinations(a)
+        return _JetVariable(
+            value, slopes, np.zeros((n, len(c.I), e)), np.zeros((n, len(c.i), e))
+        )
+
+    def linear(self, x: _JetVariable, W: np.ndarray, b=0.0) -> _JetVariable:
+        return _JetVariable(
+            _multiply(x.value, W) + b, *[_multiply(d, W) for d in x[1:]]
+        )
+
+    def elementwise(self, x: _JetVariable, y, dy, ddy, dddy=0.0) -> _JetVariable:
+        _, d1, d2, d3 = x
+        c = self.c
+        dy, ddy, dddy = (
+            np.asarray(f)[:, None] if np.ndim(f) else f for f in (dy, ddy, dddy)
+        )
+        a_i, a_j, a_k = d1[:, c.i], d1[:, c.j], d1[:, c.k]
+        return _JetVariable(
+            y,
+            dy * d1,
+            ddy * d1[:, c.I] * d1[:, c.J] + dy * d2,
+            dddy * a_i * a_j * a_k
+            + ddy * (a_i * d2[:, c.jk] + a_j * d2[:, c.ik] + a_k * d2[:, c.ij])
+            + dy * d3,
+        )
+
+    def multiply(self, x: _JetVariable, y: _JetVariable) -> _JetVariable:
+        c = self.c
+        v, w = x.value[:, None], y.value[:, None]
+        triple_terms = sum(
+            p[:, single] * q[:, pair]
+            for single, pair in ((c.i, c.jk), (c.j, c.ik), (c.k, c.ij))
+            for p, q in ((x.d1, y.d2), (y.d1, x.d2))
+        )
+        return _JetVariable(
+            x.value * y.value,
+            x.d1 * w + y.d1 * v,
+            x.d2 * w
+            + y.d2 * v
+            + x.d1[:, c.I] * y.d1[:, c.J]
+            + y.d1[:, c.I] * x.d1[:, c.J],
+            x.d3 * w + y.d3 * v + triple_terms,
+        )
+
+    def add(self, *terms: _JetVariable) -> _JetVariable:
+        return _JetVariable(*[sum(parts) for parts in zip(*terms)])
+
+
 
 
 @functools.cache
@@ -231,24 +323,42 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
 
 
 def _run(
-    X: bytes, n: int, model_size: str, active: tuple, D: bytes
+    X: bytes, n: int, model_size: str, active: tuple, D: bytes, recorder: type = _Sweep
 ) -> tuple[_Variable, _Sweep]:
-    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`."""
+    """
+    Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`. With
+    `recorder=_Jet`, the result has all derivatives up to the third order along these.
+    """
     m = _load_matrices(model_size)
     X = np.frombuffer(X).reshape(N_COLUMNS, n).T
     D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
-    s = _Sweep()
+    s = recorder()
 
     ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
     x = _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS:] * D, m.select)
-    y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
+    y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
     a, Re = x[:, 18], x[:, 21]
     sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
-    y[:, 18], dy[:, 18], ddy[:, 18] = sin_2a, 2 * cos_2a, -4 * sin_2a
-    y[:, 19], dy[:, 19], ddy[:, 19] = cos, -sin, -cos
-    y[:, 20], dy[:, 20], ddy[:, 20] = sin**2, sin_2a, 2 * cos_2a
-    y[:, 21], dy[:, 21], ddy[:, 21] = np.log(Re), 1 / Re, -1 / Re**2
-    y[:, 26], dy[:, 26], ddy[:, 26] = sin, cos, -sin
+    y[:, 18], dy[:, 18], ddy[:, 18], dddy[:, 18] = (
+        sin_2a,
+        2 * cos_2a,
+        -4 * sin_2a,
+        -8 * cos_2a,
+    )
+    y[:, 19], dy[:, 19], ddy[:, 19], dddy[:, 19] = cos, -sin, -cos, sin
+    y[:, 20], dy[:, 20], ddy[:, 20], dddy[:, 20] = (
+        sin**2,
+        sin_2a,
+        2 * cos_2a,
+        -4 * sin_2a,
+    )
+    y[:, 21], dy[:, 21], ddy[:, 21], dddy[:, 21] = (
+        np.log(Re),
+        1 / Re,
+        -1 / Re**2,
+        2 / Re**3,
+    )
+    y[:, 26], dy[:, 26], ddy[:, 26], dddy[:, 26] = sin, cos, -sin, -cos
     # Beyond the limits of the trailing-edge thickness, `n_crit` and the forced transitions, NeuralFoil takes the limit
     limited = [17, 23, 24, 25]
     y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
@@ -258,7 +368,7 @@ def _run(
     )
     slopes = directions[:, list(active)] @ m.select
     unlimited = s.input(x, slopes)
-    x = s.elementwise(unlimited, y, dy, ddy)
+    x = s.elementwise(unlimited, y, dy, ddy, dddy)
 
     ### The network, as in `neuralfoil._core.hidden_layers()`
     h = branch = s.squareplus(s.linear(x, *m.first))
@@ -287,14 +397,21 @@ def _run(
         s.linear(s.log_sum_exp(s.linear(Cp_crests, np.eye(2) / -0.01), 2), m.Cp_crest),
     )
     x = outputs.value
-    y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
+    y, dy, ddy, dddy = x.copy(), np.ones_like(x), np.zeros_like(x), np.zeros_like(x)
     tanh = np.tanh(x[:, 0])
     y[:, 0], dy[:, 0] = (1 + tanh) / 2, (1 - tanh**2) / 2
     ddy[:, 0] = -tanh * (1 - tanh**2)
-    y[:, 2] = dy[:, 2] = ddy[:, 2] = np.exp(x[:, 2])
+    dddy[:, 0] = -(1 - tanh**2) * (1 - 3 * tanh**2)
+    y[:, 2] = dy[:, 2] = ddy[:, 2] = dddy[:, 2] = np.exp(x[:, 2])
     y[:, 4:6] = np.clip(x[:, 4:6], 0, 1)
     dy[:, 4:6] = y[:, 4:6] == x[:, 4:6]
-    return s.elementwise(outputs, y, dy, ddy), s
+    return s.elementwise(outputs, y, dy, ddy, dddy), s
+
+
+def _tensors(X: bytes, n: int, model_size: str, active: tuple, D: bytes) -> tuple:
+    """The outputs [point, output] and their derivatives [point, input, ..., input, output] up to the third order."""
+    (Y, D1, D2, D3), s = _run(X, n, model_size, active, D, recorder=_Jet)
+    return Y, D1, D2[:, s.c.pair], D3[:, s.c.triple]
 
 
 class _NewestRuns(threading.local):
@@ -302,6 +419,7 @@ class _NewestRuns(threading.local):
 
     def __init__(self):
         self.results = {}
+        self.tensors = {}  # Of `_tensors()`, for their arguments. Only the last few.
 
     def get(self, *key, needs_sweep=False) -> tuple[_Variable, _Sweep | None]:
         """
@@ -415,21 +533,28 @@ class _Block(cas.Callback):
         """
         The same function as a graph of CasADi, for the still higher derivatives.
 
-        These are rare: they occur if the objective or a constraint contains a derivative.
+        These are rare: they occur if the objective or a constraint contains a derivative, such as a stability derivative.
+        Up to the third, the tensors of `_Tensor` give them, or else, for many active inputs, NeuralFoil's own graph.
         """
         from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
         n, model_size, active, D = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [cas.MX.sym("x", n) for _ in range(N_COLUMNS)]
-        D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
-        aero = _evaluate_neuralfoil(
-            [columns[i] + columns[-1] * D[:, i] for i in range(N_INPUTS)], model_size
-        )
-        Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
-        is_active = [i in active for i in range(N_COLUMNS)]
-        f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
-        f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
+        if len(active) <= _MAX_ACTIVE_FOR_TENSORS:
+            f = cas.Function(
+                "values", inputs[:1], [_get_tensor(0, *self.key)(inputs[0])]
+            )
+        else:
+            columns = [cas.MX.sym("x", n) for _ in range(N_COLUMNS)]
+            D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
+            aero = _evaluate_neuralfoil(
+                [columns[i] + columns[-1] * D[:, i] for i in range(N_INPUTS)],
+                model_size,
+            )
+            Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
+            is_active = [i in active for i in range(N_COLUMNS)]
+            f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
+            f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
         f = f.reverse(1) if self.is_gradient else f
         result = f.forward(self.n_directions)(*inputs)
         return cas.Function(self.name(), inputs, [cas.densify(result)])
@@ -460,6 +585,108 @@ class _Block(cas.Callback):
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()
+        return 0
+
+
+# With more active inputs, the tensors of third derivatives grow large, and NeuralFoil's own graph does better
+_MAX_ACTIVE_FOR_TENSORS = 6
+_tensor_blocks = {}
+
+
+def _get_tensor(order: int, n, model_size, active, D) -> "_Tensor":
+    """Return a `_Tensor`, a new one if necessary. Like the blocks, they stay alive."""
+    key = order, n, model_size, active, D
+    if key not in _tensor_blocks:
+        _tensor_blocks[key] = _Tensor(f"neuralfoil_d{order}", *key)
+    return _tensor_blocks[key]
+
+
+class _Tensor(cas.Callback):
+    """
+    The derivatives of order k of NeuralFoil, along its active inputs: [point, active input, ..., active input, output], for
+    inputs X [point, input], as a matrix [point, entry] of CasADi. Their own derivatives are those of order k + 1, multiplied
+    with the changes of the inputs (forward) or with the sensitivities to the derivatives (reverse), so that CasADi gets
+    third derivatives from NumPy, too.
+    """
+
+    def __init__(self, name, order: int, n, model_size, active, D):
+        super().__init__()
+        self.order, self.key = order, (n, model_size, active, D)
+        self.width = len(active) ** order * N_OUTPUTS
+        self.construct(name)
+
+    has_eval_buffer = has_jac_sparsity = lambda self, *args: True
+
+    def has_forward(self, nfwd):
+        return self.order < 3
+
+    def has_reverse(self, nadj):
+        return self.order < 3
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self.key[0], N_COLUMNS)
+
+    def get_sparsity_out(self, i):
+        return cas.Sparsity.dense(self.key[0], self.width)
+
+    def get_jac_sparsity(self, oind, iind, symmetric):
+        n, _, active, _ = self.key
+        X = cas.DM(1, N_COLUMNS)
+        X[0, list(active)] = 1
+        return cas.kron(
+            cas.sparsify(cas.DM.ones(self.width, 1) @ X), cas.DM.eye(n)
+        ).sparsity()
+
+    def _parts(self, X):
+        """Return the next order at X, as one matrix [point, entry] for each active input along its first axis."""
+        higher = _get_tensor(self.order + 1, *self.key)(X)
+        return [
+            higher[:, i * self.width : (i + 1) * self.width]
+            for i in range(len(self.key[2]))
+        ]
+
+    def get_forward(self, nfwd, name, inames, onames, opts):
+        n, _, active, _ = self.key
+        X, dX = cas.MX.sym("x", n, N_COLUMNS), cas.MX.sym("dx", n, N_COLUMNS * nfwd)
+        parts, changes = self._parts(X), []
+        for j in range(nfwd):
+            dX_j = dX[:, j * N_COLUMNS : (j + 1) * N_COLUMNS]
+            changes.append(
+                sum(
+                    part * cas.repmat(dX_j[:, i], 1, self.width)
+                    for part, i in zip(parts, active)
+                )
+            )
+        Y = cas.MX.sym("y", cas.Sparsity(n, self.width))
+        return cas.Function(name, [X, Y, dX], [cas.densify(cas.horzcat(*changes))])
+
+    def get_reverse(self, nadj, name, inames, onames, opts):
+        n, _, active, _ = self.key
+        X = cas.MX.sym("x", n, N_COLUMNS)
+        adjoint = cas.MX.sym("g", n, self.width * nadj)
+        parts, sensitivities = self._parts(X), []
+        for j in range(nadj):
+            g = adjoint[:, j * self.width : (j + 1) * self.width]
+            columns = dict(zip(active, (cas.sum2(part * g) for part in parts)))
+            zero = cas.MX(n, 1)
+            sensitivities += [columns.get(i, zero) for i in range(N_COLUMNS)]
+        Y = cas.MX.sym("y", cas.Sparsity(n, self.width))
+        return cas.Function(
+            name, [X, Y, adjoint], [cas.densify(cas.horzcat(*sensitivities))]
+        )
+
+    def eval_buffer(self, arg, res):
+        n, model_size, active, D = self.key
+        key = bytes(arg[0]), n, model_size, active, D
+        tensors = newest_runs.tensors
+        if key not in tensors:
+            if len(tensors) >= 8:
+                del tensors[next(iter(tensors))]
+            with np.errstate(all="ignore"):
+                tensors[key] = _tensors(*key)
+        np.frombuffer(res[0])[:] = (
+            np.reshape(tensors[key][self.order], (n, self.width)).T.ravel()
+        )
         return 0
 
 
