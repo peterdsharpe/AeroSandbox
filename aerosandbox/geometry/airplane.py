@@ -1098,9 +1098,10 @@ class Airplane(AeroSandboxObject):
         is often smaller than the true distance. It is zero on the surface, up to a few millimeters on an airliner.
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
-          a grid of points on each face of a box, not only its corners. For boxes of shape (n, 3), with centers
-          `c` and sizes `s`:
+          a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
+          both of shape (n, 3):
 
+            >>> c, s = np.array([[0.05, 0.1, 0.0]]), np.array([[0.04, 0.03, 0.01]])
             >>> u = np.linspace(-0.5, 0.5, 4)
             >>> grid = np.stack(np.meshgrid(u, u, u, indexing="ij"), axis=-1).reshape(-1, 3)
             >>> grid = grid[np.max(np.abs(grid), axis=1) == 0.5]  # On the faces
@@ -1133,8 +1134,12 @@ class Airplane(AeroSandboxObject):
 
         Examples
         --------
-        >>> opti.subject_to(wing.signed_distance(battery_corners) <= -0.002)  # Below 2 mm of skin
-        >>> opti.subject_to(airplane.signed_distance(propeller_tips) >= 0.05)
+        >>> battery = opti.variable(init_guess=[0.05, 0.1, 0.0])  # Its center
+        >>> signs = np.array([[i, j, k] for i in (-1, 1) for j in (-1, 1) for k in (-1, 1)])
+        >>> corners = battery + np.array([0.02, 0.015, 0.005]) * signs
+        >>> opti.subject_to(wing.signed_distance(corners) <= -0.002)  # Below 2 mm of skin
+        >>> tips = np.array([[-0.25, 0.15 * np.cos(a), 0.15 * np.sin(a)] for a in np.linspace(0, 6, 12)])
+        >>> opti.subject_to(airplane.signed_distance(tips) >= 0.05)
         """
         parts = [*self.wings, *self.fuselages, *self.propulsors]
         if not parts:
