@@ -13,6 +13,7 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
 * It lets all pages use the installed AeroSandbox. Great Docs would use the one in this repository, but readers have
   the one from PyPI. Only the API reference describes the code of this repository.
 * It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has.
+* It lets links to files on GitHub lead to the version that the site shows, given by the environment variable REF.
 """
 
 import hashlib
@@ -239,6 +240,20 @@ Before you write code with it, read [its skill for AI agents](https://raw.github
     (DOCS / "llms.txt").write_text(text)
 
 
+def pin_links(site):
+    """
+    Let links to files of this repository lead to the commit or tag in REF, not to the newest ones.
+
+    Else, readers would get notebooks and scripts that need a newer AeroSandbox than the one that this site is about.
+    """
+    pattern = r"(peterdsharpe/AeroSandbox/(?:blob/|tree/)?)(?:main|HEAD)/"
+    link = rf"\g<1>{os.environ.get('REF', 'main')}/"
+    for path in site.rglob("*"):
+        if path.suffix in {".html", ".ipynb", ".json", ".md", ".txt"}:
+            text = path.read_text(encoding="utf-8")
+            path.write_text(re.sub(pattern, link, text), encoding="utf-8")
+
+
 if __name__ == "__main__":
     set_up_environment()
     forget_results_of_other_versions()
@@ -253,4 +268,5 @@ if __name__ == "__main__":
     command = [great_docs, "build", *sys.argv[1:]]
     # For the API reference: else Great Docs mixes the code of this repository with that of the installed package
     environment = os.environ | {"PYTHONPATH": str(REPOSITORY)}
-    sys.exit(subprocess.run(command, cwd=REPOSITORY, env=environment).returncode)
+    subprocess.run(command, cwd=REPOSITORY, env=environment, check=True)
+    pin_links(DOCS / "_site")
