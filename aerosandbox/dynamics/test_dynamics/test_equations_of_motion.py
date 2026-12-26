@@ -56,11 +56,11 @@ def test_convert_axes(dynamics_class):
             u_e=V * np.cos(pitch) * np.cos(yaw),
             v_e=V * np.cos(pitch) * np.sin(yaw),
             w_e=-V * np.sin(pitch),
-            **dict(alpha=alpha, beta=beta, bank=roll),
+            **dict(alpha_deg=alpha, beta_deg=beta, bank=roll),
         )
     else:
         states = dict(speed=V, gamma=pitch, track=yaw)
-        states |= dict(alpha=alpha, beta=beta, bank=roll)
+        states |= dict(alpha_deg=alpha, beta_deg=beta, bank=roll)
     dyn = dynamics_class(
         asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1), z_e=-500, **states
     )
@@ -68,8 +68,8 @@ def test_convert_axes(dynamics_class):
     ### The operating point, which the aerodynamics use
     op_point = dyn.op_point
     assert op_point.velocity == pytest.approx(V)
-    assert op_point.alpha == pytest.approx(alpha)
-    assert op_point.beta == pytest.approx(beta)
+    assert op_point.alpha_deg == pytest.approx(alpha)
+    assert op_point.beta_deg == pytest.approx(beta)
     assert op_point.atmosphere.altitude == 500
     assert {k: getattr(op_point, k) for k in rates} == rates
 
@@ -164,7 +164,7 @@ def test_climbing_turn(dynamics_class):
             r=turn_rate * np.cos(gamma) * np.cos(bank),
         )
     else:
-        kwargs = dict(bank=bank, alpha=5)
+        kwargs = dict(bank=bank, alpha_deg=5)
     dyn = make_dyn(dynamics_class, V, gamma, mass=mass, **kwargs)
 
     def add_forces(dyn):
@@ -275,12 +275,12 @@ def test_momentum_of_a_tumbling_body():
         (
             asb.DynamicsPointMass2DCartesian,
             asb.DynamicsPointMass3DCartesian,
-            dict(x_e=1, z_e=-2, u_e=3, w_e=-4, alpha=5),
+            dict(x_e=1, z_e=-2, u_e=3, w_e=-4, alpha_deg=5),
         ),
         (
             asb.DynamicsPointMass2DSpeedGamma,
             asb.DynamicsPointMass3DSpeedGammaTrack,
-            dict(x_e=1, z_e=-2, speed=3, gamma=0.4, alpha=5),
+            dict(x_e=1, z_e=-2, speed=3, gamma=0.4, alpha_deg=5),
         ),
         (
             asb.DynamicsRigidBody2DBody,

@@ -43,7 +43,9 @@ def test_read_a_model_of_OpenVSP(sample):
     assert [xsec.airfoil.name for xsec in wing.xsecs] == [
         *("NACA 2415", "NACA 65-312", "NACA 23012", "CST")
     ]
-    assert [xsec.twist for xsec in wing.xsecs] == pytest.approx([3, 2, 0, -2], abs=0.01)
+    assert [xsec.twist_deg for xsec in wing.xsecs] == pytest.approx(
+        [3, 2, 0, -2], abs=0.01
+    )
 
     ### Volumes from OpenVSP's mesh. Its wetted areas include the closed ends of the wing.
     assert wing.volume() == pytest.approx(1.65926, rel=0.005)
@@ -102,9 +104,9 @@ def test_round_trip(tmp_path):
                 name="Wing",
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([0, 0, 0], chord=1.6, twist=2, airfoil=asb.Airfoil("rae2822")),
-                    asb.WingXSec([0.2, 3, 0.2], chord=1.2, twist=1, airfoil=foil),
-                    asb.WingXSec([0.6, 5, 0.6], chord=0.6, twist=-2, airfoil=foil),
+                    asb.WingXSec([0, 0, 0], chord=1.6, twist_deg=2, airfoil=asb.Airfoil("rae2822")),
+                    asb.WingXSec([0.2, 3, 0.2], chord=1.2, twist_deg=1, airfoil=foil),
+                    asb.WingXSec([0.6, 5, 0.6], chord=0.6, twist_deg=-2, airfoil=foil),
                     asb.WingXSec([0.8, 5.2, 1.2], chord=0.3, airfoil=foil),  # A winglet
                 ],
             ),
@@ -112,7 +114,7 @@ def test_round_trip(tmp_path):
                 name="V-tail",
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([5, 0, 0], chord=1, twist=1, airfoil=asb.Airfoil("naca0010"), control_surfaces=[elevator]),
+                    asb.WingXSec([5, 0, 0], chord=1, twist_deg=1, airfoil=asb.Airfoil("naca0010"), control_surfaces=[elevator]),
                     asb.WingXSec([5.5, 1.2, 1], chord=0.5, airfoil=asb.Airfoil("naca0010")),
                 ],
             ),
@@ -157,7 +159,7 @@ def test_round_trip(tmp_path):
         for a, b in zip(before.xsecs, after.xsecs, strict=True):
             assert b.xyz_le == pytest.approx(a.xyz_le, abs=1e-9)
             assert b.chord == pytest.approx(a.chord)
-            assert b.twist == pytest.approx(a.twist, abs=1e-9)
+            assert b.twist_deg == pytest.approx(a.twist_deg, abs=1e-9)
             assert b.airfoil.name == a.airfoil.name
             assert b.airfoil.max_thickness() == pytest.approx(
                 a.airfoil.max_thickness(), rel=1e-3
@@ -197,7 +199,9 @@ def test_errors(tmp_path):
         "<GeomBase><TypeName>Wing</TypeName></GeomBase><WingGeom><XSecSurf><XSec /></XSecSurf></WingGeom>"
         "</Geom></Vehicle></Vsp_Geometry>"
     )
-    with pytest.raises(ValueError, match="the part 'Wing' has no parameter 'X_Rotation'"):
+    with pytest.raises(
+        ValueError, match="the part 'Wing' has no parameter 'X_Rotation'"
+    ):
         asb.Airplane.from_OpenVSP(path)
 
     foil = asb.Airfoil("naca0012")

@@ -91,7 +91,7 @@ def test_AVL_geometry(trainer):
         np.array([[0.5, 0, 1], [0.9, 20, 2], [1.5, 40, 3]]) * inch,
     )
     assert np.allclose([xsec.chord for xsec in wing.xsecs], np.array([9, 8, 6]) * inch)
-    assert np.allclose([xsec.twist for xsec in wing.xsecs], [1.5, 1, -0.5])
+    assert np.allclose([xsec.twist_deg for xsec in wing.xsecs], [1.5, 1, -0.5])
 
     foils = [xsec.airfoil for w in (wing, stab) for xsec in w.xsecs]
     assert [foil.name for foil in foils] == [
@@ -131,7 +131,7 @@ def test_AVL_control_surfaces(trainer):
     aileron = airplane.wings[0].xsecs[1].control_surfaces[0]
     elevator = airplane.wings[1].xsecs[1].control_surfaces[0]
     assert flap.symmetric and not aileron.symmetric
-    assert flap.hinge_point == 0.75 and flap.deflection == 0
+    assert flap.hinge_point == 0.75 and flap.deflection_deg == 0
     assert np.isclose(elevator.hinge_point, 0.55)  # From 0.6 to 0.5
 
 
@@ -383,7 +383,9 @@ def test_AVL_control_axis(tmp_path):
         text = MINIMAL_AVL.replace(" 0 1 0\n", f" 0 1 0\n{control}")
         airplane = read_AVL_text(tmp_path, text)
         # Files written by AeroSandbox have the deflections as gains
-        assert airplane.wings[0].xsecs[0].control_surfaces[0].deflection == deflection
+        assert (
+            airplane.wings[0].xsecs[0].control_surfaces[0].deflection_deg == deflection
+        )
 
     with pytest.warns(UserWarning, match="45 degrees from the axis"):
         read_AVL_text(tmp_path, text.replace("0 -1 0", "1 1 0"))
@@ -426,7 +428,11 @@ def make_airplane() -> asb.Airplane:
 
     def xsec(xyz_le, chord, twist, *control_surfaces):
         return asb.WingXSec(
-            xyz_le, chord, twist, airfoil, control_surfaces=list(control_surfaces)
+            xyz_le,
+            chord,
+            twist_deg=twist,
+            airfoil=airfoil,
+            control_surfaces=list(control_surfaces),
         )
 
     return asb.Airplane(
@@ -437,13 +443,28 @@ def make_airplane() -> asb.Airplane:
                 name="Wing",
                 symmetric=True,
                 xsecs=[
-                    xsec([0, 0, 0], 1, 3, asb.ControlSurface("Flap", True, 10, 0.75)),
+                    xsec(
+                        [0, 0, 0],
+                        1,
+                        3,
+                        asb.ControlSurface(
+                            "Flap", True, deflection_deg=10, hinge_point=0.75
+                        ),
+                    ),
                     xsec(
                         [0.2, 2, 0.2],
                         0.8,
                         1,
-                        asb.ControlSurface("Aileron", False, -4, 0.8),
-                        asb.ControlSurface("Slat", True, 5, 0.15, trailing_edge=False),
+                        asb.ControlSurface(
+                            "Aileron", False, deflection_deg=-4, hinge_point=0.8
+                        ),
+                        asb.ControlSurface(
+                            "Slat",
+                            True,
+                            deflection_deg=5,
+                            hinge_point=0.15,
+                            trailing_edge=False,
+                        ),
                     ),
                     xsec([0.5, 3, 0.5], 0.5, -1),
                     xsec([0.8, 3.1, 1.1], 0.3, 0),
@@ -454,7 +475,12 @@ def make_airplane() -> asb.Airplane:
                 symmetric=True,
                 xsecs=[
                     xsec(
-                        [4, 1, 0], 0.5, 2, asb.ControlSurface("Rudder", False, 5, 0.6)
+                        [4, 1, 0],
+                        0.5,
+                        2,
+                        asb.ControlSurface(
+                            "Rudder", False, deflection_deg=5, hinge_point=0.6
+                        ),
                     ),
                     xsec([4.2, 1.2, 0.7], 0.3, 1),
                 ],
@@ -494,7 +520,7 @@ def test_AVL_round_trip(tmp_path):
             ):
                 assert new_surface.name == old_surface.name
                 for attribute in (
-                    *("symmetric", "deflection", "hinge_point"),
+                    *("symmetric", "deflection_deg", "hinge_point"),
                     "trailing_edge",
                 ):
                     assert getattr(new_surface, attribute) == pytest.approx(
@@ -520,7 +546,7 @@ def test_AVL_export_of_controls(tmp_path):
 
     long_names = ["left outboard aileron", "left outboard airbrake"]
     surfaces = [
-        *([flap()], [flap(deflection=10)], [flap(0.8)], [], [flap()]),
+        *([flap()], [flap(deflection_deg=10)], [flap(0.8)], [], [flap()]),
         *([asb.ControlSurface(name, symmetric=False)] for name in long_names),
         [],
     ]
@@ -688,7 +714,7 @@ def test_XFLR5_wing(glider):
     assert np.allclose([xsec.chord for xsec in wing.xsecs], [0.2, 0.18, 0.11])
     # At the root, the axis of the twist is the y-axis, whatever the dihedral
     root_twist = np.arctan2d(np.sind(2) * np.cosd(3), np.cosd(2))
-    assert np.allclose([xsec.twist for xsec in wing.xsecs], [root_twist, 1, -1])
+    assert np.allclose([xsec.twist_deg for xsec in wing.xsecs], [root_twist, 1, -1])
     # The names are not those of the files; the second one is the title in "trainer foil.dat"
     assert [x.airfoil.name for x in wing.xsecs] == ["Clark Y"] * 2 + [
         "Trainer Foil 10%"
@@ -915,7 +941,7 @@ def test_XFLR5_root_twist_with_dihedral(tmp_path):
     ):
         wing = asb.Airplane.from_XFLR5(path).wings[0]
     incidence = -np.arctan2d(np.sind(4) * np.cosd(37), np.cosd(4))
-    assert np.allclose([xsec.twist for xsec in wing.xsecs], [incidence, -4])
+    assert np.allclose([xsec.twist_deg for xsec in wing.xsecs], [incidence, -4])
 
 
 def test_XFLR5_step(tmp_path):
@@ -931,14 +957,14 @@ def test_XFLR5_step(tmp_path):
     airplane = asb.Airplane.from_XFLR5(path)
     xsecs = airplane.wings[0].xsecs
     assert np.allclose([xsec.chord for xsec in xsecs], [0.2, 0.2, 0.15, 0.1])
-    assert np.allclose([xsec.twist for xsec in xsecs], [0, 0, 2, 2], atol=1e-6)
+    assert np.allclose([xsec.twist_deg for xsec in xsecs], [0, 0, 2, 2], atol=1e-6)
     y, z = 0.5 * np.cosd(3), 0.5 * np.sind(3)
     assert np.allclose(xsecs[1].xyz_le, [0, y, z])
     assert np.allclose(xsecs[2].xyz_le, [0.05, y, z], atol=1e-4)
     assert np.allclose(xsecs[1].xyz_le[1:], xsecs[2].xyz_le[1:], rtol=0, atol=1e-12)
 
     def CL(airplane):
-        op_point = asb.OperatingPoint(velocity=10, alpha=4)
+        op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
         return asb.VortexLatticeMethod(
             airplane, op_point, spanwise_resolution=4, chordwise_resolution=3
         ).run()["CL"]
@@ -982,7 +1008,10 @@ def test_XFLR5_round_trip(tmp_path):
     airfoil = asb.Airfoil("naca2412")
 
     def make_wing(name, *xsecs, symmetric=True):
-        xsecs = [asb.WingXSec(*xsec, airfoil=airfoil) for xsec in xsecs]
+        xsecs = [
+            asb.WingXSec(*xsec[:2], twist_deg=xsec[2], airfoil=airfoil)
+            for xsec in xsecs
+        ]
         return asb.Wing(name=name, xsecs=xsecs, symmetric=symmetric)
 
     wings = [
@@ -1019,8 +1048,8 @@ def test_XFLR5_round_trip(tmp_path):
         # local dihedral slightly
         assert np.allclose(corners(new), corners(old), atol=1e-3)
         assert np.allclose(
-            [xsec.twist for xsec in new.xsecs],
-            [xsec.twist for xsec in old.xsecs],
+            [xsec.twist_deg for xsec in new.xsecs],
+            [xsec.twist_deg for xsec in old.xsecs],
             atol=0.02,
         )
     assert asb.MassProperties.from_XFLR5(path).allclose(mass_props, atol=1e-5)
@@ -1035,8 +1064,10 @@ def test_airplane_from_file_in_optimization(trainer):
 
     def moment(deflection, alpha=2.0):
         return asb.VortexLatticeMethod(
-            airplane=airplane.with_control_deflections({"elevator": deflection}),
-            op_point=asb.OperatingPoint(velocity=15, alpha=alpha),
+            airplane=airplane.with_control_deflections(
+                deflections_deg={"elevator": deflection}
+            ),
+            op_point=asb.OperatingPoint(velocity=15, alpha_deg=alpha),
             spanwise_resolution=2,
             chordwise_resolution=3,
         ).run()["Cm"]

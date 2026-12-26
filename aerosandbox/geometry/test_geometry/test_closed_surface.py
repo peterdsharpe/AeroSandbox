@@ -22,23 +22,23 @@ def make_airplane(span=9.0, width=0.8, airfoil=None):
         name="Wing",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([1.5, 0, 0], 1.4, 2, airfoil),
-            asb.WingXSec([1.7, span / 2, 0.3], 0.8, 0, airfoil),
+            asb.WingXSec([1.5, 0, 0], 1.4, twist_deg=2, airfoil=airfoil),
+            asb.WingXSec([1.7, span / 2, 0.3], 0.8, twist_deg=0, airfoil=airfoil),
         ],
     )
     tail = asb.Wing(
         name="Tail",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([5.2, 0, 0.1], 0.7, -2, tail_foil),
-            asb.WingXSec([5.4, 1.4, 0.1], 0.4, -2, tail_foil),
+            asb.WingXSec([5.2, 0, 0.1], 0.7, twist_deg=-2, airfoil=tail_foil),
+            asb.WingXSec([5.4, 1.4, 0.1], 0.4, twist_deg=-2, airfoil=tail_foil),
         ],
     )
     fin = asb.Wing(
         name="Fin",
         xsecs=[
-            asb.WingXSec([5.2, 0, 0.1], 0.8, 0, tail_foil),
-            asb.WingXSec([5.6, 0, 1.3], 0.4, 0, tail_foil),
+            asb.WingXSec([5.2, 0, 0.1], 0.8, twist_deg=0, airfoil=tail_foil),
+            asb.WingXSec([5.6, 0, 1.3], 0.4, twist_deg=0, airfoil=tail_foil),
         ],
     )
     body = asb.Fuselage(
@@ -136,7 +136,11 @@ def test_exact_shapes():
     """A rectangular wing of a symmetric airfoil, and a cylinder with flat ends."""
     for trailing_edge in (0, 0.02):  # Sharp and blunt
         airfoil = asb.Airfoil("naca0012").set_TE_thickness(trailing_edge)
-        wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 2, 0, airfoil) for y in (0, 3)])
+        wing = asb.Wing(
+            xsecs=[
+                asb.WingXSec([0, y, 0], 2, twist_deg=0, airfoil=airfoil) for y in (0, 3)
+            ]
+        )
         surface = asb.Airplane(wings=[wing]).closed_surface(triangles=5000)
         area, volume = surface.area(), surface.volume()
         assert volume == pytest.approx(airfoil.area() * 2**2 * 3, rel=3e-3)
@@ -214,8 +218,8 @@ def test_random_airplanes():
                             z + (s if vertical else s * 0.1),
                         ],
                         c,
-                        random.uniform(-5, 5),
-                        airfoils[random.integers(4)],
+                        twist_deg=random.uniform(-5, 5),
+                        airfoil=airfoils[random.integers(4)],
                     )
                     for s, c in zip(stations, chords)
                 ],
@@ -282,27 +286,33 @@ def test_airplane_from_XFLR5():
 def test_deflected_control_V_tail_and_box_wing():
     airplane = make_airplane()
     airplane.wings[0].xsecs[0].control_surfaces = [
-        asb.ControlSurface(symmetric=False, deflection=15, hinge_point=0.75)
+        asb.ControlSurface(symmetric=False, deflection_deg=15, hinge_point=0.75)
     ]
     airfoil = asb.Airfoil("naca0010")
     airplane.wings[1] = asb.Wing(
         name="V-tail",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([5.2, 0, 0.1], 0.7, 0, airfoil),
-            asb.WingXSec([5.5, 1.2, 0.9], 0.4, 0, airfoil),
+            asb.WingXSec([5.2, 0, 0.1], 0.7, twist_deg=0, airfoil=airfoil),
+            asb.WingXSec([5.5, 1.2, 0.9], 0.4, twist_deg=0, airfoil=airfoil),
         ],
     )
     airplane.wings += [
         asb.Wing(
             name="Upper wing",
             symmetric=True,
-            xsecs=[asb.WingXSec([1.8, y, 1.4], 0.8, 0, airfoil) for y in (0, 4.5)],
+            xsecs=[
+                asb.WingXSec([1.8, y, 1.4], 0.8, twist_deg=0, airfoil=airfoil)
+                for y in (0, 4.5)
+            ],
         ),
         asb.Wing(
             name="Tip plate",
             symmetric=True,
-            xsecs=[asb.WingXSec([1.75, 4.35, z], 0.7, 0, airfoil) for z in (0.1, 1.5)],
+            xsecs=[
+                asb.WingXSec([1.75, 4.35, z], 0.7, twist_deg=0, airfoil=airfoil)
+                for z in (0.1, 1.5)
+            ],
         ),
     ]
     with warnings.catch_warnings():
@@ -315,7 +325,8 @@ def test_warnings_and_errors():
     airplane.fuselages[1] = airplane.fuselages[1].translate([0, 0, 3])
     plate = asb.Airfoil(coordinates=[[1, 0], [0, 0], [1, 0]])
     flat = asb.Wing(
-        name="Plate", xsecs=[asb.WingXSec([0, y, 2], 1, 0, plate) for y in (0, 1)]
+        name="Plate",
+        xsecs=[asb.WingXSec([0, y, 2], 1, twist_deg=0, airfoil=plate) for y in (0, 1)],
     )
     airplane.wings.append(flat)
     with pytest.warns(UserWarning) as records:
@@ -331,11 +342,17 @@ def test_warnings_and_errors():
     for gap, pieces in ((2e-6, 1), (0.2, 2)):
         wing = asb.Wing(
             symmetric=True,
-            xsecs=[asb.WingXSec([0, y, 0], 1, 0, airfoil) for y in (gap / 2, 3)],
+            xsecs=[
+                asb.WingXSec([0, y, 0], 1, twist_deg=0, airfoil=airfoil)
+                for y in (gap / 2, 3)
+            ],
         )
         fins = asb.Wing(
             symmetric=True,
-            xsecs=[asb.WingXSec([0.5, 0.15, z], 0.5, 0, airfoil) for z in (0, 0.8)],
+            xsecs=[
+                asb.WingXSec([0.5, 0.15, z], 0.5, twist_deg=0, airfoil=airfoil)
+                for z in (0, 0.8)
+            ],
         )
         with warnings.catch_warnings(record=True) as records:
             warnings.simplefilter("always")

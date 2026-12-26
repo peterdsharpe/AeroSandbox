@@ -49,7 +49,7 @@ def make_rectangular_wing_airplane() -> asb.Airplane:
 def make_op_point() -> asb.OperatingPoint:
     return asb.OperatingPoint(
         velocity=25,  # [m/s]; gives Re ~ 1.7e6, deep in the subsonic regime.
-        alpha=alpha_deg,
+        alpha_deg=alpha_deg,
     )
 
 
@@ -61,7 +61,7 @@ def test_rectangular_wing(AnalysisClass):
 
     # The rest of the drag is that of the airfoil at the angle of attack that the downwash leaves.
     CD_profile = airfoil.get_aero_from_neuralfoil(
-        alpha=alpha_deg - np.degrees(CL_expected / (np.pi * AR)),
+        alpha_deg=alpha_deg - np.degrees(CL_expected / (np.pi * AR)),
         Re=op_point.reynolds(c),
         mach=op_point.mach(),
     )["CD"]
@@ -97,7 +97,7 @@ def make_aileron_airplane(deflection: float) -> asb.Airplane:
                             asb.ControlSurface(
                                 name="Aileron",
                                 symmetric=False,  # Antisymmetric deflection (mirrored surface deflects opposite)
-                                deflection=deflection,
+                                deflection_deg=deflection,
                             )
                         ],
                     ),
@@ -128,7 +128,7 @@ def test_symmetric_wing_with_asymmetric_control_surface(AnalysisClass):
     It also checks the physics of the control-surface mirroring itself: an
     antisymmetric ("aileron-style") deflection should produce a rolling moment.
     """
-    op_point = asb.OperatingPoint(velocity=25, alpha=3)
+    op_point = asb.OperatingPoint(velocity=25, alpha_deg=3)
 
     aero_undeflected = AnalysisClass(
         airplane=make_aileron_airplane(deflection=0),
@@ -175,7 +175,7 @@ def test_run_does_not_mutate_vortex_bound_leg(AnalysisClass):
 
     analysis = AnalysisClass(
         airplane=airplane,
-        op_point=asb.OperatingPoint(velocity=25, alpha=3),
+        op_point=asb.OperatingPoint(velocity=25, alpha_deg=3),
     )
     analysis.run()
 
@@ -226,7 +226,7 @@ def test_trailing_vortex_close_to_a_tail_control_point(AnalysisClass):
     def analyze(AnalysisClass, tail_span):
         analysis = AnalysisClass(
             airplane=make_wing_and_tail_airplane(tail_span=tail_span),
-            op_point=asb.OperatingPoint(velocity=15, alpha=3),
+            op_point=asb.OperatingPoint(velocity=15, alpha_deg=3),
             spanwise_resolution=2,
         )
         return analysis, analysis.run()
@@ -261,7 +261,7 @@ def test_forces_of_wings_and_fuselage_add_up():
     wings, one by one, add up, too. The old key for them names the new one.
     """
     airplane = make_wing_and_tail_airplane()
-    op_point = asb.OperatingPoint(velocity=15, alpha=3, beta=5)
+    op_point = asb.OperatingPoint(velocity=15, alpha_deg=3, beta_deg=5)
     without_fuselage = asb.LiftingLine(airplane, op_point).run()
     airplane.fuselages = [make_fuselage()]
     aero = asb.LiftingLine(airplane, op_point).run()
@@ -291,7 +291,7 @@ def test_wake_core_barely_affects_an_ordinary_airplane():
     with_core, without_core = [
         AnalysisClass(
             airplane=make_wing_and_tail_airplane(tail_span=0.64),
-            op_point=asb.OperatingPoint(velocity=15, alpha=3),
+            op_point=asb.OperatingPoint(velocity=15, alpha_deg=3),
             spanwise_resolution=8,
         ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
         for AnalysisClass in (asb.LiftingLine, LiftingLineWithoutWakeCore)
@@ -367,7 +367,7 @@ def test_stability_derivatives_do_not_change_the_operating_point():
     alpha = np.array(3.0)
     aero = asb.LiftingLine(
         airplane=make_rectangular_wing_airplane(),
-        op_point=asb.OperatingPoint(velocity=25, alpha=alpha),
+        op_point=asb.OperatingPoint(velocity=25, alpha_deg=alpha),
     ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     assert alpha == 3.0
@@ -391,7 +391,7 @@ def test_lifting_line_near_stall_matches_nonlinear_lifting_line(alpha):
             )
         ]
     )
-    op_point = asb.OperatingPoint(velocity=12, alpha=alpha)
+    op_point = asb.OperatingPoint(velocity=12, alpha_deg=alpha)
 
     CL = asb.LiftingLine(
         airplane=airplane, op_point=op_point, model_size="large", spanwise_resolution=5
@@ -421,7 +421,7 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
             asb.WingXSec(
                 xyz_le=[-0.25 * chord, y, 0],
                 chord=chord,
-                twist=twist,
+                twist_deg=twist,
                 airfoil=asb.Airfoil(airfoil_name),
             )
             for y, chord, twist, airfoil_name in [
@@ -439,7 +439,7 @@ def test_lifting_line_near_stall_against_a_wind_tunnel():
         aero = asb.LiftingLine(
             airplane=asb.Airplane(wings=[wing], s_ref=area),
             op_point=asb.OperatingPoint(
-                atmosphere=atmosphere, velocity=velocity, alpha=alpha
+                atmosphere=atmosphere, velocity=velocity, alpha_deg=alpha
             ),
             spanwise_resolution=10,
         ).run()
@@ -488,7 +488,7 @@ def test_step_in_chord(AnalysisClass, width):
         warnings.simplefilter("error")  # It converges
         aero = AnalysisClass(
             airplane=make_wing_with_a_step_in_chord(width),
-            op_point=asb.OperatingPoint(velocity=30, alpha=4),
+            op_point=asb.OperatingPoint(velocity=30, alpha_deg=4),
             spanwise_resolution=4,
         ).run()
     assert aero["CL"] == pytest.approx(0.354, rel=0.04)
@@ -505,7 +505,7 @@ def test_geometry_as_optimization_variable(make_airplane, value):
 
     def get_CL(x):
         return asb.LiftingLine(
-            make_airplane(x), asb.OperatingPoint(velocity=30, alpha=4)
+            make_airplane(x), asb.OperatingPoint(velocity=30, alpha_deg=4)
         ).run()["CL"]
 
     opti = asb.Opti()
@@ -581,7 +581,7 @@ def test_maximum_lift_of_a_swept_wing():
         return max(
             asb.LiftingLine(
                 airplane=airplane,
-                op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+                op_point=asb.OperatingPoint(velocity=60, alpha_deg=alpha),
             ).run()["CL"]
             for alpha in (14, 16, 18)
         )
@@ -593,7 +593,7 @@ def test_maximum_lift_of_a_swept_wing():
 def test_lifting_line_with_flow_from_any_direction(alpha, beta):
     aero = asb.LiftingLine(
         airplane=make_wing_and_tail_airplane(),
-        op_point=asb.OperatingPoint(velocity=15, alpha=alpha, beta=beta),
+        op_point=asb.OperatingPoint(velocity=15, alpha_deg=alpha, beta_deg=beta),
     ).run()
     for key in ["CL", "CD", "CY", "Cl", "Cm", "Cn"]:
         assert np.isfinite(aero[key])
@@ -604,7 +604,7 @@ def test_lifting_line_without_airspeed():
     """At the start of a takeoff run, the forces are zero."""
     wing_aero = asb.LiftingLine(
         airplane=make_wing_and_tail_airplane(),
-        op_point=asb.OperatingPoint(velocity=0, alpha=3),
+        op_point=asb.OperatingPoint(velocity=0, alpha_deg=3),
     ).wing_aerodynamics()
     assert np.array([*wing_aero.F_g, *wing_aero.M_g]) == pytest.approx(0)
 
@@ -616,7 +616,7 @@ def get_loads_and_gradients(AnalysisClass, airplane, hessian_of_lift=False):
     """
     opti = asb.Opti()
     x = opti.parameter(value=np.array([60, 5, 0]))
-    op_point = asb.OperatingPoint(velocity=x[0], alpha=x[1], beta=x[2])
+    op_point = asb.OperatingPoint(velocity=x[0], alpha_deg=x[1], beta_deg=x[2])
     aero = AnalysisClass(airplane, op_point).run()
     loads = cas.vertcat(*[aero[key] for key in ("L", "D", "Y", "l_b", "m_b", "n_b")])
     results = [loads, cas.jacobian(loads, x)]
@@ -652,7 +652,7 @@ def test_derivatives_of_the_converged_solution():
     function = get_loads_and_gradients(asb.LiftingLine, airplane, hessian_of_lift=True)
 
     def get_loads(alpha):
-        op_point = asb.OperatingPoint(velocity=60, alpha=alpha)
+        op_point = asb.OperatingPoint(velocity=60, alpha_deg=alpha)
         aero = asb.LiftingLine(airplane, op_point).run()
         return np.array([aero[key] for key in ("L", "D", "m_b")])
 
@@ -704,7 +704,7 @@ def test_round_wing_tip(alpha, CL, spanwise_resolution):
         warnings.simplefilter("error")  # It converges
         aero = asb.LiftingLine(
             airplane=make_wing_with_a_round_tip(),
-            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            op_point=asb.OperatingPoint(velocity=60, alpha_deg=alpha),
             spanwise_resolution=spanwise_resolution,
         ).run_with_stability_derivatives(beta=False, q=False, r=False)
     assert aero["CL"] == pytest.approx(CL, rel=0.06)
@@ -735,7 +735,7 @@ def test_solution_past_stall():
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # It converges
         aero = asb.LiftingLine(
-            airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha=25)
+            airplane=airplane, op_point=asb.OperatingPoint(velocity=60, alpha_deg=25)
         ).run()
     assert aero["CL"] == pytest.approx(0.8713, abs=0.002)
     assert aero["CD"] == pytest.approx(0.3654, abs=0.002)
@@ -818,7 +818,9 @@ def test_drag_converges_at_corners(wings, beta):
             asb.Wing(
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([x, y, z], chord, *twist, airfoil=airfoil)
+                    asb.WingXSec(
+                        [x, y, z], chord, twist_deg=sum(twist), airfoil=airfoil
+                    )
                     for x, y, z, chord, *twist in xsecs
                 ],
             )
@@ -828,7 +830,7 @@ def test_drag_converges_at_corners(wings, beta):
     coarse, fine = [
         asb.LiftingLine(
             airplane,
-            asb.OperatingPoint(velocity=20, alpha=5, beta=beta),
+            asb.OperatingPoint(velocity=20, alpha_deg=5, beta_deg=beta),
             spanwise_resolution=n,
         ).run()
         for n in (4, 24)
@@ -871,7 +873,7 @@ def test_wing_that_ends_on_another_wing(get_other_wing):
         ]
         return asb.LiftingLine(
             airplane=asb.Airplane(wings=wings, s_ref=6.4),
-            op_point=asb.OperatingPoint(velocity=20, alpha=5, beta=5),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5, beta_deg=5),
             spanwise_resolution=spanwise_resolution,
         ).run()["CL"]
 
@@ -909,7 +911,7 @@ def test_offset_between_the_lifting_lines_of_an_h_tail():
                 ],
                 xyz_ref=[0.25, 0, 0],
             ),
-            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
             spanwise_resolution=8,
         ).run()["Cm"]
 
@@ -940,7 +942,7 @@ def test_strut_to_the_tip_of_a_wing():
                     )
                 ]
             ),
-            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
             spanwise_resolution=spanwise_resolution,
         ).run()["CL"]
 
@@ -967,7 +969,7 @@ def test_swept_winglet_as_a_wing_of_its_own():
                 c_ref=0.9,
                 b_ref=6,
             ),
-            op_point=asb.OperatingPoint(velocity=20, alpha=5),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
         ).run()
         for wings in ([[root, tip, winglet_tip]], [[root, tip], [tip, winglet_tip]])
     ]
@@ -1076,7 +1078,7 @@ def test_nonlinear_lifting_line_past_stall():
     )
     aero = asb.NonlinearLiftingLine(
         airplane=airplane,
-        op_point=asb.OperatingPoint(velocity=50, alpha=18),
+        op_point=asb.OperatingPoint(velocity=50, alpha_deg=18),
         spanwise_resolution=6,
     ).run()
     assert 1.4 < aero["CL"] < 1.7
@@ -1088,7 +1090,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     airplane.wings[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
     kwargs = {
         "airplane": airplane,
-        "op_point": asb.OperatingPoint(velocity=15, alpha=5, beta=2),
+        "op_point": asb.OperatingPoint(velocity=15, alpha_deg=5, beta_deg=2),
         "spanwise_resolution": 2,
     }
     analysis = asb.NonlinearLiftingLine(**kwargs)
@@ -1110,7 +1112,9 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
 
     # A batch of one gives results of shape (1,), and the analysis keeps its solution, as for a single point
     loads = analysis.get_spanwise_loads()
-    analysis.op_point = asb.OperatingPoint(velocity=15, alpha=np.array([5.0]), beta=2)
+    analysis.op_point = asb.OperatingPoint(
+        velocity=15, alpha_deg=np.array([5.0]), beta_deg=2
+    )
     for _ in range(2):  # The analysis keeps its batch
         assert np.shape(analysis.run()["CL"]) == (1,)
     loads_of_one = analysis.get_spanwise_loads()
@@ -1133,7 +1137,7 @@ def test_no_stability_derivatives_of_nonlinear_lifting_line_with_opti():
 def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     """A surface at the leading edge lowers the lift. AeroBuildup finds the lift in another way."""
     surface = asb.ControlSurface(
-        deflection=10, hinge_point=0.15, trailing_edge=trailing_edge
+        deflection_deg=10, hinge_point=0.15, trailing_edge=trailing_edge
     )
     wing = asb.Wing(
         symmetric=True,
@@ -1148,7 +1152,7 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
         ],
     )
     airplane = asb.Airplane(wings=[wing])
-    op_point = asb.OperatingPoint(velocity=20, alpha=4)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)

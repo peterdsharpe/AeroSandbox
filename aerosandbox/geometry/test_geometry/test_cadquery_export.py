@@ -47,7 +47,7 @@ def make_wing(*xsecs, **kwargs) -> asb.Wing:
     """
     return asb.Wing(
         xsecs=[
-            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist_deg=twist, airfoil=airfoil)
             for xyz_le, chord, twist, airfoil in xsecs
         ],
         **kwargs,
@@ -166,7 +166,7 @@ def test_cadquery_deflected_control_surfaces() -> None:
         symmetric=True,
     )
     wing.xsecs[1].control_surfaces = [
-        asb.ControlSurface(name="aileron", symmetric=False, deflection=20)
+        asb.ControlSurface(name="aileron", symmetric=False, deflection_deg=20)
     ]
     right, left = asb.Airplane(wings=[wing]).generate_cadquery_geometry().children
 
@@ -189,7 +189,7 @@ def test_cadquery_control_surface_that_points_forward() -> None:
     """The deflected wing used to shrink to almost nothing if its trailing edge was ahead of its nose."""
     pytest.importorskip("cadquery")
     airfoil = asb.Airfoil("naca0012")
-    surface = asb.ControlSurface(hinge_point=0.05, deflection=120)
+    surface = asb.ControlSurface(hinge_point=0.05, deflection_deg=120)
     wing = asb.Wing(
         xsecs=[
             asb.WingXSec(chord=1, airfoil=airfoil, control_surfaces=[surface]),

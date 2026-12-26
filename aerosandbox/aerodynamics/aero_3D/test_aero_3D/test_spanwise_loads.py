@@ -16,7 +16,7 @@ def make_wing(*xsecs, symmetric=True, airfoil=airfoil) -> asb.Wing:
     return asb.Wing(
         symmetric=symmetric,
         xsecs=[
-            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist_deg=twist, airfoil=airfoil)
             for xyz_le, chord, twist in xsecs
         ],
     )
@@ -27,7 +27,9 @@ def make_airplane() -> asb.Airplane:
     wing = make_wing(
         ([0, 0, 0], 1, 2), ([0.3, 2, 0.1], 0.9, 1), ([0.3, 2, 0.1], 0.7, 1), ([1, 4, 1], 0.4, -1)
     )  # fmt: skip
-    wing.xsecs[2].control_surfaces = [asb.ControlSurface(symmetric=False, deflection=5)]
+    wing.xsecs[2].control_surfaces = [
+        asb.ControlSurface(symmetric=False, deflection_deg=5)
+    ]
     tail = make_wing(([4, 0, 0.5], 0.5, 0), ([4.3, 1, 0.8], 0.3, -2))
     fin = make_wing(([4, 0, 0.5], 0.6, 0), ([4.4, 0, 1.5], 0.3, 0), symmetric=False)
     return asb.Airplane(wings=[wing, tail, fin], xyz_ref=[0.4, 0, 0.1])
@@ -55,7 +57,7 @@ def test_loads_add_up_to_the_totals_of_the_airplane(AnalysisClass):
     analysis = analyze(
         AnalysisClass,
         airplane,
-        asb.OperatingPoint(velocity=20, alpha=4, beta=3, p=0.5, q=0.3, r=-0.2),
+        asb.OperatingPoint(velocity=20, alpha_deg=4, beta_deg=3, p=0.5, q=0.3, r=-0.2),
     )
     aero = analysis.run()
 
@@ -101,7 +103,7 @@ def test_internal_loads_of_an_elliptic_wing():
     )
     loads = asb.VortexLatticeMethod(
         airplane=asb.Airplane(wings=[wing]),
-        op_point=asb.OperatingPoint(velocity=20, alpha=5),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
         spanwise_resolution=1,
         chordwise_resolution=4,
     ).get_spanwise_loads()
@@ -127,8 +129,8 @@ def test_against_avl():
     wing = make_wing(
         ([0, 0, 0], 1.2, 2), ([0.6, 2, 0.1], 0.9, 1), ([1.2, 4, 0.2], 0.5, -1)
     )
-    wing.xsecs[1].control_surfaces = [asb.ControlSurface(hinge_point=0.72, deflection=4)]  # fmt: skip
-    op_point = asb.OperatingPoint(velocity=10, alpha=4)
+    wing.xsecs[1].control_surfaces = [asb.ControlSurface(hinge_point=0.72, deflection_deg=4)]  # fmt: skip
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
     loads = asb.VortexLatticeMethod(
         airplane=asb.Airplane(wings=[wing], xyz_ref=[0.5, 0, 0]),
         op_point=op_point,
@@ -158,7 +160,7 @@ def test_lifting_lines_against_vortex_lattice(AnalysisClass):
         airplane=asb.Airplane(
             wings=[make_wing(([0, 0, 0], 1.2, 1), ([0.5, 5, 0.2], 0.6, 0))]
         ),
-        op_point=asb.OperatingPoint(velocity=40, alpha=4),
+        op_point=asb.OperatingPoint(velocity=40, alpha_deg=4),
         spanwise_resolution=8,
     )
     loads = AnalysisClass(**options).get_spanwise_loads(include_stall_margin=True)
@@ -198,7 +200,7 @@ def test_wing_in_two_pieces(AnalysisClass, pieces, symmetric):
         ]
         aero = AnalysisClass(
             asb.Airplane(wings=wings, xyz_ref=[0.2, 0, 0], s_ref=5, c_ref=1, b_ref=6),
-            asb.OperatingPoint(velocity=30, alpha=5, beta=4, p=0.5),
+            asb.OperatingPoint(velocity=30, alpha_deg=5, beta_deg=4, p=0.5),
             spanwise_resolution=3,
         ).run()
         return [aero[key] for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
@@ -214,7 +216,7 @@ def test_signs_and_sides():
     analysis = analyze(
         asb.VortexLatticeMethod,
         asb.Airplane(wings=airplane.wings[:1]),
-        asb.OperatingPoint(velocity=20, alpha=4),
+        asb.OperatingPoint(velocity=20, alpha_deg=4),
     )
     right = analysis.get_spanwise_loads(0, side="right", axis_x_over_c=0.6)
     left = analysis.get_spanwise_loads(-1, side="left", axis_x_over_c=0.6)
@@ -238,7 +240,9 @@ def test_signs_and_sides():
 
 def test_vectorized_operating_point():
     airplane = make_airplane()
-    op_point = asb.OperatingPoint(velocity=np.array([20, 30]), alpha=np.array([0, 5]))
+    op_point = asb.OperatingPoint(
+        velocity=np.array([20, 30]), alpha_deg=np.array([0, 5])
+    )
     vectorized = analyze(asb.VortexLatticeMethod, airplane, op_point)
     loads = vectorized.get_spanwise_loads(1)
     assert loads["CL"].shape == (len(loads["y"]), 2)
@@ -263,7 +267,7 @@ def test_gradients():
                 wings=[make_wing(([0, 0, 0], 1, 0), ([0.5, x[1], 0.2], 0.5, -2))],
                 xyz_ref=[0, 0, 0],
             ),
-            op_point=asb.OperatingPoint(velocity=20, alpha=x[0]),
+            op_point=asb.OperatingPoint(velocity=20, alpha_deg=x[0]),
             spanwise_resolution=2,
         ).get_spanwise_loads(axis_x_over_c=0.4, include_stall_margin=True)
         return [
@@ -314,7 +318,7 @@ def test_measured_span_loading():
     )
     vlm = asb.VortexLatticeMethod(
         airplane=asb.Airplane(wings=[wing], s_ref=8.02, c_ref=1, b_ref=8.02),
-        op_point=asb.OperatingPoint(velocity=65, alpha=4.7),
+        op_point=asb.OperatingPoint(velocity=65, alpha_deg=4.7),
         spanwise_resolution=16,
         chordwise_resolution=6,
     )
@@ -339,7 +343,7 @@ def test_stall_margin():
             airplane=asb.Airplane(
                 wings=[make_wing(*xsecs, airfoil=asb.Airfoil("naca0012"))]
             ),
-            op_point=asb.OperatingPoint(velocity=60, alpha=8),
+            op_point=asb.OperatingPoint(velocity=60, alpha_deg=8),
             spanwise_resolution=6,
             chordwise_resolution=3,
         ).get_spanwise_loads(include_stall_margin=True)
@@ -360,7 +364,7 @@ def test_stall_margin():
 
     ### Compare with the maximum of a finely resolved polar
     CLs = asb.Airfoil("naca0012").get_aero_from_neuralfoil(
-        alpha=np.linspace(0, 25, 500),
+        alpha_deg=np.linspace(0, 25, 500),
         Re=rectangular["Re"][0],
         mach=60 / asb.Atmosphere().speed_of_sound(),
         model_size="small",
@@ -377,7 +381,7 @@ def test_stall_margin_beyond_the_stall(AnalysisClass):
             airplane=asb.Airplane(
                 wings=[make_wing(([0, 0, 0], 1, 0), ([0, 4, 0], 1, 0))]
             ),
-            op_point=asb.OperatingPoint(velocity=60, alpha=alpha),
+            op_point=asb.OperatingPoint(velocity=60, alpha_deg=alpha),
             spanwise_resolution=6,
         ).get_spanwise_loads(include_stall_margin=True)
         return np.min(loads["stall_margin"])
@@ -395,11 +399,11 @@ def test_stall_margin_with_ailerons():
     def get_loads(deflection, side):
         wing = make_wing(([0, 0, 0], 1, 0), ([0, 3, 0], 1, 0))
         wing.xsecs[0].control_surfaces = [
-            asb.ControlSurface(symmetric=False, deflection=deflection)
+            asb.ControlSurface(symmetric=False, deflection_deg=deflection)
         ]
         return asb.VortexLatticeMethod(
             asb.Airplane(wings=[wing]),
-            asb.OperatingPoint(velocity=40, alpha=3),
+            asb.OperatingPoint(velocity=40, alpha_deg=3),
             spanwise_resolution=3,
             chordwise_resolution=3,
         ).get_spanwise_loads(side=side, include_stall_margin=True)
@@ -420,7 +424,7 @@ def test_profile_drag_of_a_very_long_wing(mach):
     The profile drag of the vortex lattice is that of the airfoil at the same angle of attack. (Near Mach 0.6, the airfoil
     has 25% more lift at the same angle, so the angle of attack that follows from the lift has to be smaller.)
     """
-    op_point = asb.OperatingPoint(velocity=mach * 340.3, alpha=4)
+    op_point = asb.OperatingPoint(velocity=mach * 340.3, alpha_deg=4)
     airplane = asb.Airplane(
         wings=[make_wing(([0, 0, 0], 1, 0), ([0, 100, 0], 1, 0))], xyz_ref=[0, 0, 0]
     )
@@ -435,7 +439,7 @@ def test_profile_drag_of_a_very_long_wing(mach):
         for include_profile_drag in (True, False)
     ]
     aero = airfoil.get_aero_from_neuralfoil(
-        alpha=4, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
+        alpha_deg=4, Re=op_point.reynolds(1), mach=op_point.mach(), model_size="small"
     )
     assert CD - CD_induced == pytest.approx(aero["CD"], rel=0.03)
 
@@ -472,7 +476,7 @@ def test_stall_margin_does_not_depend_on_narrow_strips():
                     )
                 ]
             ),
-            op_point=asb.OperatingPoint(velocity=40, alpha=np.array([10.0, 17.0])),
+            op_point=asb.OperatingPoint(velocity=40, alpha_deg=np.array([10.0, 17.0])),
             chordwise_resolution=6,
         ).get_spanwise_loads(include_stall_margin=True)
         critical = np.argmin(loads["stall_margin"][:, 1])
@@ -492,7 +496,7 @@ def test_maximum_lift_at_the_root_of_a_swept_wing():
     wing = make_wing(([0, 0, 0], 1, 0), ([4, 4, 0], 1, 0))
     loads = [
         asb.LiftingLine(
-            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha=alpha)
+            asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=40, alpha_deg=alpha)
         ).get_spanwise_loads(include_stall_margin=True)
         for alpha in (18, 20, 22, 24, 26)
     ]
@@ -506,7 +510,7 @@ def test_loads_of_a_saved_analysis(tmp_path):
     analysis = analyze(
         asb.VortexLatticeMethod,
         make_airplane(),
-        asb.OperatingPoint(velocity=20, alpha=np.array([0.0, 4.0])),
+        asb.OperatingPoint(velocity=20, alpha_deg=np.array([0.0, 4.0])),
     )
     analysis.run()
     analysis.save(tmp_path / "analysis.asb", verbose=False)

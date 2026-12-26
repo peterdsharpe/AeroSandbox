@@ -98,7 +98,7 @@ def test_oswalds_efficiency_of_jet_transport():
     kwargs = {
         "taper_ratio": 0.24,
         "aspect_ratio": 9.45,
-        "sweep": 25,
+        "sweep_deg": 25,
         "fuselage_diameter_to_span_ratio": 0.11,
     }
     assert 0.7 < oswalds_efficiency(**kwargs) < 0.85
@@ -121,15 +121,15 @@ def test_induced_drag():
 
 def test_optimal_taper_ratio():
     """Unswept wings: 0.45 (Hoerner; quoted by Nita & Scholz). Sweep lowers it."""
-    assert optimal_taper_ratio(0) == pytest.approx(0.45)
-    assert optimal_taper_ratio(30) == pytest.approx(0.146, abs=1e-3)
+    assert optimal_taper_ratio(sweep_deg=0) == pytest.approx(0.45)
+    assert optimal_taper_ratio(sweep_deg=30) == pytest.approx(0.146, abs=1e-3)
 
     # It is where the span efficiency is highest
     taper = np.linspace(0, 1, 1001)
     for sweep in [0, 15, 30]:
-        e = _inviscid_span_efficiency(taper, aspect_ratio=8, sweep=sweep)
+        e = _inviscid_span_efficiency(taper, aspect_ratio=8, sweep_deg=sweep)
         assert taper[np.argmax(e)] == pytest.approx(
-            optimal_taper_ratio(sweep), abs=0.02
+            optimal_taper_ratio(sweep_deg=sweep), abs=0.02
         )
         assert 0.96 < np.max(e) < 1
 
@@ -144,7 +144,7 @@ def test_CL_over_Cl():
     assert CL_over_Cl(8) == pytest.approx(8 / (2 + (4 + 8**2) ** 0.5), rel=0.02)
 
     # A long swept wing: simple sweep theory. Compressibility: the Prandtl-Glauert rule.
-    assert CL_over_Cl(1e4, sweep=30) == pytest.approx(np.cosd(30), rel=0.01)
+    assert CL_over_Cl(1e4, sweep_deg=30) == pytest.approx(np.cosd(30), rel=0.01)
     assert CL_over_Cl(1e4, mach=0.6, Cl_is_compressible=False) == pytest.approx(
         1 / 0.8, rel=0.02
     )
