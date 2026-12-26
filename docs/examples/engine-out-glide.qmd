@@ -31,10 +31,10 @@ wing = asb.Wing(symmetric=True, xsecs=[
 ])
 tail = asb.Wing(symmetric=True, xsecs=[
     asb.WingXSec(
-        xyz_le=[4.04, 0, -0.61], chord=1.12, twist=-2, airfoil=symmetric
+        xyz_le=[4.04, 0, -0.61], chord=1.12, twist_deg=-2, airfoil=symmetric
     ),
     asb.WingXSec(
-        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist=-2, airfoil=symmetric
+        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist_deg=-2, airfoil=symmetric
     ),
 ])
 fin = asb.Wing(xsecs=[
@@ -61,7 +61,7 @@ Without wind, the best glide ratio (distance per height) is the best ratio of li
 
 ```{python}
 alpha = np.linspace(0, 15, 151)  # degrees
-op_point = asb.OperatingPoint(velocity=31, alpha=alpha)  # 31 m/s = 60 knots
+op_point = asb.OperatingPoint(velocity=31, alpha_deg=alpha)  # 31 m/s = 60 knots
 aero = asb.AeroBuildup(airplane=airplane, op_point=op_point).run()
 
 missing_drag_area = 0.7  # m²: propeller, landing gear, struts, and more
@@ -96,7 +96,7 @@ dyn = asb.DynamicsPointMass2DSpeedGamma(
     z_e=opti.variable(init_guess=np.linspace(-1000, 0, n)),  # m, down
     speed=opti.variable(init_guess=40, n_vars=n),  # m/s
     gamma=opti.variable(init_guess=0, n_vars=n),  # rad
-    alpha=opti.variable(init_guess=5, n_vars=n, lower_bound=-5, upper_bound=15),
+    alpha_deg=opti.variable(init_guess=5, n_vars=n, lower_bound=-5, upper_bound=15),
 )
 ```
 
@@ -172,7 +172,7 @@ fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 4.6), sharex=True)
 top.plot(t, glide.speed, color="C0")
 top.set_ylabel("Speed [m/s]")
 top.set_title("Pull up, hold the best angle of attack, flare")
-bottom.plot(t, glide.alpha, color="C1")
+bottom.plot(t, glide.alpha_deg, color="C1")
 bottom.set_ylabel("Angle of attack [°]")
 bottom.set_xlabel("Time [s]")
 plt.tight_layout()

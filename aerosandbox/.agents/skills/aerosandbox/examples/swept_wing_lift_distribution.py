@@ -48,7 +48,9 @@ aspect_ratio = span**2 / area
 def analyze(velocity, alpha):
     return asb.VortexLatticeMethod(
         airplane,
-        asb.OperatingPoint(asb.Atmosphere(altitude), velocity=velocity, alpha=alpha),
+        asb.OperatingPoint(
+            asb.Atmosphere(altitude), velocity=velocity, alpha_deg=alpha
+        ),
         spanwise_resolution=int(np.ceil(spanwise_panels / (len(sections) - 1))),
     )
 
@@ -118,7 +120,7 @@ span_efficiency_from_loading = waves[0] ** 2 / np.sum(n * waves**2)
 # 2. The lift slope from the DATCOM formula, meant for wings with straight edges
 sweep_angle = wing.mean_sweep_angle_deg(x_nondim=0.5)
 lift_slope_formula = (2 * np.pi) * CL_over_Cl(
-    aspect_ratio, vlm.op_point.mach(), sweep_angle, Cl_is_compressible=False
+    aspect_ratio, vlm.op_point.mach(), sweep_deg=sweep_angle, Cl_is_compressible=False
 )
 # 3. The lift at the first stall with DATCOM's charts, from wind-tunnel tests of NACA
 #    airfoils: a poor check for others, and at Reynolds numbers below about 500,000

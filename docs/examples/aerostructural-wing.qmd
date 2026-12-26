@@ -27,11 +27,11 @@ def _solve_by_rounds(speed, tolerance=1e-3):
         wing = asb.Wing(symmetric=True, xsecs=[
             asb.WingXSec(
                 xyz_le=[-0.4 * _c[i] * np.cos(angle[i]), _y[i], 0.4 * _c[i] * np.sin(angle[i]) + u[i]],
-                chord=_c[i], twist=theta[i], airfoil=asb.Airfoil("naca0012"),
+                chord=_c[i], twist_deg=theta[i], airfoil=asb.Airfoil("naca0012"),
             ) for i in range(_N)
         ])
         vlm = asb.VortexLatticeMethod(
-            asb.Airplane(wings=[wing], xyz_ref=[0, 0, 0]), asb.OperatingPoint(velocity=speed, alpha=5),
+            asb.Airplane(wings=[wing], xyz_ref=[0, 0, 0]), asb.OperatingPoint(velocity=speed, alpha_deg=5),
             spanwise_resolution=1, chordwise_resolution=1,
         )
         aero = vlm.run()
@@ -66,7 +66,7 @@ _up = np.array([
 for _wing, _color, _alpha in [(_history[0][2], "#9a9a9a", 0.4), (_history[-1][2], _common.SERIES[0], 0.6)]:
     _front = np.array([xsec.xyz_le for xsec in _wing.xsecs])
     _back = np.array([
-        xsec.xyz_le + xsec.chord * np.array([np.cosd(xsec.twist), 0, -np.sind(xsec.twist)]) for xsec in _wing.xsecs
+        xsec.xyz_le + xsec.chord * np.array([np.cosd(xsec.twist_deg), 0, -np.sind(xsec.twist_deg)]) for xsec in _wing.xsecs
     ])
     for i in range(_N - 1):
         _corners = np.array([_front[i], _front[i + 1], _back[i + 1], _back[i]])
@@ -135,7 +135,7 @@ def make_wing(heave, twist, airfoil="naca0012"):
             asb.WingXSec(
                 xyz_le=leading_edge + np.array([0, 0, heave[i]]),
                 chord=chords[i],
-                twist=twist[i],
+                twist_deg=twist[i],
                 airfoil=asb.Airfoil(airfoil),
             )
         )
@@ -148,7 +148,7 @@ First, we compute the rigid wing with a [vortex lattice](../guides/vortex-lattic
 def make_vlm(wing, velocity):
     return asb.VortexLatticeMethod(
         airplane=asb.Airplane(wings=[wing], xyz_ref=[0, 0, 0]),
-        op_point=asb.OperatingPoint(velocity=velocity, alpha=5),
+        op_point=asb.OperatingPoint(velocity=velocity, alpha_deg=5),
         spanwise_resolution=1,  # one panel between two stations
         chordwise_resolution=1,
     )
@@ -355,13 +355,13 @@ for airfoil in ["naca0012", "dae11"]:
     wing = make_wing(np.zeros(N), np.zeros(N), airfoil)
     analyses[airfoil] = asb.AeroelasticAnalysis(
         airplane=asb.Airplane(wings=[wing]),
-        op_point=asb.OperatingPoint(velocity=10, alpha=5),
+        op_point=asb.OperatingPoint(velocity=10, alpha_deg=5),
         EI=EI,
         GJ=GJ,
         axis_x_over_c=0.4,
     )
     result = analyses[airfoil].run()
-    print(f"{airfoil:9} twist {result['twist'][-1]:+.2f}°, "
+    print(f"{airfoil:9} twist {result['twist_deg'][-1]:+.2f}°, "
           f"heave {result['heave'][-1]:.3f} m, lift {result['L']:.0f} N, "
           f"divergence at {analyses[airfoil].get_divergence_speed():.1f} m/s")
 ```
@@ -412,7 +412,7 @@ settings = dict(
     airplane=asb.Airplane(wings=[wing]), axis_x_over_c=0.35, chordwise_resolution=4
 )
 loads = asb.AeroelasticAnalysis(
-    op_point=asb.OperatingPoint(velocity=25, alpha=alpha),
+    op_point=asb.OperatingPoint(velocity=25, alpha_deg=alpha),
     load_factor=3,  # multiplies the weight of the wing, which relieves the lift
     EI=spar.EI, GJ=spar.GJ,
     mass_per_length=spar.mass_per_length + 0.5,  # kg/m, with ribs and skin
@@ -439,7 +439,7 @@ V_div_spar = asb.AeroelasticAnalysis(
 
 print(f"Spar mass:    {sol(spar_mass):.1f} kg")
 print(f"Tip at 3 g:   heave {loads['heave'][-1]:.2f} m, "
-      f"twist {loads['twist'][-1]:+.1f}°")
+      f"twist {loads['twist_deg'][-1]:+.1f}°")
 print(f"Divergence:   {V_div_spar:.0f} m/s")
 ```
 

@@ -65,7 +65,7 @@ def make_inputs():
 
 
 x = make_inputs()
-flight = asb.OperatingPoint(velocity=12, alpha=2)  # m/s, degrees
+flight = asb.OperatingPoint(velocity=12, alpha_deg=2)  # m/s, degrees
 drag = asb.AeroBuildup(make_airplane(**x), flight).run()["D"]  # N
 drag.backward()
 
@@ -111,7 +111,7 @@ trim = asb.Trim(
 )
 trim.thrust.backward()  # In level flight, the thrust is equal to the drag
 
-print(f"Drag: {trim.thrust:.3f} N, at {trim.op_point.alpha:.2f} degrees")
+print(f"Drag: {trim.thrust:.3f} N, at {trim.op_point.alpha_deg:.2f} degrees")
 for name, value in x_level.items():
     print(f"  {name:12} {value.grad:+.4f} N per meter")
 ```

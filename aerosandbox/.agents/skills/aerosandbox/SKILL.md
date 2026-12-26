@@ -12,7 +12,7 @@ import aerosandbox as asb
 import aerosandbox.numpy as np  # instead of numpy wherever optimization variables flow through
 ```
 
-Units are SI. Angles of attack, sideslip and control deflections are in degrees. Geometry axes: x aft, y right, z up.
+Units are SI. Angles in degrees have `_deg` in their names (`alpha_deg`, `twist_deg`, `deflection_deg`); a name without a suffix is SI, so radians for angles. Arguments in degrees are given by name only. Geometry axes: x aft, y right, z up.
 
 ## Which tool
 
@@ -20,10 +20,10 @@ Units are SI. Angles of attack, sideslip and control deflections are in degrees.
 |---|---|---|
 | Whole airplane: lift, drag, stability derivatives, neutral point | `asb.AeroBuildup(airplane, op_point).run()` or `.run_with_stability_derivatives()` | Viscous; includes fuselages and the wing's downwash on the tail. Takes arrays of operating points. A low `analysis_confidence` means that an airfoil is outside the range that the model knows. A high one does not rule out stall: sweep `alpha` to find it. For small airplanes (Reynolds numbers below 2e5), pass `model_size="medium"`. |
 | Lift along the span, induced drag, bending moment, where a wing stalls | `vlm = asb.VortexLatticeMethod(airplane, op_point)`, `vlm.run()`, `vlm.get_spanwise_loads(wing, include_stall_margin=True)` | Lift is inviscid. `CD` and `D` are the induced drag only, unless you pass `include_profile_drag=True`; do so to judge a winglet or a longer span. Leaves out fuselages. |
-| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha`, `.deflections["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. For a flying wing, compare with `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)`: with sweep, the default is inaccurate for elevons, and a lattice leaves out the friction that matters on small wings. |
+| Trim: angle of attack, elevator, thrust | `asb.Trim(airplane=, op_point=, mass_props=, controls=["Elevator"])` | Gives `.op_point.alpha_deg`, `.deflections_deg["Elevator"]`, `.thrust`, `.static_margin`; with an array of velocities, for all of them. For a flying wing, compare with `analysis=functools.partial(asb.VortexLatticeMethod, include_profile_drag=True)`: with sweep, the default is inaccurate for elevons, and a lattice leaves out the friction that matters on small wings. |
 | Phugoid, short period, Dutch roll | `asb.get_modes(trim.airplane, trim.op_point, mass_props, aero)` | Trim first; `aero` is from `AeroBuildup(trim.airplane, trim.op_point).run_with_stability_derivatives()`. |
 | Mass, center of gravity, inertia | `airplane.mass_properties(density=, areal_density=)`, `asb.MassProperties(mass=, x_cg=, Ixx=, ...)` | Add them up with `+`. |
-| Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. |
+| Airfoil CL, CD, CM | `asb.Airfoil("naca2412").get_aero_from_neuralfoil(alpha_deg=, Re=, mach=)` | Viscous; takes arrays; works inside an optimization. |
 | Choose an airfoil | `asb.find_airfoils(CL=, Re=, min_thickness=)` | Ranks a database of 2,174 airfoils by drag, in about 20 s. |
 | Motor, propeller, battery | `motor_propeller_battery_performance(...)` in `aerosandbox.library.propulsion_electric`, with `asb.Propeller.from_diameter_and_pitch(diameter, pitch)` | Speed, current and power for a given thrust or throttle. |
 | Range, endurance, fuel | `asb.Mission(drag=, fuel_flow=)`, or `electric_power=` | Climb, cruise and descent as segments. Each input is a function: `drag(op_point, lift)`, `fuel_flow(op_point, thrust)`, `electric_power(op_point, thrust)`. |
@@ -57,10 +57,10 @@ fuselage = asb.Fuselage(
 airplane = asb.Airplane(  # xyz_ref: center of gravity
     wings=[wing], fuselages=[fuselage], xyz_ref=[0.08, 0, 0]
 )
-aero = asb.VortexLatticeMethod(airplane, asb.OperatingPoint(velocity=15, alpha=3)).run()
+aero = asb.VortexLatticeMethod(airplane, asb.OperatingPoint(velocity=15, alpha_deg=3)).run()
 ```
 
-An aileron, elevator or flap belongs to a cross-section and runs to the next one outboard: `asb.WingXSec(..., control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.75, deflection=-5, symmetric=True)])`. A positive deflection is trailing edge down, in degrees; ailerons have `symmetric=False`.
+An aileron, elevator or flap belongs to a cross-section and runs to the next one outboard: `asb.WingXSec(..., control_surfaces=[asb.ControlSurface(name="Elevator", hinge_point=0.75, deflection_deg=-5, symmetric=True)])`. A positive deflection is trailing edge down, in degrees; ailerons have `symmetric=False`.
 
 ## Optimization
 
@@ -73,7 +73,7 @@ alpha = opti.variable(init_guess=5, lower_bound=-5, upper_bound=12)
 
 atmo = asb.Atmosphere(altitude=0)
 Re = atmo.density() * speed * chord / atmo.dynamic_viscosity()
-aero = asb.Airfoil("sd7037").get_aero_from_neuralfoil(alpha=alpha, Re=Re)
+aero = asb.Airfoil("sd7037").get_aero_from_neuralfoil(alpha_deg=alpha, Re=Re)
 q = 0.5 * atmo.density() * speed**2
 CD = aero["CD"] + 0.015 + aero["CL"] ** 2 / (np.pi * 0.9 * span / chord)
 

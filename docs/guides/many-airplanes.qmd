@@ -48,7 +48,7 @@ def make_airplane(p):
 def analyze(p):
     airplane = make_airplane(p)
     points, _ = airplane.mesh_body(method="tri")
-    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=4)).run()
+    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha_deg=4)).run()
     return points, aero["CL"], aero["CD"]
 ```
 
@@ -125,7 +125,7 @@ from torch.utils import _pytree  # PyTorch's functions for trees, not yet public
 
 
 def get_drag(airplane):
-    op_point = asb.OperatingPoint(velocity=20, alpha=4)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=4)
     return asb.AeroBuildup(airplane, op_point).run()["CD"]
 
 
@@ -183,7 +183,7 @@ Airplanes with and without a fuselage, or with two or three cross-sections per w
 def analyze_flying_wing(p):
     airplane = make_airplane(p)
     airplane.wings = airplane.wings[:1]  # Without the tail
-    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=4)).run()
+    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha_deg=4)).run()
     return aero["CL"], aero["CD"]
 
 
@@ -220,7 +220,7 @@ def trim(p):  # One airplane, with numbers
         asb.MassProperties(mass=2, x_cg=0.05),
         controls=[],
     )
-    return result.op_point.alpha
+    return result.op_point.alpha_deg
 
 
 if __name__ == "__main__":

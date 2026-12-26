@@ -66,7 +66,7 @@ airplane = asb.Airplane(
     fuselages=[fuselage],
     xyz_ref=[x_cg, 0, 0],  # moments are taken about the center of gravity
 )
-op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+op_point = asb.OperatingPoint(velocity=velocity, alpha_deg=alpha)
 aero = asb.AeroBuildup(
     airplane, op_point, model_size=model_size
 ).run_with_stability_derivatives()
@@ -79,7 +79,8 @@ static_margin = (x_np - x_cg) / chord
 
 # The same for each speed with each angle. The smallest margin is the one that counts.
 flights = asb.OperatingPoint(
-    velocity=np.repeat(velocities, len(alphas)), alpha=np.tile(alphas, len(velocities))
+    velocity=np.repeat(velocities, len(alphas)),
+    alpha_deg=np.tile(alphas, len(velocities)),
 )
 x_np_in_flight = asb.AeroBuildup(
     airplane, flights, model_size=model_size
@@ -94,7 +95,7 @@ print(f"Neutral point in cruise           {x_np:7.3f} m")
 print(f"  static margin                   {static_margin:7.1%} of the mean chord")
 print(
     f"Neutral point, most forward       {x_np_forward:7.3f} m, "
-    f"at {flights.velocity[worst]:.0f} m/s and {flights.alpha[worst]:.0f} deg"
+    f"at {flights.velocity[worst]:.0f} m/s and {flights.alpha_deg[worst]:.0f} deg"
 )
 print(f"  static margin                   {smallest_margin:7.1%} of the mean chord")
 print(f"Center of gravity for a 10% margin{x_np_forward - 0.10 * chord:7.3f} m")

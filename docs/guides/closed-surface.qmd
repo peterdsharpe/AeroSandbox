@@ -32,7 +32,7 @@ def make_airplane(span):
     return asb.Airplane(
         wings=[
             asb.Wing(name="Wing", symmetric=True, xsecs=[
-                asb.WingXSec([0, 0, 0], chord=1.0, twist=2, airfoil=wing_foil),
+                asb.WingXSec([0, 0, 0], chord=1.0, twist_deg=2, airfoil=wing_foil),
                 asb.WingXSec([0.2, span / 2, 0.4], chord=0.6, airfoil=wing_foil),
             ]),
             asb.Wing(name="Tail", symmetric=True, xsecs=[

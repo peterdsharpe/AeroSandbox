@@ -32,11 +32,11 @@ wing = asb.Wing(symmetric=True, xsecs=[  # Lengths in meters
 ])
 tail = asb.Wing(symmetric=True, xsecs=[
     asb.WingXSec(
-        xyz_le=[4.04, 0, -0.61], chord=1.12, twist=-2, airfoil=symmetric,
+        xyz_le=[4.04, 0, -0.61], chord=1.12, twist_deg=-2, airfoil=symmetric,
         control_surfaces=[elevator],  # From this section to the next
     ),
     asb.WingXSec(
-        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist=-2, airfoil=symmetric
+        xyz_le=[4.34, 1.52, -0.61], chord=0.72, twist_deg=-2, airfoil=symmetric
     ),
 ])
 ```
@@ -78,7 +78,7 @@ trim = asb.Trim(
 
 print("V [m/s]  alpha [°]  elevator [°]  thrust [N]  static margin")
 for values in zip(
-    trim.op_point.velocity, trim.op_point.alpha, trim.deflections["Elevator"],
+    trim.op_point.velocity, trim.op_point.alpha_deg, trim.deflections_deg["Elevator"],
     trim.thrust, trim.static_margin,
 ):
     print("{:7.0f}{:11.1f}{:14.1f}{:12.0f}{:15.0%}".format(*values))
@@ -92,7 +92,7 @@ The result is also an airplane: `trim.airplane` has the deflected elevator, and 
 
 ## Turns, climbs, and more controls
 
-- **Turns and climbs:** `bank_angle=` and `flight_path_angle=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians.
+- **Turns and climbs:** `bank_angle_deg=` and `flight_path_angle_deg=` give steady turns, climbs, and glides. Both are in **degrees**, unlike `bank` and `gamma` of the [dynamics classes](dynamics-classes.qmd), which are in radians.
 - **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
 - **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
 - **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two.
@@ -109,7 +109,7 @@ glide = asb.Trim(
     op_point=asb.OperatingPoint(velocity=speed),
     mass_props=mass_props,
     controls=["Elevator"],
-    flight_path_angle=glide_angle,
+    flight_path_angle_deg=glide_angle,
 )
 opti.subject_to(glide.thrust == 0)
 opti.maximize(glide_angle)
@@ -191,9 +191,9 @@ Now the pilot pulls: the elevator moves up by half a degree, and stays there. `a
 ```{python}
 from scipy.integrate import solve_ivp
 
-elevator_up = cruise.deflections["Elevator"] - 0.5  # degrees; negative is up
-pulled = airplane.with_control_deflections({"Elevator": elevator_up})
-V, alpha = cruise.op_point.velocity, cruise.op_point.alpha  # m/s, degrees
+elevator_up = cruise.deflections_deg["Elevator"] - 0.5  # degrees; negative is up
+pulled = airplane.with_control_deflections(deflections_deg={"Elevator": elevator_up})
+V, alpha = cruise.op_point.velocity, cruise.op_point.alpha_deg  # m/s, degrees
 start = asb.DynamicsRigidBody2DBody(  # The steady flight from above
     mass_props=mass_props,
     z_e=-cruise.op_point.atmosphere.altitude,  # m, down
@@ -223,7 +223,7 @@ flight = start.get_new_instance_with_state(result.y)  # All points in time
 #| code-summary: "Show plotting code"
 fig, (left, right) = plt.subplots(1, 2, figsize=(7, 3.2))
 first = time <= 3  # s
-left.plot(time[first], flight.alpha[first], color="C0")
+left.plot(time[first], flight.alpha_deg[first], color="C0")
 left.set_title("First, the short period")
 left.set_ylabel("Angle of attack [°]")
 right.plot(time, flight.speed, color="C3")

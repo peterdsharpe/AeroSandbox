@@ -16,8 +16,8 @@ import aerosandbox as asb
 
 ex, printed = _common.run_example("trim_and_dynamic_modes.py")
 modes, duration = ex.modes, ex.duration
-alpha = np.array([trim.op_point.alpha for trim in ex.trims])
-elevator = np.array([trim.deflections["Elevator"] for trim in ex.trims])
+alpha = np.array([trim.op_point.alpha_deg for trim in ex.trims])
+elevator = np.array([trim.deflections_deg["Elevator"] for trim in ex.trims])
 
 
 def up_or_down(deflection):
@@ -33,7 +33,7 @@ elevator_buildup, elevator_lattice = [
         mass_props=ex.mass_props,
         controls=["Elevator"],
         analysis=analysis,
-    ).deflections["Elevator"]
+    ).deflections_deg["Elevator"]
     for analysis in (asb.AeroBuildup, asb.VortexLatticeMethod)
 ]
 ```
@@ -51,8 +51,8 @@ speed = np.array([trim.op_point.velocity for trim in curves.trims])
 
 fig, ax = plt.subplots(figsize=(8, 4.6))
 for y, name, color, dy in [
-    (np.array([t.op_point.alpha for t in curves.trims]), "Angle of attack", _common.SERIES[0], 0.7),
-    (np.array([t.deflections["Elevator"] for t in curves.trims]), "Elevator\n(negative: up)", _common.SERIES[3], -1.4),
+    (np.array([t.op_point.alpha_deg for t in curves.trims]), "Angle of attack", _common.SERIES[0], 0.7),
+    (np.array([t.deflections_deg["Elevator"] for t in curves.trims]), "Elevator\n(negative: up)", _common.SERIES[3], -1.4),
 ]:
     ax.plot(speed, y, color=color)
     _common.label_line(ax, 45, np.interp(45, speed, y), name, color, dx=0.5, dy=dy)

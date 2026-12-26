@@ -34,7 +34,7 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
-This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
 
 It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
 
@@ -81,6 +81,31 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - `sol(x)` gives the initial guess of a variable that the problem does not use. It was NaN or an error. `opti.check()` lists such variables.
 
 ### What gives an error now
+
+**Angles in degrees** have `_deg` in their names, so that a name without a suffix is SI (radians for an angle). An old name, as an argument, attribute, key of results, method, or function, raises an error that names the new one. Arguments in degrees, and those after them, are given by name only: `asb.OperatingPoint(atmosphere, 20, 5)` is an error. Values and units do not change, nor do the stability derivatives (per radian), `np.sind()` and its family, or the angles in radians, such as `p`, `q`, `r` and the angles of the `Dynamics` classes. `.asb` files and pickles of 4.x load with the new names, and so do the polar caches of `Airfoil.generate_polars()`. The table is in the guide "Move a script to AeroSandbox 5":
+
+| Version 4 | Version 5 | Where |
+|---|---|---|
+| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
+| `alphas` | `alphas_deg` | `Airfoil.generate_polars()` and `plot_polars()`; the attribute of `LiftingLine` and `NonlinearLiftingLine` |
+| `twist`, `twist_angle` | `twist_deg` | `WingXSec`, `PropellerXSec`, `Wing.deform()`, `CantileverBeam`; results of `BladeElementMomentum` and `AeroelasticAnalysis` |
+| `deflection` | `deflection_deg` | `ControlSurface`, `Airfoil.add_control_surface()`, `high_lift_airfoil()` |
+| `control_surface_mappings`, `control_surface_deflection_mappings`, `deflections` | `deflections_deg` | `Wing.set_control_surface_deflections()`, `Airplane.with_control_deflections()`, and the attribute of `Trim` |
+| `bank_angle`, `flight_path_angle` | `bank_angle_deg`, `flight_path_angle_deg` | `Trim` |
+| `phi` | `phi_deg` | results of `BladeElementMomentum` |
+| `alfa` | `alpha_deg` | results of `MSES` |
+| `mset_alpha` | `mset_alpha_deg` | `MSES` |
+| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
+| `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
+| `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
+| `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
+| `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
+| `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
+| `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
+| `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
+| `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
 
 **The shapes of arrays**
 

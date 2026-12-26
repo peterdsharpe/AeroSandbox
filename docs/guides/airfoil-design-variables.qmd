@@ -151,7 +151,7 @@ def limits(airfoil):
     return [
         airfoil.local_thickness(0.33) >= 0.128,  # Room for the spar [chords]
         airfoil.local_thickness(0.90) >= 0.014,  # Room between the skins
-        airfoil.TE_angle() >= 6.03,  # Angle at the trailing edge [degrees]
+        airfoil.TE_angle_deg() >= 6.03,  # Angle at the trailing edge [degrees]
         airfoil.local_thickness() > 0,  # The sides must not cross
         airfoil.lower_weights[0] < -0.05,  # A round nose
         airfoil.upper_weights[0] > 0.05,
@@ -179,7 +179,7 @@ def design_airfoil(CL, importance=1):
         upper_bound=18,
     )
     aero = airfoil.get_aero_from_neuralfoil(
-        alpha=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03
+        alpha_deg=alpha, Re=500e3 * (CL / 1.25) ** -0.5, mach=0.03
     )
     opti.subject_to(limits(airfoil))
     opti.subject_to([
@@ -209,7 +209,7 @@ print(f"Optimized: CD = {aero['CD'][0]:.4f}")
 def polar(airfoil):
     """Drag over lift, up to the stall."""
     result = airfoil.get_aero_from_neuralfoil(
-        alpha=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
+        alpha_deg=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
     )
     stall = np.argmax(result["CL"])
     return result["CL"][: stall + 1], result["CD"][: stall + 1]
@@ -261,7 +261,7 @@ for airfoil, color, name, x, y in [
     (six_points, "C0", "six points", 0.0165, 1.52),
 ]:
     result = airfoil.get_aero_from_neuralfoil(
-        alpha=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
+        alpha_deg=np.linspace(-2, 14, 161), Re=500e3, mach=0.03, model_size="xlarge"
     )
     ax.plot(result["CD"], result["CL"], color=color, linewidth=1.6)
     ax.text(x, y, name, color=color, weight="bold", va="center")

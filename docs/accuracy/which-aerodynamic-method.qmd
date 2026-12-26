@@ -60,7 +60,7 @@ wing = asb.Wing(symmetric=True, xsecs=[
     for y in (0, 3, 5)  # m
 ])
 airplane = asb.Airplane(wings=[wing], xyz_ref=[0.25, 0, 0])
-op_point = asb.OperatingPoint(velocity=50, alpha=4)  # m/s, degrees
+op_point = asb.OperatingPoint(velocity=50, alpha_deg=4)  # m/s, degrees
 
 for method in (asb.AeroBuildup, asb.LiftingLine, asb.VortexLatticeMethod):
     aero = method(airplane=airplane, op_point=op_point).run()
@@ -83,7 +83,7 @@ def duration(method, alpha=4, **settings):
     times = []
     for _ in range(3):
         start = time.perf_counter()
-        method(airplane, asb.OperatingPoint(velocity=50, alpha=alpha), **settings).run()
+        method(airplane, asb.OperatingPoint(velocity=50, alpha_deg=alpha), **settings).run()
         times.append(time.perf_counter() - start)
     seconds = float(f"{min(times):.1g}")  # One digit: machines differ by more
     return f"{seconds:g} s" if seconds >= 1 else f"{1000 * seconds:.0f} ms"
@@ -115,7 +115,7 @@ import functools
 
 
 def make_airplane(wing=True, tail=True, fuselage=False, flap=0):
-    flap_surface = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=flap)
+    flap_surface = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection_deg=flap)
     main_wing = asb.Wing(symmetric=True, xsecs=[
         asb.WingXSec(xyz_le=[0, y, 0], chord=1, airfoil=asb.Airfoil("naca2412"),
                      control_surfaces=[flap_surface] if y == 0 else [])
@@ -141,7 +141,7 @@ def compare(method):
     @functools.cache
     def run(alpha=4, mach=0.15, **parts):
         velocity = mach * asb.Atmosphere(altitude=0).speed_of_sound()
-        op_point = asb.OperatingPoint(velocity=velocity, alpha=alpha)
+        op_point = asb.OperatingPoint(velocity=velocity, alpha_deg=alpha)
         return method(airplane=make_airplane(**parts), op_point=op_point).run()
 
     def change(key, a, b):
@@ -195,8 +195,8 @@ mach = np.linspace(0.15, 0.85, 29)
 
 fig, (top, bottom) = plt.subplots(2, 1, figsize=(7, 7.5))
 for method, color in [(asb.AeroBuildup, "C0"), (asb.VortexLatticeMethod, "C1")]:
-    by_angle = asb.OperatingPoint(velocity=0.15 * speed_of_sound, alpha=angles)
-    by_mach = asb.OperatingPoint(velocity=mach * speed_of_sound, alpha=4)
+    by_angle = asb.OperatingPoint(velocity=0.15 * speed_of_sound, alpha_deg=angles)
+    by_mach = asb.OperatingPoint(velocity=mach * speed_of_sound, alpha_deg=4)
     top.plot(angles, method(airplane, by_angle).run()["CL"], color=color)
     bottom.plot(mach, method(airplane, by_mach).run()["CD"], color=color)
 

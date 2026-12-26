@@ -63,7 +63,7 @@ import aerosandbox.numpy as np
 import aerosandbox.tools.units as u
 from aerosandbox.library import power_solar
 
-place_and_day = dict(latitude=35, day_of_year=172)  # June 21
+place_and_day = dict(latitude_deg=35, day_of_year=172)  # June 21
 noon_sea_level = power_solar.solar_flux(**place_and_day, time=0)
 noon_flux = power_solar.solar_flux(**place_and_day, time=0, altitude=20e3)
 night = 24 - power_solar.length_day(**place_and_day) / u.hour
@@ -114,7 +114,7 @@ axes[0].set_title("High up, the sunlight is stronger")
 days = np.arange(1, 366, 3)
 for latitude_shown, color in [(0, "C1"), (35, "C0"), (60, "C4")]:
     flux = power_solar.solar_flux(
-        latitude_shown, days[None, :], time=times[:, None], altitude=20e3
+        latitude_deg=latitude_shown, day_of_year=days[None, :], time=times[:, None], altitude=20e3
     )
     energy_per_day = np.mean(flux[:-1], axis=0) * 24 / 1000  # kWh/m²
     axes[1].plot(days, energy_per_day, color=color)
@@ -184,7 +184,7 @@ air = asb.Atmosphere(altitude=altitude)
 pressure = 0.5 * air.density() * airspeed**2  # Pa, dynamic pressure
 reynolds = air.density() * airspeed * chord / air.dynamic_viscosity()
 section = asb.Airfoil("dae11").get_aero_from_neuralfoil(
-    alpha=alpha, Re=reynolds, model_size="medium"
+    alpha_deg=alpha, Re=reynolds, model_size="medium"
 )
 CL = section["CL"]
 opti.subject_to(pressure * wing_area * CL / (total_mass * g) == 1)
@@ -212,7 +212,7 @@ time = np.linspace(0, 86400, n_times)  # s after solar noon
 solar_area = 0.80 * wing_area  # m²
 solar_efficiency = 0.243 * 0.90 * 0.96 * 0.95  # cells, wiring, tracker, margin
 power_in = solar_area * solar_efficiency * power_solar.solar_flux(
-    latitude=latitude, day_of_year=day_of_year, time=time, altitude=altitude
+    latitude_deg=latitude, day_of_year=day_of_year, time=time, altitude=altitude
 )  # W
 ```
 
@@ -242,7 +242,7 @@ To hold its position, the airplane must be faster than the wind. The library has
 #| output: false
 from aerosandbox.library import winds
 
-wind_speed = winds.wind_speed_world_95(altitude, latitude, day_of_year)  # m/s
+wind_speed = winds.wind_speed_world_95(altitude, latitude_deg=latitude, day_of_year=day_of_year)  # m/s
 opti.subject_to(airspeed >= wind_speed)
 ```
 
@@ -370,7 +370,7 @@ plt.show()
 ```{python}
 #| include: false
 highest_CL = asb.Airfoil("dae11").get_aero_from_neuralfoil(
-    alpha=np.linspace(0, 20, 81), Re=sol(reynolds), model_size="medium"
+    alpha_deg=np.linspace(0, 20, 81), Re=sol(reynolds), model_size="medium"
 )["CL"].max()
 ```
 

@@ -173,7 +173,7 @@ wing = asb.Wing(
 
 
 def analyze(alpha):
-    op_point = asb.OperatingPoint(velocity=20, alpha=alpha)  # m/s, degrees
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)  # m/s, degrees
     return asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
 
 
