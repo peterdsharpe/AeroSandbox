@@ -311,6 +311,7 @@ def test_constraints_on_parameters_are_checked_when_solving():
     assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
     with pytest.raises(RuntimeError, match="infeasible") as error:
         opti.solve({p: 2.5, frozen: 4}, verbose=False)
+    assert "give it to `opti.check()`" in str(error.value)
     assert "`p <= 2` (test_opti.py:" in str(error.value)
     assert "`opti.bounded(0, p, 2)` (test_opti.py:" in str(error.value)
     assert "`frozen (upper bound)` (test_opti.py:" in str(error.value)
@@ -401,10 +402,11 @@ def test_a_value_for_one_solve_holds_only_for_it():
         opti.solve({p: 3}, verbose=False),
         *opti.solve_sweep({p: np.array([2, 4])}, verbose=False),
     ]
+    opti.check({p: 5}), opti.explain_infeasibility({p: 5})
     assert opti.value(x * p) == pytest.approx(4 * 4)
     with pytest.raises(RuntimeError, match="Solver failed") as error:
         opti.solve({p: 12}, verbose=False)
-    assert "give it to these, too" in " ".join(error.value.__notes__)
+    assert "give it to `opti.check()`" in " ".join(error.value.__notes__)
     assert opti.debug(p) == 12
     assert not opti.explain_infeasibility({p: 12})["feasible"]
     assert opti.check({p: np.nan})["problems"]
