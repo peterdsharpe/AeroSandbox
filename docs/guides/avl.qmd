@@ -66,7 +66,7 @@ op_point = asb.OperatingPoint(velocity=30, alpha=3)  # m/s, degrees
 if avl_found:
     aero = asb.AVL(airplane, op_point, timeout=60).run()
     for key in ["CL", "CD", "CDff", "e", "Cm",
-                "CLa", "Cma", "Cnb", "Clb", "Xnp"]:
+                "CLa", "Cma", "Cnb", "Clb", "x_np"]:
         print(f"{key:4} = {aero[key]:8.4f}")
 ```
 
@@ -77,12 +77,12 @@ if avl_found:
 | `"CLa"`, `"Cma"` | how lift and pitching moment change with the angle of attack, per radian |
 | `"Cnb"`, `"Clb"` | how yawing and rolling moment change with the sideslip angle, per radian |
 | `"Cmq"`, `"Clp"`, `"Cnr"`, … | damping: moments from pitch, roll, and yaw rates |
-| `"Xnp"` | position of the neutral point [m]. The static margin is `(Xnp - x_cg) / c_ref`. |
+| `"x_np"` | position of the neutral point [m]. The static margin is `(x_np - x_cg) / c_ref`. |
 | `"F_b"`, `"F_w"`, `"F_g"` | force [N] in body, wind, and geometry axes; the moments [N m] are `"M_b"`, `"M_w"`, and `"M_g"` |
 
 AVL computes a flow without viscosity, so its `"CD"` is only the induced drag, and there is no stall.
 
-The keys mean the same as in the other analyses of AeroSandbox, so you can compare them directly. Only the neutral point has another name: `"x_np"` in the others. `"CL"`, `"CD"`, `"CY"`, and their derivatives are in wind axes. The moments `"Cl"`, `"Cm"`, `"Cn"`, and the rates are in body axes, about the point `xyz_ref` of the airplane. AVL's own printout uses stability axes for some of them, so a few of its numbers differ.
+The keys mean the same as in the other analyses of AeroSandbox, so you can compare them directly: see [the table of results](results.qmd). `"CL"`, `"CD"`, `"CY"`, and their derivatives are in wind axes. The moments `"Cl"`, `"Cm"`, `"Cn"`, and the rates are in body axes, about the point `xyz_ref` of the airplane. AVL's own printout uses stability axes for some of them, so a few of its numbers differ.
 
 ## Run it with and without the fuselage
 
@@ -110,9 +110,9 @@ report("AeroBuildup", buildup["CLa"], buildup["x_np"], buildup["CD"])
 report("Vortex lattice, wings only", vlm["CLa"], vlm["x_np"], vlm["CD"])
 if avl_found:
     aero_wings = asb.AVL(no_fuselage, op_point, timeout=60).run()
-    report("AVL", aero["CLa"], aero["Xnp"], aero["CD"])
+    report("AVL", aero["CLa"], aero["x_np"], aero["CD"])
     report("AVL, wings only",
-           aero_wings["CLa"], aero_wings["Xnp"], aero_wings["CD"])
+           aero_wings["CLa"], aero_wings["x_np"], aero_wings["CD"])
 ```
 
 ```{python}

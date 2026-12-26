@@ -275,7 +275,7 @@ def test_analysis_that_does_not_take_arrays():
         **kwargs,
     )
     assert trim.static_margin.shape == (2,)
-    assert np.length(trim.aero["F_g"]) == 3
+    assert np.shape(trim.aero["F_g"]) == (2, 3)
     for i in range(2):
         scalar_trim = asb.Trim(
             op_point=asb.OperatingPoint(velocity=velocity[i]),

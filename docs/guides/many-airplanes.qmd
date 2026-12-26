@@ -1,0 +1,204 @@
+---
+title: "Thousands of different airplanes at once"
+description: "Analyze a batch of different airplanes in one call with `torch.vmap()` or `jax.vmap()`: a data set of meshes, lift, and drag in a few lines, what the airplanes of a batch must have in common, and what to do with the rest."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A neural network that predicts the lift of an airplane from its shape needs thousands of examples. So does a sweep over many designs, or a set of first guesses for an optimization. A loop over the airplanes works, but most of its time goes to Python, once for each airplane.
+
+With PyTorch, `torch.vmap(f)` turns a function `f` of one airplane into one of many: it runs each step of `f` once, for all of them together, as arrays with one more axis. This works through the geometry of AeroSandbox and through most analyses, on a processor or on a graphics card. Each result is equal to that of a loop, to the last few digits. You need `pip install torch`, and no graphics card.
+
+## A data set of 1,000 airplanes {#sec-many-data}
+
+Write a function that makes one airplane from a few numbers, and returns what you want to know. Nothing in it knows about PyTorch:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+wing_airfoil = asb.KulfanAirfoil("naca2412")
+tail_airfoil = asb.KulfanAirfoil("naca0010")
+
+
+def make_airplane(p):
+    span, chord, sweep, tail_arm = p  # m, m, m, m
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([0, 0, 0], chord, airfoil=wing_airfoil),
+            asb.WingXSec([sweep, span / 2, 0.05 * span], 0.5 * chord, airfoil=wing_airfoil),
+        ],
+    )
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([tail_arm, y * span, 0], 0.5 * chord, airfoil=tail_airfoil)
+            for y in (0, 0.18)
+        ],
+    )
+    return asb.Airplane(wings=[wing, tail], xyz_ref=[0.25 * chord, 0, 0])
+
+
+def analyze(p):
+    airplane = make_airplane(p)
+    points, _ = airplane.mesh_body(method="tri")
+    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=4)).run()
+    return points, aero["CL"], aero["CD"]
+```
+
+Then draw 1,000 sets of numbers, one row for each airplane, and give them to `torch.vmap(analyze)`:
+
+```{python}
+import time
+import torch
+
+torch.manual_seed(0)
+low = torch.tensor([1.5, 0.15, 0.0, 0.8])
+high = torch.tensor([4.0, 0.35, 0.5, 1.6])
+p = low + (high - low) * torch.rand(1000, 4)  # Single precision
+
+start = time.time()
+points, CL, CD = torch.vmap(analyze)(p)
+seconds = time.time() - start
+print(f"{seconds:.1f} s; points {tuple(points.shape)}, CL {tuple(CL.shape)}")
+```
+
+All airplanes share one mesh layout, so their triangles are the same: take them from one airplane. One row of the data set is then one airplane:
+
+```{python}
+_, faces = make_airplane(p[0]).mesh_body(method="tri")
+print(f"{len(faces)} triangles; first airplane: CL = {CL[0]:.3f}, CD = {CD[0]:.4f}")
+```
+
+A loop gives the same numbers, but takes longer, since each airplane passes through all of the Python code:
+
+```{python}
+start = time.time()
+loop = [analyze(row) for row in p[:20]]
+seconds_per_airplane = (time.time() - start) / 20
+error = max(abs(float(cl) - float(CL[i])) for i, (_, cl, _) in enumerate(loop))
+print(f"Loop: {1000 * seconds_per_airplane:.1f} s for 1,000; largest difference of CL {error:.1e}")
+```
+
+@fig-many shows some of these airplanes from above.
+
+```{python}
+#| label: fig-many
+#| fig-cap: "Twelve of the 1,000 random airplanes, from above, with their lift-to-drag ratios."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(3, 4, figsize=(8, 4.2))
+for i, ax in enumerate(axes.flat):
+    x, y = points[i, :, 0].numpy(), points[i, :, 1].numpy()
+    ax.tripcolor(y, -x, faces, np.ones(len(faces)), cmap="Blues", vmin=0, vmax=1.6)
+    ax.set_title(f"L/D = {CL[i] / CD[i]:.1f}", fontsize=9)
+    ax.set_xlim(-2.1, 2.1)
+    ax.set_ylim(-1.8, 0.2)
+    ax.set_aspect("equal")
+    ax.axis("off")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(axes.flat[0], axes=False)
+```
+
+In single precision, as here, the results agree with those of double precision to about six digits. For double precision, make the inputs with `dtype=torch.float64`.
+
+## What the airplanes of a batch must have in common {#sec-many-rules}
+
+`torch.vmap()` runs each step once for all airplanes. So the steps must be the same for all of them:
+
+- **One layout.** The same number of wings, fuselages, cross-sections, and control surfaces, the same airfoil family (a `KulfanAirfoil` with 8 weights per side, whose weights can differ), and the same options of the analysis, such as `spanwise_resolution`. Only numbers differ.
+- **The same answer to the questions that decide the model.** For each wing with `symmetric=False`, all airplanes must agree whether it crosses y = 0, from one side of the airplane to the other. For each section of a wing, all must agree whether it has a span, or is a step with two cross-sections at the same place. For each airfoil given by coordinates, the leading edge must be the same point. AeroSandbox raises a `NotImplementedError` if the airplanes of a batch disagree: put them in separate batches, or use a loop.
+- **No `if` on a number that differs** between the airplanes. In your own function, write `np.where(span > 3, a, b)` instead of `if span > 3:`.
+- **Functions from `aerosandbox.numpy`**, not from NumPy itself, as for [gradients](aerosandbox-numpy.qmd).
+
+Where we know that a step cannot run in a batch, it raises an error. Here is what we checked against a loop:
+
+| What | `torch.vmap()` | `jax.vmap()` |
+|---|---|---|
+| Meshes, areas, spans, volumes | yes | yes |
+| Mass properties, `KulfanAirfoil` shapes, NeuralFoil | yes | not checked |
+| `AeroBuildup`, `VortexLatticeMethod` | yes | yes |
+| `AeroBuildup` with several operating points or `run_with_stability_derivatives()`, `LiftingLine`, dynamic modes | yes | not checked |
+| `Trim`, `NonlinearLiftingLine` (they contain a solver) | error: use a loop | yes, one airplane after the other |
+| `AirfoilInviscid` (it contains a solver) | error: use a loop | not checked |
+| `Airfoil.repanel()` of coordinates that differ | error | not checked |
+| `XFoil`, `AVL`, `MSES` (other programs) | error | error |
+
+Control surfaces can have different deflections in a batch.
+
+Gradients work, too: `torch.vmap(torch.func.grad(f))` gives the gradient for each airplane, as on the page on [gradients](gradients-pytorch-jax.qmd).
+
+## Several layouts {#sec-many-layouts}
+
+Airplanes with and without a fuselage, or with two or three cross-sections per wing, have different layouts. Give each layout a function of its own, and a batch of its own:
+
+```{python}
+def analyze_flying_wing(p):
+    airplane = make_airplane(p)
+    airplane.wings = airplane.wings[:1]  # Without the tail
+    aero = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=4)).run()
+    return aero["CL"], aero["CD"]
+
+
+batches = {"with tail": analyze, "flying wing": analyze_flying_wing}
+results = {name: torch.vmap(f)(p[:200]) for name, f in batches.items()}
+print({name: tuple(r[-1].shape) for name, r in results.items()})
+```
+
+A wing must keep its span in every airplane: a tail with a span of zero raises an error, in a loop as in a batch. Leave it out in a layout of its own instead.
+
+## On a graphics card {#sec-many-gpu}
+
+Make the inputs on the card, with `device="cuda"`, and everything runs there. A batch takes about as long for 100 airplanes as for one, since the time of a small batch is that of Python. So make batches large, until the memory of the card is full:
+
+- `AeroBuildup` needs little memory: its arrays grow with the number of strips, not with its square. On a laptop's card (an RTX 4090), in single precision, it analyzed 4,000 different airplanes in 3.2 s, and 100 took about as long.
+- `VortexLatticeMethod` needs memory for a matrix of all panels with all panels, for each airplane. Its size grows with the square of the number of panels.
+
+Measure the memory of a small batch, with `torch.cuda.max_memory_allocated()`, and divide. Or let PyTorch split a large batch: `torch.vmap(f, chunk_size=500)` runs 500 airplanes at a time, and returns all results together.
+
+Use single precision on a graphics card. Many cards compute much slower in double precision.
+
+## What does not run in a batch {#sec-many-processes}
+
+For the analyses with a solver, and for the other programs, use a loop, and spread it over the cores of your processor with several processes. In a script:
+
+```python
+from concurrent.futures import ProcessPoolExecutor
+
+
+def trim(p):  # One airplane, with numbers
+    result = asb.Trim(
+        make_airplane(p),
+        asb.OperatingPoint(velocity=20),
+        asb.MassProperties(mass=2, x_cg=0.05),
+        controls=[],
+    )
+    return result.op_point.alpha
+
+
+if __name__ == "__main__":
+    with ProcessPoolExecutor() as executor:
+        alphas = list(executor.map(trim, p.numpy().astype(float), chunksize=50))
+```
+
+With JAX, `jax.vmap()` also goes through the solvers: it solves for one airplane after the other, when the function runs. JAX needs `pip install jax`, and support for it is an experiment. Its first call takes long, since JAX compiles each step: in our tests, minutes for `AeroBuildup`. So it pays only with `jax.jit()`, for many calls of the same function. Within `jax.jit()`, AeroSandbox knows no values, so it cannot tell whether a wing with `symmetric=False`, such as a fin, crosses y = 0. `AeroBuildup` then uses formulas for both cases, as in an optimization, whose moments can differ by up to about 1% from those of a loop. Within `jax.jit()`, check a few airplanes against a loop.
+
+## Related pages
+
+- [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd): derivatives of each result by each input.
+- [Airplane geometry](airplane-geometry.qmd): the classes that make an airplane.
+- [Design sweeps](design-sweeps.qmd): many solutions of one optimization problem.

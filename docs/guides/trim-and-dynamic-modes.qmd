@@ -96,7 +96,7 @@ The result is also an airplane: `trim.airplane` has the deflected elevator, and 
 - **One control** balances the pitching moment. This is enough for a symmetric airplane in straight flight.
 - **Two controls**, such as an elevator and an aileron, also balance the rolling and yawing moments, with a sideslip angle that `Trim` finds. A small side force can remain.
 - **Three controls**, with a rudder, remove the side force, too. The sideslip angle can then become large, or jump between similar speeds. If this happens, use two.
-- **Inside an optimization**, pass `opti=opti`. `Trim` then adds its unknowns and equations to your problem.
+- **Inside an optimization**, give it your variables. `Trim` then adds its unknowns and equations to your problem.
 
 For example, this finds the best glide of the trimmed airplane. The speed and the flight path angle are variables, and the thrust must be zero:
 
@@ -110,7 +110,6 @@ glide = asb.Trim(
     mass_props=mass_props,
     controls=["Elevator"],
     flight_path_angle=glide_angle,
-    opti=opti,
 )
 opti.subject_to(glide.thrust == 0)
 opti.maximize(glide_angle)
@@ -204,8 +203,8 @@ start = asb.DynamicsRigidBody2DBody(  # The steady flight from above
 def equations_of_motion(t, state):
     dyn = start.get_new_instance_with_state(state)
     aero = asb.AeroBuildup(pulled, dyn.op_point, xyz_ref=mass_props.xyz_cg).run()
-    dyn.add_force(*aero["F_w"], axes="wind")
-    dyn.add_moment(*aero["M_b"], axes="body")
+    dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")
+    dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
     dyn.add_force(Fx=cruise.thrust, axes="wind")  # N, held constant
     dyn.add_gravity_force()
     return dyn.unpack_state(dyn.state_derivatives())

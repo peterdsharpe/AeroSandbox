@@ -106,7 +106,7 @@ dyn = asb.DynamicsPointMass2DSpeedGamma(
 aero = asb.AeroBuildup(airplane=airplane, op_point=dyn.op_point).run()
 drag_area = opti.parameter(missing_drag_area)  # m²
 missing_drag = drag_area * dyn.op_point.dynamic_pressure()  # N
-dyn.add_force(*aero["F_w"], axes="wind")  # Lift and drag of the smooth shape
+dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")  # Lift and drag of the smooth shape
 dyn.add_force(Fx=-missing_drag, axes="wind")
 dyn.add_gravity_force()
 dyn.constrain_derivatives(opti, time)

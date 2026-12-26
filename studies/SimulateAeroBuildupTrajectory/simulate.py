@@ -48,8 +48,8 @@ if integrator == "scipy":
             return np.nan * np.array(dyn.unpack_state(dyn.state))
 
         dyn.add_gravity_force()
-        dyn.add_force(*aero["F_b"], axes="body")
-        dyn.add_moment(*aero["M_b"], axes="body")
+        dyn.add_force(*np.unstack(aero["F_b"], axis=-1), axes="body")
+        dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
 
         derivatives = dyn.unpack_state(dyn.state_derivatives())
 
@@ -121,8 +121,8 @@ elif integrator == "aerosandbox":
     ).run_with_stability_derivatives()
 
     dyn.add_gravity_force()
-    dyn.add_force(*aero["F_b"], axes="body")
-    dyn.add_moment(*aero["M_b"], axes="body")
+    dyn.add_force(*np.unstack(aero["F_b"], axis=-1), axes="body")
+    dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")
 
     dyn.constrain_derivatives(
         opti=opti,

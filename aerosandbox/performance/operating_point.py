@@ -227,66 +227,69 @@ class OperatingPoint(AeroSandboxObject):
             ]
         )
 
-    def __getitem__(self, index: int | slice):
+    def __getitem__(self, index: int | slice | tuple):
         """
-        Index one item from each attribute of an OperatingPoint instance.
-
-        Returns a new OperatingPoint instance.
+        Index the batch of operating points, as NumPy indexes an array of its shape.
 
         Parameters
         ----------
-        index : int | slice
+        index : int | slice | tuple
             The index that is being called; e.g.,:
-
             >>> op_point = OperatingPoint(velocity=20, alpha=np.linspace(-5, 10, 16))
             >>> first_op_point = op_point[0]
 
         Returns
         -------
         OperatingPoint
-            A new OperatingPoint instance, where each attribute is subscripted at the given
-            value, if possible.
+            A new OperatingPoint instance, whose inputs are those of the selected operating points.
         """
-        self_length = len(self)
-
-        def get_item_of_attribute(a):
-            if hasattr(a, "__len__") and hasattr(a, "__getitem__"):
-                if len(a) == 1:
-                    return a[0]
-                elif len(a) == self_length:
-                    return a[index]
-                else:
-                    try:
-                        return a[index]
-                    except IndexError:
-                        raise IndexError(
-                            f"A state variable could not be indexed; it has length {len(a)} while the "
-                            f"parent has length {self_length}."
-                        )
-            else:
-                return a
-
-        new_instance = self.get_new_instance_with_state()
-
-        for k, v in new_instance.__dict__.items():
-            setattr(new_instance, k, get_item_of_attribute(v))
-
-        return new_instance
+        shape = self._batch_shape()
+        if shape == ():
+            raise IndexError(
+                "This is a single operating point, so it has no index. (All its inputs are scalars.)"
+            )
+        return self._map_inputs(lambda x: np.broadcast_to(x, shape)[index])
 
     def __len__(self):
-        length = 1
-        for v in self.state.values():
-            lv = np.length(v)
-            if lv != 1:
-                if length == 1:
-                    length = lv
-                elif length == lv:
-                    pass
-                else:
-                    raise ValueError(
-                        "State variables are appear vectorized, but of different lengths!"
-                    )
-        return length
+        """The length of the first batch axis, or 1 for a single operating point."""
+        shape = self._batch_shape()
+        return shape[0] if shape else 1
+
+    def _inputs(self) -> list[tuple[object, str]]:
+        """Return the inputs that can have one value for each operating point of a batch: (object, attribute name)."""
+        return [(self, name) for name in self.state if name != "atmosphere"] + [
+            (self.atmosphere, name) for name in self.atmosphere._vectorized_attributes
+        ]
+
+    def _batch_shape(self) -> tuple[int, ...]:
+        """
+        Return the shape of the batch of operating points: that of all inputs together, by NumPy's rule of broadcasting.
+
+        In `torch.vmap()` and `jax.vmap()`, the shape is that of each case.
+        """
+        shapes = [np.shape(getattr(obj, name)) for obj, name in self._inputs()]
+        try:
+            return np.broadcast_shapes(*shapes)
+        except ValueError:
+            raise ValueError(
+                "The inputs of the operating point have shapes that don't go together: "
+                + ", ".join(
+                    f"{name} {shape}"
+                    for (_, name), shape in zip(self._inputs(), shapes)
+                    if shape != ()
+                )
+                + ". Batches follow NumPy's rule of broadcasting: for every pair of points, use shapes such as (4, 1) and (3,)."
+            ) from None
+
+    def _map_inputs(self, f) -> "OperatingPoint":
+        """Return a copy, with `f(x)` for each input `x` that is an array. Scalars stay as they are."""
+        op_point = self.copy()
+        op_point.atmosphere = self.atmosphere.copy()
+        for (obj, name), (new_obj, _) in zip(self._inputs(), op_point._inputs()):
+            value = getattr(obj, name)
+            if np.ndim(value) > 0:
+                setattr(new_obj, name, f(value))
+        return op_point
 
     def __array__(self, dtype="O", copy=None):
         """
@@ -553,9 +556,15 @@ class OperatingPoint(AeroSandboxObject):
     def compute_freestream_direction_geometry_axes(self):
         """
         Compute the freestream direction (direction the wind is GOING TO) in geometry axes.
+
+        Its shape is that of the batch of operating points, and then 3.
         """
-        # Computes the freestream direction (direction the wind is GOING TO) in the geometry axes
-        return self.compute_rotation_matrix_wind_to_geometry() @ np.array([-1, 0, 0])
+        return np.stack(
+            np.broadcast_arrays(
+                *self.convert_axes(-1, 0, 0, from_axes="wind", to_axes="geometry")
+            ),
+            axis=-1,
+        )
 
     def _get_airspeed(self, wings: list) -> Vectorizable:
         """
@@ -573,9 +582,12 @@ class OperatingPoint(AeroSandboxObject):
     def compute_freestream_velocity_geometry_axes(self):
         """
         Compute the freestream velocity vector (direction the wind is GOING TO) in geometry axes.
+
+        Its shape is that of the batch of operating points, and then 3.
         """
-        # Computes the freestream velocity vector (direction the wind is GOING TO) in geometry axes
-        return self.compute_freestream_direction_geometry_axes() * self.velocity
+        return self.compute_freestream_direction_geometry_axes() * np.expand_dims(
+            self.velocity, -1
+        )
 
     def compute_rotation_velocity_geometry_axes(self, points):
         """
@@ -589,30 +601,23 @@ class OperatingPoint(AeroSandboxObject):
         Returns
         -------
         np.ndarray
-            An Nx3 array of effective velocities.
+            The velocities that the points feel: the shape of the batch of operating points, then N x 3.
         """
-        # Computes the effective velocity-due-to-rotation at a set of points.
-        # Input: a Nx3 array of points
-        # Output: a Nx3 array of effective velocities
-        angular_velocity_vector_geometry_axes = np.array(
-            [-self.p, self.q, -self.r]
-        )  # signs convert from body axes to geometry axes
-
-        a = angular_velocity_vector_geometry_axes
-        b = points
+        # Signs convert from body axes to geometry axes
+        a = [np.expand_dims(x, -1) for x in (-self.p, self.q, -self.r)]
+        b = [points[:, i] for i in range(3)]
 
         rotation_velocity_geometry_axes = np.stack(
-            [
-                a[1] * b[:, 2] - a[2] * b[:, 1],
-                a[2] * b[:, 0] - a[0] * b[:, 2],
-                a[0] * b[:, 1] - a[1] * b[:, 0],
-            ],
-            axis=1,
+            np.broadcast_arrays(
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ),
+            axis=-1,
         )
 
-        rotation_velocity_geometry_axes = -rotation_velocity_geometry_axes  # negative sign, since we care about the velocity the WING SEES, not the velocity of the wing.
-
-        return rotation_velocity_geometry_axes
+        # Negative, since we care about the velocity the WING SEES, not the velocity of the wing.
+        return -rotation_velocity_geometry_axes
 
 
 if __name__ == "__main__":

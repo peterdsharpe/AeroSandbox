@@ -19,8 +19,7 @@ SPECIAL = onp.array([-onp.inf, -1.5, -0.5, 0, 0.5, 2.5, onp.inf, onp.nan])
 AXES = [None, 0, -1]
 # PyTorch has none that does the same. (Nobody needed a formula of our own yet.)
 NOT_WITH_PYTORCH = (
-    "average convolve correlate count_nonzero cumulative_prod cumulative_sum digitize divmod ediff1d extract matvec select "
-    "unwrap vander vdot vecmat linalg.diagonal linalg.matmul linalg.matrix_norm linalg.multi_dot linalg.trace linalg.vecdot"
+    "correlate cumulative_prod cumulative_sum extract matvec select unwrap vecmat linalg.diagonal linalg.matmul linalg.matrix_norm linalg.multi_dot linalg.trace linalg.vecdot"
 ).split()
 
 OF_ONE = (
@@ -251,6 +250,16 @@ CASES = {
     "polyval": lambda np, v, a, c, q: np.polyval(v, a),
     "convolve": lambda np, v, a, c, q: np.convolve(v, v[:2]),
     "correlate": lambda np, v, a, c, q: np.correlate(v, v[:2]),
+    **{
+        name: lambda np, v, a, c, q, f=name: getattr(np, f)(np.log(a - 1), axis=0)
+        for name in ("nanmax", "nanmin", "nanprod", "nancumsum")
+    },
+    "cov": lambda np, v, a, c, q: [np.cov(a), np.cov(v, 2 * v, ddof=0)],
+    "corrcoef": lambda np, v, a, c, q: np.corrcoef(c[0]),
+    "real_if_close": lambda np, v, a, c, q: np.real_if_close(a),
+    "logaddexp2": lambda np, v, a, c, q: np.logaddexp2(a, v),
+    "modf": lambda np, v, a, c, q: list(np.modf(a)),
+    "ldexp": lambda np, v, a, c, q: np.ldexp(v, np.array([0, 1, 2, -1])),
     "unwrap": lambda np, v, a, c, q: np.unwrap(3 * v),
     "apply_along_axis": lambda np, v, a, c, q: np.apply_along_axis(np.sum, 0, a),
     # Products
@@ -346,9 +355,9 @@ def test_functions(name, make_array):
     if make_array is _make_jax_array:  # Its default
         inputs = [x.astype(onp.float32) for x in inputs]
     arrays = [make_array(x) for x in inputs]
-    if make_array is _make_jax_array and name == "fix":
+    if make_array is _make_jax_array and name in ("fix", "real_if_close"):
         with pytest.raises(NotImplementedError, match="JAX has no function"):
-            np.fix(arrays[0])
+            getattr(np, name)(arrays[0])
         return
     if make_array is _make_tensor and name in NOT_WITH_PYTORCH:
         with pytest.raises(NotImplementedError, match="does not take tensors"):

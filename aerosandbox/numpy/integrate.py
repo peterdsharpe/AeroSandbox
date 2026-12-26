@@ -272,9 +272,7 @@ def solve_ivp(
         return solve_ivp(get_rates, (t0, tf), y0, method, times, **settings).y
 
     def to_casadi(y0, t0, tf, *_):
-        from aerosandbox.optimization._casadi_engine import solve_ode
-
-        return solve_ode(rates, t, y, y0, t0, tf, fractions)
+        return _unsolved.load_engine().solve_ode(rates, t, y, y0, t0, tf, fractions)
 
     solve = _unsolved.Operation("solve_ivp", compute, to_casadi)
     return _scipy.integrate._ivp.ivp.OdeResult(

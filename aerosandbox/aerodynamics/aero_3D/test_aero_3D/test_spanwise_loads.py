@@ -179,9 +179,8 @@ def test_lifting_lines_against_vortex_lattice(AnalysisClass):
     )
 
 
-@pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
-def test_lifting_lines_name_the_cause_if_the_operating_point_has_arrays(AnalysisClass):
-    analysis = AnalysisClass(
+def test_nonlinear_lifting_line_names_the_cause_if_the_operating_point_has_arrays():
+    analysis = asb.NonlinearLiftingLine(
         make_airplane(), asb.OperatingPoint(velocity=20, alpha=np.array([0, 5]))
     )
     with pytest.raises(ValueError, match="single operating point"):
@@ -191,6 +190,7 @@ def test_lifting_lines_name_the_cause_if_the_operating_point_has_arrays(Analysis
 @pytest.mark.parametrize("name", ["velocity", "alpha"])
 @pytest.mark.parametrize("AnalysisClass", [asb.LiftingLine, asb.NonlinearLiftingLine])
 def test_lifting_lines_take_arrays_of_length_1(AnalysisClass, name):
+    """A batch of one keeps its axis in `LiftingLine`, as in the other analyses that take batches."""
     state = {"velocity": 20.0, "alpha": 3.0}
 
     def get_CL(state):
@@ -202,6 +202,9 @@ def test_lifting_lines_take_arrays_of_length_1(AnalysisClass, name):
 
     CL = get_CL({**state, name: np.array([state[name]])})
     assert CL == pytest.approx(get_CL(state))
+    if AnalysisClass is asb.LiftingLine:
+        assert np.shape(CL) == (1,)
+        return
     with pytest.warns(DeprecationWarning):
         assert CL[0] == CL  # This worked for an array of length 1 in `velocity`
 

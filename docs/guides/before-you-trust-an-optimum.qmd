@@ -166,7 +166,6 @@ An effect helps only if it depends on the right variable. If you take the spar o
 In the simple model, the drag does not depend on the airspeed. If you solve it from several initial guesses, you get as many "optima":
 
 ```{python}
-simple.set_value(aspect_ratio_1, 10)
 for sol in simple.solve_multistart(n_starts=5, verbose=False):
     print(f"{sol(drag_1):.3f} N at {sol(airspeed):5.1f} m/s with {sol(area):6.1f} m²")
 ```

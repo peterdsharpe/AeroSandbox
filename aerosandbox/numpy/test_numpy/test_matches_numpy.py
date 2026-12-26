@@ -364,6 +364,72 @@ CASES = [
     ),
     ("nansum", lambda np, x: np.nansum(np.log(x - 0.4), axis=0), ARRAYS),
     ("ptp", lambda np, x: np.ptp(x, axis=0), ARRAYS),
+    *[
+        (
+            f"{name} with NaN, axis={axis}",
+            lambda np, x, name=name, axis=axis: getattr(np, name)(
+                np.log(x - 0.3), axis=axis
+            ),
+            ARRAYS,
+        )
+        for name in ("nanmax", "nanmin", "nanprod", "nancumsum")
+        for axis in (None, 0)
+    ],
+    *[
+        (name, lambda np, x, name=name: getattr(np, name)(5 * x - 2), ONE)
+        for name in ("around", "rint", "trunc", "fix", "exp2")
+    ],
+    ("signbit", lambda np, x: np.signbit(x - 0.5) * x, ONE),
+    *[
+        (name, lambda np, x, y, name=name: getattr(np, name)(x - 0.5, y), PAIRS)
+        for name in ("copysign", "heaviside", "logaddexp2")
+    ],
+    ("heaviside at 0", lambda np, x: np.heaviside(np.floor(2 * x) - 1, 0.3) * x, ONE),
+    (
+        "logical_xor",
+        lambda np, x, y: np.logical_xor(x > 0.5, y > 0.5) * x,
+        [(V, V), (M, S)],
+    ),
+    ("ldexp", lambda np, x: np.ldexp(x, [0, 1, 2, -1]), [(V,), (M,)]),
+    ("modf", lambda np, x: np.modf(5 * x - 2)[0], [(V,), (M,)]),
+    ("divmod", lambda np, x, y: np.divmod(9 * x, y)[1], [(V, S), (V, V)]),
+    (
+        "digitize",
+        lambda np, x: [
+            np.digitize(x, bins, right) * x
+            for bins in ([0.2, 0.5, 0.6], [0.6, 0.5, 0.2])
+            for right in (False, True)
+        ],
+        [(V,)],
+    ),
+    ("isin", lambda np, x: np.isin(np.floor(5 * x), [1, 3]) * x, ARRAYS),
+    ("count_nonzero", lambda np, x: np.count_nonzero(x > 0.5, axis=0) * x[0], ARRAYS),
+    ("average", lambda np, x, w: np.average(x, axis=-1, weights=w), [(V, V), (M, V)]),
+    *[
+        (
+            f"convolve, {mode}",
+            lambda np, x, y, mode=mode: np.convolve(x, y, mode),
+            [(V, V3), (V3, V), (V, (2,))],
+        )
+        for mode in ("full", "same", "valid")
+    ],
+    ("cov", lambda np, x, y: np.cov(x, y, ddof=0), [(V, V)]),
+    ("cov and corrcoef", lambda np, x: [np.cov(x), np.corrcoef(x)], [(M,), (SQ,)]),
+    ("vdot", lambda np, x, y: np.vdot(x, y), [(V, V), (M, M)]),
+    ("ediff1d", lambda np, x: np.ediff1d(x, to_end=3), ARRAYS),
+    ("vander", lambda np, x: np.vander(x, 3), [(V,)]),
+    ("slogdet", lambda np, A: list(np.linalg.slogdet(A)), [(SQ,)]),
+    (
+        "matrix_power",
+        lambda np, A: [np.linalg.matrix_power(A + 2 * onp.eye(3), n) for n in (3, -2)],
+        [(SQ,)],
+    ),
+    (
+        "reductions of a number",
+        lambda np, x: [np.sum(x, axis=0), np.cumsum(x, axis=0), np.any(x) * x],
+        [(S,)],
+    ),
+    ("trapezoid, x is a list", lambda np, y: np.trapezoid(y, [0, 1, 3, 4]), [(V,)]),
     ("real, conjugate", lambda np, x: [np.real(x), np.conjugate(x)], [(V,)]),
     ("append", lambda np, x, y: np.append(x, y), [(V, S), (M, V)]),
     ("append, axis=1", lambda np, x, y: np.append(x, y, axis=1), [(M, M)]),

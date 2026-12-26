@@ -6,10 +6,22 @@ brings each constraint into one form. An engine gets a finished `Problem`. `_cas
 """
 
 from dataclasses import dataclass, field
+import types
 
 import numpy as np
 
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._unsolved import Node, Unsolved
+
+
+def load_casadi_engine() -> types.ModuleType:
+    """Return `_casadi_engine`, which loads CasADi, so only when something needs it."""
+    from aerosandbox.optimization import _casadi_engine
+
+    return _casadi_engine
+
+
+_unsolved.load_engine = load_casadi_engine  # How the numerics reach the engine
 
 Values = dict[Node, np.ndarray]
 """A point: the value of each variable, parameter, and dual variable, by the node of its array, and in its shape."""

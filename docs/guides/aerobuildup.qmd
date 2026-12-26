@@ -80,7 +80,7 @@ print(f"Confidence:   {aero['analysis_confidence']:.2f}")
 Here is what the results mean:
 
 - **`L`, `D`, and `Y`** are lift, drag, and side force in newtons. `l_b`, `m_b`, and `n_b` are the rolling, pitching, and yawing moments in newton meters.
-- **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the first wing in the list.
+- **`CL`, `CD`, `CY`, `Cl`, `Cm`, and `Cn`** are the same without dimensions. They use the reference area, chord, and span of the airplane (`s_ref`, `c_ref`, `b_ref`). If you don't set these, they come from the main wing: the first one in the list, or the one that you name with `main_wing=`.
 - **`D_induced`** is the drag that comes with lift. **`D_profile`** is the rest: friction, pressure drag, and the drag of shock waves, which is also given alone as `D_wave`.
 - **`analysis_confidence`** goes from 0 to 1. The data of the airfoils come from [NeuralFoil](airfoil-polars.qmd), a neural network, and this is its confidence in the airfoil that it trusts least. A low value usually means that a part of the airplane is stalled.
 
@@ -89,7 +89,7 @@ The setting `model_size` chooses the size of that network. The default, `"xsmall
 ::: {.callout-note collapse="true"}
 ## Force and moment vectors in three axis systems
 
-The forces and moments also come as vectors `[x, y, z]`. The ending of the name says in which axes:
+The forces and moments also come as vectors, arrays whose last axis is $x$, $y$, $z$. The ending of the name says in which axes:
 
 | Axes | Forces, moments | Directions |
 |---|---|---|
@@ -97,7 +97,7 @@ The forces and moments also come as vectors `[x, y, z]`. The ending of the name 
 | Body | `F_b`, `M_b` | $x$ out of the nose, $y$ to the right wing tip, $z$ down |
 | Wind | `F_w`, `M_w` | $x$ in the direction of flight, $z$ down |
 
-So the lift is `-F_w[2]`, and the drag is `-F_w[0]`. The moments `l_b`, `m_b`, and `n_b` are the three parts of `M_b`.
+So the lift is `-F_w[..., 2]`, and the drag is `-F_w[..., 0]`. The moments `l_b`, `m_b`, and `n_b` are the three parts of `M_b`. All results, and their shapes, are in [the table of results](results.qmd).
 :::
 
 ## A whole polar in one call
@@ -240,6 +240,34 @@ plt.show()
 
 Far from normal flight, the numbers are rough. At an angle of attack of 90°, expect the right order of magnitude, no more.
 
+```{python}
+#| include: false
+import copy
+
+_with_rudder = copy.deepcopy(glider)  # The same glider, with a rudder on its fin
+_with_rudder.wings[2].xsecs[0].control_surfaces = [
+    asb.ControlSurface(name="Rudder", hinge_point=0.7)
+]
+
+
+def _rudder_effect(method, **options):
+    """How much 5° of rudder change the yawing moment."""
+    Cn = [
+        method(
+            airplane=_with_rudder.with_control_deflections({"Rudder": deflection}),
+            op_point=asb.OperatingPoint(velocity=10, alpha=4),
+            **options,
+        ).run()["Cn"]
+        for deflection in [0, 5]
+    ]
+    return float(Cn[1] - Cn[0])
+
+
+_lifting_line = _rudder_effect(asb.LiftingLine, model_size="medium")
+_rudder_share = _rudder_effect(asb.AeroBuildup, model_size="medium") / _lifting_line
+_lattice_factor = _rudder_effect(asb.VortexLatticeMethod) / _lifting_line
+```
+
 ## How it works, and what it leaves out
 
 `AeroBuildup` adds up the parts of the airplane, as handbook methods such as the USAF's [Digital DATCOM](https://en.wikipedia.org/wiki/United_States_Air_Force_Stability_and_Control_Digital_DATCOM) do. Each section of a wing gets the lift, drag, and moment of its airfoil, corrected for the finite span. The wakes of the wings give the induced drag, and the downwash: the air behind a wing flows downward, which changes the angle of attack of the tail. Fuselages add lift and moments from slender-body theory, and their own drag.
@@ -250,6 +278,7 @@ It uses formulas for how the lift spreads over a wing. This is why it is fast, a
 - **Choose the twist of a wing with another method,** such as [a lifting line or a vortex lattice](vortex-lattice-and-lifting-lines.qmd). In `AeroBuildup`, twist changes the friction drag, but never the induced drag.
 - **Draw wings through the fuselage**, to the middle of the airplane. With a gap, the static margin can be wrong by 10% of the chord or more.
 - **Trim a swept flying wing with two methods.** The pitching moment of flaps and elevons on swept wings is inaccurate here, most of all if they are close to the root. A vortex lattice is better at that, but it leaves out the friction that matters on small wings. [Center of gravity of a flying wing](../examples/flying-wing.qmd) compares the methods.
+- **Check the rudders of small airplanes with `LiftingLine`.** At Reynolds numbers of about 100,000, the lift curve of an airfoil with a deflected control surface is far from straight near zero lift, but `AeroBuildup` finds the angle of zero lift on a straight line with a slope of 2π per radian. With a rudder on the fin of our glider, it gives `{python} f"{_rudder_share:.0%}"` of the yawing moment from 5° of rudder that `LiftingLine` computes from the same airfoil data. On a fin alone with a NACA 0012 airfoil, it can even give the wrong sign. A vortex lattice gives `{python} f"{_lattice_factor:.1f}"` times as much as `LiftingLine` here: it leaves out the thick boundary layer at these Reynolds numbers, which weakens control surfaces.
 - **Draw a C-wing or a box wing as several wings.** If one `Wing` folds back over itself, its lift comes out 20 to 35% too high.
 - **Yaw stability** comes out too low for airplanes with a fuselage ([by how much](stability-derivatives.qmd)).
 - **Left out:** propellers and jets, the effect of the ground, and interference drag, which arises in the corners between parts.

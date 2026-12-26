@@ -28,36 +28,26 @@ def _wide(quantity, op_point: OperatingPoint) -> np.ndarray:
 
 
 def _is_vectorized(op_point: OperatingPoint) -> bool:
-    """Return whether an operating point has arrays. For these, results are arrays, too."""
-    quantities = [
-        op_point.velocity,
-        op_point.alpha,
-        op_point.beta,
-        op_point.p,
-        op_point.q,
-        op_point.r,
-        op_point.atmosphere.density(),
-    ]
-    return len(op_point) > 1 or any(
-        isinstance(x, np.ndarray) and x.ndim > 0 for x in quantities
-    )
+    """Return whether an operating point is a batch, with arrays. For these, results are arrays, too."""
+    return op_point._batch_shape() != ()
 
 
 def _get_single_operating_point(
     op_point: OperatingPoint, subject: str
 ) -> OperatingPoint:
     """
-    Get an operating point without arrays. Arrays of length 1 become scalars, and longer ones raise
-    an error. `subject` says what can't handle these.
+    Get an operating point without arrays. A batch of one becomes a single point, and larger ones raise an error.
+    `subject` says what can't handle these.
     """
-    if not _is_vectorized(op_point):
+    shape = op_point._batch_shape()
+    if shape == ():
         return op_point
-    if len(op_point) > 1:
+    if np.prod(shape) > 1:
         raise ValueError(
-            f"{subject} can't handle arrays in `op_point`, but only a single operating point. Take one of them, such "
-            "as `op_point[0]`, or make a loop over them."
+            f"{subject} can't take a batch of operating points (here of shape {shape}), but only a single operating "
+            "point. Make a loop over them, such as `[... for i in range(len(op_point))]` with `op_point[i]`."
         )
-    return op_point[0]
+    return op_point[(0,) * len(shape)]
 
 
 def _get_points_on_strip(

@@ -765,9 +765,10 @@ def test_general_aviation_flight_controls_need_the_main_wing_and_fuselage():
         mass(airplane, fuselage=fuselage)
     with pytest.raises(ValueError, match="fuselage"):
         mass(airplane, main_wing=wing)
-    assert mass(airplane, fuselage=fuselage, main_wing=wing) == pytest.approx(
-        mass(asb.Airplane(wings=[wing], fuselages=[fuselage]))
-    )
+    expected = pytest.approx(mass(asb.Airplane(wings=[wing], fuselages=[fuselage])))
+    assert mass(airplane, fuselage=fuselage, main_wing=wing) == expected
+    wing.name = airplane.main_wing = "Wing"
+    assert mass(airplane, fuselage=fuselage) == expected
     assert 0 < mass(asb.Airplane(wings=[wing])) < np.inf
 
 

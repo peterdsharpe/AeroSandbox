@@ -3,7 +3,7 @@ title: Units, axes, and names
 description: "The conventions of AeroSandbox: SI units, angles in degrees or radians, geometry, body, and wind axes, and what the names of inputs and results mean."
 ---
 
-All of AeroSandbox follows the same few rules. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
+All of AeroSandbox follows the same few rules. [Which way is up?](../tutorials/key-concepts.html) shows them on a model glider, in 10 minutes. The documentation of each function also names the unit of each input and result: type `help(asb.OperatingPoint)`, or see the [API reference](../reference/index.html).
 
 ## Two imports
 
@@ -111,7 +111,7 @@ plt.show()
 |:---|:---|:---|:---|:---|
 | `"geometry"` | aft, to the tail | to the right wing tip | up | where things are: `xyz_le`, `xyz_ref`; results such as `F_g` |
 | `"body"` | forward, to the nose | to the right | down | moments and rates of rotation: `M_b`, `p`, `q`, `r` |
-| `"wind"` | forward, into the oncoming air | to the right | down | forces: lift is `-F_w[2]`, drag is `-F_w[0]` |
+| `"wind"` | forward, into the oncoming air | to the right | down | forces: lift is `-F_w[..., 2]`, drag is `-F_w[..., 0]` |
 | `"stability"` | like wind, but without sideslip | to the right | down | derivatives in textbooks |
 | `"earth"` | north | east | down | flight paths: `x_e`, `y_e`, `z_e`; the altitude is `-z_e` |
 
@@ -149,4 +149,4 @@ print(f"Lift {aero['L']:.1f} N, drag {aero['D']:.2f} N, CL = {aero['CL']:.2f}")
 | `CLa`, `Cmq`, ... | derivatives, from `run_with_stability_derivatives()`: here by `alpha` and by the pitch rate |
 | `x_np` | neutral point [m], in geometry axes |
 
-`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the first wing, unless you set them. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.
+`s_ref`, `c_ref`, and `b_ref`, the reference area, chord, and span, come from the main wing, unless you set them. That is the first one, or the one that you name with `main_wing=`. For an **airfoil**, the moment is called `CM`, and all results are per unit of span.

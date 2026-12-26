@@ -197,10 +197,10 @@ def test_indexing():
         op_point = op_points[i]
         assert op_point.atmosphere == op_points.atmosphere[i]
         assert np.all(op_point.velocity == op_points.velocity[i])
-        assert op_point.alpha == 3 and op_point.beta == 1
+        assert np.all(op_point.alpha == 3) and op_point.beta == 1
     assert op_points[1].velocity == 34
 
-    with pytest.raises(ValueError, match="different lengths"):
+    with pytest.raises(ValueError, match="velocity \\(3,\\), alpha \\(2,\\)"):
         len(asb.OperatingPoint(velocity=np.ones(3), alpha=np.ones(2)))
 
 

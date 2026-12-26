@@ -182,7 +182,7 @@ Where the limit is negative, $x_i$ reaches zero. Where the limit is positive, $x
 
 - `opti.variable(init_guess=1, n_vars=100)` is short for a vector in which all guesses are 1.
 - `x[0]`, `x[10:20]`, and `x[-1]` work as usual, for example in `opti.subject_to(x[0] == 0)`.
-- Variables can be scalars or vectors, but not matrices. If you need a matrix, make a vector and use `np.reshape()`.
+- For a table of variables, such as the lift of 5 wings at 20 times, give a table of guesses: `opti.variable(init_guess=np.ones((5, 20)))`. Rows, columns, and sums along an `axis` work as in NumPy, with any number of dimensions.
 - A vector is [much faster](speed-up-a-solve.qmd) than a list of scalar variables.
 
 These cells use `aerosandbox.numpy` instead of `numpy`. Do that in all code that handles variables: [the reason is here](aerosandbox-numpy.qmd).

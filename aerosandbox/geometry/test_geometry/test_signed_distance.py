@@ -298,6 +298,17 @@ def _finite_differences(part=None):
     return onp.array(by_q), onp.stack(by_points, axis=1)
 
 
+def test_many_airplanes_with_torch_vmap():
+    """A batch of airplanes of different sizes gives what each one gives alone."""
+    torch = pytest.importorskip("torch")
+    batch = onp.stack([Q, Q * [1.2, 0.5, 0.9, 1.1]])
+    computed = torch.vmap(
+        lambda q: torch.as_tensor(_airplane(np.adopt(q)).signed_distance(POINTS))
+    )(torch.tensor(batch))
+    expected = [_airplane(q).signed_distance(POINTS) for q in batch]
+    assert computed.numpy() == pytest.approx(onp.stack(expected), abs=1e-10)
+
+
 def test_derivatives_torch():
     torch = pytest.importorskip("torch")
     q = torch.tensor(Q, requires_grad=True)

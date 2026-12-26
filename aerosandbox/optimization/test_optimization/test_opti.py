@@ -311,6 +311,7 @@ def test_constraints_on_parameters_are_checked_when_solving():
     assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
     with pytest.raises(RuntimeError, match="infeasible") as error:
         opti.solve({p: 2.5, frozen: 4}, verbose=False)
+    assert "give it to `opti.check()`" in str(error.value)
     assert "`p <= 2` (test_opti.py:" in str(error.value)
     assert "`opti.bounded(0, p, 2)` (test_opti.py:" in str(error.value)
     assert "`frozen (upper bound)` (test_opti.py:" in str(error.value)
@@ -401,10 +402,11 @@ def test_a_value_for_one_solve_holds_only_for_it():
         opti.solve({p: 3}, verbose=False),
         *opti.solve_sweep({p: np.array([2, 4])}, verbose=False),
     ]
+    opti.check({p: 5}), opti.explain_infeasibility({p: 5})
     assert opti.value(x * p) == pytest.approx(4 * 4)
     with pytest.raises(RuntimeError, match="Solver failed") as error:
         opti.solve({p: 12}, verbose=False)
-    assert "give it to these, too" in " ".join(error.value.__notes__)
+    assert "give it to `opti.check()`" in " ".join(error.value.__notes__)
     assert opti.debug(p) == 12
     assert not opti.explain_infeasibility({p: 12})["feasible"]
     assert opti.check({p: np.nan})["problems"]
@@ -471,9 +473,21 @@ def test_solver_limits_and_options():
     assert get_stats(max_runtime=1e-9)["return_status"] == "Maximum_WallTime_Exceeded"
     assert get_stats(options={"ipopt.max_iter": 2})["iter_count"] == 2
 
-    loose = opti.solve(verbose=False, options={"ipopt.tol": 1e-2})
-    tight = opti.solve(verbose=False, options={"ipopt.tol": 1e-10})
+    loose = opti.solve(verbose=False, tolerance=1e-2)
+    tight = opti.solve(verbose=False, tolerance=1e-10)
     assert abs(tight(x) - 1) < abs(loose(x) - 1)
+    assert tight.stats()["n_call_nlp_hess_l"] > 0
+    approximate = opti.solve(verbose=False, exact_hessian=False, tolerance=1e-10)
+    assert approximate.stats().get("n_call_nlp_hess_l", 0) == 0
+    assert approximate(x) == pytest.approx(tight(x), abs=1e-2)
+
+    opti.subject_to(x >= 2)  # The barrier strategy matters only with inequalities
+    adaptive, monotone = [
+        opti.solve(verbose=False, options={"ipopt.mu_strategy": s})
+        for s in ("adaptive", "monotone")
+    ]
+    assert adaptive(x) == pytest.approx(monotone(x)) == pytest.approx(2)
+    assert adaptive.stats()["iter_count"] != monotone.stats()["iter_count"]
 
 
 def test_simple_bounds_of_functions_with_jumps():
@@ -766,7 +780,7 @@ def test_ctrl_c_stops_a_sweep(where):
         )
         is_solving.append(True)
     opti.minimize(f)
-    options = {"behavior_on_failure": "return_last", "options": {"ipopt.tol": 1e-300}}
+    options = {"behavior_on_failure": "return_last", "tolerance": 1e-300}
     timer = threading.Timer(0.5, _thread.interrupt_main)
     if where == "callback":
         options["callback"] = lambda i: _thread.interrupt_main()
@@ -871,6 +885,17 @@ def test_derivative_of_vectors_with_different_lengths():
     x = opti.variable(init_guess=0, n_vars=5)
     with pytest.raises(ValueError, match="same length"):
         opti.derivative_of(x, np.linspace(0, 1, 4), derivative_init_guess=1)
+
+
+def test_derivative_of_arrays_needs_axis():
+    """For arrays with two or more axes, which one belongs to time is not guessed: a trajectory of vectors is (n, 3)."""
+    opti = asb.Opti()
+    t = np.linspace(0, 1, 4)
+    with pytest.raises(ValueError, match="axis=0"):
+        opti.derivative_of(opti.variable(np.zeros((4, 3))), t, derivative_init_guess=1)
+    with pytest.raises(ValueError, match="axis=0"):
+        opti.constrain_derivative(opti.variable(np.zeros((4, 3))), np.zeros(4), t)
+    assert np.shape(opti.derivative_of(opti.variable(np.zeros(4)), t, 1)) == (4,)
 
 
 @pytest.mark.parametrize("axis", [0, 1, -1])

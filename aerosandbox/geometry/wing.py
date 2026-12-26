@@ -3,7 +3,7 @@ from aerosandbox.common import (
     AeroSandboxObject,
     _unexpected_arguments_error,
 )
-from typing import Any, Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -15,10 +15,12 @@ from aerosandbox.geometry.common import (
     square_root,
     stack_attribute,
 )
+from aerosandbox.numpy._dispatch import varies_in_batch
 import copy
 from aerosandbox.numpy.typing import ArrayLike, Scalar
-from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
 
 
 class Wing(AeroSandboxObject):
@@ -44,6 +46,10 @@ class Wing(AeroSandboxObject):
 
     If the wing is not symmetric across the XZ plane (e.g., a single vertical stabilizer),
     just define the wing.
+
+    The upper side of the airfoils follows from the direction in which the cross-sections are given: it is up if they run
+    from left to right (towards +y), such as from the root to the right tip. If they run upwards (as in a fin), it is on
+    the left, and if they run back towards the root (as on the upper wing of a box wing), it is on the bottom.
     """
 
     def __init__(
@@ -139,7 +145,7 @@ class Wing(AeroSandboxObject):
         if kwargs:
             raise _unexpected_arguments_error(Wing, kwargs)
 
-        if self.xsecs:
+        if len(self.xsecs):
             *others, last = self.xsecs
             names = {surf.name for xsec in others for surf in xsec.control_surfaces}
             without_effect = {s.name for s in last.control_surfaces} - names
@@ -754,7 +760,7 @@ class Wing(AeroSandboxObject):
         density: Scalar = 0.0,
         areal_density: Scalar = 0.0,
         linear_density: Scalar = 0.0,
-    ) -> MassProperties:
+    ) -> "MassProperties":
         """
         Compute the mass, center of gravity, and inertia of the wing from its shape.
 
@@ -810,6 +816,10 @@ class Wing(AeroSandboxObject):
             np.stack([airfoil.x() for airfoil in airfoils], axis=1),
             np.stack([airfoil.y() for airfoil in airfoils], axis=1),
         )
+        from aerosandbox.weights.mass_properties_of_shapes import (
+            _mass_properties_of_loft,
+        )
+
         mass_props = _mass_properties_of_loft(
             outlines=[points[:, i] for i in range(len(self.xsecs))],
             center_line=self._compute_points(0.25),
@@ -1598,13 +1608,6 @@ class Wing(AeroSandboxObject):
                 a_weight = 1 - s
                 b_weight = s
 
-                if are_known_to_be_equal(xsec_a.airfoil, xsec_b.airfoil):
-                    blended_airfoil = xsec_a.airfoil
-                else:
-                    blended_airfoil = xsec_a.airfoil.blend_with_another_airfoil(
-                        airfoil=xsec_b.airfoil, blend_fraction=b_weight
-                    )
-
                 # The surface between two cross-sections is ruled, so the vector from the leading to
                 # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                 chord_x, chord_z = [
@@ -1622,13 +1625,15 @@ class Wing(AeroSandboxObject):
                         xyz_le=xyz_le,
                         chord=(chord_x**2 + chord_z**2) ** 0.5,
                         twist=np.arctan2d(chord_z, chord_x),
-                        airfoil=blended_airfoil,
+                        airfoil=_get_airfoil_of_loft(xsec_a, xsec_b, s),
                         control_surfaces=xsec_a.control_surfaces,
                         analysis_specific_options=xsec_a.analysis_specific_options,
                     )
                 )
 
         new_xsecs.append(copy.copy(self.xsecs[-1]))
+        for xsec in new_xsecs:  # So that each can be deflected on its own
+            xsec.control_surfaces = [surf.copy() for surf in xsec.control_surfaces]
 
         return Wing(
             name=self.name,
@@ -1705,13 +1710,143 @@ class Wing(AeroSandboxObject):
         if not self.symmetric or deflections[1] == deflections[-1]:
             return [right]
 
-        left = make_wing(-1)
-        left.xsecs = [xsec.copy() for xsec in reversed(left.xsecs)]  # From tip to root
+        right.symmetric = False
+        return [right, make_wing(-1)._mirrored()]
+
+    def _mirrored(self) -> "Wing":
+        """Return the left half of a symmetric wing, from tip to root, as a wing of its own."""
+        left = self.copy()
+        left.xsecs = [xsec.copy() for xsec in reversed(left.xsecs)]
         for xsec in left.xsecs:
             xsec.xyz_le = xsec.xyz_le * np.array([1, -1, 1])
-        right.symmetric = False
         left.symmetric = False
-        return [right, left]
+        return left
+
+    def _get_bodies(self) -> list["Wing"]:
+        """
+        Return the closed bodies of this wing, with its deflected control surfaces, as wings with `symmetric=False`.
+
+        A symmetric wing is one body from tip to tip, or two if its root is farther from the XZ plane than 0.1% of its
+        largest chord. A root closer than that, such as from rounding in a file, is moved onto the plane.
+        """
+        right, *left = self._with_deflected_shape()
+        if not self.symmetric:
+            return [right]
+        left = left[0] if left else right._mirrored()
+        right = copy.copy(right)
+        right.symmetric = False
+        y = np.abs(np.get_value(stack_attribute(right.xsecs, "xyz_le")[:, 1]))
+        tolerance = 1e-3 * np.max(np.get_value(stack_attribute(right.xsecs, "chord")))
+        if np.all(y < tolerance):  # A fin on the XZ plane, whose halves are the same
+            return [right]
+        if y[0] >= tolerance:
+            return [right, left]
+        root = right.xsecs[0].copy()
+        root.xyz_le = root.xyz_le * np.array([1, 0, 1])
+        right.xsecs = left.xsecs[:-1] + [root] + right.xsecs[1:]
+        return [right]
+
+    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
+        """
+        Return triangles that cover this wing, and a function that computes their points; see `ClosedSurface`.
+
+        Parameters
+        ----------
+        size : float
+            About how far apart the points are along the chord, in its middle [m]. They are closer at both ends.
+        """
+        skins = [body._closed_skin_of_body(size) for body in self._get_bodies()]
+        starts = np.cumsum([0] + [np.max(faces) + 1 for faces, _ in skins])
+
+        def get_points(wing: "Wing") -> np.ndarray:
+            bodies = wing._get_bodies()
+            return np.concatenate([f(body) for (_, f), body in zip(skins, bodies)])
+
+        return np.concatenate([f + i for (f, _), i in zip(skins, starts)]), get_points
+
+    def _closed_skin_of_body(self, size: float) -> tuple[np.ndarray, Callable]:
+        """Do what `_closed_skin()` does, for one body."""
+        chords = np.get_value(stack_attribute(self.xsecs, "chord"))
+        n_per_side = int(np.maximum(1.6 * np.max(chords) / size, 8)) + 1
+        n_rows = 2 * n_per_side - 1
+        tip = len(self.xsecs) - 1
+
+        def spacing(a, b, n):  # At both ends, a quarter of the average
+            x = np.linspace(0, 1, n)
+            return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
+
+        def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
+            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
+            return wing._compute_points(
+                np.stack([airfoil.x() for airfoil in airfoils], axis=1),
+                np.stack([airfoil.y() for airfoil in airfoils], axis=1),
+            )
+
+        ### Rows along the span, from the trailing edge over the upper side. Their points are as far apart as the rows,
+        # times STRETCH, and the same on both sides of the trailing edge.
+        corners = np.get_value(get_corners(self))
+        gaps = np.linalg.norm(np.diff(corners, axis=0), axis=2)
+        gaps = np.maximum(np.append(gaps, gaps[-1:], 0), np.append(gaps[:1], gaps, 0))
+        widths = mesh_utils.STRETCH * np.maximum(np.maximum(gaps, gaps[::-1]), size / 8)
+        lengths = np.linalg.norm(np.diff(corners, axis=1), axis=2)
+        lengths = np.maximum(lengths, lengths[::-1])
+        a, b = widths[:, :-1], widths[:, 1:]  # The steps grow geometrically from a to b
+        ratios = np.where(np.isclose(a, b), 1.0, b / a)
+        logs = np.log(np.where(ratios == 1, 2, ratios))
+        mean_steps = np.where(ratios == 1, a, (b - a) / logs)
+        n = np.maximum(np.ceil(lengths / mean_steps - 1e-6), 1).astype(int)
+        positions = []
+        for ns, rs in zip(n, ratios):
+            f = [np.arange(m) / m for m in ns]
+            f = [g if r == 1 else (r**g - 1) / (r - 1) for g, r in zip(f, rs)]
+            positions.append(np.concatenate([i + g for i, g in enumerate(f)] + [[tip]]))
+        starts = np.cumsum([0] + [len(p) for p in positions])
+        rows = np.split(np.arange(starts[-1]), starts[1:-1])
+        # The lower side mirrors the triangles of the upper side, so that they don't cross where the airfoil is thin
+        faces = []
+        for i in range(n_rows):
+            a, b = (i - 1, i) if i < n_per_side else (i, i - 1)
+            strip = mesh_utils.zip_rows(rows[a], rows[b], positions[a], positions[b])
+            faces.append(strip if i < n_per_side else strip[:, ::-1])
+        # Where each point is: its row, its position along the span, and how far it is on the way to the opposite row
+        row = [np.repeat(np.arange(n_rows), np.diff(starts))]
+        position, inside = [*positions], [np.zeros(starts[-1])]
+
+        ### The flat ends, with columns of points from the upper to the lower side
+        total = starts[-1]
+        for end, direction in ((0, -1), (tip, 1)):
+            columns, heights = [], []
+            for i in range(n_per_side):
+                a, b = i, n_rows - 1 - i
+                height = np.linalg.norm(corners[a, end] - corners[b, end])
+                # None on the trailing edge, which is one triangle wide
+                m = int(height / widths[i, end]) if i > 0 else 0
+                first, last = rows[a][[-bool(end)]], rows[b][[-bool(end)]]
+                columns.append(np.concatenate([first, total + np.arange(m), last]))
+                heights.append(np.linspace(0, 1, m + 2))
+                row.append(np.full(m, i))
+                position.append(np.full(m, end))
+                inside.append(heights[-1][1:-1])
+                total += m
+            c, h = columns, heights
+            for i in range(1, n_per_side):
+                strip = mesh_utils.zip_rows(c[i - 1], c[i], h[i - 1], h[i])
+                faces.append(strip[:, ::direction])
+
+        row, position, inside = map(np.concatenate, (row, position, inside))
+        section = np.minimum(position.astype(int), tip - 1)
+        fraction, inside = (position - section)[:, None], inside[:, None]
+
+        def get_points(wing: "Wing") -> np.ndarray:
+            corners = get_corners(wing)
+
+            def on_row(i):
+                a, b = corners[i, section], corners[i, section + 1]
+                return (1 - fraction) * a + fraction * b
+
+            return (1 - inside) * on_row(row) + inside * on_row(n_rows - 1 - row)
+
+        return np.concatenate(faces), get_points
 
     def _compute_points(self, x_nondim, z_nondim=0) -> np.ndarray:
         """
@@ -1746,17 +1881,21 @@ class Wing(AeroSandboxObject):
         -------
         bool | Array
             False for a wing with `symmetric=True`. If this depends on the values of optimization
-            variables, an array without values yet.
+            variables, or of arrays in `jax.jit()`, an array without values yet. Analyses then use
+            formulas for both cases, whose moments can differ from those of a known answer by up to
+            about 1%.
         """
         if self.symmetric:
             return False
-        product = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1]
-        known = np.known_value(product)
-        if known is not None:
-            return bool(known < -1e-16)  # Not for a fin with rounding errors in y
-        # The sign of the product can be known anyway, such as that of a square
-        known = np.known_value(product < 0)
-        return product < 0 if known is None else bool(known)
+        # Below a small negative number, so that a fin with rounding errors in y has one half
+        crosses = self.xsecs[0].xyz_le[1] * self.xsecs[-1].xyz_le[1] < -1e-16
+        known = np.known_value(crosses)
+        if known is None and varies_in_batch(crosses):
+            raise NotImplementedError(
+                f"The wing '{self.name}' crosses y = 0 in some airplanes of this batch, but not in others. "
+                "Analyze these in separate batches, or in a loop."
+            )
+        return crosses if known is None else bool(known)
 
     def _get_roots_and_tips(self, values: np.ndarray) -> list[tuple]:
         """
@@ -1818,6 +1957,11 @@ class Wing(AeroSandboxObject):
         if np.sum((np.get_value(yz_b) - np.get_value(yz_a)) ** 2) > 1e-16:
             return True  # What differs at the initial guess is not the same expression
         known = np.known_value(yz_b - yz_a)
+        if known is None and varies_in_batch(np.sum((yz_b - yz_a) ** 2) <= 1e-16):
+            raise NotImplementedError(
+                f"Section {index} of the wing '{self.name}' has a span in some airplanes of this batch, but not in "
+                "others. Analyze these in separate batches, or in a loop."
+            )
         return known is None or not np.sum(known**2) <= 1e-16
 
     def _get_span_directions(self) -> tuple[np.ndarray, np.ndarray]:
@@ -1829,14 +1973,17 @@ class Wing(AeroSandboxObject):
         has_span = np.array(
             [self._section_has_span(i) for i in range(len(self.xsecs) - 1)], dtype=bool
         )
-        if self.xsecs and not np.any(has_span):
+        if len(self.xsecs) and not np.any(has_span):
             raise ValueError(
                 f"Wing '{self.name}' has no span: its cross-sections must differ in y or z."
             )
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         vectors = (xyz_le[1:] - xyz_le[:-1]) * np.array([0, 1, 1])
-        vectors = np.where(has_span[:, None], vectors, np.array([[0, 1, 0]]))
-        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True), has_span
+        # One formula for all: in a batch of `vmap()`, a section can have a span in some airplanes only
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        has_length = has_span[:, None] & (norms > 0)
+        vectors = np.where(has_length, vectors / nonzero(norms), np.array([[0, 1, 0]]))
+        return vectors, has_span
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -1922,6 +2069,57 @@ def _twist_axes(yg: np.ndarray, twist: np.ndarray) -> tuple[np.ndarray, np.ndarr
     x = np.array([[1, 0, 0]])
     normal = yg @ np.array([[0, 0, 0], [0, 0, 1], [0, -1, 0]])  # np.cross(x, yg)
     return cos * x - sin * normal, cos * normal + sin * x
+
+
+def _get_airfoil_of_loft(
+    xsec_a: "WingXSec", xsec_b: "WingXSec", span_fraction: float
+) -> Airfoil:
+    """
+    Return the airfoil of the surface between two cross-sections, at a fraction of the span between them.
+
+    The surface is ruled: its points vary linearly along the span. Airfoils are these points divided by the chord,
+    so each of the two counts in proportion to its chord.
+    """
+    airfoil_a, airfoil_b = xsec_a.airfoil, xsec_b.airfoil
+    if are_known_to_be_equal(airfoil_a, airfoil_b):
+        return airfoil_a
+
+    weight_a = (1 - span_fraction) * xsec_a.chord
+    weight_b = span_fraction * xsec_b.chord
+    fraction = weight_b / (weight_a + weight_b + 1e-100)
+    blend = airfoil_a.blend_with_another_airfoil(
+        airfoil=airfoil_b, blend_fraction=fraction
+    )
+    if type(blend) is Airfoil:
+        blend = _AirfoilOfLoft(
+            blend.name, blend.coordinates, airfoil_a, airfoil_b, fraction
+        )
+    return blend
+
+
+class _AirfoilOfLoft(Airfoil):
+    """
+    A blend of the coordinates of two airfoils, whose camber and thickness are the same blend of theirs.
+
+    That is so for the blend by an optimization variable, too (see `KulfanAirfoil.blend_with_another_airfoil()`), so
+    analyses that use the camber, such as `VortexLatticeMethod`, give the same results with numbers and variables.
+    """
+
+    def __init__(self, name, coordinates, airfoil_a, airfoil_b, blend_fraction):
+        super().__init__(name=name, coordinates=coordinates)
+        self._airfoils = (airfoil_a, airfoil_b)
+        self._blend_fraction = blend_fraction
+
+    def _blend_values(self, a, b):
+        return a + self._blend_fraction * (b - a)
+
+    def local_camber(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(*(af.local_camber(x_over_c) for af in self._airfoils))
+
+    def local_thickness(self, x_over_c=np.linspace(0, 1, 101)):
+        return self._blend_values(
+            *(af.local_thickness(x_over_c) for af in self._airfoils)
+        )
 
 
 def _resample_airfoil(airfoil: Airfoil, n_points_per_side: int = 100) -> Airfoil:

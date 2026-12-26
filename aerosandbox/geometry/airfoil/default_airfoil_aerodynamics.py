@@ -1,6 +1,5 @@
 import aerosandbox.numpy as np
 import warnings
-from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
 
 warnings.warn(
     "This file is deprecated and will be removed in the subsequent version of ASB.\n"
@@ -23,6 +22,8 @@ def default_CD_function(alpha, Re, mach=0, deflection=0):
     """
     Compute the drag coefficient.
     """
+    from aerosandbox.library.aerodynamics.viscous import Cf_flat_plate
+
     Cf = Cf_flat_plate(Re_L=Re, method="hybrid-sharpe-convex")
 
     ### Form factor model from Raymer, "Aircraft Design". Section 12.5, Eq. 12.30

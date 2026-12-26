@@ -1,5 +1,6 @@
 """Tests of NeuralFoil as one block in optimizations, against the graph that NeuralFoil itself builds."""
 
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import casadi as cas
@@ -9,6 +10,7 @@ import pytest
 
 import aerosandbox as asb
 from aerosandbox.geometry.airfoil import _neuralfoil_block
+from aerosandbox.optimization import _block
 
 FORCES = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
 
@@ -103,6 +105,26 @@ def airplane(opti, x):
     return {k: aero[k] for k in ("CL", "CD", "Cm")}
 
 
+def blended_airfoils(opti, x):
+    """
+    Between cross-sections with different airfoils, these are blended by fractions that depend on the chords, which are
+    variables here. The block takes these fractions as inputs, also on a subdivided wing, where blends are blended again.
+    """
+    airfoils = [asb.Airfoil("naca2412"), asb.Airfoil("e387"), asb.Airfoil("naca0010")]
+    xsecs = [
+        asb.WingXSec(xyz_le=[0.1 * i, i, 0], chord=chord, airfoil=airfoil)
+        for i, (chord, airfoil) in enumerate(zip([x[1], x[2], 0.3], airfoils))
+    ]
+    aero = asb.AeroBuildup(
+        airplane=asb.Airplane(
+            wings=[asb.Wing(symmetric=True, xsecs=xsecs).subdivide_sections(2)]
+        ),
+        op_point=asb.OperatingPoint(velocity=30, alpha=x[0]),
+        model_size="xsmall",
+    ).run()
+    return {k: aero[k] for k in ("CL", "CD", "Cm")}
+
+
 def derivatives_in_the_model(opti, x):
     """If a constraint contains a derivative, then the optimizer needs third derivatives."""
     alpha, Re = x[0] * np.ones(2), 1e6 * x[1]
@@ -138,6 +160,7 @@ CASES = {
     ),
     airplane: np.array([50.0, 3.0, 0.5, 5.0]),
     derivatives_in_the_model: np.array([3.0, 0.5]),
+    blended_airfoils: np.array([3.0, 0.8, 0.5]),
 }
 
 
@@ -172,6 +195,20 @@ def test_equals_graph_of_neuralfoil(monkeypatch, model):
     assert all(np.all(np.isfinite(result)) for result in results)
 
 
+def test_blends_are_one_input(monkeypatch):
+    """The 18 Kulfan parameters of blended airfoils depend on one fraction each, which is the only input for them."""
+    get_block, actives = _block._get_block, []
+
+    def record(*args):
+        actives.append(args[5])
+        return get_block(*args)
+
+    monkeypatch.setattr(_block, "_get_block", record)
+    differentiate(blended_airfoils, CASES[blended_airfoils])
+    assert actives and all(32 in active and 18 <= min(active) for active in actives)
+    assert max(max(active) for active in actives) == 32  # The directions are numbers
+
+
 def test_nan(monkeypatch):
     """The optimizer may try bad inputs, such as NaN and Reynolds numbers of zero or less. Other points stay good."""
     x_value = np.array([np.nan, 3, 3, 3, 1, -1, 0, 1, 0.3, 0.3, 0.3, 0.3])
@@ -185,7 +222,7 @@ def test_many_points(monkeypatch):
     model, x_value = operating_points, CASES[operating_points]
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     expected = compare(monkeypatch, model, x_value)
-    runs = _neuralfoil_block.newest_runs.results
+    runs = _block.newest_runs.results
     runs.clear()
     monkeypatch.setattr(_neuralfoil_block, "N_POINTS", 5)
     _, function = differentiate(model, x_value)
@@ -219,7 +256,12 @@ def test_optimization(monkeypatch):
     opti, alpha, Re, aero = make_problem()
     assert _neuralfoil_block.is_in_graph(opti.f)
     for options in ({}, {"expand": True}, {"jit": True}):
-        sol = opti.solve(verbose=False, **options)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            sol = opti.solve(verbose=False, **options)
+        assert any("`jit=True` has no effect" in str(w.message) for w in caught) == (
+            "jit" in options
+        )
         assert sol(alpha) == pytest.approx(alpha_opt, rel=1e-7)
         assert sol(aero["CM"]) == pytest.approx(CM_opt, rel=1e-7)
     assert opti.check()["problems"] == []
@@ -274,12 +316,12 @@ def test_memory():
     for i in range(3):
         opti, _, _, aero = make_problem()
         sol = opti.solve(verbose=False)
-        assert len(_neuralfoil_block.newest_runs.results) == 0
+        assert len(_block.newest_runs.results) == 0
         sol(aero["CL"])
         if i == 0:
-            n_blocks = len(_neuralfoil_block._blocks)
-    assert len(_neuralfoil_block._blocks) == n_blocks
-    assert len(_neuralfoil_block.newest_runs.results) == 0
+            n_blocks = len(_block._blocks)
+    assert len(_block._blocks) == n_blocks
+    assert len(_block.newest_runs.results) == 0
 
 
 def test_functions_of_users():

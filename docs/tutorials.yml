@@ -9,8 +9,8 @@ header:
 
 sections:
   - title: Start here
-    text: You know some Python, and nothing about airplanes or optimization. After these four, you can read all others.
-    tutorials: [first-optimization, first-airplane, airfoil-polar, wing-optimization]
+    text: You know some Python, and nothing about airplanes or optimization. After these five, you can read all others.
+    tutorials: [first-optimization, first-airplane, key-concepts, airfoil-polar, wing-optimization]
 
   - title: Airfoils and wings
     text: Which shape is best, and when should you not believe the answer?

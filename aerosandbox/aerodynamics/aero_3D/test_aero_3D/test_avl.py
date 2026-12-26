@@ -68,7 +68,7 @@ def test_against_vortex_lattice():
         for variable in "abpqr":
             key = coefficient + variable
             assert avl[key] == pytest.approx(vlm[key], rel=0.01, abs=0.008), key
-    assert avl["Xnp"] == pytest.approx(vlm["x_np"], abs=0.005)
+    assert avl["x_np"] == pytest.approx(vlm["x_np"], abs=0.005)
 
     with_fuselage = asb.AVL(
         make_airplane(airplane.fuselages), op_point, timeout=60
@@ -506,7 +506,9 @@ def test_run_with_emulated_avl(tmp_path):
 
     assert [aero[key] for key in ("alpha", "beta", "mach")] == [3, 4, 0.029]
     assert [aero[key] for key in "pqr"] == pytest.approx([0.1, 0.2, -0.3])
-    assert aero["Xnp"] == 0.60418
+    assert aero["x_np"] == 0.60418
+    with pytest.raises(KeyError, match="'Xnp' is now 'x_np'"):
+        aero["Xnp"]
     assert aero["Clb Cnr / Clr Cnb"] == pytest.approx(0.50485, rel=1e-3)  # As AVL does
 
     ### AVL's body axes point forward, right and down; geometry axes point back, right and up

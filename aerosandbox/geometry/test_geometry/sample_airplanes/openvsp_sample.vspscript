@@ -1,0 +1,147 @@
+// Writes openvsp_sample.vsp3, the model of test_openvsp.py, and prints the numbers of OpenVSP 3.57.1 for it.
+// The test reads it gzipped: gzip -9 -n openvsp_sample.vsp3
+// Run it with: vspscript -script openvsp_sample.vspscript
+void Set(string id, string parm, double value) { SetParmVal(GetXSecParm(id, parm), value); }
+
+void main()
+{
+    //==== A wing with four kinds of airfoils, twist, and dihedral
+    string wing = AddGeom("WING", "");
+    SetGeomName(wing, "Wing");
+    SetParmVal(wing, "X_Rel_Location", "XForm", 2.0);
+    SetParmVal(wing, "Z_Rel_Location", "XForm", 0.3);
+    InsertXSec(wing, 1, XS_SIX_SERIES);
+    InsertXSec(wing, 2, XS_FIVE_DIGIT);
+    Update();
+    string surface = GetXSecSurf(wing, 0);
+    ChangeXSecShape(surface, 0, XS_FOUR_SERIES);
+    ChangeXSecShape(surface, 1, XS_SIX_SERIES);
+    ChangeXSecShape(surface, 2, XS_FIVE_DIGIT);
+    ChangeXSecShape(surface, 3, XS_CST_AIRFOIL);
+    Update();
+    array<double> spans = {0, 2.0, 3.0, 1.5};
+    array<double> chords = {1.6, 1.4, 1.0, 0.6};
+    array<double> twists = {3.0, 2.0, 0.0, -2.0};
+    array<double> dihedrals = {0, 2.0, 5.0, 12.0};
+    array<double> sweeps = {0, 5.0, 10.0, 25.0};
+    for (int i = 0; i < 4; i++)
+    {
+        string xsec = GetXSec(surface, i);
+        Set(xsec, "Tip_Chord", chords[i]);
+        Set(xsec, "Twist", twists[i]);
+        if (i > 0)
+        {
+            Set(xsec, "Root_Chord", chords[i - 1]);
+            Set(xsec, "Span", spans[i]);
+            Set(xsec, "Dihedral", dihedrals[i]);
+            Set(xsec, "Sweep", sweeps[i]);
+        }
+        Update();  // Else, the file gets an old area of the section
+    }
+    string xsec = GetXSec(surface, 0);
+    Set(xsec, "Camber", 0.02);
+    Set(xsec, "CamberLoc", 0.4);
+    Set(xsec, "ThickChord", 0.15);
+    xsec = GetXSec(surface, 1);
+    Set(xsec, "Series", 2);  // NACA 65
+    Set(xsec, "IdealCl", 0.3);
+    Set(xsec, "ThickChord", 0.12);
+    xsec = GetXSec(surface, 2);
+    Set(xsec, "IdealCl", 0.3);
+    Set(xsec, "CamberLoc", 0.15);
+    Set(xsec, "ThickChord", 0.12);
+    xsec = GetXSec(surface, 3);
+    array<double> upper = {0.17, 0.16, 0.15, 0.14, 0.15};
+    array<double> lower = {-0.14, -0.10, -0.08, -0.06, -0.05};
+    SetUpperCST(xsec, 4, upper);
+    SetLowerCST(xsec, 4, lower);
+
+    //==== A vertical fin
+    string fin = AddGeom("WING", "");
+    SetGeomName(fin, "Fin");
+    SetParmVal(fin, "Sym_Planar_Flag", "Sym", 0);
+    SetParmVal(fin, "X_Rel_Location", "XForm", 6.5);
+    SetParmVal(fin, "Z_Rel_Location", "XForm", 0.4);
+    SetParmVal(fin, "X_Rel_Rotation", "XForm", 90);
+    surface = GetXSecSurf(fin, 0);
+    xsec = GetXSec(surface, 0);
+    Set(xsec, "Tip_Chord", 1.2);
+    Set(xsec, "ThickChord", 0.10);
+    xsec = GetXSec(surface, 1);
+    Set(xsec, "Root_Chord", 1.2);
+    Set(xsec, "Tip_Chord", 0.6);
+    Set(xsec, "Span", 1.4);
+    Set(xsec, "Sweep", 35);
+    Set(xsec, "ThickChord", 0.10);
+
+    //==== A fuselage with several kinds of cross-sections
+    string body = AddGeom("FUSELAGE", "");
+    SetGeomName(body, "Fuselage");
+    SetParmVal(body, "Length", "Design", 8.0);
+    surface = GetXSecSurf(body, 0);
+    ChangeXSecShape(surface, 1, XS_CIRCLE);
+    ChangeXSecShape(surface, 2, XS_SUPER_ELLIPSE);
+    ChangeXSecShape(surface, 3, XS_ROUNDED_RECTANGLE);
+    Update();
+    SetParmVal(GetXSecParm(GetXSec(surface, 1), "Circle_Diameter"), 0.9);
+    xsec = GetXSec(surface, 2);
+    SetXSecWidthHeight(xsec, 1.2, 1.4);
+    Set(xsec, "Super_M", 3.0);
+    Set(xsec, "Super_N", 2.5);
+    xsec = GetXSec(surface, 3);
+    SetXSecWidthHeight(xsec, 0.8, 0.9);
+    Set(xsec, "RoundRectXSec_Radius", 0.2);
+    Set(xsec, "ZLocPercent", 0.03);
+
+    //==== A simple body, and a propeller
+    string pod = AddGeom("POD", "");
+    SetGeomName(pod, "Pod");
+    SetParmVal(pod, "Length", "Design", 2.0);
+    SetParmVal(pod, "FineRatio", "Design", 6.0);
+    SetParmVal(pod, "X_Rel_Location", "XForm", 1.8);
+    SetParmVal(pod, "Y_Rel_Location", "XForm", 2.5);
+    SetParmVal(pod, "Z_Rel_Location", "XForm", -0.2);
+    SetParmVal(pod, "Sym_Planar_Flag", "Sym", SYM_XZ);
+
+    string prop = AddGeom("PROP", "");
+    SetGeomName(prop, "Propeller");
+    SetParmVal(prop, "Diameter", "Design", 1.8);
+    SetParmVal(prop, "X_Rel_Location", "XForm", -0.2);
+    Update();
+    WriteVSPFile("openvsp_sample.vsp3", SET_ALL);
+
+    //==== OpenVSP's numbers for the file, from a fine mesh
+    ClearVSPModel();
+    ReadVSPFile("openvsp_sample.vsp3");
+    Update();
+
+    array<string>@ geoms = FindGeoms();
+    for (int i = 0; i < int(geoms.size()); i++)
+    {
+        SetParmVal(geoms[i], "Tess_W", "Shape", 101);
+        SetParmVal(geoms[i], "Tess_U", "Shape", 41);
+        Update();
+        if (GetGeomTypeName(geoms[i]) == "Wing")
+        {
+            vec3d tip = CompPnt01(geoms[i], 0, 1.0, 0.5);
+            Print(GetGeomName(geoms[i]) + ": leading edge of the tip " + tip.x() + " " + tip.y() + " " + tip.z() + "\n");
+            Print(GetGeomName(geoms[i]) + ": area " + GetParmVal(geoms[i], "TotalArea", "WingGeom") + ", span " + GetParmVal(geoms[i], "TotalSpan", "WingGeom") + "\n");
+        }
+        vec3d a = GetGeomBBoxMin(geoms[i]);
+        vec3d b = GetGeomBBoxMax(geoms[i]);
+        Print(GetGeomName(geoms[i]) + ": box " + a.x() + " " + a.y() + " " + a.z() + " to " + b.x() + " " + b.y() + " " + b.z() + "\n");
+    }
+    string analysis = "CompGeom";
+    SetAnalysisInputDefaults(analysis);
+    array<int> no(1, 0);
+    SetIntAnalysisInput(analysis, "WriteCSVFlag", no);
+    string results = ExecAnalysis(analysis);
+    array<string>@ names = GetStringResults(results, "Comp_Name");
+    array<double>@ areas = GetDoubleResults(results, "Theo_Area");
+    array<double>@ volumes = GetDoubleResults(results, "Theo_Vol");
+    for (int i = 0; i < int(names.size()); i++)
+    {
+        Print(names[i] + ": wetted area " + areas[i] + ", volume " + volumes[i] + "\n");
+    }
+    while (GetNumTotalErrors() > 0) { ErrorObj e = PopLastError(); Print(e.GetErrorString() + "\n"); }
+}

@@ -227,8 +227,8 @@ With `dyn.op_point`, you get the flight condition of the vehicle for a model of 
 
 ```python
 aero = asb.AeroBuildup(airplane=airplane, op_point=dyn.op_point).run()
-dyn.add_force(*aero["F_w"], axes="wind")
-dyn.add_moment(*aero["M_b"], axes="body")  # Only for rigid bodies
+dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")
+dyn.add_moment(*np.unstack(aero["M_b"], axis=-1), axes="body")  # Only for rigid bodies
 ```
 
 The moments are about `airplane.xyz_ref`, so set this to the center of gravity, or pass `xyz_ref=` to `AeroBuildup`. See the [engine-out glide](../examples/engine-out-glide.qmd) for a complete example.

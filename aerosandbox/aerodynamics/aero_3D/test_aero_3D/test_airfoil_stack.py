@@ -266,8 +266,15 @@ def test_own_method_in_analyses_that_blend_airfoils(analysis):
 
 
 def test_airfoil_between_two_cross_sections():
-    """It is halfway between them. An airfoil that both share stays what it is, also with its own method."""
-    airfoil = _get_airfoil_between(asb.Airfoil("naca0006"), asb.Airfoil("naca0018"))
-    assert airfoil.max_thickness() == pytest.approx(0.12, abs=1e-3)
+    """
+    Halfway between them, each counts in proportion to its chord. An airfoil that both share stays what it is, also
+    with its own method.
+    """
+    airfoil = _get_airfoil_between(
+        asb.WingXSec(chord=3, airfoil=asb.Airfoil("naca0006")),
+        asb.WingXSec(chord=1, airfoil=asb.Airfoil("naca0018")),
+    )
+    assert airfoil.max_thickness() == pytest.approx(0.09, abs=1e-3)
     tripped = TrippedAirfoil("naca2412")
-    assert _get_airfoil_between(tripped, tripped) is tripped
+    xsecs = [asb.WingXSec(chord=chord, airfoil=tripped) for chord in (1, 2)]
+    assert _get_airfoil_between(*xsecs) is tripped

@@ -51,6 +51,30 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     return {k: convert(v) for k, v in results.items()}
 
 
+# Keys of the results of analyses in earlier versions, and what to write instead
+_RENAMED_RESULTS = {
+    "wing_aero": "'wing_aero_components', a list with the results of each wing",
+    "CDi": "'CD_induced'",
+    "Xnp": "'x_np'",
+}
+
+
+class _Results(dict):
+    """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
+
+    def get(self, key, default=None):
+        if key in _RENAMED_RESULTS and key not in self:
+            return self[key]  # The error that names the new key
+        return super().get(key, default)
+
+    def __missing__(self, key):
+        if key in _RENAMED_RESULTS:
+            raise KeyError(
+                f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+            )
+        raise KeyError(key)
+
+
 def map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     if isinstance(x, AeroSandboxObject):
@@ -73,6 +97,10 @@ def get_numbers(x):
     """
 
     def get_number(x):
+        if np.library_of(x) == "torch" and np.is_symbolic(x):
+            raise NotImplementedError(
+                "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+            )
         value = np.get_value(x)
         return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
 
@@ -117,6 +145,125 @@ def are_known_to_be_equal(a, b) -> bool:
     if not np.is_number(contents) or np.shape(a) != np.shape(b):
         return False
     return bool(np.all(a == b))
+
+
+def _stack(trees: list):
+    """
+    Stack the results of a loop along a new first axis: their arrays, also within lists, dictionaries and objects. An
+    attribute of an object that is the same number in all, such as the reference area of a wing's results, stays.
+    """
+    first = trees[0]
+    if isinstance(first, AeroSandboxObject):
+        result = copy.copy(first)
+        result.__dict__ = {
+            k: v
+            if np.ndim(v) == 0
+            and not isinstance(v, (list, tuple, dict))
+            and all(are_known_to_be_equal(v, vars(tree)[k]) for tree in trees)
+            else _stack([vars(tree)[k] for tree in trees])
+            for k, v in vars(first).items()
+        }
+        return result
+    if isinstance(first, dict):
+        return type(first)({k: _stack([tree[k] for tree in trees]) for k in first})
+    if isinstance(first, (list, tuple)):
+        return type(first)(_stack(list(items)) for items in zip(*trees))
+    if _is_array(first):
+        return np.stack(trees)
+    return first  # Such as a string, which is the same for all
+
+
+def _is_array(x) -> bool:
+    return isinstance(x, (int, float, np.ndarray, np.generic)) or (
+        np.library_of(x) is not None and not isinstance(x, (list, tuple, dict))
+    )
+
+
+def _unflatten(tree, n: int, shape: tuple):
+    """Give the arrays in a data structure whose first axis has `n` elements this shape of the batch instead."""
+    if isinstance(tree, AeroSandboxObject):
+        result = copy.copy(tree)
+        result.__dict__ = _unflatten(vars(tree), n, shape)
+        return result
+    if isinstance(tree, dict):
+        return type(tree)({k: _unflatten(v, n, shape) for k, v in tree.items()})
+    if isinstance(tree, (list, tuple)):
+        return type(tree)(_unflatten(x, n, shape) for x in tree)
+    if _is_array(tree) and np.ndim(tree) > 0 and np.shape(tree)[0] == n:
+        return np.reshape(tree, shape + np.shape(tree)[1:])
+    return tree
+
+
+def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
+    """
+    Raise an error if the airplane has arrays, such as deflections, and the batch of operating points has two or more
+    axes. The analysis would pair them with the operating points in flattened order.
+    """
+    airplane = getattr(analysis, "airplane", None)
+    surfaces = [
+        surface
+        for wing in getattr(airplane, "wings", [])
+        for xsec in wing.xsecs
+        for surface in xsec.control_surfaces
+    ]
+    for surface in surfaces:
+        for name in ("deflection", "hinge_point"):
+            own = np.shape(getattr(surface, name))
+            if own == ():
+                continue
+            if len(shape) >= 2:
+                raise ValueError(
+                    f"{type(analysis).__name__} can't take a {name} of shape {own} with a batch of operating points of "
+                    f"shape {shape}: arrays in the airplane only go with a batch of one axis. Give both as vectors, such "
+                    "as `np.ravel()` of `np.broadcast_arrays(alpha, deflection)`, and reshape the results."
+                )
+
+
+def runs_on_batches(one_at_a_time: bool = False) -> Callable:
+    """
+    Let a method of an analysis, such as `run()`, take a batch of operating points of any shape.
+
+    The rule: the inputs of `op_point` broadcast as in NumPy, to the shape of the batch. Each result has the shape of the
+    batch, followed by its own axes: a force has the shape `(..., 3)`. A single operating point (only scalars) gives results
+    without batch axes, and a batch of one keeps its axis.
+
+    The method itself takes a vector of operating points, or with `one_at_a_time=True`, a single one, and a loop does the
+    rest. Its results for the whole batch go only into what it returns, not into the attributes of the analysis.
+    """
+
+    def decorate(method: Callable) -> Callable:
+        @functools.wraps(method)
+        def wrapped(self, *args, **kwargs):
+            shape = self.op_point._batch_shape()
+            _check_arrays_in_airplane(self, shape)
+            if len(shape) <= (0 if one_at_a_time else 1):
+                return method(self, *args, **kwargs)
+            n = int(np.prod(shape))
+            op_point = self.op_point._map_inputs(
+                lambda x: np.reshape(np.broadcast_to(x, shape), n)
+            )
+
+            def run(op_point):
+                analysis = self.copy()
+                analysis.op_point = op_point
+                return method(analysis, *args, **kwargs)
+
+            if one_at_a_time:
+                results = _stack([run(op_point[i]) for i in range(n)])
+            else:
+                results = run(op_point)
+            results = _unflatten(results, n, shape)
+            # Results that are the same for all points, such as a drag of zero, get the shape of the batch, too.
+            return type(results)(
+                {
+                    k: np.ones(shape) * v if _is_array(v) and np.ndim(v) == 0 else v
+                    for k, v in results.items()
+                }
+            )
+
+        return wrapped
+
+    return decorate
 
 
 @functools.lru_cache
@@ -207,7 +354,7 @@ class AeroSandboxObject(ABC):
 
         def are_equal(a, b) -> bool:
             # Containers are compared item by item, since they may contain arrays.
-            if type(a) is type(b) and isinstance(a, dict):
+            if isinstance(a, dict) and isinstance(b, dict):  # Such as results
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
             if type(a) is type(b) and isinstance(a, (list, tuple)):
                 return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))
@@ -519,6 +666,33 @@ def load(
     return obj
 
 
+def _get_defaults_and_own_options(
+    analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the options that an analysis knows for an object, and those that the object has for the analysis."""
+    table = getattr(analysis, "default_analysis_specific_options", {})
+    classes = type(geometry_object).__mro__
+    defaults = next((table[cls] for cls in classes if cls in table), {})
+    own = getattr(geometry_object, "analysis_specific_options", None) or {}
+    return defaults, own.get(type(analysis), {})
+
+
+def check_options(
+    analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
+) -> None:
+    """Raise an error if an object has options for an analysis that the analysis does not know."""
+    defaults, own = _get_defaults_and_own_options(analysis, geometry_object)
+    unknown = [name for name in own if name not in defaults]
+    if unknown:
+        table = getattr(analysis, "default_analysis_specific_options", {})
+        options = [f"for {cls.__name__}: {', '.join(table[cls])}" for cls in table]
+        raise TypeError(
+            f"{type(geometry_object).__name__} got unexpected option(s) for {type(analysis).__name__} in "
+            f"`analysis_specific_options`: {', '.join(map(repr, unknown))}. The options of {type(analysis).__name__} are "
+            f"{'; '.join(options) or 'none'}."
+        )
+
+
 class ExplicitAnalysis(AeroSandboxObject):
     """Base class for explicitly-solved analyses.
 
@@ -581,62 +755,16 @@ class ExplicitAnalysis(AeroSandboxObject):
             geometry's declared options. Keys are option names (strings),
             and values are the option values.
 
-        Warnings
-        --------
-        UserWarning
-            If the geometry object declares an analysis-specific option that
-            is not in this analysis's defaults, a warning is raised (this
-            potentially indicates a typo).
+        Raises
+        ------
+        TypeError
+            If the geometry object declares an option for this analysis that
+            is not in this analysis's defaults, unless it has no defaults at all.
         """
-        ### Determine the types of both this analysis and the geometry object.
-        analysis_type: type = self.__class__
-        geometry_type: type = geometry_object.__class__
-
-        ### Determine whether this analysis and the geometry object have options that specifically reference each other or not.
-        try:
-            analysis_options_for_this_geometry = self.default_analysis_specific_options[
-                geometry_type
-            ]
-            assert hasattr(analysis_options_for_this_geometry, "items")
-        except (AttributeError, KeyError, AssertionError):
-            analysis_options_for_this_geometry = None
-
-        try:
-            geometry_options_for_this_analysis = (
-                geometry_object.analysis_specific_options[analysis_type]
-            )
-            assert hasattr(geometry_options_for_this_analysis, "items")
-        except (AttributeError, KeyError, AssertionError):
-            geometry_options_for_this_analysis = None
-
-        ### Now, merge those options (with logic depending on whether they exist or not)
-        if analysis_options_for_this_geometry is not None:
-            options = copy.deepcopy(analysis_options_for_this_geometry)
-            if geometry_options_for_this_analysis is not None:
-                for k, v in geometry_options_for_this_analysis.items():
-                    if k in analysis_options_for_this_geometry.keys():
-                        options[k] = v
-                    else:
-                        import warnings
-
-                        allowable_keys = [
-                            f'"{k}"' for k in analysis_options_for_this_geometry.keys()
-                        ]
-                        warnings.warn(
-                            f"\nAn object of type '{geometry_type.__name__}' declared the analysis-specific option '{k}' for use with analysis '{analysis_type.__name__}'.\n"
-                            f"This was unexpected! Allowable analysis-specific options for '{geometry_type.__name__}' with '{analysis_type.__name__}' are:\n"
-                            "\t" + "\n\t".join(allowable_keys) + "\n"
-                            "Did you make a typo?",
-                            stacklevel=2,
-                        )
-
-        else:
-            if geometry_options_for_this_analysis is not None:
-                options = copy.deepcopy(geometry_options_for_this_analysis)
-            else:
-                options = {}
-
-        return options
+        if self.default_analysis_specific_options:
+            check_options(self, geometry_object)
+        defaults, own = _get_defaults_and_own_options(self, geometry_object)
+        return {**copy.deepcopy(defaults), **own}
 
 
 class ImplicitAnalysis(AeroSandboxObject):

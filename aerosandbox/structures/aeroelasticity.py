@@ -693,6 +693,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             # Solve with numbers, and then differentiate the equations
             numbers = get_numbers(self)
             numbers.run()
+            # The plan: an exact Jacobian, once it costs no more than these differences (commit 0ff3fa0e has one).
             step = 1e-6
             jacobian = np.stack(
                 [

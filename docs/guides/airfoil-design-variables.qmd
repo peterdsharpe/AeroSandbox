@@ -201,7 +201,7 @@ Now ask for the best airfoil at one point, the lift coefficient of 1.25:
 
 ```{python}
 one_point, aero = design_airfoil(CL=np.array([1.25]))
-print(f"Optimized: CD = {aero['CD']:.4f}")
+print(f"Optimized: CD = {aero['CD'][0]:.4f}")
 ```
 
 ```{python}

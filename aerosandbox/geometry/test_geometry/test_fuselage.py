@@ -221,6 +221,31 @@ def test_frames_are_orthonormal_in_every_direction():
     assert np.allclose(disk[2], 0)
 
 
+def test_arch():
+    """
+    A tube that rises, turns past vertical, and runs back has the same size as one that lies on its side. Before, its
+    left side was joined to its right side at the top, which pinched it shut. An elbow has no such turn.
+    """
+
+    def make_tube(up, angles):
+        directions = np.outer(np.cos(angles), [1, 0, 0]) + np.outer(np.sin(angles), up)
+        centers = 2 * np.outer(np.sin(angles), [1, 0, 0])
+        centers = centers - 2 * np.outer(np.cos(angles), up)
+        return asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(center, normal, width=0.4, height=0.4, shape=3)
+                for center, normal in zip(centers, directions)
+            ]
+        )
+
+    for angles in (np.linspace(0, np.pi, 8), np.array([0, np.pi / 2])):
+        volumes = []
+        for up in ([0, 0, 1], [0, 1, 0]):
+            tube = make_tube(up, angles)
+            volumes.append([tube.volume(), tube.mass_properties(density=1).mass])
+        assert volumes[0] == pytest.approx(volumes[1])
+
+
 def test_frame_with_symbolic_normal():
     """
     Tilts a cylinder of given size until its top is at a given height, from an initial guess that
@@ -312,6 +337,26 @@ def test_subdivide_sections_keeps_normals_and_color():
     for xsec in subdivided.xsecs:
         assert np.allclose(xsec.compute_frame(), fuselage.xsecs[0].compute_frame())
     assert subdivided.volume() == pytest.approx(fuselage.volume())
+
+
+def test_subdivide_sections_keeps_the_shape():
+    """
+    The surface between two cross-sections is ruled, also if they have different `shape`s. Before, these were
+    interpolated, which gave 4% more volume here, and 17% more in extreme cases.
+    """
+    round_xsec = asb.FuselageXSec(radius=0.5)
+    boxy_xsec = asb.FuselageXSec(xyz_c=[3, 0, 0], width=1, height=0.7, shape=8)
+    ends = [asb.FuselageXSec(xyz_c=[x, 0, 0], radius=0) for x in (0, 3)]
+    fuselage = asb.Fuselage(xsecs=[ends[0], round_xsec, boxy_xsec, ends[1]])
+
+    volumes = []
+    for fuse in (fuselage, fuselage.subdivide_sections(4)):
+        points, faces = fuse.mesh_body(method="tri", tangential_resolution=80)
+        a, b, c = (points[faces[:, i]] for i in range(3))
+        volumes.append(np.sum(a * np.cross(b, c)) / 6)  # By the divergence theorem
+    assert volumes[1] == pytest.approx(volumes[0], rel=0.005)
+    ### The pointed end is a cone of the boxy shape
+    assert fuselage.subdivide_sections(4).xsecs[10].shape == pytest.approx(8)
 
 
 def test_wetted_area_of_closed_forms():
@@ -412,6 +457,22 @@ def test_projected_area_of_a_cone():
     for fuselage in [asb.Fuselage(xsecs=xsecs), asb.Fuselage(xsecs=xsecs[::-1])]:
         assert fuselage.area_projected() == pytest.approx(0.9)
         assert fuselage.x_centroid_projected() == pytest.approx(2)
+
+
+def test_AeroBuildup_of_a_duct():
+    """A body that folds back gave NaN if its ends are at the same place, and a CD of 1e8 if they are 1 cm apart."""
+    duct = asb.Fuselage(
+        name="Nacelle",
+        xsecs=[
+            asb.FuselageXSec([x, 0, 0], radius=radius)
+            for x, radius in [(3, 0.7), (0, 0.75), (0.1, 0.9), (3.01, 0.72)]
+        ],
+    )
+    op_point = asb.OperatingPoint(velocity=60)
+    with pytest.raises(ValueError, match="'Nacelle' folds back on itself"):
+        asb.AeroBuildup(asb.Airplane(fuselages=[duct]), op_point).run()
+    duct.xsecs = duct.xsecs[1:]
+    asb.AeroBuildup(asb.Airplane(fuselages=[duct]), op_point).run()
 
 
 def test_AeroBuildup_of_a_vertical_pod():

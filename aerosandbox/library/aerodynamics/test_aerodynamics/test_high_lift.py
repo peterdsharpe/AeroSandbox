@@ -374,6 +374,11 @@ def test_clean_wings_against_measurements(
     Neely, Bollech, Westrick & Graham, "Experimental and Calculated Characteristics of Several NACA
     44-Series Wings", NACA TN 1270, 1947, Tables I and II. With measured airfoil data, the same method
     is 0 to 0.12 low there. All wings stalled first in the inboard 60 percent of the span.
+
+    The report gives the root and a "construction tip" (its chord and twist), with parabolic tips over the outer 5% of
+    the semispan; it does not say how the sections in between were made. Here, the wing is straight from the root to the
+    construction tip, so its airfoils in between count by their chords. That lowers the result by 0.03 on average,
+    compared with a blend by the span alone.
     """
     span = 4.572
     root_chord = 2 * span / aspect_ratio / (1 + 1 / taper)
@@ -390,7 +395,7 @@ def test_clean_wings_against_measurements(
     result = high_lift_wing(
         wing, make_op_point(50, chord * 0.3048, Re), Cl_max_method="datcom"
     )
-    assert -0.12 < result["CL_max"] / CL_max - 1 < 0.02
+    assert -0.15 < result["CL_max"] / CL_max - 1 < 0.02
     assert 0.1 < result["y_stall"] / (span / 2) < 0.65
 
 
@@ -582,7 +587,9 @@ def test_airplanes_against_measurements(get_airfoil):
                 )
             for (eta_a, a), (eta_b, b) in itertools.pairwise(airfoils):
                 if eta_a <= eta <= eta_b:
+                    # The surface is straight from a to b, so their airfoils count by their chords
                     blend = (eta - eta_a) / (eta_b - eta_a)
+                    blend = blend * (1 - (1 - taper) * eta_b) / (1 - (1 - taper) * eta)
                     airfoil = (
                         get_airfoil(b)
                         if blend == 1

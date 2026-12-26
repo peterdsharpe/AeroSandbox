@@ -32,7 +32,11 @@ XFoil and AVL are separate programs, and AeroSandbox does not install them. Put 
 
 ### Does it work with PyTorch or JAX, or on a GPU?
 
-No. AeroSandbox computes with NumPy and CasADi, on the processor (CPU). You can call a PyTorch or JAX model in an optimization through [`asb.black_box`](black-box-functions.qmd). Switch the model to double precision first (`model.double()` in PyTorch, `jax_enable_x64` in JAX), and pass its gradient as `jacobian=`. In single precision, the default of both, a solve can report success at a wrong point.
+Yes. All analyses take tensors of PyTorch, and give results with gradients: [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd). JAX works, too, but its support is experimental. The exceptions are `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs.
+
+On a graphics card (GPU), tensors work, too, but a single analysis is slower there than on the processor. `asb.Opti` always computes on the processor.
+
+You can also call a PyTorch or JAX model in an `asb.Opti` problem, through [`asb.black_box`](black-box-functions.qmd). Switch the model to double precision first (`model.double()` in PyTorch, `jax_enable_x64` in JAX), and pass its gradient as `jacobian=`. In single precision, the default of both, a solve can report success at a wrong point.
 
 ### Which version do I have, and can an update break my code? {#sec-api-reference-versioning}
 
@@ -45,9 +49,10 @@ print(asb.__version__)
 `pip install --upgrade aerosandbox` installs the newest version. AeroSandbox tries to follow [semantic versioning](https://semver.org/), and the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) lists all changes that matter to users.
 
 - **Large breaking changes come only with a new major version**, such as 4 to 5. A very small one can come with a minor version, such as 4.3 to 4.4. Patch releases should have none.
-- **You get a warning first.** For at least one version before a breaking change, the old way still works and tells you what to use instead.
+- **From version 4 to 5,** most scripts need no change. [This guide](move-to-version-5.qmd) shows how to check yours.
+- **You get a warning first,** most of the time. For at least one version before a breaking change, the old way still works and tells you what to use instead.
 - **Use keyword arguments**, as in `my_function(a=1, b=2)`. New or reordered keyword arguments do not count as breaking changes, so `my_function(1, 2)` can break.
-- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
+- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, and the changelog does not say so, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
 
 ## Optimization
 

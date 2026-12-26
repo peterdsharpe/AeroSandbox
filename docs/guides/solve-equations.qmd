@@ -133,11 +133,7 @@ But the same message can appear although a solution exists. Here is the original
 
 ```{python}
 opti.set_initial(airspeed, 10)  # m/s
-lost = opti.solve(
-    parameter_mapping={thrust: 4100},
-    behavior_on_failure="return_last",
-    verbose=False,
-)
+lost = opti.solve(behavior_on_failure="return_last", verbose=False)
 
 print(lost.stats()["return_status"])
 print(f"Airspeed: {lost(airspeed):.3f} m/s, lift coefficient: {lost(CL):,.0f}")

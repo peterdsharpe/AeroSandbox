@@ -7,7 +7,12 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, factorize, invalidate, library_of
+from aerosandbox.numpy._dispatch import (
+    JOINS,
+    factorize,
+    invalidate,
+    library_of,
+)
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
 
@@ -190,6 +195,16 @@ def get_value(x) -> np.ndarray:
         return _without_derivatives(x).detach().cpu().numpy()
 
 
+def get_cases(x) -> np.ndarray:
+    """Return the values of all cases of the batches of `torch.vmap()`, along the first axis."""
+    x = _without_derivatives(x)
+    if not is_symbolic(x):
+        return get_value(x)[None]
+    axis = torch._C._functorch.maybe_get_bdim(x)
+    cases = get_cases(torch._C._functorch.get_unwrapped(x))
+    return np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
+
+
 def needs_derivatives(x) -> bool:
     return (
         (torch.is_grad_enabled() and x.requires_grad)
@@ -339,7 +354,9 @@ def _along_axis(function, default=-1):
     """Without an axis, these functions of NumPy take the elements of an array as one vector."""
 
     def apply(a, axis=default):
-        return function(a.reshape(-1), 0) if axis is None else function(a, axis)
+        if axis is None or a.ndim == 0:
+            a, axis = a.reshape(-1), 0
+        return function(a, axis)
 
     return apply
 
@@ -595,13 +612,13 @@ _OF_ARRAYS = dict(
     },
     **_take_from_torch(
         "add arctan2 bitwise_and bitwise_or bitwise_xor copysign divide float_power floor_divide fmax fmin fmod greater "
-        "greater_equal heaviside hypot isin kron less less_equal logaddexp logical_and logical_or logical_xor matmul maximum "
+        "greater_equal hypot isin kron less less_equal logaddexp logical_and logical_or logical_xor matmul maximum "
         "minimum multiply not_equal remainder subtract"
     ),
 )
 _FUNCTIONS = _OF_ONE_ARRAY | _OF_ARRAYS
 # PyTorch wants arrays of the same type for these
-_SAME_TYPE = {"cross", "matmul", "kron", "isclose", "allclose", "isin", "heaviside", "linalg.solve"}  # fmt: skip
+_SAME_TYPE = {"cross", "matmul", "kron", "isclose", "allclose", "isin", "linalg.solve"}  # fmt: skip
 # The options of functions of several arrays. All their other arguments are arrays.
 _OPTIONS = {"axis", "axisa", "axisb", "axisc", "atol", "equal_nan", "period", "rcond", "rtol", "side"}  # fmt: skip
 

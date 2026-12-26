@@ -98,7 +98,6 @@ least_power = np.array([
     opti.solve(parameter_mapping={CL_max: limit}, verbose=False)(power)
     for limit in limits
 ]) / 1000  # kW
-opti.set_value(CL_max, 1.6)  # A sweep leaves its last value behind
 start = simpler(power) / 1000
 price = simpler(stall_price) / 1000  # kW per unit
 
@@ -156,7 +155,6 @@ for name, parameter, exponent in [
         opti.solve(parameter_mapping={parameter: factor * value}, verbose=False)(power)
         for factor in (1.0001, 0.9999)
     ]
-    opti.set_value(parameter, value)
     again = (more - less) / 0.0002 / sol(power)
     sensitivity = sol.sensitivity(parameter, normalized=True)
     print(f"{name:10}{sensitivity:12.4f}{again:19.4f}{exponent:10.2f}")

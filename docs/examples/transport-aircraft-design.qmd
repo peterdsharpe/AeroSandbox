@@ -365,9 +365,6 @@ for name, quantity, published in [
     ("Thrust, each [klbf]", thrust / u.lbf / 1e3, 115.3),
 ]:
     print(f"{name:22} {check(quantity):7.1f} {published:11.1f}")
-
-opti.set_value(mission_range, 7500 * u.naut_mile)  # back to our mission
-opti.set_value(n_passengers, 400)
 ```
 
 The three masses agree within `{python} f"{np.ceil(100 * max(abs(check(q) / 1e3 / m - 1) for q, m in [(takeoff_mass, 351.5), (empty_mass, 167.8), (fuel_mass, 145.5)])):.0f}"`%, because we chose the two factors for that:
@@ -463,7 +460,6 @@ for name, properties in fuels.items():
         verbose=False,
     )
     print(f"{name:16} {wide(energy) / 1e9:5.0f} GJ, span {wide(span):.0f} m")
-opti.set_value(span_limit, 65)  # back to the usual gates
 ```
 
 Now both need nearly the same energy: the heavier jet fuel airplane gains much more from a longer wing. (This is why the 777-9 has folding wing tips.) The altitude matters, too. At 31,000 ft, hydrogen saves `{python} f"{saving_low:.0%}"`, and at 35,000 ft `{python} f"{saving_high:.0%}"`, because thin air is harder on the heavier airplane.

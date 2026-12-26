@@ -383,7 +383,7 @@ If you also give the mass of the wing (`mass_per_length` and `mass_x_over_c`), `
 
 In our model, the two fields share variables and nothing else. No program hands data to another one, and no loop has to converge. This works for more than two fields, too: the [airliner](transport-aircraft-design.qmd) and the [solar airplane](solar-uav-sizing.qmd) couple aerodynamics, structure, propulsion, and energy in the same way.
 
-With an objective, the analysis becomes a design problem. If you pass `opti=` to `AeroelasticAnalysis`, it adds its unknowns and equations to your problem. We use this to find the lightest carbon tube that carries an airplane of 60 kg through a pull-up of 3 g at 25 m/s. The loads are those of the wing in the shape that it has at this moment.
+With an objective, the analysis becomes a design problem. If you give your variables to `AeroelasticAnalysis`, it adds its unknowns and equations to your problem. We use this to find the lightest carbon tube that carries an airplane of 60 kg through a pull-up of 3 g at 25 m/s. The loads are those of the wing in the shape that it has at this moment.
 
 ```{python}
 from aerosandbox.structures import TubeSection, laminate
@@ -416,7 +416,7 @@ loads = asb.AeroelasticAnalysis(
     load_factor=3,  # multiplies the weight of the wing, which relieves the lift
     EI=spar.EI, GJ=spar.GJ,
     mass_per_length=spar.mass_per_length + 0.5,  # kg/m, with ribs and skin
-    opti=opti, **settings,
+    **settings,
 ).run()
 
 indices = spar.get_failure_indices(

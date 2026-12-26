@@ -1,0 +1,284 @@
+"""
+Many different airplanes at once, with `torch.vmap()` and `jax.vmap()`: each analysis gives the same as a loop.
+
+What cannot run in a batch, such as a solver under `torch.vmap()`, must raise an error, never give a wrong number.
+"""
+
+import warnings
+
+import numpy as onp
+import pytest
+
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+# Span, chord, sweep, tail length, alpha, change of the camber: one row for each airplane
+P = onp.array([[3.0, 0.3, 0.1, 1.2, 2.0, 0.0], [2.4, 0.25, 0.3, 1.0, 4.0, 0.03]])
+FOIL = asb.KulfanAirfoil("naca2412")
+
+
+def make_airplane(p):
+    span, chord, sweep, tail, _, camber = np.asarray(p)
+    foil = asb.KulfanAirfoil(
+        upper_weights=FOIL.upper_weights + camber,
+        lower_weights=FOIL.lower_weights + camber,
+        leading_edge_weight=FOIL.leading_edge_weight,
+        TE_thickness=FOIL.TE_thickness,
+    )
+    wing = asb.Wing(
+        name="Wing",
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                [sweep * k, k * span / 2, 0.05 * k], chord * (1 - k / 2), airfoil=foil
+            )
+            for k in (0, 1)
+        ],
+    )
+    # A fin has one side only, and the cases of the batch agree on it. Its tip is wider than its root.
+    fin = asb.Wing(
+        name="Fin",
+        xsecs=[
+            asb.WingXSec([tail, 0, z], c * chord, airfoil=FOIL)
+            for z, c in ((0, 0.4), (0.3, 0.6))
+        ],
+    )
+    return asb.Airplane(wings=[wing, fin], xyz_ref=[0.3 * chord, 0, 0])
+
+
+def get_op_point(p):
+    return asb.OperatingPoint(velocity=15.0, alpha=np.asarray(p)[4], beta=2.0)
+
+
+def get_coefficients(results):
+    return np.stack(
+        [np.reshape(results[k], ()) for k in ("CL", "CY", "CD", "Cl", "Cm", "Cn")]
+    )
+
+
+CASES = {
+    "mesh": lambda p: np.ravel(make_airplane(p).mesh_body(method="tri")[0]),
+    "geometry": lambda p: np.stack(
+        [
+            (wing := make_airplane(p).wings[0]).area(),
+            wing.span(),
+            wing.mean_aerodynamic_chord(),
+            wing.aerodynamic_center()[0],
+            wing.volume(),
+        ]
+    ),
+    "airfoil": lambda p: np.stack(
+        [
+            (foil := make_airplane(p).wings[0].xsecs[0].airfoil).max_thickness(),
+            foil.max_camber(),
+            foil.to_airfoil().LE_radius(),
+        ]
+    ),
+    "AeroBuildup": lambda p: get_coefficients(
+        asb.AeroBuildup(make_airplane(p), get_op_point(p)).run()
+    ),
+    "VortexLatticeMethod": lambda p: get_coefficients(
+        asb.VortexLatticeMethod(
+            make_airplane(p),
+            get_op_point(p),
+            spanwise_resolution=2,
+            chordwise_resolution=2,
+        ).run()
+    ),
+}
+
+
+def run_in_a_loop(f, inputs=P):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return onp.stack([onp.asarray(f(p), float) for p in inputs])
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("name", CASES)
+def test_torch_vmap_against_a_loop(name, precision):
+    torch = pytest.importorskip("torch")
+    f = CASES[name]
+    batch = torch.vmap(f)(torch.tensor(P, dtype=getattr(torch, precision)))
+    assert batch.dtype == getattr(torch, precision)
+    tolerance = 1e-5 if precision == "float32" else 1e-11
+    expected = run_in_a_loop(f)
+    assert batch.numpy() == pytest.approx(expected, rel=tolerance, abs=tolerance)
+
+
+def test_torch_gradients_of_many_airplanes():
+    torch = pytest.importorskip("torch")
+
+    def get_drag(p):
+        return asb.AeroBuildup(make_airplane(p), get_op_point(p)).run()["CD"]
+
+    gradients = torch.vmap(torch.func.grad(get_drag))(torch.tensor(P))
+    step = 1e-6
+    for p, gradient in zip(P, gradients):
+        for i in (0, 5):
+            change = step * onp.eye(len(p))[i]
+            slope = (get_drag(p + change) - get_drag(p - change)) / (2 * step)
+            assert float(gradient[i]) == pytest.approx(slope, rel=1e-5, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    "f",
+    [
+        lambda p: (
+            asb.Trim(
+                make_airplane(p),
+                asb.OperatingPoint(velocity=15.0),
+                asb.MassProperties(mass=1.0, x_cg=0.05),
+                controls=[],
+            ).op_point.alpha
+        ),
+        lambda p: asb.NonlinearLiftingLine(
+            make_airplane(p), get_op_point(p), verbose=False
+        ).run()["CL"],
+    ],
+    ids=["Trim", "NonlinearLiftingLine"],
+)
+def test_torch_vmap_refuses_solvers(f):
+    torch = pytest.importorskip("torch")
+    with pytest.raises(NotImplementedError, match="solver"):
+        torch.vmap(f)(torch.tensor(P))
+
+
+def make_wing_with_a_step(y):
+    return asb.Wing(
+        symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1.0) for y in (0, y, 0.5, 2)]
+    )
+
+
+def make_oblique_wing(y):
+    return asb.Wing(
+        name="Oblique", xsecs=[asb.WingXSec([0, y + dy, 0], 0.4) for dy in (0, 0.6)]
+    )
+
+
+def get_lift_of_oblique_wing(y):
+    airplane = asb.Airplane(wings=[make_oblique_wing(y)])
+    return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=10.0)).run()["CL"]
+
+
+@pytest.mark.parametrize(
+    "f, differ, agree, match",
+    [
+        (
+            lambda y: make_wing_with_a_step(y).area(),
+            [0.5, 0.3],
+            [0.5, 0.5],
+            "has a span",
+        ),
+        (get_lift_of_oblique_wing, [-0.3, 0.1], [0.1, 0.2], "crosses y = 0"),
+    ],
+    ids=["section without span", "wing across y = 0"],
+)
+def test_batches_that_differ_in_the_layout_raise_an_error(f, differ, agree, match):
+    torch = pytest.importorskip("torch")
+    with pytest.raises(NotImplementedError, match=match):
+        torch.vmap(f)(torch.tensor(differ, dtype=torch.float64))
+    agree = onp.array(agree)
+    batch = torch.vmap(f)(torch.tensor(agree)).numpy()
+    assert batch == pytest.approx(run_in_a_loop(f, agree), rel=1e-10)
+
+
+def test_airfoils_with_their_leading_edges_at_different_points():
+    torch = pytest.importorskip("torch")
+
+    def get_upper_surface(t):
+        x = np.stack([1.0, t, 1 - t, 1.0])
+        return asb.Airfoil(
+            coordinates=np.stack([x, np.array([0, 0.05, -0.05, 0])], axis=1)
+        ).upper_coordinates()
+
+    with pytest.raises(NotImplementedError, match="leading edges"):
+        torch.vmap(get_upper_surface)(torch.tensor([0.1, 0.9]))
+
+
+def test_values_that_all_cases_share_are_known():
+    torch, jax = pytest.importorskip("torch"), pytest.importorskip("jax")
+
+    def get_known(x):
+        same, different = np.known_value(x * 0 + 2), np.known_value(x)
+        assert same == 2 and different is None
+        assert (
+            np.known_value([x * 0, 1.0]) is None
+        )  # Lists stay unknown while a library traces
+        return x
+
+    torch.vmap(get_known)(torch.tensor([1.0, 3.0]))
+    jax.vmap(get_known)(jax.numpy.array([1.0, 3.0]))
+
+
+def test_jax_vmap_against_a_loop():
+    jax = pytest.importorskip("jax")
+    f = CASES["geometry"]
+    batch = jax.jit(jax.vmap(f))(jax.numpy.asarray(P, "float32"))
+    assert batch == pytest.approx(run_in_a_loop(f), rel=1e-5, abs=1e-5)
+
+
+@pytest.mark.parametrize("library", ["numbers", "Opti", "torch"])
+@pytest.mark.parametrize(
+    "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+)
+def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
+    """
+    The inputs of an operating point broadcast as in NumPy, to the shape of the batch, which each result has, too, also
+    those of each wing and fuselage. Their reference values stay numbers.
+
+    Analyses with a solver, and those that can't take arrays in the airplane, say so.
+    """
+    if Analysis is asb.LiftingLine and library != "numbers":
+        pytest.skip("Its batch is a loop already")
+    airplane = make_airplane(P[0])
+    alpha, velocity = onp.array([[1.0], [4.0]]), onp.array([10.0, 20, 30])
+    if library == "Opti":
+        alpha = asb.Opti().variable(alpha)
+    elif library == "torch":
+        alpha = pytest.importorskip("torch").tensor(alpha)
+
+    def run(**state):
+        return Analysis(airplane, asb.OperatingPoint(beta=1.0, **state)).run()
+
+    batch = run(alpha=alpha, velocity=velocity)
+    assert np.shape(batch["CL"]) == (2, 3)
+    for i, j in onp.ndindex(2, 3):
+        point = run(alpha=alpha[i, 0], velocity=velocity[j])
+        for key in ("CL", "CY", "Cm"):
+            assert np.get_value(batch[key][i, j]) == pytest.approx(
+                np.get_value(point[key]), rel=1e-10, abs=1e-12
+            )
+        for key in ("wing_aero_components", "fuselage_aero_components"):
+            for of_batch, of_point in zip(batch.get(key, []), point.get(key, [])):
+                assert np.shape(of_batch.s_ref) == ()
+                for name in ("L", "D", "Y", "l_b", "m_b", "n_b"):
+                    assert np.get_value(getattr(of_batch, name)[i, j]) == pytest.approx(
+                        np.get_value(getattr(of_point, name)), rel=1e-10, abs=1e-9
+                    ), (key, name)
+    assert Analysis is asb.VortexLatticeMethod or len(batch["wing_aero_components"]) > 1
+
+    if (
+        Analysis is asb.AeroBuildup
+    ):  # Arrays in the airplane go with a batch of one axis only
+        surface = asb.ControlSurface(deflection=onp.zeros(6))
+        airplane.wings[0].xsecs[0].control_surfaces = [surface]
+        with pytest.raises(
+            ValueError, match=r"deflection of shape \(6,\) with a batch"
+        ):
+            run(alpha=alpha, velocity=velocity)
+    else:
+        surface = asb.ControlSurface(deflection=onp.zeros(2))  # A batch of airplanes
+        airplane.wings[0].xsecs[0].control_surfaces = [surface]
+        with pytest.raises(ValueError, match="batch of airplanes"):
+            run(alpha=1.0, velocity=10.0)
+
+
+def test_solvers_refuse_batches_of_operating_points():
+    op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
+    with pytest.raises(
+        ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
+    ):
+        asb.NonlinearLiftingLine(make_airplane(P[0]), op_point).run()
+    with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
+        asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

@@ -81,16 +81,52 @@ def test_fuselage_loc_percents_translated():
         )
 
 
-def test_fuselage_zero_length_raises():
-    fuse = asb.Fuselage(
-        name="Disk",
-        xsecs=[
-            asb.FuselageXSec(xyz_c=[0, 0, 0], width=0.5, height=0.5, shape=2),
-            asb.FuselageXSec(xyz_c=[0, 0, 0], width=1.0, height=1.0, shape=2),
-        ],
+@pytest.mark.parametrize(
+    "xsecs",
+    [
+        [([4, 1, -1], [0, 1, 0]), ([4, 1.2, -1], [0, 1, 0])],
+        [([4, 0, 0], [1, 0, 0]), ([4, 0, 0], [1, 0, 0])],
+        [([3, 1, 0], [1, 0, 0]), ([0, 1, 0], [1, 0, 0]), ([2, 1, 0], [1, 0, 0])],
+        [([0, 0, 0], [1, 0, 0]), ([1, 0, 1], [0, 0, 1]), ([0, 0, 2], [-1, 0, 0.1])],
+    ],
+    ids=["wheel", "disk", "duct", "arch"],
+)
+def test_fuselage_in_any_direction(xsecs):
+    """
+    The script has the positions and normal vectors of all cross-sections. OpenVSP turns them about the axes of the
+    fuselage, first about z, then y, then x. Before, normal vectors were left out, and a part with both ends at the same
+    x, such as a wheel, stopped the export.
+    """
+    fuselage = asb.Fuselage(
+        xsecs=[asb.FuselageXSec(xyz, normal, radius=0.2) for xyz, normal in xsecs]
     )
-    with pytest.raises(ValueError):
-        generate_fuselage(fuse)
+    script = generate_fuselage(fuselage)
+
+    def get(parms, group):
+        return np.array([_get_parm_vals(script, parm)[group] for parm in parms])
+
+    origin = get([f"{axis}_Rel_Location" for axis in "XYZ"], "XForm")
+    length = _get_parm_vals(script, "Length")["Design"]
+    fractions = []
+    frames = zip(*fuselage._compute_frames())
+    for i, (xsec, frame) in enumerate(zip(fuselage.xsecs, frames)):
+        fraction = get([f"{axis}LocPercent" for axis in "XYZ"], f"XSec_{i}")
+        assert origin + length * fraction == pytest.approx(xsec.xyz_c)
+        assert np.max(np.abs(fraction)) <= 1 and fraction[0] >= 0  # OpenVSP's limits
+        fractions.append(fraction[0])
+
+        rotation = np.eye(3)
+        for axis, angle in zip(
+            "xyz", get([f"{axis}Rotate" for axis in "XYZ"], f"XSec_{i}")
+        ):
+            rotation = rotation @ np.rotation_matrix_3D(np.radians(angle), axis)
+        assert rotation == pytest.approx(np.stack(frame, axis=1), abs=1e-6)
+
+    ### Otherwise, OpenVSP moves the cross-sections
+    is_in_order = fractions == sorted(fractions) and fractions[-1] == 1
+    assert (_get_parm_vals(script, "OrderPolicy")["Design"] == 2) or is_in_order
+    ### Smooth curves would fold over where cross-sections are close to each other
+    assert set(_get_parm_vals(script, "ContinuityTop").values()) == {0}
 
 
 def _get_propulsor_rotations(xyz_normal) -> tuple[float, float]:
@@ -152,12 +188,18 @@ def make_wing() -> asb.Wing:
     )
 
 
-def test_wing():
+@pytest.mark.parametrize("roll", [0, 90, 170, -100])
+def test_wing(roll):
     """
     OpenVSP chains the sections along the span: each has a span, a sweep of its leading edge, and a dihedral, in degrees.
+    It stretches the root to fit into the plane y = 0, so that a vertical fin used to vanish. So, the first section must
+    be flat, and the whole wing is turned.
     """
     wing = make_wing()
+    for xsec in wing.xsecs:
+        xsec.xyz_le = np.rotation_matrix_3D(np.radians(roll), "x") @ xsec.xyz_le
     script = generate_wing(wing, include_main=False)
+    first_dihedral = _get_parm_vals(script, "X_Rel_Rotation")["XForm"]
 
     def get(parm):
         values = _get_parm_vals(script, parm)
@@ -168,7 +210,10 @@ def test_wing():
     )
     points = [point]
     for span, sweep, dihedral in zip(
-        get("Span"), get("Sweep"), get("Dihedral"), strict=True
+        get("Span"),
+        get("Sweep"),
+        first_dihedral + np.array(get("Dihedral")),
+        strict=True,
     ):
         point = point + span * np.array(
             [np.tand(sweep), np.cosd(dihedral), np.sind(dihedral)]
@@ -177,6 +222,7 @@ def test_wing():
     assert np.stack(points) == pytest.approx(
         np.stack([xsec.xyz_le for xsec in wing.xsecs])
     )
+    assert get("Dihedral") == pytest.approx([0, 90 - np.arctan2d(0.3, 2.8)])
     assert get("Root_Chord") == [1.1, 0.8]
     assert get("Tip_Chord") == [0.8, 0.3]
     twists = _get_parm_vals(script, "Twist")
@@ -203,18 +249,49 @@ def test_wing():
         generate_wing(asb.Wing(xsecs=wing.xsecs[:1]))
 
 
+def test_wing_of_a_flat_plate():
+    """OpenVSP draws a smooth curve through the points, which made a plate given by its four corners much thicker."""
+    plate = asb.Airfoil(
+        "plate", coordinates=[[1, 0.02], [0, 0.02], [0, -0.02], [1, -0.02]]
+    )
+    wing = asb.Wing(
+        xsecs=[asb.WingXSec([0, y, 0], chord=1, airfoil=plate) for y in (0, 1)]
+    )
+    for block in re.findall(
+        r"array<vec3d> \w+ = \{(.*?)\}", generate_wing(wing), re.DOTALL
+    ):
+        points = np.array(
+            re.findall(r"vec3d\((\S+), (\S+), 0\.0\)", block), dtype=float
+        )
+        x, y = points.T
+        assert np.all((np.abs(np.abs(y) - 0.02) < 1e-9) | (np.abs(x) < 1e-9))
+        assert np.max(np.abs(np.diff(x))) < 0.05
+
+
 def test_whole_airplane(tmp_path):
-    """The script has each component, in a block of its own, inside of one main function."""
+    """
+    The script has each component with its name, in a block of its own, inside of one main function. Engines have their
+    length, and control surfaces are deflected.
+    """
     airplane = asb.Airplane(
         wings=[make_wing()],
         fuselages=[make_fuselage()],
-        propulsors=[asb.Propulsor(name="Rotor", radius=0.5)],
+        propulsors=[
+            asb.Propulsor(name="Rotor", radius=0.5),
+            asb.Propulsor(name='"Left"\nengine', radius=0.3, length=1.5),
+        ],
     )
+    airplane.wings[0].xsecs[0].control_surfaces = [asb.ControlSurface(deflection=90)]
     path = tmp_path / "airplane.vspscript"
     script = airplane.export_OpenVSP_vspscript(path)
     assert path.read_text() == script
-    assert re.findall(r'Add \w+ "(.*?)"', script) == ["Main Wing", "Fuse", "Rotor"]
+    names = ["Main Wing", "Fuse", "Rotor", "'Left' engine", "'Left' engine body"]
+    assert re.findall(r'SetGeomName\( \w+, "(.*?)" \);', script) == names
+    assert _get_parm_vals(script, "Length")["Design"] == 1.5  # The last one
+    assert _get_parm_vals(script, "Root_Chord")["XSec_1"] == pytest.approx(
+        1.1 * np.hypot(0.75, 0.25), rel=0.1
+    )
     assert script.count("void main()") == 1
     for opening, closing in ("{}", "()"):
         assert script.count(opening) == script.count(closing)
-    assert _get_parm_vals(script, "Diameter") == {"Design": 1}
+    assert _get_parm_vals(script, "Diameter") == {"Design": 0.6}  # The last one

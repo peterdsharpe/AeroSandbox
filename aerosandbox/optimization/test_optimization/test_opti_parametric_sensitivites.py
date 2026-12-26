@@ -40,7 +40,7 @@ def assert_sensitivities_match_resolves(opti, objective, parameters):
                 opti.solve(
                     {parameter: value + sign * step},
                     verbose=False,
-                    options={"ipopt.tol": 1e-10},
+                    tolerance=1e-10,
                 )(objective)
                 for sign in (1, -1)
             )

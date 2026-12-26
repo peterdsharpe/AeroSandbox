@@ -17,7 +17,7 @@ import _common  # The look of the figures
 
 1. **Use an equivalent that has derivatives.** [NeuralFoil](airfoil-polars.qmd) replaces XFoil, and [`asb.AeroBuildup`](aerobuildup.qmd) or [`asb.VortexLatticeMethod`](vortex-lattice-and-lifting-lines.qmd) replace AVL. Your own Python function often needs only [other imports](aerosandbox-numpy.qmd).
 2. **Make a table.** Run the program for a set of inputs before the optimization, and use [a fit](fit-models-to-data.qmd) or [an interpolation](lookup-tables.qmd) of the results.
-3. **Wrap the code as a black box.** `asb.black_box()` calls your function during the optimization.
+3. **Wrap the code as a black box.** `asb.black_box()` calls your function during the optimization. If it is written with PyTorch or JAX, its derivatives are [exact](#sec-black-box-torch).
 
 This page shows the third way, and then the second one for an external program.
 
@@ -155,13 +155,11 @@ for jacobian in [None, count_calls(pod_drag_jacobian)]:
     diameter = opti.variable(init_guess=0.3, lower_bound=0.05, upper_bound=1)
     opti.subject_to(np.pi / 6 * length * diameter**2 == 0.050)
     opti.minimize(drag(length, diameter))
-    opti.solve(
-        verbose=False, options={"ipopt.hessian_approximation": "limited-memory"}
-    )
+    opti.solve(verbose=False, exact_hessian=False)
     calls_without_second.append(calls)
 ```
 
-Most of the calls that remain are for the second derivatives, which the wrapper gets from finite differences of your derivatives. With `options={"ipopt.hessian_approximation": "limited-memory"}` in `opti.solve()`, the solver does without them. This also helps without derivatives of your own: here, it takes `{python} calls_without_second[0]` calls with finite differences, and `{python} calls_without_second[1]` with our derivatives. Use it if your code is slow or noisy.
+Most of the calls that remain are for the second derivatives, which the wrapper gets from finite differences of your derivatives. With `opti.solve(exact_hessian=False)`, the solver does without them. This also helps without derivatives of your own: here, it takes `{python} calls_without_second[0]` calls with finite differences, and `{python} calls_without_second[1]` with our derivatives. Use it if your code is slow or noisy.
 
 Wrong derivatives make a solve fail, or lead it to a wrong design. So compare yours with finite differences once. The solver can do that for you:
 
@@ -175,6 +173,10 @@ opti.solve(options={
 If all is well, the log says "No errors detected by derivative checker".
 
 A function can also take and return arrays. `n_in` lists the length of each input, and `n_out` is the length of the output: `asb.black_box(drag, n_in=[5, 1])` is for a function of an array of 5 numbers and a single number.
+
+## A function of PyTorch or JAX {#sec-black-box-torch}
+
+A function written with PyTorch or JAX, such as a neural network, has exact derivatives: `asb.black_box(network, n_in=[8], library="torch")` gets them from PyTorch, the first and the second ones, without finite differences. It also takes many points at once. See [Gradients with PyTorch and JAX](gradients-pytorch-jax.qmd#sec-gradients-network) for an example.
 
 ## Use an external program {#sec-external-patterns}
 

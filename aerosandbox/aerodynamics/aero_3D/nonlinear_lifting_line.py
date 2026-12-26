@@ -8,7 +8,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
-    _get_airfoil_between,
+    _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
@@ -18,8 +18,9 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
+from aerosandbox.aerodynamics.aero_3D.results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
-    _reads_references_once,
+    _prepares_airplane,
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
@@ -183,7 +184,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             + "\n)"
         )
 
-    @_reads_references_once
+    @_prepares_airplane
     def run(self, solve: bool = True) -> dict[str, Any]:
         """
         Compute the aerodynamic forces.
@@ -218,7 +219,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'CL', the lift coefficient [-]. Definitionally, this is in wind axes.
             - 'CY', the sideforce coefficient [-]. This is in wind axes.
             - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'CDi' the induced drag coefficient
+            - 'CD_induced' the induced drag coefficient
             - 'CD_profile' the profile drag coefficient. ('CDp' is the derivative of 'CD' by the
               roll rate, in the results of `run_with_stability_derivatives()`.)
             - 'Cl', the rolling coefficient [-], in body axes
@@ -275,6 +276,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
             wing_airfoils = []
             wing_control_surfaces = []
+            strip_airfoils = iter(
+                _get_airfoils_of_strips(
+                    self.airplane.wings[i],
+                    self.spanwise_resolution,
+                    self.spanwise_spacing_function,
+                )
+            )
 
             for j, (xsec_a, xsec_b) in enumerate(
                 zip(wing.xsecs[:-1], wing.xsecs[1:])
@@ -282,9 +290,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 if not wing._section_has_span(j):
                     continue  # As in `Wing.mesh_thin_surface()`
 
-                wing_airfoils.append(
-                    _get_airfoil_between(xsec_a.airfoil, xsec_b.airfoil)
-                )
+                wing_airfoils.append(next(strip_airfoils))
                 wing_control_surfaces.append(xsec_a.control_surfaces)
 
             airfoils.extend(wing_airfoils)
@@ -475,8 +481,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                     verbose=False,
                     max_iter=100,  # Solutions take 3 to 20 steps
                     # Second derivatives don't help to solve equations, and take most of the run time.
-                    options={"ipopt.hessian_approximation": "limited-memory"},
+                    exact_hessian=False,
                 )
+            except NotImplementedError:  # Such as in `torch.vmap()`
+                raise
             except RuntimeError as e:
                 raise RuntimeError(
                     "NonlinearLiftingLine found no solution. This happens past stall, at zero airspeed, and at\n"
@@ -691,8 +699,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         c_ref = self.airplane.c_ref
         self.CL = L / q / s_ref
         self.CD = D / q / s_ref
-        CDi = Di / q / s_ref
-        CD_profile = Dp / q / s_ref
         self.CY = Y / q / s_ref
         self.Cl = l_b / q / s_ref / b_ref
         self.Cm = m_b / q / s_ref / c_ref
@@ -700,33 +706,16 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         self.CL_over_CD = np.where(self.CD == 0, 0, np.array(self.CL / self.CD))
 
-        results = {
-            "residuals": residuals,
-            "F_g": force_total_geometry,
-            "F_b": force_total_body,
-            "F_w": force_total_wind,
-            "M_g": moment_total_geometry,
-            "M_b": moment_total_body,
-            "M_w": moment_total_wind,
-            "L": L,
-            "D": D,
-            "D_induced": Di,
-            "D_profile": Dp,
-            "Y": Y,
-            "l_b": l_b,
-            "m_b": m_b,
-            "n_b": n_b,
-            "CL": self.CL,
-            "CD": self.CD,
-            "CDi": CDi,
-            "CD_profile": CD_profile,
-            "CY": self.CY,
-            "CL_over_CD": self.CL_over_CD,
-            "Cl": self.Cl,
-            "Cm": self.Cm,
-            "Cn": self.Cn,
-        }
-        return _float_results(results)
+        return get_loads(
+            self.op_point,
+            force_total_geometry,
+            moment_total_geometry,
+            self.airplane,
+            residuals=residuals,
+            D_induced=Di,
+            D_profile=Dp,
+            CL_over_CD=self.CL_over_CD,
+        )
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

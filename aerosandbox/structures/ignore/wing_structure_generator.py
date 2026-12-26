@@ -3,6 +3,8 @@ import aerosandbox.numpy as np
 import cadquery as cq
 from sortedcontainers import SortedDict
 
+from aerosandbox.geometry.wing import _get_airfoil_of_loft
+
 
 class WingStructureGenerator:
     def __init__(
@@ -54,9 +56,7 @@ class WingStructureGenerator:
         xsec_b = wing.xsecs[section_index + 1]
 
         for s in section_span_fractions:
-            af = xsec_a.airfoil.blend_with_another_airfoil(
-                airfoil=xsec_b.airfoil, blend_fraction=s
-            )
+            af = _get_airfoil_of_loft(xsec_a, xsec_b, s)
 
             chord = (1 - s) * xsec_a.chord + s * xsec_b.chord
 

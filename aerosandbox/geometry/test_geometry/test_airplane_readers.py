@@ -508,6 +508,62 @@ def test_AVL_round_trip(tmp_path):
         assert np.isclose(new_xsec.width, old_xsec.width, atol=1e-6)
 
 
+def test_AVL_export_of_controls(tmp_path):
+    """
+    In an exported file, controls work and have their names, and a flap over two sections is one control. Before, the gain
+    of each was its deflection, so that those without one did nothing in AVL. AVL applies a control between two
+    neighboring sections if both have it, and reads only one of each name.
+    """
+
+    def flap(hinge_point=0.7, **kwargs):
+        return asb.ControlSurface("Inner flap", hinge_point=hinge_point, **kwargs)
+
+    long_names = ["left outboard aileron", "left outboard airbrake"]
+    surfaces = [
+        *([flap()], [flap(deflection=10)], [flap(0.8)], [], [flap()]),
+        *([asb.ControlSurface(name, symmetric=False)] for name in long_names),
+        [],
+    ]
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                xyz_le=[0, y, 0],
+                chord=1,
+                airfoil=asb.Airfoil("naca0012"),
+                control_surfaces=surfs,
+            )
+            for y, surfs in enumerate(surfaces)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    airplane.export_AVL(tmp_path / "airplane.avl")
+
+    text = (tmp_path / "airplane.avl").read_text()
+    sections = [
+        {line.split()[0]: line.split()[1:3] for line in re.findall(".* # defl.*", s)}
+        for s in text.split("\nSECTION\n")[1:]
+    ]
+    applied = [
+        {name: card for name, card in inner.items() if name in outer}
+        for inner, outer in zip(sections[:-1], sections[1:])
+    ]
+    assert applied == [
+        *[{"Inner_flap": ["1", "0.7"]}] * 2,
+        {"Inner_flap_2": ["1", "0.8"]},
+        {},
+        {"Inner_flap": ["1", "0.7"]},
+        {"left_outboard_a": ["1", "0.75"]},
+        {"left_outboard_2": ["1", "0.75"]},
+    ]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = asb.Airplane.from_AVL(tmp_path / "airplane.avl").wings[0]
+    for old, new in zip(wing.xsecs, result.xsecs, strict=True):
+        assert new.control_surfaces == old.control_surfaces
+
+
 def test_AVL_export_without_fuselages(tmp_path):
     airplane = make_airplane()
     airplane.export_AVL(tmp_path / "airplane.avl", include_fuselages=False)

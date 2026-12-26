@@ -11,7 +11,6 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
     get_UIUC_coordinates,
     get_file_coordinates,
 )
-from aerosandbox.library.aerodynamics import transonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,6 +24,7 @@ from aerosandbox.modeling.splines.hermite import (
 )
 from typing import Any
 import functools
+import inspect
 import json
 from pathlib import Path
 import os
@@ -40,11 +40,37 @@ def _as_vectors(*inputs: Vectorizable) -> list[Vectorizable]:
             np.size(x) == 0 or max(x.shape, default=1) < np.size(x)
         ):
             raise ValueError(
-                f"All operating points should be given as scalars, or as 1-dimensional arrays with at least one "
-                f"element; got an array of shape {x.shape}.\n"
-                "For a grid of points, give flattened arrays, and reshape the results."
+                f"This can only be a scalar, or a vector with one value for each operating point, but it is an array of "
+                f"shape {x.shape}. (In `AeroBuildup`, this holds for arrays in the airplane, such as deflections.)"
             )
     return vectors
+
+
+def _takes_batches(method):
+    """
+    Let NeuralFoil's functions take operating points of any shape: the inputs broadcast as in NumPy, and the results have
+    the shape of the batch. (See `aerosandbox.common.runs_on_batches()`.)
+    """
+    from aerosandbox.common import _unflatten
+
+    names = ("alpha", "Re", "mach", "n_crit", "xtr_upper", "xtr_lower")
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    def wrapped(*args, **kwargs):
+        inputs = signature.bind(*args, **kwargs)
+        inputs.apply_defaults()
+        values = {name: inputs.arguments[name] for name in names}
+        shape = np.broadcast_shapes(*map(np.shape, values.values()))
+        if len(shape) <= 1:
+            return method(*args, **kwargs)
+        n = int(np.prod(shape))
+        for name, value in values.items():
+            if np.ndim(value) > 0:
+                inputs.arguments[name] = np.reshape(np.broadcast_to(value, shape), n)
+        return _unflatten(method(*inputs.args, **inputs.kwargs), n, shape)
+
+    return wrapped
 
 
 @functools.lru_cache(maxsize=256)
@@ -549,6 +575,8 @@ class Airfoil(Polygon):
             **unstructured_interpolated_model_kwargs,
         )
 
+        from aerosandbox.library.aerodynamics import transonic
+
         ### Determine if separated
         alpha_stall_positive = np.max(data["alpha"])  # Across all Re
         alpha_stall_negative = np.min(data["alpha"])  # Across all Re
@@ -773,6 +801,7 @@ class Airfoil(Polygon):
         self.CD_function = CD_function
         self.CM_function = CM_function
 
+    @_takes_batches
     def get_aero_from_neuralfoil(
         self,
         alpha: Vectorizable,
@@ -1162,7 +1191,13 @@ class Airfoil(Polygon):
         """
         Return the index of the leading edge point in the airfoil coordinates.
         """
-        return int(np.argmin(self.x()))
+        index = np.known_value(np.argmin(self.x()))
+        if index is None:  # In a batch of `vmap()`
+            raise NotImplementedError(
+                "The airfoils of a batch have their leading edges at different points. Give them the same x "
+                "coordinates, such as with `KulfanAirfoil.to_airfoil()`, or use a loop."
+            )
+        return int(index)
 
     def lower_coordinates(self) -> np.ndarray:
         """
@@ -1270,7 +1305,22 @@ class Airfoil(Polygon):
         Airfoil
             A copy of the airfoil with the new coordinates.
         """
+        (upper, _), (lower, _) = self._resample_sides(
+            n_points_per_side, spacing_function_per_side
+        )
+        return Airfoil(
+            name=self.name,
+            coordinates=np.concatenate((upper, lower[1:, :]), axis=0),
+        )
 
+    def _resample_sides(
+        self, n_points_per_side: int = 100, spacing_function_per_side=np.cosspace
+    ) -> list[tuple[np.ndarray, bool]]:
+        """
+        Do the work of `repanel()`. For each side, return the new points, and whether they are on straight lines.
+
+        The first side is the upper one, from the trailing edge; the other one starts at the leading edge.
+        """
         old_upper_coordinates = (
             self.upper_coordinates()
         )  # Note: includes leading edge point, be careful about duplicates
@@ -1317,25 +1367,21 @@ class Airfoil(Polygon):
             # At corners between few points, splines overshoot far. This limit has a wide margin: the
             # airfoils in the database stay below 0.6%, and a plate or a diamond airfoil is above 6%.
             overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
-            return on_lines if overshoot > 0.01 * distances[-1] else on_spline
+            is_polygon = bool(overshoot > 0.01 * distances[-1])
+            return (on_lines if is_polygon else on_spline), is_polygon
 
-        new_upper_coordinates = resample(
+        new_upper = resample(
             old_upper_coordinates,
             upper_distances_from_TE,
             bc_type=((2, (0, 0)), (1, (0, -1))),
         )
-        new_lower_coordinates = resample(
+        new_lower = resample(
             old_lower_coordinates,
             lower_distances_from_LE,
             bc_type=((1, (0, -1)), (2, (0, 0))),
         )
 
-        return Airfoil(
-            name=self.name,
-            coordinates=np.concatenate(
-                (new_upper_coordinates, new_lower_coordinates[1:, :]), axis=0
-            ),
-        )
+        return [new_upper, new_lower]
 
     def normalize(
         self,
@@ -1830,6 +1876,8 @@ class Airfoil(Polygon):
 
             * A blend fraction of 1 will return an identical airfoil to the other one (`airfoil`
               parameter).
+
+            * If it is an optimization variable, the result is a KulfanAirfoil.
         n_points_per_side : int
             The number of points per side to use when blending the coordinates of the two
             airfoils.
@@ -1839,6 +1887,13 @@ class Airfoil(Polygon):
         Airfoil
             A new airfoil that is a blend of this airfoil and another one.
         """
+        if (
+            np.library_of(blend_fraction) == "unsolved"
+        ):  # Coordinates can't be variables
+            from aerosandbox.geometry.airfoil.kulfan_airfoil import _VariableBlend
+
+            return _VariableBlend(self, airfoil, blend_fraction)
+
         foil_a = self.repanel(n_points_per_side=n_points_per_side)
         foil_b = airfoil.repanel(n_points_per_side=n_points_per_side)
         a_fraction = 1 - blend_fraction

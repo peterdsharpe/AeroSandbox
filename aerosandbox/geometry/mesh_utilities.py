@@ -89,3 +89,33 @@ def convert_mesh_to_polydata_format(
     faces = [[len(face), *face] for face in faces]
     faces = np.reshape(np.array(faces), -1)
     return points, faces
+
+
+STRETCH = 2  # The length of the triangles of a closed skin along the part, relative to their width
+
+
+def zip_rows(
+    a: np.ndarray, b: np.ndarray, position_a: np.ndarray, position_b: np.ndarray
+) -> np.ndarray:
+    """
+    Make a strip of triangles between two rows of points, which can have different numbers of points.
+
+    Parameters
+    ----------
+    a, b : np.ndarray
+        The indices of the points of each row.
+    position_a, position_b : np.ndarray
+        How far each point is along its row. Both rows must start and end at the same positions.
+
+    Returns
+    -------
+    np.ndarray
+        The triangles, as an array of `len(a) + len(b) - 2` rows with the indices of three points.
+    """
+    # Go along both rows at once, one edge at a time. Each edge makes a triangle with the current point of the other row.
+    middles = np.concatenate(
+        [position_a[1:] + position_a[:-1], position_b[1:] + position_b[:-1]]
+    )
+    on_b = np.argsort(middles, kind="stable") >= len(a) - 1
+    i, j = np.cumsum(~on_b), np.cumsum(on_b)  # The points at the end of each edge
+    return np.stack([a[i - ~on_b], np.where(on_b, b[j], a[i]), b[j - on_b]], axis=1)
