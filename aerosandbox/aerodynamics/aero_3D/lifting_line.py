@@ -2,6 +2,7 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox.common import _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
+from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -598,7 +599,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         lambda x: np.sum(get_section_CLs(x)), alphas, like=CLs
                     )
                 )
-            else:
+            elif np.is_number(alphas):  # Each lift depends on its own angle only, so one direction gives all slopes
+                CLas = jacobian_of(lambda x: get_section_CLs(alphas + x), 0.0)
+            else:  # Only for the steps, which converge with any slope close to this, and with numbers with derivatives
                 CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,

@@ -765,7 +765,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             for key in coefficients:
                 tangent = _dual.tangent_of(results[key], k + m)
                 derivatives[name][key] = tangent[i] + tangent[k:].T @ changes[:, i]
+        # What `run()` sets, but as plain numbers, and the solver of the numbers
         attributes = map_arrays(_dual.get_value, vars(analysis), ("dual",))
+        attributes |= {k: v for k, v in vars(numbers).items() if k in ("_opti", "sol", "solve")}
         self.__dict__.update(
             {
                 k: v
