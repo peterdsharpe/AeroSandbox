@@ -9,9 +9,21 @@ import casadi as _cas
 import numpy as _onp
 
 _CONDITIONS = {
-    *(_cas.OP_LT, _cas.OP_LE, _cas.OP_EQ, _cas.OP_NE),
-    *(_cas.OP_NOT, _cas.OP_AND, _cas.OP_OR),
+    _cas.OP_LT,
+    _cas.OP_LE,
+    _cas.OP_EQ,
+    _cas.OP_NE,
+    _cas.OP_NOT,
+    _cas.OP_AND,
+    _cas.OP_OR,
 }
+
+
+def _is_condition(x: _cas.MX) -> bool:
+    """Return whether this is a condition on variables, or consists of some, such as `(x > 0) * (x < 9)`."""
+    return x.op() in _CONDITIONS or (
+        x.n_dep() > 0 and all(_is_condition(x.dep(i)) for i in range(x.n_dep()))
+    )
 
 
 def _to_indices(index, shape: tuple[int, ...]):
@@ -21,7 +33,7 @@ def _to_indices(index, shape: tuple[int, ...]):
     if isinstance(index, tuple):  # One index for each axis
         return tuple(_to_indices(j, shape[i : i + 1]) for i, j in enumerate(index))
     if isinstance(index, _cas.MX):
-        if index.numel() > 1 and index.op() in _CONDITIONS:
+        if index.numel() > 1 and _is_condition(index):
             raise TypeError(
                 "A condition on variables can't select elements, since their number would change during the "
                 "optimization. Use `np.where()` instead: for example, `np.sum(np.where(x > 0, x, 0))`."
@@ -29,7 +41,7 @@ def _to_indices(index, shape: tuple[int, ...]):
         return index
     if isinstance(index, list) and any(isinstance(i, (bool, _onp.bool)) for i in index):
         index = _onp.array(index)
-    if getattr(index, "dtype", None) != bool or index.ndim == 0:
+    if getattr(getattr(index, "dtype", None), "kind", None) != "b" or index.ndim == 0:
         return index
 
     mask = _onp.asarray(index)
@@ -60,16 +72,15 @@ def _keep_shape(method):
     """
     Let `(x + number) - x` have the shape of x. CasADi simplifies it to the number alone.
 
-    This does not reach `np.subtract()`, which CasADi 3.8 calculates without these methods.
-
     Remove this once we require a CasADi with https://github.com/casadi/casadi/pull/4568.
     """
 
     @functools.wraps(method)
     def repaired(x, y):
         result = method(x, y)
-        if isinstance(result, _cas.MX) and result.numel() == 1 < x.numel():
-            return _cas.repmat(result, *x.shape)
+        if isinstance(x, _cas.MX) and isinstance(result, _cas.MX):
+            if result.numel() == 1 < x.numel():
+                return _cas.repmat(result, *x.shape)
         return result
 
     return repaired
@@ -82,3 +93,8 @@ for _type in (_cas.MX, _cas.SX, _cas.DM):
 for _name in ("__add__", "__radd__", "__iadd__", "__sub__", "__rsub__", "__isub__"):
     if hasattr(_cas.MX, _name):
         setattr(_cas.MX, _name, _keep_shape(getattr(_cas.MX, _name)))
+
+# CasADi 3.8 calculates `np.add()` and `np.subtract()` with the functions in this table instead.
+_functions = getattr(_cas.casadi, "_NUMPY_UFUNC_DISPATCH", {})
+for _name in _functions.keys() & {"add", "subtract"}:
+    _functions[_name] = _keep_shape(_functions[_name])

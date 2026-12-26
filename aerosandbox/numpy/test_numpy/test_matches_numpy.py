@@ -289,6 +289,7 @@ CASES = [
     ("assignment to a mask", _set_elements_of_mask, [(V,), ((4, 2),)]),
     ("(x + y) - x", lambda np, x, y: np.sum((x + y) - x), [(V, S), (M, S)]),
     ("(y - x) + x", lambda np, x, y: np.sum((y - x) + x), [(V, S), (M, S)]),
+    ("subtract", lambda np, x, y: np.sum(np.subtract(x + y, x)), [(V, S)]),
     ("cumsum, diag", lambda np, x: np.cumsum(np.diag(x), axis=0), [(V,)]),
 ]
 
