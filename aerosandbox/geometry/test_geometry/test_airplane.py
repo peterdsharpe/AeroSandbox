@@ -110,7 +110,7 @@ def test_reference_values_follow_the_main_wing(tmp_path):
     assert "c_ref=3" in code and "s_ref" not in code
     for copy in (
         airplane,
-        airplane.deepcopy(),
+        airplane.copy(),
         asb.load(tmp_path / "airplane.asb", verbose=False),
     ):
         for xsec in copy.wings[1].xsecs:

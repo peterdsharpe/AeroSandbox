@@ -1,3 +1,4 @@
+import copy
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
@@ -1075,7 +1076,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         for (name, op_point), solution in zip(
             incremented_op_points.items(), solutions[1:]
         ):
-            analysis = self.copy()
+            analysis = copy.copy(self)
             analysis.op_point = op_point
             incremented_results[name] = analysis._save_solution(solution)
         return self._save_solution(solutions[0]), incremented_results

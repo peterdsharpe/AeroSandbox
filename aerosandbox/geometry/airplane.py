@@ -1119,7 +1119,7 @@ class Airplane(AeroSandboxObject):
                 f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
             )
 
-        deflected_airplane = copy.deepcopy(self)
+        deflected_airplane = self.copy()
 
         for name, deflection in control_surface_deflection_mappings.items():
             for wi, wing in enumerate(deflected_airplane.wings):

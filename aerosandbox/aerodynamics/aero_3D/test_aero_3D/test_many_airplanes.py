@@ -218,6 +218,88 @@ def test_jax_vmap_against_a_loop():
     assert batch == pytest.approx(run_in_a_loop(f), rel=1e-5, abs=1e-5)
 
 
+def get_size(airplane):
+    """A number from the geometry of an airplane, which depends on most of its numbers."""
+    wing, fin = airplane.wings
+    return (
+        wing.area()
+        + wing.mean_aerodynamic_chord() * wing.volume()
+        + fin.aerodynamic_center()[2]
+    )
+
+
+def test_derivatives_by_an_airplane():
+    """
+    An airplane is a tree of numbers: `jax.grad()` and `torch.func.grad()` take one, and give an airplane of the derivatives
+    by each number in it, as `Opti` computes them. The exponents of a `KulfanAirfoil` stay plain numbers.
+    """
+    torch, jax = pytest.importorskip("torch"), pytest.importorskip("jax")
+    from torch.utils import _pytree
+
+    airplane = make_airplane(P[0])
+    numbers, tree = _pytree.tree_flatten(airplane)
+    ends = onp.cumsum([onp.size(x) for x in numbers])
+
+    def get_size_of_vector(v):
+        starts = ends - [onp.size(x) for x in numbers]
+        parts = [
+            np.reshape(v[a:b], onp.shape(x)) for x, a, b in zip(numbers, starts, ends)
+        ]
+        return get_size(tree.unflatten(parts))
+
+    exact = np.gradient_of(
+        get_size_of_vector, onp.concatenate([onp.ravel(x) for x in numbers])
+    )
+    by_torch = torch.func.grad(get_size)(_pytree.tree_map(torch.as_tensor, airplane))
+    by_jax = jax.grad(get_size)(jax.tree.map(jax.numpy.asarray, airplane))
+    for gradient, get_leaves, tolerance in [
+        (by_torch, _pytree.tree_leaves, 1e-12),
+        (
+            by_jax,
+            jax.tree.leaves,
+            1e-5,
+        ),  # Single precision, unless JAX is set to double
+    ]:
+        assert type(gradient) is asb.Airplane
+        assert gradient.wings[0].xsecs[0].airfoil.N1 == 0.5
+        found = onp.concatenate(
+            [onp.ravel(onp.asarray(x)) for x in get_leaves(gradient)]
+        )
+        assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
+
+
+def test_torch_vmap_over_airplanes():
+    """`torch.vmap()` takes a batch of airplanes, as one airplane whose numbers have an axis more, in front."""
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree
+
+    airplanes = [make_airplane(p) for p in P]
+    batch = _pytree.tree_map(lambda *x: torch.tensor(onp.stack(x)), *airplanes)
+    op_point = asb.OperatingPoint(velocity=15.0, alpha=3.0)
+
+    def get_lift(airplane):
+        return asb.AeroBuildup(airplane, op_point).run()["CL"]
+
+    lift = torch.vmap(get_lift)(batch).numpy()
+    assert lift == pytest.approx([get_lift(x) for x in airplanes], rel=1e-11)
+
+
+def test_jax_jit_of_a_function_of_an_airplane_traces_it_once():
+    jax = pytest.importorskip("jax")
+    traces = []
+
+    @jax.jit
+    def f(airplane):
+        traces.append(airplane)
+        return get_size(airplane)
+
+    airplanes = [make_airplane(p) for p in P]
+    assert [f(x) for x in airplanes] == pytest.approx(
+        [get_size(x) for x in airplanes], rel=1e-5
+    )
+    assert len(traces) == 1
+
+
 @pytest.mark.parametrize("library", ["numbers", "Opti", "torch"])
 @pytest.mark.parametrize(
     "Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]

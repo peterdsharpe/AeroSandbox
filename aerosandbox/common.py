@@ -245,7 +245,7 @@ def runs_on_batches(one_at_a_time: bool = False) -> Callable:
             )
 
             def run(op_point):
-                analysis = self.copy()
+                analysis = copy.copy(self)
                 analysis.op_point = op_point
                 return method(analysis, *args, **kwargs)
 
@@ -295,8 +295,9 @@ def _is_number(x) -> bool:
     """
     Return whether `x` is a leaf of the tree of an object: a float, a complex number, an array, a tensor of PyTorch, an array
     of JAX, or an unknown of an `Opti`. Lists, tuples, dictionaries and objects are branches. All else is fixed: strings,
-    None, booleans, integers (such as counts), functions, and others. These decide what a model is, so JAX compares and
-    hashes them, to know whether a function needs tracing again, and they are the same in a copy and in a derivative.
+    None, booleans, integers (such as counts), functions, and others, and the attributes that a class names in
+    `_decides_the_model`. These decide what a model is, so JAX compares and hashes them, to know whether a function needs
+    tracing again, and they are the same in a copy and in a derivative.
     """
     return (
         isinstance(x, (float, complex, np.ndarray, np.inexact))
@@ -349,19 +350,21 @@ def _take(x, fixed, numbers: list) -> None:
 _LAYOUT = "_tree_layout"
 
 
-def _flatten(obj: "AeroSandboxObject") -> tuple[list, tuple]:
+def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
     """Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch."""
     attributes = dict(vars(obj))
     layout = attributes.pop(_LAYOUT, None)
     numbers = []
     if layout is None:
-        layout = _split(attributes, numbers)
+        fixed = type(obj)._decides_the_model
+        parts = [v if k in fixed else _split(v, numbers) for k, v in attributes.items()]
+        layout = _Branch(dict, tuple(attributes), tuple(parts))
     else:
         _take(attributes, layout, numbers)
     return numbers, (type(obj), layout)
 
 
-def _unflatten(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
+def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     """Return an object with these fixed parts and numbers."""
     cls, layout = fixed
     numbers = list(numbers)
@@ -388,8 +391,10 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
                 return x
         return copies[id(x)]
 
-    numbers, (cls, attributes) = _flatten(obj)
-    new = copies[id(obj)] = object.__new__(cls)  # First, for an object that contains itself
+    numbers, (cls, attributes) = _to_tree(obj)
+    new = copies[id(obj)] = object.__new__(
+        cls
+    )  # First, for an object that contains itself
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     return new
@@ -398,14 +403,14 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
 def _register_with_jax(cls: type) -> None:
     import jax
 
-    jax.tree_util.register_pytree_node(cls, _flatten, _unflatten)
+    jax.tree_util.register_pytree_node(cls, _to_tree, _from_tree)
 
 
 def _register_with_torch(cls: type) -> None:
     import torch.utils._pytree  # PyTorch has no public module for this yet
 
     torch.utils._pytree.register_pytree_node(
-        cls, _flatten, lambda numbers, fixed: _unflatten(fixed, numbers)
+        cls, _to_tree, lambda numbers, fixed: _from_tree(fixed, numbers)
     )
 
 
@@ -437,8 +442,12 @@ class _RegisterWhenImported:
     def find_spec(self, name, path=None, target=None):
         if name not in _REGISTER:
             return None
-        finders = [f for f in sys.meta_path if f is not self and hasattr(f, "find_spec")]
-        spec = next(filter(None, (f.find_spec(name, path, target) for f in finders)), None)
+        finders = [
+            f for f in sys.meta_path if f is not self and hasattr(f, "find_spec")
+        ]
+        spec = next(
+            filter(None, (f.find_spec(name, path, target) for f in finders)), None
+        )
         if spec is None or not hasattr(spec.loader, "exec_module"):
             return spec
         exec_module = spec.loader.exec_module
@@ -469,7 +478,9 @@ class AeroSandboxObject(ABC):
 
     In such a tree, floats, complex numbers, arrays, tensors, and the unknowns of an
     ``Opti`` are the leaves. All else, such as strings, None, booleans, integers,
-    and functions, is fixed: it decides what a model is.
+    and functions, is fixed: it decides what a model is. So are the numbers whose
+    names a class gives in ``_decides_the_model``, which its formulas can only use
+    as plain numbers, such as the exponents of the shapes of a ``KulfanAirfoil``.
 
     All geometry objects (Airplane, Wing, Airfoil, etc.) and analysis objects
     inherit from this class.
@@ -481,6 +492,7 @@ class AeroSandboxObject(ABC):
     """
 
     _asb_metadata: dict[str, str] | None = None
+    _decides_the_model: tuple[str, ...] = ()  # Numbers that are fixed; see above
 
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded; see `_RegisterWhenImported`."""

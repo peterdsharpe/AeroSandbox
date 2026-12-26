@@ -1,3 +1,4 @@
+import copy
 import functools
 import re
 from typing import Any, Callable
@@ -220,7 +221,7 @@ class _StabilityDerivatives:
         results = self.run()
         incremented_results = {}
         for name, op_point in incremented_op_points.items():
-            analysis = self.copy()
+            analysis = copy.copy(self)
             analysis.op_point = op_point
             # Past stall, there can be several solutions. So start from the one that was found.
             # (The `run()` of a subclass may not have any.)
