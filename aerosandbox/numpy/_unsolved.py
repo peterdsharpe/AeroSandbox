@@ -29,8 +29,8 @@ from aerosandbox.numpy._dispatch import _libraries, library_of
 load_engine = None
 """
 A function that returns the engine of `Opti`, the module that turns records into graphs of its library, CasADi. The numerics
-do not import the optimization layer above them: `aerosandbox.optimization` sets this when it is imported, and `import
-aerosandbox` imports it. The engine loads CasADi, so it is loaded only when something needs it.
+do not import the optimization layer above them: `aerosandbox.optimization._engine` sets this when it is imported, and
+`import aerosandbox` imports it. The engine loads CasADi, so it is loaded only when something needs it.
 
 The numerics need from the engine `jacobian()` (for `gradient()`), `known_value()`, the graphs of their own `Operation`s
 (`make_interpolant()`, `solve_ode()`, `stop_derivatives()`), and, for matrices of CasADi that users mix in, `adopt()` and
