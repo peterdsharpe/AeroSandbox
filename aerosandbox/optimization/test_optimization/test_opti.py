@@ -473,9 +473,18 @@ def test_solver_limits_and_options():
     assert get_stats(max_runtime=1e-9)["return_status"] == "Maximum_WallTime_Exceeded"
     assert get_stats(options={"ipopt.max_iter": 2})["iter_count"] == 2
 
-    loose = opti.solve(verbose=False, options={"ipopt.tol": 1e-2})
-    tight = opti.solve(verbose=False, options={"ipopt.tol": 1e-10})
+    loose = opti.solve(verbose=False, tolerance=1e-2)
+    tight = opti.solve(verbose=False, tolerance=1e-10)
     assert abs(tight(x) - 1) < abs(loose(x) - 1)
+    assert tight.stats()["n_call_nlp_hess_l"] > 0
+    approximate = opti.solve(verbose=False, exact_hessian=False, tolerance=1e-10)
+    assert approximate.stats().get("n_call_nlp_hess_l", 0) == 0
+    assert approximate(x) == pytest.approx(tight(x), abs=1e-2)
+
+    opti.subject_to(x >= 2)  # The barrier strategy matters only with inequalities
+    adaptive, monotone = [opti.solve(verbose=False, barrier_strategy=s) for s in ("adaptive", "monotone")]
+    assert adaptive(x) == pytest.approx(monotone(x)) == pytest.approx(2)
+    assert adaptive.stats()["iter_count"] != monotone.stats()["iter_count"]
 
 
 def test_simple_bounds_of_functions_with_jumps():
@@ -768,7 +777,7 @@ def test_ctrl_c_stops_a_sweep(where):
         )
         is_solving.append(True)
     opti.minimize(f)
-    options = {"behavior_on_failure": "return_last", "options": {"ipopt.tol": 1e-300}}
+    options = {"behavior_on_failure": "return_last", "tolerance": 1e-300}
     timer = threading.Timer(0.5, _thread.interrupt_main)
     if where == "callback":
         options["callback"] = lambda i: _thread.interrupt_main()

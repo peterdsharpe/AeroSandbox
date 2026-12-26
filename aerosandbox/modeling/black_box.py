@@ -24,12 +24,20 @@ def black_box(
     library: Literal["torch", "jax"] | None = None,
 ) -> Callable[..., Vectorizable]:
     """
-    Wrap a function as a black box, allowing it to be used in AeroSandbox / CasADi optimization
+    Wrap an outside function, allowing it to be used in AeroSandbox / CasADi optimization
     problems.
 
-    Inputs and outputs can be scalars, or vectors with the lengths `n_in` and `n_out`. Obtains
-    gradients via finite differences, or from `jacobian`, if the function has its own (such as a CFD
-    code with an adjoint solver).
+    Inputs and outputs can be scalars, or vectors with the lengths `n_in` and `n_out`. The
+    derivatives come from:
+
+    - PyTorch or JAX, if the function is written in one of these and `library` says which: first
+      and second derivatives are exact. Such as a neural network, or a function written with
+      `aerosandbox.numpy` (with `library="torch"`).
+    - `jacobian`, if the function has its own first derivatives (such as a CFD code with an adjoint
+      solver). Second derivatives then come from finite differences of these.
+    - Finite differences otherwise. These are only for a true black box, such as another program,
+      whose derivatives no library can compute.
+
     Assumes that the function's Jacobian is fully dense, always.
 
     Parameters
@@ -59,7 +67,7 @@ def black_box(
 
         `asb.Opti` also uses second derivatives by default, and those are only accurate with
         "central" and "smoothing". Use "forward" and "backward" only together with
-        `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
+        `opti.solve(exact_hessian=False)`.
     fd_step : float | None, optional
         The step size used for finite-differencing. Maps to the CasADi `fd_options["h"]` option;
         if not specified, CasADi's default is used, about 6e-6 times the `scale` of the variable. A
@@ -79,12 +87,30 @@ def black_box(
 
         `asb.Opti` gets second derivatives from finite differences of this function, with the
         settings above. If your derivatives are noisy or slow, avoid these with
-        `opti.solve(options={"ipopt.hessian_approximation": "limited-memory"})`.
+        `opti.solve(exact_hessian=False)`.
 
         With wrong derivatives, an optimization fails, or converges to a wrong optimum. To compare
         yours with finite differences, use `opti.solve(options={"ipopt.derivative_test":
         "first-order", "ipopt.point_perturbation_radius": 1e-3})`. (By default, this test moves
         each variable by up to 10, where your function may not work.)
+    library : Literal["torch", "jax"] | None, optional
+        The library that the function is written in, from which its first and second derivatives
+        come, exactly. None for a function without derivatives.
+
+        Then the function gets one point at a time: each argument as a tensor (of shape `()` for
+        a length of 1, else `(length,)`), and returns `n_out` numbers. The arguments of the
+        wrapped function can have more axes in front, for several points, which broadcast against
+        each other as in NumPy. The result has these axes in front, too. In an optimization, all
+        points are one step, and the derivatives that the solver sees connect each point with
+        itself only: 1,000 points of 8 inputs give 1,000 blocks of 8 by 8, not a matrix of
+        8,000 by 8,000.
+
+        The solver works in float64. A `torch.nn.Module`, such as a network trained in float32,
+        runs with its weights in float64 there, so that its values are smooth to the last digit.
+        Its weights may need gradients: their values are used, not changed. Other functions get
+        tensors in float64. Functions of JAX run with float64 enabled. With tensors or arrays of
+        JAX as inputs, outside of an optimization, the wrapped function calls the function itself,
+        so its derivatives pass through.
 
     Returns
     -------
@@ -113,6 +139,15 @@ def black_box(
     >>> sol = opti.solve(verbose=False)
     >>> print(sol(shape).round(3), round(sol(alpha), 3))
     [0.3 0.3 0.3 0.3 0.3] 3.0
+
+    A network of PyTorch, with 2 inputs and 1 output, at 100 points:
+
+    >>> import torch
+    >>> network = torch.nn.Sequential(torch.nn.Linear(2, 16), torch.nn.Tanh(), torch.nn.Linear(16, 1))
+    >>> surrogate = asb.black_box(network, n_in=[2], library="torch")
+    >>> opti = asb.Opti()
+    >>> x = opti.variable(init_guess=numpy.zeros((100, 2)), lower_bound=-1, upper_bound=1)
+    >>> opti.minimize(numpy.sum(surrogate(x)))
     """
     ### Grab the signature of the function to be wrapped - we'll need it. A network of PyTorch takes that of `forward()`.
     signature = inspect.signature(getattr(function, "forward", function))
@@ -442,8 +477,11 @@ class _Run:
                 Y, J = torch.func.vmap(lambda x: (self.item(x), torch.func.jacrev(self.item)(x)))(self.x)
             Y, J = Y.cpu(), J.cpu()
         else:
+            import jax
+
             self.x = X
-            Y, J = _jax_functions(model)[0](X)
+            with jax.enable_x64(True):
+                Y, J = _jax_functions(model)[0](X)
         J = _numpy.asarray(J, float)[:, :, active]  # [point, output, active input]
         self.Y, self.J = _numpy.asarray(Y, float), J.transpose(0, 2, 1)
         if self.Y.shape[1:] != (model.n_outputs,):
@@ -464,7 +502,10 @@ class _Run:
             with torch.no_grad():
                 H = torch.func.vmap(torch.func.jacrev(torch.func.jacrev(f)))(self.x, g).cpu()
         else:
-            H = _jax_functions(self.model)[1](self.x, g)
+            import jax
+
+            with jax.enable_x64(True):
+                H = _jax_functions(self.model)[1](self.x, g)
         return _numpy.asarray(H, float)[:, self.active][:, :, self.active]
 
 

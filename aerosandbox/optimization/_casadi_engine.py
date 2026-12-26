@@ -868,6 +868,9 @@ class CasadiEngine(Engine):
         problem: Problem,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
+        barrier_strategy: str = "adaptive",
         callback=None,
         verbose: bool = False,
         warm_start_duals: bool = False,
@@ -891,7 +894,8 @@ class CasadiEngine(Engine):
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
             "ipopt.max_wall_time": max_runtime,
-            "ipopt.mu_strategy": "adaptive",
+            "ipopt.tol": tolerance,
+            "ipopt.mu_strategy": barrier_strategy,
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
@@ -901,6 +905,8 @@ class CasadiEngine(Engine):
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
         }
+        if not exact_hessian:
+            all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
         if jit and not _block.has_callbacks(cas.veccat(f, g)):
@@ -913,7 +919,7 @@ class CasadiEngine(Engine):
             all_options["print_time"] = False  # No time printing
             all_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
-        approximation = options.get("ipopt.hessian_approximation")
+        approximation = {**all_options, **options}.get("ipopt.hessian_approximation")
         # (With simple bounds, CasADi's function would get fewer multipliers.)
         if approximation != "limited-memory" and not detect_simple_bounds:
             all_options.update(_get_hessian_options(f, g, x, p))

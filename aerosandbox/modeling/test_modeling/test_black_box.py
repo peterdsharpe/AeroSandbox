@@ -58,9 +58,7 @@ def test_black_box_fd_methods(fd_method):
     x = opti.variable(init_guess=1, lower_bound=-5, upper_bound=5)
     opti.minimize(wrapped(x))
 
-    sol = opti.solve(
-        verbose=False, options={"ipopt.hessian_approximation": "limited-memory"}
-    )
+    sol = opti.solve(verbose=False, exact_hessian=False)
     assert sol(x) == pytest.approx(2, abs=1e-4)
 
 
@@ -206,13 +204,8 @@ def test_black_box_vectors_and_jacobian(jacobian):
     outputs = black_box(hs100, n_in=[7], n_out=5, jacobian=jacobian)(x)
     opti.minimize(outputs[0])
     opti.subject_to(outputs[1:] >= 0)
-    if (
-        jacobian is None
-    ):  # Second derivatives by finite differences alone take many calls
-        options = {"ipopt.hessian_approximation": "limited-memory"}
-    else:
-        options = {}
-    sol = opti.solve(verbose=False, options=options)
+    # Second derivatives by finite differences alone take many calls
+    sol = opti.solve(verbose=False, exact_hessian=jacobian is not None)
 
     assert sol(outputs[0]) == pytest.approx(680.6300573, rel=1e-7)
 
@@ -367,4 +360,5 @@ def test_black_box_of_jax():
     x = opti.variable(init_guess=np.zeros(2))
     opti.minimize(wrapped(x))
     sol = opti.solve(verbose=False)
-    np.testing.assert_allclose(sol(x), [0.5, 0.5], atol=1e-4)  # 4 (x - 1)^3 + x = 0
+    assert sol.stats()["iter_count"] < 20
+    np.testing.assert_allclose(4 * (sol(x) - 1) ** 3 + sol(x)[::-1], 0, atol=1e-8)
