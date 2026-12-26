@@ -328,7 +328,7 @@ for row in rows:
 
 Wing loading (weight per wing area), lift-to-drag ratio, and speed are within about 15% of Dawn's, because they follow from the same physics. Our lift coefficient is higher, since nothing here asks for a margin to stall in gusts. Dawn is larger because it must do more:
 
-- It must still fly on August 31, with `{python} f"{24 - power_solar.length_day(35, 243) / u.hour:.1f}"` hours of night instead of `{python} f"{night:.1f}"`.
+- It must still fly on August 31, with `{python} f"{24 - power_solar.length_day(latitude_deg=35, day_of_year=243) / u.hour:.1f}"` hours of night instead of `{python} f"{night:.1f}"`.
 - Its payload uses 500 W by day.
 - It must hold its position anywhere over the continental USA.
 - Its structure has margins for gusts and maneuvers.

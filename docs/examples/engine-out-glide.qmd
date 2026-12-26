@@ -180,7 +180,7 @@ plt.show()
 ```
 
 1. **Pull up at once.** At 55 m/s, the airplane is far too fast for a good glide. It trades the speed for `{python} f"{np.max(glide.altitude) - 1000:.0f}"` m of height, rather than lose it to drag.
-2. **Hold the best angle of attack**, here `{python} f"{np.median(glide.alpha):.1f}"`°, where the ratio of lift to drag is highest. The speed is then about `{python} f"{np.median(glide.speed):.0f}"` m/s (`{python} f"{np.median(glide.speed) / 0.5144:.0f}"` knots). It falls slowly on the way down, because the air gets denser.
+2. **Hold the best angle of attack**, here `{python} f"{np.median(glide.alpha_deg):.1f}"`°, where the ratio of lift to drag is highest. The speed is then about `{python} f"{np.median(glide.speed):.0f}"` m/s (`{python} f"{np.median(glide.speed) / 0.5144:.0f}"` knots). It falls slowly on the way down, because the air gets denser.
 3. **Flare at the end.** Near the ground, the pilot raises the nose up to the limit of 15°, and the last speed becomes distance. A real pilot keeps a reserve for obstacles and the landing. The optimized glide has none, because no constraint demands it.
 
 A check by hand: speed and height together are worth a height of $h + V^2/2g$ = `{python} f"{1000 + 55**2 / 2 / 9.81:.0f}"` m. Times a glide ratio of `{python} f"{best_ratio:.1f}"`, this gives at most `{python} f"{(1000 + 55**2 / 2 / 9.81) * best_ratio / 1000:.1f}"` km. The optimized glide reaches `{python} f"{glide.x_e[-1] / ((1000 + 55**2 / 2 / 9.81) * best_ratio):.0%}"` of it. The rest is lost in the pull-up and the flare, and in the speed at touchdown.

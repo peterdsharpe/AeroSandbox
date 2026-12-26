@@ -119,7 +119,7 @@ class WingStrips:
 
         self.AR_equal = repeat_wing_property("AR_equal")
         self.AR_opposite = repeat_wing_property("AR_opposite")
-        self.sweep = repeat_wing_property("sweep")
+        self.sweep_deg = repeat_wing_property("sweep_deg")
         self.spans_effective = [p["span_effective"] for p in wing_properties]
         self.oswalds_efficiencies = [p["oswalds_efficiency"] for p in wing_properties]
 
@@ -443,7 +443,7 @@ class WingStrips:
 
         return {
             "MAC": wing_MAC,
-            "sweep": wing_sweep,
+            "sweep_deg": wing_sweep,
             "span": span,
             "span_effective": span_effective,
             "oswalds_efficiency": oswalds_efficiency,

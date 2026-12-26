@@ -50,7 +50,7 @@ def make_airplane(span, chord, tail_length):  # m
     return asb.Airplane(wings=[wing, tail])
 ```
 
-Which dimension costs the most drag? Give the function tensors with `requires_grad=True`, and call `backward()` on the drag. One call gives its derivatives with respect to all dimensions. (`alpha` is the angle of attack, between the wing and the air that comes toward it.)
+Which dimension costs the most drag? Give the function tensors with `requires_grad=True`, and call `backward()` on the drag. One call gives its derivatives with respect to all dimensions. (`alpha_deg` is the angle of attack in degrees, between the wing and the air that comes toward it.)
 
 ```{python}
 import torch

@@ -230,9 +230,9 @@ import aerosandbox as asb
 asb.OperatingPoint(velocity=20, alpha=5)
 ```
 
-Arguments in degrees are given by name only, and so are the arguments after them: `asb.OperatingPoint(atmosphere, 20, 5)` and `xfoil.alpha(5)` are errors, `asb.OperatingPoint(atmosphere, 20, alpha_deg=5)` and `xfoil.alpha(alpha_deg=5)` work.
+Arguments in degrees are given by name only, and so are the arguments after them: `asb.OperatingPoint(atmosphere, 20, 5)` is an error, `asb.OperatingPoint(atmosphere, 20, alpha_deg=5)` works. The exception is `xfoil.alpha(5)`, named for XFoil's own angle, which XFoil defines in degrees.
 
-To update a script, run it and change the name in each error, or replace the names in this table. `.asb` files and pickles of version 4 load with the new names.
+To update a script, run it and change the name in each error, or replace the names in this table. `.asb` files and pickles of version 4 load with the new names. Search also for old names in strings: `getattr(x, "alpha", None)` returns `None` and `hasattr(x, "alpha")` returns `False`, without an error.
 
 | Version 4 | Version 5 | Where |
 |---|---|---|

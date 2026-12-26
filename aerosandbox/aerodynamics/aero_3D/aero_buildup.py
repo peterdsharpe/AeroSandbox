@@ -886,7 +886,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             aerolib.CL_over_Cl(
                 aspect_ratio=of_strips(aspect_ratio),
                 mach=mach,
-                sweep_deg=of_strips(strips.sweep),
+                sweep_deg=of_strips(strips.sweep_deg),
                 Cl_is_compressible=True,
             )
             for aspect_ratio in (strips.AR_equal, strips.AR_opposite)

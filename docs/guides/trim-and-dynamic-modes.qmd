@@ -255,7 +255,7 @@ swing = time[slowest[1]] - time[slowest[0]]  # s
 phugoid = 2 * np.pi / modes["phugoid"]["eigenvalue_imag"]  # s
 ```
 
-- **The short period:** the nose comes up, and within a second the angle of attack settles near `{python} f"{flight.alpha[20]:.1f}"`°, up from `{python} f"{alpha:.1f}"`°.
+- **The short period:** the nose comes up, and within a second the angle of attack settles near `{python} f"{flight.alpha_deg[20]:.1f}"`°, up from `{python} f"{alpha:.1f}"`°.
 - **The phugoid:** the additional lift makes the airplane climb, up to `{python} f"{np.max(flight.altitude):.0f}"` m higher, and this costs speed. Then it sinks and becomes faster again. One swing takes `{python} f"{swing:.0f}"` s, less than the `{python} f"{phugoid:.0f}"` s from `asb.get_modes`, because the airplane now flies slower.
 - **The swings die out** only after several minutes. Then the airplane flies at about 44 m/s, and hardly climbs. The elevator sets the speed. For a steady climb, add thrust.
 

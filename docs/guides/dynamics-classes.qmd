@@ -109,7 +109,7 @@ print("| Class | States | You also choose | Default axes of `add_force()` |")
 print("|:--|:--|:--|:--|")
 for name in names:
     cls = getattr(asb, "Dynamics" + name)
-    choices = [k for k in cls().control_variables if k in ("alpha", "beta", "bank")]
+    choices = [k for k in cls().control_variables if k in ("alpha_deg", "beta_deg", "bank")]
     states = " ".join(f"`{k}`" for k in cls().state)
     axes = inspect.signature(cls.add_force).parameters["axes"].default
     choices = " ".join(f"`{k}`" for k in choices) or "–"
