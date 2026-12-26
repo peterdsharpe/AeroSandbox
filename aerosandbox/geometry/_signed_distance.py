@@ -616,6 +616,16 @@ def _search(
     moves = (
         onp.sum(tangent**2, -1) > 0
     )  # Else the parameter is not free: it moves nothing (as on a sharp edge)
+    ### Nor where the distance has no curvature along the surface (at the center of a circle, all its points are as
+    ### close): there, the step of `_closest()` would divide rounding errors by rounding errors. Below sqrt(eps) of
+    ### the tangent's square, rounding errors make up more than sqrt(eps) of that curvature.
+    offset = a + w * along - p
+    d_along = db - da
+    h_pp = onp.sum(tangent**2, -1) + onp.sum(offset * (dda + w * (ddb - dda)), -1)
+    h_pt = onp.sum(tangent * along, -1) + onp.sum(offset * d_along, -1)
+    h_tt = onp.sum(along**2, -1)
+    curvature = h_pp - onp.where((t > 0) & (t < 1), h_pt**2 / nonzero(h_tt), 0)
+    moves &= curvature > onp.sqrt(onp.finfo(float).eps) * onp.sum(tangent**2, -1)
     ### Where the parameter's speed is zero (as at the leading edge of a plate), the tangent goes as the second
     ### derivative; at a cross-section of zero size, as at its side
     tangent = onp.where(
@@ -822,7 +832,19 @@ def _search(
         height = onp.sum(
             (points - origins[face_xsecs[face]]) * normals[face_xsecs[face]], -1
         )
-        result[:, 5] = onp.where(is_face, sign * onp.sign(height), 0)
+        ### (On its plane, from the side of the face that is outside)
+        orientation_of_face = onp.stack(
+            [
+                onp.sign(onp.sum(onp.broadcast_to(n, points.shape) * normals[i], -1))
+                for i, n, _ in faces
+            ],
+            -1,
+        )[rows, face]
+        result[:, 5] = onp.where(
+            is_face,
+            onp.where(height != 0, sign * onp.sign(height), orientation_of_face),
+            0,
+        )
     return result
 
 
@@ -874,14 +896,11 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
         both > 0, (h_pt * g_param - h_pp * g_t) / det, free_t * -g_t / nonzero(h_tt)
     )
     sp, st = step_param[..., None], step_t[..., None]
-    closest = (
-        offset
-        + points
-        + tangent * sp
-        + along * st
-        + bend * sp**2 / 2
-        + d_along * sp * st
-    )
+    ### The step's value is zero up to rounding errors, but where the curvature of the distance along the surface is zero
+    ### (at the center of a circle, all its points are as close), those can be as large as the step: so the value is
+    ### that of the point found, and the step gives only the derivatives
+    shift = tangent * sp + along * st + bend * sp**2 / 2 + d_along * sp * st
+    closest = offset + points + (shift - np.stop_derivatives(shift))
     to_side = sign * square_root(_dot(closest - points, closest - points))
     face_normal = face @ normals
     height = _dot(points - face @ origins, face_normal)

@@ -52,6 +52,30 @@ def test_cylinder():
     assert cylinder().signed_distance(points) == pytest.approx(expected, abs=1e-6)
 
 
+def test_points_where_a_whole_circle_is_closest():
+    """On the axis of a round fuselage off the origin, and at the center of a ball: the depth, and derivatives of 1."""
+    for y, z in [(1, 0), (0, 1), (1, 1)]:
+        tube = asb.Fuselage(
+            xsecs=[asb.FuselageXSec([x, y, z], radius=0.3) for x in (0, 4.0)]
+        )
+        on_axis = onp.array([[1, y, z], [1, y, z + 1e-14], [1, y + 0.2, z]], float)
+        assert tube.signed_distance(on_axis) == pytest.approx(
+            [-0.3, -0.3, -0.1], abs=1e-12
+        )
+    torch = pytest.importorskip("torch")
+    center = torch.tensor([[1.0, 1, 1]], dtype=torch.float64, requires_grad=True)
+    angles = onp.linspace(0, onp.pi, 60)
+    sphere = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([1 - onp.cos(a), 1, 1], radius=onp.sin(a)) for a in angles
+        ]
+    )
+    depth = torch.as_tensor(sphere.signed_distance(np.adopt(center)))
+    depth.sum().backward()
+    assert depth.item() == pytest.approx(-1, abs=2e-3)
+    assert center.grad.norm().item() == pytest.approx(1)
+
+
 def test_sphere():
     rng = onp.random.default_rng(0)
     points = rng.uniform(-2, 2, (300, 3))
