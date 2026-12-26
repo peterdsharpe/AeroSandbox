@@ -28,7 +28,7 @@ def _one_at_rest(speed_squared: Vectorizable) -> Vectorizable:
     the direction is that of the x-axis, and its derivatives are finite, so that an optimization can start from rest.
     Nothing changes at any other speed.
     """
-    return np.where(speed_squared < 1e-180, 1.0, 0.0)
+    return np.where(speed_squared < 1e-28, 1.0, 0.0)
 
 
 class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):

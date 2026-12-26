@@ -173,7 +173,7 @@ def softmax_scalefree(
         relative_softness = 1 / relative_hardness
 
     # The tiny constant keeps the softness positive, and its gradient finite, if all args are 0.
-    norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-200) ** 0.5
+    norm = (sum([_np.asarray(arg) ** 2 for arg in args]) + 1e-30) ** 0.5
 
     return softmax(*args, softness=relative_softness * norm)
 

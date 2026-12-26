@@ -859,7 +859,7 @@ def integrate_discrete_squared_curvature(
 
         # middle_intervals = (a + b) / 2
         middle_intervals = (
-            (a**2 + b**2) / 2 + 1e-100
+            (a**2 + b**2) / 2 + 1e-30
         ) ** 0.5  # This is more accurate across all frequencies
 
         last_interval = res_backward_simpson[slice(-1, None)]

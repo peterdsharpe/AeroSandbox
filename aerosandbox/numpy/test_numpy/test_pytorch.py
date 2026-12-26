@@ -584,13 +584,13 @@ def aeroelastic_analysis(x):
     return [analysis["CL"], analysis["heave"], analysis["twist"]]
 
 
-case([10, 0.1], "TubeSparBendingStructure")(
+case([0.1, 1e-3, 10], "TubeSparBendingStructure")(
     lambda x: TubeSparBendingStructure(
-        length=x[0],
-        diameter_function=x[1],
-        wall_thickness_function=1e-3,
-        bending_distributed_force_function=10,
-    ).volume()
+        length=10,
+        diameter_function=x[0],
+        wall_thickness_function=x[1],
+        bending_distributed_force_function=x[2],
+    ).u[-1]
 )
 add_function(buckling.column_buckling_critical_load, [70e9, 1e-7, 2])
 add_function(buckling.thin_walled_tube_crippling_buckling_critical_load, [70e9, 0.002, 0.1])  # fmt: skip
@@ -944,6 +944,33 @@ def test_gradients_where_a_shape_ends_in_a_point(name):
     expected = get_jacobian(1e-9)
     assert onp.any(expected != 0, axis=0).all()
     assert get_jacobian(0.0) == pytest.approx(expected, rel=1e-5, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AeroBuildup, geometry",
+        "AeroBuildup, stability derivatives",
+        "LiftingLine, geometry",
+        "LiftingLine, airfoil",
+        "LiftingLine, stability derivatives",
+        "blade_element_momentum",
+        "motor_propeller_battery",
+    ],
+)
+def test_single_precision(name):
+    """Solvers and finite differences inside of an analysis need more digits. Gradients were off by up to 42%."""
+    function, x0 = CASES[name]
+    results = []
+    for dtype in (torch.float32, torch.float64):
+        x = torch.tensor(x0, dtype=dtype, requires_grad=True)
+        arrays = [torch.as_tensor(array) for array in get_arrays(function(list(x)))]
+        assert all(array.dtype == dtype for array in arrays)
+        # The sizes of the results differ by orders of magnitude
+        total = sum((torch.abs(array) + 1e-3).log().sum() for array in arrays)
+        (gradient,) = torch.autograd.grad(total, x)
+        results.append(onp.array([total.item(), *(gradient.numpy() * x0)]))
+    assert results[0] == pytest.approx(results[1], rel=1e-3, abs=1e-3)
 
 
 @pytest.mark.parametrize("i", range(4))

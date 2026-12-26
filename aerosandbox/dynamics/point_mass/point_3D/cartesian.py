@@ -113,7 +113,7 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
             self.u_e**2
             + self.v_e**2
             + self.w_e**2
-            + 1e-200  # To avoid gradient singularities
+            + 1e-30  # To avoid gradient singularities
         ) ** 0.5
 
     @property
@@ -125,7 +125,7 @@ class DynamicsPointMass3DCartesian(_DynamicsPointMassBaseClass):
         """
         return np.arctan2(
             -self.w_e,
-            (self.u_e**2 + self.v_e**2 + 1e-200)  # To avoid gradient singularities
+            (self.u_e**2 + self.v_e**2 + 1e-30)  # To avoid gradient singularities
             ** 0.5
             + _one_at_rest(self.u_e**2 + self.v_e**2 + self.w_e**2),
         )

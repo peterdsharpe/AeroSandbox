@@ -34,6 +34,15 @@ def get_value(x) -> np.ndarray:
     )
 
 
+def needs_derivatives(x) -> bool:
+    return isinstance(x, jax.core.Tracer)
+
+
+def change_precision(x, dtype=None):
+    is_float = jnp.issubdtype(x.dtype, jnp.floating)
+    return x.astype(dtype or jnp.result_type(float)) if is_float else x
+
+
 def adopt(x):
     return x
 
@@ -46,9 +55,9 @@ vectorize = jax.vmap
 
 
 def convert_like(x, like) -> jax.Array:
-    return jnp.asarray(
-        x, jnp.result_type(*[i for i in jax.tree.leaves(like) if library_of(i)])
-    )
+    dtype = jnp.result_type(*[i for i in jax.tree.leaves(like) if library_of(i)])
+    is_float = jnp.issubdtype(dtype, jnp.floating)
+    return jnp.asarray(x, dtype if is_float else float)
 
 
 def solve_sparse(rows, columns, entries, b: jax.Array) -> jax.Array:
@@ -57,6 +66,10 @@ def solve_sparse(rows, columns, entries, b: jax.Array) -> jax.Array:
 
     def solve_with(trans: str):
         def solve(entries, b):
+            if not np.any(
+                b
+            ):  # So that an error comes only if somebody needs derivatives
+                return np.asarray(b)
             x = factorize(rows, columns, entries).solve(np.asarray(b, float), trans)
             return x.astype(b.dtype)
 

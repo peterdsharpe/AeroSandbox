@@ -140,6 +140,18 @@ def get_value(x) -> np.ndarray:
         return _without_derivatives(x).detach().cpu().numpy()
 
 
+def needs_derivatives(x) -> bool:
+    return (
+        (torch.is_grad_enabled() and x.requires_grad)
+        or torch._C._functorch.is_functorch_wrapped_tensor(x)
+        or torch.autograd.forward_ad.unpack_dual(x).tangent is not None
+    )
+
+
+def change_precision(x, dtype=None):
+    return x.to(dtype or torch.float64) if x.is_floating_point() else x
+
+
 def adopt(x) -> Array:
     return x if isinstance(x, Array) else x.as_subclass(Array)
 
@@ -149,7 +161,7 @@ def stop_derivatives(x):
 
 
 def gradient(f, x: torch.Tensor) -> Array:
-    return torch.func.grad(f)(x)
+    return torch.func.grad(lambda x: f(adopt(x)))(x)
 
 
 vectorize = torch.vmap
@@ -159,13 +171,16 @@ class _Solve(torch.autograd.Function):
     """
     Solve linear equations with a sparse matrix that SciPy factorized.
 
-    The solution is linear in `b`, so its derivatives are the solutions for the derivatives of `b`.
+    The solution is linear in `b`, so its derivatives are the solutions for the derivatives of `b`. For `b == 0`, this needs
+    no factors, so that an error comes only if somebody needs derivatives.
     """
 
     @staticmethod
-    def forward(b, factors, trans):
+    def forward(b, get_factors, trans):
+        if not b.any():
+            return torch.zeros_like(b)
         columns = b.detach().cpu().numpy().astype(float).reshape(len(b), -1)
-        x = factors.solve(columns, trans).reshape(b.shape)
+        x = get_factors().solve(columns, trans).reshape(b.shape)
         return torch.as_tensor(x, dtype=b.dtype, device=b.device)
 
     @staticmethod
@@ -174,8 +189,9 @@ class _Solve(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, gradient):
-        factors, trans = ctx.settings
-        return _Solve.apply(gradient, factors, "N" if trans == "T" else "T"), None, None
+        get_factors, trans = ctx.settings
+        x = _Solve.apply(gradient, get_factors, "N" if trans == "T" else "T")
+        return x, None, None
 
     @staticmethod
     def jvp(ctx, tangent, *_):
@@ -187,7 +203,8 @@ class _Solve(torch.autograd.Function):
 
 
 def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
-    return adopt(_Solve.apply(b, factorize(rows, columns, entries), "N"))
+    get_factors = functools.cache(lambda: factorize(rows, columns, entries))
+    return adopt(_Solve.apply(b, get_factors, "N"))
 
 
 def call_later(f, shapes: tuple, inputs: list) -> tuple:

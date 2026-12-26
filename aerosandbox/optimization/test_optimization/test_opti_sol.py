@@ -1,5 +1,6 @@
 """What `OptiSol` promises: values of anything that contains variables, and reports of violated constraints."""
 
+import copy
 import subprocess
 import sys
 import weakref
@@ -225,6 +226,12 @@ def test_value_leaves_iterators_alone(solved, tmp_path):
     with open(tmp_path / "log.txt") as log.file:
         assert sol(log).file is log.file
         assert log.file.read() == "line 1"
+
+
+def test_copies_of_a_solution(solved):
+    sol, x, *_ = solved
+    for copied in (copy.copy(sol), copy.deepcopy({"sol": sol})["sol"]):
+        assert copied(x) == pytest.approx(sol(x))
 
 
 def test_optisol_is_freed_after_use():

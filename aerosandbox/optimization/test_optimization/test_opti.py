@@ -5,6 +5,7 @@ Whole problems are in `test_opti_known_problems.py`, and `OptiSol` is in `test_o
 """
 
 import _thread
+import copy
 import signal
 import threading
 import warnings
@@ -243,6 +244,18 @@ def test_constraints_and_their_dual_variables():
     assert opti.solve(verbose=False)(dual) == pytest.approx(4)
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_bounds_that_are_variables(sign):
+    """Of (x + 9)**2 + (h - 3)**2 with abs(x) <= h, the optimum is at x == -6, h == 6. There, d/dx = 6."""
+    opti = asb.Opti()
+    x, h = opti.variable(init_guess=1), opti.variable(init_guess=2)
+    dual = opti.subject_to(opti.bounded(-h, x, h))
+    opti.minimize((x - sign * 9) ** 2 + (h - 3) ** 2)
+    sol = opti.solve(verbose=False)
+    assert sol([x, h]) == pytest.approx([sign * 6, 6])
+    assert sol(dual) == pytest.approx(sign * 6)  # Positive at the upper limit
+
+
 @pytest.mark.parametrize("container", [list, tuple, iter, lambda x: (c for c in x)])
 def test_constraints_in_any_container(container):
     """Those from a generator used to be dropped without a message."""
@@ -274,6 +287,8 @@ def test_constraints_without_variables():
             opti.subject_to(constraint)
     with pytest.raises(TypeError, match="constraint"):
         opti.subject_to("x >= 5")
+    with pytest.raises(TypeError, match="bounded"):  # Neither limit had an effect
+        opti.subject_to(-1 <= (x <= 1))
     opti.minimize((x - 3) ** 2)
     assert opti.solve(verbose=False)(x) == pytest.approx(3)
 
@@ -360,6 +375,16 @@ def test_parameters():
         opti.solve({vector: np.ones(5)}, verbose=False)
     with pytest.raises(TypeError, match="`parameter_mapping` must be parameters"):
         opti.solve({"p": 1}, verbose=False)
+
+    # As for any array, this changes only what `vector` stands for from here on
+    vector[0] = 3
+    assert opti.value(vector) == pytest.approx([3, 4])
+    assert opti.solve(verbose=False)(x) == pytest.approx([8, 8])
+
+
+def test_an_opti_cannot_be_copied():
+    with pytest.raises(TypeError, match="Make the problem again"):
+        copy.copy(asb.Opti())
 
 
 ### `Opti.solve()`
@@ -505,6 +530,25 @@ def test_warm_start(initialize_duals):
     assert sol(x[-1]) == pytest.approx(1.001)
     n_warm = sol.stats()["iter_count"]
     assert n_warm < (n_cold / 2 if initialize_duals else n_cold)
+
+
+def test_warm_start_from_a_problem_with_other_scales():
+    """By default, a scale comes from the initial guess. The values must not be those that the solver sees."""
+
+    def make_problem(guess, log_transform):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=guess, lower_bound=2, log_transform=log_transform)
+        opti.minimize(x**2)
+        return opti, x
+
+    opti, x = make_problem(1, False)
+    sol = opti.solve(verbose=False)
+    for guess, log_transform in [(10, False), (10, True)]:
+        other, y = make_problem(guess, log_transform)
+        other.set_initial_from_sol(sol, initialize_duals=not log_transform)
+        assert get_initial_guess(other, y) == pytest.approx(sol(x))
+        if not log_transform:  # The derivative of x**2 at 2, for the scaled bound
+            assert get_initial_guess(other, other.lam_g) == pytest.approx([-40])
 
 
 ### `Opti.solve_sweep()`

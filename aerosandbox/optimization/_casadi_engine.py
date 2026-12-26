@@ -30,6 +30,23 @@ if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode
 
 u.Unsolved.reported_class = cas.MX
 
+
+def _get_jacobian_options(y: cas.MX, x: cas.MX) -> dict:
+    """
+    Return options for `cas.jacobian(y, x)` that avoid a bug in CasADi.
+
+    Up to CasADi 3.8.2, the Jacobian of `vector + number` in reverse mode is wrong for several directions at once: only the
+    first row has the derivatives by the number. Then IPOPT can stop at a wrong point and report success. One direction at a
+    time is right, but slower, so this is only for reverse mode. Remove this once we require a CasADi with
+    https://github.com/casadi/casadi/pull/4542, planned for 3.8.3.
+    """
+    sparsity = cas.jacobian_sparsity(y, x)
+    n_forward = sparsity.uni_coloring(sparsity.T).size2()
+    n_reverse = sparsity.T.uni_coloring(sparsity).size2()
+    is_forward = n_forward <= 2 * n_reverse  # About what CasADi itself would choose
+    return {"helper_options": {"ad_weight": 0} if is_forward else {"max_num_dir": 1}}
+
+
 MOVES = set(
     "getitem put reshape ravel transpose matrix_transpose moveaxis rollaxis swapaxes squeeze expand_dims unstack split "
     "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
@@ -633,9 +650,9 @@ def make_interpolant(
         )
     from aerosandbox.numpy.interpolate import _get_spline
 
-    knots, coefficients = _get_spline(axes, values, degree)
+    spline = _get_spline(axes, values, degree)
     return cas.Function.bspline(
-        "interpolant", knots, coefficients.ravel("F"), [degree] * len(knots), 1
+        "interpolant", spline.t, spline.c.ravel("F"), [degree] * len(spline.t), 1
     )
 
 
@@ -691,7 +708,9 @@ def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
 
 
 def _get_value(node: u.Node, values: Values) -> np.ndarray:
-    return node.value if node.library and node not in values else values[node]
+    if node.library and node not in values:
+        return u.value_of_tensor(node.args[0])
+    return values[node]
 
 
 def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
@@ -782,6 +801,7 @@ class CasadiEngine(Engine):
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
             "ipopt.mumps_permuting_scaling": 0,
+            "specific_options": {"nlp_jac_g": _get_jacobian_options(g, x)},
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
@@ -830,8 +850,12 @@ class CasadiEngine(Engine):
                 lbg=lower,
                 ubg=upper,
             )
-        except SystemError as error:  # What CasADi makes of Ctrl-C
-            if isinstance(error.__cause__, KeyboardInterrupt):
+        except SystemError as error:
+            # CasADi makes this of Ctrl-C, sometimes several times
+            cause = error
+            while cause.__cause__ is not None:
+                cause = cause.__cause__
+            if isinstance(cause, KeyboardInterrupt):
                 raise KeyboardInterrupt from None
             raise
         finally:
@@ -862,7 +886,10 @@ class CasadiEngine(Engine):
     @staticmethod
     def jacobian(y: u.Unsolved, x: list[u.Unsolved]) -> tuple:
         [column] = _get_columns([y])
-        derivatives = cas.jacobian(column, _get_symbols(x))
+        symbols = _get_symbols(x)
+        derivatives = cas.jacobian(
+            column, symbols, _get_jacobian_options(column, symbols)
+        )
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries

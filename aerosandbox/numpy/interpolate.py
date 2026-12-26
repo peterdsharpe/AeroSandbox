@@ -27,8 +27,8 @@ _DEGREES = {"linear": 1, "bspline": 3}
 
 
 @_lru_cache(maxsize=16)
-def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int) -> tuple:
-    """Return the knots along each axis, and the coefficients, of the spline through a table in Fortran's order."""
+def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int):
+    """Return SciPy's spline through a table in Fortran's order."""
     axes = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
         [len(axis) for axis in axes], order="F"
@@ -42,17 +42,17 @@ def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int) -> tuple:
         )
         knots.append(spline.t)
         coefficients = _onp.moveaxis(spline.c, 0, i)
-    return tuple(knots), coefficients
+    return _scipy.interpolate.NdBSpline(tuple(knots), coefficients, degree)
 
 
 def _evaluate(xi, *table):
-    knots, coefficients = _get_spline(*table)
-    return _scipy.interpolate.NdBSpline(knots, coefficients, table[-1])(xi)
+    return _get_spline(*table)(xi)
 
 
 def _evaluate_formula(xi, *table):
     """Do the same with NumPy's functions only, and so for arrays of any library: one axis at a time, with polynomials."""
-    knots, result = _get_spline(*table)
+    spline = _get_spline(*table)
+    knots, result = spline.t, spline.c
     degree = table[-1]
     for axis in reversed(range(len(knots))):
         t = knots[axis]

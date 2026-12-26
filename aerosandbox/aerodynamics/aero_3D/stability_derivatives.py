@@ -1,8 +1,18 @@
+import re
 from typing import Any
 
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, find_in, map_tensors
 from aerosandbox.performance import OperatingPoint
+
+
+def _get_single_precision(x):
+    """Return the type of the numbers in an array of PyTorch or JAX, if these are floats of less than double precision."""
+    if np.library_of(x) in ("torch", "jax") and re.search(
+        r"float(16|32)", str(x.dtype)
+    ):
+        return x.dtype
+    return None
 
 
 class _StabilityDerivatives:
@@ -75,6 +85,17 @@ class _StabilityDerivatives:
             respect to p * b_ref / (2 * velocity) and r * b_ref / (2 * velocity), and 'CLq' is with
             respect to q * c_ref / (2 * velocity).
         """
+        dtype = find_in(self, _get_single_precision)
+        if dtype is not None:  # It has too few digits for the finite differences below
+            analysis = map_tensors(np.change_precision, self)
+            if find_in(analysis, _get_single_precision) is None:
+                results = analysis.run_with_stability_derivatives(alpha, beta, p, q, r)
+                results, attributes = map_tensors(
+                    lambda x: np.change_precision(x, dtype), [results, vars(analysis)]
+                )
+                self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
+                return results
+
         is_needed = {"alpha": alpha, "beta": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
@@ -86,7 +107,8 @@ class _StabilityDerivatives:
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
         }
-        step = np.radians(0.001)  # Of the finite differences
+        # Of the finite differences. JAX has only single precision by default
+        step = np.radians(0.001 if dtype is None else 0.03)
 
         incremented_op_points = {}
         for name, radian in radians.items():

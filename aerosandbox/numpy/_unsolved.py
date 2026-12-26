@@ -40,7 +40,7 @@ class Node:
     """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
 
     __slots__ = (
-        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "name", "translation", "value",
+        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "matrix", "name", "translation", "value",
     )  # fmt: skip
 
     def __init__(
@@ -140,7 +140,9 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
         from aerosandbox.optimization._casadi_engine import to_casadi
 
-        return to_casadi(self)
+        # CasADi 3.7 takes no reference to the result, so it must stay alive, or Python crashes
+        self.node.matrix = to_casadi(self)
+        return self.node.matrix
 
     def __getitem__(self, i):
         if is_unsolved(i):
@@ -352,10 +354,19 @@ def record_tensor(x):
     """Return an array of PyTorch or JAX as an input that knows its value. Anything else stays."""
     if _libraries[type(x)] not in ("torch", "jax"):
         return x
-    # (JAX knows the values later if it traces a function. They are NaN until then.)
-    node = Node(np.asarray(_dispatch.get_value(x), float)[()], args=(x,), name="tensor")
-    node.library = _libraries[type(x)]
+    # The same tensor always gets the same node, which keeps it alive, so that no other one can get its id
+    key = "tensor", id(x)
+    node = _steps.get(key)
+    if node is None:
+        node = Node(value_of_tensor(x), args=(x,), name="tensor")
+        node.library = _libraries[type(x)]
+        _steps[key] = node
     return Unsolved(node)
+
+
+def value_of_tensor(x) -> np.ndarray:
+    """Return the present value of a tensor. (JAX knows it later if it traces a function. Until then, it is NaN.)"""
+    return np.array(_dispatch.get_value(x), float)[()]
 
 
 def record(fn, *args, **kwargs):
