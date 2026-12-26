@@ -293,16 +293,39 @@ def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeErr
 
 def _is_number(x) -> bool:
     """
-    Return whether `x` is a leaf of the tree of an object: a float, a complex number, an array, a tensor of PyTorch, an array
-    of JAX, or an unknown of an `Opti`. Lists, tuples, dictionaries and objects are branches. All else is fixed: strings,
-    None, booleans, integers (such as counts), functions, and others, and the attributes that a class names in
-    `_decides_the_model`. These decide what a model is, so JAX compares and hashes them, to know whether a function needs
+    Return whether `x` is a leaf of the tree of an object: a number, an array, a tensor of PyTorch, an array of JAX, or an
+    unknown of an `Opti`, as in JAX. Lists, tuples, dictionaries and objects are branches. All else is fixed: strings, None,
+    booleans, functions, and others, and all that is in the attributes that a class names in `_decides_the_model`, such as
+    counts and indices. These decide what a model is, so JAX compares and hashes them, to know whether a function needs
     tracing again, and they are the same in a copy and in a derivative.
     """
-    return (
-        isinstance(x, (float, complex, np.ndarray, np.inexact))
-        or np.library_of(x) is not None
+    if isinstance(x, (bool, np.bool_)):
+        return False
+    return isinstance(x, (int, float, complex, np.ndarray, np.number)) or (
+        np.library_of(x) is not None
     )
+
+
+@functools.cache
+def _get_fixed_attributes(cls: type) -> frozenset[str]:
+    """Return the names of the attributes that objects of a class keep fixed: those of `_decides_the_model` of each base."""
+    return frozenset(
+        name for c in cls.__mro__ for name in vars(c).get("_decides_the_model", ())
+    )
+
+
+class _FixedArray:
+    """A NumPy array among the fixed parts, which JAX compares and hashes by its values."""
+
+    def __init__(self, array: np.ndarray):
+        self.array = array
+        self._key = (array.dtype.str, array.shape, array.tobytes())
+
+    def __eq__(self, other):
+        return type(other) is _FixedArray and self._key == other._key
+
+    def __hash__(self):
+        return hash(self._key)
 
 
 class _Branch(NamedTuple):
@@ -316,12 +339,15 @@ class _Branch(NamedTuple):
 _NUMBER = "<number>"  # Where a number or an object was, in the fixed parts
 
 
-def _split(x, numbers: list):
-    """Return the fixed parts of `x`, and add its numbers and objects to `numbers`."""
+def _split(x, numbers: list, is_fixed: bool = False):
+    """Return the fixed parts of `x`, and add its numbers and objects to `numbers`, unless all of it is fixed."""
     if isinstance(x, dict):
-        return _Branch(type(x), tuple(x), tuple(_split(v, numbers) for v in x.values()))
+        parts = (_split(v, numbers, is_fixed) for v in x.values())
+        return _Branch(type(x), tuple(x), tuple(parts))
     if isinstance(x, (list, tuple)):
-        return _Branch(type(x), (), tuple(_split(v, numbers) for v in x))
+        return _Branch(type(x), (), tuple(_split(v, numbers, is_fixed) for v in x))
+    if is_fixed:
+        return _FixedArray(x) if type(x) is np.ndarray else x
     if isinstance(x, AeroSandboxObject) or _is_number(x):
         numbers.append(x)
         return _NUMBER
@@ -330,6 +356,8 @@ def _split(x, numbers: list):
 
 def _join(fixed, numbers: Iterator):
     """Return what `_split()` took apart, with the next of `numbers` in place of each number and object."""
+    if type(fixed) is _FixedArray:
+        return fixed.array.copy()
     if type(fixed) is not _Branch:
         return next(numbers) if fixed is _NUMBER else fixed
     parts = [_join(part, numbers) for part in fixed.parts]
@@ -356,8 +384,8 @@ def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
     layout = attributes.pop(_LAYOUT, None)
     numbers = []
     if layout is None:
-        fixed = type(obj)._decides_the_model
-        parts = [v if k in fixed else _split(v, numbers) for k, v in attributes.items()]
+        fixed = _get_fixed_attributes(type(obj))
+        parts = [_split(v, numbers, k in fixed) for k, v in attributes.items()]
         layout = _Branch(dict, tuple(attributes), tuple(parts))
     else:
         _take(attributes, layout, numbers)
@@ -436,33 +464,16 @@ def _all_classes(cls: type) -> Iterator[type]:
         yield from _all_classes(subclass)
 
 
-class _RegisterWhenImported:
-    """
-    Find JAX and PyTorch as Python would, and when one of them is imported after AeroSandbox, register the objects with it.
+_not_loaded = [library for library in _REGISTER if library not in sys.modules]
+_MODULES = sys.modules.keys()
 
-    AeroSandbox itself imports neither. Classes of objects that are made later register themselves, in `__init_subclass__()`.
-    """
 
-    def find_spec(self, name, path=None, target=None):
-        if name not in _REGISTER:
-            return None
-        finders = [
-            f for f in sys.meta_path if f is not self and hasattr(f, "find_spec")
-        ]
-        spec = next(
-            filter(None, (f.find_spec(name, path, target) for f in finders)), None
-        )
-        loader = getattr(spec, "loader", None)
-        if not hasattr(loader, "exec_module") or not hasattr(loader, "__dict__"):
-            return spec
-
-        def exec_and_register(module):
-            del loader.exec_module  # Its own again, for other modules that it may load
-            loader.exec_module(module)
-            _register(name, _all_classes(AeroSandboxObject))
-
-        loader.exec_module = exec_and_register
-        return spec
+def _register_libraries_loaded_since() -> None:
+    """Register all classes with JAX or PyTorch if it was imported since AeroSandbox; see `AeroSandboxObject.__new__()`."""
+    for library in _not_loaded[:]:
+        if sys.modules.get(library) is not None:
+            _register(library, _all_classes(AeroSandboxObject))
+            _not_loaded.remove(library)
 
 
 class AeroSandboxObject(ABC):
@@ -476,11 +487,16 @@ class AeroSandboxObject(ABC):
     - Trees of numbers for JAX and PyTorch: their functions, such as ``jax.grad()``
       and ``torch.vmap()``, take an object, and give one back
 
-    In such a tree, floats, complex numbers, arrays, tensors, and the unknowns of an
-    ``Opti`` are the leaves. All else, such as strings, None, booleans, integers,
-    and functions, is fixed: it decides what a model is. So are the numbers whose
-    names a class gives in ``_decides_the_model``, which its formulas can only use
-    as plain numbers, such as the exponents of the shapes of a ``KulfanAirfoil``.
+    In such a tree, numbers, arrays, tensors, and the unknowns of an ``Opti`` are the
+    leaves, as in JAX. All else, such as strings, None, booleans, and functions, is
+    fixed: it decides what a model is. So is all that is in the attributes that a
+    class names in ``_decides_the_model``, such as counts, indices, options, and
+    the exponents of the shapes of a ``KulfanAirfoil``, which its formulas can only
+    use as plain numbers.
+
+    AeroSandbox imports neither JAX nor PyTorch. It registers its classes with each
+    when it is loaded, and an object is a tree for a library only if the library
+    was imported before the object was made.
 
     All geometry objects (Airplane, Wing, Airfoil, etc.) and analysis objects
     inherit from this class.
@@ -492,10 +508,11 @@ class AeroSandboxObject(ABC):
     """
 
     _asb_metadata: dict[str, str] | None = None
-    _decides_the_model: tuple[str, ...] = ()  # Numbers that are fixed; see above
+    # Attributes whose contents are fixed, also numbers; see above. Those of the base classes count, too.
+    _decides_the_model: tuple[str, ...] = ("analysis_specific_options",)
 
     def __init_subclass__(cls, **kwargs):
-        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded; see `_RegisterWhenImported`."""
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
         super().__init_subclass__(**kwargs)
         for library in _REGISTER:
             if sys.modules.get(library) is not None:
@@ -503,6 +520,8 @@ class AeroSandboxObject(ABC):
 
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments."""
+        if not _MODULES.isdisjoint(_not_loaded):  # A library imported after AeroSandbox
+            _register_libraries_loaded_since()
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             unexpected = [name for name in kwargs if name not in names]
@@ -724,9 +743,6 @@ class AeroSandboxObject(ABC):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
-
-
-sys.meta_path.insert(0, _RegisterWhenImported())
 
 
 def load(

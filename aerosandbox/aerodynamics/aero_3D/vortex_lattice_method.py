@@ -101,6 +101,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>> analysis.draw()
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
+
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
     ground_effect_height = None

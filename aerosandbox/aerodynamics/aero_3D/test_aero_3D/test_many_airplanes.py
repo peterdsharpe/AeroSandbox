@@ -250,8 +250,12 @@ def test_derivatives_by_an_airplane():
     exact = np.gradient_of(
         get_size_of_vector, onp.concatenate([onp.ravel(x) for x in numbers])
     )
-    by_torch = torch.func.grad(get_size)(_pytree.tree_map(torch.as_tensor, airplane))
-    by_jax = jax.grad(get_size)(jax.tree.map(jax.numpy.asarray, airplane))
+    by_torch = torch.func.grad(get_size)(
+        _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), airplane)
+    )
+    by_jax = jax.grad(get_size)(
+        jax.tree.map(lambda x: jax.numpy.asarray(x, float), airplane)
+    )
     for gradient, get_leaves, tolerance in [
         (by_torch, _pytree.tree_leaves, 1e-12),
         (
@@ -266,6 +270,11 @@ def test_derivatives_by_an_airplane():
             [onp.ravel(onp.asarray(x)) for x in get_leaves(gradient)]
         )
         assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
+
+    # Integers are numbers, too. The libraries give no derivatives by them, and say so.
+    airplane.wings[0].xsecs[0].chord = 1
+    with pytest.raises(TypeError, match="grad requires real"):
+        jax.grad(get_size)(airplane)
 
 
 def test_torch_vmap_over_airplanes():

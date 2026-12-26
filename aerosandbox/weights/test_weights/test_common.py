@@ -17,6 +17,7 @@ import random
 import re
 import subprocess
 import sys
+import types
 import warnings
 from pathlib import Path
 
@@ -821,30 +822,32 @@ def test_copies_stay_in_the_same_problem():
         assert airplane.deepcopy() == airplane
 
 
-def test_objects_are_trees_of_libraries_imported_later(tmp_path, monkeypatch):
+def test_objects_are_trees_of_libraries_imported_later(monkeypatch):
     """
-    AeroSandbox imports neither JAX nor PyTorch. When one of them is imported later, all classes of objects register with
-    it, as do classes that are made after that.
+    AeroSandbox imports neither JAX nor PyTorch. When one of them was imported since, the next object that is made
+    registers all classes with it, and classes that are made after that register themselves.
     """
     registered = []
-    (tmp_path / "asb_tree_library.py").write_text("")
-    monkeypatch.syspath_prepend(tmp_path)
     monkeypatch.setitem(common._REGISTER, "asb_tree_library", registered.append)
     monkeypatch.setitem(common._registered, "asb_tree_library", set())
-    monkeypatch.delitem(sys.modules, "asb_tree_library", raising=False)
+    monkeypatch.setattr(common, "_not_loaded", ["asb_tree_library"])
+    asb.Wing()
+    assert registered == []
 
-    import asb_tree_library  # noqa: F401
-
+    monkeypatch.setitem(
+        sys.modules, "asb_tree_library", types.ModuleType("asb_tree_library")
+    )
+    asb.Wing()
     assert {asb.Airplane, asb.Wing, asb.KulfanAirfoil, asb.AeroBuildup} <= set(
         registered
     )
+    assert common._not_loaded == []
 
     class MyObject(asb.AeroSandboxObject):
         def __init__(self):
             pass
 
     assert registered[-1] is MyObject
-    sys.modules.pop("asb_tree_library")
 
 
 @pytest.mark.parametrize(
