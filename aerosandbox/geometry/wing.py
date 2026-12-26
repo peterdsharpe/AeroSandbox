@@ -1589,9 +1589,7 @@ class Wing(AeroSandboxObject):
             return a + (b - a) * (x - 0.75 * np.sin(2 * np.pi * x) / (2 * np.pi))
 
         def get_corners(wing: "Wing") -> np.ndarray:  # (row along the span, xsec, xyz)
-            airfoils = [
-                xsec.airfoil.repanel(n_per_side, spacing) for xsec in wing.xsecs
-            ]
+            airfoils = [x.airfoil.repanel(n_per_side, spacing) for x in wing.xsecs]
             return wing._compute_points(
                 np.stack([airfoil.x() for airfoil in airfoils], axis=1),
                 np.stack([airfoil.y() for airfoil in airfoils], axis=1),
@@ -1601,38 +1599,28 @@ class Wing(AeroSandboxObject):
         # times STRETCH, and the same on both sides of the trailing edge.
         corners = np.get_value(get_corners(self))
         gaps = np.linalg.norm(np.diff(corners, axis=0), axis=2)
-        gaps = np.maximum(
-            np.append(gaps, gaps[-1:], axis=0), np.append(gaps[:1], gaps, axis=0)
-        )
+        gaps = np.maximum(np.append(gaps, gaps[-1:], 0), np.append(gaps[:1], gaps, 0))
         widths = mesh_utils.STRETCH * np.maximum(np.maximum(gaps, gaps[::-1]), size / 8)
         lengths = np.linalg.norm(np.diff(corners, axis=1), axis=2)
         lengths = np.maximum(lengths, lengths[::-1])
         a, b = widths[:, :-1], widths[:, 1:]  # The steps grow geometrically from a to b
         ratios = np.where(np.isclose(a, b), 1.0, b / a)
-        mean_steps = np.where(
-            ratios == 1, a, (b - a) / np.log(np.where(ratios == 1, 2, ratios))
-        )
+        logs = np.log(np.where(ratios == 1, 2, ratios))
+        mean_steps = np.where(ratios == 1, a, (b - a) / logs)
         n = np.maximum(np.ceil(lengths / mean_steps - 1e-6), 1).astype(int)
         positions = []
         for ns, rs in zip(n, ratios):
-            fractions = [np.arange(m) / m for m in ns]
-            fractions = [
-                f if r == 1 else (r**f - 1) / (r - 1) for f, r in zip(fractions, rs)
-            ]
-            positions.append(
-                np.concatenate([i + f for i, f in enumerate(fractions)] + [[tip]])
-            )
+            f = [np.arange(m) / m for m in ns]
+            f = [g if r == 1 else (r**g - 1) / (r - 1) for g, r in zip(f, rs)]
+            positions.append(np.concatenate([i + g for i, g in enumerate(f)] + [[tip]]))
         starts = np.cumsum([0] + [len(p) for p in positions])
         rows = np.split(np.arange(starts[-1]), starts[1:-1])
         # The lower side mirrors the triangles of the upper side, so that they don't cross where the airfoil is thin
-        faces = [
-            mesh_utils.zip_rows(rows[i - 1], rows[i], positions[i - 1], positions[i])
-            if i < n_per_side
-            else mesh_utils.zip_rows(
-                rows[i], rows[i - 1], positions[i], positions[i - 1]
-            )[:, ::-1]
-            for i in range(n_rows)
-        ]
+        faces = []
+        for i in range(n_rows):
+            a, b = (i - 1, i) if i < n_per_side else (i, i - 1)
+            strip = mesh_utils.zip_rows(rows[a], rows[b], positions[a], positions[b])
+            faces.append(strip if i < n_per_side else strip[:, ::-1])
         # Where each point is: its row, its position along the span, and how far it is on the way to the opposite row
         row = [np.repeat(np.arange(n_rows), np.diff(starts))]
         position, inside = [*positions], [np.zeros(starts[-1])]
@@ -1644,27 +1632,18 @@ class Wing(AeroSandboxObject):
             for i in range(n_per_side):
                 a, b = i, n_rows - 1 - i
                 height = np.linalg.norm(corners[a, end] - corners[b, end])
-                m = (
-                    int(height / widths[i, end]) if i > 0 else 0
-                )  # Not on the trailing edge, which is one triangle wide
-                columns.append(
-                    np.concatenate(
-                        [
-                            rows[a][[-bool(end)]],
-                            total + np.arange(m),
-                            rows[b][[-bool(end)]],
-                        ]
-                    )
-                )
+                # None on the trailing edge, which is one triangle wide
+                m = int(height / widths[i, end]) if i > 0 else 0
+                first, last = rows[a][[-bool(end)]], rows[b][[-bool(end)]]
+                columns.append(np.concatenate([first, total + np.arange(m), last]))
                 heights.append(np.linspace(0, 1, m + 2))
                 row.append(np.full(m, i))
                 position.append(np.full(m, end))
                 inside.append(heights[-1][1:-1])
                 total += m
+            c, h = columns, heights
             for i in range(1, n_per_side):
-                strip = mesh_utils.zip_rows(
-                    columns[i - 1], columns[i], heights[i - 1], heights[i]
-                )
+                strip = mesh_utils.zip_rows(c[i - 1], c[i], h[i - 1], h[i])
                 faces.append(strip[:, ::direction])
 
         row, position, inside = map(np.concatenate, (row, position, inside))
