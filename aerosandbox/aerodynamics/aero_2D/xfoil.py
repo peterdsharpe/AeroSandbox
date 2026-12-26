@@ -34,9 +34,9 @@ class XFoil(ExplicitAnalysis):
     >>>     Re=1e6,
     >>> )
     >>>
-    >>> result_at_single_alpha = xf.alpha(alpha_deg=5)
+    >>> result_at_single_alpha = xf.alpha(5)
     >>> result_at_several_CLs = xf.cl([0.5, 0.7, 0.8, 0.9])
-    >>> result_at_multiple_alphas = xf.alpha(alpha_deg=[3, 5, 60])
+    >>> result_at_multiple_alphas = xf.alpha([3, 5, 60])
 
     Note: if a result does not converge (such as the 60 degree case in the example above), it
     will not be included in the results.
@@ -601,8 +601,8 @@ class XFoil(ExplicitAnalysis):
     @renamed_arguments
     def alpha(
         self,
-        *,
         alpha_deg: ConcreteVectorizable,
+        *,
         start_at: float | None = 0,
     ) -> dict[str, ConcreteArray]:
         """
@@ -786,9 +786,9 @@ if __name__ == "__main__":
         working_directory=str(Path.home() / "Downloads" / "test"),
     )
 
-    result_at_single_alpha = xf.alpha(alpha_deg=5)
+    result_at_single_alpha = xf.alpha(5)
 
     result_at_several_CLs = xf.cl([-0.1, 0.5, 0.7, 0.8, 0.9])
 
-    result_at_multiple_alphas = xf.alpha(alpha_deg=[3, 5, 60])
+    result_at_multiple_alphas = xf.alpha([3, 5, 60])
     # Note: if a result does not converge (such as the 60 degree case here), it will not be included in the results.

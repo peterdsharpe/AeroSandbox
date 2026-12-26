@@ -55,7 +55,7 @@ airfoil = asb.Airfoil("naca2412")
 if xfoil_found:
     xfoil = asb.XFoil(airfoil=airfoil, Re=1e6)
 
-    at_4_degrees = xfoil.alpha(alpha_deg=4)
+    at_4_degrees = xfoil.alpha(4)
     print(f"At 4 degrees: CL = {at_4_degrees['CL'][0]:.3f}, "
           f"CD = {at_4_degrees['CD'][0]:.5f}")
 
@@ -67,7 +67,7 @@ The result is a dictionary of arrays:
 
 | Key | Meaning |
 |---|-------|
-| `"alpha"`, `"CL"`, `"CD"`, `"CM"` | angle of attack [degrees], and the coefficients of lift, drag, and moment |
+| `"alpha_deg"`, `"CL"`, `"CD"`, `"CM"` | angle of attack [degrees], and the coefficients of lift, drag, and moment |
 | `"CDp"` | the part of the drag that comes from pressure |
 | `"Cpmin"` | lowest pressure coefficient |
 | `"Top_Xtr"`, `"Bot_Xtr"` | where the flow becomes turbulent, on the upper and lower side, as a fraction of the chord |
@@ -75,12 +75,12 @@ The result is a dictionary of arrays:
 
 ::: {.callout-warning}
 ## You may get fewer points than you asked for
-XFoil can't solve every case. Points that do not converge are missing in the result, without a message. So always plot and compare with the angles in `result["alpha"]`, and never with your own list.
+XFoil can't solve every case. Points that do not converge are missing in the result, without a message. So always plot and compare with the angles in `result["alpha_deg"]`, and never with your own list.
 :::
 
 ```{python}
 if xfoil_found:
-    result = xfoil.alpha(alpha_deg=[3, 5, 60])  # 60 degrees is far beyond stall
+    result = xfoil.alpha([3, 5, 60])  # 60 degrees is far beyond stall
     print(f"Asked for 3 points, got {result['alpha_deg']}")
 ```
 
@@ -93,7 +93,7 @@ angles = np.linspace(-8, 16, 49)  # degrees
 neuralfoil = airfoil.get_aero_from_neuralfoil(alpha_deg=angles, Re=1e6)
 
 if xfoil_found:
-    polar = asb.XFoil(airfoil=airfoil, Re=1e6, timeout=120).alpha(alpha_deg=angles)
+    polar = asb.XFoil(airfoil=airfoil, Re=1e6, timeout=120).alpha(angles)
     print(f"XFoil solved {len(polar['alpha_deg'])} of {len(angles)} points.")
 
     print("Average difference between -5 and 10 degrees:")
@@ -137,7 +137,7 @@ With `include_bl_data=True`, each point also brings a table (a pandas `DataFrame
 ```{python}
 if xfoil_found:
     xfoil = asb.XFoil(airfoil=airfoil, Re=1e6, include_bl_data=True)
-    details = xfoil.alpha(alpha_deg=4)
+    details = xfoil.alpha(4)
     table = details["bl_data"][0]  # One table for each point
     surface = table[table["x"] <= 1]  # Without the wake
     nose = surface["x"].argmin()

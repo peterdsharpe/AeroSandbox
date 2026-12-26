@@ -267,7 +267,9 @@ def test_polar_parsing_without_binary(tmp_path):
             f"cp '{polar_file}' output.txt",
         ),
     )
-    result = xf.alpha(alpha_deg=[3, 5])
+    result = xf.alpha(
+        [3, 5]
+    )  # XFoil defines its angle in degrees, so it may be given by position
 
     assert result["alpha_deg"] == pytest.approx([3, 5])
     assert result["CL"] == pytest.approx([0.7010, 0.9200])
