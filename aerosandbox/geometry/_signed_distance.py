@@ -429,6 +429,7 @@ def _frames(origins, u_axes, v_axes, rows, shape):
 
 
 _COLUMNS = 6  # Of `_search()`'s answer before the one-hot ones
+_sample_cache = {}  # Geometry's numbers: the samples of its patches
 
 
 def _orientations(origins, u_axes, v_axes):
@@ -473,19 +474,36 @@ def _search(
         _orientations(origins, u_axes, v_axes)[:, None] * curves.orientations[None, :]
     )
 
-    ### First guess: the closest of some samples of the parameter, each on its straight line
-    fractions = onp.linspace(0, 1, _SAMPLES)
-    samples = (
-        lo[:, :, None] + fractions * (hi - lo)[:, :, None]
-    )  # (section, piece, sample)
-    (a, *_), (b, *_) = _patch_points(
-        curves,
-        tuple(x[:, :, None] for x in fa),
-        tuple(x[:, :, None] for x in fb),
-        first[:, :, None],
-        second[:, :, None],
-        samples,
+    ### First guess: the closest of some samples of the parameter, each on its straight line. The samples depend only
+    ### on the geometry: while its numbers stay the same (as when only the points are variables), they are reused.
+    key = b"".join(
+        onp.ascontiguousarray(x).tobytes()
+        for x in (origins, u_axes, v_axes, first, second)
     )
+    if key not in _sample_cache:
+        fractions = onp.linspace(0, 1, _SAMPLES)
+        samples = (
+            lo[:, :, None] + fractions * (hi - lo)[:, :, None]
+        )  # (section, piece, sample)
+        (a, *_), (b, *_) = _patch_points(
+            curves,
+            tuple(x[:, :, None] for x in fa),
+            tuple(x[:, :, None] for x in fb),
+            first[:, :, None],
+            second[:, :, None],
+            samples,
+        )
+        ### No point of a patch is farther than this from the straight line of a sample
+        spacing = onp.max(
+            onp.maximum(
+                *(onp.linalg.norm(onp.diff(x, axis=2), axis=-1) for x in (a, b))
+            ),
+            axis=-1,
+        )
+        if len(_sample_cache) >= 16:  # Of the last few geometries only
+            _sample_cache.pop(next(iter(_sample_cache)))
+        _sample_cache[key] = samples, a, b, spacing
+    samples, a, b, spacing = _sample_cache[key]
     ### (As products of matrices, (point, 3) by (3, section * piece * sample): this is most of the work)
     along = b - a
     a_flat, along_flat = a.reshape(-1, 3), along.reshape(-1, 3)
@@ -502,12 +520,7 @@ def _search(
     sampled = onp.where(
         has_length[None, :, None], sampled, onp.inf
     )  # A step is a face; see below
-    ### Only patches that can be closer than the closest sample need Newton's method: no point of a patch is farther
-    ### than this from the straight line of a sample
-    spacing = onp.max(
-        onp.maximum(*(onp.linalg.norm(onp.diff(x, axis=2), axis=-1) for x in (a, b))),
-        axis=-1,
-    )
+    ### Only patches that can be closer than the closest sample need Newton's method (see `spacing`)
     reach = onp.min(sampled, axis=(1, 2))
     ### Newton's method starts at each sample that is closer than its neighbors (a piece can have several closest
     ### points, such as an airfoil's side near its leading edge), if it can be closer than the closest sample
@@ -891,8 +904,7 @@ def signed_distance_to_loft(points, loft):
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
-    distance = _closest(loft.curves, flat, info, *arrays)
-    return np.reshape(distance, shape)
+    return np.reshape(_closest(loft.curves, flat, info, *arrays), shape)
 
 
 def _with_values(f, shape, inputs):
