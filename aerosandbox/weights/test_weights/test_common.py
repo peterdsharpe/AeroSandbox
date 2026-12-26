@@ -226,12 +226,13 @@ def test_load_warns_about_other_versions(tmp_path):
 
 def _save_and_load(x, tmp_path):
     """
-    Return a copy of `x`, by way of an attribute of a Wing in a file.
+    Return a copy of `x`, by way of an attribute of a Wing in a file. (In a list, since the wing would store an integer
+    as a float.)
     """
     wing = asb.Wing()
-    wing.x = x
+    wing.x = [x]
     wing.save(tmp_path / "x.asb", verbose=False)
-    return asb.load(tmp_path / "x.asb", verbose=False).x
+    return asb.load(tmp_path / "x.asb", verbose=False).x[0]
 
 
 @pytest.mark.parametrize(
@@ -766,6 +767,16 @@ _NEW_OBJECTS = {
         lambda: asb.KulfanAirfoil("naca0010"),
         lambda x: x.set_TE_thickness(0.01),
     ),
+    "OperatingPoint.get_new_instance_with_state": (
+        lambda: asb.OperatingPoint(asb.Atmosphere(altitude=np.zeros(2)), velocity=10.0),
+        lambda x: x.get_new_instance_with_state({"velocity": 30.0}),
+    ),
+    "Dynamics.get_new_instance_with_state": (
+        lambda: asb.DynamicsPointMass1DHorizontal(
+            mass_props=asb.MassProperties(mass=1), x_e=np.zeros(2), u_e=np.ones(2)
+        ),
+        lambda x: x.get_new_instance_with_state({"x_e": np.ones(2)}),
+    ),
     "MassProperties * 2": (_make_mass_properties, lambda x: x * 2),
     "-MassProperties": (_make_mass_properties, lambda x: -x),
     "MassProperties / 2": (_make_mass_properties, lambda x: x / 2),
@@ -848,6 +859,33 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch):
             pass
 
     assert registered[-1] is MyObject
+
+
+def test_integers_become_floats():
+    """
+    Objects store integers as floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts
+    and indices that a class names in `_decides_the_model`.
+    """
+    xsec = asb.WingXSec(xyz_le=[0, 1, 0], chord=1, twist=np.int64(0))
+    assert type(xsec.chord) is float and type(xsec.twist) is float
+    assert xsec.xyz_le.dtype == float
+    surface = asb.ControlSurface(symmetric=True)
+    assert surface.symmetric is True
+    analysis = asb.VortexLatticeMethod(
+        _make_airplane(),
+        asb.OperatingPoint(velocity=10),
+        spanwise_resolution=2,
+        chordwise_resolution=2,
+    )
+    assert type(analysis.spanwise_resolution) is int
+
+
+def test_copies_of_trees_with_other_values():
+    """JAX puts other things than numbers into a tree, such as None. A copy of it is still the same tree."""
+    jax = pytest.importorskip("jax")
+    nothing = jax.tree.map(lambda x: None, _make_wing())
+    assert nothing.copy() == nothing
+    assert jax.tree.structure(nothing.copy()) == jax.tree.structure(nothing)
 
 
 @pytest.mark.parametrize(
@@ -1468,7 +1506,9 @@ def test_save_what_is_not_data(tmp_path):
         MyExplicitAnalysis().save(file)
     with pytest.raises(TypeError, match="runs another program"):
         asb.XFoil(asb.Airfoil("naca0012")).save(file)
-    with pytest.raises(TypeError, match=r"`Wing\.x\['a'\]` has the NumPy data type"):
+    with pytest.raises(
+        TypeError, match=r"`Wing\.x\[0\]\['a'\]` has the NumPy data type"
+    ):
         _save_and_load({"a": np.array([None])}, tmp_path)
 
 

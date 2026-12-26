@@ -220,6 +220,8 @@ def change_precision(x, dtype=None):
 def adopt(x) -> Array:
     if isinstance(x, Array):
         return x
+    # `maybe_current_level()`, `maybe_get_level()` and `temporarily_pop_interpreter_stack()` are private functions of PyTorch.
+    # They are in PyTorch 2.16, and probably since about 2.1 (not checked). Without them, this raises an AttributeError.
     level = torch._C._functorch.maybe_current_level()
     if level is None or torch._C._functorch.maybe_get_level(x) >= level:
         return x.as_subclass(Array)

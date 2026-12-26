@@ -424,6 +424,8 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
     new = copies[id(obj)] = object.__new__(cls)
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
+    if _LAYOUT in vars(obj):
+        new.__dict__[_LAYOUT] = attributes
     return new
 
 
@@ -535,7 +537,18 @@ class AeroSandboxObject(ABC):
         pass
 
     def __setattr__(self, name: str, value: Any) -> None:
-        """Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's."""
+        """
+        Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's.
+
+        Integers, also NumPy's and their arrays, become floats, so that JAX and PyTorch can take derivatives by them, as by
+        the other numbers of an object. Booleans stay, and so do the integers of the attributes in `_decides_the_model`.
+        """
+        if (
+            isinstance(value, (int, np.integer))
+            or (type(value) is np.ndarray and value.dtype.kind in "iu")
+        ) and not isinstance(value, (bool, np.bool_)):
+            if name not in _get_fixed_attributes(type(self)):
+                value = float(value) if np.ndim(value) == 0 else value.astype(float)
         super().__setattr__(name, np.adopt(value))
 
     def __eq__(self, other):

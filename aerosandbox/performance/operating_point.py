@@ -114,7 +114,7 @@ class OperatingPoint(AeroSandboxObject):
         ### Create a new instance, and give the constructor all the inputs it wants to see (based on values in this instance)
         new_op_point: __class__ = self.__class__(
             **{k: getattr(self, k) for k in init_args}
-        )
+        ).copy()  # So that it shares nothing with this one
 
         ### Overwrite the state variables in the new instance with those from the input
         new_op_point._set_state(new_state=new_state)

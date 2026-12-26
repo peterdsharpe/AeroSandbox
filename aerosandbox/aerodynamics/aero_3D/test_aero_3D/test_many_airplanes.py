@@ -271,10 +271,10 @@ def test_derivatives_by_an_airplane():
         )
         assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
 
-    # Integers are numbers, too. The libraries give no derivatives by them, and say so.
+    # Objects store integers as floats, so an airplane made as usual goes in as it is
     airplane.wings[0].xsecs[0].chord = 1
-    with pytest.raises(TypeError, match="grad requires real"):
-        jax.grad(get_size)(airplane)
+    airplane.wings[0].xsecs[0].xyz_le = onp.array([0, 0, 0])
+    assert jax.grad(get_size)(airplane).wings[0].xsecs[0].chord > 0
 
 
 def test_torch_vmap_over_airplanes():
