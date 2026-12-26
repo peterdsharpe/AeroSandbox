@@ -42,10 +42,13 @@ def make_wing(
     """A wing with a flap from 10% to 60% of the semispan, and a slat along the whole span."""
     airfoil = asb.Airfoil(airfoil)
     slat = asb.ControlSurface(
-        name="Slat", trailing_edge=False, hinge_point=0.15, deflection=-slat_deflection
+        name="Slat",
+        trailing_edge=False,
+        hinge_point=0.15,
+        deflection_deg=-slat_deflection,
     )
-    flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection=deflection)
-    aileron = asb.ControlSurface(name="Aileron", symmetric=False, deflection=10)
+    flap = asb.ControlSurface(name="Flap", hinge_point=0.75, deflection_deg=deflection)
+    aileron = asb.ControlSurface(name="Aileron", symmetric=False, deflection_deg=10)
     return asb.Wing(
         symmetric=True,
         xsecs=[
@@ -232,9 +235,12 @@ def test_maximum_lift_of_airfoils_with_flaps(get_airfoil, device, tolerance, cas
     calculated, datcom, measured = onp.array(
         [
             (
-                high_lift_airfoil(get_airfoil(name), device, deflection, chord)[
-                    "delta_Cl_max"
-                ],
+                high_lift_airfoil(
+                    get_airfoil(name),
+                    device,
+                    deflection_deg=deflection,
+                    chord_fraction=chord,
+                )["delta_Cl_max"],
                 datcom,
                 measured,
             )
@@ -251,7 +257,9 @@ def test_maximum_lift_of_airfoils_with_leading_edge_devices(get_airfoil):
     method is good up to 30 degrees for flaps, and 20 degrees for slats, but lists the others, too.
     """
     errors = [
-        high_lift_airfoil(get_airfoil(name), device, deflection, chord)["delta_Cl_max"]
+        high_lift_airfoil(
+            get_airfoil(name), device, deflection_deg=deflection, chord_fraction=chord
+        )["delta_Cl_max"]
         - measured
         for name, device, chord, deflection, measured in [
             ("naca64a010", "leading-edge flap", 0.15, 15, 0.39),
@@ -294,8 +302,8 @@ def test_lift_and_moment_at_zero_angle_of_attack(
     result = high_lift_airfoil(
         get_airfoil(airfoil),
         device,
-        onp.array(deflections),
-        chord,
+        deflection_deg=onp.array(deflections),
+        chord_fraction=chord,
         chord_extension=onp.array(extensions),
         Re=Re,
     )
@@ -314,7 +322,9 @@ def test_lift_and_moment_of_leading_edge_devices(get_airfoil, device):
     1/2 * integral(dz/dx * (cos(2 t) - cos(t)) dt), where x = (1 - cos(t)) / 2. With the nose down by 10
     degrees, dz/dx is +10 degrees ahead of the hinge.
     """
-    result = high_lift_airfoil(get_airfoil("naca2412"), device, 10, 0.2)
+    result = high_lift_airfoil(
+        get_airfoil("naca2412"), device, deflection_deg=10, chord_fraction=0.2
+    )
     n = 100_000
     t = (onp.arange(n) + 0.5) * onp.pi / n
     slope = onp.where((1 - onp.cos(t)) / 2 < 0.2, onp.radians(10), 0)
@@ -332,7 +342,12 @@ def test_drag_of_flaps(get_airfoil):
     R&M 2622, 1947, as given by McCormick, "Aerodynamics, Aeronautics, and Flight Mechanics", 1979.
     """
     plain, slotted = (
-        high_lift_airfoil(get_airfoil("naca23012"), device, deflections, chord)
+        high_lift_airfoil(
+            get_airfoil("naca23012"),
+            device,
+            deflection_deg=deflections,
+            chord_fraction=chord,
+        )
         for device, deflections, chord in [
             ("plain", onp.array([20, 40, 60]), 0.2),
             ("slotted", onp.array([20, 30, 40]), 0.25),
@@ -348,7 +363,9 @@ def test_drag_of_flaps(get_airfoil):
 
 def test_no_effect_without_deflection(get_airfoil):
     for device in ["plain", "split", "slotted", "double-slotted", "fowler", "slat"]:
-        result = high_lift_airfoil(get_airfoil("naca2412"), device, 0, 0.2)
+        result = high_lift_airfoil(
+            get_airfoil("naca2412"), device, deflection_deg=0, chord_fraction=0.2
+        )
         if device == "slat":
             assert onp.isnan(result.pop("delta_Cd"))  # There is no method for it
         for increment in result.values():
@@ -385,7 +402,7 @@ def test_clean_wings_against_measurements(
     wing = asb.Wing(
         symmetric=True,
         xsecs=[
-            asb.WingXSec([-0.25 * c, y, 0], c, twist=t, airfoil=get_airfoil(name))
+            asb.WingXSec([-0.25 * c, y, 0], c, twist_deg=t, airfoil=get_airfoil(name))
             for y, c, t, name in [
                 (0, root_chord, 0, root),
                 (span / 2, root_chord / taper, twist, "naca4412"),
@@ -568,7 +585,7 @@ def test_airplanes_against_measurements(get_airfoil):
             if flap[0] <= eta < flap[1]:
                 surfaces.append(
                     asb.ControlSurface(
-                        name="Flap", hinge_point=1 - flap[2], deflection=deflection
+                        name="Flap", hinge_point=1 - flap[2], deflection_deg=deflection
                     )
                 )
             if slat and slat[0] <= eta < slat[1]:
@@ -577,7 +594,7 @@ def test_airplanes_against_measurements(get_airfoil):
                         name="Slat",
                         trailing_edge=False,
                         hinge_point=slat[2],
-                        deflection=-slat[3],
+                        deflection_deg=-slat[3],
                     )
                 )
             for (eta_a, a), (eta_b, b) in itertools.pairwise(airfoils):
@@ -603,7 +620,7 @@ def test_airplanes_against_measurements(get_airfoil):
                         eta * span / 2 * np.tand(dihedral),
                     ],
                     chord,
-                    twist=twist * eta,
+                    twist_deg=twist * eta,
                     airfoil=airfoil,
                     control_surfaces=surfaces,
                 )
@@ -775,8 +792,8 @@ def test_lift_of_flaps_against_the_vortex_lattice_method(
     airfoil = high_lift_airfoil(
         get_airfoil("naca4415"),
         "plain",
-        5,
-        0.25,
+        deflection_deg=5,
+        chord_fraction=0.25,
         Re=op_point.reynolds(1.65),  # At the middle of the flap
     )
     wing = high_lift_wing(make(5), op_point)
@@ -833,10 +850,10 @@ def test_gradients_of_airfoils(get_airfoil, device):
                 TE_thickness=airfoil.TE_thickness,
             ),
             device,
-            deflection,
-            chord_fraction,
-            chord_extension,
-            Re,
+            deflection_deg=deflection,
+            chord_fraction=chord_fraction,
+            chord_extension=chord_extension,
+            Re=Re,
         )
         return (
             result["delta_Cl_max"]
@@ -898,13 +915,20 @@ def test_optimize_a_flap():
 def test_errors(get_airfoil):
     op_point = asb.OperatingPoint(velocity=40)
     with pytest.raises(ValueError, match="Unknown high-lift device"):
-        high_lift_airfoil(get_airfoil("naca2412"), "Fowler flap", 30, 0.2)
+        high_lift_airfoil(
+            get_airfoil("naca2412"),
+            "Fowler flap",
+            deflection_deg=30,
+            chord_fraction=0.2,
+        )
     with pytest.raises(ValueError, match="no control surfaces named"):
         high_lift_wing(make_wing(), op_point, devices={"flap": "slotted"})
     with pytest.raises(ValueError, match="does not fit"):
         high_lift_wing(make_wing(), op_point, devices={"Flap": "slat"})
     with pytest.raises(ValueError, match="between 0 and 1"):
-        high_lift_airfoil(get_airfoil("naca2412"), "slotted", 30, chord_fraction=25)
+        high_lift_airfoil(
+            get_airfoil("naca2412"), "slotted", deflection_deg=30, chord_fraction=25
+        )
     with pytest.raises(ValueError, match="single operating point"):
         high_lift_wing(make_wing(), asb.OperatingPoint(velocity=onp.array([20, 30])))
 

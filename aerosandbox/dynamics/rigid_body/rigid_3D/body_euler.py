@@ -423,7 +423,7 @@ class DynamicsRigidBody3DBodyEuler(_DynamicsRigidBodyBaseClass):
             + 1e-200  # To avoid gradient singularities
         ) ** 0.5
 
-    # `alpha` and `beta` are inherited from _DynamicsRigidBodyBaseClass.
+    # `alpha_deg` and `beta_deg` are inherited from _DynamicsRigidBodyBaseClass.
 
 
 if __name__ == "__main__":

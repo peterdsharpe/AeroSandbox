@@ -14,7 +14,7 @@ with warnings.catch_warnings():  # That this module is gone in AeroSandbox 5.0
 
 pytestmark = pytest.mark.filterwarnings("ignore:LinearPotentialFlow is under active")
 
-op_point = asb.OperatingPoint(velocity=10, alpha=4, beta=5)
+op_point = asb.OperatingPoint(velocity=10, alpha_deg=4, beta_deg=5)
 
 
 @pytest.fixture

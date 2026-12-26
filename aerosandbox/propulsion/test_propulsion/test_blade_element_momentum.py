@@ -191,7 +191,9 @@ def test_against_wind_tunnel(name):
     propeller = asb.Propeller(
         n_blades=2,
         xsecs=[
-            asb.PropellerXSec(radius=r * radius, chord=c * radius, twist=b, airfoil=af)
+            asb.PropellerXSec(
+                radius=r * radius, chord=c * radius, twist_deg=b, airfoil=af
+            )
             for (r, c, b), af in zip(geometry, data["airfoils"], strict=True)
         ],
     )
@@ -220,8 +222,8 @@ class IdealAirfoil(asb.Airfoil):
     An airfoil with the lift of a flat plate, and no drag.
     """
 
-    def get_aero_from_neuralfoil(self, alpha, **kwargs):
-        return {"CL": 2 * np.pi * np.sind(alpha), "CD": 0 * alpha}
+    def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
+        return {"CL": 2 * np.pi * np.sind(alpha_deg), "CD": 0 * alpha_deg}
 
 
 def make_ideal_rotor(tip_twist: float) -> asb.Propeller:
@@ -236,7 +238,7 @@ def make_ideal_rotor(tip_twist: float) -> asb.Propeller:
             asb.PropellerXSec(
                 radius=r,
                 chord=0.1 * np.pi / n_blades,
-                twist=tip_twist / r,
+                twist_deg=tip_twist / r,
                 airfoil=IdealAirfoil("naca0012"),
             )
             for r in np.linspace(0.1, 1, 60)
@@ -313,7 +315,7 @@ def test_arrays_and_scalars_agree():
     ).run()
     n_stations = len(aero["r"])
     assert aero["thrust"].shape == (3,)
-    assert aero["alpha"].shape == (n_stations, 3)
+    assert aero["alpha_deg"].shape == (n_stations, 3)
     assert aero["power"][2] < 0  # It windmills
 
     # The totals belong to the distributions. The coefficients are those of the UIUC Propeller Database.
@@ -333,8 +335,8 @@ def test_arrays_and_scalars_agree():
     assert aero["efficiency"][1] == pytest.approx(
         (aero["J"] * aero["CT"] / aero["CP"])[1]
     )
-    assert aero["alpha"] + aero["phi"] == pytest.approx(
-        np.reshape(aero["twist"], (-1, 1)) * np.ones(3)
+    assert aero["alpha_deg"] + aero["phi_deg"] == pytest.approx(
+        np.reshape(aero["twist_deg"], (-1, 1)) * np.ones(3)
     )
 
     for i in range(3):
@@ -345,17 +347,21 @@ def test_arrays_and_scalars_agree():
             radial_resolution=2,
         ).run()
         assert np.ndim(aero_i["thrust"]) == 0
-        assert aero_i["alpha"].shape == (n_stations,)
+        assert aero_i["alpha_deg"].shape == (n_stations,)
         assert aero_i["thrust"] == pytest.approx(aero["thrust"][i])
         assert aero_i["power"] == pytest.approx(aero["power"][i])
-        np.testing.assert_allclose(aero_i["alpha"], aero["alpha"][:, i], atol=1e-6)
+        np.testing.assert_allclose(
+            aero_i["alpha_deg"], aero["alpha_deg"][:, i], atol=1e-6
+        )
 
 
 def test_only_axial_velocity_counts():
     """
     Turning the propeller together with the wind changes nothing.
     """
-    op_point = asb.OperatingPoint(velocity=10, alpha=np.array([30, 90]), beta=20)
+    op_point = asb.OperatingPoint(
+        velocity=10, alpha_deg=np.array([30, 90]), beta_deg=20
+    )
     reference = asb.BladeElementMomentum(
         make_propeller(),
         asb.OperatingPoint(velocity=10),
@@ -384,7 +390,9 @@ def test_solves_everywhere():
         aero = asb.BladeElementMomentum(
             propeller, asb.OperatingPoint(velocity=velocity), rpm, model_size="xsmall"
         ).run()
-        assert all(np.all(np.isfinite(aero[k])) for k in ("thrust", "power", "alpha"))
+        assert all(
+            np.all(np.isfinite(aero[k])) for k in ("thrust", "power", "alpha_deg")
+        )
 
         # Axial momentum: thrust = mass flow * final induced velocity, with a tip loss factor of at most 1
         r = aero["r"].reshape(-1, 1)
@@ -431,7 +439,7 @@ def test_gradients_in_opti():
         propeller = make_propeller()
         for xsec in propeller.xsecs:
             xsec.chord = xsec.chord * chord_factor
-            xsec.twist = xsec.twist + twist_offset
+            xsec.twist_deg = xsec.twist_deg + twist_offset
         return asb.BladeElementMomentum(
             propeller,
             asb.OperatingPoint(velocity=V),
@@ -504,7 +512,8 @@ def test_design_optimization():
     )
     propeller = asb.Propeller(
         xsecs=[
-            asb.PropellerXSec(radii[i], chords[i], twists[i], airfoil) for i in range(5)
+            asb.PropellerXSec(radii[i], chords[i], twist_deg=twists[i], airfoil=airfoil)
+            for i in range(5)
         ]
     )
     kwargs = dict(radial_resolution=3, model_size="small")
@@ -572,4 +581,4 @@ def test_many_operating_points_at_once():
     for i in (0, 30, 59):
         alone = run(velocities[i])
         assert together["thrust"][i] == pytest.approx(alone["thrust"], rel=1e-6)
-        assert together["phi"][:, i] == pytest.approx(alone["phi"], abs=1e-6)
+        assert together["phi_deg"][:, i] == pytest.approx(alone["phi_deg"], abs=1e-6)

@@ -35,7 +35,7 @@ def capture_run_commands(xf: asb.XFoil):
     def fake_run_xfoil(run_command: str, read_bl_data_from=None):
         captured_lines.clear()
         captured_lines.extend(run_command.split("\n"))
-        return {"alpha": np.array([]), "CL": np.array([])}
+        return {"alpha_deg": np.array([]), "CL": np.array([])}
 
     xf._run_xfoil = fake_run_xfoil
     return captured_lines
@@ -94,7 +94,7 @@ def test_hinge_moment_keystrokes():
             assert (float(x), float(y)) == pytest.approx((0.75, 0.0132), abs=2e-4)
 
         commands = capture_run_commands(xf)
-        for run in (xf.alpha, xf.cl):
+        for run in (lambda x: xf.alpha(alpha_deg=x), xf.cl):
             run([0.1, 0.2])
             assert commands.count("fmom") == 2 * n_expected
 
@@ -105,6 +105,9 @@ def test_supersonic_mach_raises():
 
 
 ### Run-scheduling / ordering logic
+
+
+argument = {"alpha": "alpha_deg", "cl": "cl"}  # Of each method
 
 
 @pytest.mark.parametrize("method", ["alpha", "cl"])
@@ -126,7 +129,7 @@ def test_supersonic_mach_raises():
 def test_order_of_runs(method, inputs, start_at, expected):
     xf = asb.XFoil(airfoil=make_airfoil(), hinge_point_x=None)
     commands = capture_run_commands(xf)
-    getattr(xf, method)(inputs, start_at=start_at)
+    getattr(xf, method)(**{argument[method]: inputs}, start_at=start_at)
 
     prefix = {"alpha": "a ", "cl": "cl "}[method]
     scheduled = [
@@ -164,7 +167,7 @@ def test_missing_executable_raises_xfoil_error():
         xfoil_command="nonexistent_xfoil_binary_a8f3b2",
     )
     with pytest.raises(asb.XFoil.XFoilError, match="PATH"):
-        xf.alpha(5)
+        xf.alpha(alpha_deg=5)
 
 
 @needs_posix
@@ -179,7 +182,7 @@ def test_crash_raises_descriptive_error(tmp_path, exit_code, message):
         xfoil_command=make_fake_xfoil_executable(tmp_path, f"exit {exit_code}"),
     )
     with pytest.raises(asb.XFoil.XFoilError, match=message):
-        xf.alpha(5)
+        xf.alpha(alpha_deg=5)
 
 
 @needs_posix
@@ -192,7 +195,7 @@ def test_no_output_file(tmp_path):
         working_directory=tmp_path,
     )
     with pytest.raises(asb.XFoil.XFoilError, match="output file"):
-        xf.alpha(5)
+        xf.alpha(alpha_deg=5)
     assert (tmp_path / "airfoil.dat").exists()  # For debugging
 
 
@@ -207,7 +210,7 @@ def test_timeout(tmp_path):
         pytest.warns(UserWarning, match="timed out"),
         pytest.raises(asb.XFoil.XFoilError, match="output file"),
     ):
-        xf.alpha(5)
+        xf.alpha(alpha_deg=5)
 
 
 ### Output-parsing logic
@@ -228,7 +231,7 @@ def test_malformed_output_file_raises_xfoil_error(tmp_path):
         ),
     )
     with pytest.raises(asb.XFoil.XFoilError, match="malformed"):
-        xf.alpha(5)
+        xf.alpha(alpha_deg=5)
 
 
 FAKE_POLAR = """\
@@ -264,9 +267,11 @@ def test_polar_parsing_without_binary(tmp_path):
             f"cp '{polar_file}' output.txt",
         ),
     )
-    result = xf.alpha([3, 5])
+    result = xf.alpha(
+        [3, 5]
+    )  # XFoil defines its angle in degrees, so it may be given by position
 
-    assert result["alpha"] == pytest.approx([3, 5])
+    assert result["alpha_deg"] == pytest.approx([3, 5])
     assert result["CL"] == pytest.approx([0.7010, 0.9200])
     assert result["CD"] == pytest.approx([0.00612, 0.00800])
 
@@ -335,10 +340,10 @@ def test_polar_parsing_of_each_xfoil_version(tmp_path, polar, extra_results):
             tmp_path, f"cp '{tmp_path / 'polar.txt'}' output.txt"
         ),
     )
-    result = xf.alpha(4)
+    result = xf.alpha(alpha_deg=4)
 
     expected = {
-        "alpha": 4,
+        "alpha_deg": 4,
         "CL": 0.7168,
         "CD": 0.00702,
         "CM": -0.0566,
@@ -409,9 +414,11 @@ def test_boundary_layer_data(tmp_path, method, version):
             ),
         ),
     )
-    result = getattr(xf, method)({"alpha": [3, 5], "cl": [0.701, 0.92]}[method])
+    result = getattr(xf, method)(
+        **{argument[method]: {"alpha": [3, 5], "cl": [0.701, 0.92]}[method]}
+    )
 
-    assert result["alpha"] == pytest.approx([3, 5])
+    assert result["alpha_deg"] == pytest.approx([3, 5])
     first, second = result["bl_data"]
     assert first["cf"].iloc[-1] == 0
     assert second["cf"].iloc[-1] == 1e-6
@@ -439,14 +446,14 @@ def functional_xfoil():
     if not xfoil_present:
         pytest.skip("XFoil is not on PATH.")
     try:
-        result = asb.XFoil(airfoil=make_airfoil(), Re=1e6).alpha(3)
+        result = asb.XFoil(airfoil=make_airfoil(), Re=1e6).alpha(alpha_deg=3)
     except asb.XFoil.XFoilError as e:
         if "malformed" in str(
             e
         ):  # XFoil ran; our own parsing of its output is what failed.
             raise
         pytest.skip(f"The XFoil binary on PATH is not functional ({e}).")
-    if len(result["alpha"]) == 0:
+    if len(result["alpha_deg"]) == 0:
         pytest.skip("The XFoil binary on PATH did not converge a trivial case.")
 
 
@@ -457,8 +464,8 @@ def test_xfoil_results(functional_xfoil):
     coefficient of -0.05, and a drag coefficient of 0.0065. The point at 60 degrees does not converge, so it
     is left out.
     """
-    result = asb.XFoil(airfoil=make_airfoil(), Re=3.1e6).alpha([4, 0, -4, 60])
-    assert result["alpha"] == pytest.approx([-4, 0, 4])
+    result = asb.XFoil(airfoil=make_airfoil(), Re=3.1e6).alpha(alpha_deg=[4, 0, -4, 60])
+    assert result["alpha_deg"] == pytest.approx([-4, 0, 4])
     assert result["CL"][1] == pytest.approx(0.25, abs=0.03)
     assert (result["CL"][2] - result["CL"][0]) / 8 == pytest.approx(0.105, rel=0.12)
     assert result["CM"] == pytest.approx([-0.05] * 3, abs=0.01)
@@ -470,7 +477,9 @@ def test_xfoil_options(functional_xfoil):
     """The options do what they say: trips, turbulence, inviscid flow, the Mach number, lift as the input."""
 
     def run(**kwargs):
-        return asb.XFoil(airfoil=make_airfoil(), **{"Re": 1e6, **kwargs}).alpha(4)
+        return asb.XFoil(airfoil=make_airfoil(), **{"Re": 1e6, **kwargs}).alpha(
+            alpha_deg=4
+        )
 
     reference = run()
     tripped = run(xtr_upper=0.1, xtr_lower=0.2)
@@ -485,7 +494,7 @@ def test_xfoil_options(functional_xfoil):
     assert 1 < ratio * (1 - 0.4**2) ** 0.5 < 1.04
 
     by_lift = asb.XFoil(airfoil=make_airfoil(), Re=1e6).cl(reference["CL"])
-    assert by_lift["alpha"] == pytest.approx([4], abs=0.01)
+    assert by_lift["alpha_deg"] == pytest.approx([4], abs=0.01)
 
     without_hinge = run(hinge_point_x=None)
     assert "Chinge" not in without_hinge
@@ -494,7 +503,9 @@ def test_xfoil_options(functional_xfoil):
 
 def test_xfoil_boundary_layer_data(functional_xfoil):
     """The lift is the integral of the surface pressure."""
-    result = asb.XFoil(airfoil=make_airfoil(), Re=1e6, include_bl_data=True).alpha(4)
+    result = asb.XFoil(airfoil=make_airfoil(), Re=1e6, include_bl_data=True).alpha(
+        alpha_deg=4
+    )
     surface = result["bl_data"][0].iloc[:279]  # The rest is the wake
     x, y, Cp = [np.append(surface[k], surface[k].iloc[0]) for k in ("x", "y", "Cp")]
     Cp = (Cp[1:] + Cp[:-1]) / 2

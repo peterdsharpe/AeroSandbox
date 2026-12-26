@@ -142,14 +142,21 @@ def test_mass_wing_by_hand():
         * (0.85**2 * np.sind(40) * cos_sweep(1) / 0.12) ** 0.75
     )
     assert mass_wing_high_lift_devices(
-        wing, max_airspeed_for_flaps=85, flap_deflection_angle=40
+        wing, max_airspeed_for_flaps=85, flap_deflection_angle_deg=40
     ) == pytest.approx(flaps, rel=2e-3)
     assert mass_wing_high_lift_devices(  # Double-slotted Fowler flaps with moving vanes
-        wing, max_airspeed_for_flaps=85, flap_deflection_angle=40, k_f1=1.3, k_f2=1.25
+        wing,
+        max_airspeed_for_flaps=85,
+        flap_deflection_angle_deg=40,
+        k_f1=1.3,
+        k_f2=1.25,
     ) == pytest.approx(1.3 * 1.25 * flaps, rel=2e-3)
 
     parts = mass_wing(
-        **kwargs, max_airspeed_for_flaps=85, flap_deflection_angle=40, return_dict=True
+        **kwargs,
+        max_airspeed_for_flaps=85,
+        flap_deflection_angle_deg=40,
+        return_dict=True,
     )
     assert parts["mass_wing_total"] == pytest.approx(
         basic + 1.2 * (flaps + 0.015 * basic), rel=2e-3
@@ -158,7 +165,7 @@ def test_mass_wing_by_hand():
     assert mass_wing(
         **kwargs,
         max_airspeed_for_flaps=85,
-        flap_deflection_angle=40,
+        flap_deflection_angle_deg=40,
         main_gear_mounted_to_wing=False,
         strut_y_location=0.4 * b / 2,
     ) == pytest.approx(0.95 * 0.84**0.55 * basic * 1.018 + 1.2 * flaps, rel=2e-3)

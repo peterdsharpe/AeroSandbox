@@ -253,17 +253,21 @@ cases = {
     "tire_size": (landing_gear.tire_size, (500.0,)),
     "winds": (
         lambda altitude, latitude, day: [
-            winds.wind_speed_conus_summer_99(altitude, latitude),
-            winds.wind_speed_world_95(altitude, latitude, day),
-            winds.tropopause_altitude(latitude, day),
+            winds.wind_speed_conus_summer_99(altitude, latitude_deg=latitude),
+            winds.wind_speed_world_95(altitude, latitude_deg=latitude, day_of_year=day),
+            winds.tropopause_altitude(latitude_deg=latitude, day_of_year=day),
         ],
         (13e3, 41.0, 100.0),
     ),
     "sun position": (
         lambda latitude, day, time: [
-            power_solar.solar_elevation_angle(latitude, day, time),
-            power_solar.solar_azimuth_angle(latitude, day, time),
-            power_solar.length_day(latitude, day),
+            power_solar.solar_elevation_angle_deg(
+                latitude_deg=latitude, day_of_year=day, time=time
+            ),
+            power_solar.solar_azimuth_angle_deg(
+                latitude_deg=latitude, day_of_year=day, time=time
+            ),
+            power_solar.length_day(latitude_deg=latitude, day_of_year=day),
         ],
         (40.0, 100.0, 7e3),
     ),
@@ -315,19 +319,46 @@ cases = {
         (1.5e6, 1e5, 0.1),
     ),
     "solar_flux, sun high": (
-        lambda t, h: solar_flux(40, 100, t, h, 200, 30),
+        lambda t, h: solar_flux(
+            latitude_deg=40,
+            day_of_year=100,
+            time=t,
+            altitude=h,
+            panel_azimuth_angle_deg=200,
+            panel_tilt_angle_deg=30,
+        ),
         (3e3, 5e3),
     ),
     "solar_flux, sun low": (
-        lambda t, h: solar_flux(0, 100, t, h, 270, 80),
+        lambda t, h: solar_flux(
+            latitude_deg=0,
+            day_of_year=100,
+            time=t,
+            altitude=h,
+            panel_azimuth_angle_deg=270,
+            panel_tilt_angle_deg=80,
+        ),
         (21e3, 18e3),
     ),
     "solar_flux, sun below the horizontal": (
-        lambda t, h: solar_flux(0, 100, t, h, 270, 80),
+        lambda t, h: solar_flux(
+            latitude_deg=0,
+            day_of_year=100,
+            time=t,
+            altitude=h,
+            panel_azimuth_angle_deg=270,
+            panel_tilt_angle_deg=80,
+        ),
         (22e3, 18e3),
     ),
-    "solar_flux, night": (lambda t, h: solar_flux(0, 100, t, h), (40e3, 18e3)),
-    "airmass, sun below the horizontal": (airmass, (-2.0, 18e3)),
+    "solar_flux, night": (
+        lambda t, h: solar_flux(latitude_deg=0, day_of_year=100, time=t, altitude=h),
+        (40e3, 18e3),
+    ),
+    "airmass, sun below the horizontal": (
+        lambda e, h: airmass(solar_elevation_angle_deg=e, altitude=h),
+        (-2.0, 18e3),
+    ),
     "Cd_cylinder, transonic": (Cd_cylinder, (6e5, 0.65)),
     "Cd_cylinder, supersonic": (Cd_cylinder, (6e5, 2.0)),
     "Cf_flat_plate, transitional": (Cf_flat_plate, (5e4,)),

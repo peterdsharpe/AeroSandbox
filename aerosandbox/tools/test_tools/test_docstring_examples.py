@@ -38,7 +38,13 @@ def _make_airplane() -> asb.Airplane:
         name="Horizontal Stabilizer",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([0.8, y, 0], 0.1, 0, asb.Airfoil("naca0010"), [elevator])
+            asb.WingXSec(
+                [0.8, y, 0],
+                0.1,
+                twist_deg=0,
+                airfoil=asb.Airfoil("naca0010"),
+                control_surfaces=[elevator],
+            )
             for y in [0, 0.3]
         ],
     )
@@ -152,7 +158,7 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
             "my_airplane": airplane,
             "wing": airplane.wings[0],
             "opti": asb.Opti(),
-            "op_point": asb.OperatingPoint(velocity=20, alpha=3),
+            "op_point": asb.OperatingPoint(velocity=20, alpha_deg=3),
             "mass_props": asb.MassProperties(
                 mass=1.5, x_cg=0.06, Ixx=0.1, Iyy=0.1, Izz=0.2
             ),

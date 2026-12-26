@@ -41,9 +41,9 @@ class Trim(ImplicitAnalysis):
     Attributes
     ----------
     op_point : OperatingPoint
-        The operating point in trim, with its `alpha` [deg], `beta` [deg], and angular rates `p`,
+        The operating point in trim, with its `alpha_deg` and `beta_deg`, and angular rates `p`,
         `q`, and `r` [rad/s].
-    deflections : dict[str, float | np.ndarray]
+    deflections_deg : dict[str, float | np.ndarray]
         The deflection of each control surface in `controls` [deg].
     thrust : float | np.ndarray
         The thrust [N]. Negative if the airplane needs a brake to hold this flight path.
@@ -65,7 +65,7 @@ class Trim(ImplicitAnalysis):
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
     >>> )
-    >>> trim.op_point.alpha, trim.deflections["Elevator"], trim.thrust, trim.aero["CD"]
+    >>> trim.op_point.alpha_deg, trim.deflections_deg["Elevator"], trim.thrust, trim.aero["CD"]
 
     Get its dynamic modes in trim:
 
@@ -83,7 +83,7 @@ class Trim(ImplicitAnalysis):
     >>>     op_point=asb.OperatingPoint(velocity=velocity),
     >>>     mass_props=mass_props,
     >>>     controls=["Elevator"],
-    >>>     flight_path_angle=glide_angle,
+    >>>     flight_path_angle_deg=glide_angle,
     >>>     opti=opti,
     >>> )
     >>> opti.subject_to(trim.thrust == 0)
@@ -99,8 +99,9 @@ class Trim(ImplicitAnalysis):
         op_point: OperatingPoint,
         mass_props: MassProperties,
         controls: Sequence[str],
-        bank_angle: Vectorizable = 0.0,
-        flight_path_angle: Vectorizable = 0.0,
+        *,
+        bank_angle_deg: Vectorizable = 0.0,
+        flight_path_angle_deg: Vectorizable = 0.0,
         analysis: Callable[..., Any] = AeroBuildup,
         g: float = 9.81,
     ):
@@ -126,10 +127,10 @@ class Trim(ImplicitAnalysis):
             The names of up to three control surfaces of the airplane that trim it. Their
             deflections in `airplane` are replaced; those of other control surfaces (e.g., flaps)
             are kept.
-        bank_angle : Vectorizable
+        bank_angle_deg : Vectorizable
             The bank angle: that of the lift vector, about the flight path. Positive is a turn to
             the right. [degrees]
-        flight_path_angle : Vectorizable
+        flight_path_angle_deg : Vectorizable
             The angle between the flight path and the horizon. Positive is a climb. [degrees]
         analysis : Callable[..., Any]
             The aerodynamics analysis, e.g., `asb.AeroBuildup`, `asb.VortexLatticeMethod`, or
@@ -175,7 +176,7 @@ class Trim(ImplicitAnalysis):
             )
 
         for name, angle in dict(
-            bank_angle=bank_angle, flight_path_angle=flight_path_angle
+            bank_angle_deg=bank_angle_deg, flight_path_angle_deg=flight_path_angle_deg
         ).items():
             if not np.is_symbolic(angle) and _onp.any(_onp.abs(angle) >= 90):
                 raise ValueError(f"`{name}` must be between -90 and 90 degrees.")
@@ -183,19 +184,22 @@ class Trim(ImplicitAnalysis):
         ##### Initialize
         self.mass_props = mass_props
         self.controls = list(controls)
-        self.bank_angle = bank_angle
-        self.flight_path_angle = flight_path_angle
+        self.bank_angle_deg = bank_angle_deg
+        self.flight_path_angle_deg = flight_path_angle_deg
         self.analysis = analysis
         self.g = g
 
         ##### Set up the unknowns
         n = max(
-            np.length(x) for x in (op_point, mass_props, bank_angle, flight_path_angle)
+            np.length(x)
+            for x in (op_point, mass_props, bank_angle_deg, flight_path_angle_deg)
         )
-        unknowns = ["alpha", *self.controls] + (["beta"] if len(controls) >= 2 else [])
+        unknowns = ["alpha_deg", *self.controls] + (
+            ["beta_deg"] if len(controls) >= 2 else []
+        )
 
         init_guess = 0.0 if n == 1 else _onp.zeros(n)
-        lower_bound = {name: -20 if name == "alpha" else -30 for name in unknowns}
+        lower_bound = {name: -20 if name == "alpha_deg" else -30 for name in unknowns}
         upper_bound = {name: 30 for name in unknowns}
 
         ##### Solve
@@ -337,20 +341,22 @@ class Trim(ImplicitAnalysis):
         """
         Set the attributes that describe the flight condition, for given values of the unknowns.
         """
-        self.deflections = {name: solution[name] for name in self.controls}
-        self.airplane = airplane.with_control_deflections(self.deflections)
+        self.deflections_deg = {name: solution[name] for name in self.controls}
+        self.airplane = airplane.with_control_deflections(
+            deflections_deg=self.deflections_deg
+        )
         self.airplane.xyz_ref = list(self.mass_props.xyz_cg)
 
         self.op_point = op_point.copy()
-        self.op_point.alpha = solution["alpha"]
-        self.op_point.beta = solution.get("beta", op_point.beta)
+        self.op_point.alpha_deg = solution["alpha_deg"]
+        self.op_point.beta_deg = solution.get("beta_deg", op_point.beta_deg)
 
         # In a steady turn, the airplane rotates about the vertical, which is in wind axes:
-        turn_rate = self.g * np.tand(self.bank_angle) / op_point.velocity  # [rad/s]
+        turn_rate = self.g * np.tand(self.bank_angle_deg) / op_point.velocity  # [rad/s]
         down = (
-            -np.sind(self.flight_path_angle),
-            np.cosd(self.flight_path_angle) * np.sind(self.bank_angle),
-            np.cosd(self.flight_path_angle) * np.cosd(self.bank_angle),
+            -np.sind(self.flight_path_angle_deg),
+            np.cosd(self.flight_path_angle_deg) * np.sind(self.bank_angle_deg),
+            np.cosd(self.flight_path_angle_deg) * np.cosd(self.bank_angle_deg),
         )
         self.op_point.p, self.op_point.q, self.op_point.r = self.op_point.convert_axes(
             *[turn_rate * component for component in down],
@@ -360,7 +366,7 @@ class Trim(ImplicitAnalysis):
 
         self.aero = self._run_analysis(lambda analysis: analysis.run())
         self.thrust = self.aero["D"] + self.mass_props.mass * self.g * np.sind(
-            self.flight_path_angle
+            self.flight_path_angle_deg
         )
 
     def _get_errors(self) -> list[Vectorizable]:
@@ -368,7 +374,9 @@ class Trim(ImplicitAnalysis):
         Get the errors of the equations, as coefficients (e.g., of `CL`), which are zero in trim.
         """
         weight = self.mass_props.mass * self.g
-        lift = weight * np.cosd(self.flight_path_angle) / np.cosd(self.bank_angle)
+        lift = (
+            weight * np.cosd(self.flight_path_angle_deg) / np.cosd(self.bank_angle_deg)
+        )
 
         ### Gyroscopic moments, in body axes. (The mass properties are in geometry axes.)
         p, q, r = self.op_point.p, self.op_point.q, self.op_point.r
@@ -413,7 +421,9 @@ class Trim(ImplicitAnalysis):
         results = []
         for i in range(n):
             airplane = self.airplane.with_control_deflections(
-                {name: get_item(x, i) for name, x in self.deflections.items()}
+                deflections_deg={
+                    name: get_item(x, i) for name, x in self.deflections_deg.items()
+                }
             )
             airplane.xyz_ref = [get_item(x, i) for x in self.airplane.xyz_ref]
             op_point = self.op_point.get_new_instance_with_state(

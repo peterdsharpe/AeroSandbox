@@ -31,8 +31,8 @@ def make_airplane(side=1) -> asb.Airplane:
     Make an airplane whose two sides differ: one aileron is down and the other one up, and the only fin, with a rudder,
     is to the right of the centerline. With `side=-1`, this is its mirror image.
     """
-    aileron = asb.ControlSurface(symmetric=False, deflection=side * 6)
-    rudder = asb.ControlSurface(deflection=side * 10)
+    aileron = asb.ControlSurface(symmetric=False, deflection_deg=side * 6)
+    rudder = asb.ControlSurface(deflection_deg=side * 10)
 
     def make_wing(root, tip, airfoil="naca0010", surfaces=(), symmetric=True):
         return asb.Wing(
@@ -41,7 +41,7 @@ def make_airplane(side=1) -> asb.Airplane:
                 asb.WingXSec(
                     xyz_le=xyz_le,
                     chord=chord,
-                    twist=twist,
+                    twist_deg=twist,
                     airfoil=asb.Airfoil(airfoil),
                     control_surfaces=list(surfaces),
                 )
@@ -77,7 +77,7 @@ def test_results_in_all_axes_and_about_another_point(AnalysisClass):
     """
     alpha, beta = 7, 10
     airplane = make_airplane()
-    aero = analyze(AnalysisClass, airplane, alpha=alpha, beta=beta).run()
+    aero = analyze(AnalysisClass, airplane, alpha_deg=alpha, beta_deg=beta).run()
     F_g, M_g = np.array(aero["F_g"]), np.array(aero["M_g"])
 
     from_geometry_to_body = np.diag([-1, 1, -1])
@@ -104,7 +104,7 @@ def test_results_in_all_axes_and_about_another_point(AnalysisClass):
         assert aero[coefficient] == pytest.approx(aero[load] / (qS * length))
     if AnalysisClass is asb.NonlinearLiftingLine:
         assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
-        for coefficient, load in (("CDi", "D_induced"), ("CDp", "D_profile")):
+        for coefficient, load in (("CD_induced", "D_induced"), ("CD_profile", "D_profile")):
             assert aero[coefficient] == pytest.approx(aero[load] / qS)
         assert aero["CL_over_CD"] == pytest.approx(aero["L"] / aero["D"])
 
@@ -113,8 +113,8 @@ def test_results_in_all_axes_and_about_another_point(AnalysisClass):
     moved = analyze(
         AnalysisClass,
         airplane,
-        alpha=alpha,
-        beta=beta,
+        alpha_deg=alpha,
+        beta_deg=beta,
         xyz_ref=airplane.xyz_ref + offset,
     ).run()
     assert np.array(moved["F_g"]) == pytest.approx(F_g)
@@ -128,8 +128,8 @@ def test_mirrored_airplane(AnalysisClass):
         analyze(
             AnalysisClass,
             make_airplane(side),
-            alpha=4,
-            beta=side * 3,
+            alpha_deg=4,
+            beta_deg=side * 3,
             p=side * 0.4,
             q=0.3,
             r=side * -0.2,
@@ -157,12 +157,12 @@ def test_stability_derivatives_against_differences_of_run(AnalysisClass, options
     All derivatives are per radian, where those by the rates are per radian of p b / (2 V), q c / (2 V) and
     r b / (2 V). About the neutral points, there is (almost) no moment due to angle of attack or sideslip.
     """
-    airplane, state = make_airplane(), {"alpha": 3, "beta": 2}
+    airplane, state = make_airplane(), {"alpha_deg": 3, "beta_deg": 2}
     aero = analyze(
         AnalysisClass, airplane, **state, **options
     ).run_with_stability_derivatives()
 
-    radians = {"alpha": 180 / np.pi, "beta": 180 / np.pi}
+    radians = {"alpha_deg": 180 / np.pi, "beta_deg": 180 / np.pi}
     radians |= {"p": 2 * 20 / 8, "q": 2 * 20 / 0.8, "r": 2 * 20 / 8}
     step = 1e-4
     for name, radian in radians.items():
@@ -221,7 +221,7 @@ def test_velocity_field(AnalysisClass):
     strength of its vortices, also in compressible flow. And far ahead of the wing, there is only the wind.
     """
     airplane = make_single_wing()
-    analysis = analyze(AnalysisClass, airplane, velocity=200, alpha=3, beta=2)
+    analysis = analyze(AnalysisClass, airplane, velocity=200, alpha_deg=3, beta_deg=2)
     analysis.run()
 
     angles = np.linspace(0, 360, 200, endpoint=False)
@@ -236,7 +236,9 @@ def test_velocity_field(AnalysisClass):
     assert circulation == pytest.approx(strength, rel=1e-4)
 
     # The air that an airplane meets if it turns: V - omega x r, in geometry axes
-    analysis = analyze(AnalysisClass, airplane, alpha=3, beta=2, p=0.1, q=0.2, r=0.3)
+    analysis = analyze(
+        AnalysisClass, airplane, alpha_deg=3, beta_deg=2, p=0.1, q=0.2, r=0.3
+    )
     analysis.run()
     point = np.array([-90, 40, 30])
     wind = 20 * np.array([np.cosd(3) * np.cosd(2), -np.sind(2), np.sind(3) * np.cosd(2)])  # fmt: skip
@@ -264,7 +266,7 @@ def test_wake_along_the_wind(AnalysisClass):
         AnalysisClass,
         make_single_wing(),
         velocity=200,
-        alpha=10,
+        alpha_deg=10,
         align_trailing_vortices_with_wind=True,
     )
     analysis.run()
@@ -284,7 +286,7 @@ def test_wake_along_the_wind(AnalysisClass):
 @pytest.mark.parametrize("AnalysisClass", ANALYSES)
 def test_streamlines(AnalysisClass):
     """By default, they start at the trailing edge, and are five reference chords long."""
-    analysis = analyze(AnalysisClass, make_single_wing(), alpha=8)
+    analysis = analyze(AnalysisClass, make_single_wing(), alpha_deg=8)
     analysis.run()
     streamlines = analysis.calculate_streamlines(n_steps=8)
     n = len(streamlines)
@@ -318,7 +320,7 @@ def test_draw(AnalysisClass, backend):
     package = pytest.importorskip(backend)
     if backend == "pyvista" and package.vtk_version_info < (9, 4):
         pytest.skip("Without a display, VTK before 9.4 aborts the process")
-    analysis = analyze(AnalysisClass, make_single_wing(), alpha=8)
+    analysis = analyze(AnalysisClass, make_single_wing(), alpha_deg=8)
     analysis.run()
     seeds = np.array([[1.5, 1, 0], [1.5, 2, 0]])
     analysis.calculate_streamlines(seeds, n_steps=4)
@@ -389,7 +391,7 @@ def test_flow_around_two_fuselages():
 
 
 @pytest.mark.parametrize(
-    "AnalysisClass, drag", [(asb.VortexLatticeMethod, "CD"), (asb.NonlinearLiftingLine, "CDi")]
+    "AnalysisClass, drag", [(asb.VortexLatticeMethod, "CD"), (asb.NonlinearLiftingLine, "CD_induced")]
 )  # fmt: skip
 def test_induced_drag_of_an_elliptic_wing(AnalysisClass, drag):
     """An elliptic wing without twist has the least induced drag, CL^2 / (pi AR)."""
@@ -404,7 +406,7 @@ def test_induced_drag_of_an_elliptic_wing(AnalysisClass, drag):
             )
         )  # fmt: skip
     airplane = asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
-    aero = analyze(AnalysisClass, airplane, spanwise_resolution=1, alpha=5).run()
+    aero = analyze(AnalysisClass, airplane, spanwise_resolution=1, alpha_deg=5).run()
     AR = (2 * semispan) ** 2 / airplane.s_ref
     assert AR == pytest.approx(40 / np.pi, rel=0.01)
     assert aero[drag] == pytest.approx(aero["CL"] ** 2 / (np.pi * AR), rel=0.02)
@@ -419,12 +421,12 @@ def test_wing_with_a_high_aspect_ratio_acts_like_its_airfoil(AnalysisClass):
         AnalysisClass,
         asb.Airplane(wings=[asb.Wing(xsecs=xsecs)], xyz_ref=[0, span / 2, 0]),
         spanwise_resolution=8,
-        alpha=5,
+        alpha_deg=5,
     )
     aero, op_point = analysis.run(), analysis.op_point
     downwash = np.degrees(aero["CL"] / (np.pi * span))
     expected = airfoil.get_aero_from_neuralfoil(
-        alpha=5 - downwash,
+        alpha_deg=5 - downwash,
         Re=op_point.reynolds(1),
         mach=op_point.mach(),
         model_size="medium" if AnalysisClass is asb.LiftingLine else "large",

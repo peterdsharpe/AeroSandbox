@@ -17,13 +17,13 @@ airplane = asb.Airplane(
                 asb.WingXSec(
                     xyz_le=[0, 0, 0],
                     chord=1,
-                    twist=2,
+                    twist_deg=2,
                     airfoil=sd7037,
                 ),
                 asb.WingXSec(
                     xyz_le=[0.2, 5, 1],
                     chord=0.6,
-                    twist=2,
+                    twist_deg=2,
                     airfoil=sd7037,
                 ),
             ],

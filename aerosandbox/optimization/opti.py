@@ -171,7 +171,7 @@ def _describe_declaration(
     return description, f"{filename.name}:{lineno}"
 
 
-def _warn_if_without_axis(*arrays, stacklevel: int) -> None:
+def _warn_if_without_axis(*arrays) -> None:
     """Warn if one of these arrays has two axes: in AeroSandbox 5.0, `derivative_of()` then needs `axis=`."""
     for x in arrays:
         if isinstance(x, (cas.MX, cas.DM, cas.SX)):
@@ -182,8 +182,7 @@ def _warn_if_without_axis(*arrays, stacklevel: int) -> None:
             _version5.warn(
                 f"An array of shape {shape}: in AeroSandbox 5.0, `opti.derivative_of()` and "
                 "`opti.constrain_derivative()` of arrays with two axes need `axis=`, the axis that belongs to "
-                "`with_respect_to`, such as `axis=0` for a trajectory of shape (n, 3).",
-                stacklevel=stacklevel + 1,
+                "`with_respect_to`, such as `axis=0` for a trajectory of shape (n, 3)."
             )
             return
 
@@ -2620,7 +2619,7 @@ class Opti(cas.Opti):
         N = np.length(variable)
         if not np.length(with_respect_to) == N:
             # (Otherwise, `constrain_derivative()` warns.)
-            _warn_if_without_axis(variable, stacklevel=_stacklevel + 1)
+            _warn_if_without_axis(variable)
             raise ValueError(
                 "The inputs `variable` and `with_respect_to` must be vectors of the same length!"
             )
@@ -2751,7 +2750,7 @@ class Opti(cas.Opti):
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
-        _warn_if_without_axis(variable, derivative, stacklevel=_stacklevel + 1)
+        _warn_if_without_axis(variable, derivative)
         if (
             np.length(variable) == 1
             and not np.is_symbolic(variable)

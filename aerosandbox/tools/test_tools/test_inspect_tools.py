@@ -159,7 +159,9 @@ def test_codegen_of_objects():
     wing = asb.Wing(
         name="Wing",
         symmetric=True,
-        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1 - y / 9) for y in (0, 4)],
+        xsecs=[
+            asb.WingXSec(xyz_le=[0, y, 0], chord=1 - y / 9, twist_deg=y) for y in (0, 4)
+        ],
     )
     code, imports = codegen(wing)
     namespace = {}
@@ -168,6 +170,7 @@ def test_codegen_of_objects():
     assert isinstance(result, asb.Wing)
     assert (result.name, result.span()) == ("Wing", wing.span())
     assert result.xsecs[1].chord == wing.xsecs[1].chord
+    assert result.xsecs[1].twist_deg == 4  # An argument given by name only
 
 
 @pytest.mark.parametrize("x", [[], (), {}, set(), {1: ()}], ids=str)

@@ -71,7 +71,7 @@ def mass_wing(
             [xsec.airfoil.max_thickness() for xsec in wing.xsecs]
         )
 
-    cos_sweep = np.cosd(wing.mean_sweep_angle())
+    cos_sweep = np.cosd(wing.mean_sweep_angle_deg())
 
     return (
         0.036
@@ -126,7 +126,7 @@ def mass_hstab(
             [xsec.airfoil.max_thickness() for xsec in hstab.xsecs]
         )
 
-    cos_sweep = np.cosd(hstab.mean_sweep_angle())
+    cos_sweep = np.cosd(hstab.mean_sweep_angle_deg())
 
     return (
         0.016
@@ -183,7 +183,7 @@ def mass_vstab(
             [xsec.airfoil.max_thickness() for xsec in vstab.xsecs]
         )
 
-    cos_sweep = np.cosd(vstab.mean_sweep_angle())
+    cos_sweep = np.cosd(vstab.mean_sweep_angle_deg())
 
     return (
         0.073

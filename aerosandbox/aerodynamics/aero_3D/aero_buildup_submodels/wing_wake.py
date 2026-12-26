@@ -160,7 +160,7 @@ class WingWake:
             self.distribution = (
                 np.concatenate([np.eye(len(sections)), 0 * roots]) @ self.distribution
                 + 0.5
-                * np.cosd(wing.mean_dihedral_angle()) ** 2
+                * np.cosd(wing.mean_dihedral_angle_deg()) ** 2
                 * np.concatenate([0 * np.eye(len(sections)), roots])
                 @ self.distribution
             )

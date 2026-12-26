@@ -88,7 +88,7 @@ alpha = np.arange(-5, 25, 0.25)
 polars = {}
 for i, row in best_few.iterrows():
     polar = asb.Airfoil(row["name"]).get_aero_from_neuralfoil(
-        alpha=alpha, Re=Re[2], mach=mach[2], n_crit=n_crit
+        alpha_deg=alpha, Re=Re[2], mach=mach[2], n_crit=n_crit
     )
     stall = np.argmax(polar["CL"])
     best_few.loc[i, "CL_max"] = CL_max = polar["CL"][stall]
@@ -118,7 +118,7 @@ for i in range(2):
     opti = asb.Opti()
     panel_method = asb.AirfoilInviscid(
         airfoil.repanel(n_points_per_side=60),
-        asb.OperatingPoint(velocity=1, alpha=best[f"alpha_{i}"]),
+        asb.OperatingPoint(velocity=1, alpha_deg=best[f"alpha_{i}"]),
         opti=opti,
     )
     sol = opti.solve(verbose=False)

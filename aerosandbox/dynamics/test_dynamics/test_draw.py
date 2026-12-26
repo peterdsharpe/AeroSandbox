@@ -147,7 +147,7 @@ def test_draw_shows_the_angle_of_attack(bank):
         mass_props=asb.MassProperties(mass=1),
         speed=10,
         gamma=np.radians(-3),
-        alpha=alpha,
+        alpha_deg=alpha,
         bank=bank,
     )
     plotter = dyn.draw(vehicle_model=rod, show=False, **nothing_else)

@@ -91,7 +91,7 @@ def find_airfoils(
         * "CD": the drag coefficient, as the mean of all design points.
         * "CM": the lowest moment coefficient of all design points.
         * "analysis_confidence": the lowest confidence of all design points.
-        * "alpha_0", "CD_0", "CM_0", "alpha_1", ...: the angle of attack [degrees], the drag
+        * "alpha_deg_0", "CD_0", "CM_0", "alpha_deg_1", ...: the angle of attack [degrees], the drag
           coefficient and the moment coefficient at each design point, in the order of `CL`.
 
     Examples
@@ -135,7 +135,10 @@ def find_airfoils(
 
     def get_aero(alpha, Re, mach):
         return stack.get_aero_from_neuralfoil(
-            alpha=alpha * np.ones(len(airfoils)), Re=Re, mach=mach, **neuralfoil_options
+            alpha_deg=alpha * np.ones(len(airfoils)),
+            Re=Re,
+            mach=mach,
+            **neuralfoil_options,
         )
 
     ### Find the angle of attack of all airfoils at each design point
@@ -171,7 +174,7 @@ def find_airfoils(
                 high[1] *= np.where(is_low & was_low, 0.5, 1)
             was_low = is_low
 
-        points[i] = {"alpha": alpha, **aero}
+        points[i] = {"alpha_deg": alpha, **aero}
 
     def at_points(key):
         return np.stack([point[key] for point in points.values()])
@@ -187,7 +190,7 @@ def find_airfoils(
             **{
                 f"{key}_{i}": point[key]
                 for i, point in points.items()
-                for key in ["alpha", "CD", "CM"]
+                for key in ["alpha_deg", "CD", "CM"]
             },
         }
     )

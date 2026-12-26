@@ -177,7 +177,9 @@ def make_wing() -> asb.Wing:
         name="Main Wing",
         symmetric=True,
         xsecs=[
-            asb.WingXSec(xyz_le=xyz, chord=c, twist=twist, airfoil=asb.Airfoil(name))
+            asb.WingXSec(
+                xyz_le=xyz, chord=c, twist_deg=twist, airfoil=asb.Airfoil(name)
+            )
             for xyz, c, twist, name in [
                 ([1, 0.2, 0.1], 1.1, 3, "naca4412"),
                 ([1.5, 3, 0.4], 0.8, 1, "naca2412"),
@@ -280,7 +282,9 @@ def test_whole_airplane(tmp_path):
             asb.Propulsor(name='"Left"\nengine', radius=0.3, length=1.5),
         ],
     )
-    airplane.wings[0].xsecs[0].control_surfaces = [asb.ControlSurface(deflection=90)]
+    airplane.wings[0].xsecs[0].control_surfaces = [
+        asb.ControlSurface(deflection_deg=90)
+    ]
     path = tmp_path / "airplane.vspscript"
     script = airplane.export_OpenVSP_vspscript(path)
     assert path.read_text() == script

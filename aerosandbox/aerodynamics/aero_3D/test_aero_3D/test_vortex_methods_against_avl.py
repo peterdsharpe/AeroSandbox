@@ -20,7 +20,7 @@ op_point = asb.OperatingPoint(
         density=1.225, dynamic_viscosity=1.8e-6, speed_of_sound=340, pressure=101325
     ),
     velocity=20,
-    alpha=4,
+    alpha_deg=4,
 )
 
 
@@ -29,7 +29,7 @@ def make_wing(*xsecs, symmetric=True, airfoil=airfoil) -> asb.Wing:
     return asb.Wing(
         symmetric=symmetric,
         xsecs=[
-            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist=twist, airfoil=airfoil)
+            asb.WingXSec(xyz_le=xyz_le, chord=chord, twist_deg=twist, airfoil=airfoil)
             for xyz_le, chord, twist in xsecs
         ],
     )
@@ -108,7 +108,9 @@ def test_moving_the_airplane_and_its_moment_reference(AnalysisClass):
         c_ref=airplane.c_ref,
         b_ref=airplane.b_ref,
     )
-    turning = asb.OperatingPoint(velocity=20, alpha=4, beta=3, p=0.5, q=0.3, r=0.2)
+    turning = asb.OperatingPoint(
+        velocity=20, alpha_deg=4, beta_deg=3, p=0.5, q=0.3, r=0.2
+    )
 
     aero, moved_aero = [
         AnalysisClass(airplane=ap, op_point=turning, spanwise_resolution=4).run()
@@ -146,7 +148,7 @@ def test_swept_wing_in_lifting_line(airfoil_name, alpha, sweep, avl, AnalysisCla
             c_ref=1,
             b_ref=8,
         ),
-        op_point=asb.OperatingPoint(velocity=50, alpha=alpha),
+        op_point=asb.OperatingPoint(velocity=50, alpha_deg=alpha),
     ).run()
     for key, value in avl.items():
         assert aero[key] == pytest.approx(value, rel=0.13)
@@ -172,7 +174,7 @@ def test_swept_wing_in_lifting_line_on_any_mesh(sweep, avl):
         )
         return asb.LiftingLine(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=50, alpha=4),
+            op_point=asb.OperatingPoint(velocity=50, alpha_deg=4),
             spanwise_resolution=spanwise_resolution,
         ).run()["CL"]
 
@@ -210,7 +212,7 @@ def test_rate_derivatives_have_small_steps(AnalysisClass):
     lift, so `CDq` shows the size of the step: it used to be off by 32% on a light airplane.
     """
     airplane = make_airplane("conventional")
-    op_point = asb.OperatingPoint(velocity=40, alpha=4)
+    op_point = asb.OperatingPoint(velocity=40, alpha_deg=4)
     aero = AnalysisClass(airplane, op_point).run_with_stability_derivatives()
 
     step = 1e-5  # Of q * c_ref / (2 * velocity)
@@ -218,7 +220,7 @@ def test_rate_derivatives_have_small_steps(AnalysisClass):
         AnalysisClass(
             airplane,
             asb.OperatingPoint(
-                velocity=40, alpha=4, q=sign * step * 2 * 40 / airplane.c_ref
+                velocity=40, alpha_deg=4, q=sign * step * 2 * 40 / airplane.c_ref
             ),
         ).run()
         for sign in (1, -1)
@@ -262,7 +264,7 @@ def test_gradients_in_opti(AnalysisClass):
         )
         aero = AnalysisClass(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=30, alpha=alpha, beta=5, p=p),
+            op_point=asb.OperatingPoint(velocity=30, alpha_deg=alpha, beta_deg=5, p=p),
             spanwise_resolution=3,
         ).run()
         return aero["CL"] + aero["Cl"]
@@ -322,7 +324,7 @@ def test_dihedral_effect(sweep, dihedral, avl_value, AnalysisClass, rel):
         make_analysis(
             AnalysisClass,
             airplane,
-            op_point=asb.OperatingPoint(velocity=60, alpha=6, beta=beta),
+            op_point=asb.OperatingPoint(velocity=60, alpha_deg=6, beta_deg=beta),
         ).run()["Cl"]
         for beta in (-3, 3)
     ]
@@ -369,7 +371,7 @@ def test_camber_lift_for_any_number_of_chordwise_panels(chordwise_resolution):
         airplane=asb.Airplane(
             wings=[make_wing(([0, 0, 0], 1, 0), ([0, 200, 0], 1, 0), airfoil=parabola)]
         ),
-        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=0),
         spanwise_resolution=20,
         chordwise_resolution=chordwise_resolution,
     ).run()
@@ -395,13 +397,13 @@ def test_cambered_wing_with_and_without_a_flap(sweep, deflection, avl):
         airfoil=asb.Airfoil("naca4412"),
     )
     wing.xsecs[0].control_surfaces = [
-        asb.ControlSurface(hinge_point=0.72, deflection=deflection)
+        asb.ControlSurface(hinge_point=0.72, deflection_deg=deflection)
     ]
     aero = asb.VortexLatticeMethod(
         airplane=asb.Airplane(
             wings=[wing], xyz_ref=[0.25, 0, 0], s_ref=8, c_ref=1, b_ref=8
         ),
-        op_point=asb.OperatingPoint(velocity=20, alpha=0),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=0),
     ).run()
     # AVL adds the slopes of the camber line and of the flap; the VLM adds their angles, so that a
     # flap on a cambered airfoil has about 1% more lift. With 10 panels along the chord, the pitching
@@ -426,7 +428,7 @@ def test_sweep_does_not_change_the_drag_at_zero_lift(sweep, AnalysisClass):
                     )
                 ],
             ),
-            op_point=asb.OperatingPoint(velocity=60, alpha=0),
+            op_point=asb.OperatingPoint(velocity=60, alpha_deg=0),
         ).run()["CD"]
         for angle in (0, sweep)
     ]

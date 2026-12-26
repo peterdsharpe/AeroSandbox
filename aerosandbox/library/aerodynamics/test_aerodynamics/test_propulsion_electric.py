@@ -122,10 +122,10 @@ class SimpleAirfoil(asb.Airfoil):
     motor, propeller, and battery match, for which any polar will do.
     """
 
-    def get_aero_from_neuralfoil(self, alpha, **kwargs):
+    def get_aero_from_neuralfoil(self, *, alpha_deg, **kwargs):
         return {
-            "CL": 2 * np.sind(2 * (alpha + 4)),
-            "CD": 0.02 + 2 * np.sind(alpha) ** 2,
+            "CL": 2 * np.sind(2 * (alpha_deg + 4)),
+            "CD": 0.02 + 2 * np.sind(alpha_deg) ** 2,
         }
 
 

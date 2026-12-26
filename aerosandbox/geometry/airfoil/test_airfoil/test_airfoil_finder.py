@@ -35,7 +35,7 @@ def test_find_airfoils():
         row = airfoils.loc[rank]
         for i in range(2):
             aero = asb.Airfoil(row["name"]).get_aero_from_neuralfoil(
-                alpha=row[f"alpha_{i}"],
+                alpha_deg=row[f"alpha_deg_{i}"],
                 Re=Res[i],
                 mach=0.1,
                 n_crit=10,
@@ -56,7 +56,7 @@ def test_lift_coefficient_on_a_curved_lift_curve():
     assert "naca16009" in set(airfoils["name"])
     for _, row in airfoils.iterrows():
         aero = asb.Airfoil(row["name"]).get_aero_from_neuralfoil(
-            alpha=row["alpha_0"], Re=200e3
+            alpha_deg=row["alpha_deg_0"], Re=200e3
         )
         assert aero["CL"] == pytest.approx(0.5, abs=1e-3)
 
