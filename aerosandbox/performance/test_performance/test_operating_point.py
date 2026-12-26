@@ -93,7 +93,7 @@ def test_convert_axes():
     y-axis of the body. (Etkin and Reid, "Dynamics of Flight")
     """
     alphas, betas = np.array([10, -35, 90]), np.array([-20, 5, 0])
-    op_points = asb.OperatingPoint(alpha=alphas, beta=betas)
+    op_points = asb.OperatingPoint(alpha_deg=alphas, beta_deg=betas)
 
     all_axes = ["geometry", "body", "wind", "stability"]
     vector = np.array([1.0, 2.0, 3.0])
@@ -124,7 +124,7 @@ def test_convert_axes():
         )
 
     # Straight up at an angle of attack of 90 degrees, the airplane falls on its belly, so the air comes from below
-    op_point = asb.OperatingPoint(alpha=90, velocity=7)
+    op_point = asb.OperatingPoint(alpha_deg=90, velocity=7)
     assert op_point.compute_freestream_velocity_geometry_axes() == pytest.approx(
         np.array([0, 0, 7]), abs=1e-12
     )
@@ -189,26 +189,26 @@ def test_indexing():
     op_points = asb.OperatingPoint(
         atmosphere=asb.Atmosphere(altitude=np.linspace(0, 100, 11)),
         velocity=np.linspace(30, 70, 11),
-        alpha=np.array([3.0]),
-        beta=1,
+        alpha_deg=np.array([3.0]),
+        beta_deg=1,
     )
     assert len(op_points) == 11
     for i in (0, 1, -1, slice(2, 5)):
         op_point = op_points[i]
         assert op_point.atmosphere == op_points.atmosphere[i]
         assert np.all(op_point.velocity == op_points.velocity[i])
-        assert np.all(op_point.alpha == 3) and op_point.beta == 1
+        assert np.all(op_point.alpha_deg == 3) and op_point.beta_deg == 1
     assert op_points[1].velocity == 34
 
-    with pytest.raises(ValueError, match="velocity \\(3,\\), alpha \\(2,\\)"):
-        len(asb.OperatingPoint(velocity=np.ones(3), alpha=np.ones(2)))
+    with pytest.raises(ValueError, match="velocity \\(3,\\), alpha_deg \\(2,\\)"):
+        len(asb.OperatingPoint(velocity=np.ones(3), alpha_deg=np.ones(2)))
 
 
 def test_state_as_a_vector():
-    op_point = asb.OperatingPoint(velocity=2, alpha=3, r=7)
+    op_point = asb.OperatingPoint(velocity=2, alpha_deg=3, r=7)
     state = op_point.unpack_state()
     assert state == (op_point.atmosphere, 2, 3, 0, 0, 0, 7)
     assert op_point.get_new_instance_with_state(state) == op_point
     with pytest.raises(ValueError, match="differing number of elements"):
         op_point.pack_state([1, 2, 3])
-    assert "alpha: 3" in repr(op_point)
+    assert "alpha_deg: 3" in repr(op_point)

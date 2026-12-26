@@ -64,7 +64,7 @@ q = 0.5 * rho * speed**2  # Pa, dynamic pressure
 wing_area = span * chord
 weight = total_mass * g
 
-section = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=rho * speed * chord / mu)
+section = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=rho * speed * chord / mu)
 CL = section["CL"]
 CD_induced = CL**2 / (np.pi * span_efficiency * span / chord)
 
@@ -74,7 +74,7 @@ fuselage_area = np.pi * fuselage_diameter * fuselage_length
 
 # Tail: a symmetric airfoil at zero lift, with a chord of 0.6 wing chords.
 tail_Re = rho * speed * 0.6 * chord / mu
-tail_CD = tail_airfoil.get_aero_from_neuralfoil(alpha=0, Re=tail_Re)["CD"]
+tail_CD = tail_airfoil.get_aero_from_neuralfoil(alpha_deg=0, Re=tail_Re)["CD"]
 
 friction_drag = q * (
     wing_area * (section["CD"] + tail_area_ratio * tail_CD)
@@ -146,7 +146,9 @@ def rectangular_wing(x, wing_span, wing_chord, twist, section_airfoil):
     return asb.Wing(
         symmetric=True,
         xsecs=[
-            asb.WingXSec([x, y, 0], wing_chord, twist, airfoil=section_airfoil)
+            asb.WingXSec(
+                [x, y, 0], wing_chord, twist_deg=twist, airfoil=section_airfoil
+            )
             for y in (0, wing_span / 2)
         ],
     )
@@ -173,7 +175,9 @@ airplane = asb.Airplane(
         )
     ],
 )
-op_point = asb.OperatingPoint(atmo, velocity=sol(speed), alpha=np.linspace(-3, 5, 30))
+op_point = asb.OperatingPoint(
+    atmo, velocity=sol(speed), alpha_deg=np.linspace(-3, 5, 30)
+)
 aero = asb.AeroBuildup(airplane, op_point).run()
 drag_curve = aero["D_induced"] + friction_drag_margin * aero["D_profile"]
 check_drag = np.interp(sol(weight), aero["L"], drag_curve)  # where lift = weight

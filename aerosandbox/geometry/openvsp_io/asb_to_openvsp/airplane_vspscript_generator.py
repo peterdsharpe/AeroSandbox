@@ -71,18 +71,27 @@ if __name__ == "__main__":
         symmetric=True,
         xsecs=[
             WingXSec(
-                xyz_le=[0.5, 0, 0], chord=1.1, twist=5, airfoil=Airfoil(name="dae11")
+                xyz_le=[0.5, 0, 0],
+                chord=1.1,
+                twist_deg=5,
+                airfoil=Airfoil(name="dae11"),
             ),
             WingXSec(
-                xyz_le=[1, 2, 0], chord=0.9, twist=5, airfoil=Airfoil(name="NACA4412")
+                xyz_le=[1, 2, 0],
+                chord=0.9,
+                twist_deg=5,
+                airfoil=Airfoil(name="NACA4412"),
             ),
             WingXSec(
-                xyz_le=[2, 5, 0], chord=0.5, twist=0, airfoil=Airfoil(name="NACA3412")
+                xyz_le=[2, 5, 0],
+                chord=0.5,
+                twist_deg=0,
+                airfoil=Airfoil(name="NACA3412"),
             ),
             WingXSec(
                 xyz_le=[2.5, 5.5, 1],
                 chord=0.25,
-                twist=0,
+                twist_deg=0,
                 airfoil=Airfoil(name="NACA2412"),
             ),
         ],

@@ -11,7 +11,7 @@ card: "pip install --upgrade aerosandbox"
 import _common  # The look of the figures
 ```
 
-Most scripts give the same results with version 5 without any change. While we developed it, we ran 34 public projects that use AeroSandbox with both versions: 31 of them gave the same results. A few scripts need small changes, and some of these solve a different problem, without an error. This page shows how to find out in a few minutes, and what to write instead. If you have no time for it now, go back to version 4: `pip install "aerosandbox[full]<5"`.
+Version 5 renames the angles in degrees: `alpha` is now `alpha_deg`, `twist` is now `twist_deg`, and so on. A script with an old name stops with an error that names the new one; see [Angles in degrees](#sec-v5-angles). Apart from that, most scripts give the same results with version 5 without any change. While we developed it, we ran 34 public projects that use AeroSandbox with both versions: 31 of them gave the same results. A few scripts need small changes, and some of these solve a different problem, without an error. This page shows how to find out in a few minutes, and what to write instead. If you have no time for it now, go back to version 4: `pip install "aerosandbox[full]<5"`.
 
 One change is behind almost all others. In version 4, the variables of an `asb.Opti` were matrices of [CasADi](https://web.casadi.org/), the library that computes the derivatives for the optimizer. Its matrices always have two dimensions. In version 5, variables are arrays, with the shapes and the indices of NumPy.
 
@@ -190,6 +190,8 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `keyword argument`, from a function in `np` | All arguments have NumPy's names now. | [The table below](#sec-v5-names), or no name: `np.sum(x)` |
 | `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
 | `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |
+| ``the argument `alpha` is now `alpha_deg` ``, and the same for other angles, attributes, keys, and functions | Names of angles in degrees end in `_deg`. | The name in the message; see [Angles in degrees](#sec-v5-angles) |
+| `give alpha_deg, beta_deg, p, q, r by name` | Angles in degrees are given by name only, and so are the arguments after them. | `asb.OperatingPoint(atmosphere, velocity, alpha_deg=5)` |
 | `KeyError: 'CDi' is now 'CD_induced'`, and the same for `'wing_aero'` and `'Xnp'` | One name for one quantity in all analyses: see [the table of results](results.qmd). | The name in the message |
 | `takes from 1 to 5 positional arguments` or `got multiple values for argument 'axes'`, from `add_force(*aero["F_w"], ...)` | The vectors of a batch are arrays of shape `(n, 3)` now. | `add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")` |
 | `give the one that belongs to with_respect_to as axis=` | `opti.derivative_of()` used the last axis of an array with two or more. A trajectory of vectors has the shape `(n, 3)`, with time first. | `axis=0` |
@@ -214,6 +216,48 @@ These arguments have other names:
 | `np.linspace(num=5)` | `np.linspace(0, 1, 5)` |
 
 On the right is what works in both versions. The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
+
+## Angles in degrees {#sec-v5-angles}
+
+Each angle in degrees has `_deg` in its name: arguments, attributes, keys of results, and methods and functions that return one. A name without a suffix is SI, so radians for an angle, such as `p`, `q`, and `r`, and the angles of the `Dynamics` classes (`gamma`, `phi`, `bank`). The stability derivatives, such as `CLa`, stay per radian. The functions of `aerosandbox.numpy` for degrees, such as `np.sind()`, keep their names.
+
+The values do not change, only the names. An old name raises an error that names the new one, so a script cannot use one by mistake:
+
+```{python}
+#| error: true
+import aerosandbox as asb
+
+asb.OperatingPoint(velocity=20, alpha=5)
+```
+
+Arguments in degrees are given by name only, and so are the arguments after them: `asb.OperatingPoint(atmosphere, 20, 5)` is an error, `asb.OperatingPoint(atmosphere, 20, alpha_deg=5)` works. The exception is `xfoil.alpha(5)`, named for XFoil's own angle, which XFoil defines in degrees.
+
+To update a script, run it and change the name in each error, or replace the names in this table. `.asb` files and pickles of version 4 load with the new names. Search also for old names in strings: `getattr(x, "alpha", None)` returns `None` and `hasattr(x, "alpha")` returns `False`, without an error.
+
+| Version 4 | Version 5 | Where |
+|---|---|---|
+| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
+| `alphas` | `alphas_deg` | `Airfoil.generate_polars()` and `plot_polars()`; the attribute of `LiftingLine` and `NonlinearLiftingLine` |
+| `twist`, `twist_angle` | `twist_deg` | `WingXSec`, `PropellerXSec`, `Wing.deform()`, `CantileverBeam`; results of `BladeElementMomentum` and `AeroelasticAnalysis` |
+| `deflection` | `deflection_deg` | `ControlSurface`, `Airfoil.add_control_surface()`, `high_lift_airfoil()` |
+| `control_surface_mappings`, `control_surface_deflection_mappings`, `deflections` | `deflections_deg` | `Wing.set_control_surface_deflections()`, `Airplane.with_control_deflections()`, and the attribute of `Trim` |
+| `bank_angle`, `flight_path_angle` | `bank_angle_deg`, `flight_path_angle_deg` | `Trim` |
+| `phi` | `phi_deg` | results of `BladeElementMomentum` |
+| `alfa` | `alpha_deg` | results of `MSES` |
+| `mset_alpha` | `mset_alpha_deg` | `MSES` |
+| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
+| `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
+| `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
+| `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
+| `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
+| `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
+| `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
+| `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
+| `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
+
+: {tbl-colwidths="[30,30,40]"}
 
 ## What you can delete {#sec-v5-delete}
 

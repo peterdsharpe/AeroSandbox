@@ -230,7 +230,7 @@ airplane = asb.Airplane(wings=[wing, stabilizer, fin], fuselages=[fuselage])
 ```{python}
 #| output: false
 aero = asb.AeroBuildup(
-    airplane, asb.OperatingPoint(atmosphere, velocity=cruise_speed, alpha=alpha)
+    airplane, asb.OperatingPoint(atmosphere, velocity=cruise_speed, alpha_deg=alpha)
 ).run()
 CL = aero["CL"]
 CD = drag_factor * aero["CD"]
@@ -520,7 +520,7 @@ from aerosandbox.library.propulsion_turbofan import turbofan_performance
 
 designed = sol(airplane)
 cruise = asb.OperatingPoint(
-    sol(atmosphere), velocity=sol(cruise_speed), alpha=np.linspace(-1, 7, 17)
+    sol(atmosphere), velocity=sol(cruise_speed), alpha_deg=np.linspace(-1, 7, 17)
 )
 points = asb.AeroBuildup(designed, cruise).run()
 polar = np.polyfit(points["CL"], sol(drag_factor) * points["CD"], 4)

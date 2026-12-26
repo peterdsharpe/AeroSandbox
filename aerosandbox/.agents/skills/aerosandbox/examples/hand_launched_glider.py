@@ -55,7 +55,7 @@ def total_mass(span, chord):
 def drag_coefficients(span, chord, speed, alpha):
     """Return the lift coefficient and the parts of the drag coefficient."""
     Re = rho * speed * chord / mu
-    section = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=Re)
+    section = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=Re)
     CL = section["CL"]
     return CL, {
         "section": section["CD"],

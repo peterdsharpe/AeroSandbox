@@ -383,7 +383,7 @@ def _make_wing(
     twists = np.arctan2d(-np.sum(vectors * up, axis=1), vectors[:, 0])
     above = np.sum((points[:, 2] - points[:, 0]) * up, axis=1)
     for xsec, twist, height in zip(wing.xsecs, twists, above):
-        xsec.twist = twist + 0.0  # Not -0.0
+        xsec.twist_deg = twist + 0.0  # Not -0.0
         if height < 0:
             xsec.airfoil = Airfoil(
                 f"{xsec.airfoil.name} (upside down)",
@@ -792,7 +792,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
         # ... and each other airfoil about the section before it, but we halve the angle between two sections
         yg = wing._compute_frames()[1]
         cosines = yg[:, 1] * np.cosd(dihedrals) + yg[:, 2] * np.sind(dihedrals)
-        twists = np.array([xsec.twist for xsec in wing.xsecs], dtype=float)
+        twists = np.array([xsec.twist_deg for xsec in wing.xsecs], dtype=float)
         twists = np.arctan2d(np.sind(twists) / cosines, np.cosd(twists))
 
         part = writer.add_part(

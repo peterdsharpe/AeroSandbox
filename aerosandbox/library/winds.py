@@ -1,10 +1,12 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.modeling.interpolation import InterpolatedModel
 from pathlib import Path
 import os
 
 
-def wind_speed_conus_summer_99(altitude, latitude):
+@renamed_arguments
+def wind_speed_conus_summer_99(altitude, *, latitude_deg):
     r"""
     Compute the 99th-percentile wind speed over the continental United States (CONUS) in July-Aug.
 
@@ -15,7 +17,7 @@ def wind_speed_conus_summer_99(altitude, latitude):
     ----------
     altitude
         Altitude [m]
-    latitude
+    latitude_deg
         Latitude, in degrees North [deg]
 
     Returns
@@ -23,7 +25,7 @@ def wind_speed_conus_summer_99(altitude, latitude):
     Vectorizable
         99th-percentile wind speed over the continental United States in the summertime. [m/s]
     """
-    latitude_norm = (latitude - 37.5) / 11.5
+    latitude_norm = (latitude_deg - 37.5) / 11.5
     a = (altitude - 24200) / 24200
 
     agc = -0.5363486000267786
@@ -145,7 +147,8 @@ winds_95_world_model = InterpolatedModel(
 )
 
 
-def wind_speed_world_95(altitude, latitude, day_of_year):
+@renamed_arguments
+def wind_speed_world_95(altitude, *, latitude_deg, day_of_year):
     """
     Compute the 95th-percentile wind speed as a function of altitude, latitude, and day of year.
 
@@ -158,7 +161,7 @@ def wind_speed_world_95(altitude, latitude, day_of_year):
     ----------
     altitude
         Altitude, in meters. From 9,126 to 47,229 m; above that, the result is NaN.
-    latitude
+    latitude_deg
         Latitude, in degrees north. From -89 to 86 degrees; outside of that, the result is NaN.
     day_of_year
         Day of year (Julian day), in range 0 to 365
@@ -178,7 +181,7 @@ def wind_speed_world_95(altitude, latitude, day_of_year):
         )
 
     return winds_95_world_model(
-        {"altitude": altitude, "latitude": latitude, "day of year": day_of_year}
+        {"altitude": altitude, "latitude": latitude_deg, "day of year": day_of_year}
     )
 
 
@@ -218,7 +221,8 @@ tropopause_altitude_model = InterpolatedModel(
 )
 
 
-def tropopause_altitude(latitude, day_of_year):
+@renamed_arguments
+def tropopause_altitude(*, latitude_deg, day_of_year):
     """
     Compute the altitude of the tropopause as a function of latitude and day of year.
 
@@ -226,7 +230,7 @@ def tropopause_altitude(latitude, day_of_year):
 
     Parameters
     ----------
-    latitude
+    latitude_deg
         Latitude, in degrees north
     day_of_year
         Day of year (Julian day), in range 0 to 365
@@ -236,7 +240,9 @@ def tropopause_altitude(latitude, day_of_year):
     Vectorizable
         The tropopause altitude, in meters.
     """
-    return tropopause_altitude_model({"latitude": latitude, "day of year": day_of_year})
+    return tropopause_altitude_model(
+        {"latitude": latitude_deg, "day of year": day_of_year}
+    )
 
 
 if __name__ == "__main__":
@@ -251,7 +257,7 @@ if __name__ == "__main__":
 
         winds = wind_speed_world_95(
             altitude=altitude * np.ones_like(Latitudes.flatten()),
-            latitude=Latitudes.flatten(),
+            latitude_deg=Latitudes.flatten(),
             day_of_year=Day_of_years.flatten(),
         ).reshape(Latitudes.shape)
 
@@ -306,7 +312,7 @@ if __name__ == "__main__":
 
         winds = wind_speed_world_95(
             altitude=Altitudes.flatten(),
-            latitude=Latitudes.flatten(),
+            latitude_deg=Latitudes.flatten(),
             day_of_year=day_of_year * np.ones_like(Altitudes.flatten()),
         ).reshape(Altitudes.shape)
 
@@ -341,7 +347,7 @@ if __name__ == "__main__":
         Day_of_years, Latitudes = np.meshgrid(day_of_years, latitudes)
 
         trop_alt = tropopause_altitude(
-            Latitudes.flatten(), Day_of_years.flatten()
+            latitude_deg=Latitudes.flatten(), day_of_year=Day_of_years.flatten()
         ).reshape(Latitudes.shape)
 
         args = [day_of_years, latitudes, trop_alt / 1e3]
@@ -395,7 +401,7 @@ if __name__ == "__main__":
 
         winds = wind_speed_world_95(
             altitude=tropopause_altitude(Latitudes.flatten(), Day_of_years.flatten()),
-            latitude=Latitudes.flatten(),
+            latitude_deg=Latitudes.flatten(),
             day_of_year=Day_of_years.flatten(),
         ).reshape(Latitudes.shape)
 

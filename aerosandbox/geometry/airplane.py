@@ -1,6 +1,7 @@
 import itertools
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject
+from aerosandbox._renamed import renamed_arguments
 from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
@@ -1085,15 +1086,16 @@ class Airplane(AeroSandboxObject):
             for component in components
         )
 
+    @renamed_arguments
     def with_control_deflections(
-        self, control_surface_deflection_mappings: dict[str, float]
+        self, *, deflections_deg: dict[str, float]
     ) -> "Airplane":
         """
         Return a copy of the airplane with the specified control surface deflections applied.
 
         Parameters
         ----------
-        control_surface_deflection_mappings : dict[str, float]
+        deflections_deg : dict[str, float]
             A dictionary mapping control surface names to deflections.
 
             * Keys: Control surface names. A name that no control surface has is an error.
@@ -1109,9 +1111,7 @@ class Airplane(AeroSandboxObject):
         names = [
             name for wing in self.wings for name in wing.get_control_surface_names()
         ]
-        unknown = [
-            name for name in control_surface_deflection_mappings if name not in names
-        ]
+        unknown = [name for name in deflections_deg if name not in names]
         if unknown:
             raise ValueError(
                 f"The airplane '{self.name}' has no control surface with the name "
@@ -1121,12 +1121,12 @@ class Airplane(AeroSandboxObject):
 
         deflected_airplane = self.copy()
 
-        for name, deflection in control_surface_deflection_mappings.items():
+        for name, deflection in deflections_deg.items():
             for wi, wing in enumerate(deflected_airplane.wings):
                 for xi, xsec in enumerate(wing.xsecs):
                     for csi, surf in enumerate(xsec.control_surfaces):
                         if surf.name == name:
-                            surf.deflection = deflection
+                            surf.deflection_deg = deflection
 
         return deflected_airplane
 
@@ -1362,7 +1362,7 @@ class Airplane(AeroSandboxObject):
         >>> airplane.draw_three_view()
         >>> aero = asb.VortexLatticeMethod(
         >>>     airplane=airplane,
-        >>>     op_point=asb.OperatingPoint(velocity=20, alpha=4),
+        >>>     op_point=asb.OperatingPoint(velocity=20, alpha_deg=4),
         >>> ).run()
 
         Parameters
@@ -1390,7 +1390,7 @@ class Airplane(AeroSandboxObject):
               Sections without an airfoil become flat plates ("naca0000"), as in AVL.
 
             * Control surfaces have the names of AVL's control variables, and no deflection (except in files that
-              AeroSandbox wrote). Set it with `airplane.with_control_deflections({"elevator": -3})`.
+              AeroSandbox wrote). Set it with `airplane.with_control_deflections(deflections_deg={"elevator": -3})`.
 
             * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
               the `analysis_specific_options` for `asb.AVL`.
@@ -1748,7 +1748,7 @@ class Airplane(AeroSandboxObject):
 
             # XFLR5 twists the root about the y-axis (about the z-axis for fins), also if there is dihedral.
             # So, it needs more twist there for the same incidence of the first panel.
-            twists = [xsec.twist for xsec in wing.xsecs]
+            twists = [xsec.twist_deg for xsec in wing.xsecs]
             i_root = next(i for i in range(len(lengths)) if wing._section_has_span(i))
             if twists[i_root] != 0 and np.abs(np.cosd(dihedrals[i_root])) < 0.1:
                 raise ValueError(
@@ -1999,7 +1999,7 @@ if __name__ == "__main__":
                                 name="aileron",
                                 symmetric=False,
                                 hinge_point=0.8,
-                                deflection=0,
+                                deflection_deg=0,
                             )
                         ],
                     ),
@@ -2022,13 +2022,13 @@ if __name__ == "__main__":
                         xyz_le=[0, 0, 0],
                         chord=ft(3, 8),
                         airfoil=naca0012,
-                        twist=-2,
+                        twist_deg=-2,
                         control_surfaces=[
                             asb.ControlSurface(
                                 name="elevator",
                                 symmetric=True,
                                 hinge_point=0.75,
-                                deflection=0,
+                                deflection_deg=0,
                             )
                         ],
                     ),
@@ -2036,7 +2036,7 @@ if __name__ == "__main__":
                         xyz_le=[ft(1), ft(10) / 2, 0],
                         chord=ft(2, 4 + 3 / 8),
                         airfoil=naca0012,
-                        twist=-2,
+                        twist_deg=-2,
                     ),
                 ],
                 symmetric=True,
@@ -2055,7 +2055,7 @@ if __name__ == "__main__":
                         airfoil=naca0012,
                         control_surfaces=[
                             asb.ControlSurface(
-                                name="rudder", hinge_point=0.75, deflection=0
+                                name="rudder", hinge_point=0.75, deflection_deg=0
                             )
                         ],
                     ),

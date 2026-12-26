@@ -90,6 +90,25 @@ def check_names(cells):
             from_others |= defined
 
 
+def check_inline(path):
+    """
+    Yield a message for each old name of an angle in an inline `{python} ...` expression of the text.
+
+    Quarto evaluates these with the hidden cells, which this script does not run, so it only reads them for old names.
+    """
+    from aerosandbox._renamed import RENAMED
+
+    text = path.read_text(encoding="utf-8") if path.suffix == ".qmd" else ""
+    for match in re.finditer(r"`\{python\} ([^`]*)`", text):
+        for node in ast.walk(ast.parse(match[1].replace('\\"', '"'))):
+            name = getattr(node, "attr", None) or getattr(
+                getattr(node, "slice", None), "value", None
+            )
+            if isinstance(name, str) and name in RENAMED:
+                line = text[: match.start()].count("\n") + 1
+                yield f"  {line}: the inline expression uses `{name}`, which is now `{RENAMED[name]}`"
+
+
 def run(path):
     """Run the cells of one page that a reader can see, and return the number of problems."""
     import matplotlib
@@ -103,7 +122,7 @@ def run(path):
     warnings.filterwarnings("ignore")
     path = path.resolve()
     cells = read_cells(path)
-    problems = list(check_names(cells))
+    problems = list(check_names(cells)) + list(check_inline(path))
     namespace = {"__name__": "__main__"}
     count = 0
     with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder):
@@ -155,7 +174,10 @@ def main():
         ]
     )
     pages = [
-        p for p in pages if any(state != "hidden" for _, _, state, _ in read_cells(p))
+        p
+        for p in pages
+        if any(state != "hidden" for _, _, state, _ in read_cells(p))
+        or "`{python} " in p.read_text(encoding="utf-8")
     ]
     environment = {
         **os.environ,

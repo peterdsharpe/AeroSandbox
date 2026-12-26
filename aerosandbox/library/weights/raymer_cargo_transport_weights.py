@@ -90,7 +90,7 @@ def mass_wing(
         * wing.aspect_ratio() ** 0.5
         * thickness_to_chord**-0.4
         * (1 + wing.taper_ratio()) ** 0.1
-        * np.cosd(wing.mean_sweep_angle()) ** -1
+        * np.cosd(wing.mean_sweep_angle_deg()) ** -1
         * (control_surface_area / u.foot**2) ** 0.1
         * (advanced_composites["wing"] if use_advanced_composites else 1)
     ) * u.lbm
@@ -158,7 +158,7 @@ def mass_hstab(
         * (area / u.foot**2) ** 0.75
         * (wing_to_hstab_distance / u.foot) ** -1
         * (aircraft_y_radius_of_gyration / u.foot) ** 0.704
-        * np.cosd(hstab.mean_sweep_angle()) ** -1
+        * np.cosd(hstab.mean_sweep_angle_deg()) ** -1
         * hstab.aspect_ratio() ** 0.166
         * (1 + elevator_area / area) ** 0.1
         * (advanced_composites["tails"] if use_advanced_composites else 1)
@@ -224,7 +224,7 @@ def mass_vstab(
         * (wing_to_vstab_distance / u.foot) ** -0.5
         * (vstab.area("planform") / u.foot**2) ** 0.5
         * (aircraft_z_radius_of_gyration / u.foot) ** 0.875
-        * np.cosd(vstab.mean_sweep_angle()) ** -1
+        * np.cosd(vstab.mean_sweep_angle_deg()) ** -1
         * vstab.aspect_ratio() ** 0.35
         * thickness_to_chord**-0.5
         * (advanced_composites["tails"] if use_advanced_composites else 1)
@@ -290,7 +290,7 @@ def mass_fuselage(
             * (
                 main_wing.span()
                 / fuselage_structural_length
-                * np.tand(main_wing.mean_sweep_angle())
+                * np.tand(main_wing.mean_sweep_angle_deg())
             )
         )
     else:

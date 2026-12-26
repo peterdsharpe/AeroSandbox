@@ -1,3 +1,4 @@
+from aerosandbox.common import _Results
 from aerosandbox.dynamics.point_mass.point_3D.cartesian import (
     DynamicsPointMass3DCartesian,
 )
@@ -24,7 +25,7 @@ class DynamicsPointMass2DCartesian(DynamicsPointMass3DCartesian):
 
     Indirect control variables:
 
-    * `alpha`: Angle of attack. [degrees]
+    * `alpha_deg`: Angle of attack. [degrees]
 
     Control variables:
 
@@ -39,7 +40,8 @@ class DynamicsPointMass2DCartesian(DynamicsPointMass3DCartesian):
         z_e: Vectorizable = 0,
         u_e: Vectorizable = 0,
         w_e: Vectorizable = 0,
-        alpha: Vectorizable = 0,
+        *,
+        alpha_deg: Vectorizable = 0,
     ):
         # Initialize state variables
         self.mass_props = MassProperties(mass=0) if mass_props is None else mass_props
@@ -51,8 +53,8 @@ class DynamicsPointMass2DCartesian(DynamicsPointMass3DCartesian):
         self.w_e = w_e
 
         # Initialize indirect control variables
-        self.alpha = alpha
-        self.beta = 0
+        self.alpha_deg = alpha_deg
+        self.beta_deg = 0
         self.bank = 0
 
         # Initialize control variables
@@ -71,11 +73,13 @@ class DynamicsPointMass2DCartesian(DynamicsPointMass3DCartesian):
 
     @property
     def control_variables(self) -> dict[str, Vectorizable]:
-        return {
-            "alpha": self.alpha,
-            "Fx_e": self.Fx_e,
-            "Fz_e": self.Fz_e,
-        }
+        return _Results(
+            {
+                "alpha_deg": self.alpha_deg,
+                "Fx_e": self.Fx_e,
+                "Fz_e": self.Fz_e,
+            }
+        )
 
     def state_derivatives(self) -> dict[str, Vectorizable]:
         derivatives = super().state_derivatives()

@@ -47,7 +47,7 @@ def make_airplane(p):
 
 
 def get_op_point(p):
-    return asb.OperatingPoint(velocity=15.0, alpha=np.asarray(p)[4], beta=2.0)
+    return asb.OperatingPoint(velocity=15.0, alpha_deg=np.asarray(p)[4], beta_deg=2.0)
 
 
 def get_coefficients(results):
@@ -130,7 +130,7 @@ def test_torch_gradients_of_many_airplanes():
                 asb.OperatingPoint(velocity=15.0),
                 asb.MassProperties(mass=1.0, x_cg=0.05),
                 controls=[],
-            ).op_point.alpha
+            ).op_point.alpha_deg
         ),
         lambda p: asb.NonlinearLiftingLine(
             make_airplane(p), get_op_point(p), verbose=False
@@ -292,7 +292,7 @@ def test_derivatives_by_an_airplane_with_airfoils_of_coordinates(Analysis):
         return asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
 
     def get_lift(airplane):
-        op_point = asb.OperatingPoint(velocity=10, alpha=3)
+        op_point = asb.OperatingPoint(velocity=10, alpha_deg=3)
         options = {"spanwise_resolution": 2, "chordwise_resolution": 2}
         return Analysis(
             airplane,
@@ -315,7 +315,7 @@ def test_torch_vmap_over_airplanes():
 
     airplanes = [make_airplane(p) for p in P]
     batch = _pytree.tree_map(lambda *x: torch.tensor(onp.stack(x)), *airplanes)
-    op_point = asb.OperatingPoint(velocity=15.0, alpha=3.0)
+    op_point = asb.OperatingPoint(velocity=15.0, alpha_deg=3.0)
 
     def get_lift(airplane):
         return asb.AeroBuildup(airplane, op_point).run()["CL"]
@@ -368,7 +368,7 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
         alpha = pytest.importorskip("torch").tensor(alpha)
 
     def run(**state):
-        return Analysis(airplane, asb.OperatingPoint(beta=1.0, **state)).run()
+        return Analysis(airplane, asb.OperatingPoint(beta_deg=1.0, **state)).run()
 
     def assert_equal(batch, point, index):
         for key in ("CL", "CY", "Cm", "F_g", "M_b"):
@@ -386,40 +386,41 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
                         np.get_value(getattr(of_point, name)), rel=1e-10, abs=1e-9
                     ), (key, name)
 
-    point = run(alpha=alpha[0, 0], velocity=velocity[0])
-    one = run(alpha=alpha[:1, 0], velocity=velocity[0])
+    point = run(alpha_deg=alpha[0, 0], velocity=velocity[0])
+    one = run(alpha_deg=alpha[:1, 0], velocity=velocity[0])
     assert np.shape(one["CL"]) == (1,) and np.shape(one["F_g"]) == (1, 3)
     assert_equal(one, point, 0)
     if Analysis is asb.NonlinearLiftingLine:
         with pytest.raises(
             ValueError, match=r"batch of operating points \(here of shape \(2, 3\)\)"
         ):
-            run(alpha=alpha, velocity=velocity)
+            run(alpha_deg=alpha, velocity=velocity)
         return
 
-    batch = run(alpha=alpha, velocity=velocity)
+    batch = run(alpha_deg=alpha, velocity=velocity)
     assert np.shape(batch["CL"]) == (2, 3)
     for i, j in onp.ndindex(2, 3):
-        assert_equal(batch, run(alpha=alpha[i, 0], velocity=velocity[j]), (i, j))
+        assert_equal(batch, run(alpha_deg=alpha[i, 0], velocity=velocity[j]), (i, j))
     assert Analysis is asb.VortexLatticeMethod or len(batch["wing_aero_components"]) > 1
 
     if (
         Analysis is asb.AeroBuildup
     ):  # Arrays in the airplane go with a batch of one axis only
-        surface = asb.ControlSurface(deflection=onp.zeros(6))
+        surface = asb.ControlSurface(deflection_deg=onp.zeros(6))
         airplane.wings[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(
-            ValueError, match=r"deflection of shape \(6,\) with a batch"
+            ValueError, match=r"deflection_deg of shape \(6,\) with a batch"
         ):
-            run(alpha=alpha, velocity=velocity)
+            run(alpha_deg=alpha, velocity=velocity)
     else:
-        surface = asb.ControlSurface(deflection=onp.zeros(2))  # A batch of airplanes
+        # A batch of airplanes
+        surface = asb.ControlSurface(deflection_deg=onp.zeros(2))
         airplane.wings[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(ValueError, match="batch of airplanes"):
-            run(alpha=1.0, velocity=10.0)
+            run(alpha_deg=1.0, velocity=10.0)
 
 
 def test_trim_refuses_batches_of_operating_points():
-    op_point = asb.OperatingPoint(alpha=onp.zeros((2, 3)))
+    op_point = asb.OperatingPoint(alpha_deg=onp.zeros((2, 3)))
     with pytest.raises(ValueError, match=r"the batch has the shape \(2, 3\)"):
         asb.Trim(make_airplane(P[0]), op_point, asb.MassProperties(mass=1), controls=[])

@@ -57,10 +57,10 @@ def test_tapered_swept_wing_with_dihedral():
     assert wing.taper_ratio() == 0.5
     assert wing.mean_geometric_chord() == pytest.approx(1.5)
     assert wing.mean_aerodynamic_chord() == pytest.approx(14 / 9)
-    assert wing.mean_sweep_angle() == pytest.approx(np.arctan2d(0.75, 6.5))
-    assert wing.mean_sweep_angle(x_nondim=0) == pytest.approx(np.arctan2d(1, 6.5))
-    assert wing.mean_dihedral_angle() == pytest.approx(np.arctan2d(2.5, 6))
-    assert wing.mean_twist_angle() == 0
+    assert wing.mean_sweep_angle_deg() == pytest.approx(np.arctan2d(0.75, 6.5))
+    assert wing.mean_sweep_angle_deg(x_nondim=0) == pytest.approx(np.arctan2d(1, 6.5))
+    assert wing.mean_dihedral_angle_deg() == pytest.approx(np.arctan2d(2.5, 6))
+    assert wing.mean_twist_angle_deg() == 0
     # The mean aerodynamic chord is at (1 + 2 * 0.5) / (3 * (1 + 0.5)) = 4/9 of the span
     for fraction in (0, 0.25):
         assert wing.aerodynamic_center(fraction) == pytest.approx(
@@ -90,11 +90,13 @@ def test_twist_turns_about_the_leading_edge():
     wing = Wing(
         symmetric=True,
         xsecs=[
-            WingXSec(xyz_le=[0, y, 0], chord=2, twist=twist, airfoil=Airfoil("mh60"))
+            WingXSec(
+                xyz_le=[0, y, 0], chord=2, twist_deg=twist, airfoil=Airfoil("mh60")
+            )
             for y, twist in [(0, 30), (1, 30), (3, 10)]
         ],
     )
-    assert wing.mean_twist_angle() == pytest.approx((1 * 30 + 2 * 20) / 3, rel=1e-3)
+    assert wing.mean_twist_angle_deg() == pytest.approx((1 * 30 + 2 * 20) / 3, rel=1e-3)
     points = wing.mesh_line(x_nondim=1)
     assert points[0] == pytest.approx([2 * np.cosd(30), 0, -2 * np.sind(30)])
     assert points[2] == pytest.approx([2 * np.cosd(10), 3, -2 * np.sind(10)])
@@ -118,14 +120,14 @@ def test_is_entirely_symmetric():
     def wing_with(deflection, symmetric):
         wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1), symmetric=True)
         wing.xsecs[0].control_surfaces = [
-            ControlSurface(deflection=deflection, symmetric=symmetric)
+            ControlSurface(deflection_deg=deflection, symmetric=symmetric)
         ]
         return wing
 
     def fin(y=0, twist=0, airfoil="naca0012"):
         return Wing(
             xsecs=[
-                WingXSec([0, y, z], twist=twist, airfoil=Airfoil(airfoil))
+                WingXSec([0, y, z], twist_deg=twist, airfoil=Airfoil(airfoil))
                 for z in (0, 1)
             ]
         )
@@ -153,7 +155,7 @@ def test_mesh_body_faces_point_outward(symmetric):
     wing = Wing(
         xsecs=[
             WingXSec(xyz_le=[0, 0.1, 0], chord=1, airfoil=Airfoil("naca4412")),
-            WingXSec([0.2, 3, 0.2], 0.6, twist=3, airfoil=Airfoil("naca0012")),
+            WingXSec([0.2, 3, 0.2], 0.6, twist_deg=3, airfoil=Airfoil("naca0012")),
         ],
         symmetric=symmetric,
     )
@@ -249,12 +251,12 @@ def test_aerodynamic_center_with_symbolic_geometry():
     wing = asb.Wing(
         xsecs=[
             asb.WingXSec(
-                xyz_le=[0, 0, 0], chord=1, twist=2, airfoil=asb.Airfoil("naca0012")
+                xyz_le=[0, 0, 0], chord=1, twist_deg=2, airfoil=asb.Airfoil("naca0012")
             ),
             asb.WingXSec(
                 xyz_le=[0.2, half_span, 0.2],
                 chord=0.6,
-                twist=0,
+                twist_deg=0,
                 airfoil=asb.Airfoil("naca0012"),
             ),
         ],
@@ -334,7 +336,7 @@ def test_wing_with_a_step_in_chord():
     smooth_wing = make_simple_wing(
         ([0, 0, 0], 1), ([0, 1.9, 0], 1), ([0.25, 2.1, 0], 0.5), ([0.25, 4, 0], 0.5)
     )
-    op_point = asb.OperatingPoint(velocity=20, alpha=5)
+    op_point = asb.OperatingPoint(velocity=20, alpha_deg=5)
     for analysis in [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]:
         CL, CL_smooth = [
             analysis(asb.Airplane(wings=[w]), op_point).run()["CL"]
@@ -363,7 +365,7 @@ def test_wing_with_a_step_in_chord_and_symbolic_geometry():
         "mass": lambda wing: wing.mass_properties(density=1).mass,
         "CL": lambda wing: asb.VortexLatticeMethod(
             asb.Airplane(wings=[wing]),
-            asb.OperatingPoint(velocity=20, alpha=5),
+            asb.OperatingPoint(velocity=20, alpha_deg=5),
             spanwise_resolution=1,
             chordwise_resolution=1,
         ).run()["CL"],
@@ -415,7 +417,7 @@ def test_symbolic_section_that_can_have_a_span_is_not_a_step(analysis, kwargs):
 
     def get_CL(wing):
         airplane = asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10)
-        op_point = asb.OperatingPoint(velocity=20, alpha=5)
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=5)
         return analysis(airplane, op_point, spanwise_resolution=2, **kwargs).run()["CL"]
 
     CL = get_CL(wing)
@@ -496,9 +498,9 @@ def test_translated_wing_has_its_own_control_surfaces():
     wing = make_simple_wing(([0, 0, 0], 1), ([0, 1, 0], 1), color="red")
     wing.xsecs[0].control_surfaces = [ControlSurface(name="flap")]
     copy_of_wing = wing.translate([1, 0, 0])
-    copy_of_wing.set_control_surface_deflections({"flap": 10})
-    assert wing.xsecs[0].control_surfaces[0].deflection == 0
-    assert copy_of_wing.xsecs[0].control_surfaces[0].deflection == 10
+    copy_of_wing.set_control_surface_deflections(deflections_deg={"flap": 10})
+    assert wing.xsecs[0].control_surfaces[0].deflection_deg == 0
+    assert copy_of_wing.xsecs[0].control_surfaces[0].deflection_deg == 10
     assert wing.subdivide_sections(2).color == "red"
 
 
@@ -513,7 +515,7 @@ def test_deform():
             WingXSec(
                 xyz_le=[0.1 * y, y, 0.05 * y],
                 chord=1 - 0.1 * y,
-                twist=2,
+                twist_deg=2,
                 airfoil=Airfoil("naca0012"),
                 control_surfaces=[ControlSurface(name="Flap")],
             )
@@ -523,7 +525,7 @@ def test_deform():
     axis = 0.35
     y = np.linspace(0, 5, 6)
     heave, twist = 0.1 * y**2, -y
-    deformed = wing.deform([0.01 * y, 0, heave], twist=twist, axis_x_over_c=axis)
+    deformed = wing.deform([0.01 * y, 0, heave], twist_deg=twist, axis_x_over_c=axis)
 
     for i in range(6):
         before = wing._compute_xyz_of_WingXSec(i, axis, 0)
@@ -531,14 +533,14 @@ def test_deform():
         assert after == pytest.approx(
             before + np.array([0.01 * y[i], 0, heave[i]]), abs=5e-3
         )
-        assert deformed.xsecs[i].twist == 2 + twist[i]
+        assert deformed.xsecs[i].twist_deg == 2 + twist[i]
         assert deformed.xsecs[i].chord == wing.xsecs[i].chord
     assert deformed.symmetric
 
     # The original wing stays as it is, and no change gives the same wing
-    deformed.set_control_surface_deflections({"Flap": 10})
-    assert wing.xsecs[0].control_surfaces[0].deflection == 0
-    assert wing.xsecs[-1].twist == 2
+    deformed.set_control_surface_deflections(deflections_deg={"Flap": 10})
+    assert wing.xsecs[0].control_surfaces[0].deflection_deg == 0
+    assert wing.xsecs[-1].twist_deg == 2
     for a, b in zip(wing.deform().xsecs, wing.xsecs):
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
@@ -547,7 +549,7 @@ def test_deform():
         assert a.xyz_le == pytest.approx(b.xyz_le)
 
     with pytest.raises(ValueError, match="6 cross-sections"):
-        wing.deform(twist=[1, 2])
+        wing.deform(twist_deg=[1, 2])
 
 
 def test_deflected_shape():
@@ -566,7 +568,7 @@ def test_deflected_shape():
 
     points, _ = wing.mesh_body()
     thin_points, _ = wing.mesh_thin_surface()
-    wing.set_control_surface_deflections({"aileron": 10})
+    wing.set_control_surface_deflections(deflections_deg={"aileron": 10})
     right, left = wing._with_deflected_shape()
 
     ### The meshes of the wing itself, which analyses use, do not change
@@ -627,7 +629,9 @@ def test_subdivided_wing_keeps_its_shape():
     wing = Wing(
         symmetric=True,
         xsecs=[
-            WingXSec(xyz_le=[0, y, 0], chord=c, twist=t, airfoil=Airfoil("naca0012"))
+            WingXSec(
+                xyz_le=[0, y, 0], chord=c, twist_deg=t, airfoil=Airfoil("naca0012")
+            )
             for y, c, t in [(0, 2, 8), (5, 0.4, -2)]
         ],
     )
@@ -636,16 +640,16 @@ def test_subdivided_wing_keeps_its_shape():
     trailing_edge = np.stack(subdivided.mesh_line(x_nondim=1), axis=0)
     assert np.allclose(np.diff(trailing_edge, 2, axis=0), 0)
     assert subdivided.xsecs[4].chord == 0.4
-    assert subdivided.xsecs[4].twist == -2
+    assert subdivided.xsecs[4].twist_deg == -2
 
     for xsec in subdivided.xsecs:  # These do not belong to the original
-        xsec.twist = 99
-    subdivided.set_control_surface_deflections({"flap": 10})
-    assert [xsec.twist for xsec in wing.xsecs] == [8, -2]
-    assert wing.xsecs[0].control_surfaces[0].deflection == 0
+        xsec.twist_deg = 99
+    subdivided.set_control_surface_deflections(deflections_deg={"flap": 10})
+    assert [xsec.twist_deg for xsec in wing.xsecs] == [8, -2]
+    assert wing.xsecs[0].control_surfaces[0].deflection_deg == 0
 
     aero = asb.VortexLatticeMethod(
-        asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha=2)
+        asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=50, alpha_deg=2)
     ).run()
     assert aero["CL"] == pytest.approx(0.691, rel=0.03)
 
@@ -771,7 +775,7 @@ def test_analyses_name_a_wing_without_cross_sections(Analysis, spanwise_resoluti
     with pytest.raises(ValueError, match="Wing 'Empty' has no cross-sections"):
         Analysis(
             airplane,
-            asb.OperatingPoint(velocity=20, alpha=3),
+            asb.OperatingPoint(velocity=20, alpha_deg=3),
             spanwise_resolution=spanwise_resolution,
         ).run()
 
@@ -819,7 +823,7 @@ def test_wing_given_from_tip_to_tip(name, has_center_section):
     for xsecs in (full, full[::-1]):
         wing = make_wing(xsecs, symmetric=False)
         assert wing.taper_ratio() == pytest.approx(reference.taper_ratio())
-        for angle in ("mean_sweep_angle", "mean_dihedral_angle"):
+        for angle in ("mean_sweep_angle_deg", "mean_dihedral_angle_deg"):
             assert getattr(wing, angle)() == pytest.approx(
                 getattr(reference, angle)(), abs=1e-9
             )
@@ -829,7 +833,7 @@ def test_sweep_of_wings_that_are_not_symmetric():
     def get_sweep(*points):
         return asb.Wing(
             xsecs=[asb.WingXSec(xyz_le=xyz, chord=1) for xyz in points]
-        ).mean_sweep_angle()
+        ).mean_sweep_angle_deg()
 
     assert get_sweep([0, 0, 0], [1, 0, 1]) == pytest.approx(45)  # A fin
     assert get_sweep([0, -1, 0], [1, -2, 0]) == pytest.approx(45)  # A left half
@@ -844,13 +848,13 @@ def test_halves_of_a_wing_do_not_depend_on_the_initial_guess(init_guess):
     def analyze(y):
         wing = asb.Wing(
             xsecs=[
-                WingXSec(xyz_le=[x, y[i], 0], chord=chord, twist=2)
+                WingXSec(xyz_le=[x, y[i], 0], chord=chord, twist_deg=2)
                 for i, (x, chord) in enumerate([(1, 0.5), (0, 1.5), (1, 0.5)])
             ]
         )
         aero = asb.AeroBuildup(
             asb.Airplane(wings=[wing], s_ref=10, c_ref=1, b_ref=10),
-            asb.OperatingPoint(velocity=40, alpha=8),
+            asb.OperatingPoint(velocity=40, alpha_deg=8),
             model_size="xsmall",
         ).run()
         return np.array([wing.taper_ratio(), aero["CL"], aero["CD"], aero["Cm"]])
@@ -899,7 +903,11 @@ def test_sweep_and_taper_of_symbolic_wings_from_tip_to_tip():
             ]
         )
         return np.array(
-            [wing.mean_sweep_angle(), wing.taper_ratio(), wing.mean_dihedral_angle()]
+            [
+                wing.mean_sweep_angle_deg(),
+                wing.taper_ratio(),
+                wing.mean_dihedral_angle_deg(),
+            ]
         )
 
     for ends in [(-1, 1), (0.5, 1)]:  # In the second case, all of it is on one side
@@ -921,9 +929,9 @@ def test_unknown_sizes_with_any_number_of_cross_sections(n):
             *[([0.1 * i, size * i, 0.05 * i**2], size / (i + 1)) for i in range(n)],
             symmetric=True,
         )
-        wing.xsecs[0].control_surfaces = [ControlSurface(deflection=5)]
+        wing.xsecs[0].control_surfaces = [ControlSurface(deflection_deg=5)]
         airplane = asb.Airplane(wings=[wing])
-        op_point = asb.OperatingPoint(velocity=np.array([10, 20, 30]), alpha=3)
+        op_point = asb.OperatingPoint(velocity=np.array([10, 20, 30]), alpha_deg=3)
         return [
             wing.aerodynamic_center(),
             wing.volume(),
@@ -938,7 +946,9 @@ def test_unknown_sizes_with_any_number_of_cross_sections(n):
         assert np.get_value(symbolic) == pytest.approx(np.array(expected), abs=1e-9)
 
 
-@pytest.mark.parametrize("name, shape", [("chord", r"\(3,\)"), ("twist", r"\(1,\)")])
+@pytest.mark.parametrize(
+    "name, shape", [("chord", r"\(3,\)"), ("twist_deg", r"\(1,\)")]
+)
 @pytest.mark.parametrize(
     "analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
 )

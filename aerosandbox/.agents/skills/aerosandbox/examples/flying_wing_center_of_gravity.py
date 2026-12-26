@@ -50,7 +50,7 @@ for fraction in np.unique(  # of the half-span
         asb.WingXSec(
             xyz_le=[y * np.tand(sweep), y, 0],
             chord=root_chord + fraction * (tip_chord - root_chord),
-            twist=-washout * fraction,
+            twist_deg=-washout * fraction,
             airfoil=airfoil,
             # A control surface runs from its cross-section to the next one outboard.
             control_surfaces=[elevon] if fraction >= elevon_start else [],
@@ -69,7 +69,7 @@ chord = airplane.c_ref  # mean aerodynamic chord
 ### attack to the next, so fit one straight line to the whole range of useful lift.
 # Small wings need a larger neural network for the airfoils than AeroBuildup's default.
 analysis = partial(asb.AeroBuildup, model_size="medium")
-op_points = asb.OperatingPoint(velocity=velocity, alpha=np.linspace(-5, 20, 51))
+op_points = asb.OperatingPoint(velocity=velocity, alpha_deg=np.linspace(-5, 20, 51))
 
 
 def neutral_point(airplane):
@@ -112,7 +112,11 @@ for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_spee
     except RuntimeError as error:  # there is no such state; the second line says why
         print(f"{name:17}{speed:7.1f}  NO TRIM. {str(error).splitlines()[1]}")
         continue
-    CL, alpha, elevon = trim.aero["CL"], trim.op_point.alpha, trim.deflections["Elevon"]
+    CL, alpha, elevon = (
+        trim.aero["CL"],
+        trim.op_point.alpha_deg,
+        trim.deflections_deg["Elevon"],
+    )
     direction = "up" if elevon < 0 else "down"
     print(
         f"{name:17}{speed:7.1f}{CL:8.2f}{alpha:19.1f}{abs(elevon):11.1f} {direction:4}"
@@ -122,7 +126,9 @@ for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_spee
 ### Check of the neutral point, for the wing alone: a vortex lattice, and a rule of
 ### thumb, the quarter-chord point of the mean aerodynamic chord.
 x_np_lattice = asb.VortexLatticeMethod(
-    wing_alone, asb.OperatingPoint(velocity=velocity, alpha=5), spanwise_resolution=4
+    wing_alone,
+    asb.OperatingPoint(velocity=velocity, alpha_deg=5),
+    spanwise_resolution=4,
 ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)["x_np"]
 x_quarter_chord = wing.aerodynamic_center(chord_fraction=0.25)[0]
 print("\nCheck of the neutral point, for the wing alone")

@@ -46,7 +46,7 @@ print(f"Camber:               {wing_airfoil.max_camber():.3f} chords")
 print(f"Area:                 {wing_airfoil.area():.4f} chords²")
 print(f"Perimeter:            {wing_airfoil.perimeter():.3f} chords")
 print(f"Leading-edge radius:  {wing_airfoil.LE_radius():.4f} chords")
-print(f"Trailing-edge angle:  {wing_airfoil.TE_angle():.1f}°")
+print(f"Trailing-edge angle:  {wing_airfoil.TE_angle_deg():.1f}°")
 ```
 
 ```{python}
@@ -69,7 +69,7 @@ To change an airfoil, use `repanel()`, `scale()`, `rotate()`, or `blend_with_ano
 
 ## Wings {#sec-geometry-wings}
 
-A wing needs at least two cross-sections. Each has a leading-edge point `xyz_le`, a `chord`, an `airfoil`, and optionally a `twist` (nose up is positive). Taper, sweep, and dihedral have no inputs of their own, because they follow from the positions and the chords.
+A wing needs at least two cross-sections. Each has a leading-edge point `xyz_le`, a `chord`, an `airfoil`, and optionally a `twist_deg` in degrees (nose up is positive). Taper, sweep, and dihedral have no inputs of their own, because they follow from the positions and the chords.
 
 `symmetric=True` means that you describe only the right half, and AeroSandbox mirrors it.
 
@@ -92,7 +92,7 @@ wing = asb.Wing(
             control_surfaces=[aileron],
         ),
         asb.WingXSec(  # Tip, with its nose turned down by 1 degree
-            xyz_le=[0.11, 5.08, 0.09], chord=1.13, twist=-1,
+            xyz_le=[0.11, 5.08, 0.09], chord=1.13, twist_deg=-1,
             airfoil=tail_airfoil,
         ),
     ],
@@ -114,8 +114,8 @@ print(f"Wetted area:         {wing.area(type='wetted'):.2f} m²")
 print(f"Aspect ratio:        {wing.aspect_ratio():.2f}")
 print(f"Mean aero. chord:    {wing.mean_aerodynamic_chord():.3f} m")
 print(f"Taper ratio:         {wing.taper_ratio():.2f}")
-print(f"Quarter-chord sweep: {wing.mean_sweep_angle():.2f}°")
-print(f"Dihedral:            {wing.mean_dihedral_angle():.2f}°")
+print(f"Quarter-chord sweep: {wing.mean_sweep_angle_deg():.2f}°")
+print(f"Dihedral:            {wing.mean_dihedral_angle_deg():.2f}°")
 print(f"Aerodynamic center:  x = {wing.aerodynamic_center()[0]:.2f} m")
 ```
 
@@ -161,7 +161,7 @@ You attach an `asb.ControlSurface` to a cross-section, and it reaches to the nex
 
 - `hinge_point`: where the hinge is, as a fraction of the chord. With 0.75, the last quarter moves.
 - `symmetric`: `True` (the default) if both sides move together (flaps, elevator), `False` if they move in opposite directions (ailerons).
-- `deflection`: in degrees. Positive is trailing edge down. For ailerons, this is the side that you described, here the right one.
+- `deflection_deg`: in degrees. Positive is trailing edge down. For ailerons, this is the side that you described, here the right one.
 - `trailing_edge`: `False` for a device at the leading edge, such as a slat. There, a positive deflection turns the nose up, so a drooped nose has a negative one. Not every analysis supports these devices.
 
 The wing calculates their area, too:
@@ -255,11 +255,11 @@ tailplane = asb.Wing(
     symmetric=True,
     xsecs=[
         asb.WingXSec(
-            xyz_le=[0, 0, 0], chord=1.12, twist=-2, airfoil=tail_airfoil,
+            xyz_le=[0, 0, 0], chord=1.12, twist_deg=-2, airfoil=tail_airfoil,
             control_surfaces=[elevator],
         ),
         asb.WingXSec(
-            xyz_le=[0.30, 1.52, 0], chord=0.72, twist=-2,
+            xyz_le=[0.30, 1.52, 0], chord=0.72, twist_deg=-2,
             airfoil=tail_airfoil,
         ),
     ],

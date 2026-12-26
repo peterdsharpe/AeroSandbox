@@ -7,6 +7,7 @@ these objects.
 """
 
 import aerosandbox.numpy as np
+from aerosandbox import _renamed
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
 import copy
@@ -64,7 +65,9 @@ class _Results(dict):
     """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
 
     def get(self, key, default=None):
-        if key in _RENAMED_RESULTS and key not in self:
+        if key not in self and (
+            key in _RENAMED_RESULTS or _renamed.RENAMED.get(key) in self
+        ):
             return self[key]  # The error that names the new key
         return super().get(key, default)
 
@@ -72,6 +75,10 @@ class _Results(dict):
         if key in _RENAMED_RESULTS:
             raise KeyError(
                 f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+            )
+        if _renamed.RENAMED.get(key) in self:
+            raise KeyError(
+                _renamed.message("results", key, _renamed.RENAMED[key], "key")
             )
         raise KeyError(key)
 
@@ -208,7 +215,7 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
         for surface in xsec.control_surfaces
     ]
     for surface in surfaces:
-        for name in ("deflection", "hinge_point"):
+        for name in ("deflection_deg", "hinge_point"):
             own = np.shape(getattr(surface, name))
             if own == ():
                 continue
@@ -279,8 +286,24 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     return names, any(p.kind == p.VAR_KEYWORD for p in parameters)
 
 
+@functools.cache
+def _get_renamed(cls: type) -> dict[str, str]:
+    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    names = set(inspect.signature(cls.__init__).parameters)
+    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
+
+
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
-    """Make an error for unexpected keyword arguments, which names those that `cls` takes."""
+    """Make an error for unexpected keyword arguments, which names those that `cls` takes, and the new names of old ones."""
+    renamed = _get_renamed(cls)
+    if any(name in renamed for name in unexpected):
+        return TypeError(
+            " ".join(
+                _renamed.message(f"{cls.__name__}()", name, renamed[name])
+                for name in unexpected
+                if name in renamed
+            )
+        )
     names, _ = _get_argument_names(cls)
     return TypeError(
         f"{cls.__name__}() got unexpected keyword argument(s): "
@@ -557,16 +580,32 @@ class AeroSandboxObject(ABC):
     def __init_subclass__(cls, **kwargs):
         """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
         super().__init_subclass__(**kwargs)
+        for name, method in vars(cls).items():
+            base = next(
+                (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
+            )
+            if base is not None:
+                # Else, an override with `alpha` would get `alpha_deg` in its `**kwargs`
+                _renamed.check_override(f"{cls.__name__}.{name}()", method, base)
         for library in _REGISTER:
             if sys.modules.get(library) is not None:
                 _register(library, [cls])
 
     def __new__(cls, *args, **kwargs):
-        """Create an object, but first check the names of the keyword arguments."""
+        """Create an object, but first check the names of the keyword arguments, and those given by name only."""
+        if args:
+            # Angles in degrees are given by name only; this error names them, which Python's does not
+            n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
+            n_positional = None if n_positional is None else n_positional - 1  # `self`
+            _renamed.check_arguments(
+                f"{cls.__name__}()", (n_positional, by_name_only, {}), args, {}
+            )
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             unexpected = [name for name in kwargs if name not in names]
-            if unexpected and not takes_others:
+            if unexpected and (
+                not takes_others or not _get_renamed(cls).keys().isdisjoint(unexpected)
+            ):
                 raise _unexpected_arguments_error(cls, unexpected)
         return _make(cls)
 
@@ -584,8 +623,40 @@ class AeroSandboxObject(ABC):
         if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
+            if name in _renamed.RENAMED:
+                # Else, `xsec.twist = 3` would add an attribute that nothing reads
+                self._check_renamed(name)
             value = np.adopt(_to_store(type(self), name, value))
         super().__setattr__(name, value)
+
+    def __getattr__(self, name: str) -> Any:
+        """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
+        if name in _renamed.RENAMED:
+            self._check_renamed(name)
+        attribute = inspect.getattr_static(type(self), name, None)
+        if hasattr(type(attribute), "__get__"):
+            # A property that raised an `AttributeError` inside: show its own error
+            return attribute.__get__(self, type(self))
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}",
+            name=name,
+            obj=self,
+        )
+
+    def _check_renamed(self, name: str) -> None:
+        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
+        new = _renamed.RENAMED[name]
+        if new in self.__dict__ or name in _get_renamed(type(self)):
+            raise AttributeError(
+                _renamed.message(type(self).__name__, name, new, "attribute"),
+                name=name,
+                obj=self,
+            )
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore an object from a pickle or a copy, also one of AeroSandbox 4, whose angles in degrees had other names."""
+        renamed = _get_renamed(type(self))
+        self.__dict__.update({renamed.get(k, k): v for k, v in state.items()})
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.

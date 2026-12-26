@@ -139,7 +139,7 @@ def test_trajectory_from_initial_guess_of_zeros(dynamics_class, force):
     elif force == "drag":
         dyn.add_force(Fx=-0.01 * dyn.speed**2, axes="wind")
     elif force == "lift":
-        dyn.add_force(Fz=-0.1 * dyn.speed**2 * (1 + dyn.alpha), axes="wind")
+        dyn.add_force(Fz=-0.1 * dyn.speed**2 * (1 + dyn.alpha_deg), axes="wind")
     else:
         dyn.add_gravity_force()
     dyn.constrain_derivatives(opti, time)
@@ -173,8 +173,8 @@ def test_direction_of_motion_is_unchanged_except_at_rest():
     assert point.gamma == pytest.approx(onp.arctan2(-w, onp.hypot(u, v)))
 
     body = asb.DynamicsRigidBody3DBodyEuler(u_b=u, v_b=v, w_b=w)
-    assert body.alpha == pytest.approx(onp.degrees(onp.arctan2(w, u)))
-    assert body.beta == pytest.approx(onp.degrees(onp.arctan2(v, onp.hypot(u, w))))
+    assert body.alpha_deg == pytest.approx(onp.degrees(onp.arctan2(w, u)))
+    assert body.beta_deg == pytest.approx(onp.degrees(onp.arctan2(v, onp.hypot(u, w))))
     assert body.speed == pytest.approx(onp.sqrt(u**2 + v**2 + w**2))
 
 

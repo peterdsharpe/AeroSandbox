@@ -27,7 +27,7 @@ def test_from_diameter_and_pitch():
         np.interp(
             r_over_R,
             [xsec.radius / propeller.radius for xsec in propeller.xsecs],
-            [xsec.twist for xsec in propeller.xsecs],
+            [xsec.twist_deg for xsec in propeller.xsecs],
         ),
         [29.25, 18.46, 14.09, 12.84],
         atol=1.5,
@@ -104,4 +104,10 @@ def test_propeller_needs_xsecs():
     with pytest.raises(ValueError, match="from_diameter_and_pitch"):
         asb.Propeller()
     with pytest.raises(ValueError, match="at least two"):
-        asb.Propeller(xsecs=[asb.PropellerXSec(0.1, 0.01, 10, asb.Airfoil("naca4412"))])
+        asb.Propeller(
+            xsecs=[
+                asb.PropellerXSec(
+                    0.1, 0.01, twist_deg=10, airfoil=asb.Airfoil("naca4412")
+                )
+            ]
+        )

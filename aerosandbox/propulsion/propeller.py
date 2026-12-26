@@ -45,9 +45,9 @@ class Propeller(Propulsor):
     >>> propeller = asb.Propeller(
     ...     n_blades=2,
     ...     xsecs=[
-    ...         asb.PropellerXSec(radius=0.02, chord=0.020, twist=40, airfoil=asb.Airfoil("naca4412")),
-    ...         asb.PropellerXSec(radius=0.06, chord=0.025, twist=19, airfoil=asb.Airfoil("naca4412")),
-    ...         asb.PropellerXSec(radius=0.12, chord=0.010, twist=10, airfoil=asb.Airfoil("naca4412")),
+    ...         asb.PropellerXSec(radius=0.02, chord=0.020, twist_deg=40, airfoil=asb.Airfoil("naca4412")),
+    ...         asb.PropellerXSec(radius=0.06, chord=0.025, twist_deg=19, airfoil=asb.Airfoil("naca4412")),
+    ...         asb.PropellerXSec(radius=0.12, chord=0.010, twist_deg=10, airfoil=asb.Airfoil("naca4412")),
     ...     ],
     ... )
 
@@ -166,7 +166,7 @@ class Propeller(Propulsor):
                 PropellerXSec(
                     radius=r * diameter / 2,
                     chord=c * diameter / 2,
-                    twist=np.arctan2d(p * pitch, np.pi * r * diameter),
+                    twist_deg=np.arctan2d(p * pitch, np.pi * r * diameter),
                     airfoil=airfoil,
                 )
                 for r, c, p in _typical_blade
@@ -184,7 +184,8 @@ class PropellerXSec(AeroSandboxObject):
         self,
         radius: Scalar,
         chord: Scalar,
-        twist: Scalar,
+        *,
+        twist_deg: Scalar,
         airfoil: Airfoil,
     ):
         """
@@ -196,7 +197,7 @@ class PropellerXSec(AeroSandboxObject):
             Distance from the propeller's axis to this cross-section [m].
         chord : Scalar
             Chord of the blade [m].
-        twist : Scalar
+        twist_deg : Scalar
             Angle between the chord line and the propeller's disk [degrees]. Also called the pitch angle,
             or beta.
         airfoil : Airfoil
@@ -204,11 +205,11 @@ class PropellerXSec(AeroSandboxObject):
         """
         self.radius = radius
         self.chord = chord
-        self.twist = twist
+        self.twist_deg = twist_deg
         self.airfoil = airfoil
 
     def __repr__(self) -> str:
         return (
-            f"PropellerXSec (radius: {self.radius}, chord: {self.chord}, twist: {self.twist}, "
+            f"PropellerXSec (radius: {self.radius}, chord: {self.chord}, twist_deg: {self.twist_deg}, "
             f"airfoil: {self.airfoil.name})"
         )

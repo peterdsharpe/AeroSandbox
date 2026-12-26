@@ -28,7 +28,7 @@ def make_random_airplanes(N, seed=0):
     CL = uniform(0.1, 1.6)
     CLa = 2 * np.pi * AR / (AR + 2.4)
     op_point = asb.OperatingPoint(
-        velocity=np.exp(uniform(1.8, 5.5)), alpha=uniform(-3, 12)
+        velocity=np.exp(uniform(1.8, 5.5)), alpha_deg=uniform(-3, 12)
     )
     mass = CL * op_point.dynamic_pressure() * S / 9.81
     Ixx = mass * (uniform(0.08, 0.2) * b) ** 2
@@ -156,7 +156,7 @@ def test_equations_of_motion():
     alpha_trim = 10.0  # Large, so that body and stability axes differ
     V = 40.0
     airplane = asb.Airplane(s_ref=16.0, c_ref=1.5, b_ref=11.0, wings=[])
-    op_point = asb.OperatingPoint(velocity=V, alpha=alpha_trim)
+    op_point = asb.OperatingPoint(velocity=V, alpha_deg=alpha_trim)
     aero = dict(CL=1.2, CD=0.12, CLa=4.8, CDa=0.7, CLq=5.0, CDq=0.3, CLu=0.2, CDu=0.05)
     aero |= dict(Cma=-0.8, Cmq=-14.0, Cmu=0.06)
     aero |= dict(CYb=-0.4, Clb=-0.12, Cnb=0.07, CYp=-0.15, Clp=-0.5, Cnp=-0.09)
@@ -173,8 +173,8 @@ def test_equations_of_motion():
         dynamics = asb.DynamicsRigidBody3DBodyEuler(mass_props=mass_props, **state)
         op = dynamics.op_point
         x = dict(
-            a=np.radians(op.alpha - alpha_trim),
-            b=np.radians(op.beta),
+            a=np.radians(op.alpha_deg - alpha_trim),
+            b=np.radians(op.beta_deg),
             p=op.p * airplane.b_ref / (2 * V),
             q=op.q * airplane.c_ref / (2 * V),
             r=op.r * airplane.b_ref / (2 * V),
@@ -372,7 +372,7 @@ def test_modes_against_AVL():
         airplane=asb.Airplane(
             s_ref=0.35300640, c_ref=0.18025361, b_ref=2.0066695, wings=[]
         ),
-        op_point=asb.OperatingPoint(velocity=90, alpha=1.30639341),
+        op_point=asb.OperatingPoint(velocity=90, alpha_deg=1.30639341),
         mass_props=asb.MassProperties(
             mass=83.762226, Ixx=9.766455, Iyy=3.1372352, Izz=12.727484, Ixz=-0.26821548
         ),
@@ -482,7 +482,9 @@ def test_modes_are_differentiable():
                             b_ref=geometry[2],
                             wings=[],
                         ),
-                        op_point=asb.OperatingPoint(velocity=x[-1], alpha=geometry[3]),
+                        op_point=asb.OperatingPoint(
+                            velocity=x[-1], alpha_deg=geometry[3]
+                        ),
                         mass_props=asb.MassProperties(
                             mass=geometry[4],
                             Ixx=geometry[5],
@@ -501,7 +503,7 @@ def test_modes_are_differentiable():
     ]
     x_values = np.stack([*aero.values(), op_point.velocity])
     geometry_values = np.stack(
-        [airplane.s_ref, airplane.c_ref, airplane.b_ref, op_point.alpha]
+        [airplane.s_ref, airplane.c_ref, airplane.b_ref, op_point.alpha_deg]
         + [getattr(mass, k) for k in ("mass", "Ixx", "Iyy", "Izz", "Ixz")]
     )
     values = onp.array(f(x_values, geometry_values))

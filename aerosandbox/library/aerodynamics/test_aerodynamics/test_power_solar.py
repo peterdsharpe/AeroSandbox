@@ -4,12 +4,12 @@ import aerosandbox as asb
 import aerosandbox.numpy as np
 from aerosandbox.library.power_solar import (
     airmass,
-    declination_angle,
+    declination_angle_deg,
     length_day,
     mass_MPPT,
     peak_sun_hours_per_day_on_horizontal,
-    solar_azimuth_angle,
-    solar_elevation_angle,
+    solar_azimuth_angle_deg,
+    solar_elevation_angle_deg,
     solar_flux,
     solar_flux_outside_atmosphere_normal,
 )
@@ -23,7 +23,7 @@ def test_solar_flux_rejects_unknown_kwargs():
     """
     with pytest.raises(TypeError, match="panel_azimut_angle"):
         solar_flux(
-            latitude=40,
+            latitude_deg=40,
             day_of_year=180,
             time=3600,
             panel_azimut_angle=90,  # [sic]: misspelled
@@ -33,31 +33,41 @@ def test_solar_flux_rejects_unknown_kwargs():
 def test_solar_flux_warns_on_deprecated_kwargs():
     with pytest.warns(DeprecationWarning, match="scattering"):
         flux_legacy = solar_flux(
-            latitude=40,
+            latitude_deg=40,
             day_of_year=180,
             time=3600,
             scattering=True,  # Deprecated: scattering is now always modeled.
         )
 
-    flux = solar_flux(latitude=40, day_of_year=180, time=3600)
+    flux = solar_flux(latitude_deg=40, day_of_year=180, time=3600)
     assert flux_legacy == pytest.approx(flux)
 
 
 def test_sun_position():
     """Closed-form values at the solstices and equinoxes, for an obliquity of 23.44 degrees."""
     june_solstice = 172
-    assert declination_angle(june_solstice) == pytest.approx(23.44, abs=0.01)
+    assert declination_angle_deg(june_solstice) == pytest.approx(23.44, abs=0.01)
 
     # The noon sun is at 90 - latitude + declination, in the south.
-    assert solar_elevation_angle(40, june_solstice, 0) == pytest.approx(73.44, abs=0.01)
-    assert solar_azimuth_angle(40, june_solstice, 0) == pytest.approx(180, abs=0.01)
+    assert solar_elevation_angle_deg(
+        latitude_deg=40, day_of_year=june_solstice, time=0
+    ) == pytest.approx(73.44, abs=0.01)
+    assert solar_azimuth_angle_deg(
+        latitude_deg=40, day_of_year=june_solstice, time=0
+    ) == pytest.approx(180, abs=0.01)
 
     # At the equator at an equinox, it rises in the east, 6 hours before noon.
-    assert solar_elevation_angle(0, 81, 18 * 3600) == pytest.approx(0, abs=0.5)
-    assert solar_azimuth_angle(0, 81, 18.5 * 3600) == pytest.approx(90, abs=0.5)
+    assert solar_elevation_angle_deg(
+        latitude_deg=0, day_of_year=81, time=18 * 3600
+    ) == pytest.approx(0, abs=0.5)
+    assert solar_azimuth_angle_deg(
+        latitude_deg=0, day_of_year=81, time=18.5 * 3600
+    ) == pytest.approx(90, abs=0.5)
 
     # Day length at 40 deg N: 24 h / 180 deg * arccos(-tan(40 deg) * tan(23.44 deg)) = 14.84 h
-    assert length_day(40, june_solstice) / 3600 == pytest.approx(14.84, abs=0.01)
+    assert length_day(
+        latitude_deg=40, day_of_year=june_solstice
+    ) / 3600 == pytest.approx(14.84, abs=0.01)
 
     # The solar constant of 1367 W/m^2, +- 3.4% from the ellipticity of Earth's orbit
     assert solar_flux_outside_atmosphere_normal(3) == pytest.approx(1413, abs=1)
@@ -72,9 +82,13 @@ def test_sun_direction(latitude):
     """
     day_of_year = 172
     time = np.linspace(0, 86400, 25)[1:-1]
-    elevation = solar_elevation_angle(latitude, day_of_year, time)
-    azimuth = solar_azimuth_angle(latitude, day_of_year, time)
-    declination, hour_angle = declination_angle(day_of_year), 360 * time / 86400
+    elevation = solar_elevation_angle_deg(
+        latitude_deg=latitude, day_of_year=day_of_year, time=time
+    )
+    azimuth = solar_azimuth_angle_deg(
+        latitude_deg=latitude, day_of_year=day_of_year, time=time
+    )
+    declination, hour_angle = declination_angle_deg(day_of_year), 360 * time / 86400
     towards_pole = np.sind(declination)
     towards_noon = np.cosd(declination) * np.cosd(hour_angle)
 
@@ -92,8 +106,10 @@ def test_sun_direction(latitude):
 
 def test_length_day_near_the_poles():
     """The sun does not set in summer, and does not rise in winter."""
-    assert length_day(80, 172) == pytest.approx(86400, rel=1e-4)
-    assert length_day(-80, 172) == pytest.approx(0, abs=10)
+    assert length_day(latitude_deg=80, day_of_year=172) == pytest.approx(
+        86400, rel=1e-4
+    )
+    assert length_day(latitude_deg=-80, day_of_year=172) == pytest.approx(0, abs=10)
 
 
 @pytest.mark.parametrize(
@@ -116,11 +132,11 @@ def test_solar_flux_against_measured_range(zenith_angle, lowest, highest):
     day_of_year = 365.25 / 4 - 10  # Where the declination is 0
     polluted, typical, clean = [
         solar_flux(
-            latitude=0,
+            latitude_deg=0,
             day_of_year=day_of_year,
             time=zenith_angle / 360 * 86400,
-            panel_tilt_angle=zenith_angle,
-            panel_azimuth_angle=270,
+            panel_tilt_angle_deg=zenith_angle,
+            panel_azimuth_angle_deg=270,
             air_quality=air_quality,
         )
         for air_quality in ["polluted", "typical", "clean"]
@@ -133,20 +149,24 @@ def test_solar_flux_on_tilted_panels():
     Tilting over the zenith by more than 180 degrees is the same as tilting less in the opposite
     direction. A panel that faces down only gets the light that the ground reflects.
     """
-    kwargs = {"latitude": 40, "day_of_year": 100, "time": 3000}
+    kwargs = {"latitude_deg": 40, "day_of_year": 100, "time": 3000}
     for tilt, azimuth in [(30, 200), (90, 0), (150, 90)]:
-        flux = solar_flux(**kwargs, panel_tilt_angle=tilt, panel_azimuth_angle=azimuth)
+        flux = solar_flux(
+            **kwargs, panel_tilt_angle_deg=tilt, panel_azimuth_angle_deg=azimuth
+        )
         for same_tilt, same_azimuth in [
             (360 - tilt, azimuth + 180),
             (-tilt, azimuth + 180),
             (tilt + 360, azimuth),
         ]:
             assert solar_flux(
-                **kwargs, panel_tilt_angle=same_tilt, panel_azimuth_angle=same_azimuth
+                **kwargs,
+                panel_tilt_angle_deg=same_tilt,
+                panel_azimuth_angle_deg=same_azimuth,
             ) == pytest.approx(flux)
 
     facing_down = {
-        albedo: solar_flux(**kwargs, panel_tilt_angle=180, albedo=albedo)
+        albedo: solar_flux(**kwargs, panel_tilt_angle_deg=180, albedo=albedo)
         for albedo in [0, 0.2, 0.8]
     }
     assert facing_down[0] == pytest.approx(0, abs=1e-9)
@@ -171,15 +191,17 @@ def test_solar_flux_against_clear_sky_model():
     solar_elevation = np.array([5, 10, 20, 30, 50])
     times = np.linspace(0, 43200, 20001)
     times = np.interp(
-        -solar_elevation, -solar_elevation_angle(0, day_of_year, times), times
+        -solar_elevation,
+        -solar_elevation_angle_deg(latitude_deg=0, day_of_year=day_of_year, time=times),
+        times,
     )
     for altitude, expected in {
         0: [61, 134, 310, 487, 794],
         1600: [62, 148, 345, 541, 879],
     }.items():
-        assert solar_flux(0, day_of_year, times, altitude) == pytest.approx(
-            np.array(expected), rel=0.09
-        )
+        assert solar_flux(
+            latitude_deg=0, day_of_year=day_of_year, time=times, altitude=altitude
+        ) == pytest.approx(np.array(expected), rel=0.09)
 
 
 @pytest.mark.parametrize("altitude", [0, 18e3])
@@ -190,9 +212,15 @@ def test_horizontal_panel_gets_no_more_than_arrives_from_space(altitude, air_qua
     69 W/m^2 with the sun at -3 degrees.
     """
     time = np.linspace(0, 86400, 1001)
-    flux = solar_flux(40, 355, time, altitude, air_quality=air_quality)
+    flux = solar_flux(
+        latitude_deg=40,
+        day_of_year=355,
+        time=time,
+        altitude=altitude,
+        air_quality=air_quality,
+    )
     flux_from_space = solar_flux_outside_atmosphere_normal(355) * np.sind(
-        solar_elevation_angle(40, 355, time)
+        solar_elevation_angle_deg(latitude_deg=40, day_of_year=355, time=time)
     )
     assert np.all(flux >= 0)
     assert np.all(flux <= np.maximum(flux_from_space, 0) + 1e-9)
@@ -204,10 +232,10 @@ def test_airmass():
     against an integral of the density along a straight ray. (Refraction, and the lower
     temperature at altitude, explain most of the differences near the horizon.)
     """
-    assert airmass(90) == pytest.approx(1, rel=1e-3)
+    assert airmass(solar_elevation_angle_deg=90) == pytest.approx(1, rel=1e-3)
     with pytest.raises(ValueError, match="method"):
-        airmass(90, method="Old")
-    assert airmass(0) == pytest.approx(31.7, abs=0.1)
+        airmass(solar_elevation_angle_deg=90, method="Old")
+    assert airmass(solar_elevation_angle_deg=0) == pytest.approx(31.7, abs=0.1)
 
     def airmass_by_integration(solar_elevation, altitude):
         earth_radius = 6371e3
@@ -236,7 +264,9 @@ def test_airmass():
         (-4, 18e3, 0.25),
         (-2, 10e3, 0.25),
     ]:
-        assert airmass(solar_elevation, altitude) == pytest.approx(
+        assert airmass(
+            solar_elevation_angle_deg=solar_elevation, altitude=altitude
+        ) == pytest.approx(
             airmass_by_integration(solar_elevation, altitude), rel=tolerance
         )
 
@@ -252,12 +282,14 @@ def test_sun_is_visible_below_the_horizontal_at_altitude():
         day_of_year = 365.25 / 4 - 10
         time = (90 - solar_elevation) / 360 * 86400
         return solar_flux(
-            latitude=0,
+            latitude_deg=0,
             day_of_year=day_of_year,
             time=time,
             altitude=altitude,
-            panel_tilt_angle=90 - solar_elevation,
-            panel_azimuth_angle=solar_azimuth_angle(0, day_of_year, time),
+            panel_tilt_angle_deg=90 - solar_elevation,
+            panel_azimuth_angle_deg=solar_azimuth_angle_deg(
+                latitude_deg=0, day_of_year=day_of_year, time=time
+            ),
         )
 
     assert flux_on_tracking_panel(0.01, 18e3) == pytest.approx(730, rel=0.02)
@@ -289,11 +321,15 @@ def test_mass_MPPT(power, mass):
 def test_peak_sun_hours_per_day_on_horizontal():
     """The energy of a day divided by the flux at noon, on a sunny summer day: 8 to 9 hours."""
     with pytest.warns(DeprecationWarning) as record:
-        hours = peak_sun_hours_per_day_on_horizontal(latitude=40, day_of_year=172)
+        hours = peak_sun_hours_per_day_on_horizontal(latitude_deg=40, day_of_year=172)
     assert record[0].filename == __file__  # Python only shows it if it is in user code
     time = np.linspace(-43200, 43200, 2001)
-    flux = solar_flux(40, 172, time)
-    expected = np.sum(np.trapz(flux) * np.diff(time)) / solar_flux(40, 172, 0) / 3600
+    flux = solar_flux(latitude_deg=40, day_of_year=172, time=time)
+    expected = (
+        np.sum(np.trapz(flux) * np.diff(time))
+        / solar_flux(latitude_deg=40, day_of_year=172, time=0)
+        / 3600
+    )
     assert hours == pytest.approx(expected, rel=1e-3)
     assert 8 < hours < 9.5
 

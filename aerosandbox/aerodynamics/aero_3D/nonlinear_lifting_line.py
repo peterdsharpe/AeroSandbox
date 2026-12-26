@@ -77,8 +77,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -162,7 +162,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             raise NotImplementedError("LL with symmetry detection not yet implemented!")
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -229,7 +229,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             Nondimensional values are nondimensionalized using reference values in the
             NonlinearLiftingLine.airplane object.
 
-            A batch of one operating point, such as `alpha=np.array([5.0])`, gives results of shape (1,), as in the
+            A batch of one operating point, such as `alpha_deg=np.array([5.0])`, gives results of shape (1,), as in the
             other analyses. Larger batches raise an error.
         """
         if self.op_point._batch_shape() != ():
@@ -314,7 +314,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -478,7 +478,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.CLs = CLs
         self.CDs = CDs
         self.CMs = CMs
-        self.alphas = alphas
+        self.alphas_deg = alphas
 
         residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
@@ -505,7 +505,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)
             self.CMs = self.sol(CMs)
-            self.alphas = self.sol(alphas)
+            self.alphas_deg = self.sol(alphas)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
