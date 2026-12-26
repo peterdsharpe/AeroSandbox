@@ -2,6 +2,7 @@ from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
 from aerosandbox.common import _runs_on_batches, find_in, get_numbers
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.numpy._dispatch import jacobian_of
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -122,6 +123,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize and conduct a LiftingLine analysis.
@@ -156,6 +160,19 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         align_trailing_vortices_with_wind : bool
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction.
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for NeuralFoil. 9 is the default of XFoil and
+            NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an average wind tunnel, and 4-8 for a
+            dirty one. Lower values give earlier transition. This adds drag, except at low Reynolds numbers, where
+            it can shorten laminar separation bubbles.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
+            only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         """
         super().__init__()
 
@@ -173,6 +190,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.spanwise_spacing_function = spanwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         ### Determine whether you should run the problem as symmetric
         self.run_symmetric = False
@@ -538,6 +558,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 mach=machs,
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
 
         ##### Setup Geometry
