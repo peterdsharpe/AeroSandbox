@@ -44,7 +44,7 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - **No `opti=opti` needed.** Analyses such as `Trim`, `BladeElementMomentum`, and `AeroelasticAnalysis`, and also `motor_propeller_battery_performance()`, find the problem of the variables in their inputs by themselves.
 - **Slopes of your own functions:** `np.gradient_of(f, x)` is the derivative of `f` at `x`, also for a variable `x`. So a limit on a slope no longer needs CasADi: `opti.subject_to(np.gradient_of(drag, airspeed) >= 50)`.
 - `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
-- **Speed:** `AeroBuildup` with numbers takes about 40% less time than in 4.4 (14 ms instead of 24 ms for a small airplane). Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes 25 s instead of 30 s, and 640 MB instead of 770 MB.
+- **Speed:** `AeroBuildup` with numbers takes about a third less time than in 4.4 for a small airplane. Problems with many constraints are built faster. Large scripts take about as long as before, or less: our largest one, a transport airplane, takes about 17% less time and 30% less memory.
 - `Airplane(main_wing="Main Wing")` names the wing that the reference area, chord, and span come from. If you name none, and the first wing is smaller than another, you get a warning.
 - `opti.explain_infeasibility()` and `opti.check()` take a `parameter_mapping`, to look into a solve that failed with one.
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
@@ -122,7 +122,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 
 ### Numbers that change
 
-- `np.round()` of a variable rounds halves to the even number, as NumPy does: 2.5 becomes 2. It became 3.
+- `np.round()` and `np.around()` of a variable round halves to the even number, as NumPy does: 2.5 becomes 2. `np.round()` rounded them up, so 2.5 became 3.
 - `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
 - A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
 
