@@ -1098,9 +1098,11 @@ class Airplane(AeroSandboxObject):
         * Outside: 0.9 to 1.2 on wings, also tapered and twisted ones, and on fuselages; up to 1.4 at bends between
           wing sections, such as winglets, and 1.5 where a wing folds back over itself.
 
-        * Inside: 0.7 to 1.06 on wings, and on fuselages up to 1.1; up to 1.3 just behind a round nose and between
-          cross-sections that are tilted to each other. Too large inside means that a box can stick out: there, ask
-          for a third more depth than you need.
+        * Inside: 0.7 to 1.06 on wings, and on fuselages up to 1.15, or 1.3 between cross-sections that are tilted to
+          each other. Too large inside means that a box can stick out: there, ask for a third more depth than you
+          need. Just behind a nose that widens quickly, from one cross-section to the next, the depth can be 2 to 3
+          times too large, because the plane between two sections is no surface: keep boxes away from the nose by
+          their margin, or give the nose more cross-sections.
 
         * Farther away, up to 1.2, and often much smaller, such as outside of the blunt end of a fuselage.
 

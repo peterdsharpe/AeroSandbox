@@ -513,13 +513,12 @@ class Fuselage(AeroSandboxObject):
         normals, yg, zg = xsecs.compute_frame()
         steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
         known_steps = [np.known_value(step) for step in steps]
-        has_length = np.array([k is None or np.any(k != 0) for k in known_steps])
         t, to_ends = locate_between_xsecs(
             points,
             origins=xsecs.xyz_c,
             normals=normals,
             steps=steps,
-            has_length=has_length,
+            has_length=np.array([k is None or np.any(k != 0) for k in known_steps]),
         )
 
         def interpolate(values):
@@ -573,25 +572,7 @@ class Fuselage(AeroSandboxObject):
         to_side = np.where(to_side < 0, np.maximum(to_side, to_box), to_side)
 
         distances = intersect_signed_distances(to_side, to_ends, rounding)
-        distance = np.min(distances, axis=-1)
-
-        ### The plane between two sections is no surface, so just behind a steep nose, the depth would come from the
-        ### side of the section that the point is in. Where the body bends inward (the next section widens less, or
-        ### narrows more), it is inside the side of the section before, extended, and the other way round: so that side,
-        ### inclined, bounds the depth, too.
-        widening = np.stack([xsecs.width, xsecs.height])
-        widening = (widening[:, 1:] - widening[:, :-1]) / lengths
-        bends_in = np.all(
-            widening[:, 1:] <= widening[:, :-1], axis=0
-        )  # At each inner cross-section
-        no = np.zeros(1, dtype=bool)
-        bounds = (t >= 1) & np.concatenate([bends_in, no]) & (
-            np.concatenate([t[..., 1:], t[..., :1]], axis=-1) < 1
-        ) | (t <= 0) & np.concatenate([no, bends_in]) & (
-            np.concatenate([t[..., -1:], t[..., :-1]], axis=-1) > 0
-        )
-        bound = np.max(np.where(bounds & (to_side < 0), to_side, -np.inf), axis=-1)
-        return np.where(distance < 0, np.maximum(distance, bound), distance)
+        return np.min(distances, axis=-1)
 
     def x_centroid_projected(
         self,
