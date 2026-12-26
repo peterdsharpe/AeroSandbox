@@ -226,13 +226,13 @@ def test_load_warns_about_other_versions(tmp_path):
 
 def _save_and_load(x, tmp_path):
     """
-    Return a copy of `x`, by way of an attribute of a Wing in a file. (In a list, since the wing would store an integer
-    as a float.)
+    Return a copy of `x`, by way of a Wing in a file. (In its options, since elsewhere, it would store integers as
+    floats.)
     """
     wing = asb.Wing()
-    wing.x = [x]
+    wing.analysis_specific_options = {"x": x}
     wing.save(tmp_path / "x.asb", verbose=False)
-    return asb.load(tmp_path / "x.asb", verbose=False).x[0]
+    return asb.load(tmp_path / "x.asb", verbose=False).analysis_specific_options["x"]
 
 
 @pytest.mark.parametrize(
@@ -826,11 +826,12 @@ def test_copies_stay_in_the_same_problem():
         assert airplane.deepcopy() == airplane
 
 
-def test_objects_are_trees_of_libraries_imported_later(monkeypatch):
+def test_objects_are_trees_of_libraries_imported_later(monkeypatch, tmp_path):
     """
-    AeroSandbox imports neither JAX nor PyTorch. When one of them was imported since, the next object that is made
-    registers all classes with it, and classes that are made after that register themselves.
+    AeroSandbox imports neither JAX nor PyTorch. When one of them was imported since, the next object that is made, also
+    by `load()`, registers all classes with it, and classes that are made after that register themselves.
     """
+    asb.Wing().save(tmp_path / "wing.asb", verbose=False)
     registered = []
     monkeypatch.setitem(common._REGISTER, "asb_tree_library", registered.append)
     monkeypatch.setitem(common._registered, "asb_tree_library", set())
@@ -841,7 +842,7 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch):
     monkeypatch.setitem(
         sys.modules, "asb_tree_library", types.ModuleType("asb_tree_library")
     )
-    asb.Wing()
+    asb.load(tmp_path / "wing.asb", verbose=False)
     assert {asb.Airplane, asb.Wing, asb.KulfanAirfoil, asb.AeroBuildup} <= set(
         registered
     )
@@ -854,7 +855,7 @@ def test_objects_are_trees_of_libraries_imported_later(monkeypatch):
     assert registered[-1] is MyObject
 
 
-def test_integers_become_floats():
+def test_integers_become_floats(tmp_path):
     """
     Objects store integers as floats, so that JAX and PyTorch can take derivatives by them, except booleans and the counts
     and indices that a class names in `_decides_the_model`.
@@ -862,6 +863,16 @@ def test_integers_become_floats():
     xsec = asb.WingXSec(xyz_le=[0, 1, 0], chord=1, twist=np.int64(0))
     assert type(xsec.chord) is float and type(xsec.twist) is float
     assert xsec.xyz_le.dtype == float
+    wing = asb.Wing(
+        color=(1, 0, 0), xsecs=[xsec]
+    )  # Also in lists, tuples and dictionaries
+    assert wing.color == (1.0, 0.0, 0.0) and type(wing.color[0]) is float
+    assert wing.xsecs[0] is xsec  # A list without integers stays the same
+
+    # Also in files from before
+    wing.__dict__["number"] = 2
+    wing.save(tmp_path / "wing.asb", verbose=False)
+    assert type(asb.load(tmp_path / "wing.asb", verbose=False).number) is float
     surface = asb.ControlSurface(symmetric=True)
     assert surface.symmetric is True
     analysis = asb.VortexLatticeMethod(
@@ -1500,7 +1511,8 @@ def test_save_what_is_not_data(tmp_path):
     with pytest.raises(TypeError, match="runs another program"):
         asb.XFoil(asb.Airfoil("naca0012")).save(file)
     with pytest.raises(
-        TypeError, match=r"`Wing\.x\[0\]\['a'\]` has the NumPy data type"
+        TypeError,
+        match=r"`Wing\.analysis_specific_options\['x'\]\['a'\]` has the NumPy data type",
     ):
         _save_and_load({"a": np.array([None])}, tmp_path)
 

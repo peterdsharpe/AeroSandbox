@@ -277,6 +277,37 @@ def test_derivatives_by_an_airplane():
     assert jax.grad(get_size)(airplane).wings[0].xsecs[0].chord > 0
 
 
+@pytest.mark.parametrize("Analysis", [asb.AeroBuildup, asb.VortexLatticeMethod])
+def test_derivatives_by_an_airplane_with_airfoils_of_coordinates(Analysis):
+    """An airplane with an `Airfoil` of coordinates, which the analyses fit with a `KulfanAirfoil`, is a tree, too."""
+    torch = pytest.importorskip("torch")
+    from torch.utils import _pytree
+
+    def make_airplane(chord):
+        foil = asb.Airfoil("naca2412")
+        xsecs = [
+            asb.WingXSec([0, 0, 0], chord, airfoil=foil),
+            asb.WingXSec([0.1, 1, 0], 0.2, airfoil=foil),
+        ]
+        return asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)])
+
+    def get_lift(airplane):
+        op_point = asb.OperatingPoint(velocity=10, alpha=3)
+        options = {"spanwise_resolution": 2, "chordwise_resolution": 2}
+        return Analysis(
+            airplane,
+            op_point,
+            **(options if Analysis is asb.VortexLatticeMethod else {}),
+        ).run()["CL"]
+
+    airplane = _pytree.tree_map(
+        lambda x: torch.as_tensor(x, dtype=torch.float64), make_airplane(0.3)
+    )
+    gradient = torch.func.grad(get_lift)(airplane)
+    exact = np.gradient_of(lambda chord: get_lift(make_airplane(chord)), 0.3)
+    assert float(gradient.wings[0].xsecs[0].chord) == pytest.approx(exact, rel=1e-9)
+
+
 def test_torch_vmap_over_airplanes():
     """`torch.vmap()` takes a batch of airplanes, as one airplane whose numbers have an axis more, in front."""
     torch = pytest.importorskip("torch")

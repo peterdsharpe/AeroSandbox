@@ -314,6 +314,36 @@ def _get_fixed_attributes(cls: type) -> frozenset[str]:
     )
 
 
+def _floats(x):
+    """
+    Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
+    dictionaries; booleans stay. A container without integers stays the same object.
+    """
+    if isinstance(x, (bool, np.bool_)):
+        return x
+    if isinstance(x, (int, np.integer)):
+        return float(x)
+    if type(x) is np.ndarray and x.dtype.kind in "iu":
+        return x.astype(float)
+    if isinstance(x, (list, tuple, dict)):
+        items = list(x.values() if isinstance(x, dict) else x)
+        new = [_floats(item) for item in items]
+        if all(a is b for a, b in zip(new, items)):
+            return x
+        if isinstance(x, dict):
+            return type(x)(zip(x.keys(), new))
+        return type(x)(*new) if hasattr(x, "_fields") else type(x)(new)
+    return x
+
+
+def _to_store(cls: type, name: str, value):
+    """
+    Return the value that an object of a class stores for an attribute: integers become floats, so that JAX and PyTorch
+    can take derivatives by them, as by the other numbers of an object, except in the attributes of `_decides_the_model`.
+    """
+    return value if name in _get_fixed_attributes(cls) else _floats(value)
+
+
 class _FixedArray:
     """A NumPy array among the fixed parts, which JAX compares and hashes by its values."""
 
@@ -421,7 +451,7 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
 
     numbers, (cls, attributes) = _to_tree(obj)
     # Made first, for an object that contains itself
-    new = copies[id(obj)] = object.__new__(cls)
+    new = copies[id(obj)] = _make(cls)
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
     if _LAYOUT in vars(obj):
@@ -468,6 +498,16 @@ def _all_classes(cls: type) -> Iterator[type]:
 
 _not_loaded = [library for library in _REGISTER if library not in sys.modules]
 _MODULES = sys.modules.keys()
+
+
+def _make(cls: type):
+    """
+    Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
+    `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
+    """
+    if not _MODULES.isdisjoint(_not_loaded):
+        _register_libraries_loaded_since()
+    return object.__new__(cls)
 
 
 def _register_libraries_loaded_since() -> None:
@@ -522,14 +562,12 @@ class AeroSandboxObject(ABC):
 
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments."""
-        if not _MODULES.isdisjoint(_not_loaded):  # A library imported after AeroSandbox
-            _register_libraries_loaded_since()
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             unexpected = [name for name in kwargs if name not in names]
             if unexpected and not takes_others:
                 raise _unexpected_arguments_error(cls, unexpected)
-        return super().__new__(cls)
+        return _make(cls)
 
     @abstractmethod
     def __init__(self):
@@ -540,16 +578,9 @@ class AeroSandboxObject(ABC):
         """
         Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's.
 
-        Integers, also NumPy's and their arrays, become floats, so that JAX and PyTorch can take derivatives by them, as by
-        the other numbers of an object. Booleans stay, and so do the integers of the attributes in `_decides_the_model`.
+        Integers become floats; see `_to_store()`.
         """
-        if (
-            isinstance(value, (int, np.integer))
-            or (type(value) is np.ndarray and value.dtype.kind in "iu")
-        ) and not isinstance(value, (bool, np.bool_)):
-            if name not in _get_fixed_attributes(type(self)):
-                value = float(value) if np.ndim(value) == 0 else value.astype(float)
-        super().__setattr__(name, np.adopt(value))
+        super().__setattr__(name, np.adopt(_to_store(type(self), name, value)))
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.

@@ -130,7 +130,7 @@ def get_drag(airplane):
 
 
 airplane = make_airplane([3.0, 0.25, 0.2, 1.2])
-airplane = _pytree.tree_map(torch.as_tensor, airplane)  # Its numbers as tensors
+airplane = _pytree.tree_map(lambda x: torch.as_tensor(x, dtype=torch.float64), airplane)
 gradient = torch.func.grad(get_drag)(airplane)
 print(f"{type(gradient).__name__}: dCD/dchord at the root {gradient.wings[0].xsecs[0].chord:.4f} 1/m")
 ```

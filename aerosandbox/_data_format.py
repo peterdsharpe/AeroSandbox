@@ -357,6 +357,8 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
+    from aerosandbox.common import _make, _to_store
+
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
 
@@ -423,7 +425,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             f"it contains a `{name}` analysis, which could run any program",
         )
         check(not inspect.isabstract(cls), f"`{name}` is an abstract class")
-        obj = object.__new__(cls)
+        obj = _make(cls)
 
         if "$id" in attributes:
             id_ = attributes.pop("$id")
@@ -436,10 +438,12 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
                 f"{k!r} is not a valid attribute of `{name}`",
             )
             # Not `setattr()`, which would call the setters of properties
-            obj.__dict__[k] = (
+            obj.__dict__[k] = _to_store(
+                cls,
+                k,
                 decode_analysis(v)
                 if _is_place_for_analysis(k, cls)
-                else decode_named(k, v)
+                else decode_named(k, v),
             )
         return obj
 
