@@ -83,19 +83,12 @@ Each edge belongs to exactly two triangles, and no triangle cuts through another
 
 ## For a neural surrogate, or the adjoint of a CFD code
 
-A neural surrogate, or an adjoint solver, gives the derivative of a result (such as the drag) by each point of the surface. With these, PyTorch finds the derivative of that result by any dimension of the airplane. Here the wetted area of the airplane stands in for such a result:
+A neural surrogate, or an adjoint solver, gives the derivative of a result (such as the drag) by each point of the surface. With these, PyTorch finds the derivative of that result by any dimension of the airplane. Here the wetted area of the airplane stands in for such a result. `surface.area()` and `surface.volume()` are exact for the triangles, and have derivatives, too:
 
 ```{python}
-def area_and_volume(points, faces):
-    a, b, c = (points[faces[:, i]] for i in range(3))
-    normals = torch.linalg.cross(b - a, c - a)
-    return normals.norm(dim=1).sum() / 2, (a * normals).sum() / 6
-
-
-faces = torch.as_tensor(surface.faces)
-area, volume = area_and_volume(surface.points, faces)
+area = surface.area()
 area.backward()
-print(f"Wetted area: {area.item():.3f} m², volume: {volume.item():.4f} m³")
+print(f"Wetted area: {area.item():.3f} m², volume: {surface.volume().item():.4f} m³")
 print(f"Derivative of the wetted area by the span: {span.grad.item():.4f} m")
 ```
 
@@ -107,11 +100,11 @@ Let's check it against two new surfaces, for a span that is 1% shorter and 1% lo
 areas = []
 for new_span in (14 * 0.99, 14 * 1.01):
     other = make_airplane(torch.tensor(new_span)).closed_surface(triangles=20_000)
-    areas.append(area_and_volume(other.points, torch.as_tensor(other.faces))[0].item())
+    areas.append(other.area().item())
 print(f"From two new surfaces: {(areas[1] - areas[0]) / 0.28:.4f} m")
 ```
 
-`surface.points_of(airplane)` gives the points for other dimensions, with the same triangles. It is also how an optimization uses the surface: make the dimensions unknowns of an `asb.Opti`, and use `surface.points_of(make_airplane(span))` in the objective or the constraints. JAX works in the same way.
+In an optimization, make the dimensions unknowns of an `asb.Opti`, and the surface from them: `make_airplane(span).closed_surface()`. Its `area()`, `volume()`, and `points` can go into the objective or the constraints. The parts stay joined along the same triangles during a solve, so make a new surface from the solution, solve again, and repeat until the result stops changing. JAX works in the same way.
 
 ```{python}
 #| label: fig-span
@@ -153,10 +146,10 @@ _common.card(ax, axes=False)
 
 ## What can go wrong
 
-- **The triangles stay the same during an optimization.** `points_of()` keeps the seams on the same triangles. After a step of more than about 5% in a dimension, make a new surface and solve again, until the result stops changing.
+- **The triangles stay the same during a solve,** and so do the seams. This is right only for small changes: a span 1% longer can already make the surface cut itself, and a solve can stop short of the optimum. So make a new surface from the solution and solve again, until the result stops changing. The same holds for `surface.points_of(airplane)`, the points for other dimensions with the same triangles: never export them.
 - **Parts that are flush**, such as a fin whose end lies in the surface of the fuselage, have no derivative along that seam: its points move with the triangles of one of the parts.
-- **Parts that don't touch** give a surface of several closed pieces. If you expected one, check `len(surface.points)` against what you see, or look at the VTP file in ParaView.
-- **A flat plate has no volume**, so it has no closed surface: give the airfoil a thickness. Propulsors are left out.
+- **Parts that don't touch,** or touch only along a line, give a surface of several closed pieces, and a warning names the parts that are not in the largest one. A 3D printer prints them as loose pieces.
+- **A flat plate has no volume,** so the surface leaves it out, with a warning: give the airfoil a thickness. Propulsors are left out, too.
 - **Thin triangles:** along a blunt trailing edge, and along the seams, some triangles are long and narrow. More triangles make them fewer, but not gone: for CFD, remesh the surface.
 
 ## Related pages
