@@ -1331,6 +1331,48 @@ class Airplane(AeroSandboxObject):
 
         return read_XFLR5(path, airfoils)[0]
 
+    @classmethod
+    def from_OpenVSP(cls, path: Path | str, scale: float = 1.0) -> "Airplane":
+        """
+        Read an airplane from an OpenVSP model (`.vsp3`). OpenVSP does not need to be installed.
+
+        If AeroSandbox cannot represent something in the file, one warning lists it with the names of the
+        parts.
+
+        Examples
+        --------
+        >>> airplane = asb.Airplane.from_OpenVSP("c130.vsp3", scale=0.3048)  # The model is in feet
+        >>> airplane.draw_three_view()
+
+        Parameters
+        ----------
+        path : Path | str
+            The path of the `.vsp3` file.
+        scale : float
+            The length of the model's unit, in meters, such as 0.3048 for a model in feet. The file does not
+            say which unit it uses, so check the result, for example with `airplane.wings[0].span()`.
+
+        Returns
+        -------
+        Airplane
+            The airplane, in meters.
+
+            * Wings have straight edges between their cross-sections, and the airfoils of the model. A wing with
+              a mirror image about the airplane's symmetry plane becomes one symmetric wing. Other copies become
+              wings of their own.
+
+            * Bodies become fuselages. Their cross-sections become superellipses with the same width, height, and
+              area. Where OpenVSP's smooth skin is curved, there are more cross-sections than in the model.
+
+            * Propellers become disks.
+
+            * Control surfaces, hollow bodies such as nacelles, meshes, and parts made by scripts are left out,
+              with a warning. Colors, masses, and the settings of OpenVSP's analyses are not read.
+        """
+        from aerosandbox.geometry.openvsp_io.vsp3 import read_vsp3
+
+        return read_vsp3(path, scale)
+
     def export_AVL(self, filename, include_fuselages: bool = True):
         """
         Export this airplane's geometry to an AVL input file.
@@ -1669,12 +1711,38 @@ class Airplane(AeroSandboxObject):
 
         return xml_string
 
+    def export_OpenVSP(self, filename: Path | str) -> None:
+        """
+        Export the airplane geometry to an OpenVSP model (`.vsp3`). OpenVSP does not need to be installed.
+
+        Wings, fuselages, and propulsors become normal parts of OpenVSP that you can edit. Lengths are in
+        meters. OpenVSP has no units, so nothing in the file says so.
+
+        Control surfaces and the lengths of propulsors are left out, with a warning. The masses of an airplane and
+        the colors of its parts are not written.
+
+        Parameters
+        ----------
+        filename : Path | str
+            The filename to export to. Should include the ".vsp3" extension.
+
+        Returns
+        -------
+        None
+            None (writes the file to disk).
+        """
+        from aerosandbox.geometry.openvsp_io.vsp3 import write_vsp3
+
+        write_vsp3(self, filename)
+
     def export_OpenVSP_vspscript(
         self,
         filename: Path | str,
     ) -> str:
         """
         Export the airplane geometry to a `*.vspscript` file compatible with OpenVSP.
+
+        To write a model that OpenVSP opens directly, use `Airplane.export_OpenVSP()`.
 
         To import the `.vspscript` file into OpenVSP:
 
