@@ -1,5 +1,6 @@
 """What `test_matches_numpy.py` does not cover, which compares these functions with NumPy."""
 
+import aerosandbox as asb
 import aerosandbox.numpy as np
 import casadi as cas
 import numpy as onp
@@ -49,3 +50,24 @@ def test_trapz():
     assert np.trapz(y, x=x) == pytest.approx(7.5)
     assert np.trapz(y, dx=2) == pytest.approx(9)
     assert float(np.trapz(cas.DM(y), x)) == pytest.approx(7.5)
+
+
+def test_gradient_of_a_function():
+    """A limit on a slope, and slopes by numbers, with another variable in the function, and of a slope."""
+    assert np.gradient_of(lambda x: x**4, 2.0) == pytest.approx(32)
+    assert np.gradient_of(lambda x: 3.0, [1.0, 2.0]) == pytest.approx([0, 0])
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=[3.0, 1.0, 2.0])
+    a = opti.variable(init_guess=1.0)
+    slopes = np.gradient_of(lambda x: a * np.sum(x[:2] ** 3), x)
+    second = np.gradient_of(
+        lambda a: np.gradient_of(lambda x: a**2 * np.sum(x**3), x)[0], a
+    )
+    opti.subject_to([slopes[:2] == [12, 24], a == 2, x[2] == 5, x >= 0])
+    sol = opti.solve(verbose=False)
+    assert sol(x) == pytest.approx([2**0.5, 2, 5])
+    assert sol(slopes) == pytest.approx([12, 24, 0])
+    assert sol(second) == pytest.approx(2 * 2 * 3 * 2)
+    with pytest.raises(ValueError, match="take the sum"):
+        np.gradient_of(lambda x: x**2, x)

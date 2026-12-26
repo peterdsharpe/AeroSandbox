@@ -388,7 +388,7 @@ def _det(A):
 
 def _reduce(x, axis, fold):
     """Reduce an array along some axes with `fold`, which does this along one of the three axes of an array."""
-    shape = _shape(x)
+    shape = _shape(x) or (1,)
     if axis is None:
         axes = range(len(shape))
     else:
@@ -441,7 +441,7 @@ REDUCTIONS = {
 
 def _accumulate(operate):
     def apply(x, axis=None):
-        shape = _shape(x) if axis is not None else (math.prod(_shape(x)),)
+        shape = (axis is not None and _shape(x)) or (math.prod(_shape(x)),)
         axis = (axis or 0) % len(shape)
         n, before = shape[axis], math.prod(shape[:axis])
         # One column for each place along the axis
