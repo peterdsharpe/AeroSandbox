@@ -213,6 +213,8 @@ def test_errors_say_what_to_write():
     x = asb.Opti().variable(init_guess=onp.ones(T))
     with pytest.raises(TypeError, match=r"known only after `opti.solve\(\)`.*np.max"):
         np.argmax(x, axis=1)
+    with pytest.raises(TypeError, match=r"use `sol\(x\)`"):
+        f"{x[0, 0, 0]:.2f}"
     with pytest.raises(TypeError, match="np.where"):
         x[x > 0]
     with pytest.raises(ValueError, match=r"np.concatenate\(\[\[s\], x\]\)"):

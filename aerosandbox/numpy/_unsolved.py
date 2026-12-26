@@ -132,6 +132,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
         )
 
     __bool__ = __float__ = __int__ = __index__ = item = tolist = _no_value
+    __format__ = lambda self, spec: self._no_value() if spec else str(self)
     __round__ = lambda self, ndigits=0: np.round(self, ndigits)
     __copy__ = copy = lambda self: record(np.copy, self)
     __deepcopy__ = lambda self, memo: record(np.copy, self)
@@ -416,7 +417,10 @@ def _record_new(fn, args, kwargs):
         )
     if fn in COMPOSITES:
         if fn not in LISTS:
-            args = [as_array(x) for x in args]
+            args = [np.array(x) if type(x) is list else x for x in map(as_array, args)]
+            kwargs = {
+                k: np.array(v) if type(v) is list else v for k, v in kwargs.items()
+            }
         with (
             np.errstate(all="ignore"),
             contextlib.suppress(np.linalg.LinAlgError, NoValueYet),
@@ -457,6 +461,8 @@ ONLY_SHAPE = {
     np.empty_like,
     np.result_type,
     np.iscomplexobj,
+    np.iscomplex,
+    np.isreal,
     np.isscalar,
 }
 WRITERS = {np.copyto, np.put, np.putmask, np.place, np.fill_diagonal, np.put_along_axis}
@@ -721,6 +727,43 @@ def _apply_along_axis(func1d, axis, arr, *args, **kwargs):
     return np.moveaxis(result, range(len(shape)), range(axis, axis + len(shape)))
 
 
+def _average(a, axis=None, weights=None, *, keepdims=False):
+    if weights is None:
+        return _mean(a, axis, keepdims)
+    if np.shape(weights) != np.shape(a):
+        weights = np.reshape(weights, [-1 if i == axis % np.ndim(a) else 1 for i in range(np.ndim(a))])  # fmt: skip
+    total = np.sum(weights * np.ones(np.shape(a)), axis=axis, keepdims=keepdims)
+    return np.sum(a * weights, axis=axis, keepdims=keepdims) / total
+
+
+def _convolve(a, v, mode="full"):
+    n, m = np.size(a), np.size(v)
+    numbers = np.arange(n + m - 1)[:, None] - np.arange(n)
+    inside = (numbers >= 0) & (numbers < m)
+    result = np.where(inside, np.ravel(v)[np.clip(numbers, 0, m - 1)], 0) @ np.ravel(a)
+    length = {"full": n + m - 1, "same": max(n, m), "valid": abs(n - m) + 1}[mode]
+    start = (n + m - 1 - length) // 2
+    return result[start : start + length]
+
+
+def _cov(m, y=None, rowvar=True, bias=False, ddof=None):
+    m, *others = [
+        np.reshape(x, (1, -1)) if np.ndim(x) < 2 else x if rowvar else np.transpose(x)
+        for x in (m, y)
+        if x is not None
+    ]
+    m = np.concatenate([m, *others]) if others else m
+    m = m - _mean(m, 1, True)
+    ddof = 0 if bias else 1 if ddof is None else ddof
+    return np.squeeze(m @ np.transpose(m)) / (np.shape(m)[1] - ddof)
+
+
+def _corrcoef(x, y=None, rowvar=True):
+    covariance = _cov(x, y, rowvar)
+    sizes = np.diagonal(covariance) ** 0.5
+    return covariance / (sizes[:, None] * sizes[None, :])
+
+
 def _meshgrid(*xi, copy=True, sparse=False, indexing="xy"):
     order = list(range(len(xi)))
     if indexing == "xy":
@@ -752,6 +795,21 @@ def _block(arrays):
         return np.reshape(x, (1,) * (n - np.ndim(x)) + np.shape(x))
 
     return join(arrays, n - depth(arrays))
+
+
+def _matrix_power(a, n):
+    if n < 0:
+        a, n = np.linalg.inv(a), -n
+    if n == 0:
+        return np.broadcast_to(np.eye(np.shape(a)[-1]), np.shape(a))
+    half = _matrix_power(a, n // 2) if n > 1 else None
+    square = a if half is None else half @ half
+    return square @ a if n > 1 and n % 2 else square
+
+
+def _slogdet(a):
+    det = np.linalg.det(a)
+    return np.sign(det), np.log(np.abs(det))
 
 
 def _interp_plain(x, xp, fp):
@@ -861,12 +919,35 @@ def _searchsorted(a, v, side="left"):
     return np.sum(a < v if side == "left" else a <= v, axis=-1)
 
 
+def _digitize(x, bins, right=False):
+    side = "left" if right else "right"
+    first, *_, last = np.append(_dispatch.get_value(bins), 0)[[0, -2]]
+    if first > last:  # The bins fall
+        return np.size(bins) - _searchsorted(np.ravel(bins)[::-1], x, side)
+    return _searchsorted(bins, x, side)
+
+
+def _ignore_nan(reduce, neutral):
+    def apply(a, axis=None, keepdims=False):
+        result = reduce(np.where(np.isnan(a), neutral, a), axis=axis, keepdims=keepdims)
+        if np.isfinite(neutral):
+            return result
+        is_nothing_left = np.all(np.isnan(a), axis=axis, keepdims=keepdims)
+        return np.where(is_nothing_left, np.nan, result)
+
+    return apply
+
+
+def _trunc(x):
+    return np.sign(x) * np.floor(np.abs(x))
+
+
 COMPOSITES = {
     np.linspace: _linspace,
     np.logspace: lambda a, b, num=50: 10 ** _linspace(a, b, num),
     np.geomspace: lambda a, b, num=50: a * np.exp(_linspace(0, np.log(b / a), num)),
     np.linalg.norm: _norm, np.diff: _diff, np.cross: _cross, np.clip: _clip, np.dot: _dot, np.interp: _interp,
-    np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, np.round: _round, np.trapezoid: _trapezoid,
+    np.pad: _pad, np.searchsorted: _searchsorted, np.mean: _mean, np.polyval: _polyval, **dict.fromkeys([np.round, np.around, np.rint], _round), np.trapezoid: _trapezoid,
     np.isclose: _isclose, np.allclose: lambda *a, **k: np.all(_isclose(*a, **k)),
     np.var: _var, np.std: lambda *a, **k: _var(*a, **k) ** 0.5,
     np.outer: lambda a, b: np.reshape(a, (-1, 1)) * np.reshape(b, (1, -1)),
@@ -879,9 +960,23 @@ COMPOSITES = {
     np.ptp: lambda a, axis=None, keepdims=False: np.max(a, axis=axis, keepdims=keepdims) - np.min(a, axis=axis, keepdims=keepdims),
     np.apply_along_axis: _apply_along_axis, np.meshgrid: _meshgrid, np.broadcast_arrays: _broadcast_arrays,
     np.compress: lambda condition, a, axis=None: np.take(a, np.flatnonzero(condition), axis=axis),
-    np.nan_to_num: _nan_to_num, np.nansum: lambda a, **k: np.sum(np.where(np.isnan(a), 0, a), **k),
+    np.nan_to_num: _nan_to_num, np.nansum: _ignore_nan(np.sum, 0), np.nanprod: _ignore_nan(np.prod, 1),
+    np.nanmax: _ignore_nan(np.max, -np.inf), np.nanmin: _ignore_nan(np.min, np.inf),
+    np.nancumsum: lambda a, axis=None: np.cumsum(np.where(np.isnan(a), 0, a), axis=axis),
+    np.average: _average, np.convolve: _convolve, np.cov: _cov, np.corrcoef: _corrcoef, np.digitize: _digitize,
+    np.vdot: lambda a, b: np.sum(np.ravel(a) * np.ravel(b)),
+    np.count_nonzero: lambda a, axis=None, *, keepdims=False: np.sum(a != 0, axis=axis, keepdims=keepdims),
+    np.isin: lambda x, test: np.any(np.expand_dims(x, -1) == np.ravel(test), axis=-1),
+    np.ediff1d: lambda a, to_end=None, to_begin=None: np.concatenate([np.ravel(x) for x in (to_begin, _diff(np.ravel(a)), to_end) if x is not None]),
+    np.vander: lambda x, N=None, increasing=False: x[:, None] ** (np.arange(np.size(x) if N is None else N)[None, :: 1 if increasing else -1]),
+    **dict.fromkeys([np.trunc, np.fix], _trunc), np.modf: lambda x: (x - _trunc(x), _trunc(x)),
+    np.divmod: lambda a, b: (np.floor_divide(a, b), np.mod(a, b)), np.heaviside: lambda x, h: np.where(x == 0, h, np.where(x > 0, 1, 0)),
+    np.copysign: lambda x, y: np.abs(x) * np.where(y < 0, -1, 1), np.signbit: lambda x: x < 0,
+    np.exp2: lambda x: 2.0**x, np.ldexp: lambda x, i: x * 2.0**i, np.logical_xor: lambda a, b: (a != 0) != (b != 0),
+    np.logaddexp2: lambda a, b: _logaddexp(a * np.log(2), b * np.log(2)) / np.log(2),
+    np.linalg.matrix_power: _matrix_power, np.linalg.slogdet: _slogdet,
     np.isinf: lambda x: np.abs(x) == np.inf, np.array_equal: lambda a, b: np.shape(a) == np.shape(b) and np.all(a == b),
-    np.real: lambda x: x, np.conjugate: lambda x: x, np.block: _block,
+    **dict.fromkeys([np.real, np.conjugate], lambda x: x), np.real_if_close: lambda x, tol=100: x, np.block: _block,
     np.linalg.tensordot: np.tensordot, np.linalg.cross: np.cross, np.linalg.outer: np.outer,
     np.append: lambda a, b, axis=None: np.concatenate([np.ravel(a), np.ravel(b)] if axis is None else [a, b], axis=axis or 0),
     np.logaddexp: _logaddexp, np.log2: lambda x: np.log(x) / np.log(2),
@@ -919,6 +1014,31 @@ def in_order(outputs, is_done=lambda node: False) -> list:
 def get_inputs(outputs) -> list[Unsolved]:
     """Return the arrays that `outputs` depend on, and that depend on nothing else, such as variables."""
     return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
+
+
+def gradient(f, x):
+    """Return the derivatives of the number `f(x)` by `x`, also if `x` or anything in `f` is an unknown."""
+    from aerosandbox.optimization._casadi_engine import CasadiEngine
+
+    ### Differentiate by an input of its own, and then put `x` in its place
+    x = as_array(x)
+    x = x if type(x) is Unsolved else np.asarray(x, float)
+    symbol = make_input(value_of(x), "x")
+    y = as_array(f(symbol))
+    if np.size(y) != 1:
+        raise ValueError(
+            f"`f(x)` must be one number, but has the shape {np.shape(y)}. If each element depends only on the same element of "
+            "`x`, take the sum: `np.gradient_of(lambda x: np.sum(f(x)), x)`."
+        )
+    if type(y) is not Unsolved:  # It does not depend on `x`
+        return np.zeros(np.shape(x))
+    _, places, entries = CasadiEngine.jacobian(np.reshape(y, -1), [symbol])
+    entries = evaluate(
+        entries, {**{i.node: i for i in get_inputs(entries)}, symbol.node: x}
+    )
+    numbers = np.full(np.size(x), len(places))  # The others are zero
+    numbers[places] = np.arange(len(places))
+    return np.append(entries, 0)[np.reshape(numbers, np.shape(x))]
 
 
 def _get_function(fn):

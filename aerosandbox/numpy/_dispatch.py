@@ -212,9 +212,20 @@ def needs_derivatives(x) -> bool:
     return _module(library_of(x)).needs_derivatives(x)
 
 
-def gradient_of(f, x, like):
-    """Return the derivatives of the number `f(x)` by `x`, in the library of the array `like`. They have derivatives, too."""
-    return _module(library_of(like)).gradient(f, convert_like(x, like))
+def gradient_of(f, x, like=None):
+    """
+    Return the derivatives of the number `f(x)` by `x`, in the shape of `x`. They have derivatives, too.
+
+    `x` can be a number, a variable of an `Opti`, or an array of PyTorch or JAX. If it is a number, but `f` contains such an
+    array, pass that as `like`, for its library and precision.
+
+    If `f` works on each element of a vector, `np.gradient_of(lambda x: np.sum(f(x)), x)` gives the slope at each one.
+    """
+    like = x if like is None else like
+    library = library_of(like)
+    if library in (None, "unsolved"):
+        return _module("unsolved").gradient(f, x)
+    return _module(library).gradient(f, convert_like(x, like))
 
 
 def vectorize(f, like):

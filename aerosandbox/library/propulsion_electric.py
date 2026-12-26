@@ -5,7 +5,7 @@ from typing import Any
 from aerosandbox.common import find_in, get_numbers
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
-from aerosandbox.optimization import Opti
+from aerosandbox.optimization.opti import Opti, get_opti
 from aerosandbox.performance.operating_point import OperatingPoint
 from aerosandbox.propulsion import BladeElementMomentum, Propeller
 
@@ -259,6 +259,8 @@ def motor_propeller_battery_performance(
         "battery_resistance": battery_resistance,
         "esc_efficiency": esc_efficiency,
     }
+    if opti is None:
+        opti = find_in(inputs, get_opti)
     motor = {"kv": kv, "no_load_current": no_load_current}
 
     def get_imbalance(propeller_performance, rpm):
@@ -291,7 +293,7 @@ def motor_propeller_battery_performance(
             == 0
         )
 
-    elif find_in(inputs, np.library_of) is not None:
+    elif find_in(inputs, np.library_of) in ("torch", "jax"):
         numbers = motor_propeller_battery_performance(**get_numbers(inputs))
         rpm = np.differentiate_root(get_imbalance_at_rpm, numbers["rpm"])
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
