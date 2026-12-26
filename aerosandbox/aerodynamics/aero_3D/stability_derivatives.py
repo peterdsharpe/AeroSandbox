@@ -50,7 +50,7 @@ def _warn_of_differences(error: NoValueYet, what: str, stacklevel: int) -> None:
     if method is None:
         raise error
     warnings.warn(
-        f"{method} needs numbers, so its {what} come from finite differences; write it with np.where() for exact ones.",
+        f"{method} needs numbers, so finite differences give its {what}; write it with np.where() for exact ones.",
         stacklevel=stacklevel,
     )
 

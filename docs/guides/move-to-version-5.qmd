@@ -198,6 +198,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
+| `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial_from_sol(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
 
 : {tbl-colwidths="[36,34,30]"}

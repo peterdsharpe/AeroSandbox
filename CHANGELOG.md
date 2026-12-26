@@ -149,6 +149,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 | `opti.copy()`, `copy.copy(opti)` | Make the problem again, for example in a function that returns it. |
 | `opti.solve_limited()` | `opti.solve(behavior_on_failure="return_last")` |
 | `opti.value_parameters()`, `opti.value_variables()` | `opti.value(p)` for a parameter `p`, and `opti.initial()` |
+| `sol.value_variables()`, `sol.value_parameters()`, as in `opti.set_initial(sol.value_variables())` | `opti.set_initial_from_sol(sol)` to start from a solution, and `sol(p)` for the value of a parameter `p` |
 | `opti.to_function()` | A function that returns `opti.solve({p: value})(x)` |
 | `opti.set_domain()` | IPOPT has no integer variables: solve once for each integer, for example with `opti.solve_sweep()`. |
 | `opti.advanced`, `opti.np` | - |
