@@ -3,8 +3,8 @@ The unknowns of an `Opti`: arrays whose values are known only after `opti.solve(
 
 An `Unsolved` array behaves as a NumPy array, but records what is done to it. It holds its value at the initial guess, so
 NumPy itself decides every shape, index and error. NumPy's own protocols (`__array_ufunc__`, `__array_function__`) bring
-each call here, so `import numpy as np` works, too. An engine, such as `aerosandbox.optimization._casadi_engine`, turns
-the record into its own graph.
+each call here, so `import numpy as np` works, too. An engine, which the optimization layer provides (see `load_engine`),
+turns the record into its own graph.
 
 An `Unsolved` array owns its elements: `x[i] = 5` changes `x`, but no other array. Where NumPy would change another one,
 too, there is an error. The exceptions are `y = x; y += 1`, which leaves `x` as it is, as for numbers, and `y = x[:3]`, which
@@ -24,6 +24,21 @@ import numpy as np
 
 from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._dispatch import _libraries, library_of
+
+
+def load_engine():
+    """
+    Return the engine of `Opti`, the module that turns records into graphs of its library, CasADi. The numerics do not
+    import the optimization layer above them: `aerosandbox.optimization._engine` puts its own function here when it is
+    imported, and `import aerosandbox` imports it. The engine loads CasADi, so it is loaded only when something needs it.
+
+    The numerics need from the engine `jacobian()` (for `gradient()`), `known_value()`, the graphs of their own
+    `Operation`s (`make_interpolant()`, `solve_ode()`, `stop_derivatives()`), and, for matrices of CasADi that users mix
+    in, `adopt()` and `to_casadi()`.
+    """
+    raise RuntimeError(
+        "This needs the engine of `Opti`, but the optimization layer, `aerosandbox.optimization`, is not loaded."
+    )
 
 
 class NoValueYet(TypeError, RuntimeError):
@@ -139,10 +154,8 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __MX__(self):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
-        from aerosandbox.optimization._casadi_engine import to_casadi
-
         # CasADi 3.7 takes no reference to the result, so it must stay alive, or Python crashes
-        self.node.matrix = to_casadi(self)
+        self.node.matrix = load_engine().export(self)
         return self.node.matrix
 
     def __getitem__(self, i):
@@ -1018,8 +1031,6 @@ def get_inputs(outputs) -> list[Unsolved]:
 
 def gradient(f, x):
     """Return the derivatives of the number `f(x)` by `x`, also if `x` or anything in `f` is an unknown."""
-    from aerosandbox.optimization._casadi_engine import CasadiEngine
-
     ### Differentiate by an input of its own, and then put `x` in its place
     x = as_array(x)
     x = x if type(x) is Unsolved else np.asarray(x, float)
@@ -1032,7 +1043,7 @@ def gradient(f, x):
         )
     if type(y) is not Unsolved:  # It does not depend on `x`
         return np.zeros(np.shape(x))
-    _, places, entries = CasadiEngine.jacobian(np.reshape(y, -1), [symbol])
+    _, places, entries = load_engine().jacobian(np.reshape(y, -1), [symbol])
     entries = evaluate(
         entries, {**{i.node: i for i in get_inputs(entries)}, symbol.node: x}
     )
@@ -1125,28 +1136,16 @@ def adopt(x) -> Unsolved | np.ndarray:
     """Turn a matrix or an expression of CasADi, which users may mix in, into an array."""
     if type(x) is Unsolved:
         return x
-    from aerosandbox.optimization._casadi_engine import adopt
-
-    return adopt(x)
+    return load_engine().adopt(x)
 
 
 def known_value(x):
-    from aerosandbox.optimization._casadi_engine import known_value
-
-    return known_value(as_array(x))
-
-
-def _stop_derivatives_in_casadi(x):
-    import casadi as cas
-
-    # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
-    symbol = cas.MX.sym("x", *x.shape)
-    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
+    return load_engine().known_value(as_array(x))
 
 
 stop_derivatives = Operation(
     "stop_derivatives",
     lambda x: x,
-    _stop_derivatives_in_casadi,
+    lambda x: load_engine().stop_derivatives(x),
     _dispatch.stop_derivatives,
 )

@@ -54,7 +54,7 @@ _LEFT_OUT = [
 ]
 
 
-class _Notes(dict):
+class _LostByPart(dict):
     """Collects what is lost, as a list of names of parts for each message, to give it in a single warning."""
 
     def add(self, message: str, name: str) -> None:
@@ -535,7 +535,7 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
     """
     Read an OpenVSP `.vsp3` file. See `asb.Airplane.from_OpenVSP()`.
     """
-    path, notes = Path(path), _Notes()
+    path, notes = Path(path), _LostByPart()
     try:
         root = ET.parse(path).getroot()
     except ET.ParseError as e:
@@ -764,7 +764,7 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
     """
     refuse_derivatives("OpenVSP", airplane)
     airplane = get_numbers(airplane)
-    notes, writer = _Notes(), _Writer()
+    notes, writer = _LostByPart(), _Writer()
     flat_ends = dict(CapUMinOption=1, CapUMaxOption=1)
 
     for wing in airplane.wings:

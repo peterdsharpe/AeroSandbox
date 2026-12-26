@@ -16,12 +16,14 @@ import functools
 import itertools
 import math
 import operator
+import warnings
 import weakref
 
 import casadi as cas
 import numpy as np
 
 from aerosandbox.numpy import _unsolved as u
+from aerosandbox.optimization import _block
 from aerosandbox.optimization._engine import Engine, Problem, Values
 
 # Users can use NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
@@ -219,12 +221,22 @@ def _spread(x, shape):
     return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
 
 
+# The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
+# by element, so a large one takes long, and the same small array is often repeated again, such as in each step of a loop.
+_constants = {}
+
+
 def _broadcast(x, shape=None):
     """Return an array as a column with all elements of its own, or of another shape."""
     own = _shape(x)
     if type(x) is not u.Node:
-        x = np.broadcast_to(x, own if shape is None else shape)
-        return cas.DM(np.asarray(x, float).ravel())
+        x = np.asarray(x, float)
+        key = x.tobytes(), own, shape
+        column = _constants.get(key)  # (Another thread may empty the table at any time)
+        if column is None:
+            x = np.broadcast_to(x, own if shape is None else shape)
+            column = _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
+        return column
     if shape is None or own == shape:
         return cas.densify(x.translation)
     own = (1,) * (len(shape) - len(own)) + own
@@ -572,17 +584,27 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
     return cas.vertcat(*symbols) if symbols else cas.MX.sym("nothing", 0)
 
 
+def export(x):
+    """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
+    matrix = to_casadi(x)
+    _block.keep_blocks(matrix)
+    return matrix
+
+
 def to_casadi(x, flat=False):
     """Return an unsolved array, or a list that contains some, as a matrix of CasADi. Anything else stays."""
     x = u.as_array(x)
     if type(x) is not u.Unsolved:
         return x
-    for node in u.in_order(x, is_done=lambda n: n.translation is not None):
-        column = _translate_input(node) if node.fn is None else _translate(node)
-        if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
-            # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            column = cas.repmat(column, np.size(node.value), 1)
-        node.translation = column
+    try:
+        for node in u.in_order(x, is_done=lambda n: n.translation is not None):
+            column = _translate_input(node) if node.fn is None else _translate(node)
+            if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
+                # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
+                column = cas.repmat(column, np.size(node.value), 1)
+            node.translation = column
+    finally:
+        _constants.clear()
     if type(x.node.translation) is not cas.MX:
         x.node.translation = cas.MX(x.node.translation)
     return x.node.translation if flat else _matrix(x.node)
@@ -655,6 +677,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
                 column = cas.substitute(column, cas.veccat(*symbols), 0)
     finally:
         cas.SX.set_max_depth(depth)
+        _constants.clear()
     if not column.is_constant():
         return None
     return cas.DM(column).full().reshape(x.shape).astype(x.dtype)[()]
@@ -733,6 +756,13 @@ def from_casadi(expression, value, name=None) -> u.Unsolved:
 
 
 ##### Graphs for functions of `aerosandbox.numpy`
+
+
+def stop_derivatives(x: cas.MX) -> cas.MX:
+    """Return the same values, but with zero derivatives."""
+    # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
+    symbol = cas.MX.sym("x", *x.shape)
+    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
 @functools.lru_cache(maxsize=16)
@@ -825,12 +855,6 @@ def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
     return {**_to_values(problem.variables, x), **_to_values(duals, lam_g)}
 
 
-def _forget_runs_of_neuralfoil():
-    from aerosandbox.geometry.airfoil import _neuralfoil_block
-
-    _neuralfoil_block.newest_runs.results.clear()  # To free their memory
-
-
 class _Callback(cas.Callback):
     """What CasADi calls after each iteration."""
 
@@ -873,6 +897,8 @@ class CasadiEngine(Engine):
         problem: Problem,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
         callback=None,
         verbose: bool = False,
         warm_start_duals: bool = False,
@@ -881,8 +907,6 @@ class CasadiEngine(Engine):
         expand: bool = False,
         options: dict | None = None,
     ):
-        from aerosandbox.geometry.airfoil import _neuralfoil_block
-
         self.problem, constraints = problem, problem.constraints
         self._duals = [c.dual for c in constraints]
         x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
@@ -898,6 +922,7 @@ class CasadiEngine(Engine):
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
             "ipopt.max_wall_time": max_runtime,
+            "ipopt.tol": tolerance,
             "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
@@ -908,9 +933,17 @@ class CasadiEngine(Engine):
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
         }
+        if not exact_hessian:
+            all_options["ipopt.hessian_approximation"] = "limited-memory"
         if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             all_options["ipopt.warm_start_init_point"] = "yes"
-        if jit and not _neuralfoil_block.is_in_graph(cas.veccat(f, g)):
+        if jit and _block.has_callbacks(cas.veccat(f, g)):
+            warnings.warn(
+                "`jit=True` has no effect: the problem contains a function of Python, such as a black box or NeuralFoil, "
+                "which cannot be compiled.",
+                stacklevel=3,
+            )
+        elif jit:
             all_options["jit"] = True
             # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
             all_options["jit_options"] = {"flags": ["-O3"]}
@@ -920,7 +953,7 @@ class CasadiEngine(Engine):
             all_options["print_time"] = False  # No time printing
             all_options["ipopt.print_level"] = 0  # No printing from IPOPT
 
-        approximation = options.get("ipopt.hessian_approximation")
+        approximation = {**all_options, **options}.get("ipopt.hessian_approximation")
         # (With simple bounds, CasADi's function would get fewer multipliers.)
         if approximation != "limited-memory" and not detect_simple_bounds:
             all_options.update(_get_hessian_options(f, g, x, p))
@@ -967,7 +1000,7 @@ class CasadiEngine(Engine):
                 raise KeyboardInterrupt from None
             raise
         finally:
-            _forget_runs_of_neuralfoil()
+            _block.forget_runs()
         if self._callback is not None and self._callback.error is not None:
             raise self._callback.error
         stats = self._solver.stats()
@@ -987,7 +1020,7 @@ class CasadiEngine(Engine):
         function = cas.Function("evaluate", symbols, columns)
         points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs]
         results = function.call(points)
-        _forget_runs_of_neuralfoil()
+        _block.forget_runs()
         return [
             result.full().reshape(np.shape(x)).copy()
             for result, x in zip(results, arrays)
@@ -1003,3 +1036,6 @@ class CasadiEngine(Engine):
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
+
+
+jacobian = CasadiEngine.jacobian  # For the gradients of `aerosandbox.numpy`

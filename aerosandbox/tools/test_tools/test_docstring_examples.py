@@ -56,6 +56,7 @@ SKIPPED = {
     "aerosandbox.aerodynamics.aero_3D.avl:.AVL": "Needs AVL.",
     "aerosandbox.geometry.airplane:.Airplane.from_AVL": "Needs a file from AVL.",
     "aerosandbox.geometry.airplane:.Airplane.from_XFLR5": "Needs a file from XFLR5.",
+    "aerosandbox.geometry.airplane:.Airplane.from_OpenVSP": "Needs a file from OpenVSP.",
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",
     "aerosandbox.performance.mission:.Mission.payload_range": "Continues the example of `Mission`.",
     "aerosandbox.tools.pretty_plots.quickplot:.qp": "Opens a browser, and needs plotly.",

@@ -7,7 +7,7 @@ from typing import Literal
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
-    _get_airfoil_between,
+    _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
@@ -874,9 +874,14 @@ class _SpanwiseLoads:
                 for j, (a, b) in enumerate(zip(wing.xsecs[:-1], wing.xsecs[1:]))
                 if wing._section_has_span(j)
             ]
+            strip_airfoils = _get_airfoils_of_strips(
+                self.airplane.wings[i],
+                self.spanwise_resolution,
+                self.spanwise_spacing_function,
+            )
             for side in ["right", "left"] if wing.symmetric else ["right"]:
-                for a, b in sections:
-                    airfoils.append(_get_airfoil_between(a.airfoil, b.airfoil))
+                for (a, b), airfoil in zip(sections, strip_airfoils, strict=True):
+                    airfoils.append(airfoil)
                     control_surfaces.append([])
                     for surf in a.control_surfaces:
                         if side == "left" and not surf.symmetric:

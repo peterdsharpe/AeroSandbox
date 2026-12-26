@@ -1044,6 +1044,52 @@ def test_number_of_sections_does_not_matter():
         assert one[key] == pytest.approx(many[key], rel=3e-3), key
 
 
+def test_tapered_wing_with_changing_airfoils_and_twist():
+    """
+    `AeroBuildup` models the straight surface between two cross-sections, so more sections on that surface change
+    nothing. Before, each strip had the airfoil of one end (CL 0.270 instead of 0.317 without twist and sweep), and both
+    strips of a section the mean twist of the section (Cm 16% off with this sweep and twist). With variables for the
+    twist and the chord, the optimum gives the same numbers when it is evaluated again with numbers.
+    """
+
+    def make_airplane(tip_chord, tip_twist):
+        wing = asb.Wing(
+            symmetric=True,
+            xsecs=[
+                asb.WingXSec([0, 0, 0], 1, airfoil=asb.Airfoil("naca4412")),
+                asb.WingXSec(
+                    [2.3, 4, 0], tip_chord, tip_twist, asb.Airfoil("naca0012")
+                ),
+            ],
+        )
+        return asb.Airplane(
+            wings=[wing], xyz_ref=[1, 0, 0], s_ref=3, c_ref=0.7, b_ref=8
+        )
+
+    def run(airplane):
+        return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=20, alpha=3)).run()
+
+    airplane = make_airplane(0.3, -4)
+    one = run(airplane)
+    airplane.wings[0] = airplane.wings[0].subdivide_sections(10)
+    many = run(airplane)
+    for key in ("CL", "CD"):
+        assert one[key] == pytest.approx(many[key], rel=3e-3), key
+    # The blend of the airfoils' moments over each section is integrated at two points: 0.0008 off here
+    assert one["Cm"] == pytest.approx(many["Cm"], abs=1e-3)
+
+    opti = asb.Opti()
+    tip_chord = opti.variable(0.3, lower_bound=0.1, upper_bound=1)
+    tip_twist = opti.variable(-4.0, lower_bound=-8, upper_bound=8)
+    aero = run(make_airplane(tip_chord, tip_twist))
+    opti.subject_to(aero["CL"] == 0.4)
+    opti.minimize(aero["CD"] + aero["Cm"] ** 2)
+    solution = opti.solve(verbose=False)
+    again = run(make_airplane(solution(tip_chord), solution(tip_twist)))
+    for key in ("CL", "CD", "Cm"):
+        assert again[key] == pytest.approx(solution(aero[key]), rel=1e-9), key
+
+
 def test_rate_derivatives_of_a_tapered_wing():
     """
     Compares a wing with an aspect ratio of 6, a taper ratio of 0.5, 20 degrees of sweep and 5 degrees of dihedral, in one

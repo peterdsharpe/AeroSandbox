@@ -15,6 +15,7 @@ from aerosandbox.numpy._dispatch import (
     library_of,
     numpy as _onp,
 )
+from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import (
     ArrayLike,
@@ -76,9 +77,7 @@ def _evaluate_formula(xi, *table):
 
 
 def _to_casadi(xi, *table):
-    from aerosandbox.optimization._casadi_engine import make_interpolant
-
-    return make_interpolant(*table)(xi.T).T
+    return _unsolved.load_engine().make_interpolant(*table)(xi.T).T
 
 
 _interpolate = _Operation("interpn", _evaluate, _to_casadi, _evaluate_formula)

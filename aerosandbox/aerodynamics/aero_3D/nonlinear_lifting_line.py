@@ -8,7 +8,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 )
 from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _AirfoilStack,
-    _get_airfoil_between,
+    _get_airfoils_of_strips,
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
@@ -276,6 +276,13 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
             wing_airfoils = []
             wing_control_surfaces = []
+            strip_airfoils = iter(
+                _get_airfoils_of_strips(
+                    self.airplane.wings[i],
+                    self.spanwise_resolution,
+                    self.spanwise_spacing_function,
+                )
+            )
 
             for j, (xsec_a, xsec_b) in enumerate(
                 zip(wing.xsecs[:-1], wing.xsecs[1:])
@@ -283,9 +290,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                 if not wing._section_has_span(j):
                     continue  # As in `Wing.mesh_thin_surface()`
 
-                wing_airfoils.append(
-                    _get_airfoil_between(xsec_a.airfoil, xsec_b.airfoil)
-                )
+                wing_airfoils.append(next(strip_airfoils))
                 wing_control_surfaces.append(xsec_a.control_surfaces)
 
             airfoils.extend(wing_airfoils)
@@ -476,7 +481,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                     verbose=False,
                     max_iter=100,  # Solutions take 3 to 20 steps
                     # Second derivatives don't help to solve equations, and take most of the run time.
-                    options={"ipopt.hessian_approximation": "limited-memory"},
+                    exact_hessian=False,
                 )
             except NotImplementedError:  # Such as in `torch.vmap()`
                 raise

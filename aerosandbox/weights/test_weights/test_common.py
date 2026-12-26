@@ -373,6 +373,7 @@ _NOT_OBJECTS = {
     "Array",
     "BlackBox",
     "CasadiEngine",
+    "ClosedSurface",  # A result of Airplane.closed_surface(), made again from the airplane
     "Constraint",
     "Engine",
     "Figure3D",

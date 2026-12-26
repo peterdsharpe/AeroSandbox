@@ -12,7 +12,7 @@ import functools
 import re
 import warnings
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, TYPE_CHECKING
 from xml.parsers import expat
 
 from scipy.optimize import brentq
@@ -29,7 +29,9 @@ from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.geometry.wing import ControlSurface, Wing, WingXSec
-from aerosandbox.weights.mass_properties import MassProperties
+
+if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
 
 ##### Shared by all readers
 
@@ -116,7 +118,7 @@ def _find_airfoil(
 
 def _mass_properties_of_points(
     masses: np.ndarray, points: np.ndarray
-) -> MassProperties:
+) -> "MassProperties":
     """
     Return the mass properties of a set of point masses.
 
@@ -132,6 +134,8 @@ def _mass_properties_of_points(
     MassProperties
         The mass properties of all points together.
     """
+    from aerosandbox.weights.mass_properties import MassProperties
+
     mass = np.sum(masses)
     cg = masses @ points / mass
     x, y, z = (points - cg).T
@@ -245,7 +249,7 @@ def _parse_AVL_mass(notes: _Notes) -> tuple[dict[str, float], np.ndarray]:
     return parameters, np.array(items).reshape(-1, 10)
 
 
-def read_AVL_mass(path: Path | str) -> MassProperties:
+def read_AVL_mass(path: Path | str) -> "MassProperties":
     """
     Read an AVL `.mass` file. See `asb.MassProperties.from_AVL()`.
     """
@@ -713,6 +717,12 @@ def _build_AVL_surface(
                 # A file that `AVL.write_avl()` wrote, with the deflections as gains
                 deflection = np.mean(gains)
                 surface_name = inner["control_comments"][name] or name
+            elif match := re.fullmatch(
+                r"deflection=(\S+) (.*)", inner["control_comments"][name]
+            ):
+                # A file that `Airplane.export_AVL()` wrote
+                deflection = float(match[1])
+                surface_name = match[2]
             elif gains[0] == gains[1] != 1:
                 notes.add(
                     line,
@@ -964,7 +974,7 @@ def read_XFLR5(
     path: Path | str,
     airfoils: Mapping[str, Airfoil] | None = None,
     warn: bool = True,
-) -> tuple[Airplane, MassProperties | None]:
+) -> tuple[Airplane, "MassProperties | None"]:
     """
     Read an XFLR5 `.xml` file. See `asb.Airplane.from_XFLR5()`.
 

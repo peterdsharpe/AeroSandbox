@@ -54,6 +54,7 @@ dependencies = [
 [project.optional-dependencies]
 full = [
     "cadquery>=2.6.0",
+    "manifold3d>=3.1.0",
     "plotly>=5.20.0",
     "pyvista>=0.44.0",
     "shapely>=2.0.4",
@@ -91,6 +92,7 @@ dev = [
     "cadquery>=2.6.1",
     "ipykernel>=7.1.0",
     "ipython>=8.37.0",
+    "manifold3d>=4.0.0",
     "openpyxl>=3.1.5",
     "plotly>=6.4.0",
     "pytest>=8.4.2",

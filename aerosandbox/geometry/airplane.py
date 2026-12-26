@@ -9,11 +9,12 @@ from aerosandbox.geometry.wing import Wing
 from aerosandbox.geometry.fuselage import Fuselage
 from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.numpy.typing import Scalar
-from aerosandbox.weights.mass_properties import MassProperties
 import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
+    from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
 
@@ -247,6 +248,38 @@ class Airplane(AeroSandboxObject):
         ]
         return airplane
 
+    def closed_surface(self, triangles: int = 20_000) -> "ClosedSurface":
+        """
+        Return the surface of the whole airplane as one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate.
+
+        Its points are functions of the airplane's dimensions: if these are PyTorch tensors, JAX arrays, or unknowns of
+        an `asb.Opti`, so are the points, with their derivatives. It includes the wings (with deflected control surfaces)
+        and the fuselages, but not the propulsors. Needs the package `manifold3d`.
+
+        Parameters
+        ----------
+        triangles : int
+            About how many triangles the surface has. Each side of each airfoil gets at least 8 points, so for small
+            numbers, the surface has more triangles.
+
+        Returns
+        -------
+        ClosedSurface
+            The surface: see `ClosedSurface` for its points, triangles, and parts, and to write it to a file.
+        """
+        from aerosandbox.geometry.closed_surface import ClosedSurface
+
+        parts = [*self.wings, *self.fuselages]
+        if not parts:
+            raise ValueError("The airplane has no wings or fuselages to cover.")
+        points = np.concatenate([part.mesh_body()[0] for part in parts])
+        size = np.max(np.ptp(np.get_value(points), axis=0)) / 50
+        # The number of triangles is about proportional to 1 / size^2
+        for _ in range(3):
+            n = sum(len(part._closed_skin(size)[0]) for part in parts)
+            size *= (n / triangles) ** 0.5
+        return ClosedSurface(self, size)
+
     def mesh_body(
         self,
         method="quad",
@@ -364,6 +397,11 @@ class Airplane(AeroSandboxObject):
         )
         propulsor_meshes = [_mesh_propulsor(prop) for prop in airplane.propulsors]
 
+        def get_color(component, default: str | None = None):
+            # (Objects from old files may not have this attribute.)
+            color = getattr(component, "color", None)
+            return default if color is None else color
+
         if backend == "matplotlib":
             import matplotlib.pyplot as plt
             import aerosandbox.tools.pretty_plots as p
@@ -393,11 +431,6 @@ class Airplane(AeroSandboxObject):
                 ax.xaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.yaxis.pane.set_alpha(set_background_pane_alpha)
                 ax.zaxis.pane.set_alpha(set_background_pane_alpha)
-
-            def get_color(component, default: str):
-                # (Objects from old files may not have this attribute.)
-                color = getattr(component, "color", None)
-                return default if color is None else color
 
             points, faces = mesh_utils.stack_meshes(*meshes)
             if len(faces) > 0:
@@ -465,11 +498,28 @@ class Airplane(AeroSandboxObject):
 
         points, faces = mesh_utils.stack_meshes(*meshes, *propulsor_meshes)
 
+        ### The color of each face (red, green, blue, and alpha, from 0 to 255), if any component has one
+        components = [*airplane.wings, *airplane.fuselages, *airplane.propulsors]
+        face_colors = None
+        if any(get_color(component) is not None for component in components):
+            from matplotlib.colors import to_rgba
+
+            face_colors = np.repeat(
+                [
+                    to_rgba(get_color(component, "lightgray"))
+                    for component in components
+                ],
+                [len(mesh[1]) for mesh in (*meshes, *propulsor_meshes)],
+                axis=0,
+            )
+            face_colors = np.round(255 * face_colors).astype("uint8")
+
         if backend == "plotly":
             from aerosandbox.visualization.plotly_Figure3D import Figure3D
 
             fig = Figure3D()
             show_kwargs = {"show": show, **show_kwargs}
+            show = show_kwargs.pop("show")
             for f in faces:
                 fig.add_quad(
                     (
@@ -480,7 +530,18 @@ class Airplane(AeroSandboxObject):
                     ),
                     outline=False,
                 )
-            return fig.draw(**show_kwargs)
+            fig = fig.draw(show=False, **show_kwargs)
+            if face_colors is not None:  # Each face is divided into two triangles
+                fig.update_traces(
+                    facecolor=[
+                        f"rgba({r}, {g}, {b}, {a / 255})"
+                        for r, g, b, a in np.repeat(face_colors, 2, axis=0)
+                    ],
+                    selector={"type": "mesh3d"},
+                )
+            if show:
+                fig.show()
+            return fig
 
         elif backend == "pyvista":
             with optional_package():
@@ -494,6 +555,9 @@ class Airplane(AeroSandboxObject):
                 "show_grid": True,
                 **show_kwargs,
             }
+            if face_colors is not None:
+                fig.cell_data["color"] = face_colors
+                show_kwargs = {"scalars": "color", "rgb": True, **show_kwargs}
             if show:
                 fig.plot(**show_kwargs)
             return fig
@@ -502,7 +566,13 @@ class Airplane(AeroSandboxObject):
             with optional_package():
                 import trimesh as tri
 
-            fig = tri.Trimesh(points, faces)
+            if face_colors is not None:
+                face_colors = np.concatenate([face_colors, face_colors])
+            fig = tri.Trimesh(
+                points,
+                np.concatenate([faces[:, [0, 1, 2]], faces[:, [2, 3, 0]]]),
+                face_colors=face_colors,
+            )
             if show:
                 fig.show(**show_kwargs)
             return fig
@@ -692,13 +762,10 @@ class Airplane(AeroSandboxObject):
                 color_to_use = color
 
             ### Bulkheads
-            perimeters_xyz = [
-                xsec.get_3D_coordinates(theta=np.linspace(0, 2 * np.pi, 121))
-                for xsec in fuse.xsecs
-            ]
+            perimeters_xyz = fuse._get_outlines(np.linspace(0, 2 * np.pi, 121))
             for i, perim in enumerate(perimeters_xyz):
                 plot_line(
-                    np.stack(perim, axis=1),
+                    perim,
                     linewidth=(
                         thick_linewidth
                         if i == 0 or i == len(fuse.xsecs) - 1
@@ -718,15 +785,11 @@ class Airplane(AeroSandboxObject):
             )
 
             ### Longerons
-            for theta in fuselage_longeron_theta:
+            for longeron in np.stack(
+                fuse._get_outlines(np.array(fuselage_longeron_theta)), axis=1
+            ):
                 plot_line(
-                    np.stack(
-                        [
-                            np.array(xsec.get_3D_coordinates(theta=theta))
-                            for xsec in fuse.xsecs
-                        ],
-                        axis=0,
-                    ),
+                    longeron,
                     linewidth=thick_linewidth,
                     color=color_to_use,
                 )
@@ -973,7 +1036,7 @@ class Airplane(AeroSandboxObject):
         density: Scalar = 0.0,
         areal_density: Scalar = 0.0,
         linear_density: Scalar = 0.0,
-    ) -> MassProperties:
+    ) -> "MassProperties":
         """
         Compute the mass, center of gravity, and inertia of an airplane made of one material.
 
@@ -1033,7 +1096,7 @@ class Airplane(AeroSandboxObject):
         control_surface_deflection_mappings : dict[str, float]
             A dictionary mapping control surface names to deflections.
 
-            * Keys: Control surface names.
+            * Keys: Control surface names. A name that no control surface has is an error.
 
             * Values: Deflections, in degrees. Downwards-positive, following typical
               convention.
@@ -1043,6 +1106,19 @@ class Airplane(AeroSandboxObject):
         Airplane
             A copy of the airplane with the specified control surface deflections applied.
         """
+        names = [
+            name for wing in self.wings for name in wing.get_control_surface_names()
+        ]
+        unknown = [
+            name for name in control_surface_deflection_mappings if name not in names
+        ]
+        if unknown:
+            raise ValueError(
+                f"The airplane '{self.name}' has no control surface with the name "
+                f"{', '.join(repr(n) for n in unknown)}. "
+                f"It has: {', '.join(repr(n) for n in dict.fromkeys(names)) or 'none'}."
+            )
+
         deflected_airplane = copy.deepcopy(self)
 
         for name, deflection in control_surface_deflection_mappings.items():
@@ -1070,6 +1146,9 @@ class Airplane(AeroSandboxObject):
         default unit of STEP files.
 
         Control surfaces are shown with their deflections (except for leading-edge devices).
+
+        The outlines of cross-sections are smooth curves, except at corners: those of airfoils such as a flat plate, and
+        those of diamond-shaped and boxy fuselages.
 
         Parameters
         ----------
@@ -1118,25 +1197,28 @@ class Airplane(AeroSandboxObject):
 
         for wing in self._with_deflected_shape().wings:
             xsec_wires = []
+            airfoils = []
 
-            for xsec, xg, _, zg in zip(wing.xsecs, *wing._compute_frames()):
+            for xsec in wing.xsecs:
                 af = xsec.airfoil
                 if af.TE_thickness < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
+                airfoils.append(af)
 
+            outlines = _divide_outlines(airfoils, split_leading_edge)
+            for xsec, outline, xg, _, zg in zip(
+                wing.xsecs, outlines, *wing._compute_frames()
+            ):
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.
                 # (The chord is negative if a deflected trailing edge is ahead of the nose.)
                 chord = xsec.chord if np.abs(xsec.chord) > 1e-4 else 1e-4
-                points = xsec.xyz_le + chord * af.coordinates @ np.stack([xg, zg])
+                parts = [
+                    xsec.xyz_le + chord * part @ np.stack([xg, zg], axis=0)
+                    for part in outline
+                ]
+                edges = [spline(part) for part in parts]
 
-                if split_leading_edge:
-                    # Both splines include the leading-edge point, so that the wire is closed.
-                    LE_index = af.LE_index()
-                    edges = [spline(points[: LE_index + 1]), spline(points[LE_index:])]
-                else:
-                    edges = [spline(points)]
-
-                if not np.allclose(points[0], points[-1], rtol=0, atol=1e-9):
+                if not np.allclose(parts[0][0], parts[-1][-1], rtol=0, atol=1e-9):
                     edges.append(
                         cq.Edge.makeLine(edges[-1].endPoint(), edges[0].startPoint())
                     )
@@ -1168,7 +1250,18 @@ class Airplane(AeroSandboxObject):
         for fuse in self.fuselages:
             xsec_wires = []
 
-            for xsec in fuse.xsecs:
+            # Where superellipses can have corners [deg]: a diamond (`shape=1`) on the axes, and a box on the diagonals.
+            # A loft needs the same edges at all cross-sections.
+            shapes = [xsec.shape for xsec in fuse.xsecs]
+            corners = []
+            if min(shapes) < 2:
+                corners += [0, 90, 180, 270]
+            if max(shapes) > 2:
+                corners += [45, 135, 225, 315]
+            corners = sorted(corners) or [90]
+            corners.append(corners[0] + 360)
+
+            for xsec, yg, zg in zip(fuse.xsecs, *fuse._compute_frames()[1:]):
                 if (
                     xsec.height < fuselage_tol or xsec.width < fuselage_tol
                 ):  # If the xsec is so small as to effectively be a point
@@ -1178,15 +1271,20 @@ class Airplane(AeroSandboxObject):
                     xsec.height = np.maximum(xsec.height, fuselage_tol)
                     xsec.width = np.maximum(xsec.width, fuselage_tol)
 
-                points = np.stack(
-                    xsec.get_3D_coordinates(
-                        theta=np.linspace(np.pi / 2, np.pi / 2 + 2 * np.pi, 181)
-                    ),
-                    axis=1,
-                )
-                points[-1] = points[0]  # Close the curve exactly
+                # The points are 2 degrees apart, seen from the center. (With equal steps of the `theta` in
+                # `get_3D_coordinates()`, almost all would be at the corners of a box.)
+                edges = []
+                for a, b in itertools.pairwise(corners):
+                    angles = np.linspace(a, b, (b - a) // 2 + 1)
+                    yz = np.stack([np.cosd(angles), np.sind(angles)], axis=1)
+                    yz = yz / np.max(np.abs(yz), axis=1, keepdims=True)
+                    radius = np.sum(np.abs(yz) ** xsec.shape, axis=1) ** (
+                        -1 / xsec.shape
+                    )
+                    yz = yz * radius[:, None] * np.array([xsec.width, xsec.height]) / 2
+                    edges.append(spline(xsec.xyz_c + yz @ np.stack([yg, zg], axis=0)))
 
-                xsec_wires.append(cq.Wire.assembleEdges([spline(points)]))
+                xsec_wires.append(cq.Wire.assembleEdges(edges))
 
             add_to_assembly(
                 cq.Solid.makeLoft(xsec_wires, ruled=True).clean(),
@@ -1291,8 +1389,8 @@ class Airplane(AeroSandboxObject):
               another plane becomes two wings. A body becomes a fuselage with circular cross-sections.
               Sections without an airfoil become flat plates ("naca0000"), as in AVL.
 
-            * Control surfaces have the names of AVL's control variables, and no deflection. Set it
-              with `airplane.with_control_deflections({"elevator": -3})`.
+            * Control surfaces have the names of AVL's control variables, and no deflection (except in files that
+              AeroSandbox wrote). Set it with `airplane.with_control_deflections({"elevator": -3})`.
 
             * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
               the `analysis_specific_options` for `asb.AVL`.
@@ -1389,6 +1487,10 @@ class Airplane(AeroSandboxObject):
         """
         Export this airplane's geometry to an AVL input file.
 
+        Control surfaces become AVL's control variables, in degrees. All with the same name are one control, such as a flap
+        that spans several sections. AVL files can't contain deflections, so set them in AVL: in the menu OPER, `d1 d1 10`
+        deflects the first control by 10 degrees. (`from_AVL()` reads those of AeroSandbox from a comment.)
+
         Parameters
         ----------
         filename
@@ -1414,7 +1516,7 @@ class Airplane(AeroSandboxObject):
             airplane.fuselages = []
 
         avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
-        avl.write_avl(filepath=filename)
+        avl.write_avl(filepath=filename, _for_export=True)
 
     def export_XFLR(self, *args, **kwargs) -> str:
         """
@@ -1444,7 +1546,7 @@ class Airplane(AeroSandboxObject):
     def export_XFLR5_xml(
         self,
         filename: Path | str,
-        mass_props: MassProperties | None = None,
+        mass_props: "MassProperties | None" = None,
         include_fuselages: bool = False,
         mainwing: Wing | None = None,
         elevator: Wing | None = None,
@@ -1487,6 +1589,8 @@ class Airplane(AeroSandboxObject):
         """
         ### Handle default arguments
         if mass_props is None:
+            from aerosandbox.weights.mass_properties import MassProperties
+
             mass_props = MassProperties(
                 mass=1,
                 x_cg=0,
@@ -1545,7 +1649,7 @@ class Airplane(AeroSandboxObject):
         <mass_unit_to_kg>1</mass_unit_to_kg>
     </Units>
     <Plane>
-        <Name>{self.name}</Name>
+        <Name></Name>
         <Description></Description>
         <Inertia>
         </Inertia>
@@ -1556,6 +1660,7 @@ class Airplane(AeroSandboxObject):
 
         root = ET.fromstring(base_xml)
         plane = root.find("Plane")
+        plane.find("Name").text = self.name
 
         ### Add point masses
         inertia = plane.find("Inertia")
@@ -1743,6 +1848,9 @@ class Airplane(AeroSandboxObject):
         """
         Export the airplane geometry to a `*.vspscript` file compatible with OpenVSP.
 
+        Control surfaces are shown with their deflections (except for leading-edge devices). A propulsor becomes a
+        propeller disk, and also a cylinder if it has a length.
+
         To write a model that OpenVSP opens directly, use `Airplane.export_OpenVSP()`.
 
         To import the `.vspscript` file into OpenVSP:
@@ -1770,6 +1878,72 @@ class Airplane(AeroSandboxObject):
             f.write(vspscript_code)
 
         return vspscript_code
+
+
+def _divide_outlines(
+    airfoils: list[Airfoil], split_leading_edge: bool
+) -> list[list[np.ndarray]]:
+    """
+    Divide the outlines of the airfoils of a wing into edges for a CAD program.
+
+    An airfoil with corners, such as a flat plate, has straight edges between them; `Airfoil.repanel()` has the same rule
+    for what a corner is. A loft needs the same edges at all cross-sections, so the other airfoils are divided, too, at
+    the same fractions of the length of the upper or lower side.
+
+    Parameters
+    ----------
+    airfoils : list[Airfoil]
+        The airfoils of all cross-sections.
+    split_leading_edge : bool
+        Whether to divide airfoils without corners at the leading edge.
+
+    Returns
+    -------
+    list[list[np.ndarray]]
+        For each airfoil, its edges in order, from the trailing edge over the upper side. Each is an array of points
+        [x, y]. If it has two, it is straight.
+    """
+    import scipy.interpolate
+
+    outlines = [np.stack([af.x(), af.y()], axis=1) for af in airfoils]
+    has_corners = [
+        [is_polygon for _, is_polygon in Airfoil._resample_sides(af)] for af in airfoils
+    ]
+    if not (split_leading_edge or np.any(has_corners)):
+        return [[outline] for outline in outlines]
+
+    edges: list[list[np.ndarray]] = [[] for _ in airfoils]
+    for side in (0, 1):  # Upper and lower
+        # Both have the leading-edge point, so that the outline is closed.
+        curves = []
+        for airfoil, outline in zip(airfoils, outlines):
+            i = airfoil.LE_index()
+            points = [outline[: i + 1], outline[i:]][side]
+            distances = np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))
+            curves.append((points, np.concatenate([[0], distances]) / distances[-1]))
+
+        corners = np.unique(
+            np.concatenate(
+                [[0, 1]]
+                + [
+                    f
+                    for (_, f), is_polygon in zip(curves, has_corners)
+                    if is_polygon[side]
+                ]
+            )
+        )
+        corners = corners[np.diff(corners, append=2) > 1e-6]  # Without duplicates
+
+        for i, (points, fractions) in enumerate(curves):
+            if has_corners[i][side]:
+                curve = scipy.interpolate.make_interp_spline(fractions, points, k=1)
+                fractions = np.array([])
+            else:
+                curve = scipy.interpolate.CubicSpline(fractions, points)
+            for a, b in itertools.pairwise(corners):
+                inside = fractions[(fractions > a + 1e-6) & (fractions < b - 1e-6)]
+                edges[i].append(curve(np.concatenate([[a], inside, [b]])))
+    return edges
 
 
 def _mesh_propulsor(propulsor: Propulsor) -> tuple[np.ndarray, np.ndarray]:

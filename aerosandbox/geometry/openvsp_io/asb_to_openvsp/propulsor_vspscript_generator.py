@@ -1,11 +1,17 @@
 import aerosandbox.numpy as np
 from aerosandbox.geometry.propulsor import Propulsor
+from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.openvsp_io.asb_to_openvsp import _utilities
+from aerosandbox.geometry.openvsp_io.asb_to_openvsp.fuselage_vspscript_generator import (
+    generate_fuselage,
+)
 
 
 def generate_propulsor(propulsor: Propulsor, include_main=True) -> str:
     """
     Generate a VSPScript file for a Propulsor object.
+
+    This is a propeller disk, and also a cylinder if the propulsor has a length.
 
     Parameters
     ----------
@@ -22,8 +28,9 @@ def generate_propulsor(propulsor: Propulsor, include_main=True) -> str:
     script = ""
 
     script += f"""\
-//==== Add Propulsor "{propulsor.name}" ====//
+//==== Add Propulsor {_utilities.quote(propulsor.name)} ====//
 string pid = AddGeom("PROP");
+SetGeomName( pid, {_utilities.quote(propulsor.name)} );
 
 """
 
@@ -65,7 +72,26 @@ Update();
 SetParmVal( pid, "Tess_U", "Shape", 25 );
 SetParmVal( pid, "Tess_W", "Shape", 100 );
 Update();
-    """
+"""
+
+    if propulsor.length != 0:
+        cylinder = Fuselage(
+            name=f"{propulsor.name} body",
+            xsecs=[
+                FuselageXSec(
+                    xyz_c=propulsor.xyz_c + x * propulsor.length * desired_normal,
+                    xyz_normal=desired_normal,
+                    radius=radius,
+                )
+                for x, radius in [
+                    (0, 0),
+                    (0, propulsor.radius),
+                    (1, propulsor.radius),
+                    (1, 0),
+                ]
+            ],
+        )
+        script += "\n" + generate_fuselage(cylinder, include_main=False)
 
     if include_main:
         script = _utilities.wrap_script(script)
