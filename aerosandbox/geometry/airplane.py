@@ -1139,7 +1139,8 @@ class Airplane(AeroSandboxObject):
             trailing edge of 15 degrees, and parts thinner than 2 * rounding vanish there. So outside, the true
             surface can be closer than the distance says; leave that margin when keeping things away. Deeper inside
             than `rounding`, where two walls are almost as close (within `rounding`), the depth is a smooth minimum
-            of both, smaller by up to rounding / 6. It may be a number, a tensor, or a variable of `Opti`.
+            of both, smaller by up to rounding / 6; where that meets the rounding of a concave edge, the depth can jump
+            by up to about rounding / 5. It may be a number, a tensor, or a variable of `Opti`.
 
         Returns
         -------
