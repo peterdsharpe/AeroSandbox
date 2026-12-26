@@ -1,8 +1,9 @@
+import functools
 import re
-from typing import Any
+from typing import Any, Callable
 
 import aerosandbox.numpy as np
-from aerosandbox.common import _float_results, find_in, map_tensors
+from aerosandbox.common import _float_results, check_options, find_in, map_tensors
 from aerosandbox.performance import OperatingPoint
 
 
@@ -13,6 +14,34 @@ def _get_single_precision(x):
     ):
         return x.dtype
     return None
+
+
+def _prepares_airplane(method: Callable) -> Callable:
+    """
+    Let a method of an analysis compute the reference values of its airplane only once, as they follow the geometry. Before,
+    check the names of the airplane's options for this analysis.
+    """
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        airplane = self.airplane
+        bodies = [*airplane.wings, *airplane.fuselages]
+        xsecs = [xsec for body in bodies for xsec in body.xsecs]
+        surfaces = [
+            surface
+            for wing in airplane.wings
+            for xsec in wing.xsecs
+            for surface in xsec.control_surfaces
+        ]
+        for part in (airplane, *bodies, *xsecs, *surfaces, *airplane.propulsors):
+            check_options(self, part)
+        self.airplane = airplane._with_fixed_references()
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self.airplane = airplane
+
+    return wrapped
 
 
 class _StabilityDerivatives:
@@ -26,6 +55,7 @@ class _StabilityDerivatives:
         None  # Where an iterative solver starts. By default, it makes a guess.
     )
 
+    @_prepares_airplane
     def run_with_stability_derivatives(
         self,
         alpha: bool = True,

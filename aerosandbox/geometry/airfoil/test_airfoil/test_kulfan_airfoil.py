@@ -24,7 +24,7 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
     kulfan = asb.KulfanAirfoil("naca4412").set_TE_thickness(TE_thickness)
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
     assert kulfan.TE_thickness == TE_thickness
-    assert airfoil.TE_thickness() == pytest.approx(TE_thickness, abs=1e-12)
+    assert airfoil.TE_thickness == pytest.approx(TE_thickness, abs=1e-12)
     assert kulfan.TE_angle() == pytest.approx(airfoil.TE_angle(), abs=0.01)
     assert kulfan.LE_radius() == pytest.approx(airfoil.LE_radius(), rel=0.01)
     assert kulfan.area() == pytest.approx(airfoil.area(), rel=1e-4)

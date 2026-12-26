@@ -2,8 +2,8 @@
 
     python docs/check_code.py [--jobs 4] [pages]
 
-Run this in an environment with only `aerosandbox[full]`. It takes pages (`.qmd`) and tutorials (`.ipynb`); without any,
-it takes all. The cells of a page that a reader can see, open or folded, run in order in an empty folder. Besides, an
+Run this in an environment with only `aerosandbox[full]`, and `torch` for the page on gradients. It takes pages (`.qmd`)
+and tutorials (`.ipynb`); without any, it takes all. The cells of a page that a reader can see, open or folded, run in order in an empty folder. Besides, an
 open cell must not need anything from a folded or hidden one: readers copy what they see. In a tutorial, only the open
 cells run here, because its folded ones need Jupyter. (`docs/build.py` runs them there.) Data files of this repository,
 which the pages load from GitHub, come from this checkout.

@@ -19,6 +19,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _prepares_airplane,
     _StabilityDerivatives,
 )
 from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
@@ -182,6 +183,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             + "\n)"
         )
 
+    @_prepares_airplane
     def run(self, solve: bool = True) -> dict[str, Any]:
         """
         Compute the aerodynamic forces.
@@ -217,9 +219,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'CY', the sideforce coefficient [-]. This is in wind axes.
             - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
             - 'CDi' the induced drag coefficient
-            - 'CDp' the profile drag coefficient. In the results of
-              `run_with_stability_derivatives()`, 'CDp' is the derivative of 'CD' by the roll
-              rate instead, as in the other analyses.
+            - 'CD_profile' the profile drag coefficient. ('CDp' is the derivative of 'CD' by the
+              roll rate, in the results of `run_with_stability_derivatives()`.)
             - 'Cl', the rolling coefficient [-], in body axes
             - 'Cm', the pitching coefficient [-], in body axes
             - 'Cn', the yawing coefficient [-], in body axes
@@ -691,7 +692,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.CL = L / q / s_ref
         self.CD = D / q / s_ref
         CDi = Di / q / s_ref
-        CDp = Dp / q / s_ref
+        CD_profile = Dp / q / s_ref
         self.CY = Y / q / s_ref
         self.Cl = l_b / q / s_ref / b_ref
         self.Cm = m_b / q / s_ref / c_ref
@@ -718,7 +719,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             "CL": self.CL,
             "CD": self.CD,
             "CDi": CDi,
-            "CDp": CDp,
+            "CD_profile": CD_profile,
             "CY": self.CY,
             "CL_over_CD": self.CL_over_CD,
             "Cl": self.Cl,

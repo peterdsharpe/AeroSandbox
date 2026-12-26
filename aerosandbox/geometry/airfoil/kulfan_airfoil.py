@@ -210,7 +210,7 @@ class KulfanAirfoil(Airfoil):
     on the Kulfan (CST) parameterization.
     """
 
-    TE_thickness: float = 0.0  # Kulfan parameter; replaces `Airfoil.TE_thickness()`
+    TE_thickness: float = 0.0  # Kulfan parameter; replaces the property of `Airfoil`
 
     # Whether to return only the coefficients of the forces and the confidence, to save time
     _only_forces: bool = False

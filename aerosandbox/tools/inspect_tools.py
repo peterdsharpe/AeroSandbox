@@ -567,7 +567,8 @@ def codegen(
         lines = []
         lines.append(x.__class__.__name__ + "(")
         for arg_name in inspect.getfullargspec(x.__init__).args[1:]:
-            if hasattr(x, arg_name):
+            # Not `hasattr()`, which would find what `Airplane.__getattr__()` computes, too
+            if inspect.getattr_static(x, arg_name, x) is not x:
                 arg_value = getattr(x, arg_name)
 
                 if inspect.ismethod(arg_value) or inspect.isfunction(arg_value):

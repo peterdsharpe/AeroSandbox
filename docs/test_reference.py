@@ -44,18 +44,27 @@ NOT_SHOWN = {
     "library.power_nuclear_rtg.pb_206_mass_amu",
     "library.power_nuclear_rtg.po_210_half_life",
     "library.power_nuclear_rtg.po_210_mass_amu",
-    # Type hints
+    # A type hint
     "library.aerodynamics.high_lift.HighLiftDevice",
-    "numpy.array.OrderACF",
-    "numpy.array.OrderKACF",
-    "numpy.determine_type.F",
     # Copies of names that are in the reference
     "atmosphere.thermodynamics.gas.universal_gas_constant",  # `gas_constant_universal`
+    "numpy.calculus.asarray",  # NumPy's
     "visualization.plotly_Figure3D.reflect_over_XZ_plane",  # `asb.reflect_over_XZ_plane()`
     # Unfinished, deprecated, or for maintainers
     "aerodynamics.aero_3D.linear_potential_flow",
+    "common.are_known_to_be_equal",
+    "common.check_options",
+    "common.find_in",
+    "common.get_numbers",
+    "common.map_tensors",
+    "common.refuse_derivatives",
     "geometry.airfoil.airfoil_database",
     "geometry.airfoil.default_airfoil_aerodynamics",
+    "geometry.common.fraction_between",
+    "geometry.common.nonzero",
+    "geometry.common.square_root",
+    "geometry.common.stack_attribute",
+    "optimization.opti.get_opti",
     "tools.sympy_interactive",  # Needs SymPy, which AeroSandbox does not install
     # The page of the module names its units: see `test_units()`
     "tools.units",
@@ -168,7 +177,7 @@ def test_exceptions_are_needed():
 
 
 def test_numpy():
-    """All names in `aerosandbox.numpy` that NumPy does not have, or that differ, are shown."""
+    """All names in `aerosandbox.numpy` that NumPy does not have, or that take more arguments, are shown."""
     shown = {
         name.removeprefix("numpy.").removeprefix("typing.")
         for name in get_shown_names()
@@ -178,7 +187,7 @@ def test_numpy():
         obj = getattr(np, name)
         if (
             not name.startswith("_")
-            and getattr(numpy, name, None) is not obj
+            and getattr(numpy, name, None) is not getattr(obj, "__wrapped__", obj)
             and not isinstance(obj, type(np))  # A module
             and getattr(obj, "__module__", "") != "typing"
             and not str(obj).startswith("typing.")

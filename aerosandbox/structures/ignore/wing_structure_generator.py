@@ -94,7 +94,7 @@ class WingStructureGenerator:
             csys = wing._compute_frame_of_WingXSec(i)
 
             af = xsec.airfoil
-            if asb.Airfoil.TE_thickness(af) < self.minimum_airfoil_TE_thickness_rel:
+            if af.TE_thickness < self.minimum_airfoil_TE_thickness_rel:
                 af = af.set_TE_thickness(
                     thickness=self.minimum_airfoil_TE_thickness_rel
                 )

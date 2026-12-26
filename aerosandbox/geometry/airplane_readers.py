@@ -1088,12 +1088,16 @@ def read_XFLR5(
 
     if warn:
         notes.warn()
-    return Airplane(
-        name=plane.get("name") or None,
-        xyz_ref=None if mass_properties is None else mass_properties.xyz_cg,
-        wings=wings,
-        fuselages=fuselages,
-    ), mass_properties
+    with warnings.catch_warnings():
+        if not warn:
+            warnings.simplefilter("ignore")
+        airplane = Airplane(
+            name=plane.get("name") or None,
+            xyz_ref=None if mass_properties is None else mass_properties.xyz_cg,
+            wings=wings,
+            fuselages=fuselages,
+        )
+    return airplane, mass_properties
 
 
 def _build_XFLR5_wing(

@@ -2,7 +2,6 @@ from aerosandbox.common import (
     are_known_to_be_equal,
     AeroSandboxObject,
     _unexpected_arguments_error,
-    _warn_about_unexpected_arguments,
 )
 from typing import Any, Callable, Literal, Sequence
 from aerosandbox.geometry.airfoil import Airfoil, KulfanAirfoil
@@ -131,7 +130,7 @@ class Wing(AeroSandboxObject):
             self.xsecs = [xsec.translate(xyz_le) for xsec in self.xsecs]
 
         if kwargs:
-            _warn_about_unexpected_arguments(Wing, kwargs)
+            raise _unexpected_arguments_error(Wing, kwargs)
 
         if len(self.xsecs):
             *others, last = self.xsecs

@@ -10,39 +10,30 @@ execute:
 import _common  # The look of the figures
 ```
 
-Some requirements limit a slope. For example, an airplane is stable in pitch if its pitching moment falls when the angle of attack grows. AeroSandbox can take the derivative of your own functions exactly, by automatic differentiation, and you can use the result like any other expression. This takes two lines of CasADi, the library on which `asb.Opti` is built. The stability derivatives of a whole airplane are ready to use, without any extra code.
+Some requirements limit a slope. For example, an airplane is stable in pitch if its pitching moment falls when the angle of attack grows. AeroSandbox can take the derivative of your own functions exactly, by automatic differentiation, and you can use the result like any other expression. This takes one function, `np.gradient_of()`. The stability derivatives of a whole airplane are ready to use, without any extra code.
 
-## The recipe
+## A small example
 
 As a small example, find the point at which the curve $x^4$ has a slope of 1.
 
 ```{python}
 import aerosandbox as asb
 import aerosandbox.numpy as np
-import casadi as cas
 
 
 def f(x):
     return x**4
 
 
-s = cas.MX.sym("s")  # a symbol that stands for the input of f
-slope = cas.Function("slope", [s], [cas.gradient(f(s), s)])  # s -> df/ds
-
 opti = asb.Opti()
 x = opti.variable(init_guess=10)
-opti.subject_to(slope(x) == 1)
+opti.subject_to(np.gradient_of(f, x) == 1)  # df/dx
 sol = opti.solve(verbose=False)
 
 print(f"x = {sol(x):.6f}, by hand: {(1 / 4) ** (1 / 3):.6f}")
 ```
 
-There are two steps:
-
-1. Call your function with a symbol, and differentiate the result with `cas.gradient()`.
-2. Make a function of it with `cas.Function()`. Its arguments are a name, the list of inputs, and the list of outputs.
-
-You can call `slope()` with an optimization variable, as here, or with a number, without any optimization: `float(slope(2.0))` is 32. (`float()` is needed because CasADi returns its own type of number.) The detour through the symbol `s` is necessary: `cas.gradient(f(x), x)` raises an error for most optimization variables. AeroSandbox scales them, so `x` is already an expression, and CasADi differentiates only with respect to pure symbols.
+`np.gradient_of(f, x)` is the derivative of `f` at `x`, as a formula that you can use like any other. `x` can also be a number, without any optimization: `np.gradient_of(f, 2.0)` is `{python} f"{np.gradient_of(f, 2.0):.0f}"`.
 
 ## An airplane: the slowest speed that is easy to hold
 
@@ -68,12 +59,9 @@ def drag(airspeed):  # N, in level flight
     return pressure * 22 * CD
 
 
-s = cas.MX.sym("s")
-drag_slope = cas.Function("drag_slope", [s], [cas.gradient(drag(s), s)])
-
 opti = asb.Opti()
 airspeed = opti.variable(init_guess=70)  # m/s
-opti.subject_to(drag_slope(airspeed) >= mass / 100)  # N/(m/s)
+opti.subject_to(np.gradient_of(drag, airspeed) >= mass / 100)  # N/(m/s)
 opti.minimize(airspeed)
 sol = opti.solve(verbose=False)
 
@@ -117,7 +105,7 @@ _common.card(ax, (72, 7500, "drag", "C0"), (71, 6150, "slope", "C3"))
 
 Without the constraint, this small model has no slowest speed, and the solve fails. A complete design would also keep a margin to the stall.
 
-The formula in `drag()` is short enough to differentiate by hand. The recipe stays the same if you replace it by a long calculation, or by a model such as [NeuralFoil](airfoil-polars.qmd).
+The formula in `drag()` is short enough to differentiate by hand. The code stays the same if you replace it by a long calculation, or by a model such as [NeuralFoil](airfoil-polars.qmd).
 
 ## Stability derivatives of an airplane are ready to use
 
@@ -171,7 +159,7 @@ print(f"Tail position: {sol(tail_position):.2f} m, Cma: {sol(aero['Cma']):.2f}")
 
 So the leading edge of the tail must be at least `{python} f"{sol(tail_position):.2f}"` m behind that of the wing.
 
-For all other derivatives, use the recipe above. An example is the effect of the elevator on the pitching moment:
+For all other derivatives, use `np.gradient_of()`. An example is the effect of the elevator on the pitching moment:
 
 ```{python}
 def pitching_moment(deflection):  # coefficient; the deflection is in degrees
@@ -179,18 +167,18 @@ def pitching_moment(deflection):  # coefficient; the deflection is in degrees
     return asb.AeroBuildup(glider, flight, model_size="medium").run()["Cm"]
 
 
-s = cas.MX.sym("s")
-effect = cas.Function("effect", [s], [cas.gradient(pitching_moment(s), s)])
+effect = np.gradient_of(pitching_moment, 0.0)
 difference = (pitching_moment(0.01) - pitching_moment(-0.01)) / 0.02
 
-print(f"Derivative:        {float(effect(0)):.5f} per degree")
+print(f"Derivative:        {effect:.5f} per degree")
 print(f"Finite difference: {difference:.5f} per degree")
 ```
 
 ## Good to know
 
-- `cas.gradient()` is for an output that is a single number. For several outputs, use `cas.jacobian()`, which returns a matrix.
-- If your function works on each element of a vector, as `drag()` does, make its derivative with a single symbol as above, and call it with the vector: `drag_slope(speeds)` returns the slope at each speed. `np.array(drag_slope(speeds)).flatten()` makes a normal array of it.
+- **The function must return a single number.** If it returns several, you get an error. For the derivatives of several results, such as lift and moment, call `np.gradient_of()` once for each.
+- **For the slope of `drag()` at each speed of an array,** add the results up: `np.gradient_of(lambda v: np.sum(drag(v)), speeds)`. Each drag depends on its own speed only, so this gives one slope for each speed.
+- If the function has several inputs, name the one that changes: `np.gradient_of(lambda v: drag(v, altitude), airspeed)`.
 - A function with a kink (from `abs()`, `max()`, or linear interpolation) has a slope that jumps, and an optimizer cannot handle jumps well. [Smooth the function](kinks-and-smoothing.qmd) first, so that its slope has no kinks either.
 - A derivative inside a problem makes each iteration slower, because the solver differentiates it two more times.
 - Do not use this for the rate of change of a variable over *time*. For that, there are `opti.derivative_of()` and `opti.constrain_derivative()`, which [optimal control](optimal-control.qmd) uses.
@@ -206,4 +194,4 @@ It applies the chain rule to every operation of your code. The result is the exa
 
 - [Stability derivatives and static margin](stability-derivatives.qmd): what they mean, and how to design with them.
 - [max(), abs(), and if in an optimization](kinks-and-smoothing.qmd): how to make a function smooth.
-- [Use your own code or program in an optimization](black-box-functions.qmd): derivatives for code that CasADi cannot differentiate.
+- [Use your own code or program in an optimization](black-box-functions.qmd): derivatives for code that AeroSandbox cannot look into.

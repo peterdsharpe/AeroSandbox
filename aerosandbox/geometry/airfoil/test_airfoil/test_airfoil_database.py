@@ -25,7 +25,7 @@ def find_problems(af: asb.Airfoil) -> list[str]:
         "has a large gap between points": np.max(distances) > 0.8,
         "has a negative thickness": np.any(thicknesses < 0),
         "has a closed trailing edge without an angle": (
-            af.TE_thickness() == 0 and af.TE_angle() <= 0
+            af.TE_thickness == 0 and af.TE_angle() <= 0
         ),
         "has surfaces that end at different x": abs(x[0] - x[-1]) > 0.02,
         "crosses itself": has_shapely and not af.as_shapely_polygon().is_valid,

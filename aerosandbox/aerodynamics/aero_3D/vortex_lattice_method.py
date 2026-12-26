@@ -26,6 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _SpanwiseLoads,
 )
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
+    _prepares_airplane,
     _StabilityDerivatives,
 )
 from itertools import pairwise
@@ -265,6 +266,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             + "\n)"
         )
 
+    @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """
         Compute the aerodynamic forces.

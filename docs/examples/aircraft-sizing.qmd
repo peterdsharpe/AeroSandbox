@@ -314,7 +314,6 @@ sweep = opti.solve_sweep(
     return_callable=True,
     verbose=False,
 )
-opti.set_value(mission_range, 1000e3)  # The sweep leaves it at its last value
 
 fuels = sweep(fuel_weight / g)  # kg, one value for each range
 print(f"Fuel for {ranges[0] / 1000:.0f} km: {fuels[0]:.0f} kg")

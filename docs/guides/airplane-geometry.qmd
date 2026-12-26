@@ -297,7 +297,7 @@ print(f"Reference span:  {airplane.b_ref:.2f} m")
 ```
 
 - `xyz_ref` is the point about which the analyses give moments. Use the center of gravity. ([Weights and center of gravity](weights-and-mass-properties.qmd) estimates it for an airplane like this one.)
-- The *reference* sizes turn forces into coefficients, for example $C_L = L / (q \, S_\mathrm{ref})$, where $q$ is the dynamic pressure. Unless you set `s_ref`, `c_ref`, and `b_ref` yourself, they are the area, mean aerodynamic chord, and span of the first wing in the list. Organizations define the reference area differently, so compare coefficients only if the references agree.
+- The *reference* sizes turn forces into coefficients, for example $C_L = L / (q \, S_\mathrm{ref})$, where $q$ is the dynamic pressure. Unless you set `s_ref`, `c_ref`, and `b_ref` yourself, they are the area, mean aerodynamic chord, and span of the main wing, also after you change it. That is the first wing in the list, unless you name another one, as in `asb.Airplane(..., main_wing="Wing")`. Organizations define the reference area differently, so compare coefficients only if the references agree.
 
 ### Draw it
 

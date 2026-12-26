@@ -5,6 +5,7 @@
 #   no site of an unreleased or old version replaces the one online. After a release, PyPI takes a few minutes.
 # - To check changes: the version here from PyPI, or, if that is not released yet, the code here.
 set -e
+export UV_TORCH_BACKEND=cpu  # The guide on gradients needs PyTorch, but not its gigabytes for graphics cards
 version=$(uv version --short)
 uv venv --python 3.13
 

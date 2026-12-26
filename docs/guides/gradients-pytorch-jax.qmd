@@ -1,0 +1,288 @@
+---
+title: "Gradients with PyTorch and JAX"
+description: "Give an analysis PyTorch tensors or JAX arrays, and get exact gradients of its results: how the drag of an airplane depends on its dimensions, also in level flight, and how a whole optimum depends on its inputs."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+The *gradient* of a result says how much it changes if you change each input a little: it is the list of the derivatives with respect to all inputs. PyTorch and JAX compute gradients of any calculation with their arrays (PyTorch calls them *tensors*).
+
+Most analyses of AeroSandbox take these arrays in place of numbers: in the geometry, the flight condition, or an airfoil. The formulas of an optimization problem take them, too. ([Some don't](#sec-gradients-limits).) The results are then arrays of the same kind, with gradients. So an airplane analysis can be a layer in a neural network, or a part of a probabilistic model.
+
+To find the best design, you don't need any of this: [`asb.Opti`](optimization-basics.qmd) has its own gradients, handles constraints, and [is faster](#sec-gradients-when).
+
+PyTorch and JAX do not come with AeroSandbox. For this page, `pip install torch` is enough, and you need no graphics card. For [the part on JAX](#sec-gradients-jax), which AeroSandbox supports only as an experiment, `pip install jax`.
+
+## Which dimension of an airplane matters most? {#sec-gradients-drag}
+
+Here is a small airplane of 2 kg, as a function of three of its dimensions: the span (from wing tip to wing tip), the chord (the width of the wing from front to back), and the distance from the wing to the tail. The elevator is the movable part of the tail, which tilts the airplane up or down. Nothing in this function knows about PyTorch:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+
+def make_airplane(span, chord, tail_length):  # m
+    wing_airfoil, tail_airfoil = asb.Airfoil("sd7037"), asb.Airfoil("naca0010")
+    elevator = asb.ControlSurface("Elevator")
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([0, 0, 0], chord, airfoil=wing_airfoil),
+            asb.WingXSec([0, span / 2, 0.1], chord, airfoil=wing_airfoil),
+        ],
+    )
+    tail = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec(
+                [tail_length, y, 0], 0.12, airfoil=tail_airfoil,
+                control_surfaces=[elevator],
+            )
+            for y in (0, 0.3)
+        ],
+    )
+    return asb.Airplane(wings=[wing, tail])
+```
+
+Which dimension costs the most drag? Give the function tensors with `requires_grad=True`, and call `backward()` on the drag. One call gives its derivatives with respect to all dimensions. (`alpha` is the angle of attack, between the wing and the air that comes toward it.)
+
+```{python}
+import torch
+
+
+def make_inputs():
+    values = {"span": 3.0, "chord": 0.2, "tail_length": 1.0}  # m
+    return {
+        name: torch.tensor(value, dtype=torch.float64, requires_grad=True)
+        for name, value in values.items()
+    }
+
+
+x = make_inputs()
+flight = asb.OperatingPoint(velocity=12, alpha=2)  # m/s, degrees
+drag = asb.AeroBuildup(make_airplane(**x), flight).run()["D"]  # N
+drag.backward()
+
+print(f"Drag: {drag:.3f} N")
+for name, value in x.items():
+    print(f"  {name:12} {value.grad:+.4f} N per meter")
+```
+
+If you call `backward()` again, PyTorch raises an error, or adds the new derivatives to those in `.grad`. For the gradients of several results, use `torch.autograd.grad()` instead. It returns them, and `retain_graph=True` lets you ask again. `.item()` makes a normal number of a tensor, for example for a plot:
+
+```{python}
+inputs = make_inputs()
+aero = asb.AeroBuildup(make_airplane(**inputs), flight).run()
+for key in ["L", "D"]:  # Lift and drag, N
+    gradient = torch.autograd.grad(aero[key], list(inputs.values()), retain_graph=True)
+    print(key, [round(derivative.item(), 4) for derivative in gradient])
+```
+
+To check a derivative, change an input a little and compare:
+
+```{python}
+def get_drag(span):
+    airplane = make_airplane(span, chord=0.2, tail_length=1.0)
+    return asb.AeroBuildup(airplane, flight).run()["D"]
+
+
+print(f"{(get_drag(3.001) - get_drag(2.999)) / 0.002:+.4f} N per meter of span")
+```
+
+A longer wing has more drag, it seems. But at the same angle of attack, it also has more lift, so the airplane would climb. A fair comparison is level flight, with the lift equal to the weight.
+
+## Through an analysis that solves equations {#sec-gradients-trim}
+
+[`asb.Trim`](trim-and-dynamic-modes.qmd) finds the angle of attack and the elevator deflection at which the airplane flies level. For this, it solves a system of equations. The gradient takes this into account: if the wing gets longer, the airplane needs a smaller angle of attack.
+
+```{python}
+x_level = make_inputs()
+trim = asb.Trim(
+    airplane=make_airplane(**x_level),
+    op_point=asb.OperatingPoint(velocity=12),  # m/s
+    mass_props=asb.MassProperties(mass=2, x_cg=0.08),  # kg, m
+    controls=["Elevator"],
+)
+trim.thrust.backward()  # In level flight, the thrust is equal to the drag
+
+print(f"Drag: {trim.thrust:.3f} N, at {trim.op_point.alpha:.2f} degrees")
+for name, value in x_level.items():
+    print(f"  {name:12} {value.grad:+.4f} N per meter")
+```
+
+A meter is a large change for the chord and a small one for the span. So @fig-gradients shows the effect of 1% more of each.
+
+```{python}
+#| label: fig-gradients
+#| fig-cap: "Change of the drag if one dimension grows by 1%."
+#| code-fold: true
+#| code-summary: "Show plotting code"
+import matplotlib.pyplot as plt
+
+
+def get_effects(inputs, drag):  # % of drag for 1% of each dimension
+    return [(value * value.grad / drag).item() for value in inputs.values()]
+
+
+fixed, level = get_effects(x, drag), get_effects(x_level, trim.thrust)
+fig, ax = plt.subplots(figsize=(7, 3.2))
+places = np.arange(3)
+ax.barh(places - 0.18, fixed, height=0.32, color="0.75")
+ax.barh(places + 0.18, level, height=0.32, color="C0")
+for place, a, b in zip(places, fixed, level):
+    for y, value, color in [(place - 0.18, a, "0.45"), (place + 0.18, b, "C0")]:
+        ax.annotate(
+            f"{round(value, 2) + 0.0:+.2f}%",
+            (max(value, 0), y),
+            xytext=(5, 0),
+            textcoords="offset points",
+            color=color,
+            va="center",
+        )
+ax.text(0.98, 0.20, "same angle of attack", color="0.45", weight="bold",
+        transform=ax.transAxes, ha="right")
+ax.text(0.98, 0.08, "level flight", color="C0", weight="bold",
+        transform=ax.transAxes, ha="right")
+ax.axvline(0, color="0.3", linewidth=0.8)
+ax.set_yticks(places, ["span", "chord", "tail length"])
+ax.invert_yaxis()
+ax.set_xlim(min(0, *fixed, *level) - 0.05, max(*fixed, *level) + 0.2)
+ax.set_xlabel("Change of the drag for 1% more [%]")
+ax.set_title("In level flight, a larger wing costs less drag than it seems")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_xlim(right=max(*fixed, *level) + 0.05)
+_names = ["span", "chord", "tail length"]
+_most, _second, _least = np.argsort(-np.abs(level))
+_common.card(ax, (0.6 * max(fixed), 1.9, "same angle", "0.45"), (0.6 * max(fixed), 2.3, "level flight", "C0"))
+```
+
+So in level flight at this speed, the `{python} _names[_most]` matters most: 1% more costs `{python} f"{level[_most]:.2f}%"` more drag. For the `{python} _names[_second]`, it is `{python} f"{level[_second]:.2f}%"`, and the `{python} _names[_least]` hardly matters. In reality, a longer wing would also be heavier, which this model leaves out: the mass is always 2 kg.
+
+The same works for all analyses that contain a solver, such as `asb.NonlinearLiftingLine`, `asb.AeroelasticAnalysis`, and `np.solve_ivp()`.
+
+## Through a whole optimization {#sec-gradients-optimum}
+
+The formulas of an `asb.Opti` problem can contain tensors, too. Then the solution has derivatives with respect to them, and you can use an optimization as a step in a larger PyTorch model.
+
+For example, a manufacturer of drones has chosen the spans of three of them, for payloads of 1, 2, and 4 kg. (We made up the numbers.) A heavy spar makes long wings expensive. So if these spans are the best ones, they tell us how heavy the spars are.
+
+First, the drone with the least drag for a payload. The mass of a spar grows with the load, with the square of the span, and with one divided by the thickness of the wing, which is proportional to the chord. The unknown factor is `spar_factor`. `CL` and `CD` are the lift and the drag, divided by the area of the wing and the pressure of the oncoming air. If `CL` gets too high, the wing stalls: it loses lift.
+
+```{python}
+def find_best_span(payload, spar_factor):  # kg, 1/m
+    spar_factor = np.asarray(spar_factor)  # So that tensor * NumPy array works
+    opti = asb.Opti()
+    ones = np.ones(len(payload))
+    span = opti.variable(init_guess=2 * ones, lower_bound=0.1)  # m
+    chord = opti.variable(init_guess=0.2 * ones, lower_bound=0.02)  # m
+
+    spar = spar_factor * payload * span**2 / chord  # kg
+    skin = 1.0 * span * chord  # kg, for 1 kg/m²
+    weight = 9.81 * (1.5 * payload + spar + skin)  # N, with motor and battery
+    pressure = 0.5 * 1.225 * 15**2  # Pa, at 15 m/s
+    CL = weight / (pressure * span * chord)
+    CD = 0.03 + CL**2 / (np.pi * 0.8 * span / chord)
+
+    opti.subject_to(CL <= 0.8)  # Some margin to the stall
+    opti.minimize(np.sum(pressure * span * chord * CD))
+    return opti.solve(verbose=False)(span)
+
+
+payload = np.array([1, 2, 4])  # kg
+print(f"Best spans: {np.round(find_best_span(payload, spar_factor=0.002), 2)} m")
+```
+
+These are three designs in one problem. The real drones have shorter wings, so their spars must be heavier. PyTorch now changes the factor until the best spans agree with the real ones. In each step, it solves the optimization problem again, and asks for the derivatives of the best spans:
+
+```{python}
+real_span = torch.tensor([2.05, 2.7, 3.5], dtype=torch.float64)  # m
+log_factor = torch.tensor(np.log(0.002), dtype=torch.float64, requires_grad=True)
+optimizer = torch.optim.LBFGS([log_factor], line_search_fn="strong_wolfe")
+
+
+def get_error():
+    optimizer.zero_grad()
+    span = find_best_span(payload, torch.exp(log_factor))
+    error = torch.sum((span / real_span - 1) ** 2)
+    error.backward()
+    return error
+
+
+optimizer.step(get_error)
+spar_factor = torch.exp(log_factor).item()
+
+print(f"Spar factor: {spar_factor:.4f} per meter")
+print(f"Best spans:  {np.round(find_best_span(payload, spar_factor), 2)} m")
+```
+
+The factor stays positive because its logarithm is the unknown. In the same way, `spar_factor` could come from a neural network, and `backward()` would train this network.
+
+In an `Opti` problem, use the tensor itself in the formulas. The value of an `opti.parameter()` must be a number.
+
+If you only need the derivatives of the best *objective*, you don't need PyTorch: [`sol.sensitivity()`](sensitivities.qmd) gives them.
+
+## The same with JAX {#sec-gradients-jax}
+
+JAX needs `pip install jax`. It differentiates functions: `jax.grad(f)` is a function that returns the gradient of `f`. So the dimensions go into one array, and everything else stays the same:
+
+```python
+import jax
+
+jax.config.update("jax_enable_x64", True)  # Double precision, at the top of the script
+
+
+def get_drag(x):
+    airplane = make_airplane(span=x[0], chord=x[1], tail_length=x[2])
+    return asb.AeroBuildup(airplane, flight).run()["D"]
+
+
+print(jax.grad(get_drag)(jax.numpy.array([3.0, 0.2, 1.0])))
+```
+
+```{.text}
+[0.22474367 3.88564116 0.00594378]
+```
+
+Set the double precision like this, for the whole script: `with jax.enable_x64(True):` does not work together with `jax.jit()`.
+
+The first call takes up to a minute, because JAX compiles each step of the analysis. Later ones take some seconds. For many calls, compile the whole function: `jax.jit(jax.grad(get_drag))` again takes about a minute the first time, and then some milliseconds. With analyses that solve equations, such as `asb.Trim`, compiling can take ten minutes. (This cell does not run when we build this page. We measured these times with JAX 0.12 on the processor of a laptop.)
+
+## When to use this, and when `Opti` {#sec-gradients-when}
+
+| You want to | Use |
+|---|---|
+| find the best design, with constraints | `asb.Opti`. In our tests, PyTorch's optimizers took 2 to 6 times as long for a single design. |
+| know what one more kilogram costs at the optimum | `asb.Opti`, with [`sol.sensitivity()`](sensitivities.qmd) |
+| know the effect of many inputs on a result | tensors: one `backward()` gives all derivatives |
+| use an analysis inside a neural network or a probabilistic model | tensors, or arrays of JAX |
+| use a neural network inside an optimization | `asb.Opti`, with the network as a [black box](black-box-functions.qmd) |
+
+## Good to know {#sec-gradients-limits}
+
+- **Use double precision to compare gradients.** A tensor from `torch.tensor(3.0)` has single precision, with about seven digits. The analyses work with it, but a comparison with finite differences needs more digits.
+- **A tensor and an array of NumPy don't work together,** as in `tensor * np.array([1, 2])`: PyTorch raises an error, such as `Can't call numpy() on Tensor that requires grad`. `np.asarray(tensor)`, from `aerosandbox.numpy`, gives a tensor that does, and keeps its derivatives. The classes in `asb` do this by themselves, but functions do not, such as those in `aerosandbox.library`, and those that you write and give to `asb.Mission`.
+- **Use functions from `np` instead of methods,** such as `np.std(x)` for `x.std()`. The methods of a tensor are those of PyTorch, and some differ from NumPy's. A function of `aerosandbox.numpy` that does not work with tensors raises a `NotImplementedError`.
+- **Don't write a tensor into an array of NumPy.** `a = np.zeros(3); a[0] = tensor` loses the derivatives without an error. Write `np.stack([tensor, 0, 0])`.
+- **SciPy needs numbers.** A function for `scipy.optimize.fsolve()` and the like must return `np.get_value(y)` instead of a tensor `y`. The solution then has no derivatives. From [an `Opti` problem](#sec-gradients-optimum), it has them.
+- **First and second derivatives of an optimum are exact.** Higher ones are wrong, without an error. The same goes for all analyses that solve equations.
+- **`torch.vmap()` does not go through a solver.** Put several cases into one problem, as above, or use a loop. `jax.vmap()` works, and solves one case after the other.
+- **`np.solve_ivp()`** works with `backward()` and `jax.grad()`, but not under `jax.jit()`, and not with `events` or `dense_output`.
+- **Some results never have derivatives:** those of `asb.XFoil`, `asb.AVL`, and `asb.MSES`, which are other programs, and those of `asb.black_box()`, which takes no tensors.
+
+## Related pages
+
+- [Sensitivities](sensitivities.qmd): what each requirement costs at the optimum, without PyTorch.
+- [Derivatives of your own functions](constrain-a-derivative.qmd): in a constraint of an `Opti` problem.
+- [Use your own code or program in an optimization](black-box-functions.qmd): the other direction, with a PyTorch model inside `Opti`.

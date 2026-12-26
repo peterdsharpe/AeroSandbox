@@ -1,0 +1,207 @@
+---
+title: "Move a script to AeroSandbox 5"
+description: "Does your script for AeroSandbox 4 still work with version 5? Compare both in two commands, find what changes a model without an error, and look up what to write instead."
+execute:
+  warning: false
+card: "pip install --upgrade aerosandbox"
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+Most scripts give the same results with version 5 without any change. While we developed it, we ran 34 public projects that use AeroSandbox with both versions: 31 of them gave the same results. A few scripts need small changes, and some of these solve a different problem, without an error. This page shows how to find out in a few minutes, and what to write instead. If you have no time for it now, go back to version 4: `pip install "aerosandbox[full]<5"`.
+
+One change is behind almost all others. In version 4, the variables of an `asb.Opti` were matrices of [CasADi](https://web.casadi.org/), the library that computes the derivatives for the optimizer. Its matrices always have two dimensions. In version 5, variables are arrays, with the shapes and the indices of NumPy.
+
+## Compare both versions {#sec-v5-compare}
+
+Save this script as `compare.py`, in the same folder as your script. It runs your script, and prints the size of each optimization problem, and its objective where the solver starts and where it ends:
+
+```{.python filename="compare.py"}
+import contextlib
+import runpy
+import sys
+
+import aerosandbox as asb
+
+solve = asb.Opti.solve
+
+
+def solve_and_print(opti, *args, **kwargs):
+    print(f">>> {opti.nx} variables, {opti.ng} constraints", flush=True)
+    try:
+        return solve(opti, *args, **kwargs)
+    finally:  # Also if the solver fails
+        with contextlib.suppress(Exception):
+            f = opti.debug.stats()["iterations"]["obj"]
+            print(f">>> objective: {f[0]:.6g} at the start, {f[-1]:.6g} at the end")
+
+
+asb.Opti.solve = solve_and_print
+sys.argv = sys.argv[1:]  # Your script sees its own arguments
+runpy.run_path(sys.argv[0], run_name="__main__")
+```
+
+Run it with each version. With [uv](https://docs.astral.sh/uv/), you don't have to install either version:
+
+```bash
+uv run --no-project --with "aerosandbox[full]<5" compare.py my_script.py
+uv run --no-project --with "aerosandbox[full]>=5" compare.py my_script.py
+```
+
+If your script needs more packages, add them, as in `--with pandas`. Without uv, make a virtual environment for each version ([the commands](../get-started/01-installation.qmd#if-something-goes-wrong)).
+
+| What you see | What it means |
+|---|---|
+| All numbers agree in about four digits | The optimization is very probably the same. Two things can still differ: a constraint that has no effect on this optimum, and what your script computes from the solution. So also compare the results that it prints. |
+| An error, only with version 5 | It usually says what to write. See [the list](#sec-v5-errors). |
+| `Solver failed`, only with version 5 | Compare the numbers of constraints, and the objectives at the start. If they differ, the problem has changed: see the next row. If they agree, the solver probably took another path: try [other initial guesses](design-sweeps.qmd#sec-solvers-multistart), or [look for the cause](when-a-solve-fails.qmd). |
+| A different number of constraints, or a different objective at the start | The problem has changed: see [the next section](#sec-v5-silent). One difference is harmless: version 5 also counts constraints without a variable in them, such as `0 * x <= 1`. |
+| Only the objective at the end differs | If a matrix or vector starts with equal elements, the problem can still have changed: see [the next section](#sec-v5-silent). Otherwise, it probably has several local optima. Compare them with [`opti.solve_multistart()`](design-sweeps.qmd#sec-solvers-multistart). |
+
+If your script doesn't optimize anything, only its printed results count. They change in few cases, which are in the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md).
+
+## Changes without an error {#sec-v5-silent}
+
+The first three concern vectors and matrices that contain variables, also those that you made with `np.reshape()` or `np.array([[x, 1], [2, y]])`.
+
+**`A[0]` is a row.** It was a single number, and `A[1:]` was a list of all numbers but the first.
+
+```python
+# Version 4: one constraint. Version 5: one for each column
+opti.subject_to(points[0] == 0)
+
+# One constraint in both versions
+opti.subject_to(points[0, 0] == 0)
+```
+
+If you mean a row, `points[0]` and `points[0, :]` are now the same.
+
+**`A * x` multiplies each column of a square matrix by an element of the vector.** It was each row. The same goes for `+`, `-`, `/`, and comparisons.
+
+```python
+# A 3x3 table and 3 weights
+# Version 4: row i times weights[i]. Version 5: column i
+weighted = table * weights
+
+# Rows in version 5
+weighted = table * weights[:, None]
+```
+
+If the matrix is not square, such as a 3x2 table with 3 weights, version 5 gives an error instead. The product `A @ x` stays as it was.
+
+**`x @ x.T` is a number.** NumPy's vectors have no rows or columns, so `x.T` is `x`. In version 4, this was the matrix of all products.
+
+```python
+# Version 4: a matrix. Version 5: the sum of the squares
+products = x @ x.T
+
+# A matrix in both versions
+products = np.outer(x, x)
+```
+
+This is what version 5 does:
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+A = opti.variable(init_guess=np.ones((3, 3)))
+x = opti.variable(init_guess=np.array([1, 2, 3]))
+
+print("A[0]:     ", A[0])
+print("A * x:    ", (A * x)[0])  # Its first row
+print("x @ x.T:  ", x @ x.T)
+```
+
+`<unsolved ...>` stands for an array whose value is known only after the solve. What you see is the last step of its formula, its shape, and its value at the initial guess. The shape `()` is a single number.
+
+**A value for one solve holds only for this solve.** In version 4, a parameter kept the last value from `opti.solve(parameter_mapping=...)` or `opti.solve_sweep()`, so the next solve used it, too.
+
+```python
+opti.solve(parameter_mapping={payload: 200})
+
+# Version 4: with a payload of 200. Version 5: with the value from before
+opti.solve()
+```
+
+To change a value for good, use `opti.set_value(payload, 200)`. This works in both versions.
+
+**The reference area, chord, and span follow the wing.** They turn forces into coefficients, such as `CL`. In version 4, `asb.Airplane` computed them once, so they did not change if you changed the wing later. The forces stay the same. If you give `s_ref`, `c_ref`, and `b_ref` yourself, nothing changes.
+
+Three changes are less common:
+
+- **The order of `opti.x` and `opti.g`,** the lists of all variables and constraints. For a matrix, they now go row by row, and not column by column. Use `sol(A)` instead of positions in `opti.x`.
+- **The dual variable of `opti.bounded(low, x, high)`** is one number for each element of `x`, positive at the upper limit and negative at the lower one. It was two numbers.
+- **`asb.NonlinearLiftingLine(..., opti=opti).run()`** adds its equations to your problem. In version 4, it solved the problem.
+
+## Errors, and what to write {#sec-v5-errors}
+
+Most errors say what to do. These are the ones that a script is most likely to meet, by the words in the message:
+
+```{=html}
+<style>
+@media (max-width: 800px) { /* Each row is a block: error, cause, what to write */
+  .errors .table colgroup, .errors .table thead { display: none; }
+  .errors .table, .errors .table tbody { display: block; width: 100%; }
+  .errors .table tr { display: block; padding: 0.7rem 0; border-bottom: 1px solid var(--line, #dfe6ea); }
+  .errors .table td { display: block; min-width: 0; padding: 0.15rem 0; border: 0; }
+  .errors .table td code { white-space: normal; overflow-wrap: anywhere; }
+  .errors .table td:nth-child(3)::before { content: "Write: "; font-weight: 650; }
+}
+</style>
+```
+
+::: {.errors}
+| Error | Why | Write |
+|-----------------|-----------------|-----------------|
+| `unsupported format string`, or `only 0-dimensional arrays can be converted` | `sol()` made a number of each vector with one element. Now it stays a vector, such as a variable with `n_vars=1` or `init_guess=[5]`, and all results that depend on it. | `sol(x)[0]`, or make the variable a number: `init_guess=5` |
+| `too many indices for array`, or `tuple index out of range` | A vector has one dimension. | `x` for `x[:, 0]`, `x[0]` for `x[0, 0]`, `1` for `x.shape[1]` |
+| `An array of shape (3, 1) and one of shape (3,)` | NumPy combines each element with each other one. Version 4 went element by element. | `x * y`, without `np.reshape(x, (-1, 1))` |
+| `operands could not be broadcast together` | A matrix that is not square, and a vector with one element for each row. | `A * x[:, None]` |
+| `joins arrays, but got a single number` | `np.concatenate()` joins only lists and vectors, as in NumPy. | `np.concatenate([[start], x])` |
+| `keyword argument`, from a function in `np` | All arguments have NumPy's names now. | [The table below](#sec-v5-names), or no name: `np.sum(x)` |
+| `NumPy cannot put <unsolved ...> into one of its arrays` | `np` is plain NumPy. | `import aerosandbox.numpy as np` |
+| `This needs a number, but <unsolved ...> is known only after` | An `if`, `max()`, or `float()` needs the value of a variable. A check such as `if np.any(x < 0):` was skipped in version 4. | [`np.where()` and others](aerosandbox-numpy.qmd#sec-faq-no-if). For the check: `if np.is_number(x) and np.any(x < 0):` |
+| `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
+| `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
+| `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
+| `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |
+
+: {tbl-colwidths="[36,34,30]"}
+:::
+
+[]{#sec-v5-names}
+
+These arguments have other names:
+
+| Version 4 | Version 5 |
+|---|---|
+| `np.where(condition=c, value_if_true=a, value_if_false=b)` | `np.where(c, a, b)` |
+| `np.sum(x=x)`, and the same for `mean`, `prod`, and others | `np.sum(x)` |
+| `np.linalg.solve(A=A, b=b)` | `np.linalg.solve(A, b)` |
+| `np.reshape(x, newshape=(3, 2))` | `np.reshape(x, (3, 2))` |
+| `np.linspace(num=5)` | `np.linspace(0, 1, 5)` |
+
+On the right is what works in both versions. The [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) has the complete list, also for code that uses CasADi directly.
+
+## What you can delete {#sec-v5-delete}
+
+Some detours are no longer necessary. They still work, so there is no hurry.
+
+| Before | Now |
+|---|---|
+| `np.reshape(x, (3, 2))` of a vector of variables | `opti.variable(init_guess=np.ones((3, 2)))` |
+| `opti=opti` in analyses, such as `asb.Trim` | Nothing, if you pass a variable: they find its problem. |
+| `cas.gradient()` of CasADi, for the slope of a function | [`np.gradient_of()`](constrain-a-derivative.qmd) |
+
+: {tbl-colwidths="[50,50]"}
+
+## Related pages
+
+- [Why `aerosandbox.numpy` instead of NumPy?](aerosandbox-numpy.qmd): how variables behave, and what to write instead of `if`.
+- [Which version do I have, and can an update break my code?](faq.qmd#sec-api-reference-versioning): how to keep a version.
+- [When a solve fails](when-a-solve-fails.qmd): if version 5 finds no solution where version 4 did.

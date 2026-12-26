@@ -140,16 +140,6 @@ def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeErr
     )
 
 
-def _warn_about_unexpected_arguments(cls: type, unexpected: Iterable[str]) -> None:
-    """Warn in the constructor of a class that ignored unexpected arguments before AeroSandbox 4.3.0."""
-    warnings.warn(
-        f"{_unexpected_arguments_error(cls, unexpected)} The unexpected ones have no effect, and will be "
-        f"an error in a future version of AeroSandbox.",
-        FutureWarning,
-        stacklevel=3,
-    )
-
-
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 
@@ -529,6 +519,33 @@ def load(
     return obj
 
 
+def _get_defaults_and_own_options(
+    analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the options that an analysis knows for an object, and those that the object has for the analysis."""
+    table = getattr(analysis, "default_analysis_specific_options", {})
+    classes = type(geometry_object).__mro__
+    defaults = next((table[cls] for cls in classes if cls in table), {})
+    own = getattr(geometry_object, "analysis_specific_options", None) or {}
+    return defaults, own.get(type(analysis), {})
+
+
+def check_options(
+    analysis: AeroSandboxObject, geometry_object: AeroSandboxObject
+) -> None:
+    """Raise an error if an object has options for an analysis that the analysis does not know."""
+    defaults, own = _get_defaults_and_own_options(analysis, geometry_object)
+    unknown = [name for name in own if name not in defaults]
+    if unknown:
+        table = getattr(analysis, "default_analysis_specific_options", {})
+        options = [f"for {cls.__name__}: {', '.join(table[cls])}" for cls in table]
+        raise TypeError(
+            f"{type(geometry_object).__name__} got unexpected option(s) for {type(analysis).__name__} in "
+            f"`analysis_specific_options`: {', '.join(map(repr, unknown))}. The options of {type(analysis).__name__} are "
+            f"{'; '.join(options) or 'none'}."
+        )
+
+
 class ExplicitAnalysis(AeroSandboxObject):
     """Base class for explicitly-solved analyses.
 
@@ -591,62 +608,16 @@ class ExplicitAnalysis(AeroSandboxObject):
             geometry's declared options. Keys are option names (strings),
             and values are the option values.
 
-        Warnings
-        --------
-        UserWarning
-            If the geometry object declares an analysis-specific option that
-            is not in this analysis's defaults, a warning is raised (this
-            potentially indicates a typo).
+        Raises
+        ------
+        TypeError
+            If the geometry object declares an option for this analysis that
+            is not in this analysis's defaults, unless it has no defaults at all.
         """
-        ### Determine the types of both this analysis and the geometry object.
-        analysis_type: type = self.__class__
-        geometry_type: type = geometry_object.__class__
-
-        ### Determine whether this analysis and the geometry object have options that specifically reference each other or not.
-        try:
-            analysis_options_for_this_geometry = self.default_analysis_specific_options[
-                geometry_type
-            ]
-            assert hasattr(analysis_options_for_this_geometry, "items")
-        except (AttributeError, KeyError, AssertionError):
-            analysis_options_for_this_geometry = None
-
-        try:
-            geometry_options_for_this_analysis = (
-                geometry_object.analysis_specific_options[analysis_type]
-            )
-            assert hasattr(geometry_options_for_this_analysis, "items")
-        except (AttributeError, KeyError, AssertionError):
-            geometry_options_for_this_analysis = None
-
-        ### Now, merge those options (with logic depending on whether they exist or not)
-        if analysis_options_for_this_geometry is not None:
-            options = copy.deepcopy(analysis_options_for_this_geometry)
-            if geometry_options_for_this_analysis is not None:
-                for k, v in geometry_options_for_this_analysis.items():
-                    if k in analysis_options_for_this_geometry.keys():
-                        options[k] = v
-                    else:
-                        import warnings
-
-                        allowable_keys = [
-                            f'"{k}"' for k in analysis_options_for_this_geometry.keys()
-                        ]
-                        warnings.warn(
-                            f"\nAn object of type '{geometry_type.__name__}' declared the analysis-specific option '{k}' for use with analysis '{analysis_type.__name__}'.\n"
-                            f"This was unexpected! Allowable analysis-specific options for '{geometry_type.__name__}' with '{analysis_type.__name__}' are:\n"
-                            "\t" + "\n\t".join(allowable_keys) + "\n"
-                            "Did you make a typo?",
-                            stacklevel=2,
-                        )
-
-        else:
-            if geometry_options_for_this_analysis is not None:
-                options = copy.deepcopy(geometry_options_for_this_analysis)
-            else:
-                options = {}
-
-        return options
+        if self.default_analysis_specific_options:
+            check_options(self, geometry_object)
+        defaults, own = _get_defaults_and_own_options(self, geometry_object)
+        return {**copy.deepcopy(defaults), **own}
 
 
 class ImplicitAnalysis(AeroSandboxObject):
