@@ -53,6 +53,7 @@ NOT_SHOWN = {
     # Unfinished, deprecated, or for maintainers
     "aerodynamics.aero_3D.linear_potential_flow",
     "common.are_known_to_be_equal",
+    "common.check_options",
     "common.find_in",
     "common.get_numbers",
     "common.map_tensors",
