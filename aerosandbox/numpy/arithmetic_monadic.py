@@ -193,7 +193,9 @@ def cumsum(x: ArrayLike, axis: int | None = None) -> Array:
         if axis is None:
             x = ravel(x)
             axis = 0
-        return _cas.cumsum(x, _casadi_axis(x.shape, axis))
+        # CasADi up to 3.8.2 loses elements of matrices with structural zeros, such as from `np.diag()`:
+        # https://github.com/casadi/casadi/pull/4569
+        return _cas.cumsum(_cas.densify(x), _casadi_axis(x.shape, axis))
 
 
 @_accepts_numpy_arguments(_onp.prod)

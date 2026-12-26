@@ -35,6 +35,14 @@ PAIRS = [(S, S), (S, V), (V, S), (V, V), (S, M), (M, S), (M, M), (COL, M), (M, C
 
 X = onp.array([0.0, 1.0, 2.5, 4.0])  # An uneven grid, with 4 points like V
 TABLE = onp.array([1.0, 3.0, 2.0, 5.0])
+MASK = onp.array([[1, 0, 0, 1], [0, 0, 1, 0], [1, 1, 0, 1]], dtype=bool)  # Like M
+
+
+def _set_elements_of_mask(np, x):
+    x = x + 0  # A copy
+    x[X > 1] = 7
+    return x
+
 
 ### Functions that NumPy has, too: (name, function of the module and the inputs, shapes)
 CASES = [
@@ -273,6 +281,16 @@ CASES = [
     ),
     ("pinv", lambda np, A: np.linalg.pinv(A), [((4, 2),), ((2, 4),), ((1, 1),)]),
     ("det", lambda np, A: np.linalg.det(A), [(SQ,), ((2, 2),)]),
+    # What CasADi's own types silently do in another way (see `_casadi_repairs.py`)
+    ("mask", lambda np, x: x[X > 1], [(V,), ((4, 2),)]),
+    ("mask as a list", lambda np, x: x[[False, True, True, False]], [(V,)]),
+    ("mask and index", lambda np, x: x[X > 1, 1], [((4, 2),)]),
+    ("mask of the elements of a matrix", lambda np, x: x[MASK], [(M,)]),
+    ("assignment to a mask", _set_elements_of_mask, [(V,), ((4, 2),)]),
+    ("(x + y) - x", lambda np, x, y: np.sum((x + y) - x), [(V, S), (M, S)]),
+    ("(y - x) + x", lambda np, x, y: np.sum((y - x) + x), [(V, S), (M, S)]),
+    ("subtract", lambda np, x, y: np.sum(np.subtract(x + y, x)), [(V, S)]),
+    ("cumsum, diag", lambda np, x: np.cumsum(np.diag(x), axis=0), [(V,)]),
 ]
 
 
