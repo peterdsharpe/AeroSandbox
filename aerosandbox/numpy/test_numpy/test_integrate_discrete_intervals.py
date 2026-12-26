@@ -197,8 +197,11 @@ def test_squared_curvature_with_few_points():
 
 
 def test_invalid_options():
-    kwargs: dict[str, Any]
-    for kwargs in ({"method": "nope"}, {"method": "cubic", "method_endpoints": "nope"}):
+    options: list[dict[str, Any]] = [
+        {"method": "nope"},
+        {"method": "cubic", "method_endpoints": "nope"},
+    ]
+    for kwargs in options:
         with pytest.raises(ValueError, match="nope"):
             integrate_discrete_intervals(X**2, X, **kwargs)
     with pytest.raises(ValueError):

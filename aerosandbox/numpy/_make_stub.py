@@ -67,9 +67,9 @@ OVERLOADS = {  # The parameters and returned values of each overload, for NumPy'
         ("a: _NumPyArrayLike", "Any"),
     ],
     "JOINS": [
-        ("arrays: Sequence[_onp.ndarray[Any, Any] | _Number]", "_NDArray[Any]"),
-        ("arrays: Sequence[_A]", "_A"),
-        ("arrays: Sequence[Any]", "Any"),
+        ("{first}: Sequence[_onp.ndarray[Any, Any] | _Number]", "_NDArray[Any]"),
+        ("{first}: Sequence[_A]", "_A"),
+        ("{first}: Sequence[Any]", "Any"),
     ],
     "SHAPES": [
         ("a: _onp.ndarray[Any, Any]", "_NDArray[Any]"),
@@ -77,6 +77,9 @@ OVERLOADS = {  # The parameters and returned values of each overload, for NumPy'
         ("a: _NumPyArrayLike", "_NDArray[Any]"),
     ],
 }
+# NumPy's names of the first argument, which the families below ELEMENTWISE and BINARY (mostly ufuncs) also take by name
+FIRST = {"vstack": "tup", "hstack": "tup", "dstack": "tup", "column_stack": "tup"}
+POSITIONAL_ONLY = {"ELEMENTWISE", "BINARY"}
 
 WHERE = '''\
 @overload
@@ -114,9 +117,11 @@ def make_stub() -> str:
             # Not where AeroSandbox has a function of its own: then the stub has its signature
             if getattr(np, name).__module__ != "aerosandbox.numpy":
                 continue
+            slash = ", /" if family in POSITIONAL_ONLY else ""
             parts.append(
                 "\n".join(
-                    f"@overload\ndef {name}({parameters}, /, *args: Any, **kwargs: Any) -> {returned}: ..."
+                    f"@overload\ndef {name}({parameters.format(first=FIRST.get(name, 'arrays'))}{slash}, "
+                    f"*args: Any, **kwargs: Any) -> {returned}: ..."
                     for parameters, returned in overloads
                 )
             )

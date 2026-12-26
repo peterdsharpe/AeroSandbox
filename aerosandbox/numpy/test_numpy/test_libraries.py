@@ -5,6 +5,8 @@ A function of these libraries can share only the name with one of NumPy. So each
 here, and all others raise an error. (`test_matches_numpy.py` checks derivatives, for fewer functions.)
 """
 
+from typing import Any
+
 import numpy as onp
 import pytest
 
@@ -393,7 +395,7 @@ def test_all_other_functions_refuse_tensors():
 
 
 def _make_indices():
-    items = [0, -1, slice(None), slice(1, None), slice(None, None, -1), None, ...]
+    items: list[Any] = [0, -1, slice(None), slice(1, None), slice(None, None, -1), None, ...]
     items += [[1, 0], onp.array([-1, 0]), onp.array([True, False])]
     for i in items:
         yield i

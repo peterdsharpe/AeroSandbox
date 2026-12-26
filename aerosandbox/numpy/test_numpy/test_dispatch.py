@@ -62,7 +62,7 @@ def test_tensors_of_users_stay_as_they_are():
         x[:1] + results[0],
     ]
     assert all(type(y) is type(results[0]) is not torch.Tensor for y in results)
-    sum(np.sum(y) for y in results).backward()
+    sum(np.sum(y) for y in results).backward()  # ty: ignore[missing-union-attribute]  # sum() of none is 0
     assert all(type(y) is torch.Tensor for y in (x, weights, x.grad))
     assert x.is_leaf
 

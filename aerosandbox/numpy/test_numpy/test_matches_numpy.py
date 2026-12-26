@@ -13,6 +13,7 @@ A second test does the same with tensors of PyTorch.
 """
 
 import operator
+from typing import Any
 import gc
 import pickle
 import subprocess
@@ -780,7 +781,7 @@ def test_matches_numpy(module, function, shapes):
     selections = {(i,) for i in range(len(inputs))} | {tuple(range(len(inputs)))}
     for selection in sorted(selections):
         symbols = []
-        args = list(inputs)
+        args: list[Any] = [*inputs]
         for i in selection:
             symbol, args[i] = _make_unknown(inputs[i])
             symbols.append(symbol)
@@ -988,7 +989,8 @@ def test_functions_that_write_into_arrays_raise():
     """They would write the initial guess, or nothing."""
     A = asb.Opti().variable(init_guess=onp.ones((3, 3)))
     x, zeros = A[0, 0], onp.zeros((3, 3))
-    for module in (np, onp):
+    modules: list[Any] = [np, onp]  # Wrong arguments on purpose
+    for module in modules:
         for write in (
             lambda: module.copyto(zeros, x),
             lambda: module.copyto(A, 5),
