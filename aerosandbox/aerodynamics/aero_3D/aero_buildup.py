@@ -944,8 +944,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 strips.airfoils,
                 indices=strips.zero_lift_strips[group],
                 alpha=np.zeros(len(group)),
-                # An index array turns a CasADi array of length 1 into a row, so this turns it back.
-                Re=np.maximum(Re * np.reshape(strips.zero_lift_chord[group], -1), 1),
+                Re=np.maximum(Re * strips.zero_lift_chord[group], 1),
                 mach=np.zeros(len(group)),
                 control_surfaces=_stack_control_surfaces(
                     [strips.control_surfaces[i] for i in strips.zero_lift_strips],

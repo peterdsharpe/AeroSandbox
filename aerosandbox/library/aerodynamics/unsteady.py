@@ -510,7 +510,7 @@ def airplane_response_to_gust(
         "gust_gradient_distance": gust_gradient_distance,
         "density": density,
     }.items():
-        if np.shape(value) not in ((), (1, 1)):  # CasADi scalars have a shape of (1, 1)
+        if np.shape(value) != ():
             raise ValueError(
                 f"`{name}` must be a single number, but has a shape of {np.shape(value)}. "
                 f"To compare several values, call this function for each."

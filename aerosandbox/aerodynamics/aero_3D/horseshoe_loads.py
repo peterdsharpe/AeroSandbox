@@ -5,7 +5,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
 from aerosandbox.performance import OperatingPoint
 
 # In this file, a vector quantity at N points and K operating points is a list of its [x, y, z]
-# components, where each component is an N x K array. (CasADi has no arrays with three dimensions.)
+# components, where each component is an N x K array.
 
 
 def _cross(a: list[np.ndarray], b: list[np.ndarray]) -> list[np.ndarray]:
