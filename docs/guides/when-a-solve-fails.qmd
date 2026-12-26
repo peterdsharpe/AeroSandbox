@@ -167,7 +167,7 @@ Everything that it reports is a real mistake. But a model that passes can still 
 - **The proposed change is one of several.** `opti.explain_infeasibility()` looks for the smallest changes relative to the size of the limits, so its answer depends on the initial guess. It changes `==` constraints only if there is no other way.
 - **It looks only near the initial guess.** A solution can exist elsewhere, so try `opti.solve_multistart()` before you give up a requirement. If it says that all constraints can hold together, try other initial guesses or better scales.
 - **`sol.show_infeasibilities()` is less reliable.** It lists the constraints that the last point violates. In our example, that is only the hangar, although the other two are as much to blame.
-- **Try IPOPT's other strategy** if the model has no mistake: `opti.solve(options={"ipopt.mu_strategy": "monotone"})`. In a test with poor initial guesses, it solved about a third of the problems on which the default had failed.
+- **Try IPOPT's other strategy** if the model has no mistake: `opti.solve(barrier_strategy="monotone")`. In a test with poor initial guesses, it solved about a third of the problems on which the default had failed.
 - **Most failures are avoidable.** Give each variable a realistic initial guess, which also sets its scale, and write models that give finite numbers outside of the allowed range, too, since the solver goes there on its way.
 
 []{#sec-faq-zoo}

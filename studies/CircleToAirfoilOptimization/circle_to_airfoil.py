@@ -73,10 +73,8 @@ sol = opti.solve(
     max_iter=30000000,
     behavior_on_failure="return_last",
     # verbose=False,
-    options={
-        "ipopt.mu_strategy": "monotone",
-        # "ipopt.start_with_resto": "yes",
-    },
+    barrier_strategy="monotone",
+    # options={"ipopt.start_with_resto": "yes"},
 )
 
 # sol.show_infeasibilities(1e-3)
