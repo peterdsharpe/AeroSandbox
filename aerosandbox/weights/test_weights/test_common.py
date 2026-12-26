@@ -69,7 +69,7 @@ def test_get_options_returns_a_copy_of_geometry_options():
 
 
 def test_get_options_combines_defaults_and_those_of_the_object():
-    """An option that the analysis does not know is probably a typing error."""
+    """An option that the analysis does not know is an error, but not one for another analysis."""
 
     class MyAnalysis(asb.ExplicitAnalysis):
         default_analysis_specific_options = {asb.Wing: {"n": 1, "spacing": "cosine"}}
@@ -83,8 +83,25 @@ def test_get_options_combines_defaults_and_those_of_the_object():
 
     assert MyAnalysis().get_options(asb.Wing()) == {"n": 1, "spacing": "cosine"}
     assert get_options({"n": 5}) == {"n": 5, "spacing": "cosine"}
-    with pytest.warns(UserWarning, match='"spacing"'):
-        assert get_options({"spacig": 2}) == {"n": 1, "spacing": "cosine"}
+    with pytest.raises(TypeError, match="'spacig'.* for Wing: n, spacing"):
+        get_options({"spacig": 2})
+
+    options = {asb.AVL: {"spanwise_resolution": 5}, MyAnalysis: {"n": 5}}
+    wing = asb.Wing(
+        analysis_specific_options=options,
+        xsecs=[
+            asb.WingXSec([0, y, 0], airfoil=asb.Airfoil("naca0012")) for y in (0, 1)
+        ],
+    )
+    airplane = asb.Airplane(wings=[wing])
+    op_point = asb.OperatingPoint(velocity=10)
+    asb.AeroBuildup(airplane, op_point).run()
+    airplane.analysis_specific_options[asb.AeroBuildup] = {"foo": 1}
+    with pytest.raises(TypeError, match="Airplane .*'foo'.* for Fuselage: E_wave_drag"):
+        asb.AeroBuildup(airplane, op_point).run()
+    options[asb.VortexLatticeMethod] = {"spanwise_resolution": 5}
+    with pytest.raises(TypeError, match="Wing .* are none"):
+        asb.VortexLatticeMethod(airplane, op_point).run()
 
 
 def test_implicit_analysis_initialize_preserves_signature_and_docstring():
@@ -281,7 +298,7 @@ def test_save_airplane_and_analysis(tmp_path):
                     for y in (0, 3)
                 ],
                 analysis_specific_options={
-                    asb.VortexLatticeMethod: {"spanwise_spacing_function": np.sinspace}
+                    asb.LiftingLine: {"spanwise_spacing_function": np.sinspace}
                 },
             )
         ],

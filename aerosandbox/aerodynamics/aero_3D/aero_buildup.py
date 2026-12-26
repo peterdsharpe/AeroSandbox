@@ -35,7 +35,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _stack_control_surfaces,
 )
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
-    _reads_references_once,
+    _prepares_airplane,
     _StabilityDerivatives,
 )
 from dataclasses import dataclass, field
@@ -425,7 +425,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             return self.M_b[2]
 
-    @_reads_references_once
+    @_prepares_airplane
     def run(
         self,
     ) -> dict[str, float | np.ndarray | list[float | np.ndarray]]:
