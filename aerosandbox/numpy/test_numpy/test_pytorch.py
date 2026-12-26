@@ -194,7 +194,7 @@ def airfoil_from_coordinates(x):
         airfoil.Ixx(),
         airfoil.max_thickness(),
         airfoil.TE_angle(),
-        airfoil.TE_thickness(),
+        airfoil.TE_thickness,
     ]
 
 

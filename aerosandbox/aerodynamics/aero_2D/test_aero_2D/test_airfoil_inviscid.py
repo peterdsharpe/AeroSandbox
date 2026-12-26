@@ -195,8 +195,7 @@ def test_in_optimization():
 
 def test_kulfan_airfoil(monkeypatch):
     """
-    A KulfanAirfoil, whose `TE_thickness` is a number rather than a method, can be analyzed.
-    (Regression test for issue #192.)
+    A KulfanAirfoil can be analyzed. (Regression test for issue #192: `TE_thickness` was a method of other airfoils.)
     """
     airfoil = asb.KulfanAirfoil("naca4408")
     coarse = airfoil.to_airfoil(n_coordinates_per_side=20)

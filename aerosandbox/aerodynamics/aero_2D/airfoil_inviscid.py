@@ -113,8 +113,7 @@ class AirfoilInviscid(ImplicitAnalysis):
         Whether the trailing-edge gap is negligible. (The threshold is that of XFoil.) For a shape
         with variables, the initial guess decides.
         """
-        # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
-        gap = Airfoil.TE_thickness(airfoil) / self._get_chord(airfoil)
+        gap = airfoil.TE_thickness / self._get_chord(airfoil)
         return self.opti.initial()(gap) < 1e-4
 
     @staticmethod

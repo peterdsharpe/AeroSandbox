@@ -1067,8 +1067,7 @@ class Airplane(AeroSandboxObject):
 
             for xsec, xg, _, zg in zip(wing.xsecs, *wing._compute_frames()):
                 af = xsec.airfoil
-                # Called via the class, as `KulfanAirfoil.TE_thickness` is a number, not a method.
-                if Airfoil.TE_thickness(af) < minimum_airfoil_TE_thickness:
+                if af.TE_thickness < minimum_airfoil_TE_thickness:
                     af = af.set_TE_thickness(thickness=minimum_airfoil_TE_thickness)
 
                 # Pointed tips are enlarged to a tiny chord, to avoid a degenerate face there.

@@ -62,7 +62,7 @@ def test_NACA_0012_matches_published_ordinates():
     assert airfoil.local_thickness(x) / 2 == pytest.approx(y / 100, abs=2e-5)
     assert airfoil.local_camber(x) == pytest.approx(0, abs=1e-12)
     assert airfoil.max_thickness() == pytest.approx(0.12, rel=1e-3)
-    assert airfoil.TE_thickness() == pytest.approx(0.0252 * 0.1, rel=1e-3)
+    assert airfoil.TE_thickness == pytest.approx(0.0252 * 0.1, rel=1e-3)
     assert airfoil.LE_radius() == pytest.approx(0.0158, rel=0.01)
     area = 0.6 * 2 * (0.2969 / 1.5 - 0.126 / 2 - 0.3516 / 3 + 0.2843 / 4 - 0.1015 / 5)
     assert airfoil.area() == pytest.approx(area, rel=1e-4)
@@ -111,13 +111,13 @@ def test_set_TE_thickness(thickness, rotation):
     """Both sides open like a wedge from the leading edge, so the thickness changes linearly along the chord."""
     airfoil = Airfoil("naca2412").rotate(np.radians(rotation))
     changed = airfoil.set_TE_thickness(thickness)
-    assert changed.TE_thickness() == pytest.approx(thickness, abs=1e-12)
+    assert changed.TE_thickness == pytest.approx(thickness, abs=1e-12)
     # The gap keeps its direction
     gap, old_gap = (af.coordinates[0] - af.coordinates[-1] for af in (changed, airfoil))
-    assert gap == pytest.approx(old_gap * thickness / airfoil.TE_thickness(), abs=1e-12)
+    assert gap == pytest.approx(old_gap * thickness / airfoil.TE_thickness, abs=1e-12)
     if rotation == 0:
         x = np.linspace(0, 0.99, 10)
-        change = thickness - airfoil.TE_thickness()
+        change = thickness - airfoil.TE_thickness
         assert changed.local_thickness(x) == pytest.approx(
             airfoil.local_thickness(x) + change * x, abs=1e-4
         )
