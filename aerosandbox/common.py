@@ -51,18 +51,32 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     return {k: convert(v) for k, v in results.items()}
 
 
-def get_numbers(x):
-    """Return a copy of a data structure with numbers in place of the arrays of PyTorch and JAX."""
+def map_tensors(f: Callable, x):
+    """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     if isinstance(x, AeroSandboxObject):
-        numbers = copy.copy(x)
-        numbers.__dict__ = get_numbers(x.__dict__)
-        return numbers
+        result = copy.copy(x)
+        result.__dict__ = map_tensors(f, x.__dict__)
+        return result
     if isinstance(x, (list, tuple)):
-        items = [get_numbers(i) for i in x]
+        items = [map_tensors(f, i) for i in x]
         return type(x)(*items) if hasattr(x, "_fields") else type(x)(items)
     if isinstance(x, dict):
-        return {k: get_numbers(v) for k, v in x.items()}
-    return np.get_value(x)[()] if np.library_of(x) in ("torch", "jax") else x
+        return {k: map_tensors(f, v) for k, v in x.items()}
+    return f(x) if np.library_of(x) in ("torch", "jax") else x
+
+
+def get_numbers(x):
+    """
+    Return a copy of a data structure with numbers, in double precision, in place of the arrays of PyTorch and JAX.
+
+    Solvers work with these. Then, only the last step, which gives derivatives to the solution, uses the arrays.
+    """
+
+    def get_number(x):
+        value = np.get_value(x)
+        return value.astype(float if value.dtype.kind == "f" else value.dtype)[()]
+
+    return map_tensors(get_number, x)
 
 
 def find_in(x, f: Callable):

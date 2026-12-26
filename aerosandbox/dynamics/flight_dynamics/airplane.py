@@ -277,7 +277,7 @@ def _factor_characteristic_polynomial(
     def sqrt(
         x, scale
     ):  # A square root with bounded derivatives, accurate to 1e-8 * scale
-        return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-200)
+        return np.sqrt(np.fmax(x, 0) + 1e-16 * scale**2 + 1e-30)
 
     ##### Ferrari's closed-form solution
     # The factors s^2 + p1 * s + q1 and s^2 + p2 * s + q2 follow from y = q1 + q2, which is a root
@@ -322,7 +322,7 @@ def _factor_characteristic_polynomial(
         dp, dq = p_other - p, q_other - q
         resultant = dq**2 - dp * dq * p + dp**2 * q  # Zero if the factors share a root
         negligible = 1e-14 * (a3**2 + np.abs(a2)) ** 2
-        inverse = resultant / (resultant**2 + negligible**2 + 1e-200)
+        inverse = resultant / (resultant**2 + negligible**2 + 1e-30)
         return (
             p + inverse * (r1 * dq - r0 * dp),
             q + inverse * (r0 * (dq - dp * p) + r1 * dp * q),
@@ -427,7 +427,7 @@ def get_modes(
         """
         discriminant = p**2 / 4 - q
         is_oscillatory = discriminant < 0
-        root = (np.abs(discriminant) + 1e-100) ** 0.5
+        root = (np.abs(discriminant) + 1e-30) ** 0.5
         fast = -p / 2 + np.where(p > 0, -root, root)  # If real
         slow = q / fast  # If real
         imag = np.where(is_oscillatory, root, 0)
@@ -443,7 +443,7 @@ def get_modes(
         )
 
     def magnitude(eigenvalue):
-        return (eigenvalue[0] ** 2 + eigenvalue[1] ** 2 + 1e-200) ** 0.5
+        return (eigenvalue[0] ** 2 + eigenvalue[1] ** 2 + 1e-30) ** 0.5
 
     def less_stable(x, y):
         return choose(x[0] >= y[0], x, y)

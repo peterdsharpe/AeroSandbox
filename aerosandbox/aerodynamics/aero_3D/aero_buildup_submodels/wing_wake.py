@@ -19,7 +19,7 @@ def interpolation_matrix(x, nodes):
     ascending order. Beyond the first and the last node, the value is that of the nearest node.
     """
     distances = np.add(tall(x), -wide(nodes[:-1]))
-    widths = wide(nodes[1:] - nodes[:-1]) + 1e-100
+    widths = wide(nodes[1:] - nodes[:-1]) + 1e-30
     fractions = np.clip(np.multiply(distances, 1 / widths), 0, 1)
     edge = np.ones((np.length(x), 1))
     return np.concatenate([edge, fractions], axis=1) - np.concatenate(

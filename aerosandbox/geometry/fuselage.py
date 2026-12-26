@@ -222,7 +222,7 @@ class Fuselage(AeroSandboxObject):
             slant_length = (
                 (normal_separation_squared + separation_squared) / 2
                 + radius_change**2
-                + 1e-100
+                + 1e-30
             ) ** 0.5
 
             area += (perimeter_a + perimeter_b) / 2 * slant_length
@@ -289,7 +289,7 @@ class Fuselage(AeroSandboxObject):
             size, width, height = xsec._size_and_proportions()
             width = width * np.cross(step, frame[1])[normal]
             height = height * np.cross(step, frame[2])[normal]
-            return size * (width**2 + height**2 + 1e-100) ** 0.5 / 2
+            return size * (width**2 + height**2 + 1e-30) ** 0.5 / 2
 
         side_area = 0
         side_x_moment = 0
@@ -313,7 +313,7 @@ class Fuselage(AeroSandboxObject):
         for end in ends:
             end_area = np.maximum(end_area, end)
         end_x = sum(end * xsec.xyz_c[0] for end, xsec in zip(ends, self.xsecs)) / (
-            sum(ends) + 1e-100
+            sum(ends) + 1e-30
         )
 
         return side_area + end_area, side_x_moment + end_area * end_x

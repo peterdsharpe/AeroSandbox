@@ -75,7 +75,7 @@ class _DynamicsRigidBodyBaseClass(_DynamicsPointMassBaseClass, ABC):
         """Return the sideslip angle, in degrees."""
         return np.arctan2d(
             self.v_b,
-            (self.u_b**2 + self.w_b**2 + 1e-200)  # To avoid gradient singularities
+            (self.u_b**2 + self.w_b**2 + 1e-30)  # To avoid gradient singularities
             ** 0.5
             + _one_at_rest(self.u_b**2 + self.v_b**2 + self.w_b**2),
         )

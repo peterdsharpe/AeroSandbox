@@ -465,7 +465,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         M_g_total = [sum([comp.M_g[i] for comp in aero_components]) for i in range(3)]
 
         ##### Add in the induced drag
-        Q = self.op_point.dynamic_pressure() + 1e-100  # Avoids 0 / 0 at zero airspeed
+        Q = self.op_point.dynamic_pressure() + 1e-30  # Avoids 0 / 0 at zero airspeed
 
         drag_direction_g = self.op_point.convert_axes(
             -1, 0, 0, from_axes="wind", to_axes="geometry"
@@ -750,7 +750,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ):
                 fraction = np.clip(
                     (root[0] - xsec_a.xyz_c[0])
-                    / (xsec_b.xyz_c[0] - xsec_a.xyz_c[0] + 1e-100),
+                    / (xsec_b.xyz_c[0] - xsec_a.xyz_c[0] + 1e-30),
                     0,
                     1,
                 )
@@ -762,15 +762,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 ]
 
             # The radius is the extent of the fuselage in the direction of the tip
-            tip_distance = ((tip[1] - y) ** 2 + (tip[2] - z) ** 2 + 1e-100) ** 0.5
+            tip_distance = ((tip[1] - y) ** 2 + (tip[2] - z) ** 2 + 1e-30) ** 0.5
             radius = (
                 (width / 2 * (tip[1] - y)) ** 2
                 + (height / 2 * (tip[2] - z)) ** 2
-                + 1e-100
+                + 1e-30
             ) ** 0.5 / tip_distance
 
             # The gap has a part normal to the axis, and a part ahead of the nose or behind the tail
-            root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-100) ** 0.5
+            root_distance = ((root[1] - y) ** 2 + (root[2] - z) ** 2 + 1e-30) ** 0.5
             gap_squared = (
                 np.maximum(root_distance - radius, 0) ** 2
                 + np.maximum(fuselage.xsecs[0].xyz_c[0] - root[0], 0) ** 2
@@ -860,7 +860,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         rotation_g = op_point.convert_axes(
             op_point.p, op_point.q, op_point.r, from_axes="body", to_axes="geometry"
         )
-        dynamic_pressure = op_point.dynamic_pressure() + 1e-100  # Avoids 0 / 0
+        dynamic_pressure = op_point.dynamic_pressure() + 1e-30  # Avoids 0 / 0
 
         ##### Set up the cases
         deflections = [
@@ -968,7 +968,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         vel_vector_g = [
             a + b for a, b in zip(of_points(velocity_g), velocity_from_rotation_g)
         ]
-        speed = np.sqrt(sum(comp**2 for comp in vel_vector_g) + 1e-100)
+        speed = np.sqrt(sum(comp**2 for comp in vel_vector_g) + 1e-30)
         vel_dir_g = [comp / speed for comp in vel_vector_g]
         vel_dot_x = np.dot(vel_dir_g, xg, manual=True)
         vel_dot_z = np.dot(vel_dir_g, zg, manual=True)
@@ -976,7 +976,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         def magnitude_normal_to(vector, axis):
             component = np.dot(vector, axis, manual=True)
             return (
-                sum((vector[i] - component * axis[i]) ** 2 for i in range(3)) + 1e-100
+                sum((vector[i] - component * axis[i]) ** 2 for i in range(3)) + 1e-30
             ) ** 0.5
 
         # The lift of a swept wing depends on the flow normal to its quarter-chord line. In sideslip, it is larger on the
@@ -1034,7 +1034,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 zeros if that is not analyzed either.
             """
             alpha_vel_g = [a + b for a, b in zip(vel_vector_g, velocity_from_wings_g)]
-            alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g) + 1e-100)
+            alpha_vel_mag = np.sqrt(sum(comp**2 for comp in alpha_vel_g) + 1e-30)
             alpha_vel_dir_g = [comp / alpha_vel_mag for comp in alpha_vel_g]
 
             # The angle of attack is in the range (-90 to 90) if the flow comes from the front, and (90 to 270) otherwise.
@@ -1277,7 +1277,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             [
                 np.where(
                     sect_lengths[i] != 0,
-                    (xyz_b[j] - xyz_a[j]) / (sect_lengths[i] + 1e-100),
+                    (xyz_b[j] - xyz_a[j]) / (sect_lengths[i] + 1e-30),
                     1 if j == 0 else 0,  # Default to [1, 0, 0]
                 )
                 for j in range(3)
@@ -1326,7 +1326,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             (
                 area_change**2
                 + (0.01 * (area_a + area_b) / 2 * sect_length / body_length) ** 2
-                + 1e-100
+                + 1e-30
             )
             ** 0.5
             for area_change, area_a, area_b, sect_length in zip(
@@ -1351,9 +1351,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     contractions, sect_starts, sect_lengths
                 )
             )
-        ) / (xsec_areas[0] + sum(expansions) + 1e-100)
+        ) / (xsec_areas[0] + sum(expansions) + 1e-30)
         attached_fractions = [  # The part of each section that is ahead of this station
-            np.clip((attached_length - start) / (sect_length + 1e-100), 0, 1)
+            np.clip((attached_length - start) / (sect_length + 1e-30), 0, 1)
             for start, sect_length in zip(sect_starts, sect_lengths)
         ]
 
@@ -1369,7 +1369,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         rho_V_squared = op_point.atmosphere.density() * op_point.velocity**2
         potential_flow_factor = rho_V_squared * munk_apparent_mass_factor(
             # The fineness ratio of an ellipsoid of revolution with the same length and volume
-            (np.pi / 6 * length**3 / (volume + 1e-100)) ** 0.5
+            (np.pi / 6 * length**3 / (volume + 1e-30)) ** 0.5
         )
 
         sin_local_alpha_moment_direction = [
@@ -1511,7 +1511,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             # Its magnitude has a kink at zero, where a cylinder has an infinite drag coefficient. So the smallest value
             # is 1e-4, which is an angle of 0.006 degrees.
             speed = (sum(component**2 for component in crossflow) + 1e-8) ** 0.5
-            radius = (area / np.pi + 1e-100) ** 0.5
+            radius = (area / np.pi + 1e-30) ** 0.5
             C_d = aerolib.Cd_cylinder(  # Replace with 1.20 from Jorgensen Table 1 if this isn't working well
                 Re_D=speed * Re_per_length * 2 * radius, mach=speed * mach
             )
@@ -1533,7 +1533,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             )
 
             D_induced = (lift**2 + sideforce**2) / (
-                (q + 1e-100)  # Avoids 0 / 0 at rest
+                (q + 1e-30)  # Avoids 0 / 0 at rest
                 * np.pi
                 * span_effective**2
                 * oswalds_efficiency

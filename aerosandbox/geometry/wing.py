@@ -349,7 +349,7 @@ class Wing(AeroSandboxObject):
             for i in i_range
         ]
 
-        # Compute sectional spans. (1e-100 keeps the gradient finite for a step, whose span is zero.)
+        # Compute sectional spans. (1e-30 keeps the gradient finite for a step, whose span is zero.)
         sectional_spans = []
 
         for inner_i, outer_i in zip(i_range, i_range[1:]):
@@ -362,22 +362,22 @@ class Wing(AeroSandboxObject):
                     quarter_chord_vector[0] ** 2
                     + quarter_chord_vector[1] ** 2
                     + quarter_chord_vector[2] ** 2
-                    + 1e-100
+                    + 1e-30
                 ) ** 0.5
 
             elif type == "xy":
                 section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[1] ** 2 + 1e-100
+                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[1] ** 2 + 1e-30
                 ) ** 0.5
 
             elif type == "yz":
                 section_span = (
-                    quarter_chord_vector[1] ** 2 + quarter_chord_vector[2] ** 2 + 1e-100
+                    quarter_chord_vector[1] ** 2 + quarter_chord_vector[2] ** 2 + 1e-30
                 ) ** 0.5
 
             elif type == "xz":
                 section_span = (
-                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[2] ** 2 + 1e-100
+                    quarter_chord_vector[0] ** 2 + quarter_chord_vector[2] ** 2 + 1e-30
                 ) ** 0.5
 
             elif type == "x":
@@ -898,7 +898,7 @@ class Wing(AeroSandboxObject):
             * (
                 area_a * chord_a**2
                 + area_b * chord_b**2
-                + (area_a * area_b + 1e-100) ** 0.5 * chord_a * chord_b
+                + (area_a * area_b + 1e-30) ** 0.5 * chord_a * chord_b
             )
             for (area_a, area_b), (chord_a, chord_b), separation in zip(
                 pairwise(areas), pairwise(chords), separations
@@ -1848,10 +1848,10 @@ class Wing(AeroSandboxObject):
             return [(first, last)]
 
         # Usually, one section touches the XZ plane, or two that share a cross-section, which give the same value.
-        root, n_sections = 0, 1e-100
+        root, n_sections = 0, 1e-30
         for (y_a, y_b), (a, b) in zip(pairwise(y), pairwise(values)):
             touches_plane = np.where(y_a * y_b <= 0, 1, 0)
-            root = root + touches_plane * (a + y_a / (y_a - y_b + 1e-100) * (b - a))
+            root = root + touches_plane * (a + y_a / (y_a - y_b + 1e-30) * (b - a))
             n_sections = n_sections + touches_plane
         root = root / n_sections
 

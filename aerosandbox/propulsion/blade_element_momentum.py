@@ -1,4 +1,9 @@
-from aerosandbox.common import ImplicitAnalysis, are_known_to_be_equal
+from aerosandbox.common import (
+    ImplicitAnalysis,
+    are_known_to_be_equal,
+    find_in,
+    get_numbers,
+)
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
@@ -443,9 +448,17 @@ class BladeElementMomentum(ImplicitAnalysis):
                 == 0
             )
         else:
-            phi = self._solve_for_inflow_angles(
-                lambda phi: get_flow(phi)["cross_product"], twist=as_matrix(twist)
-            )
+
+            def get_residual(phi):
+                return get_flow(phi)["cross_product"]
+
+            if find_in(self, np.library_of) is None:
+                phi = self._solve_for_inflow_angles(get_residual, as_matrix(twist))
+            else:
+                phi = np.differentiate_root(
+                    get_residual,
+                    np.reshape(get_numbers(self).run()["phi"], (n_stations, n_points)),
+                )
             flow = get_flow(phi)
             if np.any(flow["dot_product"] < 0):
                 raise ValueError(
@@ -536,13 +549,6 @@ class BladeElementMomentum(ImplicitAnalysis):
         """
         from scipy.optimize import elementwise
 
-        get_residual_with_derivatives = get_residual
-
-        def get_residual(phi):
-            return np.get_value(get_residual_with_derivatives(phi))
-
-        twist = np.get_value(twist)
-
         grid = np.concatenate(
             [[-90, -45, -20, -10], np.arange(0, 46, 5), [60, 75, 90]]
         )  # Fine where solutions usually are
@@ -578,4 +584,4 @@ class BladeElementMomentum(ImplicitAnalysis):
                 f"{np.sum(~solution.success)} of {solution.success.size} stations and operating "
                 "points. Check the inputs for unphysical values or NaNs."
             )
-        return np.differentiate_root(get_residual_with_derivatives, solution.x)
+        return solution.x

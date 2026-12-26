@@ -39,7 +39,7 @@ def _dot(a: list[np.ndarray], b: list[np.ndarray]) -> np.ndarray:
 
 def _norm(a: list[np.ndarray]) -> np.ndarray:
     """Compute the length of a vector, given as a list of its components."""
-    return np.sqrt(_dot(a, a) + 1e-100)  # Its gradient is finite, even in still air
+    return np.sqrt(_dot(a, a) + 1e-30)  # Its gradient is finite, even in still air
 
 
 def _get_sections(wing: Wing, sides: tuple[int, ...]) -> list[tuple[Vectorizable, ...]]:

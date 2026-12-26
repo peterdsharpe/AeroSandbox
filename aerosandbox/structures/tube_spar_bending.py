@@ -223,7 +223,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
             )
             wall_thickness_guess = length_scale / 3000
         else:
-            diameter = diameter_function * np.ones_like(y)
+            diameter = np.asarray(diameter_function) * np.ones_like(y)
 
         if isinstance(wall_thickness_function, Callable):
             wall_thickness = wall_thickness_function(y)
@@ -235,17 +235,19 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
                 upper_bound=diameter,
             )
         else:
-            wall_thickness = wall_thickness_function * np.ones_like(y)
+            wall_thickness = np.asarray(wall_thickness_function) * np.ones_like(y)
 
         if isinstance(bending_distributed_force_function, Callable):
             distributed_force = bending_distributed_force_function(y)
         else:
-            distributed_force = bending_distributed_force_function * np.ones_like(y)
+            distributed_force = np.asarray(
+                bending_distributed_force_function
+            ) * np.ones_like(y)
 
         if isinstance(elastic_modulus_function, Callable):
             elastic_modulus = elastic_modulus_function(y)
         else:
-            elastic_modulus = elastic_modulus_function * np.ones_like(y)
+            elastic_modulus = np.asarray(elastic_modulus_function) * np.ones_like(y)
 
         ### Evaluate the beam properties
         if assume_thin_tube:

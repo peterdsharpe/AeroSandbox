@@ -11,6 +11,7 @@ from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
     convert_like,
     get_value,
+    gradient_of,
     is_symbolic,
     is_number,
     library_of,
@@ -336,15 +337,19 @@ def _solve_ivp_with_derivatives(
 
     ### Get the inverse of the Jacobian on each step
     n_steps = len(states)
-    slopes = _onp.empty((n_steps, n_points, n, n))
-    for k in range(n):
-        size = 1e-6 * _onp.maximum(1, _onp.abs(states[..., k]))
-        change = size[..., None] * _onp.eye(n)[k]
-        rates = [
-            get_value(get_rates_at_points(get_value(t), states + sign * change))
-            for sign in (1, -1)
-        ]
-        slopes[..., k] = (rates[0] - rates[1]) / (2 * size[..., None])
+    slopes = _onp.stack(
+        [
+            get_value(
+                gradient_of(
+                    lambda y: _onp.sum(get_rates_at_points(get_value(t), y)[..., i]),
+                    states,
+                    like,
+                )
+            )
+            for i in range(n)
+        ],
+        axis=2,
+    )
     jacobian = _onp.einsum("s,pq,sqij->spiqj", get_value(steps), weights, slopes)
     jacobian = _onp.eye(n_points * n) - jacobian.reshape(n_steps, n_points * n, -1)
     inverse = _onp.linalg.inv(jacobian)

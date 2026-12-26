@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, get_numbers
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -676,11 +676,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             derivatives of these by the vortex strengths.
             """
             V_normal_total = (V_normal + AIC @ vortex_strengths) * cos_sweeps
-            V_squared = V_normal_total**2 + V_aft**2 + 1e-100  # Not 0 in still air
+            V_squared = V_normal_total**2 + V_aft**2 + 1e-30  # Not 0 in still air
             return (
                 np.arctan2d(V_normal_total, V_aft),
                 AIC * tall(np.degrees(cos_sweeps * V_aft / V_squared)),
             )
+
+        def get_section_CLs(alphas):
+            return get_section_aerodynamics(alphas)["CL"]
 
         def get_residuals(vortex_strengths):
             """
@@ -688,8 +691,15 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             derivatives of the angles of attack by the vortex strengths.
             """
             alphas, alpha_influences = get_alphas(vortex_strengths)
-            CLs = get_section_aerodynamics(alphas)["CL"]
-            CLas = (get_section_aerodynamics(alphas + 1e-5)["CL"] - CLs) / 1e-5
+            CLs = get_section_CLs(alphas)
+            if np.library_of(alphas) in ("torch", "jax"):
+                CLas = np.stop_derivatives(
+                    np.gradient_of(
+                        lambda x: np.sum(get_section_CLs(x)), alphas, like=alphas
+                    )
+                )
+            else:
+                CLas = (get_section_CLs(alphas + 1e-5) - CLs) / 1e-5
             return (
                 CL_per_vortex_strength * vortex_strengths - CLs,
                 CLas,
@@ -701,13 +711,20 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
-        if vortex_strengths is None:
+        inputs = [AIC, V_normal, V_aft, Res]
+        is_symbolic = np.is_symbolic([*inputs, vortex_strengths])
+        has_tensors = not is_symbolic and not np.is_number(inputs)
+        if has_tensors:  # Take the steps with numbers
+            numbers = get_numbers(self)
+            numbers.verbose = False
+            numbers.run()
+            vortex_strengths = numbers.vortex_strengths
+        elif vortex_strengths is None:
             residuals, _, alpha_influences = get_residuals(0 * V_normal)
             vortex_strengths = -np.linalg.solve(
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
-        is_symbolic = np.is_symbolic(AIC @ vortex_strengths + V_normal)
-        for step in range(12 if is_symbolic else 80):
+        for step in range(0 if has_tensors else 12 if is_symbolic else 80):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
             largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
             if largest_residual < 1e-10:
@@ -721,7 +738,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
 
-        if not np.is_number(vortex_strengths):
+        if has_tensors or is_symbolic:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
             # their derivatives: one for right first derivatives, and another for the second ones.
@@ -771,7 +788,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             axis=1,
         )
 
-        velocity_magnitudes = (np.sum(velocities**2, axis=1) + 1e-100) ** 0.5
+        velocity_magnitudes = (np.sum(velocities**2, axis=1) + 1e-30) ** 0.5
 
         # Calculate forces_inviscid_geometry, the force on the ith panel. Note that this is in GEOMETRY AXES,
         # not WIND AXES or BODY AXES.

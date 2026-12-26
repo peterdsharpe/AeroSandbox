@@ -397,7 +397,7 @@ class OperatingPoint(AeroSandboxObject):
             )
         )
         return sea_level.speed_of_sound() * np.sqrt(
-            mach_squared_at_sea_level + 1e-200  # To avoid gradient singularities
+            mach_squared_at_sea_level + 1e-30  # To avoid gradient singularities
         )
 
     def equivalent_airspeed(self):

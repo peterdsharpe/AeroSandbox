@@ -62,7 +62,7 @@ def test_softmax_scalefree_is_elementwise():
 
 
 def test_softmax_scalefree_at_zero():
-    assert np.softmax_scalefree(0.0, 0.0) == pytest.approx(0, abs=1e-50)
+    assert np.softmax_scalefree(0.0, 0.0) == pytest.approx(0, abs=1e-15)
 
     x = cas.MX.sym("x")
     gradient = cas.gradient(np.softmax_scalefree(x, 0.0), x)

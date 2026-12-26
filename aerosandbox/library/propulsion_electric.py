@@ -2,6 +2,7 @@ import warnings
 
 import aerosandbox.numpy as np
 from typing import Any
+from aerosandbox.common import find_in, get_numbers
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.tools import units as u
 from aerosandbox.optimization import Opti
@@ -275,6 +276,9 @@ def motor_propeller_battery_performance(
         )["torque"]
         return motor_torque - propeller_performance["torque"]
 
+    def get_imbalance_at_rpm(rpm):
+        return get_imbalance(BladeElementMomentum(propeller, op_point, rpm).run(), rpm)
+
     if opti is not None:
         initial = motor_propeller_battery_performance(**opti.initial()(inputs))
         rpm = opti.variable(init_guess=initial["rpm"], log_transform=True)
@@ -286,6 +290,11 @@ def motor_propeller_battery_performance(
             / np.mean(np.fabs(initial["torque" if thrust is None else "thrust"]))
             == 0
         )
+
+    elif find_in(inputs, np.library_of) is not None:
+        numbers = motor_propeller_battery_performance(**get_numbers(inputs))
+        rpm = np.differentiate_root(get_imbalance_at_rpm, numbers["rpm"])
+        propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
     else:
         if throttle is not None and not np.all((0 <= throttle) & (throttle <= 1)):
@@ -299,18 +308,11 @@ def motor_propeller_battery_performance(
             if key not in ("propeller", "op_point") and value is not None
         )  # Broadcast to the shape of the inputs
 
-        max_rpm = np.get_value(max_rpm)
-
-        def get_imbalance_at_rpm(rpm):
-            return get_imbalance(
-                BladeElementMomentum(propeller, op_point, rpm).run(), rpm
-            )
-
         def get_imbalance_of_subset(rpm_subset, subset):
             # The solver drops elements as they converge, but the analysis needs all of them.
             rpm = np.array(max_rpm)
             rpm.flat[subset] = rpm_subset
-            return np.array(np.get_value(get_imbalance_at_rpm(rpm))).flat[subset]
+            return np.array(get_imbalance_at_rpm(rpm)).flat[subset]
 
         from scipy.optimize import elementwise  # Here, as it is slow to load
 
@@ -337,7 +339,7 @@ def motor_propeller_battery_performance(
                     "slower than sound."
                 )
             )
-        rpm = np.differentiate_root(get_imbalance_at_rpm, solution.x)
+        rpm = solution.x
         propeller_performance = BladeElementMomentum(propeller, op_point, rpm).run()
 
     ### Work back from the propeller to the battery

@@ -339,7 +339,7 @@ class WingStrips:
             else:
                 # Find the dihedral relative to the line from tip to tip. This is 0 for an oblique wing that is banked.
                 dy, dz = y[-1] - y[0], z[-1] - z[0]
-                tip_distance = (dy**2 + dz**2 + 1e-100) ** 0.5
+                tip_distance = (dy**2 + dz**2 + 1e-30) ** 0.5
                 y, z = (
                     (y * dy + z * dz) / tip_distance,
                     (z * dy - y * dz) / tip_distance,
@@ -355,7 +355,7 @@ class WingStrips:
                     )
                 ]
             unfolded_spans = [
-                (width**2 + (z[i + 1] - z[i]) ** 2 + 1e-100) ** 0.5
+                (width**2 + (z[i + 1] - z[i]) ** 2 + 1e-30) ** 0.5
                 for i, width in enumerate(widths)
             ]
             half_span = sum(unfolded_spans)
@@ -424,7 +424,7 @@ class WingStrips:
 
         # The cosine and the sine of the dihedral of each section
         sectional_directions = [
-            [(x[i + 1] - x[i]) / (section_span + 1e-100) for x in (y, z)]
+            [(x[i + 1] - x[i]) / (section_span + 1e-30) for x in (y, z)]
             for i, section_span in enumerate(sectional_spans)
         ]
 
