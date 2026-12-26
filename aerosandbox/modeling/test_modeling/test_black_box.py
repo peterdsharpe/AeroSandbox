@@ -357,6 +357,8 @@ def test_black_box_of_pytorch_errors_and_memory():
     import gc
     import weakref
 
+    from aerosandbox.optimization import _block
+
     with pytest.raises(ValueError, match='"torch", "jax"'):
         black_box(lambda x: x, library="pytorch")
     wrapped = black_box(lambda x: x if x > 0 else -x, library="torch")
@@ -373,6 +375,21 @@ def test_black_box_of_pytorch_errors_and_memory():
     del opti, x
     gc.collect()
     assert network() is None
+
+    # A function of CasADi that the user got keeps its blocks, after its problem is gone
+    network = torch.nn.Linear(2, 1)
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones((3, 2)))
+    y = np.sum(black_box(network, n_in=[2], library="torch")(x) ** 2)
+    y = opti.casadi(y)
+    [symbol] = cas.symvar(y)
+    function = cas.Function("f", [symbol], [y, cas.gradient(y, symbol)])
+    expected = [r.full() for r in function(np.ones(6))]
+    del opti, x, y, symbol, network
+    _block.forget_runs()  # Which refer to the network, too
+    gc.collect()
+    for result, value in zip(function(np.ones(6)), expected):
+        np.testing.assert_array_equal(result.full(), value)
 
 
 def test_black_box_of_jax():

@@ -17,6 +17,7 @@ A model is hashable, and has:
 
 import functools
 import threading
+import weakref
 
 import casadi as cas
 import numpy as np
@@ -54,6 +55,15 @@ class _NewestRuns(threading.local):
 
 newest_runs = _NewestRuns()
 _blocks = {}
+_live = weakref.WeakValueDictionary()  # All blocks, by the hash of their function of CasADi
+_kept = set()  # Blocks in expressions that users got, which do not keep them alive
+
+
+def keep_blocks(expression: cas.MX) -> None:
+    """Keep the blocks of an expression for good: it goes to the user, and CasADi takes no reference to them."""
+    if _live:
+        f = cas.Function("f", cas.symvar(expression), [expression])
+        _kept.update(filter(None, map(_live.get, map(hash, f.find_functions()))))
 
 
 def forget_runs():
@@ -120,6 +130,7 @@ class _Block(cas.Callback):
             output = cas.repmat(output, 1, n_directions)
         self._inputs, self._output = inputs, output
         self.construct(name)
+        _live[hash(self)] = self
 
     has_forward = has_jac_sparsity = has_eval_buffer = lambda self, *args: True
 

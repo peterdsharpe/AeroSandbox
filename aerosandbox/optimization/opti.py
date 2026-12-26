@@ -1432,9 +1432,12 @@ class Opti:
     def casadi(self, x: Vectorizable):
         """Return an array as a matrix of CasADi, for what only CasADi can do. See `array()` for the way back."""
         import casadi as cas
+        from aerosandbox.optimization._block import keep_blocks
         from aerosandbox.optimization._casadi_engine import to_casadi
 
-        return cas.MX(to_casadi(x))
+        x = cas.MX(to_casadi(x))
+        keep_blocks(x)
+        return x
 
     def array(self, expression) -> Unsolved:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""

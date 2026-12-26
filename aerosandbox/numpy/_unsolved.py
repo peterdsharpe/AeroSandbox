@@ -139,10 +139,12 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
 
     def __MX__(self):
         """CasADi calls this if one of its own functions gets this array, such as `casadi.vertcat(x, y)`."""
+        from aerosandbox.optimization._block import keep_blocks
         from aerosandbox.optimization._casadi_engine import to_casadi
 
         # CasADi 3.7 takes no reference to the result, so it must stay alive, or Python crashes
         self.node.matrix = to_casadi(self)
+        keep_blocks(self.node.matrix)
         return self.node.matrix
 
     def __getitem__(self, i):
