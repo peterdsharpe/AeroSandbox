@@ -105,6 +105,7 @@ def test_known_value():
         halves[0] - halves[1],
         tiny,
         5 + 1e-13 * x,
+        x / 1e13,
         onp.nan * x,
         x,
         p,

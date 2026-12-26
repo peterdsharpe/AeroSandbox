@@ -153,9 +153,11 @@ def _make_constraint(comparison: Unsolved, declaration: tuple) -> _Constraint:
     if _has_two_parts(comparison):
         parts = [_make_constraint(Unsolved(part), declaration) for part in node.args]
         parts.sort(key=lambda part: not part.is_flipped)
-        if parts[0].g.node is not parts[1].g.node or [
-            part.is_flipped for part in parts
-        ] != [True, False]:
+        if (
+            parts[0].g.node is not parts[1].g.node
+            or [part.is_flipped for part in parts] != [True, False]
+            or parts[1].lower is parts[1].upper  # An equality
+        ):
             raise TypeError(
                 "Only `(lower <= x) & (x <= upper)` can be one constraint. Pass others in a list: "
                 "`opti.subject_to([x >= 1, y <= 2])`."
@@ -1254,6 +1256,11 @@ class Opti:
     def set_value(self, x: Unsolved, value: Vectorizable) -> None:
         """Set the value of a parameter, or of some of its elements."""
         self._refuse_tensors(value)
+        if _depends_on_variables(x):
+            raise TypeError(
+                "`opti.set_value()` is for parameters. For the initial guess of a variable, use `opti.set_initial()`; to keep "
+                "a variable at a value, declare it with `freeze=True`."
+            )
         self._assign(x, value)
 
     def set_initial(self, x: Unsolved, value: Vectorizable) -> None:
@@ -1641,6 +1648,7 @@ class Opti:
         has_derivatives: bool = True,
     ) -> "OptiSol":
         """Solve the problem from a point."""
+        self._is_solved = False
         values, stats = engine.solve(start)
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True

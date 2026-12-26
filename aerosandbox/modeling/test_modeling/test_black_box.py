@@ -23,7 +23,7 @@ def test_black_box_arguments():
         assert float(wrapped(*args, **kwargs)) == function(*args, **kwargs)
 
     # This used to say "from 0 to 4".
-    with pytest.raises(TypeError, match="from 2 to 4"):
+    with pytest.raises(TypeError, match="too many"):
         wrapped(1, 2, 3, 4, 5)
     with pytest.raises(TypeError, match="'b'"):
         wrapped(1)

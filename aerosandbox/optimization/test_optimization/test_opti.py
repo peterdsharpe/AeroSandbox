@@ -8,6 +8,7 @@ import _thread
 import copy
 import signal
 import threading
+import time
 import warnings
 
 import casadi as cas
@@ -16,6 +17,11 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization._casadi_engine import (
+    _get_hessian_options,
+    from_casadi,
+    to_casadi,
+)
 
 
 def get_initial_guess(opti, x):
@@ -382,6 +388,14 @@ def test_parameters():
     assert opti.solve(verbose=False)(x) == pytest.approx([8, 8])
 
 
+def test_set_value_of_a_variable():
+    """It would only change the initial guess."""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.ones(3))
+    with pytest.raises(TypeError, match="use `opti.set_initial"):
+        opti.set_value(x[0], 3)
+
+
 def test_an_opti_cannot_be_copied():
     with pytest.raises(TypeError, match="Make the problem again"):
         copy.copy(asb.Opti())
@@ -431,6 +445,41 @@ def test_solver_limits_and_options():
     assert abs(tight(x) - 1) < abs(loose(x) - 1)
 
 
+def test_simple_bounds_of_functions_with_jumps():
+    """CasADi takes this for a limit of `x`, and drops it: https://github.com/casadi/casadi/issues/4443"""
+    opti = asb.Opti()
+    x = opti.variable(init_guess=0.5)
+    opti.subject_to(np.floor(x) <= 1.5)
+    opti.minimize((x - 3) ** 2)
+    with pytest.raises(RuntimeError, match="Solver failed"):
+        opti.solve(verbose=False, detect_simple_bounds=True)
+
+
+@pytest.mark.parametrize(
+    "objective", [np.max, np.linalg.norm, lambda x: np.sum(x[:100]) / np.sum(x[100:])]
+)
+def test_dense_second_derivatives(objective):
+    """CasADi needs a minute to prepare them for 600 variables, and hours for some thousand."""
+    symbol, no_parameters = cas.MX.sym("x", 200), cas.MX.sym("p", 0)
+    x = from_casadi(symbol, np.linspace(1, 2, 200))
+    f, g = to_casadi(objective(x) ** 3), to_casadi(np.diff(x) * x[1:])
+    hessian = _get_hessian_options(f, g, symbol, no_parameters)["hess_lag"]
+    factors = [cas.MX.sym("f"), cas.MX.sym("g", 199)]
+    expected = cas.hessian(factors[0] * f + cas.dot(factors[1], g), symbol)[0]
+    expected = cas.Function("hessian", [symbol, *factors], [cas.triu(expected)])
+    point = np.linspace(0.5, 0.9, 200) ** 2, 0.7, np.linspace(-1, 1, 199)
+    assert hessian(point[0], [], *point[1:]).full() == pytest.approx(
+        expected(*point).full(), rel=1e-12, abs=1e-12
+    )
+
+    opti = asb.Opti()
+    x = opti.variable(init_guess=np.linspace(1, 2, 300))
+    opti.minimize((objective(x) - 1) ** 2 + np.sum((x - 1) ** 2))
+    start = time.process_time()
+    opti.solve(verbose=False)
+    assert time.process_time() - start < 1  # 3 s with CasADi's own
+
+
 @pytest.mark.parametrize("option", ["expand", "detect_simple_bounds"])
 def test_other_forms_of_the_problem(option):
     opti = asb.Opti()
@@ -472,6 +521,12 @@ def test_callback():
     opti.minimize((x - 2) ** 2)
     opti.solve(verbose=False)
     assert len(calls) == n + 1
+
+    ### An error in it comes out as it is, and stops the solver.
+    with pytest.raises(ZeroDivisionError):
+        opti.solve(verbose=False, callback=lambda i: 1 / 0)
+    with pytest.raises(RuntimeError):  # The values of the last solution are gone
+        opti.value(x)
 
 
 @pytest.fixture
@@ -666,18 +721,25 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
         )
 
 
-@pytest.mark.parametrize("in_callback", [False, True])
-def test_ctrl_c_stops_a_sweep(in_callback):
+@pytest.mark.parametrize("where", ["solver", "callback", "black box"])
+def test_ctrl_c_stops_a_sweep(where):
     """With Ctrl-C, Python raises a `KeyboardInterrupt`. It must not count as one failed run of many."""
     opti = asb.Opti()
     p = opti.parameter(1)
     x = opti.variable(init_guess=onp.zeros(10_000))
-    opti.minimize(np.sum(np.exp(-p * x)))  # It has no optimum, so this takes minutes
+    f = np.sum(np.exp(-p * x))  # It has no minimum, so this takes minutes
+    if where == "black box":
+        is_solving = []
+        f = f + asb.black_box(lambda y: _thread.interrupt_main() if is_solving else y)(
+            x[0]
+        )
+        is_solving.append(True)
+    opti.minimize(f)
     options = {"behavior_on_failure": "return_last", "options": {"ipopt.tol": 1e-300}}
     timer = threading.Timer(0.5, _thread.interrupt_main)
-    if in_callback:
+    if where == "callback":
         options["callback"] = lambda i: _thread.interrupt_main()
-    else:
+    if where == "solver":
         timer.start()
     # The processes of `pytest -n` ignore Ctrl-C
     handler = signal.signal(signal.SIGINT, signal.default_int_handler)
