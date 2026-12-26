@@ -1914,7 +1914,11 @@ def test_airfoil_method_that_takes_only_scalars(alpha):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
 
 
-def test_airfoil_method_with_a_value_for_each_operating_point():
+# The analysis's default transition, also as other numbers equal to it, does not reach the method, which sets its own
+@pytest.mark.parametrize(
+    "xtr_default", [1.0, np.float32(1), np.int64(1), np.array(1.0)]
+)
+def test_airfoil_method_with_a_value_for_each_operating_point(xtr_default):
     """The method gets all operating points in each call. So the results are those of one point after the other."""
 
     class AirfoilTrippedAtEachPoint(asb.Airfoil):
@@ -1943,7 +1947,9 @@ def test_airfoil_method_with_a_value_for_each_operating_point():
             ]
         )
         return asb.AeroBuildup(
-            airplane, asb.OperatingPoint(velocity=20, alpha_deg=-3, beta_deg=beta)
+            airplane,
+            asb.OperatingPoint(velocity=20, alpha_deg=-3, beta_deg=beta),
+            xtr_upper=xtr_default,
         ).run_with_stability_derivatives(p=False, q=False, r=False)
 
     xtr, beta = [0.05, 0.6, 1.0], [0.0, 0.0, 5.0]
