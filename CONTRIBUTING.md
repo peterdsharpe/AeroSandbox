@@ -24,8 +24,9 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
 	2. Verify that your code (at least loosely) follows the coding standards in this document.
-	3. Make sure your work is committed and pushed.
-	4. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
+	3. Check the types with [ty](https://docs.astral.sh/ty/): `uvx ty@1.5.0 check --python .venv/bin/python`. It fails only on diagnostics that are not in `ty-baseline.json`, the ones left from before. When you have fixed some of those, run it with `--update-baseline` and commit the file. Some diagnostics depend on the installed packages, so do this in the environment of the job "Types (ty)" in `.github/workflows/run-pytest.yml`: the locked dependencies with all extras, and PyTorch and JAX.
+	4. Make sure your work is committed and pushed.
+	5. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
 
 There is one long-lived branch, `main`. It has the newest state, in which all tests pass, and every branch starts from it and returns to it. Released versions are [tags](https://github.com/peterdsharpe/AeroSandbox/releases), such as `v4.4.0`.
 
