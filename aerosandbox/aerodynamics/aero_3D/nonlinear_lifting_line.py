@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _runs_on_batches, get_numbers
+from aerosandbox.common import _stack, get_numbers
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -233,9 +233,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             other analyses. Larger batches raise an error.
         """
         if self.op_point._batch_shape() != ():
-            _get_single_operating_point(self.op_point, "NonlinearLiftingLine")
-            run_each = _runs_on_batches(one_at_a_time=True)(NonlinearLiftingLine.run)
-            return run_each(self, solve)
+            # On this analysis itself, at its single point, so that it keeps its solution for `get_spanwise_loads()` and
+            # the stability derivatives
+            self.op_point = _get_single_operating_point(
+                self.op_point, "NonlinearLiftingLine"
+            )
+            return _stack([self.run(solve)])  # With the axis of the batch
 
         # If False, the outer optimization problem is expected to constrain the residuals to zero
         self.solve = solve and not self.opti_provided
