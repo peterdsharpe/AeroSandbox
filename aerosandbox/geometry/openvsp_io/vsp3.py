@@ -590,7 +590,7 @@ def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> No
 
     if kind in ("Propeller", "Disk"):
         diameter = geom.get("Diameter") or _get_parameters(xml, "CustomGeom/*")["Diameter"]  # fmt: skip
-        airplane.propulsors += [
+        airplane.parts += [
             Propulsor(name, T[:3, 3], -T[:3, 0], radius=diameter / 2 * scale)
             for T in copies
         ]
@@ -647,7 +647,7 @@ def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> No
                     "cross-sections that are not parallel to the airplane's x-axis, such as those of a pitched fin; "
                     "turned until they are"
                 )
-            airplane.wings.append(wing)
+            airplane.parts.append(wing)
         return
 
     if kind == "Pod":  # Two cubic Bezier curves, fitted to the pods of OpenVSP 3.57.1
@@ -676,7 +676,7 @@ def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> No
         )
         if is_rolled and not is_round:
             note("a body that is rolled about its own axis; read as upright")
-        airplane.fuselages.append(fuselage)
+        airplane.parts.append(fuselage)
 
 
 ##### Writing

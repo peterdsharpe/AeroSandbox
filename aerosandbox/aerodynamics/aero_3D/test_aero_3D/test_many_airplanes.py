@@ -272,8 +272,8 @@ def test_derivatives_by_an_airplane():
         assert found == pytest.approx(exact, rel=tolerance, abs=tolerance)
 
     # Objects store integers as floats, so an airplane made as usual goes in as it is
-    airplane.wings[0].xsecs[0].chord = 1
-    airplane.wings[0].xsecs[0].xyz_le = onp.array([0, 0, 0])
+    airplane.parts[0].xsecs[0].chord = 1
+    airplane.parts[0].xsecs[0].xyz_le = onp.array([0, 0, 0])
     assert jax.grad(get_size)(airplane).wings[0].xsecs[0].chord > 0
 
 
@@ -407,7 +407,7 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
         Analysis is asb.AeroBuildup
     ):  # Arrays in the airplane go with a batch of one axis only
         surface = asb.ControlSurface(deflection_deg=onp.zeros(6))
-        airplane.wings[0].xsecs[0].control_surfaces = [surface]
+        airplane.parts[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(
             ValueError, match=r"deflection_deg of shape \(6,\) with a batch"
         ):
@@ -415,7 +415,7 @@ def test_operating_points_of_any_shape_against_a_loop(Analysis, library):
     else:
         # A batch of airplanes
         surface = asb.ControlSurface(deflection_deg=onp.zeros(2))
-        airplane.wings[0].xsecs[0].control_surfaces = [surface]
+        airplane.parts[0].xsecs[0].control_surfaces = [surface]
         with pytest.raises(ValueError, match="batch of airplanes"):
             run(alpha_deg=1.0, velocity=10.0)
 

@@ -11,12 +11,13 @@ airplane axes (itself and, if `mirror`, its mirror image about the airplane's XZ
 parts may be attached `On` it.
 """
 
+import weakref
 from typing import Any, NamedTuple, Sequence
 
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.common import AeroSandboxObject, _make, _read_only
+from aerosandbox.common import AeroSandboxObject, _make, _read_only, _ReadOnlyList
 
 _FLIP = onp.array([1.0, -1.0, 1.0])  # The mirror image about the XZ plane
 _AXES = {"x": [1.0, 0.0, 0.0], "y": [0.0, 1.0, 0.0], "z": [0.0, 0.0, 1.0]}
@@ -233,13 +234,15 @@ def _is_read_only(obj) -> bool:
 
 
 def _make_read_only(x):
-    """Make a placed copy read-only: its objects raise an error when changed, and its lists become tuples."""
+    """Make a placed copy read-only: its objects, and those in it, raise an error when changed, and so do its lists."""
     if isinstance(x, AeroSandboxObject):
         if not _is_read_only(x):
             _read_only[id(x)] = x
             for name, value in vars(x).items():
-                if isinstance(value, list):
-                    x.__dict__[name] = value = tuple(value)
+                if type(value) is list:
+                    x.__dict__[name] = value = _ReadOnlyList(value)
+                elif type(value) is onp.ndarray:  # Its own copy
+                    value.flags.writeable = False
                 _make_read_only(value)
     elif isinstance(x, (list, tuple)):
         for item in x:
@@ -258,6 +261,16 @@ def _copy_without_tree(part):
     return shallow.copy()
 
 
+# The part that each placed copy was placed from, while the copy lives: (a weak reference to the copy, the part)
+_sources = {}
+
+
+def _source(part):
+    """The part that a placed copy was placed from (such as a wing of `airplane.parts`), or else the part itself."""
+    entry = _sources.get(id(part))
+    return entry[1] if entry is not None and entry[0]() is part else part
+
+
 def _place(parts, parent=None, pose=None, mirror=False) -> list:
     """Every part of a tree in airplane axes, depth first, each followed by its mirror image if it has one."""
     out = []
@@ -268,7 +281,10 @@ def _place(parts, parent=None, pose=None, mirror=False) -> list:
             here = _compose(pose, frame._pose(parent))
         symmetric = getattr(part, "symmetric", None)
         mirrored = mirror if symmetric is None else bool(symmetric)
-        out.extend(part._placed(here, mirrored, parent))
+        for copy in part._placed(here, mirrored, parent):
+            _sources[id(copy)] = (weakref.ref(copy), _source(part))
+            weakref.finalize(copy, _sources.pop, id(copy), None)
+            out.append(copy)
         out.extend(_place(getattr(part, "parts", ()), part, here, mirrored))
     return out
 

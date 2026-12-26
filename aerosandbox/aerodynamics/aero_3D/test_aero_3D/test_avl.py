@@ -359,7 +359,7 @@ def test_long_non_ascii_names():
     """
     airplane = make_flapped_wing_airplane()
     airplane.name = "x" * 59 + "é"
-    airplane.wings[0].name = "x" * 39 + "é"
+    airplane.parts[0].name = "x" * 39 + "é"
     res = asb.AVL(
         airplane=airplane,
         op_point=asb.OperatingPoint(velocity=10, alpha_deg=3),

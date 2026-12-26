@@ -321,7 +321,8 @@ def test_save_airplane_and_analysis(tmp_path):
     loaded = asb.load(tmp_path / "vlm.asb", verbose=False)
 
     assert loaded == vlm
-    assert loaded.airplane == airplane
+    assert loaded.airplane == vlm.airplane  # The airplane with its parts placed, as the analysis has it
+    assert loaded.airplane.wings == airplane.wings
     xsecs = loaded.airplane.wings[0].xsecs
     assert xsecs[0].airfoil is xsecs[1].airfoil
     assert loaded.run()["CL"] == results["CL"]
@@ -600,6 +601,17 @@ _EXAMPLES = {
     "Propeller": _make_propeller,
     "PropellerXSec": lambda: _make_propeller().xsecs[0],
     "Propulsor": lambda: asb.Propulsor(radius=2),
+    "Frame": lambda: asb.Frame([1, 0, 0], axis="y", angle_deg=5, on=asb.On(1)),
+    "On": lambda: asb.On(0.5, 0.25, "upper"),
+    "Group": lambda: asb.Group(
+        frame=asb.Frame(axis=[1, 0, 0], angle_deg=30), parts=[asb.Propulsor()]
+    ),
+    "Volume": lambda: asb.Volume(shape=asb.Box([1, 2, 3]), density=100),
+    "Box": lambda: asb.Box([1, 2, 3]),
+    "Cylinder": lambda: asb.Cylinder(radius=0.1, length=1),
+    "Ellipsoid": lambda: asb.Ellipsoid([1, 2, 3]),
+    "Mesh": lambda: asb.Mesh(np.eye(3), [[0, 1, 2]]),
+    "SparBox": lambda: asb.SparBox(front=0.2, rear=0.6),
     "SkinSection": lambda: asb.structures.SkinSection(
         asb.Airfoil("naca2412"), chord=1, skin_thickness=1e-3, material=_material()
     ),
@@ -1415,8 +1427,8 @@ def test_load_altered_files(tmp_path):
     can be saved again. Neither runs a constructor, opens another file, or imports anything.
     """
     airplane = _make_airplane()
-    airplane.wings[0].xsecs[0].airfoil = airplane.wings[1].xsecs[0].airfoil  # Smaller
-    airplane.wings[0].xsecs[1].airfoil = airplane.wings[1].xsecs[0].airfoil
+    airplane.parts[0].xsecs[0].airfoil = airplane.parts[1].xsecs[0].airfoil  # Smaller
+    airplane.parts[0].xsecs[1].airfoil = airplane.parts[1].xsecs[0].airfoil
     airplane.trim = asb.Trim(
         airplane,
         asb.OperatingPoint(velocity=12),

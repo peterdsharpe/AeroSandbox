@@ -1087,7 +1087,7 @@ def test_nonlinear_lifting_line_past_stall():
 def test_stability_derivatives_of_nonlinear_lifting_line():
     """Both lifting lines solve the same equations, so their derivatives agree."""
     airplane = make_wing_and_tail_airplane()
-    airplane.wings[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
+    airplane.parts[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
     kwargs = {
         "airplane": airplane,
         "op_point": asb.OperatingPoint(velocity=15, alpha_deg=5, beta_deg=2),

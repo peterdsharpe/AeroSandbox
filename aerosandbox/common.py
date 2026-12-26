@@ -399,7 +399,8 @@ def _split(x, numbers: list, is_fixed: bool = False):
         parts = (_split(v, numbers, is_fixed) for v in x.values())
         return _Branch(type(x), tuple(x), tuple(parts))
     if isinstance(x, (list, tuple)):
-        return _Branch(type(x), (), tuple(_split(v, numbers, is_fixed) for v in x))
+        kind = list if type(x) is _ReadOnlyList else type(x)  # A copy of a read-only part is not
+        return _Branch(kind, (), tuple(_split(v, numbers, is_fixed) for v in x))
     if is_fixed:
         return _FixedArray(x) if type(x) is np.ndarray else x
     if isinstance(x, AeroSandboxObject) or _is_number(x):
@@ -434,6 +435,24 @@ _LAYOUT = "_tree_layout"
 # The parts of airplanes placed in airplane axes (see `aerosandbox.geometry.parts`), which raise an error when changed: by
 # `id()`, since objects that compare by their values cannot be hashed. A copy of one is not read-only.
 _read_only = weakref.WeakValueDictionary()
+
+_READ_ONLY_MESSAGE = (
+    "it is a read-only copy of a part, placed in airplane axes, as `airplane.wings` (and `.fuselages`, `.propulsors`, "
+    "`.volumes`) give them. Change the part itself instead: the one you gave, or the one in `airplane.parts`."
+)
+
+
+class _ReadOnlyList(list):
+    """A list in a read-only part (see `_read_only`), such as its cross-sections. Its copies are plain lists."""
+
+    def _refuse(self, *args, **kwargs):
+        raise TypeError(f"Cannot change this list: {_READ_ONLY_MESSAGE}")
+
+    append = extend = insert = pop = remove = clear = sort = reverse = _refuse
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse
+
+    def __reduce_ex__(self, protocol):
+        return list, (list(self),)
 
 
 def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
@@ -630,9 +649,7 @@ class AeroSandboxObject(ABC):
         else:
             if _read_only.get(id(self)) is self:
                 raise AttributeError(
-                    f"Cannot set `{name}` of this {type(self).__name__}: it is a read-only copy of a part, placed in "
-                    "airplane axes, as `airplane.wings` (and `.fuselages`, `.propulsors`, `.volumes`) give them. Change "
-                    "the part itself instead: the one you gave, or the one in `airplane.parts`."
+                    f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}"
                 )
             if name == "airplane" and isinstance(self, (ExplicitAnalysis, ImplicitAnalysis)):
                 # The one rule for all analyses: they get the airplane with its parts in airplane axes, placed once

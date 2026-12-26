@@ -1720,8 +1720,9 @@ class Airplane(AeroSandboxObject):
                     "since there are too many. Manually assign these with (`mainwing`, `elevator`, and `fin`) "
                     "arguments."
                 )
-            main = self._get_main_wing()
-            wings = sorted(self.wings, key=lambda wing: wing is not main)
+            airplane = self._placed()  # So that its wings are the same objects each time
+            main = airplane._get_main_wing()
+            wings = sorted(airplane.wings, key=lambda wing: wing is not main)
             mainwing, elevator, fin = [*wings, None, None][:3]
 
         ### Determine where point masses should be in order to yield the specified mass properties.
