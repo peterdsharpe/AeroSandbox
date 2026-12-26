@@ -7,6 +7,7 @@ CasADi symbolic arrays.
 
 import numpy as _onp
 import casadi as _cas
+from aerosandbox import _version5
 from aerosandbox.numpy.array import _to_casadi
 from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
@@ -38,7 +39,7 @@ def dot(a, b, manual=False):
     numpy.dot : https://numpy.org/doc/stable/reference/generated/numpy.dot.html
     """
     if manual:
-        return sum([ai * bi for ai, bi in zip(a, b)])
+        return sum([ai * bi for ai, bi in zip(_version5.items(a), _version5.items(b))])
 
     if not _is_symbolic([a, b], recursive=True):
         return _onp.dot(a, b)

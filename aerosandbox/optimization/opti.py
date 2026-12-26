@@ -3051,7 +3051,7 @@ class OptiSol:
                 stack.extend(i.keys())
                 stack.extend(i.values())
             elif isinstance(i, (list, tuple, set, frozenset)):
-                stack.extend(i)
+                stack.extend(_version5.items(i))
             elif isinstance(i, np.ndarray):
                 if i.dtype == object:
                     stack.extend(i.flat)

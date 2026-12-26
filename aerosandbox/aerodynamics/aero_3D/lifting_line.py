@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results, _Results
+from aerosandbox.common import _float_results, _Results, _vector
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -257,8 +257,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of forces in body axes [N].
             """
-            return self.op_point.convert_axes(
-                *self.F_g, from_axes="geometry", to_axes="body"
+            return _vector(
+                self.op_point.convert_axes(
+                    *self.F_g, from_axes="geometry", to_axes="body"
+                )
             )
 
         @property
@@ -266,8 +268,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of forces in wind axes [N].
             """
-            return self.op_point.convert_axes(
-                *self.F_g, from_axes="geometry", to_axes="wind"
+            return _vector(
+                self.op_point.convert_axes(
+                    *self.F_g, from_axes="geometry", to_axes="wind"
+                )
             )
 
         @property
@@ -275,8 +279,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of moments about body axes [Nm].
             """
-            return self.op_point.convert_axes(
-                *self.M_g, from_axes="geometry", to_axes="body"
+            return _vector(
+                self.op_point.convert_axes(
+                    *self.M_g, from_axes="geometry", to_axes="body"
+                )
             )
 
         @property
@@ -284,8 +290,10 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of moments about wind axes [Nm].
             """
-            return self.op_point.convert_axes(
-                *self.M_g, from_axes="geometry", to_axes="wind"
+            return _vector(
+                self.op_point.convert_axes(
+                    *self.M_g, from_axes="geometry", to_axes="wind"
+                )
             )
 
         @property

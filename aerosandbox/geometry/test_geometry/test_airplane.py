@@ -96,7 +96,7 @@ def test_reference_values_warn_if_the_geometry_changed(tmp_path):
     with pytest.warns(Version5Warning, match="`s_ref`, `c_ref` came from") as caught:
         assert CL(airplane.copy()) == expected  # As before
     assert caught[0].filename == __file__
-    airplane.s_ref = 8  # This one is set now
+    airplane.s_ref = airplane.s_ref  # Set now, as in AeroSandbox 5.0
     with pytest.warns(Version5Warning, match="`c_ref` came from"):
         CL(airplane)
     airplane.c_ref = 2

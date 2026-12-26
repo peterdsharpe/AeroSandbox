@@ -120,15 +120,29 @@ class Airplane(AeroSandboxObject):
 
         ### Assign reference values. Those from the geometry are kept, to tell if it changes later (see
         # `_warn_if_references_changed()`).
-        self._references_from_geometry = {}
         for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref)):
-            if value is None:
-                value = self._references_from_geometry[key] = (
-                    self._reference_from_geometry(key)
-                )
-            setattr(self, key, value)
+            setattr(
+                self,
+                key,
+                self._reference_from_geometry(key) if value is None else value,
+            )
+        self._references_from_geometry = {
+            key: getattr(self, key)
+            for key, value in (("s_ref", s_ref), ("c_ref", c_ref), ("b_ref", b_ref))
+            if value is None
+        }
+        self._geometry_of_references = self._get_geometry_of_references()
 
-    _references_from_geometry: dict[str, Any] = {}  # For airplanes of before 4.6
+    # For airplanes of before 4.6, and the reference values that the user set
+    _references_from_geometry: dict[str, Any] = {}
+    _geometry_of_references: tuple | None = None
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._references_from_geometry:  # Set by the user, from now on
+            self._references_from_geometry = {
+                k: v for k, v in self._references_from_geometry.items() if k != name
+            }
+        super().__setattr__(name, value)
 
     def _reference_from_geometry(self, key: str) -> Any:
         """Compute `s_ref`, `c_ref`, or `b_ref` from the first wing, or else from the first fuselage."""
@@ -151,29 +165,60 @@ class Airplane(AeroSandboxObject):
             "You must set this manually when instantiating your asb.Airplane object."
         )
 
+    def _get_geometry_of_references(self) -> tuple:
+        """
+        Return what the reference values of the geometry depend on: the data of the first wing (or else fuselage) and
+        of its cross-sections, with other objects by their identity. This is faster to compare than to compute them.
+        """
+        parts = self.wings if len(self.wings) > 0 else self.fuselages
+        if len(parts) == 0:
+            return ()
+
+        def get_data(x):
+            if type(x) is np.ndarray and x.dtype.kind in "biuf":
+                return x.shape, x.dtype.str, x.tobytes()
+            if x is None or isinstance(x, (bool, int, float, str)):
+                return x
+            return id(x)
+
+        part = parts[0]
+        return (
+            id(part),
+            tuple(map(get_data, vars(part).values())),
+            tuple(tuple(map(get_data, vars(xsec).values())) for xsec in part.xsecs),
+        )
+
     def _warn_if_references_changed(self) -> None:
         """
         Warn if `s_ref`, `c_ref`, or `b_ref` came from the geometry, which has changed since: in AeroSandbox 5.0, they
         follow it, unless they are set. (Values set later, also by `airplane.s_ref = ...`, don't warn.)
         """
+        if not self._references_from_geometry:
+            return
+        geometry = self._get_geometry_of_references()
+        if geometry == self._geometry_of_references:
+            return
         changed = []
         for key, value in self._references_from_geometry.items():
-            if vars(self).get(key) is not value or np.is_symbolic(value):
-                continue  # Set by the user, or can't tell
+            if np.is_symbolic(value):
+                continue  # Can't tell
             try:
                 now = self._reference_from_geometry(key)
             except ValueError:  # Such as a wing without a span
                 continue
             if np.is_symbolic(now) or not np.array_equal(now, value):
                 changed.append(key)
-        if changed:
-            _version5.warn(
-                f"The airplane's {', '.join(f'`{key}`' for key in changed)} came from its geometry when it was made, "
-                f"which has changed since. In AeroSandbox 5.0, {'they follow' if len(changed) > 1 else 'it follows'} "
-                f"the geometry, which changes the coefficients. To keep the old "
-                f"{'values' if len(changed) > 1 else 'value'} in both, set "
-                f"{'them' if len(changed) > 1 else 'it'}: `Airplane(..., {', '.join(f'{key}=...' for key in changed)})`."
-            )
+        if not changed:  # Such as a copy, or a wing that moved
+            self._geometry_of_references = geometry
+            return
+        they = "they follow" if len(changed) > 1 else "it follows"
+        _version5.warn(
+            f"The airplane's {', '.join(f'`{key}`' for key in changed)} came from its geometry when it was made, "
+            f"which has changed since. In AeroSandbox 5.0, {they} the geometry, which changes the coefficients. For "
+            f"the same results in both versions, set the values that you want, as in "
+            f"`Airplane(..., {', '.join(f'{key}=...' for key in changed)})` or `airplane.{changed[0]} = ...`, or make "
+            f"the airplane after changing its wings."
+        )
 
     def _with_fixed_references(self) -> "Airplane":
         """Return a copy whose reference values no longer follow the geometry in AeroSandbox 5.0, such as to deform it."""

@@ -12,7 +12,6 @@ from aerosandbox import _renamed, _version5
 from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
 import copy
-import dis
 import functools
 import inspect
 from typing import Any, Callable, Iterable
@@ -59,7 +58,7 @@ def _float_results(results: dict[str, Any]) -> "_Results":
 
     def convert(x):
         if isinstance(x, (list, tuple)):
-            return type(x)(convert(i) for i in x)
+            return type(x)(convert(i) for i in _version5.items(x))
         if isinstance(x, (float, np.ndarray)) and np.ndim(x) == 0:
             return _FloatResult(x)
         return x
@@ -88,30 +87,14 @@ def _is_batch(vector: Iterable) -> bool:
     )
 
 
-# The instructions of Python that unpack an object or loop over it, such as `a, b, c = x`, `f(*x)`, and `for i in x`. Not
-# calls, so that `numpy.array(x)` (as `list(x)` and `zip(x, y)`) doesn't warn.
-_UNPACKING = {
-    dis.opmap[name]
-    for name in (
-        "UNPACK_SEQUENCE",
-        "UNPACK_EX",
-        "GET_ITER",
-        "LIST_EXTEND",
-        "SET_UPDATE",
-        "CALL_FUNCTION_EX",
-    )
-    if name in dis.opmap
-}
-
-
 class _Vector:
     """
     A vector of results, such as `aero["F_g"]`: a list (or tuple) of its x, y, and z components, as before.
 
     In AeroSandbox 5.0, it is an array of shape (..., 3). So for a batch of flight conditions, `aero["F_g"][0]` is the
-    vector of the first one, and unpacking gives one vector per flight condition. Here, these warn, from outside of
-    AeroSandbox. `aero["F_g"][..., 0]` is the x-component in both versions. (`numpy.array(aero["F_g"])`, which is
-    transposed in 5.0, can't warn without changing how NumPy converts it.)
+    vector of the first one, and iterating over it, as in `Fx, Fy, Fz = aero["F_g"]` or `np.array(aero["F_g"])`, gives
+    one vector per flight condition. Here, these warn. `aero["F_g"][..., 0]` is the x-component in both versions, and
+    `np.unstack(aero["F_g"], axis=-1)` gives the three components. (AeroSandbox iterates with `_version5.items()`.)
     """
 
     __slots__ = ()
@@ -119,38 +102,38 @@ class _Vector:
     def __getitem__(self, index):
         if type(index) is tuple and len(index) == 2 and index[0] is Ellipsis:
             index = index[1]
-        elif not _version5.is_inside(sys._getframe(1)) and _is_batch(
-            super().__iter__()
+        elif (
+            # Not `[:]`, which is the same in AeroSandbox 5.0
+            not (type(index) is slice and index == slice(None))
+            and not _version5.is_inside(sys._getframe(1))
+            and _is_batch(_version5.items(self))
         ):
-            i = index if isinstance(index, int) else "i"
             _version5.warn(
-                f'For a batch of flight conditions, `[{i}]` of a vector of results, such as `aero["F_g"][{i}]`, gives '
-                f"components here, but the vectors of flight conditions in AeroSandbox 5.0, where the vector is an "
-                f'array of shape (..., 3). Write `aero["F_g"][..., {i}]`, which gives the components in both.'
+                'For a batch of flight conditions, an index of a vector of results, such as `aero["F_g"][0]`, gives '
+                "components here, but the vectors of flight conditions in AeroSandbox 5.0, where the vector is an "
+                "array of shape (..., 3). (So do functions of NumPy or pandas that read it by index.) Write "
+                '`aero["F_g"][..., 0]` for a component, or `np.unstack(aero["F_g"], axis=-1)` for all three, which '
+                "work in both versions."
             )
         return super().__getitem__(index)
 
     def __iter__(self):
-        frame = sys._getframe(1)
-        if (
-            not _version5.is_inside(frame)
-            and _is_batch(super().__iter__())
-            and frame.f_code.co_code[frame.f_lasti] in _UNPACKING
-        ):
+        if _is_batch(_version5.items(self)):
             _version5.warn(
-                "For a batch of flight conditions, unpacking a vector of results, such as "
-                '`Fx, Fy, Fz = aero["F_g"]` or `*aero["F_w"]`, gives its components here, but one vector per flight '
-                'condition in AeroSandbox 5.0, where it is an array of shape (..., 3). Write `aero["F_w"][..., 0], '
-                'aero["F_w"][..., 1], aero["F_w"][..., 2]`, which are the components in both.'
+                "For a batch of flight conditions, iterating over a vector of results, as in "
+                '`Fx, Fy, Fz = aero["F_g"]`, `*aero["F_w"]`, `np.array(aero["F_g"])`, `list()`, or `zip()`, gives its '
+                "components here, but one vector per flight condition in AeroSandbox 5.0, where it is an array of "
+                'shape (..., 3). Write `*np.unstack(aero["F_w"], axis=-1)` for the components, or '
+                '`aero["F_g"][..., 0]` for one of them, which work in both versions.'
             )
         return super().__iter__()
 
     def __reduce__(self):  # For pickles and copies, which would iterate
-        return type(self), (list(super().__iter__()),)
+        return type(self), (list(_version5.items(self)),)
 
     def _map_values(self, f: Callable) -> "_Vector":
         """Return the vector with `f` applied to each component, as for `OptiSol.value()`."""
-        return type(self)(f(x) for x in super().__iter__())
+        return type(self)(f(x) for x in _version5.items(self))
 
 
 class _VectorList(_Vector, list):
@@ -295,7 +278,7 @@ def _warn_about_unexpected_arguments(cls: type, unexpected: Iterable[str]) -> No
 
 # Attributes that are not data of an object: not saved to files, and not compared by `==`. The metadata is about the file
 # that an object was saved to. The reference values of an airplane from its geometry tell if it changed later.
-_NOT_DATA = ("_asb_metadata", "_references_from_geometry")
+_NOT_DATA = ("_asb_metadata", "_references_from_geometry", "_geometry_of_references")
 
 
 class AeroSandboxObject(ABC):
@@ -458,7 +441,10 @@ class AeroSandboxObject(ABC):
             if plain.get(type(a), type(a)) is plain.get(type(b), type(b)) and (
                 isinstance(a, (list, tuple))
             ):
-                return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))
+                return len(a) == len(b) and all(
+                    are_equal(x, y)
+                    for x, y in zip(_version5.items(a), _version5.items(b))
+                )
             try:
                 return bool(np.all(a == b))
             except (ValueError, TypeError):

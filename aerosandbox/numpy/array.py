@@ -255,6 +255,53 @@ def stack(arrays: Sequence[Array], axis: int = 0) -> Array:
             )
 
 
+def unstack(x: ArrayLike, /, *, axis: int = 0) -> tuple:
+    """Split an array into a tuple of arrays along an axis, as `numpy.unstack()` (of NumPy 2.1 and newer) does.
+
+    For a vector of results, such as `aero["F_w"]`, `np.unstack(aero["F_w"], axis=-1)` gives its x, y, and z
+    components, in AeroSandbox 4.6 and 5.0 alike. (In 5.0, it is an array of shape (..., 3).) So write
+    `dyn.add_force(*np.unstack(aero["F_w"], axis=-1), axes="wind")`.
+
+    Parameters
+    ----------
+    x : ArrayLike
+        The array.
+    axis : int, optional
+        The axis to split along. Default is 0. For CasADi arrays, only 0, 1, -1, or -2 are valid.
+
+    Returns
+    -------
+    tuple
+        The parts, each without that axis.
+
+    See Also
+    --------
+    numpy.unstack : https://numpy.org/doc/stable/reference/generated/numpy.unstack.html
+    """
+    from aerosandbox import _version5
+    from aerosandbox.common import _is_batch, _Vector
+
+    if isinstance(x, _Vector):
+        if axis != -1 and _is_batch(_version5.items(x)):
+            _version5.warn(
+                f"`np.unstack()` of a vector of results of a batch of flight conditions, with `axis={axis}`, gives its "
+                "components here, but the vectors of the flight conditions in AeroSandbox 5.0, where it is an array "
+                "of shape (..., 3). Write `axis=-1`, which gives the components in both versions."
+            )
+        return tuple(_version5.items(x))
+    if _is_symbolic(x, recursive=False):
+        if axis in (0, -2):
+            return tuple(x[i, :] for i in range(x.shape[0]))
+        if axis in (1, -1):
+            return tuple(x[:, i] for i in range(x.shape[1]))
+        raise ValueError(
+            "CasADi-backend arrays can only be 1D or 2D, so `axis` must be 0 or 1."
+        )
+    if hasattr(_onp, "unstack"):  # NumPy 2.1 and newer
+        return _onp.unstack(x, axis=axis)
+    return tuple(_onp.moveaxis(_onp.asarray(x), axis, 0))
+
+
 @_accepts_numpy_arguments(_onp.hstack)
 def hstack(arrays: Sequence[ArrayLike]) -> _onp.ndarray:
     """Stack arrays in sequence horizontally (column wise).

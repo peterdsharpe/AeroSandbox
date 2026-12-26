@@ -44,6 +44,7 @@ from typing import Any
 import casadi as cas
 import numpy as np
 
+from aerosandbox import _version5
 from aerosandbox._version5 import Version5Warning
 from aerosandbox.numpy import cosspace, geomspace, linspace, logspace, sinspace
 
@@ -226,10 +227,11 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
         # Also vectors of results, written as before AeroSandbox 4.6
         if type(x) in (list, _VectorList):
-            return [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]
+            return [encode(v, f"{path}[{i}]") for i, v in enumerate(_version5.items(x))]
 
         if type(x) in (tuple, _VectorTuple):
-            return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
+            items = enumerate(_version5.items(x))
+            return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in items]}
 
         if type(x) is _Results:  # As a dictionary, as before AeroSandbox 4.6
             x = dict(x)
@@ -369,7 +371,7 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
     ValueError
         If the text is not a valid `.asb` file, or if it needs a newer version of AeroSandbox.
     """
-    from aerosandbox.common import _get_renamed
+    from aerosandbox.common import _VECTORS, _get_renamed, _vector
 
     classes = _get_classes()
     objects = {}  # The objects that are used in several places, by their `$id`
@@ -404,7 +406,9 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
         if _is_place_for_function(name) and type(x) is dict and "$function" in x:
             check(x.keys() == {"$function"}, "a function has unknown parts")
             return _FUNCTIONS[x["$function"]]
-        return decode(x)
+        value = decode(x)
+        # Vectors of results, as AeroSandbox 4.6 gives them, see `aerosandbox.common._Vector`
+        return _vector(value) if name in _VECTORS else value
 
     def decode_analysis(x):
         """Decode the attribute `Trim.analysis`."""

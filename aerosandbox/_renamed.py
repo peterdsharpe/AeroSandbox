@@ -168,13 +168,28 @@ def with_old_names(method: Callable, old_names: dict[str, str]) -> Callable:
     return wrapper
 
 
+_DISPATCHING = set()  # The objects and old names of methods that `old_method()` is passing on to an override
+
+
 def old_method(old: str, method: Callable) -> Callable:
-    """Return a method by its old name, which warns and calls `method`, also from an override through `super()`."""
+    """
+    Return a method by its old name, which warns and calls the method by its new name, so that an override of that
+    applies. From an override of the old name, which `super()` calls, it calls `method`, the one that it overrides.
+    """
 
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         warn(message(type(self).__name__, old, method.__name__, "method"))
-        return method(self, *args, **kwargs)
+        key = (id(self), old)
+        # Not from an override of the old name, nor from `super()` by the old name in an override of the new one
+        overridden = not getattr(getattr(type(self), old), "_is_old_name", False)
+        if overridden or key in _DISPATCHING:
+            return method(self, *args, **kwargs)
+        _DISPATCHING.add(key)
+        try:
+            return getattr(self, method.__name__)(*args, **kwargs)
+        finally:
+            _DISPATCHING.discard(key)
 
     wrapper.__name__, wrapper._is_old_name = old, True
     wrapper.__qualname__ = wrapper.__qualname__.rpartition(".")[0] + "." + old
