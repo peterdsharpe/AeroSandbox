@@ -218,6 +218,11 @@ class _Airfoils:
                 "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
             ) from error
         (_, upper_is_polygon), (_, lower_is_polygon) = airfoil._resample_sides()
+        ### A plate (no area between its sides) is its lines: its splines would cross each other at the leading edge
+        ring = onp.concatenate([upper, lower[1:]])
+        following = onp.roll(ring, -1, axis=0)
+        if onp.sum(ring[:, 0] * following[:, 1] - ring[:, 1] * following[:, 0]) == 0:
+            upper_is_polygon = lower_is_polygon = True
         out = []
         ### The upper side runs from the trailing edge in `repanel()`; backwards, its spline is the same
         for points, is_polygon, ends in (
@@ -741,7 +746,13 @@ def _search(
             xsec_of_edge == i
         )  # Also where it meets the side
         pseudo = pseudo + onp.where(meets[:, None], n, 0)
-    sign = onp.where(onp.sum(to_point * pseudo, -1) < 0, -1.0, 1.0)
+    ### (Where normals cancel, as of a plate, less than their rounding errors counts as zero: outside)
+    noise = (
+        1e-9
+        * onp.linalg.norm(to_point, axis=-1)
+        * (onp.sum(tied[..., 0], -1) + len(faces))
+    )
+    sign = onp.where(onp.sum(to_point * pseudo, -1) < -noise, -1.0, 1.0)
     ### The tip of a cone, at a cross-section of zero size, is closest only from outside
     sizes = onp.linalg.norm(u_axes, axis=-1) + onp.linalg.norm(v_axes, axis=-1)
     at_point = ((t_best == 0) & (sizes[section] == 0)) | (
@@ -820,9 +831,13 @@ def _search(
             heights = onp.sum(
                 (points[:, None] - origins[face_xsecs]) * face_normals, -1
             )
-            other_points = onp.concatenate(
-                [other_points, points[:, None] - heights[..., None] * face_normals], 1
+            ### On a face, the point's projection if it is over the face, else the point of its rim
+            on_face = onp.where(
+                onp.isfinite(face_distances)[..., None],
+                points[:, None] - heights[..., None] * face_normals,
+                best_closest[:, None],
             )
+            other_points = onp.concatenate([other_points, on_face], 1)
             other_normals = onp.concatenate([other_normals, face_normals], 1)
             meets = onp.isfinite(face_distances) | (xsec_of_edge[:, None] == face_xsecs)
             usable = onp.concatenate(
@@ -839,11 +854,19 @@ def _search(
         ### A convex edge is rounded from inside; a concave one, from outside
         apart = other_points - best_closest[:, None]
         tolerance = tie[:, None]
-        convex = (onp.sum(best_normal[:, None] * apart, -1) <= tolerance) & (
-            onp.sum(other_normals * apart, -1) >= -tolerance
+        ### (Where both are closest at the same point of their edge: convex from outside, concave from inside)
+        same = onp.linalg.norm(apart, axis=-1) <= tolerance
+        convex = onp.where(
+            same,
+            (sign > 0)[:, None],
+            (onp.sum(best_normal[:, None] * apart, -1) <= 0)
+            & (onp.sum(other_normals * apart, -1) >= 0),
         )
-        concave = (onp.sum(best_normal[:, None] * apart, -1) >= -tolerance) & (
-            onp.sum(other_normals * apart, -1) <= tolerance
+        concave = onp.where(
+            same,
+            (sign < 0)[:, None],
+            (onp.sum(best_normal[:, None] * apart, -1) >= 0)
+            & (onp.sum(other_normals * apart, -1) <= 0),
         )
         value_in, touches_in = _rolling_ball(s1, s2, cosine, r)
         value_out, touches_out = _rolling_ball(-s1, -s2, cosine, r)

@@ -1092,25 +1092,17 @@ class Airplane(AeroSandboxObject):
         With this, an optimizer can fit things into an airplane, or keep things away from it. A point is inside of the
         airplane if it is inside of any wing, fuselage, or propulsor. Each of these has this method, too.
 
-        This is a fast estimate, not the exact distance. Measured against fine meshes, at points within 2% of the
-        size of a part from its surface, it is this many times the true distance:
+        This is the exact distance to the surface that `mesh_body()` approaches with many points: of a wing, the
+        airfoils of its cross-sections (Kulfan airfoils by their formula; others by the spline through their
+        coordinates that `Airfoil.repanel()` makes), joined by straight lines; of a fuselage, its superellipses,
+        joined the same way; of a propulsor, its cylinder; and flat faces at ends and steps. Measured against meshes
+        with 400 points around each cross-section, it agrees to within the meshes' own error (0.1 to 1%), near and
+        far, inside and outside, with no point on the wrong side, also at noses, tips, winglets, wings that fold
+        back, tilted cross-sections, and airfoils as thin as a plate (which have no inside).
 
-        * Outside: 0.9 to 1.2 on wings, also tapered and twisted ones, and on fuselages; up to 1.4 at bends between
-          wing sections, such as winglets, and 1.5 where a wing folds back over itself.
-
-        * Inside: 0.7 to 1.06 on wings, and on fuselages up to 1.15, or 1.3 between cross-sections that are tilted to
-          each other. Too large inside means that a box can stick out: there, ask for a third more depth than you
-          need. Just behind a nose that widens quickly, from one cross-section to the next, the depth can be 2 to 3
-          times too large, because the plane between two sections is no surface: keep boxes away from the nose by
-          their margin, or give the nose more cross-sections.
-
-        * Farther away, up to 1.2, and often much smaller, such as outside of the blunt end of a fuselage.
-
-        * Between cross-sections that are tilted to each other by about 20 degrees, points within about 3% of the
-          radius from the surface can be on the wrong side. On a tapered wing with a chord of 6 m, it is up to 1 cm.
-
-        * The distance jumps a little at the plane between two sections, as the estimate changes from one to the
-          other: by about 2% of the distance (0.7 mm at 35 mm inside a wing).
+        * The distance has kinks where two points of the surface are closest: deep inside, midway between walls; at
+          the edges of flat ends, of blunt trailing edges and between sections; and where parts meet. An optimizer
+          can get stuck at a kink: then use `rounding`, about 1% of the size of the parts.
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
@@ -1122,25 +1114,32 @@ class Airplane(AeroSandboxObject):
             >>> grid = grid[np.max(np.abs(grid), axis=1) == 0.5]  # On the faces
             >>> points = c[:, None, :] + s[:, None, :] * grid  # (box, point, 3)
 
-        * Where a point may end up in the edge of a flat end of a fuselage or wing, or of a blunt trailing edge,
-          the distance has a kink, and an optimizer can get stuck there. Then use `rounding`, about 1% of the size of
-          the part. (In tests, IPOPT solved such problems from 0 of 13 first guesses without it, and from 12 of 12
-          with it.)
+        * Inside of two parts that overlap, the depth is that in the deeper one, and the true one can be larger.
 
         * Points must have the shape (..., 3), and a fuselage needs two cross-sections at least; else, this raises a
-          `ValueError`.
+          `ValueError`. The coordinates of airfoils other than Kulfan airfoils must be numbers, and Kulfan airfoils
+          need N1 = 0.5 and N2 = 1; else, this raises a `NotImplementedError`.
 
         * Control surfaces count as not deflected.
+
+        * The derivatives are exact, the second ones too, as an optimizer such as IPOPT uses them; with `rounding`,
+          the second ones are close where it rounds an edge. In an `Opti`, the search for the closest points runs
+          in NumPy each time the optimizer asks for values, outside of CasADi's graph.
 
         Parameters
         ----------
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
         rounding : float
-            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
-            It also moves every other distance a little, by about rounding**2 / (4 * the distance to the nearest edge),
-            and adds a jump of about rounding**2 / 4 / (1 m) at the plane between two sections (0.02 mm for 1 cm) to
-            the one above. It may be a number, a tensor, or a variable of `Opti`.
+            The radius [m] of a ball that rounds the edges of each part: convex edges as a ball rolling inside would,
+            and concave ones as one rolling outside would. Where it touches both surfaces of an edge, this is the
+            exact distance to the rounded surface (to the tangent planes there, where the surfaces are curved).
+            Rounding takes material away at convex edges: a sharp edge with an angle w moves back by
+            rounding * (1 / sin(w / 2) - 1), such as 0.4 * rounding at a right angle and 6.7 * rounding at a
+            trailing edge of 15 degrees, and parts thinner than 2 * rounding vanish there. So outside, the true
+            surface can be closer than the distance says; leave that margin when keeping things away. Deeper inside
+            than `rounding`, where two walls are almost as close (within `rounding`), the depth is a smooth minimum
+            of both, smaller by up to rounding / 6. It may be a number, a tensor, or a variable of `Opti`.
 
         Returns
         -------

@@ -848,8 +848,7 @@ class Wing(AeroSandboxObject):
         points : ArrayLike
             Points in geometry axes [m], as an array of shape (..., 3).
         rounding : float
-            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
-            See `Airplane.signed_distance()`.
+            The radius of a ball that rounds the edges [m]. See `Airplane.signed_distance()`.
 
         Returns
         -------

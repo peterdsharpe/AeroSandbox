@@ -58,12 +58,9 @@ def test_sphere():
     exact = onp.linalg.norm(points, axis=1) - 1
     near = onp.abs(exact) < 0.02
     computed = ball().signed_distance(points)
-    assert onp.all(onp.sign(computed) == onp.sign(exact))
-    assert computed[near] == pytest.approx(exact[near], abs=3e-3)
-    outside = (
-        exact > 0
-    )  # Farther away, it can be too small, not too large. (Inside, see the docstring.)
-    assert onp.all(computed[outside] < 1.1 * exact[outside] + 1e-3)
+    assert onp.all(onp.sign(computed[~near]) == onp.sign(exact[~near]))
+    ### Up to the difference between the sphere and its cross-sections joined by straight lines
+    assert computed == pytest.approx(exact, abs=1e-3)
 
 
 def test_wing():
@@ -82,6 +79,51 @@ def test_wing():
     )
     expected = [-t / 2, 0.5 - t / 2, 0.5, 0.5, 1, 0.5]
     assert wing.signed_distance(points) == pytest.approx(expected, abs=3e-3)
+
+
+def test_airfoil_of_coordinates():
+    """The spline through the coordinates, as in `repanel()`: points along its normals are that far from it."""
+    airfoil = asb.Airfoil("naca2412")
+    wing = asb.Wing(xsecs=[asb.WingXSec([0, y, 0], 1, 0, airfoil) for y in (0, 2)])
+    (upper, _), (lower, _) = airfoil._resample_sides(400)
+    ring = onp.concatenate([upper, lower[1:]])
+    tangent = onp.gradient(ring, axis=0)
+    normal = onp.stack([tangent[:, 1], -tangent[:, 0]], axis=1)
+    normal /= onp.linalg.norm(normal, axis=1, keepdims=True)
+    thick = (ring[:, 0] > 0.02) & (ring[:, 0] < 0.9)  # Thicker than the offsets
+    ring, normal = ring[thick], normal[thick]
+    for offset in (0.002, -0.002):
+        points = ring + offset * normal
+        points = onp.stack([points[:, 0], onp.ones(len(points)), points[:, 1]], axis=1)
+        assert wing.signed_distance(points) == pytest.approx(offset, abs=1e-6)
+
+
+def test_plate_has_no_inside():
+    plate = asb.Wing(
+        xsecs=[asb.WingXSec([0, y, 0], 1, 0, asb.Airfoil("naca0000")) for y in (0, 2)]
+    )
+    points = onp.random.default_rng(2).uniform(
+        [-0.2, -0.2, -0.1], [1.2, 2.2, 0.1], (300, 3)
+    )
+    assert onp.all(plate.signed_distance(points) >= 0)
+
+
+def test_rounding_rolls_a_ball():
+    """At the edge of a flat end, as a ball of radius `rounding` that rolls inside leaves it."""
+    r = 0.1
+    x, rho = onp.array(
+        [[-0.05, 0.55], [0.05, 0.45], [0, 0.5], [0.3, 0.3], [-0.2, 0.3]]
+    ).T
+    side, end = rho - 0.5, -x
+    exact = onp.where(
+        (side + r > 0) & (end + r > 0),
+        onp.hypot(side + r, end + r) - r,
+        onp.maximum(side, end),
+    )
+    points = onp.stack([x, rho, 0 * x], axis=1)
+    assert cylinder().signed_distance(points, r) == pytest.approx(exact, abs=1e-9)
+    can = asb.Propulsor(xyz_c=[0, 0, 0], xyz_normal=[1, 0, 0], radius=0.5, length=4)
+    assert can.signed_distance(points, r) == pytest.approx(exact, abs=1e-9)
 
 
 def test_symmetric_wing():
