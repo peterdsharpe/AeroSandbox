@@ -863,3 +863,16 @@ def test_unknown_sizes_with_any_number_of_cross_sections(n):
     size = asb.Opti().variable(init_guess=1.5)
     for symbolic, expected in zip(get_results(size), get_results(1.5)):
         assert np.get_value(symbolic) == pytest.approx(np.array(expected), abs=1e-9)
+
+
+@pytest.mark.parametrize("name, shape", [("chord", r"\(3,\)"), ("twist", r"\(1,\)")])
+@pytest.mark.parametrize(
+    "analysis", [asb.AeroBuildup, asb.VortexLatticeMethod, asb.LiftingLine]
+)
+def test_sizes_that_are_vectors_raise(name, shape, analysis):
+    """The points of an analysis can be vectors, but an airplane has one size."""
+    wing = make_simple_wing(([0, 0, 0], 1), ([0, 3, 0], 1))
+    setattr(wing.xsecs[1], name, np.ones(3 if name == "chord" else 1))
+    airplane = asb.Airplane(wings=[wing], s_ref=3, c_ref=1, b_ref=3)
+    with pytest.raises(ValueError, match=rf"xsecs\[1\]\.{name}` has the shape {shape}"):
+        analysis(airplane, asb.OperatingPoint(velocity=10)).run()

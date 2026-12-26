@@ -1402,6 +1402,8 @@ class Wing(AeroSandboxObject):
         if len(self.xsecs) == 0:
             raise ValueError(f"Wing '{self.name}' has no cross-sections.")
 
+        chords = stack_attribute(self.xsecs, "chord")
+        twists = stack_attribute(self.xsecs, "twist")
         new_xsecs = []
         span_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
@@ -1426,8 +1428,8 @@ class Wing(AeroSandboxObject):
                 # The surface between two cross-sections is ruled, so the vector from the leading to
                 # the trailing edge varies linearly. (The twist angle does not, if the wing tapers.)
                 chord_x, chord_z = [
-                    xsec_a.chord * function(xsec_a.twist) * a_weight
-                    + xsec_b.chord * function(xsec_b.twist) * b_weight
+                    chords[i] * function(twists[i]) * a_weight
+                    + chords[i + 1] * function(twists[i + 1]) * b_weight
                     for function in (np.cosd, np.sind)
                 ]
 

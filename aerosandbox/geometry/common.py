@@ -25,8 +25,15 @@ def reflect_over_XZ_plane(input_vector):
 
 def stack_attribute(xsecs: list, name: str) -> np.ndarray:
     """Return an attribute of all cross-sections, such as "chord", as an array with a value or a row for each."""
-    values = np.array([getattr(xsec, name) for xsec in xsecs])
-    return values if xsecs or not name.startswith("xyz") else np.zeros((0, 3))
+    shape = (3,) if name.startswith("xyz") else ()
+    values = [getattr(xsec, name) for xsec in xsecs]
+    for i, value in enumerate(values):
+        if np.shape(value) != shape:
+            raise ValueError(
+                f"`xsecs[{i}].{name}` has the shape {np.shape(value)}, but it must be {'a vector of 3 numbers' if shape else 'a number'}. "
+                "For several sizes, make an airplane for each."
+            )
+    return np.array(values) if xsecs else np.zeros((0, *shape))
 
 
 def nonzero(x):
