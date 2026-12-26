@@ -673,7 +673,7 @@ def _build_AVL_surface(
             WingXSec(
                 xyz_le=np.array([x, y, z]) * scale + translate,
                 chord=chord * scale[0],
-                twist=angle + part["angle"],
+                twist_deg=angle + part["angle"],
                 airfoil=section["airfoil"],
                 analysis_specific_options={analysis: options},
             )
@@ -727,7 +727,7 @@ def _build_AVL_surface(
                 notes.add(
                     line,
                     f"one unit of AVL's control variable '{name}' deflects this surface by "
-                    f"{gains[0]:g} degrees. Here, `deflection` is the angle of the surface itself, "
+                    f"{gains[0]:g} degrees. Here, `deflection_deg` is the angle of the surface itself, "
                     "positive for a trailing edge that moves down.",
                 )
             if gains[0] != gains[1]:
@@ -752,7 +752,7 @@ def _build_AVL_surface(
                 ControlSurface(
                     name=surface_name,
                     symmetric=sign >= 0,
-                    deflection=deflection,
+                    deflection_deg=deflection,
                     hinge_point=(abs(x_inner) + abs(x_outer)) / 2,
                     trailing_edge=x_inner + x_outer >= 0,
                 )
@@ -806,7 +806,7 @@ def _mirror_AVL_surface(
             mirrored = surface.copy()
             if not surface.symmetric:
                 mirrored.name += " (mirrored)"
-                mirrored.deflection = -surface.deflection
+                mirrored.deflection_deg = -surface.deflection_deg
                 notes.add(
                     part["line"],
                     f"'{wing.name}' becomes two wings, as it is mirrored about y = {y_mirror:g}. To "
@@ -818,7 +818,7 @@ def _mirror_AVL_surface(
                 xyz_le=xsec.xyz_le * np.array([1, -1, 1])
                 + np.array([0, 2 * y_mirror, 0]),
                 chord=xsec.chord,
-                twist=xsec.twist,
+                twist_deg=xsec.twist_deg,
                 airfoil=xsec.airfoil,
                 control_surfaces=control_surfaces,
                 analysis_specific_options={
@@ -1251,7 +1251,7 @@ def _build_XFLR5_wing(
         ):
             direction = transformation @ direction
             z_local = z_local / np.linalg.norm(z_local)
-            xsec.twist = np.arctan2d(-direction @ z_local, direction[0])
+            xsec.twist_deg = np.arctan2d(-direction @ z_local, direction[0])
             skew = np.arcsind(np.clip(direction @ y_local, -1, 1))
             if abs(skew) > 0.1:
                 notes.add(
@@ -1260,8 +1260,8 @@ def _build_XFLR5_wing(
                     "towards the span, as the wing has dihedral here. That is left out.",
                 )
             xsec.xyz_le = xsec.xyz_le - xsec.chord / 4 * (
-                np.cosd(xsec.twist) * np.array([1, 0, 0])
-                - np.sind(xsec.twist) * z_local
+                np.cosd(xsec.twist_deg) * np.array([1, 0, 0])
+                - np.sind(xsec.twist_deg) * z_local
             )
 
         ### At a step, XFLR5 puts the leading edges at the same y and z

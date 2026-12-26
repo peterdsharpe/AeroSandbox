@@ -116,7 +116,7 @@ for speed in speeds:
     except RuntimeError as error:  # there is no such state; the second line says why
         print(f"{speed:6.1f}  NO TRIM. {str(error).splitlines()[1]}")
         continue
-    CL, alpha = trims[-1].aero["CL"], trims[-1].op_point.alpha
+    CL, alpha = trims[-1].aero["CL"], trims[-1].op_point.alpha_deg
     print(
         f"{speed:6.1f}{CL:18.2f}{alpha:17.1f}{trims[-1].deflections['Elevator']:10.1f}"
     )

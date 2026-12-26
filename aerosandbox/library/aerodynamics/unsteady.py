@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import module_getattr, renamed_arguments
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable
 
@@ -105,9 +106,11 @@ def kussners_function(reduced_time: Vectorizable):
     return kussner
 
 
+@renamed_arguments
 def indicial_pitch_response(
     reduced_time: Vectorizable,
-    angle_of_attack: float,  # In degrees
+    *,
+    angle_of_attack_deg: float,
 ):
     """
     Compute the evolution of the lift coefficient in Wagner's problem.
@@ -126,17 +129,19 @@ def indicial_pitch_response(
     ----------
     reduced_time : Vectorizable
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
-    angle_of_attack : float
+    angle_of_attack_deg : float
         The angle of attack, in degrees.
     """
-    return 2 * np.pi * np.deg2rad(angle_of_attack) * wagners_function(reduced_time)
+    return 2 * np.pi * np.deg2rad(angle_of_attack_deg) * wagners_function(reduced_time)
 
 
+@renamed_arguments
 def indicial_gust_response(
     reduced_time: Vectorizable,
     gust_velocity: float,
     plate_velocity: float,
-    angle_of_attack: float = 0,  # In degrees
+    *,
+    angle_of_attack_deg: float = 0,
     chord: float = 1,
 ):
     """
@@ -156,13 +161,13 @@ def indicial_gust_response(
         Velocity in m/s of the top hat gust.
     plate_velocity : float
         Velocity of the thin airfoil entering the gust.
-    angle_of_attack : float
+    angle_of_attack_deg : float
         The angle of attack, in degrees.
     chord : float
         The chord of the plate in meters. Note that the gust response, expressed in reduced
         time, is independent of the chord.
     """
-    angle_of_attack_radians = np.deg2rad(angle_of_attack)
+    angle_of_attack_radians = np.deg2rad(angle_of_attack_deg)
     offset = 1 - np.cos(angle_of_attack_radians)  # Gust entry delay, in semichords
     return (
         2
@@ -192,11 +197,13 @@ def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> f
     )[0]
 
 
+@renamed_arguments
 def calculate_lift_due_to_transverse_gust(
     reduced_time: np.ndarray,
     gust_velocity_profile: Callable[[float], float],
     plate_velocity: float,
-    angle_of_attack: float | Callable[[float], float] = 0,  # In Degrees
+    *,
+    angle_of_attack_deg: float | Callable[[float], float] = 0,
     chord: float = 1,
 ):
     """
@@ -214,7 +221,7 @@ def calculate_lift_due_to_transverse_gust(
         that takes reduced time and returns a velocity.
     plate_velocity : float
         The velocity by which the flat plate enters the gust.
-    angle_of_attack : float | Callable[[float], float]
+    angle_of_attack_deg : float | Callable[[float], float]
         The angle of attack, in degrees. Can either be a float for constant angle of attack or
         a Callable that takes reduced time and returns angle of attack.
     chord : float
@@ -226,20 +233,20 @@ def calculate_lift_due_to_transverse_gust(
     lift_coefficient : np.ndarray
         The lift coefficient history of the flat plate.
     """
-    if isinstance(angle_of_attack, np.ndarray):
+    if isinstance(angle_of_attack_deg, np.ndarray):
         raise TypeError(
             "Please provide either a Callable or a float for the angle of attack"
         )
 
-    if not callable(angle_of_attack):
+    if not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack)
+            return np.deg2rad(angle_of_attack_deg)
 
     else:
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack(reduced_time))
+            return np.deg2rad(angle_of_attack_deg(reduced_time))
 
     def dK_ds(reduced_time):
         return 0.065 * np.exp(-0.13 * reduced_time) + 0.5 * np.exp(-reduced_time)
@@ -260,9 +267,11 @@ def calculate_lift_due_to_transverse_gust(
     return np.array(lift_coefficient)
 
 
+@renamed_arguments
 def calculate_lift_due_to_pitching_profile(
     reduced_time: np.ndarray,
-    angle_of_attack: Callable[[float], float] | float,  # In degrees
+    *,
+    angle_of_attack_deg: Callable[[float], float] | float,
 ):
     """
     Calculate the Duhamel superposition integral of Wagner's problem.
@@ -274,7 +283,7 @@ def calculate_lift_due_to_pitching_profile(
     ----------
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
-    angle_of_attack : Callable[[float], float] | float
+    angle_of_attack_deg : Callable[[float], float] | float
         The angle of attack as a function of reduced time of the flat plate [deg]. Must be a
         Callable that takes reduced time and returns angle of attack.
 
@@ -291,15 +300,15 @@ def calculate_lift_due_to_pitching_profile(
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
-    if not callable(angle_of_attack):
+    if not callable(angle_of_attack_deg):
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack)
+            return np.deg2rad(angle_of_attack_deg)
 
     else:
 
         def AoA_function(reduced_time):
-            return np.deg2rad(angle_of_attack(reduced_time))
+            return np.deg2rad(angle_of_attack_deg(reduced_time))
 
     def dW_ds(reduced_time):  # The derivative of `wagners_function()`
         return 0.335 * 0.3 * np.exp(-0.3 * reduced_time) + 0.165 * 0.0455 * np.exp(
@@ -321,9 +330,11 @@ def calculate_lift_due_to_pitching_profile(
     return np.array(lift_coefficient)
 
 
+@renamed_arguments
 def added_mass_due_to_pitching(
     reduced_time: np.ndarray,
-    angle_of_attack: Callable[[float], float],  # In degrees
+    *,
+    angle_of_attack_deg: Callable[[float], float],
 ):
     """
     Calculate the lift coefficient due to the added mass of a flat plate.
@@ -336,7 +347,7 @@ def added_mass_due_to_pitching(
     ----------
     reduced_time : np.ndarray
         Reduced time, equal to the number of semichords travelled. See function reduced_time.
-    angle_of_attack : Callable[[float], float]
+    angle_of_attack_deg : Callable[[float], float]
         The angle of attack as a function of reduced time of the flat plate [deg].
 
     Returns
@@ -345,7 +356,7 @@ def added_mass_due_to_pitching(
         The lift coefficient history of the flat plate.
     """
 
-    AoA = np.array([np.deg2rad(angle_of_attack(s)) for s in reduced_time])
+    AoA = np.array([np.deg2rad(angle_of_attack_deg(s)) for s in reduced_time])
     da_ds = np.gradient(AoA, reduced_time)
 
     # TODO: generalize to all unsteady motion
@@ -353,11 +364,13 @@ def added_mass_due_to_pitching(
     return np.pi * np.cos(AoA) ** 2 * da_ds
 
 
+@renamed_arguments
 def pitching_through_transverse_gust(
     reduced_time: np.ndarray,
     gust_velocity_profile: Callable[[float], float],
     plate_velocity: float,
-    angle_of_attack: Callable[[float], float] | float,  # In degrees
+    *,
+    angle_of_attack_deg: Callable[[float], float] | float,
     chord: float = 1,
 ):
     """
@@ -391,7 +404,7 @@ def pitching_through_transverse_gust(
         that takes reduced time and returns a velocity.
     plate_velocity : float
         The velocity by which the flat plate enters the gust.
-    angle_of_attack : Callable[[float], float] | float
+    angle_of_attack_deg : Callable[[float], float] | float
         The angle of attack, in degrees. Can either be a float for constant angle of attack or
         a Callable that takes reduced time and returns angle of attack.
     chord : float
@@ -402,17 +415,25 @@ def pitching_through_transverse_gust(
     lift_coefficient : np.ndarray
         The lift coefficient history of the flat plate.
     """
-    if isinstance(angle_of_attack, (float, int)):
-        constant_angle_of_attack = angle_of_attack
+    if isinstance(angle_of_attack_deg, (float, int)):
+        constant_angle_of_attack = angle_of_attack_deg
 
-        def angle_of_attack(reduced_time):
+        def angle_of_attack_deg(reduced_time):
             return constant_angle_of_attack
 
     gust_lift = calculate_lift_due_to_transverse_gust(
-        reduced_time, gust_velocity_profile, plate_velocity, angle_of_attack, chord
+        reduced_time,
+        gust_velocity_profile,
+        plate_velocity,
+        angle_of_attack_deg=angle_of_attack_deg,
+        chord=chord,
     )
-    pitch_lift = calculate_lift_due_to_pitching_profile(reduced_time, angle_of_attack)
-    added_mass_lift = added_mass_due_to_pitching(reduced_time, angle_of_attack)
+    pitch_lift = calculate_lift_due_to_pitching_profile(
+        reduced_time, angle_of_attack_deg=angle_of_attack_deg
+    )
+    added_mass_lift = added_mass_due_to_pitching(
+        reduced_time, angle_of_attack_deg=angle_of_attack_deg
+    )
 
     return gust_lift + pitch_lift + added_mass_lift
 
@@ -615,7 +636,7 @@ def sine_squared_gust(reduced_time: float) -> float:
     return gust_velocity
 
 
-def gaussian_pitch(reduced_time: float) -> float:
+def gaussian_pitch_deg(reduced_time: float) -> float:
     """
     Compute the angle of attack of a pitch maneuver resembling a Gaussian curve.
 
@@ -625,13 +646,13 @@ def gaussian_pitch(reduced_time: float) -> float:
 
     Returns
     -------
-    angle_of_attack : float
+    angle_of_attack_deg : float
         In degrees.
     """
     return -25 * np.exp(-(((reduced_time - 7.5) / 3) ** 2))
 
 
-def linear_ramp_pitch(reduced_time: float) -> float:
+def linear_ramp_pitch_deg(reduced_time: float) -> float:
     """
     Compute the angle of attack of a pitch maneuver resembling a linear ramp.
 
@@ -641,16 +662,18 @@ def linear_ramp_pitch(reduced_time: float) -> float:
 
     Returns
     -------
-    angle_of_attack : float
+    angle_of_attack_deg : float
         In degrees.
     """
     if reduced_time < 7.5:
-        angle_of_attack = -3.3 * reduced_time
+        angle_of_attack_deg = -3.3 * reduced_time
     else:
-        angle_of_attack = 2 * reduced_time - 40
+        angle_of_attack_deg = 2 * reduced_time - 40
 
-    return angle_of_attack
+    return angle_of_attack_deg
 
+
+__getattr__ = module_getattr(globals())  # Names the new names of renamed functions
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
@@ -681,7 +704,7 @@ if __name__ == "__main__":
     ax2 = ax1.twinx()
     ln3 = ax2.plot(
         reduced_time,
-        np.array([gaussian_pitch(s) for s in reduced_time]),
+        np.array([gaussian_pitch_deg(s) for s in reduced_time]),
         label="Guassian Pitch",
         c="red",
         ls="--",
@@ -694,13 +717,23 @@ if __name__ == "__main__":
     plt.title("Gust and pitch example profiles")
 
     total_lift = pitching_through_transverse_gust(
-        reduced_time, top_hat_gust, wing_velocity, gaussian_pitch
+        reduced_time,
+        top_hat_gust,
+        wing_velocity,
+        angle_of_attack_deg=gaussian_pitch_deg,
     )
     gust_lift = calculate_lift_due_to_transverse_gust(
-        reduced_time, top_hat_gust, wing_velocity, gaussian_pitch
+        reduced_time,
+        top_hat_gust,
+        wing_velocity,
+        angle_of_attack_deg=gaussian_pitch_deg,
     )
-    pitch_lift = calculate_lift_due_to_pitching_profile(reduced_time, gaussian_pitch)
-    added_mass_lift = added_mass_due_to_pitching(reduced_time, gaussian_pitch)
+    pitch_lift = calculate_lift_due_to_pitching_profile(
+        reduced_time, angle_of_attack_deg=gaussian_pitch_deg
+    )
+    added_mass_lift = added_mass_due_to_pitching(
+        reduced_time, angle_of_attack_deg=gaussian_pitch_deg
+    )
 
     # Visualize the different sources of lift
     plt.figure(dpi=300)

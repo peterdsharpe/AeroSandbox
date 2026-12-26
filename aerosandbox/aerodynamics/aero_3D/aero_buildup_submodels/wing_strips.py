@@ -141,7 +141,7 @@ class WingStrips:
                     and all(
                         are_known_to_be_equal(getattr(a, key), getattr(b, key))
                         for a, b in zip(surfaces, others)
-                        for key in ("deflection", "hinge_point", "trailing_edge")
+                        for key in ("deflection_deg", "hinge_point", "trailing_edge")
                     )
                 ):
                     return group
@@ -413,7 +413,7 @@ class WingStrips:
         oswalds_efficiency = _inviscid_span_efficiency(
             taper_ratio=wing_taper,
             aspect_ratio=aspect_ratio,
-            sweep=kink_sweep,
+            sweep_deg=kink_sweep,
         )
 
         ### Model for the neutral point movement due to lifting-line unsweep near centerline
@@ -511,7 +511,7 @@ def _mirror(surface: ControlSurface) -> ControlSurface:
     if surface.symmetric:
         return surface
     surface = surface.copy()
-    surface.deflection = -surface.deflection
+    surface.deflection_deg = -surface.deflection_deg
     return surface
 
 
@@ -555,7 +555,7 @@ def _is_zero(x) -> bool:
 def _is_uncambered(airfoil: Airfoil, control_surfaces: list[ControlSurface]) -> bool:
     """Return whether an airfoil is known to have no camber, and no deflected control surfaces."""
     return (
-        all(_is_zero(surf.deflection) for surf in control_surfaces)
+        all(_is_zero(surf.deflection_deg) for surf in control_surfaces)
         and np.is_number(airfoil.__dict__)
         and not _has_own_aerodynamics(airfoil)  # That may have lift anyway
         and np.allclose(airfoil.local_camber(), 0)
@@ -570,13 +570,13 @@ def _is_symmetric(wing: Wing) -> bool:
     """
     if wing.symmetric:
         return all(
-            surf.symmetric or _is_zero(surf.deflection)
+            surf.symmetric or _is_zero(surf.deflection_deg)
             for xsec in wing.xsecs
             for surf in xsec.control_surfaces
         )
     return all(
         _is_zero(xsec.xyz_le[1])
-        and _is_zero(xsec.twist)
+        and _is_zero(xsec.twist_deg)
         and _is_uncambered(xsec.airfoil, xsec.control_surfaces)
         for xsec in wing.xsecs
     )

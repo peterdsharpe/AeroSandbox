@@ -34,7 +34,9 @@ if y_sections[0] != 0 or np.any(np.diff(y_sections) <= 0):
 wing = asb.Wing(
     symmetric=True,
     xsecs=[
-        asb.WingXSec([x, y, 0], chord=chord, twist=twist, airfoil=asb.Airfoil(airfoil))
+        asb.WingXSec(
+            [x, y, 0], chord=chord, twist_deg=twist, airfoil=asb.Airfoil(airfoil)
+        )
         for x, y, chord, twist, airfoil in sections
     ],
 )
@@ -114,7 +116,7 @@ sines = np.sin(np.outer(np.arccos(2 * y / span), n))
 waves = np.linalg.lstsq(sines, loads["lift_per_span"], rcond=None)[0]
 span_efficiency_from_loading = waves[0] ** 2 / np.sum(n * waves**2)
 # 2. The lift slope from the DATCOM formula, meant for wings with straight edges
-sweep_angle = wing.mean_sweep_angle(x_nondim=0.5)
+sweep_angle = wing.mean_sweep_angle_deg(x_nondim=0.5)
 lift_slope_formula = (2 * np.pi) * CL_over_Cl(
     aspect_ratio, vlm.op_point.mach(), sweep_angle, Cl_is_compressible=False
 )

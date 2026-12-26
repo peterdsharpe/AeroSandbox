@@ -1,4 +1,5 @@
-from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
+from aerosandbox._renamed import renamed_arguments
+from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable, ConcreteArray
 import subprocess
@@ -33,9 +34,9 @@ class XFoil(ExplicitAnalysis):
     >>>     Re=1e6,
     >>> )
     >>>
-    >>> result_at_single_alpha = xf.alpha(5)
+    >>> result_at_single_alpha = xf.alpha(alpha_deg=5)
     >>> result_at_several_CLs = xf.cl([0.5, 0.7, 0.8, 0.9])
-    >>> result_at_multiple_alphas = xf.alpha([3, 5, 60])
+    >>> result_at_multiple_alphas = xf.alpha(alpha_deg=[3, 5, 60])
 
     Note: if a result does not converge (such as the 60 degree case in the example above), it
     will not be included in the results.
@@ -470,7 +471,12 @@ class XFoil(ExplicitAnalysis):
                 for i in range(len(columns)):
                     output[columns[i]].append(data[i])
 
-            output = {k: np.array(v, dtype=float) for k, v in output.items()}
+            output = {
+                ("alpha_deg" if k == "alpha" else k): np.array(
+                    v, dtype=float
+                )  # The column in degrees
+                for k, v in output.items()
+            }
 
             # XFoil 6.996 labels these two columns in the opposite order to its data. Itr is a
             # panel index and Xtr an x/c, so a correctly-labeled Itr is never the smaller one.
@@ -502,7 +508,7 @@ class XFoil(ExplicitAnalysis):
                         for dump_filename in directory.glob("dump_a_*.txt")
                     }
 
-                    for alpha in output["alpha"]:
+                    for alpha in output["alpha_deg"]:
                         dump_filename = alpha_to_dump_mapping[
                             min(
                                 alpha_to_dump_mapping.keys(),
@@ -594,9 +600,11 @@ class XFoil(ExplicitAnalysis):
                     "Ability to auto-launch interactive XFoil sessions isn't yet implemented for non-Windows OSes."
                 )
 
+    @renamed_arguments
     def alpha(
         self,
-        alpha: ConcreteVectorizable,
+        *,
+        alpha_deg: ConcreteVectorizable,
         start_at: float | None = 0,
     ) -> dict[str, ConcreteArray]:
         """
@@ -604,7 +612,7 @@ class XFoil(ExplicitAnalysis):
 
         Parameters
         ----------
-        alpha : ConcreteVectorizable
+        alpha_deg : ConcreteVectorizable
             The angle of attack [degrees]. Can be either a float or an iterable of floats,
             such as an array.
         start_at : float | None
@@ -626,11 +634,11 @@ class XFoil(ExplicitAnalysis):
             A dictionary with the XFoil results. Dictionary values are arrays; they may not be
             the same shape as your input array if some points did not converge.
 
-            The keys are the columns that XFoil reports. "Chinge" is there unless `hinge_point_x` is
+            The keys are the columns that XFoil reports, with "alpha_deg" for its "alpha". "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
-        refuse_derivatives("XFoil", self, alpha)
-        alphas = np.reshape(np.array(alpha), -1)
+        refuse_derivatives("XFoil", self, alpha_deg)
+        alphas = np.reshape(np.array(alpha_deg), -1)
 
         commands = []
 
@@ -678,8 +686,8 @@ class XFoil(ExplicitAnalysis):
             read_bl_data_from="alpha" if self.include_bl_data else None,
         )
 
-        sort_order = np.argsort(output["alpha"])
-        return {k: v[sort_order] for k, v in output.items()}
+        sort_order = np.argsort(output["alpha_deg"])
+        return _Results({k: v[sort_order] for k, v in output.items()})
 
     def cl(
         self,
@@ -713,7 +721,7 @@ class XFoil(ExplicitAnalysis):
             A dictionary with the XFoil results. Dictionary values are arrays; they may not be
             the same shape as your input array if some points did not converge.
 
-            The keys are the columns that XFoil reports. "Chinge" is there unless `hinge_point_x` is
+            The keys are the columns that XFoil reports, with "alpha_deg" for its "alpha". "Chinge" is there unless `hinge_point_x` is
             None; "Xcpmin", "Top_Itr" and "Bot_Itr" depend on the version of XFoil.
         """
         refuse_derivatives("XFoil", self, cl)
@@ -765,8 +773,8 @@ class XFoil(ExplicitAnalysis):
             read_bl_data_from="cl" if self.include_bl_data else None,
         )
 
-        sort_order = np.argsort(output["alpha"])
-        return {k: v[sort_order] for k, v in output.items()}
+        sort_order = np.argsort(output["alpha_deg"])
+        return _Results({k: v[sort_order] for k, v in output.items()})
 
 
 if __name__ == "__main__":
@@ -780,9 +788,9 @@ if __name__ == "__main__":
         working_directory=str(Path.home() / "Downloads" / "test"),
     )
 
-    result_at_single_alpha = xf.alpha(5)
+    result_at_single_alpha = xf.alpha(alpha_deg=5)
 
     result_at_several_CLs = xf.cl([-0.1, 0.5, 0.7, 0.8, 0.9])
 
-    result_at_multiple_alphas = xf.alpha([3, 5, 60])
+    result_at_multiple_alphas = xf.alpha(alpha_deg=[3, 5, 60])
     # Note: if a result does not converge (such as the 60 degree case here), it will not be included in the results.

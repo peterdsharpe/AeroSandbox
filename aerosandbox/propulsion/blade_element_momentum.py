@@ -1,4 +1,5 @@
 from aerosandbox.common import (
+    _Results,
     ImplicitAnalysis,
     are_known_to_be_equal,
     find_in,
@@ -200,9 +201,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             is an array, they have one column per operating point:
 
             - "r" : radius of each station [m]. Always 1D.
-            - "chord", "twist" : chord [m] and twist [degrees] of each station. Always 1D.
-            - "phi" : inflow angle, between the local flow and the propeller's disk [degrees]
-            - "alpha" : angle of attack [degrees]
+            - "chord", "twist_deg" : chord [m] and twist [degrees] of each station. Always 1D.
+            - "phi_deg" : inflow angle, between the local flow and the propeller's disk [degrees]
+            - "alpha_deg" : angle of attack [degrees]
             - "Re", "mach" : Reynolds and Mach numbers, without induced velocities [-]
             - "CL", "CD" : lift and drag coefficients of the section [-]
             - "velocity" : speed of the local flow, with induced velocities [m/s]
@@ -249,7 +250,7 @@ class BladeElementMomentum(ImplicitAnalysis):
 
         radii = np.reshape(np.array([xsec.radius for xsec in xsecs]), (-1, 1))
         chords = np.reshape(np.array([xsec.chord for xsec in xsecs]), (-1, 1))
-        twists = np.reshape(np.array([xsec.twist for xsec in xsecs]), (-1, 1))
+        twists = np.reshape(np.array([xsec.twist_deg for xsec in xsecs]), (-1, 1))
 
         r = interpolate @ radii
         dr = difference @ radii
@@ -341,7 +342,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             for airfoil, share in airfoils:
                 rows = np.nonzero(share)[0]
                 aero = airfoil.get_aero_from_neuralfoil(
-                    alpha=flatten(alpha, rows),
+                    alpha_deg=flatten(alpha, rows),
                     Re=flatten(Re, rows),
                     mach=flatten(mach, rows),
                     n_crit=self.n_crit,
@@ -433,7 +434,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                 radial_resolution=resolution,
                 n_crit=self.n_crit,
                 model_size=self.model_size,
-            ).run()["phi"]
+            ).run()["phi_deg"]
             phi = np.reshape(
                 self.opti.variable(
                     init_guess=np.reshape(np.clip(initial_phi, 1, 89), -1),
@@ -460,7 +461,9 @@ class BladeElementMomentum(ImplicitAnalysis):
             else:
                 phi = np.differentiate_root(
                     get_residual,
-                    np.reshape(get_numbers(self).run()["phi"], (n_stations, n_points)),
+                    np.reshape(
+                        get_numbers(self).run()["phi_deg"], (n_stations, n_points)
+                    ),
                 )
             flow = get_flow(phi)
             if np.any(flow["dot_product"] < 0):
@@ -510,33 +513,35 @@ class BladeElementMomentum(ImplicitAnalysis):
         def finalize_stations(x):
             return np.reshape(x, -1) if has_scalar_inputs else x
 
-        return {
-            "thrust": finalize(thrust),
-            "torque": finalize(torque),
-            "power": finalize(power),
-            "efficiency": finalize(thrust * Vx / power),
-            "figure_of_merit": finalize(
-                np.fabs(thrust) ** 1.5 / (2 * rho * disk_area) ** 0.5 / power
-            ),
-            "J": finalize(Vx / (n * diameter)),
-            "CT": finalize(thrust / (rho * n**2 * diameter**4)),
-            "CP": finalize(power / (rho * n**3 * diameter**5)),
-            "CQ": finalize(torque / (rho * n**2 * diameter**5)),
-            "r": np.reshape(r, -1),
-            "chord": np.reshape(chord, -1),
-            "twist": np.reshape(twist, -1),
-            "phi": finalize_stations(phi),
-            "alpha": finalize_stations(as_matrix(twist) - phi),
-            "Re": finalize_stations(Re),
-            "mach": finalize_stations(mach),
-            "CL": finalize_stations(flow["CL"]),
-            "CD": finalize_stations(flow["CD"]),
-            "velocity": finalize_stations(W),
-            "axial_induced_velocity": finalize_stations(axial_induced_velocity),
-            "swirl_velocity": finalize_stations(Vy - W * flow["cos"]),
-            "thrust_per_length": finalize_stations(thrust_per_length),
-            "torque_per_length": finalize_stations(torque_per_length),
-        }
+        return _Results(
+            {
+                "thrust": finalize(thrust),
+                "torque": finalize(torque),
+                "power": finalize(power),
+                "efficiency": finalize(thrust * Vx / power),
+                "figure_of_merit": finalize(
+                    np.fabs(thrust) ** 1.5 / (2 * rho * disk_area) ** 0.5 / power
+                ),
+                "J": finalize(Vx / (n * diameter)),
+                "CT": finalize(thrust / (rho * n**2 * diameter**4)),
+                "CP": finalize(power / (rho * n**3 * diameter**5)),
+                "CQ": finalize(torque / (rho * n**2 * diameter**5)),
+                "r": np.reshape(r, -1),
+                "chord": np.reshape(chord, -1),
+                "twist_deg": np.reshape(twist, -1),
+                "phi_deg": finalize_stations(phi),
+                "alpha_deg": finalize_stations(as_matrix(twist) - phi),
+                "Re": finalize_stations(Re),
+                "mach": finalize_stations(mach),
+                "CL": finalize_stations(flow["CL"]),
+                "CD": finalize_stations(flow["CD"]),
+                "velocity": finalize_stations(W),
+                "axial_induced_velocity": finalize_stations(axial_induced_velocity),
+                "swirl_velocity": finalize_stations(Vy - W * flow["cos"]),
+                "thrust_per_length": finalize_stations(thrust_per_length),
+                "torque_per_length": finalize_stations(torque_per_length),
+            }
+        )
 
     @staticmethod
     def _solve_for_inflow_angles(get_residual, twist: np.ndarray) -> np.ndarray:

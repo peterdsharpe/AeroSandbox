@@ -13,6 +13,7 @@ from aerosandbox.common import (
     ImplicitAnalysis,
     find_in,
     get_numbers,
+    _Results,
 )
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.geometry.common import stack_attribute
@@ -111,14 +112,14 @@ class _Shape(AeroSandboxObject):
     turns, middle_turns : list[np.ndarray]
         The matrices that turn the undeformed wing to the deformed one, at the stations and at the
         middle of the elements.
-    twist : np.ndarray
+    twist_deg : np.ndarray
         The change of the twist angle at each station [degrees].
     """
 
     points: list[np.ndarray]
     turns: list[np.ndarray]
     middle_turns: list[np.ndarray]
-    twist: np.ndarray
+    twist_deg: np.ndarray
 
 
 class AeroelasticAnalysis(ImplicitAnalysis):
@@ -157,7 +158,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     >>> )
     >>> analysis = asb.AeroelasticAnalysis(
     >>>     airplane=airplane,
-    >>>     op_point=asb.OperatingPoint(velocity=20, alpha=4),
+    >>>     op_point=asb.OperatingPoint(velocity=20, alpha_deg=4),
     >>>     EI=spar.EI,
     >>>     GJ=spar.GJ,
     >>>     axis_x_over_c=0.3,
@@ -165,7 +166,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     >>>     mass_x_over_c=0.4,
     >>> )
     >>> aero = analysis.run()
-    >>> aero["CL"], aero["CD"], aero["heave"][-1], aero["twist"][-1], aero["bending_moment"][0]
+    >>> aero["CL"], aero["CD"], aero["heave"][-1], aero["twist_deg"][-1], aero["bending_moment"][0]
     >>> analysis.get_divergence_speed(), analysis.get_flutter_speed()
 
     To trim the airplane, with the wing in its deformed shape:
@@ -469,7 +470,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             points=points,
             turns=turns,
             middle_turns=middle_turns,
-            twist=np.array(twist),
+            twist_deg=np.array(twist),
         )
 
     def _make_vlm(self, shape: _Shape | None = None) -> VortexLatticeMethod:
@@ -479,7 +480,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             displacements = [b - a for a, b in zip(self._beam.points, shape.points)]
             wings[self.wing] = wings[self.wing].deform(
                 [np.array([d[i] for d in displacements]) for i in range(3)],
-                twist=shape.twist,
+                twist_deg=shape.twist_deg,
                 axis_x_over_c=self.axis_x_over_c,
             )
         # The coefficients keep the reference values of the shape without loads
@@ -669,7 +670,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             - 'x', 'y', 'z' : the points on the elastic axis, before the wing deforms, in geometry
               axes [m]
             - 'heave' : how far these move up (in the z direction) [m]
-            - 'twist' : the change of the twist angle, positive nose-up [degrees]
+            - 'twist_deg' : the change of the twist angle, positive nose-up [degrees]
             - 'shear' : the shear force inside the wing, from all loads outboard [N]. Positive if they
               pull up.
             - 'bending_moment' : the moment in up-and-down bending [Nm]. Positive if it bends the tip
@@ -769,19 +770,21 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             )
 
         x, y, z = [np.array([beam.points[i][j] for i in beam.xsecs]) for j in range(3)]
-        return {
-            **aero,
-            "x": x,
-            "y": y,
-            "z": z,
-            "heave": np.array([shape.points[i][2] for i in beam.xsecs]) - z,
-            "twist": shape.twist[np.array(beam.xsecs)],
-            "shear": get_local(forces, 2),
-            "bending_moment": get_local(moments, 0),
-            "chordwise_bending_moment": -get_local(moments, 2),
-            "torque": get_local(moments, 1),
-            "deformed_airplane": vlm.airplane,
-        }
+        return _Results(
+            {
+                **aero,
+                "x": x,
+                "y": y,
+                "z": z,
+                "heave": np.array([shape.points[i][2] for i in beam.xsecs]) - z,
+                "twist_deg": shape.twist_deg[np.array(beam.xsecs)],
+                "shear": get_local(forces, 2),
+                "bending_moment": get_local(moments, 0),
+                "chordwise_bending_moment": -get_local(moments, 2),
+                "torque": get_local(moments, 1),
+                "deformed_airplane": vlm.airplane,
+            }
+        )
 
     def get_divergence_speed(self) -> float:
         """

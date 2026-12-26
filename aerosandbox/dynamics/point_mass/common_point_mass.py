@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import get_opti
+from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
@@ -135,6 +136,10 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         for key in new_state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
+                if key in _renamed.RENAMED:
+                    self._check_renamed(
+                        key
+                    )  # An old name raises an error that names the new one
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
@@ -424,7 +429,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             `time`, or a scalar if it is constant.
 
             Between the points, these are interpolated linearly. So are the attributes of this
-            instance that are not states, i.e., the mass properties, `alpha`, `beta`, and `bank` of
+            instance that are not states, i.e., the mass properties, `alpha_deg`, `beta_deg`, and `bank` of
             point masses, and the angular momenta `hx_b`, `hy_b`, and `hz_b` of rigid bodies.
 
         Returns
@@ -662,8 +667,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         return OperatingPoint(
             atmosphere=Atmosphere(altitude=self.altitude),
             velocity=self.speed,
-            alpha=self.alpha,
-            beta=self.beta,
+            alpha_deg=self.alpha_deg,
+            beta_deg=self.beta_deg,
             p=0,
             q=0,
             r=0,

@@ -50,7 +50,7 @@ for fraction in np.unique(  # of the half-span
         asb.WingXSec(
             xyz_le=[y * np.tand(sweep), y, 0],
             chord=root_chord + fraction * (tip_chord - root_chord),
-            twist=-washout * fraction,
+            twist_deg=-washout * fraction,
             airfoil=airfoil,
             # A control surface runs from its cross-section to the next one outboard.
             control_surfaces=[elevon] if fraction >= elevon_start else [],
@@ -112,7 +112,11 @@ for name, speed in [("Cruise", velocity), ("1.3 x stall speed", 1.3 * stall_spee
     except RuntimeError as error:  # there is no such state; the second line says why
         print(f"{name:17}{speed:7.1f}  NO TRIM. {str(error).splitlines()[1]}")
         continue
-    CL, alpha, elevon = trim.aero["CL"], trim.op_point.alpha, trim.deflections["Elevon"]
+    CL, alpha, elevon = (
+        trim.aero["CL"],
+        trim.op_point.alpha_deg,
+        trim.deflections["Elevon"],
+    )
     direction = "up" if elevon < 0 else "down"
     print(
         f"{name:17}{speed:7.1f}{CL:8.2f}{alpha:19.1f}{abs(elevon):11.1f} {direction:4}"

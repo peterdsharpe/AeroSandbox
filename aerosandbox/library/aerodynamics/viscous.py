@@ -1,3 +1,4 @@
+from aerosandbox._renamed import renamed_arguments
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Literal
@@ -186,13 +187,14 @@ def Cf_flat_plate(
         )
 
 
-def Cl_flat_plate(alpha, Re_c=None):
+@renamed_arguments
+def Cl_flat_plate(*, alpha_deg, Re_c=None):
     """
     Compute the approximate lift coefficient of a flat plate, following thin airfoil theory.
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, normalized to the length of the flat plate.
@@ -206,16 +208,16 @@ def Cl_flat_plate(alpha, Re_c=None):
         warnings.warn(
             "`Re_c` input will be deprecated in a future version.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=3,  # Past `renamed_arguments`
         )
 
-    alpha_rad = alpha * np.pi / 180
+    alpha_rad = alpha_deg * np.pi / 180
     return 2 * np.pi * alpha_rad
 
 
 def Cd_flat_plate_normal():
     """
-    Compute the drag coefficient of a flat plate oriented normal to the flow (alpha = 90 deg).
+    Compute the drag coefficient of a flat plate oriented normal to the flow (at 90 degrees of angle of attack).
 
     Note: Cd for this case is effectively invariant of Re.
 
@@ -234,7 +236,8 @@ def Cd_flat_plate_normal():
     return 2.202
 
 
-def Cl_2412(alpha, Re_c):
+@renamed_arguments
+def Cl_2412(*, alpha_deg, Re_c):
     """
     Compute the lift coefficient of a NACA 2412 airfoil, using a curve fit to 2D XFoil data.
 
@@ -242,23 +245,24 @@ def Cl_2412(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a NACA 2412 airfoil, 2D XFoil data
-    # Within -2 < alpha < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9892
+    # Within -2 < alpha_deg < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9892
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
-    return 0.2568 + 0.1206 * alpha - 0.002018 * alpha**2
+    return 0.2568 + 0.1206 * alpha_deg - 0.002018 * alpha_deg**2
 
 
-def Cd_profile_2412(alpha, Re_c):
+@renamed_arguments
+def Cd_profile_2412(*, alpha_deg, Re_c):
     """
     Compute the profile drag coefficient of a NACA 2412 airfoil, using a curve fit.
 
@@ -266,18 +270,18 @@ def Cd_profile_2412(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a NACA 2412 airfoil in incompressible flow.
-    # Within -2 < alpha < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9713
+    # Within -2 < alpha_deg < 12 and 10^5 < Re_c < 10^7, has R^2 = 0.9713
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     Re_c = np.maximum(Re_c, 1)
     log_Re = np.log(Re_c)
@@ -293,16 +297,17 @@ def Cd_profile_2412(alpha, Re_c):
 
     log_CD = (
         CD0
-        + cx * (alpha - alpha0) ** 2
+        + cx * (alpha_deg - alpha0) ** 2
         + cy * (log_Re - Re0) ** 2
-        + cxy * (alpha - alpha1) * (log_Re - Re1)
+        + cxy * (alpha_deg - alpha1) * (log_Re - Re1)
     )  # basically, a rotated paraboloid in logspace
     CD = np.exp(log_CD)
 
     return CD
 
 
-def Cl_e216(alpha, Re_c):
+@renamed_arguments
+def Cl_e216(*, alpha_deg, Re_c):
     """
     Compute the lift coefficient of an Eppler 216 airfoil, using a curve fit to 2D XFoil data.
 
@@ -310,20 +315,20 @@ def Cl_e216(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a Eppler 216 (e216) airfoil, 2D XFoil data. Incompressible flow.
-    # Within -2 < alpha < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9994
-    # Likely valid from -6 < alpha < 12 and 10^4 < Re_c < Inf.
+    # Within -2 < alpha_deg < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9994
+    # Likely valid from -6 < alpha_deg < 12 and 10^4 < Re_c < Inf.
     # See: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -342,7 +347,7 @@ def Cl_e216(alpha, Re_c):
     rtr2 = -3.3634858542657771e00
     xsl = -1.2220899840236835e-01
 
-    a = alpha
+    a = alpha_deg
     r = log10_Re
 
     Cl = (c0t + a1t * a + a4t * a**4) * 1 / (
@@ -354,7 +359,8 @@ def Cl_e216(alpha, Re_c):
     return Cl
 
 
-def Cd_profile_e216(alpha, Re_c):
+@renamed_arguments
+def Cd_profile_e216(*, alpha_deg, Re_c):
     """
     Compute the profile drag coefficient of an Eppler 216 airfoil, using a curve fit.
 
@@ -362,20 +368,20 @@ def Cd_profile_e216(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a Eppler 216 (e216) airfoil, 2D XFoil data. Incompressible flow.
-    # Within -2 < alpha < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9995
-    # Likely valid from -6 < alpha < 12 and 10^4 < Re_c < 10^6.
+    # Within -2 < alpha_deg < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9995
+    # Likely valid from -6 < alpha_deg < 12 and 10^4 < Re_c < 10^6.
     # see: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -392,7 +398,7 @@ def Cd_profile_e216(alpha, Re_c):
     rtr = 3.0218483612170434e01
     rtr2 = -2.4515094313899279e00
 
-    a = alpha
+    a = alpha_deg
     r = log10_Re
 
     log10_Cd = (c0t + a1t * a + a4t * a**4) * 1 / (
@@ -406,7 +412,8 @@ def Cd_profile_e216(alpha, Re_c):
     return Cd
 
 
-def Cd_wave_e216(Cl, mach, sweep=0.0):
+@renamed_arguments
+def Cd_wave_e216(Cl, mach, *, sweep_deg=0.0):
     r"""
     Compute the wave drag coefficient of an Eppler 216 airfoil, using a curve fit.
 
@@ -419,7 +426,7 @@ def Cd_wave_e216(Cl, mach, sweep=0.0):
         Lift coefficient
     mach
         Mach number
-    sweep
+    sweep_deg
         Sweep angle, in deg
 
     Returns
@@ -431,11 +438,11 @@ def Cd_wave_e216(Cl, mach, sweep=0.0):
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     mach = np.fmax(mach, 0)
-    mach_perpendicular = mach * np.cosd(sweep)  # Relation from FVA Eq. 8.176
-    Cl_perpendicular = Cl / np.cosd(sweep) ** 2  # Relation from FVA Eq. 8.177
+    mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176
+    Cl_perpendicular = Cl / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
     return (
         np.fmax(
             mach_perpendicular
@@ -454,7 +461,8 @@ def Cd_wave_e216(Cl, mach, sweep=0.0):
     ) ** 2
 
 
-def Cl_rae2822(alpha, Re_c):
+@renamed_arguments
+def Cl_rae2822(*, alpha_deg, Re_c):
     """
     Compute the lift coefficient of a RAE2822 airfoil, using a curve fit to 2D XFoil data.
 
@@ -462,20 +470,20 @@ def Cl_rae2822(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a RAE2822 airfoil, 2D XFoil data. Incompressible flow.
-    # Within -2 < alpha < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9857
-    # Likely valid from -6 < alpha < 12 and 10^4 < Re_c < 10^6.
+    # Within -2 < alpha_deg < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9857
+    # Likely valid from -6 < alpha_deg < 12 and 10^4 < Re_c < 10^6.
     # See: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\rae2822
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -492,7 +500,7 @@ def Cl_rae2822(alpha, Re_c):
     ctr = 1.3082854754897108e01
     rtr = 2.6963082864300731e00
 
-    a = alpha
+    a = alpha_deg
     r = log10_Re
 
     Cl = (c0t + a1t * a + a4t * a**4) * 1 / (
@@ -504,7 +512,8 @@ def Cl_rae2822(alpha, Re_c):
     return Cl
 
 
-def Cd_profile_rae2822(alpha, Re_c):
+@renamed_arguments
+def Cd_profile_rae2822(*, alpha_deg, Re_c):
     """
     Compute the profile drag coefficient of a RAE2822 airfoil, using a curve fit.
 
@@ -512,20 +521,20 @@ def Cd_profile_rae2822(alpha, Re_c):
 
     Parameters
     ----------
-    alpha
+    alpha_deg
         Angle of attack [deg]
     Re_c
         Reynolds number, referenced to chord.
     """
     # A curve fit I did to a RAE2822 airfoil, 2D XFoil data. Incompressible flow.
-    # Within -2 < alpha < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9995
-    # Likely valid from -6 < alpha < 12 and 10^4 < Re_c < Inf.
+    # Within -2 < alpha_deg < 12 and 10^4 < Re_c < 10^6, has R^2 = 0.9995
+    # Likely valid from -6 < alpha_deg < 12 and 10^4 < Re_c < Inf.
     # see: C:\Projects\GitHub\firefly_aerodynamics\Gists and Ideas\XFoil Drag Fitting\e216
 
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     Re_c = np.fmax(Re_c, 1)
     log10_Re = np.log10(Re_c)
@@ -541,7 +550,7 @@ def Cd_profile_rae2822(alpha, Re_c):
     r1t = -4.9133662875044504e-01
     rt = 5.0070459892411696e00
 
-    a = alpha
+    a = alpha_deg
     r = log10_Re
 
     log10_Cd = (c0t + r1t * (r - 4)) * (
@@ -556,7 +565,8 @@ def Cd_profile_rae2822(alpha, Re_c):
     return Cd
 
 
-def Cd_wave_rae2822(Cl, mach, sweep=0.0):
+@renamed_arguments
+def Cd_wave_rae2822(Cl, mach, *, sweep_deg=0.0):
     r"""
     Compute the wave drag coefficient of a RAE2822 airfoil, using a curve fit.
 
@@ -569,7 +579,7 @@ def Cd_wave_rae2822(Cl, mach, sweep=0.0):
         Lift coefficient
     mach
         Mach number
-    sweep
+    sweep_deg
         Sweep angle, in deg
 
     Returns
@@ -581,11 +591,11 @@ def Cd_wave_rae2822(Cl, mach, sweep=0.0):
     warnings.warn(
         "This function is deprecated. Use `asb.Airfoil.get_aero_from_neuralfoil()` instead.",
         DeprecationWarning,
-        stacklevel=2,
+        stacklevel=3,  # Past `renamed_arguments`
     )
     mach = np.fmax(mach, 0)
-    mach_perpendicular = mach * np.cosd(sweep)  # Relation from FVA Eq. 8.176
-    Cl_perpendicular = Cl / np.cosd(sweep) ** 2  # Relation from FVA Eq. 8.177
+    mach_perpendicular = mach * np.cosd(sweep_deg)  # Relation from FVA Eq. 8.176
+    Cl_perpendicular = Cl / np.cosd(sweep_deg) ** 2  # Relation from FVA Eq. 8.177
     return (
         np.fmax(
             mach_perpendicular

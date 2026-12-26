@@ -1,5 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 import aerosandbox.tools.units as u
 
 
@@ -47,7 +48,7 @@ def mass_wing_simple(
 
     k_w = np.blend((design_mass_TOGW - 5670) / 2000, 6.67e-3, 4.90e-3)
 
-    span = wing.span() / np.cosd(wing.mean_sweep_angle(x_nondim=0.5))
+    span = wing.span() / np.cosd(wing.mean_sweep_angle_deg(x_nondim=0.5))
 
     wing_root_thickness = wing.xsecs[0].airfoil.max_thickness() * wing.xsecs[0].chord
 
@@ -61,10 +62,12 @@ def mass_wing_simple(
     )
 
 
+@renamed_arguments
 def mass_wing_high_lift_devices(
     wing: asb.Wing,
     max_airspeed_for_flaps: float,
-    flap_deflection_angle: float = 30,
+    *,
+    flap_deflection_angle_deg: float = 30,
     k_f1: float = 1.0,
     k_f2: float = 1.0,
 ) -> float:
@@ -80,7 +83,7 @@ def mass_wing_high_lift_devices(
         An instance of AeroSandbox's Wing class.
     max_airspeed_for_flaps : float
         The maximum airspeed at which the flaps can be deployed [m/s].
-    flap_deflection_angle : float
+    flap_deflection_angle_deg : float
         The angle to which the flaps can be deflected [deg]. Default value is 30 degrees.
     k_f1 : float
         Configuration factor 1, with values:
@@ -112,7 +115,7 @@ def mass_wing_high_lift_devices(
     span = wing.span()
 
     # Sweep at 50% chord
-    sweep_half_chord = wing.mean_sweep_angle(x_nondim=0.5)
+    sweep_half_chord = wing.mean_sweep_angle_deg(x_nondim=0.5)
     cos_sweep_half_chord = np.cosd(sweep_half_chord)
 
     # span_structural is the "structural" wing span, which takes into account the wing's sweep angle.
@@ -130,8 +133,8 @@ def mass_wing_high_lift_devices(
         * (S_flaps * span_structural) ** (3 / 16)
         * (
             (max_airspeed_for_flaps / 100) ** 2
-            * np.sind(flap_deflection_angle)
-            * np.cosd(wing.mean_sweep_angle(x_nondim=1))
+            * np.sind(flap_deflection_angle_deg)
+            * np.cosd(wing.mean_sweep_angle_deg(x_nondim=1))
             / root_t_over_c
         )
         ** (3 / 4)
@@ -205,7 +208,7 @@ def mass_wing_basic_structure(
     span = wing.span()
 
     # Sweep at 50% chord
-    sweep_half_chord = wing.mean_sweep_angle(x_nondim=0.5)
+    sweep_half_chord = wing.mean_sweep_angle_deg(x_nondim=0.5)
     cos_sweep_half_chord = np.cosd(sweep_half_chord)
 
     # Structural wing span
@@ -230,7 +233,10 @@ def mass_wing_basic_structure(
     k_st = (
         1
         + 9.06e-4
-        * ((span * np.cosd(wing.mean_sweep_angle(x_nondim=0))) ** 3 / design_mass_TOGW)
+        * (
+            (span * np.cosd(wing.mean_sweep_angle_deg(x_nondim=0))) ** 3
+            / design_mass_TOGW
+        )
         * (never_exceed_airspeed / 100 / root_t_over_c) ** 2
         * cos_sweep_half_chord
     )
@@ -296,6 +302,7 @@ def mass_wing_spoilers_and_speedbrakes(wing: asb.Wing, mass_basic_wing: float) -
     return mass_spoilers_and_speedbrakes
 
 
+@renamed_arguments
 def mass_wing(
     wing: asb.Wing,
     design_mass_TOGW: float,
@@ -304,7 +311,8 @@ def mass_wing(
     never_exceed_airspeed: float,
     max_airspeed_for_flaps: float,
     main_gear_mounted_to_wing: bool = True,
-    flap_deflection_angle: float = 30,
+    *,
+    flap_deflection_angle_deg: float = 30,
     strut_y_location: float | None = None,
     return_dict: bool = False,
     k_e: float = 0.95,
@@ -332,7 +340,7 @@ def mass_wing(
         absence of other information, 1.8x stall speed is a good guess.
     main_gear_mounted_to_wing : bool
         Whether the main gear is mounted to the wing structure.
-    flap_deflection_angle : float
+    flap_deflection_angle_deg : float
         The maximum deflection angle of the flaps [deg].
     strut_y_location : float | None
         The y-location of the strut (if any), relative to the wing's leading edge [m]. If None,
@@ -355,7 +363,7 @@ def mass_wing(
     mass_high_lift_devices = mass_wing_high_lift_devices(
         wing=wing,
         max_airspeed_for_flaps=max_airspeed_for_flaps,
-        flap_deflection_angle=flap_deflection_angle,
+        flap_deflection_angle_deg=flap_deflection_angle_deg,
     )
     # Basic wing structure mass estimation
     mass_basic_wing = mass_wing_basic_structure(

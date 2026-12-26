@@ -31,7 +31,7 @@ def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
     for name, part in [
         (attribute, surface)
         for surface in surfaces
-        for attribute in ("deflection", "hinge_point")
+        for attribute in ("deflection_deg", "hinge_point")
     ]:
         shape = np.shape(getattr(part, name))
         if shape != ():
@@ -158,13 +158,13 @@ class _StabilityDerivatives:
                 self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
                 return results
 
-        is_needed = {"alpha": alpha, "beta": beta, "p": p, "q": q, "r": r}
+        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
         # c_ref / 2 from the center of rotation.
         radians = {
-            "alpha": np.degrees(1),  # [degrees]
-            "beta": np.degrees(1),
+            "alpha_deg": np.degrees(1),
+            "beta_deg": np.degrees(1),
             "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
@@ -191,10 +191,10 @@ class _StabilityDerivatives:
                     incremented_results[name][coefficient] - results[coefficient]
                 ) / step
 
-            if name in ("alpha", "beta"):
+            if name in ("alpha_deg", "beta_deg"):
                 key, moment, force, length = {
-                    "alpha": ("x_np", "Cma", "CLa", airplane.c_ref),
-                    "beta": ("x_np_lateral", "Cnb", "CYb", airplane.b_ref),
+                    "alpha_deg": ("x_np", "Cma", "CLa", airplane.c_ref),
+                    "beta_deg": ("x_np_lateral", "Cnb", "CYb", airplane.b_ref),
                 }[name]
                 # Without any force, there is no neutral point.
                 force = np.where(results[force] == 0, np.nan, results[force])
