@@ -79,11 +79,11 @@ surface.export(folder / "glider.vtp")  # Also with the part of each triangle
 print(*sorted(path.name for path in folder.iterdir()), sep="\n")
 ```
 
-Each edge belongs to exactly two triangles, and no triangle cuts through another, so a mesher that needs a closed surface, such as TetGen or fTetWild, can fill the air around it with cells. The file is in meters. A 3D printer's slicer reads STL in millimeters: scale it there, for example by 1000 / 20 for a model at 1:20.
+Each edge belongs to exactly two triangles, and no triangle cuts through another, so a mesher that needs a closed surface can fill the air around it with cells. Along the seams, some triangles are very thin, though. TetGen meshed the air around three of five test airplanes as they were, and found the thin triangles of the other two too close to each other. For a CFD mesh with good cells, let a mesher remesh the surface first, as fTetWild does. The file is in meters. A 3D printer's slicer reads STL in millimeters: scale it there, for example by 1000 / 20 for a model at 1:20.
 
 ## For a neural surrogate, or the adjoint of a CFD code
 
-A neural surrogate, or an adjoint solver, gives the derivative of a result (such as the drag) by each point of the surface. With these, PyTorch finds the derivative of that result by any dimension of the airplane. Here we use the volume and the wetted area of the airplane as stand-ins for such a result, since we know them exactly:
+A neural surrogate, or an adjoint solver, gives the derivative of a result (such as the drag) by each point of the surface. With these, PyTorch finds the derivative of that result by any dimension of the airplane. Here the wetted area of the airplane stands in for such a result:
 
 ```{python}
 def area_and_volume(points, faces):
@@ -157,7 +157,7 @@ _common.card(ax, axes=False)
 - **Parts that are flush**, such as a fin whose end lies in the surface of the fuselage, have no derivative along that seam: its points move with the triangles of one of the parts.
 - **Parts that don't touch** give a surface of several closed pieces. If you expected one, check `len(surface.points)` against what you see, or look at the VTP file in ParaView.
 - **A flat plate has no volume**, so it has no closed surface: give the airfoil a thickness. Propulsors are left out.
-- **Thin triangles:** at a blunt trailing edge, at a pointed wing tip, and along the seams, some triangles are long and narrow. More triangles make them fewer; a CFD mesher may also remesh the surface.
+- **Thin triangles:** along a blunt trailing edge, and along the seams, some triangles are long and narrow. More triangles make them fewer, but not gone: for CFD, remesh the surface.
 
 ## Related pages
 
