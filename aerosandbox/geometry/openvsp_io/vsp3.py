@@ -515,11 +515,20 @@ def _make_fuselage(name: str, sides: np.ndarray, shapes: list) -> Fuselage:
         width, height = abs((right[i] - left[i]) @ across), abs((top[i] - bottom[i]) @ up)  # fmt: skip
         center = (right[i] + left[i]) / 2
         center = center + up * (((top[i] + bottom[i]) / 2 - center) @ up)
-        if abs(across[2]) > abs(up[2]):  # It lies on its side
-            width, height = height, width
         normal = normals[j] / areas[j]
+        # A body that is rolled about its own axis gets the direction of its height; others keep the default one
+        in_plane = up - (up @ normal) * normal
+        in_plane = in_plane / np.linalg.norm(in_plane)
+        if abs(in_plane @ _compute_frame_from_normal(normal)[2]) < 1 - 1e-9:
+            xyz_up = in_plane
+        else:
+            xyz_up = None
+            if abs(across[2]) > abs(up[2]):  # It lies on its side
+                width, height = height, width
         xsecs.append(
-            FuselageXSec(center, normal, width=width, height=height, shape=shape)
+            FuselageXSec(
+                center, normal, width=width, height=height, shape=shape, xyz_up=xyz_up
+            )
         )
     return Fuselage(name=name, xsecs=xsecs)
 
@@ -668,15 +677,7 @@ def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> No
         sides, shapes = _read_body(geom, sections, note)
     for T in copies:
         placed = _apply(T, sides * scale)
-        fuselage = _make_fuselage(name, placed, shapes)
-        across = abs(np.sum(placed[:, 0] - placed[:, 2], axis=0))
-        is_rolled = min(across[1:]) > 1e-9 * max(across[1:])
-        is_round = all(
-            np.isclose(x.width, x.height) and x.shape == 2 for x in fuselage.xsecs
-        )
-        if is_rolled and not is_round:
-            note("a body that is rolled about its own axis; read as upright")
-        airplane.parts.append(fuselage)
+        airplane.parts.append(_make_fuselage(name, placed, shapes))
 
 
 ##### Writing
@@ -851,6 +852,19 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
             EndCap=flat_ends,
         )
         surface = writer.add(writer.add(part, "FuselageGeom"), "XSecSurf")
+        if any(
+            xsec.xyz_up is not None
+            and not (np.isclose(xsec.width, xsec.height) and xsec.shape == 2)
+            and abs(
+                xsec.compute_frame()[2] @ _compute_frame_from_normal(xsec.xyz_normal)[2]
+            )
+            < 1 - 1e-9
+            for xsec in fuselage.xsecs
+        ):
+            notes.add(
+                "cross-sections that are rolled about the body's axis; written upright",
+                fuselage.name,
+            )
         for xsec, location in zip(fuselage.xsecs, (xyz_c - origin) / length):
             is_point = max(xsec.width, xsec.height) < 1e-6 * length
             place = {f"{a}LocPercent": x for a, x in zip("XYZ", location)}

@@ -593,7 +593,7 @@ def test_optimization_with_a_limit_on_the_neutral_point(monkeypatch):
                 for y in (0, 1)
             ],
         )
-        airplane.wings.append(tail)
+        airplane.parts.append(tail)
 
         def run(alpha):
             op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)

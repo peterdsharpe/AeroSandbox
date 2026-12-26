@@ -449,6 +449,10 @@ def test_batch_axes_lead():
     from aerosandbox.geometry.parts import _rotation
 
     assert onp.shape(_rotation("y", onp.zeros((4, 2)))) == (4, 2, 3, 3)
+    with pytest.raises(
+        ValueError, match="vmap"
+    ):  # Areas and analyses need one airplane
+        make_airplane(tilt=tilts, cases="1").fuselages[0].area_wetted()
 
 
 def test_children_follow_the_mirror_image():
@@ -539,6 +543,25 @@ def test_analyses_place_the_airplane_once():
         for wing in (airplane.parts[0], airplane.wings[0], 0)
     ]
     assert loads[0] == pytest.approx(loads[1]) and loads[0] == pytest.approx(loads[2])
+
+
+def test_placed_airplanes_share_nothing_with_the_given_one():
+    """An analysis has its own copy of the airplane, placed once: also of its reference point and options."""
+    airplane = make_airplane(tilt=30)
+    analysis = asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=30))
+    placed = analysis.airplane
+    assert placed.xyz_ref is not airplane.xyz_ref
+    assert placed.analysis_specific_options is not airplane.analysis_specific_options
+    airplane.xyz_ref[0] = 5.0
+    airplane.parts[0].xsecs[1].chord = 3.0
+    assert placed.xyz_ref[0] == 3.4 and placed.wings[0].xsecs[1].chord == CHORD_TIP
+    # Airplanes made from a placed one share its read-only parts, and are placed already
+    assert placed.copy().parts[0] is placed.parts[0]
+    assert placed._with_fixed_references()._placed().parts[0] is placed.parts[0]
+    assert placed.wings[0] is placed.wings[0]
+    # But a copy of one of these parts can change
+    wing = placed.wings[0].copy()
+    wing.xsecs[0].chord = 2.0
 
 
 def test_copies_share_nothing():
@@ -729,3 +752,38 @@ def test_turned_wings_in_analyses_and_files(tmp_path):
     assert files[0] == files[1]
     with pytest.warns(UserWarning, match="out of the planes across its span"):
         make_airplane(cases="6").export_AVL(tmp_path / "winglet.avl")
+
+
+def test_rolled_bodies_in_openvsp_files_and_wireframes(tmp_path):
+    """A rolled flat body keeps its roll when read from OpenVSP, and the wireframe draws the volumes."""
+    flat = F(name="Pod", xsecs=[FX([x, 0, 0], width=1.0, height=0.2) for x in (0, 2)])
+    rolled = F(name="Pod", xsecs=flat.xsecs, frame=Frame(axis="x", angle_deg=90))
+    with pytest.warns(
+        UserWarning, match="rolled about the body's axis; written upright"
+    ):
+        asb.Airplane(fuselages=[rolled]).export_OpenVSP(tmp_path / "rolled.vsp3")
+    # The file has the same body upright, as before; rolled in the file, it reads rolled
+    import xml.etree.ElementTree as ET
+
+    tree = ET.parse(tmp_path / "rolled.vsp3")
+    for xform in tree.getroot().iter("XForm"):
+        for tag in ("X_Rotation", "X_Rel_Rotation"):
+            xform.find(tag).set("Value", "90.0")
+    tree.write(tmp_path / "rolled_in_file.vsp3")
+    back = asb.Airplane.from_OpenVSP(tmp_path / "rolled_in_file.vsp3").fuselages[0]
+    points, _ = back.mesh_body()
+    assert onp.ptp(points, axis=0)[1:] == pytest.approx([0.2, 1.0], rel=1e-6)
+
+    import matplotlib.pyplot as plt
+
+    airplane = make_airplane(cases="45")
+    ax = airplane.draw_wireframe(show=False)
+    oranges = [line for line in ax.lines if line.get_color() == "orange"]
+    assert (
+        len(oranges) == len(airplane.volumes) == 5
+    )  # The bay, and a battery and a tank on each side
+    box = oranges[
+        -1
+    ].get_data_3d()  # The bay: its 12 edges, without the diagonals of its faces
+    assert onp.sum(onp.isnan(box[0])) == 12
+    plt.close(ax.figure)

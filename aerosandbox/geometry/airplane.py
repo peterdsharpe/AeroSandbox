@@ -12,12 +12,14 @@ from aerosandbox.geometry.propulsor import Propulsor
 from aerosandbox.geometry.parts import (
     Volume,
     _PlacedParts,
+    _is_as_given,
     _is_flat,
     _is_read_only,
     _placed_parts,
+    _as_placed,
     _walk,
 )
-from aerosandbox.common import _make
+from aerosandbox.common import _make, _ReadOnlyList
 from aerosandbox.numpy.typing import Scalar
 import copy
 from pathlib import Path
@@ -169,8 +171,8 @@ class Airplane(AeroSandboxObject):
                 "c_ref": wing.mean_aerodynamic_chord,
                 "b_ref": lambda: wing.span(include_centerline_distance=True),
             }
-        elif len(self.fuselages) > 0:
-            fuselage = self.fuselages[0]
+        elif len(fuselages := self._read(Fuselage)) > 0:
+            fuselage = fuselages[0]
             references = {
                 "s_ref": fuselage.area_projected,
                 "c_ref": fuselage.length,
@@ -200,20 +202,48 @@ class Airplane(AeroSandboxObject):
     def _placed(self) -> "Airplane":
         """
         This airplane with its parts placed in airplane axes, as read-only copies, without frames or children; itself if
-        they are already. Every analysis gets its airplane so (see `AeroSandboxObject.__setattr__()`), so that it places
-        the tree once.
+        they are already. It shares nothing that can change with this one. Every analysis gets its airplane so (see
+        `AeroSandboxObject.__setattr__()`), so that it places the tree once.
         """
-        if all(_is_read_only(part) for part in self.parts):
+        parts = self.__dict__.get("parts", [])
+        if type(parts) is _ReadOnlyList and all(_is_read_only(part) for part in parts):
             return self
-        airplane = _make(Airplane)
-        airplane.__dict__.update(vars(self))
-        airplane.__dict__["parts"] = list(_placed_parts(self.parts))
+        others = _make(Airplane)
+        others.__dict__.update({k: v for k, v in vars(self).items() if k != "parts"})
+        airplane = others.copy()
+        airplane.__dict__["parts"] = _ReadOnlyList(_placed_parts(parts))
         return airplane
 
+    def _view(self) -> "Airplane":
+        """
+        For reading only: this airplane with its parts in airplane axes, but without copies where placing changes none of
+        their numbers (no frames, children, or mirror images), so that its parts may be those as given. Never give it
+        to the user or to an analysis.
+        """
+        parts = self.__dict__.get("parts", [])
+        if type(parts) is _ReadOnlyList:
+            return self
+        if not all(_is_as_given(part) for part in parts):
+            return self._placed()
+        view = _make(Airplane)
+        view.__dict__.update(vars(self))
+        view.__dict__["parts"] = _ReadOnlyList(parts)
+        return view
+
+    def _read(self, kind: type) -> tuple:
+        """For reading only: the parts of a kind in airplane axes; see `_view()`."""
+        parts = self.__dict__.get("parts", [])
+        if type(parts) is not _ReadOnlyList and not all(
+            _is_as_given(part) for part in parts
+        ):
+            return tuple(_placed_parts(parts, kind))
+        return tuple(part for part in parts if isinstance(part, kind))
+
     def _parts_of_kind(self, kind: type) -> tuple:
-        return _PlacedParts(
-            part for part in self._placed().parts if isinstance(part, kind)
-        )
+        parts = self.__dict__.get("parts", [])
+        if type(parts) is _ReadOnlyList:  # Placed already
+            return _PlacedParts(part for part in parts if isinstance(part, kind))
+        return _PlacedParts(_placed_parts(parts, kind))
 
     def _set_parts_of_kind(self, kind: type, parts) -> None:
         """Replace the parts of a kind. If the airplane has frames or children, all its parts are placed first."""
@@ -268,7 +298,7 @@ class Airplane(AeroSandboxObject):
 
     def _get_main_wing(self) -> Wing | None:
         """Return the wing that gives the reference values, if there are any wings."""
-        wings = self.wings  # Placed once
+        wings = self._read(Wing)
         if self.main_wing is None:
             return wings[0] if len(wings) > 0 else None
         names = [wing.name for wing in wings]
@@ -292,7 +322,7 @@ class Airplane(AeroSandboxObject):
         values = [v for key, v in names_of_values.items() if key not in vars(self)]
         if not values:
             return
-        wings = self.wings  # Placed once
+        wings = self._read(Wing)
         if len(wings) < 2:
             return
         try:
@@ -327,7 +357,7 @@ class Airplane(AeroSandboxObject):
             )
 
     def __repr__(self):
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         n_wings = len(airplane.wings)
         n_fuselages = len(airplane.fuselages)
         return (
@@ -342,12 +372,16 @@ class Airplane(AeroSandboxObject):
         """
         Return this airplane with its control surface deflections as a part of its shape.
 
-        For drawings and exports only; see `Wing._with_deflected_shape()`.
+        For drawings and exports only, as `_view()`: its parts may be those of this airplane. See
+        `Wing._with_deflected_shape()`.
         """
-        airplane = self.copy()
-        airplane.wings = [
-            new_wing for wing in self.wings for new_wing in wing._with_deflected_shape()
-        ]
+        view = self._view()
+        airplane = _make(Airplane)
+        airplane.__dict__.update(vars(view))
+        airplane.__dict__["parts"] = _ReadOnlyList(
+            [part for part in view.parts if not isinstance(part, Wing)]
+            + [new for wing in view.wings for new in wing._with_deflected_shape()]
+        )
         return airplane
 
     def closed_surface(self, triangles: int = 20_000) -> "ClosedSurface":
@@ -369,7 +403,7 @@ class Airplane(AeroSandboxObject):
         ClosedSurface
             The surface: see `ClosedSurface` for its points, triangles, and parts, and to write it to a file.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         from aerosandbox.geometry.closed_surface import ClosedSurface
 
         parts = [*airplane.wings, *airplane.fuselages]
@@ -418,7 +452,7 @@ class Airplane(AeroSandboxObject):
             A (points, faces) tuple in standard mesh format if `stack_meshes` is True; otherwise,
             a list of (points, faces) tuples in standard mesh format.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         if thin_wings:
             wing_meshes = [
                 wing.mesh_thin_surface(
@@ -750,7 +784,7 @@ class Airplane(AeroSandboxObject):
         "matplotlib.axes.Axes"
             The Matplotlib axis that was drawn on.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         ### Set defaults
         if fuselage_longeron_theta is None:
             fuselage_longeron_theta = np.linspace(0, 2 * np.pi, 8 + 1)[:-1]
@@ -957,6 +991,16 @@ class Airplane(AeroSandboxObject):
                         color=color_to_use,
                     )
 
+        ##### Volumes: the edges between faces that are not in one plane
+        for volume in airplane.volumes:
+            color_to_use = getattr(volume, "color", None) or "orange"
+            points, faces = volume.mesh()
+            plot_line(
+                _edges(np.get_value(points), faces),
+                linewidth=thin_linewidth,
+                color=color_to_use,
+            )
+
         if set_lims:
             points, _ = mesh_utils.stack_meshes(
                 *airplane.mesh_body(stack_meshes=False),
@@ -1122,7 +1166,7 @@ class Airplane(AeroSandboxObject):
         bool
             Whether all wings are entirely symmetric.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         for wing in airplane.wings:
             if not wing.is_entirely_symmetric():
                 return False
@@ -1153,7 +1197,7 @@ class Airplane(AeroSandboxObject):
         np.ndarray
             The (x, y, z) coordinates of the aerodynamic center of the airplane.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         wing_areas = [wing.area(type="projected") for wing in airplane.wings]
         ACs = [wing.aerodynamic_center(chord_fraction) for wing in airplane.wings]
 
@@ -1203,7 +1247,7 @@ class Airplane(AeroSandboxObject):
         >>>     + asb.MassProperties(mass=0.3, x_cg=0.15)
         >>> )
         """
-        airplane = self._placed()
+        airplane = self._view()
         components = [*airplane.wings, *airplane.fuselages]
         if not components and not airplane.volumes:
             raise ValueError(
@@ -1244,7 +1288,9 @@ class Airplane(AeroSandboxObject):
             A copy of the airplane with the specified control surface deflections applied.
         """
         names = [
-            name for wing in self.wings for name in wing.get_control_surface_names()
+            name
+            for wing in self._read(Wing)
+            for name in wing.get_control_surface_names()
         ]
         unknown = [name for name in deflections_deg if name not in names]
         if unknown:
@@ -1255,20 +1301,32 @@ class Airplane(AeroSandboxObject):
             )
 
         deflected_airplane = self.copy()
-
-        for name, deflection in deflections_deg.items():
-            # The wings as given, not their placed copies
-            wings = [
-                part
-                for part in _walk(deflected_airplane.parts)
+        parts = deflected_airplane.parts
+        is_placed = type(parts) is _ReadOnlyList
+        if is_placed:  # Its read-only wings with these surfaces get copies that can change, which are placed, too
+            parts = [
+                part.copy()
                 if isinstance(part, Wing)
+                and not deflections_deg.keys().isdisjoint(
+                    part.get_control_surface_names()
+                )
+                else part
+                for part in parts
             ]
+
+        # The wings as given, not their placed copies
+        wings = [part for part in _walk(parts) if isinstance(part, Wing)]
+        for name, deflection in deflections_deg.items():
             for wing in wings:
-                for xi, xsec in enumerate(wing.xsecs):
-                    for csi, surf in enumerate(xsec.control_surfaces):
+                for xsec in wing.xsecs:
+                    for surf in xsec.control_surfaces:
                         if surf.name == name:
                             surf.deflection_deg = deflection
 
+        if is_placed:
+            deflected_airplane.__dict__["parts"] = _ReadOnlyList(
+                [_as_placed(new, old) for new, old in zip(parts, self.parts)]
+            )
         return deflected_airplane
 
     def generate_cadquery_geometry(
@@ -1316,7 +1374,7 @@ class Airplane(AeroSandboxObject):
             A CADQuery Assembly object containing the CAD parts of the airplane as named
             parts.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         with optional_package():
             import cadquery as cq
 
@@ -1729,7 +1787,7 @@ class Airplane(AeroSandboxObject):
 
             To import the `.xml` file into XFLR5, go to File -> Import -> Import from XML.
         """
-        airplane = self._placed()  # Placed once
+        airplane = self._view()
         ### Handle default arguments
         if mass_props is None:
             from aerosandbox.weights.mass_properties import MassProperties
@@ -2250,6 +2308,26 @@ if __name__ == "__main__":
 
     airplane.draw_three_view()
     # airplane.export_XFLR5_xml("test.xml", mass_props=asb.MassProperties(mass=1, Ixx=1, Iyy=1, Izz=1))
+
+
+def _edges(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """The edges of a mesh of triangles between faces that are not in one plane, as lines with NaN between them."""
+    points = np.asarray(points, dtype=float)
+    a, b, c = (points[faces[:, k]] for k in range(3))
+    normals = np.cross(b - a, c - a)
+    normals = normals / np.maximum(
+        np.linalg.norm(normals, axis=1, keepdims=True), 1e-300
+    )
+    edges = {}
+    for f, face in enumerate(faces):
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            edges.setdefault(tuple(sorted((int(face[i]), int(face[j])))), []).append(f)
+    lines = [
+        [points[i], points[j], [np.nan] * 3]
+        for (i, j), sides in edges.items()
+        if len(sides) != 2 or normals[sides[0]] @ normals[sides[1]] < 1 - 1e-9
+    ]
+    return np.concatenate(lines, axis=0) if lines else np.zeros((0, 3))
 
 
 def _editable(parts) -> list:

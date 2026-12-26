@@ -19,8 +19,10 @@ import numpy as onp
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     AeroSandboxObject,
+    _copy,
     _make,
-    _read_only,
+    _add_read_only,
+    _is_read_only,
     _ReadOnlyDict,
     _ReadOnlyList,
 )
@@ -116,7 +118,7 @@ class On(AeroSandboxObject):
     camber line), "upper" or "lower" (the surfaces). The part's axes there are the wing's: x along the twisted chord, z
     normal to the wing, y = z × x, along the span.
 
-    `span` and `chord` may be optimization variables, tensors, or batches.
+    `span` and `chord` may be optimization variables or tensors; for a batch, see `Frame`.
     """
 
     def __init__(self, span: float, chord: float = 0.0, side: str = "chord"):
@@ -153,8 +155,10 @@ class Frame(AeroSandboxObject):
     on : On | None
         A place on the parent to attach the part to. None (the default): the parent's own origin and axes.
 
-    Angles, positions, and places may be optimization variables, tensors of PyTorch, arrays of JAX, or batches of
-    these (batch axes first).
+    Angles, positions, and places may be optimization variables, tensors of PyTorch, or arrays of JAX. A batch of them
+    (batch axes first) places the parts of a batch of airplanes, but areas and analyses need one airplane: for many,
+    run a function of one airplane with `torch.vmap()` or `jax.vmap()`, as in the guide "Thousands of different
+    airplanes at once".
     """
 
     def __init__(
@@ -245,41 +249,69 @@ class Group(AeroSandboxObject):
 ##### Placing a tree in airplane axes
 
 
-def _is_read_only(obj) -> bool:
-    return _read_only.get(id(obj)) is obj
+def _make_read_only(part) -> None:
+    """
+    Make a placed copy read-only: it and the objects in it raise an error when changed, and so do their lists,
+    dictionaries, and NumPy arrays. A copy shares nothing with others, so this needs no memory of what it has seen.
+    """
+    pending = [part]
+    while pending:
+        x = pending.pop()
+        if _is_read_only(x):
+            continue
+        _add_read_only(x)
+        attributes = x.__dict__
+        for name, value in attributes.items():
+            kind = type(value)
+            if kind is list:
+                attributes[name] = value = _ReadOnlyList(value)
+            elif kind is dict:
+                attributes[name] = value = _ReadOnlyDict(value)
+            elif kind is onp.ndarray:
+                value.flags.writeable = False
+                continue
+            elif isinstance(value, AeroSandboxObject):
+                pending.append(value)
+                continue
+            else:
+                continue
+            _add_objects(value, pending)
 
 
-def _make_read_only(x):
-    """Make a placed copy read-only: its objects, and those in it, raise an error when changed, and so do its lists."""
-    if isinstance(x, AeroSandboxObject):
-        if not _is_read_only(x):
-            _read_only[id(x)] = x
-            for name, value in vars(x).items():
-                if type(value) is list:
-                    x.__dict__[name] = value = _ReadOnlyList(value)
-                elif type(value) is dict:
-                    x.__dict__[name] = value = _ReadOnlyDict(value)
-                elif type(value) is onp.ndarray:  # Its own copy
-                    value.flags.writeable = False
-                _make_read_only(value)
-    elif isinstance(x, (list, tuple)):
-        for item in x:
-            _make_read_only(item)
-    elif isinstance(x, dict):
-        for item in x.values():
-            _make_read_only(item)
+def _add_objects(x, pending: list) -> None:
+    """Add the AeroSandbox objects in a list or dictionary (also in those within it) to `pending`."""
+    for item in x.values() if isinstance(x, dict) else x:
+        if isinstance(item, AeroSandboxObject):
+            pending.append(item)
+        elif isinstance(item, (list, tuple, dict)):
+            _add_objects(item, pending)
 
 
 def _copy_without_tree(part):
-    """A copy of a part that shares nothing with it, without its frame and its children."""
+    """A read-only copy of a part that shares nothing with it, without its frame and its children; see `_put()`."""
     shallow = _make(type(part))
     shallow.__dict__.update(
         {k: v for k, v in vars(part).items() if k not in ("frame", "parts")}
     )
-    return shallow.copy()
+    return _copy(shallow, {}, freeze=True)
 
 
-# The part that each placed copy was placed from, while the copy lives: (a weak reference to the copy, the part)
+def _frozen_copy(part):
+    """A read-only copy of a placed part, such as for its mirror image; see `_put()`."""
+    return _copy(part, {}, freeze=True)
+
+
+def _put(obj, name: str, value) -> None:
+    """Set an attribute of a new read-only copy, while it is placed. The value must be new, too: it is frozen."""
+    value = np.adopt(value)
+    if type(value) is onp.ndarray:
+        value.flags.writeable = False
+    elif isinstance(value, AeroSandboxObject):
+        _make_read_only(value)
+    obj.__dict__[name] = value
+
+
+# The part that each placed copy was placed from, while the copy lives: id of the copy -> (weak reference to it, part)
 _sources = {}
 
 
@@ -289,9 +321,18 @@ def _source(part):
     return entry[1] if entry is not None and entry[0]() is part else part
 
 
-def _place(parts, parent=None, pose=None, mirror=False) -> list:
-    """Every part of a tree in airplane axes, depth first, each followed by its mirror image if it has one."""
-    out = []
+def _forget(reference, key) -> None:
+    entry = _sources.get(key)
+    if entry is not None and entry[0] is reference:
+        del _sources[key]
+
+
+def _place(parts, kind=None, parent=None, pose=None, mirror=False, out=None) -> list:
+    """
+    Every part of a tree in airplane axes, depth first, each followed by its mirror image if it has one; with `kind`,
+    only those of that kind (the others are placed only as far as their children need).
+    """
+    out = [] if out is None else out
     for part in parts:
         here = pose
         frame = getattr(part, "frame", None)
@@ -299,11 +340,18 @@ def _place(parts, parent=None, pose=None, mirror=False) -> list:
             here = _compose(pose, frame._pose(parent))
         symmetric = getattr(part, "symmetric", None)
         mirrored = mirror if symmetric is None else bool(symmetric)
-        for copy in part._placed(here, mirrored, parent):
-            _sources[id(copy)] = (weakref.ref(copy), _source(part))
-            weakref.finalize(copy, _sources.pop, id(copy), None)
-            out.append(copy)
-        out.extend(_place(getattr(part, "parts", ()), part, here, mirrored))
+        if kind is None or isinstance(part, kind):
+            source = _source(part)
+            for copy in part._placed(here, mirrored, parent):
+                key = id(copy)
+                _sources[key] = (
+                    weakref.ref(copy, lambda r, k=key: _forget(r, k)),
+                    source,
+                )
+                out.append(copy)
+        children = getattr(part, "parts", ())
+        if children:
+            _place(children, kind, part, here, mirrored, out)
     return out
 
 
@@ -322,12 +370,29 @@ class _PlacedParts(tuple):
     )
 
 
-def _placed_parts(parts) -> tuple:
-    """The parts of a tree in airplane axes, as read-only copies that share nothing with it."""
-    placed = tuple(_place(parts))
-    for part in placed:
-        _make_read_only(part)
-    return placed
+def _placed_parts(parts, kind=None) -> list:
+    """The parts of a tree (of a kind) in airplane axes, as read-only copies that share nothing with it."""
+    return _place(parts, kind)
+
+
+def _as_placed(new, old):
+    """`new`, a changed copy of the placed part `old` (or `old` itself), as a placed part of the same part as `old`."""
+    if new is not old:
+        _make_read_only(new)
+        key = id(new)
+        _sources[key] = (weakref.ref(new, lambda r, k=key: _forget(r, k)), _source(old))
+    return new
+
+
+def _is_as_given(part) -> bool:
+    """Whether a part placed in airplane axes has the numbers of the part as given: no frame, children, or image."""
+    return (
+        getattr(part, "frame", None) is None
+        and not getattr(part, "parts", ())
+        and not (getattr(part, "symmetric", None) and not hasattr(part, "_frame_on"))
+        and not isinstance(part, Group)
+        and not (isinstance(part, Volume) and isinstance(part.shape, SparBox))
+    )
 
 
 def _walk(parts):
@@ -483,17 +548,23 @@ class Volume(AeroSandboxObject):
     def _placed(self, pose, mirror, parent) -> list:
         new = _copy_without_tree(self)
         if isinstance(self.shape, SparBox):
-            new.shape = self.shape._mesh_in(parent, self.name)
+            _put(new, "shape", self.shape._mesh_in(parent, self.name))
         if pose is not None:
-            new._xyz = pose.xyz
-            new._axes = np.eye(3) if pose.axes is None else pose.axes
-        new.symmetric = False
+            _put(
+                new, "_xyz", pose.xyz + 0.0
+            )  # Not the array of a frame, which the user may change
+            _put(new, "_axes", np.eye(3) if pose.axes is None else pose.axes + 0.0)
+        _put(new, "symmetric", False)
         if not mirror:
             return [new]
-        image = new.copy()
-        image._xyz = (0.0 if new._xyz is None else new._xyz) * _FLIP
-        image._axes = (np.eye(3) if new._axes is None else new._axes) * _FLIP[:, None]
-        image._mirrored = not new._mirrored
+        image = _frozen_copy(new)
+        _put(image, "_xyz", (0.0 if new._xyz is None else new._xyz) * _FLIP)
+        _put(
+            image,
+            "_axes",
+            (np.eye(3) if new._axes is None else new._axes) * _FLIP[:, None],
+        )
+        _put(image, "_mirrored", not new._mirrored)
         return [new, image]
 
 

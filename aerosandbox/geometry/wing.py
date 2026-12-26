@@ -175,17 +175,18 @@ class Wing(AeroSandboxObject):
 
     def _placed(self, pose, mirror: bool, parent) -> list["Wing"]:
         """A copy of the wing in airplane axes (see `aerosandbox.geometry.parts`); its mirror image is `symmetric`."""
-        from aerosandbox.geometry.parts import _copy_without_tree
+        from aerosandbox.geometry.parts import _copy_without_tree, _put
 
         new = _copy_without_tree(self)
         if pose is not None:
             for xsec in new.xsecs:
-                xsec.xyz_le = pose.apply(xsec.xyz_le)
+                _put(xsec, "xyz_le", pose.apply(xsec.xyz_le))
             if pose.axes is not None:
-                new._x_axis = pose.turn(
+                x_axis = (
                     np.array([1.0, 0.0, 0.0]) if self._x_axis is None else self._x_axis
                 )
-        new.symmetric = mirror
+                _put(new, "_x_axis", pose.turn(x_axis))
+        _put(new, "symmetric", mirror)
         return [new]
 
     def _frame_on(self, on) -> "_Pose":

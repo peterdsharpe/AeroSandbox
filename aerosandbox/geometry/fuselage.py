@@ -143,26 +143,31 @@ class Fuselage(AeroSandboxObject):
         A turned fuselage gets an up direction on each cross-section, so that a cross-section of any outline turns with
         it.
         """
-        from aerosandbox.geometry.parts import _copy_without_tree, _FLIP
+        from aerosandbox.geometry.parts import (
+            _copy_without_tree,
+            _frozen_copy,
+            _put,
+            _FLIP,
+        )
 
         new = _copy_without_tree(self)
-        new.symmetric = False
+        _put(new, "symmetric", False)
         if pose is not None:
             if pose.axes is not None and len(new.xsecs):
                 ups = new._stack_xsecs().compute_frame()[2]
             for i, xsec in enumerate(new.xsecs):
-                xsec.xyz_c = pose.apply(xsec.xyz_c)
+                _put(xsec, "xyz_c", pose.apply(xsec.xyz_c))
                 if pose.axes is not None:
-                    xsec.xyz_up = pose.turn(ups[i])
-                    xsec.xyz_normal = pose.turn(xsec.xyz_normal)
+                    _put(xsec, "xyz_up", pose.turn(ups[i]))
+                    _put(xsec, "xyz_normal", pose.turn(xsec.xyz_normal))
         if not mirror:
             return [new]
-        image = new.copy()
+        image = _frozen_copy(new)
         for xsec in image.xsecs:
-            xsec.xyz_c = xsec.xyz_c * _FLIP
-            xsec.xyz_normal = xsec.xyz_normal * _FLIP
+            _put(xsec, "xyz_c", xsec.xyz_c * _FLIP)
+            _put(xsec, "xyz_normal", xsec.xyz_normal * _FLIP)
             if xsec.xyz_up is not None:
-                xsec.xyz_up = xsec.xyz_up * _FLIP
+                _put(xsec, "xyz_up", xsec.xyz_up * _FLIP)
         return [new, image]
 
     def __repr__(self) -> str:

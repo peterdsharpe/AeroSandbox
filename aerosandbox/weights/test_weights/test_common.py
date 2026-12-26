@@ -321,7 +321,9 @@ def test_save_airplane_and_analysis(tmp_path):
     loaded = asb.load(tmp_path / "vlm.asb", verbose=False)
 
     assert loaded == vlm
-    assert loaded.airplane == vlm.airplane  # The airplane with its parts placed, as the analysis has it
+    assert (
+        loaded.airplane == vlm.airplane
+    )  # The airplane with its parts placed, as the analysis has it
     assert loaded.airplane.wings == airplane.wings
     xsecs = loaded.airplane.wings[0].xsecs
     assert xsecs[0].airfoil is xsecs[1].airfoil
@@ -693,9 +695,15 @@ def test_save_every_class(name, tmp_path):
 
 
 def _parts_that_can_change(x, found: dict | None = None) -> dict:
-    """Return the objects, lists, dictionaries, and NumPy arrays in `x`, by their `id()`."""
+    """
+    Return the objects, lists, dictionaries, and NumPy arrays in `x`, by their `id()`; not the read-only parts that
+    an analysis places, which copies share.
+    """
+    from aerosandbox.common import _ReadOnlyList
+    from aerosandbox.geometry.parts import _is_read_only
+
     found = {} if found is None else found
-    if id(x) in found:
+    if id(x) in found or _is_read_only(x) or type(x) is _ReadOnlyList:
         return found
     if isinstance(x, asb.AeroSandboxObject):
         found[id(x)] = x

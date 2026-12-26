@@ -445,7 +445,26 @@ _LAYOUT = "_tree_layout"
 
 # The parts of airplanes placed in airplane axes (see `aerosandbox.geometry.parts`), which raise an error when changed: by
 # `id()`, since objects that compare by their values cannot be hashed. A copy of one is not read-only.
-_read_only = weakref.WeakValueDictionary()
+_read_only: dict[int, weakref.ref] = {}
+
+
+def _is_read_only(x) -> bool:
+    """Whether an object is a read-only part (see `_read_only`)."""
+    reference = _read_only.get(id(x))
+    return reference is not None and reference() is x
+
+
+def _add_read_only(x) -> None:
+    key = id(x)
+    _read_only[key] = weakref.ref(
+        x, lambda reference: _forget_read_only(key, reference)
+    )
+
+
+def _forget_read_only(key: int, reference) -> None:
+    if _read_only.get(key) is reference:
+        del _read_only[key]
+
 
 _READ_ONLY_MESSAGE = (
     "it is a read-only copy of a part, placed in airplane axes, as `airplane.wings` (and `.fuselages`, `.propulsors`, "
@@ -509,8 +528,93 @@ def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
     return obj
 
 
-def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
-    """Return a copy of an object, which shares no array or object with it; `copies` has those made so far, by `id()`."""
+def _copy(
+    obj: "AeroSandboxObject", copies: dict, freeze: bool = False
+) -> "AeroSandboxObject":
+    """
+    Return a copy of an object, which shares no array or object that can change with it; `copies` has those made so far,
+    by `id()`. The parts that an airplane placed in airplane axes cannot change, so a copy of it shares them (but a copy
+    of one of these parts can change).
+
+    The values of an object are stored already (see `__setattr__()`), so the copy takes them as they are: only its
+    objects, lists, tuples, dictionaries, and NumPy arrays are new. Variables, tensors, and the rest stay the same.
+
+    With `freeze`, the copy is read-only (see `_read_only`): its objects, lists, dictionaries, and arrays.
+    """
+    if _LAYOUT in vars(
+        obj
+    ):  # An object of JAX or PyTorch with other things in the places of its numbers
+        return _copy_by_tree(obj, copies)
+    is_read_only = _is_read_only(obj)
+
+    def copy_of(x):
+        kind = type(x)
+        how = _HOW_TO_COPY.get(kind)
+        if how is None:
+            how = _HOW_TO_COPY[kind] = _how_to_copy(kind)
+        if how is _KEEP:
+            return x
+        if (
+            how is _ARRAY
+        ):  # Arrays and objects are copied once, if they are in several places
+            new = copies.get(id(x))
+            if new is None:
+                new = copies[id(x)] = x.copy()
+                if freeze:
+                    new.flags.writeable = False
+            return new
+        if how is _OBJECT:
+            new = copies.get(id(x))
+            return _copy(x, copies, freeze) if new is None else new
+        if how is _LIST:
+            if (
+                kind is _ReadOnlyList
+                and not is_read_only
+                and all(_is_read_only(item) for item in x)
+            ):
+                return x  # The placed parts of an airplane
+            new = [copy_of(item) for item in x]
+            return _ReadOnlyList(new) if freeze else new
+        if how is _DICT:
+            new = {key: copy_of(value) for key, value in x.items()}
+            if kind is dict or kind is _ReadOnlyDict:
+                return _ReadOnlyDict(new) if freeze else new
+            return kind(new)
+        items = [copy_of(item) for item in x]  # A tuple, also a named one
+        if kind is tuple:
+            return tuple(items)
+        return kind(*items) if hasattr(kind, "_fields") else kind(items)
+
+    # Made first, for an object that contains itself
+    new = copies[id(obj)] = object.__new__(type(obj))
+    new.__dict__.update({name: copy_of(value) for name, value in vars(obj).items()})
+    if freeze:
+        _add_read_only(new)
+    return new
+
+
+_KEEP, _ARRAY, _OBJECT, _LIST, _DICT, _TUPLE = range(6)
+
+
+def _how_to_copy(kind: type) -> int:
+    if kind is np.ndarray:
+        return _ARRAY
+    if issubclass(kind, AeroSandboxObject):
+        return _OBJECT
+    if issubclass(kind, dict):
+        return _DICT
+    if issubclass(kind, tuple):
+        return _TUPLE
+    if issubclass(kind, list):
+        return _LIST
+    return _KEEP  # A number, a variable, a tensor, a string, a function, ...
+
+
+_HOW_TO_COPY: dict[type, int] = {}
+
+
+def _copy_by_tree(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
+    """`_copy()` of an object that keeps its layout as a tree, by that layout."""
 
     def copy_of(x):
         if id(x) not in copies:
@@ -527,8 +631,7 @@ def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
     new = copies[id(obj)] = _make(cls)
     for name, value in _join(attributes, map(copy_of, numbers)).items():
         setattr(new, name, value)
-    if _LAYOUT in vars(obj):
-        new.__dict__[_LAYOUT] = attributes
+    new.__dict__[_LAYOUT] = attributes
     return new
 
 
@@ -672,7 +775,7 @@ class AeroSandboxObject(ABC):
         if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
             value = {k: _to_store(type(self), k, v) for k, v in value.items()}
         else:
-            if _read_only.get(id(self)) is self:
+            if _is_read_only(self):
                 raise AttributeError(
                     f"Cannot set `{name}` of this {type(self).__name__}: {_READ_ONLY_MESSAGE}"
                 )
@@ -878,6 +981,9 @@ class AeroSandboxObject(ABC):
         tensors of PyTorch, and arrays of JAX stay the same, so that the copy is part of the same optimization problem, and
         of the same graph of derivatives. So do the other things in it that are fixed, such as functions.
         """
+        _make(
+            type(self)
+        )  # Registers the classes with JAX and PyTorch if they were imported since
         return _copy(self, {})
 
     def deepcopy(self):

@@ -121,18 +121,23 @@ class Propulsor(AeroSandboxObject):
 
     def _placed(self, pose, mirror: bool, parent) -> list["Propulsor"]:
         """A copy of the propulsor in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`."""
-        from aerosandbox.geometry.parts import _copy_without_tree, _FLIP
+        from aerosandbox.geometry.parts import (
+            _copy_without_tree,
+            _frozen_copy,
+            _put,
+            _FLIP,
+        )
 
         new = _copy_without_tree(self)
-        new.symmetric = False
+        _put(new, "symmetric", False)
         if pose is not None:
-            new.xyz_c = pose.apply(new.xyz_c)
-            new.xyz_normal = pose.turn(new.xyz_normal)
+            _put(new, "xyz_c", pose.apply(new.xyz_c))
+            _put(new, "xyz_normal", pose.turn(new.xyz_normal))
         if not mirror:
             return [new]
-        image = new.copy()
-        image.xyz_c = image.xyz_c * _FLIP
-        image.xyz_normal = image.xyz_normal * _FLIP
+        image = _frozen_copy(new)
+        _put(image, "xyz_c", image.xyz_c * _FLIP)
+        _put(image, "xyz_normal", image.xyz_normal * _FLIP)
         return [new, image]
 
     def __repr__(self) -> str:
