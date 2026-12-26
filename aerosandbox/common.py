@@ -12,10 +12,11 @@ from abc import abstractmethod, ABC
 import copy
 import functools
 import inspect
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 import dill
 from pathlib import Path
 import platform
+import sys
 import warnings
 
 
@@ -287,6 +288,174 @@ def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeErr
     )
 
 
+##### Objects as trees of numbers, for JAX and PyTorch, and for copies
+
+
+def _is_number(x) -> bool:
+    """
+    Return whether `x` is a leaf of the tree of an object: a float, a complex number, an array, a tensor of PyTorch, an array
+    of JAX, or an unknown of an `Opti`. Lists, tuples, dictionaries and objects are branches. All else is fixed: strings,
+    None, booleans, integers (such as counts), functions, and others. These decide what a model is, so JAX compares and
+    hashes them, to know whether a function needs tracing again, and they are the same in a copy and in a derivative.
+    """
+    return (
+        isinstance(x, (float, complex, np.ndarray, np.inexact))
+        or np.library_of(x) is not None
+    )
+
+
+class _Branch(NamedTuple):
+    """The fixed parts of a list, tuple, or dictionary: its type, its keys, and the fixed parts of what is in it."""
+
+    type: type
+    keys: tuple
+    parts: tuple
+
+
+_NUMBER = "<number>"  # Where a number or an object was, in the fixed parts
+
+
+def _split(x, numbers: list):
+    """Return the fixed parts of `x`, and add its numbers and objects to `numbers`."""
+    if isinstance(x, dict):
+        return _Branch(type(x), tuple(x), tuple(_split(v, numbers) for v in x.values()))
+    if isinstance(x, (list, tuple)):
+        return _Branch(type(x), (), tuple(_split(v, numbers) for v in x))
+    if isinstance(x, AeroSandboxObject) or _is_number(x):
+        numbers.append(x)
+        return _NUMBER
+    return x
+
+
+def _join(fixed, numbers: Iterator):
+    """Return what `_split()` took apart, with the next of `numbers` in place of each number and object."""
+    if type(fixed) is not _Branch:
+        return next(numbers) if fixed is _NUMBER else fixed
+    parts = [_join(part, numbers) for part in fixed.parts]
+    if fixed.keys:
+        return fixed.type(zip(fixed.keys, parts))
+    return fixed.type(*parts) if hasattr(fixed.type, "_fields") else fixed.type(parts)
+
+
+def _take(x, fixed, numbers: list) -> None:
+    """Add what is at the places of the numbers and objects of `fixed` in `x` to `numbers`, whatever it is."""
+    if fixed is _NUMBER:
+        numbers.append(x)
+    elif type(fixed) is _Branch:
+        for part, item in zip(fixed.parts, x.values() if fixed.keys else x):
+            _take(item, part, numbers)
+
+
+_LAYOUT = "_tree_layout"
+
+
+def _flatten(obj: "AeroSandboxObject") -> tuple[list, tuple]:
+    """Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch."""
+    attributes = dict(vars(obj))
+    layout = attributes.pop(_LAYOUT, None)
+    numbers = []
+    if layout is None:
+        layout = _split(attributes, numbers)
+    else:
+        _take(attributes, layout, numbers)
+    return numbers, (type(obj), layout)
+
+
+def _unflatten(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
+    """Return an object with these fixed parts and numbers."""
+    cls, layout = fixed
+    numbers = list(numbers)
+    obj = object.__new__(cls)
+    for name, value in _join(layout, iter(numbers)).items():
+        setattr(obj, name, value)  # Which stores tensors as `__setattr__()` does
+    if not all(isinstance(x, AeroSandboxObject) or _is_number(x) for x in numbers):
+        # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where. Then,
+        # the object keeps its layout, so that it is the same tree.
+        obj.__dict__[_LAYOUT] = layout
+    return obj
+
+
+def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
+    """Return a copy of an object, which shares no array or object with it; `copies` has those made so far, by `id()`."""
+
+    def copy_of(x):
+        if id(x) not in copies:
+            if isinstance(x, AeroSandboxObject):
+                copies[id(x)] = _copy(x, copies)
+            elif type(x) is np.ndarray:  # The others cannot change, or must stay
+                copies[id(x)] = x.copy()
+            else:
+                return x
+        return copies[id(x)]
+
+    numbers, (cls, attributes) = _flatten(obj)
+    new = copies[id(obj)] = object.__new__(cls)  # First, for an object that contains itself
+    for name, value in _join(attributes, map(copy_of, numbers)).items():
+        setattr(new, name, value)
+    return new
+
+
+def _register_with_jax(cls: type) -> None:
+    import jax
+
+    jax.tree_util.register_pytree_node(cls, _flatten, _unflatten)
+
+
+def _register_with_torch(cls: type) -> None:
+    import torch.utils._pytree  # PyTorch has no public module for this yet
+
+    torch.utils._pytree.register_pytree_node(
+        cls, _flatten, lambda numbers, fixed: _unflatten(fixed, numbers)
+    )
+
+
+_REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}
+_registered = {library: set() for library in _REGISTER}
+
+
+def _register(library: str, classes: Iterable[type]) -> None:
+    """Make objects of these classes trees of numbers for JAX or PyTorch, so that their functions take them."""
+    for cls in classes:
+        if cls not in _registered[library]:
+            _REGISTER[library](cls)
+            _registered[library].add(cls)
+
+
+def _all_classes(cls: type) -> Iterator[type]:
+    yield cls
+    for subclass in cls.__subclasses__():
+        yield from _all_classes(subclass)
+
+
+class _RegisterWhenImported:
+    """
+    Find JAX and PyTorch as Python would, and when one of them is imported after AeroSandbox, register the objects with it.
+
+    AeroSandbox itself imports neither. Classes of objects that are made later register themselves, in `__init_subclass__()`.
+    """
+
+    def find_spec(self, name, path=None, target=None):
+        if name not in _REGISTER:
+            return None
+        finders = [f for f in sys.meta_path if f is not self and hasattr(f, "find_spec")]
+        spec = next(filter(None, (f.find_spec(name, path, target) for f in finders)), None)
+        if spec is None or not hasattr(spec.loader, "exec_module"):
+            return spec
+        exec_module = spec.loader.exec_module
+
+        def exec_and_register(module):
+            exec_module(module)
+            try:
+                _register(name, _all_classes(AeroSandboxObject))
+            except Exception as e:  # Never stop the import of the library
+                warnings.warn(
+                    f"The objects of AeroSandbox are no trees of {name}, so its functions cannot take them: {e!r}"
+                )
+
+        spec.loader.exec_module = exec_and_register
+        return spec
+
+
 class AeroSandboxObject(ABC):
     """Abstract base class for all AeroSandbox objects.
 
@@ -294,7 +463,13 @@ class AeroSandboxObject(ABC):
 
     - Value-based equality comparison (via ``__eq__``)
     - Serialization to/from disk (via ``save`` method and ``load`` function)
-    - Shallow and deep copying (via ``copy`` and ``deepcopy`` methods)
+    - Copies that share nothing that can change (via ``copy``)
+    - Trees of numbers for JAX and PyTorch: their functions, such as ``jax.grad()``
+      and ``torch.vmap()``, take an object, and give one back
+
+    In such a tree, floats, complex numbers, arrays, tensors, and the unknowns of an
+    ``Opti`` are the leaves. All else, such as strings, None, booleans, integers,
+    and functions, is fixed: it decides what a model is.
 
     All geometry objects (Airplane, Wing, Airfoil, etc.) and analysis objects
     inherit from this class.
@@ -306,6 +481,13 @@ class AeroSandboxObject(ABC):
     """
 
     _asb_metadata: dict[str, str] | None = None
+
+    def __init_subclass__(cls, **kwargs):
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded; see `_RegisterWhenImported`."""
+        super().__init_subclass__(**kwargs)
+        for library in _REGISTER:
+            if library in sys.modules:
+                _register(library, [cls])
 
     def __new__(cls, *args, **kwargs):
         """Create an object, but first check the names of the keyword arguments."""
@@ -479,12 +661,28 @@ class AeroSandboxObject(ABC):
         filename.write_bytes(contents)
 
     def copy(self):
-        """Return a shallow copy of the object."""
-        return copy.copy(self)
+        """
+        Return a copy of the object, which shares nothing that can change with it.
+
+        Its lists, dictionaries, NumPy arrays, and the AeroSandbox objects in it are copies, too, so changing the copy, such
+        as the chord of a cross-section of a copied wing, leaves the original as it is. The variables of an `Opti`,
+        tensors of PyTorch, and arrays of JAX stay the same, so that the copy is part of the same optimization problem, and
+        of the same graph of derivatives. So do the other things in it that are fixed, such as functions.
+        """
+        return _copy(self, {})
 
     def deepcopy(self):
-        """Return a deep copy of the object."""
-        return copy.deepcopy(self)
+        """Do the same as ``copy()``, which now copies all parts that can change.
+
+        .. deprecated::
+            Use ``copy()``.
+        """
+        warnings.warn(
+            "`x.deepcopy()` is now the same as `x.copy()`, and will go. Use `x.copy()`.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.copy()
 
     def substitute_solution(
         self,
@@ -514,6 +712,9 @@ class AeroSandboxObject(ABC):
         if not inplace:
             return solved
         self.__dict__ = solved.__dict__
+
+
+sys.meta_path.insert(0, _RegisterWhenImported())
 
 
 def load(
