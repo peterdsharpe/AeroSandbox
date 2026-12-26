@@ -151,6 +151,7 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
         examples=_get_examples(DOCSTRINGS[name]),
         globs=vars(module)
         | {
+            "__name__": "__main__",  # As in a script: classes it makes are not AeroSandbox's
             "asb": asb,
             "np": np,
             "plt": plt,
