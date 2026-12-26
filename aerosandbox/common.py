@@ -979,7 +979,9 @@ class AeroSandboxObject(ABC):
         Its lists, dictionaries, NumPy arrays, and the AeroSandbox objects in it are copies, too, so changing the copy, such
         as the chord of a cross-section of a copied wing, leaves the original as it is. The variables of an `Opti`,
         tensors of PyTorch, and arrays of JAX stay the same, so that the copy is part of the same optimization problem, and
-        of the same graph of derivatives. So do the other things in it that are fixed, such as functions.
+        of the same graph of derivatives. So do the other things in it that are fixed, such as functions. A copy of an
+        airplane that an analysis has (`analysis.airplane`) shares its parts, which are read-only; a copy of one of
+        these parts can change.
         """
         _make(
             type(self)
