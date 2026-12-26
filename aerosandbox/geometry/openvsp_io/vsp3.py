@@ -555,6 +555,8 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
             raise ValueError(
                 f"{path}: the part {name!r} has no parameter {e}, which AeroSandbox needs."
             ) from e
+        except ValueError as e:
+            raise ValueError(f"{path}: the part {name!r} can't be read: {e}.") from e
 
     notes.warn(f"read '{path}'")
     return airplane
@@ -563,12 +565,14 @@ def read_vsp3(path: Path | str, scale: float = 1.0) -> Airplane:
 def _read_part(xml, elements, ids, all_parameters, airplane, notes, scale) -> None:
     """Add a part of the model to the airplane. See `read_vsp3()`."""
     ### The parameters of the part, of its parent, and so on
-    lineage, ancestor = [], xml
-    while ancestor is not None:
-        i = elements.index(ancestor)
-        lineage.append(all_parameters[i])
-        parent = ancestor.findtext("GeomBase/ParentID")
-        ancestor = elements[ids.index(parent)] if parent in ids else None
+    family, i = [], elements.index(xml)
+    while i is not None:
+        if i in family:
+            raise ValueError("its parents form a loop")
+        family.append(i)
+        parent = elements[i].findtext("GeomBase/ParentID")
+        i = ids.index(parent) if parent and parent in ids else None
+    lineage = [all_parameters[i] for i in family]
     geom = lineage[0]
     kind = xml.findtext("GeomBase/TypeName")
     if kind == "Custom":

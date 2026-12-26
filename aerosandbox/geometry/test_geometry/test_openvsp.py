@@ -192,8 +192,42 @@ def test_errors(tmp_path):
     with pytest.raises(ValueError, match="is not an OpenVSP model"):
         asb.Airplane.from_OpenVSP(path)
 
-    chord = asb.Opti().variable(init_guess=1)
+    path.write_text(
+        "<Vsp_Geometry><Vehicle><Geom><ParmContainer><Name>Wing</Name></ParmContainer>"
+        "<GeomBase><TypeName>Wing</TypeName></GeomBase><WingGeom><XSecSurf><XSec /></XSecSurf></WingGeom>"
+        "</Geom></Vehicle></Vsp_Geometry>"
+    )
+    with pytest.raises(ValueError, match="the part 'Wing' has no parameter 'X_Rotation'"):
+        asb.Airplane.from_OpenVSP(path)
+
     foil = asb.Airfoil("naca0012")
+    for wing in (
+        asb.Wing(name="Plank", xsecs=[asb.WingXSec([0, 0, 0], airfoil=foil)]),
+        asb.Wing(name="Plank", xsecs=[asb.WingXSec([0, 0, 0], airfoil=foil)] * 2),
+    ):
+        with pytest.raises(
+            ValueError, match="The wing 'Plank' needs two cross-sections"
+        ):
+            asb.Airplane(wings=[wing]).export_OpenVSP(path)
+    step = asb.Wing(
+        name="Step",
+        xsecs=[
+            asb.WingXSec([x, y, 0], airfoil=foil)
+            for x, y in [(0, 0), (0, 2), (0.5, 2), (0.8, 5)]
+        ],
+    )
+    with pytest.warns(
+        UserWarning,
+        match="'Step': steps in the leading edge; written with a small span",
+    ):
+        asb.Airplane(wings=[step]).export_OpenVSP(path)
+    fuselage = asb.Fuselage(name="Ball", xsecs=[asb.FuselageXSec(radius=1)])
+    with pytest.raises(
+        ValueError, match="The fuselage 'Ball' needs two cross-sections"
+    ):
+        asb.Airplane(fuselages=[fuselage]).export_OpenVSP(path)
+
+    chord = asb.Opti().variable(init_guess=1)
     airplane = asb.Airplane(
         wings=[
             asb.Wing(

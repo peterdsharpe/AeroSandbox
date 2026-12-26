@@ -165,7 +165,7 @@ _common.card(_view, axes=False)
 
 Check a few things after you read a file:
 
-- **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it, with the line numbers.
+- **Warnings.** If AeroSandbox can't represent something in the file, one warning lists it: with the line numbers for AVL and XFLR5, and with the names of the parts for OpenVSP.
 - **Units.** AVL and OpenVSP files can use any unit of length, and don't name it. So check the span: `airplane.wings[0].span()`. If your file is in feet or inches, write a mass file with the same name next to it, such as `glider.mass` for `glider.avl`, with one line that says how long the unit is: `Lunit = 0.3048 m` for feet, or `Lunit = 0.0254 m` for inches. Then AeroSandbox converts all lengths to meters, as AVL does. For OpenVSP, give the length of the unit in meters: `asb.Airplane.from_OpenVSP("c130.vsp3", scale=0.3048)` for a model in feet.
 - **Center of gravity and masses.** `asb.MassProperties.from_AVL("glider.mass")` and `asb.MassProperties.from_XFLR5("glider.xml")` read them.
 - **Control surfaces.** They have the names from AVL, and no deflection. Set it with `airplane.with_control_deflections()`.
@@ -181,9 +181,9 @@ AeroSandbox reads the `.vsp3` file itself, without OpenVSP. It gets wings, fusel
 - **Wings** have straight edges between their cross-sections, and the airfoils of the model: NACA airfoils, CST airfoils, and airfoils from files. Curved (blended) edges become straight.
 - **Bodies** get superellipses as cross-sections, with the same width, height, and area as OpenVSP's. Where OpenVSP's smooth skin curves between two cross-sections of the model, AeroSandbox adds some, so the volume stays close to OpenVSP's.
 - **Propellers** become disks, without blades.
-- **Left out:** control surfaces, hollow bodies such as nacelles, meshes, and parts made by scripts, and also masses and colors. One warning names the parts that lose something.
+- **Left out:** control surfaces, hollow bodies (some nacelles are drawn that way), meshes, and parts made by scripts, and also masses and colors. One warning names the parts that lose something.
 
-In tests with 56 public models, 102 of 105 wings had their area within 0.1% of OpenVSP's, and all 50 bodies their volume within 4%.
+In tests with 52 public models, 102 of 105 wings had their area within 0.1% of OpenVSP's, and all 48 bodies their volume within 4%.
 
 ## Related pages
 
