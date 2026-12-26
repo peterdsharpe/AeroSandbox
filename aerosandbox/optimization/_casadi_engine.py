@@ -221,12 +221,21 @@ def _spread(x, shape):
     return _column(x) if math.prod(_shape(x)) == 1 else _broadcast(x, shape)
 
 
+# The constants that `to_casadi()` has repeated, by their numbers and the two shapes. CasADi takes a list or an array element
+# by element, so a large one takes long, and the same small array is often repeated again, such as in each step of a loop.
+_constants = {}
+
+
 def _broadcast(x, shape=None):
     """Return an array as a column with all elements of its own, or of another shape."""
     own = _shape(x)
     if type(x) is not u.Node:
-        x = np.broadcast_to(x, own if shape is None else shape)
-        return cas.DM(np.asarray(x, float).ravel())
+        x = np.asarray(x, float)
+        key = x.tobytes(), own, shape
+        if key not in _constants:
+            x = np.broadcast_to(x, own if shape is None else shape)
+            _constants[key] = cas.DM(x.ravel().tolist())  # (Twice as fast as from the array)
+        return _constants[key]
     if shape is None or own == shape:
         return cas.densify(x.translation)
     own = (1,) * (len(shape) - len(own)) + own
@@ -586,12 +595,15 @@ def to_casadi(x, flat=False):
     x = u.as_array(x)
     if type(x) is not u.Unsolved:
         return x
-    for node in u.in_order(x, is_done=lambda n: n.translation is not None):
-        column = _translate_input(node) if node.fn is None else _translate(node)
-        if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
-            # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
-            column = cas.repmat(column, np.size(node.value), 1)
-        node.translation = column
+    try:
+        for node in u.in_order(x, is_done=lambda n: n.translation is not None):
+            column = _translate_input(node) if node.fn is None else _translate(node)
+            if type(column) is cas.MX and column.numel() == 1 < np.size(node.value):
+                # CasADi simplifies `(vector + number) - vector` to the number: https://github.com/casadi/casadi/issues/4568
+                column = cas.repmat(column, np.size(node.value), 1)
+            node.translation = column
+    finally:
+        _constants.clear()
     if type(x.node.translation) is not cas.MX:
         x.node.translation = cas.MX(x.node.translation)
     return x.node.translation if flat else _matrix(x.node)
@@ -664,6 +676,7 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
                 column = cas.substitute(column, cas.veccat(*symbols), 0)
     finally:
         cas.SX.set_max_depth(depth)
+        _constants.clear()
     if not column.is_constant():
         return None
     return cas.DM(column).full().reshape(x.shape).astype(x.dtype)[()]
