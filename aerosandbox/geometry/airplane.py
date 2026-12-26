@@ -1264,8 +1264,8 @@ class Airplane(AeroSandboxObject):
               another plane becomes two wings. A body becomes a fuselage with circular cross-sections.
               Sections without an airfoil become flat plates ("naca0000"), as in AVL.
 
-            * Control surfaces have the names of AVL's control variables, and no deflection. Set it
-              with `airplane.with_control_deflections({"elevator": -3})`.
+            * Control surfaces have the names of AVL's control variables, and no deflection (except in files that
+              AeroSandbox wrote). Set it with `airplane.with_control_deflections({"elevator": -3})`.
 
             * What only AVL uses, such as the numbers of vortices, `CLAF`, and `CDCL`, goes into
               the `analysis_specific_options` for `asb.AVL`.
@@ -1320,6 +1320,10 @@ class Airplane(AeroSandboxObject):
         """
         Export this airplane's geometry to an AVL input file.
 
+        Control surfaces become AVL's control variables, in degrees. All with the same name are one control, such as a flap
+        that spans several sections. AVL files can't contain deflections, so set them in AVL: in the menu OPER, `d1 d1 10`
+        deflects the first control by 10 degrees. (`from_AVL()` reads those of AeroSandbox from a comment.)
+
         Parameters
         ----------
         filename
@@ -1345,7 +1349,7 @@ class Airplane(AeroSandboxObject):
             airplane.fuselages = []
 
         avl = AVL(airplane=airplane, op_point=None, xyz_ref=self.xyz_ref)
-        avl.write_avl(filepath=filename)
+        avl.write_avl(filepath=filename, _for_export=True)
 
     def export_XFLR(self, *args, **kwargs) -> str:
         """
