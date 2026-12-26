@@ -1,3 +1,7 @@
+import warnings
+
+from scipy.spatial.transform import Rotation
+
 import aerosandbox.numpy as np
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
 from aerosandbox.geometry.openvsp_io.asb_to_openvsp import _utilities
@@ -6,7 +10,7 @@ from aerosandbox.geometry.openvsp_io.asb_to_openvsp import _utilities
 def generate_fuselage(
     fuselage: Fuselage,
     include_main=True,
-    continuity_type: str = "C2",
+    continuity_type: str = "C0",
 ) -> str:
     """
     Generate a VSPScript file for a Fuselage object.
@@ -18,7 +22,8 @@ def generate_fuselage(
     include_main
         If True, wraps the script in a main() function via `_utilities.wrap_script()`.
     continuity_type : str
-        The curve continuity to enforce at each cross-section. One of "C0", "C1", or "C2".
+        The curve continuity to enforce at each cross-section. One of "C0" (straight lines between the cross-sections,
+        as in AeroSandbox), "C1", or "C2". Smooth curves can fold over where cross-sections are close to each other.
 
     Returns
     -------
@@ -28,8 +33,9 @@ def generate_fuselage(
     script = ""
 
     script += f"""\
-//==== Add Fuselage "{fuselage.name}" ====//
+//==== Add Fuselage {_utilities.quote(fuselage.name)} ====//
 string fid = AddGeom("FUSELAGE");
+SetGeomName( fid, {_utilities.quote(fuselage.name)} );
 ChangeXSecShape( GetXSecSurf( fid, 0 ), 0, XS_SUPER_ELLIPSE );
 ChangeXSecShape( GetXSecSurf( fid, 4 ), 4, XS_SUPER_ELLIPSE );
 
@@ -47,11 +53,15 @@ SetParmVal( fid, "XLocPercent", "XSec_3", 1.0 ); // Causes all sections to be ge
 InsertXSec( fid, 3, XS_SUPER_ELLIPSE ); // FuselageXSecs {i} to {i + 1}
 """
 
-    length = fuselage.xsecs[-1].xyz_c[0] - fuselage.xsecs[0].xyz_c[0]
-    if length == 0:
-        raise ValueError(
-            "Fuselage length (x-distance between first and last cross-sections) must be nonzero."
-        )
+    # XSec locations are given relative to the origin, as a fraction of the length: from 0 to 1 in x, and from -1 to 1 in
+    # y and z. Usually, the origin is the first cross-section, and the length is that along x.
+    centers = np.stack([xsec.xyz_c for xsec in fuselage.xsecs], axis=0)
+    origin = np.array([np.min(centers[:, 0]), centers[0, 1], centers[0, 2]])
+    length = float(np.max(np.abs(centers - origin))) or 1.0
+    fractions = (centers - origin) / length
+    x_fractions = fractions[:, 0]
+    is_in_order = x_fractions[-1] == 1 and np.all(np.diff(x_fractions) >= 0)
+
     script += f"""\
 //===== Cut The Original Section =====//
 CutXSec( fid, 0 );
@@ -60,10 +70,11 @@ CutXSec( fid, 0 );
 CutXSec( fid, 0 );
 
 //==== Set Overall Fuselage Options and First Section ====//
-SetParmVal( fid, "X_Rel_Location", "XForm", {fuselage.xsecs[0].xyz_c[0]} );
-SetParmVal( fid, "Y_Rel_Location", "XForm", {fuselage.xsecs[0].xyz_c[1]} );
-SetParmVal( fid, "Z_Rel_Location", "XForm", {fuselage.xsecs[0].xyz_c[2]} );
+SetParmVal( fid, "X_Rel_Location", "XForm", {origin[0]} );
+SetParmVal( fid, "Y_Rel_Location", "XForm", {origin[1]} );
+SetParmVal( fid, "Z_Rel_Location", "XForm", {origin[2]} );
 SetParmVal( fid, "Length", "Design", {length} );
+SetParmVal( fid, "OrderPolicy", "Design", {"0.0" if is_in_order else "2.0"} ); // 0 = Monotonic in x, 2 = Free
 Update();
 
 """
@@ -79,22 +90,24 @@ Update();
     else:
         raise ValueError("Continuity type must be 'C0', 'C1', or 'C2'.")
 
-    for i, xsec in enumerate(fuselage.xsecs):
-        # XSec locations are specified relative to the fuselage origin (which is
-        # already placed at fuselage.xsecs[0].xyz_c via the X/Y/Z_Rel_Location
-        # parameters above), as a fraction of the fuselage length.
-        dxyz_c = xsec.xyz_c - fuselage.xsecs[0].xyz_c
+    for i, frame in enumerate(fuselage._compute_frames()):
+        # For vertical ones, the angles are not unique, which gives a warning. Any of them are right.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=UserWarning)
+            x_rotation, y_rotation, z_rotation = Rotation.from_matrix(
+                np.stack(frame, axis=1)
+            ).as_euler("XYZ", degrees=True)
         script += f"""\
 // ASB Section {i}, VSP Section {i}
-SetParmVal( fid, "XLocPercent", "XSec_{i}", {dxyz_c[0] / length} );
-SetParmVal( fid, "YLocPercent", "XSec_{i}", {dxyz_c[1] / length} );
-SetParmVal( fid, "ZLocPercent", "XSec_{i}", {dxyz_c[2] / length} );
+SetParmVal( fid, "XLocPercent", "XSec_{i}", {fractions[i, 0]} );
+SetParmVal( fid, "YLocPercent", "XSec_{i}", {fractions[i, 1]} );
+SetParmVal( fid, "ZLocPercent", "XSec_{i}", {fractions[i, 2]} );
+SetParmVal( fid, "XRotate", "XSec_{i}", {x_rotation} );
+SetParmVal( fid, "YRotate", "XSec_{i}", {y_rotation} );
+SetParmVal( fid, "ZRotate", "XSec_{i}", {z_rotation} );
 SetParmVal( fid, "SectTess_U", "XSec_{i}", 10 );
+ResetXSecSkinParms( GetXSec( GetXSecSurf( fid, 0 ), {i} ) ); // No fixed slopes
 SetParmVal( fid, "AllSym", "XSec_{i}", 1.0 );
-SetParmVal( fid, "TopLAngleSet", "XSec_{i}", 0.0 );
-SetParmVal( fid, "TopLAngle", "XSec_{i}", 0.0 );
-SetParmVal( fid, "TopLStrengthSet", "XSec_{i}", 0.0 );
-SetParmVal( fid, "TopLStrength", "XSec_{i}", 0.5 );
 SetParmVal( fid, "ContinuityTop", "XSec_{i}", {continuity_type_string} );
 Update();
 

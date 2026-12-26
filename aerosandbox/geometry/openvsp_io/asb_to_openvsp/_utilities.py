@@ -5,6 +5,14 @@ from textwrap import indent
 _openvsp_version = "3.36.0"
 
 
+def quote(name: str | None) -> str:
+    """
+    Turn the name of a component into a string literal for a VSPScript, on one line.
+    """
+    name = " ".join(str(name).split()).replace("\\", "/").replace('"', "'")
+    return f'"{name}"'
+
+
 def wrap_script(
     script: str,
     set_geom_draw_type_to_shade: bool = True,

@@ -1664,6 +1664,9 @@ class Airplane(AeroSandboxObject):
         """
         Export the airplane geometry to a `*.vspscript` file compatible with OpenVSP.
 
+        Control surfaces are shown with their deflections (except for leading-edge devices). A propulsor becomes a
+        propeller disk, and also a cylinder if it has a length.
+
         To import the `.vspscript` file into OpenVSP:
 
         Open OpenVSP, then File -> Run Script -> Select the `.vspscript` file.

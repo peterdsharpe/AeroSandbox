@@ -23,8 +23,9 @@ def generate_wing(wing: Wing, include_main=True) -> str:
     script = ""
 
     script += f"""\
-//==== Add Wing "{wing.name}" ====//
+//==== Add Wing {_utilities.quote(wing.name)} ====//
 string wid = AddGeom("WING");
+SetGeomName( wid, {_utilities.quote(wing.name)} );
 ChangeXSecShape( GetXSecSurf( wid, 0 ), 0, XS_FILE_AIRFOIL );
 ChangeXSecShape( GetXSecSurf( wid, 1 ), 1, XS_FILE_AIRFOIL );
 
@@ -39,6 +40,27 @@ ChangeXSecShape( GetXSecSurf( wid, 1 ), 1, XS_FILE_AIRFOIL );
 InsertXSec( wid, 1, XS_FILE_AIRFOIL ); // WingXSecs {i} to {i + 1}
 """
 
+    xyz_le = np.stack([xsec.xyz_le for xsec in wing.xsecs], axis=0)
+    dx_le, dy_le, dz_le = np.diff(xyz_le, axis=0).T
+    dyz_le = np.sqrt(dy_le**2 + dz_le**2)
+    sweep_le = np.arctan2d(dx_le, dyz_le)
+
+    # A section without a span (a step in the wing) has no direction, so it takes that of its neighbor
+    sections = [i for i in range(len(dyz_le)) if wing._section_has_span(i)]
+    if not sections:
+        raise ValueError(
+            f"Wing '{wing.name}' has no span: its cross-sections must differ in y or z."
+        )
+    directions = np.arctan2d(dz_le[sections], dy_le[sections])
+    # In the script, 170 and -170 degrees must not have a mean of 0
+    directions = np.unwrap(directions, period=360)
+    directions = directions[
+        np.maximum(np.searchsorted(sections, range(len(dyz_le)), side="right") - 1, 0)
+    ]
+    # OpenVSP keeps the root in the plane y = 0 and stretches it to fit there, so that a vertical fin would vanish. So,
+    # the wing starts out flat, and is then turned as a whole. (OpenVSP's limit for this angle is 180 degrees.)
+    dihedrals = directions - directions[0]
+
     script += f"""\
 //===== Cut The Original Section =====//
 CutXSec( wid, 1 );
@@ -47,6 +69,7 @@ CutXSec( wid, 1 );
 SetParmVal( wid, "X_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[0]} );
 SetParmVal( wid, "Y_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[1]} );
 SetParmVal( wid, "Z_Rel_Location", "XForm", {wing.xsecs[0].xyz_le[2]} );
+SetParmVal( wid, "X_Rel_Rotation", "XForm", {directions[0]} );
 SetParmVal( wid, "Twist", "XSec_0", {wing.xsecs[0].twist} );
 SetParmVal( wid, "Twist_Location", "XSec_0", 0.0 );
 SetParmVal( wid, "Sym_Ancestor", "Sym", 0.0 ); // Global Origin
@@ -57,15 +80,6 @@ Update();
 """
 
     script += """//==== Set Wing Section Options ====//\n"""
-    xyz_le = np.stack([xsec.xyz_le for xsec in wing.xsecs], axis=0)
-    dxyz_le = np.diff(xyz_le, axis=0)
-    dx_le = dxyz_le[:, 0]
-    dy_le = dxyz_le[:, 1]
-    dz_le = dxyz_le[:, 2]
-    dyz_le = np.sqrt(dy_le**2 + dz_le**2)
-    dihedrals = np.arctan2d(dz_le, dy_le)
-    sweep_le = np.arctan2d(dx_le, dyz_le)
-
     for i, (xsec_a, xsec_b) in enumerate(zip(wing.xsecs[:-1], wing.xsecs[1:])):
         script += f"""\
 // ASB Section {i}, VSP Section {i + 1} (ASB XSecs {i} to {i + 1})
