@@ -134,6 +134,7 @@ MOVES = set(
     "array_split hsplit vsplit dsplit tile repeat resize roll flip flipud fliplr rot90 diag diagflat diagonal tril "
     "triu atleast_1d atleast_2d atleast_3d copy take take_along_axis delete insert sliding_window_view".split()
 )
+MOVES_AND_JOINS = MOVES | u._dispatch.JOINS
 
 
 # CasADi's functions first find their version for the types of the arguments. With an `MX`, that takes about ten times as long
@@ -211,7 +212,8 @@ def _constant(x):
 
 
 def _shape(x):
-    return np.shape(x.value) if type(x) is u.Node else np.shape(x)
+    x = x.value if type(x) is u.Node else x
+    return x.shape if type(x) is np.ndarray else np.shape(x)
 
 
 def _column(x):
@@ -375,8 +377,9 @@ def _move(fn, args, kwargs):
     def number(x):
         """Number the elements of all arrays, from 1. Zero stands for zeros that functions such as `np.diag` add."""
         columns.append(_broadcast(x))
-        start.append(start[-1] + math.prod(_shape(x)))
-        return _numbers(_shape(x), start[-2])
+        shape = _shape(x)
+        start.append(start[-1] + math.prod(shape))
+        return _numbers(shape, start[-2])
 
     if name in u._dispatch.JOINS:
         index = fn([number(x) for x in args[0]], *args[1:], **kwargs)
@@ -390,7 +393,7 @@ def _move(fn, args, kwargs):
 
     def read(numbers):
         numbers = np.ravel(numbers).astype(int)
-        if np.array_equal(numbers, np.arange(1, start[-1])):
+        if len(numbers) == start[-1] - 1 and np.all(numbers == np.arange(1, start[-1])):
             return everything  # Only the shape changes
         if numbers.size and numbers.min() == 0:
             return _take(cas.vertcat(0, everything), numbers)
@@ -465,10 +468,9 @@ def _det(A):
 def _reduce(x, axis, fold):
     """Reduce an array along some axes with `fold`, which does this along one of the three axes of an array."""
     shape = _shape(x) or (1,)
-    if axis is None:
-        axes = range(len(shape))
-    else:
-        axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
+    if axis is None:  # (The same as below, with one group of all axes.)
+        return _vec(fold(_column(x), math.prod(shape), 1))
+    axes = [a % len(shape) for a in (axis if isinstance(axis, tuple) else (axis,))]
     column, after = _column(x), 1
     for is_reduced, group in itertools.groupby(reversed(range(len(shape))), axes.__contains__):  # fmt: skip
         n = math.prod(shape[a] for a in group)
@@ -625,7 +627,7 @@ def _translate(node):
         return _broadcast(node.value)
     if name == "broadcast_to":
         return _broadcast(args[0], shape)
-    if name in MOVES | u._dispatch.JOINS:
+    if name in MOVES_AND_JOINS:
         return _move(fn, args, kwargs)
     if name in REDUCTIONS:
         return _reduce(
@@ -760,7 +762,7 @@ def _is_simple(node: u.Node) -> bool:
     if node.fn is None or node.name or isinstance(node.fn, u.Operation):
         return False  # (A variable has a name. What is inside it, such as its scale, does not matter.)
     name = node.fn.__name__
-    if name in MOVES | u._dispatch.JOINS:
+    if name in MOVES_AND_JOINS:
         return not (name == "getitem" and u.nodes_of(node.args[1]))
     others = ELEMENTWISE.keys() | REDUCTIONS.keys()
     others |= {"matmul", "cumsum", "broadcast_to"}
