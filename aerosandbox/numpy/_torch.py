@@ -20,12 +20,12 @@ class Array(torch.Tensor):
 
     @classmethod
     def __torch_function__(cls, function, types, args=(), kwargs=None):
-        result = super().__torch_function__(function, types, args, kwargs or {})
-        if type(result) is cls:
-            with torch._C.DisableTorchFunctionSubclass():
-                if not result.is_floating_point():
-                    result.precision = _get_precision(_find(args))
-        return result
+        """PyTorch calls this for each operation with an `Array`."""
+        if not all(issubclass(cls, t) for t in types):
+            return NotImplemented
+        # Otherwise, all that an operation asks for, such as `x.dtype`, would come through here again
+        with torch._C.DisableTorchFunctionSubclass():
+            return _wrap(function(*args, **(kwargs or {})), args)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
@@ -41,21 +41,28 @@ class Array(torch.Tensor):
         return call(ufunc.__name__, *inputs, **kwargs)
 
 
+def _wrap(result, args):
+    """Turn the tensors in the result of an operation into `Array`. Its arguments give the precision of masks and indices."""
+    if isinstance(result, (list, tuple)):
+        return type(result)(_wrap(x, args) for x in result)
+    if type(result) is torch.Tensor:
+        result = result.as_subclass(Array)
+    if type(result) is Array and not result.is_floating_point():
+        result.precision = _get_precision(_find(args))
+    return result
+
+
 def _apply(function, args, kwargs=None):
     """Call a function of PyTorch. Results of integers and masks have NumPy's precision, such as `np.sum(x > 0) / 3`."""
     kwargs = kwargs or {}
     result = function(*args, **kwargs)
-    source = _find(args)
-    if (
-        isinstance(result, torch.Tensor)
-        and result.is_floating_point()
-        and source is not None
-        and not source.is_floating_point()
-    ):
-        dtype = _get_precision(source) or torch.float64
-        args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
-        result = function(*args, **kwargs)
-    return result
+    if isinstance(result, torch.Tensor) and result.is_floating_point():
+        source = _find(args)
+        if source is not None and not source.is_floating_point():
+            dtype = _get_precision(source) or torch.float64
+            args = [x.to(dtype) if isinstance(x, torch.Tensor) else x for x in args]
+            result = function(*args, **kwargs)
+    return _wrap(result, [*args, *kwargs.values()])
 
 
 _OPERATORS = (
@@ -67,12 +74,13 @@ for _name in _OPERATORS.split():
     def _operator(self, other, _original=getattr(torch.Tensor, f"__{_name}__")):
         if library_of(other) == "unsolved":
             return NotImplemented
-        if isinstance(other, (np.ndarray, np.generic)):
-            other = _tensor(other, self)
-            # PyTorch does not multiply matrices of integers and floats
-            if _original.__name__ == "__matmul__":
-                self, other = _promote([self, other])
-        return _apply(_original, [self, other])
+        with torch._C.DisableTorchFunctionSubclass():
+            if isinstance(other, (np.ndarray, np.generic)):
+                other = _tensor(other, self)
+                # PyTorch does not multiply matrices of integers and floats
+                if _original.__name__ == "__matmul__":
+                    self, other = _promote([self, other])
+            return _apply(_original, [self, other])
 
     setattr(Array, f"__{_name}__", _operator)
 
@@ -88,6 +96,11 @@ Array.__format__ = lambda self, spec: format(self.as_subclass(torch.Tensor), spe
 
 def _getitem(self, index):
     """Also take slices with a negative step, such as `x[::-1]`, as in NumPy and JAX."""
+    with torch._C.DisableTorchFunctionSubclass():
+        return _wrap(_get_item(self, index), [self])
+
+
+def _get_item(self, index):
     indices = list(index) if isinstance(index, tuple) else [index]
     axis = 0
     for k, i in enumerate(indices):
@@ -185,12 +198,16 @@ def convert_like(x, like) -> Array:
 
 def _find(x):
     """Return a tensor in `x`, if possible one of floats: its device and its precision count for all constants."""
+    if isinstance(x, torch.Tensor):
+        return x
+    found = None
     if isinstance(x, (list, tuple)):
-        found = [t for i in x if (t := _find(i)) is not None]
-        return next(
-            (t for t in found if t.is_floating_point()), found[0] if found else None
-        )
-    return x if isinstance(x, torch.Tensor) else None
+        for i in x:
+            tensor = _find(i)
+            if tensor is not None and tensor.is_floating_point():
+                return tensor
+            found = tensor if found is None else found
+    return found
 
 
 def _get_precision(x) -> torch.dtype | None:
@@ -301,8 +318,8 @@ def _unique(x, return_inverse=False):
     first = torch.stack(
         [torch.nonzero(inverse.reshape(-1) == i)[0, 0] for i in range(len(values))]
     )
-    values = x.reshape(-1)[first].as_subclass(Array)
-    return (values, inverse.as_subclass(Array)) if return_inverse else values
+    values = x.reshape(-1)[first]
+    return (values, inverse) if return_inverse else values
 
 
 def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
@@ -473,31 +490,27 @@ _ARRAY_KEYWORDS = {
 
 
 def call(path: str, *args, **kwargs):
-    like = _find(args)
-    if like is None:
-        like = _find(tuple(kwargs.values()))
+    with torch._C.DisableTorchFunctionSubclass():
+        like = _find(args)
+        if like is None:
+            like = _find(tuple(kwargs.values()))
 
-    def convert(x):
-        return x if x is None or isinstance(x, str) else _tensor(x, like)
+        def convert(x):
+            return x if x is None or isinstance(x, str) else _tensor(x, like)
 
-    kwargs = {
-        k: convert(v) if k in _ARRAY_KEYWORDS else v
-        for k, v in kwargs.items()
-        if v is not None
-    }
-    if path.endswith("_like"):
-        kwargs = {}
-    if path in JOINS:
-        args = ([_tensor(x, like) for x in args[0]], *args[1:])
-    else:
-        n = _N_ARRAYS.get(path, len(args))
-        args = [*map(convert, args[:n]), *args[n:]]
-        if path in _SAME_TYPE:
-            args = _promote(args)
-    function = _FUNCTIONS.get(path) or operator.attrgetter(path)(torch)
-    result = _apply(function, args, kwargs)
-    if type(result) is torch.Tensor:
-        result = result.as_subclass(Array)
-        if not result.is_floating_point():
-            result.precision = _get_precision(like)
-    return result
+        kwargs = {
+            k: convert(v) if k in _ARRAY_KEYWORDS else v
+            for k, v in kwargs.items()
+            if v is not None
+        }
+        if path.endswith("_like"):
+            kwargs = {}
+        if path in JOINS:
+            args = ([_tensor(x, like) for x in args[0]], *args[1:])
+        else:
+            n = _N_ARRAYS.get(path, len(args))
+            args = [*map(convert, args[:n]), *args[n:]]
+            if path in _SAME_TYPE:
+                args = _promote(args)
+        function = _FUNCTIONS.get(path) or operator.attrgetter(path)(torch)
+        return _apply(function, args, kwargs)
