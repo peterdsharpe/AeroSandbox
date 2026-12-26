@@ -1,8 +1,10 @@
-from aerosandbox._optional_packages import optional_package
 from pathlib import Path
 from typing import TYPE_CHECKING
-import aerosandbox.numpy as np
+
 from scipy.spatial import cKDTree
+
+import aerosandbox.numpy as np
+from aerosandbox._optional_packages import optional_package
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -40,9 +42,6 @@ class ClosedSurface:
         size : float
             About how far apart the points are along the middle of the chords, and around the fuselages [m].
         """
-        with optional_package():
-            import manifold3d
-
         parts = self._get_parts(airplane)
         self.part_names = [part.name for part in parts]
         self._size = size
@@ -67,7 +66,9 @@ class ClosedSurface:
         solids, faces_of_parts = [], []
         for i, faces in enumerate(self._skins):
             # Points in the same place become one, and triangles without area go
-            pairs = cKDTree(x[starts[i] : starts[i + 1]]).query_pairs(tolerance, output_type="ndarray")
+            pairs = cKDTree(x[starts[i] : starts[i + 1]]).query_pairs(
+                tolerance, output_type="ndarray"
+            )
             same = np.arange(starts[i + 1] - starts[i])
             pairs = pairs[np.argsort(-pairs[:, 0])]  # Each point i < j, the lowest last
             same[pairs[:, 1]] = pairs[:, 0]
@@ -75,23 +76,38 @@ class ClosedSurface:
             faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
             volume = np.sum(x[faces[:, 0]] * _get_normals(x, faces)) / 6
             if np.abs(volume) < 1e-9 * np.max(np.ptp(x, axis=0)) ** 3:
-                raise ValueError(f"'{self.part_names[i]}' has no volume, such as a flat plate, so it has no closed surface.")
+                raise ValueError(
+                    f"'{self.part_names[i]}' has no volume, such as a flat plate, so it has no closed surface."
+                )
             faces = faces if volume > 0 else faces[:, ::-1]
             faces_of_parts.append(faces)
             used, local = np.unique(faces, return_inverse=True)
-            solids.append(manifold3d.Manifold(manifold3d.Mesh64(
-                x[used],
-                np.reshape(local, (-1, 3)).astype(np.uint64),
-                run_index=np.array([0, 3 * len(faces)], dtype=np.uint64),
-                run_original_id=np.array([first_id + i], dtype=np.uint32),
-                face_id=np.arange(len(faces), dtype=np.uint64),
-            )))
-        mesh = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add).to_mesh64()
-        points, self.faces = np.asarray(mesh.vert_properties)[:, :3], np.asarray(mesh.tri_verts, dtype=int)
+            solids.append(
+                manifold3d.Manifold(
+                    manifold3d.Mesh64(
+                        x[used],
+                        np.reshape(local, (-1, 3)).astype(np.uint64),
+                        run_index=np.array([0, 3 * len(faces)], dtype=np.uint64),
+                        run_original_id=np.array([first_id + i], dtype=np.uint32),
+                        face_id=np.arange(len(faces), dtype=np.uint64),
+                    )
+                )
+            )
+        mesh = manifold3d.Manifold.batch_boolean(
+            solids, manifold3d.OpType.Add
+        ).to_mesh64()
+        points, self.faces = (
+            np.asarray(mesh.vert_properties)[:, :3],
+            np.asarray(mesh.tri_verts, dtype=int),
+        )
         run_lengths = np.diff(np.asarray(mesh.run_index, dtype=int)) // 3
-        self.parts = np.repeat(np.asarray(mesh.run_original_id, dtype=int) - first_id, run_lengths)
+        self.parts = np.repeat(
+            np.asarray(mesh.run_original_id, dtype=int) - first_id, run_lengths
+        )
         offsets = np.cumsum([0] + [len(faces) for faces in faces_of_parts])
-        sources = np.concatenate(faces_of_parts)[np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]]
+        sources = np.concatenate(faces_of_parts)[
+            np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]
+        ]
 
         ### The formula of each point, from the triangle of a skin that each triangle of the result is a piece of
         vertices = np.ravel(self.faces)
@@ -100,11 +116,16 @@ class ClosedSurface:
         distances = np.linalg.norm(x[sources] - points[vertices][:, None], axis=2)
         rows = _get_best_rows(np.repeat(vertices, 3), np.ravel(distances))
         is_corner = np.ravel(distances)[rows] < 10 * tolerance
-        self._corners, self._corner_sources = np.flatnonzero(is_corner), np.ravel(sources)[rows][is_corner]
+        self._corners, self._corner_sources = (
+            np.flatnonzero(is_corner),
+            np.ravel(sources)[rows][is_corner],
+        )
         # 2. Where an edge of a skin goes through a triangle of another
         new = ~is_corner[vertices]
         vertices, sources, parts = vertices[new], sources[new], parts[new]
-        edges = np.reshape(np.stack([sources, np.roll(sources, -1, axis=1)], axis=-1), (-1, 2))
+        edges = np.reshape(
+            np.stack([sources, np.roll(sources, -1, axis=1)], axis=-1), (-1, 2)
+        )
         directions = x[edges[:, 1]] - x[edges[:, 0]]
         directions /= np.linalg.norm(directions, axis=1, keepdims=True)
         offsets = np.repeat(points[vertices], 3, axis=0) - x[edges[:, 0]]
@@ -117,14 +138,28 @@ class ClosedSurface:
         sines *= parts != parts[edge_rows // 3][of_vertex]
         rows = _get_best_rows(vertices, -sines)
         is_pierced = (distances[edge_rows] < 10 * tolerance) & (sines[rows] > 1e-6)
-        self._pierced, self._edges, self._planes = vertices[rows][is_pierced], edges[edge_rows][is_pierced], sources[rows][is_pierced]
+        self._pierced, self._edges, self._planes = (
+            vertices[rows][is_pierced],
+            edges[edge_rows][is_pierced],
+            sources[rows][is_pierced],
+        )
         # 3. Else, such as where two parts are flush, or three meet: a point that moves with a triangle of a skin
-        self._others, self._triangles = vertices[rows][~is_pierced], sources[rows][~is_pierced]
-        a = np.concatenate([np.swapaxes(x[self._triangles], 1, 2), np.ones((len(self._others), 1, 3))], axis=1)
-        b = np.concatenate([points[self._others], np.ones((len(self._others), 1))], axis=1)
+        self._others, self._triangles = (
+            vertices[rows][~is_pierced],
+            sources[rows][~is_pierced],
+        )
+        a = np.concatenate(
+            [np.swapaxes(x[self._triangles], 1, 2), np.ones((len(self._others), 1, 3))],
+            axis=1,
+        )
+        b = np.concatenate(
+            [points[self._others], np.ones((len(self._others), 1))], axis=1
+        )
         self._weights = (np.linalg.pinv(a) @ b[:, :, None])[:, :, 0]
 
-        self._order = np.argsort(np.concatenate([self._corners, self._pierced, self._others]))
+        self._order = np.argsort(
+            np.concatenate([self._corners, self._pierced, self._others])
+        )
         self.points = self.points_of(airplane)
 
     @staticmethod
@@ -148,12 +183,21 @@ class ClosedSurface:
         np.ndarray
             The points, an array of (n, 3), in the array library of the airplane's dimensions [m].
         """
-        x = np.concatenate([f(part) for f, part in zip(self._point_functions, self._get_parts(airplane))])
+        x = np.concatenate(
+            [
+                f(part)
+                for f, part in zip(self._point_functions, self._get_parts(airplane))
+            ]
+        )
         start = x[self._edges[:, 0]]
         along = x[self._edges[:, 1]] - start
         normals = _get_normals(x, self._planes)
-        height = np.sum(normals * (x[self._planes[:, 0]] - start), axis=1, keepdims=True)
-        pierced = start + along * height / np.sum(normals * along, axis=1, keepdims=True)
+        height = np.sum(
+            normals * (x[self._planes[:, 0]] - start), axis=1, keepdims=True
+        )
+        pierced = start + along * height / np.sum(
+            normals * along, axis=1, keepdims=True
+        )
         others = np.sum(self._weights[:, :, None] * x[self._triangles], axis=1)
         return np.concatenate([x[self._corner_sources], pierced, others])[self._order]
 

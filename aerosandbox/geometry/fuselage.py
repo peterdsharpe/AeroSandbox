@@ -606,7 +606,9 @@ class Fuselage(AeroSandboxObject):
             width, height, shape = (np.interp(station, i, x) for x in dimensions)
 
             def get_superellipse(angles):
-                y, z = np.abs(np.cos(angles)), np.abs(np.sin(angles))
+                y, z = (
+                    np.round(np.abs(f(angles)), 15) for f in (np.cos, np.sin)
+                )  # 0, not 1e-16, at the ends of a quarter
                 radius = (y**shape + z**shape) ** (-1 / shape)
                 return y * radius, z * radius
 
@@ -615,7 +617,9 @@ class Fuselage(AeroSandboxObject):
             arc = np.append(0, np.cumsum(arc))
             m = int(np.maximum(np.ceil(arc[-1] / size), 2))
             a = np.interp(np.linspace(0, arc[-1], m + 1), arc, angles)
-            a = np.concatenate([a, np.pi - a[-2::-1], np.pi + a[1:], 2 * np.pi - a[-2::-1]])
+            a = np.concatenate(
+                [a, np.pi - a[-2::-1], np.pi + a[1:], 2 * np.pi - a[-2::-1]]
+            )
             y, z = get_superellipse(a)
             cosines.append(np.sign(np.cos(a)) * y ** (shape / 2))
             sines.append(np.sign(np.sin(a)) * z ** (shape / 2))
