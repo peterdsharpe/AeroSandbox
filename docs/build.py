@@ -246,8 +246,11 @@ def pin_links(site):
 
     Else, readers would get notebooks and scripts that need a newer AeroSandbox than the one that this site is about.
     """
+    ref = os.environ.get("REF")
+    if not ref:  # Such as a preview on your own computer
+        return
     pattern = r"(peterdsharpe/AeroSandbox/(?:blob/|tree/)?)(?:main|HEAD)/"
-    link = rf"\g<1>{os.environ.get('REF', 'main')}/"
+    link = rf"\g<1>{ref}/"
     for path in site.rglob("*"):
         if path.suffix in {".html", ".ipynb", ".json", ".md", ".txt"}:
             text = path.read_text(encoding="utf-8")
