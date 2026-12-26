@@ -6,6 +6,7 @@ import operator
 
 import numpy as np
 import torch
+import torch._functorch.pyfunctorch
 
 from aerosandbox.numpy._dispatch import (
     JOINS,
@@ -26,8 +27,8 @@ class Array(torch.Tensor):
     precision: torch.dtype | None = None
 
     @classmethod
-    def __torch_function__(cls, function, types, args=(), kwargs=None):
-        result = super().__torch_function__(function, types, args, kwargs or {})
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        result = super().__torch_function__(func, types, args, kwargs or {})
         if type(result) is cls:
             with torch._C.DisableTorchFunctionSubclass():
                 if not result.is_floating_point():
@@ -114,7 +115,9 @@ Array.__deepcopy__ = lambda self, memo: self.clone()
 # In PyTorch, this is the same tensor, so that `y = +x; y[0] = 5` changes `x`, too
 Array.__pos__ = lambda self: self.clone()
 # PyTorch formats only its own class, as in `f"{x:.3f}"`
-Array.__format__ = lambda self, spec: format(self.as_subclass(torch.Tensor), spec)
+Array.__format__ = lambda self, format_spec: format(
+    self.as_subclass(torch.Tensor), format_spec
+)
 
 
 def _value_of(x):
@@ -282,17 +285,17 @@ class _Solve(torch.autograd.Function):
         ctx.settings = inputs[1:]
 
     @staticmethod
-    def backward(ctx, gradient):
+    def backward(ctx, gradient):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         get_factors, trans = ctx.settings
         x = _Solve.apply(gradient, get_factors, "N" if trans == "T" else "T")
         return x, None, None
 
     @staticmethod
-    def jvp(ctx, tangent, *_):
+    def jvp(ctx, tangent, *_):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         return _Solve.apply(tangent, *ctx.settings)
 
     @staticmethod
-    def vmap(info, in_dims, b, *settings):
+    def vmap(info, in_dims, b, *settings):  # ty: ignore[incompatible-method-override]  # As PyTorch's examples have it
         return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
 
 

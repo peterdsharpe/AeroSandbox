@@ -30,13 +30,26 @@ Types are built progressively to ensure consistency::
     ConcreteVectorizable → Vectorizable (adds other arrays)
     ConcreteArrayLike → ArrayLike (adds other arrays)
 
-Type checkers only know NumPy's arrays and `Opti`'s unknowns here, so that nobody needs
-PyTorch or JAX to import this.
+Hybrid Types Are `Any` to Type Checkers
+---------------------------------------
+The library of a hybrid value is whatever the user passed in: a float, a NumPy array,
+a tensor of PyTorch, an array of JAX, or an unknown of an `Opti`. No static type can
+say "the same kind as the input" for an attribute or a returned value, and a union of
+these kinds can be neither indexed (a float has no ``[0]``) nor completed, so each
+hybrid alias is `typing.Any` to type checkers: they check the names of arguments,
+keywords and `Literal`s, not the library of a number. Their names say what is meant,
+and the documentation shows them in signatures. At run time, they are the unions that
+they stand for, as in `isinstance(x, Scalar)`. The `Concrete` aliases stay precise.
+
+`Unsolved`, the type of the unknowns of an `Opti`, is here for annotations. Neither this
+module nor the stub of `aerosandbox.numpy` imports PyTorch or JAX.
 """
 
-from typing import Sequence
+from typing import TYPE_CHECKING, Any, Protocol, Sequence
 import numpy as _onp
-from aerosandbox.numpy._unsolved import Unsolved
+
+# Public here, for annotations
+from aerosandbox.numpy._unsolved import Unsolved as Unsolved
 
 # =============================================================================
 # BUILDING BLOCKS (internal use)
@@ -45,7 +58,10 @@ from aerosandbox.numpy._unsolved import Unsolved
 _PythonScalar = int | float
 """Python's native scalar types."""
 
-_NumPyScalar = _onp.integer | _onp.floating
+# Not `integer | floating`: with that, ty 1.5.0 rejects `/` between two NumPy integers
+# (`np.int64(1) / np.int64(2)`), and so every `Vectorizable / Vectorizable`. Go back to
+# `integer | floating` once https://github.com/astral-sh/ty/issues/5402 is fixed.
+_NumPyScalar = _onp.number
 """NumPy's scalar types (e.g., np.int64, np.float64)."""
 
 _SequenceOfScalars = Sequence[int | float]
@@ -118,15 +134,56 @@ ConcretePointLike = _SequenceOfScalars | ConcreteArray
 Use for spatial point inputs in external tools or file I/O.
 """
 
+
+class _AnyArray(Protocol):
+    """An array of any library: NumPy, PyTorch, JAX, or the unknowns of an `Opti`.
+
+    What they all have. Only for the signatures of the stub of `aerosandbox.numpy`,
+    where a function gives back the type of array that it gets. Floats and lists do
+    not fit it.
+    """
+
+    @property
+    def shape(self) -> tuple[int, ...]: ...
+    @property
+    def ndim(self) -> int: ...
+    def __array__(self) -> _onp.ndarray: ...
+    def __getitem__(self, key: Any, /) -> Any: ...
+    def __len__(self) -> int: ...
+    def __neg__(self) -> Any: ...
+    def __pos__(self) -> Any: ...
+    def __abs__(self) -> Any: ...
+    def __add__(self, other: Any, /) -> Any: ...
+    def __radd__(self, other: Any, /) -> Any: ...
+    def __sub__(self, other: Any, /) -> Any: ...
+    def __rsub__(self, other: Any, /) -> Any: ...
+    def __mul__(self, other: Any, /) -> Any: ...
+    def __rmul__(self, other: Any, /) -> Any: ...
+    def __truediv__(self, other: Any, /) -> Any: ...
+    def __rtruediv__(self, other: Any, /) -> Any: ...
+    def __pow__(self, other: Any, /) -> Any: ...
+    def __rpow__(self, other: Any, /) -> Any: ...
+    def __matmul__(self, other: Any, /) -> Any: ...
+    def __rmatmul__(self, other: Any, /) -> Any: ...
+    def __lt__(self, other: Any, /) -> Any: ...
+    def __le__(self, other: Any, /) -> Any: ...
+    def __gt__(self, other: Any, /) -> Any: ...
+    def __ge__(self, other: Any, /) -> Any: ...
+
+
 # =============================================================================
 # HYBRID TYPES - For bridge-layer functions (any library)
-# These extend their Concrete counterparts by adding other arrays.
+# These extend their Concrete counterparts by adding other arrays. To type checkers,
+# they are `Any` (at the end of this file): see "Hybrid Types Are `Any` to Type Checkers" above.
 # =============================================================================
 
 Scalar = ConcreteScalar | Unsolved
 """A scalar numeric value: Python int/float, numpy scalar, or an array without dimensions.
 
 Use when a single numeric value is expected, but may be unknown in optimization.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
 Vector = ConcreteVector | Unsolved
@@ -134,12 +191,18 @@ Vector = ConcreteVector | Unsolved
 
 Semantically indicates 1D data. Note that arrays with any number of dimensions
 are the underlying type; this alias communicates dimensional intent.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
 Array = ConcreteArray | Unsolved
 """An N-dimensional numeric array: an array of any library.
 
 Use when an array of any dimensionality is expected.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
 Vectorizable = ConcreteVectorizable | Unsolved
@@ -155,6 +218,9 @@ will broadcast/vectorize element-wise. Examples:
 
 These parameters accept scalars for single-point calculations,
 or arrays of the same shape for vectorized/broadcast calculations.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
 ArrayLike = ConcreteArrayLike | Unsolved
@@ -163,6 +229,9 @@ ArrayLike = ConcreteArrayLike | Unsolved
 Accepts scalars, sequences, ndarrays, or arrays of any library. Use for function
 INPUTS where the value will be converted to an array internally via
 ``asarray()`` or similar.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
 
 VectorLike = ArrayLike
@@ -175,4 +244,17 @@ PointLike = ConcretePointLike | Unsolved
 """A 3D point [x, y, z] as sequence, ndarray, or array of any library.
 
 Use for spatial point inputs in geometry functions.
+
+To type checkers, this is `Any`: its library is whatever the user passed in (a float,
+a NumPy array, a tensor, a JAX array, or a variable of `Opti`).
 """
+
+# Only for type checkers: see "Hybrid Types Are `Any` to Type Checkers" above
+if TYPE_CHECKING:
+    Scalar = Any
+    Vector = Any
+    Array = Any
+    Vectorizable = Any
+    ArrayLike = Any
+    VectorLike = Any
+    PointLike = Any

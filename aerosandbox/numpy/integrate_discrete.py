@@ -8,7 +8,7 @@ import warnings
 from typing import Literal
 from aerosandbox.numpy._dispatch import numpy as _onp
 from aerosandbox.numpy.array import length
-from aerosandbox.numpy.typing import ArrayLike
+from aerosandbox.numpy.typing import Array, ArrayLike
 
 asarray, concatenate = _onp.asarray, _onp.concatenate
 
@@ -137,7 +137,7 @@ def integrate_discrete_intervals(
 
     dx = x[1:] - x[:-1]
 
-    method = str(method).lower().replace(" ", "_")
+    method = str(method).lower().replace(" ", "_")  # ty: ignore[invalid-assignment]  # Any case, spaces
 
     if (
         method in ["cubic", "cubic_spline"]
@@ -292,11 +292,11 @@ def integrate_discrete_intervals(
 
     if method_endpoints == "lower_order":
         if degree >= 3:
-            method_endpoints = "simpson"
+            endpoints = "simpson"
         else:
-            method_endpoints = "trapezoidal"
+            endpoints = "trapezoidal"
 
-        if method_endpoints == "simpson":
+        if endpoints == "simpson":
             if remaining_endpoint_intervals[0] != 0:
                 avg_f_left_intervals = integrate_discrete_intervals(
                     f=f[: 2 + remaining_endpoint_intervals[0]],
@@ -322,7 +322,7 @@ def integrate_discrete_intervals(
                     )
                 )
 
-        elif method_endpoints == "trapezoidal":
+        elif endpoints == "trapezoidal":
             if remaining_endpoint_intervals[0] != 0:
                 avg_f_left_intervals = integrate_discrete_intervals(
                     f=f[: 1 + remaining_endpoint_intervals[0]],
@@ -351,7 +351,7 @@ def integrate_discrete_intervals(
                 )
 
         else:
-            raise ValueError(f"Invalid method_endpoints '{method_endpoints}'.")
+            raise ValueError(f"Invalid method_endpoints '{endpoints}'.")
 
     elif method_endpoints == "ignore":
         ### When ignoring endpoints, dx must be sliced to match the intervals computed
@@ -877,7 +877,7 @@ def integrate_discrete_squared_curvature(
     elif method == "hybrid_simpson_cubic":
         from aerosandbox.numpy.calculus import gradient
 
-        dfdx = gradient(f, x, edge_order=2)
+        dfdx: Array = gradient(f, x, edge_order=2)  # Of one axis, so not a list
 
         h = x[1:] - x[:-1]
         df = f[1:] - f[:-1]
@@ -971,8 +971,9 @@ if __name__ == "__main__":
     print(f"\nintegrate_discrete_squared_curvature: {integral}")
     print(f"error: {integral - exact}")
 
+    d2fdx2: np.Array = np.gradient(f_vals, x_vals, n=2)
     approx = integrate_discrete_intervals(
-        f=np.gradient(f_vals, x_vals, n=2) ** 2,
+        f=d2fdx2**2,
         x=x_vals,
     )
     integral = np.sum(approx)
@@ -983,9 +984,9 @@ if __name__ == "__main__":
     print("\n\nTest 3: Squared curvature with global-spline reconstruction")
 
     x = np.arange(0, 100 + 1)
-    f = np.cos(np.pi * x / 2)
+    f_vals = np.cos(np.pi * x / 2)
 
-    f_interp = interpolate.InterpolatedUnivariateSpline(x=x, y=f, k=3)
+    f_interp = interpolate.InterpolatedUnivariateSpline(x=x, y=f_vals, k=3)
     exact = integrate.quad(
         lambda x: f_interp.derivative(2)(x) ** 2,
         x[0],
@@ -994,7 +995,7 @@ if __name__ == "__main__":
     )[0]
 
     approx = integrate_discrete_squared_curvature(
-        f=f,
+        f=f_vals,
         x=x,
         method="hybrid_simpson_cubic",
         # method="simpson"

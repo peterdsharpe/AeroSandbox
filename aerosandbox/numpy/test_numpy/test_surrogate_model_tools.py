@@ -46,7 +46,7 @@ def test_sigmoid_types():
     )
 
     with pytest.raises(ValueError, match="polynomial"):
-        np.sigmoid(0, sigmoid_type="not_a_real_sigmoid")
+        np.sigmoid(0, sigmoid_type="not_a_real_sigmoid")  # ty: ignore[invalid-argument-type]  # On purpose
 
 
 def test_softmax_scalefree_is_elementwise():

@@ -109,8 +109,7 @@ def get_public_names() -> list[tuple[str, str]]:
         if any(
             part.startswith(("_", ".", "test_"))
             and part != "__init__"
-            or part.endswith("_derivations")
-            or part in ("ignore", "conftest")
+            or part == "conftest"
             for part in parts
         ):
             continue

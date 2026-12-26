@@ -52,13 +52,11 @@ def softmax(
     """
     ### Set defaults for hardness/softness
     n_specified_arguments = (hardness is not None) + (softness is not None)
-    if n_specified_arguments == 0:
-        softness = 1
-    elif n_specified_arguments == 2:
+    if n_specified_arguments == 2:
         raise ValueError("You must provide exactly one of `hardness` or `softness`.")
 
-    if hardness is not None:
-        softness = 1 / hardness
+    if softness is None:
+        softness = 1 if hardness is None else 1 / hardness
 
     if not is_symbolic(softness) and _np.any(softness <= 0):
         if softness is not None:
@@ -73,7 +71,7 @@ def softmax(
         )
 
     ### Scale the args by softness
-    args = [arg / softness for arg in args]
+    args = tuple(arg / softness for arg in args)
 
     ### Find the element-wise max of the arrays:
     max = args[0]

@@ -24,7 +24,7 @@ def test_euler_angles():
     )
 
     symbols = cas.MX.sym("angles", 3)
-    symbolic = np.rotation_matrix_from_euler_angles(*[symbols[i] for i in range(3)])
+    symbolic = np.rotation_matrix_from_euler_angles(symbols[0], symbols[1], symbols[2])
     assert cas.Function("f", [symbols], [symbolic])([roll, pitch, yaw]).full() == (
         pytest.approx(np.rotation_matrix_from_euler_angles(roll, pitch, yaw))
     )

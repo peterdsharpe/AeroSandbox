@@ -127,11 +127,11 @@ def test_interpn_nearest_and_errors(grid):
     with pytest.raises(TypeError, match="not differentiable"):
         np.interpn(points, values, asb.Opti().parameter(xi), method="nearest")
     with pytest.raises(ValueError, match="'linear', 'bspline', 'nearest'"):
-        np.interpn(points, values, xi, method="cubic")
+        np.interpn(points, values, xi, method="cubic")  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match=r"\(4, 5, 6\)"):
         np.interpn(points, values.T, xi)
     with pytest.raises(TypeError, match="NumPy"):
-        np.interpn(points, cas.DM(values[0]), xi)
+        np.interpn(points, cas.DM(values[0]), xi)  # ty: ignore[invalid-argument-type]  # On purpose
     with pytest.raises(ValueError, match="bounds_error"):
         np.interpn(points, values, cas.MX(cas.DM(xi)))
 
