@@ -1204,3 +1204,37 @@ def test_leading_and_trailing_edge_control_surfaces(analysis, trailing_edge):
     CL = analysis(airplane, op_point, spanwise_resolution=2).run()["CL"]
     expected = asb.AeroBuildup(airplane, op_point, model_size="medium").run()["CL"]
     assert CL == pytest.approx(expected, rel=0.1)
+
+
+def test_second_derivatives_of_lifting_line_with_a_variable():
+    """
+    With variables, the solution gets its derivatives from two Newton steps, whose Jacobian must be exact, with the exact
+    slopes of the airfoils, for exact second derivatives, as for the Hessian of a problem.
+    """
+    airplane = asb.Airplane(
+        wings=[
+            asb.Wing(
+                symmetric=True,
+                xsecs=[
+                    asb.WingXSec(xyz_le=[0, y, 0], chord=1 - 0.5 * y, airfoil=airfoil)
+                    for y in (0, 1)
+                ],
+            )
+        ]
+    )
+
+    def get_CL(alpha):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha)
+        return asb.LiftingLine(airplane, op_point, spanwise_resolution=2).run()["CL"]
+
+    def get_slope(alpha):
+        return np.gradient_of(get_CL, alpha)
+
+    opti = asb.Opti()
+    alpha = opti.variable(init_guess=8.0)
+    curvature = np.gradient_of(get_slope, alpha)
+    opti.subject_to(alpha == 8.0)
+    sol = opti.solve(verbose=False)
+    step = 1e-4
+    difference = (get_slope(8 + step) - get_slope(8 - step)) / (2 * step)
+    assert sol(curvature) == pytest.approx(difference, rel=1e-7)

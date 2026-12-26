@@ -655,13 +655,24 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             # The few cases that are left after 50 steps jump back and forth across a solution, such as at
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
+        # The slopes at the solution: exact with numbers, unless an airfoil's own method needs them
+        self._section_CL_slopes = None if has_tensors else CLas
 
         if has_tensors or is_symbolic:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
-            # their derivatives: one for right first derivatives, and another for the second ones.
+            # their derivatives: one for right first derivatives, and another for the second ones. Their
+            # Jacobian must be exact for that.
             vortex_strengths = np.stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
+            if is_symbolic:
+                alphas = np.stop_derivatives(get_alphas(vortex_strengths)[0])
+                CLas = np.gradient_of(lambda x: np.sum(get_section_CLs(x)), alphas)
+            elif np.library_of(CLas) not in (
+                "torch",
+                "jax",
+            ):  # Numbers with derivatives
+                CLas = numbers._section_CL_slopes
             jacobian = np.stop_derivatives(get_jacobian(CLas, alpha_influences))
             for _ in range(2):
                 residuals, _, _ = get_residuals(vortex_strengths)
