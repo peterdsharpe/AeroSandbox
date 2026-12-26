@@ -35,7 +35,7 @@ jobs:
             programs: true
             torch_and_jax: true
           - { python-version: '3.14', os: windows-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
-          - { python-version: '3.14', os: macos-latest, tests: { name: package, options: --no-dev, arguments: aerosandbox } }
+          - { python-version: '3.14', os: macos-15, tests: { name: package, options: --no-dev, arguments: aerosandbox } }  # Apple processors; macos-latest (macOS 26) often got no runner
 
     steps:
       - uses: actions/checkout@v5
