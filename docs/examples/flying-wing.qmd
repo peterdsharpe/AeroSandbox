@@ -82,6 +82,16 @@ ax.set_title("The center of gravity belongs a little ahead of the neutral point"
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+for _line in ax.lines[2:]:
+    _line.remove()
+ax.set(xlim=(-0.35, 0.75), ylim=(-0.12, 0.72))
+_common.card(ax, (0.08, -0.07, "CG", "C3"), (0.43, -0.07, "neutral point", "C0"), axes=False)
+```
+
 You can check this with a calculator, because the neutral point of a wing alone is close to the quarter point of its mean aerodynamic chord. For a wing with straight edges, with root chord $c_r$, tip chord $c_t$, span $b$, and sweep $\Lambda$ of the leading edge, that chord $\bar c$ and its distance $\bar y$ from the center are
 
 $$

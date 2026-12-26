@@ -72,6 +72,14 @@ ax_cl.set_title(f"... but at {ex.alpha_stall:.0f} degrees, the narrow outer wing
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax_cl.set_ylabel("Lift coefficient")
+_common.card(ax_cl, (3.4, 1.1, "stall starts here", "C3"), (3.9, 1.85, "limit of the airfoil", "0.45"))
+```
+
 ## The script
 
 Copy it from here, or download [`swept_wing_lift_distribution.py`](https://raw.githubusercontent.com/peterdsharpe/AeroSandbox/HEAD/aerosandbox/.agents/skills/aerosandbox/examples/swept_wing_lift_distribution.py). It needs AeroSandbox 4.3 or newer: `pip install --upgrade aerosandbox`.

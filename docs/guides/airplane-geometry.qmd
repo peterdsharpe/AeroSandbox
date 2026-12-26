@@ -3,7 +3,6 @@ title: "Define an airplane: airfoils, wings, and fuselages"
 description: "Describe an airplane in Python with AeroSandbox: airfoils, wing sections, flaps, fuselages, and propellers, with units, axes, areas, and chords, and shapes that an optimizer can change."
 execute:
   warning: false
-card: "fig-geometry-three-view-output-1.png"
 ---
 
 ```{python}
@@ -310,6 +309,15 @@ Always look at the airplane before you analyze it. A picture shows most mistakes
 for part in airplane.wings + airplane.fuselages:
     part.color = "cornflowerblue"
 airplane.draw_three_view();
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_view = airplane.draw_three_view(show=False)[1, 1]
+_view.set_box_aspect(None, zoom=1.55)
+_common.card(_view, axes=False)
 ```
 
 `airplane.draw()` opens a 3D view that you can turn. Its `backend` is `"pyvista"` (the default, in its own window), `"plotly"` (for a browser), or `"matplotlib"`, where `ax=` draws into your own figure. Every drawing method takes `show=False`, so that you can add to the figure first, or save it: `airplane.draw_three_view(show=False)`, and then `plt.savefig("three_view.png")`. For line drawings, use `airplane.draw_three_view(style="wireframe")`.

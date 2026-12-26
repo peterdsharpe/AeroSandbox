@@ -114,6 +114,13 @@ plots[1].set_xlabel("Time [s]")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(path, (0.5, 0.17, "left rotor", "C0"), (0.5, 0.08, "right rotor", "C3"), axes=False)
+```
+
 The quadcopter jumps up and to the right, turns over near the top, and stops at the target (@fig-flip). Each rotor is almost always either off or at full thrust. Such a control is called *bang-bang*. It is typical for the least time. The right rotor does the same as the left one, but backward in time: one starts the rotation, and the other stops it.
 
 ## Does it work in a simulation? {#sec-dynamics-stack-simulate}

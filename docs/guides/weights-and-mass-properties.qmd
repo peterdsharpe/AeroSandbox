@@ -390,6 +390,13 @@ ax.set_title("The engine pulls the CG of the empty airplane forward")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (-1, -0.4, "engine", "C0"), (0.8, 0.5, "wing", "C0"), (0.25, -1.45, "CG", "C3"), axes=False)
+```
+
 ### Use the result in an analysis
 
 Aerodynamic analyses give moments about the point `airplane.xyz_ref`. By default, this is the origin, here the leading edge of the wing root. Set it to the CG before you use a moment:

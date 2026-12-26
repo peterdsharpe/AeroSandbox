@@ -195,6 +195,13 @@ ax.set_title("With the fuel law of a jet, the best cruise is faster than the bes
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (52, 0.113, "best glide", "0.45"), (62, 0.09, "cruise", "C3"))
+```
+
 The curve has its minimum at `{python} f"{speeds[best]:.0f}"` m/s, and the optimizer chose `{python} f"{sol(airspeed):.0f}"` m/s. At the best glide, `{python} f"{speeds[glide]:.0f}"` m/s, the lift-to-drag ratio would be `{python} f"{sol(empty_weight + 0.5 * fuel_weight) / drags[glide]:.1f}"`.
 
 ## Another method finds the same airplane {#sec-simpleac-gpkit}

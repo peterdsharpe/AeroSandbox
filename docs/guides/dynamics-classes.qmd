@@ -203,6 +203,14 @@ ax.axis("off")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set(xlim=(-0.65, 1.9), ylim=(-0.62, 0.98))
+_common.card(ax, (1.13, 0.8, "nose", "C0"), (1.62, 0.28, "flight", "C1"), axes=False)
+```
+
 | `axes=` | x | y | z | Use it for |
 |:--|:--|:--|:--|:--|
 | `"earth"` | north | east | **down** | gravity, buoyancy |

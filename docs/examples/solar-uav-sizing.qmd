@@ -43,6 +43,14 @@ ax.axis("off")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.set_ylim(top=5)
+_common.card(ax, (0, 3.5, f"{b:.0f} m"), (7, -3.2, "solar cells", "C0"), axes=False)
+```
+
 The requirements resemble those of Dawn, a solar airplane for climate research from MIT, whose [design tool](https://github.com/peterdsharpe/DawnDesignTool) is also built on AeroSandbox. This page is a much simpler version with a single flight condition.
 
 ## Solar cells are light, and batteries are heavy {#sec-solar-physics}

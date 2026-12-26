@@ -239,6 +239,15 @@ plt.show()
 ```
 
 ```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+right.lines[1].remove()
+right.set_ylim(top=55)
+_common.card(right, (25, 53, "slow swing (phugoid)", "C3"))
+```
+
+```{python}
 #| include: false
 from scipy.signal import find_peaks
 

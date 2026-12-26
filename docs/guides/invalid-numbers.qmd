@@ -145,6 +145,13 @@ ax.set_title("The solver breaks the constraint on its way to the solution")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (10, 0.5, "NaN", "C3"), (4.6, 2.9, "solver", "C0"))
+```
+
 The same idea works in constraints. Instead of $\sqrt{x^2 + y^2} \le R$, write $x^2 + y^2 \le R^2$. Instead of $\ln x \ge c$, write $x \ge e^c$.
 
 ## 2. Use a limit that is realistic

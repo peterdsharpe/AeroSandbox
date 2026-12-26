@@ -8,6 +8,8 @@ Great Docs builds the site from docs/great-docs.yml. This script does what it ca
 
 * It runs the tutorials (tutorial/*.ipynb, listed in docs/tutorials.yml), and writes them to docs/tutorials/ with
   their results, a header, and buttons for Colab and download. It also writes the gallery there.
+* It writes the overviews of the guides and of the accuracy pages, with a card for each page. The picture on the card
+  comes from a hidden cell of the page: see `card` in docs/_common.py.
 * It lets all pages use the installed AeroSandbox. Great Docs would use the one in this repository, but readers have
   the one from PyPI. Only the API reference describes the code of this repository.
 * It runs pages again if the version of AeroSandbox or NeuralFoil has changed, not only if the page has.
@@ -176,31 +178,32 @@ def write_tutorials():
     (PAGES / "index.qmd").write_text(gallery)
 
 
-def read_page(folder, name):
-    """Return the header of a page and its text. The number in front of some file names is not part of the address."""
+def read_header(folder, name):
+    """Return the header of a page. The number in front of some file names is not part of the address."""
     file = next(f for f in folder.iterdir() if re.sub(r"^\d+-", "", f.name) == name)
     text = file.read_text()
     if name.endswith(".ipynb"):
         text = nbformat.reads(text, 4).cells[0].source + "\n"
-    _, header, text = text.split("---\n", 2)
-    return yaml.safe_load(header), text
+    return yaml.safe_load(text.split("---\n", 2)[1])
 
 
 def write_overview(section, lead):
-    """Write the overview of a section: a card for each page. On top is its first figure, or `card` from its header."""
+    """Write the overview of a section: a card for each page.
+
+    On top is the picture that the page draws in its hidden cell `card` (see `_common.card`), or `card` from the header of
+    the page: a piece of code.
+    """
     folder = DOCS / section["dir"]
     header = {"title": section["title"], "description": re.sub(r"\[(.*?)\]\(.*?\)", r"\1", lead)}
     text = f"---\n{yaml.safe_dump(header, allow_unicode=True)}page-layout: full\ntoc: false\n---\n\n{lead}\n"
     for group in section["sidebar_groups"]:
         cards = ""
         for name in group["contents"]:
-            page, (header, body) = Path(name).stem, read_page(folder, name)
-            figure = re.search(r"^#\| label: (fig-\S+)", body, re.MULTILINE)
-            top = header.get("card") or f"{figure[1]}-output-1.png"
-            if top.endswith(".png"):
-                top = f'<img src="{page}_files/figure-html/{top}" alt="" loading="lazy">'
+            page, header = Path(name).stem, read_header(folder, name)
+            if "card" in header:
+                top = f"<code>{escape(header['card']).replace('_', '_<wbr>')}</code>"
             else:
-                top = f"<code>{escape(top).replace('_', '_<wbr>')}</code>"
+                top = f'<img src="{page}_files/figure-html/card-output-1.png" alt="" loading="lazy">'
             cards += f'<a href="{page}.html">{top}<b>{escape(header["title"])}</b></a>\n'
         if len(section["sidebar_groups"]) > 1:
             text += f"\n## {group['section']}\n"
@@ -230,7 +233,7 @@ Before you write code with it, read [its skill for AI agents](https://raw.github
         for group in section.get("sidebar_groups", [{"section": section["title"], "contents": tutorials}]):
             text += f"\n## {': '.join(dict.fromkeys([section['title'], group['section']]))}\n\n"
             for name in group["contents"]:
-                header, _ = read_page(folder, name)
+                header = read_header(folder, name)
                 address = f"{SITE}{section['dir']}/{Path(name).stem}.md"
                 text += f"- [{header['title']}]({address}): {header['description']}\n"
     (DOCS / "llms.txt").write_text(text)

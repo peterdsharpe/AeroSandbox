@@ -185,6 +185,13 @@ ax.set_title("Above the jet stream lies a calm layer")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (38, 25, "calm", "white"), (44, 11, "jet stream"))
+```
+
 ## A table from a file {#table-from-a-file}
 
 Many tables come as files: an engine deck (thrust and fuel flow at each altitude and Mach number), wind tunnel data, or results of computational fluid dynamics (CFD), with one line for each run. Here are 16 runs of an airplane, with made-up numbers. For your own file, write `pd.read_csv("drag.csv")`.

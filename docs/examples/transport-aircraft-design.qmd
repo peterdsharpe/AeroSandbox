@@ -87,6 +87,13 @@ plt.tight_layout()
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(axes[1], (18, 9, "hydrogen", "C1"), axes=False)
+```
+
 ## The problem {#sec-transport-problem}
 
 The model is one optimization problem. The takeoff mass is an unknown, and a constraint demands that the parts of the airplane do not weigh more than that:

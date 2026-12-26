@@ -97,6 +97,13 @@ plt.tight_layout()
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(right, (0.5, 0.8, "full force", "C1"), (1.5, -0.8, "full brake", "C1"))
+```
+
 The exact answer is 2 s: one second of full force, then one second of full braking. A control that is always at one of its limits is called *bang-bang*. The theory (Pontryagin's principle) predicts it when the control enters the equations linearly and the goal is the least time.
 
 The change from full force to full brake lies between two points in time. More points narrow down when it happens, but the force in that one interval is never exact.

@@ -166,6 +166,14 @@ ax.set_title("On its way, the optimizer may violate the constraints")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+ax.collections[0].remove()
+_common.card(ax, (88, 0.5, "start", "C3"), (46, 1.42, "optimum", "C3"), (90, 1.7, "stalled", "0.45"))
+```
+
 @fig-path shows why you should not trust a design from the middle of a solve. The start has too much lift, and the middle of the path has too little. Some iterations even need less power than the optimum (as little as `{python} f"{min(stats['iterations']['obj']) / 1000:.1f}"` instead of `{python} f"{sol(power) / 1000:.1f}"` kW), but their lift is smaller than the weight, so the airplane would sink.
 
 ## Good to know

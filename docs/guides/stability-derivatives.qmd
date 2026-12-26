@@ -194,6 +194,14 @@ plt.tight_layout()
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+top.lines[2].remove()  # The vortex lattice
+_common.card(top, (3.4, 37, "40 m/s", "C0"), (3.5, 18, "10 m/s", "C0"))
+```
+
 For your own airplane, this means:
 
 - **Check the whole range** of speeds and angles that you fly, and plan with the smallest margin. Here, it is `{python} f"{np.min(margin_slow):.0%}"`, at 10 m/s and small angles of attack.

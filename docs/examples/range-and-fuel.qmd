@@ -66,6 +66,13 @@ ax.set_title("Speed costs range, but less at high altitude")
 plt.show()
 ```
 
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (58.5, 1335, "high altitude", "C3"), (47, 980, "low altitude", "C0"))
+```
+
 From `{python} f"{low['altitude']:,.0f}"` to `{python} f"{high['altitude']:,.0f}"` m, the longest range changes by only `{python} f"{abs(high['distance'] / low['distance'] - 1):.0%}"`, but the flight gets shorter: `{python} f"{high['hours']:.1f}"` instead of `{python} f"{low['hours']:.1f}"` hours. If you fly faster than the best speed, altitude adds much more range, because at the same true speed, thinner air has less drag.
 
 ## The script
