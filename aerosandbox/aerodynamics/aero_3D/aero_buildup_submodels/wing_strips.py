@@ -126,14 +126,24 @@ class WingStrips:
         # small effect of the Reynolds number is taken at the mean aerodynamic chord of the wing.
         representatives = []  # The first strip of each group
         groups = []  # For each strip, the index of its group, or None if the angle is zero
+        # Both sides of a strip share an airfoil, and often several strips do. These are for this call only.
+        is_uncambered, are_equal = {}, {}
         for i, row in enumerate(rows):
-            if _is_uncambered(row["airfoil"], row["control_surfaces"]):
+            airfoil = row["airfoil"]
+            if id(airfoil) not in is_uncambered:
+                is_uncambered[id(airfoil)] = _is_uncambered(airfoil, [])
+            if is_uncambered[id(airfoil)] and all(
+                _is_zero(surf.deflection) for surf in row["control_surfaces"]
+            ):
                 groups.append(None)
                 continue
             for group, j in enumerate(representatives):
+                pair = id(airfoil), id(rows[j]["airfoil"])
+                if row["wing"] == rows[j]["wing"] and pair not in are_equal:
+                    are_equal[pair] = _are_equal(airfoil, rows[j]["airfoil"])
                 if (
                     row["wing"] == rows[j]["wing"]
-                    and _are_equal(row["airfoil"], rows[j]["airfoil"])
+                    and are_equal[pair]
                     and len(row["control_surfaces"]) == len(rows[j]["control_surfaces"])
                     and all(
                         _are_equal(getattr(a, key), getattr(b, key))
