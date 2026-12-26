@@ -63,10 +63,14 @@ class _Airfoils:
     """
     The airfoils of a wing, in three pieces: the upper side, the lower side, and the trailing edge.
 
-    On each, a parameter runs from 0 to pi. On the sides, x/c = sin(angle / 2) ** 2, from the leading edge to the
-    trailing edge, as in `mesh_body()`; on the trailing edge, from its upper to its lower corner. Kulfan's formula
-    (with N1 = 0.5 and N2 = 1) is a sum of powers of sin(angle / 2) and cos(angle / 2), with exact derivatives also at
-    the leading edge. Other airfoils become Kulfan airfoils first, with `to_kulfan_airfoil()`.
+    On each, a parameter runs from 0 to pi. On the sides, from the leading edge to the trailing edge, it goes as in
+    `mesh_body()`, whose points are at its even steps: for a Kulfan airfoil, x/c = sin(angle / 2) ** 2; for one of
+    coordinates, the length along the side, as a fraction of all of it, is sin(angle / 2) ** 2, on the cubic spline
+    through the coordinates (or the lines between them) of `Airfoil.repanel()`. On the trailing edge, it goes from
+    its upper to its lower corner.
+
+    Kulfan's formula (with N1 = 0.5 and N2 = 1) is a sum of powers of sin(angle / 2) and cos(angle / 2), with exact
+    derivatives also at the leading edge. A spline is a polynomial of that fraction on each of its intervals.
     """
 
     orientations = onp.array(
@@ -79,20 +83,19 @@ class _Airfoils:
 
         from aerosandbox.geometry.airfoil import KulfanAirfoil
 
-        airfoils = [
-            a if isinstance(a, KulfanAirfoil) else a.to_kulfan_airfoil()
-            for a in airfoils
-        ]
         for a in airfoils:
-            if not (onp.all(a.N1 == 0.5) and onp.all(a.N2 == 1)):
+            if isinstance(a, KulfanAirfoil) and not (
+                onp.all(a.N1 == 0.5) and onp.all(a.N2 == 1)
+            ):
                 raise NotImplementedError(
                     "`signed_distance()` needs Kulfan airfoils with N1 = 0.5 and N2 = 1."
                 )
+        kulfans = [a for a in airfoils if isinstance(a, KulfanAirfoil)]
         sizes = sorted(
-            {np.length(a.upper_weights) for a in airfoils}
-            | {np.length(a.lower_weights) for a in airfoils}
+            {np.length(a.upper_weights) for a in kulfans}
+            | {np.length(a.lower_weights) for a in kulfans}
         )
-        n = sizes[-1]
+        n = sizes[-1] if sizes else 0
         ### Terms: the Bernstein polynomials of order n - 1 times the class function, x, 1 - x (for the trailing
         ### edge), and the modification of the leading edge, for each number of weights
         exponents = [(2 * i + 1, 2 * (n - 1 - i) + 2) for i in range(n)]
@@ -117,39 +120,130 @@ class _Airfoils:
             ]
             return [*bernstein, sign * a.TE_thickness / 2, 0, *modification]
 
-        x_side = [0] * n + [1, 0] + [0] * len(sizes)  # x = sin^2
-        x_edge = [0] * n + [1, 1] + [0] * len(sizes)  # x = sin^2 + cos^2 = 1
-        rows = []
-        for a in airfoils:
-            edge = (
-                [0] * n + [-a.TE_thickness / 2, a.TE_thickness / 2] + [0] * len(sizes)
+        ### The splines of the airfoils of coordinates, from the leading edge to the trailing edge
+        splines = {
+            i: self._splines(a)
+            for i, a in enumerate(airfoils)
+            if not isinstance(a, KulfanAirfoil)
+        }
+        self.intervals = max(
+            [len(f) - 1 for sides in splines.values() for f, _, _ in sides], default=0
+        )
+
+        def spline_columns(i, piece):
+            """Where each interval is picked (from, to), where it starts, and its coefficients by power, 3 to 0."""
+            k = self.intervals
+            picked, start, coefficients = (
+                onp.full((2, k), 2.0),
+                onp.zeros(k),
+                onp.zeros((2, 4, k)),
             )
+            if i in splines and piece < 2:
+                f, c, _ = splines[i][piece]
+                m = len(f) - 1
+                picked[0, :m], picked[1, :m] = f[:-1], f[1:]
+                picked[0, 0], picked[1, m - 1] = -1, 2  # So that the ends are in, too
+                start[:m] = f[:-1]
+                coefficients[:, :, :m] = c.transpose(2, 1, 0)
+            return [*picked.ravel(), *start, *coefficients.ravel()]
+
+        no_terms = [0] * len(exponents)
+        x_side = [0] * n + [1, 0] + [0] * len(sizes)  # x = sin^2
+        rows = []
+        for i, a in enumerate(airfoils):
+            if i in splines:
+                ### The trailing edge, from its upper corner: cos^2 of that one, sin^2 of the lower one
+                corners = splines[i][0][2], splines[i][1][2]
+                pieces = [
+                    no_terms + no_terms,
+                    no_terms + no_terms,
+                    [0] * n
+                    + [corners[1][0], corners[0][0]]
+                    + [0] * len(sizes)
+                    + [0] * n
+                    + [corners[1][1], corners[0][1]]
+                    + [0] * len(sizes),
+                ]
+            else:
+                edge = (
+                    [0] * n
+                    + [-a.TE_thickness / 2, a.TE_thickness / 2]
+                    + [0] * len(sizes)
+                )
+                pieces = [
+                    [*x_side, *side(a, a.upper_weights, 1)],
+                    [*x_side, *side(a, a.lower_weights, -1)],
+                    [0] * n + [1, 1] + [0] * len(sizes) + edge,  # x = sin^2 + cos^2 = 1
+                ]
             rows.append(
                 np.stack(
                     [
                         np.stack(
                             np.concatenate(
                                 [
-                                    np.array(x_side, float),
-                                    np.stack(side(a, a.upper_weights, 1)),
+                                    np.stack(
+                                        [
+                                            np.array(x, float) * 1.0
+                                            if onp.isscalar(x)
+                                            else x
+                                            for x in terms
+                                        ]
+                                    ),
+                                    np.array(spline_columns(i, piece), float),
                                 ]
                             )
-                        ),
-                        np.stack(
-                            np.concatenate(
-                                [
-                                    np.array(x_side, float),
-                                    np.stack(side(a, a.lower_weights, -1)),
-                                ]
-                            )
-                        ),
-                        np.stack(
-                            np.concatenate([np.array(x_edge, float), np.stack(edge)])
-                        ),
+                        )
+                        for piece, terms in enumerate(pieces)
                     ]
                 )
             )
         self.data = np.stack(rows)  # (cross-section, piece, numbers)
+
+    @staticmethod
+    def _splines(airfoil):
+        """
+        For each side of an airfoil of coordinates, from the leading edge: the fractions of its length at the points,
+        and the coefficients (interval, power 3 to 0, coordinate) of the polynomials in the fraction from the start of
+        each interval, as `Airfoil.repanel()` makes them, and the point at the trailing edge.
+        """
+        from scipy.interpolate import CubicSpline
+
+        try:
+            upper, lower = (
+                onp.asarray(x, float)
+                for x in (airfoil.upper_coordinates(), airfoil.lower_coordinates())
+            )
+        except (TypeError, ValueError, RuntimeError) as error:
+            raise NotImplementedError(
+                "`signed_distance()` needs numbers for the coordinates of airfoils other than Kulfan airfoils."
+            ) from error
+        (_, upper_is_polygon), (_, lower_is_polygon) = airfoil._resample_sides()
+        out = []
+        ### The upper side runs from the trailing edge in `repanel()`; backwards, its spline is the same
+        for points, is_polygon, ends in (
+            (upper[::-1], upper_is_polygon, ((1, (0, 1)), (2, (0, 0)))),
+            (lower, lower_is_polygon, ((1, (0, -1)), (2, (0, 0)))),
+        ):
+            distances = onp.concatenate(
+                [[0], onp.cumsum(onp.linalg.norm(onp.diff(points, axis=0), axis=1))]
+            )
+            length = distances[-1]
+            if is_polygon:
+                coefficients = onp.zeros((len(points) - 1, 4, 2))
+                coefficients[:, 2] = (
+                    onp.diff(points, axis=0) / onp.diff(distances)[:, None]
+                )
+                coefficients[:, 3] = points[:-1]
+            else:
+                coefficients = CubicSpline(distances, points, bc_type=ends).c.transpose(
+                    1, 0, 2
+                )
+            ### In the fraction of the length instead of the length
+            coefficients = (
+                coefficients * (length ** onp.array([3, 2, 1, 0]))[None, :, None]
+            )
+            out.append((distances / length, coefficients, points[-1]))
+        return out
 
     def xsec_data(self):
         return self.data
@@ -163,19 +257,81 @@ class _Airfoils:
         return onp.zeros(first.shape[:2]), onp.full(first.shape[:2], onp.pi)
 
     def evaluate(self, data, other, end, angle):
-        k = np.shape(self.exponents)[1]
-        return (
-            *_monomials(data[..., :k], self.exponents, angle),
-            *_monomials(data[..., k:], self.exponents, angle),
-        )
+        k, m = np.shape(self.exponents)[1], self.intervals
+        x, dx, ddx = _monomials(data[..., :k], self.exponents, angle)
+        y, dy, ddy = _monomials(data[..., k : 2 * k], self.exponents, angle)
+        if m == 0:
+            return x, dx, ddx, y, dy, ddy
+        ### The splines: the fraction f = sin(angle / 2) ** 2, so f' = sin(angle) / 2 and f'' = cos(angle) / 2
+        column = lambda i: data[..., 2 * k + i * m : 2 * k + (i + 1) * m]  # noqa: E731
+        f = np.sin(angle / 2) ** 2
+        if isinstance(data, onp.ndarray) and not np.is_symbolic(angle):
+            ### In NumPy (in the search), by the index of the interval
+            index = onp.sum(f[..., None] >= column(0), axis=-1) - 1
+
+            def pick(values):
+                values = onp.broadcast_to(values, index.shape + (m,))
+                return onp.take_along_axis(values, index[..., None], -1)[..., 0]
+
+        else:
+            in_interval = np.where(
+                (f[..., None] >= column(0)) & (f[..., None] < column(1)), 1.0, 0.0
+            )
+
+            def pick(values):
+                return np.sum(in_interval * values, axis=-1)
+
+        s = f - pick(column(2))
+        out = []
+        for c in range(2):
+            c3, c2, c1, c0 = (pick(column(3 + 4 * c + i)) for i in range(4))
+            value = ((c3 * s + c2) * s + c1) * s + c0
+            slope = (3 * c3 * s + 2 * c2) * s + c1
+            bend = 6 * c3 * s + 2 * c2
+            out.append(
+                (
+                    value,
+                    slope * np.sin(angle) / 2,
+                    bend * np.sin(angle) ** 2 / 4 + slope * np.cos(angle) / 2,
+                )
+            )
+        (sx, sdx, sddx), (sy, sdy, sddy) = out
+        return x + sx, dx + sdx, ddx + sddx, y + sy, dy + sdy, ddy + sddy
 
     def is_inside(self, data, u, v):
-        """Whether points (u, v) in the plane are inside, for `data` (..., piece, numbers) of their cross-sections."""
-        k = np.shape(self.exponents)[1]
+        """Whether points (u, v) in the plane are inside, for `data` (piece, numbers) of their cross-section."""
+        k, m = np.shape(self.exponents)[1], self.intervals
+        if m and onp.any(
+            data[0, 2 * k : 2 * k + m] < 2
+        ):  # A spline: inside a fine polygon of it
+            angle = onp.linspace(0, onp.pi, 16 * m + 1)
+            upper = self.evaluate(data[0], None, 0, angle)
+            lower = self.evaluate(data[1], None, 0, angle)
+            ring = onp.concatenate(
+                [
+                    onp.stack([upper[0], upper[3]], -1),
+                    onp.stack([lower[0], lower[3]], -1)[::-1],
+                ]
+            )
+            a, b = ring, onp.roll(ring, -1, axis=0)
+            crosses = (a[:, 1] > v[:, None]) != (b[:, 1] > v[:, None])
+            at = a[:, 0] + (v[:, None] - a[:, 1]) * (b[:, 0] - a[:, 0]) / onp.where(
+                b[:, 1] == a[:, 1], 1, b[:, 1] - a[:, 1]
+            )
+            return onp.sum(crosses & (u[:, None] < at), axis=1) % 2 == 1
         angle = 2 * onp.arcsin(onp.sqrt(onp.clip(u, 0, 1)))
-        upper = _monomials(data[..., 0, k:], self.exponents, angle)[0]
-        lower = _monomials(data[..., 1, k:], self.exponents, angle)[0]
+        upper = _monomials(data[..., 0, k : 2 * k], self.exponents, angle)[0]
+        lower = _monomials(data[..., 1, k : 2 * k], self.exponents, angle)[0]
         return (u > 0) & (u < 1) & (v < upper) & (v > lower)
+
+    def has_area(self, data):
+        """Whether a cross-section, `data` (piece, numbers), encloses anything: not if it is as thin as a plate."""
+        angle = onp.linspace(0, onp.pi, 16 * max(self.intervals, 1) + 1)
+        upper = self.evaluate(data[0], None, 0, angle)
+        lower = self.evaluate(data[1], None, 0, angle)
+        return bool(
+            onp.any(onp.abs(upper[3] - lower[3]) + onp.abs(upper[0] - lower[0]) > 0)
+        )
 
 
 class _Superellipses:
@@ -243,6 +399,9 @@ class _Superellipses:
     def is_inside(self, data, u, v):
         n = data[..., 0, 0]
         return onp.abs(u) ** n + onp.abs(v) ** n < 1
+
+    def has_area(self, data):
+        return True  # If its width and height are not zero
 
 
 def _power(x, exponent):
@@ -392,9 +551,15 @@ def _search(
     t = onp.clip(onp.sum((p - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1)
     w = t[..., None]
     tangent = da + w * (db - da)
+    moves = (
+        onp.sum(tangent**2, -1) > 0
+    )  # Else the parameter is not free: it moves nothing (as on a sharp edge)
+    ### Where the parameter's speed is zero (as at the leading edge of a plate), the tangent goes as the second
+    ### derivative; at a cross-section of zero size, as at its side
     tangent = onp.where(
-        onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db
-    )  # At a point, as at its side
+        onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, dda + w * (ddb - dda)
+    )
+    tangent = onp.where(onp.sum(tangent**2, -1, keepdims=True) > 0, tangent, da + db)
     normal = orientation[i_section, i_piece][:, None] * onp.cross(tangent, along)
     normal = normal / nonzero(onp.linalg.norm(normal, axis=-1, keepdims=True))
     mirrored = onp.where(  # Where the first section begins, the mirror image goes on: its normal counts there, too
@@ -412,6 +577,7 @@ def _search(
 
     closest = full(a + w * along, 0.0)
     distance = full(onp.linalg.norm(p - (a + w * along), axis=-1), onp.inf)
+    moves = full(moves, 0.0) > 0
     param, t, normal, mirrored = (
         full(param, 0.0),
         full(t, 0.0),
@@ -432,8 +598,8 @@ def _search(
             )
         )
         det = g11 * g22 - g12**2
-        if det <= 0:
-            return onp.zeros(len(points), bool)
+        if det <= 0 or not curves.has_area(data[i]):
+            return None
         r1, r2 = q @ u_axes[i], q @ v_axes[i]
         u, v = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
         return curves.is_inside(data[i], u, v)
@@ -445,11 +611,13 @@ def _search(
         n = normals[i] / onp.linalg.norm(normals[i])
         return n if onp.dot(n, origins[j] - origins[i]) >= 0 else -n
 
-    if not is_open:
+    ### (Not of a cross-section without area: a face that is a line or a point has no inside.)
+    if not is_open and inside(sections[0]) is not None:
         i = sections[0]
         faces.append((i, -along_loft(i, i + 1), inside(i)))
-    i = sections[-1] + 1
-    faces.append((i, -along_loft(i, i - 1), inside(i)))
+    if inside(sections[-1] + 1) is not None:
+        i = sections[-1] + 1
+        faces.append((i, -along_loft(i, i - 1), inside(i)))
     for k in onp.flatnonzero(~has_length):
         before, after = max(k - 1, 0), min(k + 2, n_xsecs - 1)
         forward = normals[k] / onp.linalg.norm(normals[k])
@@ -458,7 +626,12 @@ def _search(
             if onp.dot(forward, origins[after] - origins[before]) >= 0
             else -forward
         )
-        in_first, in_second = inside(k), inside(k + 1)
+        nothing = onp.zeros(len(points), bool)
+        in_first, in_second = (
+            nothing if x is None else x for x in (inside(k), inside(k + 1))
+        )
+        if inside(k) is None and inside(k + 1) is None:
+            continue
         faces.append(
             (
                 k,
@@ -581,7 +754,11 @@ def _search(
         result[:, 6] = patch_orientations[patch]
         result[:, 0] = param.reshape(len(points), -1)[rows, patch]
         result[:, 1] = t.reshape(len(points), -1)[rows, patch]
-        result[:, 2] = (result[:, 0] > lo_flat[patch]) & (result[:, 0] < hi_flat[patch])
+        result[:, 2] = (
+            (result[:, 0] > lo_flat[patch])
+            & (result[:, 0] < hi_flat[patch])
+            & moves.reshape(len(points), -1)[rows, patch]
+        )
         result[:, 3] = (result[:, 1] > 0) & (result[:, 1] < 1)
         result[:, 4] = sign
         if faces:
