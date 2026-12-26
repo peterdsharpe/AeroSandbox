@@ -665,13 +665,10 @@ class Airplane(AeroSandboxObject):
                 color_to_use = color
 
             ### Bulkheads
-            perimeters_xyz = [
-                xsec.get_3D_coordinates(theta=np.linspace(0, 2 * np.pi, 121))
-                for xsec in fuse.xsecs
-            ]
+            perimeters_xyz = fuse._get_outlines(np.linspace(0, 2 * np.pi, 121))
             for i, perim in enumerate(perimeters_xyz):
                 plot_line(
-                    np.stack(perim, axis=1),
+                    perim,
                     linewidth=(
                         thick_linewidth
                         if i == 0 or i == len(fuse.xsecs) - 1
@@ -691,15 +688,11 @@ class Airplane(AeroSandboxObject):
             )
 
             ### Longerons
-            for theta in fuselage_longeron_theta:
+            for longeron in np.stack(
+                fuse._get_outlines(np.array(fuselage_longeron_theta)), axis=1
+            ):
                 plot_line(
-                    np.stack(
-                        [
-                            np.array(xsec.get_3D_coordinates(theta=theta))
-                            for xsec in fuse.xsecs
-                        ],
-                        axis=0,
-                    ),
+                    longeron,
                     linewidth=thick_linewidth,
                     color=color_to_use,
                 )

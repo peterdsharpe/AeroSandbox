@@ -221,6 +221,31 @@ def test_frames_are_orthonormal_in_every_direction():
     assert np.allclose(disk[2], 0)
 
 
+def test_arch():
+    """
+    A tube that rises, turns past vertical, and runs back has the same size as one that lies on its side. Before, its
+    left side was joined to its right side at the top, which pinched it shut. An elbow has no such turn.
+    """
+
+    def make_tube(up, angles):
+        directions = np.outer(np.cos(angles), [1, 0, 0]) + np.outer(np.sin(angles), up)
+        centers = 2 * np.outer(np.sin(angles), [1, 0, 0])
+        centers = centers - 2 * np.outer(np.cos(angles), up)
+        return asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(center, normal, width=0.4, height=0.4, shape=3)
+                for center, normal in zip(centers, directions)
+            ]
+        )
+
+    for angles in (np.linspace(0, np.pi, 8), np.array([0, np.pi / 2])):
+        volumes = []
+        for up in ([0, 0, 1], [0, 1, 0]):
+            tube = make_tube(up, angles)
+            volumes.append([tube.volume(), tube.mass_properties(density=1).mass])
+        assert volumes[0] == pytest.approx(volumes[1])
+
+
 def test_frame_with_symbolic_normal():
     """
     Tilts a cylinder of given size until its top is at a given height, from an initial guess that
