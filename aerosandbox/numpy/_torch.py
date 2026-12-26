@@ -81,7 +81,8 @@ def _apply(function, args, kwargs=None):
 
 
 _OPERATORS = (
-    "add sub mul truediv rtruediv floordiv mod pow matmul lt le gt ge eq ne and or"
+    "add radd sub rsub mul rmul truediv rtruediv floordiv rfloordiv mod rmod pow rpow "
+    "matmul lt le gt ge eq ne and or"
 )
 
 for _name in _OPERATORS.split():
@@ -128,33 +129,45 @@ def _move(function, x, *args, **kwargs):
     return result.masked_fill(numbers == 0, 0)
 
 
-def _needs_numpy(index) -> bool:
-    """Return whether PyTorch reads an index in another way than NumPy: slices that run backwards, or `x[0, :, [1, 2]]`."""
-    if not isinstance(index, tuple):
-        return isinstance(index, slice) and (index.step or 1) < 0
-    return any([_needs_numpy(i) for i in index]) or (
-        any([isinstance(i, (list, np.ndarray, torch.Tensor)) for i in index])
-        and any([isinstance(i, (int, np.integer)) for i in index])
-    )
+def _is_array(i) -> bool:
+    """Return whether this part of an index is an array whose values are known. (With `torch.vmap()`, they are not.)"""
+    is_tensor = isinstance(i, torch.Tensor)
+    return isinstance(i, (list, np.ndarray)) or (is_tensor and not is_symbolic(i))
+
+
+def _runs_backwards(i) -> bool:
+    return isinstance(i, slice) and (i.step or 1) < 0
 
 
 def _getitem(self, index):
+    parts = index if isinstance(index, tuple) else (index,)
+    # PyTorch refuses slices that run backwards. If numbers or `...` separate arrays, it can have another order of axes.
+    needs_numpy = any([_runs_backwards(i) for i in parts]) or (
+        any([i is ... or isinstance(i, (int, np.integer)) for i in parts])
+        and any([_is_array(i) for i in parts])
+    )
     with torch._C.DisableTorchFunctionSubclass():
-        if _needs_numpy(index):
+        if needs_numpy:
             return _apply(_move, [operator.getitem, self, index])
         return _apply(torch.Tensor.__getitem__, [self, index])
 
 
 def _setitem(self, index, new):
+    parts = index if isinstance(index, tuple) else (index,)
     with torch._C.DisableTorchFunctionSubclass():
-        if _needs_numpy(index):
+        new = _tensor(new, self).to(self.dtype)
+        if any([_runs_backwards(i) or _is_array(i) for i in parts]):
             numbers = np.arange(self.numel()).reshape(self.shape)
             numbers = numbers[tree(_value_of, index)]
+            new = torch.broadcast_to(new, numbers.shape).reshape(-1)
+            # The last one stays if a position repeats, and only that one has a derivative
+            numbers, last = np.unique(numbers.ravel()[::-1], return_index=True)
+            new = new[torch.as_tensor(new.numel() - 1 - last, device=new.device)]
             index = tuple(
                 torch.as_tensor(i, device=self.device)
                 for i in np.unravel_index(numbers, self.shape)
             )
-        torch.Tensor.__setitem__(self, index, _tensor(new, self).to(self.dtype))
+        torch.Tensor.__setitem__(self, index, new)
 
 
 Array.__getitem__, Array.__setitem__ = _getitem, _setitem
@@ -491,13 +504,15 @@ _OF_ONE_ARRAY = dict(
     any=_reduction(torch.any),
     all=_reduction(torch.all),
     max=_reduction(torch.amax),
+    amax=_reduction(torch.amax),
     min=_reduction(torch.amin),
+    amin=_reduction(torch.amin),
     argmax=lambda a, axis=None, *, keepdims=False: torch.argmax(a, axis, keepdims),
     argmin=lambda a, axis=None, *, keepdims=False: torch.argmin(a, axis, keepdims),
     cumsum=_along_axis(torch.cumsum, default=None),
     cumprod=_along_axis(torch.cumprod, default=None),
     sort=_along_axis(lambda a, axis: torch.sort(a, dim=axis).values),
-    argsort=_along_axis(lambda a, axis: torch.argsort(a, dim=axis)),
+    argsort=_along_axis(lambda a, axis: torch.argsort(a, dim=axis, stable=True)),
     quantile=_quantile,
     percentile=lambda a, q, axis=None, *, keepdims=False: _quantile(
         a, np.divide(q, 100), axis, keepdims=keepdims
@@ -553,14 +568,10 @@ _OF_ARRAYS = dict(
     stack=_join(
         lambda arrays, axis: torch.stack(torch.broadcast_tensors(*arrays), axis)
     ),
-    hstack=lambda tup: _join(torch.cat)(
-        [torch.atleast_1d(i) for i in tup], 0 if tup[0].ndim < 2 else 1
-    ),
-    vstack=lambda tup: _join(torch.cat)([torch.atleast_2d(i) for i in tup], 0),
-    dstack=lambda tup: _join(torch.cat)([torch.atleast_3d(i) for i in tup], 2),
-    column_stack=lambda tup: _join(torch.cat)(
-        [i[:, None] if i.ndim == 1 else i for i in tup], 1
-    ),
+    hstack=lambda tup: torch.hstack(_promote(tup)),
+    vstack=lambda tup: torch.vstack(_promote(tup)),
+    dstack=lambda tup: torch.dstack(_promote(tup)),
+    column_stack=lambda tup: torch.column_stack(_promote(tup)),
     # Elements
     clip=lambda a, a_min=None, a_max=None, *, min=None, max=None: torch.clamp(
         a, a_min if min is None else min, a_max if max is None else max
@@ -643,7 +654,9 @@ def _use_formula(function, name: str, args, kwargs):
     def convert(x):
         if function in LISTS:
             return tree(lambda i: adopt(i) if isinstance(i, torch.Tensor) else i, x)
-        return x if _find(x) is None else adopt(_tensor(x, like))
+        if _find(x) is not None:
+            return adopt(_tensor(x, like))
+        return np.asarray(x) if isinstance(x, list) else x
 
     def imitate(x):  # So that no values must leave a GPU
         is_float = isinstance(x, torch.Tensor) and x.is_floating_point()

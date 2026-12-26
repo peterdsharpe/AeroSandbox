@@ -947,6 +947,7 @@ def test_tensors_of_masks():
         lambda x: (x > 1.5).sum() / 3,
         lambda x: 1 / (x > 1.5).sum(),
         lambda x: (x > 1.5).sum() ** 0.5,
+        lambda x: (0.1 * (x > 1.5)).sum(),
     ):
         result = f(x)
         assert result.dtype == torch.float64

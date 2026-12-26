@@ -29,9 +29,7 @@ OF_TWO = (
     "less less_equal logaddexp logical_and logical_or logical_xor maximum minimum multiply not_equal power remainder subtract "
     "divmod"
 )
-REDUCTIONS = (
-    "sum mean prod any all max min nanmean nansum median std var ptp count_nonzero"
-)
+REDUCTIONS = "sum mean prod any all max min amax amin nanmean nansum median std var ptp count_nonzero"
 
 # For each function of NumPy, one of the module and of arrays with the shapes (4,), (3, 4), (2, 3, 4) and (2, 3, 3)
 CASES = {
@@ -157,7 +155,10 @@ CASES = {
     "hstack": lambda np, v, a, c, q: [np.hstack([v, v]), np.hstack([a, a[:, :1]])],
     "vstack": lambda np, v, a, c, q: np.vstack([a, v]),
     "dstack": lambda np, v, a, c, q: np.dstack([a, 2 * a]),
-    "column_stack": lambda np, v, a, c, q: np.column_stack([a, a[:, 0]]),
+    "column_stack": lambda np, v, a, c, q: [
+        np.column_stack([a, a[:, 0]]),
+        np.column_stack([v[0], 1.0]),
+    ],
     "block": lambda np, v, a, c, q: [
         np.block([[a, a], [v, 2 * v]]),
         np.block([v, 1.0]),
@@ -228,7 +229,11 @@ CASES = {
         *np.gradient(c, 0.5, 2.0, axis=(0, 2)),
         np.gradient(a, np.array([0.0, 1, 3, 4]), axis=1, edge_order=2),
     ],
-    "trapezoid": lambda np, v, a, c, q: [np.trapezoid(a), np.trapezoid(a, v)],
+    "trapezoid": lambda np, v, a, c, q: [
+        np.trapezoid(a),
+        np.trapezoid(a, v),
+        np.trapezoid(v, x=[0, 1, 3, 4]),
+    ],
     "average": lambda np, v, a, c, q: [
         np.average(a, axis=0),
         np.average(a, axis=1, weights=[1, 2, 3, 4]),
@@ -394,6 +399,15 @@ def test_indices_of_tensors():
         y[index] = result[index] = 5 if isinstance(index, tuple) else expected[::-1]
         assert onp.array_equal(result, y), index
     assert n > 100
+
+
+def test_writing_to_the_same_place_twice():
+    torch = pytest.importorskip("torch")
+    new = torch.tensor([2.0, 3.0], requires_grad=True)
+    x = _make_tensor(onp.zeros(3))
+    x[[-1, 2]] = new
+    assert x.tolist() == [0, 0, 3]
+    assert torch.autograd.grad(x.sum(), new)[0].tolist() == [0, 1]
 
 
 def test_formulas_check_their_arguments():
