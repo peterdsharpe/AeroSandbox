@@ -217,6 +217,11 @@ class KulfanAirfoil(Airfoil):
     # Whether to return only the coefficients of the forces and the confidence, to save time
     _only_forces: bool = False
 
+    # None, or the parameters as a blend by a variable fraction: (fraction, start, change), so that the 8 upper and lower
+    # weights, the leading-edge weight and the trailing-edge thickness are `start[i] + fraction * change[i]`. The changes
+    # are numbers. NeuralFoil then needs the derivatives by the fraction only, which is much faster.
+    _blend: tuple | None = None
+
     def __init__(
         self,
         name: str = "Untitled",
@@ -256,7 +261,9 @@ class KulfanAirfoil(Airfoil):
         if (
             lower_weights is None and upper_weights is None
         ):  # Try to fall back on parameters from the coordinate airfoil, if it's something from the UIUC database
-            with warnings.catch_warnings():  # Restores the caller's warning filters on exit.
+            with (
+                warnings.catch_warnings()
+            ):  # Restores the caller's warning filters on exit.
                 warnings.simplefilter("ignore", category=UserWarning)
                 coordinate_airfoil = Airfoil(name)
 
@@ -608,7 +615,13 @@ class KulfanAirfoil(Airfoil):
         if not (use_fast and self._only_forces):
             nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
-            nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)
+            if self._blend is None:
+                nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)
+            else:
+                fraction, start, change = self._blend
+                nf_aero |= evaluate_neuralfoil_fast(
+                    [*start, *inputs[18:]], model_size, fraction, change
+                )
 
         CL = nf_aero["CL"]
         CD = nf_aero["CD"]
@@ -1274,32 +1287,87 @@ class _VariableBlend(KulfanAirfoil):
         kulfan_a, kulfan_b = (
             airfoil._normalize_to_kulfan_airfoil()["airfoil"] for airfoil in (a, b)
         )
+        self._blend = _blend_lines(_get_line(a), _get_line(b), blend_fraction)
         super().__init__(
             name=f"Blend of {a.name} and {b.name}",
             **{
-                key: self._blend(getattr(kulfan_a, key), getattr(kulfan_b, key))
+                key: self._blend_values(getattr(kulfan_a, key), getattr(kulfan_b, key))
                 for key in kulfan_a.kulfan_parameters
             },
             # Almost always, both are the same. Then, they must stay numbers.
             N1=kulfan_a.N1
             if kulfan_a.N1 == kulfan_b.N1
-            else self._blend(kulfan_a.N1, kulfan_b.N1),
+            else self._blend_values(kulfan_a.N1, kulfan_b.N1),
             N2=kulfan_a.N2
             if kulfan_a.N2 == kulfan_b.N2
-            else self._blend(kulfan_a.N2, kulfan_b.N2),
+            else self._blend_values(kulfan_a.N2, kulfan_b.N2),
         )
 
-    def _blend(self, a, b):
+    def _blend_values(self, a, b):
         return a + self._blend_fraction * (b - a)
 
     def local_camber(self, x_over_c=np.linspace(0, 1, 101)):
-        return self._blend(*(af.local_camber(x_over_c) for af in self._airfoils))
+        return self._blend_values(*(af.local_camber(x_over_c) for af in self._airfoils))
 
     def local_thickness(self, x_over_c=np.linspace(0, 1, 101)):
-        return self._blend(*(af.local_thickness(x_over_c) for af in self._airfoils))
+        return self._blend_values(
+            *(af.local_thickness(x_over_c) for af in self._airfoils)
+        )
 
     def _normalize_to_kulfan_airfoil(self) -> dict:
         a, b = (af._normalize_to_kulfan_airfoil() for af in self._airfoils)
         return {
-            key: self if key == "airfoil" else self._blend(a[key], b[key]) for key in a
+            key: self if key == "airfoil" else self._blend_values(a[key], b[key])
+            for key in a
         }
+
+
+def _get_line(airfoil: Airfoil) -> tuple | None:
+    """
+    Return the Kulfan parameters of an airfoil as (fraction, start, change), see `KulfanAirfoil._blend`. A change of None
+    means none. If they are not known as numbers, return None.
+    """
+    if getattr(airfoil, "_blend", None) is not None:
+        return airfoil._blend
+    kulfan = airfoil._normalize_to_kulfan_airfoil()["airfoil"]
+    parameters = [
+        *(kulfan.upper_weights[i] for i in range(8)),
+        *(kulfan.lower_weights[i] for i in range(8)),
+        kulfan.leading_edge_weight,
+        kulfan.TE_thickness,
+    ]
+    if np.is_casadi_type(parameters):
+        return None
+    return 0.0, [float(x) for x in parameters], None
+
+
+def _blend_lines(a: tuple | None, b: tuple | None, fraction: Scalar) -> tuple | None:
+    """
+    Blend two airfoils, given by `_get_line()`, as (fraction, start, change). This works if both are on one line, such as
+    the airfoils between two cross-sections, or if both are numbers. Otherwise, return None.
+    """
+    if a is None or b is None:
+        return None
+    if a[2] is None and b[2] is None:
+        return fraction, a[1], [y - x for x, y in zip(a[1], b[1])]
+
+    line = a if a[2] is not None else b
+    _, start, change = line
+
+    def place(other):
+        """The fraction of another airfoil along this line, if it is on it."""
+        other_fraction, other_start, other_change = other
+        if other_change is not None:
+            on_line = np.allclose(other_start, start) and np.allclose(
+                other_change, change
+            )
+            return other_fraction if on_line else None
+        for f in (0.0, 1.0):
+            if np.allclose(other_start, [x + f * dx for x, dx in zip(start, change)]):
+                return f
+        return None
+
+    fraction_a, fraction_b = place(a), place(b)
+    if fraction_a is None or fraction_b is None:
+        return None
+    return fraction_a + fraction * (fraction_b - fraction_a), start, change

@@ -55,6 +55,26 @@ class _KulfanAirfoilStack(KulfanAirfoil):
             leading_edge_weight=np.array([af.leading_edge_weight for af in airfoils]),
             TE_thickness=np.array([af.TE_thickness for af in airfoils]),
         )
+        if any(af._blend is not None for af in airfoils):
+            blends = [
+                af._blend
+                or (
+                    0.0,
+                    [
+                        *af.upper_weights,
+                        *af.lower_weights,
+                        af.leading_edge_weight,
+                        af.TE_thickness,
+                    ],
+                    [0.0] * 18,
+                )
+                for af in airfoils
+            ]
+            self._blend = (
+                np.array([fraction for fraction, _, _ in blends]),
+                [np.array([start[i] for _, start, _ in blends]) for i in range(18)],
+                [np.array([change[i] for _, _, change in blends]) for i in range(18)],
+            )
         distinct_airfoils = {id(af): af for af in airfoils}
         max_thicknesses = {k: af.max_thickness() for k, af in distinct_airfoils.items()}
         self._max_thickness = np.array([max_thicknesses[id(af)] for af in airfoils])
@@ -73,6 +93,13 @@ class _KulfanAirfoilStack(KulfanAirfoil):
         new.leading_edge_weight = self.leading_edge_weight[indices]
         new.TE_thickness = self.TE_thickness[indices]
         new._max_thickness = self._max_thickness[indices]
+        if self._blend is not None:
+            fraction, start, change = self._blend
+            new._blend = (
+                fraction[indices],
+                [x[indices] for x in start],
+                [x[indices] for x in change],
+            )
         return new
 
 

@@ -17,6 +17,9 @@ import numpy as np
 
 # The inputs and outputs of `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`
 N_INPUTS = 32
+# The block has one more input column: a fraction f that adds f * D to the inputs, with constant directions D. A blend of
+# two airfoils by a variable fraction is then one input, not 18, which makes its derivatives much faster.
+N_COLUMNS = N_INPUTS + 1
 OUTPUTS = [
     "analysis_confidence",
     "CL",
@@ -227,14 +230,17 @@ def _load_matrices(model_size: str) -> SimpleNamespace:
     return m
 
 
-def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _Sweep]:
-    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the inputs."""
+def _run(
+    X: bytes, n: int, model_size: str, active: tuple, D: bytes
+) -> tuple[_Variable, _Sweep]:
+    """Evaluate NeuralFoil for n points, with the slopes along the `active` ones of the input columns. See `N_COLUMNS`."""
     m = _load_matrices(model_size)
-    X = np.frombuffer(X).reshape(N_INPUTS, n).T
+    X = np.frombuffer(X).reshape(N_COLUMNS, n).T
+    D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
     s = _Sweep()
 
     ### Encode the inputs, as in `neuralfoil._core.encode_inputs()`
-    x = _multiply(X, m.select)
+    x = _multiply(X[:, :N_INPUTS] + X[:, N_INPUTS:] * D, m.select)
     y, dy, ddy = x.copy(), np.ones_like(x), np.zeros_like(x)
     a, Re = x[:, 18], x[:, 21]
     sin, cos, sin_2a, cos_2a = np.sin(a), np.cos(a), np.sin(2 * a), np.cos(2 * a)
@@ -247,7 +253,10 @@ def _run(X: bytes, n: int, model_size: str, active: tuple) -> tuple[_Variable, _
     limited = [17, 23, 24, 25]
     y[:, limited] = np.clip(x[:, limited], 0, [np.inf, np.inf, 1, 1])
     dy[:, limited] = y[:, limited] == x[:, limited]
-    slopes = np.repeat(m.select[None, active], n, axis=0)
+    directions = np.concatenate(
+        [np.repeat(np.eye(N_INPUTS)[None], n, axis=0), D[:, None]], axis=1
+    )
+    slopes = directions[:, list(active)] @ m.select
     unlimited = s.input(x, slopes)
     x = s.elementwise(unlimited, y, dy, ddy)
 
@@ -338,14 +347,14 @@ class _Block(cas.Callback):
     """
 
     def __init__(
-        self, name, is_gradient: bool, n_directions: int, n, model_size, active
+        self, name, is_gradient: bool, n_directions: int, n, model_size, active, D
     ):
         super().__init__()
         self.is_gradient, self.n_directions = is_gradient, n_directions
-        self.key = n, model_size, active
+        self.key = n, model_size, active, D
 
         # CasADi also passes the result to its derivatives. They don't need it, so its sparsity is empty there.
-        X, Y = cas.Sparsity.dense(n, N_INPUTS), cas.Sparsity.dense(n, N_OUTPUTS)
+        X, Y = cas.Sparsity.dense(n, N_COLUMNS), cas.Sparsity.dense(n, N_OUTPUTS)
         no_X, no_Y = cas.Sparsity(*X.shape), cas.Sparsity(*Y.shape)
         inputs, output, no_output = [X], Y, no_Y
         if is_gradient:
@@ -375,8 +384,8 @@ class _Block(cas.Callback):
         """Return which outputs depend on which inputs. The points do not depend on each other."""
         if self.n_directions > 0:
             return self._graph.jac_sparsity(oind, iind)
-        n, _, active = self.key
-        X, Y = cas.DM(1, N_INPUTS), cas.DM.ones(1, N_OUTPUTS)
+        n, _, active, _ = self.key
+        X, Y = cas.DM(1, N_COLUMNS), cas.DM.ones(1, N_OUTPUTS)
         X[0, list(active)] = 1
         output, input = X if self.is_gradient else Y, (X, 0 * X, Y)[iind]
         return cas.kron(cas.sparsify(output.T @ input), cas.DM.eye(n)).sparsity()
@@ -410,12 +419,15 @@ class _Block(cas.Callback):
         """
         from aerosandbox.geometry.airfoil.kulfan_airfoil import _evaluate_neuralfoil
 
-        n, model_size, active = self.key
+        n, model_size, active, D = self.key
         inputs = [cas.MX.sym("x", s) for s in self._inputs]
-        columns = [cas.MX.sym("x", n) for _ in range(N_INPUTS)]
-        aero = _evaluate_neuralfoil(columns, model_size)
+        columns = [cas.MX.sym("x", n) for _ in range(N_COLUMNS)]
+        D = np.frombuffer(D).reshape(n, N_INPUTS) if D else np.zeros((n, N_INPUTS))
+        aero = _evaluate_neuralfoil(
+            [columns[i] + columns[-1] * D[:, i] for i in range(N_INPUTS)], model_size
+        )
         Y = cas.horzcat(*[aero[key] for key in OUTPUTS])
-        is_active = [i in active for i in range(N_INPUTS)]
+        is_active = [i in active for i in range(N_COLUMNS)]
         f = cas.Function("values", columns, [Y], {"is_diff_in": is_active})
         f = cas.Function("values", inputs[:1], [f(*cas.horzsplit(inputs[0]))])
         f = f.reverse(1) if self.is_gradient else f
@@ -424,7 +436,7 @@ class _Block(cas.Callback):
 
     def eval_buffer(self, arg, res):
         """Read the inputs and write the result in the memory of CasADi, where matrices are stored column by column."""
-        n, _, active = self.key
+        n, _, active, _ = self.key
         active = list(active)
 
         def read(i, n_columns):
@@ -437,14 +449,14 @@ class _Block(cas.Callback):
             )
             if self.is_gradient:
                 g = read(2, N_OUTPUTS)
-                result = np.zeros((max(self.n_directions, 1), N_INPUTS, n))
+                result = np.zeros((max(self.n_directions, 1), N_COLUMNS, n))
                 if self.n_directions > 0:
-                    H, dX = sweep.hessian(g[0].T), read(4, N_INPUTS)[:, active]
+                    H, dX = sweep.hessian(g[0].T), read(4, N_COLUMNS)[:, active]
                     result[:, active] = np.einsum("nij,djn->din", H, dX)
                     g = read(6, N_OUTPUTS)  # From here on, the changes of g
                 result[:, active] += np.einsum("nio,don->din", J, g)
             elif self.n_directions > 0:
-                result = np.einsum("nio,din->don", J, read(2, N_INPUTS)[:, active])
+                result = np.einsum("nio,din->don", J, read(2, N_COLUMNS)[:, active])
             else:
                 result = Y.T
         np.frombuffer(res[0])[:] = result.ravel()
@@ -481,7 +493,8 @@ def agrees_with_neuralfoil(model_size: str) -> bool:
     beyond[[17, 20, 21, 22]] = -0.001, -1, -0.1, 1.1
     inputs = np.stack([inputs, beyond], axis=1)
     try:
-        (Y, *_), _ = _run(inputs.tobytes(), 2, model_size, active=())
+        X = np.concatenate([inputs, np.zeros((1, 2))])  # No blend, see `N_COLUMNS`
+        (Y, *_), _ = _run(X.tobytes(), 2, model_size, active=(), D=b"")
         aero = _evaluate_neuralfoil(list(inputs), model_size)
         return np.allclose(Y.T, [aero[key] for key in OUTPUTS], rtol=1e-9, atol=1e-9)
     except Exception:  # noqa: BLE001 - whatever a later version changes
@@ -494,15 +507,35 @@ def is_in_graph(expression: cas.MX) -> bool:
     return any("neuralfoil" in function.name() for function in f.find_functions())
 
 
-def evaluate_neuralfoil_fast(inputs: list, model_size: str) -> dict[str, cas.MX]:
-    """See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`."""
+def evaluate_neuralfoil_fast(
+    inputs: list, model_size: str, fraction=0.0, directions: list | None = None
+) -> dict[str, cas.MX]:
+    """
+    See `aerosandbox.geometry.airfoil.kulfan_airfoil._evaluate_neuralfoil()`. This gives only the `OUTPUTS`.
+
+    The inputs of NeuralFoil are `inputs[i] + fraction * directions[i]`, where `directions` are numbers, for the first
+    ones of the inputs.
+    """
+    inputs = [*inputs, fraction]
     n = max(cas.MX(x).numel() for x in inputs)
     X = cas.horzcat(*[cas.vec(x) * cas.DM.ones(n) for x in inputs])
     active = tuple(i for i, x in enumerate(inputs) if isinstance(x, cas.MX))
+    D = np.zeros((n, N_INPUTS))
+    for i, d in enumerate(directions or []):
+        D[:, i] = d
+    rows = range(0, n, N_POINTS)
     Y = cas.vertcat(
         *[
-            _get_block("neuralfoil", False, 0, x.shape[0], model_size, active)(x)
-            for x in cas.vertsplit(X, N_POINTS)
+            _get_block(
+                "neuralfoil",
+                False,
+                0,
+                x.shape[0],
+                model_size,
+                active,
+                D[i : i + N_POINTS].tobytes() if directions else b"",
+            )(x)
+            for i, x in zip(rows, cas.vertsplit(X, N_POINTS))
         ]
     )
     return dict(zip(OUTPUTS, cas.horzsplit(Y)))
