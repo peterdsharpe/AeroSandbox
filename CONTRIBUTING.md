@@ -55,7 +55,7 @@ Publishing starts [a workflow](https://github.com/peterdsharpe/AeroSandbox/actio
 
 The pages of [the documentation](https://peterdsharpe.github.io/AeroSandbox/) are in `docs/` (Quarto files) and `tutorial/` (notebooks without stored results). `python docs/build.py` runs all their code and builds the site; its first lines say what to install, and how to preview a single page. For a small correction, just edit the file: every pull request that changes a page gets a build, which you can download from the run on GitHub.
 
-The code on the pages runs with the latest AeroSandbox from PyPI, since that is what readers have. So a page about a new function must wait for the release. After each release, the site is updated by itself. In between, core developers can start [the workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/docs.yml) on `main`.
+The code on the pages runs with the latest AeroSandbox from PyPI, since that is what readers have. So a page about a new function must wait for the release. After each release, the site is updated by itself. In between, core developers can start [the workflow](https://github.com/peterdsharpe/AeroSandbox/actions/workflows/docs.yml) on `main`. The site only goes online with the version that PyPI gives. While `pyproject.toml` has a version that is not released yet, its pages run with the code of the repository, and are only checked.
 
 ## On Project Structure
 
