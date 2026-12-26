@@ -1177,7 +1177,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             return values[0] if is_scalar else values
 
         def by_strip(values):
-            return list(finish(values).T)
+            # The x, y and z of each, also for one operating point, where `.T` would not work for tensors
+            return list(np.moveaxis(finish(values), -1, 0))
 
         components = []
         for columns, span_effective, oswalds_efficiency in zip(
@@ -1189,12 +1190,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     c_ref=self.airplane.c_ref,
                     b_ref=self.airplane.b_ref,
                     op_point=op_point,
-                    F_g=list(finish(np.sum(F_g[:, columns], axis=1)).T),
-                    M_g=list(finish(np.sum(M_g[:, columns], axis=1)).T),
+                    F_g=by_strip(np.sum(F_g[:, columns], axis=1)),
+                    M_g=by_strip(np.sum(M_g[:, columns], axis=1)),
                     span_effective=span_effective,
                     oswalds_efficiency=oswalds_efficiency,
                     sectional_loads=[
-                        (list(finish(F_g[:, i]).T), list(finish(xyz[:, i]).T))
+                        (by_strip(F_g[:, i]), by_strip(xyz[:, i]))
                         for i in range(columns.start, columns.stop)
                     ],
                     sectional_D_induced=by_strip(D_induced[:, columns]),
@@ -1448,17 +1449,21 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """Give numbers for one operating point, unless it was given as an array."""
             return values[0] if is_scalar else values
 
-        F_g = list(finish(F_g).T)
+        def by_axis(values):
+            # The x, y and z of each, also for one operating point, where `.T` would not work for tensors
+            return list(np.moveaxis(finish(values), -1, 0))
+
+        F_g = by_axis(F_g)
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
             c_ref=self.airplane.c_ref,
             b_ref=self.airplane.b_ref,
             op_point=op_point,
             F_g=F_g,
-            M_g=list(finish(M_g).T),
+            M_g=by_axis(M_g),
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
-            sectional_loads=[(F_g, list(finish(drag_moment_arm).T))],
+            sectional_loads=[(F_g, by_axis(drag_moment_arm))],
             D_wave=finish(drag_wave[:, 0]),
         )
 
