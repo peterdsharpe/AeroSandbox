@@ -76,6 +76,50 @@ def test_points_where_a_whole_circle_is_closest():
     assert center.grad.norm().item() == pytest.approx(1)
 
 
+def test_superellipse_near_its_tips():
+    """An exponent below 2 has curvature without bound at the tips: Newton's method converges there, too."""
+    body = asb.Fuselage(
+        xsecs=[
+            asb.FuselageXSec([x, 1, 0.5], width=0.6, height=0.6, shape=1.5)
+            for x in (0, 4.0)
+        ]
+    )
+    points = onp.array([[3.04745, 1.59525, 0.50076], [3.57932, 0.99814, 1.05763]])
+    angle = onp.linspace(0, 2 * onp.pi, 4_000_001)
+    c, s = onp.cos(angle), onp.sin(angle)
+    y, z = (0.3 * onp.sign(q) * onp.abs(q) ** (2 / 1.5) for q in (c, s))
+    exact = [onp.hypot(y - p[1] + 1, z - p[2] + 0.5).min() for p in points]
+    assert body.signed_distance(points) == pytest.approx(exact, abs=1e-12)
+
+
+def test_gradient_near_the_axis():
+    """Off the axis by little, in float64 and in float32: the derivatives are those of |p - axis| - radius."""
+    torch = pytest.importorskip("torch")
+    direction = onp.array([0.0, 0.6, 0.8])
+    for dtype, off, tolerance in [
+        (torch.float64, 3e-8, 1e-7),
+        (torch.float32, 1e-2, 3e-5),
+    ]:
+        center = torch.tensor([1.0, 0.5], dtype=dtype, requires_grad=True)
+        point = torch.tensor(
+            [[1.3, 1 + off * direction[1], 0.5 + off * direction[2]]],
+            dtype=dtype,
+            requires_grad=True,
+        )
+        tube = asb.Fuselage(
+            xsecs=[
+                asb.FuselageXSec(
+                    torch.stack([torch.tensor(x, dtype=dtype), center[0], center[1]]),
+                    radius=0.3,
+                )
+                for x in (0.0, 4.0)
+            ]
+        )
+        torch.as_tensor(tube.signed_distance(np.adopt(point))).sum().backward()
+        assert point.grad.numpy().ravel() == pytest.approx(direction, abs=tolerance)
+        assert center.grad.numpy() == pytest.approx(-direction[1:], abs=tolerance)
+
+
 def test_sphere():
     rng = onp.random.default_rng(0)
     points = rng.uniform(-2, 2, (300, 3))
