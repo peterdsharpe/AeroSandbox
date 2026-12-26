@@ -249,11 +249,11 @@ class Trim(ImplicitAnalysis):
             nonlocal has_warned
             if not isinstance(analysis, AVL):
                 try:
-                    return get_exact_jacobian(x)
+                    return self._get_jacobian(airplane, op_point, unknowns, x)
                 except Exception:  # Such as `_dual.NoValue`, for code that needs plain numbers
                     pass
                 try:
-                    return get_symbolic_jacobian(x)
+                    return self._get_jacobian(airplane, op_point, unknowns, x, "casadi")
                 except Exception as error:
                     method = _get_own_airfoil_method(error)
                     if method is not None and not has_warned:
@@ -273,47 +273,6 @@ class Trim(ImplicitAnalysis):
                 ],
                 axis=2,
             )
-
-        def get_exact_jacobian(x):
-            """
-            The derivatives of the errors by the unknowns, exact, by one run on numbers with their derivatives (see
-            `aerosandbox.numpy._dual`). Each direction changes one unknown at all operating points, which are independent.
-            """
-            m = len(unknowns)
-            self._set_state(
-                airplane,
-                op_point,
-                {
-                    name: _dual.make(x[:, i] if n > 1 else x[0, i], direction)
-                    for i, (name, direction) in enumerate(zip(unknowns, _onp.eye(m)))
-                },
-            )
-            return _onp.stack(
-                [
-                    _onp.broadcast_to(_dual.tangent_of(error, m).reshape(m, -1), (m, n))
-                    for error in self._get_errors()
-                ],
-                axis=1,
-            ).transpose(2, 1, 0)
-
-        def get_symbolic_jacobian(x):
-            """The derivatives of `get_exact_jacobian()`, by CasADi's forward mode, at changes that stand for zeros."""
-            m = len(unknowns)
-            changes = cas.MX.sym("changes", m)
-            self._set_state(
-                airplane,
-                op_point,
-                {
-                    name: (x[:, i] if n > 1 else x[0, i]) + changes[i]
-                    for i, name in enumerate(unknowns)
-                },
-            )
-            errors = cas.vertcat(
-                *[cas.MX(error) * cas.DM.ones(n) for error in self._get_errors()]
-            )
-            jacobian = cas.jtimes(errors, changes, cas.DM.eye(m))
-            jacobian = cas.Function("jacobian", [changes], [jacobian])(_onp.zeros(m))
-            return _onp.array(jacobian).reshape(-1, n, m).transpose(1, 0, 2)
 
         # The Levenberg-Marquardt method, for all operating points at once, but with separate steps
         # and damping for each, so that one without a trim does not hold up the others. Between
@@ -400,6 +359,48 @@ class Trim(ImplicitAnalysis):
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
             )
+
+    def _get_jacobian(
+        self,
+        airplane: Airplane,
+        op_point: OperatingPoint,
+        unknowns: list[str],
+        x: _onp.ndarray,
+        method: str = "dual",
+    ) -> _onp.ndarray:
+        """
+        Get the derivatives of the errors by the unknowns, exact, of the shape (operating point, error, unknown).
+
+        With `method="dual"`, by one run on numbers with their derivatives (see `aerosandbox.numpy._dual`). With
+        `method="casadi"`, by CasADi's forward mode, at changes that stand for zeros. Each direction changes one unknown
+        at all operating points, which are independent. This sets the state, so set it again afterwards.
+        """
+        n, m = len(x), len(unknowns)
+        if method == "dual":
+            changes = [_dual.make(0.0, direction) for direction in _onp.eye(m)]
+        else:
+            changes = cas.MX.sym("changes", m)
+        self._set_state(
+            airplane,
+            op_point,
+            {
+                name: (x[:, i] if n > 1 else x[0, i]) + changes[i]
+                for i, name in enumerate(unknowns)
+            },
+        )
+        errors = self._get_errors()
+        if method == "dual":
+            return _onp.stack(
+                [
+                    _onp.broadcast_to(_dual.tangent_of(e, m).reshape(m, -1), (m, n))
+                    for e in errors
+                ],
+                axis=1,
+            ).transpose(2, 1, 0)
+        errors = cas.vertcat(*[cas.MX(e) * cas.DM.ones(n) for e in errors])
+        jacobian = cas.jtimes(errors, changes, cas.DM.eye(m))
+        jacobian = cas.Function("jacobian", [changes], [jacobian])(_onp.zeros(m))
+        return _onp.array(jacobian).reshape(-1, n, m).transpose(1, 0, 2)
 
     def _set_state(
         self,

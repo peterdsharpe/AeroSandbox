@@ -6,6 +6,7 @@ from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dual
 from aerosandbox.numpy.typing import Vectorizable
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
@@ -809,7 +810,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         is_symmetric_point = np.ones(n_points, dtype=bool) & strips.is_symmetric
         for x in (op_point.beta_deg, op_point.p, op_point.r):
             is_symmetric_point = is_symmetric_point & (
-                False if np.is_symbolic(x) else np.equal(x, 0)
+                False if np.is_symbolic(x) or _dual.contains(x) else np.equal(x, 0)
             )
         is_symmetric_case = is_symmetric_point[point_of_case]
         mirrored_cases = strips.mirror[strip_of_case] * n_points + point_of_case

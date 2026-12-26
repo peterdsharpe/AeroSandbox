@@ -526,3 +526,46 @@ def test_bad_input_raises_an_error():
     kwargs["op_point"] = asb.OperatingPoint(velocity=asb.Opti().variable(init_guess=14))
     with pytest.raises(ValueError, match="opti=opti"):
         asb.Trim(controls=["Elevator"], **kwargs)
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        asb.AeroBuildup,
+        functools.partial(
+            asb.VortexLatticeMethod, spanwise_resolution=2, chordwise_resolution=2
+        ),
+        functools.partial(asb.LiftingLine, spanwise_resolution=2),
+    ],
+    ids=["AeroBuildup", "VortexLatticeMethod", "LiftingLine"],
+)
+def test_exact_jacobian(analysis):
+    """
+    The Jacobian of the errors by the unknowns is exact: from numbers that carry their derivatives, and from CasADi, at
+    two operating points, also at zero deflections, where analyses may take shortcuts.
+    """
+    airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=np.array([14.0, 18]))
+    unknowns = ["alpha_deg", "Elevator", "Aileron", "Rudder", "beta_deg"]
+    trim = asb.Trim(
+        airplane=airplane,
+        op_point=op_point,
+        mass_props=mass_props,
+        controls=unknowns[1:4],
+        bank_angle_deg=20,
+        analysis=analysis,
+    )
+
+    def get_errors(x):
+        trim._set_state(airplane, op_point, dict(zip(unknowns, x.T)))
+        return onp.stack(trim._get_errors(), axis=1)
+
+    for x in (onp.zeros((2, 5)), onp.array([[4.0, -3, 2, 1, 1], [2, 1, -2, 3, -1]])):
+        dual = trim._get_jacobian(airplane, op_point, unknowns, x)
+        symbolic = trim._get_jacobian(airplane, op_point, unknowns, x, "casadi")
+        assert dual == pytest.approx(symbolic, rel=1e-10, abs=1e-12)
+        step = 1e-6
+        for i in range(5):
+            change = onp.zeros(5)
+            change[i] = step
+            difference = (get_errors(x + change) - get_errors(x - change)) / (2 * step)
+            assert dual[:, :, i] == pytest.approx(difference, rel=1e-6, abs=1e-8)

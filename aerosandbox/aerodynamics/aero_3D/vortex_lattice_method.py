@@ -322,6 +322,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         """
         Make the vortex lattice, and save it to the instance.
         """
+        self._influences = {}  # See `_compute_influences_on_panels()`
         if self.verbose:
             print("Meshing...")
 
@@ -822,7 +823,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         another wing should not feel a line vortex either. Here, the radius of the core is the distance from the
         collocation point of the panel to its own bound vortex or to that of the next panel, if this is closer, and at
         most that for the trailing vortices. So nothing changes for the bound vortices of the same wing.
+
+        For a Mach number that is a number, the influences are kept with the lattice, for the runs at changed operating
+        points of the stability derivatives.
         """
+        key = (id(points), mach)
+        if type(mach) in (float, int, np.float64) and key in self._influences:
+            return self._influences[key]
         distances = np.linalg.norm(
             np.cross(
                 self.collocation_points - self.vortex_centers, self.vortex_bound_leg
@@ -841,7 +848,10 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         cores["bound_solid_core_radius"] = np.minimum(
             tall(distances), cores["solid_core_radius"]
         )
-        return self._compute_influences(points, mach, cores)
+        influences = self._compute_influences(points, mach, cores)
+        if type(mach) in (float, int, np.float64):
+            self._influences[key] = influences
+        return influences
 
     def _compute_influences(
         self,

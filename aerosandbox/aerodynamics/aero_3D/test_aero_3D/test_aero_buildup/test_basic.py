@@ -253,6 +253,35 @@ def test_units(Analysis):
             assert imperial[key] == pytest.approx(si[key], rel=1e-5, abs=1e-7), key
 
 
+def test_stability_derivatives_against_differences_of_run():
+    """The derivatives are exact. Those by the rates are per radian of p b / (2 V), q c / (2 V) and r b / (2 V)."""
+    airplane = make_airplane_with_control_surfaces()
+    state = {"alpha_deg": 3, "beta_deg": 2, "p": 0.2, "q": 0.1, "r": -0.1}
+    aero = asb.AeroBuildup(
+        airplane, asb.OperatingPoint(velocity=20, **state)
+    ).run_with_stability_derivatives()
+
+    radians = {"alpha_deg": 180 / np.pi, "beta_deg": 180 / np.pi}
+    radians |= {name: 2 * 20 / airplane.b_ref for name in ("p", "r")}
+    radians["q"] = 2 * 20 / airplane.c_ref
+    step = 1e-6
+    for name, radian in radians.items():
+        ahead, behind = [
+            asb.AeroBuildup(
+                airplane,
+                asb.OperatingPoint(
+                    velocity=20, **{**state, name: state[name] + sign * step * radian}
+                ),
+            ).run()
+            for sign in (1, -1)
+        ]
+        for coefficient in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+            difference = (ahead[coefficient] - behind[coefficient]) / (2 * step)
+            assert aero[coefficient + name[0]] == pytest.approx(
+                difference, rel=1e-6, abs=1e-9
+            ), coefficient + name[0]
+
+
 def test_neutral_points():
     """
     About the neutral point, the lift that a change of the angle of attack makes has no moment. The same holds for the
@@ -890,6 +919,35 @@ def test_trim_in_optimization():
 
     assert 4 < sol(alpha) < 6
     assert -5 < sol(elevator) < 0
+
+
+def test_static_margin_in_optimization(capfd):
+    """
+    Finds the shortest tail arm that gives a static margin of 0.2, at a given lift. The derivatives that the optimizer
+    gets of the neutral point are exact, as IPOPT's own check of them shows.
+    """
+    opti = asb.Opti()
+    x_tail = opti.variable(init_guess=4, lower_bound=1, upper_bound=10)
+    alpha = opti.variable(init_guess=3)
+    aero = asb.AeroBuildup(
+        make_wing_and_tail(x_tail, 0.5),
+        asb.OperatingPoint(velocity=50, alpha_deg=alpha),
+        xyz_ref=[0.25, 0, 0],
+    ).run_with_stability_derivatives(beta=False, p=False, q=False, r=False)
+    opti.minimize(x_tail)
+    opti.subject_to([aero["CL"] == 0.5, aero["x_np"] - 0.25 >= 0.2])
+    sol = opti.solve(
+        options={
+            "ipopt.derivative_test": "first-order",
+            "ipopt.derivative_test_perturbation": 1e-7,
+        }
+    )
+    assert "No errors detected by derivative checker" in capfd.readouterr().out
+
+    # As in AeroSandbox 4.6, whose finite differences gave 4.037305 and 5.014980
+    assert sol(x_tail) == pytest.approx(4.037324, rel=1e-5)
+    assert sol(alpha) == pytest.approx(5.014980, rel=1e-5)
+    assert sol(aero["x_np"]) == pytest.approx(0.45, rel=1e-6)
 
 
 def make_vee(
@@ -1768,10 +1826,10 @@ def test_many_operating_points(monkeypatch):
         op_point = asb.OperatingPoint(velocity=30, alpha_deg=alpha, beta_deg=2)
         return asb.AeroBuildup(airplane, op_point).run_with_stability_derivatives()
 
-    n = 1003  # Above 1000, each stability derivative has its own run
+    n = 1003
     alpha, flap = np.linspace(-5, 10, n), np.linspace(5, -5, n)
     many = run(alpha, flap)
-    assert sum(cases) > 20 * n
+    assert sum(cases) > 3 * n
     assert max(cases) <= 2000
 
     few = [0, 500, n - 1]
@@ -1886,8 +1944,8 @@ def test_airfoil_with_its_own_method(monkeypatch):
 @pytest.mark.parametrize("alpha", [2, np.linspace(-2, 6, 3)])
 def test_airfoil_method_that_takes_only_scalars(alpha):
     """
-    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives. For several, it
-    is called for each of them if it does not take arrays.
+    For a single operating point, an airfoil's own method gets numbers, also for the stability derivatives, which then come
+    from finite differences, with a warning. For several, it is called for each of them if it does not take arrays.
     """
 
     class AirfoilWithStallDrag(asb.Airfoil):
@@ -1909,7 +1967,8 @@ def test_airfoil_method_that_takes_only_scalars(alpha):
         ).run_with_stability_derivatives()
 
     expected = get_aero(asb.Airfoil("naca2412"))
-    aero = get_aero(AirfoilWithStallDrag("naca2412"))
+    with pytest.warns(UserWarning, match="needs numbers"):
+        aero = get_aero(AirfoilWithStallDrag("naca2412"))
     for key in ("CL", "CD", "CLa", "Cma", "Clb", "Clp"):
         assert aero[key] == pytest.approx(expected[key], rel=1e-5), key
 
