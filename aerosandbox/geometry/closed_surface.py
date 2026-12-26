@@ -2,6 +2,7 @@ from aerosandbox._optional_packages import optional_package
 from pathlib import Path
 from typing import TYPE_CHECKING
 import aerosandbox.numpy as np
+from scipy.spatial import cKDTree
 
 if TYPE_CHECKING:
     from aerosandbox.geometry.airplane import Airplane
@@ -30,19 +31,32 @@ class ClosedSurface:
         The names of the wings and fuselages, in this order.
     """
 
-    def __init__(self, airplane: "Airplane", triangles: int):
+    def __init__(self, airplane: "Airplane", size: float):
+        """
+        Parameters
+        ----------
+        airplane : Airplane
+            The airplane.
+        size : float
+            About how far apart the points are along the middle of the chords, and around the fuselages [m].
+        """
         with optional_package():
             import manifold3d
 
         parts = self._get_parts(airplane)
         self.part_names = [part.name for part in parts]
-
-        ### Closed skins of the parts, with about the right number of triangles in all
-        size = np.max(np.ptp(np.get_value(np.concatenate([part.mesh_body()[0] for part in parts])), axis=0)) / 50
-        for _ in range(4):
-            skins = [part._closed_skin(size) for part in parts]
-            size *= (sum(len(faces) for faces, _ in skins) / triangles) ** 0.5
+        self._size = size
+        skins = [part._closed_skin(size) for part in parts]
+        self._skins = [faces for faces, _ in skins]
         self._point_functions = [get_points for _, get_points in skins]
+        self._join(airplane)
+
+    def _join(self, airplane: "Airplane") -> None:
+        """Join the skins of the parts, and find the formula of each point."""
+        with optional_package():
+            import manifold3d
+
+        parts = self._get_parts(airplane)
         x = [np.get_value(f(part)) for f, part in zip(self._point_functions, parts)]
         starts = np.cumsum([0] + [len(p) for p in x])
         x = np.concatenate(x)
@@ -51,10 +65,13 @@ class ClosedSurface:
         ### Join them
         first_id = manifold3d.Manifold.reserve_ids(len(parts))
         solids, faces_of_parts = [], []
-        for i, (faces, _) in enumerate(skins):
+        for i, faces in enumerate(self._skins):
             # Points in the same place become one, and triangles without area go
-            _, first, same = np.unique(np.round(x[starts[i] : starts[i + 1]] / tolerance), axis=0, return_index=True, return_inverse=True)
-            faces = starts[i] + first[np.ravel(same)][faces]
+            pairs = cKDTree(x[starts[i] : starts[i + 1]]).query_pairs(tolerance, output_type="ndarray")
+            same = np.arange(starts[i + 1] - starts[i])
+            pairs = pairs[np.argsort(-pairs[:, 0])]  # Each point i < j, the lowest last
+            same[pairs[:, 1]] = pairs[:, 0]
+            faces = starts[i] + same[same][faces]
             faces = faces[np.all(faces != np.roll(faces, 1, axis=1), axis=1)]
             volume = np.sum(x[faces[:, 0]] * _get_normals(x, faces)) / 6
             if np.abs(volume) < 1e-9 * np.max(np.ptp(x, axis=0)) ** 3:
@@ -70,11 +87,11 @@ class ClosedSurface:
                 face_id=np.arange(len(faces), dtype=np.uint64),
             )))
         mesh = manifold3d.Manifold.batch_boolean(solids, manifold3d.OpType.Add).to_mesh64()
-        points, self.faces = mesh.vert_properties[:, :3], mesh.tri_verts.astype(int)
-        run_lengths = np.diff(mesh.run_index.astype(int)) // 3
-        self.parts = np.repeat(mesh.run_original_id.astype(int) - first_id, run_lengths)
+        points, self.faces = np.asarray(mesh.vert_properties)[:, :3], np.asarray(mesh.tri_verts, dtype=int)
+        run_lengths = np.diff(np.asarray(mesh.run_index, dtype=int)) // 3
+        self.parts = np.repeat(np.asarray(mesh.run_original_id, dtype=int) - first_id, run_lengths)
         offsets = np.cumsum([0] + [len(faces) for faces in faces_of_parts])
-        sources = np.concatenate(faces_of_parts)[mesh.face_id.astype(int) + offsets[self.parts]]
+        sources = np.concatenate(faces_of_parts)[np.asarray(mesh.face_id, dtype=int) + offsets[self.parts]]
 
         ### The formula of each point, from the triangle of a skin that each triangle of the result is a piece of
         vertices = np.ravel(self.faces)

@@ -1602,7 +1602,7 @@ class Wing(AeroSandboxObject):
         lengths = np.maximum(lengths, lengths[::-1])
         a, b = widths[:, :-1], widths[:, 1:]  # The steps grow geometrically from a to b
         ratios = np.where(np.isclose(a, b), 1.0, b / a)
-        mean_steps = np.where(ratios == 1, a, (b - a) / np.log(ratios))
+        mean_steps = np.where(ratios == 1, a, (b - a) / np.log(np.where(ratios == 1, 2, ratios)))
         n = np.maximum(np.ceil(lengths / mean_steps - 1e-6), 1).astype(int)
         positions = []
         for ns, rs in zip(n, ratios):
@@ -1611,8 +1611,11 @@ class Wing(AeroSandboxObject):
             positions.append(np.concatenate([i + f for i, f in enumerate(fractions)] + [[tip]]))
         starts = np.cumsum([0] + [len(p) for p in positions])
         rows = [np.arange(a, b) for a, b in zip(starts[:-1], starts[1:])]
+        # The lower side mirrors the triangles of the upper side, so that they don't cross where the airfoil is thin
         faces = [
             mesh_utils.zip_rows(rows[i - 1], rows[i], positions[i - 1], positions[i])
+            if i < n_per_side
+            else mesh_utils.zip_rows(rows[i], rows[i - 1], positions[i], positions[i - 1])[:, ::-1]
             for i in range(n_rows)
         ]
         # Where each point is: its row, its position along the span, and how far it is on the way to the opposite row
@@ -1626,7 +1629,7 @@ class Wing(AeroSandboxObject):
             for i in range(n_per_side):
                 a, b = i, n_rows - 1 - i
                 height = np.linalg.norm(corners[a, end] - corners[b, end])
-                m = int(height / widths[i, end])
+                m = int(height / widths[i, end]) if i > 0 else 0  # Not on the trailing edge, which is one triangle wide
                 columns.append(
                     np.concatenate(
                         [rows[a][[-bool(end)]], total + np.arange(m), rows[b][[-bool(end)]]]

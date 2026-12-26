@@ -256,7 +256,13 @@ class Airplane(AeroSandboxObject):
         """
         from aerosandbox.geometry.closed_surface import ClosedSurface
 
-        return ClosedSurface(self, triangles)
+        parts = [*self.wings, *self.fuselages]
+        points = np.concatenate([part.mesh_body()[0] for part in parts])
+        size = np.max(np.ptp(np.get_value(points), axis=0)) / 50
+        for _ in range(3):  # The number of triangles of the skins is about proportional to 1 / size^2
+            n = sum(len(part._closed_skin(size)[0]) for part in parts)
+            size *= (n / triangles) ** 0.5
+        return ClosedSurface(self, size)
 
     def mesh_body(
         self,
