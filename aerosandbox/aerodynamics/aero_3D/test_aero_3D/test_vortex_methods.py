@@ -104,7 +104,7 @@ def test_results_in_all_axes_and_about_another_point(AnalysisClass):
         assert aero[coefficient] == pytest.approx(aero[load] / (qS * length))
     if AnalysisClass is asb.NonlinearLiftingLine:
         assert aero["D_induced"] + aero["D_profile"] == pytest.approx(aero["D"])
-        for coefficient, load in (("CDi", "D_induced"), ("CD_profile", "D_profile")):
+        for coefficient, load in (("CD_induced", "D_induced"), ("CD_profile", "D_profile")):
             assert aero[coefficient] == pytest.approx(aero[load] / qS)
         assert aero["CL_over_CD"] == pytest.approx(aero["L"] / aero["D"])
 
@@ -389,7 +389,7 @@ def test_flow_around_two_fuselages():
 
 
 @pytest.mark.parametrize(
-    "AnalysisClass, drag", [(asb.VortexLatticeMethod, "CD"), (asb.NonlinearLiftingLine, "CDi")]
+    "AnalysisClass, drag", [(asb.VortexLatticeMethod, "CD"), (asb.NonlinearLiftingLine, "CD_induced")]
 )  # fmt: skip
 def test_induced_drag_of_an_elliptic_wing(AnalysisClass, drag):
     """An elliptic wing without twist has the least induced drag, CL^2 / (pi AR)."""

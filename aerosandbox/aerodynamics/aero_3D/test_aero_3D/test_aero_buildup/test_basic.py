@@ -434,7 +434,7 @@ def test_results_have_the_shape_of_the_operating_point():
 
         for key in ("L", "CL", "CD", "Cm", "CLa", "x_np"):
             assert np.shape(aero[key]) == np.shape(alpha)
-        assert all(np.shape(component) == np.shape(alpha) for component in aero["F_g"])
+        assert np.shape(aero["F_g"]) == np.shape(alpha) + (3,)  # The last axis is xyz
 
 
 @pytest.mark.parametrize("AnalysisClass", [asb.AeroBuildup, asb.VortexLatticeMethod])

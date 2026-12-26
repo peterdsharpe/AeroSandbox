@@ -467,8 +467,8 @@ class Trim(ImplicitAnalysis):
             ) and np.length(value) in (1, 3)
 
         def stack(values):
-            if np.length(values[0]) == 3:  # A vector, such as "F_g"
-                return [stack([value[i] for value in values]) for i in range(3)]
+            if np.ndim(values[0]) == 1:  # A vector, such as "F_g"
+                return np.stack(values)
             return np.array([np.reshape(value, -1)[0] for value in values])
 
         return {

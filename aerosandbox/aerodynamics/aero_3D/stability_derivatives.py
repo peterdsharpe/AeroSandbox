@@ -5,6 +5,7 @@ from typing import Any, Callable
 import aerosandbox.numpy as np
 from aerosandbox.common import (
     _float_results,
+    _Results,
     check_options,
     find_in,
     map_tensors,
@@ -193,7 +194,7 @@ class _StabilityDerivatives:
                 force = np.where(results[force] == 0, np.nan, results[force])
                 results[key] = self.xyz_ref[0] - results[moment] / force * length
 
-        return _float_results(results)
+        return _Results(_float_results(results))
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

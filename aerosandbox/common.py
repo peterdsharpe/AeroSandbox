@@ -51,6 +51,24 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
     return {k: convert(v) for k, v in results.items()}
 
 
+# Keys of the results of analyses in earlier versions, and what to write instead
+_RENAMED_RESULTS = {
+    "wing_aero": "'wing_aero_components', a list with the results of each wing",
+    "CDi": "'CD_induced'",
+}
+
+
+class _Results(dict):
+    """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
+
+    def __missing__(self, key):
+        if key in _RENAMED_RESULTS:
+            raise KeyError(
+                f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+            )
+        raise KeyError(key)
+
+
 def map_tensors(f: Callable, x):
     """Return a copy of a data structure where `f` was applied to the arrays of PyTorch and JAX."""
     if isinstance(x, AeroSandboxObject):
@@ -294,7 +312,7 @@ class AeroSandboxObject(ABC):
 
         def are_equal(a, b) -> bool:
             # Containers are compared item by item, since they may contain arrays.
-            if type(a) is type(b) and isinstance(a, dict):
+            if isinstance(a, dict) and isinstance(b, dict):  # Such as results
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
             if type(a) is type(b) and isinstance(a, (list, tuple)):
                 return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))

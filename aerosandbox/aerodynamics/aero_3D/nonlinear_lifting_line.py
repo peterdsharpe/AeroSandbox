@@ -18,6 +18,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
 from aerosandbox.aerodynamics.aero_3D.lifting_line import LiftingLine
+from aerosandbox.aerodynamics.aero_3D.results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -218,7 +219,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             - 'CL', the lift coefficient [-]. Definitionally, this is in wind axes.
             - 'CY', the sideforce coefficient [-]. This is in wind axes.
             - 'CD', the drag coefficient [-]. Definitionally, this is in wind axes.
-            - 'CDi' the induced drag coefficient
+            - 'CD_induced' the induced drag coefficient
             - 'CD_profile' the profile drag coefficient. ('CDp' is the derivative of 'CD' by the
               roll rate, in the results of `run_with_stability_derivatives()`.)
             - 'Cl', the rolling coefficient [-], in body axes
@@ -693,8 +694,6 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         c_ref = self.airplane.c_ref
         self.CL = L / q / s_ref
         self.CD = D / q / s_ref
-        CDi = Di / q / s_ref
-        CD_profile = Dp / q / s_ref
         self.CY = Y / q / s_ref
         self.Cl = l_b / q / s_ref / b_ref
         self.Cm = m_b / q / s_ref / c_ref
@@ -702,33 +701,16 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         self.CL_over_CD = np.where(self.CD == 0, 0, np.array(self.CL / self.CD))
 
-        results = {
-            "residuals": residuals,
-            "F_g": force_total_geometry,
-            "F_b": force_total_body,
-            "F_w": force_total_wind,
-            "M_g": moment_total_geometry,
-            "M_b": moment_total_body,
-            "M_w": moment_total_wind,
-            "L": L,
-            "D": D,
-            "D_induced": Di,
-            "D_profile": Dp,
-            "Y": Y,
-            "l_b": l_b,
-            "m_b": m_b,
-            "n_b": n_b,
-            "CL": self.CL,
-            "CD": self.CD,
-            "CDi": CDi,
-            "CD_profile": CD_profile,
-            "CY": self.CY,
-            "CL_over_CD": self.CL_over_CD,
-            "Cl": self.Cl,
-            "Cm": self.Cm,
-            "Cn": self.Cn,
-        }
-        return _float_results(results)
+        return get_loads(
+            self.op_point,
+            force_total_geometry,
+            moment_total_geometry,
+            self.airplane,
+            residuals=residuals,
+            D_induced=Di,
+            D_profile=Dp,
+            CL_over_CD=self.CL_over_CD,
+        )
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

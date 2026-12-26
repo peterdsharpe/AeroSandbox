@@ -26,6 +26,7 @@ from aerosandbox.aerodynamics.aero_3D.spanwise_loads import (
     _get_sections,
     _SpanwiseLoads,
 )
+from aerosandbox.aerodynamics.aero_3D.results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -980,93 +981,26 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
         force_geometry = total(self.forces_geometry)
         moment_geometry = total(self.moments_geometry)
 
-        force_body = self.op_point.convert_axes(
-            force_geometry[0],
-            force_geometry[1],
-            force_geometry[2],
-            from_axes="geometry",
-            to_axes="body",
-        )
-        force_wind = self.op_point.convert_axes(
-            force_body[0],
-            force_body[1],
-            force_body[2],
-            from_axes="body",
-            to_axes="wind",
-        )
-        moment_body = self.op_point.convert_axes(
-            moment_geometry[0],
-            moment_geometry[1],
-            moment_geometry[2],
-            from_axes="geometry",
-            to_axes="body",
-        )
-        moment_wind = self.op_point.convert_axes(
-            moment_body[0],
-            moment_body[1],
-            moment_body[2],
-            from_axes="body",
-            to_axes="wind",
-        )
-
-        ### Save things to the instance for later access
-        self.force_geometry = force_geometry
-        self.force_body = force_body
-        self.force_wind = force_wind
-        self.moment_geometry = moment_geometry
-        self.moment_body = moment_body
-        self.moment_wind = moment_wind
-
-        # Calculate dimensional forces
-        L = -force_wind[2]
-        D = -force_wind[0]
-        Y = force_wind[1]
-        l_b = moment_body[0]
-        m_b = moment_body[1]
-        n_b = moment_body[2]
-
-        # Calculate nondimensional forces
-        q = self.op_point.dynamic_pressure()
-        s_ref = self.airplane.s_ref
-        b_ref = self.airplane.b_ref
-        c_ref = self.airplane.c_ref
-        CL = L / q / s_ref
-        CD = D / q / s_ref
-        CY = Y / q / s_ref
-        Cl = l_b / q / s_ref / b_ref
-        Cm = m_b / q / s_ref / c_ref
-        Cn = n_b / q / s_ref / b_ref
-
-        results = {
-            "F_g": force_geometry,
-            "F_b": force_body,
-            "F_w": force_wind,
-            "M_g": moment_geometry,
-            "M_b": moment_body,
-            "M_w": moment_wind,
-            "L": L,
-            "D": D,
-            "Y": Y,
-            "l_b": l_b,
-            "m_b": m_b,
-            "n_b": n_b,
-            "CL": CL,
-            "CD": CD,
-            "CY": CY,
-            "Cl": Cl,
-            "Cm": Cm,
-            "Cn": Cn,
-        }
+        other_results = {}
         if self.include_profile_drag:
             profile_force = total(pack(profile_forces))
-            results["D_profile"] = -self.op_point.convert_axes(
-                profile_force[0],
-                profile_force[1],
-                profile_force[2],
-                from_axes="geometry",
-                to_axes="wind",
+            other_results["D_profile"] = -self.op_point.convert_axes(
+                *profile_force, from_axes="geometry", to_axes="wind"
             )[0]
-            results["D_induced"] = D - results["D_profile"]
+        results = get_loads(
+            self.op_point, force_geometry, moment_geometry, self.airplane, **other_results
+        )
+        if self.include_profile_drag:
+            results["D_induced"] = results["D"] - results["D_profile"]
+            results["CD_induced"] = results["CD"] - results["CD_profile"]
+
+        ### Save things to the instance for later access
+        self.force_geometry, self.force_body, self.force_wind = [
+            results[key] for key in ("F_g", "F_b", "F_w")
+        ]
+        self.moment_geometry, self.moment_body, self.moment_wind = [
+            results[key] for key in ("M_g", "M_b", "M_w")
+        ]
         return results
 
     def _half_panel_spacing_function(self, start: float, stop: float, num: int):

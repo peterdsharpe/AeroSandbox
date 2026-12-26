@@ -67,7 +67,7 @@ def test_rectangular_wing(AnalysisClass):
     )["CD"]
     assert aero["CD"] - CD_profile == pytest.approx(CDi_expected, rel=0.05)
     if AnalysisClass is asb.NonlinearLiftingLine:
-        assert aero["CDi"] == pytest.approx(CDi_expected, rel=0.05)
+        assert aero["CD_induced"] == pytest.approx(CDi_expected, rel=0.05)
 
 
 def test_nonlinear_lifting_line_can_be_saved_after_solving(tmp_path):
@@ -256,7 +256,10 @@ class LiftingLineWithoutWakeCore(asb.LiftingLine):
 
 
 def test_forces_of_wings_and_fuselage_add_up():
-    """The wings do not feel the fuselage, which has about the loads that it has alone in `AeroBuildup`."""
+    """
+    The wings do not feel the fuselage, which has about the loads that it has alone in `AeroBuildup`. The results of the
+    wings, one by one, add up, too. The old key for them names the new one.
+    """
     airplane = make_wing_and_tail_airplane()
     op_point = asb.OperatingPoint(velocity=15, alpha=3, beta=5)
     without_fuselage = asb.LiftingLine(airplane, op_point).run()
@@ -265,11 +268,13 @@ def test_forces_of_wings_and_fuselage_add_up():
     airplane.wings = []
     fuselage_alone = asb.AeroBuildup(airplane, op_point).run()
 
-    wings, [fuselage] = aero["wing_aero"], aero["fuselage_aero_components"]
+    wings, [fuselage] = aero["wing_aero_components"], aero["fuselage_aero_components"]
+    assert len(wings) == 2
+    with pytest.raises(KeyError, match="'wing_aero' is now 'wing_aero_components'"):
+        aero["wing_aero"]
     for key in ("L", "D", "Y", "l_b", "m_b", "n_b", "F_g", "F_b", "F_w", "M_g", "M_b", "M_w"):  # fmt: skip
-        of_wings, of_fuselage = [
-            np.array(getattr(component, key)) for component in (wings, fuselage)
-        ]
+        of_wings = sum(np.array(getattr(wing, key)) for wing in wings)
+        of_fuselage = np.array(getattr(fuselage, key))
         assert of_wings == pytest.approx(np.array(without_fuselage[key]), abs=1e-9)
         assert np.array(aero[key]) == pytest.approx(of_wings + of_fuselage, abs=1e-9)
         # Its induced drag is that of another span efficiency, 1 instead of 0.95.
@@ -1094,7 +1099,7 @@ def test_stability_derivatives_of_nonlinear_lifting_line():
     for key in ("CLa", "CDa", "Cma", "x_np", "CYb", "Cnb", "CLq", "Cmq", "Cnr"):
         assert aero[key] == pytest.approx(expected[key], rel=0.03)
 
-    assert aero["CDi"] + aero["CD_profile"] == pytest.approx(aero["CD"])
+    assert aero["CD_induced"] + aero["CD_profile"] == pytest.approx(aero["CD"])
 
     # Each run solves only its own equations
     CL, n_variables = aero["CL"], analysis.opti.nx

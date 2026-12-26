@@ -17,6 +17,7 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _get_points_on_strip,
 )
 from aerosandbox.aerodynamics.aero_3D.spanwise_loads import _SpanwiseLoads
+from aerosandbox.aerodynamics.aero_3D.results import get_loads
 from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
@@ -361,6 +362,17 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         )
 
         wing_aero = self.wing_aerodynamics()
+        wing_aero_components = [
+            self.AeroComponentResults(
+                s_ref=self.airplane.s_ref,
+                c_ref=self.airplane.c_ref,
+                b_ref=self.airplane.b_ref,
+                op_point=self.op_point,
+                F_g=np.sum(self.forces_geometry[self._wing_indices == i], axis=0),
+                M_g=np.sum(self.moments_geometry[self._wing_indices == i], axis=0),
+            )
+            for i in range(len(self.airplane.wings))
+        ]
 
         fuselage_aero_components = [
             aerobuildup.fuselage_aerodynamics(
@@ -376,57 +388,14 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         F_g_total = [sum([comp.F_g[i] for comp in aero_components]) for i in range(3)]
         M_g_total = [sum([comp.M_g[i] for comp in aero_components]) for i in range(3)]
 
-        ##### Start to assemble the output
-        output = {
-            "F_g": F_g_total,
-            "M_g": M_g_total,
-        }
-
-        ##### Add in other metrics
-        output["F_b"] = self.op_point.convert_axes(
-            *F_g_total, from_axes="geometry", to_axes="body"
+        return get_loads(
+            self.op_point,
+            F_g_total,
+            M_g_total,
+            self.airplane,
+            wing_aero_components=wing_aero_components,
+            fuselage_aero_components=fuselage_aero_components,
         )
-        output["F_w"] = self.op_point.convert_axes(
-            *F_g_total, from_axes="geometry", to_axes="wind"
-        )
-        output["M_b"] = self.op_point.convert_axes(
-            *M_g_total, from_axes="geometry", to_axes="body"
-        )
-        output["M_w"] = self.op_point.convert_axes(
-            *M_g_total, from_axes="geometry", to_axes="wind"
-        )
-
-        output["L"] = -output["F_w"][2]
-        output["Y"] = output["F_w"][1]
-        output["D"] = -output["F_w"][0]
-        output["l_b"] = output["M_b"][0]
-        output["m_b"] = output["M_b"][1]
-        output["n_b"] = output["M_b"][2]
-
-        ##### Compute dimensionalization factor
-        qS = self.op_point.dynamic_pressure() * self.airplane.s_ref
-        c = self.airplane.c_ref
-        b = self.airplane.b_ref
-
-        ##### Add nondimensional forces, and nondimensional quantities.
-        output["CL"] = output["L"] / qS
-        output["CY"] = output["Y"] / qS
-        output["CD"] = output["D"] / qS
-        output["Cl"] = output["l_b"] / qS / b
-        output["Cm"] = output["m_b"] / qS / c
-        output["Cn"] = output["n_b"] / qS / b
-
-        ##### Add the component aerodynamics, for reference
-        output["wing_aero"] = wing_aero
-        output["fuselage_aero_components"] = fuselage_aero_components
-
-        # ##### Add the drag breakdown
-        # output["D_profile"] = sum([
-        #     comp.D for comp in aero_components
-        # ])
-        # output["D_induced"] = D_induced
-
-        return _float_results(output)
 
     def wing_aerodynamics(self) -> AeroComponentResults:
         """
@@ -512,6 +481,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         back_right_vertices = np.concatenate(back_right_vertices)
         front_right_vertices = np.concatenate(front_right_vertices)
         wing_indices = np.concatenate(wing_indices)
+        self._wing_indices = wing_indices
 
         ### Compute panel statistics
         diag1 = front_right_vertices - back_left_vertices
