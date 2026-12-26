@@ -1206,6 +1206,8 @@ class Opti(cas.Opti):
             "ipopt.max_wall_time": max_runtime,
             "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
+            # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
+            "ipopt.mumps_permuting_scaling": 0,
             "detect_simple_bounds": detect_simple_bounds,
             "expand": expand,
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
