@@ -14,6 +14,7 @@ import copy
 from pathlib import Path
 
 if TYPE_CHECKING:
+    from aerosandbox.geometry.closed_surface import ClosedSurface
     import matplotlib.axes
     from cadquery import Workplane
 
@@ -234,6 +235,28 @@ class Airplane(AeroSandboxObject):
             new_wing for wing in self.wings for new_wing in wing._with_deflected_shape()
         ]
         return airplane
+
+    def closed_surface(self, triangles: int = 20_000) -> "ClosedSurface":
+        """
+        Return the surface of the whole airplane as one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate.
+
+        Its points are functions of the airplane's dimensions: if these are PyTorch tensors, JAX arrays, or unknowns of
+        an `asb.Opti`, so are the points, with their derivatives. It includes the wings (with deflected control surfaces)
+        and the fuselages, but not the propulsors. Needs the package `manifold3d`.
+
+        Parameters
+        ----------
+        triangles : int
+            About how many triangles the surface has.
+
+        Returns
+        -------
+        ClosedSurface
+            The surface: see `ClosedSurface` for its points, triangles, and parts, and to write it to a file.
+        """
+        from aerosandbox.geometry.closed_surface import ClosedSurface
+
+        return ClosedSurface(self, triangles)
 
     def mesh_body(
         self,

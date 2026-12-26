@@ -2,6 +2,7 @@ from aerosandbox.common import _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
+import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy.typing import Scalar, Vectorizable
@@ -568,6 +569,81 @@ class Fuselage(AeroSandboxObject):
         faces = np.array(faces)
 
         return points, faces
+
+    def _closed_skin(self, size: float) -> tuple[np.ndarray, Callable]:
+        """
+        Return triangles that cover this fuselage, and a function that computes their points; see `ClosedSurface`.
+
+        Parameters
+        ----------
+        size : float
+            About how far apart the points are around the fuselage [m].
+        """
+
+        def stack_xsecs(fuselage: "Fuselage") -> "FuselageXSec":  # With flat ends
+            fuselage = copy.copy(fuselage)
+            ends = [copy.copy(fuselage.xsecs[i]) for i in (0, -1)]
+            for xsec in ends:
+                xsec.width, xsec.height = 0 * xsec.width, 0 * xsec.height
+            fuselage.xsecs = [ends[0], *fuselage.xsecs, ends[1]]
+            return fuselage._stack_xsecs()
+
+        xsecs = stack_xsecs(self)
+        centers, *dimensions = (
+            np.get_value(x)
+            for x in (xsecs.xyz_c, xsecs.width, xsecs.height, xsecs.shape)
+        )
+
+        ### Rings of points. The larger they are, the more points they have.
+        lengths = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+        lengths += np.max(np.abs(np.diff(dimensions[:2], axis=1)), axis=0) / 2
+        n = np.maximum(np.ceil(lengths / (mesh_utils.STRETCH * size)), 1).astype(int)
+        stations = np.concatenate([i + np.arange(m) / m for i, m in enumerate(n)])
+        rings, positions, cosines, sines, total = [], [], [], [], 0
+        angles = np.linspace(0, np.pi / 2, 200)
+        for station in np.append(stations, len(n)):
+            i = np.arange(len(n) + 1)
+            width, height, shape = (np.interp(station, i, x) for x in dimensions)
+
+            def get_superellipse(angles):
+                y, z = np.abs(np.cos(angles)), np.abs(np.sin(angles))
+                radius = (y**shape + z**shape) ** (-1 / shape)
+                return y * radius, z * radius
+
+            y, z = get_superellipse(angles)
+            arc = np.hypot(width * np.diff(y), height * np.diff(z)) / 2
+            arc = np.append(0, np.cumsum(arc))
+            m = int(np.maximum(np.ceil(arc[-1] / size), 2))
+            a = np.interp(np.linspace(0, arc[-1], m + 1), arc, angles)
+            a = np.concatenate([a, np.pi - a[-2::-1], np.pi + a[1:], 2 * np.pi - a[-2::-1]])
+            y, z = get_superellipse(a)
+            cosines.append(np.sign(np.cos(a)) * y ** (shape / 2))
+            sines.append(np.sign(np.sin(a)) * z ** (shape / 2))
+            rings.append(total + np.arange(len(a)))
+            positions.append(np.linspace(0, 1, len(a)))
+            total += len(a)
+        faces = [
+            mesh_utils.zip_rows(rings[i], rings[i + 1], positions[i], positions[i + 1])
+            for i in range(len(rings) - 1)
+        ]
+        cosines, sines = np.concatenate(cosines), np.concatenate(sines)
+        stations = np.repeat(np.append(stations, len(n)), [len(ring) for ring in rings])
+        section = np.minimum(stations.astype(int), len(n) - 1)
+        fraction = (stations - section)[:, None]
+
+        def get_points(fuselage: "Fuselage") -> np.ndarray:
+            xsecs = stack_xsecs(fuselage)
+            _, y_axis, z_axis = xsecs.compute_frame()
+
+            def on_ring(i):
+                exponent = 2 / xsecs.shape[i]
+                y = xsecs.width[i] / 2 * np.sign(cosines) * np.abs(cosines) ** exponent
+                z = xsecs.height[i] / 2 * np.sign(sines) * np.abs(sines) ** exponent
+                return xsecs.xyz_c[i] + y[:, None] * y_axis[i] + z[:, None] * z_axis[i]
+
+            return (1 - fraction) * on_ring(section) + fraction * on_ring(section + 1)
+
+        return np.concatenate(faces), get_points
 
     def mesh_line(
         self,
