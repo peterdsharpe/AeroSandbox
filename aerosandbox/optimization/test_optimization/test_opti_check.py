@@ -1,4 +1,3 @@
-import casadi as cas
 import numpy as onp
 import pytest
 from scipy.sparse import csc_matrix
@@ -6,6 +5,7 @@ from scipy.sparse.csgraph import structural_rank
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.optimization.opti import _find_overdetermined_part
 
 
 def get_problems(opti) -> list[tuple[str, str]]:
@@ -90,19 +90,18 @@ def test_check_too_many_equations_for_some_variables():
     assert "c[0]" not in message
 
 
-def test_overdetermined_block_from_casadi():
+def test_overdetermined_part():
     """
-    `Opti.check()` uses the Dulmage-Mendelsohn decomposition from CasADi, whose block order is not documented. Compare
-    with the structural rank from SciPy.
+    `Opti.check()` uses a part of the Dulmage-Mendelsohn decomposition. Compare with the structural rank from SciPy.
     """
     rng = onp.random.default_rng(0)
     for _ in range(100):
         matrix = rng.random(rng.integers(1, 9, size=2)) < rng.uniform(0.1, 0.6)
-        sparsity = cas.sparsify(cas.DM(matrix.astype(float))).sparsity()
-        _, rows, columns, _, _, coarse_rows, coarse_columns = sparsity.btf()
-        n_rows, n_columns = coarse_rows[2], coarse_columns[1]
-        assert n_rows - n_columns == len(matrix) - structural_rank(csc_matrix(matrix))
-        assert not onp.any(matrix[rows[:n_rows]][:, columns[n_columns:]])
+        rows, n_columns = _find_overdetermined_part(*onp.nonzero(matrix), matrix.shape)
+        assert len(rows) - n_columns == len(matrix) - structural_rank(
+            csc_matrix(matrix)
+        )
+        assert onp.sum(onp.any(matrix[rows], axis=0)) == n_columns
 
 
 @pytest.mark.parametrize(

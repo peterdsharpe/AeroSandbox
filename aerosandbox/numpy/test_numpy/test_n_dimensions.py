@@ -7,6 +7,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox.numpy.test_numpy.test_matches_numpy import _make_input as make_input
 from aerosandbox.numpy.test_numpy.test_matches_numpy import test_matches_numpy as check
 
 T, M, V, S = (2, 3, 4), (3, 4), (4,), ()
@@ -21,6 +22,13 @@ def _set(np, x):
     return x
 
 
+def _use_methods(np, x):
+    x = np.array(x).real
+    x.sort(axis=1)
+    x[0].copy().fill(1)  # Changes only the copy
+    return x.mT.compress([True, False, True], axis=2)
+
+
 CASES = {
     "slices": (lambda np, x: x[..., None, ::-2], T),
     "index lists": (lambda np, x: x[[1, 0], :, [2, 0]], T),
@@ -29,6 +37,7 @@ CASES = {
     "reshape": (lambda np, x: x.reshape(-1, 4), T),
     "reshape, order=F": (lambda np, x: x.reshape(4, 6, order="F"), T),
     "transpose": (lambda np, x: np.transpose(x, (1, 2, 0)), T),
+    "methods, such as x.mT": (_use_methods, T),
     "swapaxes": (lambda np, x: np.swapaxes(x, 0, 1), T),
     "broadcast, new axes at both ends": (
         lambda np, x, y: x[:, None, :, None] * y,
@@ -102,6 +111,32 @@ def test_n_dimensions(name):
     check(onp, function, shapes)
 
 
+# PyTorch has no such functions
+WITHOUT_TENSORS = {"maximum.accumulate", "sliding windows"}
+
+
+@pytest.mark.parametrize("name", [i for i in CASES if i not in WITHOUT_TENSORS])
+def test_derivatives_by_tensors(name):
+    """The solution of a problem with such a step has derivatives by a tensor in the problem."""
+    torch = pytest.importorskip("torch")
+    function, *shapes = CASES[name]
+    numbers = [make_input(shape, seed=i) for i, shape in enumerate(shapes)]
+
+    def compute(p):
+        return np.sum(function(np, *[x / p for x in numbers]))
+
+    p = np.asarray(torch.tensor(1.3, dtype=torch.float64, requires_grad=True))
+    opti = asb.Opti()
+    unknowns = [opti.variable(init_guess=x) for x in numbers]
+    opti.subject_to([x * p == value for x, value in zip(unknowns, numbers)])
+    sol = opti.solve(verbose=False)
+    result = sol(np.sum(function(np, *unknowns)))
+    assert result.item() == pytest.approx(compute(1.3))
+    (gradient,) = torch.autograd.grad(result, p)
+    slope = (compute(1.3 + 1e-5) - compute(1.3 - 1e-5)) / 2e-5
+    assert gradient.item() == pytest.approx(slope, rel=1e-5, abs=1e-6)
+
+
 def test_opti_with_n_dimensions():
     opti = asb.Opti()
     goal = onp.linspace(-2, 2, 24).reshape(T)
@@ -128,6 +163,22 @@ def test_opti_with_n_dimensions():
     check_solution(opti.solve(verbose=False), goal)
     opti.set_value(p, goal[::-1])
     check_solution(opti.solve(verbose=False), goal[::-1])
+
+
+def test_messages_name_elements_by_their_index():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=onp.where(onp.arange(24) == 18, 0, 1).reshape(T))
+    opti.subject_to(x[1] >= -5)
+    opti.minimize(np.sum(np.log(x)))
+    assert opti.x.shape == (24,)
+    assert "(index [1, 1, 2] of 24)" in opti.find_variable_declaration(
+        18, return_string=True
+    )
+    assert "(index [1, 2] of 12)" in opti.find_constraint_declaration(
+        6, return_string=True
+    )
+    [message] = [p["message"] for p in opti.check()["problems"]]
+    assert "`x` (element [1, 1, 2] of 24, " in message
 
 
 def test_errors_say_what_to_write():

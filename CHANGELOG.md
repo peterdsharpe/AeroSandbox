@@ -34,8 +34,11 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # In-progress (develop) version
 
-- **Arrays of any library:** every analysis takes tensors of PyTorch and arrays of JAX, for any number in the geometry, the operating point, or an airfoil, and returns the same kind, with gradients. What contains a solver or an integrator does not work yet: `NonlinearLiftingLine`, `Trim`, `AirfoilInviscid`, `Airfoil.repanel()`, `TubeSparBendingStructure`, `simulate()`, `np.solve_ivp()`, and gusts. Tensors do not mix with the variables of an `Opti`.
-- **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any shape, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes. See "Migration" below for the others.
+- **Arrays of any library:** every analysis takes tensors of PyTorch and arrays of JAX, for any number in the geometry, the operating point, or an airfoil, and returns the same kind, with gradients. This includes analyses that contain a solver, such as `NonlinearLiftingLine` and `Trim`, and `np.solve_ivp()`. It does not include `black_box()`.
+- **Derivatives of an optimum:** the formulas and bounds of an `Opti` problem can contain tensors of PyTorch and arrays of JAX. `Opti` solves with their values, and the results of `sol(...)` have first and second derivatives by them. With `jax.jit()` and `jax.vmap()`, the solver runs when the compiled function runs; `torch.vmap()` does not work. An initial guess and a scale only use the values, and the value of an `opti.parameter()` must be a number: use the tensor itself instead.
+- **Breaking:** the variables of `Opti` are arrays with NumPy's behavior, not matrices of CasADi. They can have any number of dimensions, print their initial guess, and work with `import numpy as np`, too. CasADi appears only when you pass a formula to `opti.subject_to()`, `opti.minimize()`, or `sol()`. Most scripts give the same results without changes. See "Migration" below for the others.
+- **Breaking:** `Opti` no longer inherits from `casadi.Opti`, so CasADi's changes to that class no longer change it. The names that projects use stay: `opti.debug`, `set_initial()`, `set_value()`, `value()`, `initial()`, `bounded()`, `dual()`, `x`, `f`, `g`, `p`, `lam_g`, `lbg`, `ubg`, `nx`, and `ng`. Problems with many constraints are built faster, and a solution needs less memory.
+- `opti.derivative_of()` and `opti.constrain_derivative()` take arrays with any number of dimensions. Time runs along the last axis, or along another one with the argument `axis`.
 
 ### Migration
 
@@ -43,6 +46,12 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 - Shapes follow NumPy. For a vector `x`, `x @ x.T` is a number (it was a matrix), and `len(x.shape)` is 1 (it was 2). For a matrix `A`, `A[0]` is a row (it was one element), and so are `A[-1]` and the items of `A[:2]`. A vector combined with a square matrix, as in `A * x`, is a row (it was a column).
 - `y = x; y += 1` still leaves `x` as it is. But `a += x`, for a NumPy array `a`, makes a new array. If `a` contains floats, all its other names contain NaN afterwards, since NumPy would have changed them, too. If it contains integers, they keep the old values.
+- The elements of an array count in NumPy's order everywhere, with the last axis fastest. CasADi counted along columns. This concerns `opti.x`, `opti.g`, and the numbers of elements for variables with two dimensions. A problem with several optima can end at another one, since the solver sees its variables in another order.
+- `opti.x`, `opti.p`, `opti.g`, `opti.lam_g`, `opti.lbg`, and `opti.ubg` are always vectors, also with one element, so `opti.x.shape` is `(3,)`, not `(3, 1)`.
+- `sol(x)` gives the initial guess of a variable that the problem does not use. It was an error. `opti.check()` lists such variables.
+- The dual variable of `opti.bounded(a, x, b)` is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
+- `sol(np.array([3.0]))` stays an array with one element, and sparse matrices of CasADi become arrays of NumPy.
+- Analyses such as `asb.Trim` and `NonlinearLiftingLine` find the `Opti` problem of the variables in their inputs, also without the argument `opti`, and then belong to it. That was an error. `NonlinearLiftingLine.run()` with `opti=` adds its equations to that problem. It used to solve the problem.
 - For tensors of PyTorch: `A = np.zeros(3); A[0] = tensor` loses the gradient, since `A` is an array of NumPy. Write `np.stack([tensor, 0, 0])`.
 
 **Gives an error that says what to write.**
@@ -53,12 +62,19 @@ Also, for at least one version before a breaking change, AeroSandbox development
 - `if x > 1`, `max(x, 1)`, or `math.sin(x)` for a variable `x`.
 - `float(sol(x))` for a variable from `n_vars=1` or `init_guess=[3]`. It is a vector with one element, as in NumPy, and its value is `array([3.])`, not `3.0`. Leave out `n_vars=1` to get a number.
 - The type `casadi.SX` in `aerosandbox.numpy`. For `casadi.MX`, `opti.casadi(x)` gives a matrix of CasADi, and `opti.array(expression)` turns one into an array. CasADi's own functions, such as `casadi.vertcat(x, y)`, still take the arrays. `isinstance(x, casadi.MX)` is still true for variables and formulas, but they have only the methods of NumPy's arrays: write `np.size(x)` for `x.numel()`.
+- What `Opti` had from CasADi and no longer has: `opti.solver(...)`, which had no effect (pass the options to `opti.solve(options=...)`), `opti.callback()` (`opti.solve(callback=...)`), `opti.stats()` (`sol.stats()`, or `opti.debug.stats()` after a failed solve), `opti.advanced`, `opti.value_parameters()`, `opti.value_variables()`, `opti.np`, and the private `sol._sol`. CasADi does not take our `Opti` in place of its own, as in `casadi.Opti.value(opti, x)`, and `isinstance(opti, casadi.Opti)` is false.
+- `opti.subject_to(x)` without a comparison is a `TypeError` on this line. It was a `RuntimeError`.
+- A variable of another `Opti` in a formula is an error in `opti.solve()`, which names the line of the variable. It was an error in `opti.subject_to()`.
+- `opti.set_initial()` and `opti.set_value()` take variables, parameters, and their elements, such as `x[0, 1]`, but not formulas, such as `2 * x`. They now also work for variables with `log_transform=True`.
+- `OptiSol(opti, values, stats)` has other arguments, for code that makes its own.
 - `np.quad()` and `np.solve_ivp()` take a function, not an expression of CasADi.
 - The modules `aerosandbox.numpy.determine_type`, `logicals`, `conditionals`, `arithmetic_monadic`, `arithmetic_dyadic`, and `linalg_top_level` are gone. Import from `aerosandbox.numpy`. There, `np.is_casadi_type(x)` still works in this version, with a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
 
 ### Other changes
 
+- Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
+- Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
 - `AeroBuildup` computes fuselages whose cross-sections change their proportions, such as from a circle to a flat ellipse, with a more exact volume. Others keep their results.
 - A wing with `symmetric=False` whose two tips are both variables gets the finer strips of a wing with two halves, whatever its initial guess. If it lies on one side of the airplane, its results change slightly (in our test, by up to 0.6%).
 - `sol(...)` is much faster for a whole airplane or another structure with many variables in it: it evaluates the model once, and no longer once for each number. A script that sizes a small glider takes half the time.

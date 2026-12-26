@@ -648,6 +648,7 @@ case([0.3, 1], "solve_ivp")(
         ).y
     )
 )
+case([3], "linspace from an integer")(lambda x: np.linspace(0, x[0], 5))
 case([0.3, 1], "quad")(lambda x: np.quad(lambda t: t**2 * x[0], 0, x[1])[0])
 
 

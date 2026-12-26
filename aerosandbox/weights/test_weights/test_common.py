@@ -14,6 +14,7 @@ import inspect
 import json
 import pickle
 import random
+import re
 import subprocess
 import sys
 import warnings
@@ -172,7 +173,7 @@ def _save_and_load(x, tmp_path):
         np.array([[True], [False]]),
         np.array(["a", "bcd"]),
     ],
-    ids=repr,
+    ids=lambda x: re.sub(" at 0x[0-9a-f]+", "", repr(x)),  # The same in each process
 )
 def test_file_is_exact(x, tmp_path):
     """
@@ -281,6 +282,9 @@ def test_load_in_new_session(tmp_path):
 _NOT_OBJECTS = {
     "Array",
     "BlackBox",
+    "CasadiEngine",
+    "Constraint",
+    "Engine",
     "Figure3D",
     "GFG",
     "ImplicitAnalysis.ImplicitAnalysisInitError",
@@ -292,6 +296,7 @@ _NOT_OBJECTS = {
     "Opti",
     "OptiSol",
     "OptimizationState",
+    "Problem",
     "Timer",
     "Unsolved",
     "WingStrips",

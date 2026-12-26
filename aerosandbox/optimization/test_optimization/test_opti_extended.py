@@ -1,5 +1,8 @@
+import _thread
+import signal
 import subprocess
 import sys
+import threading
 import warnings
 import weakref
 from collections import namedtuple
@@ -7,6 +10,7 @@ from dataclasses import dataclass
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+import numpy as onp
 import pytest
 
 
@@ -219,6 +223,15 @@ def test_opti_subject_to_list():
     ### Minimum is at x=2, y=3
     assert np.isclose(sol(x), 2, atol=1e-3)
     assert np.isclose(sol(y), 3, atol=1e-3)
+
+
+def test_the_same_constraint_twice_in_a_list():
+    opti = asb.Opti()
+    x = opti.variable(init_guess=5)
+    y = opti.variable(init_guess=1)
+    opti.minimize(x**2 + y**2)
+    opti.subject_to([x + y >= 1, y >= 0.2, x + y >= 1])
+    assert opti.solve(verbose=False)([x, y]) == pytest.approx([0.5, 0.5])
 
 
 def test_opti_subject_to_tuple():
@@ -583,7 +596,7 @@ def test_optisol_value_keeps_integers_and_masks(solved):
     assert np.all(data[sol(np.array([True, False, True]))] == [0, 2])
 
     # Arrays with a single float still become a float.
-    assert isinstance(sol(np.array([3.0])), float)
+    assert sol(np.array([3.0])).shape == (1,)
 
 
 def test_optisol_value_of_containers(solved):
@@ -685,6 +698,38 @@ def test_derivative_with_a_scale_for_each_point():
     assert opti.solve(verbose=False)(derivative) == pytest.approx(np.exp(t), rel=1e-3)
 
 
+@pytest.mark.parametrize("axis", [0, 1, -1])
+@pytest.mark.parametrize("method", ["trapezoidal", "cubic", "hermite simpson"])
+def test_derivative_of_several_quantities(axis, method):
+    """The derivative of an array with three dimensions, along any axis, is that of its rows one by one."""
+    t = np.linspace(0, 1, 5) ** 1.1
+
+    def solve(values, axis):
+        """Find the values whose slopes are smallest, but these at both ends and with these slopes in the middle."""
+        opti = asb.Opti()
+        x = opti.variable(init_guess=values)
+        slope = opti.derivative_of(
+            x,
+            t,
+            derivative_init_guess=1,
+            derivative_scale=1 + np.abs(values),
+            method=method,
+            axis=axis,
+        )
+        x_, slope_, values_ = (np.moveaxis(i, axis, 0) for i in (x, slope, values))
+        opti.subject_to([x_[0] == values_[0], x_[-1] == values_[-1]])
+        opti.minimize(np.sum(slope_**2) + np.sum((slope_[2] - values_[2]) ** 2))
+        return opti.solve(verbose=False)([x, slope])
+
+    values = onp.sin(onp.arange(30)).reshape(2, 3, 5)
+    expected = [solve(row, -1) for row in values.reshape(-1, 5)]
+    results = solve(np.moveaxis(values, -1, axis), axis)
+    for result, rows in zip(results, zip(*expected)):
+        assert np.moveaxis(result, axis, -1).reshape(-1, 5) == pytest.approx(
+            np.stack(rows), abs=1e-6
+        )
+
+
 @pytest.mark.parametrize("kind", ["float", "array", "variable"])
 def test_constrain_derivative_that_is_constant(kind):
     t = np.linspace(0, 1, 11)
@@ -729,13 +774,14 @@ def test_constraints_on_parameters_are_checked_when_solving():
     p = opti.parameter(1)
     frozen = opti.variable(init_guess=1, freeze=True, upper_bound=3)
     x = opti.variable(init_guess=1)
-    opti.subject_to([x >= 0, p <= 2])
+    opti.subject_to([x >= 0, p <= 2, opti.bounded(0, p, 2)])
     opti.minimize((x - p * frozen) ** 2)
 
     assert opti.solve({p: 2}, verbose=False)(x) == pytest.approx(2)
     with pytest.raises(RuntimeError, match="infeasible") as error:
         opti.solve({p: 2.5, frozen: 4}, verbose=False)
     assert "`p <= 2` (test_opti_extended.py:" in str(error.value)
+    assert "`opti.bounded(0, p, 2)` (test_opti_extended.py:" in str(error.value)
     assert "`frozen (upper bound)` (test_opti_extended.py:" in str(error.value)
 
     # They are infeasible points of a sweep.
@@ -768,23 +814,6 @@ def test_ignored_constraints_on_parameters():
     opti.subject_to(p <= 2)
     opti.minimize((x - p) ** 2)
     assert opti.solve({p: 5}, verbose=False)(x) == pytest.approx(5)
-
-
-def test_declaring_many_constraints_does_not_copy_the_problem(monkeypatch):
-    """`Opti.advanced` copies the whole problem, so to use it for each constraint takes quadratic time."""
-    opti = asb.Opti()
-    x = opti.variable(init_guess=1, n_vars=10)
-
-    def fail(self):
-        raise AssertionError("This copies the whole problem.")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(asb.Opti, "advanced", property(fail), raising=False)
-        for i in range(10):
-            opti.subject_to(x[i] >= i)
-
-    opti.minimize(np.sum(x**2))
-    assert opti.solve(verbose=False)(x) == pytest.approx(np.arange(10), abs=1e-3)
 
 
 def test_parameter_mapping_with_lists_and_scalars():
@@ -836,9 +865,37 @@ def test_solve_sweep_raises_if_the_problem_is_invalid(verbose):
     p = opti.parameter(1)
     x = opti.variable(init_guess=1)
     opti.minimize((x - p) ** 2)
-    with pytest.raises(RuntimeError, match="Constraint type unknown"):
-        opti.subject_to(x)  # Not a constraint. CasADi 3.8 already finds this here.
-        opti.solve_sweep({p: np.array([1, 2])}, verbose=verbose)
+    with pytest.raises(TypeError, match="Constraint type unknown"):
+        opti.subject_to(x)
+    with pytest.raises(RuntimeError, match="No such IPOPT option"):
+        opti.solve_sweep(
+            {p: np.array([1, 2])},
+            verbose=verbose,
+            solve_kwargs={"options": {"ipopt.nonsense": 1}},
+        )
+
+
+@pytest.mark.parametrize("in_callback", [False, True])
+def test_ctrl_c_stops_a_sweep(in_callback):
+    """With Ctrl-C, Python raises a `KeyboardInterrupt`. It must not count as one failed run of many."""
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    x = opti.variable(init_guess=onp.zeros(10_000))
+    opti.minimize(np.sum(np.exp(-p * x)))  # It has no optimum, so this takes minutes
+    options = {"behavior_on_failure": "return_last", "options": {"ipopt.tol": 1e-300}}
+    timer = threading.Timer(0.5, _thread.interrupt_main)
+    if in_callback:
+        options["callback"] = lambda i: _thread.interrupt_main()
+    else:
+        timer.start()
+    # The processes of `pytest -n` ignore Ctrl-C
+    handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            opti.solve_sweep({p: np.ones(3)}, verbose=False, solve_kwargs=options)
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGINT, handler)
 
 
 def test_callback_is_only_for_one_solve():

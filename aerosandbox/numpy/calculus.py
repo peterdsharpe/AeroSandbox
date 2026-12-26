@@ -344,14 +344,14 @@ def differentiate_root(
         change = get_value(get_residual(root + step)) - get_value(
             get_residual(root - step)
         )
-        inverse = (2 * step / change)[..., None, None]
+        inverse = 2 * step / change
     else:
         inverse = _onp.linalg.inv(jacobian)
     for _ in range(2):
         residual = get_residual(root)
         change = residual - stop_derivatives(residual)
         if jacobian is None:
-            root = root - change * inverse[..., 0, 0]
+            root = root - inverse * change
         else:
             root = root - (inverse @ change[..., None])[..., 0]
     return _onp.asarray(root)

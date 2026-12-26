@@ -458,13 +458,13 @@ def is_in_graph(expression: cas.MX) -> bool:
 
 def is_in_optimization(inputs: list) -> bool:
     """
-    Return whether these depend on variables or parameters of a `casadi.Opti`.
+    Return whether these depend on variables or parameters of an `Opti`, or of a `casadi.Opti`.
 
     Other graphs of CasADi do not get a block. So, users can still expand their own functions to SX, generate C code from
     them, and save them, all of which CasADi cannot do with a `casadi.Callback`.
     """
     return any(
-        re.match(r"opti\d+_", symbol.name())
+        re.match(r"opti\d*_", symbol.name())
         for symbol in cas.symvar(cas.veccat(*inputs))
     )
 

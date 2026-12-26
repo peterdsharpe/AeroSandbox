@@ -35,8 +35,6 @@ def test_values_in_a_structure_are_the_same_as_one_by_one(solved):
     for name, value in sol(expressions).items():
         expected = sol._value_scalar(expressions[name])
         assert type(value) is type(expected), name
-        if name == "sparse":
-            value, expected = value.toarray(), expected.toarray()
         assert np.shape(value) == np.shape(expected), name
         assert onp.array_equal(value, expected), name
 
@@ -98,7 +96,7 @@ def test_a_subclass_can_intercept_each_expression(solved):
         def _value_scalar(self, x):
             return np.round(super()._value_scalar(x))
 
-    rounded = Rounded(sol.opti, sol._sol)
+    rounded = Rounded(sol.opti, sol.values)
     assert rounded([1.2 * y, 1.3 * y]) == [
         np.round(1.2 * sol(y)),
         np.round(1.3 * sol(y)),

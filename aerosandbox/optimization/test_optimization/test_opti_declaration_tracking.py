@@ -94,7 +94,7 @@ def test_variable_declaration_with_unused_variables():
     def find(index):
         return opti.find_variable_declaration(index=index, return_string=True)
 
-    assert opti.x.shape == (3, 1)
+    assert opti.x.shape == (3,)
     assert "    used = opti.variable(" in find(0)
     assert "    used = opti.variable(" in find(2) and "index 2 of 3" in find(2)
     assert "    unused = opti.variable(" in find(3)

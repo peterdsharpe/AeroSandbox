@@ -29,11 +29,17 @@ class NoValueYet(TypeError, RuntimeError):
     """Something needs the value of an unsolved array. (CasADi raised a `RuntimeError` in this case.)"""
 
 
+NO_VALUE_HERE = (
+    "This depends on a {}, which has no value here. Either there is no solution yet, or this belongs to another `Opti`, or "
+    "it was added after `opti.solve()`."
+)
+
+
 class Node:
     """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
 
     __slots__ = (
-        "__weakref__", "args", "fn", "kwargs", "library", "name", "translation", "value",
+        "__weakref__", "args", "fn", "is_variable", "kwargs", "library", "name", "translation", "value",
     )  # fmt: skip
 
     def __init__(
@@ -42,7 +48,12 @@ class Node:
         self.value, self.fn, self.args, self.kwargs = value, fn, args, kwargs or {}
         self.name = name
         self.translation = translation  # What an engine made of it
-        self.library = None  # "torch" or "jax" if it depends on arrays of these
+        # Whether this is a variable of an `Opti`, and the library if it is an array of PyTorch or JAX. Both pass on to what
+        # depends on it.
+        self.is_variable, self.library = False, None
+        for node in nodes_of([self.args, self.kwargs]):
+            self.is_variable |= node.is_variable
+            self.library = self.library or node.library
 
 
 class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
@@ -103,7 +114,7 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             "`sol(x)`."
         )
 
-    __bool__ = __float__ = __int__ = __index__ = _no_value
+    __bool__ = __float__ = __int__ = __index__ = item = tolist = _no_value
     __round__ = lambda self, ndigits=0: np.round(self, ndigits)
     __copy__ = copy = lambda self: record(np.copy, self)
     __deepcopy__ = lambda self, memo: record(np.copy, self)
@@ -139,6 +150,15 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
             )
         self.node = record(put, self, i, as_array(new)).node
 
+    def fill(self, value):
+        self[...] = value
+
+    def sort(self, axis=-1):
+        self[...] = np.sort(self, axis)
+
+    def compress(self, condition, axis=None):
+        return np.compress(condition, self, axis)
+
     def __len__(self):
         return len(self.node.value)
 
@@ -166,12 +186,13 @@ class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
     dtype = property(lambda self: np.asarray(self.node.value).dtype)
     T = property(lambda self: np.transpose(self))
     mT = property(lambda self: np.matrix_transpose(self))
+    real = property(lambda self: self)
     flat = property(lambda self: iter(np.ravel(self)))
 
 
 for _name in (
     "sum mean max min prod cumsum cumprod transpose ravel squeeze swapaxes diagonal trace repeat take clip dot all any round "
-    "std var argmax argmin argsort"
+    "std var conj conjugate searchsorted argmax argmin argsort argpartition nonzero"
 ).split():
     setattr(
         Unsolved, _name, lambda self, *a, _f=getattr(np, _name), **k: _f(self, *a, **k)
@@ -223,11 +244,6 @@ class Operation:
         if library == "unsolved":
             return record(self, *args)
         return self.compute(*args) if library is None else self.formula(*args)
-
-
-def tensor(x):
-    """A tensor of PyTorch or an array of JAX, as it enters the record: a number for the engine, but itself for `evaluate()`."""
-    return x
 
 
 def put(x, i, new):
@@ -316,23 +332,19 @@ def _key(x):
 
 
 def record_tensor(x):
-    """Return an array of PyTorch or JAX as an unsolved one. Anything else stays."""
+    """Return an array of PyTorch or JAX as an input that knows its value. Anything else stays."""
     if _libraries[type(x)] not in ("torch", "jax"):
         return x
-    node = Node(_dispatch.get_value(x), tensor, (x,))
+    # (JAX knows the values later if it traces a function. They are NaN until then.)
+    node = Node(np.asarray(_dispatch.get_value(x), float)[()], args=(x,), name="tensor")
     node.library = _libraries[type(x)]
     return Unsolved(node)
-
-
-def get_tensor(x):
-    """Return one of the arrays of PyTorch or JAX that an unsolved array depends on."""
-    return next(node.args[0] for node in in_order(x) if node.fn is tensor)
 
 
 def record(fn, *args, **kwargs):
     """Return the result of a step as an unsolved array. If the same step was recorded before, it is the same node."""
     args = _dispatch.with_list_first(fn.__name__, args, kwargs)
-    if not args:  # As in `np.sum(a=x)`
+    if not args and kwargs:  # As in `np.sum(a=x)`
         args = (kwargs.pop(next(iter(inspect.signature(fn).parameters))),)
     args, kwargs = tree(record_tensor, args), tree(record_tensor, kwargs)
     key = fn, _key(args), _key(kwargs)
@@ -354,7 +366,6 @@ def _get_part(node: Node, i: int) -> Unsolved:
     """Return one of several results of a step, such as `np.split()`."""
     key = operator.getitem, node, i
     part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
-    part.library = node.library
     _steps[key] = part
     return Unsolved(part)
 
@@ -387,11 +398,7 @@ def _record_new(fn, args, kwargs):
             value = fn(regular, *others) * np.nan
     if fn in ONLY_SHAPE:
         return value
-    node = Node(value, fn, node_of(args), node_of(kwargs))
-    node.library = next(
-        (n.library for n in nodes_of([args, kwargs]) if n.library), None
-    )
-    return node
+    return Node(value, fn, node_of(args), node_of(kwargs))
 
 
 def make_input(value, name: str) -> Unsolved:
@@ -795,7 +802,9 @@ def _linspace(start, stop, num=50, endpoint=True, **kw):
     if kw:
         raise NotImplementedError(f"np.linspace() with {list(kw)}")
     start, stop = np.expand_dims(start, 0), np.expand_dims(stop, 0)
-    f = np.linspace(0, 1, num, endpoint).reshape(-1, *[1] * (max(start.ndim, stop.ndim) - 1))
+    f = np.linspace(0, 1, num, endpoint).reshape(
+        -1, *[1] * (max(start.ndim, stop.ndim) - 1)
+    )
     return (1 - f) * start + f * stop
 
 
@@ -934,32 +943,32 @@ def get_inputs(outputs) -> list[Unsolved]:
 def _get_function(fn):
     """Return a function that does the same as `fn`, for arrays of all libraries."""
     if fn is put:
-        return lambda x, *args: _dispatch.put_item(
-            np.asarray(x) if _dispatch.is_number(x) else x, *args
-        )
+        return lambda x, i, new: _dispatch.put_item(x, new, i)
     if fn is _interp_plain:
         return _dispatch.numpy.interp
-    if isinstance(fn, Operation) or fn in (tensor, operator.getitem):
+    if isinstance(fn, Operation) or fn is operator.getitem:
         return fn
     module = _dispatch.numpy.linalg if "linalg" in fn.__module__ else _dispatch.numpy
-    return getattr(module, fn.__name__)
+    return getattr(module, fn.__name__, fn)
 
 
-def evaluate(outputs, value_of_input, done: dict | None = None):
+def evaluate(outputs, values: dict):
     """
-    Compute `outputs` again, with new values for the inputs, which can be arrays of any library.
+    Compute `outputs` again, with other values for some nodes, among them all inputs that this depends on.
 
-    `done` has the values of nodes that are known already, and gets those of the others.
+    The values can be arrays of any library. Those of PyTorch and JAX in the record stand for themselves.
     """
-    done = {} if done is None else done
+    done = dict(values)
 
     def get(x):
         return tree(lambda i: done[i] if type(i) is Node else i, node_of(x))
 
     with np.errstate(all="ignore"):
-        for node in in_order(outputs, is_done=lambda n: n in done):
+        for node in in_order(outputs, is_done=done.__contains__):
             if node.fn is None:
-                done[node] = value_of_input(node)
+                if node.library is None:
+                    raise NoValueYet(NO_VALUE_HERE.format(node.name))
+                done[node] = node.args[0]
             else:
                 fn = _get_function(node.fn)
                 done[node] = fn(*get(node.args), **get(node.kwargs))

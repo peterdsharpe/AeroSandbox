@@ -202,7 +202,7 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
 
         # Opti requires initial guesses and scales that are numbers, but inputs can be optimization variables.
         def initial_guess_of(x):
-            value = float(self.opti.debug.value(x, self.opti.initial()))
+            value = float(self.opti.initial()(x))
             return 1.0 if np.isnan(value) else value  # NaN while JAX traces a function
 
         length_scale = initial_guess_of(length)

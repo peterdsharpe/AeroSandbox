@@ -781,7 +781,7 @@ class ImplicitAnalysis(AeroSandboxObject):
 
             init_method(self, *args, **kwargs)
 
-            if not self.opti_provided and not self.opti.x.shape == (0, 1):
+            if not self.opti_provided and self.opti.nx > 0:
                 sol = self.opti.solve(verbose=False)
                 self.__dict__ = sol(self.__dict__)
 

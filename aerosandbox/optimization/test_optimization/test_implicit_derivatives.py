@@ -26,16 +26,24 @@ def solve_equations(p):
 
 
 def optimize(p):
-    """An optimum where a bound and a constraint are active, and another constraint is not."""
+    """An optimum where a bound, both sides of a constraint, and an equation are active, and other constraints are not."""
     opti = asb.Opti()
-    x = opti.variable(init_guess=[1.0, 2.0], upper_bound=p[2])
+    x = opti.variable(init_guess=[[1.0, 2.0, 1.0], [1.0, 1.0, 0.1]], upper_bound=p[2])
     y = opti.variable(init_guess=1)
-    opti.subject_to([x[0] + y >= p[0], x[0] - x[1] <= 100])
-    opti.maximize(
-        -((x[0] - p[1]) ** 2) - (x[1] - 3) ** 2 * p[0] - y**4 - x[0] * y * p[1]
+    q = opti.parameter(0.3)
+    product = x @ np.stack([p, 1 / np.array(p)], axis=1)
+    opti.subject_to(
+        [
+            x[0, 0] + y >= p[0],
+            x[0] - x[1] <= 100,
+            opti.bounded(-p[2] / 20, x[1, 1:], q * p[0]),
+            product[1, 1] == p[1] * q,
+        ]
     )
+    goal = np.array([[p[1], 3, 0.2], [0.1, 5, -5]])
+    opti.maximize(-np.sum((x - goal) ** 2 * p[0]) - y**4 - x[0, 0] * y * p[1])
     sol = opti.solve(verbose=False, options={"ipopt.tol": 1e-12})
-    return sol(x[0] * y * p[0] + x[1] ** 2 * p[1])
+    return np.sum(sol(product) ** 2) + sol(y) * p[1]
 
 
 def bend_spar(p):
@@ -69,6 +77,9 @@ def test_pytorch(function):
     assert function(p).item() == pytest.approx(function(P), rel=1e-12)
     assert torch.autograd.gradcheck(function, p, eps=1e-4, atol=1e-5, rtol=1e-5)
     assert torch.autograd.gradgradcheck(function, p, eps=1e-4, atol=1e-4, rtol=1e-4)
+    if function is optimize:  # `torch.func` takes another way
+        hessian = torch.autograd.functional.hessian(function, p)
+        assert torch.allclose(torch.func.hessian(function)(p), hessian)
 
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853", "Radau", "BDF"])
@@ -99,6 +110,56 @@ def test_jax(function):
         for point, gradient in zip(points, gradients):
             expected = onp.asarray(jax.grad(function)(point))
             assert gradient == pytest.approx(expected, rel=1e-6, abs=1e-8)
+
+
+def test_long_trajectory():
+    """The Jacobian of its 3,500 equations is sparse. As a dense matrix, it would need seconds and 100 MB."""
+    torch = pytest.importorskip("torch")
+
+    def move_cart(p):
+        """Move a cart by p[1] with the least energy, with drag and a limit on the force."""
+        opti = asb.Opti()
+        time = np.linspace(0, 1, 500)
+        x = opti.variable(init_guess=1.1 * time)
+        v = opti.derivative_of(x, time, derivative_init_guess=1)
+        force = opti.variable(init_guess=0, n_vars=500, lower_bound=-p[2], upper_bound=p[2])  # fmt: skip
+        opti.constrain_derivative(force - p[0] * v**2, v, time)
+        opti.subject_to([x[0] == 0, x[-1] == p[1], v[0] == 0, v[-1] == 0])
+        opti.minimize(np.trapezoid(force**2, time))
+        sol = opti.solve(verbose=False, options={"ipopt.tol": 1e-10})
+        return sol(np.trapezoid(force**2 * x, time))
+
+    p0 = onp.array([0.5, 1.0, 5.0])
+    p = torch.tensor(p0, requires_grad=True)
+    (gradient,) = torch.autograd.grad(move_cart(p), p)
+    for i, step in enumerate(1e-3 * onp.eye(3)):
+        slope = (move_cart(p0 + step) - move_cart(p0 - step)) / 2e-3
+        assert gradient[i].item() == pytest.approx(slope, rel=1e-3)
+
+
+def test_ode_in_a_problem():
+    """Find the start from which an ODE ends at a given point: y = 1 / (1 / start + p[0] * t)."""
+    torch = pytest.importorskip("torch")
+    p = torch.tensor(P, dtype=torch.float64, requires_grad=True)
+    opti = asb.Opti()
+    start = opti.variable(init_guess=0.5)
+    options = {"t_eval": [0, 1.5], "rtol": 1e-10, "atol": 1e-10}
+    y = np.solve_ivp(lambda t, y: -p[0] * y**2, (0, 1.5), np.stack([start]), **options)
+    opti.subject_to(y.y[0, -1] == p[2] / 2)
+    result = opti.solve(verbose=False)(start)
+    expected = 1 / (2 / p[2] - p[0] * 1.5)
+    assert result.item() == pytest.approx(expected.item(), rel=1e-5)
+    gradients = [torch.autograd.grad(i, p)[0].numpy() for i in (result, expected)]
+    assert gradients[0] == pytest.approx(gradients[1], rel=1e-4)
+
+
+def test_parameters_are_numbers():
+    torch = pytest.importorskip("torch")
+    opti = asb.Opti()
+    p = opti.parameter(1)
+    for set_parameter in (opti.parameter, lambda value: opti.set_value(p, value)):
+        with pytest.raises(TypeError, match="Use the tensor itself"):
+            set_parameter(torch.tensor(2.0))
 
 
 def test_not_enough_equations():

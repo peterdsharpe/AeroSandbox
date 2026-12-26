@@ -107,7 +107,7 @@ def _namespace(module: types.ModuleType, path: str = "") -> types.ModuleType:
     return result
 
 
-def _put_item(x, i, new):
+def _put_item(x, new, i):
     x = _numpy.array(x, dtype=float)
     x[i] = new
     return x
@@ -228,6 +228,24 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
     `jax.vmap()` traces now. When the traced function runs, JAX calls `f` with NumPy arrays.
     """
     return _module(library_of(inputs)).call_later(f, shapes, inputs)
+
+
+def solve_sparse(rows, columns, entries, b):
+    """Return `x` for `A @ x = b`, with a sparse matrix `A` of numbers, and `b` an array of PyTorch or JAX."""
+    return _module(library_of(b)).solve_sparse(rows, columns, entries, b)
+
+
+def factorize(rows, columns, entries):
+    """Return the factors of a sparse matrix of numbers from SciPy."""
+    from scipy import sparse
+
+    matrix = sparse.csc_matrix((_numpy.asarray(entries, float), (rows, columns)))
+    try:
+        return sparse.linalg.splu(matrix)
+    except RuntimeError as error:  # SciPy also uses this if the matrix is singular
+        raise ValueError(
+            "The solution has no unique derivatives: the equations that hold there do not determine it."
+        ) from error
 
 
 def adopt(x):

@@ -1,24 +1,8 @@
 from aerosandbox.common import ImplicitAnalysis, are_known_to_be_equal
 from aerosandbox.numpy.typing import Vectorizable
-from aerosandbox.optimization import Opti, OptiSol
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.propulsion.propeller import Propeller
-from types import SimpleNamespace
-from typing import Any
 import aerosandbox.numpy as np
-
-
-def _get_initial_values(x: Any, opti: Opti) -> Any:
-    """
-    Evaluate a (possibly nested) data structure at the initial guesses of an optimization problem.
-    """
-    at_initial_guess = [*opti.initial(), *opti.value_parameters()]
-    return OptiSol(
-        opti=opti,
-        cas_optisol=SimpleNamespace(
-            value=lambda x: opti.debug.value(x, at_initial_guess)
-        ),
-    )(x)
 
 
 class BladeElementMomentum(ImplicitAnalysis):
@@ -413,7 +397,7 @@ class BladeElementMomentum(ImplicitAnalysis):
             # induced velocities). Otherwise, a guess for the rpm that is too low makes the propeller
             # windmill, with stalled sections, and the optimizer hardly gets out of there: lift falls and
             # rises again in negative stall, so the equations of these stations have local optima.
-            initial = _get_initial_values(
+            initial = self.opti.initial()(
                 {
                     "propeller": propeller,
                     "op_point": self.op_point,
@@ -421,8 +405,7 @@ class BladeElementMomentum(ImplicitAnalysis):
                     "Vx": Vx[0, :],
                     "r": r,
                     "twist": twist,
-                },
-                opti=self.opti,
+                }
             )
             initial_r = np.ravel(initial["r"])
             initial_twist = np.ravel(initial["twist"])

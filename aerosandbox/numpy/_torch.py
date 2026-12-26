@@ -6,7 +6,7 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, give_up, library_of
+from aerosandbox.numpy._dispatch import JOINS, factorize, give_up, library_of
 
 
 class Array(torch.Tensor):
@@ -138,6 +138,41 @@ def gradient(f, x: torch.Tensor) -> Array:
 vectorize = torch.vmap
 
 
+class _Solve(torch.autograd.Function):
+    """
+    Solve linear equations with a sparse matrix that SciPy factorized.
+
+    The solution is linear in `b`, so its derivatives are the solutions for the derivatives of `b`.
+    """
+
+    @staticmethod
+    def forward(b, factors, trans):
+        columns = b.detach().cpu().numpy().astype(float).reshape(len(b), -1)
+        x = factors.solve(columns, trans).reshape(b.shape)
+        return torch.as_tensor(x, dtype=b.dtype, device=b.device)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.settings = inputs[1:]
+
+    @staticmethod
+    def backward(ctx, gradient):
+        factors, trans = ctx.settings
+        return _Solve.apply(gradient, factors, "N" if trans == "T" else "T"), None, None
+
+    @staticmethod
+    def jvp(ctx, tangent, *_):
+        return _Solve.apply(tangent, *ctx.settings)
+
+    @staticmethod
+    def vmap(info, in_dims, b, *settings):
+        return _Solve.apply(b.movedim(in_dims[0], -1), *settings), b.ndim - 1
+
+
+def solve_sparse(rows, columns, entries, b: torch.Tensor) -> Array:
+    return adopt(_Solve.apply(b, factorize(rows, columns, entries), "N"))
+
+
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     raise NotImplementedError(
         "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
@@ -200,6 +235,14 @@ def _reduction(function):
         return function(x, axis, keepdim=keepdims)
 
     return reduce
+
+
+def _prod(x, axis=None, keepdim=False):
+    if axis is None:
+        return torch.prod(x)
+    for i in sorted(np.atleast_1d(axis) % x.ndim, reverse=True):
+        x = torch.prod(x, int(i), keepdim)
+    return x
 
 
 def _join(function):
@@ -273,7 +316,7 @@ def _norm(x, ord=None, axis=None, keepdims=False):
     return torch.linalg.norm(x, ord=ord, dim=axis, keepdim=keepdims)
 
 
-def _put_item(x, i, new):
+def _put_item(x, new, i):
     x = x.clone()
     x[i] = new
     return x
@@ -302,6 +345,7 @@ _FUNCTIONS = dict(
     reshape=_reshape,
     ravel=lambda x, order="C": _reshape(x, -1, order),
     transpose=_transpose,
+    matrix_transpose=lambda x: x.mT,
     tile=lambda x, reps: torch.tile(
         x, (reps,) if isinstance(reps, int) else tuple(reps)
     ),
@@ -318,7 +362,7 @@ _FUNCTIONS = dict(
     broadcast_arrays=torch.broadcast_tensors,
     sum=_reduction(torch.sum),
     mean=_reduction(torch.mean),
-    prod=_reduction(torch.prod),
+    prod=_reduction(_prod),
     any=_reduction(torch.any),
     all=_reduction(torch.all),
     max=_reduction(torch.amax),
@@ -368,6 +412,11 @@ _FUNCTIONS = dict(
     polyval=lambda p, x: sum(c * x ** (len(p) - 1 - i) for i, c in enumerate(p)),
     einsum=lambda subscripts, *x: torch.einsum(subscripts, *x),
     diag=lambda x, k=0: torch.diag(x, k),
+    diagonal=lambda x, k=0, axis1=0, axis2=1: torch.diagonal(x, k, axis1, axis2),
+    moveaxis=lambda x, *axes: torch.movedim(
+        x, *[i if isinstance(i, int) else tuple(i) for i in axes]
+    ),
+    take_along_axis=torch.take_along_dim,
     unique=_unique,
     may_share_memory=lambda a, b: False,
     put_item=_put_item,
@@ -394,9 +443,15 @@ _SAME_TYPE = {
     "linalg.inv",
 }
 # How many of the arguments are arrays, if not all: the others are shapes, axes, or numbers of repetitions
-_N_ARRAYS = {"full": 0, "linspace": 2, "logspace": 2, "geomspace": 2} | dict.fromkeys(
+_N_ARRAYS = {
+    "put_item": 2,
+    "full": 0,
+    "linspace": 2,
+    "logspace": 2,
+    "geomspace": 2,
+} | dict.fromkeys(
     "reshape tile transpose roll expand_dims sum mean prod any all max min argmax argmin cumsum std var sort diff round flip "
-    "moveaxis swapaxes diag repeat take squeeze broadcast_to rot90 tril triu ravel size shape linalg.norm".split(),
+    "moveaxis swapaxes diag diagonal repeat take squeeze broadcast_to rot90 tril triu ravel size shape linalg.norm".split(),
     1,
 )
 _ARRAY_KEYWORDS = {

@@ -8,13 +8,13 @@ import aerosandbox.numpy as np
 @pytest.fixture
 def new_solvers(monkeypatch):
     """The names of the solvers that CasADi set up, one entry for each time."""
-    names, solver = [], cas.Opti.solver
+    names, solver = [], cas.nlpsol
 
-    def count(self, name, *args):
+    def count(name, *args):
         names.append(name)
-        return solver(self, name, *args)
+        return solver(name, *args)
 
-    monkeypatch.setattr(cas.Opti, "solver", count)
+    monkeypatch.setattr(cas, "nlpsol", count)
     return names
 
 

@@ -1,5 +1,5 @@
 """
-Turn unsolved arrays into a graph of CasADi.
+Turn unsolved arrays into a graph of CasADi, and solve problems with CasADi and IPOPT.
 
 Each array becomes one column, with its elements in the order of NumPy: the last axis changes fastest. So an array can have
 any number of dimensions, and its shape is only known here, not to CasADi. NumPy itself says which element goes where when
@@ -16,13 +16,15 @@ import functools
 import itertools
 import math
 import operator
+import weakref
 
 import casadi as cas
 import numpy as np
 
 from aerosandbox.numpy import _unsolved as u
+from aerosandbox.optimization._engine import Engine, Problem, Values
 
-# `Opti` itself uses NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
+# Users can use NumPy's functions on expressions of CasADi. By default, CasADi 3.8 warns about that.
 if hasattr(cas.GlobalOptions, "getNumpyMode") and cas.GlobalOptions.getNumpyMode() == 0:
     cas.GlobalOptions.setNumpyMode(-1)
 
@@ -315,7 +317,9 @@ def _halve(operate, of_column=None):
         before, rest = column.numel() // (n * after), []
         while n > 1:
             n, odd = divmod(n, 2)
-            first, second, *last = _get_slices(column, before, [n, n] + [1] * odd, after)
+            first, second, *last = _get_slices(
+                column, before, [n, n] + [1] * odd, after
+            )
             column = operate(first, second)
             rest += last
         return functools.reduce(operate, rest, column)
@@ -392,8 +396,6 @@ OTHERS = {
 def _translate(node):
     fn, args, kwargs = node.fn, node.args, node.kwargs
     name = fn.__name__
-    if fn is u.tensor:
-        return _constant(node.value)
     if isinstance(fn, u.Operation):
         get = functools.partial(
             u.tree, lambda x: _matrix(x) if type(x) is u.Node else x
@@ -438,17 +440,31 @@ def _translate(node):
     )
 
 
+# The input that each symbol stands for, by the hash of the symbol
+_inputs = weakref.WeakValueDictionary()
+
+
+def _translate_input(node):
+    symbol = cas.MX.sym(f"opti_{node.name}", int(np.size(node.value)))
+    _inputs[hash(symbol)] = node
+    return symbol
+
+
+def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
+    """Return the symbols of some inputs as one column."""
+    symbols = [to_casadi(x, flat=True) for x in arrays]
+    return cas.vertcat(*symbols) if symbols else cas.MX.sym("nothing", 0)
+
+
 def to_casadi(x, flat=False):
     """Return an unsolved array, or a list that contains some, as a matrix of CasADi. Anything else stays."""
     x = u.as_array(x)
     if type(x) is not u.Unsolved:
         return x
     for node in u.in_order(x, is_done=lambda n: n.translation is not None):
-        if node.fn is None:
-            raise ValueError(
-                "This depends on something that belongs to no `Opti` problem."
-            )
-        node.translation = _translate(node)
+        node.translation = (
+            _translate_input(node) if node.fn is None else _translate(node)
+        )
     if type(x.node.translation) is not cas.MX:
         x.node.translation = cas.MX(x.node.translation)
     return x.node.translation if flat else _matrix(x.node)
@@ -528,8 +544,8 @@ def known_value(x: u.Unsolved, n_steps: int = 200) -> np.ndarray | None:
 
 def _is_simple(node: u.Node) -> bool:
     """Return whether CasADi has a scalar formula for a step."""
-    if node.fn is None or isinstance(node.fn, u.Operation):
-        return False
+    if node.fn is None or node.name or isinstance(node.fn, u.Operation):
+        return False  # (A variable has a name. What is inside it, such as its scale, does not matter.)
     name = node.fn.__name__
     if name in MOVES | u._dispatch.JOINS:
         return not (name == "getitem" and u.nodes_of(node.args[1]))
@@ -538,8 +554,13 @@ def _is_simple(node: u.Node) -> bool:
     return name in others and node.kwargs.keys() <= {"axis", "keepdims"}
 
 
+COMPARISONS = {cas.OP_LE: np.less_equal, cas.OP_LT: np.less, cas.OP_EQ: np.equal}
+
+
 def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     """Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none."""
+    if isinstance(x, cas.SX) and x.is_constant():
+        x = cas.DM(x)
     if isinstance(x, cas.SX):
         raise TypeError(
             "`aerosandbox.numpy` takes variables of CasADi's type `MX`, but not `SX`."
@@ -554,7 +575,32 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
     )
     if isinstance(x, cas.DM):
         return x.full().reshape(shape)[()]
-    return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
+    for operation, compare in COMPARISONS.items():  # A constraint stays one
+        if x.is_op(operation):
+            return compare(adopt(x.dep(0)), adopt(x.dep(1)))
+    symbols = cas.symvar(x)
+    inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
+    if None in inputs:  # It has symbols that the user made
+        return from_casadi(x, np.full(shape, np.nan), name="expression of CasADi")
+    function = cas.Function("f", symbols, [cas.densify(x)])
+
+    def compute(*values):
+        [result] = function.call([cas.DM(value) for value in values])
+        return result.full().reshape(shape)[()]
+
+    def make_graph(*columns):
+        if all(map(cas.is_equal, columns, symbols)):
+            return x
+        return function.call(columns, True, False)[0]  # Other inputs, inlined
+
+    def refuse(*_):
+        raise NotImplementedError(
+            "Derivatives by tensors of PyTorch or arrays of JAX do not go through expressions of CasADi."
+        )
+
+    step = u.Operation("expression of CasADi", compute, make_graph, refuse)
+    inputs = [u.Unsolved(node) for node in inputs]
+    return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
 
 
 def from_casadi(expression, value, name=None) -> u.Unsolved:
@@ -609,3 +655,198 @@ def solve_ode(
     options = {"abstol": 1e-8, "reltol": 1e-6}
     integrator = cas.integrator("integrator", "cvodes", problem, 0, fractions, options)
     return integrator(x0=y0, p=cas.vertcat(*parameters))["xf"]
+
+
+##### The engine
+
+
+def _get_columns(arrays: list) -> list[cas.MX]:
+    return [
+        cas.densify(to_casadi(x, flat=True))
+        if type(x) is u.Unsolved
+        else cas.MX(_broadcast(x))
+        for x in arrays
+    ]
+
+
+def _join(columns: list[cas.MX]) -> cas.MX:
+    return cas.vertcat(*columns) if columns else cas.MX(0, 1)
+
+
+def _to_vector(arrays: list[u.Unsolved], values: Values) -> np.ndarray:
+    parts = [np.ravel(_get_value(x.node, values)) for x in arrays]
+    return np.concatenate([np.zeros(0), *parts])
+
+
+def _get_value(node: u.Node, values: Values) -> np.ndarray:
+    return node.value if node.library and node not in values else values[node]
+
+
+def _to_values(arrays: list[u.Unsolved], vector: cas.DM) -> Values:
+    vector, end, values = vector.full().ravel(), 0, {}
+    for x in arrays:
+        start, end = end, end + x.size
+        values[x.node] = vector[start:end].reshape(x.shape).copy()
+    return values
+
+
+def _get_values(problem: Problem, x: cas.DM, lam_g: cas.DM) -> Values:
+    duals = [c.dual for c in problem.constraints]
+    return {**_to_values(problem.variables, x), **_to_values(duals, lam_g)}
+
+
+def _forget_runs_of_neuralfoil():
+    from aerosandbox.geometry.airfoil import _neuralfoil_block
+
+    _neuralfoil_block.newest_runs.results.clear()  # To free their memory
+
+
+class _Callback(cas.Callback):
+    """What CasADi calls after each iteration."""
+
+    def __init__(self, function, n_x: int, n_g: int, n_p: int):
+        super().__init__()
+        self._function = function
+        self._sizes = {"x": n_x, "lam_x": n_x, "g": n_g, "lam_g": n_g, "lam_p": n_p}
+        self.iteration = 0
+        self.is_interrupted = False
+        self.construct("callback", {})
+
+    def get_n_in(self):
+        return cas.nlpsol_n_out()
+
+    def get_n_out(self):
+        return 1
+
+    def get_name_in(self, i):
+        return cas.nlpsol_out(i)
+
+    def get_sparsity_in(self, i):
+        return cas.Sparsity.dense(self._sizes.get(cas.nlpsol_out(i), 1), 1)
+
+    def eval(self, results):
+        results = dict(zip(cas.nlpsol_out(), results))
+        try:
+            self._function(self.iteration, results["x"], results["lam_g"])
+        except KeyboardInterrupt:  # CasADi does not pass it on
+            self.is_interrupted = True
+            return [1]  # Stop
+        self.iteration += 1
+        return [0]
+
+
+class CasadiEngine(Engine):
+    """Solves problems with IPOPT, with derivatives from CasADi."""
+
+    def __init__(
+        self,
+        problem: Problem,
+        max_iter: int = 1000,
+        max_runtime: float = 1e20,
+        callback=None,
+        verbose: bool = False,
+        warm_start_duals: bool = False,
+        jit: bool = False,
+        detect_simple_bounds: bool = False,
+        expand: bool = False,
+        options: dict | None = None,
+    ):
+        from aerosandbox.geometry.airfoil import _neuralfoil_block
+
+        self.problem, constraints = problem, problem.constraints
+        self._duals = [c.dual for c in constraints]
+        x, p = _get_symbols(problem.variables), _get_symbols(problem.parameters)
+        g = _join(_get_columns([c.g for c in constraints]))
+        lower = _join(_get_columns([c.lower for c in constraints]))
+        upper = _join(_get_columns([c.upper for c in constraints]))
+        self._get_bounds = cas.Function("bounds", [p], [lower, upper])
+        [f] = _get_columns([problem.f])
+
+        all_options = {
+            "ipopt.sb": "yes",  # Hide the IPOPT banner.
+            "ipopt.max_iter": max_iter,
+            "ipopt.max_cpu_time": max_runtime,
+            "ipopt.mu_strategy": "adaptive",
+            "ipopt.fast_step_computation": "yes",
+            "detect_simple_bounds": detect_simple_bounds,
+            "expand": expand,
+        }
+        if warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
+            all_options["ipopt.warm_start_init_point"] = "yes"
+        if jit and not _neuralfoil_block.is_in_graph(cas.veccat(f, g)):
+            all_options["jit"] = True
+            # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
+            all_options["jit_options"] = {"flags": ["-O3"]}
+        if verbose:
+            all_options["ipopt.print_level"] = 5  # Verbose, per-iteration printing.
+        else:
+            all_options["print_time"] = False  # No time printing
+            all_options["ipopt.print_level"] = 0  # No printing from IPOPT
+
+        self._callback = None
+        if callback is not None:
+            # (To refer to `self` in this function would keep it in memory.)
+            def call(iteration, x, lam_g):
+                callback(iteration, _get_values(problem, x, lam_g))
+
+            self._callback = _Callback(call, x.numel(), g.numel(), p.numel())
+            all_options["iteration_callback"] = self._callback
+
+        # These are expressions, since CasADi ignores `detect_simple_bounds` if it gets a `Function`. With this option, the `g`
+        # that it returns is wrong for simple bounds, so nothing here uses it.
+        self._solver = cas.nlpsol(
+            "solver",
+            "ipopt",
+            {"x": x, "p": p, "f": f, "g": g},
+            {**all_options, **(options or {})},
+        )
+
+    def solve(self, start: Values) -> tuple[Values, dict]:
+        if self._callback is not None:
+            self._callback.iteration = 0
+        p = _to_vector(self.problem.parameters, start)
+        lower, upper = self._get_bounds(p)
+        try:
+            result = self._solver(
+                x0=_to_vector(self.problem.variables, start),
+                lam_g0=_to_vector(self._duals, start),
+                p=p,
+                lbg=lower,
+                ubg=upper,
+            )
+        except SystemError as error:  # What CasADi makes of Ctrl-C
+            if isinstance(error.__cause__, KeyboardInterrupt):
+                raise KeyboardInterrupt from None
+            raise
+        finally:
+            _forget_runs_of_neuralfoil()
+        if self._callback is not None and self._callback.is_interrupted:
+            raise KeyboardInterrupt
+        values = _get_values(self.problem, result["x"], result["lam_g"])
+        return values, self._solver.stats()
+
+    @staticmethod
+    def evaluate(arrays: list[u.Unsolved], values: Values) -> list[np.ndarray]:
+        columns = _get_columns(arrays)
+        symbols = cas.symvar(_join(columns))
+        inputs = [_inputs.get(hash(symbol)) for symbol in symbols]
+        for symbol, node in zip(symbols, inputs):
+            if node is None or not (node in values or node.library):
+                name = symbol.name() if node is None else node.name
+                raise u.NoValueYet(u.NO_VALUE_HERE.format(name))
+        function = cas.Function("evaluate", symbols, columns)
+        points = [cas.DM(np.ravel(_get_value(node, values))) for node in inputs]
+        results = function.call(points)
+        _forget_runs_of_neuralfoil()
+        return [
+            result.full().reshape(np.shape(x)).copy()
+            for result, x in zip(results, arrays)
+        ]
+
+    @staticmethod
+    def jacobian(y: u.Unsolved, x: list[u.Unsolved]) -> tuple:
+        [column] = _get_columns([y])
+        derivatives = cas.jacobian(column, _get_symbols(x))
+        rows, columns = derivatives.sparsity().get_triplet()
+        entries = np.reshape(adopt(derivatives.nz[:]), -1)
+        return np.array(rows, dtype=int), np.array(columns, dtype=int), entries

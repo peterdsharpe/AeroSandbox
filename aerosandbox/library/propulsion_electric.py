@@ -7,7 +7,6 @@ from aerosandbox.tools import units as u
 from aerosandbox.optimization import Opti
 from aerosandbox.performance.operating_point import OperatingPoint
 from aerosandbox.propulsion import BladeElementMomentum, Propeller
-from aerosandbox.propulsion.blade_element_momentum import _get_initial_values
 
 
 def motor_electric_performance(
@@ -277,9 +276,7 @@ def motor_propeller_battery_performance(
         return motor_torque - propeller_performance["torque"]
 
     if opti is not None:
-        initial = motor_propeller_battery_performance(
-            **_get_initial_values(inputs, opti=opti)
-        )
+        initial = motor_propeller_battery_performance(**opti.initial()(inputs))
         rpm = opti.variable(init_guess=initial["rpm"], log_transform=True)
         propeller_performance = BladeElementMomentum(
             propeller, op_point, rpm, opti=opti

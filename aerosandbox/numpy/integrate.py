@@ -258,10 +258,12 @@ def solve_ivp(
 
         def get_rates(time, state):
             given.update({t.node: time, y.node: state})
-            return _unsolved.evaluate(rates, given.get)
+            return _unsolved.evaluate(rates, given)
 
         times = t0 * (1 - fractions) + tf * fractions
-        return _scipy.integrate.solve_ivp(get_rates, (t0, tf), y0, method, times).y
+        tolerances = {"rtol": 1e-6, "atol": 1e-8}  # As in `solve_ode()`
+        settings = tolerances | options
+        return solve_ivp(get_rates, (t0, tf), y0, method, times, **settings).y
 
     def to_casadi(y0, t0, tf, *_):
         from aerosandbox.optimization._casadi_engine import solve_ode
@@ -357,9 +359,8 @@ def _solve_ivp_with_derivatives(
         residuals = _onp.reshape(residuals, (n_steps, -1, 1))
         changes = (inverse @ residuals)[..., 0]
         changes = [changes[i] for i in range(n_steps)]
-        for i in range(
-            1, n_steps
-        ):  # A change at the end of a step is one at the start of the next
+        # A change at the end of a step is one at the start of the next
+        for i in range(1, n_steps):
             changes[i] = changes[i] + from_start[i] @ changes[i - 1][-n:]
         states = states - _onp.reshape(_onp.stack(changes), states.shape)
     index = _onp.array([list(times).index(t) for t in t_eval])
@@ -393,12 +394,11 @@ def _record_rates(fun, t0, y0, like) -> tuple[Callable, Callable]:
             changing.add(node)
         elif node not in changing:
             constant.append(node)
-    arrays, numbers = {}, {node: node.value for node in constant}
-    for node in constant:
-        _unsolved.evaluate(node, None, arrays)
+    arrays = dict(zip(constant, _unsolved.evaluate(constant, {})))
+    numbers = {node: node.value for node in constant}
 
     def evaluate(time, state, known):
-        return _unsolved.evaluate(rates, {t.node: time, y.node: state}.get, dict(known))
+        return _unsolved.evaluate(rates, {**known, t.node: time, y.node: state})
 
     def get_rates_at_points(t, y):
         vectorized = vectorize(lambda t, y: evaluate(t, y, arrays), like)

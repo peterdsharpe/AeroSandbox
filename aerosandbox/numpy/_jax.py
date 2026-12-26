@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from aerosandbox.numpy._dispatch import library_of
+from aerosandbox.numpy._dispatch import factorize, library_of
 
 _TAKES_LISTS = {
     "array", "asarray", "stack", "concatenate", "hstack", "vstack", "dstack", "column_stack", "einsum",
@@ -16,9 +16,8 @@ stop_derivatives = jax.lax.stop_gradient
 
 
 def _without_derivatives(x):
-    while hasattr(
-        x, "primal"
-    ):  # `jax.grad()` and `jax.jvp()` know the values, unlike `jax.jit()`
+    # `jax.grad()` and `jax.jvp()` know the values, unlike `jax.jit()`
+    while hasattr(x, "primal"):
         x = x.primal
     return x
 
@@ -52,6 +51,22 @@ def convert_like(x, like) -> jax.Array:
     )
 
 
+def solve_sparse(rows, columns, entries, b: jax.Array) -> jax.Array:
+    def multiply(x):
+        return jnp.zeros_like(x).at[rows].add(entries * x[columns])
+
+    def solve_with(trans: str):
+        def solve(entries, b):
+            x = factorize(rows, columns, entries).solve(np.asarray(b, float), trans)
+            return x.astype(b.dtype)
+
+        return lambda _, b: jax.pure_callback(
+            solve, b, entries, b, vmap_method="sequential"
+        )
+
+    return jax.lax.custom_linear_solve(multiply, b, solve_with("N"), solve_with("T"))
+
+
 def call_later(f, shapes: tuple, inputs: list) -> tuple:
     dtype = jnp.result_type(float)
     return jax.pure_callback(
@@ -66,7 +81,13 @@ def call_later(f, shapes: tuple, inputs: list) -> tuple:
 
 def _array(x):
     if isinstance(x, (list, tuple)) and library_of(x):
-        return jnp.stack(jnp.broadcast_arrays(*map(_array, x)))
+        x = [
+            np.asarray(i)
+            if isinstance(i, (list, tuple)) and not library_of(i)
+            else _array(i)
+            for i in x
+        ]
+        return jnp.stack(jnp.broadcast_arrays(*x))
     return x
 
 
@@ -84,6 +105,6 @@ def call(path: str, *args, **kwargs):
         kwargs = {k: v for k, v in kwargs.items() if k in ("dtype", "shape")}
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
     if path == "put_item":
-        x, i, new = args
-        return x.at[i].set(new)
+        x, new, i = args
+        return jnp.asarray(x).at[i].set(new)
     return operator.attrgetter(path)(jnp)(*args, **kwargs)

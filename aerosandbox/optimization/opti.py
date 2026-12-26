@@ -1,113 +1,191 @@
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Any, Iterator, Literal, Sequence
 import ast
+import copy
 import functools
 import json
 import linecache
 import types
 import weakref
-import casadi as cas
 import aerosandbox.numpy as np
-from aerosandbox.tools import inspect_tools
-from sortedcontainers import SortedDict
-import copy
-from aerosandbox.numpy._unsolved import (
-    Unsolved,
-    as_array,
-    Node,
-    evaluate,
-    get_tensor,
-    in_order,
-    is_unsolved,
-    nodes_of,
-    record_tensor,
-    tensor,
+from aerosandbox.numpy import _unsolved
+from aerosandbox.numpy._dispatch import (
+    call_later,
+    convert_like,
+    gradient_of,
+    solve_sparse,
 )
-from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
+from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
+from aerosandbox.optimization._casadi_engine import CasadiEngine
+from aerosandbox.optimization._engine import Constraint, Engine, Problem, Values
+from aerosandbox.tools import inspect_tools
 
 
 def _is_unknown(x) -> bool:
-    return isinstance(x, (Unsolved, cas.MX, cas.DM, cas.SX))
+    """Return whether this is an unsolved array, or a matrix of CasADi, which stands for one."""
+    return not isinstance(x, (list, tuple, dict)) and is_unsolved(x)
 
 
-def _get_column(x: Unsolved) -> cas.MX:
-    column = to_casadi(x, flat=True)
-    return column if column.is_dense() else cas.densify(column)
+def _depends_on_variables(x) -> bool:
+    return type(x) is Unsolved and x.node.is_variable
 
 
-_EQUAL = np.equal.__wrapped__  # NumPy's own functions, which the record contains
-_COMPARISONS = {
-    f.__wrapped__
-    for f in (np.equal, np.less, np.less_equal, np.greater, np.greater_equal)
-}
+def _is_tensor(x) -> bool:
+    """Return whether this is an array of PyTorch or JAX, or a list that contains one, but no unknown of an `Opti`."""
+    return np.library_of(x) in ("torch", "jax")
 
-# The `Opti` that each variable and parameter belongs to, by node
+
+def _get_tensors(x) -> list:
+    """Return the arrays of PyTorch and JAX that some unsolved arrays depend on."""
+    if not any(node.library for node in _unsolved.nodes_of(x)):
+        return []
+    return [i.node.args[0] for i in _unsolved.get_inputs(x) if i.node.library]
+
+
+def _is_traced(x) -> bool:
+    """Return whether JAX traces a function now that computes one of these tensors, so that it has no value yet."""
+    return any(map(np.is_symbolic, _get_tensors(x)))
+
+
+# The `Opti` that each variable and parameter belongs to, by the node of its symbol
 _owners = weakref.WeakKeyDictionary()
 
 
 def get_opti(x) -> "Opti | None":
     """Return the `Opti` whose variables or parameters `x` depends on, if any."""
-    stack, seen = nodes_of(x), set()
+    stack, seen = _unsolved.nodes_of(x), set()
     while stack:
         node = stack.pop()
         if node in _owners:
             return _owners[node]()
         if node not in seen:
             seen.add(node)
-            stack.extend(nodes_of([node.args, node.kwargs]))
+            stack.extend(_unsolved.nodes_of([node.args, node.kwargs]))
     return None
 
 
-def _without_tensors(x):
-    """Turn tensors of PyTorch and arrays of JAX into numbers. Anything else stays."""
-    return x if np.library_of(x) in (None, "unsolved") else np.get_value(np.asarray(x))
+def _flatten(arrays: Sequence) -> Unsolved | np.ndarray:
+    """Return all elements of some arrays, one after the other."""
+    return np.concatenate([np.zeros(0), *map(np.ravel, arrays)])
 
 
-def _reshape(value, shape: tuple) -> float | np.ndarray:
-    """Give the value of a column of CasADi the shape of the array that the column belongs to."""
-    value = np.array(np.reshape(value, shape))  # A copy, since CasADi keeps a part of what it returns in its own order
-    return float(value) if value.ndim == 0 else value
-
-
-def _get_value(evaluate: Callable, x, *args):
-    """Evaluate something that may contain unsolved arrays, with a function for expressions of CasADi."""
-    if type(x) is Unsolved:
-        return _reshape(evaluate(_get_column(x), *args), x.shape)
-    if isinstance(x, (list, tuple)) and is_unsolved(x):
-        return type(x)(_get_value(evaluate, i, *args) for i in x)
-    return evaluate(_without_tensors(x), *args)
-
-
-def _get_key(x):
-    """Return something that is the same for two arrays or expressions of CasADi only if their formula is the same."""
-    return x.node if type(x) is Unsolved else hash(x)
-
-
-def _flat(x, shape=None):
-    """Return an array as a column, in the order of CasADi. What is one already, or a single number, stays."""
-    if type(x) in (cas.MX, cas.DM) or np.ndim(x) == 0 and not is_unsolved(x):
+def _spread(x, shape: tuple) -> Unsolved | np.ndarray:
+    """Return an array of this shape. (A list with one number also stands for that number.)"""
+    x = as_array(x) if is_unsolved(x) else np.array(x, dtype=float)
+    if np.shape(x) == shape:
         return x
-    if shape is not None:  # A list with one number also stands for that number
-        x = np.broadcast_to(x if np.size(x) > 1 else np.reshape(x, ()), shape)
-    return to_casadi(x, flat=True) if is_unsolved(x) else np.ravel(x)
+    return np.broadcast_to(np.reshape(x, ()) if np.size(x) == 1 else x, shape)
 
 
-def _get_shape(x) -> tuple | None:
-    """Return the shape that belongs to an array, or None for a column of CasADi."""
-    return x.shape if type(x) is Unsolved else None
+@dataclass(eq=False)
+class _Input:
+    """A decision variable or a parameter."""
+
+    symbol: Unsolved  # What the engine sees
+    value: np.ndarray  # The parameter's value, or the initial guess of the symbol
+    declaration: tuple  # (filename, lineno, code_context)
+    name: str | None = None
+    # The next ones are for variables: x = scale * symbol, or x = exp(scale * symbol)
+    scale: Unsolved | np.ndarray | float = 1
+    is_log: bool = False
 
 
-def _to_objective(f):
-    if np.size(f) != 1 and type(f) is not cas.MX:
-        raise ValueError(
-            f"The objective must be a single number, but has the shape {np.shape(f)}: {f!r}"
+@dataclass(eq=False)
+class _Constraint(Constraint):
+    """A constraint, and what to tell the user about it."""
+
+    comparison: _unsolved.Node | None = None  # What the user wrote
+    # The largest one is the size of the limit
+    sides: list = field(default_factory=list)
+    is_flipped: bool = False  # Is it `x >= limit`, so that the user's dual variable has the other sign?
+    declaration: tuple = ()  # (filename, lineno, code_context)
+    list_index: int | None = None  # In the list that was given to `subject_to()`
+    role: str | None = None  # What it does for a variable, such as "lower bound"
+    # The size of a change by 1, in units of that variable (or of its logarithm, if there is a `log_bound`)
+    unit: Unsolved | np.ndarray | float = 1
+    # For log-transformed variables: the bound itself
+    log_bound: Unsolved | np.ndarray | float | None = None
+
+
+def _has_two_parts(constraint: Unsolved) -> bool:
+    """Return whether this is `(a <= x) & (x <= b)`, as from `Opti.bounded()`."""
+    name = getattr(constraint.node.fn, "__name__", None)
+    return name in ("logical_and", "bitwise_and")
+
+
+def _get_sides(comparison: Unsolved) -> tuple[str, Any, Any]:
+    """Return "<=" or "==", and the two sides of a comparison, the smaller one first."""
+    node = comparison.node
+    name = getattr(node.fn, "__name__", None)
+    if name in ("less", "less_equal", "greater", "greater_equal", "equal"):
+        left, right = (
+            Unsolved(x) if type(x) is _unsolved.Node else x for x in node.args
         )
-    return _flat(f)
+        if name.startswith("greater"):
+            left, right = right, left
+        return "==" if name == "equal" else "<=", left, right
+    advice = "Compare the elements that you want, such as `x[0] >= 1`, and pass several constraints in a list."
+    if comparison.dtype != bool:
+        advice = "Did you mean `opti.subject_to(... >= 0)`?"
+    raise TypeError(
+        f"Constraint type unknown: {comparison!r}. A constraint is a comparison with `==`, `>=` or `<=`. {advice}"
+    )
 
 
-def _to_dual(dual: cas.MX, constraint: Unsolved) -> Unsolved:
-    return from_casadi(dual, np.zeros(np.shape(constraint)), name="dual")
+def _make_constraint(comparison: Unsolved, declaration: tuple) -> _Constraint:
+    """Bring a comparison into the form `lower <= g <= upper`, where only `g` depends on variables."""
+    shape = comparison.shape
+    no_limit = np.full(shape, np.inf)
+    is_flipped = False
+
+    node = comparison.node
+    if _has_two_parts(comparison):
+        parts = [_make_constraint(Unsolved(part), declaration) for part in node.args]
+        parts.sort(key=lambda part: not part.is_flipped)
+        if parts[0].g.node is not parts[1].g.node or [
+            part.is_flipped for part in parts
+        ] != [True, False]:
+            raise TypeError(
+                "Only `(lower <= x) & (x <= upper)` can be one constraint. Pass others in a list: "
+                "`opti.subject_to([x >= 1, y <= 2])`."
+            )
+        g, lower, upper = parts[0].g, parts[0].lower, parts[1].upper
+        sides = [g]
+    else:
+        kind, left, right = _get_sides(comparison)
+        if not _depends_on_variables(left):
+            g, lower, upper, sides, is_flipped = right, left, no_limit, [left], True
+        elif not _depends_on_variables(right):
+            g, lower, upper, sides = left, -no_limit, right, [right]
+        else:
+            g, lower, upper, sides = (
+                left - right,
+                -no_limit,
+                np.zeros(shape),
+                [left, right],
+            )
+        if kind == "==":
+            is_flipped = False
+            lower = upper = np.zeros(shape) if len(sides) == 2 else sides[0]
+
+    is_equality = lower is upper
+    lower = _spread(lower, shape)
+    return _Constraint(
+        g=_spread(g, shape),
+        lower=lower,
+        upper=lower if is_equality else _spread(upper, shape),
+        dual=_unsolved.make_input(np.zeros(shape), "dual"),
+        comparison=node,
+        sides=sides,
+        is_flipped=is_flipped,
+        declaration=declaration,
+    )
+
+
+class _SolveFailed(RuntimeError):
+    """The solver stopped without a solution."""
 
 
 class _ViolatedParametricConstraint(RuntimeError):
@@ -174,7 +252,7 @@ def _describe_declaration(
     Parameters
     ----------
     declaration : tuple
-        A (filename, lineno, code_context, ...) tuple, as in `Opti._constraint_declarations`.
+        A (filename, lineno, code_context) tuple.
     list_index : int | None
         If this is a constraint that was given in a list, `opti.subject_to([...])`: its index
         in this list.
@@ -187,7 +265,7 @@ def _describe_declaration(
         ("wing_area >= 10"); if these cannot be found, the source line. The location is, for
         example, "wing.py:12".
     """
-    filename, lineno, code_context = declaration[:3]
+    filename, lineno, code_context = declaration
 
     description = code_context
     calls = _find_calls("".join(linecache.getlines(str(filename)))).get(lineno, [])
@@ -236,37 +314,57 @@ def _count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
 
 
+def _get_index(element: int, shape: tuple) -> int | list[int]:
+    """Return the index of an element of an array, such as 5, or [1, 2, 0] if there are several dimensions."""
+    index = np.unravel_index(element, shape)
+    return [int(i) for i in index] if len(shape) > 1 else element
+
+
 def _describe_elements(
-    description: str, location: str, elements: Sequence[int], size: int
+    description: str, location: str, elements: Sequence[int], shape: tuple
 ) -> str:
     """
     Describe some elements of a variable or constraint, such as "`speed` (element 0 of 100, flip.py:14)".
     """
+    size = np.prod(shape, dtype=int)
     if size == 1:
         which = ""
     elif len(elements) == size:
         which = f"all {size} elements, "
     elif len(elements) == 1:
-        which = f"element {elements[0]} of {size}, "
+        which = f"element {_get_index(elements[0], shape)} of {size}, "
     else:
-        which = f"{len(elements)} of {size} elements, the first is {elements[0]}, "
+        first = _get_index(elements[0], shape)
+        which = f"{len(elements)} of {size} elements, the first is {first}, "
     return f"`{description}` ({which}{location})"
 
 
-class _Debug:
-    """`casadi.Opti.debug`, for unsolved arrays."""
+def _find_overdetermined_part(
+    rows: np.ndarray, columns: np.ndarray, shape: tuple[int, int]
+) -> tuple[np.ndarray, int]:
+    """
+    Return the equations (rows) that are too many for their variables (columns), and the number of these variables.
 
-    def __init__(self, debug):
-        self._debug = debug
+    This is the first block of the Dulmage-Mendelsohn decomposition: what an equation without a variable of its own can
+    reach, if each other equation has a variable of its own.
+    """
+    from scipy import sparse
 
-    def __getattr__(self, name):
-        return getattr(self._debug, name)
+    matrix = sparse.csr_array((np.ones(len(rows)), (rows, columns)), shape=shape)
+    row_of_column = sparse.csgraph.maximum_bipartite_matching(matrix, perm_type="row")
+    found, queue, found_columns = set(), [], set()
+    queue = list(set(range(shape[0])) - set(row_of_column))
+    while queue:
+        row = queue.pop()
+        if row not in found:
+            found.add(row)
+            new = matrix.indices[matrix.indptr[row] : matrix.indptr[row + 1]]
+            found_columns.update(new.tolist())
+            queue.extend(row_of_column[new].tolist())
+    return np.array(sorted(found), dtype=int), len(found_columns)
 
-    def value(self, x, *args):
-        return _get_value(self._debug.value, x, *args)
 
-
-class Opti(cas.Opti):
+class Opti:
     """
     The base class for mathematical optimization.
 
@@ -276,6 +374,9 @@ class Opti(cas.Opti):
     * `Opti.subject_to()`
     * `Opti.parameter()`
     * `Opti.solve()`
+
+    The formulas and bounds can contain tensors of PyTorch and arrays of JAX. The solution then has first and second
+    derivatives by these.
 
     Examples
     --------
@@ -340,7 +441,7 @@ class Opti(cas.Opti):
         freeze_style : Literal["parameter", "float"]
             Determines how frozen variables are implemented under the hood. Options are:
 
-            * "parameter" (default): frozen variables become CasADi parameters. Their values
+            * "parameter" (default): frozen variables become parameters. Their values
               can then be swapped after declaration (e.g., when loading from a cache, or via
               `parameter_mapping`).
 
@@ -348,98 +449,44 @@ class Opti(cas.Opti):
               the resulting expression graphs, but their values are baked in permanently at
               declaration - so this is incompatible with `load_frozen_variables_from_cache`.
         """
-        # Default arguments
-        if variable_categories_to_freeze is None:
-            variable_categories_to_freeze = []
-
-        # Parent class initialization
-        super().__init__()
-
-        # Initialize class variables
-        self.variable_categories_to_freeze = variable_categories_to_freeze
+        self.variable_categories_to_freeze = variable_categories_to_freeze or []
         self.cache_filename = cache_filename
-        self.load_frozen_variables_from_cache = (
-            load_frozen_variables_from_cache  # TODO load and start tracking
-        )
+        self.load_frozen_variables_from_cache = load_frozen_variables_from_cache
         self.save_to_cache_on_solve = save_to_cache_on_solve
         self.ignore_violated_parametric_constraints = (
             ignore_violated_parametric_constraints
         )
         self.freeze_style = freeze_style
 
-        # The symbols of the decision variables, by hash
-        self._variable_symbols = {}
+        self.variables_categorized = {}  # category name [str] : list of variables [list]
+        self._manually_frozen = set()  # The nodes of variables with `freeze=True`
+
+        self._variables: list[_Input] = []
+        self._parameters: list[_Input] = []
+        self._constraints: list[_Constraint] = []
+        self._objective = 0.0
+        self._maximize = False  # Was the objective given to `maximize()`?
+
+        # What `set_initial()` and `set_value()` can set: the array that holds the values, and the function that turns
+        # the user's values into these, by the node of the user's array
+        self._stores = {}
 
         # Constraints without decision variables. These are checked when solving.
         self._parametric_constraints = []
 
-        # Start tracking variables and categorize them.
-        self.variables_categorized = {}  # category name [str] : list of variables [list]
-
-        # Track variable declaration locations, useful for debugging
-        self._variable_declarations = (
-            SortedDict()
-        )  # first index in super().x : (filename, lineno, code_context, n_vars)
-        self._constraint_declarations = (
-            SortedDict()
-        )  # first index in super().g : (filename, lineno, code_context, n_cons)
-        self._variable_index_counter = 0
-        self._constraint_index_counter = 0
-
-        # One (filename, lineno, code_context, name) per parameter, in order of declaration
-        self._parameter_declarations = []
-
-        # For log-transformed variables, first index of all declared variables : scale of the logarithm
-        self._log_scales = {}
-
-        # For some constraints, first index in super().g : ...
-        self._constraint_list_indices = {}  # ... index in the list that was given to `subject_to()`
-        self._constraint_roles = {}  # ... what it does for a variable, such as "lower bound"
-        # ... size of a change by 1, in units of that variable (or of its logarithm, if it is in `_log_bounds`)
-        self._constraint_units = {}
-        self._log_bounds = {}  # ... the bound itself, for bounds of log-transformed variables
-
-        # Was the objective given to `maximize()`, rather than `minimize()`?
-        self._maximize = False
-
         # Should the solver start from the initial values of the dual variables?
         self._warm_start_duals = False
 
-        self._solver_call = None  # The arguments of the last call of `solver()`
-
-        # The problem as arrays, to differentiate its solution; see `OptiSol._differentiate()`
-        self._variables = []
-        self._constraints = []
-        self._objective = None
-
-        # Arrays that `jax.jit()` or `jax.vmap()` trace, as nodes. They have no values yet, so they are parameters.
-        self._traced = []
-        self._is_solving_later = False
-
-    def _add_traced(self, x) -> None:
-        """Make parameters of the traced arrays that `x` depends on."""
-        for node in in_order(x, is_done=lambda n: n.translation is not None):
-            if node.fn is tensor and np.is_symbolic(node.args[0]):
-                n = np.size(node.value)
-                node.translation = self._add_parameter(np.zeros(n), n, "traced", 1)
-                self._traced.append(node)
-
-    def _solve_later(self, sol: "OptiSol", n: int, m: int) -> tuple:
-        """Solve when a function that JAX traces now is called, and return what `OptiSol._linearize()` does."""
-
-        def solve(*values):
-            for node, value in zip(self._traced, values):
-                self.set_value(node.translation, np.ravel(value))
-            self._is_solving_later = True
-            try:
-                return self.solve(**sol.options)._linearize()
-            finally:
-                self._is_solving_later = False
-
-        n_solution = n + (m if type(self._objective) is Unsolved else 0)
-        n_equations = n_solution if type(self._objective) is Unsolved else m
-        shapes = (n_solution,), (n_solution, n_equations), (m,)
-        return np.call_later(solve, shapes, [node.args[0] for node in self._traced])
+        self._problem_so_far = (
+            None  # The `Problem`, until the user adds something to it
+        )
+        self._engine = self._engine_settings = (
+            None  # Kept, so that solving again does not differentiate again
+        )
+        # Where the solver stopped, also if it failed: the values and the statistics. (Not an `OptiSol`: that refers to this
+        # `Opti`, so both would stay in memory until Python's garbage collector runs.)
+        self._newest_values, self._newest_stats = {}, None
+        self._is_solved = False
 
     ### Primary Methods
 
@@ -627,15 +674,12 @@ class Opti(cas.Opti):
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`.)
         """
-        # The solution depends on tensors of PyTorch or arrays of JAX in the bounds, but not on those in the other two
-        if np.is_symbolic(init_guess) and not is_unsolved(init_guess):
-            init_guess = np.zeros(np.shape(init_guess))  # Traced by JAX
-        init_guess, scale = map(_without_tensors, (init_guess, scale))
-        lower_bound, upper_bound = (
-            record_tensor(np.asarray(x)) if np.library_of(x) in ("torch", "jax") else x
-            for x in (lower_bound, upper_bound)
-        )
-        self._add_traced([lower_bound, upper_bound])
+        ### The solution does not depend on the initial guess and the scale. (If JAX traces them, they are unknown now.)
+        if _is_tensor(init_guess):
+            unknown = 1 if log_transform else 0
+            init_guess = np.nan_to_num(np.get_value(np.array(init_guess)), nan=unknown)
+        if _is_tensor(scale):
+            scale = np.nan_to_num(np.get_value(np.array(scale)), nan=1)
         if is_unsolved(init_guess):  # It may depend on parameters
             try:
                 init_guess = self.value(as_array(init_guess))
@@ -650,218 +694,142 @@ class Opti(cas.Opti):
         if n_vars is not None and (shape == () or n_vars != np.prod(shape)):
             shape = (n_vars,)
 
-        var = self._add_variable(
-            init_guess=_flat(init_guess),
-            n_vars=int(np.prod(shape)),
-            scale=_flat(scale, shape),
-            freeze=freeze,
-            log_transform=log_transform,
-            category=category,
-            lower_bound=_flat(lower_bound, shape),
-            upper_bound=_flat(upper_bound, shape),
-            _stacklevel=_stacklevel + 1,
-        )
-        if type(var) is not cas.MX:  # It is frozen, with `freeze_style="float"`
-            return float(var) if shape == () else np.reshape(var, shape)
-        if init_guess is None:
-            init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
-        var = from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
-        _owners[var.node] = weakref.ref(self)
-        if not self._is_frozen(category, freeze):
-            self._variables.append(var)
-            if lower_bound is not None:
-                self._constraints.append(var >= lower_bound)
-            if upper_bound is not None:
-                self._constraints.append(var <= upper_bound)
-        return var
-
-    def _is_frozen(self, category: str, freeze: bool) -> bool:
-        to_freeze = self.variable_categories_to_freeze
-        return freeze or to_freeze == "all" or category in to_freeze
-
-    def _add_variable(
-        self,
-        init_guess: float | np.ndarray | None,
-        n_vars: int,
-        scale: cas.MX | float | np.ndarray | None,
-        freeze: bool,
-        log_transform: bool,
-        category: str,
-        lower_bound: cas.MX | float | np.ndarray | None,
-        upper_bound: cas.MX | float | np.ndarray | None,
-        _stacklevel: int,
-    ) -> cas.MX | float | np.ndarray:
-        """Do the same as `variable()`, but as a column of CasADi."""
         ### Set defaults
-        has_init_guess = init_guess is not None
-        if not has_init_guess:
-            init_guess = 1 if log_transform else 0
-        if (
-            scale is None and not log_transform
-        ):  # Infer a scale from init_guess if it is not provided
-            scale = np.mean(
-                np.fabs(init_guess)
-            )  # Initialize the scale to a heuristic based on the init_guess
-            if (
-                type(scale) is cas.MX or scale == 0
-            ):  # If that heuristic leads to a scale of 0, use a scale of 1 instead.
-                scale = 1
-
-            # scale = np.fabs(
-            #     np.where(
-            #         init_guess != 0,
-            #         init_guess,
-            #         1
-            #     ))
-
-        if not has_init_guess:
+        if init_guess is not None:
+            if np.size(init_guess) not in (1, n_vars or np.size(init_guess)):
+                raise ValueError(
+                    f"`init_guess` has length {np.size(init_guess)}, but `n_vars` is {n_vars}!"
+                )
+            init_guess = _spread(init_guess, shape)
+        else:  # Start within the bounds: outside of them, the model may not even be defined.
             import warnings
 
-            # Start within the bounds: outside of them, the model may not even be defined.
-            for bound, clip, reduce in (
-                (lower_bound, np.fmax, np.max),
-                (upper_bound, np.fmin, np.min),
-            ):
-                if bound is not None:
-                    bound = self.debug.value(bound, self.initial())
-                    init_guess = clip(
-                        init_guess, reduce(bound) if n_vars == 1 else bound
-                    )
+            init_guess = np.full(shape, 1.0 if log_transform else 0.0)
+            if lower_bound is not None:
+                init_guess = np.fmax(
+                    init_guess, self.initial()(_spread(lower_bound, shape))
+                )
+            if upper_bound is not None:
+                init_guess = np.fmin(
+                    init_guess, self.initial()(_spread(upper_bound, shape))
+                )
             warnings.warn(
                 f"No initial guess set for Opti.variable(). Defaulting to {init_guess}"
                 f"{' (log-transformed variable)' if log_transform else ''}.",
-                stacklevel=3,
+                stacklevel=2,
             )
-
-        length_init_guess = np.length(init_guess)
-
-        if length_init_guess != 1 and length_init_guess != n_vars:
+        if log_transform and np.any(init_guess <= 0):
             raise ValueError(
-                f"`init_guess` has length {length_init_guess}, but `n_vars` is {n_vars}!"
+                "If you are initializing a log-transformed variable, the initial guess(es) must all be positive."
             )
-
-        # Validate the inputs
-        if log_transform:
-            if np.any(init_guess <= 0):
-                raise ValueError(
-                    "If you are initializing a log-transformed variable, the initial guess(es) must all be positive."
-                )
-            if scale is None:
-                # The solver then sees the logarithm itself, which is of order 1 whatever the units are.
-                scale = init_guess
-        if np.any(scale <= 0):
+        if scale is None:
+            # The solver then sees numbers of order 1. For the logarithm, this is so whatever the units are.
+            scale = init_guess if log_transform else np.mean(np.fabs(init_guess)) or 1
+        if np.any(self.value(scale) <= 0):
             raise ValueError("The 'scale' argument must be a positive number.")
+        if np.size(scale) == 1:
+            scale = as_array(np.reshape(scale, ()))[()]
 
-        # If the variable is in a category to be frozen, fix the variable at the initial guess.
         is_manually_frozen = freeze
-        freeze = self._is_frozen(category, freeze)
+        categories = self.variable_categories_to_freeze
+        freeze = freeze or category in categories or categories in (category, "all")
 
-        # If the variable is to be frozen, return the initial guess. Otherwise, define the variable using CasADi symbolics.
-        if freeze:
-            if self.freeze_style == "parameter":
-                var = self._add_parameter(init_guess, n_vars, None, _stacklevel + 1)
-            elif self.freeze_style == "float":
-                if n_vars == 1:
-                    var = init_guess
-                else:
-                    var = init_guess * np.ones(n_vars)
-            else:
-                raise ValueError("Bad value of `Opti.freeze_style`!")
+        ### Make the variable
+        declaration = self._get_declaration(_stacklevel + 1)
+        if not freeze:
+            var, log_var, log_scale = self._add_variable(
+                init_guess, scale, log_transform, declaration
+            )
+        elif self.freeze_style == "parameter":
+            var = self._add_parameter(init_guess, declaration)
+        elif self.freeze_style == "float":
+            var = float(init_guess) if shape == () else np.array(init_guess)
         else:
-            symbol = super().variable(n_vars)
-            self._variable_symbols[hash(symbol)] = symbol
-            if not log_transform:
-                var = scale * symbol
-                self.set_initial(var, init_guess)
+            raise ValueError("Bad value of `Opti.freeze_style`!")
+
+        self.variables_categorized.setdefault(category, []).append(var)
+        if is_manually_frozen and type(var) is Unsolved:
+            self._manually_frozen.add(var.node)
+
+        ### Apply the bounds
+        if freeze and self.ignore_violated_parametric_constraints:
+            return var
+        for bound, role in ((lower_bound, "lower bound"), (upper_bound, "upper bound")):
+            if bound is None:
+                continue
+            bound = _spread(bound, () if np.size(bound) == 1 else shape)
+            x, limit, unit, log_bound = var, bound, scale, None
+            if log_transform and not freeze:
+                if role == "lower bound" and np.is_number(bound) and np.any(bound < 0):
+                    raise ValueError(
+                        "You can't give a negative `lower_bound` to a log-transformed variable, since a "
+                        "log-transformed variable is always positive. (Taking the log of this bound would "
+                        "create an invalid constraint.)\n"
+                        "Either remove the `lower_bound`, or don't log-transform this variable."
+                    )
+                if role == "upper bound" and np.is_number(bound) and np.any(bound <= 0):
+                    raise ValueError(
+                        "You can't give a non-positive `upper_bound` to a log-transformed variable, since a "
+                        "log-transformed variable is always positive. (This constraint could never be "
+                        "satisfied.)\n"
+                        "Either change the `upper_bound`, or don't log-transform this variable."
+                    )
+                with np.errstate(divide="ignore"):  # The logarithm of zero
+                    x, limit, unit, log_bound = log_var, np.log(bound), log_scale, bound
+
+            n, n_parametric = len(self._constraints), len(self._parametric_constraints)
+            if role == "lower bound":
+                self.subject_to(x / unit >= limit / unit, _stacklevel=_stacklevel + 1)
             else:
-                log_scale = scale / init_guess
-                self._log_scales[self._variable_index_counter] = log_scale
-                log_var = log_scale * symbol
-                var = cas.exp(log_var)
-                self.set_initial(log_var, np.log(init_guess))
-
-            # Track where this variable was declared in code.
-            filename, lineno, code_context = inspect_tools.get_caller_source_location(
-                stacklevel=_stacklevel + 1,
-                truncate_stacklevel=True,
-            )
-            self._variable_declarations[self._variable_index_counter] = (
-                filename,
-                lineno,
-                code_context,
-                n_vars,
-            )
-            self._variable_index_counter += n_vars
-
-        # Track the category of the variable
-        if (
-            category not in self.variables_categorized
-        ):  # Add a category if it does not exist
-            self.variables_categorized[category] = []
-        self.variables_categorized[category].append(var)
-        try:
-            var.is_manually_frozen = is_manually_frozen
-        except AttributeError:
-            pass
-
-        # Apply bounds
-        def add_bound(constraint, role: str, bound) -> None:
-            first_index = self._constraint_index_counter
-            n_parametric = len(self._parametric_constraints)
-            self.subject_to(constraint, _stacklevel=_stacklevel + 2)
+                self.subject_to(x / unit <= limit / unit, _stacklevel=_stacklevel + 1)
             for entry in self._parametric_constraints[n_parametric:]:
                 entry["role"] = role
-            if first_index in self._constraint_declarations:
-                self._constraint_roles[first_index] = role
-                if log_transform and not freeze:
-                    self._constraint_units[first_index] = log_scale
-                    self._log_bounds[first_index] = bound
-                else:
-                    self._constraint_units[first_index] = scale
-
-        if not (freeze and self.ignore_violated_parametric_constraints):
-            if (not log_transform) or (freeze):
-                if lower_bound is not None:
-                    add_bound(
-                        var / scale >= lower_bound / scale, "lower bound", lower_bound
-                    )
-                if upper_bound is not None:
-                    add_bound(
-                        var / scale <= upper_bound / scale, "upper bound", upper_bound
-                    )
-            else:
-                if lower_bound is not None:
-                    if not _is_unknown(lower_bound) and np.any(
-                        np.array(lower_bound) < 0
-                    ):
-                        raise ValueError(
-                            "You can't give a negative `lower_bound` to a log-transformed variable, since a "
-                            "log-transformed variable is always positive. (Taking the log of this bound would "
-                            "create an invalid constraint.)\n"
-                            "Either remove the `lower_bound`, or don't log-transform this variable."
-                        )
-                    add_bound(
-                        log_var / log_scale >= cas.log(lower_bound) / log_scale,
-                        "lower bound",
-                        lower_bound,
-                    )
-                if upper_bound is not None:
-                    if not _is_unknown(upper_bound) and np.any(
-                        np.array(upper_bound) <= 0
-                    ):
-                        raise ValueError(
-                            "You can't give a non-positive `upper_bound` to a log-transformed variable, since a "
-                            "log-transformed variable is always positive. (This constraint could never be "
-                            "satisfied.)\n"
-                            "Either change the `upper_bound`, or don't log-transform this variable."
-                        )
-                    add_bound(
-                        log_var / log_scale <= cas.log(upper_bound) / log_scale,
-                        "upper bound",
-                        upper_bound,
-                    )
+            for constraint in self._constraints[n:]:
+                constraint.role, constraint.unit, constraint.log_bound = (
+                    role,
+                    unit,
+                    log_bound,
+                )
 
         return var
+
+    @staticmethod
+    def _get_declaration(stacklevel: int) -> tuple[Path, int, str]:
+        """Return where in the user's code something is declared: (filename, lineno, code_context)."""
+        return inspect_tools.get_caller_source_location(
+            stacklevel=stacklevel + 1, truncate_stacklevel=True
+        )
+
+    def _add_variable(
+        self, init_guess: np.ndarray, scale, log_transform: bool, declaration: tuple
+    ) -> tuple[Unsolved, Unsolved | None, Unsolved | np.ndarray | float]:
+        """Return a new variable, and if it is log-transformed, its logarithm and the scale of that."""
+        if log_transform:
+            scale = scale / init_guess
+
+        # (To refer to `self` in this function would keep it in memory.)
+        def to_symbol(value, opti):
+            value = np.log(value) if log_transform else value
+            return value / opti.value(scale)
+
+        value = np.array(to_symbol(init_guess, self), dtype=float)
+        name = (
+            f"variable of {declaration[0].name}:{declaration[1]}"  # For error messages
+        )
+        symbol = _unsolved.make_input(value, name)
+        symbol.node.is_variable, _owners[symbol.node] = True, weakref.ref(self)
+        var = scale * symbol
+        log_var = var if log_transform else None
+        if log_transform:
+            var = np.exp(log_var)
+        var.node.name = "variable"
+
+        self._variables.append(
+            _Input(symbol, value, declaration, scale=scale, is_log=log_transform)
+        )
+        self._stores[symbol.node] = value, lambda x, _: x
+        self._stores[var.node] = value, to_symbol
+        return var, log_var, scale
 
     def subject_to(
         self,
@@ -912,108 +880,76 @@ class Opti(cas.Opti):
             is a list, returns a list of dual variables.
         """
         ### Handle sequences of constraints by recursively applying each one
-        if isinstance(constraint, Iterator):  # For example, a generator expression
-            constraint = list(constraint)
-        # Exclude str (iterable but not a constraint list) and array-like types
-        # (np.ndarray, cas.MX, etc.) which represent single vectorized constraints.
-        is_constraint_sequence = isinstance(constraint, Sequence) and not isinstance(
-            constraint, (str, np.ndarray, cas.MX, cas.DM, cas.SX)
-        )
-        if is_constraint_sequence:
+        if isinstance(constraint, (list, tuple, Iterator)):
             # Note: use a plain for-loop rather than a list comprehension here, so that the number of
             # stack frames between this call and the recursive `subject_to` call is the same on all
             # Python versions. (PEP 709, in Python 3.12, inlined comprehensions, removing their stack frame.)
             duals = []
             for i, each_constraint in enumerate(constraint):
-                first_index = self._constraint_index_counter
-                n_parametric = len(self._parametric_constraints)
+                n, n_parametric = (
+                    len(self._constraints),
+                    len(self._parametric_constraints),
+                )
                 duals.append(  # return the dual of each constraint
                     self.subject_to(each_constraint, _stacklevel=_stacklevel + 1)
                 )
-                for index in self._constraint_declarations.irange(first_index):
-                    self._constraint_list_indices[index] = i
+                for new in self._constraints[n:]:
+                    new.list_index = i
                 for entry in self._parametric_constraints[n_parametric:]:
                     entry["list_index"] = i
             return duals
 
-        if np.is_symbolic(constraint) and not is_unsolved(constraint):
-            return (
-                None  # An array that JAX traces, without variables: nobody can check it
-            )
-        constraint = _without_tensors(constraint)
-        if type(constraint) is Unsolved:
-            self._add_traced(constraint)
-            dual = self.subject_to(_flat(constraint), _stacklevel=_stacklevel + 1)
-            if dual is None:
-                return None
-            self._constraints.append(constraint)
-            return _to_dual(dual, constraint)
+        constraint = as_array(constraint)
+        if _is_tensor(constraint):
+            if np.is_symbolic(constraint):
+                return None  # JAX traces it, so nobody can check it now
+            constraint = np.get_value(constraint)
+        if _depends_on_variables(constraint):
+            new = _make_constraint(constraint, self._get_declaration(_stacklevel + 1))
+            self._constraints.append(new)
+            self._stores[new.dual.node] = np.zeros(constraint.shape), lambda x, _: x
+            self._change_problem()
+            return -new.dual if new.is_flipped else new.dual
 
-        # If it's a proper constraint (MX-type and non-parametric),
-        # pass it into the parent class Opti formulation and be done with it.
-        # (`self.advanced.is_parametric()` would copy the whole problem at each call.)
-        if type(constraint) is cas.MX and any(
-            hash(symbol) in self._variable_symbols for symbol in cas.symvar(constraint)
+        ### This constraint has no variables.
+        is_parametric = type(constraint) is Unsolved
+
+        # If the frozen variables are loaded from a cache, their values are unknown until then.
+        if not (
+            (is_parametric and self.load_frozen_variables_from_cache)
+            or self.ignore_violated_parametric_constraints
+            or self._is_satisfied(constraint)
         ):
-            # constraint = cas.cse(constraint)
-            super().subject_to(constraint)
-            dual = self.dual(constraint)
-
-            # Track where this constraint was declared in code.
-            n_cons = constraint.numel()
-            filename, lineno, code_context = inspect_tools.get_caller_source_location(
-                stacklevel=_stacklevel + 1,
-                truncate_stacklevel=True,
+            raise RuntimeError(
+                """The problem is infeasible due to a constraint that always evaluates False. 
+            This can happen if you've frozen too many decision variables, leading to an overconstrained problem."""
             )
-            self._constraint_declarations[self._constraint_index_counter] = (
-                filename,
-                lineno,
-                code_context,
-                n_cons,
+        # If the constraint(s) always evaluates True (e.g. if you enter "5 > 3"), skip it.
+        # This allows you to toggle frozen variables without causing problems with setting up constraints.
+        # But if it depends on parameters, their values can change until the problem is solved, so check it again.
+        if is_parametric:
+            self._parametric_constraints.append(
+                {
+                    "constraint": constraint,
+                    "declaration": self._get_declaration(_stacklevel + 1),
+                    "list_index": None,
+                    "role": None,
+                }
             )
-            self._constraint_index_counter += n_cons
-
-            return dual
-        else:  # Constraint is not valid because it is not MX type or is parametric.
-            is_parametric = type(constraint) is cas.MX
-
-            # If the frozen variables are loaded from a cache, their values are unknown until then.
-            constraint_satisfied = (
-                is_parametric and self.load_frozen_variables_from_cache
-            ) or self._is_satisfied(constraint)
-
-            if constraint_satisfied or self.ignore_violated_parametric_constraints:
-                # If the constraint(s) always evaluates True (e.g. if you enter "5 > 3"), skip it.
-                # This allows you to toggle frozen variables without causing problems with setting up constraints.
-                # But if it depends on parameters, their values can change until the problem is solved, so check it again.
-                if is_parametric:
-                    self._parametric_constraints.append(
-                        {
-                            "constraint": constraint,
-                            "declaration": inspect_tools.get_caller_source_location(
-                                stacklevel=_stacklevel + 1,
-                                truncate_stacklevel=True,
-                            ),
-                            "list_index": None,
-                            "role": None,
-                        }
-                    )
-                return None  # dual of an always-true constraint doesn't make sense to evaluate.
-            else:
-                # If any of the constraint(s) are always False (e.g. if you enter "5 < 3"), raise an error.
-                # This indicates that the problem is infeasible as-written, likely because the user has frozen too
-                # many decision variables using the Opti.variable(freeze=True) syntax.
-                raise RuntimeError(
-                    """The problem is infeasible due to a constraint that always evaluates False. 
-                This can happen if you've frozen too many decision variables, leading to an overconstrained problem."""
-                )
+        return None  # dual of an always-true constraint doesn't make sense to evaluate.
 
     def _is_satisfied(self, constraint: Vectorizable | bool) -> bool:
         """
         Determine if a constraint without decision variables is true, for the current values of the parameters.
         """
+        if type(constraint) is Unsolved and _has_two_parts(constraint):
+            return all(self._is_satisfied(Unsolved(x)) for x in constraint.node.args)
+        if _is_traced(constraint):
+            return True  # Nobody can check it now
         try:
-            is_satisfied = self.value(constraint)
+            is_satisfied = np.asarray(self.value(constraint))
+            if is_satisfied.dtype.kind not in "biuf":
+                raise TypeError(type(constraint))
         except Exception as e:
             raise TypeError(
                 f"""Opti.subject_to could not determine the truthiness of your constraint, and it
@@ -1021,19 +957,13 @@ class Opti(cas.Opti):
                     {constraint}"""
             ) from e
 
-        if np.all(is_satisfied) or type(constraint) is not cas.MX:
+        if np.all(is_satisfied) or type(constraint) is not Unsolved:
             return bool(np.all(is_satisfied))
 
         # Determine if each element of the constraint is *almost* true. Values from a cache are a solution, where some
         # constraints are at their limits. IPOPT leaves these violated by up to 1e-4 (its default `constr_viol_tol`): its
         # stricter tolerance applies to the problem after its internal scaling.
-        try:
-            LHS_value = self.value(constraint.dep(0))
-            RHS_value = self.value(constraint.dep(1))
-        except Exception:
-            raise ValueError(
-                """Could not evaluate the LHS and RHS of the constraint - are you sure you passed in a comparative expression?"""
-            )
+        LHS_value, RHS_value = self.value(list(_get_sides(constraint)[1:]))
         is_almost_satisfied = np.isclose(
             LHS_value,
             RHS_value,
@@ -1088,10 +1018,7 @@ class Opti(cas.Opti):
         None
             Sets the objective in-place.
         """
-        # f = cas.cse(f)
-        self._add_traced(f)
-        super().minimize(_to_objective(f))
-        self._objective = f
+        self._set_objective(f)
         self._maximize = False
 
     def maximize(
@@ -1101,7 +1028,7 @@ class Opti(cas.Opti):
         """
         Set the objective function that the optimizer will attempt to maximize upon `Opti.solve()`.
 
-        This is syntactic sugar for `opti.minimize(-f)`; see `Opti.minimize()` for details.
+        See `Opti.minimize()` for details.
 
         Parameters
         ----------
@@ -1114,11 +1041,17 @@ class Opti(cas.Opti):
         None
             Sets the objective in-place.
         """
-        # f = cas.cse(f)
-        self._add_traced(f)
-        super().minimize(-1 * _to_objective(f))
-        self._objective = f
+        self._set_objective(f)
         self._maximize = True
+
+    def _set_objective(self, f: Scalar) -> None:
+        f = _unsolved.record_tensor(as_array(f))
+        if np.size(f) != 1:
+            raise ValueError(
+                f"The objective must be a single number, but has the shape {np.shape(f)}: {f!r}"
+            )
+        self._objective = np.reshape(f, ())
+        self._change_problem()
 
     def parameter(
         self,
@@ -1194,99 +1127,224 @@ class Opti(cas.Opti):
             The parameter itself, an array with the shape of `value`. Use it as a NumPy array.
         """
         shape = np.shape(value) if n_params is None else (n_params,)
-        param = self._add_parameter(
-            _flat(value), int(np.prod(shape)), name, _stacklevel=_stacklevel + 1
+        return self._add_parameter(
+            _spread(value, shape), self._get_declaration(_stacklevel + 1), name
         )
-        param = from_casadi(
-            param, np.broadcast_to(value, shape), name=name or "parameter"
-        )
-        _owners[param.node] = weakref.ref(self)
-        return param
 
     def _add_parameter(
-        self,
-        value: float | np.ndarray,
-        n_params: int,
-        name: str | None,
-        _stacklevel: int,
-    ) -> cas.MX:
-        """Do the same as `parameter()`, but as a column of CasADi."""
-        # Create the parameter
-        param = super().parameter(n_params)
+        self, value: np.ndarray, declaration: tuple, name: str | None = None
+    ) -> Unsolved:
+        self._refuse_tensors(value)
+        value = np.array(value, dtype=float)
+        symbol = _unsolved.make_input(value, name or "parameter")
+        _owners[symbol.node] = weakref.ref(self)
+        self._parameters.append(_Input(symbol, value, declaration, name))
+        self._stores[symbol.node] = value, lambda x, _: x
+        return symbol
 
-        # Set the value of the parameter
-        self.set_value(param, value)
-
-        # Track where this parameter was declared in code.
-        self._parameter_declarations.append(
-            (
-                *inspect_tools.get_caller_source_location(
-                    stacklevel=_stacklevel + 1,
-                    truncate_stacklevel=True,
-                ),
-                name,
-            )
-        )
-
-        return param
-
-    ### CasADi's own methods, for arrays
-
-    def set_value(self, x: Unsolved, value: Vectorizable) -> None:
-        """Set the value of a parameter."""
-        super().set_value(_flat(x), _flat(value, _get_shape(x)))
-
-    def set_initial(self, x: Unsolved, value: Vectorizable | None = None) -> None:
-        """Set the initial guess of a variable."""
-        if (
-            value is None
-        ):  # `x` is then a list of assignments, such as from `sol.value_variables()`
-            super().set_initial(x)
-        else:
-            super().set_initial(_flat(x), _flat(value, _get_shape(x)))
-
-    def value(self, x: Vectorizable, *args) -> float | np.ndarray:
-        """Compute an expression that depends on parameters only."""
-        return _get_value(super().value, x, *args)
-
-    def dual(self, constraint: Unsolved) -> Unsolved:
-        """Return the dual variable of a constraint, which `sol()` then evaluates."""
-        dual = super().dual(_flat(constraint))
-        return dual if type(constraint) is cas.MX else _to_dual(dual, constraint)
+    ### The values of variables and parameters
 
     @staticmethod
-    def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> cas.MX:
-        """Return the constraint `lower <= x <= upper`."""
-        return cas.Opti.bounded(*(_flat(i, _get_shape(x)) for i in (lower, x, upper)))
+    def _refuse_tensors(value: Vectorizable) -> None:
+        if _is_tensor(value):
+            raise TypeError(
+                "The value of a parameter is a number, without derivatives. Use the tensor itself in the formulas of the "
+                "problem, in place of the parameter: then, the solution has derivatives by it."
+            )
+
+    def _assign(self, x: Unsolved, value: Vectorizable) -> None:
+        """Set the values of variables, parameters or dual variables, or of some of their elements, such as `x[3]`."""
+        x = as_array(x)
+        nodes = _unsolved.in_order(x, is_done=self._stores.__contains__)
+        if type(x) is not Unsolved or not all(map(self._is_selection, nodes)):
+            raise TypeError(
+                f"To set a value or an initial guess, pass what `opti.variable()` or `opti.parameter()` returned, or some "
+                f"elements of it, but not {x!r}."
+            )
+
+        ### Number the elements that it can consist of. NumPy says where each one goes.
+        sources, numbers, end = (
+            {x.node, *_unsolved.nodes_of([n.args for n in nodes])},
+            {},
+            0,
+        )
+        for node in sources & self._stores.keys():
+            start, end = end, end + np.size(node.value)
+            numbers[node] = np.arange(start, end).reshape(np.shape(node.value))
+        selected = np.ravel(_unsolved.evaluate(x, numbers)).astype(int)
+        values = np.full(end, np.nan)
+        values[selected] = np.ravel(np.get_value(_spread(value, x.shape)))
+
+        for node, own_numbers in numbers.items():
+            is_selected = np.isin(own_numbers, selected)
+            stored, to_stored = self._stores[node]
+            stored[is_selected] = np.asarray(to_stored(values[own_numbers], self))[
+                is_selected
+            ]
+        self._is_solved = False
+
+    @staticmethod
+    def _is_selection(node: _unsolved.Node) -> bool:
+        """Return whether a step only moves elements of its arrays, without any numbers of its own."""
+        if getattr(node.fn, "__name__", None) in ("concatenate", "stack"):
+            return all(
+                type(x) is _unsolved.Node or np.size(x) == 0 for x in node.args[0]
+            )
+        names = ("getitem", "reshape", "ravel", "transpose", "copy")
+        return getattr(node.fn, "__name__", None) in names
+
+    def set_value(self, x: Unsolved, value: Vectorizable) -> None:
+        """Set the value of a parameter, or of some of its elements."""
+        self._refuse_tensors(value)
+        self._assign(x, value)
+
+    def set_initial(self, x: Unsolved, value: Vectorizable) -> None:
+        """Set the initial guess of a variable, or of some of its elements."""
+        self._assign(x, value)
+
+    def _get_values(self, inputs: Sequence[_Input]) -> Values:
+        return {i.symbol.node: i.value.copy() for i in inputs}
+
+    def initial(self) -> "OptiSol":
+        """Return the point where the solver would start. For example, `opti.initial()(x)` is the initial guess of `x`."""
+        duals = [c.dual.node for c in self._constraints]
+        return OptiSol(
+            self,
+            {
+                **self._get_values(self._variables),
+                **self._get_values(self._parameters),
+                **{node: self._stores[node][0].copy() for node in duals},
+            },
+        )
+
+    def value(self, x: Any, at: "OptiSol | None" = None) -> Any:
+        """
+        Return the value of an expression, as `sol(x)` does.
+
+        Before `opti.solve()`, or after a change of the problem, this works only for expressions of parameters.
+        """
+        if at is None:
+            solved = self._newest_values if self._is_solved else {}
+            at = OptiSol(self, {**solved, **self._get_values(self._parameters)})
+        return at.value(x)
 
     @property
-    def debug(self) -> _Debug:
-        """The problem as it is now, solved or not, to look at its values."""
-        return _Debug(super().debug)
+    def debug(self) -> "_Debug":
+        """The point where the solver is or was last, also if it failed; before the first solve, the initial guess."""
+        values = {
+            **self.initial().values,
+            **self._newest_values,
+            **self._get_values(self._parameters),
+        }
+        return _Debug(self, values, self._newest_stats)
 
-    def casadi(self, x: Vectorizable) -> cas.MX:
+    def dual(self, constraint: Unsolved) -> Unsolved:
+        """Return the dual variable of a constraint, as `subject_to()` does. Then, `sol()` gives its value."""
+        for c in self._constraints:
+            if c.comparison is as_array(constraint).node:
+                return -c.dual if c.is_flipped else c.dual
+        raise ValueError(f"{constraint!r} is not a constraint of this problem.")
+
+    @staticmethod
+    def bounded(lower: Vectorizable, x: Unsolved, upper: Vectorizable) -> Unsolved:
+        """Return the constraint `lower <= x <= upper`."""
+        return np.logical_and(np.less_equal(lower, x), np.less_equal(x, upper))
+
+    ### The whole problem, as vectors
+
+    def _change_problem(self) -> None:
+        self._problem_so_far = self._engine = None
+        self._is_solved = False
+
+    @property
+    def _problem(self) -> Problem:
+        """The problem in the form that an engine solves."""
+        if self._problem_so_far is None:
+            f = -1 * self._objective if self._maximize else self._objective
+            constraints = list(self._constraints)
+            parts = [[c.g, c.lower, c.upper] for c in constraints]
+            used = {x.node: x for x in _unsolved.get_inputs([f, parts])}
+            variables, parameters = [
+                [i.symbol for i in own if used.pop(i.symbol.node, None) is not None]
+                for own in (self._variables, self._parameters)
+            ]
+            tensors = [x for x in used.values() if x.node.library]
+            if len(tensors) < len(used):
+                raise ValueError(
+                    "The objective or a constraint depends on something that does not belong to this `Opti`: "
+                    + ", ".join(repr(x) for x in used.values() if not x.node.library)
+                )
+            self._problem_so_far = Problem(
+                variables, parameters + tensors, f, constraints
+            )
+        return self._problem_so_far
+
+    x = property(lambda self: _flatten(self._problem.variables), doc="All variables that the problem depends on, as the solver sees them: scaled.")  # fmt: skip
+    p = property(
+        lambda self: _flatten(self._problem.parameters),
+        doc="All parameters that the problem depends on.",
+    )
+    f = property(lambda self: self._problem.f, doc="What the solver minimizes.")
+    g = property(
+        lambda self: _flatten([c.g for c in self._constraints]),
+        doc="All constraints: `lbg <= g <= ubg`.",
+    )
+    lbg = property(
+        lambda self: _flatten([c.lower for c in self._constraints]),
+        doc="The lower limits of `g`.",
+    )
+    ubg = property(
+        lambda self: _flatten([c.upper for c in self._constraints]),
+        doc="The upper limits of `g`.",
+    )
+    lam_g = property(
+        lambda self: _flatten([c.dual for c in self._constraints]),
+        doc="The dual variables of `g`.",
+    )
+    nx = property(
+        lambda self: sum(x.size for x in self._problem.variables),
+        doc="The size of `x`.",
+    )
+    ng = property(
+        lambda self: sum(c.g.size for c in self._constraints), doc="The size of `g`."
+    )
+
+    def __getattr__(self, name: str):
+        """Say what to use instead of the methods of `casadi.Opti`, which `Opti` inherited before version 5."""
+        advice = {
+            "solver": "Pass the options to `opti.solve(options={'ipopt.tol': 1e-6})`.",
+            "callback": "Pass the function to `opti.solve(callback=...)`.",
+            "stats": "Use `sol.stats()`, or `opti.debug.stats()` after a failed solve.",
+            "np": "Use `opti.p.size`.",
+            "advanced": "Use `opti.x`, `opti.f`, `opti.g` and `opti.casadi()`.",
+            "value_variables": "Use `opti.initial()` for the initial guess, or `sol(x)`.",
+            "value_parameters": "Use `opti.value(p)`.",
+        }.get(name)
+        message = f"`Opti` has no attribute `{name}`."
+        if advice:
+            message += f" Before version 5, this was CasADi's. {advice}"
+        raise AttributeError(message, name=name, obj=self)
+
+    def casadi(self, x: Vectorizable):
         """Return an array as a matrix of CasADi, for what only CasADi can do. See `array()` for the way back."""
+        import casadi as cas
+        from aerosandbox.optimization._casadi_engine import to_casadi
+
         return cas.MX(to_casadi(x))
 
-    def array(self, expression: cas.MX) -> Unsolved:
+    def array(self, expression) -> Unsolved:
         """Return an expression of CasADi as an array. With one column, it has one dimension; with one element, none."""
-        rows, columns = expression.shape
-        shape = (rows, columns) if columns > 1 else (rows,) if rows > 1 else ()
-        try:
-            guess = self.debug.value(cas.densify(expression), self.initial())
-        except RuntimeError:
-            guess = np.zeros(shape)
-        return from_casadi(expression, np.reshape(guess, shape), name="expression")
+        return as_array(expression)
 
     def solve(
         self,
-        parameter_mapping: dict[cas.MX, float] | None = None,
+        parameter_mapping: dict[Unsolved, float] | None = None,
         max_iter: int = 1000,
         max_runtime: float = 1e20,
         callback: Callable[[int], Any] | None = None,
         verbose: bool = True,
         jit: bool = False,  # TODO document, add unit tests for jit
-        detect_simple_bounds: bool = False,  # TODO document
+        detect_simple_bounds: bool = False,
         expand: bool = False,  # TODO document
         options: dict | None = None,  # TODO document
         behavior_on_failure: Literal["raise", "return_last"] = "raise",
@@ -1296,7 +1354,7 @@ class Opti(cas.Opti):
 
         Parameters
         ----------
-        parameter_mapping : dict[cas.MX, float] | None
+        parameter_mapping : dict[Unsolved, float] | None
             [Optional] Allows you to specify values for parameters. Dictionary where the key
             is the parameter and the value is the value to be set to. (For a vector parameter,
             this is an array, or a scalar for all elements.)
@@ -1365,10 +1423,6 @@ class Opti(cas.Opti):
             >>> sol = opti.solve()
             >>> x_opt = sol(x) # Get the value of variable x at the optimum.
         """
-        if self._traced and not self._is_solving_later:
-            sol = OptiSol(opti=self, cas_optisol=None)
-            sol.options = {"max_iter": max_iter, "verbose": verbose, "options": options}
-            return sol
         if parameter_mapping is None:
             parameter_mapping = {}
 
@@ -1419,14 +1473,14 @@ class Opti(cas.Opti):
                             f'Use `freeze_style="parameter"` (the default) if you want to load frozen variables '
                             f"from a cache file."
                         )
-                    if not var.is_manually_frozen:
+                    if var.node not in self._manually_frozen:
                         parameter_mapping = {**parameter_mapping, var: val}
 
         ### Map any parameters to needed values
         for k, v in parameter_mapping.items():
             if not _is_unknown(k):
                 raise TypeError(
-                    f"All keys in `parameter_mapping` must be CasADi parameters; you gave an object of type '{type(k).__name__}'.\n"
+                    f"All keys in `parameter_mapping` must be parameters; you gave an object of type '{type(k).__name__}'.\n"
                     f"In general, make sure all keys are the result of calling `opti.parameter()`."
                 )
 
@@ -1452,100 +1506,90 @@ class Opti(cas.Opti):
 
         self._check_parametric_constraints()
 
-        ### Set solver settings.
-        from aerosandbox.geometry.airfoil import _neuralfoil_block
-
-        if options is None:
-            options = {}
-
-        default_options = {
-            "ipopt.sb": "yes",  # Hide the IPOPT banner.
-            "ipopt.max_iter": max_iter,
-            "ipopt.max_cpu_time": max_runtime,
-            "ipopt.mu_strategy": "adaptive",
-            "ipopt.fast_step_computation": "yes",
-            "detect_simple_bounds": detect_simple_bounds,
-            "expand": expand,
-        }
-        if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
-            default_options["ipopt.warm_start_init_point"] = "yes"
-
-        if jit and not _neuralfoil_block.is_in_graph(cas.veccat(self.f, self.g)):
-            default_options["jit"] = True
-            # options["compiler"] = "shell"  # Recommended by CasADi devs, but doesn't work on my machine
-            default_options["jit_options"] = {
-                "flags": ["-O3"],
-                # "verbose": True
-            }
-
-        if verbose:
-            default_options["ipopt.print_level"] = 5  # Verbose, per-iteration printing.
-        else:
-            default_options["print_time"] = False  # No time printing
-            default_options["ipopt.print_level"] = 0  # No printing from IPOPT
-
-        options = {**default_options, **options}
-        self.solver("ipopt", options)
-
-        # Set the callback
-        if callback is not None:
-            self.callback(callback)
-
-        # Do the actual solve
         if behavior_on_failure not in ("raise", "return_last"):
             raise ValueError(
                 f"Invalid value of `behavior_on_failure`: got {behavior_on_failure!r}, "
                 f'but it must be one of "raise" or "return_last".'
             )
-        try:
-            sol = OptiSol(opti=self, cas_optisol=super().solve())
-        except RuntimeError as e:
-            if not self.debug.solved():
-                raise  # The solver did not even start, since the problem is invalid.
 
+        settings = {
+            "max_iter": max_iter,
+            "max_runtime": max_runtime,
+            "callback": callback,
+            "verbose": verbose,
+            "warm_start_duals": self._warm_start_duals,
+            "jit": jit,
+            "detect_simple_bounds": detect_simple_bounds,
+            "expand": expand,
+            "options": dict(options or {}),
+        }
+        start = self.initial().values
+
+        def on_iteration(iteration: int, values: Values) -> None:
+            self._newest_values = {**start, **values}
+            callback(iteration)
+
+        # If nothing changed, the engine is kept: a new one would differentiate the whole problem again.
+        if self._engine is None or settings != self._engine_settings:
+            self._engine = CasadiEngine(
+                self._problem,
+                **{**settings, "callback": callback and on_iteration},
+            )
+            self._engine_settings = settings
+        engine = self._engine
+        if callback is not None:
+            # The callback refers to this `Opti`, so an engine that is kept would keep both in memory
+            self._engine = None
+
+        run = functools.partial(self._run, engine, behavior_on_failure)
+        if _is_traced(self._problem.parameters):
+            # `jax.jit()` or `jax.vmap()` traces a function now. This solves when that function runs.
+            return OptiSol(self, start, has_derivatives=True, run_later=run)
+        return run(start)
+
+    def _run(
+        self,
+        engine: Engine,
+        behavior_on_failure: Literal["raise", "return_last"],
+        start: Values,
+    ) -> "OptiSol":
+        """Solve the problem from a point."""
+        values, stats = engine.solve(start)
+        values = {**start, **values}
+        self._newest_values, self._newest_stats, self._is_solved = values, stats, True
+        sol = OptiSol(self, values, stats, has_derivatives=stats["success"])
+
+        if not stats["success"]:
             advice = (
                 "To look for mistakes in the model, run `print(opti.check())`. To find out which constraints "
                 "conflict, run `print(opti.explain_infeasibility())`."
             )
             if behavior_on_failure == "raise":
-                e.add_note(advice)
-                raise
+                error = _SolveFailed(
+                    f"Solver failed: its return_status is '{stats['return_status']}'. `opti.debug(x)` gives the values "
+                    "where it stopped."
+                )
+                error.add_note(advice)
+                raise error
 
             import warnings
 
             warnings.warn(f"Optimization failed. Returning last solution. {advice}")
-            sol = OptiSol(opti=self, cas_optisol=self.debug)
-        finally:
-            _neuralfoil_block.newest_runs.results.clear()  # To free their memory
-            if callback is not None:
-                self.callback()  # Otherwise, later solves would call it, too.
 
-        if self.save_to_cache_on_solve and sol.stats()["success"]:
+        elif self.save_to_cache_on_solve:
             self.save_solution()
 
         return sol
 
-    def solver(self, name: str, options: dict | None = None, *args) -> None:
-        """
-        Set the solver, as `casadi.Opti.solver()` does. (`Opti.solve()` calls this for you.)
-
-        If nothing changed since the last call, the solver is kept: a new one would differentiate the whole
-        problem again.
-        """
-        call = (name, dict(options or {}), args)
-        if call != self._solver_call:
-            super().solver(name, options or {}, *args)
-            self._solver_call = call
-
     def solve_sweep(
         self,
-        parameter_mapping: dict[cas.MX, np.ndarray],
+        parameter_mapping: dict[Unsolved, np.ndarray],
         update_initial_guesses_between_solves: bool = False,
         verbose: bool = True,
         solve_kwargs: dict | None = None,
         return_callable: bool = False,
         garbage_collect_between_runs: bool = False,
-    ) -> np.ndarray | Callable[[cas.MX], np.ndarray]:
+    ) -> np.ndarray | Callable[[Unsolved], np.ndarray]:
         """
         Solve the optimization problem repeatedly over a sweep of parameter values.
 
@@ -1555,7 +1599,7 @@ class Opti(cas.Opti):
 
         Parameters
         ----------
-        parameter_mapping : dict[cas.MX, np.ndarray]
+        parameter_mapping : dict[Unsolved, np.ndarray]
             A dictionary where each key is a parameter (created via `Opti.parameter()`) and
             each value is an array of values to sweep that parameter over. If multiple
             parameters are given, the value arrays are broadcast against each other (using
@@ -1580,7 +1624,7 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        np.ndarray | Callable[[cas.MX], np.ndarray]
+        np.ndarray | Callable[[Unsolved], np.ndarray]
             If `return_callable` is False (default): a NumPy object-array of `OptiSol`
             objects, with the same shape as the broadcasted parameter value arrays. Runs
             where the solver failed contain None instead of an `OptiSol`.
@@ -1604,7 +1648,7 @@ class Opti(cas.Opti):
         }
 
         # Split parameter_mappings up so that it can be passed into run()
-        keys: tuple[cas.MX] = tuple(parameter_mapping.keys())
+        keys: tuple[Unsolved] = tuple(parameter_mapping.keys())
         values: tuple[np.ndarray] = np.broadcast_arrays(*parameter_mapping.values())
 
         # Display an output
@@ -1622,7 +1666,7 @@ class Opti(cas.Opti):
                 gc.collect()
 
             # Reconstruct parameter mapping on a run-by-run basis by zipping together keys and this run's values.
-            parameter_mappings_for_this_run: dict[cas.MX, float] = {
+            parameter_mappings_for_this_run: dict[Unsolved, float] = {
                 k: v for k, v in zip(keys, args)
             }
 
@@ -1668,9 +1712,7 @@ class Opti(cas.Opti):
 
                 return None
 
-            except RuntimeError:
-                if not self.debug.solved():
-                    raise  # This is a mistake in the problem, and not a solve that failed.
+            except _SolveFailed:
                 if verbose:
                     stats = self.debug.stats()
                     print(
@@ -1679,19 +1721,17 @@ class Opti(cas.Opti):
 
                 return None
 
-        # (Not with `np.vectorize()`, which shows a warning if CasADi divides by zero during a solve.)
+        # (Not with `np.vectorize()`, which shows a warning if the engine divides by zero during a solve.)
         sols = np.empty(values[0].shape, dtype=object)
         for index in np.ndindex(sols.shape):
             sols[index] = run(*[v[index] for v in values])
 
         if return_callable:
 
-            def get_vals(x: cas.MX) -> np.ndarray:
+            def get_vals(x: Unsolved) -> np.ndarray:
                 values = [None if sol is None else sol.value(x) for sol in sols.flat]
 
-                if not isinstance(
-                    x, (int, float, np.ndarray, cas.MX, cas.DM, Unsolved)
-                ):
+                if not (_is_unknown(x) or isinstance(x, (int, float, np.ndarray))):
                     # Another type of object, such as an airplane
                     result = np.full(sols.shape, np.nan, dtype=object)
                     for index, value in zip(np.ndindex(sols.shape), values):
@@ -1700,9 +1740,7 @@ class Opti(cas.Opti):
                     return result
 
                 solved = [value for value in values if value is not None]
-                shape = np.shape(
-                    solved[0] if solved else self.debug.value(x, self.initial())
-                )
+                shape = np.shape(solved[0] if solved else self.initial()(x))
                 return np.array(
                     [np.full(shape, np.nan) if v is None else v for v in values],
                     dtype=float,
@@ -1780,28 +1818,26 @@ class Opti(cas.Opti):
             **(solve_kwargs.get("options") or {}),
         }
 
-        ### Find the size of each element of `opti.x`: its value for one `scale`, or for one unit of the logarithm.
-        problem = self.advanced.baked_copy()
-        symbols = problem.active_symvar(cas.OPTI_VAR)
-        sizes, is_log = [], []
-        for symbol in symbols:
-            first_index = self._variable_declarations.keys()[problem.get_meta(symbol).i]
-            is_log += [first_index in self._log_scales] * symbol.numel()
-            sizes.append(
-                1 / self._log_scales.get(first_index, 1) * np.ones(symbol.numel())
-            )
-        sizes = np.concatenate(sizes)
-        is_log = np.array(is_log)
-        variable_of_element = np.repeat(
-            np.arange(len(symbols)), [symbol.numel() for symbol in symbols]
+        ### Find the size of each element: its value for one `scale`, or for one unit of the logarithm.
+        variables = self._problem.variables
+        inputs = {v.symbol.node: v for v in self._variables}
+        inputs = [inputs[symbol.node] for symbol in variables]
+        sizes = _flatten(
+            [
+                np.ones(v.value.shape) / (self.value(v.scale) if v.is_log else 1)
+                for v in inputs
+            ]
         )
-        samples = 2 * qmc.LatinHypercube(d=len(symbols), seed=seed).random(n_starts) - 1
+        is_log = _flatten([np.full(v.value.shape, v.is_log) for v in inputs]) == 1
+        variable_of_element = np.repeat(
+            np.arange(len(inputs)), [v.value.size for v in inputs]
+        )
+        samples = 2 * qmc.LatinHypercube(d=len(inputs), seed=seed).random(n_starts) - 1
         samples[0, :] = 0
         shifts = spread * samples[:, variable_of_element] * sizes
-
         ### Solve
-        x = cas.densify(self.x)
-        initial_x = np.atleast_1d(self.debug.value(x, self.initial()))
+        x = self.x
+        initial_x = self.initial()(x)
         save_to_cache_on_solve = self.save_to_cache_on_solve
         warm_start_duals = self._warm_start_duals
         self.save_to_cache_on_solve = False
@@ -1811,7 +1847,7 @@ class Opti(cas.Opti):
         error = None
         try:
             for shift in shifts:
-                self.set_initial(self.x, initial_x + shift)
+                self.set_initial(x, initial_x + shift)
                 try:
                     sol = self.solve(**solve_kwargs)
                 except _ViolatedParametricConstraint:
@@ -1822,7 +1858,7 @@ class Opti(cas.Opti):
                 if sol.stats()["success"]:
                     sols.append(sol)
         finally:
-            self.set_initial(self.x, initial_x)
+            self.set_initial(x, initial_x)
             self.save_to_cache_on_solve = save_to_cache_on_solve
             self._warm_start_duals = warm_start_duals
 
@@ -1832,10 +1868,10 @@ class Opti(cas.Opti):
             ) from error
 
         ### Merge the solutions that agree, starting with the best one.
-        sols.sort(key=lambda sol: sol._sol.value(self.f))
+        sols.sort(key=lambda sol: sol._get_numbers(self.f))
         optima = []  # Elements are [solution, value of x, number of starts that lead here, ratios]
         for sol in sols:
-            x_value = np.atleast_1d(sol._sol.value(x)) / sizes
+            x_value = sol._get_numbers(x) / sizes
             # Log-transformed variables, relative to their initial guesses
             ratios = np.exp(np.where(is_log, x_value - initial_x / sizes, 0))
             for optimum in optima:
@@ -1868,101 +1904,77 @@ class Opti(cas.Opti):
         return [sol for sol, *_ in optima]
 
     ### Debugging Methods
+    @staticmethod
+    def _describe_all(
+        arrays: list, descriptions: Callable, indices: Sequence[int]
+    ) -> list[str]:
+        """Describe the arrays that some elements belong to, if the elements of all arrays count one after the other."""
+        ends = np.cumsum(np.array([np.size(x) for x in arrays]))
+        elements = {}  # index of the array : its elements
+        for index in np.unique(indices):
+            i = int(np.searchsorted(ends, index, side="right"))
+            start = ends[i] - np.size(arrays[i])
+            elements.setdefault(i, []).append(int(index - start))
+        return [
+            _describe_elements(*descriptions(i), elements[i], np.shape(arrays[i]))
+            for i in elements
+        ]
+
     def _describe_variables(self, indices: Sequence[int]) -> list[str]:
         """
         Describe the variables that some elements of `opti.x` belong to, in a few words each.
         """
-        # `opti.x` holds only the variables that the problem depends on, so its indices are not those of
-        # `_variable_declarations`.
-        problem = self.advanced.baked_copy()
-        symbols = problem.active_symvar(cas.OPTI_VAR)
-        declarations = self._variable_declarations.values()
-        ends = np.cumsum(np.array([symbol.numel() for symbol in symbols]))
-
-        elements = {}  # index of the variable : its elements
-        for index in np.unique(indices):
-            i = int(np.searchsorted(ends, index, side="right"))
-            start = ends[i] - symbols[i].numel()
-            elements.setdefault(i, []).append(int(index - start))
-
-        return [
-            _describe_elements(
-                *_describe_declaration(declarations[problem.get_meta(symbols[i]).i]),
-                elements[i],
-                symbols[i].numel(),
-            )
-            for i in elements
-        ]
+        symbols = self._problem.variables
+        declarations = {v.symbol.node: v.declaration for v in self._variables}
+        return self._describe_all(
+            symbols,
+            lambda i: _describe_declaration(declarations[symbols[i].node]),
+            indices,
+        )
 
     def _describe_constraints(self, indices: Sequence[int]) -> list[str]:
         """
         Describe the constraints that some elements of `opti.g` belong to, in a few words each.
         """
-        starts = np.array(list(self._constraint_declarations.keys()), dtype=int)
+        return self._describe_all(
+            [c.g for c in self._constraints],
+            lambda i: self._describe_constraint(self._constraints[i]),
+            indices,
+        )
 
-        elements = {}  # index of the first element of the constraint : its elements
-        for index in np.unique(indices):
-            start = int(starts[np.searchsorted(starts, index, side="right") - 1])
-            elements.setdefault(start, []).append(int(index - start))
-
-        return [
-            _describe_elements(
-                *self._describe_constraint(start),
-                elements[start],
-                self._constraint_declarations[start][3],
-            )
-            for start in elements
-        ]
-
-    def _describe_constraint(self, first_index: int) -> tuple[str, str]:
+    @staticmethod
+    def _describe_constraint(constraint: _Constraint) -> tuple[str, str]:
         """
         Describe a constraint in a few words, and give its location; see `_describe_declaration()`.
         """
         description, location = _describe_declaration(
-            self._constraint_declarations[first_index],
-            self._constraint_list_indices.get(first_index),
+            constraint.declaration, constraint.list_index
         )
-        if first_index in self._constraint_roles:  # Then, this describes a variable.
-            description += f" ({self._constraint_roles[first_index]})"
+        if constraint.role is not None:  # Then, this describes a variable.
+            description += f" ({constraint.role})"
         return description, location
 
-    def _get_constraint_limits(
-        self, problem: cas.OptiAdvanced, value: Callable[[cas.MX], Any]
-    ) -> np.ndarray:
+    @staticmethod
+    def _get_constraint_limits(problem: Problem, point: "OptiSol") -> np.ndarray:
         """
         Get the size of the limit of each element of `opti.g`, so that changes of it can be given in percent.
 
         For `x <= 10`, this is 10. For constraints with expressions on both sides, this is the
         size of the larger one. If the limit is zero (or if there is none, i.e., it is
         infinite), then no change of it can be given in percent, so this is NaN.
-
-        Here, `problem` is a version of this problem in which it is "baked" (a CasADi term), and `value` is a
-        function that evaluates expressions.
         """
         limits = []
-        for constraint, (start, declaration) in zip(
-            problem.constraints(), self._constraint_declarations.items()
-        ):
-            meta = problem.get_meta_con(constraint)
-            if (
-                start in self._log_bounds
-            ):  # Then, a change of 1% is a shift of the logarithm by 0.01.
-                limit = 1 / self._constraint_units[start]
-            elif meta.type in (cas.OPTI_EQUALITY, cas.OPTI_INEQUALITY):
-                # One side has only parameters. CasADi keeps this as the bound(s) of the constraint.
-                bounds = [
-                    np.abs(value(cas.densify(bound))) for bound in (meta.lb, meta.ub)
-                ]
-                limit = np.where(np.isfinite(bounds[0]), *bounds)
-            elif meta.type == cas.OPTI_DOUBLE_INEQUALITY:
-                limit = np.abs(value(cas.densify(meta.canon)))
+        for c in problem.constraints:
+            if c.log_bound is not None:
+                # Then, a change of 1% is a shift of the logarithm by 0.01.
+                sizes = [1 / np.asarray(c.unit) if np.is_number(c.unit) else 1 / c.unit]
             else:
-                sides = [
-                    np.abs(value(cas.densify(meta.original.dep(i)))) for i in (0, 1)
-                ]
-                limit = np.maximum(*sides)
-            limits.append(limit * np.ones(declaration[3]))
-        limits = np.concatenate(limits) if limits else np.zeros(0)
+                sizes = [np.abs(side) for side in c.sides]
+            limits.append([_spread(size, c.g.shape) for size in sizes])
+        limits = [
+            functools.reduce(np.maximum, sizes) for sizes in point._get_numbers(limits)
+        ]
+        limits = _flatten(limits)
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
     def explain_infeasibility(self) -> _Report:
@@ -2025,27 +2037,20 @@ class Opti(cas.Opti):
             )
         self._check_parametric_constraints()  # No change of the variables can satisfy these.
 
-        problem = self.advanced.baked_copy()
-
-        initial_x = self.debug.value(self.x, self.initial())
-        parameters = self.debug.value(self.p, self.initial())
-
-        def evaluate(expression: cas.MX, x=initial_x) -> np.ndarray:
-            function = cas.Function("evaluate", [self.x, self.p], [expression])
-            return function(x, parameters).full().flatten()
+        problem, initial = self._problem, self.initial()
 
         ### Express all constraints relative to the sizes of their limits.
-        limits = self._get_constraint_limits(problem, evaluate)
+        limits = self._get_constraint_limits(problem, initial)
         sizes = np.where(np.isfinite(limits), limits, 1)
-        g = cas.densify(self.g) / sizes
-        lbg, ubg = evaluate(self.lbg) / sizes, evaluate(self.ubg) / sizes
+        g = self.g / sizes
+        _, lbg, ubg = initial._get_constraints()
+        lbg, ubg = lbg / sizes, ubg / sizes
         is_equality = lbg == ubg
 
-        starts = np.array(list(self._constraint_declarations.keys()), dtype=int)
-        constraint_of_element = np.searchsorted(starts, np.arange(self.ng), "right") - 1
-
-        def take(expression: cas.MX, elements: np.ndarray) -> cas.MX:
-            return expression[elements.tolist()] if len(elements) > 0 else cas.MX(0, 1)
+        n = len(problem.constraints)
+        constraint_of_element = np.repeat(
+            np.arange(n), [c.g.size for c in problem.constraints]
+        )
 
         for relax_equalities in (False, True):
             ### Solve the problem where each constraint has a change of its limit, which is an additional variable.
@@ -2055,82 +2060,88 @@ class Opti(cas.Opti):
             above = np.flatnonzero(can_change & np.isfinite(ubg))
             elements = np.concatenate((fixed, below, above)).astype(int)
 
-            changes = cas.MX.sym("changes", len(starts))
-            changes_of_elements = take(changes, constraint_of_element)
-            relaxed_g = cas.vertcat(
-                take(g, fixed),
-                take(g + changes_of_elements, below),
-                take(g - changes_of_elements, above),
+            changes = _unsolved.make_input(np.ones(n), "changes")
+            changes_of_elements = changes[constraint_of_element]
+            relaxed = [
+                (g[fixed], lbg[fixed], ubg[fixed]),
+                (
+                    (g + changes_of_elements)[below],
+                    lbg[below],
+                    np.full(len(below), np.inf),
+                ),
+                (
+                    (g - changes_of_elements)[above],
+                    np.full(len(above), -np.inf),
+                    ubg[above],
+                ),
+                (changes, np.zeros(n), np.full(n, np.inf)),
+            ]
+            relaxed = [
+                Constraint(
+                    *parts, _unsolved.make_input(np.zeros(len(parts[1])), "dual")
+                )
+                for parts in relaxed
+            ]
+            engine = CasadiEngine(
+                Problem(
+                    [*problem.variables, changes],
+                    problem.parameters,
+                    np.sum(changes),
+                    relaxed,
+                ),
+                detect_simple_bounds=True,  # For `changes >= 0`
+                options={"show_eval_warnings": False},
             )
-            solver = cas.nlpsol(
-                "explain_infeasibility",
-                "ipopt",
-                {
-                    "x": cas.vertcat(self.x, changes),
-                    "p": self.p,
-                    "f": cas.sum1(changes),
-                    "g": relaxed_g,
-                },
-                {
-                    "print_time": False,
-                    "show_eval_warnings": False,
-                    "ipopt.print_level": 0,
-                    "ipopt.sb": "yes",
-                    "ipopt.max_iter": 1000,
-                    "ipopt.mu_strategy": "adaptive",
-                },
+            start = {c.dual.node: np.zeros(c.dual.shape) for c in relaxed}
+            values, stats = engine.solve(
+                {**initial.values, changes.node: np.ones(n), **start}
             )
-            solution = solver(
-                x0=cas.vertcat(initial_x, cas.DM.ones(len(starts))),
-                p=parameters,
-                lbx=cas.vertcat(-cas.DM.inf(self.nx), cas.DM.zeros(len(starts))),
-                lbg=cas.vertcat(lbg[fixed], lbg[below], -cas.DM.inf(len(above))),
-                ubg=cas.vertcat(ubg[fixed], cas.DM.inf(len(below)), ubg[above]),
-            )
-            if solver.stats()["success"]:
+            if stats["success"]:
                 break
         else:
             raise RuntimeError(
                 "Could not explain this: even the problem where all constraints can change could not be solved from "
-                f"this initial guess (status: '{solver.stats()['return_status']}').\n"
+                f"this initial guess (status: '{stats['return_status']}').\n"
                 "To look for other mistakes in the model, run `print(opti.check())`."
             )
 
         ### Find out which constraints change, and which ones make them change.
         # Both the changes and the multipliers are in units of the size of the limit, so that 1 is large for both.
         tolerance = 1e-5
-        change_of_constraint = solution["x"][self.nx :].full().flatten()
-        multipliers = np.abs(solution["lam_g"].full().flatten())
+        change_of_constraint = values[changes.node]
+        multipliers = np.abs(_flatten([values[c.dual.node] for c in relaxed[:3]]))
         in_conflict = np.isin(np.arange(self.ng), elements[multipliers > tolerance]) | (
             change_of_constraint[constraint_of_element] > tolerance
         )
 
         # If the limit is an expression, its size has changed since the initial guess.
-        evaluate_solution = functools.partial(evaluate, x=solution["x"][: self.nx])
-        limits = self._get_constraint_limits(problem, evaluate_solution)
+        point = OptiSol(self, {**initial.values, **values})
+        limits = self._get_constraint_limits(problem, point)
         changes = []
-        for start, change in zip(starts, change_of_constraint):
+        for i, (constraint, change) in enumerate(
+            zip(problem.constraints, change_of_constraint)
+        ):
             if change > tolerance:
-                elements = np.arange(
-                    start, start + self._constraint_declarations[start][3]
+                elements = np.flatnonzero(constraint_of_element == i)
+                bound = 1 if constraint.log_bound is None else constraint.log_bound
+                unit, log_bound = (
+                    np.ravel(_spread(point(value), constraint.g.shape))
+                    for value in (constraint.unit, bound)
                 )
-                unit = self._constraint_units.get(start, 1) * np.ones(len(elements))
                 absolute = change * sizes[elements] * unit
-                if start in self._log_bounds:
+                if constraint.log_bound is not None:
                     # Convert it from a shift of the logarithm.
-                    if self._constraint_roles[start] == "lower bound":
+                    if constraint.role == "lower bound":
                         relative = 1 - np.exp(-absolute)
                     else:
                         relative = np.exp(absolute) - 1
-                    absolute = relative * evaluate_solution(
-                        cas.MX(self._log_bounds[start])
-                    )
+                    absolute = relative * log_bound
                 else:
                     relative = absolute / (limits[elements] * unit)
 
                 has_limit = np.isfinite(lbg[elements]) | np.isfinite(ubg[elements])
                 relative, absolute = relative[has_limit], absolute[has_limit]
-                description, location = self._describe_constraint(start)
+                description, location = self._describe_constraint(constraint)
                 changes.append(
                     {
                         "constraint": f"`{description}` ({location})",
@@ -2142,7 +2153,6 @@ class Opti(cas.Opti):
                         "absolute": float(np.max(absolute)),
                     }
                 )
-
         feasible = len(changes) == 0
         conflict = []
         if not feasible:
@@ -2231,39 +2241,24 @@ class Opti(cas.Opti):
             problems.append({"kind": kind, "message": "\n    ".join(lines)})
 
         ### Evaluate the model. Below, row 0 is the objective, and the other rows are the constraints.
+        problem = self._problem
         x = self.x
-        rows = cas.densify(cas.vertcat(self.f, self.g))
-        jacobian = cas.jacobian(rows, x)
-        entry_rows, entry_columns = (
-            np.array(indices, dtype=int)
-            for indices in jacobian.sparsity().get_triplet()
+        rows = _flatten([problem.f, *(c.g for c in problem.constraints)])
+        entry_rows, entry_columns, jacobian = CasadiEngine.jacobian(
+            rows, problem.variables
         )
 
-        initial_x = np.atleast_1d(self.debug.value(cas.densify(x), self.initial()))
-        parameters = self.debug.value(self.p, self.initial())
-
-        def evaluate(expressions: list[cas.MX], x_value: np.ndarray) -> list:
-            outputs = cas.Function("evaluate", [x, self.p], expressions).call(
-                [x_value, parameters]
-            )
-            return [output.full().flatten() for output in outputs]
-
-        def evaluate_model(x_value: np.ndarray) -> list:
-            return evaluate(
-                [
-                    rows,
-                    cas.vertcat(0, self.lbg),
-                    cas.vertcat(0, self.ubg),
-                    jacobian.nz[:],
-                ],
-                x_value,
-            )
+        def evaluate_model(point: OptiSol) -> list:
+            lower = _flatten([0, *(c.lower for c in problem.constraints)])
+            upper = _flatten([0, *(c.upper for c in problem.constraints)])
+            return [np.asarray(i) for i in point([rows, lower, upper, jacobian])]
 
         def add_not_finite(bad_rows, bad_entries, what: str) -> None:
             """
             Adds a problem for the objective and for each constraint in these rows, with the variables of these entries.
             """
-            starts = [0, *(1 + start for start in self._constraint_declarations)]
+            sizes = [c.g.size for c in self._constraints]
+            starts = np.cumsum(np.array([0, 1, *sizes]))[:-1]
             row_groups = np.searchsorted(starts, bad_rows, side="right")
 
             # If the derivatives do not tell where it comes from, it can be any variable in the row.
@@ -2286,12 +2281,21 @@ class Opti(cas.Opti):
                 add_problem("not finite", message, variables)
 
         ### Look for NaN and infinite numbers at the initial guess.
-        values, lbg, ubg, derivatives = evaluate_model(initial_x)
-        # Second derivatives: the derivative of each entry of the Jacobian, summed over all elements of x.
-        (second_derivatives,) = evaluate(
-            [cas.densify(cas.jtimes(jacobian.nz[:], x, cas.DM.ones(x.shape)))],
-            initial_x,
+        initial = self.initial()
+        initial_x = initial(x)
+        values, lbg, ubg, derivatives = evaluate_model(initial)
+        # Second derivatives: the derivative of each entry of the Jacobian, summed over all elements of x. (This is its
+        # derivative by a shift that all elements have in common.)
+        shift = _unsolved.make_input(0.0, "shift")
+        moved = {v.node: v + shift for v in problem.variables}
+        moved |= {p.node: p for p in problem.parameters}
+        entry, _, second = CasadiEngine.jacobian(
+            _unsolved.evaluate(jacobian, moved), [shift]
         )
+        second_derivatives = np.zeros(len(derivatives))
+        second_derivatives[entry] = OptiSol(
+            self, {**initial.values, shift.node: np.zeros(())}
+        )(second)
 
         is_reported = ~np.isfinite(values) | np.isnan(lbg) | np.isnan(ubg)
         add_not_finite(
@@ -2326,7 +2330,12 @@ class Opti(cas.Opti):
                 setting_rows.append(row)
 
         if setting_rows and np.all(np.isfinite(set_x)):
-            values, _, _, derivatives = evaluate_model(set_x)
+            ends = np.cumsum(np.array([v.size for v in problem.variables]))
+            parts = zip(problem.variables, np.split(set_x, ends[:-1]))
+            set_values = {v.node: part.reshape(v.shape) for v, part in parts}
+            values, _, _, derivatives = evaluate_model(
+                OptiSol(self, {**initial.values, **set_values})
+            )
             # This Newton step is exact only for linear constraints.
             tolerance = 1e-9 * (1 + np.abs(lbg[setting_rows]))
             if np.all(np.abs(values - lbg)[setting_rows] <= tolerance):
@@ -2342,24 +2351,22 @@ class Opti(cas.Opti):
         # If there is an objective, an inequality with only one variable (i.e., a bound) is not an effect.
         is_bound = is_lone & ~is_equality & (0 in entry_rows)
         is_bound[0] = False
-        has_effect = np.isin(np.arange(x.numel()), entry_columns[~is_bound[entry_rows]])
+        has_effect = np.isin(np.arange(x.size), entry_columns[~is_bound[entry_rows]])
 
-        problem = self.advanced.baked_copy()
-        variables_with_effect = set()
-        end = 0
-        for symbol in problem.active_symvar(cas.OPTI_VAR):
-            start, end = end, end + symbol.numel()
+        with_effect, end = set(), 0
+        for symbol in problem.variables:
+            start, end = end, end + symbol.size
             if np.any(has_effect[start:end]):
-                variables_with_effect.add(problem.get_meta(symbol).i)
+                with_effect.add(symbol.node)
 
         without_effect = [
             _describe_elements(
-                *_describe_declaration(declaration),
-                range(declaration[3]),
-                declaration[3],
+                *_describe_declaration(v.declaration),
+                range(v.value.size),
+                v.value.shape,
             )
-            for i, declaration in enumerate(self._variable_declarations.values())
-            if i not in variables_with_effect
+            for v in self._variables
+            if v.symbol.node not in with_effect
         ]
         if without_effect:
             add_problem(
@@ -2370,23 +2377,22 @@ class Opti(cas.Opti):
 
         ### Look for more equations than variables, in any subset of the equations.
         equality_rows = np.flatnonzero(is_equality)
-        sparsity, _ = jacobian.sparsity().sub(
-            equality_rows.tolist(), list(range(x.numel()))
+        equations, n_variables = _find_overdetermined_part(
+            np.searchsorted(equality_rows, entry_rows[is_equality[entry_rows]]),
+            entry_columns[is_equality[entry_rows]],
+            (len(equality_rows), x.size),
         )
-        # This is the Dulmage-Mendelsohn decomposition. Its first block has the equations that are too many for their
-        # variables.
-        _, row_order, _, _, _, coarse_rows, coarse_columns = sparsity.btf()
-        n_equations, n_variables = coarse_rows[2], coarse_columns[1]
+        n_equations = len(equations)
         if n_equations > n_variables:
             add_problem(
                 "overdetermined",
                 f"There are more equations than variables: {_count(n_equations, 'equation')} for "
                 f"{_count(n_variables, 'variable')}. Unless some repeat others, they conflict:",
-                self._describe_constraints(equality_rows[row_order[:n_equations]] - 1),
+                self._describe_constraints(equality_rows[equations] - 1),
             )
 
         ### Write the text.
-        size = f"{_count(x.numel(), 'variable')} and {_count(self.ng, 'constraint')}"
+        size = f"{_count(x.size, 'variable')} and {_count(self.ng, 'constraint')}"
         if problems:
             lines = [f"Problems found: {len(problems)} (in a model of {size})"]
             for i, problem in enumerate(problems):
@@ -2429,46 +2435,12 @@ class Opti(cas.Opti):
         ### Check inputs
         if index < 0:
             raise ValueError("Indices must be nonnegative.")
-        if index >= self._variable_index_counter:
-            raise ValueError(
-                f"The variable index exceeds the number of declared variables ({self._variable_index_counter})!"
-            )
-
-        problem = self.advanced.baked_copy()
-        used = [
-            problem.get_meta(symbol).i for symbol in problem.active_symvar(cas.OPTI_VAR)
-        ]
-        declarations = self._variable_declarations.values()
-        unused = [i for i in range(len(declarations)) if i not in used]
-        for i in used + unused:
-            filename, lineno, code_context, n_vars = declarations[i]
-            if index < n_vars:
-                break
-            index -= n_vars
-        source = inspect_tools.get_source_code_from_location(
-            filename=filename,
-            lineno=lineno,
-            code_context=code_context,
-        ).strip("\n")
-        is_scalar = n_vars == 1
-        title = f"{'Scalar' if is_scalar else 'Vector'} variable"
-        if not is_scalar:
-            title += f" (index {index} of {n_vars})"
-        string = "\n".join(
-            [
-                "",
-                f"{title} defined in `{str(filename) if use_full_filename else filename.name}`, line {lineno}:",
-                "",
-                "```",
-                source,
-                "```",
-            ]
+        used = {x.node for x in self._problem.variables}
+        variables = sorted(self._variables, key=lambda v: v.symbol.node not in used)
+        arrays = [(v.value.shape, v.declaration) for v in variables]
+        return self._show_declaration(
+            "variable", arrays, index, use_full_filename, return_string
         )
-
-        if return_string:
-            return string
-        else:
-            print(string)
 
     def find_constraint_declaration(
         self, index: int, use_full_filename: bool = False, return_string: bool = False
@@ -2496,27 +2468,37 @@ class Opti(cas.Opti):
         ### Check inputs
         if index < 0:
             raise ValueError("Indices must be nonnegative.")
-        if index >= self._constraint_index_counter:
+        arrays = [(c.g.shape, c.declaration) for c in self._constraints]
+        return self._show_declaration(
+            "constraint", arrays, index, use_full_filename, return_string
+        )
+
+    @staticmethod
+    def _show_declaration(
+        kind: str,
+        arrays: list,
+        index: int,
+        use_full_filename: bool,
+        return_string: bool,
+    ) -> str | None:
+        total = sum(np.prod(shape, dtype=int) for shape, _ in arrays)
+        if index >= total:
             raise ValueError(
-                f"The constraint index exceeds the number of declared constraints ({self._constraint_index_counter})!"
+                f"The {kind} index exceeds the number of declared {kind}s ({total})!"
             )
-
-        index_of_first_element = self._constraint_declarations.iloc[
-            self._constraint_declarations.bisect_right(index) - 1
-        ]
-
-        filename, lineno, code_context, n_cons = self._constraint_declarations[
-            index_of_first_element
-        ]
+        for shape, (filename, lineno, code_context) in arrays:
+            size = np.prod(shape, dtype=int)
+            if index < size:
+                break
+            index -= size
         source = inspect_tools.get_source_code_from_location(
             filename=filename,
             lineno=lineno,
             code_context=code_context,
         ).strip("\n")
-        is_scalar = n_cons == 1
-        title = f"{'Scalar' if is_scalar else 'Vector'} constraint"
-        if not is_scalar:
-            title += f" (index {index - index_of_first_element} of {n_cons})"
+        title = f"{'Scalar' if size == 1 else 'Vector'} {kind}"
+        if size != 1:
+            title += f" (index {_get_index(index, shape)} of {size})"
         string = "\n".join(
             [
                 "",
@@ -2527,17 +2509,15 @@ class Opti(cas.Opti):
                 "```",
             ]
         )
-
         if return_string:
             return string
-        else:
-            print(string)
+        print(string)
 
     ### Advanced Methods
 
     def set_initial_from_sol(
         self,
-        sol: cas.OptiSol,
+        sol: "OptiSol",
         initialize_primals=True,
         initialize_duals=False,
     ) -> None:
@@ -2548,7 +2528,7 @@ class Opti(cas.Opti):
 
         Parameters
         ----------
-        sol : cas.OptiSol
+        sol : OptiSol
             Takes in the solution object. Assumes that `sol` corresponds to exactly the same
             optimization problem as this Opti instance, perhaps with different parameter
             values.
@@ -2564,10 +2544,17 @@ class Opti(cas.Opti):
         None
             Modifies this Opti instance in-place.
         """
+        own, other = self._problem, sol.problem
+        pairs = []
         if initialize_primals:
-            self.set_initial(self.x, sol.value(self.x))
+            pairs += zip(own.variables, other.variables, strict=True)
         if initialize_duals:
-            self.set_initial(self.lam_g, sol.value(self.lam_g))
+            pairs += [
+                (new.dual, old.dual)
+                for new, old in zip(own.constraints, other.constraints, strict=True)
+            ]
+        for new, old in pairs:
+            self.set_initial(new, sol.values[old.node])
         self._warm_start_duals = initialize_duals
 
     def save_solution(self):
@@ -2588,32 +2575,11 @@ class Opti(cas.Opti):
                    initialization of this instance of the Opti stack. For example: Opti(cache_filename = "cache.json")"""
             )
 
-        # Write a function that tries to turn an iterable into a JSON-serializable list
-        def try_to_put_in_list(iterable):
-            try:
-                return list(iterable)
-            except TypeError:
-                return iterable
-
-        def get_value(variable):
-            try:
-                return self.value(variable)
-            except RuntimeError:
-                if not self.debug.solved():
-                    raise
-                # The problem does not depend on this variable, so it stays at its initial guess.
-                return self.debug.value(variable, self.initial())
-
-        # Build up a dictionary of all the variables
-        solution_dict = {}
-        for category, category_variables in self.variables_categorized.items():
-            category_values = [
-                try_to_put_in_list(get_value(variable))
-                for variable in category_variables
-            ]
-
-            solution_dict[category] = category_values
-
+        # Lists of numbers, by category
+        solution_dict = {
+            category: [np.asarray(value).tolist() for value in self.value(variables)]
+            for category, variables in self.variables_categorized.items()
+        }
         # Write the dictionary to file
         with open(self.cache_filename, "w+") as f:
             json.dump(solution_dict, fp=f, indent=4)
@@ -2653,20 +2619,21 @@ class Opti(cas.Opti):
 
     def derivative_of(
         self,
-        variable: cas.MX,
+        variable: Unsolved,
         with_respect_to: ArrayLike,
         derivative_init_guess: Vectorizable,  # TODO add default
         derivative_scale: Vectorizable | None = None,
         method: str = "trapezoidal",
         explicit: bool = False,  # TODO implement explicit
+        axis: int = -1,
         _stacklevel: int = 1,
-    ) -> cas.MX | float | np.ndarray:
+    ) -> Unsolved | float | np.ndarray:
         """
         Return a quantity that is either defined or constrained to be a derivative of a variable.
 
         Parameters
         ----------
-        variable : cas.MX
+        variable : Unsolved
             The variable or quantity that you are taking the derivative of. The "numerator"
             of the derivative, in colloquial parlance.
         with_respect_to : ArrayLike
@@ -2678,8 +2645,8 @@ class Opti(cas.Opti):
             you may get nonsensical answers.
         derivative_init_guess : Vectorizable
             Initial guess for the value of the derivative. Should be either a float (in
-            which case the initial guess will be a vector equal to this value) or a vector
-            of initial guesses with the same length as `variable`. For more info, look at
+            which case the initial guess will be this value at all points) or an array
+            of initial guesses with the same shape as `variable`. For more info, look at
             the docstring of `Opti.variable()`'s `init_guess` parameter.
         derivative_scale : Vectorizable | None
             Scale factor for the value of the derivative. For more info, look at the
@@ -2732,6 +2699,9 @@ class Opti(cas.Opti):
             many states.
 
             # TODO implement explicit
+        axis : int
+            The axis of `variable` that belongs to `with_respect_to`, if it has several. By
+            default, this is the last one, as in `np.diff()` and `np.trapezoid()`.
         _stacklevel : int
             Optional and advanced, purely used for debugging. Allows users to correctly track
             where constraints are declared in the event that they are subclassing
@@ -2741,9 +2711,9 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        cas.MX | float | np.ndarray
-            A vector consisting of the derivative of the parameter `variable` with respect
-            to `with_respect_to`.
+        Unsolved | float | np.ndarray
+            The derivative of the parameter `variable` with respect to `with_respect_to`, in the
+            shape of `variable`.
 
         Examples
         --------
@@ -2764,10 +2734,11 @@ class Opti(cas.Opti):
         #     raise NotImplementedError() # TODO implement default value for this
 
         ### Check inputs
-        N = np.length(variable)
-        if not np.length(with_respect_to) == N:
+        shape = np.shape(np.atleast_1d(variable))
+        if np.length(with_respect_to) != shape[axis]:
             raise ValueError(
-                "The inputs `variable` and `with_respect_to` must be vectors of the same length!"
+                f"The inputs `variable` and `with_respect_to` must have the same length, but `variable` has the shape {shape}, "
+                f"with {shape[axis]} points along the axis {axis}, and `with_respect_to` has {np.length(with_respect_to)}."
             )
 
         ### Clean inputs
@@ -2776,31 +2747,32 @@ class Opti(cas.Opti):
         ### Implement the derivative
         if not explicit:
             derivative = self.variable(
-                init_guess=derivative_init_guess,
-                n_vars=N,
+                init_guess=_spread(derivative_init_guess, shape),
                 scale=derivative_scale,
                 _stacklevel=_stacklevel + 1,
             )
 
             if derivative_scale is None:
                 constraint_scale = 1
-            elif np.length(derivative_scale) == 1:
+            elif np.size(derivative_scale) == 1:
                 constraint_scale = derivative_scale
             else:  # There is one constraint per interval between two points.
-                scales = np.array(derivative_scale)
-                constraint_scale = (scales[1:] + scales[:-1]) / 2
+                scales = np.moveaxis(_spread(derivative_scale, shape), axis, 0)
+                constraint_scale = np.moveaxis((scales[1:] + scales[:-1]) / 2, 0, axis)
 
-            first_index = self._constraint_index_counter
+            n = len(self._constraints)
             self.constrain_derivative(
                 derivative=derivative,
                 variable=variable,
                 with_respect_to=with_respect_to,
                 method=method,
+                axis=axis,
                 _scale=constraint_scale,
                 _stacklevel=_stacklevel + 1,
             )
-            self._constraint_roles[first_index] = "definition as a derivative"
-            self._constraint_units[first_index] = constraint_scale
+            for constraint in self._constraints[n:]:
+                constraint.role = "definition as a derivative"
+                constraint.unit = constraint_scale
 
         else:
             raise NotImplementedError(
@@ -2815,9 +2787,10 @@ class Opti(cas.Opti):
         variable: ArrayLike,
         with_respect_to: ArrayLike,
         method: str = "trapezoidal",
+        axis: int = -1,
         _scale: Vectorizable = 1,
         _stacklevel: int = 1,
-    ) -> cas.MX | None | list[cas.MX]:
+    ) -> Unsolved | None | list[Unsolved]:
         """
         Add a constraint such that `d(variable) / d(with_respect_to) == derivative`.
 
@@ -2880,6 +2853,10 @@ class Opti(cas.Opti):
             this prevents singularities from forming in the limit of timestep approaching
             zero. (For those coming from the PDE world, this is analogous to using finite
             volume methods rather than finite difference methods to allow shock capturing.)
+        axis : int
+            The axis of `variable` and `derivative` that belongs to `with_respect_to`, if they
+            have several. By default, this is the last one, as in `np.diff()` and
+            `np.trapezoid()`.
         _scale : Vectorizable
             Optional and advanced. Both sides of the constraint are divided by this. Either a
             scalar, or one value per interval between two points.
@@ -2892,12 +2869,12 @@ class Opti(cas.Opti):
 
         Returns
         -------
-        cas.MX | None | list[cas.MX]
+        Unsolved | None | list[Unsolved]
             The dual variable(s) associated with the newly added constraint(s). (The
             constraint itself is added to the optimization problem in-place.)
         """
         if (
-            np.length(variable) == 1
+            np.size(variable) == 1
             and not _is_unknown(variable)
             and _is_unknown(derivative)
         ):
@@ -2907,23 +2884,28 @@ class Opti(cas.Opti):
                 "out with the argument `which` of `dyn.constrain_derivatives()`."
             )
 
-        if np.length(derivative) == 1 and np.length(variable) == 1:
+        if np.size(derivative) == 1 and np.size(variable) == 1:
             # Both are the same at all points, so one constraint says it all.
             return self.subject_to(
                 derivative / _scale == 0, _stacklevel=_stacklevel + 1
             )
 
-        if np.length(derivative) == 1:
-            derivative = np.ones(np.length(with_respect_to)) * derivative
+        ### Put the axis first, where `integrate_discrete_intervals()` needs it
+        n = np.length(with_respect_to)
+        shapes = [np.shape(x) for x in (variable, derivative) if np.size(x) > 1]
+        shape = shapes[0] if shapes else (n,)
+        derivative = np.moveaxis(_spread(derivative, shape), axis, 0)
+        x = np.reshape(with_respect_to, (n, *[1] * (len(shape) - 1)))
 
         # TODO scale constraints by variable scale?
         # TODO make
         from aerosandbox.numpy.integrate_discrete import integrate_discrete_intervals
 
         integrals = integrate_discrete_intervals(
-            f=derivative, x=with_respect_to, multiply_by_dx=True, method=method
+            f=derivative, x=x, multiply_by_dx=True, method=method
         )
-        change = np.diff(variable) if np.length(variable) > 1 else 0
+        integrals = np.moveaxis(integrals, 0, axis)
+        change = np.diff(variable, axis=axis) if np.size(variable) > 1 else 0
         duals = self.subject_to(
             change / _scale == integrals / _scale, _stacklevel=_stacklevel + 1
         )
@@ -2946,8 +2928,7 @@ _TYPES_WITHOUT_VARIABLES = (
     type,
     types.ModuleType,
     np.generic,
-    cas.Opti,
-    cas.OptiSol,
+    Opti,
 )
 
 
@@ -2956,208 +2937,44 @@ class OptiSol:
     A solution to an optimization problem, as produced by `Opti.solve()`.
     """
 
-    def __init__(self, opti: Opti, cas_optisol: cas.OptiSol):
+    def __init__(
+        self,
+        opti: Opti,
+        values: Values,
+        stats: dict | None = None,
+        has_derivatives: bool = False,
+        run_later: Callable[[Values], "OptiSol"] | None = None,
+    ):
         """
-        Initialize an OptiSol object, which represents a solution to an optimization problem.
+        Initialize a point: the values of all variables, parameters and dual variables of a problem.
 
-        This class is a wrapper around CasADi's `OptiSol` class that provides convenient
-        solution query utilities for various Python data types.
+        `Opti.solve()` makes these for you.
 
         Parameters
         ----------
         opti : Opti
-            The `Opti` object that generated this solution.
-        cas_optisol : cas.OptiSol
-            The `casadi.OptiSol` object from CasADi's optimization solver.
-
-        Returns
-        -------
-        OptiSol
-            An `OptiSol` object.
-
-        Examples
-        --------
-        >>> # Initialize an Opti object.
-        >>> opti = asb.Opti()
-        >>>
-        >>> # Define a scalar variable.
-        >>> x = opti.variable(init_guess=2.0)
-        >>>
-        >>> # Define an objective function.
-        >>> opti.minimize(x ** 2)
-        >>>
-        >>> # Solve the optimization problem. `sol` is now an `OptiSol` object.
-        >>> sol = opti.solve()
-        >>>
-        >>> # Retrieve the value of the variable x in the solution:
-        >>> x_value = sol(x)
-        >>>
-        >>> # Or, to be more concise:
-        >>> x_value = sol(x)
+            The `Opti` object that this point belongs to.
+        values : Values
+            The value of each input of the problem, by the node of its array.
+        stats : dict | None
+            The statistics of the solver, if this is where it stopped.
+        has_derivatives : bool
+            Whether this is a solution, so that it has derivatives by the tensors of PyTorch and the
+            arrays of JAX in the problem. Otherwise, all values are numbers.
+        run_later : Callable | None
+            Solves the problem from a point, if this is still to do: while JAX traces a function, its
+            arrays have no values.
         """
         self.opti = opti
-        self._sol = cas_optisol
+        self.values = values
+        self._stats = stats
+        self._problem = opti._problem_so_far
         self._maximize = opti._maximize
-        self.options = {}  # Of `Opti.solve()`, for problems that are solved later
-
-        # One of the tensors of PyTorch or arrays of JAX in the problem, if there are any: then, the solution has
-        # derivatives by these. And the solution as such arrays, by node.
-        problem = [opti._objective, *opti._constraints]
-        self._tensor = next(
-            (get_tensor(x) for x in problem if type(x) is Unsolved and x.node.library),
-            None,
-        )
-        self._arrays = {} if self._tensor is None else None
-
-    def _get_arrays(self, x: Unsolved):
-        """Return the value of an array that depends on tensors, or whose variables do, with its derivatives."""
-        if self._arrays is None:
-            self._arrays = self._differentiate()
-        return evaluate(x, self._get_input, self._arrays)
-
-    def _get_input(self, node):
-        is_variable = any(node is x.node for x in self.opti._variables)
-        if not is_variable and cas.depends_on(node.translation, self.opti.x):
-            raise NotImplementedError(
-                "Derivatives by tensors of PyTorch or arrays of JAX need a problem without expressions of CasADi."
-            )
-        return (
-            self.opti.value(Unsolved(node))
-            if self._sol is None
-            else _reshape(self._sol.value(node.translation), np.shape(node.value))
-        )
-
-    def _get_equations(self) -> tuple[Unsolved, np.ndarray]:
-        """Return the constraints, as differences that are zero if they are active, and which of them are equalities."""
-        constraints = self.opti._constraints
-        is_known = sum(c.size for c in constraints) == self.opti.g.numel()
-        if not is_known or any(c.node.fn not in _COMPARISONS for c in constraints):
-            raise NotImplementedError(
-                "Derivatives by tensors of PyTorch or arrays of JAX need constraints that compare two arrays, and none of "
-                "CasADi's own."
-            )
-        differences = []
-        for constraint in constraints:
-            left, right = (
-                Unsolved(i) if type(i) is Node else i for i in constraint.node.args
-            )
-            differences.append(np.ravel(left - right))
-        is_equality = [np.full(c.size, c.node.fn is _EQUAL) for c in constraints]
-        return np.concatenate(differences), np.concatenate(is_equality)
-
-    def _get_variables(self) -> list[Unsolved]:
-        return [
-            v
-            for v in self.opti._variables
-            if cas.depends_on(_get_column(v), self.opti.x)
-        ]
-
-    def _linearize(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Return the solution, the inverse of the Jacobian of the equations that hold there, and which constraints are active.
-
-        If there is an objective, the solution also has the multipliers of the constraints, and the equations are those of
-        the optimum: the gradient of the Lagrangian is zero, and each constraint is active or has a multiplier of zero.
-        """
-        opti = self.opti
-        x, p = opti.x, opti.p
-        has_objective = type(opti._objective) is Unsolved
-        differences, is_active = self._get_equations()
-        differences = _get_column(differences)
-        variables = cas.veccat(*map(_get_column, self._get_variables()))
-        weights = cas.MX.sym("weights", differences.numel())
-
-        def get_numbers(*expressions, **values):
-            outputs = [cas.densify(i) for i in expressions]
-            f = cas.Function("f", [x, p, weights], outputs)
-            numbers = f(
-                self._sol.value(x), self._sol.value(p), values.get("weights", 0)
-            )
-            return [i.full() for i in ([numbers] if len(outputs) == 1 else numbers)]
-
-        solution, scales, values, jacobian = get_numbers(
-            variables,
-            cas.jacobian(variables, x),
-            differences,
-            cas.jacobian(differences, x),
-        )
-        solution, n, m = solution[:, 0], len(scales), len(values)
-        if not has_objective:
-            if np.sum(is_active) != n:
-                raise ValueError(
-                    f"The problem has {n} variables, but {np.sum(is_active)} equations, so its solution has no unique "
-                    "derivatives. Add equations, or an objective."
-                )
-            inverse = np.zeros((n, m))
-            inverse[:, is_active] = scales @ np.linalg.inv(jacobian[is_active])
-            return solution, inverse, is_active
-
-        is_active = is_active | (
-            np.abs(np.ravel(self._sol.value(opti.lam_g))) > np.abs(values[:, 0])
-        )
-        (slopes,) = get_numbers(cas.gradient(opti.f, x))
-        multipliers = np.zeros(m)
-        multipliers[is_active] = np.linalg.lstsq(jacobian[is_active].T, -slopes[:, 0])[
-            0
-        ]
-        lagrangian = opti.f + cas.dot(weights, differences)
-        (hessian,) = get_numbers(cas.hessian(lagrangian, x)[0], weights=multipliers)
-        active = np.diag(is_active.astype(float))
-        inverse = np.linalg.inv(
-            np.block([[hessian, jacobian.T], [active @ jacobian, np.eye(m) - active]])
-        )
-        scales = np.block([[scales, np.zeros((n, m))], [np.zeros((m, n)), np.eye(m)]])
-        return (
-            np.concatenate([solution, multipliers]),
-            scales @ inverse @ scales.T,
-            is_active,
-        )
-
-    def _differentiate(self) -> dict:
-        """
-        Return the variables, by node, as arrays that have derivatives by the tensors in the problem.
-
-        The solver only sees numbers. By the implicit function theorem, the derivatives of its solution follow from the
-        equations that hold there, see `_linearize()`. This takes two Newton steps with these equations, in the arrays of
-        the library, and with the Jacobian in numbers: the first gives the right first derivatives, and the second one the
-        second derivatives.
-        """
-        opti = self.opti
-        differences, _ = self._get_equations()
-        variables = self._get_variables()
-        n = sum(v.size for v in variables)
-        if self._sol is None:
-            solution, inverse, is_active = opti._solve_later(self, n, differences.size)
-        else:
-            solution, inverse, is_active = self._linearize()
-
-        def split(solution):
-            return {
-                v.node: np.reshape(solution[stop - v.size : stop], v.shape)
-                for v, stop in zip(variables, np.cumsum([v.size for v in variables]))
-            }
-
-        def get_residuals(solution):
-            values = evaluate(differences, self._get_input, split(solution))
-            if type(opti._objective) is not Unsolved:
-                return values
-
-            def get_lagrangian(unknowns):
-                outputs = opti._objective, differences
-                f, g = evaluate(outputs, self._get_input, split(unknowns))
-                return (-f if self._maximize else f) + np.sum(solution[n:] * g)
-
-            slopes = np.gradient_of(get_lagrangian, solution[:n], like=self._tensor)
-            return np.concatenate([slopes, np.where(is_active, values, solution[n:])])
-
-        for _ in range(2):
-            residuals = get_residuals(solution)
-            # Without the residuals themselves, which are rounding errors, the values stay those of the solver
-            solution = solution - inverse @ (residuals - np.stop_derivatives(residuals))
-        return split(solution)
+        self._has_derivatives = has_derivatives
+        self._run_later = run_later
 
     def __call__(
-        self, x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any
+        self, x: Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any
     ) -> Any:
         """
         Return the value of `x` at the solution point; a shorthand alias for `sol.value(x)`.
@@ -3166,7 +2983,7 @@ class OptiSol:
 
         Parameters
         ----------
-        x : cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any
+        x : Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any
             A Python data structure to substitute values into, using the solution in this
             OptiSol object.
 
@@ -3178,7 +2995,9 @@ class OptiSol:
         """
         return self.value(x)
 
-    def _value_scalar(self, x: cas.MX | np.ndarray | float | int) -> float | np.ndarray:
+    def _value_scalar(
+        self, x: Unsolved | np.ndarray | float | int
+    ) -> float | np.ndarray:
         """
         Get the value of a variable at the solution point. For developer use.
 
@@ -3190,7 +3009,7 @@ class OptiSol:
 
         Parameters
         ----------
-        x : cas.MX | np.ndarray | float | int
+        x : Unsolved | np.ndarray | float | int
             The variable or expression to evaluate at the solution point.
 
         Returns
@@ -3198,17 +3017,32 @@ class OptiSol:
         float | np.ndarray
             The value of `x` at the solution point.
         """
-        if type(x) is Unsolved and (x.node.library or self._tensor is not None):
-            return self._get_arrays(x)
-        return x if self._sol is None else _get_value(self._sol.value, x)
+        if not _is_unknown(x):
+            return x
+        [value] = self._evaluate([as_array(x)])
+        return value
 
-    def _values_together(self, x: Any) -> dict[Any, cas.DM]:
-        """
-        Get the values of all expressions in a data structure, with one pass through the model instead of one for each.
+    def _evaluate(self, arrays: list) -> list:
+        """Return the values of some arrays. If they depend on tensors, so do their values, unless this is only a point."""
+        if self._has_derivatives and (
+            _get_tensors(self.problem.parameters) or _get_tensors(arrays)
+        ):
+            values = _unsolved.evaluate(arrays, self._values_with_derivatives)
+        else:
+            values = CasadiEngine.evaluate(arrays, self.values)
+        return [float(x) if np.is_number(x) and np.ndim(x) == 0 else x for x in values]
 
-        The keys are from `_get_key()`. The result is empty if this is not worth it, or not possible.
+    def _get_numbers(self, x: Any) -> Any:
+        """Return the value of `x` without derivatives."""
+        return OptiSol(self.opti, self.values)(x)
+
+    def _values_together(self, x: Any) -> dict[int, float | np.ndarray]:
         """
-        expressions = {}
+        Get the values of all unsolved arrays in a data structure, with one pass through the model instead of one for each.
+
+        The keys are the ids of the arrays. If this is not possible, the result is empty.
+        """
+        arrays = {}
         seen = set()
         stack = [x]
         while stack:
@@ -3216,8 +3050,8 @@ class OptiSol:
             if isinstance(i, _TYPES_WITHOUT_VARIABLES) or id(i) in seen:
                 continue
             seen.add(id(i))
-            if isinstance(i, cas.MX):
-                expressions[_get_key(i)] = i
+            if _is_unknown(i):
+                arrays[id(i)] = i
             elif isinstance(i, dict):
                 stack.extend(i.keys())
                 stack.extend(i.values())
@@ -3229,28 +3063,17 @@ class OptiSol:
             else:
                 stack.extend(getattr(i, "__dict__", {}).values())
 
-        is_overridden = type(self)._value_scalar is not OptiSol._value_scalar
-        if len(expressions) < 2 or is_overridden or self._tensor is not None:
+        if len(arrays) < 2 or type(self)._value_scalar is not OptiSol._value_scalar:
             return {}
-
-        # This does not use `self._sol.value()` for the expressions, since CasADi would keep every new one in memory.
         try:
-            outputs = [
-                _get_column(i) if type(i) is Unsolved else i
-                for i in expressions.values()
-            ]
-            symbols = cas.Function("f", [], outputs, {"allow_free": True}).free_mx()
-            values = cas.Function("f", symbols, outputs).call(
-                [cas.DM(self._value_scalar(symbol)) for symbol in symbols]
-            )
-        except (RuntimeError, NotImplementedError, ValueError):
-            # One by one, the error says which expression it is about
-            return {}
-        return dict(zip(expressions, values))
+            values = self._evaluate([as_array(i) for i in arrays.values()])
+        except (RuntimeError, NotImplementedError, ValueError, TypeError):
+            return {}  # One by one, the error says which array it is about
+        return dict(zip(arrays, values))
 
     def value(
         self,
-        x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any,
+        x: Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any,
         recursive: bool = True,
         warn_on_unknown_types: bool = False,
     ) -> Any:
@@ -3270,7 +3093,7 @@ class OptiSol:
 
         Parameters
         ----------
-        x : cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any
+        x : Unsolved | np.ndarray | float | int | list | tuple | set | dict | Any
             A Python data structure to substitute values into, using the solution in this
             OptiSol object.
         recursive : bool
@@ -3294,13 +3117,9 @@ class OptiSol:
         converted = {}
 
         def convert(x):
-            # If it's a CasADi type, do the conversion, and call it a day.
+            # If it's an unsolved array, take its value, and call it a day.
             if _is_unknown(x):
-                value = values.get(_get_key(x))
-                if value is None:
-                    return self._value_scalar(x)
-                value = self._value_scalar(value)
-                return _reshape(value, x.shape) if type(x) is Unsolved else value
+                return self._value_scalar(values.get(id(x), x))
 
             t = type(x)
 
@@ -3317,18 +3136,18 @@ class OptiSol:
             if issubclass(t, dict):
                 return {convert(k): convert(v) for k, v in x.items()}
 
-            # Only NumPy arrays of objects can contain optimization variables. CasADi turns integers and booleans into
-            # floats, and crashes Python if it gets strings, so it may only see arrays of floats (below).
-            if issubclass(t, np.ndarray) and x.dtype.kind != "f":
+            # Only NumPy arrays of objects can contain optimization variables.
+            if issubclass(t, np.ndarray):
                 new_x = x.copy()
                 if x.dtype == object:
                     for index, item in np.ndenumerate(x):
                         new_x[index] = convert(item)
                 return new_x
 
-            is_tensor = np.library_of(x) in ("torch", "jax")
-            if issubclass(t, _TYPES_WITHOUT_VARIABLES) or is_tensor:
+            if issubclass(t, _TYPES_WITHOUT_VARIABLES):
                 return x
+            if _is_tensor(x):
+                return x if self._has_derivatives else np.get_value(x)[()]
 
             # If it's any other type, try converting its attribute dictionary, if it has one:
             if id(x) in converted:
@@ -3340,18 +3159,14 @@ class OptiSol:
                 new_x.__dict__.update({k: convert(v) for k, v in x.__dict__.items()})
                 return new_x
 
+            except _unsolved.NoValueYet:  # (This is a `TypeError`, too.)
+                raise
             except (AttributeError, TypeError):
                 converted.pop(id(x), None)
 
             # To convert an iterator would use it up, for example an open file.
             if issubclass(t, Iterator):
                 return x
-
-            # Try converting it blindly. This will catch most NumPy-array-like types.
-            try:
-                return self._value_scalar(x)
-            except (NotImplementedError, TypeError, ValueError):
-                pass
 
             # At this point, we're not really sure what type the object is. Raise a warning if directed and return the
             # item, then hope for the best.
@@ -3369,9 +3184,6 @@ class OptiSol:
         values = self._values_together(x)
         result = convert(x)
         convert = None  # It refers to itself, which would keep this solution in memory
-        from aerosandbox.geometry.airfoil import _neuralfoil_block
-
-        _neuralfoil_block.newest_runs.results.clear()  # To free their memory
         return result
 
     def stats(self) -> dict[str, Any]:
@@ -3382,63 +3194,162 @@ class OptiSol:
         -------
         dict[str, Any]
             A dictionary of solver statistics (e.g., iteration count), as given by the
-            underlying CasADi `OptiSol.stats()`.
+            engine: at least "success", "return_status", and "iter_count".
         """
-        return self._sol.stats()
+        if self._stats is None:
+            raise RuntimeError(
+                "There are no statistics, since the solver did not run yet."
+            )
+        return self._stats
 
-    def value_variables(self):
-        """
-        Return the result of `value_variables()` from the underlying CasADi `OptiSol` object.
-        """
-        return self._sol.value_variables()
-
-    def value_parameters(self):
-        """
-        Return the result of `value_parameters()` from the underlying CasADi `OptiSol` object.
-        """
-        return self._sol.value_parameters()
+    @property
+    def problem(self) -> Problem:
+        """The problem as it was at this point, even if it has been modified since then."""
+        return self._problem or self.opti._problem
 
     @functools.cached_property
-    def _solved_problem(self) -> cas.OptiAdvanced:
+    def _values_with_derivatives(self) -> Values:
         """
-        The problem as it was when it was solved, even if it has been modified since then.
+        The values of this point, where those of the variables have derivatives by the tensors in the problem.
+
+        The solver only sees numbers. By the implicit function theorem, the derivatives of its solution follow from the
+        equations that hold there. If there is an objective, these are that the gradient of the Lagrangian is zero, and that
+        each constraint is active or has a multiplier of zero. Two Newton steps with these equations, in the arrays of the
+        library, and with the Jacobian in numbers, give the first and the second derivatives. The values stay those of the
+        solver.
         """
+        problem = self.problem
+        tensors = _get_tensors(problem.parameters)
+        if not tensors:
+            return self.values
+
+        ### Write the equations as formulas, and find out where their Jacobian has entries
+        variables, constraints = problem.variables, problem.constraints
+        has_objective = _depends_on_variables(problem.f)
+        if not has_objective:
+            constraints = [c for c in constraints if c.lower is c.upper]
+        g, lower, upper, dual = (
+            _flatten([getattr(c, name) for c in constraints])
+            for name in ("g", "lower", "upper", "dual")
+        )
+        n, m = sum(x.size for x in variables), np.size(g)
+        if not has_objective and m != n:
+            raise ValueError(
+                f"The problem has {n} variables, but {m} equations, so its solution has no unique derivatives. Add "
+                "equations, or an objective."
+            )
+        g_rows, g_columns, slopes = CasadiEngine.jacobian(g, variables)
+        if has_objective:
+            unknowns = [*variables, *(c.dual for c in constraints)]
+            lagrangian = problem.f + np.sum(dual * g)
+            violations = np.where(dual > 0, g - upper, g - lower)
+            _, x_rows, gradient = CasadiEngine.jacobian(
+                np.reshape(lagrangian, 1), variables
+            )
+            i, x_columns, curvatures = CasadiEngine.jacobian(gradient, variables)
+            diagonal = n + np.arange(m)
+            rows = np.concatenate([x_rows[i], g_columns, n + g_rows, diagonal])
+            columns = np.concatenate([x_columns, n + g_rows, g_columns, diagonal])
+        else:
+            unknowns, violations, curvatures = variables, g - lower, np.zeros(0)
+            rows, columns = g_rows, g_columns
+
+        ### Solve, if this is still to do, and evaluate the Jacobian
+        def linearize(values: Values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            """Return the solution, the entries of the Jacobian, and which constraints are active."""
+            solution, second, first, *limits = CasadiEngine.evaluate(
+                [_flatten(unknowns), curvatures, slopes, g - lower, upper - g], values
+            )
+            if not has_objective:
+                return solution, first, np.ones(m)
+            is_active = np.where(np.abs(solution[n:]) >= np.minimum(*limits), 1.0, 0.0)
+            solution[n:] *= is_active
+            entries = [second, first, is_active[g_rows] * first, 1 - is_active]
+            return solution, np.concatenate(entries), is_active
+
+        if self._run_later is None:
+            solution, entries, is_active = linearize(self.values)
+        else:
+            traced = [p for p in problem.parameters if p.node.library and _is_traced(p)]
+
+            def solve(*values):
+                given = {p.node: value for p, value in zip(traced, values)}
+                return linearize(self._run_later({**self.values, **given}).values)
+
+            shapes = (sum(x.size for x in unknowns),), (len(rows),), (m,)
+            solution, entries, is_active = call_later(
+                solve, shapes, [p.node.args[0] for p in traced]
+            )
+
+        ### Take the Newton steps
+        def split(arrays: list[Unsolved], vector) -> Values:
+            """Return the parts of a vector that has all elements of some arrays."""
+            ends = np.cumsum([x.size for x in arrays])
+            return {
+                x.node: np.reshape(vector[end - x.size : end], x.shape)
+                for x, end in zip(arrays, ends)
+            }
+
+        def get_residuals(solution):
+            values = {**self.values, **split(unknowns, solution)}
+            residuals = _unsolved.evaluate(violations, values)
+            if not has_objective:
+                return residuals
+
+            def get_lagrangian(x):
+                return _unsolved.evaluate(lagrangian, {**values, **split(variables, x)})
+
+            return np.concatenate(
+                [
+                    gradient_of(get_lagrangian, solution[:n], like=tensors),
+                    np.where(is_active == 1, residuals, solution[n:]),
+                ]
+            )
+
+        solution = convert_like(solution, tensors)
+        for _ in range(2):
+            residuals = get_residuals(solution)
+            changes = residuals - np.stop_derivatives(residuals)
+            solution = solution - solve_sparse(rows, columns, entries, changes)
+        return {**self.values, **split(unknowns, solution)}
+
+    @functools.cached_property
+    def _solved_problem(self) -> Problem:
         if not self.stats()["success"]:
             raise RuntimeError(
                 "Sensitivities exist only at an optimum, but this solve did not converge "
                 f"(its status is '{self.stats()['return_status']}')."
             )
-        return self._sol.opti.advanced
+        return self.problem
 
     @functools.cached_property
-    def _parameter_sensitivities(self) -> dict[int, np.ndarray]:
+    def _parameter_sensitivities(self) -> dict[_unsolved.Node, np.ndarray]:
         """
         The derivatives of the optimal objective with respect to the parameters that the problem depends on.
-
-        The keys are the parameters' indices, in order of declaration.
         """
-        opti = self._solved_problem
-
         # This is the gradient of the Lagrangian, f + lam * (g - bound), where the bound is the one that is active: the
-        # upper one if lam > 0, and the lower one if lam < 0. As a vector-Jacobian product, it does not multiply
-        # infinite bounds with zeros.
-        lam_g = self._sol.value(cas.densify(opti.lam_g))
-        gradient = cas.jtimes(
-            cas.vertcat(opti.f, opti.g, opti.ubg, opti.lbg),
-            opti.p,
-            cas.vertcat(1, lam_g, -np.maximum(lam_g, 0), -np.minimum(lam_g, 0)),
-            True,
-        )
-        gradient = np.atleast_1d(self._sol.value(cas.densify(gradient)))
+        # upper one if lam > 0, and the lower one if lam < 0. Bounds that are numbers don't matter, and can be infinite.
+        problem = self._solved_problem
+        lagrangian = np.reshape(problem.f, 1)
+        for c in problem.constraints:
+            lagrangian = lagrangian + np.sum(c.dual * c.g)
+            if type(c.upper) is Unsolved:
+                lagrangian = lagrangian - np.sum(np.maximum(c.dual, 0) * c.upper)
+            if type(c.lower) is Unsolved:
+                lagrangian = lagrangian - np.sum(np.minimum(c.dual, 0) * c.lower)
+
+        parameters = problem.parameters
+        gradient = np.zeros(sum(p.size for p in parameters))
+        if type(lagrangian) is Unsolved and parameters:
+            _, columns, entries = CasadiEngine.jacobian(lagrangian, parameters)
+            gradient[columns] = self._get_numbers(entries)
         if self._maximize:
             gradient = -gradient
 
-        # Split it up; `opti.p` holds the elements of these parameters, in this order.
-        parameters = opti.active_symvar(cas.OPTI_PAR)
-        splits = np.cumsum(np.array([p.numel() for p in parameters]))[:-1]
+        ends = np.cumsum(np.array([p.size for p in parameters], dtype=int))
         return {
-            opti.get_meta(p).i: sensitivity
-            for p, sensitivity in zip(parameters, np.split(gradient, splits))
+            p.node: part.reshape(p.shape)
+            for p, part in zip(parameters, np.split(gradient, ends[:-1]))
         }
 
     @functools.cached_property
@@ -3446,11 +3357,21 @@ class OptiSol:
         """
         The value of the objective, as the user gave it to `Opti.minimize()` or `Opti.maximize()`.
         """
-        f = self._sol.value(self._solved_problem.f)
+        f = self._get_numbers(self._solved_problem.f)
         return -f if self._maximize else f
 
+    def _get_constraints(self) -> list[np.ndarray]:
+        """Return the values of all constraints, and of their lower and upper limits."""
+        constraints = self.problem.constraints
+        parts = [
+            [c.g for c in constraints],
+            [c.lower for c in constraints],
+            [c.upper for c in constraints],
+        ]
+        return [_flatten(part) for part in self._get_numbers(parts)]
+
     def sensitivity(
-        self, parameter: cas.MX, normalized: bool = False
+        self, parameter: Unsolved, normalized: bool = False
     ) -> float | np.ndarray:
         """
         Return how much the optimal objective changes with a parameter: d(objective) / d(parameter).
@@ -3465,7 +3386,7 @@ class OptiSol:
 
         Parameters
         ----------
-        parameter : cas.MX
+        parameter : Unsolved
             A parameter, as returned by `Opti.parameter()`, or a frozen variable (see
             `Opti.variable()`). For a frozen variable, this says what it would be worth to
             un-freeze it.
@@ -3493,24 +3414,16 @@ class OptiSol:
         >>> sol.sensitivity(x_min)  # The optimum is x_min ** 2, so this is 2 * x_min = 6.
         >>> sol.sensitivity(x_min, normalized=True)  # 2, since the optimum scales with x_min ** 2.
         """
-        problem = self._solved_problem
-        shape = np.shape(parameter) if type(parameter) is Unsolved else None
-        parameter = _flat(parameter)
-        try:
-            meta = problem.get_meta(parameter)
-            if meta.type != cas.OPTI_PAR:
-                raise TypeError
-        except (NotImplementedError, TypeError, RuntimeError):
+        gradients = self._parameter_sensitivities
+        if type(parameter) is not Unsolved or parameter.node not in {
+            p.symbol.node for p in self.opti._parameters
+        }:
             raise ValueError(
                 "`parameter` must be exactly what `Opti.parameter()` returned (or a variable that this problem "
                 "froze, with the default `freeze_style`), and not a variable, a number, or an expression of it.\n"
                 "For one element of a vector parameter `p`, use `sol.sensitivity(p)[i]`."
-            ) from None
-
-        sensitivity = self._parameter_sensitivities.get(
-            meta.i, np.zeros(parameter.numel())
-        )
-
+            )
+        sensitivity = gradients.get(parameter.node, np.zeros(parameter.shape))
         if normalized:
             if self._objective == 0:
                 raise ValueError(
@@ -3518,18 +3431,9 @@ class OptiSol:
                     "`normalized=False`."
                 )
             sensitivity = (
-                sensitivity
-                * np.atleast_1d(self._sol.value(parameter))
-                / abs(self._objective)
+                sensitivity * self.values[parameter.node] / abs(self._objective)
             )
-
-        if shape is not None:
-            return (
-                np.reshape(sensitivity, shape)
-                if shape
-                else float(sensitivity[0])
-            )
-        return float(sensitivity[0]) if len(sensitivity) == 1 else sensitivity
+        return float(sensitivity) if parameter.ndim == 0 else sensitivity
 
     def sensitivity_report(self) -> _Report:
         """
@@ -3563,23 +3467,23 @@ class OptiSol:
 
         ### Parameters
         frozen_variables = {
-            hash(variable)
+            variable.node
             for variables in self.opti.variables_categorized.values()
             for variable in variables
-            if type(variable) is cas.MX
+            if type(variable) is Unsolved
         }
         parameters = []
-        for symbol in problem.symvar():
-            if problem.get_meta(symbol).type != cas.OPTI_PAR:
-                continue
-            declaration = self.opti._parameter_declarations[problem.get_meta(symbol).i]
-            description, location = _describe_declaration(declaration)
+        for parameter in self.opti._parameters:
+            symbol = parameter.symbol
+            if symbol.node not in self.values:  # It was added after the solve.
+                break
+            description, location = _describe_declaration(parameter.declaration)
             parameters.append(
                 {
-                    "parameter": declaration[3] or description,
+                    "parameter": parameter.name or description,
                     "location": location,
-                    "frozen": hash(symbol) in frozen_variables,
-                    "value": self._sol.value(symbol),
+                    "frozen": symbol.node in frozen_variables,
+                    "value": self._get_numbers(symbol),
                     "sensitivity": self.sensitivity(symbol),
                     "normalized": (
                         self.sensitivity(symbol, normalized=True)
@@ -3590,19 +3494,15 @@ class OptiSol:
             )
 
         ### Constraints
-        lam_g, g, lbg, ubg = (
-            np.atleast_1d(self._sol.value(cas.densify(expression)))
-            for expression in (problem.lam_g, problem.g, problem.lbg, problem.ubg)
-        )
-        limits = self.opti._get_constraint_limits(problem, self._sol.value)
-        constraints = {}
-        for start, declaration in self.opti._constraint_declarations.items():
-            if start >= len(g):  # This constraint was added after the solve.
-                break
-            elements = slice(start, start + declaration[3])
+        g, lbg, ubg = self._get_constraints()
+        limits = self.opti._get_constraint_limits(problem, self)
+        constraints, end = {}, 0
+        for c in problem.constraints:
+            start, end = end, end + c.g.size
+            elements = slice(start, end)
 
             limit = limits[elements]
-            price = np.abs(lam_g[elements])
+            price = np.abs(np.ravel(self.values[c.dual.node]))
             slack = np.minimum(g[elements] - lbg[elements], ubg[elements] - g[elements])
             is_equality = np.all(lbg[elements] == ubg[elements])
 
@@ -3613,8 +3513,7 @@ class OptiSol:
                 price * size / (abs(objective) or 1) > slack / size
             )
 
-            description, location = self.opti._describe_constraint(start)
-
+            description, location = self.opti._describe_constraint(c)
             # Merge constraints from the same place in the code, such as those declared in a loop.
             entry = constraints.setdefault(
                 (description, location),
@@ -3654,16 +3553,19 @@ class OptiSol:
         if parameters:
             rows = [("Parameters:", "% per %", "per unit", "value", "")]
             for entry in parameters[:max_rows]:
-                is_scalar = np.length(entry["value"]) == 1
+                is_scalar = np.size(entry["value"]) == 1
+                value, sensitivity = (
+                    np.ravel(entry[key])[0] for key in ("value", "sensitivity")
+                )
                 rows.append(
                     (
                         f"  {entry['parameter']}"
                         + (" (frozen)" if entry["frozen"] else ""),
                         percentage(entry),
-                        f"{entry['sensitivity']:+.3g}" if is_scalar else "",
-                        f"{entry['value']:.4g}"
+                        f"{sensitivity:+.3g}" if is_scalar else "",
+                        f"{value:.4g}"
                         if is_scalar
-                        else f"[{np.length(entry['value'])} values]",
+                        else f"[{np.size(entry['value'])} values]",
                         entry["location"],
                     )
                 )
@@ -3723,11 +3625,7 @@ class OptiSol:
         None
             Prints to the console.
         """
-        # Note: atleast_1d is needed since evaluating a single scalar constraint yields a plain float.
-        lbg = np.atleast_1d(self(self.opti.lbg))
-        ubg = np.atleast_1d(self(self.opti.ubg))
-
-        g = np.atleast_1d(self(self.opti.g))
+        g, lbg, ubg = self._get_constraints()
 
         constraint_violated = np.logical_or(g + tol < lbg, g - tol > ubg)
 
@@ -3757,6 +3655,14 @@ class OptiSol:
                     )
 
                 self.opti.find_constraint_declaration(index=i)
+
+
+class _Debug(OptiSol):
+    """What `Opti.debug` returns."""
+
+    def value(self, x: Any, at: OptiSol | None = None, **kwargs) -> Any:
+        """Return the value of `x` here, or at another point, such as `opti.initial()`."""
+        return super().value(x, **kwargs) if at is None else at.value(x, **kwargs)
 
 
 if __name__ == "__main__":
