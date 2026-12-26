@@ -83,6 +83,7 @@ from aerosandbox.numpy._dispatch import (
     is_number,
     is_symbolic,
     known_value,
+    varies_in_batch,
     library_of,
     needs_derivatives,
     stop_derivatives,

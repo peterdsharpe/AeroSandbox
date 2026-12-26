@@ -198,15 +198,31 @@ def known_value(x):
     In a batch of `torch.vmap()` or `jax.vmap()`, it is certain if all cases have the same.
     """
     library = library_of(x)
-    return x if library is None else _module(library).known_value(x)
+    if library == "unsolved":
+        return _module(library).known_value(x)
+    if library is None or not is_symbolic(x):
+        return get_value(x)
+    cases = _get_cases(x)
+    return None if cases is None or _differ(cases) else cases[0]
 
 
-def only_value(values: _numpy.ndarray | None, axis: int | None):
-    """Return the value that all cases along the axis of a batch have, or None if they differ."""
-    if values is None or axis is None:
-        return values
-    first = values.take([0], axis)
-    return first.squeeze(axis) if _numpy.all(values == first) else None
+def varies_in_batch(x) -> bool:
+    """Return whether the cases of a batch of `torch.vmap()` or `jax.vmap()` have different values of `x`."""
+    if library_of(x) not in ("torch", "jax") or not is_symbolic(x):
+        return False
+    cases = _get_cases(x)
+    return cases is not None and _differ(cases)
+
+
+def _get_cases(x):
+    """Return the values of all cases of a batch along the first axis, or None if they are unknown, as in `jax.jit()`."""
+    if isinstance(x, (list, tuple, dict)):  # As unknown as in any tracing
+        return None
+    return _module(library_of(x)).get_cases(x)
+
+
+def _differ(cases) -> bool:
+    return not _numpy.array_equal(cases, cases[:1].repeat(len(cases), 0), equal_nan=True)
 
 
 def stop_derivatives(x):

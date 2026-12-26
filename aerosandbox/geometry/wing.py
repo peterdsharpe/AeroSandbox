@@ -1565,7 +1565,9 @@ class Wing(AeroSandboxObject):
         -------
         bool | Array
             False for a wing with `symmetric=True`. If this depends on the values of optimization
-            variables, an array without values yet.
+            variables, or of arrays in `jax.jit()`, an array without values yet. Analyses then use
+            formulas for both cases, whose moments can differ from those of a known answer by up to
+            about 1%.
         """
         if self.symmetric:
             return False
@@ -1575,6 +1577,11 @@ class Wing(AeroSandboxObject):
             return bool(known < -1e-16)  # Not for a fin with rounding errors in y
         # The sign of the product can be known anyway, such as that of a square
         known = np.known_value(product < 0)
+        if known is None and np.varies_in_batch(product < 0):
+            raise NotImplementedError(
+                f"The wing '{self.name}' crosses y = 0 in some airplanes of this batch, but not in others. "
+                "Analyze these in separate batches, or in a loop."
+            )
         return product < 0 if known is None else bool(known)
 
     def _get_roots_and_tips(self, values: np.ndarray) -> list[tuple]:
@@ -1637,6 +1644,11 @@ class Wing(AeroSandboxObject):
         if np.sum((np.get_value(yz_b) - np.get_value(yz_a)) ** 2) > 1e-16:
             return True  # What differs at the initial guess is not the same expression
         known = np.known_value(yz_b - yz_a)
+        if known is None and np.varies_in_batch(np.sum((yz_b - yz_a) ** 2) <= 1e-16):
+            raise NotImplementedError(
+                f"Section {index} of the wing '{self.name}' has a span in some airplanes of this batch, but not in "
+                "others. Analyze these in separate batches, or in a loop."
+            )
         return known is None or not np.sum(known**2) <= 1e-16
 
     def _get_span_directions(self) -> tuple[np.ndarray, np.ndarray]:
@@ -1654,8 +1666,11 @@ class Wing(AeroSandboxObject):
             )
         xyz_le = stack_attribute(self.xsecs, "xyz_le")
         vectors = (xyz_le[1:] - xyz_le[:-1]) * np.array([0, 1, 1])
-        vectors = np.where(has_span[:, None], vectors, np.array([[0, 1, 0]]))
-        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True), has_span
+        # One formula for all: in a batch of `vmap()`, a section can have a span in some airplanes only
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        has_length = has_span[:, None] & (norms > 0)
+        vectors = np.where(has_length, vectors / nonzero(norms), np.array([[0, 1, 0]]))
+        return vectors, has_span
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """

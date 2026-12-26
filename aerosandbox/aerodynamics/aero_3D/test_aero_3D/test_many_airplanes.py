@@ -35,10 +35,13 @@ def make_airplane(p):
             for k in (0, 1)
         ],
     )
-    # A fin has one side only, and the cases of the batch agree on it
+    # A fin has one side only, and the cases of the batch agree on it. Its tip is wider than its root.
     fin = asb.Wing(
         name="Fin",
-        xsecs=[asb.WingXSec([tail, 0, z], 0.6 * chord, airfoil=FOIL) for z in (0, 0.3)],
+        xsecs=[
+            asb.WingXSec([tail, 0, z], c * chord, airfoil=FOIL)
+            for z, c in ((0, 0.4), (0.3, 0.6))
+        ],
     )
     return asb.Airplane(wings=[wing, fin], xyz_ref=[0.3 * chord, 0, 0])
 
@@ -85,10 +88,10 @@ CASES = {
 }
 
 
-def run_in_a_loop(f):
+def run_in_a_loop(f, inputs=P):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return onp.stack([onp.asarray(f(p), float) for p in P])
+        return onp.stack([onp.asarray(f(p), float) for p in inputs])
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
@@ -141,12 +144,55 @@ def test_torch_vmap_refuses_solvers(f):
         torch.vmap(f)(torch.tensor(P))
 
 
+def make_wing_with_a_step(y):
+    return asb.Wing(symmetric=True, xsecs=[asb.WingXSec([0, y, 0], 1.0) for y in (0, y, 0.5, 2)])
+
+
+def make_oblique_wing(y):
+    return asb.Wing(name="Oblique", xsecs=[asb.WingXSec([0, y + dy, 0], 0.4) for dy in (0, 0.6)])
+
+
+def get_lift_of_oblique_wing(y):
+    airplane = asb.Airplane(wings=[make_oblique_wing(y)])
+    return asb.AeroBuildup(airplane, asb.OperatingPoint(velocity=10.0)).run()["CL"]
+
+
+@pytest.mark.parametrize(
+    "f, differ, agree, match",
+    [
+        (lambda y: make_wing_with_a_step(y).area(), [0.5, 0.3], [0.3, 0.2], "has a span"),
+        (get_lift_of_oblique_wing, [-0.3, 0.1], [0.1, 0.2], "crosses y = 0"),
+    ],
+    ids=["section without span", "wing across y = 0"],
+)
+def test_batches_that_differ_in_the_layout_raise_an_error(f, differ, agree, match):
+    torch = pytest.importorskip("torch")
+    with pytest.raises(NotImplementedError, match=match):
+        torch.vmap(f)(torch.tensor(differ, dtype=torch.float64))
+    agree = onp.array(agree)
+    batch = torch.vmap(f)(torch.tensor(agree)).numpy()
+    assert batch == pytest.approx(run_in_a_loop(f, agree), rel=1e-10)
+
+
+def test_airfoils_with_their_leading_edges_at_different_points():
+    torch = pytest.importorskip("torch")
+
+    def get_upper_surface(t):
+        x = np.stack([1.0, t, 1 - t, 1.0])
+        return asb.Airfoil(coordinates=np.stack([x, np.array([0, 0.05, -0.05, 0])], axis=1)).upper_coordinates()
+
+    with pytest.raises(NotImplementedError, match="leading edges"):
+        torch.vmap(get_upper_surface)(torch.tensor([0.1, 0.9]))
+
+
 def test_values_that_all_cases_share_are_known():
     torch, jax = pytest.importorskip("torch"), pytest.importorskip("jax")
 
     def get_known(x):
         same, different = np.known_value(x * 0 + 2), np.known_value(x)
         assert same == 2 and different is None
+        assert np.varies_in_batch(x) and not np.varies_in_batch(x * 0)
+        assert np.known_value([x * 0, 1.0]) is None  # Lists stay unknown while a library traces
         return x
 
     torch.vmap(get_known)(torch.tensor([1.0, 3.0]))

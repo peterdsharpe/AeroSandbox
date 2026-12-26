@@ -12,7 +12,6 @@ from aerosandbox.numpy._dispatch import (
     factorize,
     invalidate,
     library_of,
-    only_value,
 )
 from aerosandbox.numpy._unsolved import COMPOSITES, LISTS, tree
 
@@ -196,13 +195,14 @@ def get_value(x) -> np.ndarray:
         return _without_derivatives(x).detach().cpu().numpy()
 
 
-def known_value(x) -> np.ndarray | None:
-    """With `torch.vmap()`, a value is certain if all cases of the batch have it."""
+def get_cases(x) -> np.ndarray:
+    """Return the values of all cases of the batches of `torch.vmap()`, along the first axis."""
     x = _without_derivatives(x)
     if not is_symbolic(x):
-        return get_value(x)
+        return get_value(x)[None]
     axis = torch._C._functorch.maybe_get_bdim(x)
-    return only_value(known_value(torch._C._functorch.get_unwrapped(x)), axis)
+    cases = get_cases(torch._C._functorch.get_unwrapped(x))
+    return np.moveaxis(cases, axis + 1, 1).reshape(-1, *x.shape)
 
 
 def needs_derivatives(x) -> bool:
