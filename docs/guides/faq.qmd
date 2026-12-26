@@ -45,9 +45,10 @@ print(asb.__version__)
 `pip install --upgrade aerosandbox` installs the newest version. AeroSandbox tries to follow [semantic versioning](https://semver.org/), and the [changelog](https://github.com/peterdsharpe/AeroSandbox/blob/main/CHANGELOG.md) lists all changes that matter to users.
 
 - **Large breaking changes come only with a new major version**, such as 4 to 5. A very small one can come with a minor version, such as 4.3 to 4.4. Patch releases should have none.
-- **You get a warning first.** For at least one version before a breaking change, the old way still works and tells you what to use instead.
+- **From version 4 to 5,** most scripts need no change. [This guide](move-to-version-5.qmd) shows how to check yours.
+- **You get a warning first,** most of the time. For at least one version before a breaking change, the old way still works and tells you what to use instead.
 - **Use keyword arguments**, as in `my_function(a=1, b=2)`. New or reordered keyword arguments do not count as breaking changes, so `my_function(1, 2)` can break.
-- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
+- **If your work depends on AeroSandbox**, pin its version, write a few tests of the results that matter to you, and run them after each upgrade. If something breaks without a warning, and the changelog does not say so, that is a bug: please [open an issue](https://github.com/peterdsharpe/AeroSandbox/issues).
 
 ## Optimization
 

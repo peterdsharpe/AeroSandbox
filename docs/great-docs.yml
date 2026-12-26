@@ -73,7 +73,7 @@ sections:
       - section: Data and other programs
         contents: [fit-models-to-data.qmd, lookup-tables.qmd, black-box-functions.qmd, xfoil-and-mses.qmd, avl.qmd, export-and-import.qmd]
       - section: Help
-        contents: [faq.qmd, api-overview.qmd]
+        contents: [faq.qmd, api-overview.qmd, move-to-version-5.qmd]
   - title: Examples
     dir: examples
     sidebar_groups:
