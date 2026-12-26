@@ -1,9 +1,11 @@
 import functools
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dual
 from aerosandbox._renamed import renamed_arguments
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry.airfoil._neuralfoil_block import (
     agrees_with_neuralfoil,
+    evaluate_neuralfoil_dual,
     evaluate_neuralfoil_fast,
     is_in_optimization,
 )
@@ -618,9 +620,13 @@ class KulfanAirfoil(Airfoil):
             *camber_weights,
         ]
         use_fast = is_in_optimization(inputs) and agrees_with_neuralfoil(model_size)
+        # For numbers with derivatives, the block gives them too
+        use_dual = _dual.contains(inputs) and agrees_with_neuralfoil(model_size)
         nf_aero = {}
-        if not (use_fast and self._only_forces):
+        if not ((use_fast or use_dual) and self._only_forces):
             nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)
+        if use_dual:
+            nf_aero |= evaluate_neuralfoil_dual(inputs, model_size)
         if use_fast:  # The same results, except for the boundary layer. (Unused parts of a graph cost no time.)
             if self._blend is None:
                 nf_aero |= evaluate_neuralfoil_fast(inputs, model_size)

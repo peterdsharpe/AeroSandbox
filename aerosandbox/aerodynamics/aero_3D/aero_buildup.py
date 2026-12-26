@@ -155,6 +155,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     >>> neutral_point = aero["x_np"]  # [m]
     """
 
+    # The geometry of the wings, if it is already known: for the stability derivatives, see `_sharing_geometry()`
+    _wing_strips: WingStrips | None = None
+
     default_analysis_specific_options = {
         Fuselage: dict(
             E_wave_drag=2.5,  # Wave drag efficiency factor
@@ -446,7 +449,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         """
 
         ### Compute the forces on each component
-        wing_aero_components = self._wings_aerodynamics(self.airplane.wings)
+        wing_aero_components = self._wings_aerodynamics(
+            self.airplane.wings, strips=self._wing_strips
+        )
         fuselage_aero_components = [
             self.fuselage_aerodynamics(fuselage=fuse, include_induced_drag=False)
             for fuse in self.airplane.fuselages
@@ -590,6 +595,12 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         return _float_results(output)
 
+    def _sharing_geometry(self) -> "AeroBuildup":
+        """See `_StabilityDerivatives`."""
+        analysis = self.copy()
+        analysis._wing_strips = self._get_wing_strips(self.airplane.wings)
+        return analysis
+
     def _end_plate_factor_of_fuselages(self, wing: Wing) -> float | np.ndarray:
         """
         Compute the factor by which the fuselages raise the effective aspect ratio of a wing on one side, such as a fin.
@@ -715,7 +726,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             ],
         )
 
-    def _wings_aerodynamics(self, wings: list[Wing]) -> list[AeroComponentResults]:
+    def _wings_aerodynamics(
+        self, wings: list[Wing], strips: WingStrips | None = None
+    ) -> list[AeroComponentResults]:
         """
         Estimate the aerodynamic forces and moments on wings that influence each other, without the induced drag, which is
         given for each strip instead.
@@ -727,7 +740,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             return []
 
         op_point = self.op_point
-        strips = self._get_wing_strips(wings)
+        if strips is None:
+            strips = self._get_wing_strips(wings)
         density = op_point.atmosphere.density()
         velocity_g = op_point.convert_axes(  # Points backwards (with relative wind)
             x_from=-op_point._get_airspeed(wings),

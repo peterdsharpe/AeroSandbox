@@ -7,6 +7,7 @@ backend at runtime based on input types.
 
 import numpy as _onp
 import casadi as _cas
+from aerosandbox.numpy import _dual
 from typing import Any, Literal, Sequence, cast
 from aerosandbox.numpy._determine_type import (
     _accepts_numpy_arguments,
@@ -49,6 +50,8 @@ def array(array_like: ArrayLike, dtype: type | None = None) -> Array:
     --------
     numpy.array : https://numpy.org/doc/stable/reference/generated/numpy.array.html
     """
+    if _dual.contains(array_like):  # Numbers with derivatives, see `_dual`
+        return _dual.as_array(array_like)
     if _is_symbolic(
         array_like, recursive=False
     ):  # If you were literally given a CasADi array, just return it
@@ -106,6 +109,8 @@ def asarray(a: ArrayLike, dtype: type | None = None) -> Array:
     numpy.asarray : https://numpy.org/doc/stable/reference/generated/numpy.asarray.html
     array : Always makes a copy for NumPy inputs.
     """
+    if _dual.contains(a):  # Numbers with derivatives, see `_dual`
+        return _dual.as_array(a)
     if _is_symbolic(a, recursive=False):
         # CasADi array: no-op, return as-is
         return cast(_CasADiType, a)

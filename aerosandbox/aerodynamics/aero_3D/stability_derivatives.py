@@ -5,6 +5,7 @@ import casadi as cas
 import numpy as _onp
 
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dual
 from aerosandbox.common import _float_results
 
 
@@ -92,11 +93,19 @@ class _StabilityDerivatives:
         radians = {name: radian for name, radian in radians.items() if is_needed[name]}
         coefficients = ["CL", "CD", "CY", "Cl", "Cm", "Cn"]
 
-        results = self.run()
+        analysis = self._sharing_geometry()
+        results = analysis.run()
         derivatives = {}
         if radians:
             try:
-                derivatives = self._get_derivatives(coefficients, radians)
+                derivatives = None
+                if not np._is_symbolic([results[key] for key in coefficients]):
+                    derivatives = analysis._get_dual_derivatives(coefficients, radians)
+            except Exception:  # Such as `_dual.NoValue`, for code that needs plain numbers
+                pass
+            try:
+                if derivatives is None:
+                    derivatives = analysis._get_derivatives(coefficients, radians)
             except Exception as error:
                 method = _get_own_airfoil_method(error)
                 if method is None:
@@ -106,7 +115,7 @@ class _StabilityDerivatives:
                     "with np.where() for exact ones.",
                     stacklevel=2,
                 )
-                derivatives = self._get_differences(coefficients, radians)
+                derivatives = analysis._get_differences(coefficients, radians)
 
         for name in radians:
             for coefficient in coefficients:  # Such as "CLa"
@@ -125,6 +134,13 @@ class _StabilityDerivatives:
 
         return _float_results(results)
 
+    def _sharing_geometry(self) -> "_StabilityDerivatives":
+        """
+        Return the analysis that runs at the operating point, and whose copies run at changed ones. An analysis that can
+        compute its geometry once for all of them returns a copy with it.
+        """
+        return self
+
     def _changed_by(self, radians: dict, changes) -> "_StabilityDerivatives":
         """Return a copy of the analysis, whose operating point is changed by `changes`, in units of `radians`."""
         analysis = self.copy()
@@ -140,6 +156,21 @@ class _StabilityDerivatives:
         # (The `run()` of a subclass may not have any.)
         analysis._initial_vortex_strengths = getattr(self, "vortex_strengths", None)
         return analysis
+
+    def _get_dual_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]] | None:
+        """
+        The derivatives of `_get_derivatives()`, for numbers, by one run on numbers that carry their derivatives (see
+        `aerosandbox.numpy._dual`), which is faster. This raises an error if the analysis needs plain numbers somewhere.
+        """
+        k = len(radians)
+        changes = [_dual.make(0.0, direction) for direction in _onp.eye(k)]
+        results = self._changed_by(radians, changes).run()
+        return {
+            name: {key: _dual.tangent_of(results[key], k)[i] for key in coefficients}
+            for i, name in enumerate(radians)
+        }
 
     def _get_derivatives(
         self, coefficients: list[str], radians: dict

@@ -304,9 +304,19 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
-        self._make_lattice()
+        if not self._has_lattice:
+            self._make_lattice()
         [solution] = self._solve([self.op_point])
         return self._save_solution(solution)
+
+    # Whether the vortex lattice is already made: for the stability derivatives, see `_changed_by()`
+    _has_lattice = False
+
+    def _changed_by(self, radians: dict, changes) -> "VortexLatticeMethod":
+        """See `_StabilityDerivatives`. The copy keeps the lattice, unless the trailing vortices follow the wind."""
+        analysis = super()._changed_by(radians, changes)
+        analysis._has_lattice = not self.align_trailing_vortices_with_wind
+        return analysis
 
     def _make_lattice(self) -> None:
         """

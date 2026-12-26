@@ -539,3 +539,38 @@ def evaluate_neuralfoil_fast(
         ]
     )
     return dict(zip(OUTPUTS, cas.horzsplit(Y)))
+
+
+def evaluate_neuralfoil_dual(inputs: list, model_size: str) -> dict:
+    """
+    `evaluate_neuralfoil_fast()` for arrays with derivatives (see `aerosandbox.numpy._dual`): the slopes of the block give
+    those of its outputs.
+    """
+    from aerosandbox.numpy import _dual
+
+    shape = np.broadcast_shapes(*(np.shape(_dual.values(x)) for x in inputs))
+    n = max(int(np.prod(shape)), 1)
+    k = _dual._n_directions(inputs)
+    X = np.stack(
+        [np.broadcast_to(_dual.values(x), shape).ravel() for x in inputs]
+        + [np.zeros(n)]  # No blend, see `N_COLUMNS`
+    )
+    active = tuple(i for i, x in enumerate(inputs) if type(x) is _dual.Dual)
+    tangents = np.stack(  # [direction, point, active input]
+        [
+            np.broadcast_to(inputs[i].tangent, (k, *shape)).reshape(k, n)
+            for i in active
+        ],
+        axis=-1,
+    )
+    Y, tangent = np.empty((n, N_OUTPUTS)), np.empty((k, n, N_OUTPUTS))
+    for start in range(0, n, N_POINTS):
+        rows = slice(start, start + N_POINTS)
+        x = np.ascontiguousarray(X[:, rows])
+        outputs, _ = _run(x.tobytes(), x.shape[1], model_size, active, b"")
+        Y[rows] = outputs.value
+        tangent[:, rows] = np.einsum("kpa,pao->kpo", tangents[:, rows], outputs.slopes)
+    return {
+        key: _dual.Dual(Y[:, i].reshape(shape), tangent[:, :, i].reshape(k, *shape))
+        for i, key in enumerate(OUTPUTS)
+    }

@@ -27,6 +27,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_swept_section_aerodynamics,
 )
 import aerosandbox.numpy as np
+from aerosandbox.numpy import _dual
 import casadi as cas
 import functools
 import numpy as _onp
@@ -54,11 +55,14 @@ def wide(array):
     return np.reshape(array, (1, -1))
 
 
-class _Symbols:
-    """Stands in for the `Opti` of a run with `solve=False`: its variables are symbols."""
+class _Given:
+    """Stands in for the `Opti` of a run with `solve=False`: its variable, the vortex strengths, is given."""
 
-    def variable(self, init_guess, **kwargs) -> cas.MX:
-        return cas.MX.sym("variable", np.length(init_guess))
+    def __init__(self, vortex_strengths):
+        self.vortex_strengths = vortex_strengths
+
+    def variable(self, init_guess, **kwargs):
+        return self.vortex_strengths
 
 
 class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalysis):
@@ -752,6 +756,35 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             )
         return super().run_with_stability_derivatives(*args, **kwargs)
 
+    def _get_dual_derivatives(
+        self, coefficients: list[str], radians: dict
+    ) -> dict[str, dict[str, Any]]:
+        """`_get_derivatives()`, by two runs on numbers with derivatives (see `aerosandbox.numpy._dual`)."""
+        k, n = len(radians), self.n_panels
+
+        def run(strengths, changes):
+            analysis = self._changed_by(radians, changes)
+            analysis.opti = _Given(strengths)
+            return analysis.run(solve=False)
+
+        # The derivatives of the residuals by the vortex strengths and by the changes
+        directions = _onp.eye(n + k)
+        residuals = run(
+            _dual.make(self.vortex_strengths, directions[:, :n]),
+            [_dual.make(0.0, direction) for direction in directions[:, n:].T],
+        )["residuals"]
+        slopes = _dual.tangent_of(residuals, n + k).T
+        strength_changes = -_onp.linalg.solve(slopes[:, :n], slopes[:, n:])
+
+        results = run(
+            _dual.make(self.vortex_strengths, strength_changes.T),
+            [_dual.make(0.0, direction) for direction in _onp.eye(k)],
+        )
+        return {
+            name: {key: _dual.tangent_of(results[key], k)[i] for key in coefficients}
+            for i, name in enumerate(radians)
+        }
+
     def _get_derivatives(
         self, coefficients: list[str], radians: dict
     ) -> dict[str, dict[str, Any]]:
@@ -761,12 +794,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         `-inv(dR/dvortex_strengths) @ dR/dchanges`, for the residuals R. Both derivatives are exact, by CasADi's
         forward mode at the solution of `run()`.
         """
-        changes = cas.MX.sym("changes", len(radians))
-        analysis = self._changed_by(radians, changes)
-        analysis.opti = _Symbols()
-        results = analysis.run(solve=False)
-        strengths = analysis.vortex_strengths
         k, n = len(radians), self.n_panels
+        changes = cas.MX.sym("changes", k)
+        strengths = cas.MX.sym("vortex_strengths", n)
+        analysis = self._changed_by(radians, changes)
+        analysis.opti = _Given(strengths)
+        results = analysis.run(solve=False)
         values = [
             cas.vec(value if isinstance(value, cas.MX) else cas.DM(value))
             for value in [results[key] for key in coefficients]

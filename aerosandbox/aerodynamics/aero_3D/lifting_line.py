@@ -30,6 +30,8 @@ from aerosandbox.aerodynamics.aero_3D.singularities.point_source import (
     calculate_induced_velocity_point_source,
 )
 import casadi as cas
+import numpy as _onp
+from aerosandbox.numpy import _dual
 import warnings
 from typing import Callable, Literal, TYPE_CHECKING
 from aerosandbox.aerodynamics.aero_3D.aero_buildup import AeroBuildup
@@ -64,6 +66,8 @@ def _stop_derivatives(x: cas.MX) -> cas.MX:
     `cas.stop_diff(x, 1)` alone would do this too, but it evaluates everything that `x` depends on once
     more.
     """
+    if not isinstance(x, cas.MX):  # Numbers, or numbers with derivatives (see `aerosandbox.numpy._dual`)
+        return _dual.values(x)
     symbol = cas.MX.sym("x", *x.shape)
     return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
@@ -747,14 +751,18 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                 get_jacobian(thin_airfoil_CLas, alpha_influences), residuals
             )
         is_symbolic = np.is_symbolic(AIC @ vortex_strengths + V_normal)
-        n_steps = 80
-        if is_symbolic:
-            # A symbolic run that starts from numbers starts from the solution at the values of its inputs,
-            # as for the stability derivatives. Then, only the steps for the derivatives below are needed.
-            n_steps = 12 if np.is_symbolic(vortex_strengths) else 0
+        # Symbolic, or numbers with derivatives (see `aerosandbox.numpy._dual`)
+        has_derivatives = not isinstance(AIC @ vortex_strengths + V_normal, _onp.ndarray)
+        n_steps = 12 if is_symbolic else 80
+        if has_derivatives and isinstance(vortex_strengths, _onp.ndarray):
+            # A run with derivatives that starts from numbers starts from the solution at the values of its
+            # inputs, as for the stability derivatives. Then, only the steps for the derivatives below are needed.
+            n_steps = 0
         for step in range(n_steps):
             residuals, CLas, alpha_influences = get_residuals(vortex_strengths)
-            largest_residual = 1 if is_symbolic else np.max(np.abs(residuals))
+            largest_residual = (
+                1 if is_symbolic else np.max(np.abs(_dual.values(residuals)))
+            )
             if largest_residual < 1e-10:
                 break
             if largest_residual > 1e-3:
@@ -766,12 +774,11 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             # a kink in the lift curve of an airfoil at a low Reynolds number. Half steps end this.
             vortex_strengths = vortex_strengths - (change if step < 50 else change / 2)
 
-        if is_symbolic:
+        if has_derivatives:
             # Don't differentiate through these steps, which would be slow, but take the derivatives from
             # the equations that they solve. For this, add Newton steps whose value is zero, but not
             # their derivatives: one for right first derivatives, and another for the second ones.
-            if np.is_symbolic(vortex_strengths):
-                vortex_strengths = _stop_derivatives(vortex_strengths)
+            vortex_strengths = _stop_derivatives(vortex_strengths)
             _, CLas, alpha_influences = get_residuals(vortex_strengths)
             jacobian = _stop_derivatives(get_jacobian(CLas, alpha_influences))
             for _ in range(2):
