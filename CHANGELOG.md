@@ -34,6 +34,8 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+- **CasADi 3.8.1 or newer is required.** With CasADi 3.7 on Apple processors, large optimizations could crash Python, in the linear solver MUMPS ([casadi/casadi#4374](https://github.com/casadi/casadi/issues/4374), repaired in 3.8.1).
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
