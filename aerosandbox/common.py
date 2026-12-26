@@ -580,7 +580,11 @@ class AeroSandboxObject(ABC):
 
         Integers become floats; see `_to_store()`.
         """
-        super().__setattr__(name, np.adopt(_to_store(type(self), name, value)))
+        if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
+            value = {k: _to_store(type(self), k, v) for k, v in value.items()}
+        else:
+            value = np.adopt(_to_store(type(self), name, value))
+        super().__setattr__(name, value)
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.
