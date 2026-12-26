@@ -27,6 +27,7 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
 )
 from aerosandbox.geometry.airplane import Airplane
 from aerosandbox.geometry.fuselage import Fuselage, FuselageXSec
+from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.geometry.wing import ControlSurface, Wing, WingXSec
 from aerosandbox.weights.mass_properties import MassProperties
 
@@ -1231,12 +1232,10 @@ def _build_XFLR5_wing(
         wing = Wing(name=wing_name, xsecs=xsecs, symmetric=is_double_fin or not is_fin)
 
         ### So far, `xyz_le` has the quarter-chord points, and there is no twist
-        frames = [wing._compute_frame_of_WingXSec(i) for i in range(len(xsecs))]
-        for section, xsec, frame, direction in zip(
-            sections, xsecs, frames, chord_directions
+        for section, xsec, direction, _, y_local, z_local in zip(
+            sections, xsecs, chord_directions, *wing._compute_frames()
         ):
             direction = transformation @ direction
-            _, y_local, z_local = frame
             z_local = z_local / np.linalg.norm(z_local)
             xsec.twist = np.arctan2d(-direction @ z_local, direction[0])
             skew = np.arcsind(np.clip(direction @ y_local, -1, 1))
@@ -1315,34 +1314,31 @@ def _distribute_mass_of_wing(wing: Wing) -> tuple[np.ndarray, np.ndarray]:
     tuple[np.ndarray, np.ndarray]
         The relative masses, with shape (n,), and the locations [m], with shape (n, 3).
     """
-    weights, points = [], []
-    fractions = (np.arange(20) + 0.5) / 20  # Along each section
-    for i in range(len(wing.xsecs) - 1):
-        ends = []
-        for j in (i, i + 1):
-            airfoil, chord = wing.xsecs[j].airfoil, wing.xsecs[j].chord
-            area = airfoil.area()
-            if area > 0:
-                x, z = airfoil.centroid()
-                radius = (
-                    abs(airfoil.Iyy() / area) ** 0.5
-                )  # Of gyration, along the chord
-            else:  # A flat plate
-                area, x, z, radius = 1e-6, 0.5, 0.0, 12**-0.5
-            ends.append(
-                [
-                    np.array([area * chord**2]),
-                    wing._compute_xyz_of_WingXSec(j, x - radius, z),
-                    wing._compute_xyz_of_WingXSec(j, x + radius, z),
-                ]
-            )
-        areas, front, rear = (
-            inner + fractions[:, None] * (outer - inner) for inner, outer in zip(*ends)
-        )
-        span = np.linalg.norm((ends[1][1] - ends[0][1])[1:])
-        weights += 2 * [areas[:, 0] * span]
-        points += [front, rear]
-    weights, points = np.concatenate(weights), np.concatenate(points)
+    # Of each airfoil: the area, the centroid, and the radius of gyration along the chord
+    properties = []
+    for xsec in wing.xsecs:
+        airfoil, area = xsec.airfoil, xsec.airfoil.area()
+        if area > 0:
+            radius = abs(airfoil.Iyy() / area) ** 0.5
+            properties.append((area, *airfoil.centroid(), radius))
+        else:  # A flat plate
+            properties.append((1e-6, 0.5, 0.0, 12**-0.5))
+    areas, x, z, radii = np.array(properties).T
+
+    fractions = (np.arange(20)[:, None] + 0.5) / 20  # Along each section
+
+    def interpolate(values):
+        """Go from a row for each cross-section to 20 rows for each section."""
+        a, b = values[:-1, None], values[1:, None]
+        return np.reshape(a + fractions * (b - a), (-1, values.shape[1]))
+
+    front = wing._compute_points(x - radii, z)
+    rear = wing._compute_points(x + radii, z)
+    spans = np.linalg.norm((front[1:] - front[:-1])[:, 1:], axis=1)
+    areas = areas * stack_attribute(wing.xsecs, "chord") ** 2
+    weights = interpolate(areas[:, None])[:, 0] * np.repeat(spans, 20)
+    weights = np.concatenate([weights, weights])
+    points = np.concatenate([interpolate(front), interpolate(rear)])
     if wing.symmetric:
         weights = np.concatenate([weights, weights])
         points = np.concatenate([points, points * np.array([1, -1, 1])])
