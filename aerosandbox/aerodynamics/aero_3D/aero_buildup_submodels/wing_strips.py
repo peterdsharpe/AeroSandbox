@@ -1,4 +1,4 @@
-from itertools import accumulate
+from itertools import pairwise
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.wing_wake import (
@@ -13,6 +13,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 )
 from aerosandbox.common import are_known_to_be_equal
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -51,18 +52,19 @@ class WingStrips:
             are not symmetric.
         """
         wings = [_split_middle_section(wing) for wing in wings]
-        rows = []  # A dictionary for each strip
-        self.slices = []  # The strips of each wing
-        wing_properties = []
-
-        for wing, end_plate_factor in zip(wings, end_plate_factors):
-            first = len(rows)
-            wing_properties.append(self._get_wing_properties(wing, end_plate_factor))
-            for row in self._get_strips_of_wing(wing, wing_properties[-1]):
-                row["wing"] = len(wing_properties) - 1
-                row["mirror"] = len(rows) + (row["side"] if wing.symmetric else 0)
-                rows.append(row)
-            self.slices.append(slice(first, len(rows)))
+        wing_properties = [
+            self._get_wing_properties(wing, end_plate_factor)
+            for wing, end_plate_factor in zip(wings, end_plate_factors)
+        ]
+        strips = [
+            self._get_strips_of_wing(wing, properties)
+            for wing, properties in zip(wings, wing_properties)
+        ]
+        n_strips = [len(s["side"]) for s in strips]
+        # The strips of each wing
+        self.slices = [
+            slice(start, end) for start, end in pairwise(np.cumsum([0, *n_strips]))
+        ]
 
         def block_diagonal(blocks):
             n = range(len(blocks))
@@ -70,50 +72,49 @@ class WingStrips:
                 [[blocks[i] if i == j else None for j in n] for i in n], self.slices
             )
 
-        def stack(key):
-            return np.array([row[key] for row in rows])
-
-        def stack_vectors(key):
-            return [np.array([row[key][i] for row in rows]) for i in range(3)]
+        def join(key):
+            """Join the properties of the strips of all wings. For vectors, this has a row for each strip."""
+            return np.concatenate([s[key] for s in strips])
 
         ### Properties of each strip
-        self.n_strips = len(rows)
-        self.mirror = stack("mirror")  # The index of the strip on the other side
-        self.side = stack("side")  # 1 on the right side, -1 on the left side
+        self.n_strips = sum(n_strips)
+        self.side = join("side")  # 1 on the right side, -1 on the left side
+        # The index of the strip on the other side
+        self.mirror = np.arange(self.n_strips) + np.concatenate(
+            [s["side"] * wing.symmetric for s, wing in zip(strips, wings)]
+        )
         # The matrix that gives the values on the other side of each strip. None if `mirror` does that for all wings.
         self.other_side = None
         if any(p["has_two_halves"] is not False for p in wing_properties):
-            position = stack("position")
             self.other_side = block_diagonal(
                 [
                     np.eye(self.n_strips)[self.mirror][i, i]
                     if p["has_two_halves"] is False
                     else np.where(
                         p["has_two_halves"],
-                        interpolation_matrix(-position[i], position[i]),
+                        interpolation_matrix(-s["position"], s["position"]),
                         np.eye(i.stop - i.start),
                     )
-                    for i, p in zip(self.slices, wing_properties)
+                    for i, p, s in zip(self.slices, wing_properties, strips)
                 ]
             )
-        self.chord = stack("chord")  # [m]
-        self.span = stack("span")  # [m]
-        self.area = stack("area")  # [m^2]
-        self.aerodynamic_center = stack_vectors("aerodynamic_center")  # [m]
+        self.chord = join("chord")  # [m]
+        self.span = join("span")  # [m]
+        self.area = join("area")  # [m^2]
+        self.aerodynamic_center = join("aerodynamic_center")  # [m]
         # The local frame, in geometry axes. It is left-handed on the left side.
-        self.xg = stack_vectors("xg")
-        self.yg = stack_vectors("yg")
-        self.zg = stack_vectors("zg")
-        self.quarter_chord_direction = stack_vectors("quarter_chord_direction")
-        self.tan_sweep = np.dot(
-            self.quarter_chord_direction, self.xg, manual=True
-        ) / np.dot(self.quarter_chord_direction, self.yg, manual=True)
-        self.airfoils = _AirfoilStack([row["airfoil"] for row in rows])
-        self.control_surfaces = [row["control_surfaces"] for row in rows]
+        self.xg, self.yg, self.zg = join("xg"), join("yg"), join("zg")
+        self.quarter_chord_direction = join("quarter_chord_direction")
+        self.tan_sweep = join("tan_sweep")
+        airfoils = [airfoil for s in strips for airfoil in s["airfoils"]]
+        self.airfoils = _AirfoilStack(airfoils)
+        self.control_surfaces = [surfs for s in strips for surfs in s["surfaces"]]
 
         ### Properties of each wing. Those that are arrays are repeated for each of its strips.
+        wing_of_strip = np.repeat(np.arange(len(wings)), n_strips)
+
         def repeat_wing_property(key):
-            return np.array([wing_properties[row["wing"]][key] for row in rows])
+            return np.array([p[key] for p in wing_properties])[wing_of_strip]
 
         self.AR_equal = repeat_wing_property("AR_equal")
         self.AR_opposite = repeat_wing_property("AR_opposite")
@@ -124,35 +125,42 @@ class WingStrips:
         ### Find strips with the same zero-lift angle of attack. This depends on the airfoil and the control surfaces. The
         # small effect of the Reynolds number is taken at the mean aerodynamic chord of the wing.
         representatives = []  # The first strip of each group
-        groups = []  # For each strip, the index of its group, or None if the angle is zero
-        for i, row in enumerate(rows):
-            if _is_uncambered(row["airfoil"], row["control_surfaces"]):
-                groups.append(None)
-                continue
+        groups = {}  # For the objects of a strip, the index of its group, or None if the angle is zero
+        group_of_strip = []
+
+        def find_group(wing: int, airfoil: Airfoil, surfaces: list) -> int | None:
+            if _is_uncambered(airfoil, surfaces):
+                return None
             for group, j in enumerate(representatives):
+                others = self.control_surfaces[j]
                 if (
-                    row["wing"] == rows[j]["wing"]
-                    and are_known_to_be_equal(row["airfoil"], rows[j]["airfoil"])
-                    and len(row["control_surfaces"]) == len(rows[j]["control_surfaces"])
+                    wing == wing_of_strip[j]
+                    and are_known_to_be_equal(airfoil, airfoils[j])
+                    and len(surfaces) == len(others)
                     and all(
                         are_known_to_be_equal(getattr(a, key), getattr(b, key))
-                        for a, b in zip(
-                            row["control_surfaces"], rows[j]["control_surfaces"]
-                        )
+                        for a, b in zip(surfaces, others)
                         for key in ("deflection", "hinge_point", "trailing_edge")
                     )
                 ):
-                    groups.append(group)
-                    break
-            else:
-                groups.append(len(representatives))
-                representatives.append(i)
+                    return group
+            return len(representatives)
+
+        for i, (wing, airfoil, surfaces) in enumerate(
+            zip(wing_of_strip, airfoils, self.control_surfaces)
+        ):
+            objects = wing, id(airfoil), *map(id, surfaces)
+            if objects not in groups:
+                groups[objects] = find_group(wing, airfoil, surfaces)
+                if groups[objects] == len(representatives):
+                    representatives.append(i)
+            group_of_strip.append(groups[objects])
         self.zero_lift_group = np.array(
-            [len(representatives) if group is None else group for group in groups]
+            [len(representatives) if i is None else i for i in group_of_strip]
         )
         self.zero_lift_strips = np.array(representatives)
         self.zero_lift_chord = np.array(
-            [wing_properties[rows[i]["wing"]]["MAC"] for i in representatives]
+            [wing_properties[wing_of_strip[i]]["MAC"] for i in representatives]
         )
 
         ### The induced drag that each wing causes on itself: `lift @ matrix @ lift / dynamic_pressure`, where the matrix
@@ -161,15 +169,15 @@ class WingStrips:
             block_diagonal(blocks)
             for blocks in zip(
                 *[
-                    self._get_self_drag_matrices(p, rows[i])
-                    for i, p in zip(self.slices, wing_properties)
+                    self._get_self_drag_matrices(p, s)
+                    for p, s in zip(wing_properties, strips)
                 ]
             )
         ]
 
         ### The influence of the wings on each other. See `WingWake`.
         if len(wings) > 1:
-            wakes = [WingWake(wing) for wing in wings]
+            wakes = [WingWake(wing, p) for wing, p in zip(wings, wing_properties)]
             pairs = [[(a, b) if a is not b else None for b in wakes] for a in wakes]
             velocities = [
                 [pair and pair[0].velocity_influence(pair[1]) for pair in row]
@@ -192,9 +200,7 @@ class WingStrips:
 
         # Whether every analysis of an airfoil needs all operating points, in their order. An airfoil's own method may
         # have a value for each point, such as where the boundary layer is tripped.
-        self.needs_all_points = any(
-            _has_own_aerodynamics(row["airfoil"]) for row in rows
-        )
+        self.needs_all_points = any(map(_has_own_aerodynamics, airfoils))
 
         # Whether the flow is symmetric if there is no sideslip, roll rate or yaw rate. If in doubt, this is False. Then,
         # both sides are analyzed at all points.
@@ -203,73 +209,81 @@ class WingStrips:
         )
 
     @staticmethod
-    def _get_strips_of_wing(wing: Wing, properties: dict) -> list[dict]:
-        """Compute the properties of each strip of a wing."""
-        rows = []
-        aerodynamic_centers = wing.aerodynamic_center(_sectional=True)
-        section_areas = wing.area(_sectional=True)
+    def _get_strips_of_wing(wing: Wing, properties: dict) -> dict:
+        """Compute the properties of the strips of a wing, as arrays with a value or a row for each strip."""
+        ### First, those of the sections
+        sections = properties["sections"]
+        chords = properties["chords"]
+        chords_a, chords_b = chords[sections], chords[sections + 1]
+        vectors = properties["quarter_chords"][1:] - properties["quarter_chords"][:-1]
+        vectors = vectors[sections]
+        directions = vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+        xg, yg, zg = wing._compute_frames_of_sections(sections)
+        # Where the mean aerodynamic chord is, from the inner to the outer cross-section
+        MAC_fractions = (chords_a + 2 * chords_b) / (3 * (chords_a + chords_b))
+        aerodynamic_centers = wing.aerodynamic_center(_sectional=True)[sections]
 
-        for sect_id in range(len(wing.xsecs) - 1):
-            if not wing._section_has_span(sect_id):
-                continue
+        ### Then, for each strip, the index of its section, whether it is the outer one, and its side
+        sides = [1, -1] if wing.symmetric else [1]
+        section, is_outer, side = [
+            np.ravel(x)
+            for x in np.meshgrid(
+                np.arange(len(sections)), [False, True], sides, indexing="ij"
+            )
+        ]
+        fractions = 0.5 + (2 * is_outer - 1) / 12**0.5
+        a, b = chords_a[section], chords_b[section]
+        chord = a + fractions * (b - a)
+        area = properties["sectional_areas"][sections][section] * chord / (a + b)
 
-            a, b = wing.xsecs[sect_id], wing.xsecs[sect_id + 1]
-            chord_sum = a.chord + b.chord
-            xg, yg, zg = wing._compute_frame_of_section(sect_id)
-            quarter_chord_vector = (
-                properties["quarter_chords"][sect_id + 1]
-                - properties["quarter_chords"][sect_id]
-            )
-            quarter_chord_direction = quarter_chord_vector / np.linalg.norm(
-                quarter_chord_vector
-            )
-            start, end = [properties["positions"][sect_id + i] for i in (0, 1)]
-            for sign, xsec, strip_end in [(-1, a, start), (1, b, end)]:
-                span_fraction = 0.5 + sign / 12**0.5
-                chord = a.chord + span_fraction * (b.chord - a.chord)
-                # The mean of both strips, weighted by area, is the aerodynamic center of the section.
-                aerodynamic_center = (
-                    aerodynamic_centers[sect_id]
-                    + (span_fraction - (a.chord + 2 * b.chord) / (3 * chord_sum))
-                    * quarter_chord_vector
-                    + np.array([properties["neutral_point_deviation"], 0, 0])
-                )
-                for side in [1, -1] if wing.symmetric else [1]:
-                    row = {
-                        "side": side,
-                        "position": start + span_fraction * (end - start),
-                        # In between 1 and -1 if a strip extends over the middle of a wing that is given from tip to tip
-                        "mean_side": side
-                        if wing.symmetric
-                        else (np.abs(strip_end) - np.abs((start + end) / 2))
-                        / (sign * (end - start) / 2),
-                        "airfoil": xsec.airfoil,
-                        "control_surfaces": a.control_surfaces
-                        if side == 1
-                        else [_mirror(surface) for surface in a.control_surfaces],
-                        "chord": chord,
-                        "span": properties["sectional_spans"][sect_id] / 2,
-                        "area": section_areas[sect_id] * chord / chord_sum,
-                        "yz_direction": properties["sectional_directions"][sect_id],
-                    }
-                    for key, vector in (
-                        ("aerodynamic_center", aerodynamic_center),
-                        ("xg", xg),
-                        ("yg", yg),
-                        ("zg", zg),
-                        ("quarter_chord_direction", quarter_chord_direction),
-                    ):
-                        row[key] = [vector[0], side * vector[1], vector[2]]
-                    rows.append(row)
-        return rows
+        positions = properties["positions"]
+        start, end = positions[sections][section], positions[sections + 1][section]
+        if wing.symmetric:
+            mean_side = side
+        else:
+            # In between 1 and -1 if a strip extends over the middle of a wing that is given from tip to tip
+            middle, strip_end = (start + end) / 2, np.where(is_outer, end, start)
+            mean_side = (np.abs(strip_end) - np.abs(middle)) / (strip_end - middle)
+
+        # The mean of both strips, weighted by area, is the aerodynamic center of the section.
+        aerodynamic_center = (
+            aerodynamic_centers[section]
+            + (fractions - MAC_fractions[section])[:, None] * vectors[section]
+            + properties["neutral_point_deviation"] * np.array([1, 0, 0])
+        )
+        mirror = np.stack([np.ones(len(side)), side, np.ones(len(side))], axis=1)
+        surfaces = [wing.xsecs[i].control_surfaces for i in sections[section]]
+        return {
+            "side": side,
+            "position": start + fractions * (end - start),
+            "mean_side": mean_side,
+            "airfoils": [wing.xsecs[i].airfoil for i in sections[section] + is_outer],
+            "surfaces": [
+                surfs if s == 1 else [_mirror(surface) for surface in surfs]
+                for surfs, s in zip(surfaces, side)
+            ],
+            "chord": chord,
+            "span": properties["sectional_spans"][sections][section] / 2,
+            "area": area,
+            "yz_direction": properties["sectional_directions"][sections][section],
+            "tan_sweep": (
+                np.sum(directions * xg, axis=1) / np.sum(directions * yg, axis=1)
+            )[section],
+            "aerodynamic_center": aerodynamic_center * mirror,
+            "xg": xg[section] * mirror,
+            "yg": yg[section] * mirror,
+            "zg": zg[section] * mirror,
+            "quarter_chord_direction": directions[section] * mirror,
+        }
 
     @staticmethod
     def _get_wing_properties(wing: Wing, end_plate_factor) -> dict:
-        """Compute the properties of a wing as a whole, and lists with those of its sections."""
+        """Compute the properties of a wing as a whole, and arrays with those of its cross-sections and sections."""
         ##### Compute general wing properties
-        wing_MAC = wing.mean_aerodynamic_chord()
         has_two_halves = wing._has_two_halves()
-        end_chords = [wing.xsecs[0].chord, wing.xsecs[-1].chord]
+        quarter_chords = wing._compute_points(0.25)
+        chords = stack_attribute(wing.xsecs, "chord")
+        end_chords = [chords[0], chords[-1]]
         if wing.symmetric or has_two_halves is not False or np.is_symbolic(end_chords):
             wing_taper = wing.taper_ratio()
         else:
@@ -281,52 +295,30 @@ class WingStrips:
         # slope, only the size of the sweep counts.)
         sweeps = [
             np.arcsind((tip[0] - root[0]) / np.linalg.norm(tip - root))
-            for root, tip in wing._get_roots_and_tips(wing._get_points(0.25))
+            for root, tip in wing._get_roots_and_tips(quarter_chords)
         ]
         wing_sweep = sum(np.fabs(sweep) for sweep in sweeps) / len(sweeps)
         kink_sweep = sum(sweeps) / len(sweeps) * (wing.symmetric or has_two_halves)
 
-        xsec_quarter_chords = [
-            wing._compute_xyz_of_WingXSec(
-                index=i,
-                x_nondim=0.25,
-                z_nondim=0,
-            )
-            for i in range(len(wing.xsecs))
-        ]
-
         ##### Compute the wing span properties
-        sectional_spans = wing.span(
-            type="yz",
-            include_centerline_distance=False,
-            _sectional=True,
-        )
-        half_span = sum(sectional_spans)
+        sectional_spans = wing.span(type="yz", _sectional=True)
+        half_span = np.sum(sectional_spans)
         # The positions of the cross-sections along the wing, from its middle
         positions = (
-            np.array(list(accumulate(sectional_spans, initial=0))) - half_span / 2
+            np.concatenate([np.zeros(1), np.cumsum(sectional_spans)]) - half_span / 2
         )
-        span_inboard_to_YZ_plane = np.inf
-        for quarter_chord in xsec_quarter_chords:
-            span_inboard_to_YZ_plane = np.minimum(
-                span_inboard_to_YZ_plane, np.abs(quarter_chord[1])
-            )
-        if not wing.symmetric:
-            span_inboard_to_YZ_plane = 0  # There is no gap
+        # The gap at the root of a symmetric wing
+        span_inboard_to_YZ_plane = (
+            np.min(np.abs(quarter_chords[:, 1])) if wing.symmetric else 0
+        )
 
         ##### Compute the wing area properties
-        xsec_chords = [xsec.chord for xsec in wing.xsecs]
-        sectional_chords = [
-            (inner_chord + outer_chord) / 2
-            for inner_chord, outer_chord in zip(xsec_chords[1:], xsec_chords[:-1])
-        ]
-        sectional_areas = [
-            span * chord for span, chord in zip(sectional_spans, sectional_chords)
-        ]
-        half_area = sum(sectional_areas)
+        sectional_areas = sectional_spans * (chords[1:] + chords[:-1]) / 2
+        half_area = np.sum(sectional_areas)
+        wing_MAC = np.sum(wing._get_sectional_MACs() * sectional_areas) / half_area
         area_inboard_to_YZ_plane = span_inboard_to_YZ_plane * wing_MAC
 
-        y, z = [np.array([point[i] for point in xsec_quarter_chords]) for i in (1, 2)]
+        y, z = quarter_chords[:, 1], quarter_chords[:, 2]
         n_halves = 2 if wing.symmetric else 1  # If this is 1, `half_span` is the span
         span = cos_squared_dihedral = relative_AR_equal = relative_AR_opposite = None
 
@@ -339,7 +331,7 @@ class WingStrips:
             else:
                 # Find the dihedral relative to the line from tip to tip. This is 0 for an oblique wing that is banked.
                 dy, dz = y[-1] - y[0], z[-1] - z[0]
-                tip_distance = (dy**2 + dz**2 + 1e-30) ** 0.5
+                tip_distance = nonzero(square_root(dy**2 + dz**2))
                 y, z = (
                     (y * dy + z * dz) / tip_distance,
                     (z * dy - y * dz) / tip_distance,
@@ -347,22 +339,15 @@ class WingStrips:
                 # Only a fin has an end plate at the fuselage, also if it is tilted across the plane of symmetry.
                 end_plate = 1 + (end_plate_factor - 1) * (dz / tip_distance) ** 2
                 y_middle = interpolation_matrix(np.zeros(1), positions) @ y
-                widths = [
-                    right + left
-                    for right, left in zip(
-                        _get_widths(np.where(positions > 0, y, y_middle)),
-                        _get_widths(np.where(positions < 0, y, y_middle)[::-1])[::-1],
-                    )
-                ]
-            unfolded_spans = [
-                (width**2 + (z[i + 1] - z[i]) ** 2 + 1e-30) ** 0.5
-                for i, width in enumerate(widths)
-            ]
-            half_span = sum(unfolded_spans)
+                widths = (
+                    _get_widths(np.where(positions > 0, y, y_middle))
+                    + _get_widths(np.where(positions < 0, y, y_middle)[::-1])[::-1]
+                )
+            unfolded_spans = square_root(widths**2 + (z[1:] - z[:-1]) ** 2)
+            half_span = np.sum(unfolded_spans)
 
             cos_squared_dihedral = (
-                sum(width**2 / span for width, span in zip(widths, unfolded_spans))
-                / half_span
+                np.sum(widths**2 / nonzero(unfolded_spans)) / half_span
             )
             relative_AR_equal, relative_AR_opposite = _relative_aspect_ratios_of_a_vee(
                 cos_squared_dihedral=cos_squared_dihedral,
@@ -384,7 +369,7 @@ class WingStrips:
             )
 
         if not wing.symmetric and has_two_halves is not True:
-            span_effective_one_sided = sum(sectional_spans) * end_plate_factor**0.5
+            span_effective_one_sided = np.sum(sectional_spans) * end_plate_factor**0.5
             aspect_ratio_one_sided = span_effective_one_sided**2 / half_area
             values = [span_effective_one_sided] + 3 * [aspect_ratio_one_sided]
             if has_two_halves is not False:  # It depends on optimization variables
@@ -423,10 +408,10 @@ class WingStrips:
         )
 
         # The cosine and the sine of the dihedral of each section
-        sectional_directions = [
-            [(x[i + 1] - x[i]) / (section_span + 1e-30) for x in (y, z)]
-            for i, section_span in enumerate(sectional_spans)
-        ]
+        sectional_directions = (
+            np.stack([y[1:] - y[:-1], z[1:] - z[:-1]], axis=1)
+            / nonzero(sectional_spans)[:, None]
+        )
 
         return {
             "MAC": wing_MAC,
@@ -442,15 +427,21 @@ class WingStrips:
             "neutral_point_deviation": neutral_point_deviation_due_to_unsweep,
             "has_two_halves": has_two_halves,
             "positions": positions,
-            "quarter_chords": xsec_quarter_chords,
+            "chords": chords,
+            "quarter_chords": quarter_chords,
+            # The indices of the sections that have a span
+            "sections": np.array(
+                [i for i in range(len(chords) - 1) if wing._section_has_span(i)]
+            ),
+            "sectional_areas": sectional_areas,
             "sectional_spans": sectional_spans,
             "sectional_directions": sectional_directions,
         }
 
     @staticmethod
-    def _get_self_drag_matrices(wing: dict, rows: list[dict]) -> tuple:
+    def _get_self_drag_matrices(wing: dict, strips: dict) -> tuple:
         """Compute the blocks of `self_drag` and `self_drag_one_sided` for one wing, from its properties and strips."""
-        n = len(rows)
+        n = len(strips["side"])
         one_sided = np.ones((n, n)) / (
             np.pi * wing["oswalds_efficiency"] * wing["span_effective"] ** 2
         )
@@ -465,10 +456,8 @@ class WingStrips:
         vertical_share = C / (C**2 + 0.03 * S**2)
         horizontal_share = 0.03 * S / (C**2 + 0.03 * S**2)
 
-        side = np.array([row["mean_side"] for row in rows])
-        cos, sin = [
-            np.array([row["yz_direction"][i] for row in rows]) for i in range(2)
-        ]
+        side = strips["mean_side"]
+        cos, sin = strips["yz_direction"][:, 0], strips["yz_direction"][:, 1]
         if wing["has_two_halves"] is not False:
             sin = (
                 sin * side
@@ -522,16 +511,12 @@ def _split_middle_section(wing: Wing) -> Wing:
     return wing
 
 
-def _get_widths(y) -> list:
+def _get_widths(y) -> np.ndarray:
     """Compute the width of each section of half a wing, from the positions of its cross-sections, from root to tip."""
     # A section that folds back over the wing, as in a box wing, adds height, but no width.
-    y_min = y_max = y[0]
-    widths = []
-    for i in range(1, np.length(y)):
-        y_min_new, y_max_new = np.minimum(y_min, y[i]), np.maximum(y_max, y[i])
-        widths.append((y_max_new - y_max) + (y_min - y_min_new))
-        y_min, y_max = y_min_new, y_max_new
-    return widths
+    y_so_far = np.where(np.tri(len(y), dtype=bool), y, y[0])  # A row for each position
+    y_max, y_min = np.max(y_so_far, axis=1), np.min(y_so_far, axis=1)
+    return (y_max[1:] - y_max[:-1]) + (y_min[:-1] - y_min[1:])
 
 
 def _is_zero(x) -> bool:

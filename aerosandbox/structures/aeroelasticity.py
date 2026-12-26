@@ -15,6 +15,7 @@ from aerosandbox.common import (
     get_numbers,
 )
 from aerosandbox.geometry import Airplane, Wing
+from aerosandbox.geometry.common import stack_attribute
 from aerosandbox.numpy.typing import ArrayLike, Scalar
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
@@ -43,8 +44,8 @@ class _Mass(AeroSandboxObject):
     """
 
     mass: np.ndarray
-    offsets: list[np.ndarray]
-    inertias: list[np.ndarray]
+    offsets: Sequence[np.ndarray]
+    inertias: Sequence[np.ndarray]
 
 
 @dataclass(eq=False)
@@ -62,16 +63,16 @@ class _Beam(AeroSandboxObject):
         Which stations are at the cross-sections that the user gave.
     frames : list[tuple]
         For each station, the directions along the chord, along the span, and normal to these.
-    points : list[np.ndarray]
+    points : np.ndarray
         The stations, on the elastic axis [m].
-    vectors : list[np.ndarray]
+    vectors : np.ndarray
         The elements, from one station to the next [m].
-    axes : list[np.ndarray]
+    axes : np.ndarray
         For each element, a matrix whose columns are the axes about which it bends up, twists
         nose-up, and bends forward.
-    chords : list[float]
+    chords : np.ndarray
         The chord at the middle of each element [m].
-    span_directions : list[np.ndarray]
+    span_directions : np.ndarray
         For each element, the axis about which its strip of the wing changes its angle of attack.
     flexibilities : list[np.ndarray]
         For each of the axes, how much each element turns per unit of moment [rad / (N m)].
@@ -83,11 +84,11 @@ class _Beam(AeroSandboxObject):
     n: int
     xsecs: list[int]
     frames: list[tuple]
-    points: list[np.ndarray]
-    vectors: list[np.ndarray]
-    axes: list[np.ndarray]
-    chords: list[float]
-    span_directions: list[np.ndarray]
+    points: np.ndarray
+    vectors: np.ndarray
+    axes: np.ndarray
+    chords: np.ndarray
+    span_directions: np.ndarray
     flexibilities: list[np.ndarray]
     masses: list[_Mass]
 
@@ -323,25 +324,20 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             fraction = s - section
             return x[section] * (1 - fraction) + x[section + 1] * fraction
 
-        frames = [wing._compute_frame_of_WingXSec(i) for i in range(n + 1)]
-        points = [
-            wing._compute_xyz_of_WingXSec(i, self.axis_x_over_c, 0)
-            for i in range(n + 1)
-        ]
-        vectors = [b - a for a, b in zip(points[:-1], points[1:])]
-        lengths = [np.linalg.norm(v) for v in vectors]
+        xg, yg, zg = wing._compute_frames()
+        points = wing._compute_points(self.axis_x_over_c)
+        vectors = points[1:] - points[:-1]
+        lengths = np.linalg.norm(vectors, axis=1)
 
         ### The axes of each element, about which it bends up, twists nose-up, and bends forward
-        axes = []
-        for i in range(n):
-            along = vectors[i] / lengths[i]
-            normal = np.cross(frames[i][0] + frames[i + 1][0], along)
-            normal = normal / np.linalg.norm(normal)
-            axes.append(np.stack([np.cross(along, normal), along, normal], axis=1))
+        along = vectors / lengths[:, None]
+        normal = np.cross(xg[:-1] + xg[1:], along)
+        normal = normal / np.linalg.norm(normal, axis=1, keepdims=True)
+        axes = np.stack([np.cross(along, normal), along, normal], axis=2)
 
         ### The curvature (times the length) of each element per unit of moment, about these axes
         flexibilities = [
-            np.array(lengths) / at_elements(stiffness, name)
+            lengths / at_elements(stiffness, name)
             for name, stiffness in dict(
                 EI=self.EI, GJ=self.GJ, EI_chordwise=self.EI_chordwise
             ).items()
@@ -349,35 +345,27 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         ]
 
         ### The masses: for each, its share in each element, and its offset from the element's middle
-        middles = [(a + b) / 2 for a, b in zip(points[:-1], points[1:])]
-        chords = [
-            (a.chord + b.chord) / 2 for a, b in zip(wing.xsecs[:-1], wing.xsecs[1:])
-        ]
+        middles = (points[:-1] + points[1:]) / 2
+        xsec_chords = stack_attribute(wing.xsecs, "chord")
+        chords = (xsec_chords[:-1] + xsec_chords[1:]) / 2
         mass_per_length = at_elements(self.mass_per_length, "mass_per_length")
         pitch_inertia_per_length = (
-            mass_per_length * np.array(chords) ** 2 / 12
+            mass_per_length * chords**2 / 12
             if self.pitch_inertia_per_length is None
             else at_elements(self.pitch_inertia_per_length, "pitch_inertia_per_length")
         )
-        span_directions = [(a[1] + b[1]) / 2 for a, b in zip(frames[:-1], frames[1:])]
+        span_directions = (yg[:-1] + yg[1:]) / 2
+        chord_vectors = xsec_chords[:, None] * xg
         mass_offset = (
             0 if self.mass_x_over_c is None else self.mass_x_over_c - self.axis_x_over_c
         )
         masses = [
             _Mass(
-                mass=np.array(lengths) * mass_per_length,
-                offsets=[
-                    mass_offset * (a.chord * frame_a[0] + b.chord * frame_b[0]) / 2
-                    for a, b, frame_a, frame_b in zip(
-                        wing.xsecs[:-1], wing.xsecs[1:], frames[:-1], frames[1:]
-                    )
-                ],
-                inertias=[
-                    lengths[i]
-                    * pitch_inertia_per_length[i]
-                    * np.outer(span_directions[i], span_directions[i])
-                    for i in range(n)
-                ],
+                mass=lengths * mass_per_length,
+                offsets=mass_offset * (chord_vectors[:-1] + chord_vectors[1:]) / 2,
+                inertias=(lengths * pitch_inertia_per_length)[:, None, None]
+                * span_directions[:, :, None]
+                * span_directions[:, None, :],
             )
         ]
         span_direction = points[-1] - points[0]
@@ -400,11 +388,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
                     "wing, give only the masses on its right half."
                 )
             # Share it between the two nearest elements, so that nothing jumps if it moves
-            s_middles = np.array([along_span(middle) for middle in middles])
+            s_middles = along_span(middles)
             passed = np.clip((s - s_middles[:-1]) / np.diff(s_middles), 0, 1)
             passed = np.concatenate([np.ones(1), passed, np.zeros(1)])
             shares = passed[:-1] - passed[1:]
-            foot = sum(shares[i] * middles[i] for i in range(n))
+            foot = shares @ middles
             masses.append(
                 _Mass(
                     mass=mass_props.mass * shares,
@@ -419,7 +407,7 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             wings=wings,
             n=n,
             xsecs=list(range(0, n + 1, beam_ratio)),
-            frames=frames,
+            frames=list(zip(xg, yg, zg)),
             points=points,
             vectors=vectors,
             axes=axes,
