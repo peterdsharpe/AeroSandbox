@@ -1095,10 +1095,10 @@ class Airplane(AeroSandboxObject):
         This is the exact distance to the surface that `mesh_body()` approaches with many points: of a wing, the
         airfoils of its cross-sections (Kulfan airfoils by their formula; others by the spline through their
         coordinates that `Airfoil.repanel()` makes), joined by straight lines; of a fuselage, its superellipses,
-        joined the same way; of a propulsor, its cylinder; and flat faces at ends and steps. Measured against meshes
-        with 400 points around each cross-section, it agrees to within the meshes' own error (0.1 to 1%), near and
-        far, inside and outside, with no point on the wrong side, also at noses, tips, winglets, wings that fold
-        back, tilted cross-sections, and airfoils as thin as a plate (which have no inside).
+        joined the same way; of a propulsor, its cylinder; and flat faces at ends and steps. Against meshes with 400
+        points around each cross-section, it differs by at most 0.012% of the size of the part (their own error),
+        near and far, inside and outside, with no point on the wrong side, also at noses, tips, winglets, wings that
+        fold back, tilted cross-sections, and airfoils as thin as a plate (which have no inside).
 
         * The distance has kinks where two points of the surface are closest: deep inside, midway between walls; at
           the edges of flat ends, of blunt trailing edges and between sections; and where parts meet. An optimizer
