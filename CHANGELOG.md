@@ -34,6 +34,14 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
+
+-----
+
+# Released versions
+
+## 4.4.0
+
 This version is faster, most of all in optimizations with airplanes and airfoils, and corrects several models. It comes with [new documentation](https://peterdsharpe.github.io/AeroSandbox/). Scripts for 4.3 run unchanged, except for the points under "What to check in your code".
 
 ### What is new
@@ -94,12 +102,6 @@ This version is faster, most of all in optimizations with airplanes and airfoils
 - `Airplane.export_cadquery_geometry()` takes a `Path`, `Polygon.contains_points()` a number together with an array, and `calculate_fuselage_influences()` of both lifting lines several fuselages.
 - `draw()` works for a level turn without bank, `qp(x, y, show=False)` keeps the labels of its axes, and `asb.Wing(name="Wing v1.2").save()` adds `.asb` to the name of the file.
 - `time_function(repeats=3)` runs the function 3 times (and once to warm up), not 4 times. `po210_specific_power()` is finished. An `InterpolatedModel` that needs a dictionary says so if it gets a number.
-
-<!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
-
------
-
-# Released versions
 
 ## 4.3.3
 
