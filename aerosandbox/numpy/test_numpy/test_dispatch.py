@@ -180,3 +180,36 @@ def test_is_iterable():
     assert np.is_iterable([1]) and np.is_iterable("text")
     assert np.is_iterable(onp.array([1]))
     assert not np.is_iterable(5) and not np.is_iterable(onp.array(5))
+
+
+def test_stub_has_every_name():
+    """Type checkers read `__init__.pyi` in place of `__init__.py`, so it must be current and name all that is here."""
+    import ast
+    import importlib
+    import types
+    from pathlib import Path
+
+    from aerosandbox.numpy import _make_stub
+
+    stub = Path(np.__file__).with_name("__init__.pyi").read_text(encoding="utf-8")
+    assert stub == _make_stub.make_stub(), "Run `python -m aerosandbox.numpy._make_stub`"
+
+    named = set()
+    for node in ast.parse(stub).body:
+        if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+            module = importlib.import_module(node.module)
+            named |= set(getattr(module, "__all__", vars(module)))
+        elif isinstance(node, ast.ImportFrom):
+            named |= {alias.asname for alias in node.names}
+        elif isinstance(node, ast.FunctionDef):
+            named.add(node.name)
+    missing = {
+        name
+        for name in dir(np)
+        if not name.startswith("_")
+        and not (  # Submodules, which type checkers find as files
+            isinstance(getattr(np, name), types.ModuleType)
+            and getattr(np, name).__name__.startswith("aerosandbox.numpy.")
+        )
+    } - named
+    assert not missing
