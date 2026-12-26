@@ -73,8 +73,8 @@ class WingStrips:
             )
 
         def join(key):
-            """Join the properties of the strips. For vectors, the first axis is [x, y, z], and the second one the strips."""
-            return np.concatenate([s[key] for s in strips]).T
+            """Join the properties of the strips of all wings. For vectors, this has a row for each strip."""
+            return np.concatenate([s[key] for s in strips])
 
         ### Properties of each strip
         self.n_strips = sum(n_strips)

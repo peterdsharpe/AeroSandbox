@@ -102,8 +102,8 @@ def _analyze_airfoils(
 
 
 def _stack_vector(vector) -> np.ndarray:
-    """Turn an [x, y, z] list into an array of shape (3, n). Each component is a number, or has n values."""
-    return np.stack(np.broadcast_arrays(*[np.reshape(x, -1) for x in vector]))
+    """Turn an [x, y, z] list into an array of shape (n, 3). Each component is a number, or has n values."""
+    return np.stack(np.broadcast_arrays(*[np.reshape(x, -1) for x in vector]), axis=1)
 
 
 def _evaluate_once(atmosphere: Atmosphere) -> Atmosphere:
@@ -894,7 +894,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         _as_vectors(*inputs, *deflections)  # Checks that these are not grids
         n_points = max(n_deflections, *(np.length(x) for x in inputs))
         is_scalar = not any(np.ndim(x) > 0 for x in [*inputs, *deflections])
-        # From here on, vectors are arrays, whose first axis is [x, y, z].
+        # From here on, vectors are arrays, whose last axis is [x, y, z].
         velocity_g, rotation_g, xyz_ref = map(
             _stack_vector, (velocity_g, rotation_g, xyz_ref)
         )
@@ -903,34 +903,28 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         def of_strips(values):
             """Go from one value for each strip to one for each case."""
-            return values[..., strip_of_case]
+            return values[strip_of_case]
 
         def of_points(values):
             """Go from one value for each operating point to one for each case."""
-            if np.ndim(values) == 0 or np.shape(values)[-1] == 1:
-                return values
-            return values[..., point_of_case]
+            return values if np.length(values) == 1 else values[point_of_case]
 
         def dot(a, b):
-            return np.sum(a * b, axis=0)
+            return np.sum(a * b, axis=1)
 
-        def get_speed_and_direction(velocity):
-            """Go from vectors to their lengths and unit vectors. In still air, there is no load, so any direction will do."""
-            speed = square_root(np.sum(velocity**2, axis=0, keepdims=True))
-            direction = np.where(
-                speed == 0, np.array([[1], [0], [0]]), velocity / nonzero(speed)
-            )
-            return speed[0], direction
+        def length(vectors):
+            """Compute the lengths. The added number keeps the derivatives finite at zero, also in single precision."""
+            return np.sqrt(dot(vectors, vectors) + 1e-30)
 
         def table(values):
-            """Go from one value for each case to an array with a row for each strip, and a column for each operating point."""
+            """Go from one value for each case to an array with a row for each operating point, and a column for each strip."""
             return np.reshape(
-                values, (*np.shape(values)[:-1], strips.n_strips, n_points)
+                values, (n_points, strips.n_strips, *np.shape(values)[1:]), order="F"
             )
 
         def influence(matrix, values):
             """Multiply the values of all strips at each operating point with a matrix."""
-            return np.reshape(matrix @ table(values), -1)
+            return np.reshape(table(values) @ matrix.T, -1, order="F")
 
         def on_other_side(values):
             """Go from the values of all cases to those at the mirrored strips."""
@@ -989,16 +983,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         ##### Compute the velocity that each strip sees, without the influence of the wings.
         xg, yg, zg = map(of_strips, (strips.xg, strips.yg, strips.zg))
         xyz = of_strips(strips.aerodynamic_center) - of_points(xyz_ref)
-        vel_vector_g = of_points(velocity_g) + np.cross(
-            xyz, of_points(rotation_g), axis=0
-        )
-        speed, vel_dir_g = get_speed_and_direction(vel_vector_g)
+        vel_vector_g = of_points(velocity_g) + np.cross(xyz, of_points(rotation_g))
+        speed = length(vel_vector_g)
+        vel_dir_g = vel_vector_g / speed[:, None]
         vel_dot_x = dot(vel_dir_g, xg)
         vel_dot_z = dot(vel_dir_g, zg)
 
         def magnitude_normal_to(vector, axis):
-            normal = vector - dot(vector, axis) * axis
-            return square_root(dot(normal, normal))
+            return length(vector - dot(vector, axis)[:, None] * axis)
 
         # The lift of a swept wing depends on the flow normal to its quarter-chord line. In sideslip, it is larger on the
         # side with less effective sweep, by a factor cos(sweep - sideslip) / cos(sweep). If the flow comes from behind,
@@ -1008,10 +1000,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         cos_sideslip = magnitude_normal_to(vel_dir_g, yg)
         sideslip_lift_factor = np.maximum(
             cos_sideslip
-            + sin_sideslip
-            * of_strips(strips.tan_sweep)
-            * vel_dot_x
-            / nonzero(cos_sideslip),
+            + sin_sideslip * of_strips(strips.tan_sweep) * vel_dot_x / cos_sideslip,
             0,
         )
 
@@ -1055,9 +1044,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 For each case, whether to analyze it. The others get the results of the other side of the airplane, or
                 zeros if that is not analyzed either.
             """
-            _, alpha_vel_dir_g = get_speed_and_direction(
-                vel_vector_g + velocity_from_wings_g
-            )
+            alpha_vel_g = vel_vector_g + velocity_from_wings_g
+            alpha_vel_dir_g = alpha_vel_g / length(alpha_vel_g)[:, None]
 
             # The angle of attack is in the range (-90 to 90) if the flow comes from the front, and (90 to 270) otherwise.
             # This is the arcsine of the normal component, or 180 minus that, but with finite gradients at 90 degrees.
@@ -1081,7 +1069,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             downwash_opposite = (
                 downwash_per_alpha_lift_opposite
                 * (circulation - on_other_side(circulation))
-                / nonzero(speed + on_other_side(speed))
+                / (speed + on_other_side(speed))
             )
             alpha = alpha - downwash_equal - downwash_opposite
 
@@ -1122,7 +1110,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 analyze_airfoils(velocity_from_wings_g, analyze_in_first_pass)
             )
             velocity_from_wings_g = np.stack(
-                [influence(matrix, circulation) for matrix in strips.velocity_influence]
+                [
+                    influence(matrix, circulation)
+                    for matrix in strips.velocity_influence
+                ],
+                axis=1,
             )
         airfoil_aero = analyze_airfoils(velocity_from_wings_g, analyze)
 
@@ -1135,24 +1127,24 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ##### Compute the direction of the lift by projecting the section's normal vector into the plane orthogonal to the
         # local freestream. If the flow comes from behind, this is reversed.
-        L_direction_g = zg - vel_dot_z * vel_dir_g
+        L_direction_g = zg - vel_dot_z[:, None] * vel_dir_g
         L_direction_g = (
             L_direction_g
-            * np.where(vel_dot_x > 0, 1, -1)
-            / np.sqrt(dot(L_direction_g, L_direction_g))
+            * (
+                np.where(vel_dot_x > 0, 1, -1)
+                / np.sqrt(dot(L_direction_g, L_direction_g))
+            )[:, None]
         )
 
         ##### Compute the force and moment vectors in geometry axes. The drag is aligned with the freestream.
-        F_g = L * L_direction_g + D * vel_dir_g
-        M_g = np.cross(xyz, F_g, axis=0) + M * np.cross(
-            L_direction_g, vel_dir_g, axis=0
-        )
+        F_g = L[:, None] * L_direction_g + D[:, None] * vel_dir_g
+        M_g = np.cross(xyz, F_g) + M[:, None] * np.cross(L_direction_g, vel_dir_g)
 
         ##### Compute the induced drag of each strip
         q_infinity = of_points(dynamic_pressure)
         D_induced = L * influence(strips.self_drag, L) / q_infinity
         if not all(wing.symmetric for wing in wings):
-            for direction in L_direction_g:
+            for direction in L_direction_g.T:
                 D_induced = (
                     D_induced
                     + L
@@ -1171,7 +1163,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             for x in (
                 F_g,
                 M_g,
-                xyz * np.ones(len(strip_of_case)),
+                xyz,
                 circulation,
                 D_induced,
                 alpha_zero_lift,
@@ -1182,10 +1174,13 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         def finish(values):
             """Give numbers for one operating point, unless it was given as an array."""
-            return values[..., 0] if is_scalar else values
+            return values[0] if is_scalar else values
+
+        def by_strip(values):
+            return list(finish(values).T)
 
         components = []
-        for rows, span_effective, oswalds_efficiency in zip(
+        for columns, span_effective, oswalds_efficiency in zip(
             strips.slices, strips.spans_effective, strips.oswalds_efficiencies
         ):
             components.append(
@@ -1194,22 +1189,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     c_ref=self.airplane.c_ref,
                     b_ref=self.airplane.b_ref,
                     op_point=op_point,
-                    F_g=list(finish(np.sum(F_g[:, rows], axis=1))),
-                    M_g=list(finish(np.sum(M_g[:, rows], axis=1))),
+                    F_g=list(finish(np.sum(F_g[:, columns], axis=1)).T),
+                    M_g=list(finish(np.sum(M_g[:, columns], axis=1)).T),
                     span_effective=span_effective,
                     oswalds_efficiency=oswalds_efficiency,
                     sectional_loads=[
-                        (list(force), list(position))
-                        for force, position in zip(
-                            np.moveaxis(finish(F_g[:, rows]), 1, 0),
-                            np.moveaxis(finish(xyz[:, rows]), 1, 0),
-                        )
+                        (list(finish(F_g[:, i]).T), list(finish(xyz[:, i]).T))
+                        for i in range(columns.start, columns.stop)
                     ],
-                    sectional_D_induced=list(finish(D_induced[rows])),
-                    sectional_circulations=list(finish(circulation[rows])),
-                    sectional_alphas_zero_lift=list(finish(alpha_zero_lift[rows])),
-                    D_wave=finish(np.sum(D_wave[rows], axis=0)),
-                    analysis_confidence=finish(np.min(confidence[rows], axis=0)),
+                    sectional_D_induced=by_strip(D_induced[:, columns]),
+                    sectional_circulations=by_strip(circulation[:, columns]),
+                    sectional_alphas_zero_lift=by_strip(alpha_zero_lift[:, columns]),
+                    D_wave=finish(np.sum(D_wave[:, columns], axis=1)),
+                    analysis_confidence=finish(np.min(confidence[:, columns], axis=1)),
                 )
             )
         return components
@@ -1266,8 +1258,8 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         oswalds_efficiency = 0.95
 
         ##### Compute the inviscid aerodynamics using slender body theory
-        # From here on, vectors are arrays, whose first axis is [x, y, z]. The next one is the operating points, and the
-        # last one the cross-sections or the sections, for what depends on them.
+        # From here on, the first axis is the operating points, and the second one the cross-sections or the sections. For
+        # vectors, the last axis is [x, y, z].
         rho_V_squared = op_point.atmosphere.density() * op_point.velocity**2
         velocity_direction = op_point.convert_axes(
             -1, 0, 0, from_axes="wind", to_axes="geometry"
@@ -1285,20 +1277,21 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             x[:, None]
             for x in np.broadcast_arrays(*[np.reshape(x, -1) for x in inputs])
         ]
-        velocity_direction, xyz_ref = np.stack(vectors[:3]), np.stack(vectors[3:])
+        velocity_direction = np.stack(vectors[:3], axis=2)
+        xyz_ref = np.stack(vectors[3:], axis=2)
 
         def dot(a, b):
-            return np.sum(a * b, axis=0)
+            return np.sum(a * b, axis=-1)
 
-        xyz_c = xsecs.xyz_c.T[:, None, :]
+        xyz_c = xsecs.xyz_c
         xsec_areas = xsecs.xsec_area()
-        sect_vectors = xyz_c[..., 1:] - xyz_c[..., :-1]
-        sect_midpoints = (xyz_c[..., 1:] + xyz_c[..., :-1]) / 2
-        sect_lengths = square_root(np.sum(sect_vectors**2, axis=(0, 1)))
+        sect_vectors = xyz_c[1:] - xyz_c[:-1]
+        sect_midpoints = (xyz_c[1:] + xyz_c[:-1]) / 2
+        sect_lengths = square_root(dot(sect_vectors, sect_vectors))
         sect_directions = np.where(
-            sect_lengths == 0,
-            np.array([1, 0, 0])[:, None, None],
-            sect_vectors / nonzero(sect_lengths),
+            (sect_lengths == 0)[:, None],
+            np.array([[1, 0, 0]]),
+            sect_vectors / nonzero(sect_lengths)[:, None],
         )
 
         # The mean area, if the width and the height vary linearly. For cross-sections of the same proportions, the last
@@ -1313,9 +1306,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             / 2
         ) / 3
 
-        along_axis = dot(sect_directions, velocity_direction)
+        along_axis = dot(sect_directions, velocity_direction)[..., None]
         force_directions = along_axis * velocity_direction - sect_directions
-        moment_directions = np.cross(velocity_direction, sect_directions, axis=0)
+        moment_directions = np.cross(velocity_direction, sect_directions)
 
         ### Find the part of the fuselage where the flow follows slender-body theory. Behind it, the flow separates from
         # the contracting tail, so that the tail does not make the down-force that this theory predicts. From: Hopkins, "A
@@ -1344,15 +1337,15 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         def area_times_direction_at_end_of_attached_flow(directions):
             # The direction at each cross-section is the mean of those of the sections on both sides
             directions = np.concatenate(
-                [directions[..., :1], directions, directions[..., -1:]], axis=-1
+                [directions[:, :1], directions, directions[:, -1:]], axis=1
             )
-            values = xsec_areas * (directions[..., :-1] + directions[..., 1:]) / 2
-            return values[..., 0] + np.sum(
-                attached_fractions * (values[..., 1:] - values[..., :-1]), axis=-1
+            values = xsec_areas[:, None] * (directions[:, :-1] + directions[:, 1:]) / 2
+            return values[:, 0] + np.sum(
+                attached_fractions[:, None] * (values[:, 1:] - values[:, :-1]), axis=1
             )
 
         ### Correction for the finite length of the fuselage
-        potential_flow_factor = rho_V_squared[:, 0] * munk_apparent_mass_factor(
+        potential_flow_factor = rho_V_squared * munk_apparent_mass_factor(
             # The fineness ratio of an ellipsoid of revolution with the same length and volume
             (np.pi / 6 * length**3 / nonzero(volume)) ** 0.5
         )
@@ -1363,14 +1356,17 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         )
 
         # Drela, Flight Vehicle Aerodynamics Eq. 6.78, with a part for an open tail, and one for the shape
-        M_g = potential_flow_factor * (
-            np.sum(
-                sect_areas * moment_directions * sect_lengths * attached_fractions,
-                axis=-1,
-            )
-            - attached_length
+        moment_of_open_tail = (
+            -attached_length
             * area_times_direction_at_end_of_attached_flow(moment_directions)
-        ) + np.cross(xyz_c[..., 0] - xyz_ref[..., 0], F_g, axis=0)
+        )
+        moment_of_shape = np.sum(
+            (sect_areas * sect_lengths * attached_fractions)[:, None]
+            * moment_directions,
+            axis=1,
+        )
+        M_g = potential_flow_factor * (moment_of_open_tail + moment_of_shape)
+        M_g = M_g + np.cross(xyz_c[0] - xyz_ref[:, 0], F_g)
 
         ##### Now, need to add in viscous aerodynamics from profile drag sources
         ### Base Drag
@@ -1416,10 +1412,10 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         ### Sum up the profile drag
         drag_profile = drag_base + drag_skin + drag_wave
 
-        drag_moment_arm = (xyz_c[..., 0] + xyz_c[..., -1]) / 2 - xyz_ref[..., 0]
-        drag_profile_g = (drag_profile * velocity_direction)[..., 0]
+        drag_moment_arm = (xyz_c[0] + xyz_c[-1]) / 2 - xyz_ref[:, 0]
+        drag_profile_g = drag_profile * velocity_direction[:, 0]
         F_g = F_g + drag_profile_g
-        M_g = M_g + np.cross(drag_moment_arm, drag_profile_g, axis=0)
+        M_g = M_g + np.cross(drag_moment_arm, drag_profile_g)
 
         ##### Now, we need to add in the viscous aerodynamics from crossflow sources
         # The flow across the axis of each section, as a fraction of the airspeed
@@ -1433,36 +1429,36 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             mach=crossflow_speed * mach,
         )
         force = rho_V_squared * eta * C_d * radius * sect_lengths * crossflow_speed
-        force = force * crossflow
-        moment = np.cross(sect_midpoints - xyz_ref, force, axis=0)
-        F_g = F_g + np.sum(force, axis=-1)
-        M_g = M_g + np.sum(moment, axis=-1)
+        force = force[..., None] * crossflow
+        moment = np.cross(sect_midpoints - xyz_ref, force)
+        F_g = F_g + np.sum(force, axis=1)
+        M_g = M_g + np.sum(moment, axis=1)
 
         ### Compute the induced drag, if relevant
         if include_induced_drag:
-            direction = velocity_direction[..., 0]
-            lift = F_g - dot(F_g, direction) * direction
-            D_induced = dot(lift, lift) / (
-                nonzero(q[:, 0]) * np.pi * span_effective**2 * oswalds_efficiency
+            direction = velocity_direction[:, 0]
+            lift = F_g - dot(F_g, direction)[:, None] * direction
+            D_induced = dot(lift, lift)[:, None] / (
+                nonzero(q) * np.pi * span_effective**2 * oswalds_efficiency
             )
             F_g = F_g + D_induced * direction
-            M_g = M_g + D_induced * np.cross(drag_moment_arm, direction, axis=0)
+            M_g = M_g + D_induced * np.cross(drag_moment_arm, direction)
 
         def finish(values):
             """Give numbers for one operating point, unless it was given as an array."""
-            return values[..., 0] if is_scalar else values
+            return values[0] if is_scalar else values
 
-        F_g = list(finish(F_g))
+        F_g = list(finish(F_g).T)
         return self.AeroComponentResults(
             s_ref=self.airplane.s_ref,
             c_ref=self.airplane.c_ref,
             b_ref=self.airplane.b_ref,
             op_point=op_point,
             F_g=F_g,
-            M_g=list(finish(M_g)),
+            M_g=list(finish(M_g).T),
             span_effective=span_effective,
             oswalds_efficiency=oswalds_efficiency,
-            sectional_loads=[(F_g, list(finish(drag_moment_arm)))],
+            sectional_loads=[(F_g, list(finish(drag_moment_arm).T))],
             D_wave=finish(drag_wave[:, 0]),
         )
 
