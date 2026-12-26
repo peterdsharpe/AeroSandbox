@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _runs_on_batches, find_in, get_numbers, _map_arrays
+from aerosandbox.common import _stack, find_in, get_numbers, _map_arrays
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -77,8 +77,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -162,7 +162,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             raise NotImplementedError("LL with symmetry detection not yet implemented!")
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -229,13 +229,20 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             Nondimensional values are nondimensionalized using reference values in the
             NonlinearLiftingLine.airplane object.
 
-            A batch of one operating point, such as `alpha=np.array([5.0])`, gives results of shape (1,), as in the
+            A batch of one operating point, such as `alpha_deg=np.array([5.0])`, gives results of shape (1,), as in the
             other analyses. Larger batches raise an error.
         """
         if self.op_point._batch_shape() != ():
-            _get_single_operating_point(self.op_point, "NonlinearLiftingLine")
-            run_each = _runs_on_batches(one_at_a_time=True)(NonlinearLiftingLine.run)
-            return run_each(self, solve)
+            # On this analysis itself, at its single point, so that it keeps its solution for `get_spanwise_loads()` and
+            # the stability derivatives. Then, it gets its batch back.
+            op_point = self.op_point
+            self.op_point = _get_single_operating_point(
+                op_point, "NonlinearLiftingLine"
+            )
+            try:
+                return _stack([self.run(solve)])  # With the axis of the batch
+            finally:
+                self.op_point = op_point
 
         # The vortex strengths of a solution, with derivatives, see `_run_on_numbers_with_derivatives()`
         given_vortex_strengths = getattr(self, "_given_vortex_strengths", None)
@@ -317,7 +324,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -483,7 +490,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         self.CLs = CLs
         self.CDs = CDs
         self.CMs = CMs
-        self.alphas = alphas
+        self.alphas_deg = alphas
 
         residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
@@ -510,7 +517,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             self.CLs = self.sol(CLs)
             self.CDs = self.sol(CDs)
             self.CMs = self.sol(CMs)
-            self.alphas = self.sol(alphas)
+            self.alphas_deg = self.sol(alphas)
 
         ##### Calculate forces
         ### Calculate Near-Field Forces and Moments
@@ -793,6 +800,25 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             }
         )
         return _map_arrays(total, results, ("dual",))
+
+    def get_spanwise_loads(self, *args, **kwargs):
+        """See `_SpanwiseLoads.get_spanwise_loads()`. For a batch of one, loads have its axis last, as in the others."""
+        if self.op_point._batch_shape() == ():
+            return super().get_spanwise_loads(*args, **kwargs)
+        op_point = self.op_point
+        self.op_point = _get_single_operating_point(op_point, "NonlinearLiftingLine")
+        try:
+            loads = super().get_spanwise_loads(*args, **kwargs)
+        finally:
+            self.op_point = op_point
+        geometry = ("x", "y", "z", "distance_from_root", "width", "chord")
+
+        def add_axis(x):
+            if isinstance(x, list):
+                return [add_axis(i) for i in x]
+            return np.expand_dims(x, -1)
+
+        return {k: v if k in geometry else add_axis(v) for k, v in loads.items()}
 
     def _run_at(
         self, incremented_op_points: dict[str, OperatingPoint]

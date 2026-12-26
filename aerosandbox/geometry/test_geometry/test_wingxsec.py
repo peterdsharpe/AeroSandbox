@@ -19,7 +19,7 @@ def test_deprecated_control_surface_kwargs():
     surface = xsec.control_surfaces[0]
     assert surface.symmetric is False
     assert surface.hinge_point == 0.6
-    assert surface.deflection == 10
+    assert surface.deflection_deg == 10
 
     ### Defaults should be filled in when only some deprecated kwargs are given
     with pytest.warns(match="control_surfaces"):
@@ -32,17 +32,7 @@ def test_deprecated_control_surface_kwargs():
     surface = xsec.control_surfaces[0]
     assert surface.symmetric is True
     assert surface.hinge_point == 0.75
-    assert surface.deflection == 10
-
-
-def test_deprecated_twist_angle_kwarg():
-    with pytest.warns(match="twist"):
-        xsec = WingXSec(
-            chord=2,
-            airfoil=Airfoil("naca0012"),
-            twist_angle=5,
-        )
-    assert xsec.twist == 5
+    assert surface.deflection_deg == 10
 
 
 def test_unrecognized_kwarg_raises():

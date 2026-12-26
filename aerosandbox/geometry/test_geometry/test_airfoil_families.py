@@ -105,7 +105,7 @@ def test_leading_edge_between_two_points():
         upper_weights=0.15 * np.ones(8), lower_weights=-0.15 * np.ones(8)
     )
     aero, exact_aero = (
-        af.get_aero_from_neuralfoil(alpha=5, Re=1e6) for af in (airfoil, exact)
+        af.get_aero_from_neuralfoil(alpha_deg=5, Re=1e6) for af in (airfoil, exact)
     )
     assert aero["CL"] == pytest.approx(exact_aero["CL"], rel=1e-3)
     assert aero["CD"] == pytest.approx(exact_aero["CD"], rel=3e-3)

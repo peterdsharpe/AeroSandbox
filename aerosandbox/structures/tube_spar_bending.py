@@ -9,6 +9,9 @@ class TubeSparBendingStructure(asb.ImplicitAnalysis):
     Model the bending of a cantilever tube spar using Euler-Bernoulli beam theory.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("points_per_point_load",)
+
     @asb.ImplicitAnalysis.initialize
     def __init__(
         self,

@@ -402,7 +402,7 @@ _common.card(ax, (-1, -0.4, "engine", "C0"), (0.8, 0.5, "wing", "C0"), (0.25, -1
 Aerodynamic analyses give moments about the point `airplane.xyz_ref`. By default, this is the origin, here the leading edge of the wing root. Set it to the CG before you use a moment:
 
 ```{python}
-flight = asb.OperatingPoint(velocity=50, alpha=2)  # m/s, degrees
+flight = asb.OperatingPoint(velocity=50, alpha_deg=2)  # m/s, degrees
 
 for name, point in [("origin", [0, 0, 0]), ("CG", full.xyz_cg)]:
     airplane.xyz_ref = point  # m

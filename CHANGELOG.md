@@ -34,7 +34,9 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
-This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. Most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+This version makes the variables of an optimization behave like NumPy's arrays, and takes the arrays of PyTorch and JAX. It renames the angles in degrees, such as `alpha` to `alpha_deg`, and an old name is an error that names the new one. Apart from that, most scripts for 4.4 give the same results without changes. But some solve a different problem, without an error, so check yours: the guide [Move a script to AeroSandbox 5](https://peterdsharpe.github.io/AeroSandbox/guides/move-to-version-5.html) shows how, in a few minutes.
+
+It needs CasADi 3.8.1 or newer, which pip installs with it. On Macs with Apple processors, older versions crash Python in large problems, such as a trajectory with 3,000 points ([casadi#4374](https://github.com/casadi/casadi/issues/4374)).
 
 ### What is new
 
@@ -58,6 +60,7 @@ This version makes the variables of an optimization behave like NumPy's arrays, 
 - Ctrl-C stops `opti.solve_sweep()` and `opti.solve_multistart()`. They went on with the next run.
 - `opti.set_initial()` works for variables with `log_transform=True`.
 - Messages name an element of an array with several dimensions by its index, such as `[1, 2, 0]`.
+- **Objects are trees of numbers for PyTorch and JAX:** `torch.func.grad(f)(airplane)` and `jax.grad(f)(airplane)` give an airplane of the derivatives of `f` by each number in it, `torch.vmap(f)` takes a batch of airplanes as one airplane whose numbers have an axis more, and `jax.jit(f)` compiles a function of an airplane once for all airplanes of the same layout. Numbers and arrays are the leaves, integers too, as in JAX; objects store integers as floats, also in lists, tuples, dictionaries, and files from before, except booleans and counts. Names, flags, functions, counts such as `spanwise_resolution`, options, and the exponents `N1` and `N2` of a `KulfanAirfoil` stay fixed. This holds for all AeroSandbox objects. AeroSandbox imports neither library: import it before you make the objects that you pass to it. See the guide "Thousands of different airplanes at once".
 - **One closed surface of the airplane:** `airplane.closed_surface()` joins the wings and fuselages into one closed mesh of triangles, for CFD, 3D printing, or a neural surrogate, and writes it as STL, OBJ, PLY, GLB, or VTP. Its points have derivatives by the airplane's dimensions in PyTorch, JAX, and `Opti`. It needs `manifold3d`, now in `aerosandbox[full]`.
 
 ### What can change a model without an error
@@ -75,9 +78,35 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - **The dual variable of `opti.bounded(a, x, b)`** is one number for each element of `x`: positive at the upper limit, negative at the lower one. It was two numbers.
 - **`NonlinearLiftingLine.run()` with `opti=`** adds its equations to that problem. It used to solve the problem.
 - `a += x`, for an array of numbers `a` and a variable `x`, makes a new array. Other names of the old one then contain NaN, or, if it contains integers, the old values.
+- **Copies share nothing that can change.** `copy()` was shallow, so changing the chord of a cross-section of a copied wing changed the original, too. The objects that `translate()`, `subdivide_sections()`, and `deform()` of wings and fuselages, `normalize()` and `set_TE_thickness()` of a `KulfanAirfoil`, and `2 * mass_props` return shared airfoils, arrays, or options with the original. Now their lists, dictionaries, NumPy arrays, and AeroSandbox objects are copies, too. Variables of an `Opti`, tensors of PyTorch (with their gradients), and arrays of JAX stay the same, so a copy is part of the same problem. `deepcopy()` is now the same as `copy()`, with a `DeprecationWarning`, and will go.
 - `sol(x)` gives the initial guess of a variable that the problem does not use. It was NaN or an error. `opti.check()` lists such variables.
 
 ### What gives an error now
+
+**Angles in degrees** have `_deg` in their names, so that a name without a suffix is SI (radians for an angle). An old name, as an argument, attribute, key of results, method, or function, raises an error that names the new one. Arguments in degrees, and those after them, are given by name only: `asb.OperatingPoint(atmosphere, 20, 5)` is an error. Values and units do not change, nor do the stability derivatives (per radian), `np.sind()` and its family, or the angles in radians, such as `p`, `q`, `r` and the angles of the `Dynamics` classes. `.asb` files and pickles of 4.x load with the new names, and so do the polar caches of `Airfoil.generate_polars()`. The table is in the guide "Move a script to AeroSandbox 5":
+
+| Version 4 | Version 5 | Where |
+|---|---|---|
+| `alpha`, `beta` | `alpha_deg`, `beta_deg` | `OperatingPoint` (also its `state`), the point-mass `Dynamics` classes, `get_aero_from_neuralfoil()`, `XFoil.alpha()`, `MSES.run()`, `airfoil_coefficients_post_stall()`, the fits of `library.aerodynamics.viscous`; results of `AVL`, `XFoil`, and `BladeElementMomentum` |
+| `alphas` | `alphas_deg` | `Airfoil.generate_polars()` and `plot_polars()`; the attribute of `LiftingLine` and `NonlinearLiftingLine` |
+| `twist`, `twist_angle` | `twist_deg` | `WingXSec`, `PropellerXSec`, `Wing.deform()`, `CantileverBeam`; results of `BladeElementMomentum` and `AeroelasticAnalysis` |
+| `deflection` | `deflection_deg` | `ControlSurface`, `Airfoil.add_control_surface()`, `high_lift_airfoil()` |
+| `control_surface_mappings`, `control_surface_deflection_mappings`, `deflections` | `deflections_deg` | `Wing.set_control_surface_deflections()`, `Airplane.with_control_deflections()`, and the attribute of `Trim` |
+| `bank_angle`, `flight_path_angle` | `bank_angle_deg`, `flight_path_angle_deg` | `Trim` |
+| `phi` | `phi_deg` | results of `BladeElementMomentum` |
+| `alfa` | `alpha_deg` | results of `MSES` |
+| `mset_alpha` | `mset_alpha_deg` | `MSES` |
+| `sectional_alphas_zero_lift` | `sectional_alphas_zero_lift_deg` | the results of each wing of `AeroBuildup` |
+| `rotation_angle` | `rotation_angle_deg` | `Airfoil.normalize(return_dict=True)` |
+| `TE_angle()` | `TE_angle_deg()` | `Airfoil`, `KulfanAirfoil` |
+| `mean_twist_angle()`, `mean_sweep_angle()`, `mean_dihedral_angle()` | `mean_twist_angle_deg()`, `mean_sweep_angle_deg()`, `mean_dihedral_angle_deg()` | `Wing` |
+| `sweep` | `sweep_deg` | `oswalds_efficiency()`, `optimal_taper_ratio()`, `CL_over_Cl()`, `mach_crit_Korn()`, `Cd_wave_Korn()`, `Cd_wave_e216()`, `Cd_wave_rae2822()` |
+| `angle_of_attack`, `gaussian_pitch()`, `linear_ramp_pitch()` | `angle_of_attack_deg`, `gaussian_pitch_deg()`, `linear_ramp_pitch_deg()` | `library.aerodynamics.unsteady` |
+| `flap_deflection_angle` | `flap_deflection_angle_deg` | `mass_wing()` and `mass_wing_high_lift_devices()` of `library.weights.torenbeek_weights` |
+| `latitude` | `latitude_deg` | `library.power_solar` and `library.winds` |
+| `panel_azimuth_angle`, `panel_tilt_angle` | `panel_azimuth_angle_deg`, `panel_tilt_angle_deg` | `solar_flux()` |
+| `solar_elevation_angle()`, `solar_azimuth_angle()`, `declination_angle()` | `solar_elevation_angle_deg()`, `solar_azimuth_angle_deg()`, `declination_angle_deg()` | `library.power_solar`; also the argument `solar_elevation_angle` of `airmass()` |
+| `alpha_0`, `alpha_1`, ... | `alpha_deg_0`, `alpha_deg_1`, ... | the table of `find_airfoils()` |
 
 **The shapes of arrays**
 
@@ -101,6 +130,7 @@ To find these, compare the number of constraints (`opti.ng`) and the objective w
 - Misspelled options in `analysis_specific_options`, such as `{asb.AVL: {"chordwse_resolution": 12}}`. They were ignored, with a warning.
 - `Airplane.with_control_deflections()` with a name that no control surface has, such as a typing error. In 4.5, this was a warning.
 - `high_lift_wing()`, if the formulas of the wing do not show that the dihedral angle of its last section is fixed, or if this section has no size at the initial guess.
+- Six modules that no project used are gone: `aerodynamics.aero_3D.linear_potential_flow` (unfinished), `visualization.carpet_plot_utils`, `dynamics.utilities.lti_systems`, `geometry.airfoil.default_airfoil_aerodynamics` (use `Airfoil.get_aero_from_neuralfoil()`), `tools.sympy_interactive`, and the script `geometry.airfoil.airfoil_database.utils.convert_all_files_to_ascii`.
 
 **Values of variables**
 

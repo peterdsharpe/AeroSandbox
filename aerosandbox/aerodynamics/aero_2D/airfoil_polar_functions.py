@@ -1,11 +1,14 @@
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.geometry import Airfoil
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 
 
+@renamed_arguments
 def airfoil_coefficients_post_stall(
     airfoil: Airfoil,
-    alpha: Vectorizable,
+    *,
+    alpha_deg: Vectorizable,
 ):
     """
     Estimate post-stall aerodynamics of an airfoil.
@@ -16,14 +19,14 @@ def airfoil_coefficients_post_stall(
     ----------
     airfoil : Airfoil
         The airfoil to analyze. Should be an AeroSandbox Airfoil object.
-    alpha : Vectorizable
+    alpha_deg : Vectorizable
         The angle of attack [degrees]. Can be either a float or an array of floats.
 
     Returns
     -------
     tuple
         A tuple of (CL, CD, CM), the lift, drag, and moment coefficients. Each has the same
-        shape as `alpha`.
+        shape as `alpha_deg`.
 
     References
     ----------
@@ -31,8 +34,8 @@ def airfoil_coefficients_post_stall(
        the entire 360deg angle of attack range". J. Renewable Sustainable Energy. 2020.
        doi: 10.1063/1.5126055
     """
-    sina = np.sind(alpha)
-    cosa = np.cosd(alpha)
+    sina = np.sind(alpha_deg)
+    cosa = np.cosd(alpha_deg)
 
     ##### Normal force calulation
     # Cd90_fp = aerolib.Cd_flat_plate_normal() # TODO implement
@@ -63,18 +66,18 @@ def airfoil_coefficients_post_stall(
 
 if __name__ == "__main__":
     af = Airfoil("naca0012")
-    alpha = np.linspace(0, 360, 721)
-    CL, CD, CM = airfoil_coefficients_post_stall(af, alpha)
+    alpha_deg = np.linspace(0, 360, 721)
+    CL, CD, CM = airfoil_coefficients_post_stall(af, alpha_deg=alpha_deg)
     from aerosandbox.tools.pretty_plots import plt, show_plot, set_ticks
 
     fig, ax = plt.subplots(1, 2, figsize=(8, 5))
     plt.sca(ax[0])
-    plt.plot(alpha, CL)
+    plt.plot(alpha_deg, CL)
     plt.xlabel("AoA")
     plt.ylabel("CL")
     set_ticks(45, 15, 0.5, 0.1)
     plt.sca(ax[1])
-    plt.plot(alpha, CD)
+    plt.plot(alpha_deg, CD)
     plt.xlabel("AoA")
     plt.ylabel("CD")
     set_ticks(45, 15, 0.5, 0.1)

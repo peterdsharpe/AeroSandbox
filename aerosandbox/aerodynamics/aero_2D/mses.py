@@ -1,4 +1,5 @@
-from aerosandbox.common import ExplicitAnalysis, refuse_derivatives
+from aerosandbox._renamed import renamed_arguments
+from aerosandbox.common import ExplicitAnalysis, _Results, refuse_derivatives
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import ConcreteVectorizable
 from typing import Literal
@@ -55,12 +56,15 @@ class MSES(ExplicitAnalysis):
     >>>     airfoil=Airfoil("naca2412").repanel(n_points_per_side=100),
     >>> )
     >>>
-    >>> result_at_single_operating_point = ms.run(alpha=5, Re=1e6, mach=0.2)
-    >>> result_at_multiple_alphas = ms.run(alpha=[3, 5, 60], Re=1e6, mach=0.2)
+    >>> result_at_single_operating_point = ms.run(alpha_deg=5, Re=1e6, mach=0.2)
+    >>> result_at_multiple_alphas = ms.run(alpha_deg=[3, 5, 60], Re=1e6, mach=0.2)
 
     Note: if a run does not converge (such as the 60 degree case in the example above), it
     will not be included in the results.
     """
+
+    # Counts, which the other program needs as integers
+    _decides_the_model = ("max_iter", "verbosity", "mset_n", "mset_io")
 
     def __init__(
         self,
@@ -82,7 +86,8 @@ class MSES(ExplicitAnalysis):
         behavior_after_unconverged_run: Literal[
             "reinitialize", "terminate"
         ] = "reinitialize",
-        mset_alpha: float | None = None,
+        *,
+        mset_alpha_deg: float | None = None,
         mset_n: int = 141,
         mset_e: float = 0.4,
         mset_io: int = 37,
@@ -159,7 +164,7 @@ class MSES(ExplicitAnalysis):
 
             * "terminate": Skips all subsequent runs; any already-converged results are still
               returned.
-        mset_alpha : float | None
+        mset_alpha_deg : float | None
             The angle of attack [degrees] used when generating the initial mesh with MSET. If
             None, this is the first angle of attack in the run sweep.
         mset_n : int
@@ -210,7 +215,7 @@ class MSES(ExplicitAnalysis):
         self.timeout_mplot = timeout_mplot
         self.working_directory = working_directory
         self.behavior_after_unconverged_run = behavior_after_unconverged_run
-        self.mset_alpha = mset_alpha
+        self.mset_alpha_deg = mset_alpha_deg
         self.mset_n = mset_n
         self.mset_e = mset_e
         self.mset_io = mset_io
@@ -218,21 +223,23 @@ class MSES(ExplicitAnalysis):
         self.mses_mcrit = mses_mcrit
         self.mses_mucon = mses_mucon
 
+    @renamed_arguments
     def run(
         self,
-        alpha: ConcreteVectorizable = 0.0,
+        *,
+        alpha_deg: ConcreteVectorizable = 0.0,
         Re: ConcreteVectorizable = 0.0,
         mach: ConcreteVectorizable = 0.01,
     ):
         """
         Run MSES at one or more operating points and return the results.
 
-        The `alpha`, `Re`, and `mach` inputs are broadcast against each other (in the NumPy
+        The `alpha_deg`, `Re`, and `mach` inputs are broadcast against each other (in the NumPy
         sense) to form the sequence of operating points, which are then run in order.
 
         Parameters
         ----------
-        alpha : ConcreteVectorizable
+        alpha_deg : ConcreteVectorizable
             The angle of attack [degrees]. Can be either a float or an iterable of floats,
             such as an array.
         Re : ConcreteVectorizable
@@ -247,14 +254,14 @@ class MSES(ExplicitAnalysis):
         dict
             A dictionary with the MSES results, where each value is a numpy array with one
             entry per converged run. Keys are parsed from the MPLOT output and include "mach",
-            "alpha", "CL", "CD", etc. Runs that do not converge are not included. If no runs
+            "alpha_deg", "CL", "CD", etc. Runs that do not converge are not included. If no runs
             converge, an empty dictionary is returned.
         """
-        refuse_derivatives("MSES", self, alpha, Re, mach)
+        refuse_derivatives("MSES", self, alpha_deg, Re, mach)
 
         ### Make all inputs iterables:
         alphas, Res, machs = np.broadcast_arrays(
-            np.ravel(alpha),
+            np.ravel(alpha_deg),
             np.ravel(Re),
             np.ravel(mach),
         )
@@ -308,7 +315,7 @@ class MSES(ExplicitAnalysis):
                 )
 
             try:
-                mset(alphas[0] if self.mset_alpha is None else self.mset_alpha)
+                mset(alphas[0] if self.mset_alpha_deg is None else self.mset_alpha_deg)
             except subprocess.CalledProcessError as e:
                 print(e.stdout)
                 print(e.stderr)
@@ -428,15 +435,18 @@ class MSES(ExplicitAnalysis):
                         runs_output[k] = [run_output[k]]
 
             # Clean up the dictionary
-            runs_output = {k: np.array(v) for k, v in runs_output.items()}
+            runs_output = {  # MPLOT's "alfa" is in degrees
+                ("alpha_deg" if k == "alfa" else k): np.array(v)
+                for k, v in runs_output.items()
+            }
 
             if len(runs_output) == 0:  # No runs converged
-                return runs_output
+                return _Results(runs_output)
 
             # runs_output["mach"] = runs_output.pop("Ma")
             runs_output = {"mach": runs_output.pop("Ma"), **runs_output}
 
-            return runs_output
+            return _Results(runs_output)
 
 
 if __name__ == "__main__":
@@ -454,7 +464,7 @@ if __name__ == "__main__":
         # verbose=False
     )
     res = ms.run(
-        alpha=3,
+        alpha_deg=3,
         mach=np.arange(0.55, 0.8, 0.005),
         # Re=1e6,
     )

@@ -33,7 +33,7 @@ def test_against_vortex_lattice():
                         asb.WingXSec(
                             xyz_le=xsec.xyz_le,
                             chord=xsec.chord,
-                            twist=xsec.twist,
+                            twist_deg=xsec.twist_deg,
                             airfoil=xsec.airfoil,
                             analysis_specific_options={asb.AVL: {"cl_alpha_factor": 1}},
                         )
@@ -50,7 +50,9 @@ def test_against_vortex_lattice():
             b_ref=10,
         )
 
-    op_point = asb.OperatingPoint(velocity=20, alpha=3, beta=4, p=0.3, q=0.4, r=-0.2)
+    op_point = asb.OperatingPoint(
+        velocity=20, alpha_deg=3, beta_deg=4, p=0.3, q=0.4, r=-0.2
+    )
     avl = asb.AVL(make_airplane([]), op_point, timeout=60).run()
     vlm = asb.VortexLatticeMethod(
         make_airplane([]), op_point, spanwise_resolution=8, chordwise_resolution=6
@@ -82,7 +84,7 @@ def test_ground_effect():
 
     def run(**kwargs):
         airplane = make_wing_airplane([], [], [], [])
-        op_point = asb.OperatingPoint(velocity=10, alpha=4)
+        op_point = asb.OperatingPoint(velocity=10, alpha_deg=4)
         aero = asb.AVL(airplane, op_point, timeout=60, **kwargs).run()
         return np.array([aero["CL"], aero["CD"] / aero["CL"] ** 2])
 
@@ -116,7 +118,7 @@ def make_flapped_wing_airplane(
                         name="Aileron",
                         symmetric=False,
                         hinge_point=0.75,
-                        deflection=aileron_deflection,
+                        deflection_deg=aileron_deflection,
                     )
                 ],
             ),
@@ -136,7 +138,7 @@ def make_flapped_wing_airplane(
                         name="Elevator",
                         symmetric=True,
                         hinge_point=0.75,
-                        deflection=elevator_deflection,
+                        deflection_deg=elevator_deflection,
                     )
                 ],
             ),
@@ -171,7 +173,7 @@ def test_control_surface_deflections_written_to_avl_file():
             aileron_deflection=5,
             elevator_deflection=-10.5,
         ),
-        op_point=asb.OperatingPoint(velocity=10, alpha=3),
+        op_point=asb.OperatingPoint(velocity=10, alpha_deg=3),
     )
 
     avl_string = analysis.write_avl()  # String mode; no files written
@@ -199,7 +201,7 @@ def test_each_wing_has_its_own_control_variables(n_wings, n_variables):
     The derivatives by the deflections of a flap and an elevator used to be one sum. (AVL has room
     for 30 variables; an airplane that needs more shares them, as before.)
     """
-    [wing] = make_wing_airplane(*[[asb.ControlSurface(deflection=1)]] * 4).wings
+    [wing] = make_wing_airplane(*[[asb.ControlSurface(deflection_deg=1)]] * 4).wings
     plain_wing = asb.Wing(xsecs=[asb.WingXSec(xyz_le=[0, y, 0]) for y in (0, 1)])
     analysis = asb.AVL(
         airplane=asb.Airplane(wings=[plain_wing] + [wing] * n_wings),
@@ -229,7 +231,7 @@ def test_control_derivatives_of_each_wing():
     def run(**deflections):
         return asb.AVL(
             airplane=make_flapped_wing_airplane(**deflections),
-            op_point=asb.OperatingPoint(velocity=10, alpha=3),
+            op_point=asb.OperatingPoint(velocity=10, alpha_deg=3),
             timeout=120,
         ).run()
 
@@ -270,7 +272,7 @@ def test_control_surfaces_do_not_affect_each_other_in_avl_file():
     deflections = [[10], [2, -3], [], [7], [7], [-1], [], [], [4, 5]]
     analysis = asb.AVL(
         airplane=make_wing_airplane(
-            *[[asb.ControlSurface(deflection=d) for d in ds] for ds in deflections]
+            *[[asb.ControlSurface(deflection_deg=d) for d in ds] for ds in deflections]
         ),
         op_point=asb.OperatingPoint(velocity=10),
     )
@@ -339,7 +341,7 @@ def test_working_directory_does_not_change_results(tmp_path, monkeypatch):
             Path(directory).mkdir(parents=True)
         res = asb.AVL(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=10, alpha=0),
+            op_point=asb.OperatingPoint(velocity=10, alpha_deg=0),
             working_directory=directory,
             timeout=60,
         ).run()
@@ -360,7 +362,7 @@ def test_long_non_ascii_names():
     airplane.wings[0].name = "x" * 39 + "é"
     res = asb.AVL(
         airplane=airplane,
-        op_point=asb.OperatingPoint(velocity=10, alpha=3),
+        op_point=asb.OperatingPoint(velocity=10, alpha_deg=3),
         timeout=60,
     ).run()
     assert res["CL"] > 0
@@ -482,7 +484,9 @@ def test_run_with_emulated_avl(tmp_path):
     )
     airplane = make_flapped_wing_airplane(aileron_deflection=5, elevator_deflection=-10)
     airplane.c_ref = 0.8
-    op_point = asb.OperatingPoint(velocity=10, alpha=3, beta=4, p=0.1, q=0.2, r=-0.3)
+    op_point = asb.OperatingPoint(
+        velocity=10, alpha_deg=3, beta_deg=4, p=0.1, q=0.2, r=-0.3
+    )
     aero = asb.AVL(
         airplane,
         op_point,
@@ -502,9 +506,9 @@ def test_run_with_emulated_avl(tmp_path):
     mach = [float(k.removeprefix("mn ")) for k in keystrokes if k.startswith("mn ")]
     assert mach == pytest.approx([10 / 340.3], rel=1e-4)
     assert keystrokes.index("d2 pm 0") == keystrokes.index("x") - 1
-    assert "0.3 0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
+    assert "0.3 0.0 0.1" in (tmp_path / "airplane.avl").read_text().split("\n")
 
-    assert [aero[key] for key in ("alpha", "beta", "mach")] == [3, 4, 0.029]
+    assert [aero[key] for key in ("alpha_deg", "beta_deg", "mach")] == [3, 4, 0.029]
     assert [aero[key] for key in "pqr"] == pytest.approx([0.1, 0.2, -0.3])
     assert aero["x_np"] == 0.60418
     with pytest.raises(KeyError, match="'Xnp' is now 'x_np'"):
@@ -578,14 +582,14 @@ def test_options_in_avl_file():
             cl_alpha_factor=1.1, spanwise_resolution=7, spanwise_spacing="-sine"
         )
     }
-    slat = asb.ControlSurface(trailing_edge=False, hinge_point=0.15, deflection=2)
+    slat = asb.ControlSurface(trailing_edge=False, hinge_point=0.15, deflection_deg=2)
     wing = asb.Wing(
         name="Left wing",
         xsecs=[
             asb.WingXSec(
                 xyz_le=[0.1 * y, y, 0.2],
                 chord=1.5,
-                twist=3,
+                twist_deg=3,
                 airfoil=asb.Airfoil("naca0010"),
                 control_surfaces=[slat],
                 analysis_specific_options=xsec_options,
@@ -659,7 +663,7 @@ def test_write_avl_to_a_string_or_a_file(tmp_path, monkeypatch):
     )
 
     monkeypatch.chdir(tmp_path)
-    analysis = asb.AVL(airplane=airplane, op_point=asb.OperatingPoint(alpha=10))
+    analysis = asb.AVL(airplane=airplane, op_point=asb.OperatingPoint(alpha_deg=10))
     assert airplane.name in analysis.write_avl()
     assert list(tmp_path.iterdir()) == []
 
@@ -778,7 +782,7 @@ def test_axes_of_results():
 """
     analysis = asb.AVL(
         airplane=make_flapped_wing_airplane(),
-        op_point=asb.OperatingPoint(velocity=20, alpha=8, beta=6),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=8, beta_deg=6),
     )
     res = analysis._convert_axes_of_results(
         analysis.parse_unformatted_data_output(body_axis_results, data_identifier=" =")
@@ -812,13 +816,13 @@ def test_neighboring_control_surfaces_in_avl():
     AVL is linear in the control deflections, so a wing with several control surfaces must give
     the sum of the results that each of them gives alone.
     """
-    flap = asb.ControlSurface(symmetric=True, deflection=10)
-    aileron = asb.ControlSurface(symmetric=False, deflection=2)
+    flap = asb.ControlSurface(symmetric=True, deflection_deg=10)
+    aileron = asb.ControlSurface(symmetric=False, deflection_deg=2)
 
     def run(*control_surfaces):
         res = asb.AVL(
             airplane=make_wing_airplane(*control_surfaces),
-            op_point=asb.OperatingPoint(velocity=10, alpha=0),
+            op_point=asb.OperatingPoint(velocity=10, alpha_deg=0),
         ).run()
         return np.array([res["CL"], res["Cl"], res["Cm"]])
 

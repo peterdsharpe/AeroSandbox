@@ -11,6 +11,7 @@ value, but loses the derivative.
 The physics itself is tested with NumPy elsewhere. To cover a new function, add a case here.
 """
 
+import inspect
 import numpy as onp
 import pytest
 
@@ -74,8 +75,11 @@ def case(x0: list[float], name: str | None = None):
 
 
 def add_function(function, x0: list[float], *args, **kwargs):
-    """Add a function whose first arguments are `x0`."""
-    case(x0, function.__name__)(lambda x: function(*x, *args, **kwargs))
+    """Add a function whose first arguments are `x0`. All are given by name, since angles in degrees must be."""
+    names = list(inspect.signature(function).parameters)
+    case(x0, function.__name__)(
+        lambda x: function(**dict(zip(names, [*x, *args])), **kwargs)
+    )
 
 
 ##### Atmosphere and operating point
@@ -107,7 +111,7 @@ def isa_atmosphere(x):
 
 def make_op_point(x, **kwargs):
     atmo = asb.Atmosphere(altitude=x[0])
-    return asb.OperatingPoint(atmo, velocity=x[1], alpha=x[2], **kwargs)
+    return asb.OperatingPoint(atmo, velocity=x[1], alpha_deg=x[2], **kwargs)
 
 
 OPERATING_POINT = [1500, 40, 3]
@@ -115,7 +119,7 @@ OPERATING_POINT = [1500, 40, 3]
 
 @case([*OPERATING_POINT, 2])
 def operating_point(x):
-    op_point = make_op_point(x, beta=x[3], p=0.1, q=0.05, r=0.02)
+    op_point = make_op_point(x, beta_deg=x[3], p=0.1, q=0.05, r=0.02)
     points = np.array([[1.0, 2, 3], [4, 5, 6]])
     return [
         op_point.dynamic_pressure(),
@@ -153,16 +157,16 @@ def make_airfoil_from_coordinates(thickness) -> asb.Airfoil:
 
 @case([3, 1e6, 0.2, 1.05, 7])
 def neuralfoil(x):
-    flap = asb.ControlSurface(deflection=x[4], hinge_point=0.7)
+    flap = asb.ControlSurface(deflection_deg=x[4], hinge_point=0.7)
     return make_airfoil(x[3]).get_aero_from_neuralfoil(
-        alpha=x[0], Re=x[1], mach=x[2], model_size="xsmall", control_surfaces=[flap]
+        alpha_deg=x[0], Re=x[1], mach=x[2], model_size="xsmall", control_surfaces=[flap]
     )
 
 
 @case([3, 1e6])
 def neuralfoil_at_a_vector(x):
     return asb.Airfoil("naca2412").get_aero_from_neuralfoil(
-        alpha=np.array([x[0], 5]), Re=x[1], mach=0.1, model_size="xsmall"
+        alpha_deg=np.array([x[0], 5]), Re=x[1], mach=0.1, model_size="xsmall"
     )
 
 
@@ -193,7 +197,7 @@ def airfoil_from_coordinates(x):
         airfoil.centroid(),
         airfoil.Ixx(),
         airfoil.max_thickness(),
-        airfoil.TE_angle(),
+        airfoil.TE_angle_deg(),
         airfoil.TE_thickness,
     ]
 
@@ -208,7 +212,7 @@ case([5], "AirfoilInviscid")(
     lambda x: (
         AirfoilInviscid(
             airfoil=asb.Airfoil("naca2412").repanel(30),
-            op_point=asb.OperatingPoint(velocity=1, alpha=x[0]),
+            op_point=asb.OperatingPoint(velocity=1, alpha_deg=x[0]),
         ).Cl
     )
 )
@@ -224,9 +228,13 @@ def make_airplane(
     span, root_chord, tip_chord, x_tip, z_tip, twist, x_tail, tail_incidence = x
     flaps = []
     if flap_deflection is not None:
-        flaps = [asb.ControlSurface("flap", True, flap_deflection)]
+        flaps = [asb.ControlSurface("flap", True, deflection_deg=flap_deflection)]
     if aileron_deflection is not None:
-        flaps += [asb.ControlSurface("aileron", False, aileron_deflection, 0.8)]
+        flaps += [
+            asb.ControlSurface(
+                "aileron", False, deflection_deg=aileron_deflection, hinge_point=0.8
+            )
+        ]
     tail_airfoil = asb.KulfanAirfoil("naca0010")
     return asb.Airplane(
         xyz_ref=[0.3, 0, 0],
@@ -235,12 +243,18 @@ def make_airplane(
                 name="Wing",
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([0, 0, 0], root_chord, 0, airfoil, flaps),
+                    asb.WingXSec(
+                        [0, 0, 0],
+                        root_chord,
+                        twist_deg=0,
+                        airfoil=airfoil,
+                        control_surfaces=flaps,
+                    ),
                     asb.WingXSec(
                         [x_tip, span / 2, z_tip],
                         tip_chord,
-                        twist,
-                        airfoil if tip_airfoil is None else tip_airfoil,
+                        twist_deg=twist,
+                        airfoil=airfoil if tip_airfoil is None else tip_airfoil,
                     ),
                 ],
             ),
@@ -248,9 +262,17 @@ def make_airplane(
                 name="Tail",
                 symmetric=True,
                 xsecs=[
-                    asb.WingXSec([x_tail, 0, 0.3], 0.5, tail_incidence, tail_airfoil),
                     asb.WingXSec(
-                        [x_tail + 0.1, 1.2, 0.3], 0.35, tail_incidence, tail_airfoil
+                        [x_tail, 0, 0.3],
+                        0.5,
+                        twist_deg=tail_incidence,
+                        airfoil=tail_airfoil,
+                    ),
+                    asb.WingXSec(
+                        [x_tail + 0.1, 1.2, 0.3],
+                        0.35,
+                        twist_deg=tail_incidence,
+                        airfoil=tail_airfoil,
                     ),
                 ],
             ),
@@ -275,9 +297,9 @@ def wing(x):
         wing.area(),
         wing.area("wetted"),
         wing.mean_aerodynamic_chord(),
-        wing.mean_twist_angle(),
-        wing.mean_sweep_angle(),
-        wing.mean_dihedral_angle(),
+        wing.mean_twist_angle_deg(),
+        wing.mean_sweep_angle_deg(),
+        wing.mean_dihedral_angle_deg(),
         wing.aerodynamic_center(),
         wing.taper_ratio(),
         wing.volume(),
@@ -345,14 +367,18 @@ def polygon(x):
 
 def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
     name = analysis.__name__
-    sideslip = asb.OperatingPoint(velocity=40, alpha=3, beta=2, p=0.05, q=0.02, r=0.03)
+    sideslip = asb.OperatingPoint(
+        velocity=40, alpha_deg=3, beta_deg=2, p=0.05, q=0.02, r=0.03
+    )
 
     def run(airplane, op_point=sideslip):
         aero = analysis(airplane, op_point, **options).run()
         return [aero[key] for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn")]
 
     case([*OPERATING_POINT, 1, 0.05], f"{name}, operating point")(
-        lambda x: run(make_airplane(AIRPLANE), make_op_point(x[:3], beta=x[3], p=x[4]))
+        lambda x: run(
+            make_airplane(AIRPLANE), make_op_point(x[:3], beta_deg=x[3], p=x[4])
+        )
     )
     case(AIRPLANE, f"{name}, geometry")(lambda x: run(make_airplane(x)))
     case([1.05], f"{name}, airfoil")(
@@ -363,13 +389,13 @@ def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
     )
 
     ### At zeros, and at equal values
-    symmetric = asb.OperatingPoint(velocity=40, alpha=3)
+    symmetric = asb.OperatingPoint(velocity=40, alpha_deg=3)
 
     @case([40, 0, 0, 0, 0, 0], f"{name}, symmetric flow")
     def _(x):
         velocity, alpha, beta, p, q, r = x
         op_point = asb.OperatingPoint(
-            velocity=velocity, alpha=alpha, beta=beta, p=p, q=q, r=r
+            velocity=velocity, alpha_deg=alpha, beta_deg=beta, p=p, q=q, r=r
         )
         return run(make_airplane(AIRPLANE), op_point)
 
@@ -404,13 +430,13 @@ def add_analysis(analysis: type, n_operating_points=3, **options) -> None:
             velocity, alpha = np.array([x[0], 40, 50]), np.array([x[1], 3, 4])
             return run(
                 make_airplane(AIRPLANE),
-                asb.OperatingPoint(velocity=velocity, alpha=alpha),
+                asb.OperatingPoint(velocity=velocity, alpha_deg=alpha),
             )
 
         @case([40, 40, 3, 3], f"{name}, equal operating points")
         def _(x):
             op_point = asb.OperatingPoint(
-                velocity=np.array(x[:2]), alpha=np.array(x[2:])
+                velocity=np.array(x[:2]), alpha_deg=np.array(x[2:])
             )
             return run(make_airplane(AIRPLANE), op_point)
 
@@ -473,14 +499,18 @@ def add_dynamics(name: str, **state: float) -> None:
 
 
 add_dynamics("DynamicsPointMass1DHorizontal", u_e=10)
-add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0.1, alpha=2, z_e=-100)
-add_dynamics("DynamicsPointMass2DCartesian", u_e=10, w_e=1, alpha=2, z_e=-100)
-add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0.1, track=0.2, bank=0.3, alpha=2)  # fmt: skip
-add_dynamics("DynamicsPointMass3DCartesian", u_e=10, v_e=1, w_e=2, bank=0.3, alpha=2)
+add_dynamics(
+    "DynamicsPointMass2DSpeedGamma", speed=10, gamma=0.1, alpha_deg=2, z_e=-100
+)
+add_dynamics("DynamicsPointMass2DCartesian", u_e=10, w_e=1, alpha_deg=2, z_e=-100)
+add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0.1, track=0.2, bank=0.3, alpha_deg=2)  # fmt: skip
+add_dynamics(
+    "DynamicsPointMass3DCartesian", u_e=10, v_e=1, w_e=2, bank=0.3, alpha_deg=2
+)
 add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=1, theta=0.1, q=0.2)
 add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=1, w_b=2, phi=0.3, theta=0.1, p=0.2, q=0.1)  # fmt: skip
-add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0, alpha=0, z_e=0)
-add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0, track=0, bank=0, alpha=0)  # fmt: skip
+add_dynamics("DynamicsPointMass2DSpeedGamma", speed=10, gamma=0, alpha_deg=0, z_e=0)
+add_dynamics("DynamicsPointMass3DSpeedGammaTrack", speed=10, gamma=0, track=0, bank=0, alpha_deg=0)  # fmt: skip
 add_dynamics("DynamicsRigidBody2DBody", u_b=10, w_b=0, theta=0, q=0)
 add_dynamics("DynamicsRigidBody3DBodyEuler", u_b=10, v_b=0, w_b=0, phi=0, theta=0, psi=0, p=0, q=0, r=0)  # fmt: skip
 
@@ -502,7 +532,7 @@ MASS_PROPS = asb.MassProperties(mass=300, x_cg=0.35, Ixx=400, Iyy=500, Izz=800)
 
 @case(AIRPLANE)
 def flight_dynamics_modes(x):
-    airplane, op_point = make_airplane(x), asb.OperatingPoint(velocity=40, alpha=3)
+    airplane, op_point = make_airplane(x), asb.OperatingPoint(velocity=40, alpha_deg=3)
     analysis = asb.AeroBuildup(airplane, op_point, model_size="xsmall")
     aero = analysis.run_with_stability_derivatives()
     return get_modes(airplane, op_point, MASS_PROPS, aero=aero)
@@ -516,7 +546,7 @@ case(AIRPLANE, "Trim")(
             MASS_PROPS,
             controls=["flap"],
             analysis=asb.AeroBuildup,
-        ).op_point.alpha
+        ).op_point.alpha_deg
     )
 )
 
@@ -536,7 +566,9 @@ def blade_element_momentum(x):
 @case([1, 1, 1])
 def blade_element_momentum_with_equal_airfoils(x):
     xsecs = [
-        asb.PropellerXSec(radius=radius, chord=0.03, twist=20, airfoil=make_airfoil(xi))
+        asb.PropellerXSec(
+            radius=radius, chord=0.03, twist_deg=20, airfoil=make_airfoil(xi)
+        )
         for radius, xi in zip((0.03, 0.09, 0.15), x)
     ]
     propeller = asb.Propeller(xsecs=xsecs, n_blades=2)
@@ -566,14 +598,14 @@ def cantilever_beam(x):
         torque_per_length=5 * x[2],
         point_forces={3.0: x[3]},
     )
-    return [beam.heave, beam.slope, beam.twist, beam.bending_moment, beam.shear]
+    return [beam.heave, beam.slope, beam.twist_deg, beam.bending_moment, beam.shear]
 
 
 @case([2e5, 1e5, 3])
 def aeroelastic_analysis(x):
     analysis = asb.AeroelasticAnalysis(
         make_airplane(AIRPLANE),
-        asb.OperatingPoint(velocity=40, alpha=x[2]),
+        asb.OperatingPoint(velocity=40, alpha_deg=x[2]),
         EI=x[0],
         GJ=x[1],
         axis_x_over_c=0.35,
@@ -581,7 +613,7 @@ def aeroelastic_analysis(x):
         spanwise_resolution=5,
         chordwise_resolution=2,
     ).run()
-    return [analysis["CL"], analysis["heave"], analysis["twist"]]
+    return [analysis["CL"], analysis["heave"], analysis["twist_deg"]]
 
 
 case([0.1, 1e-3, 10], "TubeSparBendingStructure")(
@@ -734,7 +766,9 @@ case([*OPERATING_POINT, 1e5], "turbofan_performance")(
 )
 case([1e6], "Cl_max_airfoil")(lambda x: high_lift.Cl_max_airfoil(NACA2412, x[0]))
 case([20, 0.25], "high_lift_airfoil")(
-    lambda x: high_lift.high_lift_airfoil(NACA2412, "plain", *x)
+    lambda x: high_lift.high_lift_airfoil(
+        NACA2412, "plain", deflection_deg=x[0], chord_fraction=x[1]
+    )
 )
 add_function(unsteady.airplane_response_to_gust, [600, 12, 1.05, 5.5, 55, 15, 13])
 
@@ -755,9 +789,9 @@ def mission(x):
 @pytest.mark.parametrize(
     "analyze",
     [
-        lambda x: asb.XFoil(NACA2412, Re=x).alpha(3),
+        lambda x: asb.XFoil(NACA2412, Re=x).alpha(alpha_deg=3),
         lambda x: asb.XFoil(NACA2412, Re=1e6).cl(x),
-        lambda x: asb.MSES(NACA2412).run(alpha=x),
+        lambda x: asb.MSES(NACA2412).run(alpha_deg=x),
         lambda x: asb.AVL(
             make_airplane(AIRPLANE), asb.OperatingPoint(velocity=x)
         ).run(),
@@ -817,8 +851,8 @@ add_function(propulsion_turbofan.mass_turbofan, [500, 30, 8, 2])
 add_function(winds.wind_speed_conus_summer_99, [10000, 40])
 add_function(winds.wind_speed_world_95, [10000, 40, 100])
 add_function(winds.tropopause_altitude, [40, 100])
-add_function(power_solar.solar_flux, [40, 100, 3600], 1000, panel_tilt_angle=10)
-add_function(power_solar.solar_azimuth_angle, [40, 100, 3600])
+add_function(power_solar.solar_flux, [40, 100, 3600], 1000, panel_tilt_angle_deg=10)
+add_function(power_solar.solar_azimuth_angle_deg, [40, 100, 3600])
 add_function(power_solar.length_day, [40, 100])
 add_function(power_solar.airmass, [40, 100])
 add_function(power_solar.mass_MPPT, [1000])
@@ -914,15 +948,15 @@ def make_pointed_wing(tip_chord) -> asb.Wing:
     return asb.Wing(
         symmetric=True,
         xsecs=[
-            asb.WingXSec([0, 0, 0], 1, 0, NACA2412),
-            asb.WingXSec([0.3, 3, 0], tip_chord, 0, NACA2412),
+            asb.WingXSec([0, 0, 0], 1, twist_deg=0, airfoil=NACA2412),
+            asb.WingXSec([0.3, 3, 0], tip_chord, twist_deg=0, airfoil=NACA2412),
         ],
     )
 
 
 def run_all_analyses(**kwargs) -> list:
     airplane = asb.Airplane(s_ref=3, c_ref=1, b_ref=6, **kwargs)
-    op_point = asb.OperatingPoint(velocity=40, alpha=3, beta=2, p=0.05)
+    op_point = asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=2, p=0.05)
     analyses = [asb.AeroBuildup(airplane, op_point, model_size="xsmall")]
     if airplane.wings:
         options = dict(spanwise_resolution=3)

@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox.optimization.opti import get_opti
+from aerosandbox import _renamed
 from aerosandbox.common import AeroSandboxObject
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
@@ -92,7 +93,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         init_args = list(init_signature.parameters.keys())[1:]  # Ignore 'self'
 
         ### Create a new instance, and give the constructor all the inputs it wants to see (based on values in this instance)
-        new_dyn: __class__ = self.__class__(**{k: getattr(self, k) for k in init_args})
+        new_dyn: __class__ = self.__class__(
+            **{k: getattr(self, k) for k in init_args}
+        ).copy()  # So that it shares nothing with this one
 
         ### Overwrite the state variables in the new instance with those from the input
         new_dyn._set_state(new_state=new_state)
@@ -133,6 +136,9 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
 
         for key in new_state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
+                if key in _renamed.RENAMED:
+                    # An old name raises an error that names the new one
+                    self._check_renamed(key)
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
@@ -422,7 +428,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             `time`, or a scalar if it is constant.
 
             Between the points, these are interpolated linearly. So are the attributes of this
-            instance that are not states, i.e., the mass properties, `alpha`, `beta`, and `bank` of
+            instance that are not states, i.e., the mass properties, `alpha_deg`, `beta_deg`, and `bank` of
             point masses, and the angular momenta `hx_b`, `hy_b`, and `hz_b` of rigid bodies.
 
         Returns
@@ -660,8 +666,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         return OperatingPoint(
             atmosphere=Atmosphere(altitude=self.altitude),
             velocity=self.speed,
-            alpha=self.alpha,
-            beta=self.beta,
+            alpha_deg=self.alpha_deg,
+            beta_deg=self.beta_deg,
             p=0,
             q=0,
             r=0,

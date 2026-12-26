@@ -13,7 +13,7 @@ def test_polygon_creation():
 
 def test_equality():
     p = Polygon(coordinates=np.array([[0, 0], [1, 0], [1, 1], [0, 1]]))
-    assert p == p.deepcopy()
+    assert p == p.copy()
     assert p != p.translate(0.1, 0)
 
 

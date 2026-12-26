@@ -54,7 +54,7 @@ def test_large_deflection(load, sideways, shortening, bends_up):
     stiffness = dict(EI=1) if bends_up else dict(EI=1e6, EI_chordwise=1)
     aero = asb.AeroelasticAnalysis(
         airplane=asb.Airplane(wings=[make_wing(1, 0.2, x_over_c=0.3)]),
-        op_point=asb.OperatingPoint(velocity=1e-3, alpha=0 if bends_up else 90),
+        op_point=asb.OperatingPoint(velocity=1e-3, alpha_deg=0 if bends_up else 90),
         **stiffness,
         GJ=1 if bends_up else 1e6,
         axis_x_over_c=0.3,
@@ -69,7 +69,7 @@ def test_large_deflection(load, sideways, shortening, bends_up):
     assert (up if bends_up else aft) == pytest.approx(sideways, rel=1e-3)
     assert (aft if bends_up else up) == pytest.approx(0, abs=1e-5)
     assert 1 - tip[1] == pytest.approx(shortening, rel=2e-3)
-    assert aero["twist"][-1] == pytest.approx(0, abs=1e-4)
+    assert aero["twist_deg"][-1] == pytest.approx(0, abs=1e-4)
     moments = [aero[key][0] for key in ("bending_moment", "chordwise_bending_moment")][
         :: 1 if bends_up else -1
     ]
@@ -95,7 +95,7 @@ def test_divergence_speed_and_twist_of_slender_wing():
     def analyze(alpha, velocity):
         return asb.AeroelasticAnalysis(
             airplane=asb.Airplane(wings=[make_wing(L, c, x_over_c=0.25 + e)]),
-            op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
+            op_point=asb.OperatingPoint(velocity=velocity, alpha_deg=alpha),
             EI=1e12,
             GJ=GJ,
             axis_x_over_c=0.25 + e,
@@ -104,7 +104,7 @@ def test_divergence_speed_and_twist_of_slender_wing():
 
     assert analyze(1, 1).get_divergence_speed() == pytest.approx(V_D, rel=0.01)
 
-    twist = analyze(0.1, 0.7 * V_D).run()["twist"][-1]
+    twist = analyze(0.1, 0.7 * V_D).run()["twist_deg"][-1]
     assert twist == pytest.approx(0.1 * (1 / np.cos(np.pi / 2 * 0.7) - 1), rel=0.03)
 
     with pytest.raises(RuntimeError, match="diverges"):
@@ -134,7 +134,7 @@ def make_pazy_wing(alpha, velocity, **kwargs):
     )
     return asb.AeroelasticAnalysis(
         airplane=asb.Airplane(wings=[wing]),
-        op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
+        op_point=asb.OperatingPoint(velocity=velocity, alpha_deg=alpha),
         EI=EI,
         GJ=GJ,
         EI_chordwise=3300,
@@ -165,7 +165,7 @@ def test_pazy_wing_in_wind_tunnel(alpha, velocity, measured, sharpy):
     assert aero["heave"][-1] == pytest.approx(measured, rel=0.12)
 
     wing = analysis.airplane.wings[0]
-    for key in ["y", "heave", "twist", "shear", "bending_moment", "torque"]:
+    for key in ["y", "heave", "twist_deg", "shear", "bending_moment", "torque"]:
         assert len(aero[key]) == len(wing.xsecs)
     assert aero["y"] == pytest.approx([xsec.xyz_le[1] for xsec in wing.xsecs])
 
@@ -412,7 +412,7 @@ def test_point_masses_at_root_and_tip():
     def analyze(point_masses):
         return asb.AeroelasticAnalysis(
             airplane=asb.Airplane(wings=[wing]),
-            op_point=asb.OperatingPoint(velocity=30, alpha=2),
+            op_point=asb.OperatingPoint(velocity=30, alpha_deg=2),
             EI=1e4,
             GJ=1e4,
             axis_x_over_c=0.3,
@@ -469,7 +469,7 @@ def test_small_deflections_agree_with_beam():
     wing = make_wing(4, 0.5, x_over_c=0.35, airfoil=asb.Airfoil("naca2412"))
     wing = wing.subdivide_sections(24)
     airplane = asb.Airplane(wings=[wing])
-    op_point = asb.OperatingPoint(velocity=30, alpha=4)
+    op_point = asb.OperatingPoint(velocity=30, alpha_deg=4)
     EI, GJ = 1e7, 1e7
     aero = asb.AeroelasticAnalysis(
         airplane=airplane,
@@ -502,7 +502,7 @@ def test_small_deflections_agree_with_beam():
         load_factor=2,
     )
     assert aero["heave"][-1] == pytest.approx(beam.heave[-1], rel=0.02)
-    assert aero["twist"][-1] == pytest.approx(beam.twist[-1], rel=0.02)
+    assert aero["twist_deg"][-1] == pytest.approx(beam.twist_deg[-1], rel=0.02)
 
     weight = 2 * 9.81
     assert aero["bending_moment"][0] == pytest.approx(
@@ -535,7 +535,7 @@ def test_sweep():
     def analyze(sweep, velocity=20, alpha=3):
         return asb.AeroelasticAnalysis(
             airplane=asb.Airplane(wings=[make_wing(5, 1, sweep)]),
-            op_point=asb.OperatingPoint(velocity=velocity, alpha=alpha),
+            op_point=asb.OperatingPoint(velocity=velocity, alpha_deg=alpha),
             EI=3e4,
             GJ=3e4,
             axis_x_over_c=0.4,
@@ -546,7 +546,7 @@ def test_sweep():
     results = {}
     for sweep in [-20, 0, 20]:
         analysis = analyze(sweep)
-        twist = analysis.run()["twist"][-1]
+        twist = analysis.run()["twist_deg"][-1]
         results[sweep] = twist, analysis.get_divergence_speed()
 
     assert results[-20][0] > results[0][0] > 0 > results[20][0]
@@ -555,7 +555,9 @@ def test_sweep():
 
     V_D = results[-20][1]
     velocity = V_D * np.array([0.85, 0.95])
-    twist = np.array([analyze(-20, V, alpha=0.01).run()["twist"][-1] for V in velocity])
+    twist = np.array(
+        [analyze(-20, V, alpha=0.01).run()["twist_deg"][-1] for V in velocity]
+    )
     q = velocity**2
     y = q / twist
     assert q[0] + y[0] * (q[1] - q[0]) / (y[0] - y[1]) == pytest.approx(
@@ -580,7 +582,7 @@ def test_place_in_space_does_not_matter():
         )
         aero = asb.AeroelasticAnalysis(
             airplane=airplane,
-            op_point=asb.OperatingPoint(velocity=30, alpha=3),
+            op_point=asb.OperatingPoint(velocity=30, alpha_deg=3),
             EI=3e4,
             GJ=3e4,
             axis_x_over_c=0.4,
@@ -590,7 +592,7 @@ def test_place_in_space_does_not_matter():
         ).run()
         results.append(
             [aero[k] for k in ["CL", "CD", "Cm"]]
-            + [aero["heave"][-1], aero["twist"][-1], aero["torque"][0]]
+            + [aero["heave"][-1], aero["twist_deg"][-1], aero["torque"][0]]
         )
     assert results[1] == pytest.approx(results[0], rel=1e-6)
     assert results[2] == pytest.approx(results[0], rel=1e-6)
@@ -631,7 +633,7 @@ def test_fin():
         )
         aero = analysis.run()
         return [
-            aero["twist"][-1],
+            aero["twist_deg"][-1],
             aero["bending_moment"][0],
             aero["chordwise_bending_moment"][0],
             aero["torque"][0],
@@ -639,8 +641,8 @@ def test_fin():
             analysis.get_flutter_speed(),
         ]
 
-    flat = analyze(asb.OperatingPoint(velocity=30, alpha=4), lambda x, s: [x, s, 0])
-    fin = analyze(asb.OperatingPoint(velocity=30, beta=4), lambda x, s: [x, 0, s])
+    flat = analyze(asb.OperatingPoint(velocity=30, alpha_deg=4), lambda x, s: [x, s, 0])
+    fin = analyze(asb.OperatingPoint(velocity=30, beta_deg=4), lambda x, s: [x, 0, s])
     assert fin == pytest.approx(flat, rel=1e-6)
 
 
@@ -668,21 +670,21 @@ def test_in_optimization():
     chord = opti.variable(init_guess=0.9)
     stiffness = opti.parameter(1.0)
     aero = asb.AeroelasticAnalysis(
-        op_point=asb.OperatingPoint(velocity=30, alpha=alpha),
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=alpha),
         opti=opti,
         **get_kwargs(chord, stiffness),
     ).run()
     opti.subject_to([aero["L"] == 1000, chord == 1])
-    twist = aero["twist"][-1]
+    twist = aero["twist_deg"][-1]
     sol = opti.solve(verbose=False)
 
     alone = asb.AeroelasticAnalysis(
-        op_point=asb.OperatingPoint(velocity=30, alpha=sol(alpha)),
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=sol(alpha)),
         **get_kwargs(1.0, 1.0),
     ).run()
     for key in ["L", "CD", "Cm"]:
         assert alone[key] == pytest.approx(sol(aero[key]), rel=1e-6)
-    for key in ["heave", "twist", "bending_moment", "torque"]:
+    for key in ["heave", "twist_deg", "bending_moment", "torque"]:
         assert alone[key] == pytest.approx(sol(aero[key]), rel=1e-5, abs=1e-6)
 
     ### Gradient: with the implicit function theorem, d(twist)/d(stiffness) at given lift
@@ -711,7 +713,8 @@ def test_in_optimization():
 
     ### Without the argument `opti`, the analysis finds the problem of the variables in its inputs
     analysis = asb.AeroelasticAnalysis(
-        op_point=asb.OperatingPoint(velocity=30, alpha=alpha), **get_kwargs(1.0, 1.0)
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=alpha),
+        **get_kwargs(1.0, 1.0),
     )
     assert analysis.opti is opti
 
@@ -751,7 +754,7 @@ def test_with_trim():
     )
     assert trim.aero["L"] == pytest.approx(mass * 9.81, rel=1e-4)
     assert trim.aero["Cm"] == pytest.approx(0, abs=1e-5)
-    assert trim.aero["twist"][-1] > 0.1
+    assert trim.aero["twist_deg"][-1] > 0.1
     assert trim.aero["heave"][-1] > 0.1
     with pytest.raises(NotImplementedError, match="AeroelasticAnalysis has no deriv"):
         trim.static_margin
@@ -761,7 +764,7 @@ def test_save(tmp_path):
     """An analysis can be saved as data, and loaded again, also after its results were computed."""
     analysis = asb.AeroelasticAnalysis(
         airplane=asb.Airplane(wings=[make_wing(5, 1)]),
-        op_point=asb.OperatingPoint(velocity=30, alpha=3),
+        op_point=asb.OperatingPoint(velocity=30, alpha_deg=3),
         **dict(EI=3e4, GJ=3e4, axis_x_over_c=0.4),
         **dict(spanwise_resolution=3, chordwise_resolution=1),
     )
@@ -776,7 +779,7 @@ def test_bad_input():
     analyze = functools.partial(
         asb.AeroelasticAnalysis,
         airplane=airplane,
-        op_point=asb.OperatingPoint(velocity=20, alpha=3),
+        op_point=asb.OperatingPoint(velocity=20, alpha_deg=3),
         axis_x_over_c=0.4,
         EI=1e4,
         GJ=1e4,

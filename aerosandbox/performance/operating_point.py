@@ -1,4 +1,5 @@
-from aerosandbox.common import AeroSandboxObject
+from aerosandbox import _renamed
+from aerosandbox.common import AeroSandboxObject, _Results
 from aerosandbox import Atmosphere
 import aerosandbox.numpy as np
 from typing import Literal, Sequence
@@ -18,7 +19,7 @@ class OperatingPoint(AeroSandboxObject):
     >>> op_point = asb.OperatingPoint(
     ...     atmosphere=asb.Atmosphere(altitude=1000),
     ...     velocity=20,
-    ...     alpha=5,
+    ...     alpha_deg=5,
     ... )
     >>> dynamic_pressure = op_point.dynamic_pressure()  # [Pa]
     """
@@ -27,8 +28,9 @@ class OperatingPoint(AeroSandboxObject):
         self,
         atmosphere: Atmosphere | None = None,
         velocity: Vectorizable = 1.0,
-        alpha: Vectorizable = 0.0,
-        beta: Vectorizable = 0.0,
+        *,
+        alpha_deg: Vectorizable = 0.0,
+        beta_deg: Vectorizable = 0.0,
         p: Vectorizable = 0.0,
         q: Vectorizable = 0.0,
         r: Vectorizable = 0.0,
@@ -47,10 +49,10 @@ class OperatingPoint(AeroSandboxObject):
             `asb.UniformFluid`.
         velocity : Vectorizable
             The flight velocity, expressed as a true airspeed. [m/s]
-        alpha : Vectorizable
+        alpha_deg : Vectorizable
             The angle of attack. [degrees]
-        beta : Vectorizable
-            The sideslip angle. (Reminder: convention that a positive beta implies that the
+        beta_deg : Vectorizable
+            The sideslip angle. (Reminder: convention that a positive sideslip implies that the
             oncoming air comes from the pilot's right-hand side.) [degrees]
         p : Vectorizable
             The roll rate about the x_b axis. [rad/sec]
@@ -64,8 +66,8 @@ class OperatingPoint(AeroSandboxObject):
 
         self.atmosphere = atmosphere
         self.velocity = velocity
-        self.alpha = alpha
-        self.beta = beta
+        self.alpha_deg = alpha_deg
+        self.beta_deg = beta_deg
         self.p = p
         self.q = q
         self.r = r
@@ -78,15 +80,17 @@ class OperatingPoint(AeroSandboxObject):
         Keys are strings that give the name of the variables.
         Values are the variables themselves.
         """
-        return {
-            "atmosphere": self.atmosphere,
-            "velocity": self.velocity,
-            "alpha": self.alpha,
-            "beta": self.beta,
-            "p": self.p,
-            "q": self.q,
-            "r": self.r,
-        }
+        return _Results(
+            {
+                "atmosphere": self.atmosphere,
+                "velocity": self.velocity,
+                "alpha_deg": self.alpha_deg,
+                "beta_deg": self.beta_deg,
+                "p": self.p,
+                "q": self.q,
+                "r": self.r,
+            }
+        )
 
     def get_new_instance_with_state(
         self,
@@ -114,7 +118,7 @@ class OperatingPoint(AeroSandboxObject):
         ### Create a new instance, and give the constructor all the inputs it wants to see (based on values in this instance)
         new_op_point: __class__ = self.__class__(
             **{k: getattr(self, k) for k in init_args}
-        )
+        ).copy()  # So that it shares nothing with this one
 
         ### Overwrite the state variables in the new instance with those from the input
         new_op_point._set_state(new_state=new_state)
@@ -152,6 +156,9 @@ class OperatingPoint(AeroSandboxObject):
 
         for key in new_state.keys():  # Overwrite each of the specified state variables
             if key not in self.__dict__:
+                if key in _renamed.RENAMED:
+                    # An old name raises an error that names the new one
+                    self._check_renamed(key)
                 raise ValueError(
                     f"`{self.__class__.__name__}` has no state variable '{key}'; it has: {list(self.state)}."
                 )
@@ -235,7 +242,7 @@ class OperatingPoint(AeroSandboxObject):
         ----------
         index : int | slice | tuple
             The index that is being called; e.g.,:
-            >>> op_point = OperatingPoint(velocity=20, alpha=np.linspace(-5, 10, 16))
+            >>> op_point = OperatingPoint(velocity=20, alpha_deg=np.linspace(-5, 10, 16))
             >>> first_op_point = op_point[0]
 
         Returns
@@ -443,7 +450,7 @@ class OperatingPoint(AeroSandboxObject):
         * "stability"
 
         This whole function is vectorized, both over the vector and the OperatingPoint (e.g.,
-        a vector of `OperatingPoint.alpha` values).
+        a vector of `OperatingPoint.alpha_deg` values).
 
         Wind axes rotations are taken from Eq. 6.7 in Sect. 6.2.2 of Drela's Flight Vehicle
         Aerodynamics textbook, with axes corrections to go from [D, Y, L] to true wind axes
@@ -479,16 +486,16 @@ class OperatingPoint(AeroSandboxObject):
             y_b = y_from
             z_b = z_from
         elif from_axes == "wind":
-            sa = np.sind(self.alpha)
-            ca = np.cosd(self.alpha)
-            sb = np.sind(self.beta)
-            cb = np.cosd(self.beta)
+            sa = np.sind(self.alpha_deg)
+            ca = np.cosd(self.alpha_deg)
+            sb = np.sind(self.beta_deg)
+            cb = np.cosd(self.beta_deg)
             x_b = (cb * ca) * x_from + (-sb * ca) * y_from + (-sa) * z_from
             y_b = (sb) * x_from + (cb) * y_from  # Note: z term is 0; not forgotten.
             z_b = (cb * sa) * x_from + (-sb * sa) * y_from + (ca) * z_from
         elif from_axes == "stability":
-            sa = np.sind(self.alpha)
-            ca = np.cosd(self.alpha)
+            sa = np.sind(self.alpha_deg)
+            ca = np.cosd(self.alpha_deg)
             x_b = ca * x_from - sa * z_from
             y_b = y_from
             z_b = sa * x_from + ca * z_from
@@ -504,16 +511,16 @@ class OperatingPoint(AeroSandboxObject):
             y_to = y_b
             z_to = z_b
         elif to_axes == "wind":
-            sa = np.sind(self.alpha)
-            ca = np.cosd(self.alpha)
-            sb = np.sind(self.beta)
-            cb = np.cosd(self.beta)
+            sa = np.sind(self.alpha_deg)
+            ca = np.cosd(self.alpha_deg)
+            sb = np.sind(self.beta_deg)
+            cb = np.cosd(self.beta_deg)
             x_to = (cb * ca) * x_b + (sb) * y_b + (cb * sa) * z_b
             y_to = (-sb * ca) * x_b + (cb) * y_b + (-sb * sa) * z_b
             z_to = (-sa) * x_b + (ca) * z_b  # Note: y term is 0; not forgotten.
         elif to_axes == "stability":
-            sa = np.sind(self.alpha)
-            ca = np.cosd(self.alpha)
+            sa = np.sind(self.alpha_deg)
+            ca = np.cosd(self.alpha_deg)
             x_to = ca * x_b + sa * z_b
             y_to = y_b
             z_to = -sa * x_b + ca * z_b
@@ -533,11 +540,11 @@ class OperatingPoint(AeroSandboxObject):
         """
 
         alpha_rotation = np.rotation_matrix_3D(
-            angle=np.radians(-self.alpha),
+            angle=np.radians(-self.alpha_deg),
             axis="y",
         )
         beta_rotation = np.rotation_matrix_3D(
-            angle=np.radians(self.beta),
+            angle=np.radians(self.beta_deg),
             axis="z",
         )
         axes_flip = np.rotation_matrix_3D(

@@ -25,7 +25,7 @@ def test_geometry_agrees_with_coordinates(TE_thickness):
     airfoil = kulfan.to_airfoil(n_coordinates_per_side=400)
     assert kulfan.TE_thickness == TE_thickness
     assert airfoil.TE_thickness == pytest.approx(TE_thickness, abs=1e-12)
-    assert kulfan.TE_angle() == pytest.approx(airfoil.TE_angle(), abs=0.01)
+    assert kulfan.TE_angle_deg() == pytest.approx(airfoil.TE_angle_deg(), abs=0.01)
     assert kulfan.LE_radius() == pytest.approx(airfoil.LE_radius(), rel=0.01)
     assert kulfan.area() == pytest.approx(airfoil.area(), rel=1e-4)
     for key in ("local_thickness", "local_camber"):
@@ -64,6 +64,21 @@ def test_blend_with_another_airfoil(AirfoilClass, fraction):
         )
 
 
+@pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
+def test_blend_by_a_traced_fraction(AirfoilClass):
+    """A blend has derivatives by its fraction, also in JAX, whose traced values a name cannot show."""
+    jax = pytest.importorskip("jax")
+    airfoil, other = AirfoilClass("naca0012"), AirfoilClass("naca4412")
+    assert (
+        airfoil.blend_with_another_airfoil(other, 0.25).name
+        == "75% naca0012, 25% naca4412"
+    )
+    slope = jax.grad(
+        lambda f: airfoil.blend_with_another_airfoil(other, f).max_camber()
+    )(0.5)
+    assert slope == pytest.approx(other.max_camber(), rel=1e-3)
+
+
 def test_what_a_KulfanAirfoil_cannot_do():
     kulfan = asb.KulfanAirfoil("naca4412")
     with pytest.raises(ValueError, match="x-direction"):
@@ -79,7 +94,7 @@ def test_what_a_KulfanAirfoil_cannot_do():
         lower_weights=-0.1 * np.ones(5), upper_weights=0.2 * np.ones(5)
     )
     with pytest.raises(NotImplementedError, match="8 CST coefficients"):
-        five_weights.get_aero_from_neuralfoil(alpha=0, Re=1e6)
+        five_weights.get_aero_from_neuralfoil(alpha_deg=0, Re=1e6)
 
 
 @pytest.mark.parametrize(

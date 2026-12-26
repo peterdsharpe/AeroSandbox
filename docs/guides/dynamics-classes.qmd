@@ -109,7 +109,7 @@ print("| Class | States | You also choose | Default axes of `add_force()` |")
 print("|:--|:--|:--|:--|")
 for name in names:
     cls = getattr(asb, "Dynamics" + name)
-    choices = [k for k in cls().control_variables if k in ("alpha", "beta", "bank")]
+    choices = [k for k in cls().control_variables if k in ("alpha_deg", "beta_deg", "bank")]
     states = " ".join(f"`{k}`" for k in cls().state)
     axes = inspect.signature(cls.add_force).parameters["axes"].default
     choices = " ".join(f"`{k}`" for k in choices) or "–"
@@ -132,13 +132,13 @@ The name says how the class describes the velocity: by its components along the 
 | `bank` | Bank angle, positive with the right wing down | **rad** |
 | `phi` `theta` `psi` | Roll, pitch, and yaw angle (Euler angles, in the order yaw, pitch, roll) | **rad** |
 | `p` `q` `r` | Rates of roll, pitch, and yaw, about the axes of the vehicle | rad/s |
-| `alpha` `beta` | Angle of attack and sideslip angle | **degrees** |
+| `alpha_deg` `beta_deg` | Angle of attack and sideslip angle | **degrees** |
 
 : States and other inputs. Forces are in N, and moments in N m. {#tbl-dynamics-states tbl-colwidths="[22,63,15]"}
 
 [Units, axes, and names](../get-started/02-units-and-axes.qmd) lists the units in the rest of the library.
 
-For a point mass, `alpha`, `beta`, and `bank` have no equation of motion. You choose them, or the optimizer does, as controls. A rigid body turns only through moments, and computes `alpha` and `beta` from its velocity.
+For a point mass, `alpha_deg`, `beta_deg`, and `bank` have no equation of motion. You choose them, or the optimizer does, as controls. A rigid body turns only through moments, and computes `alpha_deg` and `beta_deg` from its velocity.
 
 ## Which class do you need? {#sec-dynamics-stack-fidelity}
 

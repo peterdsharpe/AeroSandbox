@@ -244,7 +244,7 @@ def test_solve_ivp_with_a_wing_that_depends_on_the_state():
             ],
         )
         airplane = asb.Airplane(wings=[wing], s_ref=8, c_ref=1, b_ref=8)
-        op_point = asb.OperatingPoint(velocity=30, alpha=5)
+        op_point = asb.OperatingPoint(velocity=30, alpha_deg=5)
         aero = asb.AeroBuildup(airplane, op_point, model_size="xsmall").run()
         return np.stack([-aero["CL"] * y[0]])
 

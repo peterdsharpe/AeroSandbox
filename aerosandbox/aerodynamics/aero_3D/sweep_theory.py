@@ -344,10 +344,10 @@ def _get_swept_section_aerodynamics(
         and CD on that of the whole flow.
     """
     aero = airfoil_stack.get_aero_from_neuralfoil(
-        alpha=alphas,
+        alpha_deg=alphas,
         control_surfaces=[
             ControlSurface(
-                deflection=surf.deflection * cos_sweeps,
+                deflection_deg=surf.deflection_deg * cos_sweeps,
                 hinge_point=surf.hinge_point,
                 trailing_edge=surf.trailing_edge,
             )

@@ -88,8 +88,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -99,6 +99,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
     >>> loads = analysis.get_spanwise_loads(wing=my_airplane.wings[0])
     >>> analysis.draw()
     """
+
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = ("chordwise_resolution", "is_trailing_edge")
 
     # For analyses that were saved before AeroSandbox 4.3.0, which do not have these attributes
     ground_effect = False
@@ -186,7 +189,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True.
             The ground is parallel to the x-y plane of the geometry axes at any angle of
             attack. So if the tail of a pitched airplane comes much closer to the ground, pitch the
-            geometry instead of changing `alpha`.
+            geometry instead of changing `alpha_deg`.
         free_surface_height : float | None
             The z-location of the water surface above a hydrofoil, in geometry axes [m]. By default,
             there is no surface. For the water, use `asb.UniformFluid` as the atmosphere of the
@@ -246,7 +249,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             )
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -306,7 +309,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
 
-            If the operating point is vectorized (e.g., `alpha=np.linspace(-5, 10, 50)`), each
+            If the operating point is vectorized (e.g., `alpha_deg=np.linspace(-5, 10, 50)`), each
             quantity is an array, with one value for each operating point. This is much faster than a
             loop, since operating points with the same Mach number share one influence matrix.
         """
@@ -1051,7 +1054,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                         fraction_on_surface = 1 - fraction_on_surface
                     sign = 1 if surf.symmetric else side
                     strip_deflections = strip_deflections + (
-                        sign * np.radians(surf.deflection) * fraction_on_surface
+                        sign * np.radians(surf.deflection_deg) * fraction_on_surface
                     )
                 deflections.append(strip_deflections)
 
@@ -1326,8 +1329,8 @@ if __name__ == "__main__":
         op_point=asb.OperatingPoint(
             atmosphere=asb.Atmosphere(altitude=0),
             velocity=10,
-            alpha=0,
-            beta=0,
+            alpha_deg=0,
+            beta_deg=0,
             p=0,
             q=0,
             r=0,

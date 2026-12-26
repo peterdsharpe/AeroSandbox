@@ -24,7 +24,7 @@ def make_brachistochrone(cartesian: bool) -> asb.Opti:
         "mass_props": asb.MassProperties(mass=1.0),
         "x_e": opti.variable(init_guess=np.linspace(0, 10, N), lower_bound=0.0),
         "z_e": opti.variable(init_guess=np.linspace(0, 5, N), lower_bound=0.0),
-        "alpha": 0.0,
+        "alpha_deg": 0.0,
     }
     if cartesian:
         dyn = asb.DynamicsPointMass2DCartesian(

@@ -1,3 +1,4 @@
+import copy
 import functools
 import re
 import warnings
@@ -70,7 +71,7 @@ def _refuse_batches_of_geometry(subject: str, surfaces: list) -> None:
     for name, part in [
         (attribute, surface)
         for surface in surfaces
-        for attribute in ("deflection", "hinge_point")
+        for attribute in ("deflection_deg", "hinge_point")
     ]:
         shape = np.shape(getattr(part, name))
         if shape != ():
@@ -198,13 +199,13 @@ class _StabilityDerivatives:
                 self.__dict__ = attributes | self.__dict__  # Those that `run()` sets
                 return results
 
-        is_needed = {"alpha": alpha, "beta": beta, "p": p, "q": q, "r": r}
+        is_needed = {"alpha_deg": alpha, "beta_deg": beta, "p": p, "q": q, "r": r}
         airplane = self.airplane
         # One radian of each. For the rates, this is the change of angle that they cause at b_ref / 2 or
         # c_ref / 2 from the center of rotation.
         radians = {
-            "alpha": np.degrees(1),  # [degrees]
-            "beta": np.degrees(1),
+            "alpha_deg": np.degrees(1),
+            "beta_deg": np.degrees(1),
             "p": 2 * self.op_point.velocity / airplane.b_ref,  # [rad/s]
             "q": 2 * self.op_point.velocity / airplane.c_ref,
             "r": 2 * self.op_point.velocity / airplane.b_ref,
@@ -225,10 +226,10 @@ class _StabilityDerivatives:
             for coefficient in coefficients:  # Such as "CLa"
                 results[coefficient + name[0]] = derivatives[name][coefficient]
 
-            if name in ("alpha", "beta"):
+            if name in ("alpha_deg", "beta_deg"):
                 key, moment, force, length = {
-                    "alpha": ("x_np", "Cma", "CLa", airplane.c_ref),
-                    "beta": ("x_np_lateral", "Cnb", "CYb", airplane.b_ref),
+                    "alpha_deg": ("x_np", "Cma", "CLa", airplane.c_ref),
+                    "beta_deg": ("x_np_lateral", "Cnb", "CYb", airplane.b_ref),
                 }[name]
                 # Without any force, there is no neutral point.
                 force = np.where(results[force] == 0, np.nan, results[force])
@@ -269,8 +270,8 @@ class _StabilityDerivatives:
         from aerosandbox.numpy import _dual
 
         k = len(radians)
-        analysis = self.copy()
-        analysis.op_point = self.op_point.copy()
+        analysis = copy.copy(self)
+        analysis.op_point = copy.copy(self.op_point)
         for i, (name, radian) in enumerate(radians.items()):
             value = getattr(self.op_point, name)
             shape = np.broadcast_shapes(np.shape(value), np.shape(radian))
@@ -306,8 +307,8 @@ class _StabilityDerivatives:
         from aerosandbox.numpy import _unsolved
 
         def run(changes):
-            analysis = self.copy()
-            analysis.op_point = self.op_point.copy()
+            analysis = copy.copy(self)
+            analysis.op_point = copy.copy(self.op_point)
             for i, (name, radian) in enumerate(radians.items()):
                 change = getattr(self.op_point, name) + changes[i] * radian
                 setattr(analysis.op_point, name, change)
@@ -338,8 +339,8 @@ class _StabilityDerivatives:
         from aerosandbox.numpy._dispatch import convert_like, jacobian_of
 
         def get_coefficients(changes):
-            analysis = self.copy()
-            analysis.op_point = self.op_point.copy()
+            analysis = copy.copy(self)
+            analysis.op_point = copy.copy(self.op_point)
             for i, (name, radian) in enumerate(radians.items()):
                 change = getattr(self.op_point, name) + changes[i] * radian
                 setattr(analysis.op_point, name, change)
@@ -368,7 +369,7 @@ class _StabilityDerivatives:
         incremented_op_points = {}
         for name, radian in radians.items():
             for sign in (1, -1):
-                op_point = self.op_point.copy()
+                op_point = copy.copy(self.op_point)
                 # Don't use `+=`: the copy is shallow, so this would change the user's arrays.
                 setattr(op_point, name, getattr(op_point, name) + sign * step * radian)
                 incremented_op_points[name, sign] = op_point
@@ -405,7 +406,7 @@ class _StabilityDerivatives:
         results = self.run()
         incremented_results = {}
         for name, op_point in incremented_op_points.items():
-            analysis = self.copy()
+            analysis = copy.copy(self)
             analysis.op_point = op_point
             # Past stall, there can be several solutions. So start from the one that was found.
             # (The `run()` of a subclass may not have any.)

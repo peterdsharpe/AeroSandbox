@@ -29,7 +29,7 @@ import aerosandbox.numpy as np
 
 airfoil = asb.Airfoil("rae2822")
 mach = np.linspace(0, 1.2, 481)
-aero = airfoil.get_aero_from_neuralfoil(alpha=1, Re=6.5e6, mach=mach)
+aero = airfoil.get_aero_from_neuralfoil(alpha_deg=1, Re=6.5e6, mach=mach)
 
 print(f"Critical Mach number:        {aero['mach_crit']:.3f}")
 print(f"Drag-divergence Mach number: {aero['mach_dd']:.3f}")
@@ -156,7 +156,7 @@ for sweep in [0, 15, 30]:  # degrees, at the leading edge
     op_point = asb.OperatingPoint(
         atmosphere=air,
         velocity=0.8 * air.speed_of_sound(),
-        alpha=opti.variable(init_guess=0, upper_bound=5),  # degrees
+        alpha_deg=opti.variable(init_guess=0, upper_bound=5),  # degrees
     )
     aero = asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
     opti.subject_to(aero["CL"] == 0.4)
@@ -198,7 +198,7 @@ def best_airfoil(min_thickness):
         TE_thickness=0,
     )
     alpha = opti.variable(init_guess=0, lower_bound=-20, upper_bound=20)
-    result = shape.get_aero_from_neuralfoil(alpha=alpha, Re=500e3, mach=0.8)
+    result = shape.get_aero_from_neuralfoil(alpha_deg=alpha, Re=500e3, mach=0.8)
 
     def waviness(foil):
         weights = [foil.lower_weights, foil.upper_weights]
@@ -211,7 +211,7 @@ def best_airfoil(min_thickness):
             shape.local_thickness(0.33) >= min_thickness,
             shape.lower_weights[0] < -0.05,  # A round nose
             shape.upper_weights[0] > 0.05,
-            shape.TE_angle() >= 6,  # degrees
+            shape.TE_angle_deg() >= 6,  # degrees
             waviness(shape) < 2 * waviness(start),
         ]
     )
@@ -244,7 +244,7 @@ plt.show()
 ```{python}
 #| echo: false
 of_start = start.get_aero_from_neuralfoil(
-    alpha=np.linspace(-2, 8, 101), Re=500e3, mach=0.8
+    alpha_deg=np.linspace(-2, 8, 101), Re=500e3, mach=0.8
 )
 start_LD = np.max(of_start["CL"] / of_start["CD"])
 best_LD = at_best["CL"] / at_best["CD"]

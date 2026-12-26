@@ -184,8 +184,9 @@ class Fuselage(AeroSandboxObject):
         Fuselage
             The new Fuselage object.
         """
-        new_fuse = copy.copy(self)
-        new_fuse.xsecs = [xsec.translate(xyz) for xsec in new_fuse.xsecs]
+        new_fuse = self.copy()
+        for xsec in new_fuse.xsecs:
+            xsec.xyz_c = xsec.xyz_c + np.array(xyz)
         return new_fuse
 
     def _stack_xsecs(self) -> "FuselageXSec":
@@ -795,7 +796,7 @@ class Fuselage(AeroSandboxObject):
         for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
                 if s == 0:
-                    new_xsecs.append(copy.copy(xsec_a))
+                    new_xsecs.append(xsec_a)
                     continue
 
                 a_weight = 1 - s
@@ -826,14 +827,14 @@ class Fuselage(AeroSandboxObject):
                     )
                 )
 
-        new_xsecs.append(copy.copy(self.xsecs[-1]))
+        new_xsecs.append(self.xsecs[-1])
 
         return Fuselage(
             name=self.name,
             xsecs=new_xsecs,
             color=self.color,
             analysis_specific_options=self.analysis_specific_options,
-        )
+        ).copy()  # So that it shares nothing with this one
 
     def _compute_frames(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -1340,7 +1341,7 @@ class FuselageXSec(AeroSandboxObject):
         FuselageXSec
             A copy of this FuselageXSec, translated by `xyz`.
         """
-        new_xsec = copy.copy(self)
+        new_xsec = self.copy()
         new_xsec.xyz_c = new_xsec.xyz_c + np.array(xyz)
         return new_xsec
 

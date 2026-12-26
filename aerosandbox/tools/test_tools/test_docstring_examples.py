@@ -36,7 +36,13 @@ def _make_airplane() -> asb.Airplane:
         name="Horizontal Stabilizer",
         symmetric=True,
         xsecs=[
-            asb.WingXSec([0.8, y, 0], 0.1, 0, asb.Airfoil("naca0010"), [elevator])
+            asb.WingXSec(
+                [0.8, y, 0],
+                0.1,
+                twist_deg=0,
+                airfoil=asb.Airfoil("naca0010"),
+                control_surfaces=[elevator],
+            )
             for y in [0, 0.3]
         ],
     )
@@ -60,7 +66,6 @@ SKIPPED = {
     "aerosandbox.modeling.fitting:.FittedModel.__init__": "An outline.",
     "aerosandbox.performance.mission:.Mission.payload_range": "Continues the example of `Mission`.",
     "aerosandbox.tools.pretty_plots.quickplot:.qp": "Opens a browser, and needs plotly.",
-    "aerosandbox.visualization.carpet_plot_utils:.time_limit": "An outline.",
     "aerosandbox.weights.mass_properties:.MassProperties.from_AVL": "Needs a file from AVL.",
 }
 
@@ -130,6 +135,10 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
         pytest.skip(SKIPPED[name])
     if "plotly" in (name + DOCSTRINGS[name]).lower():
         pytest.importorskip("plotly")
+    for package in re.findall(
+        r"^\s*>>>\s*(?:import|from)\s+(\w+)", DOCSTRINGS[name], re.MULTILINE
+    ):
+        pytest.importorskip(package)  # Such as PyTorch, which AeroSandbox does not need
     monkeypatch.chdir(tmp_path)
     if name in COARSER_MESHES:
         cls, options = COARSER_MESHES[name]
@@ -149,7 +158,7 @@ def test_docstring_examples(name, tmp_path, monkeypatch):
             "my_airplane": airplane,
             "wing": airplane.wings[0],
             "opti": asb.Opti(),
-            "op_point": asb.OperatingPoint(velocity=20, alpha=3),
+            "op_point": asb.OperatingPoint(velocity=20, alpha_deg=3),
             "mass_props": asb.MassProperties(
                 mass=1.5, x_cg=0.06, Ixx=0.1, Iyy=0.1, Izz=0.2
             ),

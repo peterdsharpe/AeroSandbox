@@ -98,7 +98,7 @@ def test_normalize():
         airfoil.coordinates, abs=1e-12
     )
     assert result == pytest.approx(
-        dict(x_translation=-3, y_translation=1, scale_factor=0.5, rotation_angle=7)
+        dict(x_translation=-3, y_translation=1, scale_factor=0.5, rotation_angle_deg=7)
     )
     assert moved.normalize().coordinates == pytest.approx(
         airfoil.coordinates, abs=1e-12
@@ -244,7 +244,7 @@ def test_TE_angle():
         ),
     )
     expected_TE_angle = 2 * np.degrees(np.arctan2(0.1, 0.5))
-    assert af.TE_angle() == pytest.approx(expected_TE_angle, abs=1e-12)
+    assert af.TE_angle_deg() == pytest.approx(expected_TE_angle, abs=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -283,7 +283,7 @@ def test_add_control_surface(modify_polars):
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         deflected = airfoil.add_control_surface(
-            deflection=10, hinge_point_x=0.7, modify_polars=modify_polars
+            deflection_deg=10, hinge_point_x=0.7, modify_polars=modify_polars
         )
     half_thickness = airfoil.local_thickness(0.7) / 2
     trailing_edge = np.mean(deflected.coordinates[[0, -1]], axis=0)
@@ -316,7 +316,7 @@ def test_add_control_surface_with_polar_functions():
     kwargs = {"alpha": 2, "Re": 1e6, "mach": 0}
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
-        afd = af.add_control_surface(deflection=10, hinge_point_x=0.7)
+        afd = af.add_control_surface(deflection_deg=10, hinge_point_x=0.7)
 
     # XFoil 6.99 gives changes of +0.679 (CL) and -0.0994 (CM), and a CD of 0.01146 instead of 0.00581.
     assert afd.CL_function(**kwargs) == pytest.approx(0.2 + 0.679, abs=0.05)
@@ -324,7 +324,7 @@ def test_add_control_surface_with_polar_functions():
     assert afd.CM_function(**kwargs) == pytest.approx(0.002 - 0.0994, abs=0.01)
 
     # With modify_polars=False, the polar functions should be carried over unmodified.
-    afd2 = af.add_control_surface(deflection=10, modify_polars=False)
+    afd2 = af.add_control_surface(deflection_deg=10, modify_polars=False)
     assert afd2.CL_function(**kwargs) == pytest.approx(0.1 * 2)
 
 
@@ -340,7 +340,7 @@ def test_add_control_surface_with_polar_functions_on_grids(name):
         )
     assert (af.coordinates is None) == (name != "naca0012")
     afd = af.add_control_surface(
-        deflection=10, hinge_point_x=0.7, modify_coordinates=False
+        deflection_deg=10, hinge_point_x=0.7, modify_coordinates=False
     )
 
     alpha, Re = np.meshgrid(np.array([0.0, 2.0, 4.0]), np.array([3e5, 1e6]))
@@ -363,7 +363,7 @@ def test_optimize_through_control_surface_deflections():
 
     d = opti.variable(init_guess=5, lower_bound=-90, upper_bound=90)
 
-    afd = af.add_control_surface(deflection=d, hinge_point_x=0.75)
+    afd = af.add_control_surface(deflection_deg=d, hinge_point_x=0.75)
 
     opti.minimize((afd.coordinates[0, 1] - 0.2) ** 2)
 
@@ -380,10 +380,10 @@ def test_optimize_through_control_surface_deflections_for_CL():
     d = opti.variable(init_guess=5, lower_bound=-90, upper_bound=90)
 
     aero = af.get_aero_from_neuralfoil(
-        alpha=0,
+        alpha_deg=0,
         Re=1e6,
         mach=0,
-        control_surfaces=[asb.ControlSurface(deflection=d, hinge_point=0.75)],
+        control_surfaces=[asb.ControlSurface(deflection_deg=d, hinge_point=0.75)],
     )
 
     opti.minimize((aero["CL"] - 0.5) ** 2)
@@ -415,10 +415,10 @@ def test_control_surface_aerodynamics_match_xfoil(
     1e6), the RMS errors are 0.04 (CL), 0.007 (CM), and 10% (CD).
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
-        alpha=2,
+        alpha_deg=2,
         Re=1e6,
         control_surfaces=[
-            asb.ControlSurface(hinge_point=hinge_point, deflection=deflection)
+            asb.ControlSurface(hinge_point=hinge_point, deflection_deg=deflection)
         ],
     )
     assert aero["CL"] == pytest.approx(CL_xfoil, abs=0.08)
@@ -443,10 +443,12 @@ def test_control_surface_aerodynamics_match_wind_tunnel(
         np.pi * 6
     )  # The wing was rectangular, of aspect ratio 6
     aero = asb.KulfanAirfoil("clarky").get_aero_from_neuralfoil(
-        alpha=4.25
+        alpha_deg=4.25
         - 1.17 * np.degrees(CL_over_pi_AR),  # Glauert's correction, tau = 0.17
         Re=609e3,
-        control_surfaces=[asb.ControlSurface(hinge_point=0.8, deflection=deflection)],
+        control_surfaces=[
+            asb.ControlSurface(hinge_point=0.8, deflection_deg=deflection)
+        ],
     )
     assert aero["CL"] == pytest.approx(CL_measured, abs=0.12)
     assert aero["CM"] == pytest.approx(CM_measured, abs=0.035)
@@ -458,10 +460,12 @@ def test_leading_edge_control_surface_matches_xfoil():
     XFoil 6.99, given the coordinates of the bent airfoil (Re = 1e6, alpha = 2 deg).
     """
     airfoil = asb.KulfanAirfoil("naca4412")
-    droop = asb.ControlSurface(hinge_point=0.25, deflection=-10, trailing_edge=False)
-    clean = airfoil.get_aero_from_neuralfoil(alpha=2, Re=1e6)
+    droop = asb.ControlSurface(
+        hinge_point=0.25, deflection_deg=-10, trailing_edge=False
+    )
+    clean = airfoil.get_aero_from_neuralfoil(alpha_deg=2, Re=1e6)
     drooped = airfoil.get_aero_from_neuralfoil(
-        alpha=2, Re=1e6, control_surfaces=[droop]
+        alpha_deg=2, Re=1e6, control_surfaces=[droop]
     )
     assert drooped["CL"] - clean["CL"] == pytest.approx(-0.088, abs=0.02)
     assert drooped["CM"] - clean["CM"] == pytest.approx(-0.0288, abs=0.006)
@@ -476,12 +480,12 @@ def test_leading_edge_control_surface_over_the_whole_chord(deflection):
     airfoil = asb.KulfanAirfoil("naca4412")
     kwargs = {"Re": 1e6, "model_size": "xsmall"}
     surface = asb.ControlSurface(
-        hinge_point=1, deflection=deflection, trailing_edge=False
+        hinge_point=1, deflection_deg=deflection, trailing_edge=False
     )
     turned = airfoil.get_aero_from_neuralfoil(
-        alpha=2, control_surfaces=[surface], **kwargs
+        alpha_deg=2, control_surfaces=[surface], **kwargs
     )
-    clean = airfoil.get_aero_from_neuralfoil(alpha=2 + deflection, **kwargs)
+    clean = airfoil.get_aero_from_neuralfoil(alpha_deg=2 + deflection, **kwargs)
     for key in ("CL", "CD"):
         assert turned[key] == pytest.approx(clean[key], rel=1e-9)
 
@@ -503,7 +507,7 @@ def test_neuralfoil_at_all_angles_of_attack(mach):
 
     def aero(alpha):
         return asb.KulfanAirfoil("naca0012").get_aero_from_neuralfoil(
-            alpha=alpha, Re=1e6, mach=mach, model_size="xsmall"
+            alpha_deg=alpha, Re=1e6, mach=mach, model_size="xsmall"
         )
 
     alpha = np.array([3.0, 14.0, 40.0, 90.0, 130.0, 175.0])
@@ -530,16 +534,16 @@ def test_control_surfaces_that_leave_the_shape_alone():
 
     def aero(alpha, *control_surfaces):
         return airfoil.get_aero_from_neuralfoil(
-            alpha=alpha, Re=1e6, mach=0.3, control_surfaces=list(control_surfaces)
+            alpha_deg=alpha, Re=1e6, mach=0.3, control_surfaces=list(control_surfaces)
         )
 
     ### Zero deflection changes nothing at all
-    flap = asb.ControlSurface(hinge_point=0.7, deflection=0)
-    slat = asb.ControlSurface(hinge_point=0.1, deflection=0, trailing_edge=False)
+    flap = asb.ControlSurface(hinge_point=0.7, deflection_deg=0)
+    slat = asb.ControlSurface(hinge_point=0.1, deflection_deg=0, trailing_edge=False)
     assert aero(3, flap, slat) == aero(3)
 
     ### If the whole airfoil turns, that is a change in angle of attack
-    all_moving = asb.ControlSurface(hinge_point=0, deflection=5)
+    all_moving = asb.ControlSurface(hinge_point=0, deflection_deg=5)
     for key in ["CL", "CD"]:
         assert aero(3, all_moving)[key] == pytest.approx(aero(8)[key], rel=1e-9)
 
@@ -553,12 +557,12 @@ def test_control_surfaces_with_arrays():
 
     def aero(alpha, deflection, hinge_point):
         return airfoil.get_aero_from_neuralfoil(
-            alpha=alpha,
+            alpha_deg=alpha,
             Re=1e6,
             control_surfaces=[
-                asb.ControlSurface(hinge_point=hinge_point, deflection=deflection),
+                asb.ControlSurface(hinge_point=hinge_point, deflection_deg=deflection),
                 asb.ControlSurface(
-                    hinge_point=0.15, deflection=-5, trailing_edge=False
+                    hinge_point=0.15, deflection_deg=-5, trailing_edge=False
                 ),
             ],
         )
@@ -578,12 +582,12 @@ def test_control_surface_gradients(inputs, trailing_edge):
 
     def aero(deflection, hinge_point, alpha):
         result = airfoil.get_aero_from_neuralfoil(
-            alpha=alpha,
+            alpha_deg=alpha,
             Re=1e6,
             mach=0.3,
             control_surfaces=[
                 asb.ControlSurface(
-                    deflection=deflection,
+                    deflection_deg=deflection,
                     hinge_point=hinge_point,
                     trailing_edge=trailing_edge,
                 )
@@ -639,7 +643,7 @@ def test_drag_divergence_mach_number(name, CL, mach_dd_reference):
     alpha = np.linspace(-5, 8, 27)
 
     def CD_at_this_CL(mach):
-        aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=5e6, mach=mach)
+        aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=5e6, mach=mach)
         n = (
             np.argmax(aero["CL"] > CL) + 1
         )  # The first crossing, so before any loss of lift
@@ -673,7 +677,7 @@ def test_transonic_aerodynamics_match_wind_tunnel(
     (CD). At the start of the drag rise, the computed CD is typically 25 to 35% too low.
     """
     aero = asb.KulfanAirfoil(name).get_aero_from_neuralfoil(
-        alpha=alpha, Re=Re, mach=mach, xtr_upper=0.05, xtr_lower=0.05
+        alpha_deg=alpha, Re=Re, mach=mach, xtr_upper=0.05, xtr_lower=0.05
     )
     assert aero["CL"] == pytest.approx(CL_measured, abs=0.11)
     assert aero["CD"] == pytest.approx(CD_measured, rel=0.4)
@@ -682,7 +686,11 @@ def test_transonic_aerodynamics_match_wind_tunnel(
 def test_lift_limit_at_high_subsonic_speed():
     """Compare with the NACA 0012 at Mach 0.5: a CL of at most 1.02 (NASA TM-81927, Figure 6)."""
     aero = asb.KulfanAirfoil("naca0012").get_aero_from_neuralfoil(
-        alpha=np.linspace(0, 16, 65), Re=9e6, mach=0.5, xtr_upper=0.05, xtr_lower=0.05
+        alpha_deg=np.linspace(0, 16, 65),
+        Re=9e6,
+        mach=0.5,
+        xtr_upper=0.05,
+        xtr_lower=0.05,
     )
     assert np.max(aero["CL"]) == pytest.approx(1.02, abs=0.1)
 
@@ -691,7 +699,7 @@ def test_wave_drag():
     airfoil = asb.KulfanAirfoil("rae2822")
 
     def aero(mach):
-        return airfoil.get_aero_from_neuralfoil(alpha=1, Re=6.5e6, mach=mach)
+        return airfoil.get_aero_from_neuralfoil(alpha_deg=1, Re=6.5e6, mach=mach)
 
     ### There is no wave drag at low speed. "CD" includes the wave drag at high speed.
     assert aero(0.5)["CD_wave"] == pytest.approx(0, abs=1e-6)
@@ -711,7 +719,8 @@ def test_supersonic_lift_and_drag_due_to_lift():
     airfoil = asb.KulfanAirfoil("naca0012")
     alpha, mach = 2, 1.5
     lifting, not_lifting = [
-        airfoil.get_aero_from_neuralfoil(alpha=a, Re=1e7, mach=mach) for a in (alpha, 0)
+        airfoil.get_aero_from_neuralfoil(alpha_deg=a, Re=1e7, mach=mach)
+        for a in (alpha, 0)
     ]
     CL_theory = 4 * np.radians(alpha) / (mach**2 - 1) ** 0.5
     CD_theory = CL_theory * np.radians(alpha)
@@ -723,9 +732,11 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
     import neuralfoil as nf
 
     airfoil = asb.KulfanAirfoil("naca4412")
-    kwargs = {"alpha": 3, "Re": 1e6, "model_size": "large"}
-    aero = airfoil.get_aero_from_neuralfoil(**kwargs, mach=0)
-    raw = nf.get_aero_from_kulfan_parameters(airfoil.kulfan_parameters, **kwargs)
+    kwargs = {"Re": 1e6, "model_size": "large"}
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=3, **kwargs, mach=0)
+    raw = nf.get_aero_from_kulfan_parameters(
+        airfoil.kulfan_parameters, alpha=3, **kwargs
+    )
     assert aero["CL"] == pytest.approx(raw["CL"].item(), rel=1e-4)
     assert aero["CM"] == pytest.approx(raw["CM"].item(), rel=1e-4)
 
@@ -733,7 +744,7 @@ def test_lift_at_zero_mach_is_that_of_neuralfoil():
 def test_old_names_of_neuralfoil_model_sizes():
     """NeuralFoil 0.3 had eight model sizes, and 0.4 has five."""
     airfoil = asb.Airfoil("naca4412")
-    kwargs = {"alpha": 3, "Re": 1e6}
+    kwargs = {"alpha_deg": 3, "Re": 1e6}
     with pytest.warns(DeprecationWarning, match="xlarge"):
         old = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xxxlarge")
     new = airfoil.get_aero_from_neuralfoil(**kwargs, model_size="xlarge")
@@ -752,7 +763,7 @@ def test_neuralfoil_boundary_layer(AirfoilClass, tolerance):
     airfoil = AirfoilClass("naca4412")
     alpha = np.array([0.0, 5.0])
     aero = airfoil.get_aero_from_neuralfoil(
-        alpha=alpha, Re=1e6, model_size="small", include_360_deg_effects=False
+        alpha_deg=alpha, Re=1e6, model_size="small", include_360_deg_effects=False
     )
     raw = nf.get_aero_from_airfoil(
         airfoil, alpha, 1e6, model_size="small", include_boundary_layer=True
@@ -771,24 +782,26 @@ def test_neuralfoil_boundary_layer(AirfoilClass, tolerance):
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
 def test_neuralfoil_takes_lists_and_grids(AirfoilClass):
     airfoil = AirfoilClass("naca4412")
-    from_lists = airfoil.get_aero_from_neuralfoil(alpha=[0, 5], Re=1e6, mach=[0, 0.3])
+    from_lists = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=[0, 5], Re=1e6, mach=[0, 0.3]
+    )
     from_arrays = airfoil.get_aero_from_neuralfoil(
-        alpha=np.array([0, 5]), Re=1e6, mach=np.array([0, 0.3])
+        alpha_deg=np.array([0, 5]), Re=1e6, mach=np.array([0, 0.3])
     )
     assert np.all(from_lists["CL"] == from_arrays["CL"])
 
     # A grid broadcasts as in NumPy, and gives the same as a loop
     grid = airfoil.get_aero_from_neuralfoil(
-        alpha=np.array([[0], [5]]), Re=1e6, mach=np.array([0, 0.3, 0.5])
+        alpha_deg=np.array([[0], [5]]), Re=1e6, mach=np.array([0, 0.3, 0.5])
     )
     assert np.shape(grid["CL"]) == (2, 3)
     for i, j in np.ndindex(2, 3):
         point = airfoil.get_aero_from_neuralfoil(
-            alpha=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
+            alpha_deg=[0, 5][i], Re=1e6, mach=[0, 0.3, 0.5][j]
         )
         assert grid["CL"][i, j] == pytest.approx(point["CL"], rel=1e-12)
     with pytest.raises(ValueError, match="scalar"):
-        airfoil.get_aero_from_neuralfoil(alpha=[], Re=1e6)
+        airfoil.get_aero_from_neuralfoil(alpha_deg=[], Re=1e6)
 
 
 @pytest.mark.parametrize("mach", [0.6, 0.74, 0.8, 1.05])
@@ -797,7 +810,7 @@ def test_transonic_gradients(mach):
     airfoil = asb.KulfanAirfoil("rae2822")
 
     def aero(alpha, mach):
-        result = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=6.5e6, mach=mach)
+        result = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=6.5e6, mach=mach)
         return [result[key] for key in ["CL", "CD", "CM", "CD_wave", "mach_dd"]]
 
     inputs = np.array([2.0, mach])
@@ -817,7 +830,7 @@ def test_transonic_gradients(mach):
 
 def neuralfoil_coefficients(airfoil, alpha, Re=1e6):
     """NeuralFoil's CL, CD, and CM, where CM is about (0.25, 0) in the airfoil's coordinates."""
-    aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=Re)
+    aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=Re)
     return np.array([aero[key].item() for key in ["CL", "CD", "CM"]])
 
 
@@ -857,20 +870,22 @@ def test_neuralfoil_coefficients_do_not_depend_on_how_the_airfoil_is_drawn():
 @pytest.mark.parametrize("AirfoilClass", [asb.Airfoil, asb.KulfanAirfoil])
 def test_neuralfoil_results_have_the_shape_of_the_inputs(AirfoilClass):
     airfoil = AirfoilClass("naca4412")
-    flap = asb.ControlSurface(deflection=5)
+    flap = asb.ControlSurface(deflection_deg=5)
 
-    aero = airfoil.get_aero_from_neuralfoil(alpha=5, Re=1e6, control_surfaces=[flap])
+    aero = airfoil.get_aero_from_neuralfoil(
+        alpha_deg=5, Re=1e6, control_surfaces=[flap]
+    )
     assert all(np.ndim(value) == 0 for value in aero.values())
     assert f"{aero['CL']:.3f}" == f"{float(aero['CL']):.3f}"
 
     for alpha in (np.array([5.0]), np.linspace(0, 5, 3)):
-        aero = airfoil.get_aero_from_neuralfoil(alpha=alpha, Re=1e6)
+        aero = airfoil.get_aero_from_neuralfoil(alpha_deg=alpha, Re=1e6)
         assert all(np.shape(value) == np.shape(alpha) for value in aero.values())
 
 
 def test_indexing_a_scalar_result_is_deprecated():
     """Before version 4.3.0, such results were arrays of length 1."""
-    CL = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha=5, Re=1e6)["CL"]
+    CL = asb.Airfoil("naca4412").get_aero_from_neuralfoil(alpha_deg=5, Re=1e6)["CL"]
 
     with pytest.warns(DeprecationWarning, match="needs no index"):
         assert CL[0] == CL
@@ -890,7 +905,7 @@ def test_neuralfoil_sees_changes_of_the_coordinates(monkeypatch):
     )
 
     def get_CL(airfoil):
-        return airfoil.get_aero_from_neuralfoil(alpha=0, Re=1e6)["CL"]
+        return airfoil.get_aero_from_neuralfoil(alpha_deg=0, Re=1e6)["CL"]
 
     airfoil = asb.Airfoil("naca4411")
     CL = get_CL(airfoil)

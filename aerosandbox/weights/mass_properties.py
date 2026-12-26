@@ -306,7 +306,7 @@ class MassProperties(AeroSandboxObject):
             Ixy=self.Ixy * other,
             Iyz=self.Iyz * other,
             Ixz=self.Ixz * other,
-        )
+        ).copy()  # So that it shares no center of gravity with this one
 
     def __rmul__(self, other: float) -> "MassProperties":
         """

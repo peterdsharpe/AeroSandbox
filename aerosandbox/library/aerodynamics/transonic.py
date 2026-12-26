@@ -1,4 +1,5 @@
 import aerosandbox.numpy as np
+from aerosandbox._renamed import renamed_arguments
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
@@ -61,7 +62,8 @@ def sears_haack_drag_from_volume(volume: float, length: float) -> float:
     return CDA
 
 
-def mach_crit_Korn(CL, t_over_c, sweep=0, kappa_A=0.95):
+@renamed_arguments
+def mach_crit_Korn(CL, t_over_c, *, sweep_deg=0, kappa_A=0.95):
     """
     Predict the critical Mach number using the low-fidelity Korn Equation method.
 
@@ -73,7 +75,7 @@ def mach_crit_Korn(CL, t_over_c, sweep=0, kappa_A=0.95):
         Sectional lift coefficient
     t_over_c
         Thickness-to-chord ratio
-    sweep
+    sweep_deg
         Sweep angle, in degrees
     kappa_A
         Airfoil technology factor (0.95 for supercritical section, 0.87 for NACA 6-series)
@@ -86,15 +88,16 @@ def mach_crit_Korn(CL, t_over_c, sweep=0, kappa_A=0.95):
     smooth_abs_CL = np.softmax(CL, -CL, hardness=10)
 
     M_dd = (
-        kappa_A / np.cosd(sweep)
-        - t_over_c / np.cosd(sweep) ** 2
-        - smooth_abs_CL / (10 * np.cosd(sweep) ** 3)
+        kappa_A / np.cosd(sweep_deg)
+        - t_over_c / np.cosd(sweep_deg) ** 2
+        - smooth_abs_CL / (10 * np.cosd(sweep_deg) ** 3)
     )
     M_crit = M_dd - (0.1 / 80) ** (1 / 3)
     return M_crit
 
 
-def Cd_wave_Korn(Cl, t_over_c, mach, sweep=0, kappa_A=0.95):
+@renamed_arguments
+def Cd_wave_Korn(Cl, t_over_c, mach, *, sweep_deg=0, kappa_A=0.95):
     """
     Predict the wave drag coefficient using the low-fidelity Korn Equation method.
 
@@ -108,7 +111,7 @@ def Cd_wave_Korn(Cl, t_over_c, mach, sweep=0, kappa_A=0.95):
         Thickness-to-chord ratio
     mach
         Freestream Mach number
-    sweep
+    sweep_deg
         Sweep angle, in degrees
     kappa_A
         Airfoil technology factor (0.95 for supercritical section, 0.87 for NACA 6-series)
@@ -122,9 +125,9 @@ def Cd_wave_Korn(Cl, t_over_c, mach, sweep=0, kappa_A=0.95):
 
     mach = np.fmax(mach, 0)
     Mdd = (
-        kappa_A / np.cosd(sweep)
-        - t_over_c / np.cosd(sweep) ** 2
-        - smooth_abs_Cl / (10 * np.cosd(sweep) ** 3)
+        kappa_A / np.cosd(sweep_deg)
+        - t_over_c / np.cosd(sweep_deg) ** 2
+        - smooth_abs_Cl / (10 * np.cosd(sweep_deg) ** 3)
     )
     Mcrit = Mdd - (0.1 / 80) ** (1 / 3)
     Cd_wave = np.where(mach > Mcrit, 20 * (mach - Mcrit) ** 4, 0)

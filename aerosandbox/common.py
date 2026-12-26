@@ -7,15 +7,17 @@ these objects.
 """
 
 import aerosandbox.numpy as np
+from aerosandbox import _renamed
 from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
 import copy
 import functools
 import inspect
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator, NamedTuple
 import dill
 from pathlib import Path
 import platform
+import sys
 import warnings
 
 
@@ -63,7 +65,9 @@ class _Results(dict):
     """The results of an analysis. A key of an earlier version raises a `KeyError` that names the new one."""
 
     def get(self, key, default=None):
-        if key in _RENAMED_RESULTS and key not in self:
+        if key not in self and (
+            key in _RENAMED_RESULTS or _renamed.RENAMED.get(key) in self
+        ):
             return self[key]  # The error that names the new key
         return super().get(key, default)
 
@@ -71,6 +75,10 @@ class _Results(dict):
         if key in _RENAMED_RESULTS:
             raise KeyError(
                 f"{key!r} is now {_RENAMED_RESULTS[key]}. See the guide 'Results of the analyses'."
+            )
+        if _renamed.RENAMED.get(key) in self:
+            raise KeyError(
+                _renamed.message("results", key, _renamed.RENAMED[key], "key")
             )
         raise KeyError(key)
 
@@ -213,7 +221,7 @@ def _check_arrays_in_airplane(analysis, shape: tuple) -> None:
         for surface in xsec.control_surfaces
     ]
     for surface in surfaces:
-        for name in ("deflection", "hinge_point"):
+        for name in ("deflection_deg", "hinge_point"):
             own = np.shape(getattr(surface, name))
             if own == ():
                 continue
@@ -250,7 +258,7 @@ def _runs_on_batches(one_at_a_time: bool = False) -> Callable:
             )
 
             def run(op_point):
-                analysis = self.copy()
+                analysis = copy.copy(self)
                 analysis.op_point = op_point
                 return method(analysis, *args, **kwargs)
 
@@ -284,13 +292,260 @@ def _get_argument_names(cls: type) -> tuple[list[str], bool]:
     return names, any(p.kind == p.VAR_KEYWORD for p in parameters)
 
 
+@functools.cache
+def _get_renamed(cls: type) -> dict[str, str]:
+    """Return the old names of the angles in degrees of a class, among its arguments, methods, and properties."""
+    names = set(inspect.signature(cls.__init__).parameters)
+    return _renamed.renamed_in(names.union(*map(vars, cls.__mro__)))
+
+
 def _unexpected_arguments_error(cls: type, unexpected: Iterable[str]) -> TypeError:
-    """Make an error for unexpected keyword arguments, which names those that `cls` takes."""
+    """Make an error for unexpected keyword arguments, which names those that `cls` takes, and the new names of old ones."""
+    renamed = _get_renamed(cls)
+    if any(name in renamed for name in unexpected):
+        return TypeError(
+            " ".join(
+                _renamed.message(f"{cls.__name__}()", name, renamed[name])
+                for name in unexpected
+                if name in renamed
+            )
+        )
     names, _ = _get_argument_names(cls)
     return TypeError(
         f"{cls.__name__}() got unexpected keyword argument(s): "
         f"{', '.join(repr(name) for name in unexpected)}. Its arguments are: {', '.join(names)}."
     )
+
+
+##### Objects as trees of numbers, for JAX and PyTorch, and for copies
+
+
+def _is_number(x) -> bool:
+    """
+    Return whether `x` is a leaf of the tree of an object: a number, an array, a tensor of PyTorch, an array of JAX, or an
+    unknown of an `Opti`, as in JAX. Lists, tuples, dictionaries and objects are branches. All else is fixed: strings, None,
+    booleans, functions, and others, and all that is in the attributes that a class names in `_decides_the_model`, such as
+    counts and indices. These decide what a model is, so JAX compares and hashes them, to know whether a function needs
+    tracing again, and they are the same in a copy and in a derivative.
+    """
+    if isinstance(x, (bool, np.bool_)):
+        return False
+    return isinstance(x, (int, float, complex, np.ndarray, np.number)) or (
+        np.library_of(x) is not None
+    )
+
+
+@functools.cache
+def _get_fixed_attributes(cls: type) -> frozenset[str]:
+    """Return the names of the attributes that objects of a class keep fixed: those of `_decides_the_model` of each base."""
+    return frozenset(
+        name for c in cls.__mro__ for name in vars(c).get("_decides_the_model", ())
+    )
+
+
+def _floats(x):
+    """
+    Return `x` with floats in place of its integers, also those of NumPy and their arrays, and in lists, tuples and
+    dictionaries; booleans stay. A container without integers stays the same object.
+    """
+    if isinstance(x, (bool, np.bool_)):
+        return x
+    if isinstance(x, (int, np.integer)):
+        return float(x)
+    if type(x) is np.ndarray and x.dtype.kind in "iu":
+        return x.astype(float)
+    if isinstance(x, (list, tuple, dict)):
+        items = list(x.values() if isinstance(x, dict) else x)
+        new = [_floats(item) for item in items]
+        if all(a is b for a, b in zip(new, items)):
+            return x
+        if isinstance(x, dict):
+            return type(x)(zip(x.keys(), new))
+        return type(x)(*new) if hasattr(x, "_fields") else type(x)(new)
+    return x
+
+
+def _to_store(cls: type, name: str, value):
+    """
+    Return the value that an object of a class stores for an attribute: integers become floats, so that JAX and PyTorch
+    can take derivatives by them, as by the other numbers of an object, except in the attributes of `_decides_the_model`.
+    """
+    return value if name in _get_fixed_attributes(cls) else _floats(value)
+
+
+class _FixedArray:
+    """A NumPy array among the fixed parts, which JAX compares and hashes by its values."""
+
+    def __init__(self, array: np.ndarray):
+        self.array = array
+        self._key = (array.dtype.str, array.shape, array.tobytes())
+
+    def __eq__(self, other):
+        return type(other) is _FixedArray and self._key == other._key
+
+    def __hash__(self):
+        return hash(self._key)
+
+
+class _Branch(NamedTuple):
+    """The fixed parts of a list, tuple, or dictionary: its type, its keys, and the fixed parts of what is in it."""
+
+    type: type
+    keys: tuple
+    parts: tuple
+
+
+_NUMBER = "<number>"  # Where a number or an object was, in the fixed parts
+
+
+def _split(x, numbers: list, is_fixed: bool = False):
+    """Return the fixed parts of `x`, and add its numbers and objects to `numbers`, unless all of it is fixed."""
+    if isinstance(x, dict):
+        parts = (_split(v, numbers, is_fixed) for v in x.values())
+        return _Branch(type(x), tuple(x), tuple(parts))
+    if isinstance(x, (list, tuple)):
+        return _Branch(type(x), (), tuple(_split(v, numbers, is_fixed) for v in x))
+    if is_fixed:
+        return _FixedArray(x) if type(x) is np.ndarray else x
+    if isinstance(x, AeroSandboxObject) or _is_number(x):
+        numbers.append(x)
+        return _NUMBER
+    return x
+
+
+def _join(fixed, numbers: Iterator):
+    """Return what `_split()` took apart, with the next of `numbers` in place of each number and object."""
+    if type(fixed) is _FixedArray:
+        return fixed.array.copy()
+    if type(fixed) is not _Branch:
+        return next(numbers) if fixed is _NUMBER else fixed
+    parts = [_join(part, numbers) for part in fixed.parts]
+    if fixed.keys:
+        return fixed.type(zip(fixed.keys, parts))
+    return fixed.type(*parts) if hasattr(fixed.type, "_fields") else fixed.type(parts)
+
+
+def _take(x, fixed, numbers: list) -> None:
+    """Add what is at the places of the numbers and objects of `fixed` in `x` to `numbers`, whatever it is."""
+    if fixed is _NUMBER:
+        numbers.append(x)
+    elif type(fixed) is _Branch:
+        for part, item in zip(fixed.parts, x.values() if fixed.keys else x):
+            _take(item, part, numbers)
+
+
+_LAYOUT = "_tree_layout"
+
+
+def _to_tree(obj: "AeroSandboxObject") -> tuple[list, tuple]:
+    """Return the numbers and objects in an object, and its fixed parts, for JAX and PyTorch."""
+    attributes = dict(vars(obj))
+    layout = attributes.pop(_LAYOUT, None)
+    numbers = []
+    if layout is None:
+        fixed = _get_fixed_attributes(type(obj))
+        parts = [_split(v, numbers, k in fixed) for k, v in attributes.items()]
+        layout = _Branch(dict, tuple(attributes), tuple(parts))
+    else:
+        _take(attributes, layout, numbers)
+    return numbers, (type(obj), layout)
+
+
+def _from_tree(fixed: tuple, numbers: Iterable) -> "AeroSandboxObject":
+    """Return an object with these fixed parts and numbers."""
+    cls, layout = fixed
+    numbers = list(numbers)
+    obj = object.__new__(cls)
+    for name, value in _join(layout, iter(numbers)).items():
+        # As given, also integers, such as the axes that `vmap` takes for each number; tensors as `__setattr__()` does
+        object.__setattr__(obj, name, np.adopt(value))
+    if not all(isinstance(x, AeroSandboxObject) or _is_number(x) for x in numbers):
+        # JAX and PyTorch also put other things in the places of the numbers, such as None, to find what is where. Then,
+        # the object keeps its layout, so that it is the same tree.
+        obj.__dict__[_LAYOUT] = layout
+    return obj
+
+
+def _copy(obj: "AeroSandboxObject", copies: dict) -> "AeroSandboxObject":
+    """Return a copy of an object, which shares no array or object with it; `copies` has those made so far, by `id()`."""
+
+    def copy_of(x):
+        if id(x) not in copies:
+            if isinstance(x, AeroSandboxObject):
+                copies[id(x)] = _copy(x, copies)
+            elif type(x) is np.ndarray:  # The others cannot change, or must stay
+                copies[id(x)] = x.copy()
+            else:
+                return x
+        return copies[id(x)]
+
+    numbers, (cls, attributes) = _to_tree(obj)
+    # Made first, for an object that contains itself
+    new = copies[id(obj)] = _make(cls)
+    for name, value in _join(attributes, map(copy_of, numbers)).items():
+        setattr(new, name, value)
+    if _LAYOUT in vars(obj):
+        new.__dict__[_LAYOUT] = attributes
+    return new
+
+
+def _register_with_jax(cls: type) -> None:
+    import jax
+
+    jax.tree_util.register_pytree_node(cls, _to_tree, _from_tree)
+
+
+def _register_with_torch(cls: type) -> None:
+    import torch.utils._pytree  # PyTorch has no public module for this yet
+
+    torch.utils._pytree.register_pytree_node(
+        cls, _to_tree, lambda numbers, fixed: _from_tree(fixed, numbers)
+    )
+
+
+_REGISTER = {"jax": _register_with_jax, "torch": _register_with_torch}
+_registered = {library: set() for library in _REGISTER}
+
+
+def _register(library: str, classes: Iterable[type]) -> None:
+    """Make objects of these classes trees of numbers for JAX or PyTorch, so that their functions take them."""
+    try:
+        for cls in classes:
+            if cls not in _registered[library]:
+                _REGISTER[library](cls)
+                _registered[library].add(cls)
+    except Exception as e:  # Never stop an import
+        warnings.warn(
+            f"The objects of AeroSandbox are no trees of {library}, so its functions cannot take them: {e!r}"
+        )
+
+
+def _all_classes(cls: type) -> Iterator[type]:
+    yield cls
+    for subclass in cls.__subclasses__():
+        yield from _all_classes(subclass)
+
+
+_not_loaded = [library for library in _REGISTER if library not in sys.modules]
+_MODULES = sys.modules.keys()
+
+
+def _make(cls: type):
+    """
+    Return a new object of a class, without calling `__init__()`. All objects are made here, also those that `load()` and
+    `copy()` make: first, this registers all classes with JAX or PyTorch if it was imported since AeroSandbox.
+    """
+    if not _MODULES.isdisjoint(_not_loaded):
+        _register_libraries_loaded_since()
+    return object.__new__(cls)
+
+
+def _register_libraries_loaded_since() -> None:
+    """Register all classes with JAX or PyTorch if it was imported since AeroSandbox; see `AeroSandboxObject.__new__()`."""
+    for library in _not_loaded[:]:
+        if sys.modules.get(library) is not None:
+            _register(library, _all_classes(AeroSandboxObject))
+            _not_loaded.remove(library)
 
 
 class AeroSandboxObject(ABC):
@@ -300,7 +555,20 @@ class AeroSandboxObject(ABC):
 
     - Value-based equality comparison (via ``__eq__``)
     - Serialization to/from disk (via ``save`` method and ``load`` function)
-    - Shallow and deep copying (via ``copy`` and ``deepcopy`` methods)
+    - Copies that share nothing that can change (via ``copy``)
+    - Trees of numbers for JAX and PyTorch: their functions, such as ``jax.grad()``
+      and ``torch.vmap()``, take an object, and give one back
+
+    In such a tree, numbers, arrays, tensors, and the unknowns of an ``Opti`` are the
+    leaves, as in JAX. All else, such as strings, None, booleans, and functions, is
+    fixed: it decides what a model is. So is all that is in the attributes that a
+    class names in ``_decides_the_model``, such as counts, indices, options, and
+    the exponents of the shapes of a ``KulfanAirfoil``, which its formulas can only
+    use as plain numbers.
+
+    AeroSandbox imports neither JAX nor PyTorch. It registers its classes with each
+    when it is loaded, and an object is a tree for a library only if the library
+    was imported before the object was made.
 
     All geometry objects (Airplane, Wing, Airfoil, etc.) and analysis objects
     inherit from this class.
@@ -312,15 +580,40 @@ class AeroSandboxObject(ABC):
     """
 
     _asb_metadata: dict[str, str] | None = None
+    # Attributes whose contents are fixed, also numbers; see above. Those of the base classes count, too.
+    _decides_the_model: tuple[str, ...] = ("analysis_specific_options",)
+
+    def __init_subclass__(cls, **kwargs):
+        """Make each class a tree of numbers for JAX and PyTorch, if these are loaded."""
+        super().__init_subclass__(**kwargs)
+        for name, method in vars(cls).items():
+            base = next(
+                (vars(b)[name] for b in cls.__mro__[1:] if name in vars(b)), None
+            )
+            if base is not None:
+                # Else, an override with `alpha` would get `alpha_deg` in its `**kwargs`
+                _renamed.check_override(f"{cls.__name__}.{name}()", method, base)
+        for library in _REGISTER:
+            if sys.modules.get(library) is not None:
+                _register(library, [cls])
 
     def __new__(cls, *args, **kwargs):
-        """Create an object, but first check the names of the keyword arguments."""
+        """Create an object, but first check the names of the keyword arguments, and those given by name only."""
+        if args:
+            # Angles in degrees are given by name only; this error names them, which Python's does not
+            n_positional, by_name_only, _ = _renamed.get_rules(cls.__init__)
+            n_positional = None if n_positional is None else n_positional - 1  # `self`
+            _renamed.check_arguments(
+                f"{cls.__name__}()", (n_positional, by_name_only, {}), args, {}
+            )
         if kwargs:
             names, takes_others = _get_argument_names(cls)
             unexpected = [name for name in kwargs if name not in names]
-            if unexpected and not takes_others:
+            if unexpected and (
+                not takes_others or not _get_renamed(cls).keys().isdisjoint(unexpected)
+            ):
                 raise _unexpected_arguments_error(cls, unexpected)
-        return super().__new__(cls)
+        return _make(cls)
 
     @abstractmethod
     def __init__(self):
@@ -328,8 +621,48 @@ class AeroSandboxObject(ABC):
         pass
 
     def __setattr__(self, name: str, value: Any) -> None:
-        """Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's."""
-        super().__setattr__(name, np.adopt(value))
+        """
+        Set an attribute, but store arrays of PyTorch and CasADi as ones that work together with NumPy's.
+
+        Integers become floats; see `_to_store()`.
+        """
+        if name == "__dict__":  # As in `x.__dict__ = sol(x.__dict__)`
+            value = {k: _to_store(type(self), k, v) for k, v in value.items()}
+        else:
+            if name in _renamed.RENAMED:
+                # Else, `xsec.twist = 3` would add an attribute that nothing reads
+                self._check_renamed(name)
+            value = np.adopt(_to_store(type(self), name, value))
+        super().__setattr__(name, value)
+
+    def __getattr__(self, name: str) -> Any:
+        """Name the new name of an angle in degrees; Python calls this only for attributes that it did not find."""
+        if name in _renamed.RENAMED:
+            self._check_renamed(name)
+        attribute = inspect.getattr_static(type(self), name, None)
+        if hasattr(type(attribute), "__get__"):
+            # A property that raised an `AttributeError` inside: show its own error
+            return attribute.__get__(self, type(self))
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}",
+            name=name,
+            obj=self,
+        )
+
+    def _check_renamed(self, name: str) -> None:
+        """Raise an `AttributeError` if this is the old name of an angle in degrees of this object."""
+        new = _renamed.RENAMED[name]
+        if new in self.__dict__ or name in _get_renamed(type(self)):
+            raise AttributeError(
+                _renamed.message(type(self).__name__, name, new, "attribute"),
+                name=name,
+                obj=self,
+            )
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore an object from a pickle or a copy, also one of AeroSandbox 4, whose angles in degrees had other names."""
+        renamed = _get_renamed(type(self))
+        self.__dict__.update({renamed.get(k, k): v for k, v in state.items()})
 
     def __eq__(self, other):
         """Check if two AeroSandbox objects are value-equivalent.
@@ -485,12 +818,28 @@ class AeroSandboxObject(ABC):
         filename.write_bytes(contents)
 
     def copy(self):
-        """Return a shallow copy of the object."""
-        return copy.copy(self)
+        """
+        Return a copy of the object, which shares nothing that can change with it.
+
+        Its lists, dictionaries, NumPy arrays, and the AeroSandbox objects in it are copies, too, so changing the copy, such
+        as the chord of a cross-section of a copied wing, leaves the original as it is. The variables of an `Opti`,
+        tensors of PyTorch, and arrays of JAX stay the same, so that the copy is part of the same optimization problem, and
+        of the same graph of derivatives. So do the other things in it that are fixed, such as functions.
+        """
+        return _copy(self, {})
 
     def deepcopy(self):
-        """Return a deep copy of the object."""
-        return copy.deepcopy(self)
+        """Do the same as ``copy()``, which now copies all parts that can change.
+
+        .. deprecated::
+            Use ``copy()``.
+        """
+        warnings.warn(
+            "`x.deepcopy()` is now the same as `x.copy()`, and will go. Use `x.copy()`.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.copy()
 
     def substitute_solution(
         self,

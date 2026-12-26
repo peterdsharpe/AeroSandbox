@@ -188,6 +188,16 @@ class _SpanwiseLoads:
     It also has what these analyses share to place their vortices.
     """
 
+    # Counts and indices, which fix the layout of the model
+    _decides_the_model = (
+        "spanwise_resolution",
+        "n_panels",
+        "_strips",
+        "_joints",
+        "_panels_per_strip",
+        "_wing_indices",
+    )
+
     model_size = "small"  # Of NeuralFoil
     _panels_per_strip = 1
 
@@ -531,7 +541,7 @@ class _SpanwiseLoads:
         --------
         >>> vlm = asb.VortexLatticeMethod(
         >>>     airplane=airplane,
-        >>>     op_point=asb.OperatingPoint(velocity=20, alpha=5),
+        >>>     op_point=asb.OperatingPoint(velocity=20, alpha_deg=5),
         >>> )
         >>> loads = vlm.get_spanwise_loads(wing=airplane.wings[0], axis_x_over_c=0.35)
         >>> plt.plot(loads["y"], loads["CL"])
@@ -679,9 +689,9 @@ class _SpanwiseLoads:
         if include_stall_margin:
             CL_max, stall_alpha = self._compute_CL_max(strips)
             margin = CL_max - lift_per_span / force_unit
-            if hasattr(self, "alphas"):
+            if hasattr(self, "alphas_deg"):
                 # In the lifting lines, the lift falls again beyond the stall. In a vortex lattice, it grows on.
-                alpha = np.reshape(self.alphas[strips.start : strips.stop], (-1, 1))
+                alpha = np.reshape(self.alphas_deg[strips.start : strips.stop], (-1, 1))
                 margin = np.where(alpha > stall_alpha, -margin, margin)
             loads["CL_max"] = at_strips(CL_max)
             loads["stall_margin"] = at_strips(
@@ -838,11 +848,11 @@ class _SpanwiseLoads:
         for (
             surf
         ) in stacked_control_surfaces:  # Along the chord, a deflection is smaller
-            surf.deflection = surf.deflection * cos_sweeps
+            surf.deflection_deg = surf.deflection_deg * cos_sweeps
 
         def look_up(alphas):
             aero = airfoil_stack.get_aero_from_neuralfoil(
-                alpha=np.reshape(alphas, -1),
+                alpha_deg=np.reshape(alphas, -1),
                 Re=np.maximum(np.reshape(Re, -1), 1),  # NeuralFoil takes the logarithm
                 mach=np.reshape(mach, -1) * cos_sweeps,
                 control_surfaces=stacked_control_surfaces,
@@ -886,7 +896,7 @@ class _SpanwiseLoads:
                     for surf in a.control_surfaces:
                         if side == "left" and not surf.symmetric:
                             surf = surf.copy()
-                            surf.deflection = -surf.deflection
+                            surf.deflection_deg = -surf.deflection_deg
                         control_surfaces[-1].append(surf)
 
         # The strips feel the same sweep as in the lifting-line solvers

@@ -98,8 +98,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
     >>>     airplane=my_airplane,
     >>>     op_point=asb.OperatingPoint(
     >>>         velocity=100, # m/s
-    >>>         alpha=5, # deg
-    >>>         beta=4, # deg
+    >>>         alpha_deg=5,
+    >>>         beta_deg=4,
     >>>         p=0.01, # rad/sec
     >>>         q=0.02, # rad/sec
     >>>         r=0.03, # rad/sec
@@ -182,7 +182,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
             )
             # try:
             #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta == 0 and
+            #             self.op_point.beta_deg == 0 and
             #             self.op_point.p == 0 and
             #             self.op_point.r == 0 and
             #             self.airplane.is_entirely_symmetric()
@@ -397,7 +397,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
                         return surf
                     else:
                         surf = surf.copy()
-                        surf.deflection *= -1
+                        surf.deflection_deg *= -1
                         return surf
 
                 symmetric_wing_control_surfaces = [
@@ -671,8 +671,8 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
         self.vortex_strengths = vortex_strengths
 
         ##### Evaluate the aerodynamics with induced effects
-        self.alphas, _ = get_alphas(vortex_strengths)
-        section_aero = get_section_aerodynamics(self.alphas)
+        self.alphas_deg, _ = get_alphas(vortex_strengths)
+        section_aero = get_section_aerodynamics(self.alphas_deg)
         CDs = section_aero["CD"]
         CMs = section_aero["CM"]
 
@@ -1233,8 +1233,8 @@ if __name__ == "__main__":
         airplane=airplane,
         op_point=OperatingPoint(
             velocity=100,
-            alpha=5,
-            beta=0,
+            alpha_deg=5,
+            beta_deg=0,
         ),
         xyz_ref=[0.25, 0, 0],
         spanwise_resolution=5,
@@ -1251,8 +1251,8 @@ if __name__ == "__main__":
             airplane=airplane,
             op_point=OperatingPoint(
                 velocity=100,
-                alpha=5,
-                beta=0,
+                alpha_deg=5,
+                beta_deg=0,
             ),
             xyz_ref=[0.25, 0, 0],
             spanwise_resolution=resolution,
