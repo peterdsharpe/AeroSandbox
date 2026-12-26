@@ -13,6 +13,7 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
     _has_own_aerodynamics,
 )
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.wing import _get_airfoil_of_loft
 from aerosandbox.library.aerodynamics.inviscid import (
     _inviscid_span_efficiency,
     _relative_aspect_ratios_of_a_vee,
@@ -24,8 +25,8 @@ class WingStrips:
     All that AeroBuildup needs to know about the geometry of the wings of an airplane, as arrays over their strips.
 
     Each wing section has two strips, at the points of Gauss-Legendre quadrature over its span. So, their sums are exact
-    for cubic functions, such as the roll damping of a tapered section: chord * y * y. The inner strip has the airfoil of
-    the inner cross-section, and the outer strip that of the outer one.
+    for cubic functions, such as the roll damping of a tapered section: chord * y * y. Each strip has the airfoil of the
+    straight surface between the cross-sections there (see `Wing.subdivide_sections()`).
 
     The order of the strips is by wing, then by section and strip from root to tip, and then by side: if the wing is
     symmetric, the right side of each strip comes before its left side.
@@ -224,8 +225,9 @@ class WingStrips:
                 quarter_chord_vector
             )
             start, end = [properties["positions"][sect_id + i] for i in (0, 1)]
-            for sign, xsec, strip_end in [(-1, a, start), (1, b, end)]:
+            for sign, strip_end in [(-1, start), (1, end)]:
                 span_fraction = 0.5 + sign / 12**0.5
+                airfoil = _get_airfoil_of_loft(a, b, span_fraction)
                 chord = a.chord + span_fraction * (b.chord - a.chord)
                 # The mean of both strips, weighted by area, is the aerodynamic center of the section.
                 aerodynamic_center = (
@@ -243,7 +245,7 @@ class WingStrips:
                         if wing.symmetric
                         else (np.abs(strip_end) - np.abs((start + end) / 2))
                         / (sign * (end - start) / 2),
-                        "airfoil": xsec.airfoil,
+                        "airfoil": airfoil,
                         "control_surfaces": a.control_surfaces
                         if side == 1
                         else [_mirror(surface) for surface in a.control_surfaces],

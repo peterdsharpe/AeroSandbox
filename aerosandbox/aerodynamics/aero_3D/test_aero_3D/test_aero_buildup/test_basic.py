@@ -1043,6 +1043,29 @@ def test_number_of_sections_does_not_matter():
         assert one[key] == pytest.approx(many[key], rel=3e-3), key
 
 
+def test_tapered_wing_with_changing_airfoils():
+    """
+    Between two cross-sections, the airfoils count by their chords, as on the straight surface between them, so more
+    sections change nothing. Before, each strip had the airfoil of one end: CL was 0.270 instead of 0.317 here.
+    """
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, airfoil=asb.Airfoil("naca4412")),
+            asb.WingXSec([0.2, 4, 0], 0.3, airfoil=asb.Airfoil("naca0012")),
+        ],
+    )
+    one, many = [
+        asb.AeroBuildup(
+            asb.Airplane(wings=[w], s_ref=2.6, c_ref=0.7, b_ref=8),
+            asb.OperatingPoint(velocity=20),
+        ).run()
+        for w in (wing, wing.subdivide_sections(10))
+    ]
+    for key in ("CL", "CD", "Cm"):
+        assert one[key] == pytest.approx(many[key], rel=3e-3), key
+
+
 def test_rate_derivatives_of_a_tapered_wing():
     """
     Compares a wing with an aspect ratio of 6, a taper ratio of 0.5, 20 degrees of sweep and 5 degrees of dihedral, in one
