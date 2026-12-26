@@ -11,7 +11,6 @@ from aerosandbox.geometry.airfoil.airfoil_families import (
     get_UIUC_coordinates,
     get_file_coordinates,
 )
-from aerosandbox.library.aerodynamics import transonic
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -548,6 +547,8 @@ class Airfoil(Polygon):
             x_data_resample=x_data_resample,
             **unstructured_interpolated_model_kwargs,
         )
+
+        from aerosandbox.library.aerodynamics import transonic
 
         ### Determine if separated
         alpha_stall_positive = np.max(data["alpha"])  # Across all Re

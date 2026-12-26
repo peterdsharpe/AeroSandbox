@@ -1,13 +1,14 @@
 from aerosandbox.common import _unexpected_arguments_error
 from aerosandbox import AeroSandboxObject
-from typing import Any, Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
 import aerosandbox.geometry.mesh_utilities as mesh_utils
 import copy
 from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy.typing import Scalar, Vectorizable
-from aerosandbox.weights.mass_properties import MassProperties
-from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
+
+if TYPE_CHECKING:
+    from aerosandbox.weights.mass_properties import MassProperties
 
 
 class Fuselage(AeroSandboxObject):
@@ -419,7 +420,7 @@ class Fuselage(AeroSandboxObject):
         density: Scalar = 0.0,
         areal_density: Scalar = 0.0,
         linear_density: Scalar = 0.0,
-    ) -> MassProperties:
+    ) -> "MassProperties":
         """
         Compute the mass, center of gravity, and inertia of the fuselage from its shape.
 
@@ -458,6 +459,10 @@ class Fuselage(AeroSandboxObject):
         >>> battery = asb.MassProperties(mass=0.3, x_cg=0.15)
         >>> shell + battery
         """
+        from aerosandbox.weights.mass_properties_of_shapes import (
+            _mass_properties_of_loft,
+        )
+
         # The small offset keeps the derivative with respect to the `shape` finite.
         theta = np.linspace(0, 2 * np.pi, 361)[:-1] + 1e-9
         return _mass_properties_of_loft(

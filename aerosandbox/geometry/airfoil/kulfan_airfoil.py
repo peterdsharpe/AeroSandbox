@@ -1,10 +1,6 @@
 import functools
 import aerosandbox.numpy as np
 from aerosandbox.common import _float_results
-from aerosandbox.geometry.airfoil._neuralfoil_block import (
-    agrees_with_neuralfoil,
-    evaluate_neuralfoil_fast,
-)
 from aerosandbox.geometry.airfoil.airfoil import Airfoil, _as_vectors
 from aerosandbox.geometry.airfoil.airfoil_families import get_kulfan_parameters
 from aerosandbox.modeling.splines.hermite import (
@@ -603,9 +599,14 @@ class KulfanAirfoil(Airfoil):
             *(alpha, Re, n_crit, xtr_upper, xtr_lower),
             *camber_weights,
         ]
-        use_fast = np.library_of(inputs) == "unsolved" and agrees_with_neuralfoil(
-            model_size
-        )
+        use_fast = np.library_of(inputs) == "unsolved"
+        if use_fast:  # NeuralFoil as one block of the optimization, which loads CasADi
+            from aerosandbox.geometry.airfoil._neuralfoil_block import (
+                agrees_with_neuralfoil,
+                evaluate_neuralfoil_fast,
+            )
+
+            use_fast = agrees_with_neuralfoil(model_size)
         nf_aero = {}
         if not (use_fast and self._only_forces):
             nf_aero = _evaluate_neuralfoil(inputs, model_size, include_boundary_layer)

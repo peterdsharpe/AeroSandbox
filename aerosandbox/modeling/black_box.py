@@ -8,7 +8,6 @@ import numpy as _numpy
 import aerosandbox.numpy as np
 from aerosandbox.numpy import _dispatch
 from aerosandbox.numpy._unsolved import Operation as _Operation
-from aerosandbox.optimization import _block
 from aerosandbox.numpy.typing import Vectorizable
 
 _callbacks = []  # CasADi expressions do not keep their Python callbacks alive, so this does.
@@ -420,6 +419,7 @@ def _differentiable_operation(function, lengths, n_out, library) -> _Operation:
 
     def to_casadi(*inputs):
         import casadi as cas
+        from aerosandbox.optimization import _block
 
         return _block.apply(model, [c for x in inputs for c in cas.horzsplit(x)])
 

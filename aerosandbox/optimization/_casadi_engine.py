@@ -574,6 +574,13 @@ def _get_symbols(arrays: list[u.Unsolved]) -> cas.MX:
     return cas.vertcat(*symbols) if symbols else cas.MX.sym("nothing", 0)
 
 
+def export(x):
+    """Return an array as a matrix of CasADi for the user, with its blocks kept for good: CasADi takes no reference to them."""
+    matrix = to_casadi(x)
+    _block.keep_blocks(matrix)
+    return matrix
+
+
 def to_casadi(x, flat=False):
     """Return an unsolved array, or a list that contains some, as a matrix of CasADi. Anything else stays."""
     x = u.as_array(x)
@@ -735,6 +742,13 @@ def from_casadi(expression, value, name=None) -> u.Unsolved:
 
 
 ##### Graphs for functions of `aerosandbox.numpy`
+
+
+def stop_derivatives(x: cas.MX) -> cas.MX:
+    """Return the same values, but with zero derivatives."""
+    # `cas.stop_diff(x, 1)` alone would evaluate everything that `x` depends on once more
+    symbol = cas.MX.sym("x", *x.shape)
+    return cas.Function("stop", [symbol], [cas.stop_diff(symbol, 1)])(x)
 
 
 @functools.lru_cache(maxsize=16)
@@ -1008,3 +1022,6 @@ class CasadiEngine(Engine):
         rows, columns = derivatives.sparsity().get_triplet()
         entries = np.reshape(adopt(derivatives.nz[:]), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
+
+
+jacobian = CasadiEngine.jacobian  # For the gradients of `aerosandbox.numpy`
