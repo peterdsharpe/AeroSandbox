@@ -3697,12 +3697,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-explicit-return",
-        "startColumn": 15,
-        "endColumn": 79,
-        "lineCount": 1
-      },
-      {
         "rule": "not-subscriptable",
         "startColumn": 30,
         "endColumn": 52,
@@ -4810,12 +4804,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 37,
         "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 15,
-        "endColumn": 73,
         "lineCount": 1
       },
       {
@@ -5935,6 +5923,12 @@
         "startColumn": 11,
         "endColumn": 48,
         "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 47,
+        "endColumn": 58,
+        "lineCount": 1
       }
     ],
     "aerosandbox/geometry/test_geometry/test_mass_properties_of_geometry.py": [
@@ -6052,6 +6046,12 @@
         "rule": "invalid-argument-type",
         "startColumn": 61,
         "endColumn": 69,
+        "lineCount": 1
+      },
+      {
+        "rule": "no-matching-overload",
+        "startColumn": 26,
+        "endColumn": 66,
         "lineCount": 1
       },
       {
@@ -10938,12 +10938,6 @@
         "rule": "missing-attribute",
         "startColumn": 50,
         "endColumn": 57,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 15,
-        "endColumn": 73,
         "lineCount": 1
       },
       {

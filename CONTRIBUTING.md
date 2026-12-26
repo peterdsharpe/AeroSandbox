@@ -24,7 +24,7 @@ If you're developing, install AeroSandbox in editable mode. In other words:
 3. From here, you can make your changes. After you are finished:
 	1. Make sure that your branch passes tests by running [pytest](https://docs.pytest.org/) from terminal (`pytest`).
 	2. Verify that your code (at least loosely) follows the coding standards in this document.
-	3. Check the types with [ty](https://docs.astral.sh/ty/): `uvx ty@1.5.0 check --python .venv/bin/python`. It fails only on diagnostics that are not in `ty-baseline.json`, the ones left from before. When you have fixed some of those, run it with `--update-baseline` and commit the file. Some diagnostics depend on the installed packages, so do this in the environment of the job "Types (ty)" in `.github/workflows/run-pytest.yml`: the locked dependencies with all extras, and PyTorch and JAX.
+	3. Check the types with [ty](https://docs.astral.sh/ty/), in the environment of the job "Types (ty)" in `.github/workflows/run-pytest.yml`: `uv sync --frozen --python 3.14 --extra test --extra full`, then `UV_TORCH_BACKEND=cpu uv pip install torch==2.16.0 jax==0.12.2 jaxlib==0.12.2 ml-dtypes==0.7.0`, then `uvx ty@1.5.0 check --python .venv/bin/python`. It fails only on diagnostics that are not in `ty-baseline.json`, the ones left from before; some depend on the installed packages, hence this environment. When you have fixed some of those, run it with `--update-baseline` and commit the file. After changing the imports of `aerosandbox/numpy/__init__.py`, run `python -m aerosandbox.numpy._make_stub` there, too.
 	4. Make sure your work is committed and pushed.
 	5. Create a pull request on GitHub. All tests run there, and a core developer reviews it.
 
