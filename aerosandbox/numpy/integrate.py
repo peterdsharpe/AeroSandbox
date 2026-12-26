@@ -3,7 +3,7 @@
 Attributes not defined here fall back to scipy.integrate.
 """
 
-from typing import Callable, Literal, Sequence
+from typing import Any, Callable, Literal, Sequence
 
 import scipy as _scipy  # Loads its submodules when they are used, since that is slow
 
@@ -19,7 +19,7 @@ from aerosandbox.numpy._dispatch import (
     stop_derivatives,
     vectorize,
 )
-from aerosandbox.numpy.typing import Array, ArrayLike
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
 
 
 def __getattr__(name: str):
@@ -113,7 +113,7 @@ def cumulative_trapezoid(
 
 def solve_ivp(
     fun: Callable,
-    t_span: tuple[float, float],
+    t_span: tuple[Scalar, Scalar],
     y0: ArrayLike,
     method: Literal["RK45", "RK23", "DOP853", "Radau", "BDF", "LSODA"] = "RK45",
     t_eval: ArrayLike | None = None,
@@ -134,7 +134,7 @@ def solve_ivp(
     fun : Callable
         Right-hand side of the system, ``fun(t, y, *args)``, where ``t`` is a scalar and
         ``y`` is an array with shape (n,). Must return an array_like with shape (n,).
-    t_span : tuple[float, float]
+    t_span : tuple[Scalar, Scalar]
         Interval of integration (t0, tf). The solver starts at t0 and integrates
         until it reaches tf.
     y0 : ArrayLike
@@ -267,7 +267,7 @@ def solve_ivp(
             return _unsolved.evaluate(rates, given)
 
         times = t0 * (1 - fractions) + tf * fractions
-        tolerances = {"rtol": 1e-6, "atol": 1e-8}  # As in `solve_ode()`
+        tolerances: dict[str, Any] = {"rtol": 1e-6, "atol": 1e-8}  # As in `solve_ode()`
         settings = tolerances | options
         return solve_ivp(get_rates, (t0, tf), y0, method, times, **settings).y
 
@@ -424,8 +424,8 @@ class _NotANumber(Exception):
 
 
 def quad(
-    func: Callable, a: float, b: float, args: tuple = (), **kwargs
-) -> tuple[float, float]:
+    func: Callable, a: Scalar, b: Scalar, args: tuple = (), **kwargs
+) -> tuple[Scalar, Scalar]:
     """
     Compute a definite integral, as `scipy.integrate.quad()`.
 
@@ -439,9 +439,9 @@ def quad(
     ----------
     func : Callable
         The integrand, a function of one number, and of those in `args`.
-    a : float
+    a : Scalar
         Lower limit of integration.
-    b : float
+    b : Scalar
         Upper limit of integration.
     args : tuple
         More arguments for `func`.
@@ -450,7 +450,7 @@ def quad(
 
     Returns
     -------
-    tuple[float, float]
+    tuple[Scalar, Scalar]
         The integral of ``func`` from ``a`` to ``b``, and SciPy's estimate of the absolute error.
     """
 

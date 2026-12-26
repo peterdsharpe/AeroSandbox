@@ -1,6 +1,6 @@
 """Functions on arrays that NumPy lacks, or that take one more argument than NumPy's."""
 
-from typing import Any
+from typing import Any, Literal, overload
 
 from aerosandbox.numpy._dispatch import adopt, numpy as _onp
 from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
@@ -111,11 +111,29 @@ def inner(a, b, *, manual: bool = False) -> Array:
     return dot(a, b, manual=True) if manual else _onp.inner(a, b)
 
 
+@overload
+def outer(a, b, *, manual: Literal[False] = False, **kwargs) -> Array: ...
+
+
+@overload
+def outer(a, b, *, manual: Literal[True], **kwargs) -> list[list[Array]]: ...
+
+
 def outer(a, b, *, manual: bool = False, **kwargs) -> Array | list[list[Array]]:
     """Return `numpy.outer(a, b)`. With `manual=True`, return a list of lists, whose entries can be arrays."""
     if manual:
         return [[ai * bi for bi in b] for ai in a]
     return _onp.outer(a, b, **kwargs)
+
+
+@overload
+def cross(a, b, *axes, manual: Literal[False] = False, **kwargs) -> Array: ...
+
+
+@overload
+def cross(
+    a, b, *axes, manual: Literal[True], **kwargs
+) -> tuple[Array, Array, Array]: ...
 
 
 def cross(

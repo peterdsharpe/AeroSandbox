@@ -1,6 +1,6 @@
 import aerosandbox as asb
 import aerosandbox.numpy as np
-from aerosandbox import cas
+import casadi as cas
 from numpy import pi
 
 # set input parameters

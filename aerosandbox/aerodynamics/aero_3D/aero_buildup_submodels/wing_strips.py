@@ -250,7 +250,8 @@ class WingStrips:
         aerodynamic_center = (
             aerodynamic_centers[section]
             + (fractions - MAC_fractions[section])[:, None] * vectors[section]
-            + properties["neutral_point_deviation"] * np.array([1, 0, 0])
+            + properties["neutral_point_deviation"]
+            * (np.array([1, 0, 0]) if wing._x_axis is None else wing._x_axis)
         )
         # The normal of the straight surface between the cross-sections, at the quarter chord of each strip. So the twist
         # counts as it is there, and two cross-sections give the same as many on the same surface.
@@ -574,6 +575,8 @@ def _is_symmetric(wing: Wing) -> bool:
             for xsec in wing.xsecs
             for surf in xsec.control_surfaces
         )
+    if wing._x_axis is not None and not _is_zero(wing._x_axis[1]):
+        return False  # A frame turned its chords out of the XZ plane
     return all(
         _is_zero(xsec.xyz_le[1])
         and _is_zero(xsec.twist_deg)

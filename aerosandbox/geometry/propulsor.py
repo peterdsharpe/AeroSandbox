@@ -1,8 +1,12 @@
 from aerosandbox import AeroSandboxObject
 from aerosandbox.geometry.fuselage import _compute_frame_from_normal
-from aerosandbox.numpy.typing import Vectorizable
-from typing import Any, Sequence
+from aerosandbox.geometry.common import _as_points, square_root
+from aerosandbox.numpy.typing import ArrayLike, Vectorizable
+from typing import Any, Sequence, TYPE_CHECKING
 import aerosandbox.numpy as np
+
+if TYPE_CHECKING:
+    from aerosandbox.geometry.parts import Frame
 
 
 class Propulsor(AeroSandboxObject):
@@ -19,6 +23,9 @@ class Propulsor(AeroSandboxObject):
         length: float = 0.0,
         color: (str | tuple[float]) | None = None,
         analysis_specific_options: dict[type, dict[str, Any]] | None = None,
+        frame: "Frame | None" = None,
+        parts: Sequence | None = None,
+        symmetric: bool | None = None,
     ):
         """
         Define a new propulsor object.
@@ -80,6 +87,14 @@ class Propulsor(AeroSandboxObject):
                 * Keys are strings.
 
                 * Values are some value you want to assign.
+        frame : Frame | None
+            Where the propulsor sits in its parent part, or in the airplane: see `asb.Frame`. `xyz_c` and `xyz_normal`
+            are given in the axes of this frame. None (the default): at the origin of the parent, not turned.
+        parts : Sequence | None
+            Parts attached to the propulsor, which follow it.
+        symmetric : bool | None
+            Whether the propulsor also has a mirror image about the airplane's XZ plane. None (the default): as its
+            parent part (a rotor on a nacelle on a symmetric wing has one), which at the root of an airplane means no.
         """
         ### Set defaults
         if xyz_c is None:
@@ -96,6 +111,35 @@ class Propulsor(AeroSandboxObject):
         self.length = length
         self.color = color
         self.analysis_specific_options = analysis_specific_options
+        self.frame = frame
+        self.parts = list(parts or [])
+        self.symmetric = symmetric
+
+    # Objects from old files don't have these
+    frame = None
+    parts = ()
+    symmetric = None
+
+    def _placed(self, pose, mirror: bool, parent) -> list["Propulsor"]:
+        """A copy of the propulsor in airplane axes (see `aerosandbox.geometry.parts`), and its mirror image if `mirror`."""
+        from aerosandbox.geometry.parts import (
+            _copy_without_tree,
+            _frozen_copy,
+            _put,
+            _FLIP,
+        )
+
+        new = _copy_without_tree(self)
+        _put(new, "symmetric", False)
+        if pose is not None:
+            _put(new, "xyz_c", pose.apply(new.xyz_c))
+            _put(new, "xyz_normal", pose.turn(new.xyz_normal))
+        if not mirror:
+            return [new]
+        image = _frozen_copy(new)
+        _put(image, "xyz_c", image.xyz_c * _FLIP)
+        _put(image, "xyz_normal", image.xyz_normal * _FLIP)
+        return [new, image]
 
     def __repr__(self) -> str:
         return f"Propulsor '{self.name}' (xyz_c: {self.xyz_c}, radius: {self.radius})"
@@ -132,6 +176,36 @@ class Propulsor(AeroSandboxObject):
             The volume of the propulsor. [m^3]
         """
         return self.xsec_area() * self.length
+
+    def signed_distance(self, points: ArrayLike) -> np.ndarray:
+        """
+        Return how far points are from the surface: positive outside of the propulsor, and negative inside.
+
+        Nothing is inside of a propulsor without a length. Then, this is the distance to its disk. See
+        `Airplane.signed_distance()` for how to use it, and how accurate it is.
+
+        Parameters
+        ----------
+        points : ArrayLike
+            Points in geometry axes [m], as an array of shape (..., 3).
+
+        Returns
+        -------
+        np.ndarray
+            The distances [m], as an array of shape (...).
+        """
+        vectors = _as_points(points) - self.xyz_c
+        axis = self.xyz_normal / np.linalg.norm(self.xyz_normal)
+        x = np.sum(vectors * axis, axis=-1)
+        r = square_root(np.maximum(np.sum(vectors**2, axis=-1) - x**2, 0))
+        half_length = self.length / 2
+        ### In the plane through the axis, the distance to a rectangle (a line, without a length)
+        side, end = r - self.radius, np.abs(x - half_length) - half_length
+        return np.where(
+            (side > 0) & (end > 0),
+            square_root(np.maximum(side, 0) ** 2 + np.maximum(end, 0) ** 2),
+            np.maximum(side, end),
+        )
 
     def compute_frame(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """

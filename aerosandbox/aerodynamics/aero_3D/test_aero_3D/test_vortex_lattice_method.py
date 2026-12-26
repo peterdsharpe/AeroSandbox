@@ -431,7 +431,7 @@ def test_ground_effect_equals_a_mirrored_pair_of_airplanes():
         airplane, ground_effect=True, ground_effect_height=height, **options
     )
     pair = asb.VortexLatticeMethod(
-        asb.Airplane(wings=airplane.wings + mirrored_wings, xyz_ref=airplane.xyz_ref),
+        asb.Airplane(wings=[*airplane.wings, *mirrored_wings], xyz_ref=airplane.xyz_ref),
         **options,
     )
     alone.run()
@@ -881,7 +881,7 @@ def test_profile_drag_gradient_and_derivatives():
 
     def analyze(alpha, chord=1.0):
         airplane = _airplane_with_tail()
-        airplane.wings[0].xsecs[0].chord = chord
+        airplane.parts[0].xsecs[0].chord = chord
         return asb.VortexLatticeMethod(
             airplane,
             asb.OperatingPoint(velocity=20, alpha_deg=alpha),

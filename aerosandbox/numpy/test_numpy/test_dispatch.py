@@ -62,7 +62,7 @@ def test_tensors_of_users_stay_as_they_are():
         x[:1] + results[0],
     ]
     assert all(type(y) is type(results[0]) is not torch.Tensor for y in results)
-    sum(np.sum(y) for y in results).backward()
+    sum(np.sum(y) for y in results).backward()  # ty: ignore[missing-union-attribute]  # sum() of none is 0
     assert all(type(y) is torch.Tensor for y in (x, weights, x.grad))
     assert x.is_leaf
 
@@ -180,3 +180,44 @@ def test_is_iterable():
     assert np.is_iterable([1]) and np.is_iterable("text")
     assert np.is_iterable(onp.array([1]))
     assert not np.is_iterable(5) and not np.is_iterable(onp.array(5))
+
+
+def test_stub_has_every_name():
+    """
+    Type checkers read `__init__.pyi` in place of `__init__.py`, so it must be current and name all that is here. Its
+    signatures follow NumPy's and SciPy's, so it is compared with a new one only for the versions that made it.
+    """
+    import ast
+    import importlib
+    import types
+    from pathlib import Path
+
+    from aerosandbox.numpy import _make_stub
+
+    folder = Path(np.__file__).parent
+    stub = (folder / "__init__.pyi").read_text(encoding="utf-8")
+    made = _make_stub.make_stub()
+    if made.partition("\n")[0] == stub.partition("\n")[0]:  # The same versions
+        assert stub == made, "Run `python -m aerosandbox.numpy._make_stub`"
+        linalg = (folder / "_linalg.pyi").read_text(encoding="utf-8")
+        assert linalg == _make_stub.make_linalg_stub()
+
+    named = set()
+    for node in ast.parse(stub).body:
+        if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+            module = importlib.import_module(str(node.module))
+            named |= set(getattr(module, "__all__", vars(module)))
+        elif isinstance(node, ast.ImportFrom):
+            named |= {alias.asname for alias in node.names}
+        elif isinstance(node, ast.FunctionDef):
+            named.add(node.name)
+    missing = {
+        name
+        for name in dir(np)
+        if not name.startswith("_")
+        and not (  # Submodules, which type checkers find as files
+            isinstance(getattr(np, name), types.ModuleType)
+            and getattr(np, name).__name__.startswith("aerosandbox.numpy.")
+        )
+    } - named
+    assert not missing

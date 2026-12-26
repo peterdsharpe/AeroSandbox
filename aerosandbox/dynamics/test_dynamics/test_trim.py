@@ -465,7 +465,7 @@ def test_side_force_that_cannot_be_removed_raises_an_error():
 
 def test_static_margin_with_the_lifting_lines():
     airplane = make_airplane()
-    airplane.wings.pop()  # The fin
+    airplane.wings = airplane.wings[:-1]  # Without the fin
     static_margin, expected = [
         asb.Trim(
             airplane=airplane,

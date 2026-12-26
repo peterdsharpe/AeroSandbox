@@ -30,14 +30,14 @@ _DEGREES = {"linear": 1, "bspline": 3}
 @_lru_cache(maxsize=16)
 def _get_spline(axes: tuple[bytes, ...], values: bytes, degree: int):
     """Return SciPy's spline through a table in Fortran's order."""
-    axes = [_onp.frombuffer(axis) for axis in axes]
+    grid = [_onp.frombuffer(axis) for axis in axes]
     coefficients = _onp.frombuffer(values).reshape(
-        [len(axis) for axis in axes], order="F"
+        [len(axis) for axis in grid], order="F"
     )
     if degree == 3 and min(coefficients.shape) < 4:
         raise ValueError("A B-spline needs at least 4 points along each axis.")
     knots = []
-    for i, axis in enumerate(axes):
+    for i, axis in enumerate(grid):
         spline = _scipy.interpolate.make_interp_spline(
             axis, coefficients, k=degree, axis=i
         )

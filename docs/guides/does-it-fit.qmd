@@ -1,0 +1,131 @@
+---
+title: "Does it fit? Pack parts into an airplane"
+description: "Fit a battery into a flying wing, find the largest spar in a wing, and keep a propeller clear of the fuselage, as constraints of an optimization in Python, with signed_distance()."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+A battery must fit into the wing, a spar must fit into the airfoil, and a propeller must stay clear of the fuselage. `signed_distance(points)` tells how far points are from the surface of an airplane, a wing, a fuselage, or a propulsor: positive outside, negative inside, in meters. As a constraint, it lets an optimizer size the airplane around what it must carry.
+
+## A flying wing around its battery {#sec-fit-battery}
+
+The smallest wing whose root holds a battery of 105 × 34 × 25 mm, below 1.5 mm of skin. The optimizer moves the battery, too.
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+opti = asb.Opti()
+root_chord = opti.variable(init_guess=0.3, lower_bound=0.05)
+battery = opti.variable(init_guess=[0.1, 0, 0])  # Center of the battery [m]
+size = np.array([0.105, 0.034, 0.025])  # m
+
+airfoil = asb.KulfanAirfoil("mh60")
+wing = asb.Wing(
+    symmetric=True,
+    xsecs=[
+        asb.WingXSec(xyz_le=[0, 0, 0], chord=root_chord, airfoil=airfoil),
+        asb.WingXSec(xyz_le=[0.1, 0.6, 0], chord=0.12, twist_deg=-2, airfoil=airfoil),
+    ],
+)
+
+### Points on the faces of the box, not only its corners
+u = np.linspace(-0.5, 0.5, 5)
+grid = np.stack(np.meshgrid(u, u, u, indexing="ij"), axis=-1).reshape(-1, 3)
+grid = grid[np.max(np.abs(grid), axis=1) == 0.5]
+points = battery + size * grid
+
+opti.subject_to(wing.signed_distance(points) <= -0.0015)
+opti.minimize(wing.area())
+sol = opti.solve(verbose=False)
+print(f"Root chord: {sol(root_chord) * 1000:.0f} mm, battery at x = {sol(battery)[0] * 1000:.0f} mm")
+```
+
+```{python}
+#| label: fig-fit-battery
+#| fig-cap: "The root of the smallest wing, and the battery inside it."
+#| code-fold: true
+import matplotlib.pyplot as plt
+
+_wing, _b = sol(wing), sol(battery)
+_x = np.linspace(-0.03, sol(root_chord) + 0.03, 300)
+_z = np.linspace(-0.04, 0.06, 150)
+_X, _Z = np.meshgrid(_x, _z)
+_d = _wing.signed_distance(np.stack([_X, 0 * _X + _b[1], _Z], axis=-1))
+fig, ax = plt.subplots(figsize=(7, 3))
+ax.contour(_X * 1000, _Z * 1000, _d, levels=[0], colors="C0")
+ax.add_patch(plt.Rectangle(((_b[0] - size[0] / 2) * 1000, (_b[2] - size[2] / 2) * 1000), size[0] * 1000, size[2] * 1000, color="C1", alpha=0.5))
+ax.text(_b[0] * 1000, _b[2] * 1000, "battery", ha="center", va="center")
+ax.set_aspect("equal")
+ax.set_xlabel("x [mm]")
+ax.set_ylabel("z [mm]")
+plt.show()
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_common.card(ax, (_b[0] * 1000, _b[2] * 1000, "battery", "black"))
+```
+
+## The largest spar {#sec-fit-spar}
+
+The largest straight tube from the root to 60% of the span of a tapered wing with dihedral: points along its axis must be deeper inside than its radius.
+
+```{python}
+opti = asb.Opti()
+x = opti.variable(init_guess=[0.1, 0.1])  # Of the axis, at the root and at 1.1 m
+z = opti.variable(init_guess=[0.01, 0.02])  # Not on the chord line: see "Kinks" below
+radius = opti.variable(init_guess=0.005, lower_bound=0)
+a, b = asb.KulfanAirfoil("naca2412"), asb.KulfanAirfoil("naca4409")
+wing = asb.Wing(symmetric=True, xsecs=[
+    asb.WingXSec(xyz_le=[0, 0, 0], chord=0.30, twist_deg=2, airfoil=a),
+    asb.WingXSec(xyz_le=[0.02, 0.9, 0.03], chord=0.24, twist_deg=0, airfoil=a),
+    asb.WingXSec(xyz_le=[0.09, 1.8, 0.16], chord=0.13, twist_deg=-3, airfoil=b),
+])
+y = np.linspace(0, 1.1, 23)
+axis = np.stack([np.linspace(x[0], x[1], 23), y, np.linspace(z[0], z[1], 23)], axis=1)
+opti.subject_to(wing.signed_distance(axis) <= -radius)
+opti.maximize(radius)
+sol = opti.solve(verbose=False)
+print(f"Largest diameter: {2 * sol(radius) * 1000:.1f} mm")
+```
+
+## A propeller clear of the fuselage {#sec-fit-clearance}
+
+The largest propeller on a wing, 0.15 m from the fuselage, with its tip 0.25 m above the ground.
+
+```{python}
+opti = asb.Opti()
+r = opti.variable(init_guess=0.8, lower_bound=0.2)  # Propeller radius [m]
+y = opti.variable(init_guess=1.5, lower_bound=0)  # Its distance from the middle
+fuselage = asb.Fuselage(xsecs=[
+    asb.FuselageXSec([x, 0, 0], width=w, height=h, shape=2.5)
+    for x, w, h in [(0, 0.3, 0.3), (1, 1.3, 1.4), (4, 1.3, 1.4), (8, 0.3, 0.45)]
+])
+angles = np.linspace(0, 2 * np.pi, 36, endpoint=False)
+tips = np.stack([2 + 0 * angles, y + r * np.cos(angles), r * np.sin(angles)], axis=1)
+opti.subject_to([
+    fuselage.signed_distance(tips) >= 0.15,
+    -r >= -1.2 + 0.25,  # Ground 1.2 m below the axis
+])
+opti.minimize(y - 2 * r)  # A large propeller, close to the middle
+sol = opti.solve(verbose=False)
+print(f"Radius: {sol(r):.2f} m, at y = {sol(y):.2f} m")
+```
+
+## What can go wrong {#sec-fit-pitfalls}
+
+- **Too few points.** The optimizer only sees the points that you give, and a curved surface can come closer between them. With only the corners of a box, a face came 7 mm too close to a fuselage. Use a grid on the faces, as in the first example, and check the solution with a finer one.
+- **Kinks.** The distance has a kink wherever two points of the surface are as close: inside, midway between two walls (such as the skins of a wing), and along edges: of flat ends, of blunt trailing edges, and at each cross-section, where the straight lines between neighbors change direction. IPOPT can stall on one. In the tube example, the axis starts just above the chord line: from the chord line itself (`z` = 0, midway between thin skins), IPOPT did not solve it, and from 1 to 2 cm above, it did in 15 iterations. Boxes whose corners end up next to the cross-sections of a fuselage can stall the same way.
+- **Several arrangements.** A box can fit at the front or at the back, on the left or on the right. These are separate optima: start the optimizer from each, or from a guess near the one you want.
+- **Exact.** The distance is exact for the surface that `mesh_body()` approaches: against fine meshes, it agrees within their own error, with no point on the wrong side.
+- **Control surfaces** count as not deflected.
+
+All functions take numbers, PyTorch tensors, JAX arrays, and the variables of `asb.Opti`, for the points and for the dimensions of the airplane.

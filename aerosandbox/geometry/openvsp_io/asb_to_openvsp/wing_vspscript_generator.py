@@ -20,6 +20,7 @@ def generate_wing(wing: Wing, include_main=True) -> str:
     str
         A VSPScript file as a string.
     """
+    wing = wing._in_file_axes("OpenVSP")
     script = ""
 
     script += f"""\

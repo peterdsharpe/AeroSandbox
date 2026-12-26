@@ -143,6 +143,19 @@ tail.xsecs[0].chord = 0.5
 
 If your script relied on this, change the original itself. The variables of an `Opti` and the tensors of PyTorch stay the same in a copy, so it is part of the same problem. `deepcopy()` is now the same as `copy()`, and will go.
 
+**`airplane.wings` gives copies, and an analysis keeps its own.** Parts can now have parts, with frames ([Parts and frames](parts-and-frames.qmd)), so `airplane.wings`, `.fuselages`, and `.propulsors` are the parts placed in airplane axes: a tuple of read-only copies, also for an airplane without frames. A change to one raises an error ([the list](#sec-v5-errors)). Change the part as given instead, in `airplane.parts` (wings first, then fuselages, then propulsors) or by your own name for it.
+
+**An analysis keeps the airplane as it was when you made the analysis.** It makes its own copy then, with the parts placed in airplane axes. A change to your airplane after that, such as a chord or `xyz_ref`, does not reach the analysis, and it gives the results of the old airplane without an error. Change the airplane first, then make the analysis:
+
+```python
+vlm = asb.VortexLatticeMethod(airplane, op_point)
+airplane.parts[0].xsecs[1].chord = 2  # The first wing
+# Version 4: vlm.run() sees the new chord. Version 5: it does not, so make the analysis again
+vlm = asb.VortexLatticeMethod(airplane, op_point)
+```
+
+A change to the `op_point` that you gave still reaches the analysis.
+
 **Forces and moments are arrays whose last axis is $x$, $y$, $z$.** `aero["F_g"]` and the other vectors of the analyses were lists of three components, and so were `.F_g`, `.M_g`, `.F_w`, and the others of each wing and fuselage in `aero["wing_aero_components"]`. For a single flight condition, `aero["F_g"][0]` is still the $x$-component. But for a batch, such as `alpha=np.linspace(0, 10, 3)`, it is now the vector of the first flight condition.
 
 ```python
@@ -197,6 +210,7 @@ Most errors say what to do. These are the ones that a script is most likely to m
 | `give the one that belongs to with_respect_to as axis=` | `opti.derivative_of()` used the last axis of an array with two or more. A trajectory of vectors has the shape `(n, 3)`, with time first. | `axis=0` |
 | `KeyError: 'CDp'` | In the results of `asb.NonlinearLiftingLine`, this was the profile drag. In the others, it is the derivative with respect to the roll rate. | `"CD_profile"` |
 | `'numpy.float64' object is not callable` | The thickness of an airfoil's trailing edge is a number, and no longer a method. | `airfoil.TE_thickness` |
+| `'tuple' object does not support item assignment`, `The parts of an airplane by kind, such as airplane.wings, are a tuple of read-only copies`, or `it is a read-only copy of a part` | `airplane.wings`, `.fuselages`, and `.propulsors` are copies of the parts, placed in airplane axes (see [Parts and frames](parts-and-frames.qmd)). A change to them would change nothing. | Change the part as given: `airplane.parts[0].xsecs[1].chord = 2` for the first wing, `airplane.parts.append(wing)` to add one |
 | `Opti has no attribute` | `Opti` was based on a class of CasADi, with more methods. | `sol.stats()` for `opti.stats()`, and `opti.solve(options=...)` for `opti.solver(...)` |
 | `OptiSol has no attribute 'value_variables'` | The same, for solutions. | `opti.set_initial_from_sol(sol)` for `opti.set_initial(sol.value_variables())`, and `sol(p)` for the value of a parameter |
 | `'Unsolved' object has no attribute` | Variables have the methods of arrays, not those of CasADi. | `x.size` for `x.numel()` |

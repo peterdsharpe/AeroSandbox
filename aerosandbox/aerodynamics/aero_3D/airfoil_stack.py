@@ -24,6 +24,28 @@ def _has_own_aerodynamics(airfoil: Airfoil) -> bool:
     )
 
 
+_NEURALFOIL_DEFAULTS = {"n_crit": 9, "xtr_upper": 1, "xtr_lower": 1}
+
+
+def _without_default_transition(kwargs: dict) -> dict:
+    """
+    Leave out the transition arguments that are numbers equal to NeuralFoil's defaults (not tensors or variables).
+
+    An airfoil's own `get_aero_from_neuralfoil()` gets the rest, so that one that sets its own trip, as in
+    `super().get_aero_from_neuralfoil(**kwargs, xtr_upper=0.1)`, keeps working.
+    """
+    return {
+        k: v
+        for k, v in kwargs.items()
+        if not (
+            k in _NEURALFOIL_DEFAULTS
+            and np.is_number(v)
+            and np.ndim(v) == 0
+            and v == _NEURALFOIL_DEFAULTS[k]
+        )
+    }
+
+
 def _get_airfoil_between(
     xsec_a: WingXSec, xsec_b: WingXSec, span_fraction=0.5
 ) -> Airfoil:
@@ -263,7 +285,7 @@ class _AirfoilStack(Airfoil):
                     if not np.is_number(surf.deflection_deg)
                     or np.any(surf.deflection_deg != 0)
                 ],
-                **kwargs,
+                **_without_default_transition(kwargs),
             )
 
         n = len(self._indices)

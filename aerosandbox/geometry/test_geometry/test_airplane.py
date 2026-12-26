@@ -69,7 +69,7 @@ def test_reference_values():
     airplane = Airplane(wings=[wing])
     assert airplane.name == "Untitled"
     assert np.all(airplane.xyz_ref == 0) and len(airplane.xyz_ref) == 3
-    assert airplane.fuselages == airplane.propulsors == []
+    assert airplane.fuselages == airplane.propulsors == ()
 
 
 def test_reference_values_follow_the_main_wing(tmp_path):
@@ -104,7 +104,7 @@ def test_reference_values_follow_the_main_wing(tmp_path):
         Airplane(wings=[tail, make_wing(half_span=5, chord=chord)], s_ref=chord)
         Airplane(wings=[wing], s_ref=np.ones(2))
 
-    airplane.wings[1] = wing.subdivide_sections(2).deform([0, 0, 0])
+    airplane.parts[1] = wing.subdivide_sections(2).deform([0, 0, 0])
     airplane.save(tmp_path / "airplane.asb", verbose=False)
     code, _ = codegen(airplane)
     assert "c_ref=3" in code and "s_ref" not in code
@@ -113,7 +113,7 @@ def test_reference_values_follow_the_main_wing(tmp_path):
         airplane.copy(),
         asb.load(tmp_path / "airplane.asb", verbose=False),
     ):
-        for xsec in copy.wings[1].xsecs:
+        for xsec in copy.parts[1].xsecs:  # The second wing
             xsec.chord = 2
         assert [copy.s_ref, copy.c_ref, copy.b_ref] == pytest.approx([20, 3, 10])
         copy.s_ref = 7
@@ -452,8 +452,9 @@ def test_draw_with_every_kind_of_color(color):
             color=color,
         )
     ]
-    for propulsor in airplane.propulsors:
-        propulsor.color = color
+    for propulsor in airplane.parts:
+        if isinstance(propulsor, asb.Propulsor):
+            propulsor.color = color
 
     ax = airplane.draw(backend="matplotlib", show=False)
     for collection in ax.collections:
@@ -468,7 +469,7 @@ def test_colors_in_other_backends(backend):
     """Each face has the color of its component, or light gray. Before, only Matplotlib used the colors."""
     pytest.importorskip(backend)
     airplane = make_airplane_with_rotors(color="red")
-    airplane.propulsors[0].color = (0, 0, 1, 0.2)
+    [p for p in airplane.parts if isinstance(p, asb.Propulsor)][0].color = (0, 0, 1, 0.2)
     figure = airplane.draw(backend=backend, show=False)
 
     if backend == "pyvista":
@@ -562,7 +563,7 @@ def test_draw_shows_control_surface_deflections():
     """
     airplane = make_airplane_with_rotors()
     airplane.propulsors = []
-    wing = airplane.wings[0]
+    wing = airplane.parts[0]
     wing.xsecs[0].control_surfaces = [asb.ControlSurface(name="flap", hinge_point=0.7)]
 
     def get_lowest_points(airplane: Airplane) -> list[float]:

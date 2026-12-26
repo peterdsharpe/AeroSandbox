@@ -285,11 +285,11 @@ def test_airplane_from_XFLR5():
 
 def test_deflected_control_V_tail_and_box_wing():
     airplane = make_airplane()
-    airplane.wings[0].xsecs[0].control_surfaces = [
+    airplane.parts[0].xsecs[0].control_surfaces = [
         asb.ControlSurface(symmetric=False, deflection_deg=15, hinge_point=0.75)
     ]
     airfoil = asb.Airfoil("naca0010")
-    airplane.wings[1] = asb.Wing(
+    airplane.parts[1] = asb.Wing(
         name="V-tail",
         symmetric=True,
         xsecs=[
@@ -297,7 +297,7 @@ def test_deflected_control_V_tail_and_box_wing():
             asb.WingXSec([5.5, 1.2, 0.9], 0.4, twist_deg=0, airfoil=airfoil),
         ],
     )
-    airplane.wings += [
+    airplane.parts += [
         asb.Wing(
             name="Upper wing",
             symmetric=True,
@@ -322,13 +322,17 @@ def test_deflected_control_V_tail_and_box_wing():
 
 def test_warnings_and_errors():
     airplane = make_airplane()
-    airplane.fuselages[1] = airplane.fuselages[1].translate([0, 0, 3])
+    airplane.fuselages = [
+        airplane.fuselages[0],
+        airplane.fuselages[1].translate([0, 0, 3]),
+        *airplane.fuselages[2:],
+    ]
     plate = asb.Airfoil(coordinates=[[1, 0], [0, 0], [1, 0]])
     flat = asb.Wing(
         name="Plate",
         xsecs=[asb.WingXSec([0, y, 2], 1, twist_deg=0, airfoil=plate) for y in (0, 1)],
     )
-    airplane.wings.append(flat)
+    airplane.parts.append(flat)
     with pytest.warns(UserWarning) as records:
         surface = airplane.closed_surface(triangles=2000)
     messages = " ".join(str(record.message) for record in records)

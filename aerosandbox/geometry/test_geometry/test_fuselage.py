@@ -123,13 +123,16 @@ def test_propulsor():
     assert cylinder.xyz_c == pytest.approx([1, 2, 3])  # Not changed
 
 
-def test_deprecated_symmetric_kwarg_raises():
+def test_symmetric_fuselage_has_a_mirror_image():
     """
-    The deprecated `symmetric` argument (captured via **kwargs) should raise,
-    not be silently ignored.
+    `symmetric=True` gives a fuselage a mirror image about the XZ plane, as for a wing (in AeroSandbox 4, it raised).
     """
-    with pytest.raises(DeprecationWarning):
-        asb.Fuselage(symmetric=True)
+    pod = asb.Fuselage(
+        xsecs=[asb.FuselageXSec(xyz_c=[x, 2, 0], radius=0.1) for x in (0, 1)],
+        symmetric=True,
+    )
+    left, right = asb.Airplane(fuselages=[pod]).fuselages
+    assert [left.xsecs[0].xyz_c[1], right.xsecs[0].xyz_c[1]] == [2, -2]
 
 
 def test_pending_deprecation_xyz_le_kwarg():

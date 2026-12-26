@@ -159,7 +159,13 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     ValueError
         If the object contains CasADi expressions, which have no value yet.
     """
-    from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis, _Results
+    from aerosandbox.common import (
+        AeroSandboxObject,
+        ImplicitAnalysis,
+        _ReadOnlyDict,
+        _ReadOnlyList,
+        _Results,
+    )
     from aerosandbox.optimization import Opti, OptiSol
 
     classes = _get_classes()
@@ -216,13 +222,20 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         if x is None or type(x) in (bool, int, float, str):
             return x
 
-        if type(x) is list:
+        if type(x) in (
+            list,
+            _ReadOnlyList,
+        ):  # The second: in parts placed in airplane axes
             return [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]
 
         if type(x) is tuple:
             return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
 
-        if type(x) in (dict, _Results):  # Results are saved as a dictionary
+        if type(x) in (
+            dict,
+            _Results,
+            _ReadOnlyDict,
+        ):  # Results are saved as a dictionary
             if all(type(k) is str and not k.startswith("$") for k in x):
                 return {k: encode_named(k, v, f"{path}[{k!r}]") for k, v in x.items()}
             return {
@@ -431,6 +444,19 @@ def loads(text: str | bytes) -> tuple[Any, dict[str, str]]:
             id_ = attributes.pop("$id")
             check(type(id_) is int and id_ not in objects, "a `$id` is wrong")
             objects[id_] = obj
+
+        # Files of AeroSandbox 4 have airplanes with lists of parts by kind; these go to the root of the tree of parts
+        old_lists = [
+            k for k in vars(cls).get("_parts_of_old_files", ()) if k in attributes
+        ]
+        if old_lists:
+            check(
+                "parts" not in attributes,
+                "an airplane has both `parts` and lists of parts by kind",
+            )
+            lists = [attributes.pop(k) for k in old_lists]
+            check(all(type(x) is list for x in lists), "a list of parts is expected")
+            attributes["parts"] = [item for x in lists for item in x]
 
         # Files of AeroSandbox 4 name angles in degrees without `_deg`
         renamed = _get_renamed(cls)

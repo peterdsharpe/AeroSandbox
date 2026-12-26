@@ -1087,7 +1087,7 @@ def test_nonlinear_lifting_line_past_stall():
 def test_stability_derivatives_of_nonlinear_lifting_line():
     """Both lifting lines solve the same equations, so their derivatives agree."""
     airplane = make_wing_and_tail_airplane()
-    airplane.wings[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
+    airplane.parts[1].xsecs[1].xyz_le[2] = 0.2  # Dihedral, for a side force
     kwargs = {
         "airplane": airplane,
         "op_point": asb.OperatingPoint(velocity=15, alpha_deg=5, beta_deg=2),
@@ -1166,7 +1166,7 @@ def test_nonlinear_lifting_line_with_airfoil_method_that_needs_numbers():
             return aero
 
     airplane = make_wing_and_tail_airplane()
-    for xsec in airplane.wings[0].xsecs:
+    for xsec in airplane.parts[0].xsecs:  # The first wing, as given
         xsec.airfoil = AirfoilWithStallDrag("naca2412")
     analysis = asb.NonlinearLiftingLine(airplane, make_op_point())
     for method in (analysis.run, analysis.run_with_stability_derivatives):

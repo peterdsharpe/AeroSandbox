@@ -12,6 +12,7 @@ The physics itself is tested with NumPy elsewhere. To cover a new function, add 
 """
 
 import inspect
+from typing import Any, Literal
 import numpy as onp
 import pytest
 
@@ -631,7 +632,9 @@ add_function(buckling.plate_buckling_critical_load, [2, 0.1, 0.002, 70e9])
 ##### Models
 
 
-def make_table(method: str) -> asb.InterpolatedModel:
+def make_table(
+    method: Literal["bspline", "linear", "nearest"],
+) -> asb.InterpolatedModel:
     a, b = np.linspace(0, 1, 6), np.linspace(1, 2, 7)
     return asb.InterpolatedModel(
         {"a": a, "b": b}, np.outer(np.sin(3 * a), b**2), method=method
@@ -952,9 +955,9 @@ def make_pointed_wing(tip_chord) -> asb.Wing:
 def run_all_analyses(**kwargs) -> list:
     airplane = asb.Airplane(s_ref=3, c_ref=1, b_ref=6, **kwargs)
     op_point = asb.OperatingPoint(velocity=40, alpha_deg=3, beta_deg=2, p=0.05)
-    analyses = [asb.AeroBuildup(airplane, op_point, model_size="xsmall")]
+    analyses: list[Any] = [asb.AeroBuildup(airplane, op_point, model_size="xsmall")]
     if airplane.wings:
-        options = dict(spanwise_resolution=3)
+        options: dict[str, Any] = {"spanwise_resolution": 3}
         analyses += [
             asb.VortexLatticeMethod(
                 airplane, op_point, chordwise_resolution=3, **options
@@ -1034,7 +1037,9 @@ def test_single_precision(name):
         arrays = [torch.as_tensor(array) for array in get_arrays(function(list(x)))]
         assert all(array.dtype == dtype for array in arrays)
         # The sizes of the results differ by orders of magnitude
-        total = sum((torch.abs(array) + 1e-3).log().sum() for array in arrays)
+        total = torch.stack(
+            [(torch.abs(array) + 1e-3).log().sum() for array in arrays]
+        ).sum()
         (gradient,) = torch.autograd.grad(total, x)
         results.append(onp.array([total.item(), *(gradient.numpy() * x0)]))
     assert results[0] == pytest.approx(results[1], rel=1e-3, abs=1e-3)

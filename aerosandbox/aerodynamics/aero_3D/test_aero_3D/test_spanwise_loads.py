@@ -49,7 +49,7 @@ def analyze(AnalysisClass, airplane, op_point):
 def test_loads_add_up_to_the_totals_of_the_airplane(AnalysisClass):
     """The loads at the roots of all wings are those that `run()` gives, moved to `xyz_ref`."""
     airplane = make_airplane()
-    for wing in airplane.wings:
+    for wing in airplane.parts[: len(airplane.wings)]:  # The wings, as given
         for (
             xsec
         ) in wing.xsecs:  # Without camber, so that the axis starts exactly at `xyz_le`
@@ -212,7 +212,7 @@ def test_wing_in_two_pieces(AnalysisClass, pieces, symmetric):
 def test_signs_and_sides():
     """Lift bends both tips up. A fin bends towards the upper side of its airfoil."""
     airplane = make_airplane()
-    airplane.wings[0].xsecs[2].control_surfaces = []
+    airplane.parts[0].xsecs[2].control_surfaces = []
     analysis = analyze(
         asb.VortexLatticeMethod,
         asb.Airplane(wings=airplane.wings[:1]),

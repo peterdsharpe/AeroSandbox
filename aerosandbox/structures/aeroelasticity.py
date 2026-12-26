@@ -148,6 +148,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
     - "Up" is the upper side of the airfoils, and "nose-up" is about an axis from the root to the tip.
       So for a wing that is not symmetric and runs from its root to the left, the signs flip.
     - The lift has no stall. See `VortexLatticeMethod.get_spanwise_loads(include_stall_margin=True)`.
+    - The lift and the pitching moment are inviscid. At Reynolds numbers below about 100,000, the
+      boundary layer takes away much of a cambered airfoil's pitching moment, so the twist comes out
+      too large: for a 4.8% cambered airfoil at 30,000, by 2 to 2.5 times (NeuralFoil and XFoil agree
+      on the airfoil's moment there).
 
     Examples
     --------
@@ -191,6 +195,11 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         "wing",
     )
 
+    # For analyses that were saved before AeroSandbox 5.0, which do not have these
+    n_crit = 9.0
+    xtr_upper = 1.0
+    xtr_lower = 1.0
+
     @ImplicitAnalysis.initialize
     def __init__(
         self,
@@ -211,6 +220,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         chordwise_resolution: int = 8,
         include_profile_drag: bool = False,
         g: float = 9.81,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize an AeroelasticAnalysis.
@@ -269,6 +281,15 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             If True, adds the friction and pressure drag of the wings; see `VortexLatticeMethod`.
         g : float
             Gravitational acceleration [m/s^2].
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer, for the profile drag; see
+            `VortexLatticeMethod`.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
         opti
             An asb.Opti environment.
 
@@ -298,6 +319,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         self.chordwise_resolution = chordwise_resolution
         self.include_profile_drag = include_profile_drag
         self.g = g
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
         self._beam = self._make_beam()
         self._undeformed_vlm = None
@@ -494,6 +518,9 @@ class AeroelasticAnalysis(ImplicitAnalysis):
             spanwise_resolution=1,  # The strips are the elements of the beam
             chordwise_resolution=self.chordwise_resolution,
             include_profile_drag=self.include_profile_drag,
+            n_crit=self.n_crit,
+            xtr_upper=self.xtr_upper,
+            xtr_lower=self.xtr_lower,
         )
 
     def _compute_internal_loads(
@@ -789,6 +816,10 @@ class AeroelasticAnalysis(ImplicitAnalysis):
         or on masses. It does not work with optimization variables.
 
         A wing often flutters at a lower speed than this; see `get_flutter_speed()`.
+
+        To check a swept wing by hand, don't use the formulas of strip theory, which overstate how much
+        sweep delays divergence: for a uniform wing swept back 15 degrees, about 3.5 times. An independent
+        vortex lattice with a cantilever beam agrees with this method within 0.1%.
 
         Returns
         -------

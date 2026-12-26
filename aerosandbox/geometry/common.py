@@ -31,7 +31,9 @@ def stack_attribute(xsecs: list, name: str) -> np.ndarray:
         if np.shape(value) != shape:
             raise ValueError(
                 f"`xsecs[{i}].{name}` has the shape {np.shape(value)}, but it must be {'a vector of 3 numbers' if shape else 'a number'}. "
-                "For several sizes, make an airplane for each."
+                "For several sizes, such as a batch of angles in a `Frame`, run a function of one airplane with "
+                '`torch.vmap()` or `jax.vmap()` (see the guide "Thousands of different airplanes at once"), or make '
+                "an airplane for each."
             )
     # (`len()`, since users can replace the list by a NumPy array, as in `np.array(wing.xsecs)[mask]`)
     return np.array(values) if len(xsecs) else np.zeros((0, *shape))
@@ -54,3 +56,13 @@ def fraction_between(x, a, b):
         np.where(x > a, 1, 0),
         np.clip((x - a) / nonzero(b - a), 0, 1),
     )
+
+
+def _as_points(points):
+    """Return points as an array of shape (..., 3), or raise an error."""
+    points = np.asarray(points)
+    if np.shape(points)[-1:] != (3,):
+        raise ValueError(
+            f"Points must have the shape (..., 3), with x, y, and z last, not {np.shape(points)}."
+        )
+    return points

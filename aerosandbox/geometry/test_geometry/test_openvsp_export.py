@@ -283,7 +283,7 @@ def test_whole_airplane(tmp_path):
             asb.Propulsor(name='"Left"\nengine', radius=0.3, length=1.5),
         ],
     )
-    airplane.wings[0].xsecs[0].control_surfaces = [
+    airplane.parts[0].xsecs[0].control_surfaces = [
         asb.ControlSurface(deflection_deg=90)
     ]
     path = tmp_path / "airplane.vspscript"

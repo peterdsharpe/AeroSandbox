@@ -1,0 +1,200 @@
+---
+title: "Parts and frames: parts on parts, hinges, and volumes inside"
+description: "Attach parts to other parts in AeroSandbox: a rotor on a nacelle on a wing tip, a winglet that follows the span, landing gear that folds, an all-moving tail, and volumes the air never sees, such as a payload bay or a fuel tank."
+execute:
+  warning: false
+---
+
+```{python}
+#| include: false
+import _common  # The look of the figures
+```
+
+An airplane is a tree of parts. Each part has a `frame`, where it sits in its parent, and `parts`, which follow it. A rotor sits on a nacelle, the nacelle on the tip of a wing; tilt the nacelle, and the rotor tilts with it. Make the span longer, and both move out with the tip.
+
+| Class | What it is |
+|-----|-------|
+| `asb.Frame(xyz, axis, angle_deg, about, on)` | Where a part sits in its parent: turned by `angle_deg` about `axis` through the point `about`, then moved by `xyz`. One turn per frame. |
+| `asb.On(span, chord, side)` | A place on a parent wing: a fraction of its span, a fraction of the chord there, and the chord line, the mean camber line, or a surface. The part gets the wing's own axes there. |
+| `asb.Group(frame, parts)` | A frame without a shape: a hinge, or a mount that turns several parts. |
+| `asb.Volume(shape, mass or density)` | A space that the air never sees: a payload bay, a battery, a tank. Its shape is an `asb.Box`, `asb.Cylinder`, `asb.Ellipsoid`, `asb.Mesh`, or `asb.SparBox`. |
+
+Wings, fuselages, propulsors, and volumes all take `frame=` and `parts=`. Their own numbers (cross-sections, centers) are in the axes of their frame. Without a frame, a part sits at its parent's origin, not turned, as all parts did before.
+
+## Six things a tree does
+
+One airplane with all six: a nacelle and a rotor at each wing tip, which tilt (1); a pylon under the wing, with its own nacelle and rotor (2); landing gear that folds (3); a payload bay in the fuselage (4); a battery and a fuel tank in the wing (5); a winglet at the tip and an all-moving tail (6).
+
+```{python}
+import aerosandbox as asb
+import aerosandbox.numpy as np
+
+thin, thick = asb.Airfoil("naca0012"), asb.Airfoil("naca4412")
+
+
+def nacelle(**kwargs):  # In its own axes: the pivot at the origin, the nose towards -x
+    return asb.Fuselage(name="Nacelle", **kwargs, xsecs=[
+        asb.FuselageXSec([x, 0, 0], radius=r)
+        for x, r in [(-0.9, 0.12), (-0.6, 0.28), (0.3, 0.26), (0.9, 0.06)]
+    ])
+
+
+def rotor():  # 0.95 m ahead of the nacelle's pivot
+    return asb.Propulsor(name="Rotor", radius=0.6, frame=asb.Frame([-0.95, 0, 0]))
+
+
+def make_airplane(tilt=30, fold=40, tail=-5, half_span=5):
+    wing = asb.Wing(name="Wing", symmetric=True, xsecs=[
+        asb.WingXSec([3, 0, 0.5], chord=1.6, twist_deg=2, airfoil=thick),
+        asb.WingXSec([3.4, half_span, 0.8], chord=1.0, airfoil=thick),
+    ], parts=[
+        # 1: at the tip, a quarter chord back, tilted about the wing's own span axis there
+        nacelle(frame=asb.Frame(on=asb.On(span=1, chord=0.25), axis="y", angle_deg=tilt),
+                parts=[rotor()]),
+        # 2: a pylon (a wing whose span points down) under the wing, at 30% of its span
+        asb.Wing(name="Pylon", xsecs=[
+            asb.WingXSec([0, 0, 0], chord=0.7, airfoil=thin),
+            asb.WingXSec([-0.2, 0, -0.45], chord=0.7, airfoil=thin),
+        ], frame=asb.Frame(on=asb.On(span=0.3, chord=0.2, side="lower")),
+           parts=[nacelle(frame=asb.Frame([-0.5, 0, -0.6]), parts=[rotor()])]),
+        # 5: a battery along the span, on the camber line, and a tank between the spars
+        asb.Volume(name="Battery", shape=asb.Cylinder(radius=0.035, length=1.2), mass=12,
+                   frame=asb.Frame(on=asb.On(span=0.3, chord=0.7, side="camber"),
+                                   axis="z", angle_deg=90)),
+        asb.Volume(name="Fuel", shape=asb.SparBox(front=0.15, rear=0.6), density=800),
+        # 6: a winglet at the tip, which follows its place, dihedral, and twist
+        asb.Wing(name="Winglet", xsecs=[
+            asb.WingXSec([0, 0, 0], chord=1.0, airfoil=thin),
+            asb.WingXSec([0.5, 0.1, 0.6], chord=0.4, airfoil=thin),
+        ], frame=asb.Frame(on=asb.On(span=1))),
+    ])
+    # 6: the tail, in its own axes, with its hinge line along y; the frame turns it about the hinge
+    horizontal_tail = asb.Wing(name="Tail", symmetric=True, xsecs=[
+        asb.WingXSec([-0.25, 0, 0], chord=1.0, airfoil=thin),
+        asb.WingXSec([0.05, 1.6, 0], chord=0.6, airfoil=thin),
+    ], frame=asb.Frame([8.9, 0, 0.3], axis="y", angle_deg=tail))
+    fin = asb.Wing(name="Fin", xsecs=[
+        asb.WingXSec([8.6, 0, 0.4], chord=1.2, airfoil=thin),
+        asb.WingXSec([9.4, 0, 1.8], chord=0.6, airfoil=thin),
+    ])
+    fuselage = asb.Fuselage(name="Fuselage", xsecs=[
+        asb.FuselageXSec([10 * s, 0, 0], radius=max(0.6 * (4 * s * (1 - s)) ** 0.75, 0.01))
+        for s in np.linspace(0, 1, 21)
+    ], parts=[
+        # 3: the hinge is a group; the leg and the wheel follow it, on both sides
+        asb.Group(name="Main gear", symmetric=True,
+                  frame=asb.Frame([3.9, 0.55, -0.5], axis=[-1, 0, 0], angle_deg=fold), parts=[
+            asb.Fuselage(name="Leg", xsecs=[
+                asb.FuselageXSec([0, 0, z], [0, 0, -1], radius=0.05) for z in (0, -0.8)
+            ]),
+            asb.Fuselage(name="Wheel", frame=asb.Frame([0, 0.1, -0.8]), xsecs=[
+                asb.FuselageXSec([0, y, 0], [0, 1, 0], radius=0.18) for y in (-0.06, 0.06)
+            ]),
+        ]),
+        # 4: a payload bay, 2.5 m long, centered 4 m behind the nose
+        asb.Volume(name="Payload bay", shape=asb.Box([2.5, 0.7, 0.7]), density=150,
+                   frame=asb.Frame([4, 0, 0])),
+    ])
+    return asb.Airplane(name="Six cases", xyz_ref=[3.4, 0, 0.5],
+                        wings=[wing, horizontal_tail, fin], fuselages=[fuselage])
+
+
+airplane = make_airplane()
+```
+
+```{python}
+#| label: fig-parts-six-cases
+#| fig-cap: "The six cases in one airplane. The volumes are orange: the fuel tank fills most of the wing, and the battery is the dark line on each side of it. The nacelles at the tips are tilted by 30°, the gear is folded by 40°, and the tail is turned by -5°."
+airplane.draw_three_view();
+```
+
+```{python}
+#| label: card
+#| echo: false
+#| classes: content-hidden
+_view = airplane.draw_three_view(show=False)[1, 1]
+_view.set_box_aspect(None, zoom=1.55)
+_common.card(_view, axes=False)
+```
+
+## Mirror images
+
+A part with `symmetric=True` also has a mirror image about the airplane's XZ plane, and so do its children: the wing above has a nacelle, a rotor, a pylon, a battery, a tank, and a winglet on each side, though only it says `symmetric=True`. A child that should not have one, such as a pod on the center line of a symmetric wing, says `symmetric=False`. The default, `symmetric=None`, follows the parent; at the root of the airplane, it means no mirror image. The gear's group has `symmetric=True` on a fuselage that has none, so only the gear is mirrored. A turn that differs between the left and the right, such as a differential tilt, needs two parts.
+
+## What the analyses see
+
+`airplane.wings`, `.fuselages`, `.propulsors`, and `.volumes` give the parts of each kind as they are placed, in airplane axes, with their mirror images and without frames. These are what every analysis, drawing, mesh, and export reads, so all of them work with a tree. An analysis places the airplane once, when you make it: `analysis.airplane` is that placed copy.
+
+```{python}
+for part in airplane.wings:
+    print(f"{part.name:8} symmetric: {part.symmetric!s:5}  root: {np.round(part.xsecs[0].xyz_le, 3)}")
+print(len(airplane.fuselages), "fuselages,", len(airplane.propulsors), "propulsors,",
+      len(airplane.volumes), "volumes")
+```
+
+They are read-only copies, a tuple. Changing one would change nothing, so it is an error:
+
+```{python}
+try:
+    airplane.wings[0].xsecs[1].chord = 1.2
+except AttributeError as error:
+    print(error)
+```
+
+Change the part as given instead: the one you keep a name for, or the one in `airplane.parts`. The next analysis sees the change, and so do the parts that are attached to it. To add a part, append it to `airplane.parts`, or to the `parts` of its parent. Setting `airplane.wings = [...]` replaces all wings by parts in airplane axes, and makes the airplane flat.
+
+```{python}
+wing = airplane.parts[0]  # As given, with its parts
+wing.xsecs[1].chord = 1.2
+print("The tip chord, placed:", airplane.wings[0].xsecs[1].chord)
+```
+
+## Volumes
+
+A volume has a volume, mass properties, a mesh, and a signed distance: negative inside, positive outside. `airplane.mass_properties()` adds the masses of all volumes to those of the wings and fuselages, whose densities you give:
+
+```{python}
+for volume in airplane.volumes[::2]:  # Without the mirror images of the battery and the tank
+    mass = volume.mass_properties()
+    print(f"{volume.name:12} {volume.volume():.4f} m³, {mass.mass:6.1f} kg at x = {mass.x_cg:.2f} m")
+
+total = airplane.mass_properties(areal_density=4)  # A skin of 4 kg/m² on the wings and fuselages
+print(f"All: {total.mass:.0f} kg, center of gravity at x = {total.x_cg:.3f} m")
+
+bay = airplane.volumes[-1]
+print("Distance from the payload bay:", bay.signed_distance(np.array([[4, 0, 0], [4, 0, 0.5]])), "m")
+```
+
+A `SparBox` is a shape of its parent wing: it fills the wing between two spars, so it must be a part of the wing, and it follows the wing when the wing changes. Volumes never enter the aerodynamics, `closed_surface()`, or the exports to AVL, XFLR5, and OpenVSP.
+
+## Frames as variables
+
+The angles, positions, and places of frames may be variables of `asb.Opti`, tensors of PyTorch, or arrays of JAX, and the results are smooth in them. This solves for the angle of the all-moving tail that trims the airplane, at an angle of attack of 4°:
+
+```{python}
+opti = asb.Opti()
+tail = opti.variable(init_guess=0, lower_bound=-20, upper_bound=20)
+aero = asb.AeroBuildup(
+    make_airplane(tail=tail),
+    asb.OperatingPoint(velocity=60, alpha_deg=4),
+).run()
+opti.subject_to(aero["Cm"] == 0)
+sol = opti.solve(verbose=False)
+print(f"Tail angle for Cm = 0: {sol(tail):.2f}°, CL = {sol(aero['CL']):.3f}")
+```
+
+For derivatives with PyTorch and JAX, the angle in a frame is a number of the airplane like any other: `jax.grad(f)(airplane).parts[1].frame.angle_deg` is the derivative of `f` by the tail angle. A batch of angles, such as `tilt=np.array([0, 30, 60])`, gives a batch of places, with the batch axis first.
+
+## Rules
+
+- **One turn per frame.** For two, put the part in a `Group` with the other turn: the outer turn comes first.
+- **A turned wing is a rigid copy.** Its chords and spans turn with it. Files describe wings by twists about their spans, so the exports to AVL, XFLR5, and OpenVSP write a turned wing with the twists that turn its chords; if a frame turned the chords out of the planes across the span, as for a winglet on a twisted tip, they warn by how much.
+- **A turned fuselage** gets an up direction for each cross-section (`FuselageXSec(xyz_up=...)`), so that a flat or square cross-section turns with it.
+- **Children follow their parent,** also when you change the parent: a longer span moves the winglet, a new twist turns it.
+
+## Related pages
+
+- [Define an airplane](airplane-geometry.qmd): wings, fuselages, and propulsors.
+- [Weights and mass properties](weights-and-mass-properties.qmd): adding masses up.
+- [Thousands of different airplanes at once](many-airplanes.qmd): batches and `torch.vmap()`.
+- [Move a script to AeroSandbox 5](move-to-version-5.qmd): what changed for `airplane.wings`.

@@ -27,7 +27,9 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _get_positions_along_wings,
     _straighten_lifting_line,
 )
+from aerosandbox.common import get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
+from aerosandbox.geometry.parts import _source
 from aerosandbox.library.aerodynamics.high_lift import _Cl_max_from_charts
 from aerosandbox.numpy.typing import Vectorizable
 
@@ -199,6 +201,10 @@ class _SpanwiseLoads:
     )
 
     model_size = "small"  # Of NeuralFoil
+    # The transition of NeuralFoil; also for analyses that were saved before AeroSandbox 5.0, which do not have these
+    n_crit = 9.0
+    xtr_upper = 1.0
+    xtr_lower = 1.0
     _panels_per_strip = 1
 
     def _start_lattice(self) -> None:
@@ -582,7 +588,8 @@ class _SpanwiseLoads:
         ### Find the strips
         wings = self.airplane.wings
         if isinstance(wing, Wing):
-            matches = [i for i, w in enumerate(wings) if w is wing]
+            # Also a wing as given, or another copy of it, such as from `airplane.wings`
+            matches = [i for i, w in enumerate(wings) if _source(w) is _source(wing)]
             if not matches:
                 raise ValueError(
                     "This wing is not in `airplane.wings` of the analysis. Pass one of these, or its index."
@@ -885,6 +892,9 @@ class _SpanwiseLoads:
                 mach=np.reshape(mach, -1) * cos_sweeps,
                 control_surfaces=stacked_control_surfaces,
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
             return (
                 np.reshape(aero["CL"] * cos_sweeps, (n_cases, n)),
@@ -1065,13 +1075,14 @@ class _SpanwiseLoads:
             + np.degrees(CLs / cos_sweeps * prandtl_glauert_factor / (2 * np.pi))
         )
 
-        if not np.is_symbolic(CLs):
-            worst = np.argmax(np.abs(CLs - section_CLs))
-            CL, section_CL = CLs.flat[worst], section_CLs.flat[worst]
+        if not np.is_symbolic([CLs, section_CLs]):
+            CLs_now, section_CLs_now, Re_now = get_numbers((CLs, section_CLs, Re))
+            worst = np.argmax(np.abs(CLs_now - section_CLs_now))
+            CL, section_CL = CLs_now.flat[worst], section_CLs_now.flat[worst]
             if np.abs(CL - section_CL) > 0.2:
                 warnings.warn(
                     f"A wing section has a lift coefficient of {CL:.2f}, but its airfoil has {section_CL:.2f} at the "
-                    f"same angle of attack and Reynolds number ({Re.flat[worst]:.2g}).\nEither this part of the wing is "
+                    f"same angle of attack and Reynolds number ({Re_now.flat[worst]:.2g}).\nEither this part of the wing is "
                     "stalled, or its Reynolds number is so low that the airfoil lifts less than in inviscid flow.\nThis "
                     "analysis can't model that, so the lift is off, and the profile drag is an estimate. Use "
                     "`asb.LiftingLine` instead.\nTo see where the wing stalls, use `get_spanwise_loads(wing, "

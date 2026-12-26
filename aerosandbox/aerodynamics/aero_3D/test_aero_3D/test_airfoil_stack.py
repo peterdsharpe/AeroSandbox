@@ -266,6 +266,76 @@ def test_own_method_in_analyses_that_blend_airfoils(analysis):
         assert get_CD(clean, tripped) == pytest.approx(CD, rel=1e-2)
 
 
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        asb.AeroBuildup,
+        asb.LiftingLine,
+        asb.NonlinearLiftingLine,
+        asb.VortexLatticeMethod,
+        asb.BladeElementMomentum,
+    ],
+)
+def test_transition_in_analyses(analysis):
+    """
+    `n_crit`, `xtr_upper` and `xtr_lower` reach NeuralFoil: their defaults change nothing, and an earlier transition
+    adds drag, as in NeuralFoil itself. With a variable `n_crit`, the derivative is exact.
+    """
+    airfoil = asb.Airfoil("naca2412")
+
+    def get_drag(**transition):
+        """The drag of a wing at a Reynolds number of about 3e6 [N], or the mean drag coefficient of a propeller's sections."""
+        if analysis is asb.BladeElementMomentum:
+            xsecs = [
+                asb.PropellerXSec(radius=r, chord=c, twist_deg=t, airfoil=airfoil)
+                for r, c, t in [(0.1, 0.12, 40), (0.5, 0.1, 22), (1, 0.06, 12)]
+            ]
+            propeller = asb.Propeller(n_blades=2, xsecs=xsecs)
+            aero = analysis(
+                propeller, asb.OperatingPoint(velocity=30), rpm=2000, **transition
+            ).run()
+            return np.mean(aero["CD"])
+        xsecs = [
+            asb.WingXSec(xyz_le=[0, 0, 0], chord=1, airfoil=airfoil),
+            asb.WingXSec(xyz_le=[0.1, 4, 0.1], chord=0.6, airfoil=airfoil),
+        ]
+        options = {
+            asb.AeroBuildup: {},
+            asb.VortexLatticeMethod: {
+                "spanwise_resolution": 2,
+                "chordwise_resolution": 3,
+                "include_profile_drag": True,
+            },
+        }.get(analysis, {"spanwise_resolution": 2})
+        return analysis(
+            asb.Airplane(wings=[asb.Wing(symmetric=True, xsecs=xsecs)]),
+            asb.OperatingPoint(velocity=50, alpha_deg=3),
+            **options,
+            **transition,
+        ).run()["D"]
+
+    drag = get_drag()
+    assert get_drag(n_crit=9.0, xtr_upper=1.0, xtr_lower=1.0) == drag
+    airfoil_CDs = [
+        airfoil.get_aero_from_neuralfoil(alpha_deg=3, Re=3e6, **transition)["CD"]
+        for transition in ({}, {"n_crit": 4}, {"xtr_upper": 0.05, "xtr_lower": 0.05})
+    ]
+    assert airfoil_CDs[1] > 1.2 * airfoil_CDs[0]
+    assert airfoil_CDs[2] > 1.2 * airfoil_CDs[1]
+    assert get_drag(n_crit=4) > drag
+    assert get_drag(xtr_upper=0.05, xtr_lower=0.05) > get_drag(n_crit=4)
+
+    opti = asb.Opti()
+    n_crit = opti.variable(init_guess=6.0, freeze=True)
+    drag = get_drag(n_crit=n_crit)
+    # Implicit analyses have unknowns of their own, which their equations fix
+    opti.minimize(drag)
+    sol = opti.solve(verbose=False)
+    assert sol(drag) == pytest.approx(get_drag(n_crit=6.0), rel=1e-8)
+    slope = (get_drag(n_crit=6.001) - get_drag(n_crit=5.999)) / 0.002
+    assert sol.sensitivity(n_crit) == pytest.approx(slope, rel=1e-5)
+
+
 def test_airfoil_between_two_cross_sections():
     """
     Halfway between them, each counts in proportion to its chord. An airfoil that both share stays what it is, also

@@ -14,6 +14,7 @@ from aerosandbox.geometry.common import (
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
 import aerosandbox.numpy as np
+from aerosandbox.numpy.typing import Scalar
 from aerosandbox.aerodynamics.aero_3D.aero_buildup_submodels.fuselage_aerodynamics_utilities import (
     critical_mach,
     jorgensen_eta,
@@ -67,9 +68,11 @@ def _analyze_airfoils(
     mach: np.ndarray,
     control_surfaces: list[ControlSurface],
     model_size: str,
+    **kwargs,
 ) -> dict[str, np.ndarray]:
     """
     Analyze many airfoils with NeuralFoil, each at its own operating point. `indices` selects them from the stack.
+    `kwargs` are other arguments of `Airfoil.get_aero_from_neuralfoil()`, the same for all.
 
     NeuralFoil needs about 10 kB for each analysis, most of it for outputs that are not used here. So for NumPy arrays,
     this takes blocks of analyses that fit into the cache of a processor. CasADi gets one block, for a small graph.
@@ -83,6 +86,7 @@ def _analyze_airfoils(
             airfoils._normalize_to_kulfan_airfoil(),
             airfoils._normalize_to_kulfan_airfoil()["airfoil"].kulfan_parameters,
             [surf.__dict__ for surf in control_surfaces],
+            kwargs,
         ]
     )
     block_size = n if is_symbolic else 2000
@@ -100,6 +104,7 @@ def _analyze_airfoils(
             mach=mach[block],
             control_surfaces=_take_control_surfaces(control_surfaces, block),
             model_size=model_size,
+            **kwargs,
         )
         keys = ("CL", "CD", "CM", "CD_wave", "analysis_confidence")
         results.append({key: aero[key] for key in keys})
@@ -199,6 +204,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
     # The geometry of the wings, if it is already known. Only set for the copies that compute the stability derivatives.
     _wing_strips: WingStrips | None = None
 
+    # The transition of NeuralFoil, for analyses that were saved before AeroSandbox 5.0, which do not have these
+    n_crit = 9.0
+    xtr_upper = 1.0
+    xtr_lower = 1.0
+
     default_analysis_specific_options = {
         Fuselage: dict(
             E_wave_drag=2.5,  # Wave drag efficiency factor
@@ -223,6 +233,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         xyz_ref: np.ndarray | list[float] | None = None,
         model_size: Literal["xsmall", "small", "medium", "large", "xlarge"] = "xsmall",
         include_wave_drag: bool = True,
+        n_crit: Scalar = 9.0,
+        xtr_upper: Scalar = 1.0,
+        xtr_lower: Scalar = 1.0,
     ):
         """
         Initialize a new AeroBuildup analysis as an object.
@@ -253,6 +266,19 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             there, so they can be farther from those of AVL.
         include_wave_drag : bool
             Whether to include wave drag in the analysis. Defaults to True.
+        n_crit : Scalar
+            The e^N criterion of transition of the boundary layer on the wings, for NeuralFoil; fuselages do not use
+            it. 9 is the default of XFoil and NeuralFoil. XFoil's manual suggests 12-14 for a sailplane, 9 for an
+            average wind tunnel, and 4-8 for a dirty one. Lower values give earlier transition. This adds drag,
+            except at low Reynolds numbers, where it can shorten laminar separation bubbles.
+        xtr_upper : Scalar
+            Where transition is forced on the upper surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+        xtr_lower : Scalar
+            Where transition is forced on the lower surface of the airfoils, as a fraction of the chord. 1 means
+            free transition.
+            An airfoil with its own `get_aero_from_neuralfoil()` receives `n_crit`, `xtr_upper` and `xtr_lower`
+            only where they differ from NeuralFoil's defaults, so that methods that set their own trip keep working.
         """
         super().__init__()
 
@@ -266,6 +292,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         self.xyz_ref = xyz_ref
         self.model_size = model_size
         self.include_wave_drag = include_wave_drag
+        self.n_crit = n_crit
+        self.xtr_upper = xtr_upper
+        self.xtr_lower = xtr_lower
 
     def __repr__(self):
         return (
@@ -725,6 +754,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                     n_zero_lift,
                 ),
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
             CL_at_zero = np.concatenate([airfoil_aero["CL"], CL_at_zero])
         alpha_zero_lift = -np.degrees(CL_at_zero / (2 * np.pi))[
@@ -839,6 +871,9 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
                 mach=mach_normal[cases] * self.include_wave_drag,
                 control_surfaces=_take_control_surfaces(control_surfaces, cases),
                 model_size=self.model_size,
+                n_crit=self.n_crit,
+                xtr_upper=self.xtr_upper,
+                xtr_lower=self.xtr_lower,
             )
             airfoil_aero = {
                 key: np.concatenate([values, np.zeros(1)])[analysis_of_case]
