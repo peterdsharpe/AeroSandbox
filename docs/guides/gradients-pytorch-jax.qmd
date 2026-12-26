@@ -261,15 +261,25 @@ The first call takes up to a minute, because JAX compiles each step of the analy
 
 ## Your own network inside an optimization {#sec-gradients-network}
 
-The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its first and second derivatives, exactly. Here, a small network stands for one that you trained elsewhere: it takes two inputs and returns one number. For each of 100 values of the first input, we look for the second input with the lowest output:
+The other way around, a function of PyTorch, such as a neural network, can be part of an `Opti` problem. `asb.black_box()` wraps it, and `library="torch"` says that PyTorch gives its first and second derivatives, exactly. Here, we train a small network on a function of two inputs whose lowest value we know: (x₂ − x₁ / 2)². Then, for each of 100 values of the first input, we look for the second input with the lowest output of the network:
 
 ```{python}
 import torch
 
 torch.manual_seed(0)
-network = torch.nn.Sequential(  # Weights in float32, as after training
+network = torch.nn.Sequential(
     torch.nn.Linear(2, 32), torch.nn.Tanh(), torch.nn.Linear(32, 1)
 )
+
+# Train it, in single precision, on (x₂ - x₁ / 2)²
+samples = 4 * torch.rand(1000, 2) - 2
+targets = (samples[:, 1:] - samples[:, :1] / 2) ** 2
+optimizer = torch.optim.Adam(network.parameters(), lr=0.01)
+for _ in range(500):
+    optimizer.zero_grad()
+    torch.mean((network(samples) - targets) ** 2).backward()
+    optimizer.step()
+
 surrogate = asb.black_box(network, n_in=[2], library="torch")
 
 opti = asb.Opti()
@@ -279,8 +289,12 @@ inputs = np.stack([first, second], axis=1)  # 100 points of 2 inputs
 opti.minimize(np.sum(surrogate(inputs)))
 sol = opti.solve(verbose=False)
 
-print(f"{sol.stats()['iter_count']} iterations; best second inputs: {sol(second)[:3].round(3)} ...")
+print(f"{sol.stats()['iter_count']} iterations")
+print("First input: ", first[[0, 50, 99]].round(3))
+print("Best second: ", sol(second)[[0, 50, 99]].round(3))
 ```
+
+The best second input is about half the first one, as it should be, within the error of the network.
 
 The function gets one point at a time, with an argument of `n_in` numbers each, and returns one number (or `n_out`). Called with more axes in front, as here, it is applied to each point, and the solver sees derivatives that connect each point only with itself: 100 points of 2 inputs give 100 small blocks, not a matrix of 200 by 200. So thousands of points stay fast.
 
