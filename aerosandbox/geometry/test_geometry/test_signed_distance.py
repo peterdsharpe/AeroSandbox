@@ -191,6 +191,13 @@ def test_tilted_cross_sections():
     centers = onp.array([[0, 0, 0]] * 40 + [[1, 0, 0.2]] * 40)
     d = body.signed_distance(points + 0.01 * (points - centers))
     assert onp.all(d > 0) and onp.all(d < 0.01)
+    ### Between them, 3 cm outside is outside (closer, the sign can be wrong: see `Airplane.signed_distance()`)
+    rings = points.reshape(2, 40, 3)
+    for t in (0.25, 0.5, 0.75):
+        ring = (1 - t) * rings[0] + t * rings[1]
+        outward = ring - ring.mean(axis=0)
+        outward /= onp.linalg.norm(outward, axis=1, keepdims=True)
+        assert onp.all(body.signed_distance(ring + 0.03 * outward) > 0)
 
 
 def test_errors():

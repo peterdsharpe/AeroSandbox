@@ -1092,10 +1092,23 @@ class Airplane(AeroSandboxObject):
         With this, an optimizer can fit things into an airplane, or keep things away from it. A point is inside of the
         airplane if it is inside of any wing, fuselage, or propulsor. Each of these has this method, too.
 
-        This is a fast estimate, not the exact distance. Near the surface, it is mostly within 0.86 to 1.15 times the
-        true distance, in either direction. It can be too large: by up to about a third near winglets and other bends
-        between sections, and by up to a half where a wing folds back over itself, so add margin there. Far away, it
-        is often smaller than the true distance. It is zero on the surface, up to a few millimeters on an airliner.
+        This is a fast estimate, not the exact distance. Measured against fine meshes, at points within 2% of the
+        size of a part from its surface, it is this many times the true distance:
+
+        * Outside: 0.9 to 1.2 on wings, also tapered and twisted ones, and on fuselages; up to 1.4 at bends between
+          wing sections, such as winglets, and 1.5 where a wing folds back over itself.
+
+        * Inside: 0.7 to 1.06 on wings, and on fuselages up to 1.1; up to 1.3 just behind a round nose and between
+          cross-sections that are tilted to each other. Too large inside means that a box can stick out: there, ask
+          for a third more depth than you need.
+
+        * Farther away, up to 1.2, and often much smaller, such as outside of the blunt end of a fuselage.
+
+        * Between cross-sections that are tilted to each other by about 20 degrees, points within about 3% of the
+          radius from the surface can be on the wrong side. On a tapered wing with a chord of 6 m, it is up to 1 cm.
+
+        * The distance jumps a little at the plane between two sections, as the estimate changes from one to the
+          other: by about 2% of the distance (0.7 mm at 35 mm inside a wing).
 
         * An optimizer sees only the points that you give, and a curved surface can come closer between them. So check
           a grid of points on each face of a box, not only its corners. For boxes with centers `c` and sizes `s`,
@@ -1124,8 +1137,8 @@ class Airplane(AeroSandboxObject):
         rounding : float
             Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
             It also moves every other distance a little, by about rounding**2 / (4 * the distance to the nearest edge),
-            and makes it jump by about rounding**2 / 4 / (1 m) at the plane between two sections (0.02 mm for 1 cm). It
-            may be a number, a tensor, or a variable of `Opti`.
+            and adds a jump of about rounding**2 / 4 / (1 m) at the plane between two sections (0.02 mm for 1 cm) to
+            the one above. It may be a number, a tensor, or a variable of `Opti`.
 
         Returns
         -------
