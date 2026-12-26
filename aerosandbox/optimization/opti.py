@@ -3308,9 +3308,9 @@ class OptiSol:
         The solver only sees numbers. By the implicit function theorem, the derivatives of its solution follow from the
         equations that hold there. If there is an objective, these are that the gradient of the Lagrangian is zero, and that
         the multiplier of each inequality times the distance to its limit is the tiny number at which the solver stopped. So
-        nothing has to decide which limits are active, which would depend on the units. Two Newton steps with these equations, in the arrays of the
-        library, and with the Jacobian in numbers, give the first and the second derivatives. The values stay those of the
-        solver.
+        nothing has to decide which limits are active, which would depend on the units. Two Newton steps with these
+        equations, in the arrays of the library, and with the Jacobian in numbers, give the first and the second derivatives.
+        The values stay those of the solver.
         """
         problem = self.problem
         # The user can change the tensors in place later

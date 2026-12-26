@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import AeroSandboxObject, ExplicitAnalysis
-from aerosandbox.common import _float_results, get_numbers
+from aerosandbox.common import _float_results, find_in, get_numbers
 import aerosandbox.numpy as np
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
@@ -711,9 +711,9 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         thin_airfoil_CLas = 2 * np.pi * np.radians(1) / cos_sweeps
         vortex_strengths = self._initial_vortex_strengths
-        inputs = [AIC, V_normal, V_aft, Res]
-        is_symbolic = np.is_symbolic([*inputs, vortex_strengths])
-        has_tensors = not is_symbolic and not np.is_number(inputs)
+        # The airfoils can contain variables or tensors, too
+        is_symbolic = bool(find_in(self, lambda x: np.is_symbolic(x) or None))
+        has_tensors = not is_symbolic and find_in(self, np.library_of) is not None
         if has_tensors:  # Take the steps with numbers
             numbers = get_numbers(self)
             numbers.verbose = False
