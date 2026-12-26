@@ -477,10 +477,17 @@ def _search(
         second[:, :, None],
         samples,
     )
-    q = points[:, None, None, None, :]
+    ### (As products of matrices, (point, 3) by (3, section * piece * sample): this is most of the work)
     along = b - a
-    t = onp.clip(onp.sum((q - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1)
-    d2 = onp.sum((a + t[..., None] * along - q) ** 2, axis=-1)
+    a_flat, along_flat = a.reshape(-1, 3), along.reshape(-1, 3)
+    to_a = (
+        onp.sum(points**2, -1)[:, None] - 2 * points @ a_flat.T + onp.sum(a_flat**2, -1)
+    )  # |q - a|^2
+    lengths = onp.sum(along_flat**2, -1)
+    over = points @ along_flat.T - onp.sum(a_flat * along_flat, -1)  # (q - a) . along
+    t = onp.clip(over / nonzero(lengths), 0, 1)
+    d2 = onp.maximum(to_a - 2 * t * over + t**2 * lengths, 0)
+    d2 = d2.reshape(len(points), *a.shape[:-1])
     nearest = onp.argmin(d2, axis=-1)
     sampled = onp.sqrt(onp.take_along_axis(d2, nearest[..., None], -1)[..., 0])
     sampled = onp.where(
@@ -513,16 +520,28 @@ def _search(
         )
         return a, da, dda, b, db, ddb
 
-    ### Newton's method on each of them: for each parameter, t is the closest point of the straight line
+    ### Newton's method on each of them: for each parameter, t is the closest point of the straight line. Each stops
+    ### once its step is as small as the precision of the numbers.
     low, high = lo_c.copy(), hi_c.copy()
+    active = onp.arange(len(param))
     for _ in range(_STEPS):
-        a, da, dda, b, db, ddb = at(param)
+        if len(active) == 0:
+            break
+        x, q = param[active], p[active]
+        (a, da, dda), (b, db, ddb) = _patch_points(
+            curves,
+            tuple(f[active] for f in frames_a),
+            tuple(f[active] for f in frames_b),
+            data_a[active],
+            data_b[active],
+            x,
+        )
         along, d_along = b - a, db - da
         t = onp.clip(
-            onp.sum((p - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1
+            onp.sum((q - a) * along, -1) / nonzero(onp.sum(along**2, -1)), 0, 1
         )
         w = t[..., None]
-        offset = a + w * along - p
+        offset = a + w * along - q
         tangent = da + w * d_along
         slope = onp.sum(offset * tangent, -1)
         curvature = onp.sum(tangent**2, -1) + onp.sum(
@@ -537,14 +556,16 @@ def _search(
             curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1))
         )
         ### A step that leaves the range ends at its end; one that the slope says goes the wrong way is halved
-        low = onp.where(slope < 0, onp.maximum(low, param), low)
-        high = onp.where(slope > 0, onp.minimum(high, param), high)
-        new = onp.clip(param + step, lo_c, hi_c)
-        new = onp.where((new < low) | (new > high), (low + high) / 2, new)
-        converged = onp.all(onp.abs(new - param) <= 1e-13 * (hi_c - lo_c))
-        param = new
-        if converged:  # To the precision of the numbers
-            break
+        low[active] = onp.where(slope < 0, onp.maximum(low[active], x), low[active])
+        high[active] = onp.where(slope > 0, onp.minimum(high[active], x), high[active])
+        new = onp.clip(x + step, lo_c[active], hi_c[active])
+        new = onp.where(
+            (new < low[active]) | (new > high[active]),
+            (low[active] + high[active]) / 2,
+            new,
+        )
+        param[active] = new
+        active = active[onp.abs(new - x) > 1e-13 * (hi_c[active] - lo_c[active])]
 
     a, da, dda, b, db, ddb = at(param)
     along = b - a
