@@ -1,8 +1,7 @@
 import aerosandbox.numpy as np
-from aerosandbox.numpy.typing import Vectorizable
 
 
-def softmax_scalefree(x: list[Vectorizable]) -> Vectorizable:
+def softmax_scalefree(x: np.ndarray) -> float:
     """
     Compute a smooth maximum of the elements of `x`, with an automatically-chosen smoothing scale.
 
@@ -11,23 +10,25 @@ def softmax_scalefree(x: list[Vectorizable]) -> Vectorizable:
 
     Note: this is intentionally NOT the same function as `aerosandbox.numpy.softmax_scalefree`,
     despite the shared name. That function takes `*args` and scales its softness by the L2 norm of
-    the inputs; this one takes a single list and scales by the maximum element. The two give
+    the inputs; this one takes a single vector and scales by the maximum element. The two give
     (slightly) different numerical results, so they cannot be interchanged without changing
     AeroBuildup outputs.
 
     Parameters
     ----------
-    x : list[Vectorizable]
-        A list of values to take the smooth maximum of.
+    x : np.ndarray
+        A vector of values to take the smooth maximum of.
 
     Returns
     -------
-    Vectorizable
+    float
         The smooth maximum of the values in `x`.
     """
     if len(x) == 1:
         return x[0]
-    else:
-        softness = np.max(np.array([1e-6] + x)) * 0.01
-
-        return np.softmax(*x, softness=softness)
+    softness = 0.01 * np.maximum(np.max(x), 1e-6)
+    x = x / softness
+    largest = np.max(x)
+    # Far below the largest one, the exponent is limited, so that nothing underflows
+    exponents = np.maximum(x - largest, -500)
+    return softness * (largest + np.log(np.sum(np.exp(exponents))))

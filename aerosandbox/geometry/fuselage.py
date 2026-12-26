@@ -3,6 +3,7 @@ from aerosandbox import AeroSandboxObject
 from typing import Any, Callable, Literal, Sequence
 import aerosandbox.numpy as np
 import copy
+from aerosandbox.geometry.common import nonzero, square_root, stack_attribute
 from aerosandbox.numpy.typing import Scalar, Vectorizable
 from aerosandbox.weights.mass_properties import MassProperties
 from aerosandbox.weights.mass_properties_of_shapes import _mass_properties_of_loft
@@ -185,6 +186,13 @@ class Fuselage(AeroSandboxObject):
         new_fuse.xsecs = [xsec.translate(xyz) for xsec in new_fuse.xsecs]
         return new_fuse
 
+    def _stack_xsecs(self) -> "FuselageXSec":
+        """Return all cross-sections as a single one, whose attributes are arrays with a value or a row for each."""
+        names = ("xyz_c", "xyz_normal", "width", "height", "shape")
+        return FuselageXSec(
+            **{name: stack_attribute(self.xsecs, name) for name in names}
+        )
+
     def area_wetted(self) -> float:
         """
         Return the wetted area of the fuselage.
@@ -197,37 +205,29 @@ class Fuselage(AeroSandboxObject):
         float
             The wetted area of the fuselage.
         """
-        area = 0
+        xsecs = self._stack_xsecs()
+        perimeters = xsecs.xsec_perimeter()
 
-        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
-            perimeter_a = xsec_a.xsec_perimeter()
-            perimeter_b = xsec_b.xsec_perimeter()
+        # The vectors between the centers, and their components normal to the xsecs
+        separations = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
+        normals = xsecs.compute_frame()[0]
+        normals = normals[:-1] + normals[1:]
+        separations_squared = np.sum(separations**2, axis=1)
+        normal_separations_squared = np.sum(separations * normals, axis=1) ** 2 / (
+            np.sum(normals**2, axis=1) + 1e-16
+        )
 
-            # The vector between the centers, and its component normal to the xsecs
-            separation = xsec_b.xyz_c - xsec_a.xyz_c
-            normal = xsec_a.compute_frame()[0] + xsec_b.compute_frame()[0]
-            separation_squared = np.dot(separation, separation)
-            normal_separation_squared = np.dot(separation, normal) ** 2 / (
-                np.dot(normal, normal) + 1e-16
-            )
+        # The distance that the skin moves inward from one xsec to the other. For a circle, this
+        # radius is the radius. For any shape, it gives a flat end its exact area.
+        radii = 2 * xsecs._area_over_perimeter()
+        radius_changes = radii[:-1] - radii[1:]
 
-            # The distance that the skin moves inward from one xsec to the other. For a circle, this
-            # radius is the radius. For any shape, it gives a flat end its exact area.
-            radius_change = 2 * (
-                xsec_a._area_over_perimeter() - xsec_b._area_over_perimeter()
-            )
-
-            # The length of the skin, as a root-mean-square around the perimeter. (A tangential offset
-            # of the centers adds half of its square, the mean of cos^2.)
-            slant_length = (
-                (normal_separation_squared + separation_squared) / 2
-                + radius_change**2
-                + 1e-100
-            ) ** 0.5
-
-            area += (perimeter_a + perimeter_b) / 2 * slant_length
-
-        return area
+        # The length of the skin, as a root-mean-square around the perimeter. (A tangential offset
+        # of the centers adds half of its square, the mean of cos^2.)
+        slant_lengths = square_root(
+            (normal_separations_squared + separations_squared) / 2 + radius_changes**2
+        )
+        return np.sum((perimeters[:-1] + perimeters[1:]) / 2 * slant_lengths)
 
     def area_projected(
         self,
@@ -282,39 +282,26 @@ class Fuselage(AeroSandboxObject):
         else:
             raise ValueError("Bad value of `type`!")
 
-        frames = [xsec.compute_frame() for xsec in self.xsecs]
+        xsecs = self._stack_xsecs()
+        x = xsecs.xyz_c[:, 0]
+        steps = xsecs.xyz_c[1:] - xsecs.xyz_c[:-1]
+        xg, yg, zg = xsecs.compute_frame()
+        sizes, widths, heights = xsecs._size_and_proportions()
 
-        def triangle_area(xsec, frame, step):
-            """Half of the parallelogram of a step along the fuselage and the visible width there."""
-            size, width, height = xsec._size_and_proportions()
-            width = width * np.cross(step, frame[1])[normal]
-            height = height * np.cross(step, frame[2])[normal]
-            return size * (width**2 + height**2 + 1e-100) ** 0.5 / 2
+        def get_triangle_areas(ends: slice):
+            """Halves of the parallelograms of the steps along the fuselage and the visible widths at one of their ends."""
+            visible_width_squared = (
+                widths[ends] * np.cross(steps, yg[ends])[:, normal]
+            ) ** 2 + (heights[ends] * np.cross(steps, zg[ends])[:, normal]) ** 2
+            return sizes[ends] * square_root(visible_width_squared) / 2
 
-        side_area = 0
-        side_x_moment = 0
-        for i in range(len(self.xsecs) - 1):
-            step = self.xsecs[i + 1].xyz_c - self.xsecs[i].xyz_c
-            triangle_a, triangle_b = [
-                triangle_area(self.xsecs[k], frames[k], step) for k in (i, i + 1)
-            ]
-            area = triangle_a + triangle_b
-            side_area += area
-            side_x_moment += (
-                self.xsecs[i].xyz_c[0] * area
-                + step[0] * (triangle_a + 2 * triangle_b) / 3
-            )
+        a, b = get_triangle_areas(slice(None, -1)), get_triangle_areas(slice(1, None))
+        side_area = np.sum(a + b)
+        side_x_moment = np.sum(x[:-1] * (a + b) + steps[:, 0] * (a + 2 * b) / 3)
 
-        ends = [
-            np.fabs(xsec.xsec_area() * frame[0][normal])
-            for xsec, frame in zip(self.xsecs, frames)
-        ]
-        end_area = 0
-        for end in ends:
-            end_area = np.maximum(end_area, end)
-        end_x = sum(end * xsec.xyz_c[0] for end, xsec in zip(ends, self.xsecs)) / (
-            sum(ends) + 1e-100
-        )
+        ends = np.fabs(xsecs.xsec_area() * xg[:, normal])
+        end_area = np.max(ends)
+        end_x = np.sum(ends * x) / nonzero(np.sum(ends))
 
         return side_area + end_area, side_x_moment + end_area * end_x
 
@@ -382,63 +369,49 @@ class Fuselage(AeroSandboxObject):
         """
         return np.linalg.norm(self.xsecs[-1].xyz_c - self.xsecs[0].xyz_c)
 
-    def volume(self, _sectional: bool = False) -> float | list[float]:
+    def volume(self, _sectional: bool = False) -> float | np.ndarray:
         """
         Compute the volume of the Fuselage.
 
         Parameters
         ----------
         _sectional : bool
-            A boolean. If False, returns the total volume. If True, returns a list of volumes
+            A boolean. If False, returns the total volume. If True, returns an array of volumes
             for each of the `n-1` lofted sections (between the `n` fuselage cross-sections in
             fuselage.xsec).
 
         Returns
         -------
-        float | list[float]
+        float | np.ndarray
             The computed volume.
         """
-        sectional_volumes = []
-        frames = [xsec.compute_frame() for xsec in self.xsecs]
+        xsecs = self._stack_xsecs()
+        xg, yg, zg = xsecs.compute_frame()
+        widths, heights = xsecs.width, xsecs.height
+        shape_factors = xsecs._area_shape_factor()
 
-        for i in range(len(self.xsecs) - 1):
-            xsec_a, xsec_b = self.xsecs[i], self.xsecs[i + 1]
-            (xg_a, yg_a, zg_a), (xg_b, yg_b, zg_b) = frames[i], frames[i + 1]
-
-            # The width and height vectors of the xsecs vary linearly along the section, so the
-            # area vector (their cross product, times a factor for the shape) is quadratic, and
-            # this integral of it is exact if both xsecs have the same shape.
-            area_vector_a = xsec_a.xsec_area() * xg_a
-            area_vector_b = xsec_b.xsec_area() * xg_b
-            mean_shape_factor = (
-                xsec_a._area_shape_factor() + xsec_b._area_shape_factor()
-            ) / 2
-            cross_term = (
-                mean_shape_factor
-                * (
-                    xsec_a.width * xsec_b.height * np.cross(yg_a, zg_b)
-                    + xsec_b.width * xsec_a.height * np.cross(yg_b, zg_a)
-                )
-                / 2
+        # The width and height vectors of the xsecs vary linearly along each section, so the
+        # area vector (their cross product, times a factor for the shape) is quadratic, and
+        # this integral of it is exact if both xsecs have the same shape.
+        area_vectors = xsecs.xsec_area()[:, None] * xg
+        cross_terms = (
+            (widths[:-1] * heights[1:])[:, None] * np.cross(yg[:-1], zg[1:])
+            + (widths[1:] * heights[:-1])[:, None] * np.cross(yg[1:], zg[:-1])
+        ) * (shape_factors[:-1] + shape_factors[1:])[:, None]
+        sectional_volumes = (
+            np.sum(
+                (xsecs.xyz_c[1:] - xsecs.xyz_c[:-1])
+                * (area_vectors[:-1] + area_vectors[1:] + cross_terms / 4),
+                axis=1,
             )
-            sectional_volumes.append(
-                np.dot(
-                    xsec_b.xyz_c - xsec_a.xyz_c,
-                    area_vector_a + area_vector_b + cross_term,
-                )
-                / 3
-            )
-
-        volume = sum(sectional_volumes)
+            / 3
+        )
+        volume = np.sum(sectional_volumes)
 
         # The volume is positive in total, no matter whether the xsecs are given from nose to tail
         # or from tail to nose, and whether their normal vectors point forward or backward.
         sign = np.where(volume < 0, -1, 1)
-
-        if _sectional:
-            return [sign * v for v in sectional_volumes]
-        else:
-            return sign * volume
+        return sign * (sectional_volumes if _sectional else volume)
 
     def mass_properties(
         self,
@@ -621,46 +594,17 @@ class Fuselage(AeroSandboxObject):
             A list of points, where each point is a 3-element array of the form `[x, y, z]`.
             Goes from the nose to the tail.
         """
-
-        points_on_line: list[np.ndarray] = []
-
-        try:
-            if len(y_nondim) != len(self.xsecs):
+        for name, value in {"y_nondim": y_nondim, "z_nondim": z_nondim}.items():
+            if np.ndim(value) > 0 and np.length(value) != len(self.xsecs):
                 raise ValueError(
-                    f"If `y_nondim` is an iterable, it should be the same length as `Fuselage.xsecs` ({len(self.xsecs)})."
+                    f"If `{name}` is an iterable, it should be the same length as `Fuselage.xsecs` ({len(self.xsecs)})."
                 )
-        except TypeError:
-            pass
 
-        try:
-            if len(z_nondim) != len(self.xsecs):
-                raise ValueError(
-                    f"If `z_nondim` is an iterable, it should be the same length as `Fuselage.xsecs` ({len(self.xsecs)})."
-                )
-        except TypeError:
-            pass
-
-        for i, xsec in enumerate(self.xsecs):
-            origin = xsec.xyz_c
-            xg_local, yg_local, zg_local = xsec.compute_frame()
-
-            try:
-                xsec_y_nondim = y_nondim[i]
-            except (TypeError, IndexError):
-                xsec_y_nondim = y_nondim
-
-            try:
-                xsec_z_nondim = z_nondim[i]
-            except (TypeError, IndexError):
-                xsec_z_nondim = z_nondim
-
-            xsec_point = origin + (
-                xsec_y_nondim * (xsec.width / 2) * yg_local
-                + xsec_z_nondim * (xsec.height / 2) * zg_local
-            )
-            points_on_line.append(xsec_point)
-
-        return points_on_line
+        xsecs = self._stack_xsecs()
+        _, yg, zg = xsecs.compute_frame()
+        y = np.array(y_nondim) * xsecs.width / 2
+        z = np.array(z_nondim) * xsecs.height / 2
+        return list(xsecs.xyz_c + y[:, None] * yg + z[:, None] * zg)
 
     def draw(self, *args, **kwargs):
         """
@@ -766,10 +710,9 @@ class Fuselage(AeroSandboxObject):
         new_xsecs = []
         length_fractions_along_section = spacing_function(0, 1, ratio + 1)[:-1]
 
-        for xsec_a, xsec_b in zip(self.xsecs[:-1], self.xsecs[1:]):
-            normal_a = xsec_a.compute_frame()[0]
-            normal_b = xsec_b.compute_frame()[0]
+        normals = self._stack_xsecs().compute_frame()[0]
 
+        for i, (xsec_a, xsec_b) in enumerate(zip(self.xsecs[:-1], self.xsecs[1:])):
             for s in length_fractions_along_section:
                 a_weight = 1 - s
                 b_weight = s
@@ -777,7 +720,7 @@ class Fuselage(AeroSandboxObject):
                 new_xsecs.append(
                     FuselageXSec(
                         xyz_c=xsec_a.xyz_c * a_weight + xsec_b.xyz_c * b_weight,
-                        xyz_normal=normal_a * a_weight + normal_b * b_weight,
+                        xyz_normal=normals[i] * a_weight + normals[i + 1] * b_weight,
                         width=xsec_a.width * a_weight + xsec_b.width * b_weight,
                         height=xsec_a.height * a_weight + xsec_b.height * b_weight,
                         shape=xsec_a.shape * a_weight + xsec_b.shape * b_weight,
@@ -839,29 +782,30 @@ def _compute_frame_from_normal(
     Parameters
     ----------
     xyz_normal : np.ndarray
-        The direction of the x-axis, in geometry axes. Does not need to be a unit vector.
+        The direction of the x-axis, in geometry axes. Does not need to be a unit vector. For several frames, an array
+        with a row for each.
 
     Returns
     -------
     tuple[np.ndarray, np.ndarray, np.ndarray]
         A tuple of (xg_local, yg_local, zg_local), in geometry axes.
     """
-    xg_local = xyz_normal / np.linalg.norm(xyz_normal)
+    xg_local = xyz_normal / np.linalg.norm(xyz_normal, axis=-1, keepdims=True)
+    x, y = xg_local[..., 0], xg_local[..., 1]
 
-    horizontal_norm_squared = xg_local[0] ** 2 + xg_local[1] ** 2
+    horizontal_norm_squared = x**2 + y**2
     is_vertical = horizontal_norm_squared < 1e-20
     horizontal_norm = np.where(is_vertical, 1, horizontal_norm_squared) ** 0.5
-    yg_local = np.array(
+    yg_local = np.stack(
         [
-            np.where(is_vertical, 0, -xg_local[1] / horizontal_norm),
-            np.where(is_vertical, 1, xg_local[0] / horizontal_norm),
-            0,
-        ]
+            np.where(is_vertical, 0, -y / horizontal_norm),
+            np.where(is_vertical, 1, x / horizontal_norm),
+            0 * x,
+        ],
+        axis=-1,
     )
 
-    zg_local = np.cross(xg_local, yg_local)
-
-    return xg_local, yg_local, zg_local
+    return xg_local, yg_local, np.cross(xg_local, yg_local)
 
 
 class FuselageXSec(AeroSandboxObject):

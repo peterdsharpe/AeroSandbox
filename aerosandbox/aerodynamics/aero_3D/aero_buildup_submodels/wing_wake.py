@@ -3,6 +3,7 @@ from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_s
     calculate_induced_velocity_horseshoe,
 )
 from aerosandbox.geometry import Wing
+from aerosandbox.geometry.common import nonzero
 
 
 def tall(array):
@@ -19,8 +20,8 @@ def interpolation_matrix(x, nodes):
     ascending order. Beyond the first and the last node, the value is that of the nearest node.
     """
     distances = np.add(tall(x), -wide(nodes[:-1]))
-    widths = wide(nodes[1:] - nodes[:-1]) + 1e-100
-    fractions = np.clip(np.multiply(distances, 1 / widths), 0, 1)
+    widths = wide(nonzero(nodes[1:] - nodes[:-1]))
+    fractions = np.clip(distances / widths, 0, 1)
     edge = np.ones((np.length(x), 1))
     return np.concatenate([edge, fractions], axis=1) - np.concatenate(
         [fractions, 0 * edge], axis=1
@@ -46,89 +47,88 @@ class WingWake:
     1940.
     """
 
-    def __init__(self, wing: Wing):
-        sides = [1, -1] if wing.symmetric else [1]
-        section_ids = [  # The same sections as in `AeroBuildup.wing_aerodynamics()`
-            i for i in range(len(wing.xsecs) - 1) if wing._section_has_span(i)
-        ]
-        n_sections = len(section_ids)
-        has_two_halves = wing._has_two_halves()  # From tip to tip, with symmetric=False
+    def __init__(self, wing: Wing, properties: dict):
+        """
+        Find the vortices of a wing, and their strengths.
+
+        Parameters
+        ----------
+        wing : Wing
+            The wing.
+        properties : dict
+            What `WingStrips` knows about the geometry of the wing.
+        """
+        sections = properties["sections"]
+        sides = np.array([1, -1] if wing.symmetric else [1])
+        n_sides, n_sections = len(sides), len(sections)
+        has_two_halves = properties["has_two_halves"]
         # Vortices per section and side
         n = int(np.ceil((8 if has_two_halves is False else 16) / n_sections))
         fractions = np.linspace(0, 1, n + 1)
+        middles = (fractions[:-1] + fractions[1:]) / 2
 
-        quarter_chords = [
-            wing._compute_xyz_of_WingXSec(i, x_nondim=0.25, z_nondim=0)
-            for i in range(len(wing.xsecs))
+        quarter_chords, chords = properties["quarter_chords"], properties["chords"]
+        spans = properties["sectional_spans"][sections]
+        total_span = np.sum(properties["sectional_spans"])
+
+        ### Find the vertices of the vortices. The first axes are the sections, the sides, and the vortices.
+        a, b = quarter_chords[sections], quarter_chords[sections + 1]
+        vertices = a[:, None, None] + (b - a)[:, None, None] * fractions[:, None]
+        mirror = np.stack([np.ones(n_sides), sides, np.ones(n_sides)], axis=1)
+        vertices = vertices * mirror[:, None]
+        side = np.arange(n_sides)[:, None]
+        is_left_side = sides[:, None] == -1
+        self.left, self.right = [  # The outer vertex is the left one on the left side
+            np.reshape(vertices[:, side, np.arange(n) + is_outer], (-1, 3))
+            for is_outer in (is_left_side, ~is_left_side)
         ]
-        spans = wing.span(type="yz", _sectional=True)
+        self.centers = (self.left + self.right) / 2
 
-        ### Find the vertices of the vortices, and the position of their centers along the span, from the wing's middle.
-        if wing.symmetric:
-            inner = np.abs(quarter_chords[0][1])
-            half_span = inner + sum(spans)
-        else:
-            inner = -sum(spans) / 2
-            half_span = sum(spans) / 2
-
-        lefts, rights, positions, widths, chords = [], [], [], [], []
-
-        for section_id in section_ids:
-            a, b = quarter_chords[section_id], quarter_chords[section_id + 1]
-            span = spans[section_id]
-            chord_a, chord_b = [wing.xsecs[section_id + i].chord for i in (0, 1)]
-            for side in sides:
-                points = [a[i] + (b[i] - a[i]) * fractions for i in range(3)]
-                points[1] = side * points[1]
-                inboard = [p[:-1] for p in points]
-                outboard = [p[1:] for p in points]
-                lefts.append(inboard if side == 1 else outboard)
-                rights.append(outboard if side == 1 else inboard)
-                positions.append(
-                    side * (inner + span * (fractions[:-1] + fractions[1:]) / 2)
-                )
-                widths.append(span / n * np.ones(n))
-                chords.append(
-                    chord_a + (chord_b - chord_a) * (fractions[:-1] + fractions[1:]) / 2
-                )
-            inner = inner + span
-
-        self.centers = [
-            np.concatenate([(a[i] + b[i]) / 2 for a, b in zip(lefts, rights)])
-            for i in range(3)
-        ]
-        self.chords = np.concatenate(chords)
+        a, b = chords[sections], chords[sections + 1]
+        self.chords = np.repeat(
+            a[:, None] + (b - a)[:, None] * middles[None], n_sides, axis=0
+        )
+        self.chords = np.reshape(self.chords, -1)
 
         self.has_bridge = wing.symmetric
         if self.has_bridge:
             # Another vortex bridges the gap between the left and the right root, if there is one
-            root = [quarter_chords[0][i] * np.ones(1) for i in range(3)]
-            mirrored_root = [root[0], -root[1], root[2]]
-            lefts.append(mirrored_root)
-            rights.append(root)
-
-        self.left = [np.concatenate([p[i] for p in lefts]) for i in range(3)]
-        self.right = [np.concatenate([p[i] for p in rights]) for i in range(3)]
-        self.mean_width = sum(spans) / (n * n_sections)
+            root = quarter_chords[:1]
+            self.left = np.concatenate([self.left, root * np.array([1, -1, 1])])
+            self.right = np.concatenate([self.right, root])
+        self.mean_width = total_span / (n * n_sections)
 
         ### Find the strengths of the vortices, for a unit circulation of each section.
-        position = np.concatenate(positions)
-        width = np.concatenate(widths)
+        # The positions of their centers along the span, from the wing's middle
+        if wing.symmetric:
+            inner = np.abs(quarter_chords[0, 1])
+            half_span = inner + total_span
+        else:
+            inner = -total_span / 2
+            half_span = total_span / 2
+        starts = inner + np.cumsum(spans) - spans
+        position = np.repeat(starts, n) + np.repeat(spans, n) * np.tile(
+            middles, n_sections
+        )
+        position = np.reshape(
+            np.reshape(position, (n_sections, 1, n)) * sides[:, None], -1
+        )
+        width = np.repeat(spans / n, n_sides * n)
         ellipse = (1 - (position / half_span) ** 2) ** 0.5
 
         # The section that each vortex belongs to
-        sections = np.kron(np.eye(n_sections * len(sides)), np.ones((n, 1)))
+        section_of_vortex = np.kron(np.eye(n_sections * n_sides), np.ones((n, 1)))
         # The same, but giving the mean of the left and the right side
         sections_mean = np.kron(
-            np.eye(n_sections), np.ones((len(sides) * n, len(sides))) / len(sides)
+            np.eye(n_sections), np.ones((n_sides * n, n_sides)) / n_sides
         )
         if has_two_halves is not False:
-            mirrored = interpolation_matrix(-position, position) @ sections
+            mirrored = interpolation_matrix(-position, position) @ section_of_vortex
             sections_mean = np.where(
-                has_two_halves, (sections + mirrored) / 2, sections
+                has_two_halves, (section_of_vortex + mirrored) / 2, section_of_vortex
             )
         # The mean over the vortices of each section
-        self.averaging = sections.T / n
+        self.averaging = section_of_vortex.T / n
 
         self.distribution = (
             sections_mean
@@ -137,20 +137,12 @@ class WingWake:
         if wing.symmetric:
             # The bridging vortex has half the circulation at the roots, since AeroBuildup counts half of the gap as a
             # part of the span. As there, this fades out if the wing is vertical, as with twin fins.
-            roots = np.zeros((1, len(sections)))
-            roots[0, 0] = roots[0, n] = 0.5
-            self.distribution = (
-                np.concatenate([np.eye(len(sections)), 0 * roots]) @ self.distribution
-                + 0.5
-                * np.cosd(wing.mean_dihedral_angle()) ** 2
-                * np.concatenate([0 * np.eye(len(sections)), roots])
-                @ self.distribution
-            )
+            roots = (self.distribution[:1] + self.distribution[n : n + 1]) / 2
+            share = 0.5 * np.cosd(wing.mean_dihedral_angle()) ** 2
+            self.distribution = np.concatenate([self.distribution, share * roots])
 
         ### Go from sections to strips
-        strips = np.kron(
-            np.eye(n_sections), np.kron(np.ones((1, 2)), np.eye(len(sides)))
-        )
+        strips = np.kron(np.eye(n_sections), np.kron(np.ones((1, 2)), np.eye(n_sides)))
         self.averaging = strips.T @ self.averaging
         self.distribution = self.distribution @ (strips / 2)
 
@@ -181,9 +173,9 @@ class WingWake:
                 axis=1,
             )
         velocities = calculate_induced_velocity_horseshoe(
-            *[tall(x) for x in self.centers],
-            *[wide(x) for x in other.left],
-            *[wide(x) for x in other.right],
+            *[tall(self.centers[:, i]) for i in range(3)],
+            *[wide(other.left[:, i]) for i in range(3)],
+            *[wide(other.right[:, i]) for i in range(3)],
             vortex_core_radius=1e-8,
             # As in `LiftingLine`, for trailing vortices that pass close to another wing
             trailing_vortex_core_radius=0.01 * other.mean_width,
@@ -211,9 +203,7 @@ class WingWake:
 
         def log_distance(a, b):
             return 0.5 * np.log(
-                np.add(tall(a[1]), -wide(b[1])) ** 2
-                + np.add(tall(a[2]), -wide(b[2])) ** 2
-                + radius_squared
+                np.sum((a[:, None, 1:] - b[None, :, 1:]) ** 2, axis=2) + radius_squared
             )
 
         influence = (

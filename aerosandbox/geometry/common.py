@@ -21,3 +21,19 @@ def reflect_over_XZ_plane(input_vector):
             "The function expected either a 3-element vector or a Nx3 array!"
         )
     return input_vector * np.array([1, -1, 1])
+
+
+def stack_attribute(xsecs: list, name: str) -> np.ndarray:
+    """Return an attribute of all cross-sections, such as "chord", as an array with a value or a row for each."""
+    values = np.array([getattr(xsec, name) for xsec in xsecs])
+    return values if xsecs or not name.startswith("xyz") else np.zeros((0, 3))
+
+
+def nonzero(x):
+    """Return `x`, but 1 where it is zero, for a denominator where the numerator is zero, too."""
+    return np.where(x == 0, 1, x)
+
+
+def square_root(x):
+    """Return the square root, but with a derivative of zero at zero, where it is infinite."""
+    return np.where(x == 0, 0, nonzero(x) ** 0.5)
