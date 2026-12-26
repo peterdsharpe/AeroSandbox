@@ -1,7 +1,6 @@
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import Vectorizable
 from typing import Callable
-import scipy
 
 
 #         Welcome to the unsteady aerodynamics library!
@@ -183,7 +182,7 @@ def _duhamel_integral(integrand: Callable[[float, float], float], s: float) -> f
     semichords apart.
     """
     breaks = np.arange(2, s, 2)
-    return scipy.integrate.quad(
+    return np.quad(
         integrand,
         0,
         s,
@@ -232,7 +231,7 @@ def calculate_lift_due_to_transverse_gust(
             "Please provide either a Callable or a float for the angle of attack"
         )
 
-    if isinstance(angle_of_attack, float) or isinstance(angle_of_attack, int):
+    if not callable(angle_of_attack):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack)
@@ -253,12 +252,12 @@ def calculate_lift_due_to_transverse_gust(
             * np.cos(AoA_function(s - sigma))
         )
 
-    lift_coefficient = np.zeros_like(reduced_time, dtype=float)
-    for i, s in enumerate(reduced_time):
+    lift_coefficient = []
+    for s in reduced_time:
         integrated_value = _duhamel_integral(integrand, s)
-        lift_coefficient[i] = 2 * np.pi * integrated_value / plate_velocity
+        lift_coefficient.append(2 * np.pi * integrated_value / plate_velocity)
 
-    return lift_coefficient
+    return np.array(lift_coefficient)
 
 
 def calculate_lift_due_to_pitching_profile(
@@ -292,7 +291,7 @@ def calculate_lift_due_to_pitching_profile(
     if not (reduced_time >= 0).all():
         raise ValueError("Please use positive time. Negative time not supported")
 
-    if isinstance(angle_of_attack, float) or isinstance(angle_of_attack, int):
+    if not callable(angle_of_attack):
 
         def AoA_function(reduced_time):
             return np.deg2rad(angle_of_attack)
@@ -310,16 +309,16 @@ def calculate_lift_due_to_pitching_profile(
     def integrand(sigma, s):
         return dW_ds(sigma) * AoA_function(s - sigma)
 
-    lift_coefficient = np.zeros_like(reduced_time, dtype=float)
+    lift_coefficient = []
 
-    for i, s in enumerate(reduced_time):
+    for s in reduced_time:
         integrated_value = _duhamel_integral(integrand, s)
         # print(integrated_value)
-        lift_coefficient[i] = (
+        lift_coefficient.append(
             2 * np.pi * (AoA_function(s) * wagners_function(0) + integrated_value)
         )
 
-    return lift_coefficient
+    return np.array(lift_coefficient)
 
 
 def added_mass_due_to_pitching(

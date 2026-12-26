@@ -1,12 +1,13 @@
+import functools
 from typing import Any, Callable, Sequence
 
 import numpy as _onp
 
 import aerosandbox.numpy as np
 from aerosandbox.aerodynamics import AVL, AeroBuildup, NonlinearLiftingLine
-from aerosandbox.common import ImplicitAnalysis
+from aerosandbox.common import ImplicitAnalysis, find_in, get_numbers
 from aerosandbox.geometry import Airplane
-from aerosandbox.numpy.typing import Vectorizable
+from aerosandbox.numpy.typing import Array, Vectorizable
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 
@@ -199,7 +200,7 @@ class Trim(ImplicitAnalysis):
         upper_bound = {name: 30 for name in unknowns}
 
         ##### Solve
-        if self.opti_provided:
+        def add_to_opti():
             solution = {
                 name: self.opti.variable(
                     init_guess=init_guess,
@@ -211,26 +212,19 @@ class Trim(ImplicitAnalysis):
             }
             self._set_state(airplane, op_point, solution)
             self.opti.subject_to([error == 0 for error in self._get_errors()])
+
+        inputs = airplane, op_point, mass_props, bank_angle, flight_path_angle, g
+        library = find_in(inputs, np.library_of)
+        is_traced = library == "jax" and find_in(
+            inputs, lambda x: np.is_symbolic(x) or None
+        )
+        if (
+            self.opti_provided or is_traced
+        ):  # By JAX, so the values are known only later
+            add_to_opti()
             return
 
-        def get_errors(x):  # `x` has the shape (n, len(unknowns))
-            self._set_state(
-                airplane,
-                op_point,
-                {
-                    name: x[:, i] if n > 1 else float(x[0, i])
-                    for i, name in enumerate(unknowns)
-                },
-            )
-            errors = self._get_errors()
-            if np.is_symbolic(errors):
-                raise ValueError(
-                    "The inputs contain optimization variables, so pass `opti` too: "
-                    "`asb.Trim(..., opti=opti)`."
-                )
-            return _onp.stack(
-                [_onp.broadcast_to(error, (n,)) for error in errors], axis=1
-            )
+        get_errors = functools.partial(self._get_errors_at, airplane, op_point)
 
         def get_jacobian(x, errors):
             step = 0.01  # [deg]; large enough for AVL, whose output is rounded
@@ -246,6 +240,34 @@ class Trim(ImplicitAnalysis):
         # and damping for each, so that one without a trim does not hold up the others. Between
         # rejected steps, Broyden's method updates the Jacobian, which saves runs of the analysis.
         x = _onp.zeros((n, len(unknowns)))
+        if library in ("torch", "jax"):
+            # Solve with numbers, and then differentiate the equations
+            *inputs, mass_props, bank_angle, flight_path_angle, g = get_numbers(inputs)
+            trim = Trim(
+                *inputs,
+                mass_props,
+                self.controls,
+                bank_angle,
+                flight_path_angle,
+                analysis,
+                g,
+            )
+            solution = {
+                "alpha": trim.op_point.alpha,
+                "beta": trim.op_point.beta,
+                **trim.deflections,
+            }
+            x = _onp.stack([_onp.broadcast_to(solution[i], n) for i in unknowns], 1)
+            step = 0.01  # [deg]
+            differences = [
+                trim._get_errors_at(*inputs, x + step * direction)
+                - trim._get_errors_at(*inputs, x - step * direction)
+                for direction in _onp.eye(len(unknowns))
+            ]
+            jacobian = _onp.stack(differences, axis=2) / (2 * step)
+            get_errors(np.differentiate_root(get_errors, x, jacobian))
+            return
+
         errors = get_errors(x)
         jacobian = get_jacobian(x, errors)
         damping = _onp.full(n, 1e-6)
@@ -327,6 +349,22 @@ class Trim(ImplicitAnalysis):
                 f"The closest state is {state}. There, the errors, as coefficients, are "
                 f"{remaining}."
             )
+
+    def _get_errors_at(self, airplane: Airplane, op_point: OperatingPoint, x) -> Array:
+        """
+        Set the state for values `x` of the unknowns, and get the errors. Both have one row for each operating point.
+        """
+        names = ["alpha", *self.controls, "beta"][: x.shape[1]]
+        solution = {
+            name: x[:, i] if len(x) > 1 else x[0, i] for i, name in enumerate(names)
+        }
+        self._set_state(airplane, op_point, solution)
+        errors = self._get_errors()
+        if np.library_of(errors) == "unsolved":
+            raise ValueError(
+                "The inputs contain optimization variables, so pass `opti` too: `asb.Trim(..., opti=opti)`."
+            )
+        return np.stack([np.broadcast_to(e, (len(x),)) for e in errors], axis=1)
 
     def _set_state(
         self,

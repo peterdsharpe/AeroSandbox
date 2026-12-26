@@ -5,7 +5,12 @@ This module provides numerical differentiation and integration functions.
 
 from typing import Any, Callable
 
-from aerosandbox.numpy._dispatch import get_value, library_of, numpy as _onp
+from aerosandbox.numpy._dispatch import (
+    get_value,
+    library_of,
+    numpy as _onp,
+    stop_derivatives,
+)
 from aerosandbox.numpy.array import centered_mod as _centered_mod
 from aerosandbox.numpy.typing import ArrayLike, Array, Scalar
 
@@ -307,12 +312,14 @@ def trapz(
     return integral
 
 
-def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
+def differentiate_root(
+    get_residual: Callable, root: _onp.ndarray, jacobian: _onp.ndarray | None = None
+) -> Array:
     """
     Give derivatives to a root that a solver found with plain numbers, by the implicit function theorem.
 
-    This takes two Newton steps, element by element, with fixed slopes: the first gives the right first derivatives, and
-    the second one the second derivatives.
+    This takes two Newton steps, with a fixed Jacobian: the first gives the right first derivatives, and the second one the
+    second derivatives. The values stay those of the solver.
 
     Parameters
     ----------
@@ -320,6 +327,9 @@ def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
         A function that is zero at the root. It may depend on arrays of PyTorch or JAX.
     root : ndarray
         The solution.
+    jacobian : ndarray, optional
+        The derivatives of the residual, with the shape `(..., n, n)`, for systems of `n` equations along the last axis. If
+        not given, each element of the residual depends on the same element of the root only.
 
     Returns
     -------
@@ -329,8 +339,19 @@ def differentiate_root(get_residual: Callable, root: _onp.ndarray) -> Array:
     residual = get_residual(root)
     if library_of(residual) is None:
         return root
-    step = 1e-6 * _onp.maximum(1, _onp.abs(root))
-    change = get_value(get_residual(root + step)) - get_value(get_residual(root - step))
-    slope = change / (2 * step)
-    root = root - residual / slope
-    return _onp.asarray(root - get_residual(root) / slope)
+    if jacobian is None:
+        step = 1e-6 * _onp.maximum(1, _onp.abs(root))
+        change = get_value(get_residual(root + step)) - get_value(
+            get_residual(root - step)
+        )
+        inverse = (2 * step / change)[..., None, None]
+    else:
+        inverse = _onp.linalg.inv(jacobian)
+    for _ in range(2):
+        residual = get_residual(root)
+        change = residual - stop_derivatives(residual)
+        if jacobian is None:
+            root = root - change * inverse[..., 0, 0]
+        else:
+            root = root - (inverse @ change[..., None])[..., 0]
+    return _onp.asarray(root)

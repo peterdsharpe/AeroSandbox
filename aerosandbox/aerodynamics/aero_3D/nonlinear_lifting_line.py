@@ -1,6 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 from aerosandbox import ImplicitAnalysis, Opti
-from aerosandbox.common import _float_results
+from aerosandbox.common import _float_results, get_numbers
 from aerosandbox.geometry import Airplane
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -191,8 +191,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         Parameters
         ----------
         solve : bool
-            If True (default), NonlinearLiftingLine acts as a standalone solver, and the
-            governing equations are solved here. If False, the governing-equation residuals are
+            If True (default), the governing equations are solved here, or added to the
+            optimization environment that the analysis belongs to, if any. If False, the governing-equation residuals are
             returned, and are expected to be constrained to zero in an outer optimization
             problem.
 
@@ -234,9 +234,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             self.op_point, "NonlinearLiftingLine"
         )
 
-        self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
-        # is expected to constrain the residuals to zero in the outer optimization problem
-        if self.solve and not self.opti_provided:
+        # If False, the outer optimization problem is expected to constrain the residuals to zero
+        self.solve = solve and not self.opti_provided
+        if self.solve:
             self.opti = Opti()  # Without the equations of earlier runs
 
         if self.verbose:
@@ -467,9 +467,10 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         residuals = vortex_strengths * 2 / (V_perpendicular * chords * cos_sweeps) - CLs
 
-        if self.solve:
+        if solve:
             self.opti.subject_to([residuals == 0])
 
+        if self.solve:
             try:
                 self.sol = self.opti.solve(
                     verbose=False,
@@ -748,11 +749,11 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         """
         if self._initial_vortex_strengths is not None:
             return self._initial_vortex_strengths
-        if self.solve:
+        if self.solve and not np.is_symbolic([self.areas, self.freestream_velocities]):
+            airplane, op_point = get_numbers((self.airplane, self.op_point))
             lifting_line = LiftingLine(
-                airplane=self.airplane,
-                op_point=self.op_point,
-                xyz_ref=self.xyz_ref,
+                airplane=airplane,
+                op_point=op_point,
                 model_size="medium",
                 spanwise_resolution=self.spanwise_resolution,
                 spanwise_spacing_function=self.spanwise_spacing_function,

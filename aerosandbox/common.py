@@ -7,12 +7,12 @@ these objects.
 """
 
 import aerosandbox.numpy as np
-from aerosandbox.optimization.opti import Opti, OptiSol
+from aerosandbox.optimization.opti import Opti, OptiSol, get_opti
 from abc import abstractmethod, ABC
 import copy
 import functools
 import inspect
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 import dill
 from pathlib import Path
 import platform
@@ -49,6 +49,31 @@ def _float_results(results: dict[str, Any]) -> dict[str, Any]:
         return x
 
     return {k: convert(v) for k, v in results.items()}
+
+
+def get_numbers(x):
+    """Return a copy of a data structure with numbers in place of the arrays of PyTorch and JAX."""
+    if isinstance(x, AeroSandboxObject):
+        numbers = copy.copy(x)
+        numbers.__dict__ = get_numbers(x.__dict__)
+        return numbers
+    if isinstance(x, (list, tuple)):
+        items = [get_numbers(i) for i in x]
+        return type(x)(*items) if hasattr(x, "_fields") else type(x)(items)
+    if isinstance(x, dict):
+        return {k: get_numbers(v) for k, v in x.items()}
+    return np.get_value(x)[()] if np.library_of(x) in ("torch", "jax") else x
+
+
+def find_in(x, f: Callable):
+    """Return the first result of `f` for something in a data structure that is not None, if any."""
+    if isinstance(x, AeroSandboxObject):
+        x = x.__dict__
+    if isinstance(x, dict):
+        x = x.values()
+    elif not isinstance(x, (list, tuple)):
+        return f(x)
+    return next((found for i in x if (found := find_in(i, f)) is not None), None)
 
 
 def are_known_to_be_equal(a, b) -> bool:
@@ -736,6 +761,7 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         - If ``opti`` is not provided, a new ``asb.Opti`` environment is
           created, the analysis is solved, and results are substituted in-place.
+        - If the arguments contain variables of an ``Opti``, that is the environment.
         - If ``opti`` is provided, the analysis is added to that environment
           but not solved (user must call ``opti.solve()`` later).
 
@@ -744,6 +770,8 @@ class ImplicitAnalysis(AeroSandboxObject):
 
         @functools.wraps(init_method)
         def init_wrapped(self, *args, opti=None, **kwargs):
+            if opti is None:
+                opti = find_in([args, kwargs], get_opti)
             if opti is None:
                 self.opti = Opti()
                 self.opti_provided = False

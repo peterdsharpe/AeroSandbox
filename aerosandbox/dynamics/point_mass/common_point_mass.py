@@ -1,5 +1,6 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
+from aerosandbox.optimization.opti import get_opti
 from aerosandbox.common import AeroSandboxObject
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Literal, Sequence, TYPE_CHECKING
@@ -462,8 +463,6 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
         >>> simulated = optimized.simulate(sol(time), add_forces, {"thrust": sol(thrust)})
         >>> print(simulated.z_e[-1] - optimized.z_e[-1])  # The error of the discretization
         """
-        from scipy import integrate
-
         if controls is None:
             controls = {}
         init_args = list(inspect.signature(self.__class__.__init__).parameters)[1:]
@@ -478,7 +477,8 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
                 "`sol(dyn).simulate(sol(time), ...)`, with the values of the controls from `sol()`, too."
             )
         time = np.array(time, dtype=float)
-        if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time) <= 0):
+        time_values = np.get_value(time)
+        if time.ndim != 1 or len(time) < 2 or np.any(np.diff(time_values) <= 0):
             raise ValueError("`time` must be a vector of increasing values.")
         for name, value in {
             **self.state,
@@ -508,7 +508,7 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             for k, v in angular_momenta.items():
                 setattr(dyn, k, interpolate(v, t))
             add_forces(dyn, **{k: interpolate(v, t) for k, v in controls.items()})
-            if np.is_symbolic(dyn.control_variables):
+            if get_opti(dyn.control_variables) is not None:
                 raise TypeError(
                     "`add_forces` uses an optimization variable that is not one of its arguments. Make it an argument, "
                     "and give its value from `sol()` in `controls`."
@@ -520,24 +520,25 @@ class _DynamicsPointMassBaseClass(AeroSandboxObject, ABC):
             derivatives = np.concatenate(
                 [np.atleast_1d(v) for v in dyn.unpack_state(dyn.state_derivatives())]
             )
-            if not np.all(np.isfinite(derivatives)):
+            if not np.is_symbolic(derivatives) and not np.all(np.isfinite(derivatives)):
                 raise ValueError(
                     f"The equations of motion give NaN or infinite values at time {t:.6g}, where the state is:\n"
                     f"{dyn.state}"
                 )
             return derivatives
 
-        result = integrate.solve_ivp(
+        y0 = np.array([np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float)
+        result = np.solve_ivp(
             fun=get_derivatives,
             t_span=(time[0], time[-1]),
             t_eval=time,
-            y0=np.array(
-                [np.atleast_1d(v)[0] for v in self.unpack_state()], dtype=float
-            ),
+            y0=y0,
             method="LSODA",
             rtol=1e-8,
             atol=1e-8,
-            max_step=np.max(np.diff(time)),  # So that it cannot step over a short pulse
+            max_step=np.max(
+                np.diff(time_values)
+            ),  # So that it cannot step over a short pulse
         )
         if not result.success:
             raise RuntimeError(f"The simulation failed: {result.message}")

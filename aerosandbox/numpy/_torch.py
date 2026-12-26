@@ -6,7 +6,7 @@ import operator
 import numpy as np
 import torch
 
-from aerosandbox.numpy._dispatch import JOINS, give_up
+from aerosandbox.numpy._dispatch import JOINS, give_up, library_of
 
 
 class Array(torch.Tensor):
@@ -29,6 +29,8 @@ class Array(torch.Tensor):
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """NumPy calls this for `ndarray * tensor`."""
+        if library_of(inputs) == "unsolved":
+            return NotImplemented  # So NumPy asks the unknown of the `Opti`
         out = kwargs.pop("out", None)
         if out is not None:
             result = getattr(ufunc, method)(*inputs, **kwargs)
@@ -63,6 +65,8 @@ _OPERATORS = (
 for _name in _OPERATORS.split():
 
     def _operator(self, other, _original=getattr(torch.Tensor, f"__{_name}__")):
+        if library_of(other) == "unsolved":
+            return NotImplemented
         if isinstance(other, (np.ndarray, np.generic)):
             other = _tensor(other, self)
             # PyTorch does not multiply matrices of integers and floats
@@ -78,6 +82,8 @@ for _name in "add sub mul truediv pow".split():
 
 # PyTorch refuses to copy the result of a calculation
 Array.__deepcopy__ = lambda self, memo: self.clone()
+# PyTorch formats only its own class, as in `f"{x:.3f}"`
+Array.__format__ = lambda self, spec: format(self.as_subclass(torch.Tensor), spec)
 
 
 def _getitem(self, index):
@@ -100,12 +106,21 @@ def _getitem(self, index):
 Array.__getitem__ = _getitem
 
 
+def _without_derivatives(x):
+    while torch._C._functorch.is_gradtrackingtensor(x):  # In `torch.func.grad()`
+        x = torch._C._functorch.get_unwrapped(x)
+    return x
+
+
 def is_symbolic(x) -> bool:
-    return torch._C._functorch.is_batchedtensor(x)
+    return torch._C._functorch.is_batchedtensor(_without_derivatives(x))
 
 
 def get_value(x) -> np.ndarray:
-    return np.full(x.shape, np.nan) if is_symbolic(x) else x.detach().cpu().numpy()
+    if is_symbolic(x):
+        return np.full(x.shape, np.nan)
+    with torch._C._DisableFuncTorch():
+        return _without_derivatives(x).detach().cpu().numpy()
 
 
 def adopt(x) -> Array:
@@ -114,6 +129,23 @@ def adopt(x) -> Array:
 
 def stop_derivatives(x):
     return x.detach()
+
+
+def gradient(f, x: torch.Tensor) -> Array:
+    return torch.func.grad(f)(x)
+
+
+vectorize = torch.vmap
+
+
+def call_later(f, shapes: tuple, inputs: list) -> tuple:
+    raise NotImplementedError(
+        "`torch.vmap()` cannot go through a solver. Use a loop, or `torch.stack([f(x) for x in xs])`."
+    )
+
+
+def convert_like(x, like) -> Array:
+    return adopt(_tensor(x, _find(like)))
 
 
 def _find(x):
@@ -202,7 +234,7 @@ def _interp(x, xp, fp, left=None, right=None, period=None):
 
 
 def _linspace(start, stop, num=50):
-    start, stop = torch.broadcast_tensors(start, stop)
+    start, stop = torch.broadcast_tensors(*_promote([start, stop]))
     t = torch.linspace(0, 1, num, dtype=start.dtype, device=start.device).reshape(
         -1, *[1] * start.ndim
     )
@@ -239,6 +271,12 @@ def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
 
 def _norm(x, ord=None, axis=None, keepdims=False):
     return torch.linalg.norm(x, ord=ord, dim=axis, keepdim=keepdims)
+
+
+def _put_item(x, i, new):
+    x = x.clone()
+    x[i] = new
+    return x
 
 
 # Those whose name or arguments differ, after conversion of all arguments to tensors
@@ -332,6 +370,7 @@ _FUNCTIONS = dict(
     diag=lambda x, k=0: torch.diag(x, k),
     unique=_unique,
     may_share_memory=lambda a, b: False,
+    put_item=_put_item,
 )
 _FUNCTIONS["linalg.norm"] = _norm
 _FUNCTIONS["linalg.lstsq"] = lambda A, b, rcond=None: (

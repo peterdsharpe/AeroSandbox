@@ -519,11 +519,9 @@ def test_bad_inputs_fail_loudly():
             asb.Propeller(xsecs=propeller.xsecs[::-1]), op_point, rpm=5000
         ).run()
 
-    opti = asb.Opti()
-    with pytest.raises(ValueError, match="opti=opti"):
-        asb.BladeElementMomentum(
-            propeller, op_point, rpm=opti.variable(init_guess=5000)
-        ).run()
+    opti = asb.Opti()  # A variable knows the problem that it belongs to
+    rpm = opti.variable(init_guess=5000)
+    assert asb.BladeElementMomentum(propeller, op_point, rpm=rpm).opti is opti
 
 
 def test_many_operating_points_at_once():

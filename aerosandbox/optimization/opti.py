@@ -5,12 +5,24 @@ import functools
 import json
 import linecache
 import types
+import weakref
 import casadi as cas
 import aerosandbox.numpy as np
 from aerosandbox.tools import inspect_tools
 from sortedcontainers import SortedDict
 import copy
-from aerosandbox.numpy._unsolved import Unsolved, as_array, is_unsolved
+from aerosandbox.numpy._unsolved import (
+    Unsolved,
+    as_array,
+    Node,
+    evaluate,
+    get_tensor,
+    in_order,
+    is_unsolved,
+    nodes_of,
+    record_tensor,
+    tensor,
+)
 from aerosandbox.optimization._casadi_engine import from_casadi, to_casadi
 from aerosandbox.numpy.typing import ArrayLike, Scalar, Vectorizable
 
@@ -22,6 +34,34 @@ def _is_unknown(x) -> bool:
 def _get_column(x: Unsolved) -> cas.MX:
     column = to_casadi(x, flat=True)
     return column if column.is_dense() else cas.densify(column)
+
+
+_EQUAL = np.equal.__wrapped__  # NumPy's own functions, which the record contains
+_COMPARISONS = {
+    f.__wrapped__
+    for f in (np.equal, np.less, np.less_equal, np.greater, np.greater_equal)
+}
+
+# The `Opti` that each variable and parameter belongs to, by node
+_owners = weakref.WeakKeyDictionary()
+
+
+def get_opti(x) -> "Opti | None":
+    """Return the `Opti` whose variables or parameters `x` depends on, if any."""
+    stack, seen = nodes_of(x), set()
+    while stack:
+        node = stack.pop()
+        if node in _owners:
+            return _owners[node]()
+        if node not in seen:
+            seen.add(node)
+            stack.extend(nodes_of([node.args, node.kwargs]))
+    return None
+
+
+def _without_tensors(x):
+    """Turn tensors of PyTorch and arrays of JAX into numbers. Anything else stays."""
+    return x if np.library_of(x) in (None, "unsolved") else np.get_value(np.asarray(x))
 
 
 def _reshape(value, shape: tuple) -> float | np.ndarray:
@@ -36,7 +76,7 @@ def _get_value(evaluate: Callable, x, *args):
         return _reshape(evaluate(_get_column(x), *args), x.shape)
     if isinstance(x, (list, tuple)) and is_unsolved(x):
         return type(x)(_get_value(evaluate, i, *args) for i in x)
-    return evaluate(x, *args)
+    return evaluate(_without_tensors(x), *args)
 
 
 def _get_key(x):
@@ -367,6 +407,40 @@ class Opti(cas.Opti):
 
         self._solver_call = None  # The arguments of the last call of `solver()`
 
+        # The problem as arrays, to differentiate its solution; see `OptiSol._differentiate()`
+        self._variables = []
+        self._constraints = []
+        self._objective = None
+
+        # Arrays that `jax.jit()` or `jax.vmap()` trace, as nodes. They have no values yet, so they are parameters.
+        self._traced = []
+        self._is_solving_later = False
+
+    def _add_traced(self, x) -> None:
+        """Make parameters of the traced arrays that `x` depends on."""
+        for node in in_order(x, is_done=lambda n: n.translation is not None):
+            if node.fn is tensor and np.is_symbolic(node.args[0]):
+                n = np.size(node.value)
+                node.translation = self._add_parameter(np.zeros(n), n, "traced", 1)
+                self._traced.append(node)
+
+    def _solve_later(self, sol: "OptiSol", n: int, m: int) -> tuple:
+        """Solve when a function that JAX traces now is called, and return what `OptiSol._linearize()` does."""
+
+        def solve(*values):
+            for node, value in zip(self._traced, values):
+                self.set_value(node.translation, np.ravel(value))
+            self._is_solving_later = True
+            try:
+                return self.solve(**sol.options)._linearize()
+            finally:
+                self._is_solving_later = False
+
+        n_solution = n + (m if type(self._objective) is Unsolved else 0)
+        n_equations = n_solution if type(self._objective) is Unsolved else m
+        shapes = (n_solution,), (n_solution, n_equations), (m,)
+        return np.call_later(solve, shapes, [node.args[0] for node in self._traced])
+
     ### Primary Methods
 
     def variable(
@@ -553,14 +627,15 @@ class Opti(cas.Opti):
             its values are known after solving. (A number or a NumPy array if it is frozen with
             `freeze_style="float"`.)
         """
-        if np.library_of([init_guess, scale, lower_bound, upper_bound]) in (
-            "torch",
-            "jax",
-        ):
-            raise TypeError(
-                "`Opti` takes numbers, not arrays of PyTorch or JAX. To get numbers from these, without derivatives, use "
-                "`aerosandbox.numpy.get_value(x)`."
-            )
+        # The solution depends on tensors of PyTorch or arrays of JAX in the bounds, but not on those in the other two
+        if np.is_symbolic(init_guess) and not is_unsolved(init_guess):
+            init_guess = np.zeros(np.shape(init_guess))  # Traced by JAX
+        init_guess, scale = map(_without_tensors, (init_guess, scale))
+        lower_bound, upper_bound = (
+            record_tensor(np.asarray(x)) if np.library_of(x) in ("torch", "jax") else x
+            for x in (lower_bound, upper_bound)
+        )
+        self._add_traced([lower_bound, upper_bound])
         if is_unsolved(init_guess):  # It may depend on parameters
             try:
                 init_guess = self.value(as_array(init_guess))
@@ -590,7 +665,19 @@ class Opti(cas.Opti):
             return float(var) if shape == () else np.reshape(var, shape)
         if init_guess is None:
             init_guess = np.reshape(self.debug.value(var, self.initial()), shape)
-        return from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
+        var = from_casadi(var, np.broadcast_to(init_guess, shape), name="variable")
+        _owners[var.node] = weakref.ref(self)
+        if not self._is_frozen(category, freeze):
+            self._variables.append(var)
+            if lower_bound is not None:
+                self._constraints.append(var >= lower_bound)
+            if upper_bound is not None:
+                self._constraints.append(var <= upper_bound)
+        return var
+
+    def _is_frozen(self, category: str, freeze: bool) -> bool:
+        to_freeze = self.variable_categories_to_freeze
+        return freeze or to_freeze == "all" or category in to_freeze
 
     def _add_variable(
         self,
@@ -667,12 +754,7 @@ class Opti(cas.Opti):
 
         # If the variable is in a category to be frozen, fix the variable at the initial guess.
         is_manually_frozen = freeze
-        if (
-            category in self.variable_categories_to_freeze
-            or category == self.variable_categories_to_freeze
-            or self.variable_categories_to_freeze == "all"
-        ):
-            freeze = True
+        freeze = self._is_frozen(category, freeze)
 
         # If the variable is to be frozen, return the initial guess. Otherwise, define the variable using CasADi symbolics.
         if freeze:
@@ -854,9 +936,18 @@ class Opti(cas.Opti):
                     entry["list_index"] = i
             return duals
 
+        if np.is_symbolic(constraint) and not is_unsolved(constraint):
+            return (
+                None  # An array that JAX traces, without variables: nobody can check it
+            )
+        constraint = _without_tensors(constraint)
         if type(constraint) is Unsolved:
+            self._add_traced(constraint)
             dual = self.subject_to(_flat(constraint), _stacklevel=_stacklevel + 1)
-            return None if dual is None else _to_dual(dual, constraint)
+            if dual is None:
+                return None
+            self._constraints.append(constraint)
+            return _to_dual(dual, constraint)
 
         # If it's a proper constraint (MX-type and non-parametric),
         # pass it into the parent class Opti formulation and be done with it.
@@ -998,7 +1089,9 @@ class Opti(cas.Opti):
             Sets the objective in-place.
         """
         # f = cas.cse(f)
+        self._add_traced(f)
         super().minimize(_to_objective(f))
+        self._objective = f
         self._maximize = False
 
     def maximize(
@@ -1022,7 +1115,9 @@ class Opti(cas.Opti):
             Sets the objective in-place.
         """
         # f = cas.cse(f)
+        self._add_traced(f)
         super().minimize(-1 * _to_objective(f))
+        self._objective = f
         self._maximize = True
 
     def parameter(
@@ -1102,9 +1197,11 @@ class Opti(cas.Opti):
         param = self._add_parameter(
             _flat(value), int(np.prod(shape)), name, _stacklevel=_stacklevel + 1
         )
-        return from_casadi(
+        param = from_casadi(
             param, np.broadcast_to(value, shape), name=name or "parameter"
         )
+        _owners[param.node] = weakref.ref(self)
+        return param
 
     def _add_parameter(
         self,
@@ -1268,6 +1365,10 @@ class Opti(cas.Opti):
             >>> sol = opti.solve()
             >>> x_opt = sol(x) # Get the value of variable x at the optimum.
         """
+        if self._traced and not self._is_solving_later:
+            sol = OptiSol(opti=self, cas_optisol=None)
+            sol.options = {"max_iter": max_iter, "verbose": verbose, "options": options}
+            return sol
         if parameter_mapping is None:
             parameter_mapping = {}
 
@@ -2897,6 +2998,163 @@ class OptiSol:
         self.opti = opti
         self._sol = cas_optisol
         self._maximize = opti._maximize
+        self.options = {}  # Of `Opti.solve()`, for problems that are solved later
+
+        # One of the tensors of PyTorch or arrays of JAX in the problem, if there are any: then, the solution has
+        # derivatives by these. And the solution as such arrays, by node.
+        problem = [opti._objective, *opti._constraints]
+        self._tensor = next(
+            (get_tensor(x) for x in problem if type(x) is Unsolved and x.node.library),
+            None,
+        )
+        self._arrays = {} if self._tensor is None else None
+
+    def _get_arrays(self, x: Unsolved):
+        """Return the value of an array that depends on tensors, or whose variables do, with its derivatives."""
+        if self._arrays is None:
+            self._arrays = self._differentiate()
+        return evaluate(x, self._get_input, self._arrays)
+
+    def _get_input(self, node):
+        is_variable = any(node is x.node for x in self.opti._variables)
+        if not is_variable and cas.depends_on(node.translation, self.opti.x):
+            raise NotImplementedError(
+                "Derivatives by tensors of PyTorch or arrays of JAX need a problem without expressions of CasADi."
+            )
+        return (
+            self.opti.value(Unsolved(node))
+            if self._sol is None
+            else _reshape(self._sol.value(node.translation), np.shape(node.value))
+        )
+
+    def _get_equations(self) -> tuple[Unsolved, np.ndarray]:
+        """Return the constraints, as differences that are zero if they are active, and which of them are equalities."""
+        constraints = self.opti._constraints
+        is_known = sum(c.size for c in constraints) == self.opti.g.numel()
+        if not is_known or any(c.node.fn not in _COMPARISONS for c in constraints):
+            raise NotImplementedError(
+                "Derivatives by tensors of PyTorch or arrays of JAX need constraints that compare two arrays, and none of "
+                "CasADi's own."
+            )
+        differences = []
+        for constraint in constraints:
+            left, right = (
+                Unsolved(i) if type(i) is Node else i for i in constraint.node.args
+            )
+            differences.append(np.ravel(left - right))
+        is_equality = [np.full(c.size, c.node.fn is _EQUAL) for c in constraints]
+        return np.concatenate(differences), np.concatenate(is_equality)
+
+    def _get_variables(self) -> list[Unsolved]:
+        return [
+            v
+            for v in self.opti._variables
+            if cas.depends_on(_get_column(v), self.opti.x)
+        ]
+
+    def _linearize(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Return the solution, the inverse of the Jacobian of the equations that hold there, and which constraints are active.
+
+        If there is an objective, the solution also has the multipliers of the constraints, and the equations are those of
+        the optimum: the gradient of the Lagrangian is zero, and each constraint is active or has a multiplier of zero.
+        """
+        opti = self.opti
+        x, p = opti.x, opti.p
+        has_objective = type(opti._objective) is Unsolved
+        differences, is_active = self._get_equations()
+        differences = _get_column(differences)
+        variables = cas.veccat(*map(_get_column, self._get_variables()))
+        weights = cas.MX.sym("weights", differences.numel())
+
+        def get_numbers(*expressions, **values):
+            outputs = [cas.densify(i) for i in expressions]
+            f = cas.Function("f", [x, p, weights], outputs)
+            numbers = f(
+                self._sol.value(x), self._sol.value(p), values.get("weights", 0)
+            )
+            return [i.full() for i in ([numbers] if len(outputs) == 1 else numbers)]
+
+        solution, scales, values, jacobian = get_numbers(
+            variables,
+            cas.jacobian(variables, x),
+            differences,
+            cas.jacobian(differences, x),
+        )
+        solution, n, m = solution[:, 0], len(scales), len(values)
+        if not has_objective:
+            if np.sum(is_active) != n:
+                raise ValueError(
+                    f"The problem has {n} variables, but {np.sum(is_active)} equations, so its solution has no unique "
+                    "derivatives. Add equations, or an objective."
+                )
+            inverse = np.zeros((n, m))
+            inverse[:, is_active] = scales @ np.linalg.inv(jacobian[is_active])
+            return solution, inverse, is_active
+
+        is_active = is_active | (
+            np.abs(np.ravel(self._sol.value(opti.lam_g))) > np.abs(values[:, 0])
+        )
+        (slopes,) = get_numbers(cas.gradient(opti.f, x))
+        multipliers = np.zeros(m)
+        multipliers[is_active] = np.linalg.lstsq(jacobian[is_active].T, -slopes[:, 0])[
+            0
+        ]
+        lagrangian = opti.f + cas.dot(weights, differences)
+        (hessian,) = get_numbers(cas.hessian(lagrangian, x)[0], weights=multipliers)
+        active = np.diag(is_active.astype(float))
+        inverse = np.linalg.inv(
+            np.block([[hessian, jacobian.T], [active @ jacobian, np.eye(m) - active]])
+        )
+        scales = np.block([[scales, np.zeros((n, m))], [np.zeros((m, n)), np.eye(m)]])
+        return (
+            np.concatenate([solution, multipliers]),
+            scales @ inverse @ scales.T,
+            is_active,
+        )
+
+    def _differentiate(self) -> dict:
+        """
+        Return the variables, by node, as arrays that have derivatives by the tensors in the problem.
+
+        The solver only sees numbers. By the implicit function theorem, the derivatives of its solution follow from the
+        equations that hold there, see `_linearize()`. This takes two Newton steps with these equations, in the arrays of
+        the library, and with the Jacobian in numbers: the first gives the right first derivatives, and the second one the
+        second derivatives.
+        """
+        opti = self.opti
+        differences, _ = self._get_equations()
+        variables = self._get_variables()
+        n = sum(v.size for v in variables)
+        if self._sol is None:
+            solution, inverse, is_active = opti._solve_later(self, n, differences.size)
+        else:
+            solution, inverse, is_active = self._linearize()
+
+        def split(solution):
+            return {
+                v.node: np.reshape(solution[stop - v.size : stop], v.shape)
+                for v, stop in zip(variables, np.cumsum([v.size for v in variables]))
+            }
+
+        def get_residuals(solution):
+            values = evaluate(differences, self._get_input, split(solution))
+            if type(opti._objective) is not Unsolved:
+                return values
+
+            def get_lagrangian(unknowns):
+                outputs = opti._objective, differences
+                f, g = evaluate(outputs, self._get_input, split(unknowns))
+                return (-f if self._maximize else f) + np.sum(solution[n:] * g)
+
+            slopes = np.gradient_of(get_lagrangian, solution[:n], like=self._tensor)
+            return np.concatenate([slopes, np.where(is_active, values, solution[n:])])
+
+        for _ in range(2):
+            residuals = get_residuals(solution)
+            # Without the residuals themselves, which are rounding errors, the values stay those of the solver
+            solution = solution - inverse @ (residuals - np.stop_derivatives(residuals))
+        return split(solution)
 
     def __call__(
         self, x: cas.MX | np.ndarray | float | int | list | tuple | set | dict | Any
@@ -2940,7 +3198,9 @@ class OptiSol:
         float | np.ndarray
             The value of `x` at the solution point.
         """
-        return _get_value(self._sol.value, x)
+        if type(x) is Unsolved and (x.node.library or self._tensor is not None):
+            return self._get_arrays(x)
+        return x if self._sol is None else _get_value(self._sol.value, x)
 
     def _values_together(self, x: Any) -> dict[Any, cas.DM]:
         """
@@ -2970,7 +3230,7 @@ class OptiSol:
                 stack.extend(getattr(i, "__dict__", {}).values())
 
         is_overridden = type(self)._value_scalar is not OptiSol._value_scalar
-        if len(expressions) < 2 or is_overridden:
+        if len(expressions) < 2 or is_overridden or self._tensor is not None:
             return {}
 
         # This does not use `self._sol.value()` for the expressions, since CasADi would keep every new one in memory.
@@ -3066,7 +3326,8 @@ class OptiSol:
                         new_x[index] = convert(item)
                 return new_x
 
-            if issubclass(t, _TYPES_WITHOUT_VARIABLES):
+            is_tensor = np.library_of(x) in ("torch", "jax")
+            if issubclass(t, _TYPES_WITHOUT_VARIABLES) or is_tensor:
                 return x
 
             # If it's any other type, try converting its attribute dictionary, if it has one:

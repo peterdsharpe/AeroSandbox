@@ -239,7 +239,7 @@ def _find_nearby_parts_of_lifting_lines(
                 _tall(quantity), _wide(is_on_wing)
             )
 
-        distances = (squared_distances + 1e-100) ** 0.5
+        distances = (squared_distances + 1e-30) ** 0.5
         weights_here = pair(is_joined) * np.exp(
             -np.pi * np.add(_tall(distances), _wide(distances)) ** 2 / squared_widths
         )

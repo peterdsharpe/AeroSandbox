@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 from aerosandbox.modeling.splines.hermite import (
     cubic_hermite_patch,
 )
-import scipy
 from typing import Any
 import functools
 import json
@@ -1289,13 +1288,21 @@ class Airfoil(Polygon):
             ([0], np.cumsum(lower_distances_between_points))
         )
 
+        if np.any(np.diff(upper_distances_from_TE) <= 0) or np.any(
+            np.diff(lower_distances_from_LE) <= 0
+        ):
+            raise ValueError(
+                "It looks like your Airfoil has a duplicate point. Try removing the duplicate point and "
+                "re-running Airfoil.repanel()."
+            )
+
         def resample(coordinates, distances, bc_type):
             new_distances = spacing_function_per_side(
                 0, distances[-1], n_points_per_side
             )
-            on_spline = scipy.interpolate.CubicSpline(
-                x=distances, y=coordinates, axis=0, bc_type=bc_type
-            )(new_distances)
+            on_spline = np.interpolate_cubic(
+                new_distances, distances, coordinates, bc_type
+            )
             on_lines = np.stack(
                 [
                     np.interp(new_distances, distances, coordinates[:, i])
@@ -1308,29 +1315,16 @@ class Airfoil(Polygon):
             overshoot = np.max(np.linalg.norm(on_spline - on_lines, axis=1))
             return on_lines if overshoot > 0.01 * distances[-1] else on_spline
 
-        try:
-            new_upper_coordinates = resample(
-                old_upper_coordinates,
-                upper_distances_from_TE,
-                bc_type=((2, (0, 0)), (1, (0, -1))),
-            )
-            new_lower_coordinates = resample(
-                old_lower_coordinates,
-                lower_distances_from_LE,
-                bc_type=((1, (0, -1)), (2, (0, 0))),
-            )
-
-        except ValueError as e:
-            if not (
-                np.all(np.diff(upper_distances_from_TE) > 0)
-                and np.all(np.diff(lower_distances_from_LE) > 0)
-            ):
-                raise ValueError(
-                    "It looks like your Airfoil has a duplicate point. Try removing the duplicate point and "
-                    "re-running Airfoil.repanel()."
-                )
-            else:
-                raise e
+        new_upper_coordinates = resample(
+            old_upper_coordinates,
+            upper_distances_from_TE,
+            bc_type=((2, (0, 0)), (1, (0, -1))),
+        )
+        new_lower_coordinates = resample(
+            old_lower_coordinates,
+            lower_distances_from_LE,
+            bc_type=((1, (0, -1)), (2, (0, 0))),
+        )
 
         return Airfoil(
             name=self.name,

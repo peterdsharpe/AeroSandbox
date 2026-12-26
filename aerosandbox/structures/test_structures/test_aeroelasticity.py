@@ -631,11 +631,11 @@ def test_in_optimization():
         (solve(1 + step) - solve(1 - step)) / (2 * step), rel=1e-3
     )
 
-    with pytest.raises(ValueError, match="pass `opti`"):
-        asb.AeroelasticAnalysis(
-            op_point=asb.OperatingPoint(velocity=30, alpha=alpha),
-            **get_kwargs(1.0, 1.0),
-        ).run()
+    ### Without the argument `opti`, the analysis finds the problem of the variables in its inputs
+    analysis = asb.AeroelasticAnalysis(
+        op_point=asb.OperatingPoint(velocity=30, alpha=alpha), **get_kwargs(1.0, 1.0)
+    )
+    assert analysis.opti is opti
 
 
 def test_with_trim():

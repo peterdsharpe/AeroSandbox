@@ -392,6 +392,8 @@ OTHERS = {
 def _translate(node):
     fn, args, kwargs = node.fn, node.args, node.kwargs
     name = fn.__name__
+    if fn is u.tensor:
+        return _constant(node.value)
     if isinstance(fn, u.Operation):
         get = functools.partial(
             u.tree, lambda x: _matrix(x) if type(x) is u.Node else x

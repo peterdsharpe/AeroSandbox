@@ -9,7 +9,12 @@ from typing import Literal, Sequence
 
 import scipy as _scipy  # Loads its submodules when they are used, since that is slow
 
-from aerosandbox.numpy._dispatch import is_symbolic, library_of, numpy as _onp
+from aerosandbox.numpy._dispatch import (
+    get_value,
+    is_symbolic,
+    library_of,
+    numpy as _onp,
+)
 from aerosandbox.numpy._unsolved import Operation as _Operation
 from aerosandbox.numpy.typing import (
     ArrayLike,
@@ -77,6 +82,64 @@ def _to_casadi(xi, *table):
 
 
 _interpolate = _Operation("interpn", _evaluate, _to_casadi, _evaluate_formula)
+
+
+def interpolate_cubic(
+    x: ArrayLike, xp: ArrayLike, fp: ArrayLike, bc_type: tuple[tuple, tuple]
+) -> ArrayLike:
+    """Interpolate with a cubic spline through some points.
+
+    This gives the values of ``scipy.interpolate.CubicSpline(xp, fp, bc_type=bc_type)(x)``, but the
+    points may also be arrays of PyTorch or JAX.
+
+    Parameters
+    ----------
+    x : ArrayLike
+        The coordinates at which to evaluate the spline, 1D.
+    xp : ArrayLike
+        The coordinates of the points, 1D and increasing.
+    fp : ArrayLike
+        The values at the points, one row for each.
+    bc_type : tuple[tuple, tuple]
+        For the start and the end, ``(1, value)`` to set the first derivative there, or ``(2, value)`` to set
+        the second derivative.
+
+    Returns
+    -------
+    ArrayLike
+        The interpolated values, one row for each ``x``.
+    """
+    h = _onp.diff(xp)
+    slopes = _onp.diff(fp, axis=0) / h[:, None]
+
+    ### Solve for the derivative at each point, so that the second derivative does not jump
+    (order_0, value_0), (order_1, value_1) = bc_type
+    diagonal, right, left = 2 * (h[1:] + h[:-1]), h[:-1], h[1:]
+    rhs = 3 * (left[:, None] * slopes[:-1] + right[:, None] * slopes[1:])
+    start, end = (
+        slopes[0] * 0 + _onp.asarray(value_0),
+        slopes[-1] * 0 + _onp.asarray(value_1),
+    )
+    if order_0 == 2:
+        start = 3 * slopes[0] - h[0] * start / 2
+    if order_1 == 2:
+        end = 3 * slopes[-1] + h[-1] * end / 2
+    one, is_free_0, is_free_1 = _onp.ones(1), order_0 == 2, order_1 == 2
+    A = (
+        _onp.diag(_onp.concatenate([one + is_free_0, diagonal, one + is_free_1]))
+        + _onp.diag(_onp.concatenate([one * is_free_0, right]), 1)
+        + _onp.diag(_onp.concatenate([left, one * is_free_1]), -1)
+    )
+    d = _onp.linalg.solve(A, _onp.concatenate([start[None], rhs, end[None]]))
+
+    ### Evaluate the polynomials
+    i = _onp.searchsorted(get_value(xp), get_value(x), side="right") - 1
+    i = _onp.clip(i, 0, len(h) - 1)
+    t = (x - xp[i])[:, None]
+    h = h[i][:, None]
+    curvature = (3 * slopes[i] - 2 * d[i] - d[i + 1]) / h
+    third = (d[i] + d[i + 1] - 2 * slopes[i]) / h**2
+    return fp[i] + t * (d[i] + t * (curvature + t * third))
 
 
 def is_data_structured(

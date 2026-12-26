@@ -38,20 +38,24 @@ def library_of(x) -> str | None:
     """
     Return "torch" or "jax" if `x` is, or contains, an array of that library, and "unsolved" for unknowns of an `Opti`.
 
+    If there are both, this is "unsolved": the problem then also records what is done to the other arrays.
+
     For anything else, such as NumPy's arrays and plain numbers, this returns None.
     """
     if type(x) is dict:
         x = x.values()
     elif not isinstance(x, (list, tuple)):
         return _libraries[type(x)]
+    found = None
     for i in x:
         if type(i) in (list, tuple, dict):
             library = library_of(i)
         else:
             library = _libraries[type(i)]
-        if library:
+        if library == "unsolved":
             return library
-    return None
+        found = found or library
+    return found
 
 
 @functools.cache
@@ -103,6 +107,13 @@ def _namespace(module: types.ModuleType, path: str = "") -> types.ModuleType:
     return result
 
 
+def _put_item(x, i, new):
+    x = _numpy.array(x, dtype=float)
+    x[i] = new
+    return x
+
+
+put_item = _dispatch(_put_item, "put_item")  # `x[i] = new`, but in a copy
 numpy = _namespace(_numpy)
 numpy.linalg = _namespace(_numpy.linalg, "linalg.")
 
@@ -194,6 +205,29 @@ def stop_derivatives(x):
     """Return the same values, but with zero derivatives."""
     library = library_of(x)
     return x if library is None else _module(library).stop_derivatives(x)
+
+
+def gradient_of(f, x, like):
+    """Return the derivatives of the number `f(x)` by `x`, in the library of the array `like`. They have derivatives, too."""
+    return _module(library_of(like)).gradient(f, convert_like(x, like))
+
+
+def vectorize(f, like):
+    """Return a function that does `f` for each row of its arguments, with the `vmap()` of the library of `like`."""
+    return _module(library_of(like)).vectorize(f)
+
+
+def convert_like(x, like):
+    """Return a NumPy array in the library of the arrays in `like`, and with their precision. Its own arrays stay."""
+    return x if library_of(x) else _module(library_of(like)).convert_like(x, like)
+
+
+def call_later(f, shapes: tuple, inputs: list) -> tuple:
+    """
+    Return arrays with these shapes: the results of `f` for the values of the inputs, which `jax.jit()` or
+    `jax.vmap()` traces now. When the traced function runs, JAX calls `f` with NumPy arrays.
+    """
+    return _module(library_of(inputs)).call_later(f, shapes, inputs)
 
 
 def adopt(x):

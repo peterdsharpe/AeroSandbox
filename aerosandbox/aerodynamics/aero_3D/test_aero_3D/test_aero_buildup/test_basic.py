@@ -1194,7 +1194,9 @@ def test_cost(monkeypatch, with_derivatives, max_calls, max_cases, max_nodes):
     assert len(cases) <= max_calls
     assert sum(cases) <= max_cases * 7
     assert n_nodes <= max_nodes
-    assert get_n_nodes(n_points=30) == n_nodes
+    # The number of points does not count, except that a few steps are written in another way for short arrays, see
+    # `_is_short()` in `_casadi_engine.py`.
+    assert get_n_nodes(n_points=30) == pytest.approx(n_nodes, rel=0.01)
 
 
 @pytest.mark.parametrize("airfoils", [("naca2412", "naca2412"), ("naca2412", "sd7037")])
@@ -1817,7 +1819,12 @@ def test_negative_airspeed_or_chord_gives_nan(Analysis):
     x0 = opti.debug.value(opti.x, opti.initial())
 
     def lift(velocity, tip_chord):
-        return float(get_lift(np.concatenate([[velocity, tip_chord], x0[2:]])))
+        vortex_strengths = (
+            x0[2:] + 1
+        )  # Of `NonlinearLiftingLine`; any, since nothing is solved
+        return float(
+            get_lift(np.concatenate([[velocity, tip_chord], vortex_strengths]))
+        )
 
     assert lift(20, 0.5) > 100
     assert np.isnan(lift(-20, 0.5))

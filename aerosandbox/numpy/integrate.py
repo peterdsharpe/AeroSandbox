@@ -9,11 +9,14 @@ import scipy as _scipy  # Loads its submodules when they are used, since that is
 
 from aerosandbox.numpy import _unsolved
 from aerosandbox.numpy._dispatch import (
+    convert_like,
     get_value,
     is_symbolic,
     is_number,
     library_of,
     numpy as _onp,
+    stop_derivatives,
+    vectorize,
 )
 from aerosandbox.numpy.typing import Array, ArrayLike
 
@@ -122,7 +125,8 @@ def solve_ivp(
     """Solve an initial value problem for a system of ODEs.
 
     This is scipy.integrate.solve_ivp, except that ``fun``, ``t_span`` and ``y0`` may
-    depend on the unknowns of an optimization.
+    depend on the unknowns of an optimization, or on arrays of PyTorch or JAX. For these,
+    SciPy integrates with their values, and the derivatives are those of its steps.
 
     Parameters
     ----------
@@ -199,10 +203,22 @@ def solve_ivp(
     args = args or ()
     y0 = _onp.asarray(y0)
     t0, tf = t_span
-    library = library_of([y0, t0, tf, fun(t0, y0, *args)])
+    inputs = [y0, t0, tf, fun(t0, y0, *args)]
+    library = library_of(inputs)
     if library not in (None, "unsolved"):
-        raise NotImplementedError(
-            f"`solve_ivp()` does not work with arrays of {library} yet."
+        return _solve_ivp_with_derivatives(
+            lambda t, y: _onp.asarray(fun(t, convert_like(y, inputs), *args)),
+            t0,
+            tf,
+            y0,
+            method,
+            t_eval,
+            **options,
+            **{
+                k: v
+                for k, v in dict(events=events, dense_output=dense_output).items()
+                if v
+            },
         )
     if library is None:
         return _scipy.integrate.solve_ivp(
@@ -266,6 +282,133 @@ def solve_ivp(
         success=True,
         sol=None,
     )
+
+
+def _solve_ivp_with_derivatives(
+    fun, t0, tf, y0, method, t_eval, events=None, dense_output=False, **options
+):
+    """
+    Do the same as `solve_ivp()`, for arrays of PyTorch or JAX.
+
+    SciPy solves with numbers. On each of its steps, the solution is then a polynomial that satisfies the ODE at some points.
+    Two Newton steps with these equations, for all steps at once, give the derivatives, as in `differentiate_root()`. This is
+    stable for stiff systems, too. The values stay those of SciPy.
+    """
+    if events is not None or dense_output:
+        raise NotImplementedError(
+            "`dense_output` and `events` do not work with arrays of other libraries than NumPy."
+        )
+    like = [y0, t0, tf, fun(t0, y0)]
+    get_rates, get_rates_at_points = _record_rates(fun, t0, y0, like)
+    span = float(get_value(t0)), float(get_value(tf))
+    numbers = _scipy.integrate.solve_ivp(
+        get_rates, span, get_value(y0), method, dense_output=True, **options
+    )
+    if not numbers.success:
+        raise RuntimeError(f"`solve_ivp()` failed: {numbers.message}")
+
+    ### List the times between the steps, with their values, and which of them to return
+    times = {
+        t: t0 + (tf - t0) * ((t - span[0]) / (span[1] - span[0])) for t in numbers.t
+    }
+    if t_eval is not None:  # These times do not move with `t_span`
+        times.update({float(get_value(t)): t for t in t_eval})
+    t_eval = list(times) if t_eval is None else [float(get_value(t)) for t in t_eval]
+    if min(t_eval) < min(span) or max(t_eval) > max(span):
+        raise ValueError("Values in `t_eval` are not within `t_span`.")
+    times = dict(sorted(times.items(), reverse=span[0] > span[1]))
+    edges = _onp.stack(
+        [t0, *times.values()]
+    )  # The first step has no length, but starts at `t0` in any case
+    steps = _onp.diff(edges)
+
+    ### Get the points on each step (those of the Radau method, with an order of 11), and weights for integrals up to them
+    n_points, n = 6, len(y0)
+    legendre = _onp.polynomial.legendre
+    points = (1 + _onp.sort(legendre.legroots([0] * (n_points - 1) + [-1, 1])).real) / 2
+    powers = _onp.arange(n_points)
+    weights = points[:, None] ** (powers + 1) / (powers + 1)
+    weights = weights @ _onp.linalg.inv(points[:, None] ** powers)
+    t = edges[:-1, None] + steps[:, None] * points
+    states = numbers.sol(_onp.ravel(get_value(t))).T.reshape(-1, n_points, n)
+
+    ### Get the inverse of the Jacobian on each step
+    n_steps = len(states)
+    slopes = _onp.empty((n_steps, n_points, n, n))
+    for k in range(n):
+        size = 1e-6 * _onp.maximum(1, _onp.abs(states[..., k]))
+        change = size[..., None] * _onp.eye(n)[k]
+        rates = [
+            get_value(get_rates_at_points(get_value(t), states + sign * change))
+            for sign in (1, -1)
+        ]
+        slopes[..., k] = (rates[0] - rates[1]) / (2 * size[..., None])
+    jacobian = _onp.einsum("s,pq,sqij->spiqj", get_value(steps), weights, slopes)
+    jacobian = _onp.eye(n_points * n) - jacobian.reshape(n_steps, n_points * n, -1)
+    inverse = _onp.linalg.inv(jacobian)
+    from_start = inverse @ _onp.tile(_onp.eye(n), (n_points, 1))
+
+    ### Take the two Newton steps
+    for _ in range(2):
+        starts = _onp.concatenate([y0[None], states[:-1, -1]])
+        rates = get_rates_at_points(t, states)
+        residuals = states - starts[:, None] - steps[:, None, None] * (weights @ rates)
+        residuals = residuals - stop_derivatives(residuals)
+        residuals = _onp.reshape(residuals, (n_steps, -1, 1))
+        changes = (inverse @ residuals)[..., 0]
+        changes = [changes[i] for i in range(n_steps)]
+        for i in range(
+            1, n_steps
+        ):  # A change at the end of a step is one at the start of the next
+            changes[i] = changes[i] + from_start[i] @ changes[i - 1][-n:]
+        states = states - _onp.reshape(_onp.stack(changes), states.shape)
+    index = _onp.array([list(times).index(t) for t in t_eval])
+    return _scipy.integrate._ivp.ivp.OdeResult(
+        numbers | {"t": edges[1:][index], "y": states[index, -1].T, "sol": None}
+    )
+
+
+def _record_rates(fun, t0, y0, like) -> tuple[Callable, Callable]:
+    """
+    Return two faster versions of the rates of an ODE: for numbers, and for arrays with many times and states.
+
+    This records the steps of `fun` once, so that they can run for many times and states together. What does not depend on
+    these, such as an area, is computed only once.
+    """
+    t, y = (_unsolved.make_input(get_value(i), "") for i in (t0, y0))
+    try:
+        rates = _unsolved.as_array(fun(t, y))
+    except (NotImplementedError, TypeError, ValueError):  # Such as for `if y[0] > 0`
+
+        def get_rates_one_by_one(t, y):
+            points = zip(_onp.reshape(t, -1), _onp.reshape(y, (-1, y.shape[-1])))
+            return _onp.reshape(_onp.stack([fun(*point) for point in points]), y.shape)
+
+        return lambda t, y: get_value(fun(float(t), y)), get_rates_one_by_one
+
+    changing, constant = {t.node, y.node}, []
+    for node in _unsolved.in_order(rates):
+        needs = _unsolved.nodes_of([node.args, node.kwargs])
+        if not changing.isdisjoint(needs):
+            changing.add(node)
+        elif node not in changing:
+            constant.append(node)
+    arrays, numbers = {}, {node: node.value for node in constant}
+    for node in constant:
+        _unsolved.evaluate(node, None, arrays)
+
+    def evaluate(time, state, known):
+        return _unsolved.evaluate(rates, {t.node: time, y.node: state}.get, dict(known))
+
+    def get_rates_at_points(t, y):
+        vectorized = vectorize(lambda t, y: evaluate(t, y, arrays), like)
+        rates = vectorized(
+            convert_like(_onp.reshape(t, -1), like),
+            convert_like(_onp.reshape(y, (-1, y.shape[-1])), like),
+        )
+        return _onp.reshape(rates, y.shape)
+
+    return lambda t, y: evaluate(t, y, numbers), get_rates_at_points
 
 
 class _NotANumber(Exception):

@@ -32,7 +32,9 @@ class NoValueYet(TypeError, RuntimeError):
 class Node:
     """The result of `fn(*args, **kwargs)`, whose arrays are nodes, too; an input has `fn=None`."""
 
-    __slots__ = ("__weakref__", "args", "fn", "kwargs", "name", "translation", "value")
+    __slots__ = (
+        "__weakref__", "args", "fn", "kwargs", "library", "name", "translation", "value",
+    )  # fmt: skip
 
     def __init__(
         self, value, fn=None, args=(), kwargs=None, name=None, translation=None
@@ -40,6 +42,7 @@ class Node:
         self.value, self.fn, self.args, self.kwargs = value, fn, args, kwargs or {}
         self.name = name
         self.translation = translation  # What an engine made of it
+        self.library = None  # "torch" or "jax" if it depends on arrays of these
 
 
 class Unsolved(np.lib.mixins.NDArrayOperatorsMixin):
@@ -222,6 +225,11 @@ class Operation:
         return self.compute(*args) if library is None else self.formula(*args)
 
 
+def tensor(x):
+    """A tensor of PyTorch or an array of JAX, as it enters the record: a number for the engine, but itself for `evaluate()`."""
+    return x
+
+
 def put(x, i, new):
     """Return a copy of `x` with `x[i] = new`."""
     x = np.array(x, dtype=float)
@@ -307,11 +315,26 @@ def _key(x):
     return object()  # Equal to nothing else
 
 
+def record_tensor(x):
+    """Return an array of PyTorch or JAX as an unsolved one. Anything else stays."""
+    if _libraries[type(x)] not in ("torch", "jax"):
+        return x
+    node = Node(_dispatch.get_value(x), tensor, (x,))
+    node.library = _libraries[type(x)]
+    return Unsolved(node)
+
+
+def get_tensor(x):
+    """Return one of the arrays of PyTorch or JAX that an unsolved array depends on."""
+    return next(node.args[0] for node in in_order(x) if node.fn is tensor)
+
+
 def record(fn, *args, **kwargs):
     """Return the result of a step as an unsolved array. If the same step was recorded before, it is the same node."""
     args = _dispatch.with_list_first(fn.__name__, args, kwargs)
     if not args:  # As in `np.sum(a=x)`
         args = (kwargs.pop(next(iter(inspect.signature(fn).parameters))),)
+    args, kwargs = tree(record_tensor, args), tree(record_tensor, kwargs)
     key = fn, _key(args), _key(kwargs)
     node = _steps.get(key)
     if node is None:
@@ -331,18 +354,12 @@ def _get_part(node: Node, i: int) -> Unsolved:
     """Return one of several results of a step, such as `np.split()`."""
     key = operator.getitem, node, i
     part = _steps.get(key) or Node(node.value[i], operator.getitem, (node, i))
+    part.library = node.library
     _steps[key] = part
     return Unsolved(part)
 
 
 def _record_new(fn, args, kwargs):
-    # (NumPy itself would take a tensor without derivatives as numbers.)
-    items = [i for x in args for i in (x if isinstance(x, (list, tuple)) else [x])]
-    if {"torch", "jax"} & {_libraries[type(i)] for i in items}:
-        raise TypeError(
-            "The variables of an `Opti` do not work together with arrays of PyTorch or JAX. Pass numbers, such as from "
-            "`aerosandbox.numpy.get_value(x)`."
-        )
     if fn in WRITERS or kwargs.get("out") is not None:
         raise TypeError(
             f"`np.{fn.__name__}()` cannot write its result into an array here. Use what it returns, or `x[i] = ...`."
@@ -370,7 +387,11 @@ def _record_new(fn, args, kwargs):
             value = fn(regular, *others) * np.nan
     if fn in ONLY_SHAPE:
         return value
-    return Node(value, fn, node_of(args), node_of(kwargs))
+    node = Node(value, fn, node_of(args), node_of(kwargs))
+    node.library = next(
+        (n.library for n in nodes_of([args, kwargs]) if n.library), None
+    )
+    return node
 
 
 def make_input(value, name: str) -> Unsolved:
@@ -910,19 +931,38 @@ def get_inputs(outputs) -> list[Unsolved]:
     return [Unsolved(node) for node in in_order(outputs) if node.fn is None]
 
 
-def evaluate(outputs, value_of_input):
-    """Compute `outputs` again, with new values for the inputs."""
-    done = {}
+def _get_function(fn):
+    """Return a function that does the same as `fn`, for arrays of all libraries."""
+    if fn is put:
+        return lambda x, *args: _dispatch.put_item(
+            np.asarray(x) if _dispatch.is_number(x) else x, *args
+        )
+    if fn is _interp_plain:
+        return _dispatch.numpy.interp
+    if isinstance(fn, Operation) or fn in (tensor, operator.getitem):
+        return fn
+    module = _dispatch.numpy.linalg if "linalg" in fn.__module__ else _dispatch.numpy
+    return getattr(module, fn.__name__)
+
+
+def evaluate(outputs, value_of_input, done: dict | None = None):
+    """
+    Compute `outputs` again, with new values for the inputs, which can be arrays of any library.
+
+    `done` has the values of nodes that are known already, and gets those of the others.
+    """
+    done = {} if done is None else done
 
     def get(x):
         return tree(lambda i: done[i] if type(i) is Node else i, node_of(x))
 
     with np.errstate(all="ignore"):
-        for node in in_order(outputs):
+        for node in in_order(outputs, is_done=lambda n: n in done):
             if node.fn is None:
                 done[node] = value_of_input(node)
             else:
-                done[node] = node.fn(*get(node.args), **get(node.kwargs))
+                fn = _get_function(node.fn)
+                done[node] = fn(*get(node.args), **get(node.kwargs))
     return get(outputs)
 
 
