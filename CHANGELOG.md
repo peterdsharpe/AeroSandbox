@@ -34,6 +34,26 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Unreleased
 
+- **Changes numeric output: tapered wings whose airfoil changes along the span** had the wrong airfoils between two cross-sections in `VortexLatticeMethod`, `LiftingLine`, `NonlinearLiftingLine`, and `Wing.subdivide_sections()`. On the straight surface between two cross-sections, each airfoil counts in proportion to its chord, not only to its distance. (AVL does this, too.)
+  - A wing with a taper ratio of 0.3 from a NACA 4412 to a NACA 0012 had a `CL` of 0.50 at 3 degrees in the vortex lattice, and now has 0.573, as in AVL. A swept wing with more camber at the tip had 0.413, and now has 0.336, also as in AVL. More cross-sections did not help. In both lifting lines, `CL` of these wings changes by 16% and -20%.
+  - Airplanes with one kind of airfoil per wing and `AeroBuildup` keep their results. A Cessna 152 gets 1.5% to 2% more lift, and the other airplanes in our tutorials and examples change by less than 0.5%.
+  - `high_lift_wing()` uses this lift. For seven wings that get thinner towards the tip (NACA TN 1270), its maximum lift falls by 0.5% to 6% with `Cl_max_method="datcom"`, to 7% to 14% below the measurements (before: 3% to 11%), and by about 1% with "neuralfoil", to 5% to 23% above them.
+  - If the chords of such a wing are optimization variables, the airfoils in between now depend on them. This can double the time of an optimization with `LiftingLine`. If one airfoil is enough, use the same one at all cross-sections.
+- **Changes numeric output: fuselages that turn past vertical,** such as a pipe that rises and runs back, were pinched shut at that point. A tube bent into an arch had 8% too little volume. `Fuselage.subdivide_sections()` keeps the shape between cross-sections with different `shape`s; the volume could be up to 17% too large.
+- **OpenVSP export:**
+  - Vertical fins had no surface at all, and steep ones were stretched.
+  - Fuselages folded through themselves where cross-sections are close to each other. Lines between cross-sections are now straight, as in AeroSandbox. For a Cessna 152, all areas and volumes in OpenVSP 3.57.1 are now within 0.2%, except for the root faces of the tail.
+  - Names, the directions of cross-sections (`xyz_normal`), the length of propulsors, and the deflections of control surfaces were left out.
+  - A wheel, or a duct that ends where it starts, no longer stops the export.
+- **`Airplane.export_AVL()`:** control surfaces have their names, and the control variables in AVL are their deflections in degrees. A flap over several sections is one control. Before, the names were such as `deflections_0_0`, and the gain was the deflection, so that controls without one did nothing. If you set these variables to 1 in AVL, now set them to the deflection. (`asb.AVL` itself gave the right results.)
+- **STEP export:** flat plates, diamond airfoils, and fuselages with `shape`s other than 2 keep their corners. A plate of 4% thickness became 28% thick, and boxy fuselages had up to 9% too much volume. In OpenVSP, plates and diamond airfoils keep their shape, too.
+- **`draw()`** uses the `color` of wings, fuselages, and propulsors with PyVista (the default), Plotly, and trimesh, too.
+- **New errors, where results were meaningless or missing:**
+  - `Airplane.with_control_deflections()` with a name that no control surface has.
+  - `AeroBuildup` with a fuselage that folds back on itself, such as a duct that is drawn with its inner side. Its drag was NaN, or up to 1e8 times too large. Leave out the inner side.
+- `Wing.subdivide_sections()` copies the control surfaces: a deflection of the new wing no longer changes the old one.
+- `Airplane.export_XFLR5_xml()` works if the name of the airplane contains `&` or `<`.
+
 <!-- - **Bugfix:** Fixed `Wing.aerodynamic_center()` to properly account for twist angle when computing the AC location. Previously, the AC offset vector was not rotated by the local twist, causing incorrect AC positions for twisted wings. -->
 
 -----
