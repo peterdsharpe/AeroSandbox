@@ -124,6 +124,7 @@ reference:
         - Fuselage
         - FuselageXSec
         - Propulsor
+        - geometry.closed_surface.ClosedSurface
         - reflect_over_XZ_plane
         - geometry.polygon.Polygon
         - kind: page
