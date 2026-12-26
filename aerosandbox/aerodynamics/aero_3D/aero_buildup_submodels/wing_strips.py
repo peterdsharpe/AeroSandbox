@@ -226,7 +226,11 @@ class WingStrips:
 
             a, b = wing.xsecs[sect_id], wing.xsecs[sect_id + 1]
             chord_sum = a.chord + b.chord
-            xg, yg, zg = wing._compute_frame_of_section(sect_id)
+            _, yg, _ = wing._compute_frame_of_section(sect_id)
+            chord_vectors = [
+                wing._compute_xyz_te_of_WingXSec(i) - wing.xsecs[i].xyz_le
+                for i in (sect_id, sect_id + 1)
+            ]
             quarter_chord_vector = (
                 properties["quarter_chords"][sect_id + 1]
                 - properties["quarter_chords"][sect_id]
@@ -239,6 +243,14 @@ class WingStrips:
                 span_fraction = 0.5 + sign / 12**0.5
                 airfoil = _get_airfoil_between(a, b, span_fraction)
                 chord = a.chord + span_fraction * (b.chord - a.chord)
+                # The normal of the straight surface between the cross-sections, at the quarter chord of the strip. So the
+                # twist counts as it is there, and two cross-sections give the same as many on the same surface.
+                chord_vector = chord_vectors[0] + span_fraction * (
+                    chord_vectors[1] - chord_vectors[0]
+                )
+                zg = np.cross(chord_vector, quarter_chord_vector)
+                zg = zg / np.linalg.norm(zg)
+                xg = np.cross(yg, zg)
                 # The mean of both strips, weighted by area, is the aerodynamic center of the section.
                 aerodynamic_center = (
                     aerodynamic_centers[sect_id]
