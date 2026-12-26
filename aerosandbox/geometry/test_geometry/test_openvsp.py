@@ -197,7 +197,9 @@ def test_errors(tmp_path):
         "<GeomBase><TypeName>Wing</TypeName></GeomBase><WingGeom><XSecSurf><XSec /></XSecSurf></WingGeom>"
         "</Geom></Vehicle></Vsp_Geometry>"
     )
-    with pytest.raises(ValueError, match="the part 'Wing' has no parameter 'X_Rotation'"):
+    with pytest.raises(
+        ValueError, match="the part 'Wing' has no parameter 'X_Rotation'"
+    ):
         asb.Airplane.from_OpenVSP(path)
 
     foil = asb.Airfoil("naca0012")

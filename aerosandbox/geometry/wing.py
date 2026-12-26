@@ -852,9 +852,6 @@ class Wing(AeroSandboxObject):
         rounding : float
             Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
             See `Airplane.signed_distance()`.
-        rounding : float
-            Rounds the edges of flat ends and blunt trailing edges by about this distance [m], a little to the inside.
-            See `Airplane.signed_distance()`.
 
         Returns
         -------
@@ -909,11 +906,11 @@ class Wing(AeroSandboxObject):
         for _ in range(3):
             cos, sin = interpolate(chord_x), interpolate(chord_z)
             unit_x, unit_z = interpolate(unit_x_ends), interpolate(unit_z_ends)
-            chord = (cos**2 + sin**2) ** 0.5
-            direction = (
-                unit_x**2 + unit_z**2
-            ) ** 0.5  # From unit vectors: also at a tip of zero chord
-            cos, sin = unit_x / direction, unit_z / direction
+            chord = square_root(cos**2 + sin**2)
+            ### As the surface between the cross-sections; from unit vectors only where the chord is zero
+            direction = square_root(unit_x**2 + unit_z**2)
+            cos = np.where(chord > 0, cos / nonzero(chord), unit_x / nonzero(direction))
+            sin = np.where(chord > 0, sin / nonzero(chord), unit_z / nonzero(direction))
             chord = nonzero(chord)
             x = points[..., None, 0] - interpolate(le_x)
             z = dot(points[..., None, :], zg) - interpolate(le_z)
@@ -977,7 +974,7 @@ class Wing(AeroSandboxObject):
         ends = np.concatenate(ends[1:], axis=-1)
         airfoils = starts + t * (ends - starts)
         lines, extents, slopes = airfoils[0], airfoils[1:3], airfoils[3:] / chord
-        spanwise_slopes = (ends - starts)[:3, 0] / spans
+        spanwise_slopes = (ends - starts)[:3] / spans
 
         ### How the surface moves along the chord and the span
         line_slope = slopes[0]

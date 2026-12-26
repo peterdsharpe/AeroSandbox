@@ -56,12 +56,12 @@ def test_sphere():
     rng = onp.random.default_rng(0)
     points = rng.uniform(-2, 2, (300, 3))
     exact = onp.linalg.norm(points, axis=1) - 1
-    near = onp.abs(exact) < 0.05
+    near = onp.abs(exact) < 0.02
     computed = ball().signed_distance(points)
     assert onp.all(onp.sign(computed) == onp.sign(exact))
-    assert computed[near] == pytest.approx(exact[near], abs=5e-3)
-    outside = exact > 0  # Farther away, it can be too small, not too large
-    assert onp.all(computed[outside] < 1.1 * exact[outside] + 1e-3)
+    assert computed[near] == pytest.approx(exact[near], abs=3e-3)
+    # Farther away, it can be too small, but not much too large: neither outside, nor inside
+    assert onp.all(onp.abs(computed) < 1.15 * onp.abs(exact) + 1e-3)
 
 
 def test_wing():
@@ -91,6 +91,58 @@ def test_symmetric_wing():
     assert d[1] < -0.05  # The root is no end: the halves meet there
     assert d[2] == pytest.approx(d[0], abs=1e-6)
     assert d[3] == pytest.approx(0.5, abs=1e-3)
+
+
+def test_tapered_twisted_wing_against_a_mesh():
+    """A large taper and twist: points a little outside are outside."""
+    airfoil = asb.KulfanAirfoil("naca2412")
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 6, 3, airfoil),
+            asb.WingXSec([8, 17, 1.5], 1.5, -2, airfoil),
+        ]
+    )
+    rings = onp.asarray(
+        wing.mesh_body(chordwise_resolution=100, mesh_symmetric=False)[0]
+    )
+    rings = rings.reshape(-1, 2, 3)
+    for t in (0.3, 0.6):
+        ring = (1 - t) * rings[:, 0] + t * rings[:, 1]
+        center = ring.mean(axis=0)
+        outward = (ring - center) * [1, 0, 1]
+        outward /= onp.linalg.norm(outward, axis=1, keepdims=True)
+        assert onp.all(wing.signed_distance(ring + 0.03 * outward) > 0)
+        assert onp.all(wing.signed_distance(ring - 0.01 * outward) < 0.005)
+
+
+def test_a_point_alone_and_in_a_batch():
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, 0, asb.KulfanAirfoil("naca2412")),
+            asb.WingXSec([0.1, 1, 0], 0.6, 0, asb.KulfanAirfoil("naca2412")),
+            asb.WingXSec([0.3, 2, 0.2], 0.3, 0, asb.KulfanAirfoil("naca2412")),
+        ]
+    )
+    point = onp.array([0.25, 1.5, 0.06])
+    alone = wing.signed_distance(point)
+    assert onp.shape(alone) == ()
+    for other in ([0.01, 1, 0.0], [0.95, 0.2, 0.0], [5, 5, 5]):
+        assert wing.signed_distance(onp.array([other, point]))[1] == pytest.approx(
+            alone
+        )
+
+
+def test_zero_chord_tip_with_jax():
+    jax = pytest.importorskip("jax")
+    wing = asb.Wing(
+        xsecs=[
+            asb.WingXSec([0, 0, 0], 1, 0, symmetric_airfoil),
+            asb.WingXSec([0.5, 1, 0], 0, 0, symmetric_airfoil),
+        ]
+    )
+    points = onp.array([[0.3, 0.0, 0.05], [0.5, 0.5, 0.02], [0.5, 1.2, 0.0]])
+    gradients = jax.grad(lambda p: np.sum(wing.signed_distance(p)))(points)
+    assert onp.all(onp.isfinite(onp.asarray(gradients)))
 
 
 def test_symmetric_wing_with_jit():
