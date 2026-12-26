@@ -26,13 +26,14 @@ from aerosandbox.numpy._dispatch import convert_like
 
 # Samples of each patch for the first guess: so many that each piece has one closest point between two samples
 _SAMPLES = 24
-# Steps of Newton's method in NumPy, at most: a bound that ends the loop. Measured on the 24 shapes of the accuracy
-# tests, 32% of the searches have converged (below `_CONVERGED`) within 5 steps, 88% within 20; in the others, a few
-# points' steps cycle in their bracket, and the results still agree with fine meshes after 25.
-_STEPS = 25
-# Where a step is this small, relative to the bracket of the samples, it has converged: some hundred times the
-# precision of float64, which rounding errors of the distance's derivatives reach
+# Where a step, or the bracket, is this small relative to the bracket of the samples, Newton's method has converged:
+# some hundred times the precision of float64, which rounding errors of the distance's derivatives reach
 _CONVERGED = 1e-13
+# Its steps, at most: each one bisects the bracket or is at most half the step before it (see `_search()`). So after
+# `_HALVINGS` bisections, the bracket is smaller than `_CONVERGED`; and after each, at most that many steps follow
+# before one is smaller than it
+_HALVINGS = int(onp.ceil(-onp.log2(_CONVERGED)))
+_STEPS = (_HALVINGS + 1) ** 2
 
 
 def _dot(a, b):
@@ -455,6 +456,7 @@ def _search(
     second,
     data,
     is_open,
+    eps,
     has_length,
 ):
     """
@@ -566,6 +568,7 @@ def _search(
     ### Newton's method on each of them: for each parameter, t is the closest point of the straight line. Each stops
     ### once its step is as small as the precision of the numbers.
     low, high = lo_c.copy(), hi_c.copy()
+    previous = onp.full(len(param), onp.inf)  # The step before
     active = onp.arange(len(param))
     for _ in range(_STEPS):
         if len(active) == 0:
@@ -599,14 +602,23 @@ def _search(
             curvature > 0, curvature, nonzero(onp.sum(tangent**2, -1))
         )
         ### The slope says on which side of x the closest point is: the bracket shrinks to that side. A step that
-        ### leaves the bracket bisects it instead.
+        ### leaves the bracket bisects it instead, and so does one that is not at most half the step before (as near
+        ### curvature without bound, at the tips of a superellipse of exponent below 2, where Newton's method alone
+        ### can take hundreds of steps)
         low[active] = onp.where(slope < 0, onp.maximum(low[active], x), low[active])
         high[active] = onp.where(slope > 0, onp.minimum(high[active], x), high[active])
+        width = high[active] - low[active]
         new = onp.clip(x + step, lo_c[active], hi_c[active])
-        bisect = (new < low[active]) | (new > high[active])
+        bisect = (
+            (new < low[active])
+            | (new > high[active])
+            | (onp.abs(new - x) > previous[active] / 2)
+        )
         new = onp.where(bisect, (low[active] + high[active]) / 2, new)
+        previous[active] = onp.abs(new - x)
         param[active] = new
-        active = active[onp.abs(new - x) > _CONVERGED * (hi_c[active] - lo_c[active])]
+        scale = _CONVERGED * (hi_c[active] - lo_c[active])
+        active = active[(onp.abs(new - x) > scale) & (width > scale)]
 
     a, da, dda, b, db, ddb = at(param)
     along = b - a
@@ -616,6 +628,17 @@ def _search(
     moves = (
         onp.sum(tangent**2, -1) > 0
     )  # Else the parameter is not free: it moves nothing (as on a sharp edge)
+    ### Nor where the distance has no curvature along the surface (at the center of a circle, all its points are as
+    ### close): there, the step of `_closest()` would divide rounding errors by rounding errors. Below sqrt(eps) of
+    ### the tangent's square, with eps the precision of the inputs, rounding errors make up more than sqrt(eps) of
+    ### that curvature.
+    offset = a + w * along - p
+    d_along = db - da
+    h_pp = onp.sum(tangent**2, -1) + onp.sum(offset * (dda + w * (ddb - dda)), -1)
+    h_pt = onp.sum(tangent * along, -1) + onp.sum(offset * d_along, -1)
+    h_tt = onp.sum(along**2, -1)
+    curvature = h_pp - onp.where((t > 0) & (t < 1), h_pt**2 / nonzero(h_tt), 0)
+    moves &= curvature > onp.sqrt(eps[0]) * onp.sum(tangent**2, -1)
     ### Where the parameter's speed is zero (as at the leading edge of a plate), the tangent goes as the second
     ### derivative; at a cross-section of zero size, as at its side
     tangent = onp.where(
@@ -822,7 +845,19 @@ def _search(
         height = onp.sum(
             (points - origins[face_xsecs[face]]) * normals[face_xsecs[face]], -1
         )
-        result[:, 5] = onp.where(is_face, sign * onp.sign(height), 0)
+        ### (On its plane, from the side of the face that is outside)
+        orientation_of_face = onp.stack(
+            [
+                onp.sign(onp.sum(onp.broadcast_to(n, points.shape) * normals[i], -1))
+                for i, n, _ in faces
+            ],
+            -1,
+        )[rows, face]
+        result[:, 5] = onp.where(
+            is_face,
+            onp.where(height != 0, sign * onp.sign(height), orientation_of_face),
+            0,
+        )
     return result
 
 
@@ -874,6 +909,7 @@ def _closest(curves, points, info, origins, u_axes, v_axes, normals, first, seco
         both > 0, (h_pt * g_param - h_pp * g_t) / det, free_t * -g_t / nonzero(h_tt)
     )
     sp, st = step_param[..., None], step_t[..., None]
+    ### (Where the curvature of the distance along the surface is zero, the search leaves the parameter fixed)
     closest = (
         offset
         + points
@@ -908,11 +944,29 @@ def signed_distance_to_loft(points, loft):
         *arrays,
         loft.curves.xsec_data(),
         loft.is_open * onp.ones(1),
+        _precision(flat, *arrays) * onp.ones(1),
     ]
     n_patches = np.shape(first)[0] * np.shape(first)[1]
     width = _COLUMNS + n_patches + len(loft.origins)
     info = _with_values(search, (np.shape(flat)[0], width), inputs)
     return np.reshape(_closest(loft.curves, flat, info, *arrays), shape)
+
+
+def _precision(*arrays):
+    """The machine epsilon of the least precise floating-point array of these (of float64 for numbers)."""
+    eps = onp.finfo(float).eps
+    for x in arrays:
+        dtype = getattr(x, "dtype", None)
+        try:
+            eps = max(eps, float(onp.finfo(dtype).eps))
+        except (TypeError, ValueError):
+            try:
+                import torch
+
+                eps = max(eps, float(torch.finfo(dtype).eps))
+            except (ImportError, TypeError):
+                pass  # Not a floating-point array: a variable of an `Opti` is float64
+    return eps
 
 
 def _with_values(f, shape, inputs):
