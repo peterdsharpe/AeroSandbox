@@ -147,9 +147,11 @@ def test_isa_atmosphere_in_an_optimization():
 def test_default_model_at_altitudes_of_any_shape():
     """The default model used to refuse 2D altitudes, which the ISA model accepted."""
     altitudes = np.linspace(0, 20e3, 12).reshape(3, 4)
+    unknown = Atmosphere(altitude=asb.Opti().parameter(altitudes))
     atmo = Atmosphere(altitude=altitudes)
-    for f in [atmo.temperature, atmo.pressure, atmo.density]:
-        assert np.shape(f()) == (3, 4)
+    for a in (unknown, atmo):
+        for f in (a.temperature, a.pressure, a.density):
+            assert np.shape(f()) == (3, 4)
     assert atmo.temperature()[1, 2] == pytest.approx(
         Atmosphere(altitude=altitudes[1, 2]).temperature()
     )

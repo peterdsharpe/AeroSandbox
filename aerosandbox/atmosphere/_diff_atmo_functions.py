@@ -52,9 +52,9 @@ interpolated_log_pressure = InterpolatedModel(
 
 def _evaluate(model, altitude):
     """Evaluate a 1D InterpolatedModel, which takes only vectors, at altitudes of any shape."""
-    if np.is_symbolic(altitude) or np.ndim(altitude) < 2:
+    if np.ndim(altitude) < 2:
         return model(altitude)
-    altitude = np.array(altitude)
+    altitude = np.asarray(altitude)
     return model(altitude.reshape(-1)).reshape(altitude.shape)
 
 
