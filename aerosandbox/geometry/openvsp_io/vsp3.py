@@ -784,7 +784,11 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
                     Span=spans[i],
                     Root_Chord=root_chord,
                     Tip_Chord=chords[i],
+                    # OpenVSP may take the span from these, so they must agree
                     Area=spans[i] * (root_chord + chords[i]) / 2,
+                    Avg_Chord=(root_chord + chords[i]) / 2,
+                    Aspect=2 * spans[i] / (root_chord + chords[i]),
+                    Taper=chords[i] / root_chord,
                     Twist=twists[i],
                     Twist_Location=0,
                     Sweep=np.arctan2d(dx[i], spans[i]),
@@ -798,12 +802,11 @@ def write_vsp3(airplane: Airplane, path: Path | str) -> None:
             airfoil = xsec.airfoil
             file = writer.add(curve, "FileAirfoil")
             writer.add(file, "AirfoilName", airfoil.name)
-            lower = airfoil.lower_coordinates()
             for tag, side in (
                 ("UpperPnts", airfoil.upper_coordinates()[::-1]),
-                ("LowerPnts", lower),
+                ("LowerPnts", airfoil.lower_coordinates()),
             ):
-                points = [f"{x!r}, {y!r}, 0.0, " for x, y in (side - lower[0]).tolist()]
+                points = [f"{x!r}, {y!r}, 0.0, " for x, y in side.tolist()]
                 writer.add(file, tag, "".join(points))
 
     for fuselage in airplane.fuselages:
