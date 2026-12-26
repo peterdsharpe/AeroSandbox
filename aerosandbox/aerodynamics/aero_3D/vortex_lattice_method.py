@@ -1,6 +1,7 @@
 from aerosandbox._optional_packages import optional_package
 import aerosandbox.numpy as np
 from aerosandbox import ExplicitAnalysis
+from aerosandbox.common import _VECTORS, _vector
 from aerosandbox.geometry import Airplane, Wing
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -208,6 +209,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
 
         ### Initialize
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.verbose = verbose
@@ -1063,6 +1065,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysi
                 to_axes="wind",
             )[0]
             results["D_induced"] = D - results["D_profile"]
+        for key in _VECTORS:  # Which warn where AeroSandbox 5.0 differs, see `_Vector`
+            results[key] = _vector(results[key])
         return results
 
     def _half_panel_spacing_function(self, start: float, stop: float, num: int):

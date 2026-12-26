@@ -1,4 +1,5 @@
 import sys
+import warnings
 import xml.etree.ElementTree as ET
 
 import matplotlib.pyplot as plt
@@ -6,6 +7,7 @@ import pytest
 
 import aerosandbox as asb
 import aerosandbox.numpy as np
+from aerosandbox._version5 import Version5Warning
 from aerosandbox.geometry import (
     Airfoil,
     Airplane,
@@ -68,6 +70,39 @@ def test_reference_values():
     assert airplane.name == "Untitled"
     assert np.all(airplane.xyz_ref == 0) and len(airplane.xyz_ref) == 3
     assert airplane.fuselages == airplane.propulsors == []
+
+
+def test_reference_values_warn_if_the_geometry_changed(tmp_path):
+    """In AeroSandbox 5.0, they follow the geometry, unless they are set. Here, they keep their values."""
+    op_point = asb.OperatingPoint(velocity=10, alpha_deg=5)
+
+    def CL(airplane):
+        return asb.AeroBuildup(airplane, op_point).run()["CL"]
+
+    def made(**kwargs):
+        wing = make_wing(half_span=2, chord=1, symmetric=True)
+        return Airplane(wings=[wing], **kwargs)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        airplane, given = made(), made(s_ref=4, c_ref=1, b_ref=4)  # The same values
+        assert CL(airplane) == CL(given)
+        for a in (airplane, given):  # Another area and chord, with the same span
+            a.wings[0].xsecs[0].chord = 3
+        expected = CL(given)  # Set by the user
+        airplane.save(tmp_path / "airplane.asb")
+        # From a file, as in AeroSandbox 5.0
+        assert CL(asb.load(tmp_path / "airplane.asb")) == expected
+    with pytest.warns(Version5Warning, match="`s_ref`, `c_ref` came from") as caught:
+        assert CL(airplane.copy()) == expected  # As before
+    assert caught[0].filename == __file__
+    airplane.s_ref = 8  # This one is set now
+    with pytest.warns(Version5Warning, match="`c_ref` came from"):
+        CL(airplane)
+    airplane.c_ref = 2
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        CL(airplane)
 
 
 @pytest.mark.parametrize(

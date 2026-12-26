@@ -2,7 +2,7 @@ import copy
 from itertools import pairwise, product
 
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import AeroSandboxObject, _float_results
+from aerosandbox.common import AeroSandboxObject, _float_results, _vector
 from aerosandbox.geometry import Airplane, ControlSurface, Wing, Fuselage
 from aerosandbox.performance import OperatingPoint
 import aerosandbox.library.aerodynamics as aero
@@ -222,6 +222,7 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
 
         ### Initialize
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.model_size = model_size
@@ -278,6 +279,11 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
         # For wings, the induced drag of each strip [N], in the order of `sectional_loads`. This includes the drag due to
         # the wakes of the other wings of the airplane.
 
+        def __post_init__(self):
+            # These warn where AeroSandbox 5.0 differs, see `_Vector`
+            self.F_g = _vector(self.F_g)
+            self.M_g = _vector(self.M_g)
+
         def __repr__(self):
             F_w = self.F_w
             M_b = self.M_b
@@ -303,12 +309,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of forces in body axes [N].
             """
-            return self.op_point.convert_axes(
-                self.F_g[0],
-                self.F_g[1],
-                self.F_g[2],
-                from_axes="geometry",
-                to_axes="body",
+            return _vector(
+                self.op_point.convert_axes(
+                    self.F_g[0],
+                    self.F_g[1],
+                    self.F_g[2],
+                    from_axes="geometry",
+                    to_axes="body",
+                )
             )
 
         @property
@@ -316,12 +324,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of forces in wind axes [N].
             """
-            return self.op_point.convert_axes(
-                self.F_g[0],
-                self.F_g[1],
-                self.F_g[2],
-                from_axes="geometry",
-                to_axes="wind",
+            return _vector(
+                self.op_point.convert_axes(
+                    self.F_g[0],
+                    self.F_g[1],
+                    self.F_g[2],
+                    from_axes="geometry",
+                    to_axes="wind",
+                )
             )
 
         @property
@@ -329,12 +339,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of moments about body axes [Nm].
             """
-            return self.op_point.convert_axes(
-                self.M_g[0],
-                self.M_g[1],
-                self.M_g[2],
-                from_axes="geometry",
-                to_axes="body",
+            return _vector(
+                self.op_point.convert_axes(
+                    self.M_g[0],
+                    self.M_g[1],
+                    self.M_g[2],
+                    from_axes="geometry",
+                    to_axes="body",
+                )
             )
 
         @property
@@ -342,12 +354,14 @@ class AeroBuildup(_StabilityDerivatives, ExplicitAnalysis):
             """
             An (x, y, z) tuple of moments about wind axes [Nm].
             """
-            return self.op_point.convert_axes(
-                self.M_g[0],
-                self.M_g[1],
-                self.M_g[2],
-                from_axes="geometry",
-                to_axes="wind",
+            return _vector(
+                self.op_point.convert_axes(
+                    self.M_g[0],
+                    self.M_g[1],
+                    self.M_g[2],
+                    from_axes="geometry",
+                    to_axes="wind",
+                )
             )
 
         @property

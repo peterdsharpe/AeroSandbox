@@ -18,16 +18,22 @@ class Version5Warning(FutureWarning):
 _PACKAGE = str(Path(__file__).parent)
 
 
+def is_inside(frame) -> bool:
+    """Whether a frame is of AeroSandbox or of Python's frozen modules. (The tests of AeroSandbox count as outside.)"""
+    return frame.f_code.co_filename.startswith(
+        "<frozen "  # Such as `abc`, which makes classes
+    ) or (
+        frame.f_code.co_filename.startswith(_PACKAGE)
+        and not Path(frame.f_code.co_filename).name.startswith("test_")
+    )
+
+
 def warn(message: str) -> None:
     """
     Warn with a `Version5Warning` at the first line outside of AeroSandbox and of Python's frozen modules, which is the
     line of the script to change. (The tests of AeroSandbox count as outside.)
     """
     frame, stacklevel = sys._getframe(1), 2
-    while frame is not None and (
-        frame.f_code.co_filename.startswith("<frozen ")  # Such as `abc`, which makes classes
-        or frame.f_code.co_filename.startswith(_PACKAGE)
-        and not Path(frame.f_code.co_filename).name.startswith("test_")
-    ):
+    while frame is not None and is_inside(frame):
         frame, stacklevel = frame.f_back, stacklevel + 1
     warnings.warn(message, Version5Warning, stacklevel=stacklevel)

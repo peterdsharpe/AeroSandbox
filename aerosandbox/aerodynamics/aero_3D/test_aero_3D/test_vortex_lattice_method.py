@@ -880,10 +880,11 @@ def test_profile_drag_gradient_and_derivatives():
     """Compare automatic differentiation, finite differences, and `CDa`."""
 
     def analyze(alpha, chord=1.0):
-        airplane = _airplane_with_tail()
-        airplane.wings[0].xsecs[0].chord = chord
+        wings = _airplane_with_tail().wings
+        wings[0].xsecs[0].chord = chord
         return asb.VortexLatticeMethod(
-            airplane,
+            # With the reference values of this chord
+            asb.Airplane(xyz_ref=[0.3, 0, 0.1], wings=wings),
             asb.OperatingPoint(velocity=20, alpha_deg=alpha),
             spanwise_resolution=2,
             chordwise_resolution=2,

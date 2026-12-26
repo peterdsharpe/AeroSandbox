@@ -8,16 +8,18 @@ these objects.
 
 import casadi as cas
 import aerosandbox.numpy as np
-from aerosandbox import _renamed
+from aerosandbox import _renamed, _version5
 from aerosandbox.optimization.opti import Opti, OptiSol
 from abc import abstractmethod, ABC
 import copy
+import dis
 import functools
 import inspect
 from typing import Any, Callable, Iterable
 import dill
 from pathlib import Path
 import platform
+import sys
 import warnings
 
 
@@ -78,6 +80,100 @@ _RENAMED_RESULT_KEYS = {
 }
 
 
+def _is_batch(vector: Iterable) -> bool:
+    """Whether the components of a vector are arrays, as for a batch of flight conditions (also of one, of shape (1,))."""
+    return any(
+        x.numel() > 1 if isinstance(x, (cas.MX, cas.SX, cas.DM)) else np.ndim(x) > 0
+        for x in vector
+    )
+
+
+# The instructions of Python that unpack an object or loop over it, such as `a, b, c = x`, `f(*x)`, and `for i in x`. Not
+# calls, so that `numpy.array(x)` (as `list(x)` and `zip(x, y)`) doesn't warn.
+_UNPACKING = {
+    dis.opmap[name]
+    for name in (
+        "UNPACK_SEQUENCE",
+        "UNPACK_EX",
+        "GET_ITER",
+        "LIST_EXTEND",
+        "SET_UPDATE",
+        "CALL_FUNCTION_EX",
+    )
+    if name in dis.opmap
+}
+
+
+class _Vector:
+    """
+    A vector of results, such as `aero["F_g"]`: a list (or tuple) of its x, y, and z components, as before.
+
+    In AeroSandbox 5.0, it is an array of shape (..., 3). So for a batch of flight conditions, `aero["F_g"][0]` is the
+    vector of the first one, and unpacking gives one vector per flight condition. Here, these warn, from outside of
+    AeroSandbox. `aero["F_g"][..., 0]` is the x-component in both versions. (`numpy.array(aero["F_g"])`, which is
+    transposed in 5.0, can't warn without changing how NumPy converts it.)
+    """
+
+    __slots__ = ()
+
+    def __getitem__(self, index):
+        if type(index) is tuple and len(index) == 2 and index[0] is Ellipsis:
+            index = index[1]
+        elif not _version5.is_inside(sys._getframe(1)) and _is_batch(
+            super().__iter__()
+        ):
+            i = index if isinstance(index, int) else "i"
+            _version5.warn(
+                f'For a batch of flight conditions, `[{i}]` of a vector of results, such as `aero["F_g"][{i}]`, gives '
+                f"components here, but the vectors of flight conditions in AeroSandbox 5.0, where the vector is an "
+                f'array of shape (..., 3). Write `aero["F_g"][..., {i}]`, which gives the components in both.'
+            )
+        return super().__getitem__(index)
+
+    def __iter__(self):
+        frame = sys._getframe(1)
+        if (
+            not _version5.is_inside(frame)
+            and _is_batch(super().__iter__())
+            and frame.f_code.co_code[frame.f_lasti] in _UNPACKING
+        ):
+            _version5.warn(
+                "For a batch of flight conditions, unpacking a vector of results, such as "
+                '`Fx, Fy, Fz = aero["F_g"]` or `*aero["F_w"]`, gives its components here, but one vector per flight '
+                'condition in AeroSandbox 5.0, where it is an array of shape (..., 3). Write `aero["F_w"][..., 0], '
+                'aero["F_w"][..., 1], aero["F_w"][..., 2]`, which are the components in both.'
+            )
+        return super().__iter__()
+
+    def __reduce__(self):  # For pickles and copies, which would iterate
+        return type(self), (list(super().__iter__()),)
+
+    def _map_values(self, f: Callable) -> "_Vector":
+        """Return the vector with `f` applied to each component, as for `OptiSol.value()`."""
+        return type(self)(f(x) for x in super().__iter__())
+
+
+class _VectorList(_Vector, list):
+    __slots__ = ()
+
+
+class _VectorTuple(_Vector, tuple):
+    __slots__ = ()
+
+
+def _vector(x: Any) -> Any:
+    """Return a vector of results that warns as `_Vector` does, if it is a list or tuple."""
+    if type(x) is list:
+        return _VectorList(x)
+    if type(x) is tuple:
+        return _VectorTuple(x)
+    return x
+
+
+# The keys of results that are vectors
+_VECTORS = ("F_g", "F_b", "F_w", "M_g", "M_b", "M_w")
+
+
 class _Results(dict):
     """
     The results of an analysis. A key of AeroSandbox 4.5 and earlier can still be read, with a warning that names the new
@@ -104,6 +200,9 @@ class _Results(dict):
         old_values: dict[str, Any] | None = None,
     ):
         super().__init__(results)
+        for key in _VECTORS:
+            if key in self:
+                super().__setitem__(key, _vector(super().__getitem__(key)))
         self._old_values = {} if old_values is None else dict(old_values)
         self._old_keys = {
             old: new
@@ -192,6 +291,11 @@ def _warn_about_unexpected_arguments(cls: type, unexpected: Iterable[str]) -> No
         FutureWarning,
         stacklevel=3,
     )
+
+
+# Attributes that are not data of an object: not saved to files, and not compared by `==`. The metadata is about the file
+# that an object was saved to. The reference values of an airplane from its geometry tell if it changed later.
+_NOT_DATA = ("_asb_metadata", "_references_from_geometry")
 
 
 class AeroSandboxObject(ABC):
@@ -350,7 +454,10 @@ class AeroSandboxObject(ABC):
                 b, dict
             ):  # Also results, and these loaded from a file
                 return a.keys() == b.keys() and all(are_equal(a[k], b[k]) for k in a)
-            if type(a) is type(b) and isinstance(a, (list, tuple)):
+            plain = {_VectorList: list, _VectorTuple: tuple}  # As from a file
+            if plain.get(type(a), type(a)) is plain.get(type(b), type(b)) and (
+                isinstance(a, (list, tuple))
+            ):
                 return len(a) == len(b) and all(are_equal(x, y) for x, y in zip(a, b))
             try:
                 return bool(np.all(a == b))
@@ -360,8 +467,7 @@ class AeroSandboxObject(ABC):
                 return False
 
         def get_attributes(obj) -> dict[str, Any]:
-            # The metadata is about the file that an object was saved to, not about the object.
-            return {k: v for k, v in obj.__dict__.items() if k != "_asb_metadata"}
+            return {k: v for k, v in obj.__dict__.items() if k not in _NOT_DATA}
 
         return are_equal(get_attributes(self), get_attributes(other))
 

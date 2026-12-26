@@ -1,4 +1,5 @@
 from aerosandbox._optional_packages import optional_package
+from aerosandbox import _version5
 from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox.common import _float_results, _Results
 from aerosandbox.geometry import Airplane
@@ -133,8 +134,9 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
         opti
             An asb.Opti environment.
 
-            If provided, adds the governing equations to that instance. Does not solve the
-            equations (you need to call `sol = opti.solve()` to do that).
+            If provided, `run()` adds the governing equations to that instance, and solves it. In
+            AeroSandbox 5.0, it does not solve them (you need to call `sol = opti.solve()` to do
+            that), so this warns: write `run(solve=False)`, and constrain its 'residuals' to zero.
 
             If not provided, creates and solves the governing equations in a new instance.
         """
@@ -146,6 +148,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
             xyz_ref = airplane.xyz_ref
 
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.verbose = verbose
@@ -234,6 +237,12 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, ImplicitAnalys
 
         self.solve = solve  # is it is True (default), NL_lifting_line is a standalone solver. If False, it
         # is expected to constrain the residuals to zero in the outer optimization problem
+        if self.solve and self.opti_provided:
+            _version5.warn(
+                "`NonlinearLiftingLine(..., opti=opti).run()` solves `opti` here, but only adds the equations to it in "
+                "AeroSandbox 5.0. To get the same in both, write `aero = analysis.run(solve=False)`, "
+                '`opti.subject_to(aero["residuals"] == 0)`, and `sol = opti.solve()`.'
+            )
         if self.solve and not self.opti_provided:
             self.opti = Opti()  # Without the equations of earlier runs
 

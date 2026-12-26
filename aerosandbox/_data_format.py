@@ -160,7 +160,14 @@ def dumps(obj, metadata: dict[str, str]) -> str:
     ValueError
         If the object contains CasADi expressions, which have no value yet.
     """
-    from aerosandbox.common import AeroSandboxObject, ImplicitAnalysis, _Results
+    from aerosandbox.common import (
+        _NOT_DATA,
+        AeroSandboxObject,
+        ImplicitAnalysis,
+        _Results,
+        _VectorList,
+        _VectorTuple,
+    )
     from aerosandbox.optimization import Opti, OptiSol
 
     classes = _get_classes()
@@ -217,10 +224,11 @@ def dumps(obj, metadata: dict[str, str]) -> str:
         if x is None or type(x) in (bool, int, float, str):
             return x
 
-        if type(x) is list:
+        # Also vectors of results, written as before AeroSandbox 4.6
+        if type(x) in (list, _VectorList):
             return [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]
 
-        if type(x) is tuple:
+        if type(x) in (tuple, _VectorTuple):
             return {"$tuple": [encode(v, f"{path}[{i}]") for i, v in enumerate(x)]}
 
         if type(x) is _Results:  # As a dictionary, as before AeroSandbox 4.6
@@ -271,7 +279,7 @@ def dumps(obj, metadata: dict[str, str]) -> str:
 
             encoded = encoded_objects[id(x)] = {"$object": name}
             for k, v in x.__dict__.items():
-                if k == "_asb_metadata":
+                if k in _NOT_DATA:
                     continue
                 if not _is_attribute_name(k, type(x)):
                     raise TypeError(

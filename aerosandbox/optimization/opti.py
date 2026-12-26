@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Callable, Any, Iterator, Literal, Sequence
 import ast
+import contextlib
 import functools
 import json
 import linecache
@@ -1102,6 +1103,8 @@ class Opti(cas.Opti):
         expand: bool = False,  # TODO document
         options: dict | None = None,  # TODO document
         behavior_on_failure: Literal["raise", "return_last"] = "raise",
+        tolerance: float = 1e-8,
+        exact_hessian: bool = True,
     ) -> "OptiSol":
         """
         Solve the optimization problem using CasADi with IPOPT backend.
@@ -1171,6 +1174,17 @@ class Opti(cas.Opti):
               warning.
 
               NOTE: The returned solution may not be feasible! (It also may not be optimal.)
+        tolerance : float
+            [Optional] The relative tolerance of the solver: IPOPT's `tol`, which applies to the
+            largest error of the optimality conditions of the scaled problem. Smaller values take
+            more iterations. (As in AeroSandbox 5.0, which takes it in place of
+            `options={"ipopt.tol": ...}`.)
+        exact_hessian : bool
+            [Optional] If False, the solver approximates the second derivatives from the change of
+            the first ones (limited-memory BFGS). This usually takes more iterations, but each is
+            faster: worth it if second derivatives are slow, such as those of a black box with
+            finite differences, or not needed, as for solving equations. (As in AeroSandbox 5.0,
+            which takes it in place of `options={"ipopt.hessian_approximation": "limited-memory"}`.)
 
         Returns
         -------
@@ -1284,6 +1298,7 @@ class Opti(cas.Opti):
             "ipopt.sb": "yes",  # Hide the IPOPT banner.
             "ipopt.max_iter": max_iter,
             "ipopt.max_wall_time": max_runtime,
+            "ipopt.tol": tolerance,
             "ipopt.mu_strategy": "adaptive",
             "ipopt.fast_step_computation": "yes",
             # Scale each matrix anew. By default, MUMPS keeps the scaling of the first one.
@@ -1294,6 +1309,8 @@ class Opti(cas.Opti):
             # Warnings about invalid numbers, such as at a step too far, from which IPOPT recovers.
             "show_eval_warnings": verbose,
         }
+        if not exact_hessian:
+            default_options["ipopt.hessian_approximation"] = "limited-memory"
         if self._warm_start_duals:  # Otherwise, IPOPT ignores their initial values.
             default_options["ipopt.warm_start_init_point"] = "yes"
 
@@ -1356,6 +1373,19 @@ class Opti(cas.Opti):
             self.save_solution()
 
         return sol
+
+    @contextlib.contextmanager
+    def _parameters_set_to(self, parameter_mapping: dict | None) -> Iterator[None]:
+        """Set parameters to these values only within this context, as `parameter_mapping` does in AeroSandbox 5.0."""
+        parameter_mapping = parameter_mapping or {}
+        values = {k: super().value(k) for k in parameter_mapping}
+        try:
+            for k, v in parameter_mapping.items():
+                super().set_value(k, v)
+            yield
+        finally:
+            for k, v in values.items():
+                super().set_value(k, v)
 
     def _warn_if_mapped_values_are_used(
         self, user: str, parameter_mapping: dict | None = None
@@ -1836,7 +1866,9 @@ class Opti(cas.Opti):
         limits = np.concatenate(limits) if limits else np.zeros(0)
         return np.where((limits == 0) | np.isinf(limits), np.nan, limits)
 
-    def explain_infeasibility(self) -> _Report:
+    def explain_infeasibility(
+        self, parameter_mapping: dict[cas.MX, float] | None = None
+    ) -> _Report:
         """
         Find out which constraints conflict with each other, and a small change that would resolve it.
 
@@ -1865,6 +1897,12 @@ class Opti(cas.Opti):
         Citation: J. W. Chinneck, "Feasibility and Infeasibility in Optimization: Algorithms and
         Computational Methods", Springer, 2008 (on "elastic" constraints).
 
+        Parameters
+        ----------
+        parameter_mapping : dict[cas.MX, float] | None
+            [Optional] Values of parameters that hold only for this, as in AeroSandbox 5.0: such
+            as those of a solve that failed with them.
+
         Returns
         -------
         dict
@@ -1890,11 +1928,18 @@ class Opti(cas.Opti):
         >>> opti.subject_to([S >= 10.25, b <= 12, b ** 2 / S >= 15])
         >>> print(opti.explain_infeasibility())
         """
-        self._warn_if_mapped_values_are_used("`opti.explain_infeasibility()`")
         if self.ng == 0:
             raise ValueError(
                 "This problem has no constraints, so it cannot be infeasible."
             )
+        with self._parameters_set_to(parameter_mapping):
+            self._warn_if_mapped_values_are_used(
+                "`opti.explain_infeasibility()`", parameter_mapping
+            )
+            return self._explain_infeasibility()
+
+    def _explain_infeasibility(self) -> _Report:
+        """See `explain_infeasibility()`."""
         self._check_parametric_constraints()  # No change of the variables can satisfy these.
 
         problem = super().advanced.baked_copy()
@@ -2059,7 +2104,7 @@ class Opti(cas.Opti):
         text = _wrap("\n".join(lines))
         return _Report(text, feasible=feasible, conflict=conflict, changes=changes)
 
-    def check(self) -> _Report:
+    def check(self, parameter_mapping: dict[cas.MX, float] | None = None) -> _Report:
         """
         Look for mistakes in the model that keep it from being solved, without solving it.
 
@@ -2078,6 +2123,12 @@ class Opti(cas.Opti):
         All of these are certain. If it finds none, the model can still be infeasible,
         unbounded, or badly scaled.
 
+        Parameters
+        ----------
+        parameter_mapping : dict[cas.MX, float] | None
+            [Optional] Values of parameters that hold only for this, as in AeroSandbox 5.0: such
+            as those of a solve that failed with them.
+
         Returns
         -------
         dict
@@ -2095,7 +2146,12 @@ class Opti(cas.Opti):
 
         In a script, `assert not opti.check()["problems"]` stops if there are any.
         """
-        self._warn_if_mapped_values_are_used("`opti.check()`")
+        with self._parameters_set_to(parameter_mapping):
+            self._warn_if_mapped_values_are_used("`opti.check()`", parameter_mapping)
+            return self._check()
+
+    def _check(self) -> _Report:
+        """See `check()`."""
         problems = []
 
         def add_problem(kind: str, message: str, items: Sequence[str] = ()) -> None:
@@ -3074,6 +3130,9 @@ class OptiSol:
 
             t = type(x)
 
+            # Results of analyses, which keep their old keys, and their vectors
+            if hasattr(t, "_map_values"):
+                return x._map_values(convert)
             # If it's a Python iterable, recursively convert it, and preserve the type as best as possible.
             if issubclass(t, list):
                 return [convert(i) for i in x]
@@ -3084,8 +3143,6 @@ class OptiSol:
                 return frozenset(convert(i) for i in x)
             if issubclass(t, set):
                 return {convert(i) for i in x}
-            if hasattr(t, "_map_values"):  # Results of analyses, which keep their old keys
-                return x._map_values(convert)
             if issubclass(t, dict):
                 return {convert(k): convert(v) for k, v in x.items()}
 

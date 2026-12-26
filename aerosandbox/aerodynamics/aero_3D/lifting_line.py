@@ -174,6 +174,7 @@ class LiftingLine(_SpanwiseLoads, _StabilityDerivatives, ExplicitAnalysis):
 
         ### Initialize
         self.airplane = airplane
+        airplane._warn_if_references_changed()  # In AeroSandbox 5.0, they follow the geometry
         self.op_point = op_point
         self.xyz_ref = xyz_ref
         self.model_size = model_size

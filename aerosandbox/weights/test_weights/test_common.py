@@ -1518,6 +1518,57 @@ def test_old_keys_of_results_can_be_read_with_a_warning():
         table["alpha"]
 
 
+def test_vectors_of_results_warn_where_version_5_differs():
+    """
+    In AeroSandbox 5.0, a vector of results is an array of shape (..., 3). For a batch of flight conditions, `[i]` and
+    unpacking give vectors there, but components here, so they warn. `[..., i]` gives the components in both.
+    """
+    import copy
+    import numpy as onp
+    from aerosandbox._version5 import Version5Warning
+
+    wing = asb.Wing(
+        symmetric=True,
+        xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=1, twist_deg=2) for y in (0, 4)],
+    )
+
+    def run(alpha_deg):
+        op_point = asb.OperatingPoint(velocity=20, alpha_deg=alpha_deg)
+        return asb.AeroBuildup(asb.Airplane(wings=[wing]), op_point).run()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Version5Warning)
+        single = run(3.0)
+        Fx, Fy, Fz = single["F_w"]  # The same in both versions
+        assert single["F_w"][2] == single["F_w"][..., 2] == Fz == -single["L"]
+        batch = run(onp.array([3.0, 5.0]))
+        F = batch["F_w"]
+        assert onp.all(-F[..., 2] == batch["L"])
+        assert onp.array(F).shape == (3, 2) and len(F) == 3 and type(F) is not list
+        for same in (
+            pickle.loads(pickle.dumps(batch)),
+            copy.deepcopy(batch),
+            asb.Opti().solve(verbose=False)(batch),
+        ):
+            assert type(same["F_w"]) is type(F)
+            assert onp.array_equal(same["F_w"], F)
+            assert onp.array_equal(same["M_g"], batch["M_g"])
+        assert str(F) == str(tuple(onp.array(F)))
+        components = batch["wing_aero_components"][0]
+        assert onp.all(components.F_g[..., 1] == 0)
+
+    with pytest.warns(Version5Warning, match=r'aero\["F_g"\]\[\.\.\., 0\]') as caught:
+        assert onp.all(F[0] == F[..., 0])
+    assert caught[0].filename == __file__
+    with pytest.warns(Version5Warning, match="unpacking"):
+        Fx, Fy, Fz = F
+    with pytest.warns(Version5Warning, match="unpacking"):
+        assert onp.array_equal(onp.stack([*F]), onp.array(F))
+    for vector in (components.F_g, components.F_w, run(onp.array([3.0]))["F_g"]):
+        with pytest.warns(Version5Warning, match="For a batch"):
+            vector[0]
+
+
 def test_overriding_methods_with_old_names_work_with_a_warning():
     """A method that overrides one of AeroSandbox's, by an old name or with old names of its arguments, still works."""
     from aerosandbox._version5 import Version5Warning
